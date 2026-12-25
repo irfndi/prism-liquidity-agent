@@ -64,6 +64,11 @@ move). Nothing in Tier 0 is derivable from measurements.
 | `risk.max_daily_drawdown_pct` | `MAX_DAILY_DRAWDOWN_PCT` | daily loss the operator will accept before the engine halts (percent points, `5` = 5%) | `5` | default `5` |
 | `risk.stop_loss_pct` | `STOP_LOSS_PCT` | per-position loss at which the operator wants out; capital protection cannot be guessed | `0.15` | default `0.15` |
 | `risk.min_pool_tvl_usd` | `MIN_POOL_TVL_USD` | smallest pool the operator is willing to trust with liquidity; a safety floor | `50000` | default `50000` |
+| `risk.capital_policy_enabled` | `CAPITAL_POLICY_ENABLED` | promote derived dynamic sizing (equity × measured overhead) instead of stale static sizing | `true` (Tier 0 preset value) | `true`; legacy env default stays `false` |
+| `risk.capital_per_position_pct` | `CAPITAL_PER_POSITION_PCT` | fraction of equity per position used by the derived capital policy (paired with `max_position_size_pct` in each preset) | follows the preset's `max_position_size_pct` | preset value; legacy env default `0` |
+| `risk.capital_deployed_pct` | `CAPITAL_DEPLOYED_PCT` | fraction of equity the derived policy may keep deployed at once | follows the preset's `max_pool_exposure_pct` | preset value; legacy env default `0` |
+| `risk.rebalance_direction` | `REBALANCE_DIRECTION` | `both`, `up` (never chase a falling price into a new range), or `down` | `"up"` (Tier 0 preset value) | `"up"` in presets; legacy env default `"both"` |
+| `risk.position_risk_poll_ms` | `POSITION_RISK_POLL_MS` | fast held-position risk watchdog cadence in ms (`0` disables) | `30000` | `30000` |
 | `trading.paper` | `PAPER_TRADING` | whether real money may move; the one irreversible mode choice | `true` | `true` (paper; live needs an explicit `false`) |
 | `trading.min_ticket_usd` | `MIN_ENTRY_SIZE_USD` | smallest ticket worth the fixed round-trip cost (below $10 field evidence shows PF 0.58) | `10` | Tier 1 derives the floor: max($10, equity × 0.001) |
 | `lanes.market_scan` | `MARKET_SCAN_ENABLED` | whether the engine may trade the Meteora universe or only a watchlist | `true` in balanced; `false` in conservative | `false` (only a watchlist is traded) |
@@ -89,6 +94,28 @@ Semantics of `rpc.provider`:
 - A credential-bearing URL can never appear in `prism.toml`: the same
   secret-refusal rules as `config.toml` apply (URL with userinfo or a
   secret-looking query parameter is rejected with a warning).
+
+#### Venue paper-book tables (`[venues.<id>]`)
+
+The three venue paper-book lanes share one validated knob surface (D7),
+expressed in `prism.toml` as `[venues.raydium]`, `[venues.orca]`, and
+`[venues.dlmm_pro]` tables that map 1:1 onto the canonical env keys:
+
+| toml leaf | env key suffix | notes |
+| --- | --- | --- |
+| `paper_enabled` | `<PREFIX>_PAPER_ENABLED` | boolean, default `false` |
+| `paper_portfolio_usd`, `paper_entry_size_usd`, `paper_max_open_positions`, `paper_top_k`, `paper_refresh_interval_ms`, `paper_min_tvl_usd`, `paper_min_fee_apr_pct`, `paper_min_pool_age_hours`, `paper_range_half_width_pct`, `paper_take_profit_pct`, `paper_stop_loss_pct`, `paper_max_hold_hours` | `<PREFIX>_PAPER_*` | numeric, same bounds as the flat env keys |
+| `paper_hold_horizon_hours` | `DLMM_PRO_PAPER_HOLD_HORIZON_HOURS` | DLMM Pro only |
+| `paper_pools` | `ORCA_PAPER_POOLS` / `DLMM_PRO_PAPER_POOLS` | comma-separated string or TOML string array |
+| `radar_enabled`, `radar_refresh_interval_ms`, `radar_top_k` | `RAYDIUM_RADAR_*` | Raydium read-only radar |
+
+`<PREFIX>` is `RAYDIUM`, `ORCA`, or `DLMM_PRO`. The shared registry lives in
+`engine/config/sections/venue-paper-shared.ts` and drives both the loader and
+the strict schema. **Precedence for venue keys is env-first**:
+`process env / .env > prism.toml > default`. Existing flat
+`RAYDIUM_PAPER_*` / `ORCA_PAPER_*` / `DLMM_PRO_PAPER_*` pins therefore keep
+winning over a structured `[venues.*]` table, and `prism config show`
+attributes shadowed venue keys to `env`/`.env` rather than `toml`.
 
 ### 2.2 Units and validation
 
@@ -153,6 +180,11 @@ max_pool_exposure_pct = 0.4
 max_daily_drawdown_pct = 5
 stop_loss_pct = 0.15
 min_pool_tvl_usd = 50000
+capital_policy_enabled = true
+capital_per_position_pct = 0.05
+capital_deployed_pct = 0.25
+rebalance_direction = "up"
+position_risk_poll_ms = 30000
 
 [trading]
 paper = true
@@ -449,29 +481,29 @@ the Appendix.
 
 ## 5. Mapping: where the 510 KEEP keys go
 
-Counts: Tier 0 **18 env keys** (plus the non-env `preset` and `rpc.provider`
-meta keys), Tier 1 **52**, Tier 2 **440**; 18 + 52 + 440 = 510. The five
-audit-flagged keys (4 DEGENERATE + 1 DERIVABLE) are listed separately in §10
-because they are not in the 510 KEEP.
+Counts: Tier 0 **23 env keys** (plus the non-env `preset` and `rpc.provider`
+meta keys and the structured `[venues.<id>]` tables), Tier 1 **49**, Tier 2
+**438**; 23 + 49 + 438 = 510. The five audit-flagged keys (4 DEGENERATE + 1
+DERIVABLE) are listed separately in §10 because they are not in the 510 KEEP.
 
-### 5.1 Tier 0 keys (18)
+### 5.1 Tier 0 keys (23)
 
 `MAX_ENTRY_SIZE_PCT`, `MAX_OPEN_POSITIONS`, `MAX_PER_POOL_ALLOCATION_PCT`,
 `MAX_DAILY_DRAWDOWN_PCT`, `STOP_LOSS_PCT`, `MIN_POOL_TVL_USD`,
+`CAPITAL_POLICY_ENABLED`, `CAPITAL_PER_POSITION_PCT`, `CAPITAL_DEPLOYED_PCT`,
+`REBALANCE_DIRECTION`, `POSITION_RISK_POLL_MS`,
 `PAPER_TRADING`, `MIN_ENTRY_SIZE_USD`, `MARKET_SCAN_ENABLED`,
 `MARKET_SCAN_RUNNER_ENABLED`, `LAUNCH_EXECUTION_ENABLED`,
 `LAUNCH_SCAN_ENABLED`, `HOT_WINDOW_ENABLED`, `FALLEN_ANGEL_ENABLED`,
 `POOL_PNL_KILL_SWITCH_ENABLED`, `MAX_CONSECUTIVE_EXECUTION_FAILURES`,
 `DEXSCREENER_ENABLED`, `GECKO_TERMINAL_ENABLED`.
 
-### 5.2 Tier 1 keys governed by the formulas (52)
+### 5.2 Tier 1 keys governed by the formulas (49)
 
-- **Sizing (12)**: `MAX_ENTRY_SIZE_USD`, `MIN_ENTRY_SIZE_PCT`,
-  `ENTRY_SIZE_FLOOR_USD`, `CAPITAL_POLICY_ENABLED`,
-  `CAPITAL_PER_POSITION_PCT`, `CAPITAL_DEPLOYED_PCT`,
-  `CAPITAL_OVERHEAD_MULTIPLE`, `CAPITAL_PREP_SLIPPAGE_PCT`,
-  `ENTRY_SIZE_WALLET_FRACTION`, `ENTRY_SIZE_TVL_FRACTION`,
-  `ENTRY_SIZING_MODE`, `CAPITAL_TIER`.
+- **Sizing (9)**: `MAX_ENTRY_SIZE_USD`, `MIN_ENTRY_SIZE_PCT`,
+  `ENTRY_SIZE_FLOOR_USD`, `CAPITAL_OVERHEAD_MULTIPLE`,
+  `CAPITAL_PREP_SLIPPAGE_PCT`, `ENTRY_SIZE_WALLET_FRACTION`,
+  `ENTRY_SIZE_TVL_FRACTION`, `ENTRY_SIZING_MODE`, `CAPITAL_TIER`.
 - **Timing, maturity and cooldowns (18)**: `MIN_YIELD_EXIT_AGE_MS`,
   `MIN_REBALANCE_INTERVAL_MS`, `REBALANCE_GRACE_FLOOR_MS`, `OOR_COOLDOWN_MS`,
   `REPEAT_OOR_COOLDOWN_MS`, `FEE_DENSITY_COOLDOWNS`,
@@ -497,7 +529,7 @@ because they are not in the 510 KEEP.
 Each of these remains overridable from `config.toml` or env; a value that is
 not explicitly set is computed by the matching T1 rule.
 
-### 5.3 Tier 2 keys (440)
+### 5.3 Tier 2 keys (438)
 
 Grouped by subsystem in the Appendix.
 
@@ -533,6 +565,10 @@ prism.toml  >  process env  >  .env  >  config.toml  >  DB sidecar  >  Tier 1 de
   systemd-level overrides when no `prism.toml` exists. Only the keys
   `prism.toml` actually maps are promoted; every other key keeps the
   existing precedence `env > .env > config.toml > DB > default`.
+- **Venue tables are env-first**: `[venues.raydium]`, `[venues.orca]`, and
+  `[venues.dlmm_pro]` map to the canonical `*_PAPER_*` / `RAYDIUM_RADAR_*`
+  keys with precedence `process env / .env > prism.toml > default`, so
+  existing flat env pins keep winning over the structured tables.
 - **Secrets never appear in `prism.toml`** — the existing env-only rule
   (`isEnvOnlyConfigKey`) and secret-value refusal are reused unchanged. So
   `prism.toml` wins on **policy** keys, `env`/`.env` remains the only place
@@ -743,6 +779,11 @@ max_pool_exposure_pct = 0.25
 max_daily_drawdown_pct = 5
 stop_loss_pct = 0.15
 min_pool_tvl_usd = 100000
+capital_policy_enabled = true
+capital_per_position_pct = 0.025
+capital_deployed_pct = 0.25
+rebalance_direction = "up"
+position_risk_poll_ms = 30000
 
 [trading]
 paper = true
@@ -781,6 +822,11 @@ max_pool_exposure_pct = 0.25
 max_daily_drawdown_pct = 8
 stop_loss_pct = 0.15
 min_pool_tvl_usd = 50000
+capital_policy_enabled = true
+capital_per_position_pct = 0.05
+capital_deployed_pct = 0.25
+rebalance_direction = "up"
+position_risk_poll_ms = 30000
 
 [trading]
 paper = true
@@ -822,6 +868,11 @@ max_pool_exposure_pct = 0.2
 max_daily_drawdown_pct = 5
 stop_loss_pct = 0.15
 min_pool_tvl_usd = 50000
+capital_policy_enabled = true
+capital_per_position_pct = 0.01
+capital_deployed_pct = 0.2
+rebalance_direction = "up"
+position_risk_poll_ms = 30000
 
 [trading]
 paper = true
@@ -1167,6 +1218,16 @@ cycle windows with derived cycles/provenance) supersedes the raw-bin
 `VOLATILITY_EXIT_STDDEV` default and the cadence-coupled `*_CYCLES` default
 semantics while keeping every explicit legacy override intact.
 
+**Phase 3 venue consolidation + preset promotion (landed separately):** the
+42 duplicated venue paper-book keys are parsed through one shared registry
+(`engine/config/sections/venue-paper-shared.ts`) and can be set through
+structured `[venues.raydium]`, `[venues.orca]`, `[venues.dlmm_pro]` tables
+with env-first precedence; the three built-in presets promote
+`capital_policy_enabled = true`, `capital_per_position_pct` /
+`capital_deployed_pct` matched to the risk envelope, `rebalance_direction =
+"up"`, and `position_risk_poll_ms = 30000` (raw env defaults unchanged), and
+the default `STABLECOIN_MINTS` allowlist adds Circle `EURC`.
+
 ## 12. Out of scope / open decisions
 
 - No loader, gate, or marketplace code in this PR.
@@ -1322,7 +1383,7 @@ Tier 1 lists in §5). Grouping is for navigation only.
 `FALLING_KNIFE_COOLDOWN_MS`, `FALLING_KNIFE_HYSTERESIS_PCT`,
 `NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED`, `NORMAL_LANE_FALLING_KNIFE_DROP_PCT`,
 `NORMAL_LANE_ROTATION_APR_MULT`, `NORMAL_LANE_ROTATION_ENABLED`, `REBALANCE_CRYSTALLIZATION_FACTOR`,
-`REBALANCE_DIRECTION`, `REBALANCE_GAS_COST_SOL`, `REDISTRIBUTION_FLIP_BUFFER_BINS`,
+`REBALANCE_GAS_COST_SOL`, `REDISTRIBUTION_FLIP_BUFFER_BINS`,
 `REDISTRIBUTION_TRIGGER_BINS`, `RUNNER_APR_OUTLIER_ENABLED`, `RUNNER_APR_OUTLIER_PERCENTILE`,
 `RUNNER_CHASE_UP_ENABLED`, `RUNNER_CHASE_UP_EVERY_BINS`, `RUNNER_NET_FLOOR_PCT`, `RUNNER_PRESET_ENABLED`,
 `RUNNER_RELIST_ABOVE_ENABLED`, `RUNNER_SELL_LADDER_ENABLED`, `RUNNER_SELL_LADDER_GAP_BINS`,

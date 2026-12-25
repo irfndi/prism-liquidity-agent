@@ -15,6 +15,7 @@ import {
 import { RPC_PACING_TIMEOUT_HEADROOM_MS, resolveRpcMinIntervalMs } from "../../rpc-budget.js";
 import { recordConfigWarning } from "../warnings.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
+import { EURC_MINT } from "../../depeg-liquidity-detector.js";
 
 export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) {
   const {
@@ -427,13 +428,18 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const watchlistPoolsRaw = yield* Config.String("WATCHLIST_POOLS").pipe(
       Effect.orElseSucceed(() => ""),
     );
-    // Default = the verified stablecoin mints (USDC, USDT, PYUSD). An explicit
-    // empty value (STABLECOIN_MINTS=) is present, not absent, so it disables the
-    // allowlist (empty set). Entries are pubkey-validated below, fail-closed.
+    // Default = the verified stablecoin mints (USDC, USDT, PYUSD, EURC). An
+    // explicit empty value (STABLECOIN_MINTS=) is present, not absent, so it
+    // disables the allowlist (empty set). Entries are pubkey-validated below,
+    // fail-closed.
     const stablecoinMintsRaw = yield* Config.String("STABLECOIN_MINTS").pipe(
-      Effect.orElseSucceed(
-        () =>
-          "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v,Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB,2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+      Effect.orElseSucceed(() =>
+        [
+          "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+          "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+          EURC_MINT,
+        ].join(","),
       ),
     );
     const depegAbsoluteUsd = yield* validatedNumber("DEPEG_ABSOLUTE_USD", 0.001, 0.02);

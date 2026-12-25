@@ -18,10 +18,12 @@ import {
   type Tier0Preset,
 } from "./presets.js";
 import { configValueContainsSecret } from "../config-toml.js";
+import { VENUE_CONFIG_FIELDS, type VenueConfigFieldSpec } from "./sections/venue-paper-shared.js";
 
 export const PRISM_TOML_SCHEMA_VERSION = 1;
 const RPC_PROVIDER_VALUES = ["keyless", "helius", "custom"] as const;
 type RpcProvider = (typeof RPC_PROVIDER_VALUES)[number];
+const REBALANCE_DIRECTION_VALUES = ["both", "up", "down"] as const;
 
 type Tier0ValueKind = "number" | "boolean" | "enum";
 
@@ -77,6 +79,42 @@ export const TIER0_FIELDS: ReadonlyArray<Tier0FieldDef> = [
     section: "risk",
     name: "min_pool_tvl_usd",
     envKeys: ["MIN_POOL_TVL_USD"],
+    kind: "number",
+  },
+  {
+    tomlKey: "risk.capital_policy_enabled",
+    section: "risk",
+    name: "capital_policy_enabled",
+    envKeys: ["CAPITAL_POLICY_ENABLED"],
+    kind: "boolean",
+  },
+  {
+    tomlKey: "risk.capital_per_position_pct",
+    section: "risk",
+    name: "capital_per_position_pct",
+    envKeys: ["CAPITAL_PER_POSITION_PCT"],
+    kind: "number",
+  },
+  {
+    tomlKey: "risk.capital_deployed_pct",
+    section: "risk",
+    name: "capital_deployed_pct",
+    envKeys: ["CAPITAL_DEPLOYED_PCT"],
+    kind: "number",
+  },
+  {
+    tomlKey: "risk.rebalance_direction",
+    section: "risk",
+    name: "rebalance_direction",
+    envKeys: ["REBALANCE_DIRECTION"],
+    kind: "enum",
+    enumValues: REBALANCE_DIRECTION_VALUES,
+  },
+  {
+    tomlKey: "risk.position_risk_poll_ms",
+    section: "risk",
+    name: "position_risk_poll_ms",
+    envKeys: ["POSITION_RISK_POLL_MS"],
     kind: "number",
   },
   {
@@ -195,6 +233,22 @@ const TIER0_TOML_KEY_TO_FIELD: ReadonlyMap<string, Tier0FieldDef> = new Map(
   TIER0_FIELDS.map((field) => [field.tomlKey, field]),
 );
 
+const VENUE_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set(
+  VENUE_CONFIG_FIELDS.map((field) => field.envKey),
+);
+const VENUE_FIELDS_BY_TOML_KEY: ReadonlyMap<string, VenueConfigFieldSpec> = new Map(
+  VENUE_CONFIG_FIELDS.map((field) => [field.tomlKey, field]),
+);
+const VENUE_TOML_KEY_BY_ENV_KEY: ReadonlyMap<string, string> = new Map(
+  VENUE_CONFIG_FIELDS.map((field) => [field.envKey, field.tomlKey]),
+);
+const VENUE_IDS: ReadonlyArray<string> = ["raydium", "orca", "dlmm_pro"];
+
+/** True when `key` is a canonical venue knob mapped by `prism.toml` `[venues.*]`. */
+export function isVenueConfigEnvKey(key: string): boolean {
+  return VENUE_CONFIG_ENV_KEYS.has(key);
+}
+
 /**
  * The code-default value of each Tier 0 ENV key in the pre-v3 loader (used by
  * `prism config migrate` to preserve behaviour when it materializes explicit
@@ -207,6 +261,11 @@ export const TIER0_V2_CODE_DEFAULTS: ReadonlyMap<string, string> = new Map([
   ["MAX_DAILY_DRAWDOWN_PCT", "5"],
   ["STOP_LOSS_PCT", "0.15"],
   ["MIN_POOL_TVL_USD", "50000"],
+  ["CAPITAL_POLICY_ENABLED", "false"],
+  ["CAPITAL_PER_POSITION_PCT", "0"],
+  ["CAPITAL_DEPLOYED_PCT", "0"],
+  ["REBALANCE_DIRECTION", "both"],
+  ["POSITION_RISK_POLL_MS", "30000"],
   ["PAPER_TRADING", "true"],
   ["MIN_ENTRY_SIZE_USD", "0"],
   ["MARKET_SCAN_ENABLED", "false"],
@@ -223,13 +282,16 @@ export const TIER0_V2_CODE_DEFAULTS: ReadonlyMap<string, string> = new Map([
 ]);
 
 export function tier0TomlKeyForEnvKey(envKey: string): string | undefined {
-  return TIER0_ENV_TO_TOML_KEY[envKey];
+  return TIER0_ENV_TO_TOML_KEY[envKey] ?? VENUE_TOML_KEY_BY_ENV_KEY.get(envKey);
 }
 
 export function resolveTier0EnvKey(aliasOrEnvKey: string): string | undefined {
-  if (TIER0_ENV_KEYS.includes(aliasOrEnvKey)) return aliasOrEnvKey;
+  if (TIER0_ENV_KEYS.includes(aliasOrEnvKey) || VENUE_CONFIG_ENV_KEYS.has(aliasOrEnvKey)) {
+    return aliasOrEnvKey;
+  }
   const field = TIER0_TOML_KEY_TO_FIELD.get(aliasOrEnvKey);
-  return field?.envKeys[0];
+  if (field !== undefined) return field.envKeys[0];
+  return VENUE_FIELDS_BY_TOML_KEY.get(aliasOrEnvKey)?.envKey;
 }
 
 type PlainMapping = { readonly [key: string]: JsonValue };
@@ -341,7 +403,7 @@ function unknownKeyReason(tomlKey: string, name: string, section?: string): stri
   const candidates =
     section !== undefined
       ? TIER0_FIELDS.filter((field) => field.section === section).map((field) => field.tomlKey)
-      : [...TIER0_SECTION_ORDER, "schema_version", "preset"];
+      : [...TIER0_SECTION_ORDER, "venues", "schema_version", "preset"];
   const suggestion = nearestTier0TomlKey(candidates, tomlKey);
   return suggestion === undefined
     ? "unknown key (not part of the Tier 0 schema)"
@@ -365,14 +427,23 @@ function validateFieldValue(
     if (configValueContainsSecret(value)) {
       return failure(field.tomlKey, "secret-shaped values are forbidden in prism.toml");
     }
-    const provider = RPC_PROVIDER_VALUES.find((candidate) => candidate === value);
-    if (provider === undefined || !(field.enumValues ?? []).includes(value)) {
+    if (!(field.enumValues ?? []).includes(value)) {
       return failure(
         field.tomlKey,
         `invalid value "${value}" (expected one of ${field.enumValues?.join("|") ?? ""})`,
       );
     }
-    return { ok: true, envValue: null, provider };
+    if (field.envKeys.length === 0) {
+      const provider = RPC_PROVIDER_VALUES.find((candidate) => candidate === value);
+      if (provider === undefined) {
+        return failure(
+          field.tomlKey,
+          `invalid value "${value}" (expected one of ${field.enumValues?.join("|") ?? ""})`,
+        );
+      }
+      return { ok: true, envValue: null, provider };
+    }
+    return { ok: true, envValue: value };
   }
   if (field.kind === "boolean") {
     if (!isBooleanValue(value)) return failure(field.tomlKey, "expected a boolean (true/false)");
@@ -390,6 +461,98 @@ function validateFieldValue(
     if (violation !== null) return failure(field.tomlKey, violation);
   }
   return { ok: true, envValue: String(value) };
+}
+
+// oxlint-disable-next-line complexity -- one branch per venue scalar kind (boolean/number/pubkey-list).
+function validateVenueFieldValue(
+  field: VenueConfigFieldSpec,
+  value: JsonValue,
+): { readonly ok: true; readonly envValue: string } | Tier0ParseFailure {
+  if (field.kind === "boolean") {
+    if (!isBooleanValue(value)) return failure(field.tomlKey, "expected a boolean (true/false)");
+    return { ok: true, envValue: formatBooleanEnv(value) };
+  }
+  if (field.kind === "number") {
+    if (!isNumberValue(value) || !Number.isFinite(value)) {
+      return failure(field.tomlKey, "expected a finite number");
+    }
+    if (field.integer === true && !Number.isInteger(value)) {
+      return failure(field.tomlKey, "must be an integer");
+    }
+    if (field.min !== undefined && value < field.min) {
+      return failure(field.tomlKey, `must be >= ${field.min}`);
+    }
+    if (field.max !== undefined && value > field.max) {
+      return failure(field.tomlKey, `must be <= ${field.max}`);
+    }
+    return { ok: true, envValue: String(value) };
+  }
+  if (isStringValue(value)) {
+    if (configValueContainsSecret(value)) {
+      return failure(field.tomlKey, "secret-shaped values are forbidden in prism.toml");
+    }
+    return { ok: true, envValue: value };
+  }
+  if (!Array.isArray(value)) {
+    return failure(field.tomlKey, "expected a list of strings or a comma-separated string");
+  }
+  const entries: string[] = [];
+  for (const item of value) {
+    if (!isStringValue(item)) return failure(field.tomlKey, "expected a list of strings");
+    if (configValueContainsSecret(item)) {
+      return failure(field.tomlKey, "secret-shaped values are forbidden in prism.toml");
+    }
+    const trimmed = item.trim();
+    if (trimmed !== "") entries.push(trimmed);
+  }
+  return { ok: true, envValue: entries.join(",") };
+}
+
+function unknownVenueLeafReason(venue: string, leaf: string): string {
+  const forbidden = isForbiddenKeyName(leaf);
+  if (forbidden !== null) return forbidden;
+  const tomlKey = `venues.${venue}.${leaf}`;
+  const candidates = VENUE_CONFIG_FIELDS.filter((field) => field.venue === venue).map(
+    (field) => field.tomlKey,
+  );
+  const suggestion = nearestTier0TomlKey(candidates, tomlKey);
+  return suggestion === undefined
+    ? "unknown key (not part of the venue config schema)"
+    : `unknown key (did you mean ${suggestion}?)`;
+}
+
+function parseVenueTables(
+  venues: PlainMapping,
+  explicit: Map<string, string>,
+): { readonly ok: true } | Tier0ParseFailure {
+  for (const [venueName, venueValue] of Object.entries(venues)) {
+    if (!VENUE_IDS.includes(venueName)) {
+      const suggestion = nearestTier0TomlKey(VENUE_IDS, venueName);
+      return failure(
+        `venues.${venueName}`,
+        suggestion === undefined
+          ? `unknown venue (expected ${VENUE_IDS.join("|")})`
+          : `unknown venue (did you mean ${suggestion}?)`,
+      );
+    }
+    if (!isPlainMapping(venueValue)) {
+      return failure(`venues.${venueName}`, "expected a table");
+    }
+    for (const [leafName, leafValue] of Object.entries(venueValue)) {
+      const tomlKey = `venues.${venueName}.${leafName}`;
+      const field = VENUE_FIELDS_BY_TOML_KEY.get(tomlKey);
+      if (field === undefined) {
+        return failure(tomlKey, unknownVenueLeafReason(venueName, leafName));
+      }
+      if (isStringValue(leafValue) && configValueContainsSecret(leafValue)) {
+        return failure(tomlKey, "secret-shaped values are forbidden in prism.toml");
+      }
+      const validated = validateVenueFieldValue(field, leafValue);
+      if (!validated.ok) return validated;
+      explicit.set(field.envKey, validated.envValue);
+    }
+  }
+  return { ok: true };
 }
 
 // oxlint-disable-next-line complexity -- preset extraction validates each field kind against trusted snippets.
@@ -411,6 +574,30 @@ function parsePresetBundle(preset: Tier0Preset): ReadonlyMap<string, string> {
         throw new Error(`preset ${preset} missing ${field.tomlKey}`);
       }
       for (const envKey of field.envKeys) env.set(envKey, String(value));
+    } else {
+      if (!isStringValue(value) || !(field.enumValues ?? []).includes(value)) {
+        throw new Error(`preset ${preset} invalid ${field.tomlKey}`);
+      }
+      for (const envKey of field.envKeys) env.set(envKey, value);
+    }
+  }
+  const venues = parsed.venues;
+  if (isPlainMapping(venues)) {
+    for (const [venueName, venueValue] of Object.entries(venues)) {
+      if (!isPlainMapping(venueValue)) {
+        throw new Error(`preset ${preset} venues.${venueName} must be a table`);
+      }
+      for (const [leafName, leafValue] of Object.entries(venueValue)) {
+        const field = VENUE_FIELDS_BY_TOML_KEY.get(`venues.${venueName}.${leafName}`);
+        if (field === undefined) {
+          throw new Error(`preset ${preset} unknown key venues.${venueName}.${leafName}`);
+        }
+        const validated = validateVenueFieldValue(field, leafValue);
+        if (!validated.ok) {
+          throw new Error(`preset ${preset} invalid ${field.tomlKey}: ${validated.reason}`);
+        }
+        env.set(field.envKey, validated.envValue);
+      }
     }
   }
   return env;
@@ -466,6 +653,12 @@ function parseTier0Document(
       presetName = value;
       continue;
     }
+    if (key === "venues") {
+      if (!isPlainMapping(value)) return failure("venues", "expected a table");
+      const venuesParsed = parseVenueTables(value, explicit);
+      if (!venuesParsed.ok) return venuesParsed;
+      continue;
+    }
     if (!TIER0_SECTION_ORDER.includes(key)) {
       return failure(key, unknownKeyReason(key, key));
     }
@@ -483,7 +676,7 @@ function parseTier0Document(
       }
       const validated = validateFieldValue(field, leafValue);
       if (!validated.ok) return validated;
-      if (field.kind === "enum") {
+      if (field.kind === "enum" && field.envKeys.length === 0) {
         if (validated.provider !== undefined) explicitProvider = validated.provider;
         continue;
       }
@@ -519,6 +712,7 @@ function parseTier0Document(
   for (const field of TIER0_FIELDS) {
     for (const envKey of field.envKeys) tomlKeys.set(envKey, field.tomlKey);
   }
+  for (const field of VENUE_CONFIG_FIELDS) tomlKeys.set(field.envKey, field.tomlKey);
 
   return {
     ok: true,
@@ -557,7 +751,12 @@ export function tier0FieldScalar(
   | { readonly kind: "boolean"; readonly value: boolean }
   | { readonly kind: "string"; readonly value: string }
   | null {
-  if (field.kind === "enum") return { kind: "string", value: provider };
+  if (field.kind === "enum") {
+    if (field.envKeys.length === 0) return { kind: "string", value: provider };
+    const raw = values.get(field.envKeys[0] ?? "")?.trim();
+    if (raw === undefined || !(field.enumValues ?? []).includes(raw)) return null;
+    return { kind: "string", value: raw };
+  }
   const raw = values.get(field.envKeys[0] ?? "");
   if (raw === undefined) return null;
   if (field.kind === "boolean") {
@@ -583,6 +782,51 @@ export function tier0FieldScalar(
   const number = Number(raw.trim());
   if (!Number.isFinite(number)) return null;
   return { kind: "number", value: number };
+}
+
+/** Typed TOML scalar for one venue field from the effective ENV-key map. */
+// oxlint-disable-next-line complexity -- one branch per venue scalar kind (boolean/number/pubkey-list).
+export function venueConfigFieldScalar(
+  field: VenueConfigFieldSpec,
+  values: ReadonlyMap<string, string>,
+):
+  | { readonly kind: "number"; readonly value: number }
+  | { readonly kind: "boolean"; readonly value: boolean }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "array"; readonly value: ReadonlyArray<string> }
+  | null {
+  const raw = values.get(field.envKey);
+  if (raw === undefined) return null;
+  if (field.kind === "boolean") {
+    const normalized = raw.trim().toLowerCase();
+    if (
+      normalized === "true" ||
+      normalized === "yes" ||
+      normalized === "on" ||
+      normalized === "1"
+    ) {
+      return { kind: "boolean", value: true };
+    }
+    if (
+      normalized === "false" ||
+      normalized === "no" ||
+      normalized === "off" ||
+      normalized === "0"
+    ) {
+      return { kind: "boolean", value: false };
+    }
+    return null;
+  }
+  if (field.kind === "number") {
+    const number = Number(raw.trim());
+    if (!Number.isFinite(number)) return null;
+    return { kind: "number", value: number };
+  }
+  const entries = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return { kind: "array", value: entries };
 }
 
 export type { RpcProvider, Tier0Preset };

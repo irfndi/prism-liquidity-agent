@@ -12,14 +12,17 @@
 // before emission, so open table bindings are the serialization step itself.
 // oxlint-disable anti-slop/no-known-value-widening, anti-slop/no-unknown-parameters, typescript/no-base-to-string -- parsed TOML document serializer boundary (see above).
 import { join } from "node:path";
-import { readConfigFile } from "../config-toml.js";
+import { parseDotEnvText, readConfigFile } from "../config-toml.js";
 import { getPrismConfigDir } from "../paths.js";
+import { VENUE_CONFIG_FIELDS } from "./sections/venue-paper-shared.js";
 import {
   PRISM_TOML_SCHEMA_VERSION,
   TIER0_FIELDS,
   TIER0_SECTION_ORDER,
+  isVenueConfigEnvKey,
   parseTier0TomlText,
   tier0FieldScalar,
+  venueConfigFieldScalar,
   type RpcProvider,
   type Tier0FieldDef,
   type Tier0Preset,
@@ -51,6 +54,43 @@ export interface PrismTomlLayer {
 }
 
 const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Config dir that produced a parsed values map, so `applyPrismTomlLayer` can
+ * honor flat-env precedence for `[venues.*]` keys against the sibling `.env`
+ * even when the caller only forwards the values map.
+ */
+const VALUES_CONFIG_DIR: WeakMap<ReadonlyMap<string, string>, string> = new WeakMap();
+
+function hasNonEmptyEnvValue(value: string | undefined): value is string {
+  return value !== undefined && value !== "";
+}
+
+function dotEnvValuesForConfigDir(configDir: string): ReadonlyMap<string, string> {
+  const read = readConfigFile(join(configDir, ".env"));
+  if (read.kind !== "text") return EMPTY_MAP;
+  return parseDotEnvText(read.text);
+}
+
+function filterVenueExplicit(
+  explicit: ReadonlyMap<string, string>,
+  env: Readonly<Record<string, string | undefined>>,
+  dotEnv: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  let changed = false;
+  const filtered = new Map<string, string>();
+  for (const [key, value] of explicit) {
+    if (
+      isVenueConfigEnvKey(key) &&
+      (hasNonEmptyEnvValue(env[key]) || hasNonEmptyEnvValue(dotEnv.get(key)))
+    ) {
+      changed = true;
+      continue;
+    }
+    filtered.set(key, value);
+  }
+  return changed ? filtered : explicit;
+}
 
 function absentLayer(): PrismTomlLayer {
   return {
@@ -124,22 +164,37 @@ export function loadPrismTomlLayer(
     return rejectedLayer(`prism.toml unreadable: ${read.message}`);
   }
   const layer = parsePrismTomlText(read.text);
+  VALUES_CONFIG_DIR.set(layer.values, configDir);
   if (layer.parseError !== null || layer.provider === null) return layer;
+  const dotEnv = dotEnvValuesForConfigDir(configDir);
+  const explicit = filterVenueExplicit(layer.explicit, env, dotEnv);
+  const filteredLayer = explicit === layer.explicit ? layer : { ...layer, explicit };
   const warnings = prismProviderWarnings(layer.provider, env);
-  return warnings.length === 0 ? layer : { ...layer, warnings };
+  return warnings.length === 0 ? filteredLayer : { ...filteredLayer, warnings };
 }
 
 /**
- * Inject mapped Tier 0 values with OVERWRITE. Startup calls this before the
- * `.env` loader so the effective precedence becomes
- * `prism.toml > process env > .env > config.toml > DB > default`.
+ * Inject mapped values into the environment. Tier 0 keys OVERWRITE process env
+ * (`prism.toml > process env > .env > config.toml > DB > default`), while
+ * structured `[venues.*]` keys are env-first (`process env / .env > prism.toml
+ * > default`) so existing flat `RAYDIUM_PAPER_*` / `ORCA_PAPER_*` /
+ * `DLMM_PRO_PAPER_*` pins keep winning over the structured table.
  */
 export function applyPrismTomlLayer(
   values: ReadonlyMap<string, string>,
   env: Record<string, string | undefined> = process.env,
+  configDir: string = VALUES_CONFIG_DIR.get(values) ?? getPrismConfigDir(),
 ): string[] {
+  const hasVenueKeys = [...values.keys()].some((key) => isVenueConfigEnvKey(key));
+  const dotEnv = hasVenueKeys ? dotEnvValuesForConfigDir(configDir) : EMPTY_MAP;
   const applied: string[] = [];
   for (const [key, value] of values) {
+    if (
+      isVenueConfigEnvKey(key) &&
+      (hasNonEmptyEnvValue(env[key]) || hasNonEmptyEnvValue(dotEnv.get(key)))
+    ) {
+      continue;
+    }
     env[key] = value;
     applied.push(key);
   }
@@ -164,6 +219,7 @@ type TomlScalar = string | number | boolean;
 type TomlValue = TomlScalar | ReadonlyArray<TomlValue> | TomlTable;
 type TomlTable = { [key: string]: TomlValue };
 
+// oxlint-disable-next-line complexity -- one branch per Tier 0 section plus nested venue tables.
 function buildKnownTier0Table(input: Tier0DocumentInput): TomlTable {
   const root: TomlTable = {
     schema_version: PRISM_TOML_SCHEMA_VERSION,
@@ -178,6 +234,18 @@ function buildKnownTier0Table(input: Tier0DocumentInput): TomlTable {
     }
     if (Object.keys(table).length > 0) root[section] = table;
   }
+  const venuesTable: TomlTable = {};
+  for (const field of VENUE_CONFIG_FIELDS) {
+    const scalar = venueConfigFieldScalar(field, input.values);
+    if (scalar === null) continue;
+    const [, venueName, leafName] = field.tomlKey.split(".");
+    if (venueName === undefined || leafName === undefined) continue;
+    const existing = venuesTable[venueName];
+    const venueTable: TomlTable = isPlainMapping(existing) ? { ...existing } : {};
+    venueTable[leafName] = scalar.kind === "array" ? [...scalar.value] : scalar.value;
+    venuesTable[venueName] = venueTable;
+  }
+  if (Object.keys(venuesTable).length > 0) root.venues = venuesTable;
   return root;
 }
 
@@ -199,34 +267,30 @@ function isTomlValue(value: unknown): value is TomlValue {
   return false;
 }
 
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- parsed TOML boundary: Bun.TOML output is validated by isPlainMapping/isTomlValue before merge.
-function mergeUnknownIntoKnown(known: TomlTable, existing: unknown): TomlTable {
-  if (!isPlainMapping(existing)) return known;
+function mergeUnknownTable(known: TomlTable, existing: TomlTable): TomlTable {
   const merged: TomlTable = { ...known };
-  const unknownTop: string[] = [];
+  const unknownKeys: string[] = [];
   for (const [key, value] of Object.entries(existing)) {
     const knownValue = merged[key];
     if (knownValue === undefined) {
-      unknownTop.push(key);
+      unknownKeys.push(key);
       continue;
     }
     if (isPlainMapping(knownValue) && isPlainMapping(value)) {
-      const mergedSection: TomlTable = { ...knownValue };
-      const unknownLeaves = Object.keys(value)
-        .filter((leaf) => !(leaf in knownValue))
-        .sort();
-      for (const leaf of unknownLeaves) {
-        const candidate = value[leaf];
-        if (isTomlValue(candidate)) mergedSection[leaf] = candidate;
-      }
-      merged[key] = mergedSection;
+      merged[key] = mergeUnknownTable(knownValue, value);
     }
   }
-  for (const key of unknownTop.sort()) {
+  for (const key of unknownKeys.sort()) {
     const candidate = existing[key];
     if (isTomlValue(candidate)) merged[key] = candidate;
   }
   return merged;
+}
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- parsed TOML boundary: Bun.TOML output is validated by isPlainMapping/isTomlValue before merge.
+function mergeUnknownIntoKnown(known: TomlTable, existing: unknown): TomlTable {
+  if (!isPlainMapping(existing)) return known;
+  return mergeUnknownTable(known, existing);
 }
 
 function formatKey(key: string): string {
