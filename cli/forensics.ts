@@ -28,6 +28,7 @@ import {
   readSyntheticSettlementSummary,
   type SyntheticSettlementSummary,
 } from "../engine/synthetic-settlements.js";
+import { readPaperDriftReport, renderPaperDriftReport } from "../engine/paper-drift.js";
 import { requireBloodFrame } from "./blood-binary.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -377,6 +378,9 @@ interface ForensicsCommandOptions {
   readonly reconcile?: boolean;
   readonly out?: string;
   readonly wallet?: string;
+  readonly paperDrift?: boolean;
+  readonly paperDb?: string;
+  readonly liveDb?: string;
 }
 
 export function resolveReconcileWallet(explicit: string | undefined): string {
@@ -529,6 +533,31 @@ async function runReconcileCommand(
   return runForensicsReconcile(options, { walletAddress: resolveReconcileWallet(opts.wallet) });
 }
 
+async function runPaperDriftCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  parsedWindow: number,
+  top: number,
+): Promise<void> {
+  if (opts.reconcile === true) {
+    throw new Error("--paper-drift cannot be combined with --reconcile");
+  }
+  if (opts.paperDb === undefined || opts.paperDb.length === 0) {
+    throw new Error("--paper-db <path> is required with --paper-drift");
+  }
+  const liveDbPath = opts.liveDb !== undefined && opts.liveDb.length > 0 ? opts.liveDb : dbPath;
+  const report = readPaperDriftReport({
+    paperDbPath: opts.paperDb,
+    liveDbPath,
+    all: opts.all === true,
+    windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
+    top,
+  });
+  console.log(
+    opts.json === true ? JSON.stringify(report, null, 2) : renderPaperDriftReport(report),
+  );
+}
+
 export const forensicsCommand = new Command("forensics")
   .description("Per-rule and per-pool PnL attribution from the local ledger (read-only)")
   .option("-d, --db <path>", "SQLite database path")
@@ -539,12 +568,22 @@ export const forensicsCommand = new Command("forensics")
   .option("--reconcile", "Compare closed-position PnL with chain transaction evidence")
   .option("--out <path>", "Also write the reconciliation artifact to a file")
   .option("--wallet <pubkey>", "Wallet to reconcile (defaults to the configured wallet)")
+  .option(
+    "--paper-drift",
+    "Compare a paper/shadow profile DB against a live profile DB (realism drift)",
+  )
+  .option("--paper-db <path>", "Paper/shadow SQLite database path (required with --paper-drift)")
+  .option("--live-db <path>", "Live SQLite database path (defaults to --db with --paper-drift)")
   .action(async (opts: ForensicsCommandOptions) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
     const parsedWindow = Number(opts.window);
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
+      if (opts.paperDrift === true) {
+        await runPaperDriftCommand(opts, dbPath, parsedWindow, top);
+        return;
+      }
       if (opts.reconcile === true) {
         process.exitCode = await runReconcileCommand(opts, dbPath, parsedWindow);
         return;

@@ -37,6 +37,7 @@
     "small-book-economics": "bun scripts/small-book-economics.ts",
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
+    "test:chaos": "bun --bun vitest run bench/chaos-drills.test.ts",
     "test:tear": "tear test bench/ata-reclaim-batching.tear.ts bench/bidask-flip.tear.ts bench/blizz-wallet-filter.tear.ts bench/bounded-ttl-map.tear.ts bench/circuit-breaker-half-open.tear.ts bench/copy-signal-feed-v2.tear.ts bench/copy-signal-feed.tear.ts bench/dexscreener-cache.tear.ts bench/entry-dip-band-guard.tear.ts bench/hot-window-enter.tear.ts bench/oor-cooldown-rotation.tear.ts bench/paper-cash-ledger.tear.ts bench/pool-cooldown-merge.tear.ts bench/pool-loss-breaker.tear.ts bench/proposal-queue-races.tear.ts bench/public-data-client.tear.ts bench/public-provider-breaker.tear.ts bench/runner-apr-ring.tear.ts bench/safety-pause-lifecycle.tear.ts bench/settlement-impact-chunk.tear.ts bench/settlement-lifecycle.tear.ts bench/settlement-sweep-double-count.tear.ts bench/token-metadata-cache.tear.ts bench/tp-ladder.tear.ts --runs 200",
     "lint": "bun check --no-script && ./node_modules/.bin/oxlint engine ops cli scripts bench evals && ./node_modules/.bin/knip-bun --no-progress --check-suppressions",
     "typecheck:tsc": "tsc --noEmit",

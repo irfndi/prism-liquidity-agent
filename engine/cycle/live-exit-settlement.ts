@@ -13,6 +13,7 @@ import { exitReasonTag } from "../exit-reason.js";
 import { exitQuoteVsMark } from "../exit-quote-mark.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import { persist, persistExitRugBlocks, recordSignalOutcomeIfKnown } from "../execution-helpers.js";
+import { chaosDrillPoint } from "../chaos-drill.js";
 import {
   AgentDecision,
   ExecutionOperationRecord,
@@ -327,6 +328,10 @@ function confirmedExitOperation(
   return result.tokenXMint ? { ...confirmed, tokenMint: result.tokenXMint } : confirmed;
 }
 
+function chaosExitPendingPoint(exited: boolean): Effect.Effect<void> {
+  return exited ? Effect.sync(() => chaosDrillPoint("exit-pending")) : Effect.void;
+}
+
 /** Run the on-chain EXIT + confirm/fail bookkeeping for a live position row. */
 export function runLiveExitPosition(
   deps: LiveExecDeps,
@@ -378,6 +383,10 @@ export function runLiveExitPosition(
         .saveExecutionOperation(confirmedOperation)
         .pipe(Effect.catch(() => Effect.void));
     }
+    // Crash-recovery drill boundary: chain position is closed and the exit
+    // operation is confirmed, while the ledger row still carries the durable
+    // close_pending_verification_at marker. No-op unless the drill env is set.
+    yield* chaosExitPendingPoint(exited);
     if (!exited) {
       if (exitOperation) {
         yield* saveFailedExitOperation(
