@@ -1562,6 +1562,11 @@ export function createAdapterRuntimeContext(
     // scan then rebuilds each on demand (an eviction cascade that discards the
     // batch work). A pool beyond the bound is created on demand.
     const DLMM_BATCH_CHUNK_SIZE = DLMM_CLIENT_CACHE_MAX;
+    // Batch prefetch failures fall back to per-pool DLMM.create. A 128-pool
+    // chunk serialized that into 128 sequential multi-account reads; bounded
+    // fan-out overlaps the network waits while the RPC pacer still owns the
+    // dispatch rate.
+    const PREFETCH_FALLBACK_CONCURRENCY = 16;
 
     function seedDlmmCache(poolAddress: string, client: MeteoraDlmmClient): void {
       rememberDlmmClient(poolAddress, client);
@@ -1598,12 +1603,18 @@ export function createAdapterRuntimeContext(
             byAddress.set(client.pubkey?.toBase58() ?? chunk[i]!, client);
           }
         }
+        const missing: Array<{ readonly address: string; readonly pubkey: PublicKey }> = [];
         for (let i = 0; i < chunk.length; i += 1) {
           const address = chunk[i]!;
           const client = byAddress.get(address);
           if (client !== undefined) seedDlmmCache(address, client);
-          else yield* prefetchSingleDlmm(address, pubkeys[i]!);
+          else missing.push({ address, pubkey: pubkeys[i]! });
         }
+        yield* Effect.forEach(
+          missing,
+          ({ address, pubkey }) => prefetchSingleDlmm(address, pubkey),
+          { concurrency: PREFETCH_FALLBACK_CONCURRENCY },
+        );
       });
     }
 
@@ -1633,9 +1644,11 @@ export function createAdapterRuntimeContext(
         );
         if (!batch.ok) {
           if (batch.skipped) return;
-          for (let i = 0; i < chunk.length; i += 1) {
-            yield* prefetchSingleDlmm(chunk[i]!, pubkeys[i]!);
-          }
+          yield* Effect.forEach(
+            chunk,
+            (address, index) => prefetchSingleDlmm(address, pubkeys[index]!),
+            { concurrency: PREFETCH_FALLBACK_CONCURRENCY },
+          );
           return;
         }
         yield* distributePrefetchedDlmmClients(chunk, pubkeys, batch.clients);
