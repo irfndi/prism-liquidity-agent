@@ -471,9 +471,11 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
 
         function convertClaimedFees(
           poolAddress: string,
-          result: ClaimFeesResult,
           feeDestination: "accumulate-quote" | "accumulate-sol",
+          feeX: number,
+          feeY: number,
           bookedNetFeesUsd: number,
+          sourceClaimTxSignature: string | null,
         ): Effect.Effect<void, never> {
           function recordConversionFailure(failure: {
             readonly mint: string | null;
@@ -481,10 +483,15 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             readonly error: string;
             readonly signature?: string | null | undefined;
             readonly outcome?: "failed" | "unresolved" | undefined;
+            readonly bookedNetFeesUsd?: number | null | undefined;
           }): Effect.Effect<void, never> {
             const outcome = failure.outcome ?? "failed";
             const eventKind =
               outcome === "unresolved" ? "fee_conversion_unresolved" : "fee_conversion_failure";
+            const bookedUsd =
+              failure.bookedNetFeesUsd != null && Number.isFinite(failure.bookedNetFeesUsd)
+                ? failure.bookedNetFeesUsd
+                : null;
             return Effect.gen(function* () {
               logger.warn(
                 outcome === "unresolved"
@@ -497,6 +504,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                   mint: failure.mint,
                   amountAtomic: failure.amountAtomic,
                   signature: failure.signature ?? null,
+                  bookedNetFeesUsd: bookedUsd,
                   error: failure.error,
                 },
               );
@@ -521,6 +529,10 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                     kind: eventKind,
                     outcome,
                     destination: feeDestination,
+                    disposition: "idle_fee_tokens",
+                    pendingIdle: true,
+                    bookedNetFeesUsd: bookedUsd,
+                    sourceClaimTxSignature,
                     mint: failure.mint,
                     amountAtomic: failure.amountAtomic,
                     signature: failure.signature ?? null,
@@ -531,20 +543,33 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 .pipe(Effect.catch(() => Effect.void));
             });
           }
+          function failedLegBookedUsd(
+            leg: FeeConversionLegResult,
+            legCount: number,
+            fallbackBookedUsd: number,
+          ): number | null {
+            if (leg.inputUsd != null && Number.isFinite(leg.inputUsd)) return leg.inputUsd;
+            return legCount === 1 ? fallbackBookedUsd : null;
+          }
+          function failedLegError(leg: FeeConversionLegResult): string {
+            if (leg.error !== null) return leg.error;
+            return leg.status === "unresolved" ? "conversion unresolved" : "conversion failed";
+          }
           function recordFailedConversionLegs(
             legResults: ReadonlyArray<FeeConversionLegResult> | undefined,
+            fallbackBookedUsd: number,
           ): Effect.Effect<void, never> {
             return Effect.gen(function* () {
-              for (const leg of legResults ?? []) {
+              const legs = legResults ?? [];
+              for (const leg of legs) {
                 if (leg.status === "converted" || leg.status === "skipped") continue;
                 yield* recordConversionFailure({
                   mint: leg.mint,
                   amountAtomic: leg.amountAtomic,
-                  error:
-                    leg.error ??
-                    (leg.status === "unresolved" ? "conversion unresolved" : "conversion failed"),
+                  error: failedLegError(leg),
                   signature: leg.signature,
                   outcome: leg.status === "unresolved" ? "unresolved" : "failed",
+                  bookedNetFeesUsd: failedLegBookedUsd(leg, legs.length, fallbackBookedUsd),
                 });
               }
             });
@@ -557,6 +582,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               readonly txSignatures: ReadonlyArray<string>;
             },
             conversionShortfall: number,
+            bookedUsd: number,
           ): Effect.Effect<void, never> {
             return Effect.gen(function* () {
               const shortfallSol = debitSolFlow(
@@ -590,6 +616,13 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                   metadata: {
                     kind: "fee_accumulation",
                     destination: converted.destination,
+                    disposition:
+                      converted.destination === "accumulate-sol"
+                        ? "converted_sol"
+                        : "converted_quote",
+                    bookedNetFeesUsd: bookedUsd,
+                    outputUsd: converted.outputUsd,
+                    sourceClaimTxSignature,
                     // Null = at least one converted leg's receipt was
                     // unmeasured; the subtotal is NOT the conversion total.
                     outputAtomic: converted.outputAtomic?.toString() ?? null,
@@ -615,37 +648,47 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             });
           }
           return Effect.gen(function* () {
-            const liveConversion = rt.adapter.convertClaimedFees
-              ? rt.adapter
-                  .convertClaimedFees(poolAddress, feeDestination, result.netFeeX, result.netFeeY)
-                  .pipe(
-                    Effect.catch((err) =>
-                      Effect.gen(function* () {
-                        // Preserve per-leg evidence: a zero-output conversion
-                        // reports every attempted leg (mint, amount, error,
-                        // signature) instead of one mint-less aggregate.
-                        const legs = err instanceof AdapterError ? (err.legResults ?? []) : [];
-                        if (legs.length > 0) {
-                          yield* recordFailedConversionLegs(legs);
-                        } else {
-                          yield* recordConversionFailure({
-                            mint: null,
-                            amountAtomic: null,
-                            error: underlyingErrorMessage(err),
-                          });
-                        }
-                        return null;
-                      }),
-                    ),
-                  )
-              : Effect.succeed(null);
+            const convert = rt.adapter.convertClaimedFees;
+            const liveConversion = convert
+              ? convert(poolAddress, feeDestination, feeX, feeY).pipe(
+                  Effect.catch((err) =>
+                    Effect.gen(function* () {
+                      // Preserve per-leg evidence: a zero-output conversion
+                      // reports every attempted leg (mint, amount, error,
+                      // signature) instead of one mint-less aggregate.
+                      const legs = err instanceof AdapterError ? (err.legResults ?? []) : [];
+                      if (legs.length > 0) {
+                        yield* recordFailedConversionLegs(legs, bookedNetFeesUsd);
+                      } else {
+                        yield* recordConversionFailure({
+                          mint: null,
+                          amountAtomic: null,
+                          error: underlyingErrorMessage(err),
+                          bookedNetFeesUsd,
+                        });
+                      }
+                      return null;
+                    }),
+                  ),
+                )
+              : Effect.gen(function* () {
+                  // Fail closed visibly: an adapter without the conversion seam
+                  // must not silently strand the claimed tokens in the wallet.
+                  yield* recordConversionFailure({
+                    mint: null,
+                    amountAtomic: null,
+                    error: "adapter does not support claimed-fee conversion",
+                    bookedNetFeesUsd,
+                  });
+                  return null;
+                });
             const conversion = rt.config.paperTrading ? Effect.succeed(null) : liveConversion;
             const converted = yield* conversion;
             if (converted === null) return;
             // Per-leg failures are never silent: one failed leg keeps the
             // other leg's proceeds, and the failure is recorded as warning
             // memory + a durable CLAIM event before the success event below.
-            yield* recordFailedConversionLegs(converted.legResults);
+            yield* recordFailedConversionLegs(converted.legResults, bookedNetFeesUsd);
             // Book the conversion shortfall: fees were credited to
             // cumulativeFeesClaimedUsd at their pre-swap mint value, but the
             // swap keeps slippage + Jupiter fees. Without this debit the loss
@@ -661,6 +704,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 bookedNetFeesUsd,
                 converted.legResults ?? [],
               ),
+              bookedNetFeesUsd,
             );
           });
         }
@@ -668,17 +712,31 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
         // F3: fee compounding — if AUTO_COMPOUND_FEES is on and the net
         // fees cleared the cost threshold, redeposit them into the same range.
         // The top-up is capped at the remaining per-pool allocation headroom;
-        // any fees beyond the cap stay in the wallet (already credited).
+        // any remainder is converted to SOL by the caller instead of being
+        // left in the wallet as idle tokens.
+        interface CompoundAttempt {
+          readonly compounded: boolean;
+          readonly compoundedUsd: number;
+          readonly compoundedAmountX: number;
+          readonly compoundedAmountY: number;
+        }
         function compoundPositionFees(
           poolAddress: string,
           netFeesUsd: number,
           netFeeX: number,
           netFeeY: number,
           headroomUsd: number,
-        ): Effect.Effect<void, never> {
+        ): Effect.Effect<CompoundAttempt, never> {
           return Effect.gen(function* () {
             const positionPubKey = pos.positionPubKey;
-            if (!positionPubKey || !autoCompoundMode) return;
+            if (!positionPubKey || !autoCompoundMode) {
+              return {
+                compounded: false,
+                compoundedUsd: 0,
+                compoundedAmountX: 0,
+                compoundedAmountY: 0,
+              };
+            }
             const compoundUsd = resolveCompoundTargetUsd({ netFeesUsd, headroomUsd });
             const compoundGate = evaluateCompoundGate({
               netFeesUsd: compoundUsd,
@@ -690,7 +748,12 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               logger.warn(
                 `[compound] skipped for ${poolAddress} (${pos.positionId}): ${compoundGate.reason}`,
               );
-              return;
+              return {
+                compounded: false,
+                compoundedUsd: 0,
+                compoundedAmountX: 0,
+                compoundedAmountY: 0,
+              };
             }
             const scale = netFeesUsd > 0 ? compoundUsd / netFeesUsd : 0;
             logger.info(
@@ -700,8 +763,8 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             // net fees as top-up, so the claimed fees become new liquidity
             // in the preserved position (no close+reopen).
             const topUp = {
-              amountXAtomic: BigInt(Math.max(Math.floor(netFeeX * scale), 0)),
-              amountYAtomic: BigInt(Math.max(Math.floor(netFeeY * scale), 0)),
+              amountXAtomic: BigInt(Math.max(Math.floor(Number(netFeeX) * scale), 0)),
+              amountYAtomic: BigInt(Math.max(Math.floor(Number(netFeeY) * scale), 0)),
             };
             const compoundResult =
               topUp.amountXAtomic === 0n && topUp.amountYAtomic === 0n
@@ -732,69 +795,84 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                         return Effect.succeed(null);
                       }),
                     );
-            if (compoundResult) {
-              if (compoundResult.positionPubKey !== pos.positionId) {
-                // Defensive re-key (same contract as the atomic rebalance
-                // path): the identity and its row move with the pubkey.
-                rt.trackedPositions.delete(pos.positionId);
-                yield* persist(
-                  `deletePosition ${pos.positionId}`,
-                  rt.db.deletePosition(pos.positionId),
-                );
-                pos.positionId = compoundResult.positionPubKey;
-                rt.trackedPositions.set(pos.positionId, pos);
-              }
-              pos.positionPubKey = compoundResult.positionPubKey;
-              pos.lastRebalanceAt = Date.now();
-              // Compounded fees become new cost basis; currentValue/highest
-              // adjust in lockstep so PnL and the trailing stop stay honest
-              // (see applyCompoundToCostBasis in engine/pnl.ts). Only the
-              // compounded portion joins basis; the uncapped remainder stays
-              // credited to cumulative fees.
-              const compounded = applyCompoundToCostBasis({
-                depositedUsd: pos.depositedUsd,
-                currentValueUsd: pos.currentValueUsd,
-                highestValueUsd: pos.highestValueUsd,
-                compoundedFeesUsd: compoundUsd,
-              });
-              pos.depositedUsd = compounded.depositedUsd;
-              pos.currentValueUsd = compounded.currentValueUsd;
-              pos.highestValueUsd = compounded.highestValueUsd;
-              yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
-              const compoundValuation = solFlowValue(compoundUsd, claimSolPriceUsd);
-              yield* rt.db
-                .savePositionEvent({
-                  id: randomUUID(),
-                  poolAddress,
-                  positionPubKey: pos.positionPubKey,
-                  positionId: pos.positionId,
-                  event: "COMPOUND",
-                  valueUsd: compoundUsd,
-                  feesUsd: null,
-                  valueSol: compoundValuation.sol,
-                  feesSol: null,
-                  solPriceUsd: compoundValuation.solPriceUsd,
-                  price: null,
-                  metadata: {
-                    savingsUsd: compoundGate.savingsUsd,
-                    compoundedFeesUsd: compoundUsd,
-                    compoundedFeesSol: compoundValuation.sol,
-                    solPriceUsd: compoundValuation.solPriceUsd,
-                    deferredFeesUsd: Math.max(netFeesUsd - compoundUsd, 0),
-                    headroomUsd,
-                    txSignatures: compoundResult.txSignatures,
-                  },
-                  createdAt: Date.now(),
-                })
-                .pipe(Effect.catch(() => Effect.void));
-              yield* rt.memory
-                .upsert({
-                  category: "pattern",
-                  content: `Auto-compounded $${compoundUsd.toFixed(2)} fees into ${poolAddress} (savings $${compoundGate.savingsUsd.toFixed(2)})`,
-                  poolAddress,
-                })
-                .pipe(Effect.catch(() => Effect.void));
+            if (!compoundResult) {
+              return {
+                compounded: false,
+                compoundedUsd: 0,
+                compoundedAmountX: 0,
+                compoundedAmountY: 0,
+              };
             }
+            if (compoundResult.positionPubKey !== pos.positionId) {
+              // Defensive re-key (same contract as the atomic rebalance
+              // path): the identity and its row move with the pubkey.
+              rt.trackedPositions.delete(pos.positionId);
+              yield* persist(
+                `deletePosition ${pos.positionId}`,
+                rt.db.deletePosition(pos.positionId),
+              );
+              pos.positionId = compoundResult.positionPubKey;
+              rt.trackedPositions.set(pos.positionId, pos);
+            }
+            pos.positionPubKey = compoundResult.positionPubKey;
+            pos.lastRebalanceAt = Date.now();
+            // Compounded fees become new cost basis; currentValue/highest
+            // adjust in lockstep so PnL and the trailing stop stay honest
+            // (see applyCompoundToCostBasis in engine/pnl.ts). Only the
+            // compounded portion joins basis; any remainder is converted to
+            // SOL by the caller and stays credited to cumulative fees.
+            const compounded = applyCompoundToCostBasis({
+              depositedUsd: pos.depositedUsd,
+              currentValueUsd: pos.currentValueUsd,
+              highestValueUsd: pos.highestValueUsd,
+              compoundedFeesUsd: compoundUsd,
+            });
+            pos.depositedUsd = compounded.depositedUsd;
+            pos.currentValueUsd = compounded.currentValueUsd;
+            pos.highestValueUsd = compounded.highestValueUsd;
+            yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
+            const compoundValuation = solFlowValue(compoundUsd, claimSolPriceUsd);
+            yield* rt.db
+              .savePositionEvent({
+                id: randomUUID(),
+                poolAddress,
+                positionPubKey: pos.positionPubKey,
+                positionId: pos.positionId,
+                event: "COMPOUND",
+                valueUsd: compoundUsd,
+                feesUsd: null,
+                valueSol: compoundValuation.sol,
+                feesSol: null,
+                solPriceUsd: compoundValuation.solPriceUsd,
+                price: null,
+                metadata: {
+                  kind: "compound",
+                  disposition: "compounded",
+                  destination: "compound",
+                  savingsUsd: compoundGate.savingsUsd,
+                  compoundedFeesUsd: compoundUsd,
+                  compoundedFeesSol: compoundValuation.sol,
+                  solPriceUsd: compoundValuation.solPriceUsd,
+                  deferredFeesUsd: Math.max(netFeesUsd - compoundUsd, 0),
+                  headroomUsd,
+                  txSignatures: compoundResult.txSignatures,
+                },
+                createdAt: Date.now(),
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* rt.memory
+              .upsert({
+                category: "pattern",
+                content: `Auto-compounded $${compoundUsd.toFixed(2)} fees into ${poolAddress} (savings $${compoundGate.savingsUsd.toFixed(2)})`,
+                poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return {
+              compounded: true,
+              compoundedUsd: compoundUsd,
+              compoundedAmountX: Number(topUp.amountXAtomic),
+              compoundedAmountY: Number(topUp.amountYAtomic),
+            };
           });
         }
 
@@ -805,8 +883,24 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           netFeesUsdForGates: number,
           compoundCheck: CompoundClaimCheck,
         ): Effect.Effect<void, never> {
+          const convertToSol = (feeX: number, feeY: number, bookedUsd: number) =>
+            convertClaimedFees(
+              poolAddress,
+              "accumulate-sol",
+              feeX,
+              feeY,
+              bookedUsd,
+              result.txSignature,
+            );
           if (feeDestination !== "compound") {
-            return convertClaimedFees(poolAddress, result, feeDestination, netFeesUsdForGates);
+            return convertClaimedFees(
+              poolAddress,
+              feeDestination,
+              result.netFeeX,
+              result.netFeeY,
+              netFeesUsdForGates,
+              result.txSignature,
+            );
           }
           if (compoundCheck.headroomExhausted) {
             // Keep realizing fees when the per-pool cap leaves no compound
@@ -816,7 +910,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             logger.info(
               `[compound] per-pool headroom exhausted on ${poolAddress} (${pos.positionId}) — converting claimed fees to SOL`,
             );
-            return convertClaimedFees(poolAddress, result, "accumulate-sol", netFeesUsdForGates);
+            return convertToSol(result.netFeeX, result.netFeeY, netFeesUsdForGates);
           }
           if (compoundCheck.settleToSol) {
             // Either the derived yield gate measured (fee rate + exposure) <= 0,
@@ -826,22 +920,45 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             logger.info(
               `[compound-gate] ${poolAddress} (${pos.positionId}) — ${compoundCheck.yieldGate?.reason ?? "AUTO_COMPOUND_FEES=false, so FEE_DESTINATION=compound cannot compound — claimed fees settle to SOL"}`,
             );
-            const convert = convertClaimedFees(
-              poolAddress,
-              result,
-              "accumulate-sol",
-              netFeesUsdForGates,
-            );
+            const convert = convertToSol(result.netFeeX, result.netFeeY, netFeesUsdForGates);
             if (compoundCheck.yieldGate === null) return convert;
             return Effect.andThen(recordCompoundGateRow(compoundCheck.yieldGate), convert);
           }
-          return compoundPositionFees(
-            poolAddress,
-            netFeesUsdForGates,
-            result.netFeeX,
-            result.netFeeY,
-            compoundCheck.headroomUsd,
-          );
+          if (!(netFeesUsdForGates > 0)) {
+            // Unpriced claim: no USD basis to size a compound, but the tokens
+            // are real and must not be left idle in the wallet.
+            logger.info(
+              `[fee-disposition] ${poolAddress} (${pos.positionId}) — claimed fees are unpriced, converting to SOL instead of compounding`,
+            );
+            return convertToSol(result.netFeeX, result.netFeeY, 0);
+          }
+          return Effect.gen(function* () {
+            const attempt = yield* compoundPositionFees(
+              poolAddress,
+              netFeesUsdForGates,
+              result.netFeeX,
+              result.netFeeY,
+              compoundCheck.headroomUsd,
+            );
+            if (!attempt.compounded) {
+              // Post-claim gate refusal, zero top-up or a failed rebalance all
+              // leave the claimed tokens in the wallet; convert them to SOL
+              // instead of stranding them (fail closed, visibly recorded if
+              // the conversion itself fails).
+              logger.warn(
+                `[fee-disposition] ${poolAddress} (${pos.positionId}) — compound did not complete, converting claimed fees to SOL instead of stranding them`,
+              );
+              return yield* convertToSol(result.netFeeX, result.netFeeY, netFeesUsdForGates);
+            }
+            const remainderUsd = Math.max(netFeesUsdForGates - attempt.compoundedUsd, 0);
+            if (remainderUsd <= 0) return;
+            const remainderX = Math.max(Number(result.netFeeX) - attempt.compoundedAmountX, 0);
+            const remainderY = Math.max(Number(result.netFeeY) - attempt.compoundedAmountY, 0);
+            logger.info(
+              `[fee-disposition] ${poolAddress} (${pos.positionId}) — converted $${remainderUsd.toFixed(4)} compound remainder to SOL`,
+            );
+            yield* convertToSol(remainderX, remainderY, remainderUsd);
+          });
         }
 
         return Effect.gen(function* () {
@@ -939,6 +1056,9 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 solPriceUsd: feeSolValuation.solPriceUsd,
                 price: null,
                 metadata: {
+                  kind: "periodic_claim",
+                  disposition: "pending_destination",
+                  destination: feeDestination,
                   txSignature: result.txSignature,
                   feeTransferTxSignature: result.feeTransferTxSignature ?? null,
                   solPriceUsd: feeSolValuation.solPriceUsd,
