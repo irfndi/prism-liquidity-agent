@@ -1916,7 +1916,14 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           Effect.tryPromise(async () => {
             await settleWireMeterResponses();
             const wireSnapshot = snapshotAndResetWireBytes();
-            createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
+            const hasWire =
+              wireSnapshot.totals.count > 0 ||
+              wireSnapshot.totals.totalBytes > 0 ||
+              wireSnapshot.local.totalBytes > 0 ||
+              wireSnapshot.wireCredits > 0;
+            if (hasWire) {
+              createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
+            }
             rt.pruneClosedPaperFeeAccruals();
             if (!cycleCompleted || completedCycle === null) return;
             const cycle = completedCycle;
