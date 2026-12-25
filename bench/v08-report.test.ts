@@ -651,6 +651,9 @@ describe("priced cohort analytics", () => {
       retainedFeePct: 100,
       modeledCloseCostsUsd: 1.25,
       modeledCloseCostsTrades: 1,
+      netAfterCostPnlUsd: 20,
+      netAfterCostPnlPct: 20,
+      grossFeeYieldOnDeployedPct: 3,
     });
     expect(lanes.get("normal")).toEqual({
       lane: "normal",
@@ -671,6 +674,9 @@ describe("priced cohort analytics", () => {
       retainedFeePct: 0,
       modeledCloseCostsUsd: 0.75,
       modeledCloseCostsTrades: 1,
+      netAfterCostPnlUsd: -10,
+      netAfterCostPnlPct: (-10 / 150) * 100,
+      grossFeeYieldOnDeployedPct: (2 / 150) * 100,
     });
     expect(lanes.get("fallen-angel")).toEqual({
       lane: "fallen-angel",
@@ -691,6 +697,9 @@ describe("priced cohort analytics", () => {
       retainedFeePct: null,
       modeledCloseCostsUsd: 0,
       modeledCloseCostsTrades: 0,
+      netAfterCostPnlUsd: null,
+      netAfterCostPnlPct: null,
+      grossFeeYieldOnDeployedPct: null,
     });
   });
 });
