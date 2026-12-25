@@ -11,6 +11,7 @@ import {
   hasTable,
   syncSchemaContractVersion,
 } from "./db/context.js";
+import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -1950,6 +1951,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     name: "position_events_exit_time_index",
     up: ensurePositionEventsExitTimeIndex,
   },
+  positionsClosedLedgerIndexesMigration,
 ];
 
 function runMigrations(db: Database) {

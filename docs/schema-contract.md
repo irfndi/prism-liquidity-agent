@@ -49,3 +49,14 @@ use: `idx_position_events_enter_time` for recent ENTER samples and
 `idx_position_events_exit_time` for EXIT events in a time window. A query that
 filters `event = 'EXIT'` with a `created_at` range (close-reason rollups) turns
 into an index range seek instead of scanning the append-only log.
+
+`positions` carries closed-ledger indexes (migration v56):
+`idx_positions_closed_expr` on
+`(COALESCE(closed_at, paper_exited_at), timestamp)` for newest-first closed
+reads and rolling-halt windows, `idx_positions_pool_closed_expr` on
+`(pool_address, COALESCE(closed_at, paper_exited_at), timestamp)` for bounded
+per-pool kill-switch reads, and partial covering indexes
+`idx_positions_closed_realized_usd` / `idx_positions_closed_realized_sol` for
+the per-cycle realized-PnL sums. Readers filtering a closed-ledger window
+should use `COALESCE(closed_at, paper_exited_at)` predicates so SQLite can
+match the expression index.

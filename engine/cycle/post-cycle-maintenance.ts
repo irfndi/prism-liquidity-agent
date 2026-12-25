@@ -39,6 +39,7 @@ import {
 } from "../pnl-halt.js";
 import { solPriceOrNull } from "../pnl.js";
 import { consecutiveLossStreaksByPool } from "../pool-pnl-kill-switch.js";
+import { readClosedLedgerForCycle as readClosedLedgerCycle } from "./closed-ledger-read.js";
 import { assessHerding, herdingBlocksEntry } from "../regime-gate.js";
 import { refreshMarketStageTelemetry } from "./market-stage-telemetry.js";
 import {
@@ -538,42 +539,11 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     },
     never
   > {
-    // AX-PERF: the pool kill switches and the System One measured
-    // loss-streak input read only the projected columns — identity + realized
-    // USD, plus cost basis (percentage materiality floor) and close time
-    // (stale-close arm guard) — instead of the full closed ledger (~40
-    // cols/row, unbounded history). The rolling halt reads its newest window
-    // directly in SQL (getRecentClosedRealizations). System One-only scans
-    // skip the read entirely when the target is not ready (missing
-    // credentials) — an uncredentialed shadow consult cannot use the streak. A
-    // read failure fails open here (and marks the streak unavailable/unknown);
-    // it must not prevent existing positions from reaching EXIT evaluation.
-    const killSwitchNeedsLedger =
-      (rt.config.poolPnlKillSwitchEnabled ?? false) ||
-      (rt.config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0;
-    const systemOneNeedsLedger = systemOneTargetReady(rt.config);
-    if (!killSwitchNeedsLedger && !systemOneNeedsLedger) {
-      return Effect.succeed({ rows: [], available: false });
-    }
-    const projected = rt.db.getClosedPnlObservations;
-    const read =
-      projected === undefined
-        ? rt.db.getClosedPositions().pipe(
-            Effect.map((rows) =>
-              rows.map((row) => ({
-                positionId: row.positionId,
-                poolAddress: row.poolAddress,
-                realizedPnlUsd: row.realizedPnlUsd,
-                depositedUsd: row.depositedUsd,
-                closedAt: row.closedAt ?? row.paperExitedAt,
-              })),
-            ),
-          )
-        : projected();
-    return read.pipe(
-      Effect.map((rows) => ({ rows, available: true })),
-      Effect.catch(() => Effect.succeed({ rows: [], available: false })),
-    );
+    return readClosedLedgerCycle({
+      db: rt.db,
+      config: rt.config,
+      poolsToScan: rt.poolsToScan,
+    });
   }
   // ── Regime gate: once-per-cycle herding assessment ──────────────────
   // ORCA (arXiv:2604.17251): systemic stress shows up as cross-asset

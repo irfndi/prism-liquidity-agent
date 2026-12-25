@@ -82,6 +82,13 @@ function readPrepReceiptFees(metadata: string): number[] {
   return fees;
 }
 
+interface ClosedPnlObservationQuery {
+  /** Restrict to these pools (per-pool index seeks, newest-first per pool). */
+  readonly poolAddresses?: ReadonlyArray<string> | undefined;
+  /** Newest closed rows fetched per pool when poolAddresses is supplied. */
+  readonly perPoolLimit?: number | undefined;
+}
+
 interface PositionStore {
   readonly savePosition: (pos: {
     positionId: string;
@@ -295,7 +302,7 @@ interface PositionStore {
     }>,
     Error
   >;
-  readonly getClosedPnlObservations?: () => Effect.Effect<
+  readonly getClosedPnlObservations?: (query?: ClosedPnlObservationQuery) => Effect.Effect<
     ReadonlyArray<{
       readonly positionId: string;
       readonly poolAddress: string;
@@ -428,6 +435,13 @@ interface PositionStore {
   >;
   readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
   readonly getRealizedPnlTotal?: () => Effect.Effect<number, Error>;
+  readonly getClosedRealizedTotals?: () => Effect.Effect<
+    {
+      readonly realizedPnlUsd: number;
+      readonly realizedPnlSol: number | null;
+    },
+    Error
+  >;
   readonly readHarnessPositionSnapshot?: () => Effect.Effect<HarnessPositionSnapshot, Error>;
   readonly getDailyRealizedPnlSumSol?:
     | ((dayStartMs: number) => Effect.Effect<number, Error>)
@@ -737,24 +751,54 @@ export function createPositionStore(db: Database): PositionStore {
     // floor) and close time (stale-close arm guard). Project those columns
     // instead of materializing the whole closed ledger (~40 cols/row,
     // unbounded lifetime history).
-    getClosedPnlObservations: () =>
+    getClosedPnlObservations: (query) =>
       Effect.try({
         try: () => {
-          const rows = queryAll<DbRow>(
-            db,
-            `SELECT position_id, pool_address, realized_pnl_usd, deposited_usd,
-                    COALESCE(closed_at, paper_exited_at) AS closed_at
-                 FROM positions
-                 WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
-                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC`,
-          );
-          return rows.map((row) => ({
+          const mapRow = (row: DbRow) => ({
             positionId: String(row.position_id ?? ""),
             poolAddress: String(row.pool_address ?? ""),
             realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
             depositedUsd: numberColumn(row.deposited_usd, 0),
             closedAt: nullableNumberColumn(row.closed_at),
-          }));
+          });
+          if (query?.poolAddresses !== undefined) {
+            const poolAddresses = [...new Set(query.poolAddresses)];
+            if (poolAddresses.length === 0) return [];
+            const rawLimit = query.perPoolLimit ?? 25;
+            const perPoolLimit = Number.isFinite(rawLimit) ? Math.max(1, Math.floor(rawLimit)) : 25;
+            const statement = db.query(
+              `SELECT position_id, pool_address, realized_pnl_usd, deposited_usd,
+                      COALESCE(closed_at, paper_exited_at) AS closed_at,
+                      timestamp AS sort_timestamp, rowid AS sort_rowid
+                   FROM positions INDEXED BY idx_positions_pool_closed_expr
+                   WHERE pool_address = ?
+                     AND COALESCE(closed_at, paper_exited_at) IS NOT NULL
+                   ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC
+                   LIMIT ?`,
+            );
+            const rows: DbRow[] = [];
+            for (const poolAddress of poolAddresses) {
+              // SAFETY: the statement projects exactly the selected position columns (DbRow).
+              const poolRows = statement.all(poolAddress, perPoolLimit) as DbRow[];
+              rows.push(...poolRows);
+            }
+            rows.sort(
+              (left, right) =>
+                Number(right.closed_at ?? 0) - Number(left.closed_at ?? 0) ||
+                Number(right.sort_timestamp ?? 0) - Number(left.sort_timestamp ?? 0) ||
+                Number(right.sort_rowid ?? 0) - Number(left.sort_rowid ?? 0),
+            );
+            return rows.map(mapRow);
+          }
+          const rows = queryAll<DbRow>(
+            db,
+            `SELECT position_id, pool_address, realized_pnl_usd, deposited_usd,
+                    COALESCE(closed_at, paper_exited_at) AS closed_at
+                 FROM positions NOT INDEXED
+                 WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
+                 ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC`,
+          );
+          return rows.map(mapRow);
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
@@ -764,7 +808,7 @@ export function createPositionStore(db: Database): PositionStore {
         try: () => {
           const rows = queryAll<DbRow>(
             db,
-            `SELECT * FROM positions
+            `SELECT * FROM positions NOT INDEXED
                  WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
                  ORDER BY COALESCE(closed_at, paper_exited_at) DESC`,
           );
@@ -778,11 +822,9 @@ export function createPositionStore(db: Database): PositionStore {
         try: () => {
           const rows = queryAll<DbRow>(
             db,
-            `SELECT * FROM positions
-                 WHERE (closed_at IS NOT NULL AND closed_at >= ?)
-                    OR (closed_at IS NULL AND paper_exited_at IS NOT NULL AND paper_exited_at >= ?)
+            `SELECT * FROM positions INDEXED BY idx_positions_closed_expr
+                 WHERE COALESCE(closed_at, paper_exited_at) >= ?
                  ORDER BY COALESCE(closed_at, paper_exited_at) DESC`,
-            sinceMs,
             sinceMs,
           );
           return rows.map(rowToPosition);
@@ -800,18 +842,18 @@ export function createPositionStore(db: Database): PositionStore {
         // (silently fail-opening the halt). Legacy JS floored — mirror it.
         const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 1;
         const col = useSol ? "realized_pnl_sol" : "realized_pnl_usd";
+        const hasSince = sinceClosedAtMs !== undefined && sinceClosedAtMs !== null;
         const rows = queryAll<DbRow>(
           db,
           `SELECT realized_pnl_usd, realized_pnl_sol,
                       COALESCE(closed_at, paper_exited_at) AS closed_at
-               FROM positions
-               WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+               FROM positions INDEXED BY idx_positions_closed_expr
+               WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
                  AND ${col} IS NOT NULL AND ${col} > -1e308 AND ${col} < 1e308
-                 AND (? IS NULL OR COALESCE(closed_at, paper_exited_at) > ?)
+                 ${hasSince ? "AND COALESCE(closed_at, paper_exited_at) > ?" : ""}
                ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC
                LIMIT ?`,
-          sinceClosedAtMs ?? null,
-          sinceClosedAtMs ?? null,
+          ...(hasSince ? [sinceClosedAtMs] : []),
           safeLimit,
         );
         return rows.map((r) => ({
@@ -843,12 +885,42 @@ export function createPositionStore(db: Database): PositionStore {
           const row = queryOne<{ s: number }>(
             db,
             `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
-                 WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
                    AND realized_pnl_usd IS NOT NULL
                    AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
           );
           return Number(row?.s ?? 0);
         },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getClosedRealizedTotals: () =>
+      Effect.try({
+        try: () =>
+          db.transaction(() => {
+            const usdRow = queryOne<{ s: number }>(
+              db,
+              `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
+                   WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
+                     AND realized_pnl_usd IS NOT NULL
+                     AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
+            );
+            const solRow = queryOne<{ s: number | null; n: number }>(
+              db,
+              `SELECT SUM(realized_pnl_sol) AS s, COUNT(realized_pnl_sol) AS n FROM positions
+                   WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
+                     AND realized_pnl_sol IS NOT NULL
+                     AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308`,
+            );
+            const solKnown =
+              solRow !== null && Number(solRow.n) > 0 && solRow.s !== null
+                ? Number(solRow.s)
+                : null;
+            return {
+              realizedPnlUsd: Number(usdRow?.s ?? 0),
+              realizedPnlSol: solKnown !== null && Number.isFinite(solKnown) ? solKnown : null,
+            };
+          })(),
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 
@@ -867,14 +939,14 @@ export function createPositionStore(db: Database): PositionStore {
             const usdRow = queryOne<{ s: number }>(
               db,
               `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
-                   WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                   WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
                      AND realized_pnl_usd IS NOT NULL
                      AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
             );
             const solRow = queryOne<{ s: number | null; n: number }>(
               db,
               `SELECT SUM(realized_pnl_sol) AS s, COUNT(realized_pnl_sol) AS n FROM positions
-                   WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                   WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
                      AND realized_pnl_sol IS NOT NULL
                      AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308`,
             );
@@ -1059,7 +1131,7 @@ export function createPositionStore(db: Database): PositionStore {
           db,
           `SELECT COALESCE(SUM(realized_pnl_usd), 0) AS s FROM positions
                WHERE position_pubkey IS NULL
-                 AND (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                 AND COALESCE(closed_at, paper_exited_at) IS NOT NULL
                  AND realized_pnl_usd IS NOT NULL
                  AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308`,
         );
