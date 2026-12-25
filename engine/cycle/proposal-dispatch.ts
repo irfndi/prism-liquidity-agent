@@ -119,6 +119,9 @@ export function postEngineStatus(
     Effect.asVoid,
   );
   const baseUrl = resolvePrismApiBaseUrl(options?.apiBaseUrl);
+  if (baseUrl.length === 0) {
+    return heartbeat.pipe(Effect.as(true));
+  }
   if (!isSecureEndpointUrl(baseUrl)) {
     return heartbeat.pipe(
       Effect.tap(() =>
