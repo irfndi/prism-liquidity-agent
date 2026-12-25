@@ -711,7 +711,21 @@ export const MeteoraDatapiLive = Layer.effect(
       );
     };
 
-    const api: MeteoraDatapiApi = { getPoolData, getPoolDataObservation, getPoolsData };
+    const peekPoolData = (poolAddress: string): MeteoraPoolStats | null => {
+      prunePoolStatsCache();
+      const cached = poolStatsCache.get(poolAddress);
+      if (cached && Date.now() - cached.fetchedAt < POOL_STATS_CACHE_TTL_MS) {
+        return cached.stats;
+      }
+      return null;
+    };
+
+    const api: MeteoraDatapiApi = {
+      getPoolData,
+      getPoolDataObservation,
+      getPoolsData,
+      peekPoolData,
+    };
     return api;
   }),
 );

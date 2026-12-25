@@ -401,6 +401,145 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     const finite = floors.filter((floor) => Number.isFinite(floor));
     return finite.length > 0 ? Math.min(...finite) : rt.config.minPoolTvlUsd;
   }
+  interface PrefetchedSecondaryStats {
+    readonly stats: DexscreenerPoolStats | GeckoPoolStats | null;
+    readonly baseFeeRate: number;
+  }
+  let prefetchedDexStats = new Map<string, PrefetchedSecondaryStats>();
+  let prefetchedGeckoStats = new Map<string, PrefetchedSecondaryStats>();
+  /**
+   * Consume a cycle-prefetched secondary result. A prefetch is an ATTEMPT: a
+   * null entry means the batch already established the provider has no usable
+   * stats for the pool, so no per-pool single GET is issued (that fallback is
+   * exactly the cold-pool stampede the batch replaced). When the prefetched
+   * fee rate differs from the exact local rate, modeled fees are re-priced
+   * from the exact volume; stats with a provider-explicit fee that cannot be
+   * re-priced fall back to the single read (hit: false).
+   */
+  function readPrefetchedSecondaryStats<T extends DexscreenerPoolStats | GeckoPoolStats>(
+    map: ReadonlyMap<string, PrefetchedSecondaryStats>,
+    poolAddress: string,
+    priceFeeRate: number,
+    alwaysModeledFees: boolean,
+  ): { readonly hit: true; readonly stats: T | null } | { readonly hit: false } {
+    const prefetched = map.get(poolAddress);
+    if (prefetched === undefined) return { hit: false };
+    // SAFETY: the map's caller-selected generic T matches the producer stored under it.
+    const stats = prefetched.stats as T | null;
+    if (stats === null) return { hit: true, stats: null };
+    if (prefetched.baseFeeRate === priceFeeRate) return { hit: true, stats };
+    const modeledAtPrefetch = stats.volume24hUsd * prefetched.baseFeeRate;
+    const tolerance = Math.max(1, Math.abs(stats.fees24hUsd), Math.abs(modeledAtPrefetch)) * 1e-9;
+    if (alwaysModeledFees || Math.abs(stats.fees24hUsd - modeledAtPrefetch) <= tolerance) {
+      return { hit: true, stats: { ...stats, fees24hUsd: stats.volume24hUsd * priceFeeRate } };
+    }
+    return { hit: false };
+  }
+  // oxlint-disable-next-line complexity -- one ordered known-state → binStep → rate fallback chain.
+  function prefetchSecondaryFeeRate(poolAddress: string): number {
+    const known = rt.lastKnownPoolStates.get(poolAddress);
+    if (known !== undefined) return rt.secondaryFeeRateForPool(known);
+    const market = rt.marketRankedByAddress.get(poolAddress)?.pool;
+    const launch = rt.launchRankedByAddress.get(poolAddress)?.pool;
+    const binStep = market?.binStep ?? launch?.binStep ?? rt.binStepByAddress.get(poolAddress);
+    if (binStep === undefined) return 0;
+    return resolveModeledBaseFeeRate({ binStep })?.rate ?? 0;
+  }
+  function rateRecordForPools(
+    poolAddresses: readonly string[],
+    feeRateByPool: ReadonlyMap<string, number>,
+  ) {
+    const rates: Record<string, number> = {};
+    for (const poolAddress of poolAddresses) {
+      const rate = feeRateByPool.get(poolAddress);
+      if (rate !== undefined) rates[poolAddress] = rate;
+    }
+    return rates;
+  }
+  /**
+   * Cycle-top secondary-stats prefetch: batch every Data-API miss through the
+   * providers' multi-pool endpoints (≤30 addresses/request) instead of one
+   * paced single GET per pool inside the sequential scan loop. Fail-open: when
+   * a batch API is unavailable the per-pool path is unchanged, and a prefetch
+   * failure leaves null results (breaker semantics stay in the services).
+   */
+  function datapiPrefetchStatus(poolAddress: string, nowMs: number): "hit" | "miss" | "unknown" {
+    const hasTrackedPosition = [...rt.trackedPositions.values()].some(
+      (pos) => pos.poolAddress === poolAddress,
+    );
+    const cachedEntry = hasTrackedPosition
+      ? undefined
+      : rt.discoveredStatsCache.getFresh(poolAddress, nowMs);
+    const forceDetailPrint = !hasTrackedPosition && needsFreshRunnerPrint(rt, poolAddress);
+    if (
+      cachedEntry !== undefined &&
+      cachedEntry.stats.isBlacklisted === false &&
+      cachedEntry.stats.feeTvlRatio24h !== null &&
+      !forceDetailPrint
+    ) {
+      return "hit";
+    }
+    const peek = rt.meteoraDatapi.peekPoolData;
+    if (peek === undefined) return "unknown";
+    return peek(poolAddress) !== null ? "hit" : "miss";
+  }
+  function prefetchSecondaryPoolStatsForCycle(): Effect.Effect<void, never> {
+    // oxlint-disable-next-line complexity -- one ordered datapi-miss → dex batch → gecko batch prefetch.
+    return Effect.gen(function* () {
+      prefetchedDexStats = new Map();
+      prefetchedGeckoStats = new Map();
+      const poolAddresses = [...new Set(rt.poolsToScan)];
+      if (poolAddresses.length === 0) return;
+      const nowMs = Date.now();
+      const feeRateByPool = new Map<string, number>();
+      const datapiMisses: string[] = [];
+      for (const poolAddress of poolAddresses) {
+        feeRateByPool.set(poolAddress, prefetchSecondaryFeeRate(poolAddress));
+        if (datapiPrefetchStatus(poolAddress, nowMs) === "miss") datapiMisses.push(poolAddress);
+      }
+      if (datapiMisses.length === 0) return;
+      const dexOption = rt.dexscreenerOption;
+      const dexEnabled = rt.config.dexscreenerEnabled !== false && dexOption._tag === "Some";
+      let dexBatchAttempted = false;
+      if (dexEnabled) {
+        const getPoolsStats = dexOption.value.getPoolsStats;
+        if (getPoolsStats !== undefined) {
+          dexBatchAttempted = true;
+          const rates = rateRecordForPools(datapiMisses, feeRateByPool);
+          const batch = yield* getPoolsStats(datapiMisses, rates).pipe(
+            Effect.catchCause(() => Effect.succeed(new Map<string, DexscreenerPoolStats>())),
+          );
+          for (const poolAddress of datapiMisses) {
+            prefetchedDexStats.set(poolAddress, {
+              stats: batch.get(poolAddress) ?? null,
+              baseFeeRate: rates[poolAddress] ?? 0,
+            });
+          }
+        }
+      }
+      if (rt.config.geckoTerminalEnabled === false) return;
+      const geckoPools: string[] = dexEnabled
+        ? dexBatchAttempted
+          ? datapiMisses.filter(
+              (poolAddress) => prefetchedDexStats.get(poolAddress)?.stats === null,
+            )
+          : []
+        : datapiMisses;
+      if (geckoPools.length === 0) return;
+      const getGeckoPoolsStats = rt.gecko.getPoolsStats;
+      if (getGeckoPoolsStats === undefined) return;
+      const rates = rateRecordForPools(geckoPools, feeRateByPool);
+      const batch = yield* getGeckoPoolsStats(geckoPools, rates).pipe(
+        Effect.catchCause(() => Effect.succeed(new Map<string, GeckoPoolStats>())),
+      );
+      for (const poolAddress of geckoPools) {
+        prefetchedGeckoStats.set(poolAddress, {
+          stats: batch.get(poolAddress) ?? null,
+          baseFeeRate: rates[poolAddress] ?? 0,
+        });
+      }
+    }).pipe(Effect.catchCause(() => Effect.void));
+  }
   function resolveSecondaryPoolStats(
     poolAddress: string,
     datapiStats: MeteoraPoolStats | null,
@@ -413,18 +552,38 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     never
   > {
     return Effect.gen(function* () {
-      const dexscreenerStats =
+      let dexscreenerStats: DexscreenerPoolStats | null = null;
+      if (
         datapiStats === null &&
         rt.config.dexscreenerEnabled !== false &&
         rt.dexscreenerOption._tag === "Some"
-          ? yield* rt.dexscreenerOption.value.getPoolStats(poolAddress, priceFeeRate)
-          : null;
-      const geckoStats =
+      ) {
+        const prefetched = readPrefetchedSecondaryStats<DexscreenerPoolStats>(
+          prefetchedDexStats,
+          poolAddress,
+          priceFeeRate,
+          true,
+        );
+        dexscreenerStats = prefetched.hit
+          ? prefetched.stats
+          : yield* rt.dexscreenerOption.value.getPoolStats(poolAddress, priceFeeRate);
+      }
+      let geckoStats: GeckoPoolStats | null = null;
+      if (
         datapiStats === null &&
         dexscreenerStats === null &&
         rt.config.geckoTerminalEnabled !== false
-          ? yield* rt.gecko.getPoolStats(poolAddress, priceFeeRate)
-          : null;
+      ) {
+        const prefetched = readPrefetchedSecondaryStats<GeckoPoolStats>(
+          prefetchedGeckoStats,
+          poolAddress,
+          priceFeeRate,
+          false,
+        );
+        geckoStats = prefetched.hit
+          ? prefetched.stats
+          : yield* rt.gecko.getPoolStats(poolAddress, priceFeeRate);
+      }
       return { geckoStats, dexscreenerStats };
     });
   }
@@ -1462,6 +1621,26 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
   rt.resolveDatapiStats = resolveDatapiStats;
   rt.lowestEnabledLaneTvlFloorUsd = lowestEnabledLaneTvlFloorUsd;
   rt.resolveSecondaryPoolStats = resolveSecondaryPoolStats;
+  rt.prefetchColdPathCachesForCycle = () =>
+    Effect.gen(function* () {
+      const prefetch = rt.adapter.prefetchMintAuthorities;
+      if (prefetch !== undefined) {
+        const activeScanSet = new Set(rt.poolsToScan);
+        const mints: string[] = [];
+        rt.collectMarketRiskMints(activeScanSet, mints);
+        rt.collectLaunchRiskMints(activeScanSet, mints);
+        rt.collectHeldPoolRiskMints(activeScanSet, mints);
+        for (const poolAddress of rt.poolsToScan) {
+          const known = rt.lastKnownPoolStates.get(poolAddress);
+          if (known !== undefined) rt.appendPoolLegMints(mints, known.tokenX, known.tokenY);
+        }
+        const uniqueMints = [...new Set(mints)];
+        if (uniqueMints.length > 0) {
+          yield* prefetch(uniqueMints).pipe(Effect.catchCause(() => Effect.void));
+        }
+      }
+      yield* prefetchSecondaryPoolStatsForCycle();
+    });
   rt.secondaryFeeRateForPool = secondaryFeeRateForPool;
   rt.resolvePoolStats = resolvePoolStats;
   rt.capturePoolSnapshot = capturePoolSnapshot;

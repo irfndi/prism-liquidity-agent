@@ -1824,6 +1824,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       rt.rebuildPoolsToScan();
       yield* rt.forkScanSetTokenRiskPrefetch();
       yield* rt.prefetchDatapiDetailsForCycle();
+      yield* rt.prefetchColdPathCachesForCycle();
       // BR19b: one batched 6 B active-bin slice read for the whole scan set
       // (≤100 pools per getMultipleAccounts) instead of one per pool inside
       // the sequential loop. Optional on AdapterApi so test doubles stay

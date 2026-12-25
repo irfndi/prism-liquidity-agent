@@ -157,3 +157,58 @@ describe("adapter RPC provider routing", () => {
     expect(endpoints.filter((url) => url.includes("fallback.example.com"))).toHaveLength(2);
   });
 });
+
+describe("adapter mint-authority batch prefetch", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("prefetches 60 cold mints in one getMultipleAccountsInfo call and serves per-mint reads from cache", async () => {
+    const mints = Array.from({ length: 60 }, () => Keypair.generate().publicKey);
+    const spy = vi
+      .spyOn(Connection.prototype, "getMultipleAccountsInfo")
+      .mockImplementation(function (this: Connection, pubkeys) {
+        return Promise.resolve(pubkeys.map(() => mintHeaderResponse()[0]!));
+      });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchMintAuthorities!(mints.map((mint) => mint.toBase58()));
+        for (const mint of mints) {
+          const auth = yield* adapter.getMintAuthorities(mint.toBase58());
+          expect(auth.mintAuthority).toBeNull();
+          expect(auth.freezeAuthority).toBeNull();
+        }
+      }).pipe(Effect.provide(adapterLayer())),
+    );
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0]).toHaveLength(60);
+  });
+
+  it("records one batch failure for every mint so per-mint reads do not retry the RPC", async () => {
+    const mints = Array.from({ length: 60 }, () => Keypair.generate().publicKey.toBase58());
+    const spy = vi
+      .spyOn(Connection.prototype, "getMultipleAccountsInfo")
+      .mockImplementation(function () {
+        return Promise.reject(new Error("socket closed (dropped connection)"));
+      });
+
+    const outcomes = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        yield* adapter.prefetchMintAuthorities!(mints);
+        const results = [];
+        for (const mint of mints) {
+          results.push(yield* Effect.result(adapter.getMintAuthorities(mint)));
+        }
+        return results;
+      }).pipe(Effect.provide(adapterLayer())),
+    );
+
+    expect(outcomes.every((outcome) => outcome._tag === "Failure")).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0]).toHaveLength(60);
+  });
+});

@@ -775,6 +775,16 @@ export interface AdapterMetadataApi {
     },
     Error
   >;
+  /**
+   * Cycle-top batched mint-authority prefetch: warms the same 1h authority
+   * cache (and short failure negative cache) with one getMultipleAccountsInfo
+   * per ≤100 mints instead of one single-account RPC per mint per pool.
+   * Never fails; batch failures leave the per-mint path unchanged. Optional so
+   * test doubles stay valid.
+   */
+  readonly prefetchMintAuthorities?: (
+    mintAddresses: readonly string[],
+  ) => Effect.Effect<void, never>;
 }
 
 export interface AdapterApi

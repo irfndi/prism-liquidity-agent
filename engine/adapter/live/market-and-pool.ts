@@ -1,4 +1,4 @@
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, type AccountInfo } from "@solana/web3.js";
 import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
 import { resolveModeledBaseFeeRate } from "../../fee-capture.js";
@@ -146,6 +146,7 @@ export interface MarketAndPoolRuntime extends Pick<
   | "getBinArray"
   | "getPriceScale"
   | "getMintAuthorities"
+  | "prefetchMintAuthorities"
   | "getPoolWashEvidence"
   | "discoverPools"
   | "discoverPoolsTopPages"
@@ -202,27 +203,80 @@ export function createMarketAndPool(
     return entry;
   }
 
+  function cachedMintAuthorities(mintAddress: string): MintAuthoritiesResult | null {
+    const cached = mintAuthoritiesCache.get(mintAddress);
+    if (cached === undefined || Date.now() - cached.fetchedAt >= MINT_AUTHORITIES_CACHE_TTL_MS) {
+      return null;
+    }
+    return {
+      mintAuthority: cached.mintAuthority,
+      freezeAuthority: cached.freezeAuthority,
+      transferFeeEnabled: cached.transferFeeEnabled,
+      tokenProgram: cached.tokenProgram,
+      token2022Safe: cached.token2022Safe,
+      token2022RejectReasons: cached.token2022RejectReasons,
+      token2022Extensions: cached.token2022Extensions,
+    };
+  }
+  function freshMintAuthoritiesFailure(mintAddress: string): Error | null {
+    const failed = mintAuthoritiesFailureCache.get(mintAddress);
+    if (failed === undefined) return null;
+    if (Date.now() - failed.fetchedAt < MINT_AUTHORITIES_FAILURE_CACHE_TTL_MS) {
+      return new Error(failed.message);
+    }
+    mintAuthoritiesFailureCache.delete(mintAddress);
+    return null;
+  }
+  type MintScreenOutcome =
+    | { readonly ok: true; readonly entry: MintAuthoritiesResult }
+    | { readonly ok: false; readonly error: Error };
+  function screenMintAccount(
+    mintAddress: string,
+    mintPubkey: PublicKey,
+    info: AccountInfo<Buffer> | null | undefined,
+  ): MintScreenOutcome {
+    if (info === null || info === undefined) {
+      return {
+        ok: false,
+        error: new Error(`Mint account ${mintAddress} returned incomplete authority data`),
+      };
+    }
+    // SAFETY: base64 RPC account data returns Buffer at runtime (verified live); slicedBytes also handles the [b64,enc] tuple shape.
+    const bytes = slicedBytes(info.data as Buffer);
+    const screen = screenToken2022Mint({
+      owner: info.owner,
+      data: bytes,
+      mintAddress: mintPubkey,
+      options: { allowTransferFeeTokens: config.allowTransferFeeTokens === true },
+    });
+    if (!screen.decodable) {
+      return {
+        ok: false,
+        error: new Error(
+          `Mint account ${mintAddress} raw safety decode failed: ${screen.rejectReasons.join("; ")}`,
+        ),
+      };
+    }
+    return {
+      ok: true,
+      entry: {
+        mintAuthority: screen.mintAuthority,
+        freezeAuthority: screen.freezeAuthority,
+        transferFeeEnabled: screen.transferFeeEnabled,
+        tokenProgram: screen.program === "token-2022" ? "token-2022" : "token",
+        token2022Safe: screen.safe,
+        token2022RejectReasons: screen.rejectReasons,
+        token2022Extensions: screen.extensions,
+      },
+    };
+  }
+
   function getMintAuthorities(mintAddress: string): Effect.Effect<MintAuthoritiesResult, Error> {
     return Effect.gen(function* () {
-      const cached = mintAuthoritiesCache.get(mintAddress);
-      if (cached && Date.now() - cached.fetchedAt < MINT_AUTHORITIES_CACHE_TTL_MS) {
-        return {
-          mintAuthority: cached.mintAuthority,
-          freezeAuthority: cached.freezeAuthority,
-          transferFeeEnabled: cached.transferFeeEnabled,
-          tokenProgram: cached.tokenProgram,
-          token2022Safe: cached.token2022Safe,
-          token2022RejectReasons: cached.token2022RejectReasons,
-          token2022Extensions: cached.token2022Extensions,
-        };
-      }
-      const failed = mintAuthoritiesFailureCache.get(mintAddress);
-      if (failed !== undefined) {
-        if (Date.now() - failed.fetchedAt < MINT_AUTHORITIES_FAILURE_CACHE_TTL_MS) {
-          return yield* Effect.fail(new Error(failed.message));
-        }
-        mintAuthoritiesFailureCache.delete(mintAddress);
-      }
+      const cached = cachedMintAuthorities(mintAddress);
+      if (cached !== null) return cached;
+      const cachedFailure = freshMintAuthoritiesFailure(mintAddress);
+      if (cachedFailure !== null) return yield* Effect.fail(cachedFailure);
       const fetchAndScreen = Effect.gen(function* () {
         const mintPubkey = yield* Effect.try({
           try: () => new PublicKey(mintAddress),
@@ -232,41 +286,73 @@ export function createMarketAndPool(
         // 82-byte base header and MUST be decoded deterministically from raw
         // bytes (never trusted from a summarized jsonParsed payload).
         const infos = yield* rpcCall((conn) => conn.getMultipleAccountsInfo([mintPubkey]));
-        const info = infos.length === 1 ? infos[0] : null;
-        if (info === null || info === undefined) {
-          return yield* Effect.fail(
-            new Error(`Mint account ${mintAddress} returned incomplete authority data`),
-          );
-        }
-        // SAFETY: base64 RPC account data returns Buffer at runtime (verified live); slicedBytes also handles the [b64,enc] tuple shape.
-        const bytes = slicedBytes(info.data as Buffer);
-        const screen = screenToken2022Mint({
-          owner: info.owner,
-          data: bytes,
-          mintAddress: mintPubkey,
-          options: { allowTransferFeeTokens: config.allowTransferFeeTokens === true },
-        });
-        if (!screen.decodable) {
-          return yield* Effect.fail(
-            new Error(
-              `Mint account ${mintAddress} raw safety decode failed: ${screen.rejectReasons.join("; ")}`,
-            ),
-          );
-        }
-        return cacheMintAuthorities(mintAddress, {
-          mintAuthority: screen.mintAuthority,
-          freezeAuthority: screen.freezeAuthority,
-          transferFeeEnabled: screen.transferFeeEnabled,
-          tokenProgram: screen.program === "token-2022" ? "token-2022" : "token",
-          token2022Safe: screen.safe,
-          token2022RejectReasons: screen.rejectReasons,
-          token2022Extensions: screen.extensions,
-        });
+        const outcome = screenMintAccount(
+          mintAddress,
+          mintPubkey,
+          infos.length === 1 ? infos[0] : null,
+        );
+        if (!outcome.ok) return yield* Effect.fail(outcome.error);
+        return cacheMintAuthorities(mintAddress, outcome.entry);
       });
       return yield* fetchAndScreen.pipe(
         Effect.tapError((err) => Effect.sync(() => recordMintAuthoritiesFailure(mintAddress, err))),
       );
     });
+  }
+
+  /**
+   * Cycle-top batched mint-authority prefetch: one getMultipleAccountsInfo per
+   * ≤100 cache-cold mints instead of one single-account RPC per mint per pool
+   * (2 mints/pool serial on cold start / hourly TTL expiry). Warms the same
+   * 1h cache and short failure negative cache the per-mint reader uses; any
+   * batch failure is recorded per mint and the normal per-mint path stays
+   * fail-closed/fail-open as before. Never fails.
+   */
+  function prefetchMintAuthorities(mintAddresses: readonly string[]): Effect.Effect<void, never> {
+    // oxlint-disable-next-line complexity -- one ordered cache filter → chunked RPC → per-mint cache write.
+    return Effect.gen(function* () {
+      const needed: Array<{ readonly mintAddress: string; readonly mintPubkey: PublicKey }> = [];
+      for (const mintAddress of new Set(mintAddresses)) {
+        if (cachedMintAuthorities(mintAddress) !== null) continue;
+        if (freshMintAuthoritiesFailure(mintAddress) !== null) continue;
+        try {
+          needed.push({ mintAddress, mintPubkey: new PublicKey(mintAddress) });
+        } catch {
+          // Invalid addresses stay on the per-mint path for its exact error.
+        }
+      }
+      const BATCH_SIZE = 100;
+      for (let offset = 0; offset < needed.length; offset += BATCH_SIZE) {
+        const chunk = needed.slice(offset, offset + BATCH_SIZE);
+        const batch = yield* rpcCall((conn) =>
+          conn.getMultipleAccountsInfo(chunk.map((item) => item.mintPubkey)),
+        ).pipe(
+          Effect.map((infos) => ({ ok: true as const, infos })),
+          Effect.catch((err) => {
+            const error = err instanceof Error ? err : new Error(String(err));
+            logger.warn("Mint authority batch prefetch failed — falling back to per-mint reads", {
+              mints: chunk.length,
+              error: error.message,
+            });
+            return Effect.succeed({ ok: false as const, error });
+          }),
+        );
+        if (!batch.ok) {
+          for (const item of chunk) recordMintAuthoritiesFailure(item.mintAddress, batch.error);
+          continue;
+        }
+        for (let index = 0; index < chunk.length; index += 1) {
+          const item = chunk[index]!;
+          const outcome = screenMintAccount(
+            item.mintAddress,
+            item.mintPubkey,
+            batch.infos.length === chunk.length ? batch.infos[index] : null,
+          );
+          if (outcome.ok) cacheMintAuthorities(item.mintAddress, outcome.entry);
+          else recordMintAuthoritiesFailure(item.mintAddress, outcome.error);
+        }
+      }
+    }).pipe(Effect.catchCause(() => Effect.void));
   }
   // BR5: wash-evidence TTL. getPoolWashEvidence fetches ~80-200 KB of
   // Helius enhanced transactions per call and the launch radar cleared
@@ -349,6 +435,8 @@ export function createMarketAndPool(
 
   const marketApi: MarketAndPoolRuntime = {
     getMintAuthorities: (mintAddress: string) => getMintAuthorities(mintAddress),
+    prefetchMintAuthorities: (mintAddresses: readonly string[]) =>
+      prefetchMintAuthorities(mintAddresses),
     // Wash forensics: one Helius enhanced-API call on the pool's recent
     // transactions. DLMM swaps are not in Helius's parsed models, but the
     // feePayer per tx survives — the wallet-concentration/burst-density
