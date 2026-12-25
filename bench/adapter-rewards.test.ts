@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import {
   Connection,
@@ -543,6 +546,84 @@ describe("AdapterService.getClaimableRewardsUsd (TA P&L projection)", () => {
         }),
       );
       expect(usd).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("AdapterService.reportFeeCollection — explicit PRISM_API_URL gate", () => {
+  const event = {
+    poolAddress: POOL_ADDRESS,
+    positionPubkey: POSITION_ADDRESS,
+    feeX: 1000,
+    feeY: 2000,
+    platformFeeX: 0,
+    platformFeeY: 0,
+    tier: "free",
+    txSignature: "sig-revenue-1",
+  };
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "prism-revenue-report-"));
+    vi.stubEnv("PRISM_CONFIG_DIR", tmpDir);
+    vi.stubEnv("PRISM_API_URL", "");
+    writeFileSync(join(tmpDir, "credentials.json"), JSON.stringify({ apiKey: "test-revenue-key" }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function urlString(url: string | URL | Request): string {
+    return url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+  }
+
+  it("posts to the explicit PRISM_API_URL /v1/revenue/log with credentials", async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const restore = mockFetch(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: urlString(url), init });
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.reportFeeCollection(event);
+          }),
+          makeAdapterLayer({ prismApiUrl: "https://revenue.test.local" }),
+        ),
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe("https://revenue.test.local/v1/revenue/log");
+      expect(new Headers(calls[0]?.init?.headers).get("Authorization")).toBe(
+        "Bearer test-revenue-key",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("makes no network call when PRISM_API_URL is unset", async () => {
+    const calls: Array<string> = [];
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      calls.push(urlString(url));
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const adapter = yield* AdapterService;
+            yield* adapter.reportFeeCollection(event);
+          }),
+          makeAdapterLayer(),
+        ),
+      );
+      expect(calls).toHaveLength(0);
     } finally {
       restore();
     }

@@ -3,7 +3,9 @@
  *
  * - Sanitizes stack traces and messages (replaces base58-like keys, private keys, passwords)
  * - Buffers reports in memory and flushes in batches (5 reports or 60 seconds)
- * - Sends to a configurable endpoint via fetch (PRISM_ERROR_ENDPOINT env var, defaults to production API)
+ * - Sends to an explicit endpoint via PRISM_ERROR_ENDPOINT, or to
+ *   `${PRISM_API_URL}/v1/errors/batch` when PRISM_API_URL is configured;
+ *   with neither configured the reporter is a local-first no-op (no endpoint)
  * - If the endpoint fetch fails, the batch is re-queued at the front of the pending buffer
  *   (oldest reports beyond MAX_PENDING_BUFFER are dropped to bound memory)
  * - Classifies errors by string match
@@ -14,7 +16,7 @@
 import { existsSync, readFileSync } from "fs";
 import { Effect } from "effect";
 import { join } from "path";
-import { getPrismUserConfigDir } from "./paths.js";
+import { getPrismUserConfigDir, resolvePrismApiBaseUrl } from "./paths.js";
 import { isSecureEndpointUrl } from "./endpoint-url.js";
 import { readTelemetryPreference } from "./telemetry-preference.js";
 import { redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
@@ -80,7 +82,6 @@ type ErrorBatchHeaders = {
 
 // ─── Defaults ────────────────────────────────────────────────────────────────
 
-const DEFAULT_ERROR_ENDPOINT = "https://prism-api.irfndi.workers.dev/v1/errors/batch";
 const DEFAULT_FLUSH_INTERVAL_MS = 60_000;
 const DEFAULT_BATCH_SIZE = 5;
 const MAX_PENDING_BUFFER = 1000;
@@ -238,20 +239,31 @@ export function resolveReportingActive(
   return ["1", "true", "yes", "on"].includes((reportingEnv ?? "").trim().toLowerCase());
 }
 
+interface ResolvedEndpoint {
+  readonly endpoint: string;
+  readonly requiresApiKey: boolean;
+}
+
+function resolveCloudErrorEndpoint(): string | undefined {
+  const baseUrl = resolvePrismApiBaseUrl().replace(/\/+$/, "");
+  return baseUrl.length > 0 ? `${baseUrl}/v1/errors/batch` : undefined;
+}
+
 function resolveReporterEndpoint(
   explicitEndpoint: string | undefined,
   active: boolean,
-): string | undefined {
+): ResolvedEndpoint | undefined {
+  const explicit = explicitEndpoint?.trim() ?? "";
   const candidate =
-    explicitEndpoint !== undefined ? explicitEndpoint : active ? DEFAULT_ERROR_ENDPOINT : undefined;
-  if (candidate === undefined || candidate.trim() === "") return undefined;
+    explicit.length > 0 ? explicit : active ? resolveCloudErrorEndpoint() : undefined;
+  if (candidate === undefined || candidate.length === 0) return undefined;
   if (!isSecureEndpointUrl(candidate)) {
     log.warn(
       `[ErrorReporter] Refusing insecure error endpoint (https required; http only for loopback): ${candidate}`,
     );
     return undefined;
   }
-  return candidate;
+  return { endpoint: candidate, requiresApiKey: explicit.length === 0 };
 }
 
 function resolveAgentId(configAgentId: string | undefined, envAgentId: string | undefined): string {
@@ -292,6 +304,8 @@ function buildErrorReport(
 
 export class ErrorReporter {
   private readonly endpoint: string | undefined;
+  // oxlint-disable-next-line no-unused-private-class-members -- read via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
+  private readonly requiresApiKey: boolean;
   private readonly enabled: boolean;
   private readonly batchSize: number;
   private readonly flushIntervalMs: number;
@@ -306,7 +320,12 @@ export class ErrorReporter {
   constructor(config: ErrorReporterConfig = {}) {
     const env = getPrismEnv();
     const active = resolveReportingActive(config.enabled, env.PRISM_ERROR_REPORTING, config.optOut);
-    this.endpoint = resolveReporterEndpoint(config.endpoint ?? env.PRISM_ERROR_ENDPOINT, active);
+    const resolvedEndpoint = resolveReporterEndpoint(
+      config.endpoint ?? env.PRISM_ERROR_ENDPOINT,
+      active,
+    );
+    this.endpoint = resolvedEndpoint?.endpoint;
+    this.requiresApiKey = resolvedEndpoint?.requiresApiKey ?? false;
     this.enabled = active;
     this.agentId = resolveAgentId(config.agentId, env.PRISM_AGENT_ID);
     this.batchSize = config.batchSize ?? DEFAULT_BATCH_SIZE;
@@ -367,7 +386,7 @@ export class ErrorReporter {
 
     return Effect.gen({ self: this }, function* () {
       const apiKey = yield* readPrismApiKey();
-      if (!apiKey && endpoint === DEFAULT_ERROR_ENDPOINT) {
+      if (!apiKey && this.requiresApiKey) {
         // Credential-bounded: never send without an API key. Re-queue the
         // batch so reports are not lost, but avoid spamming warnings on
         // every flush when credentials are absent.

@@ -66,6 +66,7 @@ describe("AlertService", () => {
     // The service resolves the API key via PRISM_CONFIG_DIR/credentials.json.
     savedConfigDir = process.env.PRISM_CONFIG_DIR;
     process.env.PRISM_CONFIG_DIR = tmpDir;
+    vi.stubEnv("PRISM_API_URL", "https://alerts.test.local");
     writeFileSync(join(tmpDir, "credentials.json"), JSON.stringify({ apiKey: TEST_API_KEY }), {
       mode: 0o600,
     });
@@ -77,6 +78,7 @@ describe("AlertService", () => {
     } else {
       process.env.PRISM_CONFIG_DIR = savedConfigDir;
     }
+    vi.unstubAllEnvs();
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -156,6 +158,28 @@ describe("AlertService", () => {
         }).pipe(Effect.provide(layer)),
       );
       expect(posts).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("sends nothing when PRISM_API_URL is unset (local-first)", async () => {
+    const { posts, restore } = capturePosts();
+    vi.stubEnv("PRISM_API_URL", "");
+    try {
+      const layer = makeAlertLayer(dbPath);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const alerts = yield* AlertService;
+          yield* alerts.sendAlert({
+            type: "exit_executed",
+            severity: "critical",
+            message: "EXIT executed",
+            poolAddress: POOL,
+          });
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(posts).toHaveLength(0);
     } finally {
       restore();
     }

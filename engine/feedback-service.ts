@@ -29,8 +29,6 @@ const FEEDBACK_LIMITS = {
   duplicateCooldownMs: 24 * 60 * 60 * 1000,
 } as const;
 
-const DEFAULT_CLOUD_FEEDBACK_BASE_URL = "https://prism-api.irfndi.workers.dev";
-
 interface CloudFeedbackPayload {
   id: string;
   agentId: string;
@@ -216,9 +214,9 @@ type CloudFeedbackResult =
   | { readonly authFailure: true }
   | null;
 
-function resolveCloudFeedbackUrl(envApiUrl: string | undefined): string | null {
-  const base = envApiUrl?.trim() || DEFAULT_CLOUD_FEEDBACK_BASE_URL;
-  if (!isSecureEndpointUrl(base)) return null;
+function resolveCloudFeedbackUrl(apiBaseUrl: string): string | null {
+  const base = apiBaseUrl.trim();
+  if (base.length === 0 || !isSecureEndpointUrl(base)) return null;
   return `${base.replace(/\/+$/, "")}/v1/feedback`;
 }
 
@@ -406,11 +404,18 @@ export const FeedbackLive = Layer.effect(
           return limited;
         }
 
-        const cloudUrl = resolveCloudFeedbackUrl(resolvePrismApiBaseUrl(config.prismApiUrl));
+        const apiBaseUrl = resolvePrismApiBaseUrl(config.prismApiUrl);
+        const cloudUrl = resolveCloudFeedbackUrl(apiBaseUrl);
         if (cloudUrl === null) {
-          logger.warn(
-            "Refusing insecure PRISM_API_URL for feedback — https required (http only for loopback); storing feedback locally",
-          );
+          if (apiBaseUrl.trim().length === 0) {
+            logger.debug(
+              "Prism Cloud API not configured (PRISM_API_URL unset) — storing feedback locally",
+            );
+          } else {
+            logger.warn(
+              "Refusing insecure PRISM_API_URL for feedback — https required (http only for loopback); storing feedback locally",
+            );
+          }
         }
         const cloudResult =
           cloudUrl === null

@@ -10,7 +10,7 @@ import { spawnSync } from "child_process";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
-const API_URL = process.env.PRISM_API_URL ?? "https://prism-api.irfndi.workers.dev";
+const API_URL = (process.env.PRISM_API_URL ?? "").trim().replace(/\/+$/, "");
 // Mirror engine/paths.ts getPrismConfigDir: PRISM_CONFIG_DIR wins; source
 // installs (engine/ present in this tree) keep config at the repo root;
 // bundled installs use ~/.config/prism.
@@ -75,6 +75,7 @@ function getOrCreateInstallId() {
 }
 
 function pingInstall(event) {
+  if (!API_URL) return;
   void (async () => {
     try {
       const pkgPath = path.join(REPO_ROOT, "package.json");
@@ -143,8 +144,9 @@ function main() {
   console.log("   (requires a registered Prism account; D1 is the system of record)");
 
   // Local-first, mirroring cli/api.ts pingInstall: install pings fire only
-  // when PRISM_TELEMETRY explicitly opts in (1/true/yes/on/y). A missing
-  // PRISM_FEEDBACK_OPT_OUT alone never enables a ping.
+  // when PRISM_TELEMETRY explicitly opts in (1/true/yes/on/y) AND the operator
+  // configured PRISM_API_URL. A missing PRISM_FEEDBACK_OPT_OUT alone never
+  // enables a ping, and there is no built-in cloud hostname.
   const telemetryRaw = (process.env.PRISM_TELEMETRY ?? "").trim().toLowerCase();
   const telemetryOptedIn = ["1", "true", "yes", "on", "y"].includes(telemetryRaw);
   if (isFirstRun && telemetryOptedIn) {

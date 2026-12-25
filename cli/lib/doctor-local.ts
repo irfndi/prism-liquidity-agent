@@ -100,10 +100,18 @@ export async function checkRegistration(): Promise<DoctorCheck> {
     },
   );
   if (!result.ok) {
+    let apiBaseUrl: string | null = null;
+    try {
+      apiBaseUrl = getApiBaseUrl();
+    } catch {
+      apiBaseUrl = null;
+    }
     return check(
       "registration",
       "warn",
-      `Stored credentials could not be validated against ${getApiBaseUrl()}; continuing local-first`,
+      apiBaseUrl !== null
+        ? `Stored credentials could not be validated against ${apiBaseUrl}; continuing local-first`
+        : "Stored credentials could not be validated (PRISM_API_URL not configured or insecure); continuing local-first",
     );
   }
   return check("registration", "pass", `Registered user ${credentials.userId}`);

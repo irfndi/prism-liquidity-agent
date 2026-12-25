@@ -362,6 +362,22 @@ describe("layered config reaches Prism Cloud consumers", () => {
       restore();
     }
   });
+
+  it("postEngineStatus does not fetch when PRISM_API_URL is unset", async () => {
+    const { calls, restore } = capturedFetch(200, {});
+    vi.stubEnv("PRISM_API_URL", "");
+    try {
+      const delivered = await Effect.runPromise(
+        postEngineStatus("running", 1, 2.5, {
+          credentialsFile,
+        }),
+      );
+      expect(delivered).toBe(false);
+      expect(calls).toHaveLength(0);
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe("Prism Cloud resolution helpers + CLI credentials", () => {
@@ -372,9 +388,11 @@ describe("Prism Cloud resolution helpers + CLI credentials", () => {
   it("config value wins when defined (even empty), env wins only when undefined", () => {
     vi.stubEnv("PRISM_API_URL", "https://env.example");
     expect(resolvePrismApiBaseUrl("https://config.example")).toBe("https://config.example");
-    expect(resolvePrismApiBaseUrl("")).toBe("https://prism-api.irfndi.workers.dev");
+    expect(resolvePrismApiBaseUrl("")).toBe("");
     expect(resolvePrismApiBaseUrl(undefined)).toBe("https://env.example");
     expect(resolvePrismApiBaseUrl()).toBe("https://env.example");
+    vi.stubEnv("PRISM_API_URL", "");
+    expect(resolvePrismApiBaseUrl()).toBe("");
   });
 
   it("credentials file resolves config > env > default", () => {

@@ -83,6 +83,7 @@ let credentialsDir: string;
 beforeEach(async () => {
   credentialsDir = mkdtempSync(join(tmpdir(), "prism-credentials-"));
   vi.stubEnv("PRISM_CONFIG_DIR", credentialsDir);
+  vi.stubEnv("PRISM_API_URL", "https://api.test.local");
   // Fresh module instance per test so the service's module-level in-memory
   // cache singleton starts empty (same pattern as revenue-config-service.test.ts).
   vi.resetModules();
@@ -150,7 +151,7 @@ describe("fetchConfigFromApi", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
     const [url, init] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }];
-    expect(url).toBe("https://prism-api.irfndi.workers.dev/v1/config");
+    expect(url).toBe("https://api.test.local/v1/config");
     expect(init.headers.Authorization).toBe("Bearer test-api-key");
   });
 
@@ -249,4 +250,23 @@ describe("RevenueConfigService fee wallet lifecycle", () => {
     // Real retry behavior the old copy never exercised: 3 attempts.
     expect(fetchMock).toHaveBeenCalledTimes(3);
   }, 15_000);
+
+  it("returns zero-fee config with no fetch when PRISM_API_URL is unset", async () => {
+    vi.stubEnv("PRISM_API_URL", "");
+    const fetchMock = vi.fn().mockRejectedValue(new Error("must not fetch"));
+    globalThis.fetch = asFetch(fetchMock);
+    mockCredentialsFile();
+    const layer = buildLayer({ paperTrading: false });
+
+    const result = await runGetConfig(layer);
+
+    expect(result).toEqual({
+      tier: "free",
+      platformFeeRate: 0,
+      revenueShareEnabled: false,
+      revenueShareOperatorPct: 0,
+      feeWalletAddress: "",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
