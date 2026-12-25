@@ -17,7 +17,7 @@ import { RevenueConfigServiceLive } from "../engine/revenue-config-service.js";
 import { assertNoSourceCollision, captureCycle } from "../engine/replay/capture.js";
 import { inertAlertApi } from "../engine/replay/layer.js";
 import { REDACTION_PLACEHOLDER } from "../engine/replay/cycle-fixture.js";
-import { seedMetadataCache, seedRowCounts } from "../engine/replay/seed.js";
+import { resetMetadataCache, seedMetadataCache, seedRowCounts } from "../engine/replay/seed.js";
 import type { BoundaryServices } from "../engine/replay/layer.js";
 import {
   AdapterService,
@@ -183,6 +183,10 @@ export const captureCycleCommand = new Command("capture-cycle")
       assertNoSourceCollision(dbPath, fixturePath, "fixture output");
       assertNoSourceCollision(scratchDbPath, fixturePath, "fixture output");
       mkdirSync(workDir, { recursive: true });
+      // Drop any cache left by an earlier capture in this work dir before
+      // seeding, so target-only rows (watermarks written during capture) can
+      // never leak into this run.
+      resetMetadataCache(scratchDbPath);
       // Watermarks live in `metadata`: the scratch cache starts with the
       // profile's own rows so a captured cycle sees the same last-sequence it
       // would live, instead of an empty guard that accepts replays.

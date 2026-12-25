@@ -17,7 +17,7 @@
  * chain RPC endpoint, so the suite runs offline; the boundary it exercises is
  * the same one `prism capture-cycle` records from a live adapter.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -38,7 +38,8 @@ import {
 } from "../engine/replay/boundary.js";
 import { captureErrorFields } from "../engine/replay/errors.js";
 import { installNetworkSeam } from "../engine/replay/network.js";
-import { dumpSeed, seedMetadataCache } from "../engine/replay/seed.js";
+import { runOneCycle } from "../engine/replay/cycle-run.js";
+import { dumpSeed, resetMetadataCache, seedMetadataCache } from "../engine/replay/seed.js";
 import {
   findCredentialText,
   parseFixture,
@@ -177,7 +178,9 @@ export function makeSyntheticBoundary(options: { binStep?: number } = {}): Bound
       refreshConfig: () => Effect.succeed({ tier: "free", platformFeeRate: 0 }),
     },
     alert: { sendAlert: () => Effect.void, recordFeeClaim: () => Effect.void },
-    copySignals: {},
+    copySignals: {
+      getBoost: () => Effect.succeed({ boost: 0, wallets: [], ignored: 0 }),
+    },
     blacklist: {
       isDeployerBlacklisted: () => false,
       isTokenBlacklisted: () => false,
@@ -642,6 +645,100 @@ describe("replay seams", () => {
     }
   });
 
+  it("records a cloned-body read failure and replays it without a miss", async () => {
+    const realFetch = globalThis.fetch;
+    const recording: NetworkRecording = {};
+    try {
+      const broken = {
+        status: 200,
+        statusText: "OK",
+        headers: new Headers(),
+        clone: () => ({
+          text: async () => {
+            throw new Error("body stream interrupted");
+          },
+        }),
+      };
+      // SAFETY: the seam only reads status, statusText, headers, and clone().text().
+      globalThis.fetch = (async () => broken) as unknown as typeof fetch;
+      const record = installNetworkSeam({ mode: "record", recording });
+      try {
+        await expect(globalThis.fetch("https://api.invalid/body")).rejects.toThrow(
+          /body stream interrupted/,
+        );
+      } finally {
+        record.restore();
+      }
+      const calls = Object.values(recording)[0] ?? [];
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.outcome.kind).toBe("fail");
+
+      const misses: Array<{ key: string; method: string; url: string }> = [];
+      const replay = installNetworkSeam({ mode: "replay", recording, misses });
+      try {
+        await expect(globalThis.fetch("https://api.invalid/body")).rejects.toThrow(
+          /body stream interrupted/,
+        );
+      } finally {
+        replay.restore();
+      }
+      expect(misses).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("does not report an interrupted cycle as completed, while an empty scan completes", async () => {
+    const work = mkdtempSync(join(tmpdir(), "prism-replay-"));
+    try {
+      let reachedPoolRead = false;
+      const hanging = makeSyntheticBoundary();
+      const boundary: BoundaryServices = {
+        ...hanging,
+        adapter: {
+          ...hanging.adapter,
+          getPoolState: () => {
+            reachedPoolRead = true;
+            return Effect.never;
+          },
+        },
+      };
+      const interrupted = await runOneCycle({
+        config: await baseConfig(),
+        dbPath: join(work, "interrupted.db"),
+        boundary,
+        frozenAtMs: 1_767_225_600_000,
+        timeoutMs: 2_000,
+      });
+      expect(reachedPoolRead).toBe(true);
+      expect(interrupted.completed).toBe(false);
+
+      await expect(
+        captureCycle({
+          config: await baseConfig(),
+          sourceDbPath: join(work, "no-source.db"),
+          workDir: join(work, "capture-interrupted"),
+          boundary,
+          prismVersion: "test",
+          frozenAtMs: 1_767_225_600_000,
+          timeoutMs: 2_000,
+        }),
+      ).rejects.toThrow(/capture incomplete/);
+
+      const empty = await runOneCycle({
+        config: await baseConfig({ watchlistPools: [] }),
+        dbPath: join(work, "empty.db"),
+        boundary: makeSyntheticBoundary(),
+        frozenAtMs: 1_767_225_600_000,
+        timeoutMs: 30_000,
+      });
+      expect(empty.completed).toBe(true);
+      expect(empty.trace.summary).toEqual({ scanned: 0, decided: 0, executed: 0, failed: 0 });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("matches a token request across redacted credentials", async () => {
     const realFetch = globalThis.fetch;
     const recording: NetworkRecording = {};
@@ -735,6 +832,60 @@ describe("replay seams", () => {
           .query("SELECT value FROM metadata WHERE key = ?")
           .get("copy_signal_v2_last_seq:feed=100");
         expect(row).toEqual({ value: "77" });
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("resets a stale boundary cache before reseeding source metadata", () => {
+    const work = mkdtempSync(join(tmpdir(), "prism-replay-"));
+    try {
+      const sourceDb = join(work, "profile.db");
+      const source = createDatabase(sourceDb);
+      try {
+        source
+          .query("INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?)")
+          .run("copy_signal_v2_last_seq:feed=100", "7", 1);
+      } finally {
+        source.close();
+      }
+      const scratch = join(work, "boundary-cache.db");
+      const previous = createDatabase(scratch);
+      try {
+        const insert = previous.query(
+          "INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
+        );
+        insert.run("copy_signal_v2_last_seq:feed=100", "99", 2);
+        insert.run("copy_signal_v2_last_seq:feed=stale", "42", 2);
+      } finally {
+        previous.close();
+      }
+      writeFileSync(`${scratch}-wal`, "stale-wal");
+      writeFileSync(`${scratch}-shm`, "stale-shm");
+      writeFileSync(`${scratch}-journal`, "stale-journal");
+
+      resetMetadataCache(scratch);
+      expect(existsSync(scratch)).toBe(false);
+      expect(existsSync(`${scratch}-wal`)).toBe(false);
+      expect(existsSync(`${scratch}-shm`)).toBe(false);
+      expect(existsSync(`${scratch}-journal`)).toBe(false);
+
+      expect(seedMetadataCache(sourceDb, scratch)).toBe(1);
+      const check = createDatabase(scratch);
+      try {
+        expect(
+          check
+            .query("SELECT value FROM metadata WHERE key = ?")
+            .get("copy_signal_v2_last_seq:feed=100"),
+        ).toEqual({ value: "7" });
+        expect(
+          check
+            .query("SELECT value FROM metadata WHERE key = ?")
+            .get("copy_signal_v2_last_seq:feed=stale"),
+        ).toBeNull();
       } finally {
         check.close();
       }

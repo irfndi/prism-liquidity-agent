@@ -11,7 +11,7 @@
  * ALTERed column flows through without touching this module.
  */
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { attachVecExtension, createDatabase } from "../db.js";
 import {
   decodeCaptured,
@@ -158,6 +158,18 @@ export function dumpSeed(dbPath: string): CycleFixtureSeed {
     db.close();
   }
   return { tables };
+}
+
+/**
+ * Remove a previous scratch metadata cache and its SQLite sidecars before
+ * reseeding. A prior capture can leave target-only rows (for example an
+ * advanced copy-signal watermark) that the source profile never carried;
+ * seeding uses INSERT OR REPLACE and would otherwise preserve them.
+ */
+export function resetMetadataCache(targetDbPath: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    rmSync(`${targetDbPath}${suffix}`, { force: true });
+  }
 }
 
 /**

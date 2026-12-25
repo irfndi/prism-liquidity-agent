@@ -143,41 +143,42 @@ export function installNetworkSeam(policy: RunnerPolicy): NetworkSeam {
       if (skipUrl?.(url) === true) {
         return realFetch(input as string, init as RequestInit);
       }
-      // A rejection or a timeout is a decision input too: the production caller
-      // catches it and continues, so the fixture must be able to reproduce the
-      // same failure instead of reporting an unrecorded network call.
-      const response = await realFetch(input as string, init as RequestInit).catch(
-        (error: unknown) => {
-          // SAFETY: a rejected fetch is always an Error (or a value carrying a
-          // message); both branches below only read its text.
-          const failure = error instanceof Error ? error : new Error(String(error));
-          (recorded[key] ??= []).push({
-            argsKey: key,
-            args: JSON.stringify(encodeCaptured([digestUrl(url), method, body])),
-            outcome: {
-              kind: "fail",
-              errorName: failure.name,
-              value: encodeCaptured({ message: failure.message }),
-            },
-          });
-          throw failure;
-        },
-      );
-      const text = await response.clone().text();
-      (recorded[key] ??= []).push({
-        argsKey: key,
-        args: JSON.stringify(encodeCaptured([digestUrl(url), method, body])),
-        outcome: {
-          kind: "ok",
-          value: encodeCaptured({
-            status: response.status,
-            statusText: response.statusText,
-            headers: headerPairs(response.headers),
-            body: text,
-          }),
-        },
-      });
-      return response;
+      // A rejection, a timeout, or a failed body read is a decision input too:
+      // the production caller catches it and continues, so the fixture must be
+      // able to reproduce the same failure instead of reporting an unrecorded
+      // network call.
+      try {
+        const response = await realFetch(input as string, init as RequestInit);
+        const text = await response.clone().text();
+        (recorded[key] ??= []).push({
+          argsKey: key,
+          args: JSON.stringify(encodeCaptured([digestUrl(url), method, body])),
+          outcome: {
+            kind: "ok",
+            value: encodeCaptured({
+              status: response.status,
+              statusText: response.statusText,
+              headers: headerPairs(response.headers),
+              body: text,
+            }),
+          },
+        });
+        return response;
+      } catch (error: unknown) {
+        // SAFETY: a failed fetch or body read is always an Error (or a value
+        // carrying a message); both branches below only read its text.
+        const failure = error instanceof Error ? error : new Error(String(error));
+        (recorded[key] ??= []).push({
+          argsKey: key,
+          args: JSON.stringify(encodeCaptured([digestUrl(url), method, body])),
+          outcome: {
+            kind: "fail",
+            errorName: failure.name,
+            value: encodeCaptured({ message: failure.message }),
+          },
+        });
+        throw failure;
+      }
     }
 
     // Replay: answer in capture order, one recorded answer per recorded call.
