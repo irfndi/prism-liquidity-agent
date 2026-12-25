@@ -108,7 +108,7 @@ async function insertBackdated(
   const embedding = await Effect.runPromise(getEmbedding(opts.content));
   // `Database.run` is not typed for variadic bindings (engine/db-service.ts has
   // to cast it); the prepared-Statement `.run(...params)` overload IS, so use it.
-  raw
+  const result = raw
     .query(
       `INSERT INTO vec_memory
          (embedding, id, category, content, pool_address, outcome, pnlUsd, confidence, createdAt, expiresAt)
@@ -122,6 +122,19 @@ async function insertBackdated(
       opts.poolAddress ?? null,
       opts.createdAt,
       opts.expiresAt,
+    );
+  raw
+    .query(
+      `INSERT INTO vec_memory_keys (rowid, category, pool_address, content, expiresAt, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      Number(result.lastInsertRowid),
+      opts.category,
+      opts.poolAddress ?? null,
+      opts.content,
+      opts.expiresAt,
+      opts.createdAt,
     );
 }
 

@@ -25,6 +25,7 @@ import {
   nullableTextColumn,
   queryAll,
   queryOne,
+  runInsert,
   runOne,
   SqlValue,
   tryDb,
@@ -373,16 +374,17 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
               // pool, content) makes the insert a no-op instead of
               // unbounded growth. Aux-column filters are legal outside
               // KNN queries (pruneMemory precedent).
-              const duplicate = queryOne<{ n: number }>(
+              const duplicate = queryOne<{ found: number }>(
                 db,
-                `SELECT COUNT(*) as n FROM vec_memory
-                     WHERE category = ? AND pool_address IS ? AND content = ? AND expiresAt > ?`,
+                `SELECT 1 AS found FROM vec_memory_keys
+                     WHERE category = ? AND pool_address IS ? AND content = ? AND expiresAt > ?
+                     LIMIT 1`,
                 entry.category,
                 entry.poolAddress ?? null,
                 entry.content,
                 now,
               );
-              if ((duplicate?.n ?? 0) > 0) return;
+              if (duplicate != null) return;
               // Category TTL is the baseline; pruneMemory additionally
               // prunes anything older than VEC_MEMORY_MAX_AGE_MS so legacy
               // 60–90d rows can never pin hundreds of MB forever.
@@ -400,21 +402,34 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
                   // the DOUBLE aux columns in CAST(? AS REAL) coerces any bound
                   // value to FLOAT; CAST(NULL AS REAL) is NULL, which preserves
                   // the `?? null` fail-open semantics (NULL is always accepted).
-                  runOne(
-                    db,
-                    `INSERT INTO vec_memory (embedding, id, category, content, pool_address, outcome, pnlUsd, confidence, createdAt, expiresAt)
+                  db.transaction(() => {
+                    const rowid = runInsert(
+                      db,
+                      `INSERT INTO vec_memory (embedding, id, category, content, pool_address, outcome, pnlUsd, confidence, createdAt, expiresAt)
                    VALUES (?, ?, ?, ?, ?, ?, CAST(? AS REAL), CAST(? AS REAL), ?, ?)`,
-                    JSON.stringify(embedding),
-                    id,
-                    entry.category,
-                    entry.content,
-                    entry.poolAddress ?? null,
-                    entry.outcome ?? null,
-                    entry.pnlUsd ?? null,
-                    entry.confidence ?? null,
-                    now,
-                    expiresAt,
-                  );
+                      JSON.stringify(embedding),
+                      id,
+                      entry.category,
+                      entry.content,
+                      entry.poolAddress ?? null,
+                      entry.outcome ?? null,
+                      entry.pnlUsd ?? null,
+                      entry.confidence ?? null,
+                      now,
+                      expiresAt,
+                    );
+                    runOne(
+                      db,
+                      `INSERT INTO vec_memory_keys (rowid, category, pool_address, content, expiresAt, createdAt)
+                       VALUES (?, ?, ?, ?, ?, ?)`,
+                      rowid,
+                      entry.category,
+                      entry.poolAddress ?? null,
+                      entry.content,
+                      expiresAt,
+                      now,
+                    );
+                  })();
                 },
                 // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
                 catch: (error) => error as Error,
@@ -544,7 +559,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
               try: () => {
                 const row = queryOne<DbRow>(
                   db,
-                  `SELECT 1 AS found FROM vec_memory
+                  `SELECT 1 AS found FROM vec_memory_keys
                        WHERE category = 'warning' AND pool_address = ? AND createdAt > ?
                        LIMIT 1`,
                   poolAddress,
@@ -573,7 +588,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
               for (let chunk = 0; chunk < VEC_MEMORY_PRUNE_MAX_CHUNKS; chunk += 1) {
                 const rows = queryAll<{ rowid: number }>(
                   db,
-                  "SELECT rowid FROM vec_memory WHERE expiresAt <= ? OR createdAt <= ? LIMIT ?",
+                  "SELECT rowid FROM vec_memory_keys WHERE expiresAt <= ? OR createdAt <= ? LIMIT ?",
                   now,
                   maxAgeCutoff,
                   VEC_MEMORY_PRUNE_CHUNK_SIZE,
@@ -582,6 +597,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
                 db.transaction(() => {
                   for (const { rowid } of rows) {
                     runOne(db, "DELETE FROM vec_memory WHERE rowid = ?", rowid);
+                    runOne(db, "DELETE FROM vec_memory_keys WHERE rowid = ?", rowid);
                   }
                 })();
                 deleted += rows.length;
@@ -589,7 +605,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
               }
               // Bounded row cap: delete oldest rows beyond VEC_MEMORY_MAX_ROWS.
               let totalRows =
-                queryOne<{ n: number }>(db, "SELECT COUNT(*) as n FROM vec_memory")?.n ?? 0;
+                queryOne<{ n: number }>(db, "SELECT COUNT(*) as n FROM vec_memory_keys")?.n ?? 0;
               for (
                 let chunk = 0;
                 chunk < VEC_MEMORY_PRUNE_MAX_CHUNKS && totalRows > VEC_MEMORY_MAX_ROWS;
@@ -599,13 +615,14 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
                 const take = Math.min(VEC_MEMORY_PRUNE_CHUNK_SIZE, excess);
                 const rows = queryAll<{ rowid: number }>(
                   db,
-                  "SELECT rowid FROM vec_memory ORDER BY createdAt ASC LIMIT ?",
+                  "SELECT rowid FROM vec_memory_keys ORDER BY createdAt ASC LIMIT ?",
                   take,
                 );
                 if (rows.length === 0) break;
                 db.transaction(() => {
                   for (const { rowid } of rows) {
                     runOne(db, "DELETE FROM vec_memory WHERE rowid = ?", rowid);
+                    runOne(db, "DELETE FROM vec_memory_keys WHERE rowid = ?", rowid);
                   }
                 })();
                 deleted += rows.length;

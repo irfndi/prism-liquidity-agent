@@ -245,7 +245,11 @@ function deleteVecRows(
   if (rows.length === 0) return 0;
   db.transaction(() => {
     const statement = db.prepare("DELETE FROM vec_memory WHERE rowid = ?");
-    for (const row of rows) statement.run(row.rowid);
+    const keyStatement = db.prepare("DELETE FROM vec_memory_keys WHERE rowid = ?");
+    for (const row of rows) {
+      statement.run(row.rowid);
+      keyStatement.run(row.rowid);
+    }
   })();
   return rows.length;
 }

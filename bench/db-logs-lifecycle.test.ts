@@ -236,16 +236,28 @@ describe("chunked SQLite retention pruning", () => {
         `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
          VALUES (vec_f32(?), ?, 'pattern', ?, ?, ?)`,
       );
+      const insertKey = seed.prepare(
+        `INSERT INTO vec_memory_keys (rowid, category, pool_address, content, expiresAt, createdAt)
+         VALUES (?, 'pattern', NULL, ?, ?, ?)`,
+      );
       const vector = new Float32Array(384).fill(0.01);
-      insert.run(vector, "expired", "expired row", nowMs - 2 * 86_400_000, nowMs - 1000);
-      insert.run(
-        vector,
+      const insertRow = (
+        id: string,
+        content: string,
+        createdAt: number,
+        expiresAt: number,
+      ): void => {
+        const result = insert.run(vector, id, content, createdAt, expiresAt);
+        insertKey.run(Number(result.lastInsertRowid), content, expiresAt, createdAt);
+      };
+      insertRow("expired", "expired row", nowMs - 2 * 86_400_000, nowMs - 1000);
+      insertRow(
         "legacy",
         "legacy over-age row",
         nowMs - 60 * 86_400_000,
         nowMs + 30 * 86_400_000,
       );
-      insert.run(vector, "recent", "recent row", nowMs - 1000, nowMs + 86_400_000);
+      insertRow("recent", "recent row", nowMs - 1000, nowMs + 86_400_000);
     } finally {
       seed.close();
     }
@@ -292,16 +304,17 @@ describe("chunked SQLite retention pruning", () => {
         `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
          VALUES (vec_f32(?), ?, 'pattern', ?, ?, ?)`,
       );
+      const insertKey = seed.prepare(
+        `INSERT INTO vec_memory_keys (rowid, category, pool_address, content, expiresAt, createdAt)
+         VALUES (?, 'pattern', NULL, ?, ?, ?)`,
+      );
       const vector = new Float32Array(384).fill(0.01);
       seed.transaction(() => {
         for (let index = 0; index < seededRows; index += 1) {
-          insert.run(
-            vector,
-            `cap-${index}`,
-            `cap row ${index}`,
-            nowMs - (seededRows - index) * 1000,
-            nowMs + 86_400_000,
-          );
+          const createdAt = nowMs - (seededRows - index) * 1000;
+          const expiresAt = nowMs + 86_400_000;
+          const result = insert.run(vector, `cap-${index}`, `cap row ${index}`, createdAt, expiresAt);
+          insertKey.run(Number(result.lastInsertRowid), `cap row ${index}`, expiresAt, createdAt);
         }
       })();
     } finally {
