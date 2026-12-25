@@ -152,7 +152,7 @@ function makeAdapterLayer(
 }
 
 async function runEnter(
-  options?: { strategySpec?: "spot" | "curve" | "bidask" },
+  options?: { strategySpec?: "spot" | "curve" | "bidask"; forceSingleSided?: "x" | "y" },
   configOverrides: Parameters<typeof defaultAppConfig>[0] = {},
 ) {
   return Effect.runPromise(
@@ -164,6 +164,7 @@ async function runEnter(
           depositMode: string;
           amountXUsd: number;
           amountYUsd: number;
+          activeBinId?: number;
           lowerBinId?: number;
           upperBinId?: number;
           entryOverheadUsd: number | null;
@@ -472,6 +473,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       expect(result.depositMode).toBe("single-sided-x");
       expect(result.amountXUsd).toBe(150);
       expect(result.amountYUsd).toBe(0);
+      expect(result.activeBinId).toBe(ACTIVE_BIN_ID);
       // Single-sided-X funds only bins at/above the active bin: the lower
       // edge clamps to 5000 instead of renting empty below-active bins.
       expect(result.lowerBinId).toBe(ACTIVE_BIN_ID);
@@ -507,6 +509,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       expect(result.depositMode).toBe("single-sided-y");
       expect(result.amountXUsd).toBe(0);
       expect(result.amountYUsd).toBe(150);
+      expect(result.activeBinId).toBe(ACTIVE_BIN_ID);
       // Single-sided-Y funds only bins at/below the active bin: the upper
       // edge clamps to 5000 instead of renting empty above-active bins.
       expect(result.lowerBinId).toBe(LOWER_BIN_ID);
@@ -714,7 +717,41 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
     }
   });
 
-  it("refuses a forced single-sided-Y band that is not strictly below the active bin", async () => {
+  it("clamps a forced single-sided-Y band strictly below active and passes the real range guard", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+
+    try {
+      // Symmetric planned band [4980, 5020] at active 5000: forced-Y must
+      // clamp to [4980, 4998] (strictly below active with one empty-bin
+      // margin) so the REAL requireEntryRangeSlippage guard accepts it.
+      const result = await runEnter({ forceSingleSided: "y" });
+
+      expect(result.depositMode).toBe("single-sided-y");
+      expect(result.amountXUsd).toBe(0);
+      expect(result.amountYUsd).toBe(POSITION_SIZE_USD);
+      expect(result.activeBinId).toBe(ACTIVE_BIN_ID);
+      expect(result.lowerBinId).toBe(LOWER_BIN_ID);
+      expect(result.upperBinId).toBe(ACTIVE_BIN_ID - 2);
+
+      const params = capturedStrategy();
+      expect(params.strategy.minBinId).toBe(LOWER_BIN_ID);
+      expect(params.strategy.maxBinId).toBe(ACTIVE_BIN_ID - 2);
+      expect(params.strategy.singleSidedX).toBe(false);
+      expect(params.totalXAmount.toString()).toBe("0");
+      expect(params.totalYAmount.toString()).toBe(FULL_Y_ATOMIC);
+      // active 5000, upper 4998 (nearest edge) -> exactly 1 bin tolerance.
+      // SAFETY: the SDK params carry the optional slippage percent field set by the adapter.
+      expect((params as { slippage?: number }).slippage).toBeCloseTo(0.09999, 5);
+    } finally {
+      restore();
+    }
+  });
+
+  it("refuses a forced single-sided-Y band with no room below the active bin", async () => {
     setupFakeDlmm();
     mockRpcAndBalances();
     const restore = mockTokenPrices();
@@ -728,7 +765,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
             Effect.gen(function* () {
               const adapter = yield* AdapterService;
               return yield* adapter
-                .enterPosition(POOL_ADDRESS, LOWER_BIN_ID, UPPER_BIN_ID, POSITION_SIZE_USD, {
+                .enterPosition(POOL_ADDRESS, 4999, 5020, POSITION_SIZE_USD, {
                   forceSingleSided: "y",
                 })
                 .pipe(Effect.flip);
@@ -740,7 +777,7 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
 
       expect(err.message).toContain("Failed to enter position");
       expect(err.message).toContain("[entry-range-guard]");
-      expect(err.message).toContain("strictly below active bin");
+      expect(err.message).toContain("no funded bins");
       expect(dlmmState.current!.initializePositionAndAddLiquidityByStrategy).not.toHaveBeenCalled();
     } finally {
       restore();

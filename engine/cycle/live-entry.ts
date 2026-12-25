@@ -419,6 +419,9 @@ interface LivePositionInput {
   readonly depositedUsd: number;
   readonly amountXUsd: number;
   readonly amountYUsd: number;
+  /** Execution-time active bin observed by the adapter (falls back to the
+   *  cycle pool state on legacy mocks that do not report it). */
+  readonly activeBinId?: number | undefined;
   readonly lowerBinId: number;
   readonly upperBinId: number;
   /** Runner-lane provenance from the dispatcher. A dip offset alone (TA
@@ -455,7 +458,7 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     tokenYSymbol: pool.tokenYSymbol,
     tokenXMint: pool.tokenX,
     tokenYMint: pool.tokenY,
-    activeBinId: pool.activeBinId,
+    activeBinId: input.activeBinId ?? pool.activeBinId,
     lowerBinId: input.lowerBinId,
     upperBinId: input.upperBinId,
     timestamp: Date.now(),
@@ -518,6 +521,7 @@ function resolvePlannedEntryBounds(input: {
     input.upperBinId,
     input.activeBinId,
     depositMode,
+    input.entrySingleSidedSide,
   );
   if (!funded.ok) {
     return {
@@ -532,12 +536,14 @@ function resolvePlannedEntryBounds(input: {
 function resolveExecutedEntryBounds(input: {
   readonly result: {
     readonly depositMode: EntryDepositMode;
+    readonly activeBinId?: number | undefined;
     readonly lowerBinId?: number | undefined;
     readonly upperBinId?: number | undefined;
   };
   readonly plannedLowerBinId: number;
   readonly plannedUpperBinId: number;
   readonly activeBinId: number;
+  readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
   readonly poolAddress: string;
 }): EntryBoundsResolution {
   const { result } = input;
@@ -554,8 +560,9 @@ function resolveExecutedEntryBounds(input: {
   const funded = resolveFundedBinBounds(
     input.plannedLowerBinId,
     input.plannedUpperBinId,
-    input.activeBinId,
+    result.activeBinId ?? input.activeBinId,
     result.depositMode,
+    input.entrySingleSidedSide,
   );
   if (!funded.ok) {
     return {
@@ -855,6 +862,7 @@ function finalizeLiveEnterPosition(
       depositedUsd: positionSizeUsd,
       amountXUsd: result.amountXUsd,
       amountYUsd: result.amountYUsd,
+      activeBinId: result.activeBinId ?? pool.activeBinId,
       lowerBinId: bounds.lowerBinId,
       upperBinId: bounds.upperBinId,
       launchRunner: deps.launchRunner,
@@ -988,6 +996,7 @@ export function executeLiveEnterPosition(
       plannedLowerBinId: plannedBounds.lowerBinId,
       plannedUpperBinId: plannedBounds.upperBinId,
       activeBinId: pool.activeBinId,
+      entrySingleSidedSide,
       poolAddress: decision.poolAddress,
     });
     if (!executedBounds.ok) {

@@ -318,6 +318,7 @@ export function resolvePaperEntryFundingGeometry(input: {
     input.upperBinId,
     input.activeBinId,
     depositMode,
+    input.entrySingleSidedSide,
   );
   if (!funded.ok) return { ok: false, reason: funded.reason };
   const legs = paperEntryLegSplit(input.fullSizeUsd, input.entrySingleSidedSide);

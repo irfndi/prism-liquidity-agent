@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import {
   classifyOorSide,
+  resolveEntryRangeSupport,
   resolveFundedBinBounds,
   resolveLegacyPositionFundedBounds,
 } from "../engine/entry-range-guard.js";
@@ -49,6 +50,49 @@ describe("resolveFundedBinBounds", () => {
       lowerBinId: 5000,
       upperBinId: 5034,
     });
+  });
+
+  it("clamps a forced single-sided-Y band strictly below active with the guard margin", () => {
+    const bounds = resolveFundedBinBounds(4980, 5020, 5000, "single-sided-y", "y");
+    expect(bounds).toEqual({ ok: true, lowerBinId: 4980, upperBinId: 4998 });
+    if (!bounds.ok) return;
+    // The clamped band must pass the REAL forced-Y range guard (strictly
+    // below active with at least one empty bin of margin).
+    expect(
+      resolveEntryRangeSupport({
+        activeBinId: 5000,
+        lowerBinId: bounds.lowerBinId,
+        upperBinId: bounds.upperBinId,
+        depositXAtomic: 0n,
+        depositYAtomic: 1_000n,
+        forcedSide: "y",
+      }),
+    ).toEqual({ ok: true, maxActiveBinSlippageBins: 1 });
+  });
+
+  it("clamps a forced single-sided-X band strictly above active with the guard margin", () => {
+    const bounds = resolveFundedBinBounds(4980, 5020, 5000, "single-sided-x", "x");
+    expect(bounds).toEqual({ ok: true, lowerBinId: 5002, upperBinId: 5020 });
+    if (!bounds.ok) return;
+    expect(
+      resolveEntryRangeSupport({
+        activeBinId: 5000,
+        lowerBinId: bounds.lowerBinId,
+        upperBinId: bounds.upperBinId,
+        depositXAtomic: 1_000n,
+        depositYAtomic: 0n,
+        forcedSide: "x",
+      }),
+    ).toEqual({ ok: true, maxActiveBinSlippageBins: 1 });
+  });
+
+  it("fails closed when a forced band has no room for the empty-bin margin", () => {
+    const yNoRoom = resolveFundedBinBounds(4999, 5020, 5000, "single-sided-y", "y");
+    expect(yNoRoom.ok).toBe(false);
+    if (!yNoRoom.ok) expect(yNoRoom.reason).toContain("no funded bins");
+    const xNoRoom = resolveFundedBinBounds(4980, 5001, 5000, "single-sided-x", "x");
+    expect(xNoRoom.ok).toBe(false);
+    if (!xNoRoom.ok) expect(xNoRoom.reason).toContain("no funded bins");
   });
 
   it("leaves two-sided bounds unchanged", () => {
@@ -276,7 +320,7 @@ describe("paper entry funded-bounds and leg parity", () => {
     expect(positions).toHaveLength(1);
     const pos = positions[0]!;
     expect(pos.lowerBinId).toBe(ACTIVE - 20);
-    expect(pos.upperBinId).toBe(ACTIVE);
+    expect(pos.upperBinId).toBe(ACTIVE - 2);
     expect(pos.entryAmountXUsd).toBe(0);
     expect(pos.entryAmountYUsd).toBe(1000);
   });
@@ -285,7 +329,7 @@ describe("paper entry funded-bounds and leg parity", () => {
     const { result, positions } = runPaperEnter("x");
     expect(result.executed).toBe(true);
     const pos = positions[0]!;
-    expect(pos.lowerBinId).toBe(ACTIVE);
+    expect(pos.lowerBinId).toBe(ACTIVE + 2);
     expect(pos.upperBinId).toBe(ACTIVE + 20);
     expect(pos.entryAmountXUsd).toBe(1000);
     expect(pos.entryAmountYUsd).toBe(0);
@@ -316,7 +360,7 @@ describe("paper entry funded-bounds and leg parity", () => {
       entryStrategySpec: "spot",
     });
     expect(pos.lowerBinId).toBe(ACTIVE - 20);
-    expect(pos.upperBinId).toBe(ACTIVE);
+    expect(pos.upperBinId).toBe(ACTIVE - 2);
     expect(pos.entryAmountXUsd).toBe(0);
     expect(pos.entryAmountYUsd).toBe(1000);
   });
@@ -335,13 +379,34 @@ describe("paper entry funded-bounds and leg parity", () => {
       geometry: {
         depositMode: "single-sided-y",
         lowerBinId: ACTIVE - 20,
-        upperBinId: ACTIVE,
+        upperBinId: ACTIVE - 2,
         xUsd: 0,
         yUsd: 1000,
       },
     });
   });
 });
+
+async function trackPositionRangeAt(pos: PositionRecord, activeBinId: number) {
+  const metadata = new Map<string, string>();
+  const rt = asOwner<LiveProgramRuntime>({
+    positionRangeStatsCache: new Map(),
+    db: {
+      getMetadata: (key: string) => Effect.succeed(metadata.get(key) ?? null),
+      setMetadata: (key: string, value: string) =>
+        Effect.sync(() => {
+          metadata.set(key, value);
+        }),
+    },
+    alertSvc: {
+      sendAlert: () => Effect.void,
+    },
+  });
+  const frame = asOwner<LivePoolFrame>({ poolAddress: pos.poolAddress });
+  installPoolValuationHelpers(rt, frame);
+  const pool = makePool({ address: pos.poolAddress, activeBinId });
+  return Effect.runPromise(frame.trackPositionRange(pos, pool));
+}
 
 describe("live entry clamps planned and persisted funded bounds", () => {
   function makeLiveDeps(overrides: {
@@ -389,7 +454,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     };
   }
 
-  it("clamps a held-leg single-sided-Y entry to upper <= active before calling the adapter and persisting", () => {
+  it("clamps a forced single-sided-Y entry strictly below active with margin before calling the adapter and persisting", () => {
     let calledBounds: { lower: number; upper: number } | null = null;
     const { deps, trackedPositions } = makeLiveDeps({
       entrySingleSidedSide: "y",
@@ -417,10 +482,12 @@ describe("live entry clamps planned and persisted funded bounds", () => {
       }),
     );
     expect(result.executed).toBe(true);
-    expect(calledBounds).toEqual({ lower: ACTIVE - 20, upper: ACTIVE });
+    // Forced single-sided-Y must keep the range guard's one-empty-bin margin
+    // strictly below the active bin (not just upper <= active).
+    expect(calledBounds).toEqual({ lower: ACTIVE - 20, upper: ACTIVE - 2 });
     const pos = trackedPositions.get("live-pos-y")!;
     expect(pos.lowerBinId).toBe(ACTIVE - 20);
-    expect(pos.upperBinId).toBe(ACTIVE);
+    expect(pos.upperBinId).toBe(ACTIVE - 2);
     expect(pos.entryAmountXUsd).toBe(0);
     expect(pos.entryAmountYUsd).toBe(1000);
   });
@@ -482,5 +549,93 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     expect(result.executed).toBe(false);
     expect(result.error).toContain("[entry-range-guard]");
     expect(adapterCalled).toBe(false);
+  });
+
+  it("persists the adapter execution active bin for a held-leg single-sided-Y entry so legacy re-clamp keeps [4980, 5010]", async () => {
+    const { deps, trackedPositions } = makeLiveDeps({
+      adapter: {
+        enterPosition: (_pool, _lower, _upper, size) =>
+          Effect.succeed({
+            positionPubKey: "live-pos-y-fresh",
+            txSignature: "tx-y-fresh",
+            depositMode: "single-sided-y" as const,
+            amountXUsd: 0,
+            amountYUsd: size,
+            activeBinId: 5010,
+            lowerBinId: 4980,
+            upperBinId: 5010,
+            entryOverheadUsd: 0,
+          }),
+      },
+    });
+    const result = Effect.runSync(
+      executeLive(deps, paperDecision(), {
+        activeBinId: ACTIVE,
+        binStep: 10,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        currentPrice: 150,
+      }),
+    );
+    expect(result.executed).toBe(true);
+    const pos = trackedPositions.get("live-pos-y-fresh")!;
+    expect(pos.activeBinId).toBe(5010);
+    expect(pos.lowerBinId).toBe(4980);
+    expect(pos.upperBinId).toBe(5010);
+    expect(pos.entryAmountXUsd).toBe(0);
+    expect(pos.entryAmountYUsd).toBe(1000);
+    // The cycle observed bin 5000 but the adapter executed at 5010: tracking
+    // at 5005 must stay in range instead of legacy-re-clamping to 5000.
+    expect(await trackPositionRangeAt(pos, 5005)).toEqual({
+      inRange: true,
+      oorSide: null,
+      lowerBinId: 4980,
+      upperBinId: 5010,
+    });
+    expect(pos.oorSide).toBeNull();
+  });
+
+  it("persists the adapter execution active bin for a held-leg single-sided-X entry so legacy re-clamp keeps [4990, 5020]", async () => {
+    const { deps, trackedPositions } = makeLiveDeps({
+      adapter: {
+        enterPosition: (_pool, _lower, _upper, size) =>
+          Effect.succeed({
+            positionPubKey: "live-pos-x-fresh",
+            txSignature: "tx-x-fresh",
+            depositMode: "single-sided-x" as const,
+            amountXUsd: size,
+            amountYUsd: 0,
+            activeBinId: 4990,
+            lowerBinId: 4990,
+            upperBinId: 5020,
+            entryOverheadUsd: 0,
+          }),
+      },
+    });
+    const result = Effect.runSync(
+      executeLive(deps, paperDecision(), {
+        activeBinId: ACTIVE,
+        binStep: 10,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        currentPrice: 150,
+      }),
+    );
+    expect(result.executed).toBe(true);
+    const pos = trackedPositions.get("live-pos-x-fresh")!;
+    expect(pos.activeBinId).toBe(4990);
+    expect(pos.lowerBinId).toBe(4990);
+    expect(pos.upperBinId).toBe(5020);
+    expect(pos.entryAmountXUsd).toBe(1000);
+    expect(pos.entryAmountYUsd).toBe(0);
+    // The cycle observed bin 5000 but the adapter executed at 4990: tracking
+    // at 4995 must stay in range instead of legacy-re-clamping to 5000.
+    expect(await trackPositionRangeAt(pos, 4995)).toEqual({
+      inRange: true,
+      oorSide: null,
+      lowerBinId: 4990,
+      upperBinId: 5020,
+    });
+    expect(pos.oorSide).toBeNull();
   });
 });

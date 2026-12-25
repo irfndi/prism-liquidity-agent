@@ -416,6 +416,14 @@ export interface AdapterExecutionApi {
       amountXUsd: number;
       amountYUsd: number;
       /**
+       * Execution-time active bin observed by the adapter when the entry was
+       * built (fresher than the cycle's pool snapshot). Callers persist this
+       * as the position's entry anchor so legacy single-sided re-clamping
+       * never shrinks freshly opened bounds. Absent on legacy/paper mocks —
+       * callers fall back to the cycle pool state.
+       */
+      activeBinId?: number | undefined;
+      /**
        * Effective funded bounds actually opened on-chain (single-sided
        * deposits clamp to the active bin so empty bins are never rented).
        * Absent on legacy/paper mocks — callers re-derive from `depositMode`.

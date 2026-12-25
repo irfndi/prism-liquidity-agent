@@ -478,6 +478,7 @@ export function createEntryPosition(
           lowerBinId,
           upperBinId,
           depositMode,
+          forcedSide: forceSingleSided,
           poolAddress,
         });
 
@@ -642,6 +643,7 @@ export function createEntryPosition(
           depositMode,
           amountXUsd,
           amountYUsd,
+          activeBinId,
           lowerBinId: fundedBounds.lowerBinId,
           upperBinId: fundedBounds.upperBinId,
           entryOverheadUsd,

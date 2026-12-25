@@ -189,12 +189,20 @@ export type FundedBinBoundsResult =
  * all-Y position "in range" while the price rallied through empty upper bins).
  * Fails closed when clamping leaves no fundable bin (e.g. a single-sided-Y
  * band wholly above the active bin).
+ *
+ * A FORCED single-sided deposit (`forcedSide`, matching `forcedYSupport` /
+ * `forcedXSupport`) must also stay strictly below/above the active bin with
+ * one empty bin of margin, so the clamp keeps the same boundary the range
+ * guard requires instead of emitting a band `requireEntryRangeSlippage`
+ * rejects. Held-leg native single-sided deposits clamp at the active bin
+ * (`singleSidedYSupport` / `singleSidedXSupport`).
  */
 export function resolveFundedBinBounds(
   lowerBinId: number,
   upperBinId: number,
   activeBinId: number,
   depositMode: EntryDepositMode,
+  forcedSide?: EntrySingleSidedSide,
 ): FundedBinBoundsResult {
   if (!finiteInt(lowerBinId) || !finiteInt(upperBinId) || !finiteInt(activeBinId)) {
     return { ok: false, reason: "non-integer bin ids" };
@@ -205,9 +213,13 @@ export function resolveFundedBinBounds(
   let fundedLower = lowerBinId;
   let fundedUpper = upperBinId;
   if (depositMode === "single-sided-y") {
-    fundedUpper = Math.min(upperBinId, activeBinId);
+    const maxUpper =
+      forcedSide === "y" ? activeBinId - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN : activeBinId;
+    fundedUpper = Math.min(upperBinId, maxUpper);
   } else if (depositMode === "single-sided-x") {
-    fundedLower = Math.max(lowerBinId, activeBinId);
+    const minLower =
+      forcedSide === "x" ? activeBinId + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN : activeBinId;
+    fundedLower = Math.max(lowerBinId, minLower);
   }
   if (fundedLower > fundedUpper) {
     return {
