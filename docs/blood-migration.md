@@ -38,7 +38,9 @@ output.
 function-by-function TypeScript→Blood porting helper: `plan` (read-only
 classification), `bridge`/`convert` (draft `.blood` + reviewable workspace),
 `record`/`props` (record original behavior + frozen scalar properties) and
-`gate`/`diff` (differential verification + `blood check`/`lint`/`build`/`test`).
+`gate`/`diff` (differential verification + `blood check`/`lint`/`build`, plus
+optional `blood test` only when the workspace contains `port_tests.blood`;
+Prism's law checks in Blood remain separately required).
 It is not a repo dependency and is not wired into CI or the parity gate.
 
 **Evaluated on Prism (2026-12-25, v0.1.3, Node v26.13.1).** `plan` runs
