@@ -536,6 +536,27 @@ const reportLaneFields = {
   grossFeeYieldOnDeployedPct: optional(nullable(num())),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
+const reportQuoteMintFields = {
+  quoteMint: str({ enum: ["SOL", "USDC", "USDT", "EURC", "PYUSD", "OTHER"] }),
+  trades: num({ minimum: 0, integer: true }),
+  wins: num({ minimum: 0, integer: true }),
+  losses: num({ minimum: 0, integer: true }),
+  winRatePct: nullable(num({ minimum: 0, maximum: 100 })),
+  netPnlUsd: nullable(num()),
+  feesUsd: num(),
+  depositedUsd: num(),
+  unclampedFeeRetentionPct: nullable(num()),
+  avgHoldHours: nullable(num({ minimum: 0 })),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const reportEquityCurvePointFields = {
+  closedAt: num(),
+  cumulativeNetPnlUsd: num(),
+  deltaPnlUsd: num(),
+  symbol: str(),
+  quoteSymbol: str({ enum: ["SOL", "USDC", "USDT", "EURC", "PYUSD", "OTHER"] }),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
 const reportPerformanceFields = {
   closedTrades: num({ minimum: 0, integer: true }),
   pricedTrades: num({ minimum: 0, integer: true }),
@@ -561,6 +582,15 @@ const reportPerformanceFields = {
   topLane: nullable(str()),
   topBinStep: nullable(num()),
   byLane: optional(arr({ items: obj(reportLaneFields) })),
+  // Additive in schema v1: quote cohorts, streaks, hold time, retention, equity curve.
+  byQuoteMint: optional(arr({ items: obj(reportQuoteMintFields) })),
+  maxWinStreak: optional(num({ minimum: 0, integer: true })),
+  currentWinStreak: optional(num({ minimum: 0, integer: true })),
+  avgHoldHours: optional(nullable(num({ minimum: 0 }))),
+  unclampedFeeRetentionPct: optional(nullable(num())),
+  retainedFeePct: optional(nullable(num({ minimum: 0, maximum: 100 }))),
+  bestWinUsd: optional(nullable(num())),
+  equityCurve: optional(arr({ items: obj(reportEquityCurvePointFields) })),
   // Additive in schema v1: optional so pre-change payloads still validate.
   quarantinedTrades: optional(num({ minimum: 0, integer: true })),
   quarantinedByReason: optional(field("object")),
