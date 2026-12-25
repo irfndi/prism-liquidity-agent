@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.24.0
+
+### Minor Changes
+
+- 9f80a92: Render the `prism audit-replay` text report in Blood from the calibration document
+
+  `cli/audit-replay.ts` now renders its text report through the Blood binary (`native/blood/audit_replay_frame.blood`), pinning full and empty golden frames before deleting the TypeScript formatter. `prism audit-replay --json` is unchanged and needs no binary; with no Blood binary or a failing one, the text mode exits 1 with an actionable message pointing at `--json`.
+
+- 3b86713: Render the `prism forensics` text report in Blood from the forensics document
+
+  `cli/forensics.ts` now builds one forensics document (the `--json` payload plus the ledger path and row limit) and renders its text report through the Blood binary (`native/blood/forensics_frame.blood`), pinning full and empty golden frames before deleting the TypeScript text formatters. `prism forensics --json` is unchanged and needs no binary; with no Blood binary or a failing one, the text mode exits 1 with an actionable message pointing at `--json`.
+
+- d4c8991: Add `prism config reset-thresholds` to clear persisted evolved thresholds (global keys, every lane row, and the evolution counter) so a restart re-seeds gates from `config.toml`/env. Startup now emits a warning when persisted evolved thresholds override configured values, and a cleared database re-seeds cleanly without writing stale values back.
+- 0d32b69: Add an active/range-band USD depth share cap for entry sizing (`ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION`, default 0.15, `0` = off) backed by measured bin reserves (`valueBinsUsd`/`activeBandDepthUsd`) in both wallet-fraction and slot-aware sizing plus the shared ENTER tail, a Lean `active_depth_cap_cents` kernel with monotonicity/cap-bound laws and parity vectors, and a `MIN_RANGE_HALF_WIDTH_PCT` config-conflict diagnostic that flags coverage floors impossible under the 70-bin single-position cap and names the implied minimum binStep.
+- 32252cd: Per-pool consecutive-loss breaker materiality floor + stale-close guard
+
+  `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES` now ignores immaterial scratch closes: a negative close counts as a material loss only when `abs(realizedPnlUsd) >= POOL_PNL_KILL_SWITCH_MIN_LOSS_USD` (default $0.50) OR `abs(realizedPnlUsd) / depositedUsd >= POOL_PNL_KILL_SWITCH_MIN_LOSS_PCT` (default 1%; both floors 0 restores count-every-negative-close). Immaterial negatives are skipped, neither counting toward nor breaking the streak. Consecutive-loss cooldowns are also anchored to the newest material losing close (`min(now + cooldownMs, latestLossClosedAt + cooldownMs)`) and skip stale closes older than the cooldown, so tightening the limit or widening the cooldown can never retroactively ban a pool from historical closes.
+
+### Patch Changes
+
+- 9eca9d3: Delete dead backtest-summary preformatting and the unused CLI fixed helper
+
+  `BacktestSummaryRow` carried `exitWinRates` and `avgHoldHours` fields that no renderer read (the Blood backtest summary frame renders neither), and the CLI fixed helper existed only to format those two dead fields. Removing them leaves the rendered summary byte-for-byte identical.
+
+- 8443039: Add the `entry-band` Blood kernel family for the below-market entry-band margin contract
+
+  Port `minDipOffsetBins`, `fitsBelowMarketBand`, `guard_accepts_below_market_band` and `clamp_dip_offset_to_guard` into `native/blood/entry_band_kernels.blood` with generated fixtures (`scripts/blood/gen-entry-band-fixtures.ts`, 1,275 rows) and a `scripts/blood/parity-entry-band.ts` parity module, keeping `scripts/blood/parity.ts` under the file-size cap. The Lean entry-band laws are replayed as Blood tests, and the margin negative control turns the gate red.
+
+- c3369bb: Support Solana v1 transactions in tx-history and adapter meta reads
+
+  Every `getTransaction` call site (tx-history keyless sweep, landing monitor, confirmed swap output/fee reads) now shares `MAX_SUPPORTED_TRANSACTION_VERSION = 1`, so v1 transactions decode instead of failing with JSON-RPC `-32015`. The tx-history RPC pool also classifies `-32015` as a non-transient capability error: it rotates once across untried endpoints without parking them or retrying the full 4-round budget, while all other `-32099..-32000` server errors remain transient.
+
 ## 0.23.3
 
 ### Patch Changes
