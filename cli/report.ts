@@ -150,7 +150,7 @@ export const reportCommand = new Command("report")
   )
   .option(
     "--card [outputPath]",
-    "Write a privacy-safe shareable PnL card SVG (default prism-pnl-card.svg; use '-' for stdout)",
+    "Write a privacy-safe shareable PnL card SVG (net PnL, win streak, fee retention, equity staircase; default prism-pnl-card.svg; use '-' for stdout)",
   )
   .option(
     "--fabriq-snapshot <path>",
@@ -174,8 +174,8 @@ export const reportCommand = new Command("report")
 The report reads only the local SQLite ledger (plus the optional keyless
 Data API history fetch and a local manual snapshot fixture). Gross history is
 tagged "meteora-datapi-gross" and is never merged into realized PnL. The --card
-SVG contains no wallet addresses, pubkeys, RPC URLs, API keys, hostnames, or
-local paths.\n`,
+SVG is self-contained inline SVG with no external resources and contains no
+wallet addresses, pubkeys, RPC URLs, API keys, hostnames, or local paths.\n`,
   )
   .action(async function (this: Command, opts: ReportCommandOptions) {
     const allOpts = this.optsWithGlobals();

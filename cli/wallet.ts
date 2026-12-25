@@ -4,7 +4,6 @@ import path from "path";
 import readline from "readline";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
-import { readCredentials, prismApiPost } from "./api.js";
 import { getPrismUserConfigDir } from "../engine/paths.js";
 import { getWalletKeystorePath } from "../engine/wallet-keystore.js";
 import { LocalKeypairSigner } from "../engine/signer-service.js";
@@ -51,23 +50,6 @@ function writeWalletFile(keypair: Keypair): string {
   fs.writeFileSync(WALLET_FILE, JSON.stringify(walletData, null, 2), { mode: 0o600 });
   fs.chmodSync(WALLET_FILE, 0o600);
   return walletData.pubkey;
-}
-
-async function syncWalletToCloud(pubkey: string, command: string): Promise<void> {
-  const creds = readCredentials();
-  if (!creds) return;
-  try {
-    const result = await prismApiPost("/v1/wallet", { pubkey }, { apiKey: creds.apiKey });
-    if (!result.ok) {
-      console.warn(
-        `Warning: Could not sync wallet to cloud. Run 'prism wallet ${command}' again if needed.`,
-      );
-    }
-  } catch (err) {
-    console.warn(
-      `Warning: Could not sync wallet to cloud (${err instanceof Error ? err.message : String(err)}). Run 'prism wallet ${command}' again if needed.`,
-    );
-  }
 }
 
 function loadKeypairFile(resolvedPath: string, displayPath: string): number[] {
@@ -189,7 +171,6 @@ export const walletCommand = new Command("wallet")
         console.log("✓ New wallet created");
         console.log(`  Pubkey: ${pubkey}`);
         console.log(`  Saved to: ${WALLET_FILE}`);
-        await syncWalletToCloud(pubkey, "generate");
       }),
   )
   .addCommand(
@@ -249,7 +230,6 @@ to ps and shell history. Use --file or --stdin instead.
         const pubkey = writeWalletFile(buildImportKeypair(secretKey));
         console.log("✓ Wallet imported");
         console.log(`  Pubkey: ${pubkey}`);
-        await syncWalletToCloud(pubkey, "import");
       }),
   );
 

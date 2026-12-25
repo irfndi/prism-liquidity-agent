@@ -12,6 +12,7 @@ import {
   syncSchemaContractVersion,
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
+import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -302,8 +303,8 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   const vecLoaded = tryLoadVecExtension(db);
   runMigrations(db);
   verifyVecMemoryTable(db, vecLoaded);
-  // Repeat after migrations/first writes: WAL mode creates -wal/-shm lazily,
-  // so the pre-migration pass above cannot chmod files that do not exist yet.
+  ensureVecMemoryKeysReady(db);
+  // WAL creates -wal/-shm lazily; repeat the 0600 pass after migrations/writes.
   chmodDbFiles(dbPath);
   return db;
 }
@@ -1952,6 +1953,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     up: ensurePositionEventsExitTimeIndex,
   },
   positionsClosedLedgerIndexesMigration,
+  { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
 ];
 
 function runMigrations(db: Database) {

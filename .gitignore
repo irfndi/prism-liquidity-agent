@@ -49,6 +49,7 @@ site/
 # Test artifacts
 .tear-failures/
 bench/tmp-audit/
+bench/tmp-chaos/
 bench/tmp-raydium-live/
 bench/tmp-e2e/
 bench/tmp-backup-drill.json

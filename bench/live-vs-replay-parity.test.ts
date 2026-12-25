@@ -18,6 +18,15 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { evaluateReplayPool, type ReplayEvaluationInput } from "../engine/cycle/evaluate-pool.js";
+import { decidePool, evaluateEnterCandidateVerdict } from "../engine/cycle/decide-pool.js";
+import {
+  buildQuantizedAccountFacts,
+  buildQuantizedDecisionPolicy,
+  buildQuantizedPoolContext,
+  buildQuantizedPoolFacts,
+  buildQuantizedPositionFacts,
+  type QuantizedPoolContext,
+} from "../engine/cycle/quantized-pool-context.js";
 import { AuditService, DbService } from "../engine/services.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -449,4 +458,251 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     expect(liveResult.reasoning).toContain("[safety]");
     expect(replayResult.verdict).toBe("ENTER");
   }, 30_000);
+});
+
+/**
+ * Build the same edge-quantized context the replay adapter constructs from a
+ * `ReplayEvaluationInput`, so tests can assert the unified pure `decidePool`
+ * core and the live/replay paths agree on every covered decision field.
+ */
+function replayContext(input: ReplayEvaluationInput): QuantizedPoolContext {
+  const pool = buildQuantizedPoolFacts({
+    poolAddress: input.poolAddress,
+    pool: input.metrics.pool,
+    metrics: input.metrics,
+    netDriftBins: input.netDriftBins ?? 0,
+    activeBinId: input.activeBinId,
+  });
+  const position =
+    input.position === undefined
+      ? null
+      : buildQuantizedPositionFacts({
+          positionId: input.position.positionPubKey,
+          positionPubKey: input.position.positionPubKey,
+          positionMode: input.position.positionMode ?? "normal",
+          lowerBinId: input.position.lowerBinId,
+          upperBinId: input.position.upperBinId,
+          depositedUsd: input.position.depositedUsd,
+          currentValueUsd: input.position.currentValueUsd,
+          highestValueUsd: input.position.highestValueUsd,
+          cumulativeFeesClaimedUsd: input.position.cumulativeFeesClaimedUsd,
+          cumulativeRewardsClaimedUsd: input.position.cumulativeRewardsClaimedUsd,
+          entryAmountXUsd: input.position.entryAmountXUsd,
+          entryAmountYUsd: input.position.entryAmountYUsd,
+          hodlValueUsd: input.position.hodlValueUsd,
+          outOfRange: input.position.outOfRange === true,
+          ageMs: input.positionAgeMs,
+          trailingBreachCount: input.trailingBreachCount,
+          entryAprPct: input.yieldEntryAprPct ?? undefined,
+          feeDecayCurrentFees1hUsd: input.feeDecayCurrentFees1hUsd,
+          feeDecayPeakFees1hUsd: input.feeDecayPeakFees1hUsd,
+          taCloses: input.taCloses,
+          poolStateFresh: true,
+          valueMarkKnown: true,
+        });
+  const account = buildQuantizedAccountFacts(
+    {
+      portfolioValueUsd: input.portfolioValueUsd,
+      walletBalanceUsd: input.walletBalanceUsd,
+      recentPnlUsd: input.recentPnlUsd,
+      proposedSizeUsd: input.proposedSizeUsd,
+      openPositions: input.openPositions.map((open) => ({
+        positionId: open.positionPubKey,
+        poolAddress: open.poolAddress,
+        lowerBinId: open.lowerBinId,
+        upperBinId: open.upperBinId,
+        depositedUsd: open.depositedUsd,
+        currentValueUsd: open.currentValueUsd,
+      })),
+      activeBinId: input.activeBinId,
+    },
+    input.poolAddress,
+  );
+  const policy = buildQuantizedDecisionPolicy({
+    ilProtectionEnabled: input.ilProtectionEnabled === true,
+    minFeeIlRatio: input.minFeeIlRatio,
+    entryVolumeAuthMin: input.entryVolumeAuthMin,
+    volumeAuthThreshold: input.volumeAuthThreshold,
+    maxNegativeDriftBins: input.maxNegativeDriftBins,
+    weightedEntryScoreThreshold: input.weightedEntryScoreThreshold,
+    momentumReferenceBins: input.momentumReferenceBins,
+    momentumConfBoost: input.momentumConfBoost,
+    momentumScoreWeight: 0.15,
+    signalWeights: input.signalWeights,
+    trailingStopPct: input.trailingStopPct,
+    trailingStopConfirmCycles: input.trailingStopConfirmCycles,
+    maxPositionLossPct: input.maxPositionLossPct,
+    closeCosts: input.closeCosts,
+    minYieldExitAgeMs: input.minYieldExitAgeMs,
+    yieldMature: input.yieldMature === true,
+    yieldRegressionPct: input.yieldRegressionPct,
+    holdBiasEnabled: input.holdBiasEnabled === true,
+    ilDominanceExitFactor: input.ilDominanceExitFactor,
+    ilDominanceMinUsd: input.ilDominanceMinUsd,
+    feeDecayExitEnabled: input.feeDecayExitEnabled === true,
+    feeDecayExitPct: input.feeDecayExitPct,
+    feeDecayExitMinAgeMs: input.feeDecayExitMinAgeMs,
+    taPolicy: input.taPolicy,
+    taRebalanceCostsUsd: input.taRebalanceCostsUsd,
+    taProjectionCloseCostUsd: input.taProjectionCloseCostUsd,
+    taCloseCosts: input.taCloseCosts,
+    taEnterBlocked: input.taEnterBlocked === true,
+    hotWindow: input.hotWindow,
+    minPoolTvlUsd: input.minPoolTvlUsd,
+    entrySizeFloorUsd: input.entrySizeFloorUsd,
+    minEntrySizeUsd: input.minEntrySizeUsd,
+    minEntrySizePct: input.minEntrySizePct,
+    maxEntrySizeUsd: input.maxEntrySizeUsd,
+    maxEntrySizePct: input.maxEntrySizePct,
+    expectedProfit: input.expectedProfit,
+    risk: input.risk,
+  });
+  return buildQuantizedPoolContext({ pool, position, account, policy });
+}
+
+function assertDecidePoolMatchesReplay(input: ReplayEvaluationInput): void {
+  const replay = evaluateReplayPool(input);
+  const direct = decidePool(replayContext(input));
+  expect(direct.action).toBe(replay.decision.action);
+  expect(direct.reasoning).toBe(replay.decision.reasoning);
+  expect((direct.confidencePpm ?? Number.NaN) / 1_000_000).toBe(replay.decision.confidence);
+  expect(direct.riskApproved).toBe(replay.riskApproved);
+  expect(direct.riskReason).toBe(replay.riskReason);
+  expect(direct.trailingBreachCount).toBe(replay.trailingBreachCount);
+  expect(direct.rejectTag ?? undefined).toBe(replay.rejectTag);
+  const adjusted =
+    direct.adjustedSizeMicro === null ? Number.NaN : Number(direct.adjustedSizeMicro) / 1_000_000;
+  expect(adjusted).toBe(replay.adjustedSizeUsd);
+}
+
+describe("unified decidePool parity (Slice 1)", () => {
+  it("decidePool and evaluateReplayPool are field-identical on ENTER, EXIT, HOLD and reject fixtures", () => {
+    assertDecidePoolMatchesReplay(replayBase());
+    assertDecidePoolMatchesReplay(
+      replayBase({ metrics: scenarioReplayMetrics({ tvlUsd: 10_000 }) }),
+    );
+    assertDecidePoolMatchesReplay(replayBase({ position: replayPosition() }));
+    assertDecidePoolMatchesReplay(
+      replayBase({
+        metrics: scenarioReplayMetrics({ fees24hUsd: 1 }),
+        position: replayPosition({ cumulativeFeesClaimedUsd: ACCRUED_FEES_USD }),
+        closeCosts: PRODUCTION_CLOSE_COSTS,
+        positionAgeMs: POSITION_AGE_MS,
+        minYieldExitAgeMs: 0,
+        trailingStopPct: 0.9,
+        ilProtectionEnabled: true,
+      }),
+    );
+    assertDecidePoolMatchesReplay(
+      replayBase({
+        position: {
+          ...replayPosition(),
+          currentValueUsd: 800,
+          highestValueUsd: 1_000,
+          positionMode: "normal",
+        },
+        trailingStopPct: 0.1,
+        trailingStopConfirmCycles: 2,
+        trailingBreachCount: 1,
+      }),
+    );
+    assertDecidePoolMatchesReplay(replayBase({ minEntrySizeUsd: 100_000 }));
+  });
+
+  it("live candidate-gate boundary matches the quantized core and replay kernel", async () => {
+    // 75k TVL passes the live pre-filter (50k floor) but fails the candidate
+    // gate's 2× floor (100k): all three paths must name the same tvlUsd leg.
+    const poolOverrides: Partial<PoolState> = { tvlUsd: 75_000 };
+    const live = await runLiveCycle({ poolOverrides });
+    const liveResult = liveVerdict(live, false);
+    expect(liveResult.verdict).toBe("REJECT_ENTER");
+    expect(liveResult.reasoning).toContain("[candidate-gate]");
+    expect(liveResult.reasoning).toContain("tvlUsd");
+
+    const input = replayBase({ metrics: scenarioReplayMetrics(poolOverrides) });
+    const replayResult = replayVerdict(input);
+    expect(replayResult.verdict).toBe("REJECT_ENTER");
+    expect(replayResult.tag).toBe("[candidate-gate]");
+    expect(replayResult.reasoning).toContain("tvlUsd");
+
+    const direct = decidePool(replayContext(input));
+    expect(direct.action).toBe("ENTER");
+    expect(direct.riskApproved).toBe(false);
+    expect(direct.rejectTag).toBe("[candidate-gate]");
+    expect(direct.reasoning).toContain("tvlUsd");
+    expect(direct.enter.failures.map((failure) => failure.leg)).toEqual(["tvlUsd"]);
+    expect(direct.reasoning).toBe(replayResult.reasoning);
+
+    // The same context-level candidate verdict drives the live gate.
+    const liveContext = buildQuantizedPoolContext({
+      pool: buildQuantizedPoolFacts({
+        poolAddress: POOL,
+        pool: scenarioPool(poolOverrides),
+        metrics: scenarioReplayMetrics(poolOverrides),
+        netDriftBins: 0,
+        activeBinId: 5000,
+      }),
+      account: buildQuantizedAccountFacts(
+        { portfolioValueUsd: 10_000, walletBalanceUsd: 10_000, proposedSizeUsd: 500 },
+        POOL,
+      ),
+      policy: buildQuantizedDecisionPolicy({
+        ilProtectionEnabled: true,
+        minFeeIlRatio: 1.2,
+        entryVolumeAuthMin: 0.85,
+        volumeAuthThreshold: 0.7,
+        weightedEntryScoreThreshold: 1.8,
+        minPoolTvlUsd: 50_000,
+        risk: replayRisk,
+      }),
+    });
+    const liveCandidate = evaluateEnterCandidateVerdict(liveContext);
+    expect(liveCandidate.passed).toBe(false);
+    expect(liveCandidate.tag).toBe("[candidate-gate]");
+    expect(liveCandidate.reasoning).toBe(replayResult.reasoning);
+  });
+
+  it("live fee/IL EXIT, replay kernel and decidePool agree on the covered exit", async () => {
+    const poolOverrides: Partial<PoolState> = { fees24hUsd: 1 };
+    const live = await runLiveCycle({
+      poolOverrides,
+      config: {
+        ilProtectionEnabled: true,
+        minYieldExitAgeMs: 0,
+        trailingStopPct: 0.9,
+        oorCooldownMs: 0,
+        maxPositionsPerPool: 1,
+      },
+      position: {
+        positionId: "paper-fee",
+        positionPubKey: null,
+        timestamp: Date.now() - POSITION_AGE_MS,
+        depositedUsd: 1_000,
+        currentValueUsd: 1_000,
+        highestValueUsd: 1_000,
+        entryPriceUsd: 150,
+        entryAmountXUsd: 500,
+        entryAmountYUsd: 500,
+        cumulativeFeesClaimedUsd: ACCRUED_FEES_USD,
+      },
+    });
+    const liveResult = liveVerdict(live, true);
+    expect(liveResult.verdict).toBe("EXIT");
+    expect(reasonTag(liveResult.reasoning)).toBe("fee-il");
+
+    const input = replayBase({
+      metrics: scenarioReplayMetrics(poolOverrides),
+      position: replayPosition({ cumulativeFeesClaimedUsd: ACCRUED_FEES_USD }),
+      closeCosts: PRODUCTION_CLOSE_COSTS,
+      positionAgeMs: POSITION_AGE_MS,
+      minYieldExitAgeMs: 0,
+      trailingStopPct: 0.9,
+      ilProtectionEnabled: true,
+    });
+    assertDecidePoolMatchesReplay(input);
+    const direct = decidePool(replayContext(input));
+    expect(direct.action).toBe("EXIT");
+    expect(direct.exit.feeIlReason).toContain("[fee-il]");
+    expect(direct.riskApproved).toBe(true);
+  });
 });

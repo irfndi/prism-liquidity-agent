@@ -470,10 +470,7 @@
         "FLEET_TELEMETRY_MASTER_ENV": {},
         "FLEET_TELEMETRY_SCHEMA_VERSION": {},
         "FLEET_TELEMETRY_SPOOL_FILE": {},
-        "getTelemetryConsent": {},
-        "isFleetTelemetryEnabledForCategory": {},
-        "isFleetTelemetryMasterEnabled": {},
-        "setTelemetryCategoryConsent": {}
+        "isFleetTelemetryMasterEnabled": {}
       },
       "types": {
         "FleetTelemetryConsentCategories": {},
@@ -741,9 +738,6 @@
     "engine/strategy-service.ts": {
       "exports": {
         "ADAPTIVE_RANGE_MAX_MULTIPLIER": {}
-      },
-      "types": {
-        "CandidateGateLeg": {}
       }
     },
     "engine/support-range.ts": {

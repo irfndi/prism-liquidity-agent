@@ -4,6 +4,7 @@ import { getOrCreateInstallId } from "./install-id.js";
 import { getCurrentVersion } from "../engine/version.js";
 import { resolvePrismApiBaseUrl, resolvePrismCredentialsFile } from "../engine/paths.js";
 import { requireSecureEndpointUrl } from "../engine/endpoint-url.js";
+import { isFleetTelemetryEnabledForCategory } from "../engine/fleet-telemetry.js";
 
 /**
  * Prism Cloud API base URL. The CLI has no AppConfig layer: load-env folds
@@ -160,11 +161,19 @@ type InstallPingBody = {
   readonly version: string;
   readonly channel: string;
   readonly platform: string;
+  readonly arch: string;
+  readonly runtime: "ts-bun";
+  readonly mode: "paper" | "live";
 };
 
 interface PingRequestOptions {
   apiKey?: string;
   signal: AbortSignal;
+}
+
+function currentUsageMode(): "paper" | "live" {
+  const raw = (process.env.PAPER_TRADING ?? "").trim().toLowerCase();
+  return ["false", "0", "no", "n", "off"].includes(raw) ? "live" : "paper";
 }
 
 function buildPingBody(event: "install" | "setup" | "dev_start" | "register"): InstallPingBody {
@@ -174,17 +183,22 @@ function buildPingBody(event: "install" | "setup" | "dev_start" | "register"): I
     version: getCurrentVersion(),
     channel: process.env.UPDATE_CHANNEL ?? "stable",
     platform: process.platform,
+    arch: process.arch,
+    runtime: "ts-bun",
+    mode: currentUsageMode(),
   };
 }
 
 function isPingSkipped(
-  event: "install" | "setup" | "dev_start" | "register",
   storedApiKey: string | undefined,
   storedUserId: string | undefined,
   wantedUserId: string | undefined,
 ): boolean {
-  if (event !== "install" && !storedApiKey) return true;
-  if (wantedUserId !== undefined && storedUserId !== wantedUserId) return true;
+  // Anonymous opt-in pings are allowed for every event; only a stale
+  // registered identity mismatch is skipped.
+  if (wantedUserId !== undefined && storedApiKey !== undefined && storedUserId !== wantedUserId) {
+    return true;
+  }
   return false;
 }
 
@@ -207,16 +221,11 @@ export function pingInstall(
 ): Promise<boolean> {
   return (async () => {
     try {
-      // ponytail: local-first — pings stay offline unless PRISM_TELEMETRY=1/true/yes/on explicitly opts back in
-      if (
-        !["1", "true", "yes", "on"].includes(
-          (process.env.PRISM_TELEMETRY ?? "").trim().toLowerCase(),
-        )
-      )
-        return false;
+      // local-first — pings stay offline unless PRISM_TELEMETRY is opted in
+      // AND the independent `usage` consent category is enabled.
+      if (!isFleetTelemetryEnabledForCategory(undefined, "usage", process.env)) return false;
       const credentials = readCredentials();
-      if (isPingSkipped(event, credentials?.apiKey, credentials?.userId, options.userId))
-        return false;
+      if (isPingSkipped(credentials?.apiKey, credentials?.userId, options.userId)) return false;
       return postPing(buildPingBody(event), credentials?.apiKey);
     } catch {
       return false;

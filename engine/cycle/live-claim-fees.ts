@@ -4,6 +4,7 @@
 
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
+import { chaosDrillPoint } from "../chaos-drill.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { AdapterError, underlyingErrorMessage } from "../errors.js";
 import { persist } from "../execution-helpers.js";
@@ -1067,6 +1068,12 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 createdAt: Date.now(),
               })
               .pipe(Effect.catch(() => Effect.void));
+
+            // Crash-recovery drill boundary: the claim transaction is on chain
+            // and the fee_claims row, position cumulative and CLAIM event are
+            // durable, before destination conversion/compound. No-op unless
+            // the drill env is set.
+            yield* Effect.sync(() => chaosDrillPoint("fee-claim"));
 
             yield* reportCollectedFees(poolAddress, result);
             yield* rt.alertSvc.recordFeeClaim(poolAddress, netFeesUsdForGates);

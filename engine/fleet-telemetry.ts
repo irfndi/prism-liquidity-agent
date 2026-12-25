@@ -1,17 +1,21 @@
 /**
- * Local-first, strictly opt-in fleet telemetry (Wave 6B-2, #496 §1).
+ * Local-first, strictly opt-in fleet telemetry (Wave 6B-2, #496 §1; #896 Phase 0–1).
  *
  * Contract:
  * - Nothing is collected, written to the spool, or sent unless BOTH
  *   `PRISM_TELEMETRY=1|true|yes|on|y` AND the event category is enabled in the
  *   per-profile consent file `~/.config/prism/telemetry-consent.json` (0600).
+ * - Categories are independent: `usage`, `crashes`, `pool-intel`, `rpc-health`,
+ *   `systemone-calibration`, `strategy-marketplace` — every one defaults OFF.
  * - Events carry ONLY bucketed scalars + a public Solana pool address. Wallet
  *   keys, RPC URLs/API keys, auth headers, balances/USD amounts/PnL, hostnames,
  *   file paths, raw timestamps, and raw metrics are rejected fail-closed by
  *   both the Zod schema and `assertNoTelemetryPii`.
- * - The bounded NDJSON spool (`telemetry-spool.ndjson`, 0600) is local-only:
- *   this module has NO upload/send path. Disabling all categories wipes the
- *   spool; disabling one category purges that category's entries immediately.
+ * - The bounded NDJSON spool (`telemetry-spool.ndjson`, 0600) is local until an
+ *   explicit opt-in upload endpoint is configured (`PRISM_TELEMETRY_ENDPOINT`
+ *   or `PRISM_API_URL`); uploads are fail-open and never throw into callers.
+ *   Disabling all categories wipes the spool; disabling one category purges
+ *   that category's entries immediately.
  * - Spool/consent operations never throw into callers (fail-closed no-op).
  */
 
@@ -36,6 +40,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { getPrismUserConfigDir } from "./paths.js";
+import { isSecureEndpointUrl } from "./endpoint-url.js";
 
 // ─── Schema / consent constants ──────────────────────────────────────────────
 
@@ -48,6 +53,8 @@ export const FLEET_TELEMETRY_DEFAULT_MAX_ENTRIES = 500;
 export const FLEET_TELEMETRY_MASTER_ENV = "PRISM_TELEMETRY";
 
 export const FLEET_TELEMETRY_CATEGORIES = [
+  "usage",
+  "crashes",
   "pool-intel",
   "rpc-health",
   "systemone-calibration",
@@ -366,19 +373,39 @@ const systemOneVerdictOutcomeEventSchema = z.strictObject({
   outcome: z.union([z.literal(0), z.literal(1), z.enum(["win", "loss", "flat", "unknown"])]),
 });
 
+const usageEventSchema = z.strictObject({
+  schemaVersion: z.literal(FLEET_TELEMETRY_SCHEMA_VERSION),
+  type: z.literal("usage"),
+  category: z.literal("usage"),
+  timestampBucket: bucketTimestampSchema.optional(),
+  version: z
+    .string()
+    .regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9.-]{1,32})?$/i, "unsafe version")
+    .max(64),
+  platform: z.enum(["linux", "darwin", "win32", "other"]),
+  arch: z.enum(["x64", "arm64", "other"]),
+  runtime: z.enum(["ts-bun", "blood"]),
+  mode: z.enum(["paper", "live"]),
+  activeVenues: z.number().int().min(0).max(32),
+  activeLanes: z.number().int().min(0).max(64),
+});
+
 const fleetTelemetryEventSchema = z.discriminatedUnion("type", [
   poolObservationEventSchema,
   rpcHealthEventSchema,
   systemOneVerdictOutcomeEventSchema,
+  usageEventSchema,
 ]);
 
 export type PoolObservationEvent = z.infer<typeof poolObservationEventSchema>;
 export type RpcHealthEvent = z.infer<typeof rpcHealthEventSchema>;
 export type SystemOneVerdictOutcomeEvent = z.infer<typeof systemOneVerdictOutcomeEventSchema>;
+export type UsageEvent = z.infer<typeof usageEventSchema>;
 export type FleetTelemetryEvent =
   | PoolObservationEvent
   | RpcHealthEvent
-  | SystemOneVerdictOutcomeEvent;
+  | SystemOneVerdictOutcomeEvent
+  | UsageEvent;
 export type FleetTelemetryEventType = FleetTelemetryEvent["type"];
 
 export type FleetTelemetryValue =
@@ -634,6 +661,59 @@ export function buildRpcHealthEvent(input: RpcHealthInput): RpcHealthEvent {
   return validation.event;
 }
 
+export interface UsageEventInput {
+  readonly timestampMs?: number;
+  readonly version: string;
+  readonly platform?: UsageEvent["platform"];
+  readonly arch?: UsageEvent["arch"];
+  readonly runtime?: UsageEvent["runtime"];
+  readonly mode?: UsageEvent["mode"];
+  readonly activeVenues?: number;
+  readonly activeLanes?: number;
+}
+
+function normalizeUsagePlatform(value: string | undefined): UsageEvent["platform"] {
+  return value === "linux" || value === "darwin" || value === "win32" ? value : "other";
+}
+
+function normalizeUsageArch(value: string | undefined): UsageEvent["arch"] {
+  return value === "x64" || value === "arm64" ? value : "other";
+}
+
+function resolveUsageFields(input: UsageEventInput) {
+  return {
+    platform: input.platform ?? normalizeUsagePlatform(process.platform),
+    arch: input.arch ?? normalizeUsageArch(process.arch),
+    runtime: input.runtime ?? "ts-bun",
+    mode: input.mode ?? "paper",
+    activeVenues: input.activeVenues ?? 0,
+    activeLanes: input.activeLanes ?? 0,
+  };
+}
+
+export function buildUsageEvent(input: UsageEventInput): UsageEvent {
+  const timestampMs = input.timestampMs ?? Date.now();
+  const fields = resolveUsageFields(input);
+  const candidate: FleetTelemetryValue = {
+    schemaVersion: FLEET_TELEMETRY_SCHEMA_VERSION,
+    type: "usage",
+    category: "usage",
+    timestampBucket: bucketTimestamp15m(timestampMs),
+    version: input.version,
+    platform: fields.platform,
+    arch: fields.arch,
+    runtime: fields.runtime,
+    mode: fields.mode,
+    activeVenues: fields.activeVenues,
+    activeLanes: fields.activeLanes,
+  };
+  const validation = validateFleetTelemetryEvent(candidate);
+  if (!validation.ok || validation.event === null || validation.event.type !== "usage") {
+    throw new Error(`invalid usage event: ${validation.error ?? "validation failed"}`);
+  }
+  return validation.event;
+}
+
 export interface SystemOneVerdictOutcomeInput {
   readonly timestampMs?: number;
   readonly model: string;
@@ -689,6 +769,8 @@ export function getTelemetrySpoolPath(stateDir?: string): string {
 
 function defaultCategories(): FleetTelemetryConsentCategories {
   return {
+    usage: false,
+    crashes: false,
     "pool-intel": false,
     "rpc-health": false,
     "systemone-calibration": false,
@@ -712,6 +794,8 @@ const consentSchema = z.strictObject({
   consentVersion: z.string().min(1).max(64),
   installId: z.string().regex(UUID_V4_PATTERN),
   categories: z.strictObject({
+    usage: z.boolean(),
+    crashes: z.boolean(),
     "pool-intel": z.boolean(),
     "rpc-health": z.boolean(),
     "systemone-calibration": z.boolean(),
@@ -779,6 +863,11 @@ function ensureTelemetryConsent(stateDir: string | undefined): FleetTelemetryCon
 
 export function getTelemetryConsent(stateDir?: string): FleetTelemetryConsent {
   return ensureTelemetryConsent(stateDir);
+}
+
+/** Read the stored consent without creating the file (fail-closed null). */
+export function readTelemetryConsent(stateDir?: string): FleetTelemetryConsent | null {
+  return readTelemetryConsentOrNull(stateDir);
 }
 
 function assertTelemetryCategory(category: FleetTelemetryCategory): void {
@@ -1210,6 +1299,182 @@ export function exportTelemetrySpool(stateDir?: string): ReadonlyArray<string> {
   return readSpoolSnapshot(stateDir).lines;
 }
 
+const FLEET_TELEMETRY_ENDPOINT_ENV = "PRISM_TELEMETRY_ENDPOINT";
+const FLEET_TELEMETRY_UPLOAD_TIMEOUT_MS = 10_000;
+const FLEET_TELEMETRY_MAX_UPLOAD_EVENTS = 200;
+
+function trimEndpointToNull(raw: string | undefined): string | null {
+  const trimmed = (raw ?? "").trim();
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+function secureEndpointOrNull(raw: string): string | null {
+  return isSecureEndpointUrl(raw) ? raw.replace(/\/+$/, "") : null;
+}
+
+/**
+ * Resolve the opt-in fleet upload endpoint. Explicit `PRISM_TELEMETRY_ENDPOINT`
+ * wins; otherwise an explicit `PRISM_API_URL` derives `/v1/telemetry/fleet`.
+ * Empty or insecure URLs resolve to null (local-only mode).
+ */
+function resolveTelemetryUploadEndpoint(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  explicitEndpoint?: string,
+): string | null {
+  const explicit = trimEndpointToNull(explicitEndpoint);
+  if (explicit !== null) return secureEndpointOrNull(explicit);
+  const configured = trimEndpointToNull(env[FLEET_TELEMETRY_ENDPOINT_ENV]);
+  if (configured !== null) return secureEndpointOrNull(configured);
+  const apiUrl = trimEndpointToNull(env.PRISM_API_URL);
+  if (apiUrl === null) return null;
+  return secureEndpointOrNull(`${apiUrl.replace(/\/+$/, "")}/v1/telemetry/fleet`);
+}
+
+function updateLastSentAt(stateDir: string | undefined, sentAt: string): void {
+  const consent = readTelemetryConsentOrNull(stateDir);
+  if (consent === null) return;
+  writeConsent(stateDir, { ...consent, lastSentAt: sentAt });
+}
+
+export interface TelemetryUploadResult {
+  readonly ok: boolean;
+  readonly skipped: boolean;
+  readonly reason?: string;
+  readonly endpoint?: string;
+  readonly uploaded: number;
+  readonly remaining: number;
+  readonly status?: number;
+  readonly error?: string;
+}
+
+type TelemetryFetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+export interface TelemetryUploadOptions {
+  readonly endpoint?: string | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly fetchImpl?: TelemetryFetchLike;
+  readonly timeoutMs?: number;
+}
+
+function uploadSkipReason(
+  env: Readonly<Record<string, string | undefined>>,
+  endpoint: string | null,
+): string | null {
+  if (!isFleetTelemetryMasterEnabled(env)) return "master_opt_in_off";
+  if (endpoint === null) return "no_secure_endpoint";
+  return null;
+}
+
+function parseSpoolEvents(lines: ReadonlyArray<string>): FleetTelemetryEvent[] {
+  const events: FleetTelemetryEvent[] = [];
+  for (const line of lines) {
+    const event = parseSpoolEventLine(line);
+    if (event !== null) events.push(event);
+  }
+  return events;
+}
+
+function postTelemetryBatch(
+  endpoint: string,
+  stateDir: string | undefined,
+  batch: ReadonlyArray<FleetTelemetryEvent>,
+  options: TelemetryUploadOptions,
+): Promise<Response> {
+  const consent = readTelemetryConsentOrNull(stateDir) ?? ensureTelemetryConsent(stateDir);
+  const payload = {
+    schemaVersion: FLEET_TELEMETRY_SCHEMA_VERSION,
+    consentVersion: consent.consentVersion,
+    installId: consent.installId,
+    events: batch,
+  };
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  return fetchImpl(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(options.timeoutMs ?? FLEET_TELEMETRY_UPLOAD_TIMEOUT_MS),
+  });
+}
+
+function applyUploadSuccess(
+  stateDir: string | undefined,
+  endpoint: string,
+  batchLength: number,
+  snapshotLines: ReadonlyArray<string>,
+  responseStatus: number,
+): TelemetryUploadResult {
+  const remainingLines = snapshotLines.slice(batchLength);
+  const write = writeSpoolLines(stateDir, remainingLines);
+  if (write.ok) updateLastSentAt(stateDir, new Date().toISOString());
+  return {
+    ok: true,
+    skipped: false,
+    endpoint,
+    uploaded: batchLength,
+    remaining: write.ok ? remainingLines.length : snapshotLines.length,
+    status: responseStatus,
+  };
+}
+
+function buildUploadFailure(
+  base: TelemetryUploadResult,
+  endpoint: string | null,
+  message: string,
+): TelemetryUploadResult {
+  const failure: TelemetryUploadResult = {
+    ...base,
+    skipped: false,
+    error: message,
+  };
+  return endpoint === null ? failure : { ...failure, endpoint };
+}
+
+/**
+ * Opt-in spool upload. Strictly fail-open: returns `{ ok:false, skipped:true }`
+ * when master consent is off or no secure endpoint is configured, and never
+ * throws on network/parse failures. The local spool is only trimmed after a
+ * 2xx response, so a failed upload loses nothing.
+ */
+export async function uploadTelemetrySpool(
+  stateDir?: string,
+  options: TelemetryUploadOptions = {},
+): Promise<TelemetryUploadResult> {
+  const env = options.env ?? process.env;
+  const endpoint = resolveTelemetryUploadEndpoint(env, options.endpoint);
+  const snapshot = readSpoolSnapshot(stateDir);
+  const base: TelemetryUploadResult = {
+    ok: false,
+    skipped: true,
+    uploaded: 0,
+    remaining: snapshot.lines.length,
+  };
+  try {
+    const skipReason = uploadSkipReason(env, endpoint);
+    if (skipReason !== null) return { ...base, reason: skipReason };
+    if (endpoint === null) return { ...base, reason: "no_secure_endpoint" };
+    const events = parseSpoolEvents(snapshot.lines);
+    if (events.length === 0) {
+      return { ...base, ok: true, skipped: false, endpoint, reason: "spool_empty" };
+    }
+    const batch = events.slice(0, FLEET_TELEMETRY_MAX_UPLOAD_EVENTS);
+    const response = await postTelemetryBatch(endpoint, stateDir, batch, options);
+    if (!response.ok) {
+      return {
+        ...base,
+        skipped: false,
+        endpoint,
+        remaining: snapshot.lines.length,
+        status: response.status,
+        error: `upload failed: HTTP ${response.status}`,
+      };
+    }
+    return applyUploadSuccess(stateDir, endpoint, batch.length, snapshot.lines, response.status);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return buildUploadFailure(base, endpoint, message);
+  }
+}
+
 export interface FleetTelemetryPreviewOptions {
   readonly nowMs?: number;
   readonly includeSampleIfEmpty?: boolean;
@@ -1258,6 +1523,16 @@ function buildSampleTelemetryEvents(nowMs: number): ReadonlyArray<FleetTelemetry
       probability: 0.42,
       outcome: "win",
     }),
+    buildUsageEvent({
+      timestampMs: nowMs,
+      version: "0.0.0",
+      platform: "linux",
+      arch: "x64",
+      runtime: "ts-bun",
+      mode: "paper",
+      activeVenues: 1,
+      activeLanes: 1,
+    }),
   ];
 }
 
@@ -1298,9 +1573,9 @@ export interface FleetTelemetryStatus {
   readonly consentPath: string;
   readonly updatedAt: string;
   readonly lastSentAt: string | null;
-  readonly networkUploadEnabled: false;
-  readonly localOnly: true;
-  readonly uploadMode: "local-only";
+  readonly networkUploadEnabled: boolean;
+  readonly localOnly: boolean;
+  readonly uploadMode: "local-only" | "opt-in-upload";
 }
 
 export function getTelemetryStatus(
@@ -1310,8 +1585,11 @@ export function getTelemetryStatus(
   const consent = ensureTelemetryConsent(stateDir);
   const masterEnabled = isFleetTelemetryMasterEnabled(env);
   const snapshot = readSpoolSnapshot(stateDir);
+  const uploadEndpoint = resolveTelemetryUploadEndpoint(env);
   const categories: Record<FleetTelemetryCategory, boolean> = { ...consent.categories };
   const effectiveCategories: Record<FleetTelemetryCategory, boolean> = {
+    usage: masterEnabled && categories.usage,
+    crashes: masterEnabled && categories.crashes,
     "pool-intel": masterEnabled && categories["pool-intel"],
     "rpc-health": masterEnabled && categories["rpc-health"],
     "systemone-calibration": masterEnabled && categories["systemone-calibration"],
@@ -1332,8 +1610,8 @@ export function getTelemetryStatus(
     consentPath: getTelemetryConsentPath(stateDir),
     updatedAt: consent.updatedAt,
     lastSentAt: consent.lastSentAt,
-    networkUploadEnabled: false,
-    localOnly: true,
-    uploadMode: "local-only",
+    networkUploadEnabled: uploadEndpoint !== null,
+    localOnly: uploadEndpoint === null,
+    uploadMode: uploadEndpoint === null ? "local-only" : "opt-in-upload",
   };
 }

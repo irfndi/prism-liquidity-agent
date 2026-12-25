@@ -959,7 +959,7 @@ export const RiskLive = (riskConfig: RiskConfig) =>
  * a SIGHUP hot reload updates them at a cycle boundary instead of requiring a
  * restart. Also the legacy constructor shape used by isolated test layers.
  */
-function riskConfigFromAppConfig(config: AppConfig): RiskConfig {
+export function riskConfigFromAppConfig(config: AppConfig): RiskConfig {
   return {
     confidenceThreshold: config.confidenceThreshold,
     maxRebalanceRangeBins: config.maxRebalanceRangeBins,

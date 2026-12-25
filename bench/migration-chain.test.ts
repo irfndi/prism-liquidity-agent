@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createDatabase } from "../engine/db.js";
+import { createDatabase, hasVecMemoryTable } from "../engine/db.js";
 import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 interface ColumnInfo {
@@ -271,6 +271,43 @@ describe("migration chain v1 → latest", () => {
     } finally {
       again.close();
       fresh.close();
+    }
+  });
+
+  it("backfills vec_memory_keys from existing vec_memory rows during the v57 migration", () => {
+    const pre = createDatabase(dbPath);
+    try {
+      if (!hasVecMemoryTable(pre)) return;
+      const now = Date.now();
+      pre
+        .prepare(
+          `INSERT INTO vec_memory (embedding, id, category, content, pool_address, createdAt, expiresAt)
+           VALUES (vec_f32(?), 'old-row', 'warning', 'legacy warning', NULL, ?, ?)`,
+        )
+        .run(new Float32Array(384).fill(0.01), now - 1000, now + 86_400_000);
+      pre.exec("DROP TABLE vec_memory_keys; DELETE FROM _migrations WHERE version = 57;");
+    } finally {
+      pre.close();
+    }
+    const migrated = createDatabase(dbPath);
+    try {
+      expect(
+        migrated
+          .query(
+            "SELECT category, pool_address, content, createdAt, expiresAt FROM vec_memory_keys",
+          )
+          .all(),
+      ).toEqual([
+        {
+          category: "warning",
+          pool_address: null,
+          content: "legacy warning",
+          createdAt: expect.any(Number),
+          expiresAt: expect.any(Number),
+        },
+      ]);
+    } finally {
+      migrated.close();
     }
   });
 });

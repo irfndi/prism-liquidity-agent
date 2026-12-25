@@ -126,8 +126,8 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           maxOpenPositions: rt.effectiveMaxOpenPositions(),
         })
       )
-        return frame.idleSystemOneConsult;
-      frame.systemOneOorState =
+        return frame.advisory.idleConsult;
+      frame.advisory.oorState =
         frame.poolPositions.length === 0
           ? null
           : frame.poolPositions.some(
@@ -139,8 +139,8 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       const cooldown = yield* rt.db
         .getPoolCooldown(frame.poolAddress)
         .pipe(Effect.catch(() => Effect.succeed(null)));
-      frame.systemOneCooldownActive = cooldown !== null && cooldown.cooldownUntil > Date.now();
-      frame.systemOneOnChainFreezeEnabled = yield* resolveOnChainFreezeEnabled();
+      frame.advisory.cooldownActive = cooldown !== null && cooldown.cooldownUntil > Date.now();
+      frame.advisory.onChainFreezeEnabled = yield* resolveOnChainFreezeEnabled();
       const state = buildSystemOneShadowState({
         poolAddress: frame.poolAddress,
         pool: frame.pool,
@@ -149,12 +149,12 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         netDriftBins: frame.netDriftBins,
         recentBinCount: frame.recentBins.length,
         datapiStats: frame.datapiStats,
-        oorState: frame.systemOneOorState,
+        oorState: frame.advisory.oorState,
         rangeHalfWidthBins: frame.rangeHalfWidth,
-        cooldownActive: frame.systemOneCooldownActive,
-        recentPoolLossStreak: frame.systemOneLossStreak ?? undefined,
+        cooldownActive: frame.advisory.cooldownActive,
+        recentPoolLossStreak: frame.advisory.lossStreak ?? undefined,
         exitImpactPct: null,
-        onChainFreezeEnabled: frame.systemOneOnChainFreezeEnabled,
+        onChainFreezeEnabled: frame.advisory.onChainFreezeEnabled,
       });
       const questionIds = selectSystemOneQuestionsForPool(state);
       const cacheKey = systemOneCacheKeyForPool({
@@ -163,10 +163,10 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         metrics: frame.metrics,
         netDriftBins: frame.netDriftBins,
         volatilityStddev: frame.volatilityStddev,
-        oorState: frame.systemOneOorState,
+        oorState: frame.advisory.oorState,
         questionIds,
       });
-      frame.systemOneCacheKey = cacheKey;
+      frame.advisory.cacheKey = cacheKey;
       const cached = systemOneCachedVerdictWithAge(
         cacheKey,
         Date.now(),
@@ -196,7 +196,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           systemOneBreakerStateKeyForConfig(rt.config),
         )
       ) {
-        return frame.idleSystemOneConsult;
+        return frame.advisory.idleConsult;
       }
       const heuristic = buildSystemOneShadowHeuristic({
         entryStrategyType: rt.config.entryStrategyType,
@@ -222,7 +222,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           feesMeasured: hasMeasuredFees(frame.metrics),
           threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
         });
-        return frame.idleSystemOneConsult;
+        return frame.advisory.idleConsult;
       }
       const judgments = yield* fetchSystemOneVerdict({
         poolAddress: frame.poolAddress,
@@ -233,17 +233,17 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         recentBinCount: frame.recentBins.length,
         systemOneConfig: rt.config,
         datapiStats: frame.datapiStats,
-        oorState: frame.systemOneOorState,
+        oorState: frame.advisory.oorState,
         rangeHalfWidthBins: frame.rangeHalfWidth,
-        cooldownActive: frame.systemOneCooldownActive,
-        recentPoolLossStreak: frame.systemOneLossStreak ?? undefined,
+        cooldownActive: frame.advisory.cooldownActive,
+        recentPoolLossStreak: frame.advisory.lossStreak ?? undefined,
         exitImpactPct: null,
-        onChainFreezeEnabled: frame.systemOneOnChainFreezeEnabled,
+        onChainFreezeEnabled: frame.advisory.onChainFreezeEnabled,
         reserveBudget: rt.reserveSystemOneBudget,
         releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
       });
       yield* rt.persistSystemOneGateStateIfReady();
-      if (judgments === null) return frame.idleSystemOneConsult;
+      if (judgments === null) return frame.advisory.idleConsult;
       const verdictId = yield* persistSystemOneVerdict(
         {
           db: rt.db,
@@ -984,7 +984,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         existingOorCount,
       );
     });
-  frame.runSystemOneShadowLog = runSystemOneShadowLog;
+  frame.advisory.runShadowLog = runSystemOneShadowLog;
   frame.loadPoolPriceOhlcv = loadPoolPriceOhlcv;
   frame.loadTaSignal = loadTaSignal;
   frame.barsOfSignal = barsOfSignal;

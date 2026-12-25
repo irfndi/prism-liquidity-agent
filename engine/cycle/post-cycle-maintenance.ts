@@ -1604,6 +1604,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             postEngineStatus("running", rt.trackedPositions.size, pnl, {
               apiBaseUrl: rt.config.prismApiUrl,
               credentialsFile: rt.config.prismCredentialsFile,
+              mode: rt.config.paperTrading ? "paper" : "live",
             }).pipe(
               Effect.tap((delivered) =>
                 Effect.sync(() => {

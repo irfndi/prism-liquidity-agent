@@ -37,7 +37,6 @@ import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   DEFAULT_MOMENTUM_CONF_BOOST,
   DEFAULT_MOMENTUM_REFERENCE_BINS,
-  DEFAULT_MOMENTUM_SCORE_WEIGHT,
   driftGateRejected,
   entryConfidenceForMetrics,
 } from "../strategy-service.js";
@@ -904,17 +903,6 @@ export function resolveRotationAprMult(
   rotationAprMult: number | undefined,
 ): number | undefined {
   return runnerAprOutlier ? (rotationAprMult ?? DEFAULT_ROTATION_APR_MULT) * 2 : rotationAprMult;
-}
-
-/** Momentum-score tuning with operator defaults. */
-export function resolveMomentumScoreArgs(
-  referenceBins: number | undefined,
-  scoreWeight: number | undefined,
-) {
-  return {
-    referenceBins: referenceBins ?? DEFAULT_MOMENTUM_REFERENCE_BINS,
-    scoreWeight: scoreWeight ?? DEFAULT_MOMENTUM_SCORE_WEIGHT,
-  };
 }
 
 /** Fallen-angel TP ladder with operator defaults. */

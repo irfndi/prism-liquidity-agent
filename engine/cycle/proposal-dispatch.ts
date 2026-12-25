@@ -27,10 +27,26 @@ import {
   TokenCandidateRecord,
 } from "../types.js";
 import { logger, statusLogger } from "./cycle-support.js";
-import { fetchSystemOneVerdict, resolveSystemOneStressHalve } from "./systemone-runtime.js";
+import { fetchSystemOneVerdict } from "./systemone-runtime.js";
+import {
+  applyAdvisorySizeMicro,
+  NO_ADVISORY_PLUGINS,
+  runAdvisoryPlugins,
+  type AdvisoryPlugin,
+} from "./advisory-plugin.js";
+import { systemOneStressAdvisoryPlugin } from "./systemone-advisory.js";
+import {
+  buildQuantizedAccountFacts,
+  buildQuantizedDecisionPolicy,
+  buildQuantizedPoolContext,
+  buildQuantizedPoolFacts,
+  quantizeMicroUsd,
+} from "./quantized-pool-context.js";
+import { microUsdToUsd } from "../fixed-usd.js";
 import { Effect } from "effect";
 import { existsSync, readFileSync } from "fs";
 import { isSecureEndpointUrl } from "../endpoint-url.js";
+import { sendHeartbeatPing, type HeartbeatMode } from "../heartbeat.js";
 
 /** Eligible autonomous candidate id for a pool (entered or eligible). */
 export function findEligibleAutonomousCandidateId(
@@ -79,6 +95,8 @@ export interface EngineStatusReportOptions {
   readonly apiBaseUrl?: string | undefined;
   /** Layered config.prismCredentialsFile; undefined = env/default resolution. */
   readonly credentialsFile?: string | undefined;
+  /** Paper/live mode stamped on the optional watchdog heartbeat. */
+  readonly mode?: HeartbeatMode | undefined;
 }
 
 export function postEngineStatus(
@@ -88,14 +106,33 @@ export function postEngineStatus(
   options?: EngineStatusReportOptions,
 ): Effect.Effect<boolean> {
   const TIMEOUT_MS = 5_000;
+  // Opt-in dead-man's-switch heartbeat runs independently of registration and
+  // PRISM_API_URL status reporting; fail-open and never affects the throttle.
+  const heartbeat = Effect.tryPromise(() =>
+    sendHeartbeatPing({
+      env: process.env,
+      status,
+      mode: options?.mode,
+    }),
+  ).pipe(
+    Effect.catchCause(() => Effect.succeed(null)),
+    Effect.asVoid,
+  );
   const baseUrl = resolvePrismApiBaseUrl(options?.apiBaseUrl);
   if (!isSecureEndpointUrl(baseUrl)) {
-    statusLogger.warn(
-      "Refusing insecure PRISM_API_URL for engine status reporting — https required (http only for loopback); status not sent",
+    return heartbeat.pipe(
+      Effect.tap(() =>
+        Effect.sync(() =>
+          statusLogger.warn(
+            "Refusing insecure PRISM_API_URL for engine status reporting — https required (http only for loopback); status not sent",
+          ),
+        ),
+      ),
+      Effect.as(false),
     );
-    return Effect.succeed(false);
   }
   return Effect.gen(function* () {
+    yield* heartbeat;
     const apiKey = yield* readEngineStatusApiKey(options?.credentialsFile);
     // No credentials: nothing to send — counts as delivered for throttle
     // purposes (retrying every cycle ages nothing but also sends nothing).
@@ -186,6 +223,8 @@ export interface NormalEnterSizeInput {
   readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
   /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
   readonly minSizeUsd?: number | undefined;
+  /** Optional extra advisory plugins (default: none; systemone is built in). */
+  readonly advisoryPlugins?: ReadonlyArray<AdvisoryPlugin> | undefined;
   readonly checkExpectedProfit: (sizeUsd: number) => Effect.Effect<boolean, never>;
 }
 
@@ -250,17 +289,42 @@ export function resolveNormalEnterSize(
         }
       }
     }
-    const halve = resolveSystemOneStressHalve({
-      paperTrading: input.paperTrading,
-      halveEnabled: input.halveEnabled,
-      threshold: input.threshold,
-      judgments: halveJudgments,
-      fullSizeUsd: input.fullSizeUsd,
-      minSizeUsd: input.minSizeUsd,
+    // Optional advisory seam: systemone stress-halve is an AdvisoryPlugin
+    // (default-off), never a core decision field (#889 Slice 1).
+    const advisoryContext = buildQuantizedPoolContext({
+      pool: buildQuantizedPoolFacts({
+        poolAddress: input.poolAddress,
+        pool: input.pool,
+        metrics: input.metrics,
+        netDriftBins: input.netDriftBins,
+      }),
+      account: buildQuantizedAccountFacts(
+        { portfolioValueUsd: input.fullSizeUsd, proposedSizeUsd: input.fullSizeUsd },
+        input.poolAddress,
+      ),
+      policy: buildQuantizedDecisionPolicy({}),
     });
+    const fullSizeMicro = quantizeMicroUsd(input.fullSizeUsd);
+    const advisoryVerdicts = runAdvisoryPlugins(
+      [
+        systemOneStressAdvisoryPlugin({
+          paperTrading: input.paperTrading,
+          halveEnabled: input.halveEnabled,
+          threshold: input.threshold,
+          minSizeUsd: input.minSizeUsd,
+          judgments: halveJudgments,
+        }),
+        ...(input.advisoryPlugins ?? NO_ADVISORY_PLUGINS),
+      ],
+      { context: advisoryContext, sizeMicro: fullSizeMicro },
+    );
+    const adjustedSizeMicro = applyAdvisorySizeMicro(fullSizeMicro, advisoryVerdicts);
+    const halved = advisoryVerdicts.length > 0;
+    const positionSizeUsd =
+      halved && adjustedSizeMicro !== null ? microUsdToUsd(adjustedSizeMicro) : input.fullSizeUsd;
     return {
-      positionSizeUsd: halve.positionSizeUsd,
-      halved: halve.halved,
+      positionSizeUsd,
+      halved,
       stress: halveJudgments?.regimeStressNoul ?? 0,
       judgments: halveJudgments,
       consultedFresh,

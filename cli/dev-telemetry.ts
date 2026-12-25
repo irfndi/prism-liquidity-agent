@@ -1,13 +1,18 @@
 import { pingInstall } from "./api.js";
-import { parseConfigBoolean } from "../engine/config-service.js";
+import { isFleetTelemetryEnabledForCategory } from "../engine/fleet-telemetry.js";
 
 type PingInstall = typeof pingInstall;
 
-/** Telemetry is opt-in only (PRISM_TELEMETRY=1/true/yes/on/y): anything else = silent. */
+/**
+ * Telemetry is opt-in only: BOTH `PRISM_TELEMETRY=1/true/yes/on/y` AND the
+ * independent `usage` consent category must be enabled in the unified consent
+ * store. Anything else is silent.
+ */
 export function isTelemetryOptedIn(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  stateDir?: string,
 ): boolean {
-  return parseConfigBoolean(env.PRISM_TELEMETRY ?? "") === true;
+  return isFleetTelemetryEnabledForCategory(stateDir, "usage", env);
 }
 
 // Telemetry must never block agent startup — degrade to a warning when the

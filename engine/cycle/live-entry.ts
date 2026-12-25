@@ -12,6 +12,7 @@ import {
   USDC_MINT,
 } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
+import { chaosDrillPoint } from "../chaos-drill.js";
 import { EntryPrepError, positionEnterErrorFrom } from "../errors.js";
 import {
   entryDepositModeForSingleSidedSide,
@@ -754,6 +755,10 @@ function recordEnterPendingVerification(
       pendingEnterContext.positionPubKey === unresolved.positionPubKey
     ) {
       yield* rememberPendingEnterContextDurably(deps.db, pendingEnterContext);
+      // Crash-recovery drill boundary: the pending ENTER context is durable
+      // and the on-chain position exists, while the ledger position row has
+      // not been committed yet. No-op unless the drill env is set.
+      yield* Effect.sync(() => chaosDrillPoint("enter-pending"));
     }
     if (deps.memory !== undefined) {
       const txNote = unresolved.signature === null ? "" : ` (tx ${unresolved.signature})`;

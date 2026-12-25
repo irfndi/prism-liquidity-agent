@@ -30,6 +30,7 @@ import type { PairRoutePool } from "../sibling-pool.js";
 import type { LaneId } from "../strategy-service.js";
 import type { SupportRangePlan } from "../support-range.js";
 import type { SystemOneJudgments } from "../systemone-contract.js";
+import type { QuantizedPoolContext, QuantizedPoolFacts } from "./quantized-pool-context.js";
 import type { TaEntryDip, TaSignal } from "../ta-signals.js";
 import type {
   AgentCycle,
@@ -42,16 +43,53 @@ import type {
   PoolState,
   Position,
 } from "../types.js";
-import type { Effect } from "effect";
+import { Effect } from "effect";
+
+export interface PoolAdvisoryFrame {
+  lossStreaks: ReadonlyMap<string, number> | null;
+  lossStreak: number | null;
+  idleConsult: SystemOneConsult;
+  oorState: string | null;
+  cooldownActive: boolean;
+  onChainFreezeEnabled: boolean | null;
+  cacheKey: string;
+  runShadowLog: () => Effect.Effect<SystemOneConsult, never>;
+  consult: SystemOneConsult;
+  judgments: SystemOneJudgments | null;
+  sizingVerdictIdForEnter: number | null;
+}
+
+/** Fresh advisory frame (systemone default-off: idle consult, no verdict). */
+export function createPoolAdvisoryFrame(
+  lossStreaks: ReadonlyMap<string, number> | null = null,
+): PoolAdvisoryFrame {
+  const idle: SystemOneConsult = {
+    judgments: null,
+    fromCache: false,
+    cacheAgeMs: null,
+    verdictId: null,
+  };
+  return {
+    lossStreaks,
+    lossStreak: null,
+    idleConsult: idle,
+    oorState: null,
+    cooldownActive: false,
+    onChainFreezeEnabled: null,
+    cacheKey: "",
+    runShadowLog: () => Effect.succeed(idle),
+    consult: idle,
+    judgments: null,
+    sizingVerdictIdForEnter: null,
+  };
+}
 
 export interface LivePoolFrame {
   cycle: AgentCycle;
   poolAddress: string;
   executedExitPools: Set<string>;
-  systemOneLossStreaks: ReadonlyMap<string, number> | null;
   cycleId: string;
   solBidResearch: boolean;
-  systemOneLossStreak: number | null;
   gateDegraded: boolean;
   entryGates:
     | {
@@ -111,6 +149,10 @@ export interface LivePoolFrame {
         rawPoolTvlUsd: number;
       };
   metrics: PoolMetrics;
+  /** Edge-quantized pool facts built once per pool-cycle (#889 Slice 1). */
+  quantizedPool: QuantizedPoolFacts;
+  /** Full immutable context for the unified pure decision core (#889 Slice 1). */
+  quantized: QuantizedPoolContext;
   hasRecentWarning: boolean;
   entryEligible: boolean;
   safetyRejected: boolean;
@@ -362,12 +404,9 @@ export interface LivePoolFrame {
   volatilityStddev: number;
   volatilityBins: readonly number[];
   recentBins: readonly number[];
-  idleSystemOneConsult: SystemOneConsult;
-  systemOneOorState: string | null;
-  systemOneCooldownActive: boolean;
-  systemOneOnChainFreezeEnabled: boolean | null;
-  systemOneCacheKey: string;
-  runSystemOneShadowLog: () => Effect.Effect<SystemOneConsult, never>;
+  /** Optional advisory seam state (systemone shadow + stress-halve). The core
+   *  evaluation fields above carry no advisory coupling (#889 Slice 1). */
+  advisory: PoolAdvisoryFrame;
   rangeHalfWidth: number;
   poolTaSignal: TaSignal | null;
   poolTaDip: TaEntryDip | null;
@@ -429,10 +468,7 @@ export interface LivePoolFrame {
   ) => Effect.Effect<BonusStageVerdict | null, never>;
   hotLane: readonly AgentDecision[] | null;
   rawDecisions: AgentDecision[];
-  systemOneSizingVerdictIdForEnter: number | null;
   poolExitFired: boolean;
-  systemOneConsult: SystemOneConsult;
-  systemOneJudgments: SystemOneJudgments | null;
   resolveExitFeeDensity: (exitPool: PoolState, targetPoolAddress: string) => number | null;
   existingOorExitCount: (
     cooldown: {

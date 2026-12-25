@@ -722,11 +722,9 @@ app.post("/internal/deliver-alert", async (c) => {
 });
 
 // ── Internal alert delivery poll (D1 → bot → Telegram) ──────────────────────
-// Cloudflare rejects worker->worker fetches over the same workers.dev zone with
-// error 1042, so the API worker can no longer push alerts here. Instead the bot
-// POLLS D1 for undelivered rows; an external GitHub Actions cron (no worker
-// scheduled-trigger support on the alchemy beta) triggers this endpoint on a
-// fixed cadence. Same BOT_API_SECRET gate as /internal/deliver-alert (fail
+// Legacy manual/recovery path: primary delivery is now the ALERT_QUEUE
+// consumer above (the 5-minute GitHub Actions cron was retired in #896
+// Phase 0). Same BOT_API_SECRET gate as /internal/deliver-alert (fail
 // closed). A row at FLUSH_ABANDON_ATTEMPTS is dropped from future flushes so a
 // permanently undeliverable alert is never retried forever. One bad row must
 // not abort the batch: every row runs under Effect.catch and is counted.
@@ -734,9 +732,9 @@ app.post("/internal/deliver-alert", async (c) => {
 const FLUSH_BATCH_LIMIT = 10;
 const FLUSH_ABANDON_ATTEMPTS = 5;
 // A claim older than this (ms) is considered interrupted (the flush that made
-// it crashed) and its claim is released on the next flush. Flushes run on a
-// 5-minute cron and a single flush takes seconds, so 5 minutes is a wide,
-// safe window: it never reclaims a genuinely in-flight claim.
+// it crashed) and its claim is released on the next flush. A single flush takes
+// seconds, so 5 minutes is a wide, safe window: it never reclaims a genuinely
+// in-flight claim.
 const CLAIM_RECLAIM_MS = 5 * 60 * 1000;
 
 app.post("/internal/flush-alerts", async (c) => {
@@ -917,8 +915,123 @@ app.post("/internal/flush-alerts", async (c) => {
   return c.json(result);
 });
 
+export interface AlertQueueMessage {
+  readonly alertId: string;
+  readonly userId?: string;
+}
+
+// ── Cloudflare Queue consumer (API worker → ALERT_QUEUE → bot → Telegram) ──
+// Replaces the retired 5-minute GitHub Actions alert-flush cron. Each message
+// carries only an alert id; the consumer re-reads D1 (never trusts the queue
+// body for recipient/content), delivers once, and retries with bounded
+// attempts before acknowledging/abandoning. One bad message never aborts the
+// batch and a missing link/opt-out acks without delivery.
+
+const QUEUE_MAX_ATTEMPTS = 5;
+
+function processQueuedAlert(
+  body: unknown,
+  env: Env,
+): Effect.Effect<"ack" | "retry", never> {
+  const alertId =
+    typeof body === "object" && body !== null && "alertId" in body
+      ? (body as { alertId?: unknown }).alertId
+      : null;
+  if (typeof alertId !== "string" || alertId.length === 0) return Effect.succeed("ack");
+  return Effect.gen(function* () {
+    const row = yield* Effect.tryPromise(() =>
+      env.DB.prepare(
+        `SELECT a.id, a.type, a.severity, a.message, a.pool_address, a.delivered_at,
+                a.delivery_attempts, u.telegram_id, u.alerts_enabled
+         FROM alerts a
+         JOIN users u ON a.user_id = u.id
+         WHERE a.id = ?`,
+      )
+        .bind(alertId)
+        .first(),
+    );
+    if (!row) return "ack" as const;
+    if (row.delivered_at !== null && row.delivered_at !== undefined) return "ack" as const;
+    const telegramId =
+      typeof row.telegram_id === "string" && /^\d+$/.test(row.telegram_id)
+        ? row.telegram_id
+        : null;
+    if (telegramId === null || row.alerts_enabled === 0) return "ack" as const;
+    const severity = typeof row.severity === "string" ? row.severity : "info";
+    const message = typeof row.message === "string" ? row.message : "";
+    const poolAddress =
+      typeof row.pool_address === "string" && row.pool_address.length > 0
+        ? row.pool_address
+        : null;
+    const lines = formatAlertLines(row.type, severity, message, poolAddress);
+    const delivered = yield* deliverTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      Number(telegramId),
+      lines.join("\n"),
+    );
+    if (delivered) {
+      yield* Effect.tryPromise(() =>
+        env.DB.prepare(
+          `UPDATE alerts
+           SET delivered_at = CURRENT_TIMESTAMP, claim_token = NULL, claimed_at = NULL
+           WHERE id = ? AND delivered_at IS NULL`,
+        )
+          .bind(alertId)
+          .run(),
+      );
+      return "ack" as const;
+    }
+    const attempts =
+      typeof row.delivery_attempts === "number" ? row.delivery_attempts : 0;
+    yield* Effect.tryPromise(() =>
+      env.DB.prepare(
+        `UPDATE alerts
+         SET claim_token = NULL, claimed_at = NULL, delivery_attempts = delivery_attempts + 1
+         WHERE id = ? AND delivered_at IS NULL`,
+      )
+        .bind(alertId)
+        .run(),
+    );
+    return attempts + 1 >= QUEUE_MAX_ATTEMPTS ? ("ack" as const) : ("retry" as const);
+  }).pipe(
+    Effect.catch((cause) =>
+      Effect.sync(() => {
+        console.error(
+          JSON.stringify({
+            message: "Queued alert delivery failed",
+            alertId,
+            error: sanitizeErrorForLog(cause),
+          }),
+        );
+        return "retry" as const;
+      }),
+    ),
+  );
+}
+
+async function consumeAlertQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+  for (const message of batch.messages) {
+    try {
+      const outcome = await Effect.runPromise(processQueuedAlert(message.body, env));
+      if (outcome === "retry") message.retry({ delaySeconds: 30 });
+      else message.ack();
+    } catch (cause) {
+      console.error(
+        JSON.stringify({
+          message: "Alert queue message crashed",
+          error: sanitizeErrorForLog(cause),
+        }),
+      );
+      message.retry({ delaySeconds: 30 });
+    }
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return app.fetch(request, env, ctx);
+  },
+  async queue(batch: MessageBatch<unknown>, env: Env, _ctx: ExecutionContext): Promise<void> {
+    await consumeAlertQueue(batch, env);
   },
 } satisfies ExportedHandler<Env>;
