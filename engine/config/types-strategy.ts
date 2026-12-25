@@ -464,14 +464,29 @@ export interface AppConfigStrategy {
    *  unchanged. */
   readonly txHistoryRpcMinIntervalMs?: number;
 
-  // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
-  /** Master switch for proactive Telegram alerts. Default true; delivery only
-   *  happens when the user registered and linked Telegram (server-side). */
+  // ─── Proactive alerts (Wave 5 + local-first direct sinks) ─────────────────
+  /** Master switch for proactive alerts. Default true. Cloud delivery requires
+   *  registration; direct local-first sinks deliver when configured in `.env`. */
   readonly alertsEnabled: boolean;
   /** Per-rule (type+pool) cooldown between pushed alerts. Default 120. */
   readonly alertCooldownMinutes: number;
   /** USD step between cumulative-fee milestone alerts. Default 10. */
   readonly alertFeeMilestoneUsd: number;
+  /** Minimum severity pushed to direct local sinks (`ALERT_MIN_SEVERITY`,
+   *  default `info`). Cloud relay is unaffected. */
+  readonly alertMinSeverity?: "info" | "warning" | "critical";
+  /** Telegram Bot API token (`TELEGRAM_BOT_TOKEN`, env-only secret). Empty = no Telegram sink. */
+  readonly telegramBotToken?: string;
+  /** Telegram chat id (`TELEGRAM_CHAT_ID`, env-only). Required with the bot token. */
+  readonly telegramChatId?: string;
+  /** Discord incoming webhook URL (`ALERT_DISCORD_WEBHOOK_URL`, env-only secret). */
+  readonly alertDiscordWebhookUrl?: string;
+  /** Slack incoming webhook URL (`ALERT_SLACK_WEBHOOK_URL`, env-only secret). */
+  readonly alertSlackWebhookUrl?: string;
+  /** Generic JSON webhook / ntfy.sh URL (`ALERT_WEBHOOK_URL`, env-only secret). */
+  readonly alertWebhookUrl?: string;
+  /** Optional Bearer token for the generic webhook (`ALERT_WEBHOOK_TOKEN`, env-only secret). */
+  readonly alertWebhookToken?: string;
   readonly copySignalsEnabled?: boolean;
   readonly copySignalsEndpoint?: string;
   /** Bearer token for the copy-feed server (`prism copy-feed` refuses to serve without one). */

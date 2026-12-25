@@ -473,6 +473,13 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     alertsEnabled: true,
     alertCooldownMinutes: 120,
     alertFeeMilestoneUsd: 10,
+    alertMinSeverity: "info",
+    telegramBotToken: "",
+    telegramChatId: "",
+    alertDiscordWebhookUrl: "",
+    alertSlackWebhookUrl: "",
+    alertWebhookUrl: "",
+    alertWebhookToken: "",
     ...overrides,
   };
 }

@@ -280,6 +280,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./doctor.js")).doctorCommand]),
   },
   {
+    tokens: ["alert"],
+    stubs: [
+      {
+        name: "alert",
+        description:
+          "Inspect and test local-first direct alert sinks (Telegram/Discord/Slack/webhook)",
+      },
+    ],
+    load: exported(async () => [(await import("./alert.js")).alertCommand]),
+  },
+  {
     tokens: ["resume"],
     stubs: [
       {

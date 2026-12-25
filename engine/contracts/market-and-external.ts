@@ -273,7 +273,8 @@ export type AlertType =
   | "stablecoin_depeg"
   | "liquidity_drain"
   | "il_dominance"
-  | "epoch_regression";
+  | "epoch_regression"
+  | "test";
 
 export type AlertSeverity = "info" | "warning" | "critical";
 
@@ -293,9 +294,10 @@ export interface EngineAlert {
 
 export interface AlertApi {
   /**
-   * Send an alert to the user's linked Telegram via Prism Cloud. Applies
-   * per-rule cooldowns (persisted in SQLite) and never fails: delivery errors
-   * are logged and swallowed so a scan cycle is never blocked on alerts.
+   * Send an alert through every configured sink (local-first direct sinks and
+   * the optional Prism Cloud relay). Applies per-rule cooldowns (persisted in
+   * SQLite) and never fails: delivery errors are logged and swallowed so a
+   * scan cycle is never blocked on alerts.
    */
   readonly sendAlert: (alert: EngineAlert) => Effect.Effect<void, never>;
   /**
