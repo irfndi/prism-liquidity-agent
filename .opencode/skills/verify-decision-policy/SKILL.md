@@ -1,6 +1,6 @@
 ---
 name: verify-decision-policy
-description: Check the decision-policy invariants (never exit a positive-carry matured position economically, safety-exit precedence, rotation only out of non-earning positions at a material multiple, supervised-proposal hold layer) and the signed version-policy ENTER-only halt (fail-open, non-ENTER never blocked) against Policy.tla, VersionPolicy.tla, Lean versionPolicyBlocks* and rebalance-force kernels/laws, the Blood `rebalance-force` parity leg, and the policy suites. Use when touching engine/policy decision selection, shouldHoldForSupervisedApproval, engine/rebalance-policy.ts, engine/version-policy.ts, or their call sites in engine/cycle/live-decision-risk.ts.
+description: Check the decision-policy invariants (never exit a positive-carry matured position economically, safety-exit precedence, rotation only out of non-earning positions at a material multiple, supervised-proposal hold layer), the signed version-policy ENTER-only halt (fail-open, non-ENTER never blocked), and the market-stage ENTER posture (crash blocks ENTER only, thin throttles, disabled/unknown fail open) against Policy.tla, VersionPolicy.tla, MarketStage.tla, Lean versionPolicyBlocks*/rebalance-force/market-stage kernels and laws, the Blood `rebalance-force` and `market-stage` parity legs, and the policy suites. Use when touching engine/policy decision selection, shouldHoldForSupervisedApproval, engine/rebalance-policy.ts, engine/version-policy.ts, engine/market-stage-policy.ts, or their call sites in engine/cycle/live-decision-risk.ts.
 ---
 
 # Verify decision & version policy
@@ -119,6 +119,17 @@ when dated silently runs unsupported code the operators intended to stop.
     `scripts/blood/gen-rebalance-force-fixtures.ts` and
     `scripts/blood/parity-rebalance-force.ts`; Lean laws replayed as 10 Blood
     tests in `native/blood/kernel_tests.blood`.
+  - Blood leg (three-way parity, W12): `native/blood/market_stage_kernels.blood`
+    — `market_stage_entry_action`, `market_stage_blocks_enter`,
+    `market_stage_fee_floor_mult_bps` and `market_stage_size_mult_bps` (vs
+    `resolveMarketStageEntryPolicy`): disabled/unknown/growth/reversal (and
+    out-of-range stage codes) fail open to action 0 with unit multipliers,
+    crash blocks ENTER only (action 2), thin throttles (action 1) and clamps
+    the fee-floor multiplier to [1x, 10x] bps and the size multiplier to
+    [0.05x, 1x] bps; fixtures `native/blood/fixtures/market-stage-cases.json`
+    (1,748 rows) via `scripts/blood/gen-market-stage-fixtures.ts` and
+    `scripts/blood/parity-market-stage.ts`; Lean laws replayed as 6 Blood tests
+    in `native/blood/kernel_tests.blood`.
 - Tests: `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`,
   `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`,
   `bench/lean-parity.test.ts` (version-policy kernels where vectorized),
@@ -134,10 +145,11 @@ Pass: the suites pass, `PolicyFixed`/`VersionPolicyFixed` report `ok`,
 each buggy config violates exactly its named invariant, and Lean builds.
 
 - For the Blood twin: `PATH="$HOME/.blood/bin:$PATH" bun run verify:blood`
-  agrees on the `rebalance-force` family (2,328 rows: 1,123 `adjusted_benefit`
-  + 965 `benefit_ok` + 240 `force_ok`) plus all other families/frames (15,716
-  rows across 23 kernel families and 7 frames); `blood check`/`blood lint` are
-  clean and `blood test` passes 205 tests including the 10 W11 law replays.
+  agrees on the `market-stage` family (1,748 rows) and `rebalance-force` family
+  (2,328 rows) plus all other families/frames (18,345 rows across 25 kernel
+  families and 7 frames); `blood check`/`blood lint` are clean and `blood test`
+  passes 213 tests including the 6 W12 market-stage law replays and 10 W11
+  rebalance law replays.
 
 ## If it fails
 
@@ -163,10 +175,16 @@ suites must catch (revert after): drop `carry < 0` from the economic-exit
 condition; block on `blocksEnter` without the action check in
 `live-decision-risk.ts`; return halted on fetch failure in
 `evaluateVersionPolicy`; hold EXIT for supervised approval.
+
 - Blood scratch break (reverted): changing the benefit gate's strict `<` to
   `<=` in `native/blood/rebalance_force_kernels.blood` turned `verify:blood`
   red on 420 of 2,328 `rebalance-force` rows (exit 1) and failed 2 Blood law
   tests; reverting returns green.
+- Market-stage Blood scratch break (reverted): changing the thin size clamp
+  floor from `500` to `400` in
+  `native/blood/market_stage_kernels.blood` turned `verify:blood market-stage`
+  red on 40 of 1,748 rows (exit 1) and failed 1 Blood law test (`market stage
+  thin throttles only and clamps multipliers`); reverting returns green.
 
 ## Scope and limits
 
@@ -186,17 +204,18 @@ condition; block on `blocksEnter` without the action check in
 
 ## Coverage record
 
-| Covered files | Covered symbols |
-| --- | --- |
-| `engine/cycle/evaluate-pool.ts`, `engine/program.ts`, `engine/cycle/proposal-dispatch.ts` | safety/economic/rotate ordering, `shouldHoldForSupervisedApproval` |
-| `engine/version-policy.ts`, `engine/update-check.ts`, `engine/cycle/live-decision-risk.ts` | `evaluateVersionPolicy`, `versionPolicyBlocksAction`, ENTER-tail call sites |
-| `engine/market-stage-policy.ts`, `engine/market-stage.ts`, `engine/cycle/live-decision-risk.ts` | `resolveMarketStageEntryPolicy`, crash block + thin fee-floor/size gates |
-| `native/tla/Policy.tla`, `native/tla/VersionPolicy.tla`, `native/tla/MarketStage.tla` + configs, `scripts/tla-verify.sh` | 10 + 3 + 6 invariants, fixed pass + 3 + 3 buggy controls |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean` | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter` + 19 laws; `market_stage_*` kernels + 20 laws |
-| `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts` | real-code companion tests |
-| `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue` (16 + 27 + 411 rows in the `policy-guards` family) + Lean law replays |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `Main.lean`, `bench/lean-parity.test.ts` | rebalance `adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`, `rebalanceForceOk` + laws/pins/parity vectors |
+| Covered files                                                                                                                                                                                | Covered symbols                                                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine/cycle/evaluate-pool.ts`, `engine/program.ts`, `engine/cycle/proposal-dispatch.ts`                                                                                                    | safety/economic/rotate ordering, `shouldHoldForSupervisedApproval`                                                                                                                                                                                                                             |
+| `engine/version-policy.ts`, `engine/update-check.ts`, `engine/cycle/live-decision-risk.ts`                                                                                                   | `evaluateVersionPolicy`, `versionPolicyBlocksAction`, ENTER-tail call sites                                                                                                                                                                                                                    |
+| `engine/market-stage-policy.ts`, `engine/market-stage.ts`, `engine/cycle/live-decision-risk.ts`                                                                                              | `resolveMarketStageEntryPolicy`, crash block + thin fee-floor/size gates                                                                                                                                                                                                                       |
+| `native/tla/Policy.tla`, `native/tla/VersionPolicy.tla`, `native/tla/MarketStage.tla` + configs, `scripts/tla-verify.sh`                                                                     | 10 + 3 + 6 invariants, fixed pass + 3 + 3 buggy controls                                                                                                                                                                                                                                       |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`                                                                                                                                          | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter` + 19 laws; `market_stage_*` kernels + 20 laws                                                                                                                                                                                           |
+| `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts`                                          | real-code companion tests                                                                                                                                                                                                                                                                      |
+| `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts`                                                             | Blood twin: `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue` (16 + 27 + 411 rows in the `policy-guards` family) + Lean law replays                                                                                                                                                       |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `Main.lean`, `bench/lean-parity.test.ts`                                                                                                | rebalance `adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`, `rebalanceForceOk` + laws/pins/parity vectors                                                                                                                                                                                 |
 | `native/blood/rebalance_force_kernels.blood`, `scripts/blood/gen-rebalance-force-fixtures.ts`, `native/blood/fixtures/rebalance-force-cases.json`, `scripts/blood/parity-rebalance-force.ts` | Blood twin (W11): `adjusted_rebalance_benefit_cents` vs `adjustedRebalanceBenefitUsd`, `rebalance_benefit_ok` vs strict adjusted > effective min, `rebalance_force_ok` vs `phase2RebalanceVerdict` force branch (1,123 + 965 + 240 rows in the `rebalance-force` family) + 10 Lean law replays |
+| `native/blood/market_stage_kernels.blood`, `scripts/blood/gen-market-stage-fixtures.ts`, `native/blood/fixtures/market-stage-cases.json`, `scripts/blood/parity-market-stage.ts`             | Blood twin (W12): `market_stage_entry_action`, `market_stage_blocks_enter`, `market_stage_fee_floor_mult_bps`, `market_stage_size_mult_bps` vs `resolveMarketStageEntryPolicy` (1,748 rows in the `market-stage` family) + 6 Lean law replays                                                  |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
 only after re-running the check and reading both decision tables at
@@ -234,3 +253,15 @@ thin-throttle ENTER-only gates (default OFF, unknown/unmeasured fail open).
 (172 configs executed, 0 Java), Lean `market_stage_*` kernels/laws/parity are
 green, and `bench/market-stage-policy.test.ts` covers the runtime wiring.
 Last confirmed in sync at commit: current branch HEAD.
+
+Blood W12 recheck (2026-12-26): the `market-stage` family ports
+`market_stage_entry_action`, `market_stage_blocks_enter`,
+`market_stage_fee_floor_mult_bps` and `market_stage_size_mult_bps` (1,748 rows
+covering every stage code × enabled, crash-block ENTER-only, thin fee-floor/size
+clamps, out-of-range fail-open codes and seeded bps sweeps); `verify:blood` is
+green across all twenty-five kernel families and seven frames (18,345 rows),
+`blood check`/`blood lint` are clean, and `blood test` passes 213 tests
+including the 6 W12 law replays. Mutating the thin size clamp floor from `500`
+to `400` failed 40 `market-stage` rows and 1 Blood law test (negative control
+verified, reverted). Lean and TLA+ sources were unchanged by W12 — the four
+kernels + 20 laws already existed and are now replayed in Blood too.

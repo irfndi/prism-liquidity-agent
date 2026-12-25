@@ -3311,3 +3311,127 @@ test "config units effective cycles matches Lean pins" {
     assert config_units_kernels.effective_cycles_for_duration(1, 600_000) == 2
     assert config_units_kernels.effective_cycles_for_duration(1, 0) == 2
 }
+
+// W12 market-stage ENTER posture kernels (market-stage family): replay the
+// Lean laws `market_stage_disabled_allows`, `market_stage_disabled_never_blocks`,
+// `market_stage_unknown_allows`, `market_stage_growth_allows`,
+// `market_stage_reversal_allows`, `market_stage_thin_throttles`,
+// `market_stage_crash_blocks`, `market_stage_thin_never_blocks`,
+// `market_stage_crash_blocks_enter`, `market_stage_unknown_never_blocks`,
+// `market_stage_growth_never_blocks`, `market_stage_reversal_never_blocks`,
+// `market_stage_fee_floor_disabled_unit`, `market_stage_size_disabled_unit`,
+// `market_stage_fee_floor_thin_mult`, `market_stage_fee_floor_thin_clamps_min`,
+// `market_stage_fee_floor_thin_clamps_max`, `market_stage_fee_floor_crash_unit`,
+// `market_stage_size_thin_mult`, `market_stage_size_thin_clamps_min`,
+// `market_stage_size_thin_clamps_max` and `market_stage_size_crash_unit`.
+
+test "market stage disabled never blocks or throttles" {
+    for stage in 0..5 {
+        assert market_stage_kernels.market_stage_entry_action(false, stage) == 0
+        assert !market_stage_kernels.market_stage_blocks_enter(false, stage)
+        assert market_stage_kernels.market_stage_fee_floor_mult_bps(false, stage, 20_000) == 10_000
+        assert market_stage_kernels.market_stage_size_mult_bps(false, stage, 5_000) == 10_000
+    }
+}
+
+test "market stage unknown growth and reversal fail open" {
+    for stage in 0..3 {
+        assert market_stage_kernels.market_stage_entry_action(true, stage) == 0
+        assert !market_stage_kernels.market_stage_blocks_enter(true, stage)
+        assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, stage, 20_000) == 10_000
+        assert market_stage_kernels.market_stage_size_mult_bps(true, stage, 5_000) == 10_000
+    }
+    // Out-of-range stage codes fall into the Lean `_ => 0` fail-open branch.
+    assert market_stage_kernels.market_stage_entry_action(true, 5) == 0
+    assert !market_stage_kernels.market_stage_blocks_enter(true, 5)
+    assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, 5, 999_999) == 10_000
+    assert market_stage_kernels.market_stage_size_mult_bps(true, 5, 1) == 10_000
+    assert market_stage_kernels.market_stage_entry_action(true, 99) == 0
+    assert !market_stage_kernels.market_stage_blocks_enter(true, 99)
+}
+
+test "market stage thin throttles only and clamps multipliers" {
+    assert market_stage_kernels.market_stage_entry_action(true, 3) == 1
+    assert !market_stage_kernels.market_stage_blocks_enter(true, 3)
+    // Lean concrete pins.
+    assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, 3, 20_000) == 20_000
+    assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, 3, 100) == 10_000
+    assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, 3, 999_999) == 100_000
+    assert market_stage_kernels.market_stage_size_mult_bps(true, 3, 5_000) == 5_000
+    assert market_stage_kernels.market_stage_size_mult_bps(true, 3, 1) == 500
+    assert market_stage_kernels.market_stage_size_mult_bps(true, 3, 20_000) == 10_000
+    // Thin multipliers are bounded for every configured input.
+    for mult in 0..200_001 {
+        if mult % 4_001 == 0 {
+            let fee_floor = market_stage_kernels.market_stage_fee_floor_mult_bps(true, 3, mult)
+            let size = market_stage_kernels.market_stage_size_mult_bps(true, 3, mult)
+            assert 10_000 <= fee_floor
+            assert fee_floor <= 100_000
+            assert 500 <= size
+            assert size <= 10_000
+        }
+    }
+}
+
+test "market stage crash blocks ENTER only" {
+    // Crash is the only blocking action; the multiplier levers stay unit and
+    // only the ENTER posture table is modeled here (`MarketStage.tla`
+    // `NoNonEnterActionBlocked` + the shared ENTER tail keep EXIT untouched).
+    assert market_stage_kernels.market_stage_entry_action(true, 4) == 2
+    assert market_stage_kernels.market_stage_blocks_enter(true, 4)
+    assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, 4, 20_000) == 10_000
+    assert market_stage_kernels.market_stage_size_mult_bps(true, 4, 5_000) == 10_000
+    assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, 4, 999_999) == 10_000
+    assert market_stage_kernels.market_stage_size_mult_bps(true, 4, 1) == 10_000
+    for stage in 0..5 {
+        let action = market_stage_kernels.market_stage_entry_action(true, stage)
+        let blocks = market_stage_kernels.market_stage_blocks_enter(true, stage)
+        assert blocks == (action == 2)
+        assert blocks == (stage == 4)
+        if action != 1 {
+            assert market_stage_kernels.market_stage_fee_floor_mult_bps(true, stage, 20_000)
+                == 10_000
+            assert market_stage_kernels.market_stage_size_mult_bps(true, stage, 5_000) == 10_000
+        }
+    }
+}
+
+test "market stage posture laws hold across random inputs" (seed: u64, mut random: std.Tape) {
+    let enabled = random.pick(2) == 1
+    let stage = random.pick(8)
+    let fee_mult = random.pick(200_001)
+    let size_mult = random.pick(30_001)
+    let action = market_stage_kernels.market_stage_entry_action(enabled, stage)
+    let blocks = market_stage_kernels.market_stage_blocks_enter(enabled, stage)
+    let fee_floor = market_stage_kernels.market_stage_fee_floor_mult_bps(enabled, stage, fee_mult)
+    let size = market_stage_kernels.market_stage_size_mult_bps(enabled, stage, size_mult)
+    assert action == 0 || action == 1 || action == 2
+    assert blocks == (action == 2)
+    assert 10_000 <= fee_floor
+    assert fee_floor <= 100_000
+    assert 500 <= size
+    assert size <= 10_000
+    if !enabled {
+        assert action == 0
+        assert !blocks
+    }
+    if enabled && stage == 3 {
+        assert action == 1
+        assert !blocks
+    }
+    if enabled && stage == 4 {
+        assert action == 2
+        assert blocks
+    }
+    if action != 1 {
+        assert fee_floor == 10_000
+        assert size == 10_000
+    }
+}
+
+test "market stage malformed payload decodes to none" {
+    match market_stage_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
