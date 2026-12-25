@@ -667,7 +667,11 @@ describe("fleet telemetry bounded spool + disable semantics", () => {
     const spoolPath = getTelemetrySpoolPath(dir);
 
     // Simulate a crash mid-append: partial trailing line with no newline.
-    writeFileSync(spoolPath, `${readFileSync(spoolPath, "utf8")}{"type":"pool_observation","timest`, "utf8");
+    writeFileSync(
+      spoolPath,
+      `${readFileSync(spoolPath, "utf8")}{"type":"pool_observation","timest`,
+      "utf8",
+    );
     expect(enqueueTelemetryEvent(dir, poolEvent(base + 900_000), { env })).toBe(true);
     let exported = exportTelemetrySpool(dir);
     expect(exported).toHaveLength(2);
@@ -733,9 +737,7 @@ describe("fleet telemetry bounded spool + disable semantics", () => {
     const spoolPath = getTelemetrySpoolPath(dir);
     const externalLine = JSON.stringify(rpcEvent(base + 3_600_000));
     writeFileSync(spoolPath, `${readFileSync(spoolPath, "utf8")}${externalLine}\n`, "utf8");
-    expect(
-      enqueueTelemetryEvent(dir, poolEvent(base + 4_500_000), { env }),
-    ).toBe(true);
+    expect(enqueueTelemetryEvent(dir, poolEvent(base + 4_500_000), { env })).toBe(true);
     const exported = exportTelemetrySpool(dir);
     expect(exported).toHaveLength(42);
     for (const line of exported) {

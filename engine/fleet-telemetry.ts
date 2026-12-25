@@ -877,11 +877,7 @@ function loadSpoolAppendState(path: string): SpoolAppendState {
 function appendSpoolLine(path: string, line: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const state = loadSpoolAppendState(path);
-  const fd = openSync(
-    path,
-    fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_APPEND,
-    0o600,
-  );
+  const fd = openSync(path, fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_APPEND, 0o600);
   try {
     fchmodSync(fd, 0o600);
     const sizeBefore = fstatSync(fd).size;
