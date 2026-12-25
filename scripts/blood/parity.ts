@@ -62,6 +62,8 @@ import {
 import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
 import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
+import { policyGuards } from "./parity-policy-guards.js";
+import { runnerGuards } from "./parity-runner-guards.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1848,6 +1850,8 @@ const FAMILIES = [
   epoch,
   feeIl,
   entryBand,
+  policyGuards,
+  runnerGuards,
 ];
 
 function hasBlood(): boolean {

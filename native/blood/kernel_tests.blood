@@ -2221,3 +2221,229 @@ test "entry band malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// Core policy-guard kernels (W8): replay the Lean laws for
+// `cooldown_min_reentry_floor`, `active_depth_cap_cents`, `lane_cap_allows`,
+// `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue` and
+// `entryRangeCompatible` in native/lean/PrismFormal/Laws.lean.
+
+test "policy guard cooldown floor replays the Lean max laws" {
+    assert policy_guard_kernels.cooldown_min_reentry_floor(3_600_000, 7_200_000) == 7_200_000
+    assert policy_guard_kernels.cooldown_min_reentry_floor(14_400_000, 7_200_000) == 14_400_000
+    assert policy_guard_kernels.cooldown_min_reentry_floor(0, 7_200_000) == 7_200_000
+    assert policy_guard_kernels.cooldown_min_reentry_floor(7_200_000, 7_200_000) == 7_200_000
+    assert policy_guard_kernels.cooldown_min_reentry_floor(3_600_000, 0) == 3_600_000
+    assert policy_guard_kernels.cooldown_min_reentry_floor(0, 0) == 0
+}
+
+test "policy guard cooldown floor dominates both inputs" (seed: u64, mut random: std.Tape) {
+    let trigger = random.pick(100_000_000)
+    let floor = random.pick(100_000_000)
+    let ms = policy_guard_kernels.cooldown_min_reentry_floor(trigger, floor)
+    assert ms >= trigger
+    assert ms >= floor
+    assert ms == trigger || ms == floor
+}
+
+test "policy guard depth cap replays the Lean identity and bound laws" {
+    assert policy_guard_kernels.active_depth_cap_cents(50_000, 100_000, 1_500) == 15_000
+    assert policy_guard_kernels.active_depth_cap_cents(5_000, 100_000, 1_500) == 5_000
+    assert policy_guard_kernels.active_depth_cap_cents(50_000, 100_000, 0) == 50_000
+    assert policy_guard_kernels.active_depth_cap_cents(50_000, 0, 1_500) == 50_000
+    assert policy_guard_kernels.active_depth_cap_cents(0, 100_000, 1_500) == 0
+    assert policy_guard_kernels.active_depth_cap_cents(50_000, 100_000, 10_000) == 50_000
+    assert policy_guard_kernels.active_depth_cap_cents(50_000, 99_999, 1_500) == 14_999
+    assert policy_guard_kernels.active_depth_cap_cents(1, 1, 1_500) == 0
+}
+
+test "policy guard depth cap never raises raw and respects enabled share" (seed: u64, mut random: std.Tape) {
+    let raw = random.pick(1_000_000)
+    let depth = random.pick(1_000_000)
+    let bps = random.pick(20_000)
+    let capped = policy_guard_kernels.active_depth_cap_cents(raw, depth, bps)
+    assert capped <= raw
+    if bps == 0 || depth == 0 {
+        assert capped == raw
+    } else {
+        assert capped <= (depth * bps) / 10_000
+    }
+}
+
+test "policy guard lane cap replays the Lean lane_cap laws" {
+    assert policy_guard_kernels.lane_cap_allows(99, 0)
+    assert policy_guard_kernels.lane_cap_allows(2, 3)
+    assert !policy_guard_kernels.lane_cap_allows(3, 3)
+    assert policy_guard_kernels.lane_cap_allows(0, 1)
+    assert !policy_guard_kernels.lane_cap_allows(4, 3)
+    for open in 0..20 {
+        for cap in 0..10 {
+            assert policy_guard_kernels.lane_cap_allows(open, cap) == (cap == 0 || open < cap)
+        }
+    }
+}
+
+test "policy guard supervised hold replays the Lean supervised_hold laws" {
+    assert !policy_guard_kernels.should_hold_for_supervised_approval(policy_guard_kernels.MODE_SUPERVISED, false, policy_guard_kernels.ACTION_EXIT)
+    assert !policy_guard_kernels.should_hold_for_supervised_approval(policy_guard_kernels.MODE_SUPERVISED, false, policy_guard_kernels.ACTION_HOLD)
+    assert !policy_guard_kernels.should_hold_for_supervised_approval(policy_guard_kernels.MODE_AUTONOMOUS, false, policy_guard_kernels.ACTION_ENTER)
+    assert policy_guard_kernels.should_hold_for_supervised_approval(policy_guard_kernels.MODE_SUPERVISED, false, policy_guard_kernels.ACTION_ENTER)
+    assert policy_guard_kernels.should_hold_for_supervised_approval(policy_guard_kernels.MODE_SUPERVISED, false, policy_guard_kernels.ACTION_REBALANCE)
+    assert !policy_guard_kernels.should_hold_for_supervised_approval(policy_guard_kernels.MODE_SUPERVISED, true, policy_guard_kernels.ACTION_ENTER)
+    assert !policy_guard_kernels.should_hold_for_supervised_approval(policy_guard_kernels.MODE_SUPERVISED, true, policy_guard_kernels.ACTION_REBALANCE)
+}
+
+test "policy guard directional rebalance replays the Lean rebalance_direction laws" {
+    assert policy_guard_kernels.rebalance_direction_ok(0, 0 - 5)
+    assert !policy_guard_kernels.rebalance_direction_ok(1, 0 - 1)
+    assert policy_guard_kernels.rebalance_direction_ok(1, 0)
+    assert policy_guard_kernels.rebalance_direction_ok(1, 5)
+    assert policy_guard_kernels.rebalance_direction_ok(2, 0 - 5)
+    assert policy_guard_kernels.rebalance_direction_ok(2, 0)
+    assert !policy_guard_kernels.rebalance_direction_ok(2, 1)
+    assert policy_guard_kernels.rebalance_direction_ok(99, 0 - 5)
+    for delta_i in 0..11 {
+        let delta = delta_i.to_i64() - 5
+        assert policy_guard_kernels.rebalance_direction_ok(0, delta)
+        assert policy_guard_kernels.rebalance_direction_ok(1, delta) == (delta >= 0)
+        assert policy_guard_kernels.rebalance_direction_ok(2, delta) == (delta <= 0)
+    }
+}
+
+test "policy guard reshape due replays the Lean reshape laws" {
+    assert policy_guard_kernels.reshape_due(4, 4, true)
+    assert !policy_guard_kernels.reshape_due(4, 4, false)
+    assert policy_guard_kernels.reshape_due(5, 4, true)
+    assert !policy_guard_kernels.reshape_due(3, 4, true)
+    assert !policy_guard_kernels.reshape_due(10, 0, true)
+    assert !policy_guard_kernels.reshape_due(0, 0, false)
+    for drift in 0..12 {
+        for trigger in 0..7 {
+            assert policy_guard_kernels.reshape_due(drift, trigger, true) == (trigger > 0 && trigger <= drift)
+        }
+    }
+}
+
+test "policy guard entry range replays the Lean entry_range laws" {
+    // 2026-12-15 field incident: forced X below the active bin is blocked; Y works.
+    assert !policy_guard_kernels.entry_range_compatible(2, -269, -282, -272)
+    assert policy_guard_kernels.entry_range_compatible(1, -269, -282, -272)
+    // Exhaustive table around 4980..5020 from Laws.lean.
+    assert !policy_guard_kernels.entry_range_compatible(1, 4970, 4980, 5020)
+    assert !policy_guard_kernels.entry_range_compatible(1, 5000, 4980, 5020)
+    assert policy_guard_kernels.entry_range_compatible(1, 5030, 4980, 5020)
+    assert policy_guard_kernels.entry_range_compatible(2, 4970, 4980, 5020)
+    assert !policy_guard_kernels.entry_range_compatible(2, 5000, 4980, 5020)
+    assert !policy_guard_kernels.entry_range_compatible(2, 5030, 4980, 5020)
+    assert !policy_guard_kernels.entry_range_compatible(3, 4970, 4980, 5020)
+    assert policy_guard_kernels.entry_range_compatible(3, 5000, 4980, 5020)
+    assert policy_guard_kernels.entry_range_compatible(3, 5030, 4980, 5020)
+    assert policy_guard_kernels.entry_range_compatible(4, 4970, 4980, 5020)
+    assert policy_guard_kernels.entry_range_compatible(4, 5000, 4980, 5020)
+    assert !policy_guard_kernels.entry_range_compatible(4, 5030, 4980, 5020)
+    assert !policy_guard_kernels.entry_range_compatible(0, 4970, 4980, 5020)
+    assert policy_guard_kernels.entry_range_compatible(0, 5000, 4980, 5020)
+    assert !policy_guard_kernels.entry_range_compatible(0, 5030, 4980, 5020)
+}
+
+test "policy guards malformed payload decodes to none" {
+    match policy_guard_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
+// Runner-guard kernels (W8): replay the Lean laws for `runner_provenance`,
+// `scale_in_band_side_c`, `scale_in_topup_x_c`, `scale_in_topup_y_c`,
+// `net_bleed_in_range` and `falling_knife_blocks` in Laws.lean.
+
+priv fn runner_prov_flags(mode_enabled: bool, is_launch: bool, managed: bool) -> runner_guard_kernels.RunnerProvenanceFlags {
+    runner_guard_kernels.RunnerProvenanceFlags {
+        mode_enabled: mode_enabled,
+        is_launch: is_launch,
+        managed: managed,
+    }
+}
+
+priv fn knife_flags(drift_known: bool, has_non_major: bool, change_known: bool, change_neg: bool) -> runner_guard_kernels.FallingKnifeFlags {
+    runner_guard_kernels.FallingKnifeFlags {
+        drift_known: drift_known,
+        has_non_major: has_non_major,
+        change_known: change_known,
+        change_neg: change_neg,
+    }
+}
+
+test "runner guard provenance replays the Lean runner_provenance laws" {
+    assert !runner_guard_kernels.runner_provenance(runner_prov_flags(false, true, true))
+    assert !runner_guard_kernels.runner_provenance(runner_prov_flags(true, false, true))
+    assert !runner_guard_kernels.runner_provenance(runner_prov_flags(true, true, false))
+    assert runner_guard_kernels.runner_provenance(runner_prov_flags(true, true, true))
+}
+
+test "runner guard scale-in band side replays the Lean scale_in_band laws" {
+    assert runner_guard_kernels.scale_in_band_side(4_872, 4_882, 5_000) == 0
+    assert runner_guard_kernels.scale_in_band_side(5_010, 5_020, 5_000) == 1
+    assert runner_guard_kernels.scale_in_band_side(4_999, 5_001, 5_000) == 2
+    assert runner_guard_kernels.scale_in_band_side(4_990, 5_000, 5_000) == 0
+    assert runner_guard_kernels.scale_in_band_side(5_000, 5_010, 5_000) == 2
+    assert runner_guard_kernels.scale_in_band_side(0 - 216, 0 - 206, 0 - 200) == 0
+    assert runner_guard_kernels.scale_in_band_side(0 - 216, 0 - 206, 0 - 210) == 2
+    assert runner_guard_kernels.scale_in_band_side(0 - 216, 0 - 206, 0 - 220) == 1
+}
+
+test "runner guard scale-in topup replays the Lean topup laws" {
+    for top in 0..25 {
+        assert runner_guard_kernels.scale_in_topup_x(0, top) == 0
+        assert runner_guard_kernels.scale_in_topup_y(0, top) == top
+        assert runner_guard_kernels.scale_in_topup_x(1, top) == top
+        assert runner_guard_kernels.scale_in_topup_y(1, top) == 0
+        assert runner_guard_kernels.scale_in_topup_x(2, top) == top / 2
+        assert runner_guard_kernels.scale_in_topup_y(2, top) == top - top / 2
+        assert runner_guard_kernels.scale_in_topup_x(0, top) + runner_guard_kernels.scale_in_topup_y(0, top) == top
+        assert runner_guard_kernels.scale_in_topup_x(1, top) + runner_guard_kernels.scale_in_topup_y(1, top) == top
+        assert runner_guard_kernels.scale_in_topup_x(2, top) + runner_guard_kernels.scale_in_topup_y(2, top) == top
+    }
+    assert runner_guard_kernels.scale_in_topup_x(2, 10_001) == 5_000
+    assert runner_guard_kernels.scale_in_topup_y(2, 10_001) == 5_001
+}
+
+test "runner guard net bleed range replays the Lean in-range laws" {
+    assert !runner_guard_kernels.net_bleed_in_range(0 - 198, 0 - 216, 0 - 206)
+    assert runner_guard_kernels.net_bleed_in_range(0 - 198, 0 - 206, 0 - 190)
+    assert runner_guard_kernels.net_bleed_in_range(0 - 216, 0 - 216, 0 - 206)
+    assert runner_guard_kernels.net_bleed_in_range(0 - 206, 0 - 216, 0 - 206)
+    assert !runner_guard_kernels.net_bleed_in_range(0 - 220, 0 - 216, 0 - 206)
+    assert runner_guard_kernels.net_bleed_in_range(5_000, 4_980, 5_020)
+    assert !runner_guard_kernels.net_bleed_in_range(5_021, 4_980, 5_020)
+    assert !runner_guard_kernels.net_bleed_in_range(4_979, 4_980, 5_020)
+    assert runner_guard_kernels.net_bleed_in_range(5_000, 5_000, 5_000)
+}
+
+test "runner guard falling knife replays the Lean falling_knife laws" {
+    assert !runner_guard_kernels.falling_knife_blocks(knife_flags(true, true, true, true), 3_000, 2_500)
+    assert runner_guard_kernels.falling_knife_blocks(knife_flags(false, true, true, true), 3_000, 2_500)
+    assert !runner_guard_kernels.falling_knife_blocks(knife_flags(false, true, true, true), 2_500, 2_500)
+    assert runner_guard_kernels.falling_knife_blocks(knife_flags(false, true, true, true), 2_501, 2_500)
+    assert !runner_guard_kernels.falling_knife_blocks(knife_flags(false, false, true, true), 3_000, 2_500)
+    assert !runner_guard_kernels.falling_knife_blocks(knife_flags(false, true, false, true), 3_000, 2_500)
+    assert !runner_guard_kernels.falling_knife_blocks(knife_flags(false, true, true, false), 3_000, 2_500)
+}
+
+test "runner guard falling knife is the projected conjunction" (seed: u64, mut random: std.Tape) {
+    let drift_known = random.pick(2) == 0
+    let has_non_major = random.pick(2) == 0
+    let change_known = random.pick(2) == 0
+    let change_neg = random.pick(2) == 0
+    let mag = random.pick(20_000)
+    let floor = random.pick(20_000)
+    let flags = knife_flags(drift_known, has_non_major, change_known, change_neg)
+    let expected = !drift_known && has_non_major && change_known && change_neg && floor < mag
+    assert runner_guard_kernels.falling_knife_blocks(flags, mag, floor) == expected
+}
+
+test "runner guards malformed payload decodes to none" {
+    match runner_guard_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

@@ -129,6 +129,17 @@ never preempts the existing launch rules.
     (vs `scaleInBandLeg`/`scaleInTopUpLegUsd`, issues #599/#600), and
     `launch_stale_no_fee_fires` (vs `launchPositionExit`) vectors against
     the real TS helpers.
+  - Blood leg (three-way parity, W8): `native/blood/runner_guard_kernels.blood`
+    — `runner_provenance` (vs `isRunnerLaunchEntry` with the managed-lane
+    projection), `scale_in_band_side` and `scale_in_topup_x` /
+    `scale_in_topup_y` (vs `scaleInBandLeg` / `scaleInTopUpLegUsd`),
+    `net_bleed_in_range` (vs `isNetBleedInRange`) and `falling_knife_blocks`
+    (vs `isKnownFallingKnife`); fixtures from
+    `scripts/blood/gen-runner-guard-fixtures.ts`
+    (`native/blood/fixtures/runner-guard-cases.json`, 507 rows: 16 provenance,
+    132 band side, 90 top-up split, 162 net-bleed range, 107 falling knife;
+    parity in `scripts/blood/parity-runner-guards.ts`); Lean laws replayed in
+    `native/blood/kernel_tests.blood`.
 - Tests: `bench/market-runner.test.ts`, `bench/runner-chase-relist.test.ts`,
   `bench/runner-dip.test.ts`, `bench/runner-dip-lifecycle-properties.test.ts`,
   `bench/net-bleed-dip-entry.test.ts`, `bench/launch-helpers.test.ts`,
@@ -219,9 +230,17 @@ ahead of the fee-IL rule.
 | `native/tla/RunnerDipLifecycle.tla`, `native/tla/NetBleed.tla` + configs, `scripts/tla-verify.sh` | 4 + 5 invariants, 3 pass + 3 + 4 buggy configs |
 | `native/tla/LaunchStaleNoFee.tla` + configs, `scripts/tla-verify.sh` | 7 invariants, 1 pass + 7 buggy configs |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `runner_*` (20), `dip_scale_*` (9), `net_bleed_*` (16), `runner_provenance_*` (4), `scale_in_*` (11), `launch_stale_no_fee_*` (9) laws + parity vectors |
+| `native/blood/runner_guard_kernels.blood`, `scripts/blood/gen-runner-guard-fixtures.ts`, `native/blood/fixtures/runner-guard-cases.json`, `scripts/blood/parity-runner-guards.ts` | Blood twin: `runner_provenance`, `scale_in_band_side`, `scale_in_topup_x`/`_y`, `net_bleed_in_range`, `falling_knife_blocks` (507 rows in the `runner-guards` family) + Lean law replays |
 | `bench/market-runner.test.ts`, `bench/runner-*.test.ts`, `bench/net-bleed-dip-entry.test.ts`, `bench/launch-*.test.ts`, `bench/decision-loop-exit.test.ts` | real-code companion tests |
 
-Last confirmed in sync at commit: `67252ecc`. Move that marker forward
+Last confirmed in sync at commit: `67252ecc`.
+
+Blood W8 recheck (2026-12-25): the `runner-guards` family ports
+`runner_provenance`, `scale_in_band_side`, `scale_in_topup_x`/`_y`,
+`net_bleed_in_range` and `falling_knife_blocks` (507 rows); `verify:blood` was
+green across all nineteen kernel families and seven frames, `blood test` passed
+163 tests, and the inclusive falling-knife floor negative control failed 5 of
+507 rows before reverting. Lean/TLA sources unchanged. Move that marker forward
 only after re-running the check and reading the admission gate, the
 phase/filled definitions, `netBleedFires`, and the stale-no-fee call site.
 New lifecycle actions must be added to the relevant TLA models before they

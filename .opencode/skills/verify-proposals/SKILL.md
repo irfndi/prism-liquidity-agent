@@ -113,7 +113,11 @@ jar). Queue transitions, stale clocks, replace/capacity races, and
 mode/apply gating are event-order state-machine properties; bounded TLA+
 exploration proves every ordering in scope. Pure `isProposalStale` and
 `shouldHoldForSupervisedApproval` parity is also covered in
-`bench/lean-parity.test.ts` (`supervisedHold` kernel).
+`bench/lean-parity.test.ts` (`supervisedHold` kernel) and on the Blood three-way
+leg in `native/blood/policy_guard_kernels.blood`
+(`should_hold_for_supervised_approval`; 16 `supervised_hold` rows in the
+`policy-guards` family via `scripts/blood/parity-policy-guards.ts`, Lean laws
+replayed in `native/blood/kernel_tests.blood`).
 
 ## Run the check
 
@@ -235,6 +239,7 @@ The negative controls run on every `verify:tla`. On a scratch edit:
 | `engine/proposal-schema.ts` | `isProposalStale` |
 | `engine/risk-service.ts` | `evaluateAgentProposal`, `checkProposalStructuralGates` |
 | `engine/cycle/proposal-dispatch.ts`, `engine/cycle/live-decision-risk.ts`, `engine/cycle/live-pool-screening.ts` | `shouldHoldForSupervisedApproval`, `finalizeAppliedProposal`, `finalizeAppliedProposalOrBlock`, `retryBlockedProposalConsumption`, `unconsumedBlockedProposalSet`, `resolveQueuedProposal`, `applyDecisionProposal`, `findPendingProposal`, supervised overlay, resolver blocked-retry |
+| `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `supervisedHold` vs `shouldHoldForSupervisedApproval` (16 `supervised_hold` rows in the `policy-guards` family) + Lean `supervised_hold_*` law replay |
 | `engine/execution-helpers.ts`, `engine/proposal-consumed.ts` | `proposalConsumedState` (3-valued), `markProposalConsumed`, consumed metadata key |
 | `native/tla/ProposalConsumption.tla` | `Approve`, `Dispatch(read)`, `FinalizeHold`, `FinalizeHoldLostMarker`, `RetryBlockedConsumption`, `FinalizeClean`, `RetireConsumed`; invariants `AtMostOnceExecution`, `ConsumedMarkerDurable`, `TypeInvariant` |
 | `native/tla/ProposalConsumption*.cfg` | fixed (marker-write failure enabled with `MarkerWriteCanFail = TRUE`, must pass) + unknown-replay and ignored-marker-failure negative controls (must fail `AtMostOnceExecution`) |
@@ -246,6 +251,11 @@ consumed-marker fail-closed change (targeted everystate: fixed passes with
 `MarkerWriteCanFail = TRUE`, both buggy controls violate exactly
 `AtMostOnceExecution`; targeted vitest in `bench/program.test.ts` /
 `bench/proposals-db.test.ts` / `bench/cli-proposals.test.ts`).
+
+Blood W8 recheck (2026-12-25): the `policy-guards` family ports
+`should_hold_for_supervised_approval` (16 `supervised_hold` rows);
+`verify:blood` was green across all nineteen kernel families and seven frames,
+and `blood test` passed 163 tests. Lean/TLA sources unchanged.
 
 Move that commit forward only after re-running `bun run verify:tla` and reading
 `Proposals.tla` and `ProposalConsumption.tla` against the cited queue,

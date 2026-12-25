@@ -165,7 +165,6 @@
     "engine/raydium-market-service.ts::setRaydiumDexRequestIntervalMsForTest",
     "engine/raydium-market-service.ts::setRaydiumRequestIntervalMsForTest",
     "engine/raydium-paper-service.ts::isRaydiumPaperCandidate",
-    "engine/rebalance-policy.ts::redistributionDue",
     "engine/regime-gate.ts::pearson",
     "engine/regime-gate.ts::percentileRank",
     "engine/revenue-config-service.ts::MAX_PLATFORM_FEE_RATE",

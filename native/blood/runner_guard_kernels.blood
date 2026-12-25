@@ -1,0 +1,281 @@
+// Runner-lane guard integer kernels (W8 runner-guards family).
+//
+// Three oracles must agree:
+// - TS oracles: `isRunnerLaunchEntry` in `engine/cycle/entry-geometry.ts`;
+//   `scaleInBandLeg` / `scaleInTopUpLegUsd` in `engine/launch-position.ts`;
+//   `isNetBleedInRange` in `engine/cycle/launch-helpers.ts`;
+//   `isKnownFallingKnife` in `engine/scan-set.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `runner_provenance`, `scale_in_band_side_c`, `scale_in_topup_x_c`,
+//   `scale_in_topup_y_c`, `net_bleed_in_range`, `falling_knife_blocks`
+// - this file
+//
+// Host projections:
+// - `runner_provenance`: `is_launch` projects `positionMode === "launch"`;
+//   `managed` projects `inLaunchScan || runner` (dip offset is deliberately
+//   NOT an input — normal-lane dip entries are never stamped as runners).
+// - `scale_in_band_side`: signed bin ids in i64; returns 0 = tokenY only
+//   (upper <= active), 1 = tokenX only (active < lower), 2 = both legs.
+// - `scale_in_topup_x` / `_y`: whole cents, floor split (odd cent rides Y);
+//   the fixture parity table covers even-cent tops where TS float USD is exact,
+//   while the kernel tests pin the Lean odd-cent floor/conservation laws.
+// - `falling_knife_blocks`: price changes are projected to a 1e-4 magnitude
+//   and sign (the Lean host projection in `bench/lean-parity.test.ts`).
+namespace runner_guard_kernels
+
+/// Runner-lane provenance flags (`bool_param_flag` keeps the three booleans
+/// together so a call site cannot transpose them).
+@derive(Copy)
+pub struct RunnerProvenanceFlags {
+    pub mode_enabled: bool,
+    pub is_launch: bool,
+    pub managed: bool,
+}
+
+/// Runner-lane provenance: runner identity requires the runner flip on AND a
+/// launch-mode decision AND managed-lane membership.
+pub fn runner_provenance(flags: RunnerProvenanceFlags) -> bool {
+    flags.mode_enabled && flags.is_launch && flags.managed
+}
+
+/// Scale-in target band leg: 0 = tokenY only (band wholly at/below active,
+/// including an upper edge touching active), 1 = tokenX only (band wholly
+/// above active), 2 = both legs (straddling).
+pub fn scale_in_band_side(lower: i64, upper: i64, active: i64) -> u64 {
+    if upper <= active {
+        0
+    } else if active < lower {
+        1
+    } else {
+        2
+    }
+}
+
+/// TokenX share (cents) of a scale-in top-up: below-band funds tokenY only
+/// (0 here), above-band tokenX only (all here), straddling splits evenly with
+/// floor division (the odd cent rides tokenY).
+pub fn scale_in_topup_x(side: u64, top_cents: u64) -> u64 {
+    if side == 0 {
+        0
+    } else if side == 1 {
+        top_cents
+    } else {
+        top_cents / 2
+    }
+}
+
+/// TokenY share (cents) of a scale-in top-up: the complement of
+/// `scale_in_topup_x`, so the two legs always sum to the full top-up.
+pub fn scale_in_topup_y(side: u64, top_cents: u64) -> u64 {
+    if side == 0 {
+        top_cents
+    } else if side == 1 {
+        0
+    } else {
+        top_cents - top_cents / 2
+    }
+}
+
+/// DLMM bin-range containment for `[net-bleed]`: active bin inside
+/// `[lower, upper]` inclusive (signed i64 bin ids).
+pub fn net_bleed_in_range(active: i64, lower: i64, upper: i64) -> bool {
+    lower <= active && active <= upper
+}
+
+/// Narrow falling-knife predicate: TRUE only when bin drift is UNKNOWN, the
+/// pool carries a non-major leg, and a known negative price change strictly
+/// exceeds the drop floor (magnitudes in 1e-4 fraction units).
+@derive(Copy)
+pub struct FallingKnifeFlags {
+    pub drift_known: bool,
+    pub has_non_major: bool,
+    pub change_known: bool,
+    pub change_neg: bool,
+}
+
+pub fn falling_knife_blocks(
+    flags: FallingKnifeFlags,
+    change_mag: u64,
+    floor_mag: u64,
+) -> bool {
+    !flags.drift_known &&
+        flags.has_non_major &&
+        flags.change_known &&
+        flags.change_neg &&
+        floor_mag < change_mag
+}
+
+@derive(std.Json)
+pub struct RunnerProvenanceCase {
+    pub name: str,
+    pub mode_enabled: bool,
+    pub is_launch: bool,
+    pub in_launch_scan: bool,
+    pub runner: bool,
+    pub expected_provenance: bool,
+}
+
+@derive(std.Json)
+pub struct ScaleInBandCase {
+    pub name: str,
+    pub lower_bin: i64,
+    pub upper_bin: i64,
+    pub active_bin: i64,
+    pub expected_side: u64,
+}
+
+@derive(std.Json)
+pub struct ScaleInTopupCase {
+    pub name: str,
+    pub side: u64,
+    pub top_cents: u64,
+    pub expected_x_cents: u64,
+    pub expected_y_cents: u64,
+}
+
+@derive(std.Json)
+pub struct NetBleedRangeCase {
+    pub name: str,
+    pub active_bin: i64,
+    pub lower_bin: i64,
+    pub upper_bin: i64,
+    pub expected_in_range: bool,
+}
+
+@derive(std.Json)
+pub struct FallingKnifeCase {
+    pub name: str,
+    pub drift_known: bool,
+    pub has_non_major: bool,
+    pub change_known: bool,
+    pub change_neg: bool,
+    pub change_mag: u64,
+    pub floor_mag: u64,
+    pub expected_blocks: bool,
+}
+
+@derive(std.Json)
+pub struct RunnerGuardFile {
+    pub runner_provenance: Vec<RunnerProvenanceCase>,
+    pub scale_in_band: Vec<ScaleInBandCase>,
+    pub scale_in_topup: Vec<ScaleInTopupCase>,
+    pub net_bleed_range: Vec<NetBleedRangeCase>,
+    pub falling_knife: Vec<FallingKnifeCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_runner_provenance_row(c: RunnerProvenanceCase, mut out: std.bytes.Bytes) {
+    let provenance = runner_provenance(RunnerProvenanceFlags {
+        mode_enabled: c.mode_enabled,
+        is_launch: c.is_launch,
+        managed: c.in_launch_scan || c.runner,
+    })
+    out.push_str("{\"family\":\"runner_provenance\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"provenance\":")
+    push_bool(mut out, provenance)
+    out.push_str("}")
+}
+
+fn emit_scale_in_band_row(c: ScaleInBandCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"scale_in_band\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"side\":")
+    out.push_u64(scale_in_band_side(c.lower_bin, c.upper_bin, c.active_bin))
+    out.push_str("}")
+}
+
+fn emit_scale_in_topup_row(c: ScaleInTopupCase, mut out: std.bytes.Bytes) {
+    let x = scale_in_topup_x(c.side, c.top_cents)
+    let y = scale_in_topup_y(c.side, c.top_cents)
+    out.push_str("{\"family\":\"scale_in_topup\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"x_cents\":")
+    out.push_u64(x)
+    out.push_str(",\"y_cents\":")
+    out.push_u64(y)
+    out.push_str("}")
+}
+
+fn emit_net_bleed_range_row(c: NetBleedRangeCase, mut out: std.bytes.Bytes) {
+    let in_range = net_bleed_in_range(c.active_bin, c.lower_bin, c.upper_bin)
+    out.push_str("{\"family\":\"net_bleed_range\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"in_range\":")
+    push_bool(mut out, in_range)
+    out.push_str("}")
+}
+
+fn emit_falling_knife_row(c: FallingKnifeCase, mut out: std.bytes.Bytes) {
+    let flags = FallingKnifeFlags {
+        drift_known: c.drift_known,
+        has_non_major: c.has_non_major,
+        change_known: c.change_known,
+        change_neg: c.change_neg,
+    }
+    out.push_str("{\"family\":\"falling_knife\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"blocks\":")
+    push_bool(mut out, falling_knife_blocks(flags, c.change_mag, c.floor_mag))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<RunnerGuardFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.runner_provenance.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_runner_provenance_row(file.runner_provenance[i], mut out)
+    }
+    for i in 0..file.scale_in_band.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_scale_in_band_row(file.scale_in_band[i], mut out)
+    }
+    for i in 0..file.scale_in_topup.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_scale_in_topup_row(file.scale_in_topup[i], mut out)
+    }
+    for i in 0..file.net_bleed_range.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_net_bleed_range_row(file.net_bleed_range[i], mut out)
+    }
+    for i in 0..file.falling_knife.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_falling_knife_row(file.falling_knife[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
