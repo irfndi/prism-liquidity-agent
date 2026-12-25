@@ -47,6 +47,22 @@ describe("pearson", () => {
   it("returns null for too-few points", () => {
     expect(pearson([1], [2])).toBeNull();
   });
+
+  it("clamps floating-point roundoff at the ±1 bound", () => {
+    const a = Array.from({ length: 15 }, (_, i) => (i + 1) * 0.001);
+    expect(
+      pearson(
+        a,
+        a.map((v) => v * 3),
+      ),
+    ).toBe(1);
+    expect(
+      pearson(
+        a,
+        a.map((v) => -v * 9),
+      ),
+    ).toBe(-1);
+  });
 });
 
 describe("assessHerding", () => {
@@ -80,6 +96,14 @@ describe("assessHerding", () => {
     expect(r.known).toBe(true);
     expect(r.meanCorrelation).toBeGreaterThan(0.9);
     expect(r.edgeDensity).toBe(1);
+  });
+
+  it("keeps mean correlation within [-1, 1] on perfect lockstep series", () => {
+    const base = Array.from({ length: 15 }, (_, i) => (i + 1) * 0.001);
+    const m = new Map(
+      [1, 3, 6, 9].map((scale) => [`p${scale}`, base.map((v) => v * scale)] as const),
+    );
+    expect(assessHerding(m).meanCorrelation).toBe(1);
   });
 
   it("reports decorrelated pools as low-herding but known", () => {

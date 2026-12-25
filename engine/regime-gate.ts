@@ -68,7 +68,9 @@ export function pearson(a: ReturnSeries, b: ReturnSeries): number | null {
   if (va <= 0 || vb <= 0) return null;
   const denom = Math.sqrt(va * vb);
   if (denom <= 0) return null;
-  return cov / denom;
+  const r = cov / denom;
+  if (!Number.isFinite(r)) return r;
+  return Math.max(-1, Math.min(1, r));
 }
 
 interface HerdingOptions {
