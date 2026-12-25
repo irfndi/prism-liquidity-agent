@@ -12,7 +12,7 @@ import { hasColumn, hasTable } from "./context.js";
  * implicit rowid ASC -> DESC tie-break), so no temp b-tree. Non-destructive
  * and idempotent; guarded on legacy-shaped tables.
  */
-export function ensurePositionsClosedLedgerIndexes(db: Database): void {
+function ensurePositionsClosedLedgerIndexes(db: Database): void {
   if (
     !hasTable(db, "positions") ||
     !hasColumn(db, "positions", "closed_at") ||
