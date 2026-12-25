@@ -389,6 +389,21 @@ export function loadStrategySection(
       2,
       100,
     );
+    // Materiality floor on the consecutive-loss breaker: a negative close is
+    // material when |loss| >= MIN_LOSS_USD OR |loss| / depositedUsd >=
+    // MIN_LOSS_PCT. Immaterial scratch closes are ignored (neither count nor
+    // break the streak). Both floors 0 restores counting every negative close.
+    const poolPnlKillSwitchMinLossUsd = yield* validatedNumber(
+      "POOL_PNL_KILL_SWITCH_MIN_LOSS_USD",
+      0,
+      0.5,
+    );
+    const poolPnlKillSwitchMinLossPct = yield* validatedNumber(
+      "POOL_PNL_KILL_SWITCH_MIN_LOSS_PCT",
+      0,
+      0.01,
+      1,
+    );
     const poolPnlKillSwitchConsecCooldownMs = yield* validatedNumber(
       "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
       1,
@@ -795,6 +810,8 @@ export function loadStrategySection(
         poolPnlKillSwitchThresholdUsd,
         poolPnlKillSwitchCooldownMs,
         poolPnlKillSwitchMaxConsecLosses,
+        poolPnlKillSwitchMinLossUsd,
+        poolPnlKillSwitchMinLossPct,
         poolPnlKillSwitchConsecCooldownMs,
         poolLossMemoryGateEnabled,
         entryUtcSessionGateEnabled,

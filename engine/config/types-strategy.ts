@@ -361,12 +361,22 @@ export interface AppConfigStrategy {
   readonly poolPnlKillSwitchThresholdUsd?: number;
   readonly poolPnlKillSwitchCooldownMs?: number;
   /** AX-X per-pool consecutive-loss breaker: trip the same persisted pool
-   *  cooldown after this many consecutive PRICED losing closes on one pool
-   *  (NULL realized excluded, a priced non-loss resets the streak).
-   *  Default 0 = off; independent of poolPnlKillSwitchEnabled. */
+   *  cooldown after this many consecutive material PRICED losing closes on one
+   *  pool (NULL realized excluded, a priced non-loss resets the streak,
+   *  immaterial scratch losses are skipped without counting or breaking).
+   *  Default 2 = armed; 0 = off; independent of poolPnlKillSwitchEnabled. */
   readonly poolPnlKillSwitchMaxConsecLosses?: number;
+  /** Absolute loss materiality floor (USD) for the consecutive-loss breaker.
+   *  Default 0.50; 0 disables this leg. */
+  readonly poolPnlKillSwitchMinLossUsd?: number;
+  /** Percentage-of-deposit materiality floor (0–1) for the consecutive-loss
+   *  breaker. Default 0.01 (1%); 0 disables this leg. Both floors 0 restores
+   *  counting every negative close. */
+  readonly poolPnlKillSwitchMinLossPct?: number;
   /** Cooldown for a consecutive-loss trip (default: reuses
-   *  POOL_PNL_KILL_SWITCH_COOLDOWN_MS). */
+   *  POOL_PNL_KILL_SWITCH_COOLDOWN_MS). The arm horizon is capped at the
+   *  newest material close + cooldown so stale historical closes cannot
+   *  retroactively ban the pool. */
   readonly poolPnlKillSwitchConsecCooldownMs?: number;
   /**
    * Pool realized-loss memory ENTER gate (PRIS-18 ledger proposal 2,

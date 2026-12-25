@@ -23,9 +23,17 @@
 \*     the arm defers and leaves the persisted row untouched (ENTER is
 \*     latched fail-closed in-process, modeled there by TS tests) instead of
 \*     treating the unreadable row as empty and writing the desired horizon.
-\*   - Cooldown blocks ENTER only; EXIT is always allowed while cooling
+\*   - Cooldown blocks ENTER; EXIT is always allowed while cooling
 \*     (capital protection precedes every gate). Unknown priced closes (0)
-\*     neither count toward the streak nor break it.
+\*     neither count toward the streak nor break it. Immaterial negative
+\*     scratch closes also arrive as code 0 (the materiality floor projects
+\*     them to unknown/ignored), matching `findConsecutiveLossTrips` and the
+\*     Lean `consec_streak` code-0 rule.
+\*   - Stale-close arm guard: the breaker horizon is anchored to the newest
+\*     material losing close (`min(now + cooldownMs, latestLossAt + cooldownMs)`),
+\*     and a close older than the cooldown skips the arm entirely, so widening
+\*     the breaker/limit can never retroactively ban a pool from stale
+\*     historical closes (StaleCloseNeverArms).
 \*
 \* Defect constants (each isolates exactly one invariant):
 \*   IgnoreOorEscalation      -> OOR repeats never escalate
@@ -50,6 +58,10 @@
 \*                               (ArmNeverShrinksOnReadError). The fixed
 \*                               model defers the arm: the persisted row is
 \*                               untouched until a readable merge persists.
+\*   IgnoreStaleCloseGuard    -> the breaker anchors its horizon to `clock`
+\*                               instead of the newest material loss and
+\*                               arms even when that close already aged past
+\*                               the cooldown (StaleCloseNeverArms).
 \*
 \* Run:
 \*   bunx everystate -config CooldownFixed.cfg Cooldown.tla
@@ -89,7 +101,8 @@ CONSTANTS
   LedgerReadError,        \* the closed-position ledger read failed
   LedgerErrorAllowsEnter, \* defect: read error treated as "no cooldown"
   CooldownReadError,      \* the existing-cooldown read at an arm site failed
-  ArmOnReadErrorBug       \* defect: arm writes desired despite the failed read
+  ArmOnReadErrorBug,      \* defect: arm writes desired despite the failed read
+  IgnoreStaleCloseGuard   \* defect: stale close still arms from current clock
 
 VARIABLES
   clock,                  \* logical now 0..MaxClock
@@ -97,6 +110,7 @@ VARIABLES
   cooldownUntil,          \* persisted pool cooldown horizon (ms)
   closes,                 \* number of priced-close observations
   lossStreak,             \* newest-first consecutive priced-loss streak
+  latestLossAt,           \* clock of the newest material loss close
   trailingSum,            \* trailing realized PnL sum (cents)
   hasPosition,            \* a position is open on the pool
   lastDensityClass,       \* last low-yield density class observed
@@ -113,15 +127,16 @@ VARIABLES
   lastArmReadKnown,       \* ghost: last recorded arm merged a known row
   readErrorArmRecorded,   \* ghost: an arm was attempted on a failed read
   readErrorExisting,      \* ghost: persisted horizon before that arm
-  readErrorHorizon        \* ghost: horizon after that arm
+  readErrorHorizon,       \* ghost: horizon after that arm
+  staleCloseArmed         \* ghost: breaker armed from a stale close (defect)
 
-vars == <<clock, oorCount, cooldownUntil, closes, lossStreak, trailingSum,
-          hasPosition, lastDensityClass, lastDensityDuration,
+vars == <<clock, oorCount, cooldownUntil, closes, lossStreak, latestLossAt,
+          trailingSum, hasPosition, lastDensityClass, lastDensityDuration,
           oorEscalationBroken, lowYieldResetOor, armRecorded, lastExisting,
           lastDesired, lastHorizon, enteredDuringCooldown,
           exitBlockedByCooldown, enteredWithUnreadableLedger,
           lastArmReadKnown, readErrorArmRecorded, readErrorExisting,
-          readErrorHorizon>>
+          readErrorHorizon, staleCloseArmed>>
 
 MaxNat(a, b) == IF a >= b THEN a ELSE b
 CoolingDown == clock < cooldownUntil
@@ -148,6 +163,7 @@ Init ==
   /\ cooldownUntil = 0
   /\ closes = 0
   /\ lossStreak = 0
+  /\ latestLossAt = 0
   /\ trailingSum = 0
   /\ hasPosition = FALSE
   /\ lastDensityClass = "low"
@@ -165,17 +181,18 @@ Init ==
   /\ readErrorArmRecorded = FALSE
   /\ readErrorExisting = 0
   /\ readErrorHorizon = 0
+  /\ staleCloseArmed = FALSE
 
 Tick ==
   /\ clock < MaxClock
   /\ clock' = clock + 1
-  /\ UNCHANGED <<oorCount, cooldownUntil, closes, lossStreak, trailingSum,
-                 hasPosition, lastDensityClass, lastDensityDuration,
+  /\ UNCHANGED <<oorCount, cooldownUntil, closes, lossStreak, latestLossAt,
+                 trailingSum, hasPosition, lastDensityClass, lastDensityDuration,
                  oorEscalationBroken, lowYieldResetOor, armRecorded,
                  lastExisting, lastDesired, lastHorizon,
                  enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
                  lastArmReadKnown, readErrorArmRecorded, readErrorExisting,
-                 readErrorHorizon>>
+                 readErrorHorizon, staleCloseArmed>>
 
 \* OOR exit: increment the persisted counter, choose the escalated repeat
 \* duration once existing + 1 reaches MaxOorExits, and merge the horizon by
@@ -197,10 +214,11 @@ RecordOorExit ==
      /\ lastDesired' = desired
      /\ lastHorizon' = merged
      /\ oorEscalationBroken' = (oorEscalationBroken \/ (actual /= expected))
-     /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
+     /\ UNCHANGED <<clock, closes, lossStreak, latestLossAt, trailingSum, hasPosition,
                     lastDensityClass, lastDensityDuration, lowYieldResetOor,
                     enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
-                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon,
+                    staleCloseArmed>>
 
 \* Low-yield exit: scale duration by fee density; preserve the OOR counter;
 \* merge the horizon by MAX with the existing persisted cooldown.
@@ -220,19 +238,23 @@ LowYieldExit(class) ==
      /\ lastHorizon' = merged
      /\ oorCount' = IF ResetOorCountOnLowYield THEN 0 ELSE oorCount
      /\ lowYieldResetOor' = (lowYieldResetOor \/ (oorCount' /= oorCount))
-     /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
+     /\ UNCHANGED <<clock, closes, lossStreak, latestLossAt, trailingSum, hasPosition,
                     oorEscalationBroken, enteredDuringCooldown,
                     exitBlockedByCooldown, enteredWithUnreadableLedger,
-                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon,
+                    staleCloseArmed>>
 
-\* One priced-close observation: code 0 = unknown/non-finite (neither counts
-\* nor breaks the streak), 1 = priced loss, 2 = priced win/flat (resets).
+\* One priced-close observation: code 0 = unknown/non-finite OR immaterial
+\* negative scratch close (neither counts nor breaks the streak), 1 =
+\* material priced loss (records its close clock for the stale-close guard),
+\* 2 = priced win/flat (resets).
 RecordPricedClose(code) ==
   /\ closes < MaxCloses
   /\ closes' = closes + 1
   /\ lossStreak' = IF code = 1 THEN lossStreak + 1
                    ELSE IF code = 2 THEN 0
                    ELSE lossStreak
+  /\ latestLossAt' = IF code = 1 THEN clock ELSE latestLossAt
   /\ trailingSum' = IF code = 1 THEN trailingSum - RealLoss
                     ELSE IF code = 2 THEN trailingSum + RealWin
                     ELSE trailingSum
@@ -240,7 +262,8 @@ RecordPricedClose(code) ==
                  lastDensityClass, lastDensityDuration, oorEscalationBroken,
                  lowYieldResetOor, armRecorded, lastExisting, lastDesired,
                  lastHorizon, enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
-                 lastArmReadKnown, readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+                 lastArmReadKnown, readErrorArmRecorded, readErrorExisting, readErrorHorizon,
+                 staleCloseArmed>>
 
 \* Shared persisted cooldown arm with horizon merge by MAX. On a failed
 \* existing-row read the readable arm is unreachable (see the *OnReadError
@@ -256,11 +279,12 @@ ArmCooldown(desiredUntil) ==
      /\ lastExisting' = existing
      /\ lastDesired' = desiredUntil
      /\ lastHorizon' = merged
-     /\ UNCHANGED <<clock, oorCount, closes, lossStreak, trailingSum,
+     /\ UNCHANGED <<clock, oorCount, closes, lossStreak, latestLossAt, trailingSum,
                     hasPosition, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor,
                     enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
-                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon,
+                    staleCloseArmed>>
 
 \* Pre-existing persisted horizon, seeded once before the read outage: the
 \* row was written by an earlier readable arm, so it is a real horizon the
@@ -276,11 +300,12 @@ SeedExistingCooldown(value) ==
   /\ lastExisting' = value
   /\ lastDesired' = value
   /\ lastHorizon' = value
-  /\ UNCHANGED <<clock, oorCount, closes, lossStreak, trailingSum,
+  /\ UNCHANGED <<clock, oorCount, closes, lossStreak, latestLossAt, trailingSum,
                  hasPosition, lastDensityClass, lastDensityDuration,
                  oorEscalationBroken, lowYieldResetOor,
                  enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
-                 readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+                 readErrorArmRecorded, readErrorExisting, readErrorHorizon,
+                 staleCloseArmed>>
 
 \* Read-failure breaker/kill-switch arm: the existing row is unreadable, so
 \* no max can be computed. Fixed: defer (persisted horizon untouched).
@@ -300,10 +325,11 @@ ArmCooldownOnReadError(desiredUntil) ==
      /\ readErrorArmRecorded' = TRUE
      /\ readErrorExisting' = existing
      /\ readErrorHorizon' = merged
-     /\ UNCHANGED <<clock, oorCount, closes, lossStreak, trailingSum,
+     /\ UNCHANGED <<clock, oorCount, closes, lossStreak, latestLossAt, trailingSum,
                     hasPosition, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor,
-                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                    staleCloseArmed>>
 
 \* Read-failure OOR-exit arm: same defer-or-shrink choice; the fixed model
 \* also leaves the persisted OOR counter untouched (nothing is written).
@@ -327,9 +353,10 @@ OorExitOnReadError ==
      /\ readErrorExisting' = existing
      /\ readErrorHorizon' = merged
      /\ oorEscalationBroken' = (oorEscalationBroken \/ (actual /= expected))
-     /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
+     /\ UNCHANGED <<clock, closes, lossStreak, latestLossAt, trailingSum, hasPosition,
                     lastDensityClass, lastDensityDuration, lowYieldResetOor,
-                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger>>
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                    staleCloseArmed>>
 
 \* Read-failure low-yield arm: same defer-or-shrink choice; the OOR counter
 \* is preserved on both paths (the defect here is horizon replacement).
@@ -352,15 +379,42 @@ LowYieldExitOnReadError(class) ==
      /\ readErrorHorizon' = merged
      /\ oorCount' = oorCount
      /\ lowYieldResetOor' = lowYieldResetOor
-     /\ UNCHANGED <<clock, closes, lossStreak, trailingSum, hasPosition,
+     /\ UNCHANGED <<clock, closes, lossStreak, latestLossAt, trailingSum, hasPosition,
                     oorEscalationBroken, enteredDuringCooldown,
-                    exitBlockedByCooldown, enteredWithUnreadableLedger>>
+                    exitBlockedByCooldown, enteredWithUnreadableLedger,
+                    staleCloseArmed>>
 
 \* Consecutive-loss breaker arm (findConsecutiveLossTrips). Disabled at 0.
+\* The horizon is anchored to the newest material losing close: fixed model
+\* caps desired at `latestLossAt + BreakerCooldownMs` (capped to now + cooldown)
+\* and skips the arm entirely when that close already aged past the cooldown;
+\* IgnoreStaleCloseGuard anchors to `clock` and arms anyway (retroactive ban).
 BreakerScan ==
-  /\ 0 < MaxConsecLosses
-  /\ lossStreak >= MaxConsecLosses
-  /\ ArmCooldown(clock + BreakerCooldownMs)
+  LET existing == cooldownUntil
+      staleLossUntil == latestLossAt + BreakerCooldownMs
+      staleClose == staleLossUntil <= clock
+      anchor == IF IgnoreStaleCloseGuard THEN clock ELSE latestLossAt
+      desired == anchor + BreakerCooldownMs
+      capped == IF desired < clock + BreakerCooldownMs THEN desired
+                ELSE clock + BreakerCooldownMs
+      merged == IF ReplaceHorizonBug THEN capped
+                ELSE MaxNat(existing, capped)
+  IN /\ 0 < MaxConsecLosses
+     /\ lossStreak >= MaxConsecLosses
+     /\ ~CooldownReadError
+     /\ (IgnoreStaleCloseGuard \/ desired > clock)
+     /\ cooldownUntil' = merged
+     /\ armRecorded' = TRUE
+     /\ lastArmReadKnown' = TRUE
+     /\ lastExisting' = existing
+     /\ lastDesired' = capped
+     /\ lastHorizon' = merged
+     /\ staleCloseArmed' = (staleCloseArmed \/ (staleClose /\ IgnoreStaleCloseGuard))
+     /\ UNCHANGED <<clock, oorCount, closes, lossStreak, latestLossAt, trailingSum,
+                    hasPosition, lastDensityClass, lastDensityDuration,
+                    oorEscalationBroken, lowYieldResetOor,
+                    enteredDuringCooldown, exitBlockedByCooldown, enteredWithUnreadableLedger,
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
 
 \* Trailing-sum kill-switch arm (findPoolPnlKillSwitchTrips).
 KillSwitchScan ==
@@ -380,11 +434,12 @@ AttemptEnter ==
      /\ enteredWithUnreadableLedger' =
           (enteredWithUnreadableLedger \/ (allowed /\ LedgerReadError))
      /\ UNCHANGED <<clock, oorCount, cooldownUntil, closes, lossStreak,
-                    trailingSum, lastDensityClass, lastDensityDuration,
+                    latestLossAt, trailingSum, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor, armRecorded,
                     lastExisting, lastDesired, lastHorizon,
                     exitBlockedByCooldown, lastArmReadKnown,
-                    readErrorArmRecorded, readErrorExisting, readErrorHorizon>>
+                    readErrorArmRecorded, readErrorExisting, readErrorHorizon,
+                    staleCloseArmed>>
 
 \* EXIT: always allowed while a position exists, even during cooldown
 \* (capital protection precedes every gate); the defect blocks it and records.
@@ -397,12 +452,12 @@ AttemptExit ==
      /\ exitBlockedByCooldown' =
           (exitBlockedByCooldown \/ (hasPosition /\ CoolingDown /\ ~allowed))
      /\ UNCHANGED <<clock, oorCount, cooldownUntil, closes, lossStreak,
-                    trailingSum, lastDensityClass, lastDensityDuration,
+                    latestLossAt, trailingSum, lastDensityClass, lastDensityDuration,
                     oorEscalationBroken, lowYieldResetOor, armRecorded,
                     lastExisting, lastDesired, lastHorizon,
                     enteredDuringCooldown, enteredWithUnreadableLedger,
                     lastArmReadKnown, readErrorArmRecorded, readErrorExisting,
-                    readErrorHorizon>>
+                    readErrorHorizon, staleCloseArmed>>
 
 Next ==
   \/ RecordOorExit
@@ -428,6 +483,7 @@ TypeInvariant ==
   /\ cooldownUntil \in 0..MaxClock + MaxNat(OorMs, MaxNat(RepeatOorMs, MaxNat(StaticMs, MaxNat(BreakerCooldownMs, KillSwitchCooldownMs))))
   /\ closes \in 0..MaxCloses
   /\ lossStreak \in 0..MaxCloses
+  /\ latestLossAt \in 0..MaxClock
   /\ trailingSum \in (0 - MaxCloses * RealLoss)..(MaxCloses * RealWin)
   /\ hasPosition \in BOOLEAN
   /\ lastDensityClass \in {"low", "mid", "high"}
@@ -445,6 +501,7 @@ TypeInvariant ==
   /\ readErrorArmRecorded \in BOOLEAN
   /\ readErrorExisting \in Nat
   /\ readErrorHorizon \in Nat
+  /\ staleCloseArmed \in BOOLEAN
 
 \* OOR escalation: at the threshold the repeat duration is used.
 OorEscalationEscalates == oorEscalationBroken = FALSE
@@ -480,5 +537,10 @@ CooldownNeverBlocksExit == exitBlockedByCooldown = FALSE
 \* readable empty ledger (LedgerReadError = FALSE) permits it.
 UnreadableLedgerBlocksEnter ==
   (LedgerReadError = TRUE) => enteredWithUnreadableLedger = FALSE
+
+\* Stale-close guard: a breaker close whose newest material loss is already
+\* older than the cooldown never arms a fresh now-anchored cooldown (fixed:
+\* skipped; IgnoreStaleCloseGuard anchors to clock and arms anyway).
+StaleCloseNeverArms == staleCloseArmed = FALSE
 
 ====

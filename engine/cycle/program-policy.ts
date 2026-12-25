@@ -231,22 +231,87 @@ export function armTrailingPnlCooldowns(args: {
 }
 
 /**
+ * Consecutive-loss arm horizon for one trip. Missing `closedAt` (legacy
+ * callers/mocks) falls back to `now + cooldownMs`; otherwise the horizon is
+ * capped at `latestLossClosedAt + cooldownMs`, and a close already older than
+ * the cooldown returns null (skip the retroactive arm).
+ */
+function resolveConsecutiveLossArmUntil(
+  now: number,
+  cooldownMs: number,
+  latestLossClosedAt: number | null,
+): number | null {
+  if (latestLossClosedAt === null) return now + cooldownMs;
+  const anchoredUntil = latestLossClosedAt + cooldownMs;
+  if (anchoredUntil <= now) return null;
+  return Math.min(now + cooldownMs, anchoredUntil);
+}
+
+function buildConsecutiveLossCooldown(args: {
+  readonly poolAddress: string;
+  readonly observationMarker: string;
+  readonly streakLength: number;
+  readonly realizedPnlUsd: number;
+  readonly maxConsecLosses: number;
+  readonly existing: PoolCooldown | null;
+  readonly desiredUntil: number;
+}): PoolCooldown {
+  return {
+    poolAddress: args.poolAddress,
+    cooldownUntil: Math.max(args.existing?.cooldownUntil ?? 0, args.desiredUntil),
+    reason:
+      `${args.observationMarker} ${args.streakLength} consecutive priced losses ` +
+      `net $${args.realizedPnlUsd.toFixed(2)} (max ${args.maxConsecLosses})`,
+    consecutiveOorExits: args.existing?.consecutiveOorExits ?? 0,
+  };
+}
+
+/**
  * AX-X consecutive-loss arm: a separate priced-loss streak counter arming
  * the SAME persisted pool cooldown. Distinct observation marker so the
  * trailing trip's re-arm skip never suppresses it (and vice versa); the
  * longer desired horizon wins via shouldSkipKillSwitchRearm + max().
+ *
+ * Immaterial scratch closes are ignored by `findConsecutiveLossTrips`
+ * (`minLossUsd` OR `minLossPct` of `depositedUsd`; both 0 = count every
+ * negative close). Arm horizons are anchored to the newest material losing
+ * close — `min(now + cooldownMs, latestLossClosedAt + cooldownMs)` — and a
+ * close already older than `cooldownMs` skips the arm entirely, so widening
+ * the breaker or lowering the limit can never retroactively ban a pool from
+ * stale historical closes (legacy mocks without `closedAt` fall back to now).
  */
 export function armConsecutiveLossCooldowns(args: {
   db: DbApi;
   closedPositions: ReadonlyArray<PoolPnlObservation>;
   maxConsecLosses: number;
   cooldownMs: number;
+  minLossUsd?: number | undefined;
+  minLossPct?: number | undefined;
 }): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const trips = findConsecutiveLossTrips(args.closedPositions, {
       maxConsecLosses: args.maxConsecLosses,
+      minLossUsd: args.minLossUsd,
+      minLossPct: args.minLossPct,
     });
+    const now = Date.now();
     for (const trip of trips) {
+      const desiredUntil = resolveConsecutiveLossArmUntil(
+        now,
+        args.cooldownMs,
+        trip.latestLossClosedAt,
+      );
+      if (desiredUntil === null) {
+        // The whole losing streak is older than the cooldown it would arm:
+        // writing now + cooldownMs would retroactively ban a pool for a
+        // ledger observation that already aged out. Skip and clear any stale
+        // latch — there is no arm left to retry.
+        poolCooldownWriteFailures.delete(trip.poolAddress);
+        logger.info(
+          `[pool-pnl-kill-switch-consec] Pool ${trip.poolAddress} newest material loss is older than cooldown ${args.cooldownMs}ms — skipping retroactive arm`,
+        );
+        continue;
+      }
       const existingRead = yield* readExistingCooldownForArm(
         args.db,
         trip.poolAddress,
@@ -256,21 +321,21 @@ export function armConsecutiveLossCooldowns(args: {
       const existing = existingRead.cooldown;
       const latestPositionId = trip.positionIds[0] ?? "unknown";
       const observationMarker = `[pool-pnl-kill-switch-consec] ${latestPositionId}`;
-      const desiredUntil = Date.now() + args.cooldownMs;
       if (shouldSkipKillSwitchRearm(existing, observationMarker, desiredUntil)) {
         // Readable row already covers this arm: clear any latch left by an
         // earlier deferred/failed arm for this desired horizon.
         poolCooldownWriteFailures.delete(trip.poolAddress);
         continue;
       }
-      const cooldown = {
+      const cooldown = buildConsecutiveLossCooldown({
         poolAddress: trip.poolAddress,
-        cooldownUntil: Math.max(existing?.cooldownUntil ?? 0, desiredUntil),
-        reason:
-          `${observationMarker} ${trip.streakLength} consecutive priced losses ` +
-          `net $${trip.realizedPnlUsd.toFixed(2)} (max ${args.maxConsecLosses})`,
-        consecutiveOorExits: existing?.consecutiveOorExits ?? 0,
-      };
+        observationMarker,
+        streakLength: trip.streakLength,
+        realizedPnlUsd: trip.realizedPnlUsd,
+        maxConsecLosses: args.maxConsecLosses,
+        existing,
+        desiredUntil,
+      });
       const armed = yield* args.db.setPoolCooldown(cooldown).pipe(
         Effect.map(() => true),
         Effect.catch(() => Effect.succeed(false)),

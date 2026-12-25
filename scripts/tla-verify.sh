@@ -11,8 +11,8 @@
 # isolation), DailyDrawdownLatch (recovery-only resolution, unknown SOL hold,
 # resolve/arm exclusivity),
 # Cooldown (OOR escalation, fee-density band, breaker/kill-switch horizon
-# merge, cooldown ENTER-only blocking, failed-ledger-read ENTER gate,
-# failed existing-cooldown-read arm deferral),
+# merge, stale-close breaker arm guard, cooldown ENTER-only blocking,
+# failed-ledger-read ENTER gate, failed existing-cooldown-read arm deferral),
 # SystemOneBudget (atomic check+reserve and local-refusal rollback),
 # SettlementLedger (failed ledger read creates no orphan job), the
 # EXIT/HOLD/ROTATE policy model,
@@ -339,6 +339,8 @@ run_must_pass Cooldown.tla CooldownLedgerFixed.cfg "CooldownLedgerFixed (failed 
 run_must_fail Cooldown.tla CooldownLedgerBuggy.cfg "buggy cooldown ledger read fallback" UnreadableLedgerBlocksEnter
 run_must_pass Cooldown.tla CooldownReadFailFixed.cfg "CooldownReadFailFixed (failed existing-cooldown read defers arms, horizon never shrinks)"
 run_must_fail Cooldown.tla CooldownReadFailBuggy.cfg "buggy cooldown arm on read error" ArmNeverShrinksOnReadError
+run_must_pass Cooldown.tla CooldownStaleCloseFixed.cfg "CooldownStaleCloseFixed (stale closes never retroactively arm the breaker)"
+run_must_fail Cooldown.tla CooldownStaleCloseBuggy.cfg "buggy cooldown stale-close retroactive arm" StaleCloseNeverArms
 
 # CooldownMergeTie: two positions exiting ONE pool in one cycle both write the
 # pool row (an INSERT OR REPLACE). Every writer merges by MAX horizon and a

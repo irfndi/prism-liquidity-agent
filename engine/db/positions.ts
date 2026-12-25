@@ -13,6 +13,7 @@ import { rowToPosition } from "./position-types.js";
 import {
   DbRow,
   nullableNumberColumn,
+  numberColumn,
   orNull,
   queryAll,
   queryOne,
@@ -299,6 +300,8 @@ interface PositionStore {
       readonly positionId: string;
       readonly poolAddress: string;
       readonly realizedPnlUsd: number | null;
+      readonly depositedUsd?: number | null;
+      readonly closedAt?: number | null;
     }>,
     Error
   >;
@@ -729,8 +732,9 @@ export function createPositionStore(db: Database): PositionStore {
         return rows.map(rowToPosition);
       }),
 
-    // AX-PERF: the pool kill switches and System One loss-streak input
-    // only need identity + realized USD. Project those three columns
+    // AX-PERF: the pool kill switches and System One loss-streak input only
+    // need identity + realized USD, plus cost basis (percentage materiality
+    // floor) and close time (stale-close arm guard). Project those columns
     // instead of materializing the whole closed ledger (~40 cols/row,
     // unbounded lifetime history).
     getClosedPnlObservations: () =>
@@ -738,7 +742,9 @@ export function createPositionStore(db: Database): PositionStore {
         try: () => {
           const rows = queryAll<DbRow>(
             db,
-            `SELECT position_id, pool_address, realized_pnl_usd FROM positions
+            `SELECT position_id, pool_address, realized_pnl_usd, deposited_usd,
+                    COALESCE(closed_at, paper_exited_at) AS closed_at
+                 FROM positions
                  WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL
                  ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC`,
           );
@@ -746,6 +752,8 @@ export function createPositionStore(db: Database): PositionStore {
             positionId: String(row.position_id ?? ""),
             poolAddress: String(row.pool_address ?? ""),
             realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+            depositedUsd: numberColumn(row.deposited_usd, 0),
+            closedAt: nullableNumberColumn(row.closed_at),
           }));
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),

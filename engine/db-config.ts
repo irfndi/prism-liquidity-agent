@@ -267,6 +267,19 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 0,
   },
   {
+    envKey: "POOL_PNL_KILL_SWITCH_MIN_LOSS_USD",
+    kind: "number",
+    field: "poolPnlKillSwitchMinLossUsd",
+    min: 0,
+  },
+  {
+    envKey: "POOL_PNL_KILL_SWITCH_MIN_LOSS_PCT",
+    kind: "number",
+    field: "poolPnlKillSwitchMinLossPct",
+    min: 0,
+    max: 1,
+  },
+  {
     envKey: "POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS",
     kind: "number",
     field: "poolPnlKillSwitchConsecCooldownMs",

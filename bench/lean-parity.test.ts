@@ -3587,6 +3587,16 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     readonly maxConsecLosses: number;
     readonly expectedStreak: number;
     readonly expectedTrip: boolean;
+    /** Optional cost basis per observation for the percentage materiality floor. */
+    readonly depositedUsd?: number;
+    readonly minLossUsd?: number;
+    readonly minLossPct?: number;
+    /**
+     * Hand-derived host projection used by the Lean kernel: 0 = unknown /
+     * immaterial scratch (ignored, neither counts nor breaks), 1 = material
+     * priced loss, 2 = priced non-loss (resets).
+     */
+    readonly codes?: readonly number[];
   }
 
   // Newest-first realized values; expectedStreak is the hand-derived
@@ -3612,25 +3622,92 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     { realized: [-2, -2, null], maxConsecLosses: 3, expectedStreak: 2, expectedTrip: false },
     { realized: [], maxConsecLosses: 1, expectedStreak: 0, expectedTrip: false },
     { realized: [-2, -2], maxConsecLosses: 2.9, expectedStreak: 2, expectedTrip: true },
+    // Materiality floor vectors: immaterial negative closes project to code 0
+    // (skipped — neither count nor break), matching the Lean `consec_streak`
+    // code-0 semantics.
+    {
+      realized: [-0.04, -0.04, -0.04],
+      depositedUsd: 40,
+      maxConsecLosses: 2,
+      expectedStreak: 0,
+      expectedTrip: false,
+      codes: [0, 0, 0],
+    },
+    {
+      realized: [-0.25, -0.25],
+      depositedUsd: 20,
+      maxConsecLosses: 2,
+      expectedStreak: 2,
+      expectedTrip: true,
+      codes: [1, 1],
+    },
+    {
+      realized: [-0.6, -0.04, -0.6],
+      depositedUsd: 1000,
+      maxConsecLosses: 2,
+      expectedStreak: 2,
+      expectedTrip: true,
+      codes: [1, 0, 1],
+    },
+    {
+      realized: [-0.1, -0.09],
+      depositedUsd: 10,
+      maxConsecLosses: 1,
+      expectedStreak: 1,
+      expectedTrip: true,
+      codes: [1, 0],
+    },
+    {
+      realized: [-0.01, -0.01],
+      minLossUsd: 0,
+      minLossPct: 0,
+      maxConsecLosses: 2,
+      expectedStreak: 2,
+      expectedTrip: true,
+      codes: [1, 1],
+    },
+    {
+      realized: [-0.01, -0.01],
+      minLossUsd: 0,
+      minLossPct: 0.01,
+      maxConsecLosses: 1,
+      expectedStreak: 0,
+      expectedTrip: false,
+      codes: [0, 0],
+    },
+    {
+      realized: [-0.5, -0.49],
+      depositedUsd: 1000,
+      maxConsecLosses: 1,
+      expectedStreak: 1,
+      expectedTrip: true,
+      codes: [1, 0],
+    },
   ];
 
-  it("consecutive-loss kernel matches findConsecutiveLossTrips incl. NULL handling", () => {
+  it("consecutive-loss kernel matches findConsecutiveLossTrips incl. NULL + materiality handling", () => {
     for (const v of axxConsecVectors) {
       const observations = v.realized.map((realizedPnlUsd, i) => ({
         positionId: `axx-${i}`,
         poolAddress: AXX_POOL,
         realizedPnlUsd,
+        depositedUsd: v.depositedUsd,
       }));
       const trips = findConsecutiveLossTrips(observations, {
         maxConsecLosses: v.maxConsecLosses,
+        minLossUsd: v.minLossUsd,
+        minLossPct: v.minLossPct,
       });
       expect(trips.length > 0).toBe(v.expectedTrip);
       if (trips[0] !== undefined) {
         expect(trips[0].streakLength).toBe(v.expectedStreak);
       }
-      // Host projection: 0 unknown (null/non-finite), 1 priced loss,
-      // 2 priced non-loss; max is floored by TS and <= 0 disables (Nat 0).
-      const codes = v.realized.map((r) => (r === null || !Number.isFinite(r) ? 0 : r < 0 ? 1 : 2));
+      // Host projection: 0 unknown/immaterial scratch (null/non-finite or
+      // below the materiality floor), 1 material priced loss, 2 priced
+      // non-loss; max is floored by TS and <= 0 disables (Nat 0).
+      const codes =
+        v.codes ?? v.realized.map((r) => (r === null || !Number.isFinite(r) ? 0 : r < 0 ? 1 : 2));
+      expect(codes).toHaveLength(v.realized.length);
       const maxNat = v.maxConsecLosses > 0 ? Math.floor(v.maxConsecLosses) : 0;
       const codeArgs = codes.map((c) => `, ${c}n`).join("");
       expect(Number(runLeanNat(`K.consec_streak(${codes.map((c) => `${c}n`).join(", ")})`))).toBe(
