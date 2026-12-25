@@ -70,6 +70,9 @@ import { policyGuards } from "./parity-policy-guards.js";
 import { runnerGuards } from "./parity-runner-guards.js";
 import { exitTaGuards } from "./parity-exit-ta-guards.js";
 import { opsMarketGuards } from "./parity-ops-market-guards.js";
+import { fallingKnife } from "./parity-falling-knife.js";
+import { normalBidAsk } from "./parity-normal-bidask.js";
+import { taProfitFloor } from "./parity-ta-profit-floor.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1864,6 +1867,9 @@ const FAMILIES = [
   rebalanceForce,
   configUnits,
   marketStage,
+  fallingKnife,
+  normalBidAsk,
+  taProfitFloor,
 ];
 
 function hasBlood(): boolean {

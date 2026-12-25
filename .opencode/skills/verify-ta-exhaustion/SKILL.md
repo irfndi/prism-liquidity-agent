@@ -1,6 +1,6 @@
 ---
 name: verify-ta-exhaustion
-description: Check the TA-exhaustion EXIT temporal contract (profit-only, minimum-hold floor, confluence honesty, liveness) against TaExhaustion.tla, the Lean ta_* kernels/laws/parity vectors, and the ta-exhaustion suites. Use when touching engine/ta-exhaustion.ts, TA_EXHAUSTION_* config policy, the TA branch in engine/program.ts, native/tla/TaExhaustion*, or native/lean ta_* kernels/Laws.
+description: Check the TA-exhaustion EXIT temporal contract (profit-only, minimum-hold floor, confluence honesty, liveness) against TaExhaustion.tla, the Lean ta_* kernels/laws/parity vectors, the Blood `exit-ta-guards` and `ta-profit-floor` parity legs, and the ta-exhaustion suites. Use when touching engine/ta-exhaustion.ts, TA_EXHAUSTION_* config policy, the TA branch in engine/program.ts, native/tla/TaExhaustion*, or native/lean ta_* kernels/Laws.
 ---
 
 # Verify TA-exhaustion exit
@@ -82,7 +82,13 @@ crashes in any of these failures; only the temporal contract notices.
     `ta_vote`, `ta_maturity_*`; 55 `ta_*` laws in `Laws.lean` (confluence
     table, known-flag conjunction, label honesty, hold floor, RSI strict
     boundary, vote conjunction including the `minNetUsd` buffer
-    `ta_pnl_gate_min` laws, maturity break-even).
+    `ta_pnl_gate_min` laws, maturity break-even). W13 adds the relative
+    profit floor kernels `ta_min_net_pct_cents` (nearest-cent
+    `round_div(deployedCents × minNetBps, 10_000)`),
+    `ta_effective_min_net_cents` (`max(minNetUsdCents, pct floor)`) and
+    `ta_pnl_gate_relative` (exact cent cross-multiply so sub-cent floors fail
+    closed) with monotonicity / `>= minNetUsdCents` / zero-clamp / gate-safety
+    laws and pins.
   - `bench/lean-parity.test.ts`: `ta_pnl_gate` vectors (incl. NaN →
     unknown/false) and `ta_pnl_gate_min` buffer vectors against the real
     `taExhaustionNetPnlUsd`/`taExhaustionPnlGateSatisfied`.
@@ -99,7 +105,14 @@ crashes in any of these failures; only the temporal contract notices.
     `native/blood/fixtures/exit-ta-guard-cases.json` via
     `scripts/blood/gen-exit-ta-guard-fixtures.ts` and
     `scripts/blood/parity-exit-ta-guards.ts`; the Lean laws are replayed in
-    `native/blood/kernel_tests.blood`.
+    `native/blood/kernel_tests.blood`. W13 companion family `ta-profit-floor`
+    (`native/blood/ta_profit_floor_kernels.blood`) ports the relative floor
+    `ta_min_net_pct_cents`, `ta_effective_min_net_cents` and
+    `ta_pnl_gate_relative` against `taExhaustionEffectiveMinNetUsd` /
+    `taExhaustionPnlGateSatisfied` (1,453 rows: 845 floor + 608 gate in
+    `native/blood/fixtures/ta-profit-floor-cases.json` via
+    `scripts/blood/gen-ta-profit-floor-fixtures.ts`, parity in
+    `scripts/blood/parity-ta-profit-floor.ts`, 3 Blood law replays).
 - Tests: `bench/ta-exhaustion.test.ts`, `bench/ta-exhaustion-exit.test.ts`,
   `bench/ta-signals.test.ts`.
 
@@ -170,6 +183,7 @@ the parity vector path.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `ta_*` kernels, 55 laws, `ta_pnl_gate`/`ta_pnl_gate_min` parity vectors |
 | `bench/ta-exhaustion.test.ts`, `bench/ta-exhaustion-exit.test.ts`, `bench/ta-signals.test.ts` | real-code companion tests |
 | `native/blood/exit_ta_guard_kernels.blood`, `scripts/blood/gen-exit-ta-guard-fixtures.ts`, `native/blood/fixtures/exit-ta-guard-cases.json`, `scripts/blood/parity-exit-ta-guards.ts` | Blood twin (W9): all 19 `ta_*` kernels vs the live TS oracles (1,623 TA rows in the `exit-ta-guards` family) + Lean `ta_*` law replays |
+| `native/blood/ta_profit_floor_kernels.blood`, `scripts/blood/gen-ta-profit-floor-fixtures.ts`, `native/blood/fixtures/ta-profit-floor-cases.json`, `scripts/blood/parity-ta-profit-floor.ts` | Blood twin (W13): `ta_min_net_pct_cents`, `ta_effective_min_net_cents`, `ta_pnl_gate_relative` vs `taExhaustionEffectiveMinNetUsd` / `taExhaustionPnlGateSatisfied` (1,453 rows: 845 floor + 608 gate) + 3 Lean law replays |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
 only after re-running the check and reading `maybeTaExhaustionExit` plus
@@ -184,3 +198,12 @@ loss, 70 pnl-gate-min); `verify:blood` was green across all twenty-one kernel
 families and seven frames, and `blood test` passed 188 tests. The inclusive
 RSI-threshold negative control (`threshold < rsi` → `<=`) failed 13
 exit-ta-guards rows as expected. Lean/TLA sources unchanged.
+
+Blood W13 recheck (2026-12-26): the `ta-profit-floor` family ports the PR #945
+relative profit floor (`ta_min_net_pct_cents`, `ta_effective_min_net_cents`,
+`ta_pnl_gate_relative`) with Lean laws proving floor monotonicity and
+`effective >= minNetUsdCents`; `verify:blood` is green across all twenty-eight
+kernel families and seven frames (28,160 rows), `blood check`/`blood lint` are
+clean, and `blood test` passes 225 tests including the 3 W13 ta-profit-floor law
+replays. Mutating `ta_min_net_pct_cents` to floor instead of nearest-cent
+rounding failed 338 of 1,453 rows (negative control verified, reverted).

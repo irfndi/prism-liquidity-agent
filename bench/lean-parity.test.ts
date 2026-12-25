@@ -31,9 +31,11 @@ import {
   baselineHalfWidthForBinStep,
   ADAPTIVE_RANGE_REFERENCE_STDDEV,
   MAX_SINGLE_POSITION_WIDTH_BINS,
+  dipOffsetBinsForPct,
 } from "../engine/strategy-service.js";
 import {
   isTaExhausted,
+  taExhaustionEffectiveMinNetUsd,
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
@@ -41,6 +43,8 @@ import {
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
 } from "../engine/ta-exhaustion.js";
+import { evaluateFallingKnifeHysteresis } from "../engine/falling-knife.js";
+import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
 import { systemOneCohortFloor, systemOnePromotionReady } from "../engine/systemone-promotion.js";
 import {
   compoundAllocationHeadroomUsd,
@@ -9200,5 +9204,372 @@ describeIf("lean parity config unit kernels", () => {
     });
     expect(legacyOverride.effectiveCycles).toBe(1);
     expect(legacyOverride.durationSource).toBe("legacy-cycles");
+  });
+});
+
+// ── W13 profitability kernels: falling-knife hysteresis, below-spot BidAsk
+// bounds and TA-exhaustion relative profit floor ───────────────────────────
+describeIf("lean parity W13 profitability kernels", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+
+  interface FallingKnifeScenario {
+    readonly hasNonMajor: boolean;
+    readonly driftKnown: boolean;
+    readonly changeKnown: boolean;
+    readonly hasLastTrip: boolean;
+    readonly lastTripAtMs: number;
+    readonly nowMs: number;
+    readonly cooldownMs: number;
+  }
+
+  const bit = (value: boolean): string => (value ? "1" : "0");
+  const fallingKnifeModeCode = (mode: "none" | "fresh" | "active"): number => {
+    if (mode === "fresh") return 1;
+    if (mode === "active") return 2;
+    return 0;
+  };
+  const optNatText = (value: number | null): string => {
+    if (value === null) return "none";
+    return String(value);
+  };
+
+  function checkFallingKnifeVector(
+    dropBps: number,
+    hystBps: number,
+    changeBps: number,
+    scenario: FallingKnifeScenario,
+  ): void {
+    const recovery = Math.max(dropBps - hystBps, 0);
+    const label = `d${dropBps}-h${hystBps}-c${changeBps}-nm${bit(scenario.hasNonMajor)}-dk${bit(scenario.driftKnown)}-ck${bit(scenario.changeKnown)}-lt${bit(scenario.hasLastTrip)}-now${scenario.nowMs}`;
+    const verdict = evaluateFallingKnifeHysteresis({
+      driftKnown: scenario.driftKnown,
+      changePct: scenario.changeKnown ? changeBps / 10_000 : null,
+      hasNonMajorLeg: scenario.hasNonMajor,
+      dropFloorPct: dropBps / 10_000,
+      hysteresisPct: hystBps / 10_000,
+      cooldownMs: scenario.cooldownMs,
+      nowMs: scenario.nowMs,
+      lastTripAtMs: scenario.hasLastTrip ? scenario.lastTripAtMs : undefined,
+    });
+    const args = `${boolLit(scenario.hasNonMajor)}, ${boolLit(scenario.driftKnown)}, ${boolLit(scenario.changeKnown)}, ${changeBps}n, ${dropBps}n, ${hystBps}n, ${boolLit(scenario.hasLastTrip)}, ${scenario.lastTripAtMs}n, ${scenario.nowMs}n, ${scenario.cooldownMs}n`;
+    expect(Number(runLeanNat(`K.falling_knife_mode(${args})`)), label).toBe(
+      fallingKnifeModeCode(verdict.mode),
+    );
+    expect(runLeanBool(`K.falling_knife_blocked(${args})`), label).toBe(verdict.blocked);
+    expect(
+      runLeanBool(
+        `K.falling_knife_recovered(${boolLit(scenario.hasNonMajor)}, ${boolLit(scenario.hasLastTrip)}, ${scenario.lastTripAtMs}n, ${scenario.nowMs}n, ${scenario.cooldownMs}n, ${boolLit(scenario.changeKnown)}, ${changeBps}n, ${dropBps}n, ${hystBps}n)`,
+      ),
+      label,
+    ).toBe(verdict.recovered);
+    expect(runLeanText(`K.falling_knife_tripped_at(${args})`), label).toBe(
+      optNatText(verdict.trippedAtMs),
+    );
+    expect(
+      Number(runLeanNat(`K.falling_knife_recovery_floor_bps(${dropBps}n, ${hystBps}n)`)),
+      label,
+    ).toBe(recovery);
+    expect(
+      runLeanBool(
+        `K.falling_knife_change_recovered(${boolLit(scenario.changeKnown)}, ${changeBps}n, ${dropBps}n, ${hystBps}n)`,
+      ),
+      label,
+    ).toBe(scenario.changeKnown && changeBps > -recovery);
+  }
+
+  it("falling-knife hysteresis matches evaluateFallingKnifeHysteresis on integer bps", () => {
+    const T0 = 1_000_000_000;
+    const COOLDOWN = 1_800_000;
+    const pairs = [
+      [2_500, 500],
+      [2_500, 0],
+      [3_000, 500],
+      [5_000, 1_000],
+    ] as const;
+    const scenarios: ReadonlyArray<FallingKnifeScenario> = [
+      {
+        hasNonMajor: true,
+        driftKnown: false,
+        changeKnown: true,
+        hasLastTrip: false,
+        lastTripAtMs: 0,
+        nowMs: T0,
+        cooldownMs: COOLDOWN,
+      },
+      {
+        hasNonMajor: true,
+        driftKnown: false,
+        changeKnown: true,
+        hasLastTrip: true,
+        lastTripAtMs: T0,
+        nowMs: T0 + 600_000,
+        cooldownMs: COOLDOWN,
+      },
+      {
+        hasNonMajor: true,
+        driftKnown: false,
+        changeKnown: true,
+        hasLastTrip: true,
+        lastTripAtMs: T0,
+        nowMs: T0 + COOLDOWN,
+        cooldownMs: COOLDOWN,
+      },
+      {
+        hasNonMajor: true,
+        driftKnown: true,
+        changeKnown: true,
+        hasLastTrip: false,
+        lastTripAtMs: 0,
+        nowMs: T0,
+        cooldownMs: COOLDOWN,
+      },
+      {
+        hasNonMajor: true,
+        driftKnown: false,
+        changeKnown: false,
+        hasLastTrip: true,
+        lastTripAtMs: T0,
+        nowMs: T0 + 600_000,
+        cooldownMs: COOLDOWN,
+      },
+      {
+        hasNonMajor: false,
+        driftKnown: false,
+        changeKnown: true,
+        hasLastTrip: true,
+        lastTripAtMs: T0,
+        nowMs: T0 + 600_000,
+        cooldownMs: COOLDOWN,
+      },
+    ];
+    for (const [dropBps, hystBps] of pairs) {
+      const recovery = Math.max(dropBps - hystBps, 0);
+      const changes = [-recovery - 1, -recovery, -recovery + 1, -dropBps - 1, 0, 100];
+      for (const changeBps of changes) {
+        for (const scenario of scenarios) {
+          checkFallingKnifeVector(dropBps, hystBps, changeBps, scenario);
+        }
+      }
+    }
+  });
+
+  it("normal-bidask eligibility and bin bounds match resolveNormalBelowSpotBidAskPlan", () => {
+    const vectors = [
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 30_000,
+        halfWidthBins: 20,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: -450,
+        binStepMilli: 100_000,
+        dipPctMicros: 120_000,
+        halfWidthBins: 20,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 0,
+        binStepMilli: 250_000,
+        dipPctMicros: 250_000,
+        halfWidthBins: 99,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 1_000,
+        dipPctMicros: 1_000,
+        halfWidthBins: 1,
+        maxBins: 2,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 500_000,
+        halfWidthBins: 120,
+        maxBins: 140,
+      },
+      {
+        enabled: false,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 30_000,
+        halfWidthBins: 20,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: true,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 30_000,
+        halfWidthBins: 20,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 0,
+        dipPctMicros: 30_000,
+        halfWidthBins: 20,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 0,
+        halfWidthBins: 20,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 1_000_000,
+        halfWidthBins: 20,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 30_000,
+        halfWidthBins: 0,
+        maxBins: 70,
+      },
+      {
+        enabled: true,
+        isMajor: false,
+        activeBinId: 5_000,
+        binStepMilli: 100_000,
+        dipPctMicros: 30_000,
+        halfWidthBins: 20,
+        maxBins: 1,
+      },
+    ] as const;
+    for (const v of vectors) {
+      const label = `e${v.enabled ? 1 : 0}-m${v.isMajor ? 1 : 0}-a${v.activeBinId}-bs${v.binStepMilli}-dip${v.dipPctMicros}-hw${v.halfWidthBins}-mb${v.maxBins}`;
+      const binStep = v.binStepMilli / 1_000;
+      const dipOffsetPct = v.dipPctMicros / 1_000_000;
+      const rawDip = Math.abs(dipOffsetBinsForPct(binStep, dipOffsetPct));
+      const dipOffsetBins = Math.max(1, Number.isFinite(rawDip) ? rawDip : 1);
+      const plan = resolveNormalBelowSpotBidAskPlan({
+        activeBinId: v.activeBinId,
+        binStep,
+        halfWidthBins: v.halfWidthBins,
+        dipOffsetPct,
+        maxBins: v.maxBins,
+        isMajor: v.isMajor,
+        enabled: v.enabled,
+      });
+      expect(
+        runLeanBool(
+          `K.normal_bidask_eligible(${boolLit(v.enabled)}, ${boolLit(v.isMajor)}, ${v.binStepMilli}n, ${v.dipPctMicros}n, ${v.halfWidthBins}n, ${v.maxBins}n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+        ),
+        label,
+      ).toBe(plan !== null);
+      const expectedBand = Math.min(Math.max(v.halfWidthBins, 1), Math.max(v.maxBins - 1, 0));
+      expect(
+        Number(runLeanNat(`K.normal_bidask_band_bins(${v.halfWidthBins}n, ${v.maxBins}n)`)),
+        label,
+      ).toBe(expectedBand);
+      if (plan !== null) {
+        expect(
+          Number(
+            runLeanText(
+              `K.normal_bidask_upper_bin(${v.activeBinId}n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+            ),
+          ),
+          label,
+        ).toBe(plan.upperBinId);
+        expect(
+          Number(
+            runLeanText(
+              `K.normal_bidask_lower_bin(${v.activeBinId}n, ${v.halfWidthBins}n, ${v.maxBins}n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+            ),
+          ),
+          label,
+        ).toBe(plan.lowerBinId);
+        expect(plan.upperBinId, label).toBeLessThan(v.activeBinId);
+        expect(plan.lowerBinId, label).toBeLessThanOrEqual(plan.upperBinId);
+      }
+    }
+  });
+
+  it("ta-profit-floor relative floor and gate match taExhaustionEffectiveMinNetUsd", () => {
+    const floors = [
+      [5_000, 0, 100],
+      [100_000, 200, 100],
+      [5_000, 200, 100],
+      [50, 0, 100],
+      [49, 0, 100],
+      [12_345, 0, 250],
+      [0, 77, 100],
+      [5_000, 77, 0],
+      [1_000_000, 0, 5_000],
+    ] as const;
+    for (const [deployedCents, minNetUsdCents, minNetBps] of floors) {
+      const label = `d${deployedCents}-u${minNetUsdCents}-b${minNetBps}`;
+      const pctUsd = taExhaustionEffectiveMinNetUsd(
+        { minNetUsd: 0, minNetPct: minNetBps / 10_000 },
+        deployedCents / 100,
+      );
+      const effectiveUsd = taExhaustionEffectiveMinNetUsd(
+        { minNetUsd: minNetUsdCents / 100, minNetPct: minNetBps / 10_000 },
+        deployedCents / 100,
+      );
+      const pctCents = Math.round(pctUsd * 100);
+      const effectiveCents = Math.round(effectiveUsd * 100);
+      expect(
+        Number(runLeanNat(`K.ta_min_net_pct_cents(${deployedCents}n, ${minNetBps}n)`)),
+        label,
+      ).toBe(pctCents);
+      expect(
+        Number(
+          runLeanNat(
+            `K.ta_effective_min_net_cents(${deployedCents}n, ${minNetUsdCents}n, ${minNetBps}n)`,
+          ),
+        ),
+        label,
+      ).toBe(effectiveCents);
+      expect(effectiveCents, label).toBeGreaterThanOrEqual(minNetUsdCents);
+      expect(effectiveCents, label).toBeGreaterThanOrEqual(pctCents);
+      for (const netMagCents of [
+        0,
+        Math.max(effectiveCents - 1, 0),
+        effectiveCents,
+        effectiveCents + 1,
+      ]) {
+        for (const known of [true, false]) {
+          for (const netNeg of [false, true]) {
+            const netUsd = known ? (netNeg ? -(netMagCents / 100) : netMagCents / 100) : Number.NaN;
+            const expected = taExhaustionPnlGateSatisfied(netUsd, effectiveUsd);
+            expect(
+              runLeanBool(
+                `K.ta_pnl_gate_relative(${boolLit(known)}, ${boolLit(netNeg)}, ${netMagCents}n, ${deployedCents}n, ${minNetUsdCents}n, ${minNetBps}n)`,
+              ),
+              `${label}-net${netMagCents}-k${known ? 1 : 0}-neg${netNeg ? 1 : 0}`,
+            ).toBe(expected);
+          }
+        }
+      }
+    }
   });
 });

@@ -5624,3 +5624,306 @@ theorem effective_cycles_default_pins :
       effective_cycles_for_duration 1_200_000 60_000 = 20 ∧
       effective_cycles_for_duration 1_200_000 10_000 = 120 ∧
       effective_cycles_for_duration 1 600_000 = 2 := by decide
+
+/-! ## Falling-knife -/
+
+theorem falling_knife_recovery_floor_le_drop (drop hyst : Nat) :
+    falling_knife_recovery_floor_bps drop hyst ≤ drop := by
+  unfold falling_knife_recovery_floor_bps
+  exact Nat.sub_le drop hyst
+
+theorem falling_knife_recovery_floor_zero_hysteresis (drop : Nat) :
+    falling_knife_recovery_floor_bps drop 0 = drop := by
+  simp [falling_knife_recovery_floor_bps]
+
+theorem falling_knife_fresh_trip_requires_unknown_drift
+    (has_non_major change_known : Bool) (change_bps : Int) (drop : Nat) :
+    falling_knife_fresh_trip true has_non_major change_known change_bps drop = false := by
+  simp [falling_knife_fresh_trip]
+
+theorem falling_knife_fresh_trip_requires_non_major
+    (drift_known change_known : Bool) (change_bps : Int) (drop : Nat) :
+    falling_knife_fresh_trip drift_known false change_known change_bps drop = false := by
+  simp [falling_knife_fresh_trip]
+
+theorem falling_knife_unknown_change_never_fresh
+    (drift_known has_non_major : Bool) (change_bps : Int) (drop : Nat) :
+    falling_knife_fresh_trip drift_known has_non_major false change_bps drop = false := by
+  simp [falling_knife_fresh_trip]
+
+theorem falling_knife_unknown_change_never_recovers
+    (change_bps : Int) (drop hyst : Nat) :
+    falling_knife_change_recovered false change_bps drop hyst = false := by
+  simp [falling_knife_change_recovered]
+
+theorem falling_knife_fresh_trip_monotone_change
+    (change_bps change_bps' : Int) (drop : Nat)
+    (hle : change_bps' ≤ change_bps)
+    (h : falling_knife_fresh_trip false true true change_bps drop = true) :
+    falling_knife_fresh_trip false true true change_bps' drop = true := by
+  simp [falling_knife_fresh_trip] at h ⊢
+  exact Int.lt_of_le_of_lt hle h
+
+theorem falling_knife_change_recovered_iff
+    (change_known : Bool) (change_bps : Int) (drop hyst : Nat) :
+    falling_knife_change_recovered change_known change_bps drop hyst =
+      (change_known && decide (change_bps > -((drop - hyst : Nat) : Int))) := by
+  rfl
+
+theorem falling_knife_zero_hysteresis_recovers_iff
+    (change_bps : Int) (drop : Nat) :
+    falling_knife_change_recovered true change_bps drop 0 =
+      decide (-(drop : Int) < change_bps) := by
+  unfold falling_knife_change_recovered falling_knife_recovery_floor_bps
+  simp [Nat.sub_zero]
+
+theorem falling_knife_zero_hysteresis_at_floor_neither
+    (drop : Nat) :
+    falling_knife_change_recovered true (-(drop : Int)) drop 0 = false ∧
+      falling_knife_fresh_trip false true true (-(drop : Int)) drop = false := by
+  constructor <;>
+    simp [falling_knife_change_recovered, falling_knife_fresh_trip,
+      falling_knife_recovery_floor_bps]
+
+theorem falling_knife_hysteresis_boundary_blocks
+    (drop hyst : Nat) :
+    falling_knife_change_recovered true (-((drop - hyst : Nat) : Int)) drop hyst = false := by
+  unfold falling_knife_change_recovered falling_knife_recovery_floor_bps
+  have hnot : ¬ (-((drop - hyst : Nat) : Int)) > -((drop - hyst : Nat) : Int) := by omega
+  simp [hnot]
+
+theorem falling_knife_hysteresis_one_bp_above_recovers
+    (drop hyst : Nat) :
+    falling_knife_change_recovered true (-((drop - hyst : Nat) : Int) + 1) drop hyst = true := by
+  unfold falling_knife_change_recovered falling_knife_recovery_floor_bps
+  have hgt : (-((drop - hyst : Nat) : Int) + 1) > -((drop - hyst : Nat) : Int) := by omega
+  simp [hgt]
+
+theorem falling_knife_active_window_at_expiry (last cooldown : Nat) :
+    falling_knife_active_window true last (last + cooldown) cooldown = false := by
+  unfold falling_knife_active_window
+  have h1 : decide (last + cooldown < last) = false := decide_eq_false (by omega)
+  simp [h1]
+
+theorem falling_knife_active_window_within_cooldown
+    (last now cooldown : Nat) (h : now - last < cooldown) (hge : last ≤ now) :
+    falling_knife_active_window true last now cooldown = true := by
+  unfold falling_knife_active_window
+  have h1 : decide (now < last) = false := decide_eq_false (by omega)
+  have h2 : decide (now - last < cooldown) = true := decide_eq_true h
+  simp [h1, h2]
+
+theorem falling_knife_active_window_no_last_trip
+    (last now cooldown : Nat) :
+    falling_knife_active_window false last now cooldown = false := by
+  rfl
+
+theorem falling_knife_no_non_major_never_blocks
+    (drift_known change_known : Bool) (change_bps : Int)
+    (drop hyst : Nat) (has_last_trip : Bool) (last now cooldown : Nat) :
+    falling_knife_mode false drift_known change_known change_bps drop hyst
+      has_last_trip last now cooldown = 0 := by
+  simp [falling_knife_mode]
+
+theorem falling_knife_unknown_change_active_blocks
+    (has_last_trip : Bool) (last now cooldown : Nat)
+    (h_active : falling_knife_active_window has_last_trip last now cooldown = true) :
+    falling_knife_mode true false false 0 2500 500 has_last_trip last now cooldown = 2 := by
+  simp [falling_knife_mode, h_active, falling_knife_change_recovered]
+
+theorem falling_knife_mode_pins :
+    falling_knife_mode true false true (-2650) 2500 500 false 0 1000000000 1800000 = 1 ∧
+      falling_knife_mode true false true (-2490) 2500 500 true 1000000000 1000600000 1800000 = 2 ∧
+      falling_knife_mode true false true (-1950) 2500 500 true 1000000000 1000600000 1800000 = 0 ∧
+      falling_knife_mode true false true (-2490) 2500 500 true 1000000000 1001800000 1800000 = 0 ∧
+      falling_knife_mode true false true (-2650) 2500 500 true 1000000000 1001800000 1800000 = 1 := by decide
+
+theorem falling_knife_recovered_pins :
+    falling_knife_recovered true true 1000000000 1000600000 1800000 true (-1950) 2500 500 = true ∧
+      falling_knife_recovered true true 1000000000 1000600000 1800000 true (-2000) 2500 500 = false ∧
+      falling_knife_recovered true true 1000000000 1001800000 1800000 true (-1950) 2500 500 = false := by decide
+
+theorem falling_knife_tripped_at_pins :
+    falling_knife_tripped_at true false true (-2650) 2500 500 false 0 1000000000 1800000 = some 1000000000 ∧
+      falling_knife_tripped_at true false true (-2490) 2500 500 true 1000000000 1000600000 1800000 = some 1000000000 ∧
+      falling_knife_tripped_at true false true (-1950) 2500 500 true 1000000000 1000600000 1800000 = none := by decide
+
+/-! ## Normal bidask -/
+
+theorem normal_bidask_disabled_ineligible
+    (is_major : Bool)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
+      dip_offset_bins : Nat) :
+    normal_bidask_eligible false is_major bin_step_milli dip_offset_pct_micros
+      half_width_bins max_bins empty_margin_bins dip_offset_bins = false := by
+  simp [normal_bidask_eligible]
+
+theorem normal_bidask_major_ineligible
+    (enabled : Bool)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
+      dip_offset_bins : Nat) :
+    normal_bidask_eligible enabled true bin_step_milli dip_offset_pct_micros
+      half_width_bins max_bins empty_margin_bins dip_offset_bins = false := by
+  simp [normal_bidask_eligible]
+
+theorem normal_bidask_invalid_pins :
+    normal_bidask_eligible true false 0 30000 20 70 1 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 0 70 1 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 1 1 3 = false ∧
+      normal_bidask_eligible true false 100000 0 20 70 1 3 = false ∧
+      normal_bidask_eligible true false 100000 1000000 20 70 1 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 70 0 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 70 1 0 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 70 1 3 = true := by decide
+
+theorem normal_bidask_eligible_band_bounds
+    (enabled is_major : Bool)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
+      dip_offset_bins : Nat)
+    (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
+      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
+    1 ≤ normal_bidask_band_bins half_width_bins max_bins ∧
+      normal_bidask_band_bins half_width_bins max_bins ≤ max_bins - 1 := by
+  simp [normal_bidask_eligible] at h
+  unfold normal_bidask_band_bins
+  have hhw : 1 ≤ max half_width_bins 1 := Nat.le_max_right _ _
+  have hmb : 1 ≤ max_bins - 1 := by omega
+  exact ⟨Nat.le_min.mpr ⟨hhw, hmb⟩, Nat.min_le_right _ _⟩
+
+theorem normal_bidask_upper_lt_active
+    (enabled is_major : Bool)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
+      dip_offset_bins : Nat)
+    (active_bin_id : Int)
+    (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
+      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
+    normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins < active_bin_id := by
+  simp [normal_bidask_eligible] at h
+  unfold normal_bidask_upper_bin
+  have hem : (1 : Int) ≤ (empty_margin_bins : Int) := by omega
+  have hdoff : (1 : Int) ≤ (dip_offset_bins : Int) := by omega
+  omega
+
+theorem normal_bidask_upper_le_active_sub_two
+    (enabled is_major : Bool)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
+      dip_offset_bins : Nat)
+    (active_bin_id : Int)
+    (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
+      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
+    normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins ≤
+      active_bin_id - 2 := by
+  simp [normal_bidask_eligible] at h
+  unfold normal_bidask_upper_bin
+  have hem : (1 : Int) ≤ (empty_margin_bins : Int) := by omega
+  have hdoff : (1 : Int) ≤ (dip_offset_bins : Int) := by omega
+  omega
+
+theorem normal_bidask_lower_le_upper
+    (enabled is_major : Bool)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
+      dip_offset_bins : Nat)
+    (active_bin_id : Int)
+    (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
+      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
+    normal_bidask_lower_bin active_bin_id half_width_bins max_bins empty_margin_bins
+        dip_offset_bins ≤
+      normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins := by
+  have hb := (normal_bidask_eligible_band_bounds enabled is_major bin_step_milli
+    dip_offset_pct_micros half_width_bins max_bins empty_margin_bins dip_offset_bins h).1
+  unfold normal_bidask_lower_bin
+  have hb_int : (1 : Int) ≤ (normal_bidask_band_bins half_width_bins max_bins : Int) := by
+    omega
+  omega
+
+theorem normal_bidask_pins :
+    normal_bidask_band_bins 20 70 = 20 ∧
+      normal_bidask_band_bins 99 70 = 69 ∧
+      normal_bidask_band_bins 20 2 = 1 ∧
+      normal_bidask_band_bins 1 70 = 1 ∧
+      normal_bidask_upper_bin 5000 1 3 = 4996 ∧
+      normal_bidask_lower_bin 5000 20 70 1 3 = 4977 ∧
+      normal_bidask_upper_bin (-450) 1 3 = -454 ∧
+      normal_bidask_lower_bin (-450) 20 70 1 3 = -473 := by decide
+
+/-! ## TA profit floor -/
+
+theorem ta_min_net_pct_cents_monotone_deployed (d1 d2 b : Nat) (h : d1 ≤ d2) :
+    ta_min_net_pct_cents d1 b ≤ ta_min_net_pct_cents d2 b := by
+  unfold ta_min_net_pct_cents round_div
+  exact Nat.div_le_div_right (Nat.add_le_add_right (Nat.mul_le_mul_right b h) 5000)
+
+theorem ta_min_net_pct_cents_monotone_bps (d b1 b2 : Nat) (h : b1 ≤ b2) :
+    ta_min_net_pct_cents d b1 ≤ ta_min_net_pct_cents d b2 := by
+  unfold ta_min_net_pct_cents round_div
+  exact Nat.div_le_div_right (Nat.add_le_add_right (Nat.mul_le_mul_left d h) 5000)
+
+theorem ta_effective_min_net_cents_ge_usd_floor (d u b : Nat) :
+    u ≤ ta_effective_min_net_cents d u b := by
+  unfold ta_effective_min_net_cents
+  exact Nat.le_max_left _ _
+
+theorem ta_effective_min_net_cents_ge_pct_floor (d u b : Nat) :
+    ta_min_net_pct_cents d b ≤ ta_effective_min_net_cents d u b := by
+  unfold ta_effective_min_net_cents
+  exact Nat.le_max_right _ _
+
+theorem ta_effective_min_net_cents_zero_bps (d u : Nat) :
+    ta_effective_min_net_cents d u 0 = u := by
+  simp [ta_effective_min_net_cents, ta_min_net_pct_cents, round_div]
+
+theorem ta_effective_min_net_cents_zero_deployed (u b : Nat) :
+    ta_effective_min_net_cents 0 u b = u := by
+  simp [ta_effective_min_net_cents, ta_min_net_pct_cents, round_div]
+
+theorem ta_min_net_pct_cents_zero_bps (d : Nat) :
+    ta_min_net_pct_cents d 0 = 0 := by
+  simp [ta_min_net_pct_cents, round_div]
+
+theorem ta_min_net_pct_cents_zero_deployed (b : Nat) :
+    ta_min_net_pct_cents 0 b = 0 := by
+  simp [ta_min_net_pct_cents, round_div]
+
+theorem ta_effective_min_net_cents_monotone_deployed (d1 d2 u b : Nat) (h : d1 ≤ d2) :
+    ta_effective_min_net_cents d1 u b ≤ ta_effective_min_net_cents d2 u b := by
+  unfold ta_effective_min_net_cents
+  rw [Nat.max_le]
+  exact ⟨Nat.le_max_left _ _, Nat.le_trans (ta_min_net_pct_cents_monotone_deployed d1 d2 b h)
+    (Nat.le_max_right _ _)⟩
+
+theorem ta_effective_min_net_cents_monotone_bps (d u b1 b2 : Nat) (h : b1 ≤ b2) :
+    ta_effective_min_net_cents d u b1 ≤ ta_effective_min_net_cents d u b2 := by
+  unfold ta_effective_min_net_cents
+  rw [Nat.max_le]
+  exact ⟨Nat.le_max_left _ _, Nat.le_trans (ta_min_net_pct_cents_monotone_bps d b1 b2 h)
+    (Nat.le_max_right _ _)⟩
+
+theorem ta_pnl_gate_relative_unknown_false
+    (net_neg : Bool) (net_mag d u b : Nat) :
+    ta_pnl_gate_relative false net_neg net_mag d u b = false := by
+  simp [ta_pnl_gate_relative]
+
+theorem ta_pnl_gate_relative_negative_fails
+    (known : Bool) (net_mag d u b : Nat) (hpos : 0 < net_mag) :
+    ta_pnl_gate_relative known true net_mag d u b = false := by
+  unfold ta_pnl_gate_relative
+  have hd : decide (0 < net_mag) = true := decide_eq_true hpos
+  simp [hd]
+
+theorem ta_pnl_gate_relative_pins :
+    ta_min_net_pct_cents 5000 100 = 50 ∧
+      ta_min_net_pct_cents 100000 100 = 1000 ∧
+      ta_min_net_pct_cents 50 100 = 1 ∧
+      ta_min_net_pct_cents 49 100 = 0 ∧
+      ta_min_net_pct_cents 12345 100 = 123 ∧
+      ta_effective_min_net_cents 5000 0 100 = 50 ∧
+      ta_effective_min_net_cents 5000 200 100 = 200 ∧
+      ta_effective_min_net_cents 100000 200 100 = 1000 ∧
+      ta_pnl_gate_relative true false 50 5000 0 100 = true ∧
+      ta_pnl_gate_relative true false 49 5000 0 100 = false ∧
+      ta_pnl_gate_relative true true 100 5000 0 100 = false ∧
+      ta_pnl_gate_relative false false 100000 5000 0 100 = false ∧
+      ta_pnl_gate_relative true false 0 49 0 100 = false ∧
+      ta_pnl_gate_relative true false 1 49 0 100 = true ∧
+      ta_pnl_gate_relative true false 123 12345 0 100 = false ∧
+      ta_pnl_gate_relative true false 124 12345 0 100 = true := by decide

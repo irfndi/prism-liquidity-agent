@@ -1,0 +1,169 @@
+// TA-exhaustion relative profit-floor integer kernels (W13 ta-profit-floor family).
+//
+// Three oracles must agree:
+// - TS oracle: `taExhaustionEffectiveMinNetUsd` / `taExhaustionPnlGateSatisfied`
+//   in `engine/ta-exhaustion.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `ta_min_net_pct_cents`, `ta_effective_min_net_cents`,
+//   `ta_pnl_gate_relative` (laws in `Laws.lean`)
+// - this file
+//
+// Host projection: `deployed_cents`, `min_net_usd_cents` and `min_net_bps`
+// are non-negative integers (`USD × 100`, `minNetPct × 10_000`); the host
+// clamps negative/non-finite TS inputs to 0. The relative floor rounds to the
+// nearest cent using Lean `round_div` (`(num + den / 2) / den`, matching the
+// TS parity harness's `Math.round(usd * 100)` projection), and the effective
+// floor is `max(minNetUsdCents, relative floor)`. The gate reuses the
+// `ta_pnl_gate_min` signed-loss convention: unknown fails closed, a strictly
+// negative net fails closed, non-negative net must clear the effective floor.
+namespace ta_profit_floor_kernels
+
+/// Relative floor in cents: `round_div(deployedCents × minNetBps, 10_000)`.
+pub fn ta_min_net_pct_cents(deployed_cents: u64, min_net_bps: u64) -> u64 {
+    let product = deployed_cents * min_net_bps
+    (product + 5_000) / 10_000
+}
+
+/// Effective minimum projected net P&L in cents:
+/// `max(minNetUsdCents, deployedCents × minNetBps / 10_000 rounded)`.
+pub fn ta_effective_min_net_cents(
+    deployed_cents: u64,
+    min_net_usd_cents: u64,
+    min_net_bps: u64,
+) -> u64 {
+    let pct_floor = ta_min_net_pct_cents(deployed_cents, min_net_bps)
+    if min_net_usd_cents > pct_floor {
+        min_net_usd_cents
+    } else {
+        pct_floor
+    }
+}
+
+@derive(Copy)
+pub struct TaRelativeGateFlags {
+    pub known: bool,
+    pub net_neg: bool,
+}
+
+/// TA P&L gate with the relative profit floor (Lean `ta_pnl_gate_relative`):
+/// known AND non-negative (strictly negative with positive magnitude fails;
+/// negative zero encodes as 0) AND net magnitude clears the effective floor.
+/// The comparison is exact in cents (`deployed × bps <= net × 10_000` and
+/// `minNetUsdCents <= net`), so a sub-cent relative floor still fails closed
+/// exactly as the TS float gate does on cent-grid nets.
+pub fn ta_pnl_gate_relative(
+    flags: TaRelativeGateFlags,
+    net_mag_cents: u64,
+    deployed_cents: u64,
+    min_net_usd_cents: u64,
+    min_net_bps: u64,
+) -> bool {
+    let signed_loss = if flags.net_neg && 0 < net_mag_cents {
+        net_mag_cents
+    } else {
+        0
+    }
+    flags.known &&
+        signed_loss == 0 &&
+        min_net_usd_cents <= net_mag_cents &&
+        deployed_cents * min_net_bps <= net_mag_cents * 10_000
+}
+
+@derive(std.Json)
+pub struct TaFloorCase {
+    pub name: str,
+    pub deployed_cents: u64,
+    pub min_net_usd_cents: u64,
+    pub min_net_bps: u64,
+    pub expected_min_net_pct_cents: u64,
+    pub expected_effective_min_net_cents: u64,
+}
+
+@derive(std.Json)
+pub struct TaGateCase {
+    pub name: str,
+    pub known: bool,
+    pub net_neg: bool,
+    pub net_mag_cents: u64,
+    pub deployed_cents: u64,
+    pub min_net_usd_cents: u64,
+    pub min_net_bps: u64,
+    pub expected_passes: bool,
+}
+
+@derive(std.Json)
+pub struct TaProfitFloorFile {
+    pub floor: Vec<TaFloorCase>,
+    pub gate: Vec<TaGateCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_floor_row(c: TaFloorCase, mut out: std.bytes.Bytes) {
+    let pct_floor = ta_min_net_pct_cents(c.deployed_cents, c.min_net_bps)
+    let effective = ta_effective_min_net_cents(
+        c.deployed_cents,
+        c.min_net_usd_cents,
+        c.min_net_bps,
+    )
+    out.push_str("{\"family\":\"floor\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"min_net_pct_cents\":")
+    out.push_u64(pct_floor)
+    out.push_str(",\"effective_min_net_cents\":")
+    out.push_u64(effective)
+    out.push_str("}")
+}
+
+fn emit_gate_row(c: TaGateCase, mut out: std.bytes.Bytes) {
+    let passes = ta_pnl_gate_relative(
+        TaRelativeGateFlags {
+            known: c.known,
+            net_neg: c.net_neg,
+        },
+        c.net_mag_cents,
+        c.deployed_cents,
+        c.min_net_usd_cents,
+        c.min_net_bps,
+    )
+    out.push_str("{\"family\":\"gate\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"passes\":")
+    push_bool(mut out, passes)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<TaProfitFloorFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.floor.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_floor_row(file.floor[i], mut out)
+    }
+    for i in 0..file.gate.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_gate_row(file.gate[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -69,7 +69,11 @@ Two directions, both observed in production:
   (`min_dip_offset_bins`, `fits_below_market_band`,
   `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`,
   `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`,
-  `classify_oor_side`).
+  `classify_oor_side`). W13 adds the normal-lane below-spot BidAsk kernels
+  `normal_bidask_eligible`, `normal_bidask_band_bins`,
+  `normal_bidask_upper_bin` and `normal_bidask_lower_bin` (probe dispatch and
+  laws `normal_bidask_upper_lt_active`, `normal_bidask_upper_le_active_sub_two`,
+  `normal_bidask_lower_le_upper`, `normal_bidask_eligible_band_bounds`).
 - `native/lean/PrismFormal/Laws.lean` — the contract laws:
   `guard_budget_iff_fits`, `guard_budget_eq_active_minus_upper`,
   `guard_agrees_with_fits`, `fits_monotone`, `floor_dip_offset_fits`,
@@ -291,6 +295,7 @@ A check you have never seen fail proves nothing.
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood side-orientation twin: `entry_range_compatible` vs `resolveEntryRangeSupport` orientation (260 generous-margin rows in the `policy-guards` family) + Lean `entry_range_*` law replay; margin stays in `entry_band_kernels.blood` |
 | `bench/entry-range-guard.test.ts`, `bench/funded-bounds-oor-side.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, funded bounds/OOR-side oracle tests, and the planner-exercising tear model that is the real planner-mutation control |
 | `engine/normal-bidask-entry.ts`, `bench/normal-bidask-entry.test.ts` | normal-lane below-spot one-sided BidAsk planner (`resolveNormalBelowSpotBidAskPlan`): forced-Y margin placement, decoupled band width, guard/funded-bounds compatibility, and paper/live explicit-band wiring |
+| `native/blood/normal_bidask_kernels.blood`, `scripts/blood/gen-normal-bidask-fixtures.ts`, `native/blood/fixtures/normal-bidask-cases.json`, `scripts/blood/parity-normal-bidask.ts` | Blood twin (W13): `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`, `normal_bidask_lower_bin` vs `resolveNormalBelowSpotBidAskPlan` (3,145 rows: Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep) + Lean law replays |
 
 Last confirmed in sync: 2026-12-25 (Blood W10 funded single-sided bounds +
 OOR-side extension of the `entry-band` family plus W8/W9 additions;
@@ -302,3 +307,15 @@ other families/frames (13,388 rows across 22 families), 195 Blood tests,
 `blood check`/`blood lint` clean, `scripts/blood/parity.ts` 1,945 lines; the
 existing margin laws and `scripts/tla-verify.sh` are unchanged, and P0-1 adds
 the funded/OOR kernels + laws).
+
+Blood W13 recheck (2026-12-26): the `normal-bidask` family ports the
+below-spot quote-only BidAsk eligibility and bin-bounds kernel
+(`normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`,
+`normal_bidask_lower_bin`) against `resolveNormalBelowSpotBidAskPlan`, with Lean
+laws proving eligible bands keep `upper <= active - 2` (strictly below the
+active bin with the empty-bin margin), `lower <= upper` and
+`1 <= band <= maxBins - 1`; 3,145 fixture rows and 3 Blood law replays.
+`verify:blood` is green across all twenty-eight kernel families and seven
+frames (28,160 rows), `blood check`/`blood lint` clean, `blood test` 225 tests.
+Mutating `normal_bidask_upper_bin` off by one (`+ 1`) failed 1,732 of 3,145
+rows (negative control verified, reverted).
