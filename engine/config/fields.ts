@@ -23,7 +23,12 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "AGENT_PROPOSAL_STALE_MS",
   "ALERTS_ENABLED",
   "ALERT_COOLDOWN_MINUTES",
+  "ALERT_DISCORD_WEBHOOK_URL",
   "ALERT_FEE_MILESTONE_USD",
+  "ALERT_MIN_SEVERITY",
+  "ALERT_SLACK_WEBHOOK_URL",
+  "ALERT_WEBHOOK_TOKEN",
+  "ALERT_WEBHOOK_URL",
   "ALLOW_TRANSFER_FEE_TOKENS",
   "ATA_RENT_RECLAIM_ENABLED",
   "AUDIT_RETENTION_DAYS",
@@ -509,6 +514,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "TA_LIMIT_DIP_PCT",
   "TA_LIMIT_PROXY_ENABLED",
   "TA_LIMIT_PROXY_MAX_TURNOVER",
+  "TELEGRAM_BOT_TOKEN",
+  "TELEGRAM_CHAT_ID",
   "TOKEN_BLACKLIST_PATH",
   "TOKEN_FAILURE_BLOCK_MS",
   "TOXIC_GAP_ENABLED",
@@ -556,7 +563,12 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
  */
 const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
 const SECRET_URL_KEY_RE = /_URLS?$/i;
-const SECRET_URL_KEYS: ReadonlySet<string> = new Set(["SOLANA_SEND_TX_RPC_URL"]);
+const SECRET_URL_KEYS: ReadonlySet<string> = new Set([
+  "SOLANA_SEND_TX_RPC_URL",
+  "ALERT_DISCORD_WEBHOOK_URL",
+  "ALERT_SLACK_WEBHOOK_URL",
+  "ALERT_WEBHOOK_URL",
+]);
 /** Env-only trust anchors: never configurable from config.toml, packs, or DB,
  *  and redacted from CLI/config output like credentials. */
 const TRUST_ANCHOR_KEYS: ReadonlySet<string> = new Set([
@@ -584,6 +596,7 @@ const ENV_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "OPENCODE_ORG_ID",
   "PRISM_CREDENTIALS_FILE",
   "PRISM_VEC0_PATH",
+  "TELEGRAM_CHAT_ID",
 ]);
 
 /** True when a key's value must stay in env/.env (never config.toml/DB):

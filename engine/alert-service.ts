@@ -1,16 +1,8 @@
 import { Effect, Layer } from "effect";
 import { join } from "path";
 import { existsSync, readFileSync } from "fs";
-import { ConfigService } from "./config-service.js";
-import {
-  AlertService,
-  DbService,
-  type AlertApi,
-  type AlertSeverity,
-  type AlertType,
-  type EngineAlert,
-  type JsonValue,
-} from "./services.js";
+import { ConfigService, type AppConfig } from "./config-service.js";
+import { AlertService, DbService, type AlertApi, type EngineAlert } from "./services.js";
 import { createLogger } from "./logger.js";
 import {
   getPrismUserConfigDir,
@@ -18,10 +10,14 @@ import {
   resolvePrismCredentialsFile,
 } from "./paths.js";
 import { isSecureEndpointUrl } from "./endpoint-url.js";
+import {
+  buildAlertSinks,
+  dispatchAlert,
+  type AlertSinkSettings,
+  type CloudAlertSinkConfig,
+} from "./alert-sinks.js";
 
 const log = createLogger("alert-service");
-
-const ALERT_POST_TIMEOUT_MS = 5_000;
 
 // Cooldowns and the fee-milestone accumulator live in the SQLite metadata
 // table so an engine restart does not reset throttling state.
@@ -72,96 +68,53 @@ function cooldownKey(alert: EngineAlert): string {
   return alert.positionId !== undefined ? `${base}:${alert.positionId}` : base;
 }
 
-interface AlertBody {
-  type: AlertType;
-  severity: AlertSeverity;
-  message: string;
-  poolAddress?: string;
-  positionId?: string;
-  data?: JsonValue;
-}
-
-/** Builds the wire payload without conditional spreads or `undefined` keys. */
-function buildAlertBody(alert: EngineAlert): AlertBody {
-  const body: AlertBody = {
-    type: alert.type,
-    severity: alert.severity,
-    message: alert.message,
-  };
-  if (alert.poolAddress !== undefined) body.poolAddress = alert.poolAddress;
-  if (alert.positionId !== undefined) body.positionId = alert.positionId;
-  if (alert.data !== undefined) body.data = alert.data;
-  return body;
-}
-
 function parseNumber(raw: string | null): number | null {
   if (raw === null || raw.trim() === "") return null;
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
 
-/** Request headers; `X-Install-Id` is set only when an install id exists. */
-/** Alert API headers: Content-Type + Bearer auth always sent; install id only when known. */
-type AlertHeaders = {
-  "Content-Type": string;
-  Authorization: string;
-  "X-Install-Id"?: string;
-};
+/** Layered config fields win; process.env is only a fallback for hand-built configs. */
+function envFallback(configured: string | undefined, name: string): string | undefined {
+  return configured ?? process.env[name];
+}
 
-function postAlert(
-  apiKey: string,
-  installId: string | null,
-  alert: EngineAlert,
+function resolveMinSeverity(config: AppConfig): AlertSinkSettings["alertMinSeverity"] {
+  if (config.alertMinSeverity !== undefined) return config.alertMinSeverity;
+  const raw = process.env.ALERT_MIN_SEVERITY?.trim();
+  if (raw === "info" || raw === "warning" || raw === "warn" || raw === "critical") return raw;
+  return undefined;
+}
+
+function alertSinkSettings(config: AppConfig): AlertSinkSettings {
+  return {
+    telegramBotToken: envFallback(config.telegramBotToken, "TELEGRAM_BOT_TOKEN"),
+    telegramChatId: envFallback(config.telegramChatId, "TELEGRAM_CHAT_ID"),
+    alertDiscordWebhookUrl: envFallback(config.alertDiscordWebhookUrl, "ALERT_DISCORD_WEBHOOK_URL"),
+    alertSlackWebhookUrl: envFallback(config.alertSlackWebhookUrl, "ALERT_SLACK_WEBHOOK_URL"),
+    alertWebhookUrl: envFallback(config.alertWebhookUrl, "ALERT_WEBHOOK_URL"),
+    alertWebhookToken: envFallback(config.alertWebhookToken, "ALERT_WEBHOOK_TOKEN"),
+    alertMinSeverity: resolveMinSeverity(config),
+  };
+}
+
+function buildCloudSinkConfig(
+  apiKey: string | null,
   configuredApiBaseUrl?: string,
-): Effect.Effect<void, never> {
+): CloudAlertSinkConfig | null {
+  if (!apiKey) return null;
   const baseUrl = resolvePrismApiBaseUrl(configuredApiBaseUrl).replace(/\/+$/, "");
   if (baseUrl.length === 0) {
-    log.debug("Prism Cloud API not configured (PRISM_API_URL unset) — alert not sent", {
-      type: alert.type,
-    });
-    return Effect.void;
+    log.debug("Prism Cloud API not configured (PRISM_API_URL unset) — cloud alert sink disabled");
+    return null;
   }
   if (!isSecureEndpointUrl(baseUrl)) {
     log.warn(
       "Refusing insecure PRISM_API_URL for alert delivery — https required (http only for loopback); alert not sent",
     );
-    return Effect.void;
+    return null;
   }
-  const headers: AlertHeaders = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
-  };
-  if (installId) headers["X-Install-Id"] = installId;
-  return Effect.tryPromise(() =>
-    fetch(`${baseUrl}/v1/alerts`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(buildAlertBody(alert)),
-      signal: AbortSignal.timeout(ALERT_POST_TIMEOUT_MS),
-    }),
-  ).pipe(
-    Effect.tap((response) =>
-      response.ok
-        ? Effect.void
-        : Effect.sync(() =>
-            log.warn("Alert POST rejected by API", {
-              status: response.status,
-              type: alert.type,
-            }),
-          ),
-    ),
-    Effect.catch((error) =>
-      // Fail-open is the core contract: an alert delivery failure must never
-      // block or fail a scan cycle.
-      Effect.sync(() =>
-        log.warn("Alert delivery failed (continuing)", {
-          type: alert.type,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      ),
-    ),
-    Effect.asVoid,
-  );
+  return { apiKey, installId: readInstallId(), baseUrl };
 }
 
 export const AlertLive: Layer.Layer<AlertService, never, DbService | ConfigService> = Layer.effect(
@@ -183,28 +136,31 @@ export const AlertLive: Layer.Layer<AlertService, never, DbService | ConfigServi
         if (lastSent !== null && now - lastSent < cooldownMs) return;
 
         const apiKey = readPrismApiKey(config.prismCredentialsFile);
-        if (!apiKey) {
-          // Local-first: unregistered installs keep alerts local (no network). Not an error.
-          log.debug("Skipping cloud alert — no Prism credentials registered (local-first mode)", {
-            type: alert.type,
-          });
+        const cloud = buildCloudSinkConfig(apiKey, config.prismApiUrl);
+        const sinks = buildAlertSinks({
+          settings: alertSinkSettings(config),
+          cloud: cloud ?? undefined,
+        });
+        if (sinks.length === 0) {
+          // Local-first: unregistered installs with no direct sinks send nothing.
+          log.debug(
+            "Skipping alert — no local alert sinks configured and no Prism credentials registered (local-first mode)",
+            { type: alert.type },
+          );
           return;
         }
 
-        if (resolvePrismApiBaseUrl(config.prismApiUrl).length === 0) {
-          // Local-first: cloud alerts need an explicit PRISM_API_URL; do not
-          // consume a cooldown slot for an alert that is never delivered.
-          log.debug("Skipping cloud alert — PRISM_API_URL not configured (local-first mode)", {
-            type: alert.type,
-          });
-          return;
-        }
-
-        // Mark the attempt before POSTing: a flaky API must not retrigger the
+        // Mark the attempt before delivery: a flaky sink must not retrigger the
         // same alert on every scan cycle (throttle beats delivery here).
         yield* db.setMetadata(key, String(now)).pipe(Effect.catch(() => Effect.void));
 
-        yield* postAlert(apiKey, readInstallId(), alert, config.prismApiUrl);
+        yield* Effect.tryPromise(() => dispatchAlert(sinks, alert)).pipe(
+          // Fail-open is the core contract: an alert delivery failure must never
+          // block or fail a scan cycle.
+          Effect.catch(() =>
+            Effect.sync(() => log.warn("Alert dispatch failed (continuing)", { type: alert.type })),
+          ),
+        );
       });
 
     const recordFeeClaim: AlertApi["recordFeeClaim"] = (poolAddress, feeUsd) =>

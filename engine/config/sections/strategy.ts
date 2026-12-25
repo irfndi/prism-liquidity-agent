@@ -652,8 +652,23 @@ export function loadStrategySection(
       validEntryStrategyTypes,
     );
 
-    // ─── Proactive Telegram alerts (Wave 5) ───────────────────────────────────
+    // ─── Proactive alerts (Wave 5 + local-first direct sinks) ────────────────
     const alertsEnabled = yield* validatedBoolean("ALERTS_ENABLED", true);
+    const loadLayeredString = (name: string) =>
+      Config.String(name).pipe(Effect.orElseSucceed(() => ""));
+    const telegramBotToken = yield* loadLayeredString("TELEGRAM_BOT_TOKEN");
+    const telegramChatId = yield* loadLayeredString("TELEGRAM_CHAT_ID");
+    const alertDiscordWebhookUrl = yield* loadLayeredString("ALERT_DISCORD_WEBHOOK_URL");
+    const alertSlackWebhookUrl = yield* loadLayeredString("ALERT_SLACK_WEBHOOK_URL");
+    const alertWebhookUrl = yield* loadLayeredString("ALERT_WEBHOOK_URL");
+    const alertWebhookToken = yield* loadLayeredString("ALERT_WEBHOOK_TOKEN");
+    const alertMinSeverityRaw = yield* validatedEnum(
+      "ALERT_MIN_SEVERITY",
+      ["info", "warning", "warn", "critical"] as const,
+      "info",
+    );
+    const alertMinSeverity: "info" | "warning" | "critical" =
+      alertMinSeverityRaw === "warn" ? "warning" : alertMinSeverityRaw;
     // ─── LM farm reward claims (Wave 8) ───────────────────────────────────────
     const farmRewardsEnabled = yield* validatedBoolean("FARM_REWARDS_ENABLED", true);
     const ataRentReclaimEnabled = yield* validatedBoolean("ATA_RENT_RECLAIM_ENABLED", true);
@@ -865,6 +880,13 @@ export function loadStrategySection(
         alertsEnabled,
         alertCooldownMinutes,
         alertFeeMilestoneUsd,
+        alertMinSeverity,
+        telegramBotToken,
+        telegramChatId,
+        alertDiscordWebhookUrl,
+        alertSlackWebhookUrl,
+        alertWebhookUrl,
+        alertWebhookToken,
         copySignalsEnabled,
         copySignalsEndpoint,
         copySignalsToken,
