@@ -60,18 +60,29 @@ function signFor(reference: MarkoutReference): 1 | -1 {
   return reference.side === "exit" ? -1 : 1;
 }
 
-/** Earliest observation at/after `reference.atMs + horizonMs`, or null. */
+/**
+ * Earliest valid observation at/after `targetMs`, or null. `observations` is
+ * ascending by `atMs` (see `observationsOf` in report-analytics.ts); the
+ * lower bound is binary-searched, then any invalid entries at that index are
+ * skipped without rescanning the earlier history.
+ */
 function firstObservationAtOrAfter(
   observations: ReadonlyArray<PriceObservation>,
   targetMs: number,
 ): PriceObservation | null {
-  let best: PriceObservation | null = null;
-  for (const observation of observations) {
-    if (!Number.isFinite(observation.atMs) || !positivePrice(observation.price)) continue;
-    if (observation.atMs < targetMs) continue;
-    if (best === null || observation.atMs < best.atMs) best = observation;
+  let low = 0;
+  let high = observations.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (observations[mid]!.atMs < targetMs) low = mid + 1;
+    else high = mid;
   }
-  return best;
+  for (let index = low; index < observations.length; index += 1) {
+    const observation = observations[index]!;
+    if (!Number.isFinite(observation.atMs) || !positivePrice(observation.price)) continue;
+    return observation;
+  }
+  return null;
 }
 
 /**

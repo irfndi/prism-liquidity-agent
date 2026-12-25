@@ -518,7 +518,14 @@ function closePriceObservation(
   closedAtMs: number,
   observationFloorMs?: number,
 ): PriceObservation | null {
-  const nearestBefore = observations.filter((observation) => observation.atMs <= closedAtMs).at(-1);
+  let low = 0;
+  let high = observations.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (observations[mid]!.atMs <= closedAtMs) low = mid + 1;
+    else high = mid;
+  }
+  const nearestBefore = low > 0 ? observations[low - 1] : undefined;
   if (
     nearestBefore !== undefined &&
     closedAtMs - nearestBefore.atMs <= REPORT_CLOSE_PRICE_MAX_GAP_MS
@@ -530,7 +537,7 @@ function closePriceObservation(
     // unknown, never the next post-close price.
     return null;
   }
-  const nearestAfter = observations.find((observation) => observation.atMs > closedAtMs);
+  const nearestAfter = observations[low];
   if (nearestAfter === undefined) return null;
   return nearestAfter.atMs - closedAtMs <= REPORT_CLOSE_PRICE_MAX_GAP_MS ? nearestAfter : null;
 }

@@ -73,6 +73,18 @@ describe("computeHorizonMarkout", () => {
       computeHorizonMarkout({ atMs: 0, price: 100 }, [{ atMs: 1, price: 5 }], 0).markoutPct,
     ).toBeNull();
   });
+
+  it("picks the first observation at a duplicated timestamp and handles empty input", () => {
+    const duplicated = [
+      { atMs: M15, price: 101 },
+      { atMs: M15, price: 102 },
+      { atMs: M15 + 1, price: 103 },
+    ];
+    const result = computeHorizonMarkout({ atMs: 0, price: 100 }, duplicated, M15);
+    expect(result.observedAtMs).toBe(M15);
+    expect(result.price).toBe(101);
+    expect(computeHorizonMarkout({ atMs: 0, price: 100 }, [], M15).markoutPct).toBeNull();
+  });
 });
 
 describe("summarizeMarkoutsByCohort", () => {

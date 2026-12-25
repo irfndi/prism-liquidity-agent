@@ -101,6 +101,14 @@ describe("usdToMicroUsd contract", () => {
     expect(usdAboveScaledThreshold(0.000001, undefined, 0.0000005, 2)).toBe(false);
     expect(usdAboveScaledThreshold(0.0000015, undefined, 0.0000005, 2)).toBe(true);
   });
+
+  it("keeps threshold compares exact across memo eviction", () => {
+    for (let i = 0; i < 9000; i += 1) usdToMicroUsd(50_000 + i / 1000);
+    expect(usdAboveUsdThreshold(50_000.000001, undefined, 50_000)).toBe(true);
+    expect(usdAboveUsdThreshold(50_000, undefined, 50_000)).toBe(false);
+    expect(usdBelowUsdThreshold(49_999.999999, undefined, 50_000)).toBe(true);
+    expect(usdBelowUsdThreshold(50_000, undefined, 50_000)).toBe(false);
+  });
 });
 
 describe("pre-filter floor sweep", () => {
