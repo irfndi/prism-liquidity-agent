@@ -7,6 +7,7 @@ import {
   POCKET_SOLANA_RPC_URL,
   PUBLICNODE_SOLANA_RPC_URL,
 } from "../engine/config-service.js";
+import { MAX_SUPPORTED_TRANSACTION_VERSION } from "../engine/solana-tx-version.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import {
   computeWalletTransactionDelta,
@@ -663,6 +664,125 @@ describe("tx-history RPC retry (429 hardening)", () => {
     // three 60s capability-cooldown sleeps, once per signature.
     expect(attempts).toBe(1);
     expect(sleeps).toEqual([]);
+  });
+
+  it("getTransaction: -32015 fails immediately without parking or retrying the budget", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    let unsupported = true;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      if (unsupported) {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: {
+            code: -32015,
+            message: "Transaction version (1) is not supported by the requesting client",
+          },
+        });
+      }
+      return rawTxResponse();
+    };
+    const chain = chainFor(fetchImpl, sleep);
+    await expect(chain.fetchRawTransaction(CLOSE_SIG)).rejects.toThrow("-32015");
+    // Non-transient capability error: one attempt, no backoff, no parking.
+    expect(attempts).toBe(1);
+    expect(sleeps).toEqual([]);
+    unsupported = false;
+    const raw = await chain.fetchRawTransaction(CLOSE_SIG);
+    expect(raw?.instructions).toHaveLength(1);
+    expect(attempts).toBe(2);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("getTransaction: -32015 rotates to an untried endpoint and serves the transaction", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    const attemptsByHost = new Map<string, number>();
+    const fetchImpl: FetchLike = async (url) => {
+      const href = url instanceof URL ? url.href : url instanceof Request ? url.url : String(url);
+      attemptsByHost.set(href, (attemptsByHost.get(href) ?? 0) + 1);
+      if (href.includes("old-node.example")) {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: {
+            code: -32015,
+            message: "Transaction version (1) is not supported by the requesting client",
+          },
+        });
+      }
+      return rawTxResponse();
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://old-node.example", "https://v1-node.example"],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep,
+      resolvePool: () => Promise.resolve(null),
+    });
+    const raw = await chain.fetchRawTransaction(CLOSE_SIG);
+    expect(raw?.instructions).toHaveLength(1);
+    expect(attemptsByHost.get("https://old-node.example")).toBe(1);
+    expect(attemptsByHost.get("https://v1-node.example")).toBe(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("getTransaction: -32015 on every endpoint stops after one pass and parks nothing", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    const attemptsByHost = new Map<string, number>();
+    let unsupported = true;
+    const fetchImpl: FetchLike = async (url) => {
+      const href = url instanceof URL ? url.href : url instanceof Request ? url.url : String(url);
+      attemptsByHost.set(href, (attemptsByHost.get(href) ?? 0) + 1);
+      if (unsupported) {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          error: {
+            code: -32015,
+            message: "Transaction version (1) is not supported by the requesting client",
+          },
+        });
+      }
+      return rawTxResponse();
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://a.example", "https://b.example", "https://c.example"],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep,
+      resolvePool: () => Promise.resolve(null),
+    });
+    await expect(chain.fetchRawTransaction(CLOSE_SIG)).rejects.toThrow("-32015");
+    expect([...attemptsByHost.values()]).toEqual([1, 1, 1]);
+    expect(sleeps).toEqual([]);
+    unsupported = false;
+    const raw = await chain.fetchRawTransaction(CLOSE_SIG);
+    expect(raw?.instructions).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("getTransaction: other server-range codes (-32005) remain transient", async () => {
+    const { sleeps, sleep } = recordingSleep();
+    let attempts = 0;
+    const fetchImpl: FetchLike = async () => {
+      attempts += 1;
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        error: { code: -32005, message: "node is unhealthy" },
+      });
+    };
+    await expect(chainFor(fetchImpl, sleep).fetchRawTransaction(CLOSE_SIG)).rejects.toThrow(
+      "-32005",
+    );
+    expect(attempts).toBe(TX_HISTORY_RPC_MAX_ATTEMPTS);
+    expect(sleeps).toEqual([250, 1_000, 4_000]);
   });
 
   it("getTransaction: persistent 429 throws after max attempts, message still carries HTTP 429", async () => {
@@ -1854,12 +1974,46 @@ function fetchInputUrl(input: string | URL | Request): string {
   return input;
 }
 
+interface GetTransactionOptions {
+  readonly encoding?: string;
+  readonly commitment?: string;
+  readonly maxSupportedTransactionVersion?: number;
+}
+
+interface JsonTxResultFixture {
+  readonly transaction: {
+    readonly signatures?: readonly string[];
+    readonly message: {
+      readonly accountKeys?: readonly { readonly pubkey: string }[];
+      readonly header?: {
+        readonly numRequiredSignatures: number;
+        readonly numReadonlySignedAccounts: number;
+        readonly numReadonlyUnsignedAccounts: number;
+      };
+      readonly instructions: readonly JsonInstructionFixture[];
+      readonly recentBlockhash?: string;
+      readonly addressTableLookups?: readonly unknown[];
+      readonly transactionConfig?: {
+        readonly computeUnitLimit: number;
+        readonly heapSize: number | null;
+        readonly loadedAccountsDataSizeLimit: number | null;
+        readonly priorityFee: number;
+      };
+    };
+  };
+  readonly meta: JsonTxMetaFixture;
+  readonly blockTime: number | null;
+  readonly slot?: number;
+  readonly version?: number;
+}
+
 function standardRpcTxResponse(args: {
   readonly instructions: readonly RawInstruction[];
   readonly preTokenBalances: readonly RawTokenBalanceEntry[];
   readonly postTokenBalances: readonly RawTokenBalanceEntry[] | undefined;
   readonly blockTime?: number | null;
   readonly err?: unknown;
+  readonly version?: 1;
 }): Response {
   const meta: JsonTxMetaFixture = {
     err: args.err ?? null,
@@ -1867,15 +2021,70 @@ function standardRpcTxResponse(args: {
     preTokenBalances: args.preTokenBalances,
   };
   if (args.postTokenBalances !== undefined) meta.postTokenBalances = args.postTokenBalances;
-  return Response.json({
-    jsonrpc: "2.0",
-    id: 1,
-    result: {
-      transaction: { message: { instructions: args.instructions.map(jsonIx) } },
-      meta,
-      blockTime: args.blockTime ?? 1_799_990,
-    },
-  });
+  const transaction: JsonTxResultFixture["transaction"] =
+    args.version === 1
+      ? {
+          signatures: [CLOSE_SIG],
+          message: {
+            accountKeys: [{ pubkey: WALLET }],
+            header: {
+              numRequiredSignatures: 1,
+              numReadonlySignedAccounts: 0,
+              numReadonlyUnsignedAccounts: 0,
+            },
+            instructions: args.instructions.map(jsonIx),
+            recentBlockhash: "11111111111111111111111111111111",
+            addressTableLookups: [],
+            transactionConfig: {
+              computeUnitLimit: 200_000,
+              heapSize: null,
+              loadedAccountsDataSizeLimit: null,
+              priorityFee: 1_000,
+            },
+          },
+        }
+      : { message: { instructions: args.instructions.map(jsonIx) } };
+  const baseResult: JsonTxResultFixture = {
+    transaction,
+    meta,
+    blockTime: args.blockTime ?? 1_799_990,
+  };
+  const result: JsonTxResultFixture =
+    args.version === undefined ? baseResult : { slot: 123, version: args.version, ...baseResult };
+  return Response.json({ jsonrpc: "2.0", id: 1, result });
+}
+
+function keylessTxResponse(signature: string, options: { readonly version?: 1 } = {}): Response {
+  if (signature === OPEN_SIG) {
+    const openArgs = {
+      instructions: [initializeIx(), addIx()],
+      preTokenBalances: [
+        balanceEntry(2, USDC, WALLET, "20000000"),
+        balanceEntry(3, USDC, "vault", "0"),
+      ],
+      postTokenBalances: [
+        balanceEntry(2, USDC, WALLET, "10000000"),
+        balanceEntry(3, USDC, "vault", "10000000"),
+      ],
+      blockTime: 1_799_900,
+    };
+    if (options.version === undefined) return standardRpcTxResponse(openArgs);
+    return standardRpcTxResponse({ ...openArgs, version: options.version });
+  }
+  const closeArgs = {
+    instructions: [removeIx(), addIx()],
+    preTokenBalances: [
+      balanceEntry(2, USDC, WALLET, "10000000"),
+      balanceEntry(3, USDC, "vault", "10000000"),
+    ],
+    postTokenBalances: [
+      balanceEntry(2, USDC, WALLET, "20000000"),
+      balanceEntry(3, USDC, "vault", "0"),
+    ],
+    blockTime: 1_799_990,
+  };
+  if (options.version === undefined) return standardRpcTxResponse(closeArgs);
+  return standardRpcTxResponse({ ...closeArgs, version: options.version });
 }
 
 function keylessSweepFetch(calls: string[]): FetchLike {
@@ -1900,32 +2109,7 @@ function keylessSweepFetch(calls: string[]): FetchLike {
     if (body.method === "getTransaction") {
       // SAFETY: postJsonRpc sends getTransaction params as [signature, opts].
       const signature = body.params?.[0] as string;
-      if (signature === OPEN_SIG) {
-        return standardRpcTxResponse({
-          instructions: [initializeIx(), addIx()],
-          preTokenBalances: [
-            balanceEntry(2, USDC, WALLET, "20000000"),
-            balanceEntry(3, USDC, "vault", "0"),
-          ],
-          postTokenBalances: [
-            balanceEntry(2, USDC, WALLET, "10000000"),
-            balanceEntry(3, USDC, "vault", "10000000"),
-          ],
-          blockTime: 1_799_900,
-        });
-      }
-      return standardRpcTxResponse({
-        instructions: [removeIx(), addIx()],
-        preTokenBalances: [
-          balanceEntry(2, USDC, WALLET, "10000000"),
-          balanceEntry(3, USDC, "vault", "10000000"),
-        ],
-        postTokenBalances: [
-          balanceEntry(2, USDC, WALLET, "20000000"),
-          balanceEntry(3, USDC, "vault", "0"),
-        ],
-        blockTime: 1_799_990,
-      });
+      return keylessTxResponse(signature);
     }
     // Any other body (Helius enhanced batch) — keyless fixtures never expect it.
     return new Response(null, { status: 500 });
@@ -1972,6 +2156,125 @@ describe("keyless HTTP chain over standard RPC fixtures", () => {
     expect(exit.metadata.tokenDeltas).toEqual([
       { mint: USDC, amountAtomic: "10000000", decimals: 6 },
     ]);
+  });
+
+  it("requests maxSupportedTransactionVersion 1 and sweeps v1 transactions cleanly", async () => {
+    const getTransactionOptions: GetTransactionOptions[] = [];
+    const fetchImpl: FetchLike = async (_input, init) => {
+      // SAFETY: postJsonRpc writes a JSON string body with method/params.
+      const body = JSON.parse(init?.body as string) as { method?: string; params?: unknown[] };
+      if (body.method === "getSignaturesForAddress") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: [
+            { signature: CLOSE_SIG, blockTime: 1_799_990 },
+            { signature: OPEN_SIG, blockTime: 1_799_900 },
+          ],
+        });
+      }
+      if (body.method === "getTransaction") {
+        // SAFETY: postJsonRpc sends getTransaction params as [signature, opts].
+        const signature = body.params?.[0] as string;
+        // SAFETY: the request writer emits the options object shape below.
+        const options = body.params?.[1] as GetTransactionOptions | undefined;
+        if (options !== undefined) getTransactionOptions.push(options);
+        return keylessTxResponse(signature, { version: 1 });
+      }
+      return new Response(null, { status: 500 });
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://api.mainnet-beta.solana.com"],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      resolvePool: () => Promise.resolve(poolInfo),
+    });
+    const db = new FakeDb();
+    const result = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(result.status).toBe("complete");
+    expect(result.inserted).toBe(1);
+    expect(result.watermarkAdvanced).toBe(true);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBe(CLOSE_SIG);
+    expect(MAX_SUPPORTED_TRANSACTION_VERSION).toBe(1);
+    expect(getTransactionOptions).toHaveLength(2);
+    for (const options of getTransactionOptions) {
+      expect(options).toEqual({
+        encoding: "jsonParsed",
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION,
+      });
+    }
+  });
+
+  it("-32015 fails fast without parking or retry storms and keeps the watermark", async () => {
+    const getTransactionAttempts: string[] = [];
+    const sleeps: number[] = [];
+    let failWithUnsupportedVersion = true;
+    const fetchImpl: FetchLike = async (_input, init) => {
+      // SAFETY: postJsonRpc writes a JSON string body with method/params.
+      const body = JSON.parse(init?.body as string) as { method?: string; params?: unknown[] };
+      if (body.method === "getSignaturesForAddress") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: [
+            { signature: CLOSE_SIG, blockTime: 1_799_990 },
+            { signature: OPEN_SIG, blockTime: 1_799_900 },
+          ],
+        });
+      }
+      if (body.method === "getTransaction") {
+        const signature = String(body.params?.[0]);
+        getTransactionAttempts.push(signature);
+        if (failWithUnsupportedVersion) {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: 1,
+            error: {
+              code: -32015,
+              message: "Transaction version (1) is not supported by the requesting client",
+            },
+          });
+        }
+        return keylessTxResponse(signature, { version: 1 });
+      }
+      return new Response(null, { status: 500 });
+    };
+    const chain = createHttpTxHistoryChain({
+      rpcUrls: ["https://leg-a.example", "https://leg-b.example"],
+      rpcMinIntervalMs: 0,
+      enhancedHost: null,
+      heliusApiKey: "",
+      fetchImpl,
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+      resolvePool: () => Promise.resolve(poolInfo),
+    });
+    const db = new FakeDb();
+    const failed = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(failed.status).toBe("partial");
+    expect(failed.watermarkAdvanced).toBe(false);
+    expect(db.metadata.get(TX_HISTORY_LAST_SIGNATURE_KEY)).toBeUndefined();
+    // Two signatures × two endpoints, each leg attempted ONCE per logical
+    // call. The old transient classification retried 4 rounds × 2 legs per
+    // signature (16 requests) and parked both endpoints with backoff sleeps.
+    expect(getTransactionAttempts).toHaveLength(4);
+    expect(sleeps).toEqual([]);
+
+    // Neither endpoint was parked: once nodes serve v1 the next sweep is
+    // served immediately without waiting out any cooldown.
+    failWithUnsupportedVersion = false;
+    getTransactionAttempts.length = 0;
+    const recovered = await runTxHistorySweep(sweepDeps(db, chain));
+    expect(recovered.status).toBe("complete");
+    expect(recovered.watermarkAdvanced).toBe(true);
+    expect(recovered.inserted).toBe(1);
+    expect(getTransactionAttempts).toHaveLength(2);
+    expect(sleeps).toEqual([]);
   });
 
   it("runs a full keyless sweep over a dedicated publicnode-style pool with pacing", async () => {

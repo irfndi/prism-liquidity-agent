@@ -34,6 +34,7 @@ import {
   underlyingErrorMessage,
 } from "../../errors.js";
 import { SOL_MINT } from "../../constants.js";
+import { MAX_SUPPORTED_TRANSACTION_VERSION } from "../../solana-tx-version.js";
 import type { PreparedSwap, SwapSimulation, SwapStatus } from "../../services.js";
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";
 import { unresolvedOnConfirmFailure } from "../../tx-landing-ports.js";
@@ -1042,7 +1043,7 @@ export function createSwaps(
     return rpcCall((conn) =>
       conn.getTransaction(signature, {
         commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
+        maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION,
       }),
     );
   }

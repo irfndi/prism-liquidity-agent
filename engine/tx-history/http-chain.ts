@@ -1,5 +1,6 @@
 import { fetchEnhancedTransactions, type FetchLike } from "../helius-transactions.js";
 import { createLogger } from "../logger.js";
+import { MAX_SUPPORTED_TRANSACTION_VERSION } from "../solana-tx-version.js";
 import {
   createRpcEndpointPool,
   decodeSignaturesEnvelope,
@@ -84,7 +85,11 @@ async function fetchRawViaRpc(
       "getTransaction",
       [
         signature,
-        { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 },
+        {
+          encoding: "jsonParsed",
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION,
+        },
       ],
       input.sleep,
       nullEndpointIndexes,
