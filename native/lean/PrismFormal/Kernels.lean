@@ -247,6 +247,17 @@ def cap_entry_size_pct_c (size_c equity_c pct_bps : Nat) : Nat :=
   | _, 0 => size_c
   | _, _ => min size_c ((equity_c * pct_bps) / 10000)
 
+/-- Active-band depth share cap on an entry size (`activeBandDepthCapUsd` /
+`computeEntrySizeUsd` / `computeSlotAwareEntrySizeUsd`): disabled when
+`cap_bps = 0` (knob off) or `depth_cents = 0` (depth unmeasured), otherwise
+the ticket is capped to `floor(depth_cents × cap_bps / 10000)` cents. Always
+non-raising and never exceeds the enabled depth share. -/
+def active_depth_cap_cents (raw_cents depth_cents cap_bps : Nat) : Nat :=
+  match cap_bps, depth_cents with
+  | 0, _ => raw_cents
+  | _, 0 => raw_cents
+  | _, _ => min raw_cents ((depth_cents * cap_bps) / 10000)
+
 /-- AX-X exit-impact guard (`exceedsExitImpactPct`): on cent-quantized
 spot/quoted values, blocks when the impact `1 - quoted/spot` is strictly
 above `max_bps / 10000`. Cross-multiplied (`max_bps * spot_c <

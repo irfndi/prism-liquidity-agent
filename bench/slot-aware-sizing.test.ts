@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { DbService } from "../engine/services.js";
 import { computeSlotAwareEntrySizeUsd } from "../engine/entry-sizing.js";
+import { activeBandDepthUsd, valuedRangeDepthUsd, valueBinsUsd } from "../engine/fee-capture.js";
 import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "../engine/config-conflicts.js";
 import { effectiveMinRebalanceNetBenefitUsd } from "../engine/fee-capture.js";
 import {
@@ -185,6 +186,134 @@ describe("computeSlotAwareEntrySizeUsd", () => {
   });
 });
 
+describe("computeSlotAwareEntrySizeUsd — active-band depth share cap", () => {
+  const base = {
+    walletBalanceUsd: 10_000,
+    gasReserveUsd: 0,
+    remainingSlots: 3,
+    minTicketUsd: 10,
+    maxEntryUsd: 5_000,
+    maxPoolAllocationUsd: 5_000,
+    poolTvlUsd: 100_000,
+  };
+
+  it("caps the slot-aware ticket at activeBandDepthUsd × fraction", () => {
+    // Default TVL cap = $500; measured $1,000 depth × 15% = $150 binds.
+    expect(computeSlotAwareEntrySizeUsd(base)).toBe(500);
+    expect(
+      computeSlotAwareEntrySizeUsd({
+        ...base,
+        activeBandDepthUsd: 1_000,
+        entrySizeActiveBinDepthFraction: 0.15,
+      }),
+    ).toBe(150);
+    expect(computeSlotAwareEntrySizeUsd({ ...base, activeBandDepthUsd: 1_000 })).toBe(150);
+    // Fraction 0 / unmeasured depth preserve the legacy sizing exactly.
+    expect(
+      computeSlotAwareEntrySizeUsd({
+        ...base,
+        activeBandDepthUsd: 1_000,
+        entrySizeActiveBinDepthFraction: 0,
+      }),
+    ).toBe(500);
+    expect(computeSlotAwareEntrySizeUsd({ ...base, activeBandDepthUsd: 0 })).toBe(500);
+    expect(computeSlotAwareEntrySizeUsd({ ...base, activeBandDepthUsd: null })).toBe(500);
+  });
+
+  it("returns 0 when the depth cap cannot fund the minimum ticket (never raises)", () => {
+    // $50 depth * 15% = $7.50 < $10 min ticket -> skip (0), not $10.
+    expect(
+      computeSlotAwareEntrySizeUsd({
+        ...base,
+        activeBandDepthUsd: 50,
+        entrySizeActiveBinDepthFraction: 0.15,
+      }),
+    ).toBe(0);
+    // $100 depth * 15% = $15 >= $10 -> $15 ticket.
+    expect(
+      computeSlotAwareEntrySizeUsd({
+        ...base,
+        activeBandDepthUsd: 100,
+        entrySizeActiveBinDepthFraction: 0.15,
+      }),
+    ).toBeCloseTo(15, 12);
+  });
+
+  it("property: never exceeds the enabled depth share and absent depth stays unchanged", async () => {
+    await fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 5_000 }),
+        fc.integer({ min: 0, max: 10 }),
+        fc.integer({ min: 1, max: 200 }),
+        fc.integer({ min: 1, max: 5_000 }),
+        fc.integer({ min: 0, max: 5_000 }),
+        fc.integer({ min: 0, max: 10_000 }),
+        fc.integer({ min: 0, max: 10_000 }),
+        (wallet, remainingSlots, minTicket, maxEntry, allocation, depth, capBps) => {
+          const fraction = capBps / 10_000;
+          const baseInput = {
+            walletBalanceUsd: wallet,
+            gasReserveUsd: 0,
+            remainingSlots,
+            minTicketUsd: minTicket,
+            maxEntryUsd: maxEntry,
+            maxPoolAllocationUsd: allocation,
+            tvlCapUsd: 500,
+          };
+          const uncapped = computeSlotAwareEntrySizeUsd(baseInput);
+          const capped = computeSlotAwareEntrySizeUsd({
+            ...baseInput,
+            activeBandDepthUsd: depth,
+            entrySizeActiveBinDepthFraction: fraction,
+          });
+          expect(capped).toBeGreaterThanOrEqual(0);
+          expect(capped).toBeLessThanOrEqual(uncapped + 1e-9);
+          if (depth > 0 && fraction > 0) {
+            expect(capped).toBeLessThanOrEqual(depth * fraction + 1e-9);
+          }
+          expect(
+            computeSlotAwareEntrySizeUsd({
+              ...baseInput,
+              activeBandDepthUsd: depth,
+              entrySizeActiveBinDepthFraction: 0,
+            }),
+          ).toBe(uncapped);
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+
+  it("fee-capture depth helpers sum valued bin reserves in the active/range band", () => {
+    const valuedBins = valueBinsUsd({
+      bins: [
+        { binId: 99, reserveX: 1_000_000n, reserveY: 0n },
+        { binId: 100, reserveX: 1_000_000n, reserveY: 0n },
+        { binId: 101, reserveX: 2_000_000n, reserveY: 0n },
+        { binId: 102, reserveX: 4_000_000n, reserveY: 0n },
+      ],
+      tokenXPriceUsd: 1,
+      tokenYPriceUsd: 1,
+      tokenXDecimals: 6,
+      tokenYDecimals: 6,
+    })!;
+    // $1 + $2 + $4 in bins 100..102.
+    expect(valuedRangeDepthUsd(valuedBins, 100, 102)).toBeCloseTo(7, 12);
+    // Active band ±1 around 100 = bins 99..101 -> $1 + $1 + $2 = $4.
+    expect(activeBandDepthUsd({ valuedBins, activeBinId: 100, halfWidthBins: 1 })).toBeCloseTo(
+      4,
+      12,
+    );
+    // Missing band / invalid range = unmeasured (null), never 0.
+    expect(valuedRangeDepthUsd(valuedBins, 200, 300)).toBeNull();
+    expect(valuedRangeDepthUsd(valuedBins, 102, 100)).toBeNull();
+    expect(activeBandDepthUsd({ valuedBins, activeBinId: 500, halfWidthBins: 2 })).toBeNull();
+    expect(
+      activeBandDepthUsd({ valuedBins, activeBinId: Number.NaN, halfWidthBins: 2 }),
+    ).toBeNull();
+  });
+});
+
 describe("property: slot-aware sizing invariants", () => {
   it("never exceeds caps, never returns a positive sub-minimum ticket, and divides spendable evenly", async () => {
     await fc.assert(
@@ -301,6 +430,152 @@ describe("effectiveMinRebalanceNetBenefitUsd", () => {
       effectiveMinRebalanceNetBenefitUsd({ configuredUsd: 10, pct: 0.05, ticketUsd: 1_000 }),
     ).toBe(10);
   });
+});
+
+describe("active-band depth cap E2E through the program loop", () => {
+  const POOL = "ActiveDepthPool1111111111111111111111111111111";
+
+  beforeEach(() => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({}, { status: 404 }),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("caps the finalized paper ENTER at measured active-band depth × fraction", async () => {
+    // 51 bins × $10/bin (0.1 token × $100, 9 decimals) = $510 active-band depth;
+    // 15% = $76.50, below the $1,000 TVL cap the ticket would otherwise take.
+    const depthBins = {
+      lowerBinId: 4975,
+      upperBinId: 5025,
+      bins: Array.from({ length: 51 }, (_, i) => ({
+        binId: 4975 + i,
+        price: 100,
+        reserveX: 100_000_000n,
+        reserveY: 0n,
+        liquiditySupply: 1_000_000_000n,
+      })),
+      activeBinId: 5000,
+      binStep: 10,
+      reservesKnown: true,
+    };
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        {
+          [POOL]: makePool({
+            address: POOL,
+            tvlUsd: 100_000,
+            fees24hUsd: 300,
+            volume24hUsd: 30_000,
+            tokenXPriceUsd: 100,
+            tokenYPriceUsd: 1,
+          }),
+        },
+        { getBinArray: () => Effect.succeed(depthBins) },
+      ),
+      datapi: {
+        getPoolData: (address: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address,
+              tvlUsd: 200_000,
+              volume24hUsd: 40_000,
+              fees24hUsd: 400,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: true,
+        paperPortfolioUsd: 10_000,
+        maxOpenPositions: 3,
+        maxPositionsPerPool: 1,
+        maxPerPoolAllocationPct: 0.4,
+        maxEntrySizeUsd: 5_000,
+        entrySizeFloorUsd: 10,
+        entrySizingMode: "slot-aware",
+        entrySizeActiveBinDepthFraction: 0.15,
+        minPoolTvlUsd: 10_000,
+        runnerSwapCostPct: 0,
+        harvestTxCostUsdEst: 0,
+        feeCaptureHarvestCostUsd: 0,
+        feeCaptureConversionCostPct: 0,
+        paperPriorityFeeUsd: 0,
+        paperRentLockLamports: 0,
+        paperExitShortfallBps: 0,
+      },
+    });
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program);
+      const db = yield* DbService;
+      return yield* db.getAllPositions();
+    });
+    const positions = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<ReadonlyArray<{ poolAddress: string; depositedUsd: number }>, Error, never>
+      >(Effect.provide(test, layer)),
+    );
+    expect(positions).toHaveLength(1);
+    expect(positions[0]!.depositedUsd).toBeCloseTo(76.5, 2);
+
+    // Fraction 0 disables the cap: the same pool sizes at the $1,000 TVL cap.
+    const uncappedLayer = makeTestLayer({
+      adapter: makeAdapter(
+        {
+          [POOL]: makePool({
+            address: POOL,
+            tvlUsd: 100_000,
+            fees24hUsd: 300,
+            volume24hUsd: 30_000,
+            tokenXPriceUsd: 100,
+            tokenYPriceUsd: 1,
+          }),
+        },
+        { getBinArray: () => Effect.succeed(depthBins) },
+      ),
+      datapi: {
+        getPoolData: (address: string) =>
+          Effect.succeed(
+            makeDatapiStats({
+              address,
+              tvlUsd: 200_000,
+              volume24hUsd: 40_000,
+              fees24hUsd: 400,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: true,
+        paperPortfolioUsd: 10_000,
+        maxOpenPositions: 3,
+        maxPositionsPerPool: 1,
+        maxPerPoolAllocationPct: 0.4,
+        maxEntrySizeUsd: 5_000,
+        entrySizeFloorUsd: 10,
+        entrySizingMode: "slot-aware",
+        entrySizeActiveBinDepthFraction: 0,
+        minPoolTvlUsd: 10_000,
+        runnerSwapCostPct: 0,
+        harvestTxCostUsdEst: 0,
+        feeCaptureHarvestCostUsd: 0,
+        feeCaptureConversionCostPct: 0,
+        paperPriorityFeeUsd: 0,
+        paperRentLockLamports: 0,
+        paperExitShortfallBps: 0,
+      },
+    });
+    const uncapped = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<ReadonlyArray<{ poolAddress: string; depositedUsd: number }>, Error, never>
+      >(Effect.provide(test, uncappedLayer)),
+    );
+    expect(uncapped).toHaveLength(1);
+    expect(uncapped[0]!.depositedUsd).toBeCloseTo(1_000, 2);
+  }, 20_000);
 });
 
 describe("slot-aware sizing E2E through the program loop", () => {

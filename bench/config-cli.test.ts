@@ -476,6 +476,50 @@ describe("doctor checks", () => {
     ).toBeNull();
   });
 
+  it("entry-cap show warning flags an impossible MIN_RANGE_HALF_WIDTH_PCT with the implied binStep", () => {
+    const warning = entryCapShowWarning({
+      rawEnv: {
+        MIN_ENTRY_SIZE_USD: "0",
+        MIN_RANGE_HALF_WIDTH_PCT: "25",
+      },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    });
+    expect(warning).toContain("MIN_RANGE_HALF_WIDTH_PCT 25%");
+    expect(warning).toContain("binStep >= 66");
+    expect(warning).toContain("needs user approval");
+    // The default 5% floor (binStep 15) is satisfiable on standard pools.
+    expect(
+      entryCapShowWarning({
+        rawEnv: { MIN_ENTRY_SIZE_USD: "0", MIN_RANGE_HALF_WIDTH_PCT: "5" },
+        dotEnv: new Map<string, string>(),
+        toml: new Map<string, string>(),
+        db: new Map<string, string>(),
+      }),
+    ).toBeNull();
+    // Runtime clamps MIN_RANGE_HALF_WIDTH_PCT to [0, 50]: 60 behaves as 50
+    // (binStep >= 120), matching startup/doctor instead of reporting 60/140.
+    const clamped = entryCapShowWarning({
+      rawEnv: { MIN_ENTRY_SIZE_USD: "0", MIN_RANGE_HALF_WIDTH_PCT: "60" },
+      dotEnv: new Map<string, string>(),
+      toml: new Map<string, string>(),
+      db: new Map<string, string>(),
+    });
+    expect(clamped).toContain("MIN_RANGE_HALF_WIDTH_PCT 50%");
+    expect(clamped).toContain("binStep >= 120");
+    expect(clamped).not.toContain("binStep >= 140");
+    // Negative clamps to 0 (floor disabled) — no conflict.
+    expect(
+      entryCapShowWarning({
+        rawEnv: { MIN_ENTRY_SIZE_USD: "0", MIN_RANGE_HALF_WIDTH_PCT: "-3" },
+        dotEnv: new Map<string, string>(),
+        toml: new Map<string, string>(),
+        db: new Map<string, string>(),
+      }),
+    ).toBeNull();
+  });
+
   it("config-warnings check surfaces collector entries", () => {
     expect(checkConfigWarnings([]).status).toBe("pass");
     const warn = checkConfigWarnings([

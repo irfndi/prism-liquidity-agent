@@ -17,7 +17,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { diagnoseEntryCapConflicts } from "../engine/config-conflicts.js";
+import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import { effectiveEntryMinTicketUsd } from "../engine/entry-sizing.js";
 
 const FLOORS = [undefined, 0, 10, 12.5, -1, Number.NaN] as const;
@@ -167,6 +167,84 @@ describe("config-conflicts — AX-CAP effective bounds supersede the static term
     const conflicts = diagnoseEntryCapConflicts(SMALL_BOOK);
     expect(conflicts.find((entry) => entry.code === "min-ticket-unreachable")?.message).toContain(
       "ENTRY_SIZE_FLOOR_USD $10.00",
+    );
+  });
+});
+
+describe("config-conflicts — impossible MIN_RANGE_HALF_WIDTH_PCT under the 70-bin cap", () => {
+  const BASE = {
+    maxEntrySizeUsd: 10_000,
+    maxPerPoolAllocationPct: 0.4,
+  } as const;
+
+  it("flags the live 25% floor and names the exact implied minimum binStep (66)", () => {
+    const conflicts = diagnoseEntryCapConflicts({ ...BASE, minRangeHalfWidthPct: 25 });
+    const conflict = conflicts.find((entry) => entry.code === "min-range-half-width-unreachable");
+    expect(conflict).toBeDefined();
+    expect(conflict!.message).toContain("MIN_RANGE_HALF_WIDTH_PCT 25%");
+    expect(conflict!.message).toContain("70-bin single-position cap");
+    expect(conflict!.message).toContain("half-width 34 bins");
+    expect(conflict!.message).toContain("binStep >= 66");
+    expect(conflict!.message).toContain("[range-width]");
+    expect(conflict!.message).toContain("needs operator approval");
+    const recs = conflict!.recommendations.join(" ");
+    expect(recs).toContain("lower MIN_RANGE_HALF_WIDTH_PCT from 25% to at most 7.0%");
+    expect(recs).toContain("raise MARKET_SCAN_MIN_BIN_STEP to at least 66");
+    expect(recs).toContain("set MIN_RANGE_HALF_WIDTH_PCT=0");
+    expect(formatEntryCapConflict(conflict!)).toContain("needs user approval");
+  });
+
+  it("stays silent at the default 5% floor and when the floor is disabled", () => {
+    for (const minRangeHalfWidthPct of [undefined, 0, 5, 7]) {
+      const conflicts = diagnoseEntryCapConflicts({ ...BASE, minRangeHalfWidthPct });
+      expect(
+        conflicts.find((entry) => entry.code === "min-range-half-width-unreachable"),
+      ).toBeUndefined();
+    }
+  });
+
+  it("flags any floor whose implied binStep exceeds 20 (e.g. 10% -> 29, 8% -> 23)", () => {
+    for (const [minRangeHalfWidthPct, minBinStep] of [
+      [10, 29],
+      [8, 23],
+    ] as const) {
+      const conflict = diagnoseEntryCapConflicts({
+        ...BASE,
+        minRangeHalfWidthPct,
+      }).find((entry) => entry.code === "min-range-half-width-unreachable");
+      expect(conflict, `${minRangeHalfWidthPct}%`).toBeDefined();
+      expect(conflict!.message).toContain(`binStep >= ${minBinStep}`);
+    }
+  });
+
+  it("fires even when ticket bounds are unavailable (range-width is ticket-independent)", () => {
+    const conflict = diagnoseEntryCapConflicts({
+      maxEntrySizeUsd: 0,
+      maxPerPoolAllocationPct: 0.4,
+      minRangeHalfWidthPct: 25,
+    }).find((entry) => entry.code === "min-range-half-width-unreachable");
+    expect(conflict).toBeDefined();
+    expect(conflict!.message).toContain("binStep >= 66");
+  });
+
+  it("omits the unsupported MARKET_SCAN_MIN_BIN_STEP recommendation when the implied binStep exceeds 100", () => {
+    const conflict = diagnoseEntryCapConflicts({
+      ...BASE,
+      minRangeHalfWidthPct: 50,
+    }).find((entry) => entry.code === "min-range-half-width-unreachable");
+    expect(conflict).toBeDefined();
+    expect(conflict!.message).toContain("binStep >= 120");
+    const recs = conflict!.recommendations.join(" ");
+    expect(recs).not.toContain("MARKET_SCAN_MIN_BIN_STEP");
+    expect(recs).toContain("lower MIN_RANGE_HALF_WIDTH_PCT from 50% to at most 7.0%");
+    expect(recs).toContain("set MIN_RANGE_HALF_WIDTH_PCT=0");
+    // Supported implied binSteps (25% -> 66) keep the scan-universe option.
+    const supported = diagnoseEntryCapConflicts({
+      ...BASE,
+      minRangeHalfWidthPct: 25,
+    }).find((entry) => entry.code === "min-range-half-width-unreachable");
+    expect(supported!.recommendations.join(" ")).toContain(
+      "raise MARKET_SCAN_MIN_BIN_STEP to at least 66",
     );
   });
 });

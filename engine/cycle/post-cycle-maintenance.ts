@@ -1180,6 +1180,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         launchPositionMaxSizeUsd: rt.config.launchPositionMaxSizeUsd,
         mintAuthorityRunnerEnabled: rt.config.marketScanAllowMintAuthorityRunner,
         mintAuthorityRunnerMaxSizeUsd: rt.config.marketScanMintAuthorityRunnerMaxSizeUsd,
+        minRangeHalfWidthPct: rt.config.minRangeHalfWidthPct,
       });
       const entryCapWarningKey = entryCapConflicts.map((conflict) => conflict.code).join(",");
       if (entryCapConflicts.length > 0 && entryCapWarningKey !== rt.lastEntryCapWarningKey) {

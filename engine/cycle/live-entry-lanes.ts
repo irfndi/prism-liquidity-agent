@@ -5,7 +5,12 @@
 
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
-import { computeEntrySizeUsd, computeSlotAwareEntrySizeUsd } from "../entry-sizing.js";
+import {
+  activeBandDepthCapUsd,
+  computeEntrySizeUsd,
+  computeSlotAwareEntrySizeUsd,
+  resolveEntrySizeActiveBinDepthFraction,
+} from "../entry-sizing.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -23,6 +28,9 @@ import {
   resolveRotationRunnerSizeUsd,
   shouldRotate,
 } from "../market-runner.js";
+import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
+import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
+import { belowEnterMinTicket } from "./entry-min-ticket.js";
 import { resolveRunnerSlotClaim, runnerSlotClaimFor } from "./runner-slot-claim.js";
 import {
   applyNormalEntryRangeFields,
@@ -41,12 +49,11 @@ import {
 } from "../token-risk-service.js";
 import { planTpRearm } from "../tp-rearm.js";
 import { AgentDecision, hasMeasuredFees } from "../types.js";
-import { DAY_MS, logger, numberOrDefault } from "./cycle-support.js";
+import { logger, numberOrDefault } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import {
   applyEntryPercentageCeiling,
-  computePositionNetDailyPct,
   incumbentNetAprByPositionId,
   resolveLegRiskReason,
   resolveNormalEnterTpLadder,
@@ -97,11 +104,55 @@ function capitalTicketCeilingUsd(rt: LiveProgramRuntime, equityUsd: number): num
   return rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY;
 }
 
+interface ActiveDepthCappedSize {
+  readonly sizeUsd: number;
+  readonly tag: string;
+}
+
+/** Apply the measured active-band depth share cap to a launch/runner ticket. */
+function capLaunchSizeToActiveDepth(args: {
+  readonly rawSizeUsd: number;
+  readonly activeBandDepthUsd: number | null;
+  readonly entrySizeActiveBinDepthFraction: number;
+}): ActiveDepthCappedSize {
+  const capUsd = activeBandDepthCapUsd(
+    args.activeBandDepthUsd,
+    args.entrySizeActiveBinDepthFraction,
+  );
+  if (capUsd === null || !(capUsd < args.rawSizeUsd)) {
+    return { sizeUsd: args.rawSizeUsd, tag: "" };
+  }
+  return { sizeUsd: capUsd, tag: " [active-depth]" };
+}
+
+/** Runner rotation requires a positive, depth-capped challenger clearing the min ticket. */
+function runnerRotationSizeAllowed(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  runnerSizeUsd: number,
+): boolean {
+  if (!(runnerSizeUsd > 0)) return false;
+  if (!belowEnterMinTicket(rt, frame, runnerSizeUsd)) return true;
+  logger.info(
+    "[rotation] runner rotation withheld — depth-capped challenger below effective min ticket",
+    { pool: frame.poolAddress, challengerSizeUsd: runnerSizeUsd },
+  );
+  return false;
+}
+
 export function runEnterSlotPhase(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
+    const entrySizeActiveBinDepthFraction = resolveEntrySizeActiveBinDepthFraction(
+      rt.config.entrySizeActiveBinDepthFraction,
+    );
+    // Measured once per pool-cycle (null when bins/prices/decimals unknown).
+    const activeBandDepthUsd =
+      entrySizeActiveBinDepthFraction > 0
+        ? yield* resolveActiveBandDepthUsd(rt, frame, frame.rangeHalfWidth)
+        : null;
     // oxlint-disable-next-line complexity -- extracted live ENTER dispatch keeps the ordered lane chain.
     if (frame.enterCandidate.qualified) {
       // ── Launch ENTER (Launch Mode v2) ─────────────────────────────
@@ -126,7 +177,7 @@ export function runEnterSlotPhase(
             const runnerPoolExposureUsd = Array.from(rt.trackedPositions.values())
               .filter((p) => p.poolAddress === frame.poolAddress)
               .reduce((sum, p) => sum + p.currentValueUsd, 0);
-            const runnerSizeUsd = resolveRotationRunnerSizeUsd({
+            const rawRunnerSizeUsd = resolveRotationRunnerSizeUsd({
               walletBalanceUsd: frame.walletBalanceUsd,
               poolTvlUsd: frame.pool.tvlUsd,
               maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
@@ -136,7 +187,15 @@ export function runEnterSlotPhase(
               walletFraction: rt.config.entrySizeWalletFraction,
               tvlFraction: rt.config.entrySizeTvlFraction,
             });
-            if (!(runnerSizeUsd > 0)) return;
+            const runnerDepthCapUsd = activeBandDepthCapUsd(
+              activeBandDepthUsd,
+              entrySizeActiveBinDepthFraction,
+            );
+            const runnerSizeUsd =
+              runnerDepthCapUsd === null
+                ? rawRunnerSizeUsd
+                : Math.min(rawRunnerSizeUsd, runnerDepthCapUsd);
+            if (!runnerRotationSizeAllowed(rt, frame, runnerSizeUsd)) return;
             const harvestCostUsd = rotationCosts.harvestCostUsd;
             const conversionCostPct = rotationCosts.conversionCostPct;
             const shareFor = (sizeUsd: number, tvlUsd: number): number =>
@@ -427,6 +486,13 @@ export function runEnterSlotPhase(
             walletFraction: rt.config.entrySizeWalletFraction,
             tvlFraction: rt.config.entrySizeTvlFraction,
           });
+          const launchDepth = capLaunchSizeToActiveDepth({
+            rawSizeUsd: rawLaunchSizeUsd,
+            activeBandDepthUsd,
+            entrySizeActiveBinDepthFraction,
+          });
+          const depthCappedLaunchSizeUsd = launchDepth.sizeUsd;
+          const activeDepthTag = launchDepth.tag;
           // [mint-authority-cap] AX-R: a runner entry exempted past the
           // renounce gate (live mint authority on a non-trusted leg) is
           // size-capped; a zero cap rejects rather than clamping to a
@@ -479,7 +545,7 @@ export function runEnterSlotPhase(
             });
           }
 
-          const mintCapResult = yield* checkMintAuthorityCap(rawLaunchSizeUsd);
+          const mintCapResult = yield* checkMintAuthorityCap(depthCappedLaunchSizeUsd);
           if (mintCapResult === null) return true;
           const launchSizeUsd = mintCapResult.sizeUsd;
           if (launchSizeUsd <= 0) {
@@ -547,63 +613,6 @@ export function runEnterSlotPhase(
               // via `statsSource === "datapi"`); fails open does not
               // block when the fees are unmeasured or the runner lane is
               // off, so legacy/non-runner entries are unaffected.
-              function checkLaunchEntryNetGate(
-                launchSizeUsd: number,
-              ): Effect.Effect<boolean, never> {
-                return Effect.gen(function* () {
-                  if (!(
-                    rt.config.marketScanRunnerEnabled === true &&
-                    hasMeasuredFees(frame.metrics) &&
-                    launchSizeUsd > 0
-                  )) {
-                    return false;
-                  }
-                  const entryStableDailyFees =
-                    resolveEnterDailyFeesUsd(
-                      frame.datapiStats,
-                      frame.pool.tvlUsd,
-                      frame.pool.statsSource,
-                      frame.pool.fees24hUsd,
-                    ) ?? frame.pool.fees24hUsd;
-                  const entryTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
-                    frame.recentBins,
-                    frame.rangeHalfWidth,
-                  );
-                  const entryNetPct = computePositionNetDailyPct(
-                    entryStableDailyFees,
-                    frame.pool.tvlUsd,
-                    launchSizeUsd,
-                    frame.rangeHalfWidth,
-                    frame.pool.binStep,
-                    frame.volatilityStddev,
-                    rt.config.runnerSwapCostPct,
-                    rt.config.feeCaptureHarvestCostUsd,
-                    rt.config.feeCaptureConversionCostPct,
-                    rt.config.scanIntervalMs,
-                    entryTimeInRangePct,
-                  );
-                  if (entryNetPct >= (rt.config.runnerNetFloorPct ?? 1)) return false;
-                  yield* rt.audit
-                    .recordDecision({
-                      timestamp: Date.now(),
-                      cycleId: frame.cycleId,
-                      poolAddress: frame.poolAddress,
-                      action: "ENTER",
-                      confidence: 0,
-                      reasoning: `[entry-net-gate] runner net ${entryNetPct.toFixed(2)}%/day < floor ${rt.config.runnerNetFloorPct ?? 1}%/day after churn/IL/swap/conversion cost — entering would not be economical`,
-                      metrics: frame.metrics,
-                      riskResult: {
-                        approved: false,
-                        reason: `[entry-net-gate] net ${entryNetPct.toFixed(2)}%/day < ${rt.config.runnerNetFloorPct ?? 1}%/day`,
-                      },
-                      executed: false,
-                      paperTrading: rt.config.paperTrading,
-                    })
-                    .pipe(Effect.catch(() => Effect.void));
-                  return true;
-                });
-              }
-
               // Evaluate the net-yield floor against the FINAL launch size:
               // allocation headroom plus the global MAX_ENTRY_SIZE_PCT cap
               // applied in the shared execution tail. Fixed harvest costs
@@ -625,7 +634,9 @@ export function runEnterSlotPhase(
                 ),
                 capitalTicketCeilingUsd(rt, frame.portfolioValueUsd),
               );
-              if (yield* checkLaunchEntryNetGate(finalLaunchSizeUsd)) return true;
+              if ((yield* evaluateLaunchEntryNetGate(rt, frame, finalLaunchSizeUsd)).blocked) {
+                return true;
+              }
 
               // [token-risk] launch ENTER gate — the same advisory overlay
               // as the normal lane: blocks when either leg carries a hard
@@ -668,7 +679,7 @@ export function runEnterSlotPhase(
                 // vote), but provenance-aware: launch pools are datapi in
                 // practice, yet a modeled ratio must never vote here.
                 confidence: entryConfidenceForMetrics(frame.metrics, { confBoost: 0 }),
-                reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${finalLaunchSizeUsd.toFixed(0)}${mintCapResult.tag}${solBidReasonTag}`,
+                reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${finalLaunchSizeUsd.toFixed(0)}${mintCapResult.tag}${activeDepthTag}${solBidReasonTag}`,
                 positionSizeUsd: finalLaunchSizeUsd,
                 positionMode: "launch",
                 // Lane-local deposit shape (LAUNCH_ENTRY_STRATEGY_TYPE,
@@ -786,6 +797,8 @@ export function runEnterSlotPhase(
               floorUsd: rt.entryFloorUsd(),
               walletFraction: rt.config.entrySizeWalletFraction,
               tvlFraction: rt.config.entrySizeTvlFraction,
+              activeBandDepthUsd,
+              entrySizeActiveBinDepthFraction,
             });
           }
           const currentPoolExposureUsd = frame.openPositions
@@ -817,6 +830,8 @@ export function runEnterSlotPhase(
             ),
             poolTvlUsd: frame.pool.tvlUsd,
             tvlFraction: rt.config.entrySizeTvlFraction,
+            activeBandDepthUsd,
+            entrySizeActiveBinDepthFraction,
           });
         }
 
@@ -927,6 +942,7 @@ export function runEnterSlotPhase(
           );
           const candidateSizeUsd = Math.min(proposedSizeUsd, perPoolHeadroomUsd);
           if (!(candidateSizeUsd > 0)) return null;
+          if (belowEnterMinTicket(rt, frame, candidateSizeUsd)) return null;
           const rotationCosts = resolveRotationCosts(
             rt.config.feeCaptureHarvestCostUsd,
             rt.config.feeCaptureConversionCostPct,
@@ -995,6 +1011,13 @@ export function runEnterSlotPhase(
             frame.pool.statsSource !== "datapi" ||
             !(frame.poolFeeAprPct > 0)
           ) {
+            return Effect.void;
+          }
+          if (belowEnterMinTicket(rt, frame, proposedSizeUsd)) {
+            logger.info(
+              "[rotation] normal rotation withheld — depth-capped challenger below effective min ticket",
+              { pool: frame.poolAddress, challengerSizeUsd: proposedSizeUsd },
+            );
             return Effect.void;
           }
           return Effect.gen(function* () {
@@ -1388,79 +1411,6 @@ export function runEnterSlotPhase(
             // pools keep their existing gates.
             // A measured zero is rejectable (zero income never covers
             // costs); only unmeasurable fees fail open.
-            function checkExpectedProfit(positionSizeUsd: number): Effect.Effect<boolean, never> {
-              return Effect.gen(function* () {
-                if (!(positionSizeUsd > 0)) return false;
-                const dailyFeesUsd = resolveEnterDailyFeesUsd(
-                  frame.datapiStats,
-                  frame.pool.tvlUsd,
-                  frame.pool.statsSource,
-                  frame.pool.fees24hUsd,
-                );
-                if (dailyFeesUsd == null) return false;
-                // Intended holding period: no earlier than the first
-                // planned reshape (rebalance interval) or economic-exit
-                // maturity — whichever is later. Positions are built to
-                // hold days; a 4h-minimum hold can never amortize a trip.
-                // EXPECTED_PROFIT_HOLDING_MS overrides the proxy with a
-                // measured hold for paper A/B calibration: age-free exits
-                // (TA/trailing) close positions far earlier than the proxy
-                // assumes, and pricing 12h of fees for a 0.9h hold admits
-                // pools that mathematically cannot break even.
-                const holdingDays =
-                  (rt.config.expectedProfitHoldingMs != null &&
-                  rt.config.expectedProfitHoldingMs > 0
-                    ? rt.config.expectedProfitHoldingMs
-                    : Math.max(
-                        rt.config.minYieldExitAgeMs ?? 43_200_000,
-                        rt.config.minRebalanceIntervalMs ?? 86_400_000,
-                      )) / DAY_MS;
-                const expectedTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
-                  frame.recentBins,
-                  expectedProfitHalfWidthBins,
-                );
-                const expected = expectedEnterProfitUsd({
-                  dailyFeesUsd,
-                  positionSizeUsd,
-                  poolTvlUsd: frame.pool.tvlUsd,
-                  rangeHalfWidthBins: expectedProfitHalfWidthBins,
-                  binStep: frame.pool.binStep,
-                  volatilityStddev: frame.volatilityStddev,
-                  holdingDays,
-                  swapCostPct: rt.config.runnerSwapCostPct,
-                  harvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
-                  conversionCostPct: rt.config.feeCaptureConversionCostPct,
-                  txCostUsd: rt.config.harvestTxCostUsdEst,
-                  timeInRangePct: expectedTimeInRangePct,
-                });
-                const derivedMinNetUsd = rt.expectedProfitMinNetUsdFor({
-                  sizeUsd: positionSizeUsd,
-                  holdingDays,
-                });
-                const minNetUsd = derivedMinNetUsd.value;
-                if (expected == null || expected > minNetUsd) {
-                  return false;
-                }
-                yield* rt.audit
-                  .recordDecision({
-                    timestamp: Date.now(),
-                    cycleId: frame.cycleId,
-                    poolAddress: frame.poolAddress,
-                    action: "ENTER",
-                    confidence: 0,
-                    reasoning: `[expected-profit] expected net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (stable fees $${dailyFeesUsd.toFixed(2)}/day, size $${positionSizeUsd.toFixed(0)}) — fees do not cover entry/exit costs`,
-                    metrics: frame.metrics,
-                    riskResult: {
-                      approved: false,
-                      reason: `[expected-profit] net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over holding period`,
-                    },
-                    executed: false,
-                    paperTrading: rt.config.paperTrading,
-                  })
-                  .pipe(Effect.catch(() => Effect.void));
-                return true;
-              });
-            }
 
             // Paper-only SystemOne stress soft gate: halve (never veto) the normal
             // ENTER when stress >= threshold. Expected-profit runs on the
@@ -1502,7 +1452,10 @@ export function runEnterSlotPhase(
               reserveBudget: rt.reserveSystemOneBudget,
               releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
               minSizeUsd: rt.entryFloorUsd(),
-              checkExpectedProfit,
+              checkExpectedProfit: (sizeUsd) =>
+                evaluateExpectedProfitGate(rt, frame, sizeUsd).pipe(
+                  Effect.map((result) => result.blocked),
+                ),
             });
             // Only a path that actually attempted a consultation may write
             // breaker metadata; a cache-only sizing pass did no provider I/O.

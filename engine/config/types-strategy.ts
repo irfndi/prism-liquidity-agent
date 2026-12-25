@@ -151,6 +151,10 @@ export interface AppConfigStrategy {
   /** Fraction of pool TVL used by the conservative entry size (default 0.005;
    *  see ENTRY_SIZE_TVL_FRACTION). */
   readonly entrySizeTvlFraction?: number;
+  /** Fraction of measured active-band USD depth one entry may take (default
+   *  0.15; 0 = off; see ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION). Applied only
+   *  when measured bin depth is available. */
+  readonly entrySizeActiveBinDepthFraction?: number;
   /** Entry sizing algorithm: "wallet-fraction" (legacy default) or
    *  "slot-aware" (equal-slot small-equity sizing that avoids starving later
    *  slots). Defaults to "wallet-fraction" for backward compatibility. */

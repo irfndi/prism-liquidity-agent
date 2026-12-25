@@ -9,7 +9,7 @@ import {
   formatUtcSessionWindow,
   isWithinUtcSessionWindow,
 } from "../entry-session-gate.js";
-import { computeEntrySizeUsd } from "../entry-sizing.js";
+import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
@@ -30,6 +30,7 @@ import {
 import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees, hasMeasuredVolume } from "../types.js";
+import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
 import {
   resolveFallenAngelLadder,
@@ -635,6 +636,13 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         rt.config.fallenAngelTpFractions,
         rt.config.fallenAngelInvalidationStopPct,
       );
+      const entrySizeActiveBinDepthFraction = resolveEntrySizeActiveBinDepthFraction(
+        rt.config.entrySizeActiveBinDepthFraction,
+      );
+      const activeBandDepthUsd =
+        entrySizeActiveBinDepthFraction > 0
+          ? yield* resolveActiveBandDepthUsd(rt, frame, frame.rangeHalfWidth)
+          : null;
       const faProposedSizeUsd = computeEntrySizeUsd({
         walletBalanceUsd: frame.walletBalanceUsd,
         tvlUsd: frame.pool.tvlUsd,
@@ -642,6 +650,8 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         floorUsd: rt.entryFloorUsd(),
         walletFraction: rt.config.entrySizeWalletFraction,
         tvlFraction: rt.config.entrySizeTvlFraction,
+        activeBandDepthUsd,
+        entrySizeActiveBinDepthFraction,
       });
       if (faProposedSizeUsd < rt.entryFloorUsd()) {
         yield* rt.audit

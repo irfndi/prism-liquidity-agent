@@ -22,7 +22,7 @@ const DEFAULT_TIME_IN_RANGE_HORIZON_STEPS = 6;
 /** Minimum rolling-origin samples before the estimate is considered empirical. */
 const DEFAULT_TIME_IN_RANGE_MIN_SAMPLES = 5;
 /** Meteora single-position width cap (bins) mirrored by strategy-service. */
-const RANGE_WIDTH_GATE_MAX_BINS = 70;
+export const RANGE_WIDTH_GATE_MAX_BINS = 70;
 
 interface EmpiricalTimeInRangeInput {
   /** Active-bin observations, oldest first. */
@@ -179,6 +179,50 @@ function requiredHalfWidthBinsForCoveragePct(
   }
   const step = 1 + binStep / 10_000;
   return Math.max(0, Math.ceil(Math.log(1 + minRangeHalfWidthPct / 100) / Math.log(step)));
+}
+
+/**
+ * Geometric price coverage each side for a `halfWidthBins` half-range at
+ * `binStep`: `((1 + binStep/10000)^halfWidthBins - 1) * 100`. Returns 0 on
+ * non-finite/negative half width or non-positive bin step.
+ */
+export function computeGeometricHalfWidthPct(halfWidthBins: number, binStep: number): number {
+  if (
+    !Number.isFinite(halfWidthBins) ||
+    halfWidthBins < 0 ||
+    !Number.isFinite(binStep) ||
+    binStep <= 0
+  ) {
+    return 0;
+  }
+  return ((1 + binStep / 10_000) ** halfWidthBins - 1) * 100;
+}
+
+/**
+ * Minimum integer binStep whose `halfCap`-bin half-range can span
+ * `minRangeHalfWidthPct` each side under the venue single-position width cap
+ * (`maxWidthBins`, default 70 → half-width 34):
+ *   `ceil(((1 + pct/100)^(1/halfCap) - 1) * 10000)`.
+ * Returns null when the coverage floor is off/invalid or the cap is degenerate.
+ * A configured floor above the default 5% can imply a binStep above every
+ * standard pool — e.g. 25% each side needs binStep >= 66, so every pool with
+ * binStep <= 50 is rejected at `[range-width]`.
+ */
+export function minBinStepForRangeHalfWidthPct(
+  minRangeHalfWidthPct: number,
+  maxWidthBins: number = RANGE_WIDTH_GATE_MAX_BINS,
+): number | null {
+  if (!Number.isFinite(minRangeHalfWidthPct) || minRangeHalfWidthPct <= 0) return null;
+  const maxBins =
+    Number.isFinite(maxWidthBins) && maxWidthBins > 0
+      ? Math.floor(maxWidthBins)
+      : RANGE_WIDTH_GATE_MAX_BINS;
+  const halfCap = Math.floor((maxBins - 1) / 2);
+  if (!(halfCap > 0)) return null;
+  const required = ((1 + minRangeHalfWidthPct / 100) ** (1 / halfCap) - 1) * 10_000;
+  if (!Number.isFinite(required)) return null;
+  // Tolerance keeps an exact integer boundary from rounding up on float noise.
+  return Math.ceil(required - 1e-9);
 }
 
 interface RangeWidthGateInput {

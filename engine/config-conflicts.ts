@@ -7,6 +7,11 @@
 
 import { effectiveEntryMinTicketUsd } from "./entry-sizing.js";
 import { hotWindowEmptyDepthBandReason } from "./hot-window.js";
+import {
+  RANGE_WIDTH_GATE_MAX_BINS,
+  computeGeometricHalfWidthPct,
+  minBinStepForRangeHalfWidthPct,
+} from "./range-stats.js";
 
 type EntryCapConflictCode =
   | "min-ticket-unreachable"
@@ -14,7 +19,8 @@ type EntryCapConflictCode =
   | "min-ticket-hot-window"
   | "min-ticket-launch"
   | "min-ticket-mint-authority-runner"
-  | "hot-window-empty-depth-band";
+  | "hot-window-empty-depth-band"
+  | "min-range-half-width-unreachable";
 
 export interface EntryCapConflict {
   readonly code: EntryCapConflictCode;
@@ -61,6 +67,10 @@ interface EntryCapConflictInput extends MinTicketCapInput {
   readonly launchPositionMaxSizeUsd?: number | undefined;
   readonly mintAuthorityRunnerEnabled?: boolean | undefined;
   readonly mintAuthorityRunnerMaxSizeUsd?: number | undefined;
+  /** MIN_RANGE_HALF_WIDTH_PCT: flags coverage floors impossible under the venue bin cap. */
+  readonly minRangeHalfWidthPct?: number | undefined;
+  /** Venue single-position width cap in bins (default 70 → half-width 34). */
+  readonly maxSinglePositionWidthBins?: number | undefined;
 }
 
 function usd(value: number): string {
@@ -511,6 +521,47 @@ function hotWindowDepthConflict(input: EntryCapConflictInput): EntryCapConflict 
   };
 }
 
+/** Runtime ceiling for `MARKET_SCAN_MIN_BIN_STEP` (engine/config/sections/market-scan.ts). */
+const MARKET_SCAN_MIN_BIN_STEP_MAX = 100;
+
+/**
+ * Geometric range-width config conflict: `MIN_RANGE_HALF_WIDTH_PCT` is
+ * mathematically impossible under the Meteora single-position bin cap when the
+ * implied minimum binStep is above the standard-pool ceiling (20) or the floor
+ * itself exceeds 10% each side. Every ENTER/REBALANCE on an affected pool is
+ * skipped at `[range-width]`, so surface the exact implied binStep at startup,
+ * `prism config show`, and doctor.
+ */
+function rangeWidthConflict(input: EntryCapConflictInput): EntryCapConflict | null {
+  const minPct = input.minRangeHalfWidthPct;
+  if (!positiveFinite(minPct)) return null;
+  const maxBins = positiveFinite(input.maxSinglePositionWidthBins)
+    ? Math.floor(input.maxSinglePositionWidthBins)
+    : RANGE_WIDTH_GATE_MAX_BINS;
+  const halfCap = Math.floor((maxBins - 1) / 2);
+  const minBinStep = minBinStepForRangeHalfWidthPct(minPct, maxBins);
+  if (minBinStep === null) return null;
+  if (!(minBinStep > 20 || minPct > 10)) return null;
+  const maxCoverageAtStandardStep = computeGeometricHalfWidthPct(halfCap, 20);
+  return {
+    code: "min-range-half-width-unreachable",
+    message:
+      `MIN_RANGE_HALF_WIDTH_PCT ${minPct}% each side is unreachable on standard pools: ` +
+      `the Meteora ${maxBins}-bin single-position cap (half-width ${halfCap} bins) requires ` +
+      `binStep >= ${minBinStep}, so every pool with binStep < ${minBinStep} is skipped at ` +
+      "[range-width] on every ENTER/REBALANCE; needs operator approval to change",
+    recommendations: [
+      `lower MIN_RANGE_HALF_WIDTH_PCT from ${minPct}% to at most ${pctAtMost(maxCoverageAtStandardStep / 100)} (max coverage at binStep 20, half-width ${halfCap} bins)`,
+      ...(minBinStep <= MARKET_SCAN_MIN_BIN_STEP_MAX
+        ? [
+            `raise MARKET_SCAN_MIN_BIN_STEP to at least ${minBinStep} (drops every pool with binStep < ${minBinStep} from the scan universe)`,
+          ]
+        : []),
+      "set MIN_RANGE_HALF_WIDTH_PCT=0 to disable the price-coverage floor",
+    ],
+  };
+}
+
 function openPositionsConflict(
   input: EntryCapConflictInput,
   bounds: ResolvedTicketBounds,
@@ -572,7 +623,10 @@ function mintAuthorityRunnerConflict(
  */
 export function diagnoseEntryCapConflicts(input: EntryCapConflictInput): EntryCapConflict[] {
   const bounds = resolveTicketBounds(input);
-  const conflicts: Array<EntryCapConflict | null> = [hotWindowDepthConflict(input)];
+  const conflicts: Array<EntryCapConflict | null> = [
+    hotWindowDepthConflict(input),
+    rangeWidthConflict(input),
+  ];
   if (bounds === null || !positiveFinite(bounds.minTicket)) {
     return conflicts.filter((conflict): conflict is EntryCapConflict => conflict !== null);
   }
