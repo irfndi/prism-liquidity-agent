@@ -35,14 +35,8 @@ function recordPnlHaltOverride(db: DbApi, config: AppConfig): Effect.Effect<void
     const now = Date.now();
     const window = config.realizedPnLHaltWindow ?? 100;
     const thresholdUsd = config.realizedPnLHaltThresholdUsd ?? -20;
-    const closed = yield* db.getClosedPositions();
-    const trailing = trailingRealizedPnlSumUsd(
-      closed.map((p) => ({
-        realizedPnlUsd: p.realizedPnlUsd,
-        closedAt: p.closedAt ?? p.paperExitedAt,
-      })),
-      window,
-    );
+    const closed = yield* db.getRecentClosedRealizations({ limit: window, useSol: false });
+    const trailing = trailingRealizedPnlSumUsd(closed, window);
     yield* db.setMetadata(REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY, String(now));
     const trailingText =
       trailing === null
