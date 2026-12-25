@@ -7,6 +7,7 @@ import type { AppConfig } from "../engine/config-service.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import {
   makeAdapter,
+  makeBinArray,
   makeDatapiStats,
   makePool,
   makePosition,
@@ -164,6 +165,95 @@ describe("cross-pool rotation EXIT uses the incumbent pool context", () => {
     expect(outcome.candidateCooldown).toBeNull();
     expect(outcome.closed.some((p) => p.positionId === "paper-incumbent")).toBe(true);
   }, 20_000);
+
+  it("withholds runner rotation when the depth-capped challenger fails the effective min ticket", async () => {
+    const depthBins = {
+      lowerBinId: 4975,
+      upperBinId: 5025,
+      bins: Array.from({ length: 51 }, (_, i) => ({
+        binId: 4975 + i,
+        price: 100,
+        reserveX: 20_000_000n,
+        reserveY: 0n,
+        liquiditySupply: 1_000_000_000n,
+      })),
+      activeBinId: 5000,
+      binStep: 10,
+      reservesKnown: true,
+    };
+    const depthPools = {
+      ...rotationPools(),
+      [CANDIDATE]: makePool({
+        address: CANDIDATE,
+        tokenX: SOL_MINT,
+        tokenY: USDC_MINT,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        currentPrice: 150,
+        tvlUsd: 100_000,
+        tokenXPriceUsd: 100,
+        tokenYPriceUsd: 1,
+      }),
+    };
+
+    async function runRotation(minEntrySizeUsd: number) {
+      const armValues: string[] = [];
+      const layer = makeTestLayer({
+        adapter: makeAdapter(depthPools, {
+          getBinArray: (address: string) =>
+            Effect.succeed(address === CANDIDATE ? depthBins : makeBinArray()),
+        }),
+        datapi: rotationDatapi(),
+        configOverrides: rotationConfig({
+          minEntrySizeUsd,
+          entrySizeActiveBinDepthFraction: 0.15,
+        }),
+        wrapDb: (base) => ({
+          setMetadata: (key: string, value: string) => {
+            if (key.startsWith("rotarm:") && value !== "") armValues.push(value);
+            return base.setMetadata(key, value);
+          },
+        }),
+      });
+      const test = Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(incumbentPosition());
+        yield* seedRotationApr(db);
+        yield* runProgramCycle(program, { fallbackMs: 2_500 });
+        const audit = yield* AuditService;
+        const decisions = yield* audit.getRecentDecisions(100);
+        const closed = yield* db.getClosedPositions();
+        return { decisions, closed };
+      });
+      return Effect.runPromise(
+        asOwner<
+          Effect.Effect<
+            {
+              decisions: ReadonlyArray<DecisionRow>;
+              closed: ReadonlyArray<PositionRecord>;
+            },
+            Error,
+            never
+          >
+        >(Effect.provide(test, layer)),
+      ).then((result) => ({ ...result, armValues }));
+    }
+
+    // Depth $102 × 15% = $15.30: above the $10 floor but below the $25 min.
+    const withheld = await runRotation(25);
+    expect(
+      withheld.decisions.some((d) => d.action === "EXIT" && d.reasoning.startsWith("[rotation]")),
+    ).toBe(false);
+    expect(withheld.closed).toHaveLength(0);
+    expect(withheld.armValues).toHaveLength(0);
+
+    const allowed = await runRotation(0);
+    expect(
+      allowed.decisions.some((d) => d.action === "EXIT" && d.reasoning.startsWith("[rotation]")),
+      JSON.stringify(allowed.decisions),
+    ).toBe(true);
+    expect(allowed.armValues).toHaveLength(1);
+  }, 30_000);
 });
 
 describe("rotation arm cancellation recognizes tagged + legacy reasoning", () => {

@@ -521,6 +521,9 @@ function hotWindowDepthConflict(input: EntryCapConflictInput): EntryCapConflict 
   };
 }
 
+/** Runtime ceiling for `MARKET_SCAN_MIN_BIN_STEP` (engine/config/sections/market-scan.ts). */
+const MARKET_SCAN_MIN_BIN_STEP_MAX = 100;
+
 /**
  * Geometric range-width config conflict: `MIN_RANGE_HALF_WIDTH_PCT` is
  * mathematically impossible under the Meteora single-position bin cap when the
@@ -549,7 +552,11 @@ function rangeWidthConflict(input: EntryCapConflictInput): EntryCapConflict | nu
       "[range-width] on every ENTER/REBALANCE; needs operator approval to change",
     recommendations: [
       `lower MIN_RANGE_HALF_WIDTH_PCT from ${minPct}% to at most ${pctAtMost(maxCoverageAtStandardStep / 100)} (max coverage at binStep 20, half-width ${halfCap} bins)`,
-      `raise MARKET_SCAN_MIN_BIN_STEP to at least ${minBinStep} (drops every pool with binStep < ${minBinStep} from the scan universe)`,
+      ...(minBinStep <= MARKET_SCAN_MIN_BIN_STEP_MAX
+        ? [
+            `raise MARKET_SCAN_MIN_BIN_STEP to at least ${minBinStep} (drops every pool with binStep < ${minBinStep} from the scan universe)`,
+          ]
+        : []),
       "set MIN_RANGE_HALF_WIDTH_PCT=0 to disable the price-coverage floor",
     ],
   };

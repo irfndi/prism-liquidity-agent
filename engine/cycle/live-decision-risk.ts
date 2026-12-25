@@ -7,11 +7,7 @@ import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { PositionRecord } from "../db-service.js";
 import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
-import {
-  activeBandDepthCapUsd,
-  belowEffectiveMinTicket,
-  resolveEntrySizeActiveBinDepthFraction,
-} from "../entry-sizing.js";
+import { activeBandDepthCapUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
 import {
   resolveCycleSolPriceUsd,
   estimateEntrySolLamports,
@@ -38,6 +34,8 @@ import {
 import { resolveRangeBandDepthUsd } from "./active-band-depth.js";
 import { logger } from "./cycle-support.js";
 import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
+import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
+import { belowEnterMinTicket } from "./entry-min-ticket.js";
 import {
   binCrowdingMetricsSummary,
   crowdingLegsForExecutionPlan,
@@ -816,15 +814,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
-          if (
-            !belowEffectiveMinTicket(decision.positionSizeUsd, {
-              entrySizeFloorUsd: rt.entryFloorUsd(),
-              minEntrySizeUsd: rt.config.minEntrySizeUsd,
-              minEntrySizePct: rt.config.minEntrySizePct,
-              equityUsd: frame.portfolioValueUsd,
-              extraFloorUsd: rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd,
-            })
-          ) {
+          if (!belowEnterMinTicket(rt, frame, decision.positionSizeUsd)) {
             return null;
           }
           const sizeUsd = decision.positionSizeUsd ?? 0;
@@ -876,26 +866,29 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // not fetched/priced, reservesKnown false) or fraction 0 leaves the size
       // untouched; a cap below the minimum ticket is then skipped by
       // [min-ticket] below (capacity-style, never raised to meet the floor).
-      function capEntrySizeToActiveBandDepth(): Effect.Effect<void, never> {
+      function capEntrySizeToActiveBandDepth(): Effect.Effect<
+        { readonly preCapSizeUsd: number; readonly cappedSizeUsd: number } | null,
+        never
+      > {
         return Effect.gen(function* () {
-          if (decision.action !== "ENTER") return;
+          if (decision.action !== "ENTER") return null;
           const sizeUsd = decision.positionSizeUsd;
-          if (sizeUsd === undefined || !(sizeUsd > 0)) return;
+          if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
           const fraction = resolveEntrySizeActiveBinDepthFraction(
             rt.config.entrySizeActiveBinDepthFraction,
           );
-          if (!(fraction > 0)) return;
+          if (!(fraction > 0)) return null;
           const planResult = resolveGateEntryPlanForPool();
-          if (!planResult.ok) return;
+          if (!planResult.ok) return null;
           const depthUsd = yield* resolveRangeBandDepthUsd(
             rt,
             frame,
             planResult.plan.lowerBinId,
             planResult.plan.upperBinId,
           );
-          if (depthUsd === null) return;
+          if (depthUsd === null) return null;
           const capUsd = activeBandDepthCapUsd(depthUsd, fraction);
-          if (capUsd === null || !(capUsd < sizeUsd)) return;
+          if (capUsd === null || !(capUsd < sizeUsd)) return null;
           decision.positionSizeUsd = capUsd;
           decision.reasoning += ` ([active-depth] size capped to $${capUsd.toFixed(2)} = ${(fraction * 100).toFixed(1)}% of active-band depth $${depthUsd.toFixed(2)})`;
           logger.info("[active-depth] entry size capped to active-band depth share", {
@@ -905,13 +898,57 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             activeBandDepthUsd: depthUsd,
             fraction,
           });
+          return { preCapSizeUsd: sizeUsd, cappedSizeUsd: capUsd };
         });
       }
 
-      yield* capEntrySizeToActiveBandDepth();
+      const activeDepthCap = yield* capEntrySizeToActiveBandDepth();
 
       const minTicketGate = yield* checkMinTicketEnter();
       if (minTicketGate) return minTicketGate;
+
+      // A depth-capped ticket is a smaller deployment than the lane priced its
+      // economic gate on: re-run the applicable gate against the capped size so
+      // a sub-profitable post-cap entry is never admitted on pre-cap economics.
+      function checkDepthCappedEntryEconomics(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (
+            activeDepthCap === null ||
+            !(activeDepthCap.cappedSizeUsd < activeDepthCap.preCapSizeUsd)
+          ) {
+            return null;
+          }
+          if (decision.action !== "ENTER") return null;
+          const sizeUsd = decision.positionSizeUsd;
+          if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
+          const mode = decision.positionMode;
+          if (mode !== undefined && mode !== "launch") return null;
+          const verdict =
+            mode === "launch"
+              ? yield* evaluateLaunchEntryNetGate(rt, frame, sizeUsd)
+              : yield* evaluateExpectedProfitGate(rt, frame, sizeUsd);
+          if (!verdict.blocked) return null;
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${verdict.reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      const economicGate = yield* checkDepthCappedEntryEconomics();
+      if (economicGate) return economicGate;
 
       const paperGate = yield* checkPaperValidationEnter();
       function checkPaperCashReserve(): Effect.Effect<{ done: boolean } | null, never> {

@@ -345,6 +345,25 @@ function layerNumber(key: string, layers: ConfigLayerMaps, fallback: number): nu
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** Numeric layer value normalized with the runtime `validatedNumber` bounds. */
+function layerNumberClamped(
+  key: string,
+  layers: ConfigLayerMaps,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const raw = resolveConfigKeySource(key, layers).value;
+  if (raw === null) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed === "") return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  if (parsed < min) return min;
+  if (parsed > max) return max;
+  return parsed;
+}
+
 function layerBoolean(key: string, layers: ConfigLayerMaps, fallback: boolean): boolean {
   const raw = resolveConfigKeySource(key, layers).value;
   if (raw === null) return fallback;
@@ -418,7 +437,9 @@ export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
       layers,
       25,
     ),
-    minRangeHalfWidthPct: layerNumber("MIN_RANGE_HALF_WIDTH_PCT", layers, 5),
+    // Runtime bounds mirror engine/config/sections/strategy.ts:
+    // validatedNumber("MIN_RANGE_HALF_WIDTH_PCT", 0, 5, 50).
+    minRangeHalfWidthPct: layerNumberClamped("MIN_RANGE_HALF_WIDTH_PCT", layers, 5, 0, 50),
   });
   if (conflicts.length === 0) return null;
   return conflicts.map(formatEntryCapConflict).join(" | ");

@@ -8,6 +8,7 @@ import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { runnerNetAprPct } from "../engine/fee-capture.js";
 import {
   makeAdapter,
+  makeBinArray,
   makeDatapiStats,
   makePool,
   makePosition,
@@ -219,6 +220,96 @@ describe("normal-lane rotation", () => {
     expect(armRecord.timeInRangePct).toBeGreaterThan(0);
     expect(armRecord.timeInRangePct).toBeLessThanOrEqual(1);
   }, 20_000);
+
+  it("withholds normal rotation when the depth-capped challenger fails the effective min ticket", async () => {
+    const depthBins = {
+      lowerBinId: 4975,
+      upperBinId: 5025,
+      bins: Array.from({ length: 51 }, (_, i) => ({
+        binId: 4975 + i,
+        price: 100,
+        reserveX: 20_000_000n,
+        reserveY: 0n,
+        liquiditySupply: 1_000_000_000n,
+      })),
+      activeBinId: 5000,
+      binStep: 10,
+      reservesKnown: true,
+    };
+    const depthPools = {
+      ...normalRotationPools(),
+      [CANDIDATE]: makePool({
+        address: CANDIDATE,
+        tokenX: SOL_MINT,
+        tokenY: USDC_MINT,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        currentPrice: 150,
+        tvlUsd: 100_000,
+        fees24hUsd: 10_000,
+        volume24hUsd: 900_000,
+        tokenXPriceUsd: 100,
+        tokenYPriceUsd: 1,
+      }),
+    };
+
+    async function runNormalRotation(minEntrySizeUsd: number) {
+      const armValues: string[] = [];
+      const layer = makeTestLayer({
+        adapter: makeAdapter(depthPools, {
+          getBinArray: (address: string) =>
+            Effect.succeed(address === CANDIDATE ? depthBins : makeBinArray()),
+        }),
+        datapi: normalRotationDatapi(),
+        configOverrides: normalRotationConfig({
+          minEntrySizeUsd,
+          entrySizeActiveBinDepthFraction: 0.15,
+        }),
+        wrapDb: (base) => ({
+          setMetadata: (key: string, value: string) => {
+            if (key.startsWith("rotarm:") && value !== "") armValues.push(value);
+            return base.setMetadata(key, value);
+          },
+        }),
+      });
+      const test = Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(incumbentPosition());
+        yield* runProgramCycle(program, { fallbackMs: 2_500 });
+        const audit = yield* AuditService;
+        const decisions = yield* audit.getRecentDecisions(200);
+        const closed = yield* db.getClosedPositions();
+        return { decisions, closed };
+      });
+      return Effect.runPromise(
+        asOwner<
+          Effect.Effect<
+            {
+              decisions: ReadonlyArray<DecisionRow>;
+              closed: ReadonlyArray<PositionRecord>;
+            },
+            Error,
+            never
+          >
+        >(Effect.provide(test, layer)),
+      ).then((result) => ({ ...result, armValues }));
+    }
+
+    // Depth $102 × 15% = $15.30: above the $10 floor but below the $25 min.
+    const withheld = await runNormalRotation(25);
+    expect(
+      withheld.decisions.some((d) => d.action === "EXIT" && d.reasoning.startsWith("[rotation]")),
+    ).toBe(false);
+    expect(withheld.closed).toHaveLength(0);
+    expect(withheld.armValues).toHaveLength(0);
+
+    const allowed = await runNormalRotation(0);
+    expect(
+      allowed.decisions.some((d) => d.action === "EXIT" && d.reasoning.startsWith("[rotation]")),
+      JSON.stringify(allowed.decisions.map((d) => `${d.action}:${d.reasoning.slice(0, 80)}`)),
+    ).toBe(true);
+    expect(allowed.armValues).toHaveLength(1);
+  }, 30_000);
 });
 
 describe("normal rotation arm validation", () => {

@@ -860,4 +860,80 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     expect(symmetricControl.positions[0]!.lowerBinId).toBe(ACTIVE_BIN - 20);
     expect(symmetricControl.positions[0]!.upperBinId).toBe(ACTIVE_BIN + 20);
   });
+
+  it("re-evaluates expected-profit after the planned-range depth cap shrinks the normal-lane ticket", async () => {
+    resetGeckoOhlcvCache();
+    const plan = supportExpectedPlan();
+    const symLower = ACTIVE_BIN - 15;
+    const symUpper = ACTIVE_BIN + 15;
+    const lower = Math.min(plan.lowerBinId, symLower) - 2;
+    const upper = Math.max(plan.upperBinId, symUpper) + 2;
+    // Support band 4995..5003 holds $85.50 -> 15% cap $12.825 (above the $10
+    // floor); the symmetric-only bins hold $4,180 so normal sizing proposes
+    // the full $100 ticket, whose expected-profit passes at the $30 floor.
+    const depthBins = {
+      lowerBinId: lower,
+      upperBinId: upper,
+      bins: Array.from({ length: upper - lower + 1 }, (_, i) => {
+        const binId = lower + i;
+        const inSupport = binId >= plan.lowerBinId && binId <= plan.upperBinId;
+        const inSymmetric = binId >= symLower && binId <= symUpper;
+        return {
+          binId,
+          price: POOL_PRICE,
+          reserveX: inSupport ? 50_000_000n : inSymmetric ? 1_000_000_000n : 0n,
+          reserveY: 0n,
+          liquiditySupply: 1_000_000_000n,
+        };
+      }),
+      activeBinId: ACTIVE_BIN,
+      binStep: BIN_STEP,
+      reservesKnown: true,
+    };
+    const depthAdapter = makeAdapter(
+      { [POOL]: supportPool({ tokenXPriceUsd: POOL_PRICE, tokenYPriceUsd: 1 }) },
+      { getBinArray: () => Effect.succeed(depthBins) },
+    );
+
+    const uncapped = await runCycle({
+      bars: SUPPORT_FOUND_BARS,
+      adapter: depthAdapter,
+      config: {
+        supportRangeEnabled: true,
+        expectedProfitMinNetUsd: 30,
+        entrySizeActiveBinDepthFraction: 0,
+      },
+    });
+    const uncappedEnter = uncapped.decisions.find(
+      (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
+    );
+    expect(uncappedEnter, JSON.stringify(uncapped.decisions)).toBeDefined();
+    expect(uncapped.positions[0]!.depositedUsd).toBe(100);
+
+    resetGeckoOhlcvCache();
+    const capped = await runCycle({
+      bars: SUPPORT_FOUND_BARS,
+      adapter: depthAdapter,
+      config: {
+        supportRangeEnabled: true,
+        expectedProfitMinNetUsd: 30,
+        entrySizeActiveBinDepthFraction: 0.15,
+      },
+    });
+    expect(capped.positions).toHaveLength(0);
+    expect(
+      capped.decisions.some((d) => d.poolAddress === POOL && d.reasoning?.includes("[min-ticket]")),
+    ).toBe(false);
+    expect(
+      capped.decisions.some(
+        (d) =>
+          d.poolAddress === POOL &&
+          d.action === "ENTER" &&
+          !d.executed &&
+          d.reasoning.includes("[expected-profit]"),
+      ),
+      JSON.stringify(capped.decisions),
+    ).toBe(true);
+    expect(capped.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+  });
 });

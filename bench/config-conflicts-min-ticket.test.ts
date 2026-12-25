@@ -226,4 +226,25 @@ describe("config-conflicts — impossible MIN_RANGE_HALF_WIDTH_PCT under the 70-
     expect(conflict).toBeDefined();
     expect(conflict!.message).toContain("binStep >= 66");
   });
+
+  it("omits the unsupported MARKET_SCAN_MIN_BIN_STEP recommendation when the implied binStep exceeds 100", () => {
+    const conflict = diagnoseEntryCapConflicts({
+      ...BASE,
+      minRangeHalfWidthPct: 50,
+    }).find((entry) => entry.code === "min-range-half-width-unreachable");
+    expect(conflict).toBeDefined();
+    expect(conflict!.message).toContain("binStep >= 120");
+    const recs = conflict!.recommendations.join(" ");
+    expect(recs).not.toContain("MARKET_SCAN_MIN_BIN_STEP");
+    expect(recs).toContain("lower MIN_RANGE_HALF_WIDTH_PCT from 50% to at most 7.0%");
+    expect(recs).toContain("set MIN_RANGE_HALF_WIDTH_PCT=0");
+    // Supported implied binSteps (25% -> 66) keep the scan-universe option.
+    const supported = diagnoseEntryCapConflicts({
+      ...BASE,
+      minRangeHalfWidthPct: 25,
+    }).find((entry) => entry.code === "min-range-half-width-unreachable");
+    expect(supported!.recommendations.join(" ")).toContain(
+      "raise MARKET_SCAN_MIN_BIN_STEP to at least 66",
+    );
+  });
 });
