@@ -138,10 +138,16 @@ jobs:
       - name: Agent evals
         run: bun run test:evals --quiet
 
-  # The coverage gate (istanbul thresholds in vitest.config.ts). Sharding with
-  # coverage would need a blob merge for a ~45 s saving; the suite runs whole
-  # here and shards only in release.yml, where the threshold is not enforced.
-  test:
+  # The suite is split across three parallel shards; each shard writes a blob
+  # report carrying its raw coverage, and the required `test` job merges them
+  # and enforces the istanbul thresholds in vitest.config.ts. Per-shard
+  # thresholds are zeroed for the run and enforced on the merged report only.
+  test-shards:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+        total: [3]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -177,10 +183,79 @@ jobs:
       - name: Generate embedded sqlite-vec extension
         run: bun run scripts/generate-vec-embed.ts linux x64
 
-      # Coverage was local-only; this also enforces the istanbul thresholds
-      # configured in vitest.config.ts so PRs can't silently regress them.
-      - name: Run tests with coverage gate
-        run: bun run coverage
+      - name: Run tests (shard ${{ matrix.shard }}/${{ matrix.total }})
+        run: |
+          bun --bun vitest run --coverage --reporter=blob \
+            --shard=${{ matrix.shard }}/${{ matrix.total }} \
+            --coverage.thresholds.lines=0 \
+            --coverage.thresholds.functions=0 \
+            --coverage.thresholds.statements=0 \
+            --coverage.thresholds.branches=0
+
+      - name: Upload blob report
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-blob-${{ matrix.shard }}
+          path: .vitest/blob
+          retention-days: 1
+
+  # Required check. Merges the shard blob reports and enforces the coverage
+  # gate configured in vitest.config.ts so PRs can't silently regress it.
+  test:
+    needs: test-shards
+    # Run even when a shard failed: a skipped required check reads as passing,
+    # so the failure is re-asserted in the first step below.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: true
+      NODE_ENV: test
+      ANTHROPIC_API_KEY: test-anthropic-key
+      HELIUS_API_KEY: test-helius-key
+      SOLANA_RPC_URL: https://example.com
+      WALLET_PRIVATE_KEY: test-private-key
+      LOG_LEVEL: error
+    steps:
+      - name: Verify all shards passed
+        if: needs.test-shards.result != 'success'
+        run: |
+          echo "A test shard failed (result: ${{ needs.test-shards.result }})."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun install artifacts
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate embedded sqlite-vec extension
+        run: bun run scripts/generate-vec-embed.ts linux x64
+
+      - name: Download shard blob reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vitest-blob-*
+          path: .vitest/blob
+          merge-multiple: true
+
+      - name: Merge shard reports with coverage gate
+        run: bun --bun vitest --merge-reports=.vitest/blob --coverage
 
       - name: Run deterministic Tear models
         run: bun run test:tear
