@@ -33,6 +33,7 @@ const INTEGRATION_SUITES = [
   // Real program loop: daily-baseline correction + safety-pause wiring.
   "bench/baseline-stale-review.test.ts",
   "bench/capital-efficiency.test.ts",
+  "bench/chaos-drills.test.ts",
   "bench/cli-autonomous-status.test.ts",
   "bench/cli-mcp.test.ts",
   "bench/cli-proposals.test.ts",

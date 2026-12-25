@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { chaosDrillPoint } from "../chaos-drill.js";
 import { randomUUID } from "crypto";
 import { SOL_MINT } from "../constants.js";
 import { createLogger } from "../logger.js";
@@ -534,6 +535,10 @@ function quoteAndSubmitSettlement(
             updatedAt: input.now,
           };
         }
+        // Crash-recovery drill boundary: the partial chunk swap is confirmed
+        // on chain and the remainder job is durable, before the parent job is
+        // marked confirmed. No-op unless the drill env is set.
+        yield* Effect.sync(() => chaosDrillPoint("settlement-chunk"));
       }
       return confirmed;
     }).pipe(
