@@ -163,42 +163,6 @@ describe("Audit Logging API", () => {
     expect(results).toHaveLength(0);
   });
 
-  it("logs wallet_sync event", async () => {
-    const ctx = createExecutionContext();
-    const request = buildRequest(
-      "POST",
-      "/v1/wallet",
-      { pubkey: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU" },
-      { Authorization: `Bearer ${apiKey}` },
-    );
-    const response = await worker.fetch(request, testEnv, ctx);
-    expect(response.status).toBe(200);
-
-    await worker.fetch(
-      buildRequest(
-        "POST",
-        "/v1/wallet",
-        { pubkey: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU" },
-        { Authorization: `Bearer ${apiKey}` },
-      ),
-      testEnv,
-      createExecutionContext(),
-    );
-
-    const rows = await env.DB.prepare(
-      "SELECT * FROM audit_event_summary WHERE user_id = ? AND action = ?",
-    )
-      .bind(userId, "wallet_sync")
-      .all();
-    const results = rows.results ?? [];
-    expect(results).toHaveLength(1);
-    const row = results[0] as Record<string, unknown>;
-    expect(row.action).toBe("wallet_sync");
-    const details = JSON.parse(row.details as string);
-    expect(details).toMatchObject({ pubkey: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU" });
-    expect(row.occurrence_count).toBe(2);
-  });
-
   it("logs telegram_link event", async () => {
     await env.DB.prepare(
       "INSERT INTO telegram_link_codes (code, user_id, expires_at) VALUES (?, ?, ?)",

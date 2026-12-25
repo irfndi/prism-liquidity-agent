@@ -25,6 +25,7 @@ import {
 } from "../cli/setup.js";
 import { isLiveMode, evaluateFirstRunGate } from "../cli/dev-preflight.js";
 import { isTelemetryOptedIn, reportDevStartTelemetry } from "../cli/dev-telemetry.js";
+import { enableTelemetryCategory } from "../engine/fleet-telemetry.js";
 import {
   isPaperTrading,
   fallenAngelPrereqCheck,
@@ -276,11 +277,22 @@ describe("dev preflight boolean unification", () => {
 });
 
 describe("dev telemetry opt-in", () => {
-  it("isTelemetryOptedIn follows PRISM_TELEMETRY", () => {
-    expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "true" })).toBe(true);
-    expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "1" })).toBe(true);
-    expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "off" })).toBe(false);
-    expect(isTelemetryOptedIn({})).toBe(false);
+  it("requires BOTH PRISM_TELEMETRY and the usage consent category (strict default OFF)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-dev-telemetry-"));
+    try {
+      expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "true" }, dir)).toBe(false);
+      expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "1" }, dir)).toBe(false);
+      expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "off" }, dir)).toBe(false);
+      expect(isTelemetryOptedIn({}, dir)).toBe(false);
+
+      enableTelemetryCategory(dir, "usage");
+      expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "true" }, dir)).toBe(true);
+      expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "1" }, dir)).toBe(true);
+      expect(isTelemetryOptedIn({ PRISM_TELEMETRY: "off" }, dir)).toBe(false);
+      expect(isTelemetryOptedIn({}, dir)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("reportDevStartTelemetry is silent (no ping, no warn) when not opted in", async () => {
@@ -294,11 +306,17 @@ describe("dev telemetry opt-in", () => {
   });
 
   it("reportDevStartTelemetry warns on ping failure when opted in", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-dev-telemetry-"));
+    enableTelemetryCategory(dir, "usage");
     const ping = vi.fn(async () => false);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    await withEnv({ PRISM_TELEMETRY: "true" }, async () => {
-      await reportDevStartTelemetry("u1", ping);
-    });
+    try {
+      await withEnv({ PRISM_TELEMETRY: "true", PRISM_CONFIG_DIR: dir }, async () => {
+        await reportDevStartTelemetry("u1", ping);
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
     expect(ping).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalled();
   });

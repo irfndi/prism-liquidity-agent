@@ -233,9 +233,12 @@ export function resolveReportingActive(
   configOptOut: boolean | undefined,
 ): boolean {
   if (reportingEnv === "false") return false;
-  if (configOptOut ?? !readTelemetryPreference().enabled) return false;
+  if (configOptOut === true) return false;
+  // Explicit programmatic opt-in (enabled: true) remains available; the
+  // default path is strict opt-in: PRISM_ERROR_REPORTING truthy AND the
+  // unified `crashes` consent category enabled.
   if (configEnabled !== undefined) return configEnabled;
-  // ponytail: local-first — network reports need explicit opt-in (PRISM_ERROR_REPORTING=1/true/yes/on)
+  if (configOptOut === undefined && !readTelemetryPreference().enabled) return false;
   return ["1", "true", "yes", "on"].includes((reportingEnv ?? "").trim().toLowerCase());
 }
 

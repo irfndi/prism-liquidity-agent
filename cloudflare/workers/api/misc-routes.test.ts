@@ -53,7 +53,6 @@ describe("Misc routes (issue / config)", () => {
   beforeEach(async () => {
     await env.DB.prepare("DELETE FROM feedback").run();
     await env.CACHE.delete("rate_limit:feedback:unknown");
-    await env.CACHE.delete("fee_wallet_address");
   });
 
   describe("POST /v1/issue", () => {
@@ -156,79 +155,4 @@ describe("Misc routes (issue / config)", () => {
     });
   });
 
-  describe("GET /v1/config", () => {
-    it("returns 401 when no API key is provided", async () => {
-      const response = await worker.fetch(
-        buildRequest("GET", "/v1/config"),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(401);
-      const body = (await response.json()) as { error: string };
-      expect(body.error).toContain("API key required");
-    });
-
-    it("returns 401 for an unknown API key", async () => {
-      const response = await worker.fetch(
-        buildRequest("GET", "/v1/config", undefined, {
-          Authorization: "Bearer sk-prism-unknown-key",
-        }),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(401);
-      const body = (await response.json()) as { error: string };
-      expect(body.error).toContain("Unauthorized");
-    });
-
-    it("returns free-tier defaults when no fee wallet is configured", async () => {
-      const response = await worker.fetch(
-        buildRequest("GET", "/v1/config", undefined, { Authorization: `Bearer ${apiKey}` }),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      const body = (await response.json()) as {
-        tier: string;
-        platformFeeRate: number;
-        revenueShareEnabled: boolean;
-        revenueShareOperatorPct: number;
-        feeWalletAddress: string | null;
-        configVersion: number;
-      };
-      expect(body.tier).toBe("free");
-      expect(body.platformFeeRate).toBe(0);
-      expect(body.revenueShareEnabled).toBe(true);
-      expect(body.revenueShareOperatorPct).toBe(0);
-      expect(body.feeWalletAddress).toBeNull();
-      expect(body.configVersion).toBe(1);
-    });
-
-    it("prefers the KV fee wallet address over the secret", async () => {
-      await env.CACHE.put("fee_wallet_address", "KVConfiguredWalletAddress");
-      const secretEnv = { ...testEnv, FEE_WALLET_ADDRESS: "SecretConfiguredWallet" } as Env;
-
-      const response = await worker.fetch(
-        buildRequest("GET", "/v1/config", undefined, { Authorization: `Bearer ${apiKey}` }),
-        secretEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      const body = (await response.json()) as { feeWalletAddress: string | null };
-      expect(body.feeWalletAddress).toBe("KVConfiguredWalletAddress");
-    });
-
-    it("falls back to the FEE_WALLET_ADDRESS secret when KV is empty", async () => {
-      const secretEnv = { ...testEnv, FEE_WALLET_ADDRESS: "SecretConfiguredWallet" } as Env;
-
-      const response = await worker.fetch(
-        buildRequest("GET", "/v1/config", undefined, { Authorization: `Bearer ${apiKey}` }),
-        secretEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      const body = (await response.json()) as { feeWalletAddress: string | null };
-      expect(body.feeWalletAddress).toBe("SecretConfiguredWallet");
-    });
-  });
-});
+})

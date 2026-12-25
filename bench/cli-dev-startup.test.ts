@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pingInstall, readCredentials, requireRegistered } from "../cli/api.js";
+import { enableTelemetryCategory } from "../engine/fleet-telemetry.js";
 
 const tmpDirs: string[] = [];
 const savedEnv = new Map<string, string | undefined>();
@@ -81,6 +82,25 @@ describe("dev startup credential read", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("default-OFF telemetry consent keeps dev_start offline with zero fetch calls", async () => {
+    const dir = tmpDir();
+    const file = writeCreds(dir, {
+      apiKey: "sk-test-startup",
+      userId: "user-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    setEnv({
+      PRISM_CREDENTIALS_FILE: file,
+      PRISM_CONFIG_DIR: dir,
+      PRISM_API_URL: "https://api.example.test",
+      PRISM_TELEMETRY: "true",
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    expect(await pingInstall("dev_start", { userId: "user-1" })).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("telemetry opt-in pings dev_start with the stored key and reports success", async () => {
     const dir = tmpDir();
     const file = writeCreds(dir, {
@@ -88,6 +108,7 @@ describe("dev startup credential read", () => {
       userId: "user-1",
       createdAt: "2026-01-01T00:00:00.000Z",
     });
+    enableTelemetryCategory(dir, "usage");
     setEnv({
       PRISM_CREDENTIALS_FILE: file,
       PRISM_CONFIG_DIR: dir,

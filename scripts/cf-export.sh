@@ -32,7 +32,8 @@ else
   echo "R2_ENDPOINT unset — R2 object listing and sync both skipped (need S3-compatible creds)" >&2
 fi
 
-# Checksummed manifest of everything captured.
-(cd "$DEST" && find . -type f ! -name MANIFEST.sha256 -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256.tmp && mv MANIFEST.sha256.tmp MANIFEST.sha256)
+# Checksummed manifest of everything captured, then verify it immediately so a
+# corrupt/truncated export is detected before any legacy data is retired.
+(cd "$DEST" && find . -type f ! -name MANIFEST.sha256 -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256.tmp && mv MANIFEST.sha256.tmp MANIFEST.sha256 && sha256sum -c MANIFEST.sha256 >/dev/null)
 
-echo "archive: $DEST"
+echo "archive: $DEST (manifest verified)"

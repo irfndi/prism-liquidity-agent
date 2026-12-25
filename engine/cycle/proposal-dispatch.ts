@@ -31,6 +31,7 @@ import { fetchSystemOneVerdict, resolveSystemOneStressHalve } from "./systemone-
 import { Effect } from "effect";
 import { existsSync, readFileSync } from "fs";
 import { isSecureEndpointUrl } from "../endpoint-url.js";
+import { sendHeartbeatPing, type HeartbeatMode } from "../heartbeat.js";
 
 /** Eligible autonomous candidate id for a pool (entered or eligible). */
 export function findEligibleAutonomousCandidateId(
@@ -79,6 +80,8 @@ export interface EngineStatusReportOptions {
   readonly apiBaseUrl?: string | undefined;
   /** Layered config.prismCredentialsFile; undefined = env/default resolution. */
   readonly credentialsFile?: string | undefined;
+  /** Paper/live mode stamped on the optional watchdog heartbeat. */
+  readonly mode?: HeartbeatMode | undefined;
 }
 
 export function postEngineStatus(
@@ -88,14 +91,33 @@ export function postEngineStatus(
   options?: EngineStatusReportOptions,
 ): Effect.Effect<boolean> {
   const TIMEOUT_MS = 5_000;
+  // Opt-in dead-man's-switch heartbeat runs independently of registration and
+  // PRISM_API_URL status reporting; fail-open and never affects the throttle.
+  const heartbeat = Effect.tryPromise(() =>
+    sendHeartbeatPing({
+      env: process.env,
+      status,
+      mode: options?.mode,
+    }),
+  ).pipe(
+    Effect.catchCause(() => Effect.succeed(null)),
+    Effect.asVoid,
+  );
   const baseUrl = resolvePrismApiBaseUrl(options?.apiBaseUrl);
   if (!isSecureEndpointUrl(baseUrl)) {
-    statusLogger.warn(
-      "Refusing insecure PRISM_API_URL for engine status reporting — https required (http only for loopback); status not sent",
+    return heartbeat.pipe(
+      Effect.tap(() =>
+        Effect.sync(() =>
+          statusLogger.warn(
+            "Refusing insecure PRISM_API_URL for engine status reporting — https required (http only for loopback); status not sent",
+          ),
+        ),
+      ),
+      Effect.as(false),
     );
-    return Effect.succeed(false);
   }
   return Effect.gen(function* () {
+    yield* heartbeat;
     const apiKey = yield* readEngineStatusApiKey(options?.credentialsFile);
     // No credentials: nothing to send — counts as delivered for throttle
     // purposes (retrying every cycle ages nothing but also sends nothing).

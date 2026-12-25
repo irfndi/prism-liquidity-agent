@@ -109,11 +109,6 @@ describe("API worker hardening", () => {
     apiKey = body.api_key;
   });
 
-  beforeEach(async () => {
-    await env.CACHE.delete("fee_wallet_address");
-    await env.CACHE.delete("platform_fee_rate");
-  });
-
   describe("request body limits", () => {
     it("rejects an oversized Content-Length header with 413", async () => {
       const request = new Request("https://example.com/v1/issue", {
@@ -254,99 +249,6 @@ describe("API worker hardening", () => {
         createExecutionContext(),
       );
       expect(response.status).toBe(400);
-    });
-  });
-
-  describe("/v1/fee-wallet and platformFeeRate hardening", () => {
-    it("rejects base58-shaped strings that do not decode to 32 bytes", async () => {
-      for (const invalid of ["1".repeat(44), "0".repeat(44), " ".repeat(32), "z".repeat(44)]) {
-        const response = await worker.fetch(
-          adminRequest("PUT", "/v1/fee-wallet", { address: invalid }),
-          adminEnv,
-          createExecutionContext(),
-        );
-        expect(response.status).toBe(400);
-        const body = (await response.json()) as { error: string };
-        expect(body.error).toMatch(/invalid solana/i);
-      }
-
-      const stored = await env.CACHE.get("fee_wallet_address");
-      expect(stored).toBeNull();
-    });
-
-    it("rejects invalid platformFeeRate strings and absurd >10% rates", async () => {
-      const invalidRates: unknown[] = [
-        "not-a-number",
-        "0.5",
-        "1e-1",
-        "-0.01",
-        0.5,
-        1,
-        -0.01,
-        Number.POSITIVE_INFINITY,
-        null,
-        {},
-      ];
-      for (const platformFeeRate of invalidRates) {
-        const response = await worker.fetch(
-          adminRequest("PUT", "/v1/fee-wallet", {
-            address: VALID_ADDRESS,
-            platformFeeRate,
-          }),
-          adminEnv,
-          createExecutionContext(),
-        );
-        expect(response.status).toBe(400);
-      }
-      expect(await env.CACHE.get("fee_wallet_address")).toBeNull();
-      expect(await env.CACHE.get("platform_fee_rate")).toBeNull();
-    });
-
-    it("accepts a valid address and conservative platformFeeRate and serves it in /v1/config", async () => {
-      const response = await worker.fetch(
-        adminRequest("PUT", "/v1/fee-wallet", {
-          address: VALID_ADDRESS,
-          platformFeeRate: "0.05",
-        }),
-        adminEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toMatchObject({
-        address: VALID_ADDRESS,
-        updated: true,
-        platformFeeRate: 0.05,
-      });
-      expect(await env.CACHE.get("platform_fee_rate")).toBe("0.05");
-
-      const configResponse = await worker.fetch(
-        authedRequest("GET", "/v1/config"),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(configResponse.status).toBe(200);
-      const config = (await configResponse.json()) as {
-        platformFeeRate: number;
-        feeWalletAddress: string | null;
-      };
-      expect(config.platformFeeRate).toBe(0.05);
-      expect(config.feeWalletAddress).toBe(VALID_ADDRESS);
-    });
-
-    it("validates wallet pubkeys as 32-byte base58 keys too", async () => {
-      const response = await worker.fetch(
-        authedRequest("POST", "/v1/wallet", { pubkey: "1".repeat(44) }),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(400);
-
-      const validResponse = await worker.fetch(
-        authedRequest("POST", "/v1/wallet", { pubkey: VALID_ADDRESS }),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(validResponse.status).toBe(200);
     });
   });
 

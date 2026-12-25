@@ -6,13 +6,23 @@ declare namespace Cloudflare {
     DB: D1Database;
     CACHE: KVNamespace;
     TELEMETRY_ARCHIVE: R2Bucket;
+    TELEMETRY_ANALYTICS?: AnalyticsEngineDataset;
+    ALERT_QUEUE?: Queue<{ alertId: string; userId: string }>;
     ENVIRONMENT: string;
     API_BASE_URL: string;
     API_SERVICE?: Fetcher;
-    FEE_WALLET_ADDRESS?: string;
     TELEGRAM_BOT_TOKEN: string;
+    TELEGRAM_CHAT_ID?: string;
     TELEGRAM_WEBHOOK_SECRET?: string;
     ADMIN_API_KEY?: string;
     BOT_API_SECRET?: string;
+    WATCHDOG_TELEGRAM_BOT_TOKEN?: string;
+    WATCHDOG_TELEGRAM_CHAT_ID?: string;
+    WATCHDOG_DISCORD_WEBHOOK_URL?: string;
+    WATCHDOG_WEBHOOK_URL?: string;
+    WATCHDOG_ALERT_WEBHOOK_URL?: string;
+    WATCHDOG_STALE_MS?: string;
+    WATCHDOG_COALESCE_MS?: string;
+    WATCHDOG_MAX_ALERTS_PER_RUN?: string;
   }
 }
