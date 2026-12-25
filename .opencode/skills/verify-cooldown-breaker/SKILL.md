@@ -336,13 +336,15 @@ A check you have never seen fail proves nothing.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `cooldown_min_reentry_floor`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity (incl. materiality projection vectors) |
 | `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`, `bench/cooldown-read-failure.test.ts`, `bench/exit-cooldown-write-failure.test.ts`, `bench/backtest-cooldowns.test.ts`, `bench/il-protection.test.ts` | real-code companion tests (not formal) |
 
-Last confirmed in sync at commit: `2337045b` (rebase onto `0178465b`;
-`bun run verify:lean`, full `bun run verify:tla` (166 configs, 0 Java),
-full `bun run test` (422 files / 6583 tests, `LEAN_PARITY_REQUIRED=1`),
-`bun run lint`, `bun run typecheck:tsc`, `bun run docs:audit`, and
-`bun run format:check` all green; `Cooldown.tla` re-read against the cited
-cooldown/breaker code — the `MIN_REENTRY_COOLDOWN_MS` floor arithmetic is
-Lean-kernelized and TS-covered, not a TLA constant).
+Last confirmed in sync at commit: `3dc919a2` (materiality floor + stale-close
+guard: `bun run verify:lean`, full `bun run verify:tla` (168 configs, 0 Java),
+targeted cooldown/kill-switch/lean-parity/config suites (280 tests) + related
+decision-loop/systemone/db suites (88 tests), `bun run lint`,
+`bun run typecheck:tsc`, `bun run docs:audit`, `bun run format:check` and
+`bun run check:file-size` all green; full `bun run test` not re-run for this
+change; `Cooldown.tla` re-read against the cited cooldown/breaker code —
+materiality is host-projected to code 0 and the stale-close guard is modeled
+with `StaleCloseNeverArms`).
 
 Move that commit forward only after re-running `bun run verify:tla` (and the
 Lean parity command) — or, for a cooldown-scoped change, the targeted
