@@ -24,6 +24,7 @@ import {
 } from "./lib/doctor-rpc.js";
 import { checkSystemOne, checkTelemetry } from "./lib/doctor-systemone.js";
 import { checkAlertSinks } from "./lib/doctor-alerts.js";
+import { checkMinViableBookForConfig } from "./lib/doctor-book.js";
 
 export { isPaperTrading, type DoctorCheck, type DoctorReport } from "./lib/doctor-core.js";
 export {
@@ -88,6 +89,7 @@ async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   checks.push(checkSystemOne(process.env, loadedConfig.config ?? undefined));
   checks.push(checkAlertSinks(process.env, loadedConfig.config ?? undefined));
   checks.push(...(await checkConfig(loadedConfig)));
+  checks.push(checkMinViableBookForConfig(loadedConfig.config));
   checks.push(await checkRegistration());
   checks.push(checkTelemetry());
 

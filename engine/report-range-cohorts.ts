@@ -14,6 +14,11 @@
  */
 
 import { hasMeasuredEntryOverhead } from "./pnl.js";
+import {
+  computeFeeEfficiency,
+  summarizeOverheadDecomposition,
+  type OverheadDecomposition,
+} from "./book-economics.js";
 
 export type RangeCohortKey = "micro" | "narrow" | "wide" | "ultra-wide";
 export type TicketSizeCohortKey = "dust" | "small" | "mid" | "large" | "whale";
@@ -60,6 +65,8 @@ export interface ClosedTradeCohortInput {
   readonly closedAtMs: number | null;
   /** Measured entry overhead (rent + entry tx fee + prep slippage) for this close. */
   readonly entryOverheadUsd: number | null;
+  /** Refundable-rent vs sunk-cost decomposition when ENTER/EXIT metadata supports it. */
+  readonly overheadDecomposition?: OverheadDecomposition | null | undefined;
 }
 
 interface ClosedTradeCohortStatsFields {
@@ -80,6 +87,20 @@ interface ClosedTradeCohortStatsFields {
   readonly medianHoldMinutes: number | null;
   /** Mean measured entry overhead across closes that recorded one; null when none did. */
   readonly avgEntryOverheadUsd: number | null;
+  /** Gross claimed fees / deployed capital × 100 (closed-trade cohort). */
+  readonly grossFeeYieldOnDeployedPct: number | null;
+  /** Realized PnL net of booked costs (explicit alias of netRealizedPnlUsd). */
+  readonly netAfterCostPnlUsd: number | null;
+  /** netAfterCostPnlUsd / totalDepositedUsd × 100; null when unpriced/empty. */
+  readonly netAfterCostPnlPct: number | null;
+  /** Mean refundable rent across closes with a measured decomposition; null when none. */
+  readonly avgRefundableRentUsd: number | null;
+  /** Mean sunk entry cost across closes with a measured decomposition; null when none. */
+  readonly avgSunkEntryCostUsd: number | null;
+  /** Mean unallocated (bundled) overhead; null when none measured. */
+  readonly avgUnallocatedEntryOverheadUsd: number | null;
+  /** Closes whose entry-overhead decomposition was complete (rent + sunk resolved). */
+  readonly overheadDecompositionCompleteTrades: number;
 }
 
 export interface RangeCohortStats extends ClosedTradeCohortStatsFields {
@@ -247,7 +268,15 @@ function summarizeCohortFields(
   const realized = realizedStatsOf(rows);
   const claimedFeesUsd = sumFinite(rows, (row) => row.cumulativeFeesClaimedUsd);
   const claimedRewardsUsd = sumFinite(rows, (row) => row.cumulativeRewardsClaimedUsd);
+  const totalDepositedUsd = sumFinite(rows, (row) => row.depositedUsd, { nonNegative: true });
   const priced = realized.pricedTrades > 0;
+  const netRealizedPnlUsd = priced ? realized.netRealizedPnlUsd : null;
+  const feeEfficiency = computeFeeEfficiency({
+    deployedCapitalUsd: totalDepositedUsd,
+    claimedFeesUsd,
+    netAfterCostPnlUsd: netRealizedPnlUsd,
+  });
+  const overhead = summarizeOverheadDecomposition(rows.map((row) => row.overheadDecomposition));
   return {
     closedTrades: rows.length,
     pricedTrades: realized.pricedTrades,
@@ -258,8 +287,8 @@ function summarizeCohortFields(
     winRatePct: priced ? (realized.wins / realized.pricedTrades) * 100 : null,
     profitFactor:
       realized.grossLossUsd > 0 ? realized.grossProfitUsd / realized.grossLossUsd : null,
-    totalDepositedUsd: sumFinite(rows, (row) => row.depositedUsd, { nonNegative: true }),
-    netRealizedPnlUsd: priced ? realized.netRealizedPnlUsd : null,
+    totalDepositedUsd,
+    netRealizedPnlUsd,
     claimedFeesUsd,
     claimedRewardsUsd,
     netIlAdjustedPnlUsd: priced
@@ -267,6 +296,13 @@ function summarizeCohortFields(
       : null,
     medianHoldMinutes: medianHoldMinutesOf(rows),
     avgEntryOverheadUsd: avgEntryOverheadUsdOf(rows),
+    grossFeeYieldOnDeployedPct: feeEfficiency.grossFeeYieldOnDeployedPct,
+    netAfterCostPnlUsd: netRealizedPnlUsd,
+    netAfterCostPnlPct: feeEfficiency.netAfterCostPnlPct,
+    avgRefundableRentUsd: overhead.avgRefundableRentUsd,
+    avgSunkEntryCostUsd: overhead.avgSunkCostUsd,
+    avgUnallocatedEntryOverheadUsd: overhead.avgUnallocatedOverheadUsd,
+    overheadDecompositionCompleteTrades: overhead.completeRows,
   };
 }
 

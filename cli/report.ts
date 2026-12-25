@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { Effect } from "effect";
 import { AdapterService, ConfigService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import { formatReportFeeEfficiencyLines } from "../engine/report-book-economics.js";
 import { formatMarketStageStatusLines } from "../engine/market-stage-telemetry.js";
 import { attachLpScoreSnapshots, parseFabriqSnapshots } from "../engine/lp-score-calibration.js";
 import { renderPnlCardSvg, type PnlCardOptions } from "../engine/pnl-card.js";
@@ -101,6 +102,10 @@ function printJsonReport(report: ReportAnalytics): void {
 
 function printHumanReport(report: ReportAnalytics, charts: boolean): void {
   console.log(renderReportText(report, { charts }));
+  const feeEfficiencyLines = formatReportFeeEfficiencyLines(report.feeEfficiency);
+  if (feeEfficiencyLines.length > 0) {
+    console.log(["", ...feeEfficiencyLines].join("\n"));
+  }
   const marketStageLines = formatMarketStageStatusLines(report.marketStage ?? null);
   if (marketStageLines.length > 0) {
     console.log(["", ...marketStageLines].join("\n"));

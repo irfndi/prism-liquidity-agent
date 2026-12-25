@@ -49,6 +49,12 @@ import {
 } from "./ledger-classification.js";
 import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
 import { hasMeasuredEntryOverhead } from "./pnl.js";
+import { computeFeeEfficiency, decomposeEntryOverheadFromEvents } from "./book-economics.js";
+import {
+  buildReportFeeEfficiency,
+  type ReportFeeEfficiencyBlock,
+} from "./report-book-economics.js";
+import { CYCLE_HEALTH_METADATA_KEY, parseCycleHealth } from "./cycle-health.js";
 import {
   summarizeSyntheticSettlements,
   type SyntheticSettlementSummary,
@@ -230,6 +236,12 @@ export interface ReportLanePerformance {
   readonly modeledCloseCostsUsd: number;
   /** Priced closes whose EXIT metadata carried a finite modeled cost. */
   readonly modeledCloseCostsTrades: number;
+  /** Realized PnL net of booked costs (explicit alias of netRealizedPnlUsd). */
+  readonly netAfterCostPnlUsd: number | null;
+  /** netAfterCostPnlUsd / totalDepositedUsd × 100; null when unpriced/empty. */
+  readonly netAfterCostPnlPct: number | null;
+  /** Claimed fees / totalDepositedUsd × 100; null when unpriced/empty. */
+  readonly grossFeeYieldOnDeployedPct: number | null;
 }
 
 export interface ReportPerformanceSummary {
@@ -432,6 +444,8 @@ export interface ReportAnalytics {
   readonly economicAccounting: ReportEconomicAccounting;
   /** Where claimed fees went: idle wallet tokens vs compounded vs converted to SOL/quote. */
   readonly feeDisposition: FeeDispositionSummary;
+  /** Additive fee-efficiency view: capital deployed %, gross fee yield, net-after-cost PnL per lane/ticket bucket. */
+  readonly feeEfficiency: ReportFeeEfficiencyBlock;
   /** Latest shadow market-stage classification + bounded recent history (additive; null before first cycle). */
   readonly marketStage?: MarketStageStatusView | null | undefined;
 }
@@ -742,6 +756,31 @@ function capitalIntervals(closed: ReadonlyArray<PositionRecord>, nowMs: number):
     });
   }
   return intervals;
+}
+
+/** Stored book equity from the last cycle heartbeat (wallet + open marks); fail-open null. */
+function readStoredBookEquityUsd(
+  db: DbApi,
+  openPositions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<number | null, never> {
+  return db.getMetadata(CYCLE_HEALTH_METADATA_KEY).pipe(
+    Effect.map((raw) => {
+      const health = parseCycleHealth(raw);
+      const walletBalanceUsd = health?.walletBalanceUsd;
+      if (walletBalanceUsd == null || !Number.isFinite(walletBalanceUsd) || walletBalanceUsd < 0) {
+        return null;
+      }
+      const openValueUsd = openPositions.reduce(
+        (sum, position) =>
+          sum +
+          (Number.isFinite(position.currentValueUsd) ? Math.max(0, position.currentValueUsd) : 0),
+        0,
+      );
+      const equity = walletBalanceUsd + openValueUsd;
+      return Number.isFinite(equity) && equity > 0 ? equity : null;
+    }),
+    Effect.catch(() => Effect.succeed(null)),
+  );
 }
 
 function positionRangeBars(
@@ -1137,6 +1176,11 @@ function computeLanePerformance(
   const netUsdOrNull = priced.length > 0 ? netRealizedPnlUsd : null;
   const liquidityPnlUsd =
     netUsdOrNull === null ? null : netUsdOrNull - claimedFeesUsd - claimedRewardsUsd;
+  const feeEfficiency = computeFeeEfficiency({
+    deployedCapitalUsd: totalDepositedUsd,
+    claimedFeesUsd,
+    netAfterCostPnlUsd: netUsdOrNull,
+  });
   return {
     lane,
     closedTrades: rows.length,
@@ -1156,6 +1200,9 @@ function computeLanePerformance(
     retainedFeePct: retainedFeePctOf(claimedFeesUsd, liquidityPnlUsd),
     modeledCloseCostsUsd,
     modeledCloseCostsTrades,
+    netAfterCostPnlUsd: netUsdOrNull,
+    netAfterCostPnlPct: feeEfficiency.netAfterCostPnlPct,
+    grossFeeYieldOnDeployedPct: feeEfficiency.grossFeeYieldOnDeployedPct,
   };
 }
 
@@ -1656,6 +1703,7 @@ export function buildReportAnalytics(
       isReportPerformanceCohortPosition(position, classificationOf(position)),
     );
     const open = yield* readOpenPositions(input.db);
+    const storedEquityUsd = yield* readStoredBookEquityUsd(input.db, open);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
     const selection = snapshotPoolSelection(closed, open, windowStartMs);
     // Read extra close-price context BEFORE the lookback window: a close just
@@ -1696,10 +1744,21 @@ export function buildReportAnalytics(
         openedAtMs: position.timestamp,
         closedAtMs: position.closedAt,
         entryOverheadUsd: position.entryOverheadUsd ?? null,
+        overheadDecomposition: decomposeEntryOverheadFromEvents({
+          entryOverheadUsd: position.entryOverheadUsd ?? null,
+          events: ledgerRead.eventsByPosition.get(position.positionId) ?? [],
+        }),
       };
     });
     const rangeCohorts = summarizeRangeCohorts(closedCohortRows);
     const ticketSizeCohorts = summarizeTicketSizeCohorts(closedCohortRows);
+    const capitalTime = computeCapitalTimeMetrics(capitalIntervals(closed, nowMs), { nowMs });
+    const feeEfficiency = buildReportFeeEfficiency({
+      equityUsd: storedEquityUsd,
+      averageDeployedUsd: capitalTime.averageDeployedUsd,
+      performance,
+      ticketSizeCohorts,
+    });
     const syntheticSummary = yield* readReportSyntheticSettlements(input);
     const configHistory = yield* readConfigHistory(input.db);
     const deployMarkers = yield* readDeployEpochs(input.db);
@@ -1726,7 +1785,7 @@ export function buildReportAnalytics(
         exitRows: exitRows.length,
         coverage: selection.coverage,
       },
-      capitalTime: computeCapitalTimeMetrics(capitalIntervals(closed, nowMs), { nowMs }),
+      capitalTime,
       charts: {
         ...emptyCharts(),
         pnlSparkline: renderPnlSparkline(daily.map((row) => row.pnlUsd)),
@@ -1739,6 +1798,7 @@ export function buildReportAnalytics(
       ticketSizeCohorts,
       economicAccounting: buildEconomicAccounting(performance, syntheticSummary),
       feeDisposition,
+      feeEfficiency,
       // Open positions are threaded in so the LP diagnostic's excludedOpen
       // count is real (they never score — closed-only by design). Pass the
       // unfiltered ledger so coverage still counts rent-unaccounted/unknown-

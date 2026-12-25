@@ -530,6 +530,10 @@ const reportLaneFields = {
   retainedFeePct: nullable(num({ minimum: 0, maximum: 100 })),
   modeledCloseCostsUsd: num(),
   modeledCloseCostsTrades: num({ minimum: 0, integer: true }),
+  // Additive in schema v1: fee efficiency per lane (issue #590).
+  netAfterCostPnlUsd: optional(nullable(num())),
+  netAfterCostPnlPct: optional(nullable(num())),
+  grossFeeYieldOnDeployedPct: optional(nullable(num())),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 const reportPerformanceFields = {
@@ -748,6 +752,20 @@ const reportFields = {
       conversionUnresolvedEvents: num({ minimum: 0, integer: true }),
       feeRetentionPct: nullable(num({ minimum: 0, maximum: 100 })),
       feeEfficiencyPct: nullable(num({ minimum: 0, maximum: 100 })),
+      note: str(),
+    }),
+  ),
+  // Additive in schema v1: fee-efficiency summary (issue #590).
+  feeEfficiency: optional(
+    obj({
+      capitalDeployedPct: nullable(num()),
+      equityUsd: nullable(num()),
+      averageDeployedUsd: nullable(num()),
+      grossFeeYieldOnDeployedPct: nullable(num()),
+      netAfterCostPnlUsd: nullable(num()),
+      netAfterCostPnlPct: nullable(num()),
+      byLane: arr(),
+      byTicketBucket: arr(),
       note: str(),
     }),
   ),
