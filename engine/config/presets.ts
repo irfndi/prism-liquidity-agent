@@ -23,6 +23,11 @@ max_pool_exposure_pct = 0.25
 max_daily_drawdown_pct = 5
 stop_loss_pct = 0.15
 min_pool_tvl_usd = 100000
+capital_policy_enabled = true
+capital_per_position_pct = 0.025
+capital_deployed_pct = 0.25
+rebalance_direction = "up"
+position_risk_poll_ms = 30000
 
 [trading]
 paper = true
@@ -57,6 +62,11 @@ max_pool_exposure_pct = 0.25
 max_daily_drawdown_pct = 8
 stop_loss_pct = 0.15
 min_pool_tvl_usd = 50000
+capital_policy_enabled = true
+capital_per_position_pct = 0.05
+capital_deployed_pct = 0.25
+rebalance_direction = "up"
+position_risk_poll_ms = 30000
 
 [trading]
 paper = true
@@ -91,6 +101,11 @@ max_pool_exposure_pct = 0.2
 max_daily_drawdown_pct = 5
 stop_loss_pct = 0.15
 min_pool_tvl_usd = 50000
+capital_policy_enabled = true
+capital_per_position_pct = 0.01
+capital_deployed_pct = 0.2
+rebalance_direction = "up"
+position_risk_poll_ms = 30000
 
 [trading]
 paper = true

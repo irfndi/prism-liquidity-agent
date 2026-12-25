@@ -15,6 +15,7 @@ import {
   warnMissingSystemOneCredentials,
 } from "../engine/config-service.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
+import { EURC_MINT } from "../engine/depeg-liquidity-detector.js";
 
 async function loadConfig() {
   return Effect.runPromise(
@@ -591,13 +592,14 @@ describe("ConfigService STABLECOIN_MINTS", () => {
     vi.unstubAllEnvs();
   });
 
-  it("defaults to the three verified stablecoin mints when unset", async () => {
+  it("defaults to the four verified stablecoin mints when unset", async () => {
     const cfg = await loadConfig();
     expect(cfg.stablecoinMints).toEqual(
       new Set([
         "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
         "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",
+        EURC_MINT,
       ]),
     );
   });

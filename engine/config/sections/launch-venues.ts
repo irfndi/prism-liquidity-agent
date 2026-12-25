@@ -3,6 +3,7 @@ import { DYNAMIC_FEE_REGIME_MAX_HISTORY } from "../../cycle/dynamic-fee-regime.j
 import { resolveRaydiumLiveEnabled } from "../warnings.js";
 import { parseLaneList } from "../parse.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
+import { parseRaydiumRadarConfig, parseVenuePaperBookConfig } from "./venue-paper-shared.js";
 
 export function loadLaunchVenuesSection(
   helpers: ConfigLoadHelpers,
@@ -17,14 +18,7 @@ export function loadLaunchVenuesSection(
     launchScanMinTvlUsdRaw,
     launchScanMaxTvlUsdRaw,
   } = bandInputs;
-  const {
-    validatedNumber,
-    validatedBoolean,
-    validatedEnum,
-    dieIfNonFiniteNumberEnv,
-    parsePublicKeyList,
-    warnOrRejectConfigValue,
-  } = helpers;
+  const { validatedNumber, validatedBoolean, validatedEnum, warnOrRejectConfigValue } = helpers;
   return Effect.gen(function* () {
     // ─── Band cross-checks (same warn channel as the fee-density guard) ───────
     // Individual clamps permit MIN > MAX, which silently empties the band.
@@ -94,202 +88,13 @@ export function loadLaunchVenuesSection(
     const launchScanMinBaseFeePct = yield* validatedNumber("LAUNCH_SCAN_MIN_BASE_FEE_PCT", 0, 1);
     const launchScanMinBinStep = yield* validatedNumber("LAUNCH_SCAN_MIN_BIN_STEP", 0, 50);
     const launchScanMaxBinStep = yield* validatedNumber("LAUNCH_SCAN_MAX_BIN_STEP", 1, 200);
-    const raydiumRadarEnabled = yield* validatedBoolean("RAYDIUM_RADAR_ENABLED", false);
-    const raydiumRadarRefreshIntervalMs = yield* validatedNumber(
-      "RAYDIUM_RADAR_REFRESH_INTERVAL_MS",
-      10_000,
-      300_000,
-      86_400_000,
-    );
-    const raydiumRadarTopK = yield* validatedNumber("RAYDIUM_RADAR_TOP_K", 1, 20, 100);
-    const raydiumPaperEnabled = yield* validatedBoolean("RAYDIUM_PAPER_ENABLED", false);
-    const raydiumPaperPortfolioUsd = yield* validatedNumber(
-      "RAYDIUM_PAPER_PORTFOLIO_USD",
-      10,
-      1000,
-      1_000_000,
-    );
-    const raydiumPaperEntrySizeUsd = yield* validatedNumber(
-      "RAYDIUM_PAPER_ENTRY_SIZE_USD",
-      10,
-      100,
-      100_000,
-    );
-    const raydiumPaperMaxOpenPositions = yield* validatedNumber(
-      "RAYDIUM_PAPER_MAX_OPEN_POSITIONS",
-      1,
-      3,
-      20,
-    );
-    const raydiumPaperTopK = yield* validatedNumber("RAYDIUM_PAPER_TOP_K", 1, 20, 100);
-    const raydiumPaperRefreshIntervalMs = yield* validatedNumber(
-      "RAYDIUM_PAPER_REFRESH_INTERVAL_MS",
-      10_000,
-      60_000,
-      86_400_000,
-    );
-    const raydiumPaperMinTvlUsd = yield* validatedNumber("RAYDIUM_PAPER_MIN_TVL_USD", 0, 20_000);
-    const raydiumPaperMinFeeAprPct = yield* validatedNumber("RAYDIUM_PAPER_MIN_FEE_APR_PCT", 0, 50);
-    const raydiumPaperMinPoolAgeHours = yield* validatedNumber(
-      "RAYDIUM_PAPER_MIN_POOL_AGE_HOURS",
-      0,
-      24,
-    );
-    const raydiumPaperRangeHalfWidthPct = yield* validatedNumber(
-      "RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT",
-      0.01,
-      0.15,
-      0.99,
-    );
-    const raydiumPaperTakeProfitPct = yield* validatedNumber(
-      "RAYDIUM_PAPER_TAKE_PROFIT_PCT",
-      0.01,
-      0.1,
-      10,
-    );
-    const raydiumPaperStopLossPct = yield* validatedNumber(
-      "RAYDIUM_PAPER_STOP_LOSS_PCT",
-      0.01,
-      0.15,
-      1,
-    );
-    const raydiumPaperMaxHoldHours = yield* validatedNumber(
-      "RAYDIUM_PAPER_MAX_HOLD_HOURS",
-      1,
-      12,
-      720,
-    );
-    const orcaPaperEnabled = yield* validatedBoolean("ORCA_PAPER_ENABLED", false);
-    for (const name of [
-      "ORCA_PAPER_PORTFOLIO_USD",
-      "ORCA_PAPER_ENTRY_SIZE_USD",
-      "ORCA_PAPER_MAX_OPEN_POSITIONS",
-    ] as const) {
-      const raw = yield* Config.String(name).pipe(Effect.orElseSucceed(() => ""));
-      yield* dieIfNonFiniteNumberEnv(name, raw);
-    }
-    const orcaPaperPortfolioUsd = yield* validatedNumber(
-      "ORCA_PAPER_PORTFOLIO_USD",
-      10,
-      1000,
-      1_000_000,
-    );
-    const orcaPaperEntrySizeUsd = yield* validatedNumber(
-      "ORCA_PAPER_ENTRY_SIZE_USD",
-      10,
-      100,
-      100_000,
-    );
-    const orcaPaperMaxOpenPositions = yield* validatedNumber(
-      "ORCA_PAPER_MAX_OPEN_POSITIONS",
-      1,
-      3,
-      20,
-    );
-    const orcaPaperTopK = yield* validatedNumber("ORCA_PAPER_TOP_K", 1, 20, 100);
-    const orcaPaperRefreshIntervalMs = yield* validatedNumber(
-      "ORCA_PAPER_REFRESH_INTERVAL_MS",
-      10_000,
-      60_000,
-      86_400_000,
-    );
-    const orcaPaperMinTvlUsd = yield* validatedNumber("ORCA_PAPER_MIN_TVL_USD", 0, 20_000);
-    const orcaPaperMinFeeAprPct = yield* validatedNumber("ORCA_PAPER_MIN_FEE_APR_PCT", 0, 50);
-    const orcaPaperMinPoolAgeHours = yield* validatedNumber("ORCA_PAPER_MIN_POOL_AGE_HOURS", 0, 24);
-    const orcaPaperRangeHalfWidthPct = yield* validatedNumber(
-      "ORCA_PAPER_RANGE_HALF_WIDTH_PCT",
-      0.01,
-      0.15,
-      0.99,
-    );
-    const orcaPaperTakeProfitPct = yield* validatedNumber(
-      "ORCA_PAPER_TAKE_PROFIT_PCT",
-      0.01,
-      0.1,
-      10,
-    );
-    const orcaPaperStopLossPct = yield* validatedNumber("ORCA_PAPER_STOP_LOSS_PCT", 0.01, 0.15, 1);
-    const orcaPaperMaxHoldHours = yield* validatedNumber("ORCA_PAPER_MAX_HOLD_HOURS", 1, 12, 720);
-    const orcaPaperPoolsRaw = yield* Config.String("ORCA_PAPER_POOLS").pipe(
-      Effect.orElseSucceed(() => ""),
-    );
+    const raydiumRadar = yield* parseRaydiumRadarConfig(helpers);
+    const raydiumPaper = yield* parseVenuePaperBookConfig(helpers, "RAYDIUM");
+    const orcaPaper = yield* parseVenuePaperBookConfig(helpers, "ORCA");
     const dlmmProApiUrl = yield* Config.String("DLMM_PRO_API_URL").pipe(
       Effect.orElseSucceed(() => ""),
     );
-    const dlmmProPaperEnabled = yield* validatedBoolean("DLMM_PRO_PAPER_ENABLED", false);
-    const dlmmProPaperPortfolioUsd = yield* validatedNumber(
-      "DLMM_PRO_PAPER_PORTFOLIO_USD",
-      10,
-      1000,
-      1_000_000,
-    );
-    const dlmmProPaperEntrySizeUsd = yield* validatedNumber(
-      "DLMM_PRO_PAPER_ENTRY_SIZE_USD",
-      10,
-      100,
-      100_000,
-    );
-    const dlmmProPaperMaxOpenPositions = yield* validatedNumber(
-      "DLMM_PRO_PAPER_MAX_OPEN_POSITIONS",
-      1,
-      3,
-      20,
-    );
-    const dlmmProPaperTopK = yield* validatedNumber("DLMM_PRO_PAPER_TOP_K", 1, 20, 100);
-    const dlmmProPaperRefreshIntervalMs = yield* validatedNumber(
-      "DLMM_PRO_PAPER_REFRESH_INTERVAL_MS",
-      10_000,
-      60_000,
-      86_400_000,
-    );
-    const dlmmProPaperMinTvlUsd = yield* validatedNumber("DLMM_PRO_PAPER_MIN_TVL_USD", 0, 20_000);
-    const dlmmProPaperMinFeeAprPct = yield* validatedNumber(
-      "DLMM_PRO_PAPER_MIN_FEE_APR_PCT",
-      0,
-      50,
-    );
-    const dlmmProPaperMinPoolAgeHours = yield* validatedNumber(
-      "DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS",
-      0,
-      24,
-    );
-    const dlmmProPaperHoldHorizonHours = yield* validatedNumber(
-      "DLMM_PRO_PAPER_HOLD_HORIZON_HOURS",
-      1,
-      12,
-      720,
-    );
-    const dlmmProPaperRangeHalfWidthPct = yield* validatedNumber(
-      "DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT",
-      0.01,
-      0.15,
-      0.99,
-    );
-    const dlmmProPaperTakeProfitPct = yield* validatedNumber(
-      "DLMM_PRO_PAPER_TAKE_PROFIT_PCT",
-      0.01,
-      0.1,
-      10,
-    );
-    const dlmmProPaperStopLossPct = yield* validatedNumber(
-      "DLMM_PRO_PAPER_STOP_LOSS_PCT",
-      0.01,
-      0.15,
-      1,
-    );
-    const dlmmProPaperMaxHoldHours = yield* validatedNumber(
-      "DLMM_PRO_PAPER_MAX_HOLD_HOURS",
-      1,
-      12,
-      720,
-    );
-    const dlmmProPaperPoolsRaw = yield* Config.String("DLMM_PRO_PAPER_POOLS").pipe(
-      Effect.orElseSucceed(() => ""),
-    );
-    const dlmmProPaperPools = yield* parsePublicKeyList(
-      dlmmProPaperPoolsRaw,
-      "DLMM_PRO_PAPER_POOLS",
-    );
+    const dlmmProPaper = yield* parseVenuePaperBookConfig(helpers, "DLMM_PRO");
     const raydiumLiveEnabled = resolveRaydiumLiveEnabled(
       yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false),
     );
@@ -508,51 +313,51 @@ export function loadLaunchVenuesSection(
         launchScanMinBaseFeePct,
         launchScanMinBinStep,
         launchScanMaxBinStep,
-        raydiumRadarEnabled,
-        raydiumRadarRefreshIntervalMs,
-        raydiumRadarTopK,
-        raydiumPaperEnabled,
-        raydiumPaperPortfolioUsd,
-        raydiumPaperEntrySizeUsd,
-        raydiumPaperMaxOpenPositions,
-        raydiumPaperTopK,
-        raydiumPaperRefreshIntervalMs,
-        raydiumPaperMinTvlUsd,
-        raydiumPaperMinFeeAprPct,
-        raydiumPaperMinPoolAgeHours,
-        raydiumPaperRangeHalfWidthPct,
-        raydiumPaperTakeProfitPct,
-        raydiumPaperStopLossPct,
-        raydiumPaperMaxHoldHours,
-        orcaPaperEnabled,
-        orcaPaperPortfolioUsd,
-        orcaPaperEntrySizeUsd,
-        orcaPaperMaxOpenPositions,
-        orcaPaperTopK,
-        orcaPaperRefreshIntervalMs,
-        orcaPaperMinTvlUsd,
-        orcaPaperMinFeeAprPct,
-        orcaPaperMinPoolAgeHours,
-        orcaPaperRangeHalfWidthPct,
-        orcaPaperTakeProfitPct,
-        orcaPaperStopLossPct,
-        orcaPaperMaxHoldHours,
+        raydiumRadarEnabled: raydiumRadar.enabled,
+        raydiumRadarRefreshIntervalMs: raydiumRadar.refreshIntervalMs,
+        raydiumRadarTopK: raydiumRadar.topK,
+        raydiumPaperEnabled: raydiumPaper.enabled,
+        raydiumPaperPortfolioUsd: raydiumPaper.portfolioUsd,
+        raydiumPaperEntrySizeUsd: raydiumPaper.entrySizeUsd,
+        raydiumPaperMaxOpenPositions: raydiumPaper.maxOpenPositions,
+        raydiumPaperTopK: raydiumPaper.topK,
+        raydiumPaperRefreshIntervalMs: raydiumPaper.refreshIntervalMs,
+        raydiumPaperMinTvlUsd: raydiumPaper.minTvlUsd,
+        raydiumPaperMinFeeAprPct: raydiumPaper.minFeeAprPct,
+        raydiumPaperMinPoolAgeHours: raydiumPaper.minPoolAgeHours,
+        raydiumPaperRangeHalfWidthPct: raydiumPaper.rangeHalfWidthPct,
+        raydiumPaperTakeProfitPct: raydiumPaper.takeProfitPct,
+        raydiumPaperStopLossPct: raydiumPaper.stopLossPct,
+        raydiumPaperMaxHoldHours: raydiumPaper.maxHoldHours,
+        orcaPaperEnabled: orcaPaper.enabled,
+        orcaPaperPortfolioUsd: orcaPaper.portfolioUsd,
+        orcaPaperEntrySizeUsd: orcaPaper.entrySizeUsd,
+        orcaPaperMaxOpenPositions: orcaPaper.maxOpenPositions,
+        orcaPaperTopK: orcaPaper.topK,
+        orcaPaperRefreshIntervalMs: orcaPaper.refreshIntervalMs,
+        orcaPaperMinTvlUsd: orcaPaper.minTvlUsd,
+        orcaPaperMinFeeAprPct: orcaPaper.minFeeAprPct,
+        orcaPaperMinPoolAgeHours: orcaPaper.minPoolAgeHours,
+        orcaPaperRangeHalfWidthPct: orcaPaper.rangeHalfWidthPct,
+        orcaPaperTakeProfitPct: orcaPaper.takeProfitPct,
+        orcaPaperStopLossPct: orcaPaper.stopLossPct,
+        orcaPaperMaxHoldHours: orcaPaper.maxHoldHours,
         dlmmProApiUrl,
-        dlmmProPaperEnabled,
-        dlmmProPaperPortfolioUsd,
-        dlmmProPaperEntrySizeUsd,
-        dlmmProPaperMaxOpenPositions,
-        dlmmProPaperTopK,
-        dlmmProPaperRefreshIntervalMs,
-        dlmmProPaperMinTvlUsd,
-        dlmmProPaperMinFeeAprPct,
-        dlmmProPaperMinPoolAgeHours,
-        dlmmProPaperHoldHorizonHours,
-        dlmmProPaperRangeHalfWidthPct,
-        dlmmProPaperTakeProfitPct,
-        dlmmProPaperStopLossPct,
-        dlmmProPaperMaxHoldHours,
-        dlmmProPaperPools,
+        dlmmProPaperEnabled: dlmmProPaper.enabled,
+        dlmmProPaperPortfolioUsd: dlmmProPaper.portfolioUsd,
+        dlmmProPaperEntrySizeUsd: dlmmProPaper.entrySizeUsd,
+        dlmmProPaperMaxOpenPositions: dlmmProPaper.maxOpenPositions,
+        dlmmProPaperTopK: dlmmProPaper.topK,
+        dlmmProPaperRefreshIntervalMs: dlmmProPaper.refreshIntervalMs,
+        dlmmProPaperMinTvlUsd: dlmmProPaper.minTvlUsd,
+        dlmmProPaperMinFeeAprPct: dlmmProPaper.minFeeAprPct,
+        dlmmProPaperMinPoolAgeHours: dlmmProPaper.minPoolAgeHours,
+        dlmmProPaperHoldHorizonHours: dlmmProPaper.holdHorizonHours ?? 12,
+        dlmmProPaperRangeHalfWidthPct: dlmmProPaper.rangeHalfWidthPct,
+        dlmmProPaperTakeProfitPct: dlmmProPaper.takeProfitPct,
+        dlmmProPaperStopLossPct: dlmmProPaper.stopLossPct,
+        dlmmProPaperMaxHoldHours: dlmmProPaper.maxHoldHours,
+        dlmmProPaperPools: dlmmProPaper.pools ?? [],
         raydiumLiveEnabled,
         launchExecutionEnabled,
         launchMaxOpenPositions,
@@ -604,7 +409,7 @@ export function loadLaunchVenuesSection(
         runnerSellLadderGapBins,
         runnerSellLadderHalfWidthBins,
       },
-      orcaPaperPoolsRaw,
+      orcaPaperPoolsRaw: orcaPaper.poolsRaw ?? "",
     };
   });
 }

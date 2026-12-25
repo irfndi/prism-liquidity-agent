@@ -263,8 +263,8 @@ export interface AppConfigRuntime {
   readonly meteoraPoolsUrl: string;
   readonly meteoraDatapiBaseUrl: string;
   /** Allowlisted stablecoin mints (parser-populated: STABLECOIN_MINTS default
-   *  USDC/USDT/PYUSD; explicit STABLECOIN_MINTS="" yields an empty Set, never
-   *  undefined). Required so callers never treat undefined as "no stables". */
+   *  USDC/USDT/PYUSD/EURC; explicit STABLECOIN_MINTS="" yields an empty Set,
+   *  never undefined). Required so callers never treat undefined as "no stables". */
   readonly stablecoinMints: ReadonlySet<string>;
   readonly depegAbsoluteUsd: number;
   readonly depegRelativePct: number;

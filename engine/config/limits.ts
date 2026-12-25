@@ -27,6 +27,9 @@ const NUMERIC_CONFIG_LIMITS: ReadonlyMap<string, NumericLimit> = new Map([
   ["STOP_LOSS_PCT", { min: 0, max: 1, fallback: 0.15 }],
   ["MIN_POOL_TVL_USD", { min: 0, fallback: 50_000 }],
   ["MIN_ENTRY_SIZE_USD", { min: 0, max: 100_000, fallback: 0 }],
+  ["CAPITAL_PER_POSITION_PCT", { min: 0, max: 1, fallback: 0 }],
+  ["CAPITAL_DEPLOYED_PCT", { min: 0, max: 1, fallback: 0 }],
+  ["POSITION_RISK_POLL_MS", { min: 0, max: 300_000, fallback: 30_000 }],
   ["MAX_CONSECUTIVE_EXECUTION_FAILURES", { min: 1, fallback: 3, integer: true }],
   // Phase 2 unit normalization (ms durations + price-bps volatility threshold).
   ["VOLATILITY_EXIT_PRICE_BPS", { min: 0, max: 10_000, fallback: 500 }],
