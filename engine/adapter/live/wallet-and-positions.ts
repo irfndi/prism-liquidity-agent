@@ -1270,11 +1270,14 @@ export function createWalletAndPositions(
 
     // Empty-ATA rent reclaim runs once per scan cycle, but the wallet's token
     // account set changes only on transactions. Cache the enumerated accounts
-    // across steady-state cycles (invalidated on every mutating tx, and each
+    // across multiple scan cycles (invalidated on every mutating tx, and each
     // selected ATA is still re-checked on-chain before any close transaction)
     // so two getTokenAccountsByOwner calls are not paid every cycle for an
     // unchanged wallet.
-    const ATA_RECLAIM_WALLET_ACCOUNTS_CACHE_TTL_MS = 10 * 60_000;
+    const ATA_RECLAIM_WALLET_ACCOUNTS_CACHE_TTL_MS = Math.max(
+      30 * 60_000,
+      config.scanIntervalMs ?? 600_000,
+    );
     let ataReclaimWalletAccountsCache:
       | {
           readonly walletAddress: string;

@@ -303,9 +303,9 @@ describe("ATA rent-reclaim RPC dedup", () => {
           expect(
             stub.calls.filter((call) => call.method === "getTokenAccountsByOwner"),
           ).toHaveLength(2);
-          // Wallet token-account cache expires after 10 minutes.
+          // Wallet token-account cache expires after 30 minutes.
           yield* Effect.sync(() => {
-            now += 11 * 60_000;
+            now += 31 * 60_000;
           });
           yield* adapter.reclaimAtaRent!();
           expect(
