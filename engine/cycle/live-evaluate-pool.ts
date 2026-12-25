@@ -68,7 +68,10 @@ function installEvaluatePoolHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame
       const dayRolledOver = rt.dailyBaselineDay !== frame.dayKey;
       if (dayRolledOver) {
         rt.dailyBaselineDay = frame.dayKey;
-        rt.dailyBaselineEquityUsd = frame.portfolioValueUsd - frame.realizedTodayUsd;
+        const realizedTodayUsd = yield* rt.db
+          .getDailyRealizedPnlSum(frame.dayStart)
+          .pipe(Effect.catch(() => Effect.succeed(0)));
+        rt.dailyBaselineEquityUsd = frame.portfolioValueUsd - realizedTodayUsd;
         // SOL twin seed, mirroring the USD seed exactly:
         // baselineSol = equitySol(now) − Σ realized_pnl_sol(closed today).
         // Unknown price or unavailable SOL realized sum → SOL baseline
@@ -460,11 +463,6 @@ function runEvaluatePool(
     );
     frame.dayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
     frame.dayKey = new Date(frame.dayStart).toISOString().slice(0, 10);
-    // AX-PERF: SQL SUM over today's closes instead of materializing the
-    // whole closed ledger to sum one day.
-    frame.realizedTodayUsd = yield* rt.db
-      .getDailyRealizedPnlSum(frame.dayStart)
-      .pipe(Effect.catch(() => Effect.succeed(0)));
     frame.drawdownOutcome = yield* frame.evaluateDailyDrawdown();
     rt.dailyDrawdownPct = frame.drawdownOutcome.dailyDrawdownPct;
     frame.recentPnlUsd = frame.openPositions.reduce((sum, pos) => sum + pos.unrealizedPnlUsd, 0);

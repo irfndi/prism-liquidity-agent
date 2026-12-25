@@ -497,7 +497,6 @@ export interface LivePoolFrame {
   portfolioValueUsd: number;
   dayStart: number;
   dayKey: string;
-  realizedTodayUsd: number;
   drawdownOutcome: {
     dailyDrawdownPct: number;
   };
