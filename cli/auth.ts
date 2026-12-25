@@ -1,7 +1,6 @@
 import { Command } from "commander";
 import * as p from "@clack/prompts";
 import { prismApiPost, readCredentials, writeCredentials } from "./api.js";
-import { loginCommand } from "./login.js";
 import * as siwsAuth from "../engine/siws-auth.js";
 
 interface LoginCliOptions {
@@ -246,7 +245,7 @@ async function runDeviceLogin(options: LoginCliOptions): Promise<void> {
   });
 }
 
-loginCommand
+export const loginCommand = new Command("login")
   .description("Sign in to Prism (API key, --siws, or --device)")
   .option("--siws", "Sign in with Solana using the dedicated local identity keypair")
   .option("--device", "Sign in with the RFC 8628 device authorization flow")
@@ -284,8 +283,6 @@ loginCommand
       });
     }
   });
-
-export { loginCommand };
 
 export const logoutCommand = new Command("logout")
   .description("Revoke the current edge session (best-effort) and remove local auth session")
