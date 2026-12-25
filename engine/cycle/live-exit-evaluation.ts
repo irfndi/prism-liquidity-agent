@@ -110,6 +110,17 @@ import type {
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
+/** Wall-clock confirmation window label for the trailing-stop EXIT reasoning. */
+function trailingStopWindowLabel(config: {
+  readonly trailingStopConfirmMs?: number | undefined;
+  readonly trailingStopConfirmCycles: number;
+  readonly scanIntervalMs?: number | undefined;
+}): string {
+  const cadenceMs = config.scanIntervalMs ?? 600_000;
+  const windowMs = config.trailingStopConfirmMs ?? config.trailingStopConfirmCycles * cadenceMs;
+  return Number.isFinite(windowMs) ? ` [window ${windowMs}ms @ ${cadenceMs}ms cycle]` : "";
+}
+
 export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
   /** HODL benchmark USD for a position (entry legs repriced, quote-USD
    *  adjusted like the mark), or null when entry legs are unknown. */
@@ -1411,6 +1422,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       });
       const breaches = trackTrailingBreach(breached);
       if (breached && breaches >= rt.config.trailingStopConfirmCycles) {
+        const windowLabel = trailingStopWindowLabel(rt.config);
         return {
           action: "EXIT",
           poolAddress: frame.poolAddress,
@@ -1418,7 +1430,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           confidence: 0.8,
           reasoning: taggedExitReason(
             "trailing-stop",
-            `value dropped ${(drawdown * 100).toFixed(1)}% from peak $${highest.toFixed(2)} (${breaches}/${rt.config.trailingStopConfirmCycles} cycles)`,
+            `value dropped ${(drawdown * 100).toFixed(1)}% from peak $${highest.toFixed(2)} (${breaches}/${rt.config.trailingStopConfirmCycles} cycles)${windowLabel}`,
           ),
         } as const;
       }

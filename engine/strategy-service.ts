@@ -28,6 +28,7 @@ import {
 } from "./bin-utilization.js";
 import { usdAboveScaledThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
+import { isHighVolatilityForPool } from "./volatility-units.js";
 
 export type {
   EvolvableThresholds,
@@ -881,11 +882,18 @@ export function resolveRangeHalfWidth(args: {
  */
 export function recommendStrategy(args: {
   readonly volatilityStddev: number;
-  readonly highVolThreshold: number;
+  /** Legacy raw-bin threshold (or price-bps threshold when `binStep` absent). */
+  readonly highVolThreshold?: number | undefined;
   readonly netDriftBins: number;
   readonly athProximity?: number | null | undefined;
   readonly athBidaskThreshold?: number | undefined;
   readonly atSupport?: boolean | undefined;
+  /** Pool bin step (bps per bin): enables scale-invariant price-bps comparison. */
+  readonly binStep?: number | undefined;
+  /** Normalized price-bps threshold (`VOLATILITY_EXIT_PRICE_BPS`). */
+  readonly volatilityExitPriceBps?: number | undefined;
+  /** Explicit legacy raw-bin override (`VOLATILITY_EXIT_STDDEV`). */
+  readonly legacyVolatilityExitStddev?: number | undefined;
 }): EntryStrategySpec {
   const athThreshold = args.athBidaskThreshold ?? TA_ATH_BIDASK_PROXIMITY;
   if (
@@ -897,7 +905,16 @@ export function recommendStrategy(args: {
   }
   const trendDominates = Math.abs(args.netDriftBins) >= Math.max(3, 2 * args.volatilityStddev);
   if (trendDominates) return "bidask";
-  if (isHighVolatility(args.volatilityStddev, args.highVolThreshold)) return "spot";
+  const highVol =
+    args.binStep !== undefined
+      ? isHighVolatilityForPool({
+          stddevBins: args.volatilityStddev,
+          binStep: args.binStep,
+          volatilityExitPriceBps: args.volatilityExitPriceBps,
+          volatilityExitStddev: args.legacyVolatilityExitStddev,
+        })
+      : isHighVolatility(args.volatilityStddev, args.highVolThreshold ?? 5);
+  if (highVol) return "spot";
   if (args.atSupport === true) return "spot";
   return "curve";
 }

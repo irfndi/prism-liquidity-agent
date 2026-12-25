@@ -1583,6 +1583,20 @@ private def runKernel : String → List String → Option String
       let nowMs ← parseNat c
       let expMs ← parseNat d
       return toString (token_block_row_blocks_enter base hasRow nowMs expMs)
+  -- Config unit kernels (Issue #888 Phase 2): volatility price-bps + wall-clock cycles.
+  | "volatility_price_bps_milli", [a, b] => do
+      let stddevMilliBins ← parseNat a
+      let binStepBps ← parseNat b
+      return toString (volatility_price_bps_milli stddevMilliBins binStepBps)
+  | "is_high_volatility_price_bps", [a, b, c] => do
+      let stddevMilliBins ← parseNat a
+      let binStepBps ← parseNat b
+      let thresholdBps ← parseNat c
+      return toString (is_high_volatility_price_bps stddevMilliBins binStepBps thresholdBps)
+  | "effective_cycles_for_duration", [a, b] => do
+      let durationMs ← parseNat a
+      let cycleMs ← parseNat b
+      return toString (effective_cycles_for_duration durationMs cycleMs)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

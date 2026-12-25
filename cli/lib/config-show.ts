@@ -11,6 +11,7 @@ import {
   layerMapsOf,
   prismShadowWarnings,
   provenanceLayers,
+  type DerivationProvenance,
   type ShowRow,
 } from "./config-layers.js";
 
@@ -35,6 +36,21 @@ function printShowJson(rows: ReadonlyArray<ShowRow>, meta: ShowMeta): void {
   console.log(JSON.stringify({ _meta: meta, ...Object.fromEntries(entries) }, null, 2));
 }
 
+function derivedDetailSuffix(derived: DerivationProvenance | null | undefined): string {
+  if (derived === undefined || derived === null) return "";
+  const inputs = Object.entries(derived.inputs)
+    .map(([name, value]) => `${name}=${String(value)}`)
+    .join(", ");
+  const fallback = derived.fallback ? " (static fallback)" : "";
+  return `  [derived: ${derived.rule} ${derived.formula}; ${inputs}${fallback}]`;
+}
+
+function provenanceSuffix(row: ShowRow): string {
+  if (row.provenance === undefined) return "";
+  const layers = `  [set in: ${provenanceLayers(row.provenance).join(", ") || "default"}]`;
+  return `${layers}${derivedDetailSuffix(row.provenance.derived)}`;
+}
+
 function showRowSuffix(row: ShowRow): string {
   const alias =
     row.source === "toml" && row.tomlKey != null ? `  [prism.toml: ${row.tomlKey}]` : "";
@@ -43,11 +59,7 @@ function showRowSuffix(row: ShowRow): string {
   const shadow = row.shadowed.length > 0 ? ` [shadows: ${row.shadowed.join(", ")}]` : "";
   const dflt = row.defaultValue !== undefined ? `  (default: ${row.defaultValue})` : "";
   const unknown = row.known ? "" : "  — not read by engine";
-  const layers =
-    row.provenance !== undefined
-      ? `  [set in: ${provenanceLayers(row.provenance).join(", ") || "default"}]`
-      : "";
-  return `${alias}${preset}${dflt}${shadow}${layers}${unknown}`;
+  return `${alias}${preset}${dflt}${shadow}${provenanceSuffix(row)}${unknown}`;
 }
 
 function printShowHuman(

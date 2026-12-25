@@ -53,6 +53,8 @@ export interface ConfigLoadHelpers {
     max?: number,
   ) => Configurable<number>;
   readonly validatedBoolean: (name: string, fallback: boolean) => Configurable<boolean>;
+  /** True when a non-empty value for `name` exists in the active env layer. */
+  readonly configKeyProvided: (name: string) => Configurable<boolean>;
   readonly validatedEnum: <T extends string>(
     name: string,
     allowed: ReadonlyArray<T>,

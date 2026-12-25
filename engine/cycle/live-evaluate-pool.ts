@@ -11,6 +11,10 @@ import { EntryPrepService } from "../services.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { drawdownPct, usdToSol } from "../sol-equity.js";
 import { isHighVolatility, resolveRangeHalfWidth } from "../strategy-service.js";
+import {
+  DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
+  isHighVolatilityPriceBps,
+} from "../volatility-units.js";
 import { volumeAuthMilliOf } from "../volume-auth-floor.js";
 import { AgentCycle, AgentDecision } from "../types.js";
 import { dynamicFeeRegimeGateConfig, observeDynamicFeeRegime } from "./dynamic-fee-regime.js";
@@ -456,7 +460,14 @@ function runEvaluatePool(
       frame.recentBins.length > frame.recoveryLookback
         ? frame.recentBins.slice(frame.recentBins.length - frame.recoveryLookback)
         : frame.recentBins;
-    frame.highVol = isHighVolatility(frame.volatilityStddev, rt.config.volatilityExitStddev);
+    frame.highVol =
+      rt.config.volatilityExitStddev !== undefined
+        ? isHighVolatility(frame.volatilityStddev, rt.config.volatilityExitStddev)
+        : isHighVolatilityPriceBps(
+            frame.volatilityStddev,
+            frame.pool.binStep,
+            rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
+          );
     if (!frame.gateDegraded) yield* frame.runPhase2Evaluation();
     // Momentum-aware metrics for the weighted score: the momentum term reads
     // netDriftBins, which is only known after metrics construction, so it
@@ -504,6 +515,11 @@ function runEvaluatePool(
       frame.volatilityStddev,
       rt.config.volatilityExitStddev,
       frame.netDriftBins,
+      undefined,
+      undefined,
+      frame.pool.binStep,
+      rt.config.volatilityExitPriceBps,
+      rt.config.volatilityExitStddev,
     );
     yield* rt.processDecisionTail(
       frame.rawDecisions,

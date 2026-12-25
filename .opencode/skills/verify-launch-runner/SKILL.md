@@ -255,3 +255,15 @@ only after re-running the check and reading the admission gate, the
 phase/filled definitions, `netBleedFires`, and the stale-no-fee call site.
 New lifecycle actions must be added to the relevant TLA models before they
 are claimed covered.
+
+Config-units Phase 2 recheck (2026-12-25, branch
+`feat/config-layers-phase2-units`): `MARKET_SCAN_RUNNER_CONFIRM_MS` replaces
+the cadence-coupled runner confirmation cycle default; effective cycles derive
+as `max(2, ceil(ms / SCAN_INTERVAL_MS))` (0ms disables) with explicit legacy
+`MARKET_SCAN_RUNNER_CONFIRM_CYCLES` overrides preserved, and the
+`aprob:<pool>` ring capacity in `engine/cycle/live-pool-screening.ts` grows
+with the derived count (floor 4). Runner admission/net-bleed/chase/relist
+predicates and the `RunnerDipLifecycle` / `NetBleed` / `LaunchStaleNoFee` TLA
+models are unchanged; `bench/config-units-phase2.test.ts`,
+`bench/runner-apr-ring.tear.ts`, and `bench/market-runner.test.ts` cover the
+window + ring. See `verify-config-units`.

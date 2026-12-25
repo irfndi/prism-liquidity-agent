@@ -47,6 +47,12 @@ import {
   type Tier0Preset,
 } from "../../engine/config/prism-toml.js";
 import { resolveTier0EnvKey, tier0TomlKeyForEnvKey } from "../../engine/config/tier0.js";
+import {
+  CYCLE_KNOB_DEFINITIONS,
+  DEFAULT_SCAN_INTERVAL_MS,
+  cycleKnobForCyclesKey,
+  resolveCycleKnobResolution,
+} from "../../engine/config/cycle-units.js";
 import { inspectConfigVersion } from "../../engine/config/version-status.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
@@ -214,7 +220,7 @@ export function layerMapsOf(built: {
   };
 }
 
-interface DerivationProvenance {
+export interface DerivationProvenance {
   readonly rule: string;
   readonly formula: string;
   readonly inputs: Readonly<Record<string, number | boolean | string>>;
@@ -317,7 +323,67 @@ function tierValueFor(
   return capitalTierSizingValue(key, tier);
 }
 
-// oxlint-disable-next-line complexity -- one branch per provenance layer + resolved/default/tier fallback.
+function rawLayerNumber(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function clampNumber(value: number, min: number, max?: number): number {
+  const floored = Math.max(min, value);
+  return max === undefined ? floored : Math.min(max, floored);
+}
+
+interface DerivedCycleValue {
+  readonly display: string;
+  readonly derivation: DerivationProvenance;
+}
+
+/**
+ * Derived effective-cycle value + provenance for a legacy cycle-count key
+ * (`docs/config-layers.md` §2.2 / §7). Explicit legacy values always win and
+ * return null here so the operator's source is reported instead.
+ */
+function derivedCycleFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  const definition = cycleKnobForCyclesKey(key);
+  if (definition === undefined) return null;
+  const explicitLegacy = normalizedLayerValue(key, resolveConfigKeySource(key, layers).value);
+  if (explicitLegacy !== null) return null;
+  const scanParsed = rawLayerNumber(resolveConfigKeySource("SCAN_INTERVAL_MS", layers).value);
+  const scanIntervalMs =
+    scanParsed === null ? DEFAULT_SCAN_INTERVAL_MS : clampNumber(scanParsed, 10_000, 3_600_000);
+  const msParsed = rawLayerNumber(resolveConfigKeySource(definition.msKey, layers).value);
+  const msProvided = msParsed !== null;
+  const msValue = msProvided
+    ? clampNumber(msParsed, definition.minMs, definition.maxMs)
+    : definition.defaultMs;
+  const resolved = resolveCycleKnobResolution({
+    definition,
+    msValue,
+    msProvided,
+    legacyCyclesValue: definition.legacyFallback,
+    legacyProvided: false,
+    scanIntervalMs,
+  });
+  return {
+    display: String(resolved.effectiveCycles),
+    derivation: {
+      rule: "cycle-window",
+      formula: "durationMs == 0 ? 0 : max(2, ceil(durationMs / effectiveCycleMs))",
+      inputs: {
+        durationMs: resolved.durationMs,
+        effectiveCycleMs: scanIntervalMs,
+        scanIntervalMs,
+        durationSource: resolved.durationSource,
+      },
+      fallback: resolved.durationSource === "default",
+    },
+  };
+}
+
+// oxlint-disable-next-line complexity -- one branch per provenance layer + resolved/default/derived/tier fallback.
 function provenanceFor(
   key: string,
   layers: ConfigLayerMaps,
@@ -328,6 +394,7 @@ function provenanceFor(
   const resolved = resolveConfigKeySource(key, layers);
   const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
+  const derived = derivedCycleFor(key, layers);
   return {
     env: layerValueOrNull(key, layers.rawEnv?.[key], isIntentionalEmpty),
     dotEnv: layerValueOrNull(key, layers.dotEnv?.get(key), isIntentionalEmpty),
@@ -337,15 +404,17 @@ function provenanceFor(
     preset: layerValueOrNull(key, layers.preset?.get(key), isIntentionalEmpty),
     presetName,
     pack: null,
-    derived: null,
+    derived: derived?.derivation ?? null,
     tomlKey: tier0TomlKeyForEnvKey(key) ?? null,
     tier: tierValue === null ? null : redactConfigValue(key, tierValue),
     resolved:
       effectiveValue !== null
         ? (resolved.source ?? "default")
-        : tierValue === null
-          ? "default"
-          : "tier",
+        : derived !== null
+          ? "derived"
+          : tierValue === null
+            ? "default"
+            : "tier",
     default: configDefaultFor(key) ?? null,
   };
 }
@@ -369,6 +438,24 @@ export function provenanceLayers(provenance: ShowProvenance): string[] {
   return layers;
 }
 
+function showRowResolution(
+  key: string,
+  resolvedSource: string | null,
+  effectiveValue: string | null,
+  derived: DerivedCycleValue | null,
+  tierValue: string | null,
+) {
+  if (effectiveValue !== null) {
+    return {
+      source: resolvedSource,
+      display: redactConfigValue(key, effectiveValue),
+    };
+  }
+  if (derived !== null) return { source: "derived", display: derived.display };
+  if (tierValue !== null) return { source: "tier", display: redactConfigValue(key, tierValue) };
+  return { source: null, display: null };
+}
+
 function showRowFor(
   key: string,
   layers: ConfigLayerMaps,
@@ -379,19 +466,20 @@ function showRowFor(
   const resolved = resolveConfigKeySource(key, layers);
   const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
-  const source =
-    effectiveValue !== null ? (resolved.source ?? null) : tierValue !== null ? "tier" : null;
+  const derived = derivedCycleFor(key, layers);
+  const { source, display } = showRowResolution(
+    key,
+    resolved.source ?? null,
+    effectiveValue,
+    derived,
+    tierValue,
+  );
   const tomlKey = tier0TomlKeyForEnvKey(key) ?? null;
   const row: ShowRow = {
     key,
     source,
     shadowed: resolved.shadowed,
-    display:
-      effectiveValue !== null
-        ? redactConfigValue(key, effectiveValue)
-        : tierValue !== null
-          ? redactConfigValue(key, tierValue)
-          : null,
+    display,
     known: isKnownConfigKey(key),
     defaultValue: configDefaultFor(key),
     tomlKey,
@@ -444,6 +532,10 @@ export function buildShowRows(
   if (tier !== "manual") {
     for (const key of CAPITAL_TIER_SIZING_KEYS) universe.add(key);
   }
+  // Derived cycle windows are part of the running effective config even when
+  // no layer sets the deprecated *_CYCLES key; show them with `derived`
+  // provenance (explicit legacy/current values still win in showRowFor).
+  for (const definition of CYCLE_KNOB_DEFINITIONS) universe.add(definition.cyclesKey);
   return [...universe]
     .sort()
     .map((key) => showRowFor(key, layers, tier, presetName, includeProvenance));

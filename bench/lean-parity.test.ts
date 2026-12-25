@@ -123,6 +123,18 @@ import {
 } from "../engine/rebalance-policy.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
 import {
+  binVolatilityPriceBps,
+  isHighVolatilityForPool,
+  isHighVolatilityPriceBps,
+  isHighVolatilityPriceBpsMilli,
+  volatilityPriceBpsMilli,
+} from "../engine/volatility-units.js";
+import {
+  cycleKnobDefinition,
+  effectiveCyclesForDuration,
+  resolveCycleKnobResolution,
+} from "../engine/config/cycle-units.js";
+import {
   resolveExitMaturityMs,
   resolveTaMaturityFloorMs,
   yieldRegressionFires,
@@ -9077,5 +9089,116 @@ describeIf("lean parity launch stale out-of-range no-fee exit", () => {
       expect(lean, v.label).toBe(expected);
     }
     expect(LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD).toBe(0.01);
+  });
+});
+
+// ── Issue #888 Phase 2 config unit kernels vs engine unit modules ──────────
+describeIf("lean parity config unit kernels", () => {
+  it("volatility price-bps normalization matches binStep=1 vs 100 equivalence and boundaries", () => {
+    const vectors = [
+      { name: "zero-price", stddevMilli: 0, binStep: 100, threshold: 0 },
+      { name: "zero-stddev-positive-threshold", stddevMilli: 0, binStep: 100, threshold: 5 },
+      { name: "equality", stddevMilli: 50_000, binStep: 1, threshold: 50 },
+      { name: "below-equality", stddevMilli: 49_999, binStep: 1, threshold: 50 },
+      { name: "binstep1-100bps", stddevMilli: 100_000, binStep: 1, threshold: 100 },
+      { name: "binstep100-100bps", stddevMilli: 1_000, binStep: 100, threshold: 100 },
+      { name: "binstep1-101bps", stddevMilli: 100_000, binStep: 1, threshold: 101 },
+      { name: "binstep100-101bps", stddevMilli: 1_000, binStep: 100, threshold: 101 },
+      { name: "legacy-5bins-binstep1", stddevMilli: 5_000, binStep: 1, threshold: 500 },
+      { name: "legacy-5bins-binstep100", stddevMilli: 5_000, binStep: 100, threshold: 500 },
+    ];
+    for (const v of vectors) {
+      const expectedPrice = volatilityPriceBpsMilli(v.stddevMilli, v.binStep);
+      expect(expectedPrice, v.name).not.toBeNull();
+      expect(
+        Number(runLeanNat(`K.volatility_price_bps_milli(${v.stddevMilli}n, ${v.binStep}n)`)),
+        v.name,
+      ).toBe(expectedPrice);
+      const expectedHigh = isHighVolatilityPriceBpsMilli(v.stddevMilli, v.binStep, v.threshold);
+      expect(
+        runLeanBool(
+          `K.is_high_volatility_price_bps(${v.stddevMilli}n, ${v.binStep}n, ${v.threshold}n)`,
+        ),
+        v.name,
+      ).toBe(expectedHigh);
+    }
+    // Bin-step 1 with 100-bin stddev and bin-step 100 with 1-bin stddev agree.
+    expect(isHighVolatilityPriceBps(100, 1, 100), "binstep1-100-bin-equivalence").toBe(true);
+    expect(isHighVolatilityPriceBps(1, 100, 100), "binstep100-1-bin-equivalence").toBe(true);
+    expect(binVolatilityPriceBps(100, 1)).toBe(100);
+    expect(binVolatilityPriceBps(1, 100)).toBe(100);
+    expect(
+      isHighVolatilityForPool({ stddevBins: 100, binStep: 1, volatilityExitPriceBps: 100 }),
+    ).toBe(true);
+    expect(
+      isHighVolatilityForPool({ stddevBins: 1, binStep: 100, volatilityExitPriceBps: 100 }),
+    ).toBe(true);
+    expect(
+      isHighVolatilityForPool({
+        stddevBins: 1,
+        binStep: 100,
+        volatilityExitPriceBps: 100,
+        volatilityExitStddev: 5,
+      }),
+      "explicit legacy override keeps raw-bin semantics",
+    ).toBe(false);
+  });
+
+  it("effective cycle windows match wall-clock derivation, 2-cycle floor, and legacy override", () => {
+    const vectors: ReadonlyArray<readonly [number, number]> = [
+      [0, 600_000],
+      [0, 0],
+      [1, 600_000],
+      [1, 0],
+      [600_000, 600_000],
+      [1_200_000, 600_000],
+      [1_800_000, 600_000],
+      [2_400_000, 600_000],
+      [6_000_000, 600_000],
+      [1_200_000, 60_000],
+      [1_800_000, 10_000],
+      [6_000_000, 10_000],
+      [1_200_000, 1_800_000],
+      [600_000, 1],
+      [86_400_000, 3_600_000],
+    ];
+    for (const [durationMs, cycleMs] of vectors) {
+      const expected = effectiveCyclesForDuration(durationMs, cycleMs);
+      expect(
+        Number(runLeanNat(`K.effective_cycles_for_duration(${durationMs}n, ${cycleMs}n)`)),
+        `${durationMs}/${cycleMs}`,
+      ).toBe(expected);
+    }
+    // Default durations preserve the legacy cycle defaults at the default cadence.
+    const trailing = cycleKnobDefinition("trailingStopConfirm");
+    const derivedDefault = resolveCycleKnobResolution({
+      definition: trailing,
+      msValue: trailing.defaultMs,
+      msProvided: false,
+      legacyCyclesValue: 2,
+      legacyProvided: false,
+      scanIntervalMs: 600_000,
+    });
+    expect(derivedDefault.effectiveCycles).toBe(2);
+    expect(derivedDefault.durationSource).toBe("default");
+    const fasterCadence = resolveCycleKnobResolution({
+      definition: trailing,
+      msValue: trailing.defaultMs,
+      msProvided: false,
+      legacyCyclesValue: 2,
+      legacyProvided: false,
+      scanIntervalMs: 60_000,
+    });
+    expect(fasterCadence.effectiveCycles).toBe(20);
+    const legacyOverride = resolveCycleKnobResolution({
+      definition: trailing,
+      msValue: trailing.defaultMs,
+      msProvided: false,
+      legacyCyclesValue: 1,
+      legacyProvided: true,
+      scanIntervalMs: 60_000,
+    });
+    expect(legacyOverride.effectiveCycles).toBe(1);
+    expect(legacyOverride.durationSource).toBe("legacy-cycles");
   });
 });

@@ -1,0 +1,144 @@
+// Config unit kernels (config-units family, Issue #888 Phase 2).
+//
+// Three oracles must agree:
+// - TS oracle: `engine/volatility-units.ts` (`volatilityPriceBpsMilli`,
+//   `isHighVolatilityPriceBpsMilli`) and `engine/config/cycle-units.ts`
+//   (`effectiveCyclesForDuration`)
+// - Lean twins: `volatility_price_bps_milli`,
+//   `is_high_volatility_price_bps`, `effective_cycles_for_duration` in
+//   `native/lean/PrismFormal/Kernels.lean` (laws in `Laws.lean`)
+// - this file
+//
+// Volatility is normalized to price basis points: stddev (milli-bins) ×
+// binStep (bps/bin) = price volatility in milli-bps; high-vol compares
+// `threshold_bps × 1000 <= stddev_milli_bins × bin_step_bps` (inclusive).
+// Cycle windows: 0ms disables (0 cycles); positive duration with a valid
+// cadence yields `max(2, ceil(durationMs / cycleMs))`; an invalid zero cadence
+// falls back to the shared 2-cycle floor. Fixture inputs stay far below u64
+// overflow bounds; the Lean twin is unbounded Nat.
+namespace config_units_kernels
+
+pub fn volatility_price_bps_milli(stddev_milli_bins: u64, bin_step_bps: u64) -> u64 {
+    stddev_milli_bins * bin_step_bps
+}
+
+pub fn is_high_volatility_price_bps(
+    stddev_milli_bins: u64,
+    bin_step_bps: u64,
+    threshold_bps: u64,
+) -> bool {
+    threshold_bps * 1_000
+        <= config_units_kernels.volatility_price_bps_milli(
+            stddev_milli_bins,
+            bin_step_bps,
+        )
+}
+
+pub fn effective_cycles_for_duration(duration_ms: u64, cycle_ms: u64) -> u64 {
+    if duration_ms == 0 {
+        0
+    } else if cycle_ms == 0 {
+        2
+    } else {
+        let ceil = (duration_ms + cycle_ms - 1) / cycle_ms
+        if ceil < 2 {
+            2
+        } else {
+            ceil
+        }
+    }
+}
+
+@derive(std.Json)
+pub struct VolatilityCase {
+    pub name: str,
+    pub stddev_milli_bins: u64,
+    pub bin_step_bps: u64,
+    pub threshold_bps: u64,
+    pub expected_price_bps_milli: u64,
+    pub expected_high: bool,
+}
+
+@derive(std.Json)
+pub struct CycleCase {
+    pub name: str,
+    pub duration_ms: u64,
+    pub cycle_ms: u64,
+    pub expected_effective_cycles: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub volatility: Vec<VolatilityCase>,
+    pub cycles: Vec<CycleCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_volatility_row(c: VolatilityCase, mut out: std.bytes.Bytes) {
+    let price = config_units_kernels.volatility_price_bps_milli(
+        c.stddev_milli_bins,
+        c.bin_step_bps,
+    )
+    let high = config_units_kernels.is_high_volatility_price_bps(
+        c.stddev_milli_bins,
+        c.bin_step_bps,
+        c.threshold_bps,
+    )
+    out.push_str("{\"family\":\"volatility\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"price_bps_milli\":")
+    out.push_u64(price)
+    out.push_str(",\"high\":")
+    push_bool(mut out, high)
+    out.push_str("}")
+}
+
+fn emit_cycle_row(c: CycleCase, mut out: std.bytes.Bytes) {
+    let cycles = config_units_kernels.effective_cycles_for_duration(
+        c.duration_ms,
+        c.cycle_ms,
+    )
+    out.push_str("{\"family\":\"cycles\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"effective_cycles\":")
+    out.push_u64(cycles)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.volatility.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_volatility_row(file.volatility[i], mut out)
+    }
+    for i in 0..file.cycles.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_cycle_row(file.cycles[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

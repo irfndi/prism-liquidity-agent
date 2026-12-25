@@ -33,8 +33,19 @@ export interface AppConfigStrategy {
   readonly gasAwareMinDaysOfFeesPaidAhead: number;
 
   // ─── F2: Volatility-adjusted range sizing ───────────────────────────────────
-  /** Stddev of active bin over recent snapshots above this ⇒ high-vol. */
-  readonly volatilityExitStddev: number;
+  /**
+   * Scale-invariant high-volatility threshold in price basis points
+   * (normalized: active-bin stddev in bins × binStep ≥ this value). Default
+   * 500 bps (5%). Explicit `VOLATILITY_EXIT_STDDEV` (legacy) overrides this.
+   */
+  readonly volatilityExitPriceBps?: number | undefined;
+  /**
+   * Legacy explicit raw-bin threshold (`VOLATILITY_EXIT_STDDEV`). Detected
+   * only when the operator set the key explicitly; absent otherwise so the
+   * scale-invariant price-bps comparison is the default. When present it
+   * keeps the old `stddevBins >= threshold` comparison verbatim.
+   */
+  readonly volatilityExitStddev?: number | undefined;
   /** # snapshots to use for the volatility window. */
   readonly volatilityLookbackSnapshots: number;
   /** High-vol bin range width (bins each side). Wider = more breathing room. */
@@ -99,7 +110,13 @@ export interface AppConfigStrategy {
   readonly feeDestination?: FeeDestination;
 
   // ─── F4: OOR recovery prediction ─────────────────────────────────────────────
-  /** # cycles of bin history used to estimate mean-reversion. */
+  /** Wall-clock lookback window for mean-reversion history (ms). */
+  readonly oorRecoveryLookbackMs?: number | undefined;
+  /**
+   * Effective cycles of bin history used to estimate mean-reversion:
+   * derived from `oorRecoveryLookbackMs / SCAN_INTERVAL_MS` (max(2, ceil))
+   * unless the legacy explicit `OOR_RECOVERY_LOOKBACK_CYCLES` override won.
+   */
   readonly oorRecoveryLookbackCycles: number;
   /** Above this probability → skip REBALANCE, hold & wait. */
   readonly oorRecoveryHoldThreshold: number;

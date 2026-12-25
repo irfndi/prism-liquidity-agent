@@ -258,6 +258,14 @@ function validatedNonNegativeOrFallback(name: string, fallback: number) {
   });
 }
 
+/** True when `name` holds a non-empty value in the active ConfigProvider. */
+function configKeyProvided(name: string): Effect.Effect<boolean, never> {
+  return Config.String(name).pipe(
+    Effect.orElseSucceed(() => ""),
+    Effect.map((raw) => raw.trim() !== ""),
+  );
+}
+
 export function validatedBoolean(name: string, fallback: boolean) {
   registerConfigDefault(name, String(fallback));
   return Effect.gen(function* () {
@@ -781,6 +789,7 @@ const configLoadHelpers: ConfigLoadHelpers = {
   registerConfigDefault,
   validatedNumber,
   validatedBoolean,
+  configKeyProvided,
   validatedEnum,
   validatedNonNegativeOrFallback,
   loadAgentProposalMode,
@@ -811,8 +820,9 @@ const loadConfig = Effect.gen(function* () {
     configLoadHelpers,
     core.fields.paperTrading,
     strictReload,
+    core.fields.scanIntervalMs,
   );
-  const marketScan = yield* loadMarketScanSection(configLoadHelpers);
+  const marketScan = yield* loadMarketScanSection(configLoadHelpers, core.fields.scanIntervalMs);
   const launchVenues = yield* loadLaunchVenuesSection(
     configLoadHelpers,
     strictReload,
