@@ -46,9 +46,19 @@ function rpcDegradationFor(cycleId: string): RpcDegradationSnapshot {
   return lastRpcDegradationForCycle.snapshot;
 }
 
+type CycleTelemetryRuntime = Pick<
+  LiveProgramRuntime,
+  | "sessionEntriesExecuted"
+  | "sessionExitsExecuted"
+  | "trackedPositions"
+  | "dailyDrawdownPctSol"
+  | "effectiveSolPriceForEquity"
+  | "dailyBaselineEquitySol"
+>;
+
 /** The cycle's closing log line, with its RPC degradation window. */
 export function logCycleComplete(
-  rt: LiveProgramRuntime,
+  rt: CycleTelemetryRuntime,
   cycle: AgentCycle,
   wireSnapshot: ReturnType<typeof snapshotAndResetWireBytes>,
   completedAt: number,
@@ -85,6 +95,7 @@ export function logCycleComplete(
     },
     wireBytes: wireSnapshot.totals.totalBytes,
     wireRequests: wireSnapshot.totals.count,
+    wireCredits: wireSnapshot.wireCredits,
     // SOL twin telemetry (null = unknown this cycle/day).
     dailyDrawdownPctSol: rt.dailyDrawdownPctSol,
     solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),

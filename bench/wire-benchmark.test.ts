@@ -940,6 +940,7 @@ function allSnapshotNumbers(snap: WireBytesSnapshot): number[] {
     stats.cacheHits,
     stats.wsSentBytes,
     stats.wsReceivedBytes,
+    stats.credits,
   ];
   return [
     ...hostNumbers(snap.totals),
@@ -947,6 +948,7 @@ function allSnapshotNumbers(snap: WireBytesSnapshot): number[] {
     ...Object.values(snap.byKey).flatMap(hostNumbers),
     ...Object.values(snap.byHost).flatMap(methodNumbers),
     ...Object.values(snap.byRpcMethod).flatMap(methodNumbers),
+    snap.wireCredits,
   ];
 }
 
@@ -969,6 +971,7 @@ function sumHostField(
     | "cacheHits"
     | "wsSentBytes"
     | "wsReceivedBytes"
+    | "credits"
   >,
 ): number {
   return Object.values(byHost).reduce((sum, row) => sum + row[field], 0);
@@ -1037,6 +1040,10 @@ function assertTotalsEqualBreakdowns(snap: WireBytesSnapshot): void {
   );
   expect(snap.totals.decodedBytes).toBe(snap.totals.decodedResponseBytes);
   expect(snap.totals.totalBytes).toBe(snap.totals.wireBytes);
+  expect(snap.wireCredits).toBe(sumHostField(snap.byHost, "credits"));
+  expect(snap.wireCredits).toBe(
+    Object.values(snap.byRpcMethod).reduce((sum, row) => sum + row.credits, 0),
+  );
 }
 
 function assertLoopbackExcluded(snap: WireBytesSnapshot): void {
