@@ -96,6 +96,12 @@ export interface MeteoraDatapiApi {
    */
   readonly getPoolData: (poolAddress: string) => Effect.Effect<MeteoraPoolStats | null, never>;
   /**
+   * Non-fetching cache peek: fresh cached stats when a prior read in this TTL
+   * window populated the row, else null. Never triggers network I/O. Used by
+   * cycle-top prefetch to classify Data API misses without extra writes.
+   */
+  readonly peekPoolData?: (poolAddress: string) => MeteoraPoolStats | null;
+  /**
    * Observation-time variant of `getPoolData`: the same stats plus the print
    * identity (cache fetch time for a cached row, null for a fresh fetch).
    * Confirmation rings (dynamic-fee regime, runner APR persistence) dedupe on

@@ -459,6 +459,26 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
    * a batch API is unavailable the per-pool path is unchanged, and a prefetch
    * failure leaves null results (breaker semantics stay in the services).
    */
+  function datapiPrefetchStatus(poolAddress: string, nowMs: number): "hit" | "miss" | "unknown" {
+    const hasTrackedPosition = [...rt.trackedPositions.values()].some(
+      (pos) => pos.poolAddress === poolAddress,
+    );
+    const cachedEntry = hasTrackedPosition
+      ? undefined
+      : rt.discoveredStatsCache.getFresh(poolAddress, nowMs);
+    const forceDetailPrint = !hasTrackedPosition && needsFreshRunnerPrint(rt, poolAddress);
+    if (
+      cachedEntry !== undefined &&
+      cachedEntry.stats.isBlacklisted === false &&
+      cachedEntry.stats.feeTvlRatio24h !== null &&
+      !forceDetailPrint
+    ) {
+      return "hit";
+    }
+    const peek = rt.meteoraDatapi.peekPoolData;
+    if (peek === undefined) return "unknown";
+    return peek(poolAddress) !== null ? "hit" : "miss";
+  }
   function prefetchSecondaryPoolStatsForCycle(): Effect.Effect<void, never> {
     // oxlint-disable-next-line complexity -- one ordered datapi-miss → dex batch → gecko batch prefetch.
     return Effect.gen(function* () {
@@ -466,16 +486,12 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       prefetchedGeckoStats = new Map();
       const poolAddresses = [...new Set(rt.poolsToScan)];
       if (poolAddresses.length === 0) return;
+      const nowMs = Date.now();
       const feeRateByPool = new Map<string, number>();
-      for (const poolAddress of poolAddresses) {
-        feeRateByPool.set(poolAddress, prefetchSecondaryFeeRate(poolAddress));
-      }
       const datapiMisses: string[] = [];
       for (const poolAddress of poolAddresses) {
-        const resolved = yield* rt
-          .resolveDatapiStats(poolAddress)
-          .pipe(Effect.catchCause(() => Effect.succeed(null)));
-        if (resolved === null || resolved.stats === null) datapiMisses.push(poolAddress);
+        feeRateByPool.set(poolAddress, prefetchSecondaryFeeRate(poolAddress));
+        if (datapiPrefetchStatus(poolAddress, nowMs) === "miss") datapiMisses.push(poolAddress);
       }
       if (datapiMisses.length === 0) return;
       const dexOption = rt.dexscreenerOption;
@@ -1599,7 +1615,26 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
   rt.resolveDatapiStats = resolveDatapiStats;
   rt.lowestEnabledLaneTvlFloorUsd = lowestEnabledLaneTvlFloorUsd;
   rt.resolveSecondaryPoolStats = resolveSecondaryPoolStats;
-  rt.prefetchSecondaryPoolStatsForCycle = prefetchSecondaryPoolStatsForCycle;
+  rt.prefetchColdPathCachesForCycle = () =>
+    Effect.gen(function* () {
+      const prefetch = rt.adapter.prefetchMintAuthorities;
+      if (prefetch !== undefined) {
+        const activeScanSet = new Set(rt.poolsToScan);
+        const mints: string[] = [];
+        rt.collectMarketRiskMints(activeScanSet, mints);
+        rt.collectLaunchRiskMints(activeScanSet, mints);
+        rt.collectHeldPoolRiskMints(activeScanSet, mints);
+        for (const poolAddress of rt.poolsToScan) {
+          const known = rt.lastKnownPoolStates.get(poolAddress);
+          if (known !== undefined) rt.appendPoolLegMints(mints, known.tokenX, known.tokenY);
+        }
+        const uniqueMints = [...new Set(mints)];
+        if (uniqueMints.length > 0) {
+          yield* prefetch(uniqueMints).pipe(Effect.catchCause(() => Effect.void));
+        }
+      }
+      yield* prefetchSecondaryPoolStatsForCycle();
+    });
   rt.secondaryFeeRateForPool = secondaryFeeRateForPool;
   rt.resolvePoolStats = resolvePoolStats;
   rt.capturePoolSnapshot = capturePoolSnapshot;

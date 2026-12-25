@@ -194,7 +194,10 @@ function makeTestLayer(opts: {
     AgentStateMutable().layer,
     Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
     Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
-    Layer.succeed(MeteoraDatapiService, { getPoolData: () => Effect.succeed(null) }),
+    Layer.succeed(MeteoraDatapiService, {
+      getPoolData: () => Effect.succeed(null),
+      peekPoolData: () => null,
+    }),
     Layer.succeed(GeckoTerminalService, {
       getPoolStats: (address: string) =>
         Effect.sync(() => {

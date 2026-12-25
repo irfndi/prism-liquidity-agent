@@ -796,7 +796,7 @@ export interface LiveProgramRuntime {
     },
     never
   >;
-  prefetchSecondaryPoolStatsForCycle: () => Effect.Effect<void, never>;
+  prefetchColdPathCachesForCycle: () => Effect.Effect<void, never>;
   secondaryFeeRateForPool: (pool: PoolState) => number;
   resolvePoolStats: (
     poolAddress: string,
