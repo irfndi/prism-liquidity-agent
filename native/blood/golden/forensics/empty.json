@@ -1,0 +1,59 @@
+{
+  "generatedAt": 1798286400000,
+  "windowMs": 0,
+  "enterLookbackMs": 21600000,
+  "decisionsConsidered": 0,
+  "closes": 0,
+  "pricedCloses": 0,
+  "untaggedCloses": 0,
+  "unattributedCloses": 0,
+  "netPnlUsd": 0,
+  "winRate": null,
+  "profitFactor": null,
+  "rules": [],
+  "pools": [],
+  "rejections": [],
+  "quarantinedCloses": 0,
+  "quarantinedByReason": {
+    "tx_history_backfill": 0,
+    "empty_reap": 0,
+    "zero_fill_unverified": 0,
+    "zero_deposit": 0
+  },
+  "holdBuckets": {
+    "rows": [],
+    "bucketTotals": [],
+    "quarantinedCloses": 0,
+    "quarantinedByReason": {
+      "tx_history_backfill": 0,
+      "empty_reap": 0,
+      "zero_fill_unverified": 0,
+      "zero_deposit": 0
+    }
+  },
+  "syntheticSettlements": {
+    "totalJobs": 0,
+    "confirmedJobs": 0,
+    "outputUsd": 0,
+    "spreadUsd": 0,
+    "rollback": {
+      "totalJobs": 0,
+      "confirmedJobs": 0,
+      "outputUsd": 0,
+      "spreadUsd": 0
+    },
+    "orphan": {
+      "totalJobs": 0,
+      "confirmedJobs": 0,
+      "outputUsd": 0,
+      "spreadUsd": 0
+    },
+    "rollbackOperations": {
+      "total": 0,
+      "failed": 0,
+      "retryable": 0
+    }
+  },
+  "dbPath": "/home/op/.prism/prism.db",
+  "top": 15
+}

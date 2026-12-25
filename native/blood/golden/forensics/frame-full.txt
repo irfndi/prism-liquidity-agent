@@ -1,0 +1,46 @@
+Prism forensics — /home/op/.prism/prism.db
+Window: 30d | closes: 12 (10 priced) | net: $20.10 | win: 50.0% | PF: 2.15
+
+RULE ATTRIBUTION (worst credited net first)
+RULE                          CLOSES  PRICED     WIN    CREDITED       AVG   SOLO    SOLO NET
+fee-il-gate                        3       2    0.0%      -$5.50    -$2.75      3      -$5.50
+entry-net-gate                     6       6   50.0%      $10.75     $1.79      1       $9.80
+weighted-score                     6       6   50.0%      $10.75     $1.79      1       $9.80
+
+POOLS (worst net first)
+POOL                                          PAIR                CLOSES         NET     WIN  HOLD(d)
+58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2  BONK/SOL                 5      -$4.90   25.0%      1.5
+Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE  ?/SOL                    1       $0.00     n/a  20813.5
+9wFFyRfZBsuAha4YcuxcXLKwMxJR43S7fPfQLusDBzvT  SOL/USDC                 6      $25.00   66.7%      0.7
+
+REJECTED DECISIONS (top blockers)
+ACTION    RULE                                 COUNT
+ENTER     fee-il-gate                             12
+ENTER     weighted-score                           5
+REBALANCE rebalance-cooldown                       2
+
+Attribution: entry rules on the ENTER co-fire share credit equally (6h lookback).
+Unattributed closes (no ENTER in lookback): 1 | untagged ENTERs: 1
+Quarantined non-economic closes excluded above: 4 (by reason {"tx_history_backfill":2,"empty_reap":1,"zero_fill_unverified":0,"zero_deposit":1}; ledger history kept).
+Realized PnL is the ledger value (net of modeled close costs where recorded); NULL closes are excluded from PnL.
+
+HOLD BUCKETS (expectancy by hold time × lane × exit reason; USD + SOL)
+BUCKET    LANE            EXIT                    CLOSES  PRICED     WIN     EXPECT         NET      PF    AVG WIN   AVG LOSS SOL EXPECT    SOL NET
+<1h       launch          launch-drawdown              2       2    0.0%     -$4.25      -$8.50    0.00        n/a     -$4.25-0.0240 SOL-0.0480 SOL
+6-48h     normal          trailing-stop                6       5   60.0%      $4.48      $22.40    4.20      $9.80     -$3.50 0.0200 SOL 0.0800 SOL
+>48h      normal          unknown                      3       3   66.7%      $2.07       $6.20    4.10      $4.10     -$2.00 0.0075 SOL 0.0150 SOL
+unknown   hot-window      hot-window:stale-no-f~       1       0     n/a        n/a       $0.00     n/a        n/a        n/a        n/a        n/a
+
+BUCKET TOTALS
+BUCKET      CLOSES         NET     EXPECT      PF SOL EXPECT    SOL NET
+<1h              2      -$8.50     -$4.25    0.00-0.0240 SOL-0.0480 SOL
+6-48h            6      $22.40      $4.48    4.20 0.0200 SOL 0.0800 SOL
+>48h             3       $6.20      $2.07    4.10 0.0075 SOL 0.0150 SOL
+unknown          1       $0.00        n/a     n/a        n/a        n/a
+Quarantined non-economic closes excluded above: 4 (backfill/empty-reap/zero-basis; ledger history kept).
+SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.
+
+Synthetic settlement recovery (not booked in realized PnL)
+  rollback: 1/2 confirmed · proceeds $12.34 · swap spread $0.45
+  orphan: 1/1 confirmed · proceeds $3.21 · swap spread $0.12
+  rollback operations: 1 failed · 1 retryable

@@ -1,0 +1,580 @@
+// The `prism forensics` text report, rendered by Blood.
+//
+// The report is a pure function of the forensics document (`cli/forensics.ts`): the
+// rule-attribution report fields, the hold-bucket report, the synthetic-settlement
+// recovery summary, the ledger path and the per-table row limit. There is no clock, no
+// DB and no RPC here — the payload is the whole input, which is what makes the two lanes
+// comparable line for line (docs/blood-migration.md, "Stage 4").
+//
+// Number formatting follows the shared half-up rule: round half-up over the shortest
+// decimal text of the value, never JS `toFixed`'s binary tie rule. Cell clipping and
+// padding mirror the retired TypeScript formatter (`~` marks a clipped cell).
+namespace forensics
+
+@derive(std.Json)
+pub struct RuleRow {
+    pub ruleId: str,
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub winRate: Option<f64>,
+    pub creditedPnlUsd: f64,
+    pub avgCreditedPnlUsd: Option<f64>,
+    pub soloCloses: f64,
+    pub soloNetPnlUsd: f64,
+}
+
+@derive(std.Json)
+pub struct PoolRow {
+    pub poolAddress: str,
+    pub tokenXSymbol: Option<str>,
+    pub tokenYSymbol: Option<str>,
+    pub closes: f64,
+    pub netPnlUsd: f64,
+    pub winRate: Option<f64>,
+    pub avgHoldDays: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct RejectionRow {
+    pub action: str,
+    pub ruleId: str,
+    pub count: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct QuarantineCounts {
+    pub tx_history_backfill: f64,
+    pub empty_reap: f64,
+    pub zero_fill_unverified: f64,
+    pub zero_deposit: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct SolStats {
+    pub netPnlSol: Option<f64>,
+    pub expectancySol: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct BucketRow {
+    pub bucket: str,
+    pub lane: str,
+    pub exitReason: str,
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub winRate: Option<f64>,
+    pub expectancyUsd: Option<f64>,
+    pub netPnlUsd: f64,
+    pub profitFactor: Option<f64>,
+    pub avgWinUsd: Option<f64>,
+    pub avgLossUsd: Option<f64>,
+    pub sol: SolStats,
+}
+
+@derive(std.Json)
+pub struct BucketTotal {
+    pub bucket: str,
+    pub closes: f64,
+    pub netPnlUsd: f64,
+    pub expectancyUsd: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub sol: SolStats,
+}
+
+@derive(std.Json)
+pub struct HoldBuckets {
+    pub rows: Vec<BucketRow>,
+    pub bucketTotals: Vec<BucketTotal>,
+    pub quarantinedCloses: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct Breakdown {
+    pub totalJobs: f64,
+    pub confirmedJobs: f64,
+    pub outputUsd: f64,
+    pub spreadUsd: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct RollbackOperations {
+    pub failed: f64,
+    pub retryable: f64,
+}
+
+@derive(std.Json)
+pub struct SyntheticSettlements {
+    pub rollback: Breakdown,
+    pub orphan: Breakdown,
+    pub rollbackOperations: RollbackOperations,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub windowMs: f64,
+    pub enterLookbackMs: f64,
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub untaggedCloses: f64,
+    pub unattributedCloses: f64,
+    pub netPnlUsd: f64,
+    pub winRate: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub rules: Vec<RuleRow>,
+    pub pools: Vec<PoolRow>,
+    pub rejections: Vec<RejectionRow>,
+    pub quarantinedCloses: f64,
+    pub quarantinedByReason: QuarantineCounts,
+    pub holdBuckets: HoldBuckets,
+    pub syntheticSettlements: SyntheticSettlements,
+    pub dbPath: str,
+    pub top: u64,
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else if digits == 3 {
+        1000
+    } else {
+        10000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let threshold = scale / 10
+        while threshold > 1 {
+            if out_frac < threshold {
+                out.push("0")
+            }
+            threshold = threshold / 10
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+/// An integral JSON number as text (`5000.0` shows as `5000.0` otherwise).
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+fn usd_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = if v < 0.0 { "-$" } else { "$" }
+        out.push(fixed_abs(if v < 0.0 { 0.0 - v } else { v }, 2))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn compact_usd(v: f64) -> str {
+    let out = if v < 0.0 { "-$" } else { "$" }
+    out.push(fixed_abs(if v < 0.0 { 0.0 - v } else { v }, 2))
+    out
+}
+
+fn sol_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = if v < 0.0 { "-" } else { "" }
+        out.push(fixed_abs(if v < 0.0 { 0.0 - v } else { v }, 4))
+        out.push(" SOL")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn pct_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = fixed(v * 100.0, 1)
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn ratio_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        fixed(v, 2)
+    } else {
+        "n/a"
+    }
+}
+
+fn hold_days_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        fixed(v, 1)
+    } else {
+        "n/a"
+    }
+}
+
+fn clip_cell(value: str, width: u64) -> str {
+    if value.len() > width {
+        let out = ""
+        out.push(value[0..width - 1])
+        out.push("~")
+        out
+    } else {
+        value.clone()
+    }
+}
+
+fn cell_left(value: str, width: u64) -> str {
+    let out = clip_cell(value, width)
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn cell_right(value: str, width: u64) -> str {
+    let clipped = clip_cell(value, width)
+    let out = ""
+    let pad = width - clipped.len()
+    let mut_len = 0
+    while mut_len < pad {
+        out.push(" ")
+        mut_len = mut_len + 1
+    }
+    out.push(clipped)
+    out
+}
+
+fn pair_label(x: Option<str>, y: Option<str>) -> str {
+    let out = ""
+    if x is .Some(xs) {
+        out.push(xs)
+    } else {
+        out.push("?")
+    }
+    out.push("/")
+    if y is .Some(ys) {
+        out.push(ys)
+    } else {
+        out.push("?")
+    }
+    out
+}
+
+fn top_limit(len: u64, top: u64) -> u64 {
+    if len < top { len } else { top }
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn header_lines(
+    mut out: str,
+    dbPath: str,
+    windowMs: f64,
+    closes: f64,
+    pricedCloses: f64,
+    netPnlUsd: f64,
+    winRate: Option<f64>,
+    profitFactor: Option<f64>,
+) {
+    let title = "Prism forensics — "
+    title.push(dbPath)
+    push_line(mut out, title)
+
+    let summary = "Window: "
+    if windowMs > 0.0 {
+        summary.push(int_text(windowMs / 86400000.0))
+        summary.push("d")
+    } else {
+        summary.push("all history")
+    }
+    summary.push(" | closes: ")
+    summary.push(int_text(closes))
+    summary.push(" (")
+    summary.push(int_text(pricedCloses))
+    summary.push(" priced) | net: ")
+    summary.push(usd_text(.Some(netPnlUsd)))
+    summary.push(" | win: ")
+    summary.push(pct_text(winRate))
+    summary.push(" | PF: ")
+    summary.push(ratio_text(profitFactor))
+    push_line(mut out, summary)
+    push_line(mut out, "")
+}
+
+fn rule_lines(mut out: str, rows: Vec<RuleRow>, top: u64) {
+    push_line(mut out, "RULE ATTRIBUTION (worst credited net first)")
+    let head = cell_left("RULE", 28)
+    head.push(cell_right("CLOSES", 8))
+    head.push(cell_right("PRICED", 8))
+    head.push(cell_right("WIN", 8))
+    head.push(cell_right("CREDITED", 12))
+    head.push(cell_right("AVG", 10))
+    head.push(cell_right("SOLO", 7))
+    head.push(cell_right("SOLO NET", 12))
+    push_line(mut out, head)
+
+    let limit = top_limit(rows.len(), top)
+    for i in 0..limit {
+        let row = rows[i]
+        let line = cell_left(row.ruleId, 28)
+        line.push(cell_right(int_text(row.closes), 8))
+        line.push(cell_right(int_text(row.pricedCloses), 8))
+        line.push(cell_right(pct_text(row.winRate), 8))
+        line.push(cell_right(usd_text(.Some(row.creditedPnlUsd)), 12))
+        line.push(cell_right(usd_text(row.avgCreditedPnlUsd), 10))
+        line.push(cell_right(int_text(row.soloCloses), 7))
+        line.push(cell_right(usd_text(.Some(row.soloNetPnlUsd)), 12))
+        push_line(mut out, line)
+    }
+    push_line(mut out, "")
+}
+
+fn pool_lines(mut out: str, rows: Vec<PoolRow>, top: u64) {
+    push_line(mut out, "POOLS (worst net first)")
+    let head = cell_left("POOL", 46)
+    head.push(cell_left("PAIR", 18))
+    head.push(cell_right("CLOSES", 8))
+    head.push(cell_right("NET", 12))
+    head.push(cell_right("WIN", 8))
+    head.push(cell_right("HOLD(d)", 9))
+    push_line(mut out, head)
+
+    let limit = top_limit(rows.len(), top)
+    for i in 0..limit {
+        let row = rows[i]
+        let line = cell_left(row.poolAddress, 46)
+        line.push(cell_left(pair_label(row.tokenXSymbol, row.tokenYSymbol), 18))
+        line.push(cell_right(int_text(row.closes), 8))
+        line.push(cell_right(usd_text(.Some(row.netPnlUsd)), 12))
+        line.push(cell_right(pct_text(row.winRate), 8))
+        line.push(cell_right(hold_days_text(row.avgHoldDays), 9))
+        push_line(mut out, line)
+    }
+    push_line(mut out, "")
+}
+
+fn rejection_lines(mut out: str, rows: Vec<RejectionRow>, top: u64) {
+    push_line(mut out, "REJECTED DECISIONS (top blockers)")
+    let head = cell_left("ACTION", 10)
+    head.push(cell_left("RULE", 34))
+    head.push(cell_right("COUNT", 8))
+    push_line(mut out, head)
+
+    let limit = top_limit(rows.len(), top)
+    for i in 0..limit {
+        let row = rows[i]
+        let line = cell_left(row.action, 10)
+        line.push(cell_left(row.ruleId, 34))
+        line.push(cell_right(int_text(row.count), 8))
+        push_line(mut out, line)
+    }
+    push_line(mut out, "")
+}
+
+fn notes_lines(
+    mut out: str,
+    enterLookbackMs: f64,
+    unattributedCloses: f64,
+    untaggedCloses: f64,
+    quarantinedCloses: f64,
+    q: QuarantineCounts,
+) {
+    let attribution = "Attribution: entry rules on the ENTER co-fire share credit equally ("
+    attribution.push(int_text(enterLookbackMs / 3600000.0))
+    attribution.push("h lookback).")
+    push_line(mut out, attribution)
+
+    let closes = "Unattributed closes (no ENTER in lookback): "
+    closes.push(int_text(unattributedCloses))
+    closes.push(" | untagged ENTERs: ")
+    closes.push(int_text(untaggedCloses))
+    push_line(mut out, closes)
+
+    let quarantine = "Quarantined non-economic closes excluded above: "
+    quarantine.push(int_text(quarantinedCloses))
+    quarantine.push(" (by reason {\"tx_history_backfill\":")
+    quarantine.push(int_text(q.tx_history_backfill))
+    quarantine.push(",\"empty_reap\":")
+    quarantine.push(int_text(q.empty_reap))
+    quarantine.push(",\"zero_fill_unverified\":")
+    quarantine.push(int_text(q.zero_fill_unverified))
+    quarantine.push(",\"zero_deposit\":")
+    quarantine.push(int_text(q.zero_deposit))
+    quarantine.push("}; ledger history kept).")
+    push_line(mut out, quarantine)
+
+    push_line(mut out, "Realized PnL is the ledger value (net of modeled close costs where recorded); NULL closes are excluded from PnL.")
+}
+
+fn bucket_row_line(row: BucketRow) -> str {
+    let line = cell_left(row.bucket, 10)
+    line.push(cell_left(row.lane, 16))
+    line.push(cell_left(row.exitReason, 22))
+    line.push(cell_right(int_text(row.closes), 8))
+    line.push(cell_right(int_text(row.pricedCloses), 8))
+    line.push(cell_right(pct_text(row.winRate), 8))
+    line.push(cell_right(usd_text(row.expectancyUsd), 11))
+    line.push(cell_right(usd_text(.Some(row.netPnlUsd)), 12))
+    line.push(cell_right(ratio_text(row.profitFactor), 8))
+    line.push(cell_right(usd_text(row.avgWinUsd), 11))
+    line.push(cell_right(usd_text(row.avgLossUsd), 11))
+    line.push(cell_right(sol_text(row.sol.expectancySol), 11))
+    line.push(cell_right(sol_text(row.sol.netPnlSol), 11))
+    line
+}
+
+fn bucket_total_line(row: BucketTotal) -> str {
+    let line = cell_left(row.bucket, 10)
+    line.push(cell_right(int_text(row.closes), 8))
+    line.push(cell_right(usd_text(.Some(row.netPnlUsd)), 12))
+    line.push(cell_right(usd_text(row.expectancyUsd), 11))
+    line.push(cell_right(ratio_text(row.profitFactor), 8))
+    line.push(cell_right(sol_text(row.sol.expectancySol), 11))
+    line.push(cell_right(sol_text(row.sol.netPnlSol), 11))
+    line
+}
+
+fn hold_lines(mut out: str, h: HoldBuckets, top: u64) {
+    push_line(mut out, "HOLD BUCKETS (expectancy by hold time × lane × exit reason; USD + SOL)")
+    let head = cell_left("BUCKET", 10)
+    head.push(cell_left("LANE", 16))
+    head.push(cell_left("EXIT", 22))
+    head.push(cell_right("CLOSES", 8))
+    head.push(cell_right("PRICED", 8))
+    head.push(cell_right("WIN", 8))
+    head.push(cell_right("EXPECT", 11))
+    head.push(cell_right("NET", 12))
+    head.push(cell_right("PF", 8))
+    head.push(cell_right("AVG WIN", 11))
+    head.push(cell_right("AVG LOSS", 11))
+    head.push(cell_right("SOL EXPECT", 11))
+    head.push(cell_right("SOL NET", 11))
+    push_line(mut out, head)
+
+    let limit = top_limit(h.rows.len(), top)
+    for i in 0..limit {
+        push_line(mut out, bucket_row_line(h.rows[i]))
+    }
+    push_line(mut out, "")
+    push_line(mut out, "BUCKET TOTALS")
+    let total_head = cell_left("BUCKET", 10)
+    total_head.push(cell_right("CLOSES", 8))
+    total_head.push(cell_right("NET", 12))
+    total_head.push(cell_right("EXPECT", 11))
+    total_head.push(cell_right("PF", 8))
+    total_head.push(cell_right("SOL EXPECT", 11))
+    total_head.push(cell_right("SOL NET", 11))
+    push_line(mut out, total_head)
+    for i in 0..h.bucketTotals.len() {
+        push_line(mut out, bucket_total_line(h.bucketTotals[i]))
+    }
+
+    let q = "Quarantined non-economic closes excluded above: "
+    q.push(int_text(h.quarantinedCloses))
+    q.push(" (backfill/empty-reap/zero-basis; ledger history kept).")
+    push_line(mut out, q)
+    push_line(mut out, "SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.")
+}
+
+fn breakdown_line(label: str, b: Breakdown) -> str {
+    let line = "  "
+    line.push(label)
+    line.push(": ")
+    line.push(int_text(b.confirmedJobs))
+    line.push("/")
+    line.push(int_text(b.totalJobs))
+    line.push(" confirmed · proceeds ")
+    line.push(compact_usd(b.outputUsd))
+    line.push(" · swap spread ")
+    line.push(compact_usd(b.spreadUsd))
+    line
+}
+
+fn synthetic_lines(mut out: str, s: SyntheticSettlements) {
+    push_line(mut out, "Synthetic settlement recovery (not booked in realized PnL)")
+    push_line(mut out, breakdown_line("rollback", s.rollback))
+    push_line(mut out, breakdown_line("orphan", s.orphan))
+    let ops = "  rollback operations: "
+    ops.push(int_text(s.rollbackOperations.failed))
+    ops.push(" failed · ")
+    ops.push(int_text(s.rollbackOperations.retryable))
+    ops.push(" retryable")
+    push_line(mut out, ops)
+}
+
+/// The whole report: attribution tables, hold buckets and synthetic settlement recovery.
+pub fn render(r: Report) -> str {
+    let out = ""
+    header_lines(
+        mut out,
+        r.dbPath,
+        r.windowMs,
+        r.closes,
+        r.pricedCloses,
+        r.netPnlUsd,
+        r.winRate,
+        r.profitFactor,
+    )
+    rule_lines(mut out, r.rules, r.top)
+    pool_lines(mut out, r.pools, r.top)
+    rejection_lines(mut out, r.rejections, r.top)
+    notes_lines(
+        mut out,
+        r.enterLookbackMs,
+        r.unattributedCloses,
+        r.untaggedCloses,
+        r.quarantinedCloses,
+        r.quarantinedByReason,
+    )
+    push_line(mut out, "")
+    hold_lines(mut out, r.holdBuckets, r.top)
+    push_line(mut out, "")
+    synthetic_lines(mut out, r.syntheticSettlements)
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn run(text: str) -> Option<str> {
+    let report = try {
+        std.json.decode<Report>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(report))
+}

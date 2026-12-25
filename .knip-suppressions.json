@@ -93,11 +93,6 @@
         "UnknownKeysByLayer": {}
       }
     },
-    "cli/forensics.ts": {
-      "exports": {
-        "formatForensicsReport": {}
-      }
-    },
     "cli/ledger-repair.ts": {
       "exports": {
         "productionLedgerRepairChain": {}

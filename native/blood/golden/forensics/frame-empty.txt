@@ -1,0 +1,29 @@
+Prism forensics — /home/op/.prism/prism.db
+Window: all history | closes: 0 (0 priced) | net: $0.00 | win: n/a | PF: n/a
+
+RULE ATTRIBUTION (worst credited net first)
+RULE                          CLOSES  PRICED     WIN    CREDITED       AVG   SOLO    SOLO NET
+
+POOLS (worst net first)
+POOL                                          PAIR                CLOSES         NET     WIN  HOLD(d)
+
+REJECTED DECISIONS (top blockers)
+ACTION    RULE                                 COUNT
+
+Attribution: entry rules on the ENTER co-fire share credit equally (6h lookback).
+Unattributed closes (no ENTER in lookback): 0 | untagged ENTERs: 0
+Quarantined non-economic closes excluded above: 0 (by reason {"tx_history_backfill":0,"empty_reap":0,"zero_fill_unverified":0,"zero_deposit":0}; ledger history kept).
+Realized PnL is the ledger value (net of modeled close costs where recorded); NULL closes are excluded from PnL.
+
+HOLD BUCKETS (expectancy by hold time × lane × exit reason; USD + SOL)
+BUCKET    LANE            EXIT                    CLOSES  PRICED     WIN     EXPECT         NET      PF    AVG WIN   AVG LOSS SOL EXPECT    SOL NET
+
+BUCKET TOTALS
+BUCKET      CLOSES         NET     EXPECT      PF SOL EXPECT    SOL NET
+Quarantined non-economic closes excluded above: 0 (backfill/empty-reap/zero-basis; ledger history kept).
+SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.
+
+Synthetic settlement recovery (not booked in realized PnL)
+  rollback: 0/0 confirmed · proceeds $0.00 · swap spread $0.00
+  orphan: 0/0 confirmed · proceeds $0.00 · swap spread $0.00
+  rollback operations: 0 failed · 0 retryable

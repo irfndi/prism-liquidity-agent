@@ -85,9 +85,9 @@ resolution order: `PRISM_BLOOD_BIN`, the bundled `lib/prism-blood-kernels`,
 cannot render, the command exits 1 with an actionable message naming both
 repair paths and pointing at `prism watch`; the Solid dashboard was removed,
 so `--renderer blood` and `auto` both select Blood and any other name exits 1.
-The `prism scan-diag` report and the `prism backtest` summary use the same
-binary resolution order, but have no TypeScript text fallback: with no binary
-they exit with an actionable message and point at `--json`. OpenCode users
+The `prism scan-diag` report, the `prism backtest` summary and the `prism forensics`
+report use the same binary resolution order, but have no TypeScript text fallback:
+with no binary they exit with an actionable message and point at `--json`. OpenCode users
 also get the same data inside OpenCode via the TUI plugin in
 `packages/opencode-prism/` (`/prism` route + footer pill).
 
@@ -322,6 +322,11 @@ created it. The hold-bucket section reports SOL expectancy beside USD,
 tallied from the stored event-time `realized_pnl_sol`; closes without that
 figure (legacy/unpriced) stay `n/a` in the SOL columns — never converted at
 a static or current SOL price.
+
+The text report is rendered in Blood (`native/blood/forensics_frame.blood`)
+from the report document; `--json` emits the document unchanged and needs no
+Blood binary. With no binary, or one that cannot render, the text mode exits 1
+with an actionable message pointing at `--json`.
 
 ```bash
 prism forensics                     # trailing 30 days

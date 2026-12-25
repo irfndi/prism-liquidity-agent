@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { formatHoldBucketSection, readHoldBucketReport } from "../cli/forensics.js";
+import { readHoldBucketReport } from "../cli/forensics.js";
 
 const HOUR = 3_600_000;
 const NOW = 10_000 * 24 * HOUR;
@@ -136,10 +136,10 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     expect(mid.netPnlUsd).toBe(8);
     expect(mid.avgWinUsd).toBe(8);
 
-    const text = formatHoldBucketSection(report, 15);
-    expect(text).toContain("HOLD BUCKETS");
-    expect(text).toContain("launch-drawdown");
-    expect(text).toContain("BUCKET TOTALS");
+    expect(report.rows.map((r) => r.exitReason)).toEqual(["launch-drawdown", "trailing-stop"]);
+    expect(report.bucketTotals.map((r) => r.bucket)).toEqual(["<1h", "6-48h"]);
+    expect(report.bucketTotals[0]!.expectancyUsd).toBe(-5);
+    expect(report.quarantinedCloses).toBe(0);
   });
 
   it("legacy DB without position_mode column falls back to the normal lane", () => {
@@ -232,9 +232,9 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     expect(row.sol.netPnlSol).toBeCloseTo(-0.02, 10);
     expect(row.sol.expectancySol).toBeCloseTo(-0.02, 10);
     expect(row.sol.losses).toBe(1);
-    const text = formatHoldBucketSection(report, 15);
-    expect(text).toContain("SOL EXPECT");
-    expect(text).toContain("-0.0200 SOL");
+    expect(row.sol.avgLossSol).toBeCloseTo(-0.02, 10);
+    expect(report.bucketTotals).toHaveLength(1);
+    expect(report.bucketTotals[0]!.sol.netPnlSol).toBeCloseTo(-0.02, 10);
   });
 
   it("legacy DB without realized_pnl_sol column reads fine with empty SOL stats", () => {

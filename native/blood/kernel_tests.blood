@@ -511,6 +511,164 @@ test "a malformed backtest summary renders nothing" {
     }
 }
 
+// forensics report laws: `forensics.render` over the forensics document
+// (`native/blood/golden/forensics/frame-*.txt`, docs/blood-migration.md).
+
+fn forensics_quarantine() -> forensics.QuarantineCounts {
+    forensics.QuarantineCounts {
+        tx_history_backfill: 0.0, empty_reap: 0.0, zero_fill_unverified: 0.0, zero_deposit: 0.0,
+    }
+}
+
+fn forensics_report() -> forensics.Report {
+    forensics.Report {
+        windowMs: 0.0, enterLookbackMs: 21600000.0, closes: 0.0, pricedCloses: 0.0,
+        untaggedCloses: 0.0, unattributedCloses: 0.0, netPnlUsd: 0.0, winRate: .None,
+        profitFactor: .None,
+        rules: Vec.new<forensics.RuleRow>(),
+        pools: Vec.new<forensics.PoolRow>(),
+        rejections: Vec.new<forensics.RejectionRow>(),
+        quarantinedCloses: 0.0,
+        quarantinedByReason: forensics_quarantine(),
+        holdBuckets: forensics.HoldBuckets {
+            rows: Vec.new<forensics.BucketRow>(),
+            bucketTotals: Vec.new<forensics.BucketTotal>(),
+            quarantinedCloses: 0.0,
+        },
+        syntheticSettlements: forensics.SyntheticSettlements {
+            rollback: forensics.Breakdown {
+                totalJobs: 0.0, confirmedJobs: 0.0, outputUsd: 0.0, spreadUsd: 0.0,
+            },
+            orphan: forensics.Breakdown {
+                totalJobs: 0.0, confirmedJobs: 0.0, outputUsd: 0.0, spreadUsd: 0.0,
+            },
+            rollbackOperations: forensics.RollbackOperations { failed: 0.0, retryable: 0.0 },
+        },
+        dbPath: "/home/op/.prism/prism.db",
+        top: 15,
+    }
+}
+
+test "an empty forensics report prints the all-history header and zero notes" {
+    let text = forensics.render(forensics_report())
+    assert has_text(text, "Prism forensics — /home/op/.prism/prism.db")
+    assert has_text(text, "Window: all history | closes: 0 (0 priced) | net: $0.00 | win: n/a | PF: n/a")
+    assert has_text(text, "RULE ATTRIBUTION (worst credited net first)")
+    assert has_text(text, "Quarantined non-economic closes excluded above: 0 (by reason {\"tx_history_backfill\":0,\"empty_reap\":0,\"zero_fill_unverified\":0,\"zero_deposit\":0}; ledger history kept).")
+    assert has_text(text, "  rollback: 0/0 confirmed · proceeds $0.00 · swap spread $0.00")
+}
+
+test "forensics slices each table to top and formats money, percent and SOL cells" {
+    let rules = Vec.new<forensics.RuleRow>()
+    rules.push(forensics.RuleRow {
+        ruleId: "fee-il-gate", closes: 3.0, pricedCloses: 2.0, winRate: .Some(0.0),
+        creditedPnlUsd: 0.0 - 5.5, avgCreditedPnlUsd: .Some(0.0 - 2.75), soloCloses: 3.0,
+        soloNetPnlUsd: 0.0 - 5.5,
+    })
+    rules.push(forensics.RuleRow {
+        ruleId: "weighted-score", closes: 6.0, pricedCloses: 6.0, winRate: .Some(0.5),
+        creditedPnlUsd: 10.75, avgCreditedPnlUsd: .Some(1.79), soloCloses: 1.0,
+        soloNetPnlUsd: 9.8,
+    })
+    let pools = Vec.new<forensics.PoolRow>()
+    pools.push(forensics.PoolRow {
+        poolAddress: "PoolA", tokenXSymbol: .Some("BONK"), tokenYSymbol: .Some("SOL"),
+        closes: 5.0, netPnlUsd: 0.0 - 4.9, winRate: .Some(0.25), avgHoldDays: .Some(1.5),
+    })
+    pools.push(forensics.PoolRow {
+        poolAddress: "PoolB", tokenXSymbol: .None, tokenYSymbol: .Some("SOL"),
+        closes: 1.0, netPnlUsd: 0.0, winRate: .None, avgHoldDays: .None,
+    })
+    let rejections = Vec.new<forensics.RejectionRow>()
+    rejections.push(forensics.RejectionRow { action: "ENTER", ruleId: "fee-il-gate", count: 12.0 })
+    rejections.push(forensics.RejectionRow { action: "ENTER", ruleId: "weighted-score", count: 5.0 })
+    let rows = Vec.new<forensics.BucketRow>()
+    rows.push(forensics.BucketRow {
+        bucket: "6-48h", lane: "normal", exitReason: "trailing-stop", closes: 6.0,
+        pricedCloses: 5.0, winRate: .Some(0.6), expectancyUsd: .Some(4.48), netPnlUsd: 22.4,
+        profitFactor: .Some(4.2), avgWinUsd: .Some(9.8), avgLossUsd: .Some(0.0 - 3.5),
+        sol: forensics.SolStats { netPnlSol: .Some(0.08), expectancySol: .Some(0.02) },
+    })
+    rows.push(forensics.BucketRow {
+        bucket: ">48h", lane: "normal", exitReason: "unknown", closes: 3.0,
+        pricedCloses: 3.0, winRate: .Some(0.6666666666666666), expectancyUsd: .Some(2.07),
+        netPnlUsd: 6.2, profitFactor: .Some(4.1), avgWinUsd: .Some(4.1),
+        avgLossUsd: .Some(0.0 - 2.0),
+        sol: forensics.SolStats { netPnlSol: .Some(0.015), expectancySol: .Some(0.0075) },
+    })
+    let totals = Vec.new<forensics.BucketTotal>()
+    totals.push(forensics.BucketTotal {
+        bucket: "6-48h", closes: 6.0, netPnlUsd: 22.4, expectancyUsd: .Some(4.48),
+        profitFactor: .Some(4.2),
+        sol: forensics.SolStats { netPnlSol: .Some(0.08), expectancySol: .Some(0.02) },
+    })
+    let r = forensics_report()
+    r.windowMs = 2592000000.0
+    r.closes = 12.0
+    r.pricedCloses = 10.0
+    r.netPnlUsd = 20.1
+    r.winRate = .Some(0.5)
+    r.profitFactor = .Some(2.15)
+    r.rules = rules
+    r.pools = pools
+    r.rejections = rejections
+    r.holdBuckets.rows = rows
+    r.holdBuckets.bucketTotals = totals
+    r.top = 1
+    let text = forensics.render(r)
+    assert has_text(text, "Window: 30d | closes: 12 (10 priced) | net: $20.10 | win: 50.0% | PF: 2.15")
+    assert has_text(text, "fee-il-gate                        3       2    0.0%      -$5.50    -$2.75      3      -$5.50")
+    assert !has_text(text, "weighted-score")
+    assert has_text(text, "PoolA")
+    assert has_text(text, "BONK/SOL")
+    assert !has_text(text, "PoolB")
+    assert !has_text(text, "?/SOL")
+    assert has_text(text, "ENTER     fee-il-gate                             12")
+    assert has_text(text, "6-48h     normal          trailing-stop                6       5   60.0%      $4.48      $22.40    4.20      $9.80     -$3.50 0.0200 SOL 0.0800 SOL")
+    assert has_text(text, "6-48h            6      $22.40      $4.48    4.20 0.0200 SOL 0.0800 SOL")
+    assert !has_text(text, ">48h")
+    assert !has_text(text, "0.0075 SOL")
+}
+
+test "a forensics cell wider than its column is clipped with a tilde" {
+    let rules = Vec.new<forensics.RuleRow>()
+    rules.push(forensics.RuleRow {
+        ruleId: "abcdefghijklmnopqrstuvwxyz0123", closes: 1.0, pricedCloses: 1.0,
+        winRate: .Some(1.0), creditedPnlUsd: 1.0, avgCreditedPnlUsd: .Some(1.0),
+        soloCloses: 1.0, soloNetPnlUsd: 1.0,
+    })
+    let r = forensics_report()
+    r.rules = rules
+    let text = forensics.render(r)
+    assert has_text(text, "abcdefghijklmnopqrstuvwxyz0~")
+    assert !has_text(text, "abcdefghijklmnopqrstuvwxyz0123")
+}
+
+test "the synthetic settlement section prints both breakdowns and rollback operations" {
+    let r = forensics_report()
+    r.syntheticSettlements = forensics.SyntheticSettlements {
+        rollback: forensics.Breakdown {
+            totalJobs: 2.0, confirmedJobs: 1.0, outputUsd: 12.34, spreadUsd: 0.45,
+        },
+        orphan: forensics.Breakdown {
+            totalJobs: 1.0, confirmedJobs: 1.0, outputUsd: 3.21, spreadUsd: 0.12,
+        },
+        rollbackOperations: forensics.RollbackOperations { failed: 1.0, retryable: 2.0 },
+    }
+    let text = forensics.render(r)
+    assert has_text(text, "Synthetic settlement recovery (not booked in realized PnL)")
+    assert has_text(text, "  rollback: 1/2 confirmed · proceeds $12.34 · swap spread $0.45")
+    assert has_text(text, "  orphan: 1/1 confirmed · proceeds $3.21 · swap spread $0.12")
+    assert has_text(text, "  rollback operations: 1 failed · 2 retryable")
+}
+
+test "a malformed forensics payload renders nothing" {
+    match forensics.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
 // Settlement sale-impact guard laws (`settlement_shortfall_blocks` in Laws.lean),
 // replayed in the integer USD domain (1e-12 USD units).
 test "settlement shortfall: zero spot never blocks" {
