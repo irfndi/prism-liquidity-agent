@@ -1,11 +1,13 @@
-// Generates the Blood parity fixture table for the below-market entry-band
-// margin kernels (`native/blood/entry_band_kernels.blood`).
+// Generates the Blood parity fixture table for the entry-range-guard integer
+// kernels (`native/blood/entry_band_kernels.blood`).
 //
-// Oracle: `engine/entry-range-guard.ts` (`minDipOffsetBins`, `fitsBelowMarketBand`
-// and the forced-Y `resolveEntryRangeSupport` verdict at active bin 5000 with
-// `depositXAtomic=0n`, `depositYAtomic=1n`, `forcedSide: "y"`), plus the shared
-// planner clamp `Math.min(raw, minDipOffsetBins(halfWidth))`. Expected values
-// are the TS oracle's verdicts, so the fixture cannot drift from it.
+// Oracles: `engine/entry-range-guard.ts` (`minDipOffsetBins`,
+// `fitsBelowMarketBand`, the forced-Y `resolveEntryRangeSupport` verdict at
+// active bin 5000 with `depositXAtomic=0n`, `depositYAtomic=1n`,
+// `forcedSide: "y"`), the shared planner clamp
+// `Math.min(raw, minDipOffsetBins(halfWidth))`, `resolveFundedBinBounds` and
+// `classifyOorSide`. Expected values are the TS oracle's verdicts, so the
+// fixture cannot drift from it.
 //
 // Regenerate with: bun run scripts/blood/gen-entry-band-fixtures.ts
 
@@ -13,10 +15,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  classifyOorSide,
   fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
+  resolveFundedBinBounds,
 } from "../../engine/entry-range-guard.js";
+import type { EntryDepositMode, EntrySingleSidedSide } from "../../engine/types.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -45,6 +50,26 @@ interface Row {
   readonly expected_fits: boolean;
   readonly expected_guard_accepts: boolean;
   readonly expected_clamped: number;
+}
+
+interface FundedBoundsRow {
+  readonly name: string;
+  readonly mode: number;
+  readonly forced: boolean;
+  readonly lower: number;
+  readonly upper: number;
+  readonly active: number;
+  readonly expected_ok: boolean;
+  readonly expected_lower: number | null;
+  readonly expected_upper: number | null;
+}
+
+interface OorSideRow {
+  readonly name: string;
+  readonly lower: number;
+  readonly upper: number;
+  readonly active: number;
+  readonly expected_side: "above" | "below" | null;
 }
 
 function addRow(rows: Row[], name: string, dipOffset: number, halfWidth: number): void {
@@ -105,10 +130,181 @@ function seededRows(rows: Row[]): void {
   }
 }
 
+// ─── funded single-sided bounds (P0-1) ───────────────────────────────────────
+
+function addFunded(
+  rows: FundedBoundsRow[],
+  name: string,
+  lower: number,
+  upper: number,
+  active: number,
+  mode: number,
+  forced: boolean,
+): void {
+  const depositMode: EntryDepositMode =
+    mode === 1 ? "single-sided-y" : mode === 2 ? "single-sided-x" : "two-sided";
+  const forcedSide: EntrySingleSidedSide | undefined = forced
+    ? mode === 1
+      ? "y"
+      : mode === 2
+        ? "x"
+        : undefined
+    : undefined;
+  const result = resolveFundedBinBounds(lower, upper, active, depositMode, forcedSide);
+  rows.push({
+    name,
+    mode,
+    forced,
+    lower,
+    upper,
+    active,
+    expected_ok: result.ok,
+    expected_lower: result.ok ? result.lowerBinId : null,
+    expected_upper: result.ok ? result.upperBinId : null,
+  });
+}
+
+function fundedVectorRows(rows: FundedBoundsRow[]): void {
+  // Lean pins / PR #887 field shapes.
+  addFunded(rows, "lean-two-sided-unchanged", 4966, 5034, 5000, 0, false);
+  addFunded(rows, "lean-two-sided-forced-ignored", 4966, 5034, 5000, 0, true);
+  addFunded(rows, "lean-single-sided-y-pilly", -484, -416, -450, 1, false);
+  addFunded(rows, "lean-single-sided-y-already-below", 4970, 4978, 5000, 1, false);
+  addFunded(rows, "lean-single-sided-y-upper-edge", 4980, 5000, 5000, 1, false);
+  addFunded(rows, "lean-single-sided-y-wholly-above", 5006, 5016, 5000, 1, false);
+  addFunded(rows, "lean-single-sided-x-symmetric", 4966, 5034, 5000, 2, false);
+  addFunded(rows, "lean-single-sided-x-already-above", 5002, 5020, 5000, 2, false);
+  addFunded(rows, "lean-single-sided-x-lower-edge", 5000, 5020, 5000, 2, false);
+  addFunded(rows, "lean-single-sided-x-wholly-below", 4980, 4994, 5000, 2, false);
+  addFunded(rows, "lean-forced-y-overhang", 4980, 5020, 5000, 1, true);
+  addFunded(rows, "lean-forced-y-already-below", 4970, 4978, 5000, 1, true);
+  addFunded(rows, "lean-forced-y-no-room", 4999, 5020, 5000, 1, true);
+  addFunded(rows, "lean-forced-y-upper-edge", 4980, 5000, 5000, 1, true);
+  addFunded(rows, "lean-forced-x-overhang", 4980, 5020, 5000, 2, true);
+  addFunded(rows, "lean-forced-x-already-above", 5002, 5020, 5000, 2, true);
+  addFunded(rows, "lean-forced-x-no-room", 4980, 5001, 5000, 2, true);
+  addFunded(rows, "lean-forced-x-lower-edge", 5000, 5020, 5000, 2, true);
+  addFunded(rows, "inverted-two-sided", 5020, 4980, 5000, 0, false);
+  addFunded(rows, "negative-two-sided", -200, -100, -150, 0, false);
+  addFunded(rows, "negative-forced-y-overhang", -490, -400, -450, 1, true);
+  addFunded(rows, "negative-forced-x-overhang", -490, -400, -450, 2, true);
+}
+
+function fundedBoundaryRows(rows: FundedBoundsRow[]): void {
+  for (const active of [5_000, -450]) {
+    const ranges: ReadonlyArray<readonly [number, number]> = [
+      [active - 20, active + 20],
+      [active - 20, active],
+      [active, active + 20],
+      [active - 10, active - 2],
+      [active + 2, active + 10],
+      [active - 1, active - 1],
+      [active + 1, active + 1],
+      [active - 2, active + 2],
+      [active + 10, active - 10],
+      [active - 1, active + 20],
+      [active - 20, active + 1],
+    ];
+    for (const [lower, upper] of ranges) {
+      for (let mode = 0; mode <= 2; mode += 1) {
+        for (const forced of [false, true]) {
+          addFunded(
+            rows,
+            `boundary-active${active}-l${lower}-u${upper}-m${mode}-f${forced ? 1 : 0}`,
+            lower,
+            upper,
+            active,
+            mode,
+            forced,
+          );
+        }
+      }
+    }
+  }
+}
+
+function fundedSeededRows(rows: FundedBoundsRow[]): void {
+  const rand = seeded(0xf00d);
+  for (let i = 0; i < 120; i += 1) {
+    const active = Math.floor(rand() * 400) - 200;
+    const lower = active - Math.floor(rand() * 30) + Math.floor(rand() * 10);
+    const upper = active + Math.floor(rand() * 30) - Math.floor(rand() * 10);
+    const mode = Math.floor(rand() * 3);
+    const forced = rand() > 0.5;
+    addFunded(rows, `seeded-${i}`, lower, upper, active, mode, forced);
+  }
+}
+
+// ─── OOR side classification (P0-1) ──────────────────────────────────────────
+
+function addOor(
+  rows: OorSideRow[],
+  name: string,
+  lower: number,
+  upper: number,
+  active: number,
+): void {
+  rows.push({
+    name,
+    lower,
+    upper,
+    active,
+    expected_side: classifyOorSide(lower, upper, active),
+  });
+}
+
+function oorRows(rows: OorSideRow[]): void {
+  // Pilly case + boundary pins from Laws.lean.
+  addOor(rows, "pilly-above", -484, -450, -427);
+  addOor(rows, "pilly-upper-edge-in-range", -484, -450, -450);
+  addOor(rows, "pilly-middle-in-range", -484, -450, -460);
+  addOor(rows, "pilly-below", -484, -450, -485);
+  addOor(rows, "positive-above", 4980, 5020, 5021);
+  addOor(rows, "positive-below", 4980, 5020, 4979);
+  addOor(rows, "positive-middle-in-range", 4980, 5020, 5000);
+  addOor(rows, "positive-lower-edge-in-range", 4980, 5020, 4980);
+  addOor(rows, "positive-upper-edge-in-range", 4980, 5020, 5020);
+  addOor(rows, "degenerate-at-active", 0, 0, 0);
+  addOor(rows, "degenerate-above", 0, 0, 1);
+  addOor(rows, "degenerate-below", 0, 0, -1);
+  addOor(rows, "inverted-branch-order-above", 5020, 4980, 5000);
+
+  for (const [lower, upper] of [
+    [4980, 5020],
+    [-484, -450],
+    [0, 0],
+  ] as const) {
+    for (const active of [lower - 2, lower - 1, lower, upper, upper + 1, upper + 2]) {
+      addOor(rows, `boundary-${lower}-${upper}-at-${active}`, lower, upper, active);
+    }
+  }
+
+  const rand = seeded(0x00a2);
+  for (let i = 0; i < 100; i += 1) {
+    const lower = Math.floor(rand() * 400) - 200;
+    const upper = lower + Math.floor(rand() * 40);
+    const active = lower - 3 + Math.floor(rand() * 47);
+    addOor(rows, `seeded-${i}`, lower, upper, active);
+  }
+}
+
 const rows: Row[] = [];
 leanVectorRows(rows);
 boundaryRows(rows);
 seededRows(rows);
 
-writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases: rows }, null, 2)}\n`);
-process.stdout.write(`entry-band fixture: ${rows.length} rows\n`);
+const fundedBounds: FundedBoundsRow[] = [];
+fundedVectorRows(fundedBounds);
+fundedBoundaryRows(fundedBounds);
+fundedSeededRows(fundedBounds);
+
+const oorSide: OorSideRow[] = [];
+oorRows(oorSide);
+
+writeFileSync(
+  FIXTURE_PATH,
+  `${JSON.stringify({ cases: rows, funded_bounds: fundedBounds, oor_side: oorSide }, null, 2)}\n`,
+);
+process.stdout.write(
+  `entry-band fixture: ${rows.length} band + ${fundedBounds.length} funded_bounds + ${oorSide.length} oor_side rows\n`,
+);

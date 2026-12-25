@@ -5042,6 +5042,192 @@ theorem guard_accepts_one_bin_deeper : guard_accepts_below_market_band (-4) 2 = 
 theorem min_dip_offset_two_bin_band : min_dip_offset_bins 2 = -4 := by decide
 theorem min_dip_offset_zero_width : min_dip_offset_bins 0 = -2 := by decide
 
+/-! ## P0-1: funded single-sided entry bounds + OOR-side classification
+
+Ported from `resolveFundedBinBounds` / `classifyOorSide` in
+`engine/entry-range-guard.ts` (PR #887). A single-sided deposit funds only the
+side of the active bin that holds its leg, so the planned band clamps to the
+funded bins; a FORCED single-sided band that overhangs the active bin clamps
+with `entry_empty_bin_margin` (1) empty bin of margin so it keeps the boundary
+the range guard requires, while bands already strictly below/above the active
+bin stay untouched. `classify_oor_side` reports 0 in range, 1 above, 2 below. -/
+
+theorem funded_two_sided_lower_unchanged (forced : Bool) (lower active : Int) :
+    funded_lower_bin 0 forced lower active = lower := by
+  rfl
+
+theorem funded_two_sided_upper_unchanged (forced : Bool) (upper active : Int) :
+    funded_upper_bin 0 forced upper active = upper := by
+  rfl
+
+theorem funded_two_sided_valid (forced : Bool) (lower upper active : Int)
+    (h : lower ≤ upper) :
+    funded_bounds_valid 0 forced lower upper active = true := by
+  unfold funded_bounds_valid funded_lower_bin funded_upper_bin
+  simp [h]
+
+theorem single_sided_y_upper_clamps_at_active (upper active : Int) :
+    funded_upper_bin 1 false upper active = min upper active := by
+  rfl
+
+theorem single_sided_x_lower_clamps_at_active (lower active : Int) :
+    funded_lower_bin 2 false lower active = max lower active := by
+  rfl
+
+theorem forced_y_overhang_clamps_with_margin (upper active : Int)
+    (h : active ≤ upper) :
+    funded_upper_bin 1 true upper active = active - 1 - entry_empty_bin_margin := by
+  unfold funded_upper_bin
+  simp [h]
+
+theorem forced_y_already_below_unchanged (upper active : Int) (h : upper < active) :
+    funded_upper_bin 1 true upper active = upper := by
+  unfold funded_upper_bin
+  have hn : ¬ active ≤ upper := by omega
+  simp [hn]
+
+theorem forced_y_strictly_below_active (upper active : Int) :
+    funded_upper_bin 1 true upper active < active := by
+  unfold funded_upper_bin entry_empty_bin_margin
+  by_cases h : active ≤ upper
+  · simp [h]
+    omega
+  · have hu : upper < active := by omega
+    simp [h, hu]
+
+theorem forced_x_overhang_clamps_with_margin (lower active : Int)
+    (h : lower ≤ active) :
+    funded_lower_bin 2 true lower active = active + 1 + entry_empty_bin_margin := by
+  unfold funded_lower_bin
+  simp [h]
+
+theorem forced_x_already_above_unchanged (lower active : Int) (h : active < lower) :
+    funded_lower_bin 2 true lower active = lower := by
+  unfold funded_lower_bin
+  have hn : ¬ lower ≤ active := by omega
+  simp [hn]
+
+theorem forced_x_strictly_above_active (lower active : Int) :
+    active < funded_lower_bin 2 true lower active := by
+  unfold funded_lower_bin entry_empty_bin_margin
+  by_cases h : lower ≤ active
+  · simp [h]
+    omega
+  · have hl : active < lower := by omega
+    simp [h, hl]
+
+theorem inverted_range_invalid (mode : Nat) (forced : Bool) (lower upper active : Int)
+    (h : upper < lower) :
+    funded_bounds_valid mode forced lower upper active = false := by
+  unfold funded_bounds_valid
+  have hn : ¬ lower ≤ upper := by omega
+  simp [hn]
+
+theorem funded_two_sided_pin_valid :
+    funded_bounds_valid 0 false 4966 5034 5000 = true := by decide
+
+theorem funded_two_sided_pin_bounds :
+    funded_lower_bin 0 false 4966 5000 = 4966 ∧
+      funded_upper_bin 0 false 5034 5000 = 5034 := by decide
+
+theorem funded_single_sided_y_pilly_pin :
+    funded_lower_bin 1 false (-484) (-450) = -484 ∧
+      funded_upper_bin 1 false (-416) (-450) = -450 ∧
+      funded_bounds_valid 1 false (-484) (-416) (-450) = true := by decide
+
+theorem funded_single_sided_x_symmetric_pin :
+    funded_lower_bin 2 false 4966 5000 = 5000 ∧
+      funded_upper_bin 2 false 5034 5000 = 5034 ∧
+      funded_bounds_valid 2 false 4966 5034 5000 = true := by decide
+
+theorem funded_forced_y_overhang_pin :
+    funded_lower_bin 1 true 4980 5000 = 4980 ∧
+      funded_upper_bin 1 true 5020 5000 = 4998 ∧
+      funded_bounds_valid 1 true 4980 5020 5000 = true := by decide
+
+theorem funded_forced_y_already_below_pin :
+    funded_upper_bin 1 true 4978 5000 = 4978 ∧
+      funded_bounds_valid 1 true 4970 4978 5000 = true := by decide
+
+theorem funded_forced_x_overhang_pin :
+    funded_lower_bin 2 true 4980 5000 = 5002 ∧
+      funded_upper_bin 2 true 5020 5000 = 5020 ∧
+      funded_bounds_valid 2 true 4980 5020 5000 = true := by decide
+
+theorem funded_forced_x_already_above_pin :
+    funded_lower_bin 2 true 5002 5000 = 5002 ∧
+      funded_bounds_valid 2 true 5002 5020 5000 = true := by decide
+
+theorem funded_forced_y_no_room_invalid_pin :
+    funded_bounds_valid 1 true 4999 5020 5000 = false := by decide
+
+theorem funded_forced_x_no_room_invalid_pin :
+    funded_bounds_valid 2 true 4980 5001 5000 = false := by decide
+
+theorem funded_single_sided_y_wholly_above_invalid_pin :
+    funded_bounds_valid 1 false 5006 5016 5000 = false := by decide
+
+theorem funded_single_sided_x_wholly_below_invalid_pin :
+    funded_bounds_valid 2 false 4980 4994 5000 = false := by decide
+
+theorem funded_inverted_range_invalid_pin :
+    funded_bounds_valid 0 false 5020 4980 5000 = false := by decide
+
+theorem funded_single_sided_y_upper_edge_pin :
+    funded_upper_bin 1 false 5000 5000 = 5000 ∧
+      funded_bounds_valid 1 false 4980 5000 5000 = true := by decide
+
+theorem funded_forced_y_upper_edge_pin :
+    funded_upper_bin 1 true 5000 5000 = 4998 ∧
+      funded_bounds_valid 1 true 4980 5000 5000 = true := by decide
+
+theorem funded_single_sided_x_lower_edge_pin :
+    funded_lower_bin 2 false 5000 5000 = 5000 ∧
+      funded_bounds_valid 2 false 5000 5020 5000 = true := by decide
+
+theorem funded_forced_x_lower_edge_pin :
+    funded_lower_bin 2 true 5000 5000 = 5002 ∧
+      funded_bounds_valid 2 true 5000 5020 5000 = true := by decide
+
+theorem forced_y_overhang_margin_pin :
+    (5000 : Int) - funded_upper_bin 1 true 5020 5000 - 1 = entry_empty_bin_margin := by decide
+
+theorem forced_x_overhang_margin_pin :
+    funded_lower_bin 2 true 4980 5000 - (5000 : Int) - 1 = entry_empty_bin_margin := by decide
+
+theorem classify_oor_side_pilly_pins :
+    classify_oor_side (-484) (-450) (-427) = 1 ∧
+      classify_oor_side (-484) (-450) (-450) = 0 ∧
+      classify_oor_side (-484) (-450) (-460) = 0 ∧
+      classify_oor_side (-484) (-450) (-485) = 2 := by decide
+
+theorem classify_oor_side_boundary_pins :
+    classify_oor_side 4980 5020 5021 = 1 ∧
+      classify_oor_side 4980 5020 4979 = 2 ∧
+      classify_oor_side 4980 5020 5000 = 0 ∧
+      classify_oor_side 4980 5020 4980 = 0 ∧
+      classify_oor_side 4980 5020 5020 = 0 := by decide
+
+theorem classify_oor_side_above_iff (lower upper active : Int)
+    (h : upper < active) : classify_oor_side lower upper active = 1 := by
+  unfold classify_oor_side
+  simp [h]
+
+theorem classify_oor_side_below_iff (lower upper active : Int)
+    (h : active < lower) (hle : lower ≤ upper) :
+    classify_oor_side lower upper active = 2 := by
+  unfold classify_oor_side
+  have hn : ¬ upper < active := by omega
+  simp [h, hn]
+
+theorem classify_oor_side_in_range_iff (lower upper active : Int)
+    (hlo : lower ≤ active) (hhi : active ≤ upper) :
+    classify_oor_side lower upper active = 0 := by
+  unfold classify_oor_side
+  have h1 : ¬ upper < active := by omega
+  have h2 : ¬ active < lower := by omega
+  simp [h1, h2]
+
 /-! ## Settlement sale-impact probe: three-quote budget + dust-floor liveness
 
 `dyadicSaleProbe` walks a fixed ½/¼/⅛ divisor list after the full-size quote,

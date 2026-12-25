@@ -628,6 +628,31 @@ private def runKernel : String → List String → Option String
       let rawOffset ← parseSigned a
       let halfWidth ← parseNat b
       return toString (clamp_dip_offset_to_guard rawOffset halfWidth)
+  -- P0-1: funded single-sided entry bounds + OOR-side classification (entry-range-guard.ts).
+  | "funded_lower_bin", [a, b, c, d] => do
+      let mode ← parseNat a
+      let forced ← parseBool b
+      let lower ← parseSigned c
+      let active ← parseSigned d
+      return toString (funded_lower_bin mode forced lower active)
+  | "funded_upper_bin", [a, b, c, d] => do
+      let mode ← parseNat a
+      let forced ← parseBool b
+      let upper ← parseSigned c
+      let active ← parseSigned d
+      return toString (funded_upper_bin mode forced upper active)
+  | "funded_bounds_valid", [a, b, c, d, e] => do
+      let mode ← parseNat a
+      let forced ← parseBool b
+      let lower ← parseSigned c
+      let upper ← parseSigned d
+      let active ← parseSigned e
+      return toString (funded_bounds_valid mode forced lower upper active)
+  | "classify_oor_side", [a, b, c] => do
+      let lower ← parseSigned a
+      let upper ← parseSigned b
+      let active ← parseSigned c
+      return toString (classify_oor_side lower upper active)
   -- Settlement prefix-probe budget (settlement-execution.ts).
   | "settlement_probe_quote_budget", [] => some (toString settlement_probe_quote_budget)
   -- Cooldown merge reason choice (cooldown.ts mergePoolCooldown).
