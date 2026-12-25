@@ -1778,6 +1778,29 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* getPoolsData(detailNeeded).pipe(Effect.catch(() => Effect.succeed(new Map())));
     }).pipe(Effect.catch(() => Effect.void));
   }
+  /**
+   * Cycle-top batched mint-authority prefetch over every scan-set pool whose
+   * mints are already known (market/launch ranks, held positions, previous
+   * cycle pool states). One getMultipleAccountsInfo per ≤100 mints instead of
+   * one single-account RPC per mint per pool on cold start / hourly TTL
+   * expiry. Fail-open; pools with unknown mints still resolve per-pool.
+   */
+  function prefetchMintAuthoritiesForCycle(): Effect.Effect<void, never> {
+    const prefetch = rt.adapter.prefetchMintAuthorities;
+    if (prefetch === undefined) return Effect.void;
+    const activeScanSet = new Set(rt.poolsToScan);
+    const mints: string[] = [];
+    rt.collectMarketRiskMints(activeScanSet, mints);
+    rt.collectLaunchRiskMints(activeScanSet, mints);
+    rt.collectHeldPoolRiskMints(activeScanSet, mints);
+    for (const poolAddress of rt.poolsToScan) {
+      const known = rt.lastKnownPoolStates.get(poolAddress);
+      if (known !== undefined) rt.appendPoolLegMints(mints, known.tokenX, known.tokenY);
+    }
+    const uniqueMints = [...new Set(mints)];
+    if (uniqueMints.length === 0) return Effect.void;
+    return prefetch(uniqueMints).pipe(Effect.catchCause(() => Effect.void));
+  }
   rt.runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
     const cycleId = randomUUID();
     let completedCycle: AgentCycle | null = null;
@@ -1854,6 +1877,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       rt.rebuildPoolsToScan();
       yield* rt.forkScanSetTokenRiskPrefetch();
       yield* rt.prefetchDatapiDetailsForCycle();
+      yield* prefetchMintAuthoritiesForCycle();
+      yield* rt.prefetchSecondaryPoolStatsForCycle();
       // BR19b: one batched 6 B active-bin slice read for the whole scan set
       // (≤100 pools per getMultipleAccounts) instead of one per pool inside
       // the sequential loop. Optional on AdapterApi so test doubles stay
