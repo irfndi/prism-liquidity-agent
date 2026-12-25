@@ -1,0 +1,351 @@
+{
+  "generatedAt": 1798286400000,
+  "windowMs": 2592000000,
+  "enterLookbackMs": 21600000,
+  "decisionsConsidered": 39,
+  "closes": 12,
+  "pricedCloses": 10,
+  "untaggedCloses": 1,
+  "unattributedCloses": 1,
+  "netPnlUsd": 20.1,
+  "winRate": 0.5,
+  "profitFactor": 2.1485714285714286,
+  "rules": [
+    {
+      "ruleId": "fee-il-gate",
+      "closes": 3,
+      "pricedCloses": 2,
+      "wins": 0,
+      "losses": 2,
+      "winRate": 0,
+      "creditedPnlUsd": -5.5,
+      "avgCreditedPnlUsd": -2.75,
+      "soloCloses": 3,
+      "soloNetPnlUsd": -5.5,
+      "soloWinRate": 0
+    },
+    {
+      "ruleId": "entry-net-gate",
+      "closes": 6,
+      "pricedCloses": 6,
+      "wins": 3,
+      "losses": 3,
+      "winRate": 0.5,
+      "creditedPnlUsd": 10.75,
+      "avgCreditedPnlUsd": 1.7916666666666667,
+      "soloCloses": 1,
+      "soloNetPnlUsd": 9.8,
+      "soloWinRate": 1
+    },
+    {
+      "ruleId": "weighted-score",
+      "closes": 6,
+      "pricedCloses": 6,
+      "wins": 3,
+      "losses": 3,
+      "winRate": 0.5,
+      "creditedPnlUsd": 10.75,
+      "avgCreditedPnlUsd": 1.7916666666666667,
+      "soloCloses": 1,
+      "soloNetPnlUsd": 9.8,
+      "soloWinRate": 1
+    }
+  ],
+  "pools": [
+    {
+      "poolAddress": "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2",
+      "tokenXSymbol": "BONK",
+      "tokenYSymbol": "SOL",
+      "closes": 5,
+      "pricedCloses": 4,
+      "netPnlUsd": -4.9,
+      "winRate": 0.25,
+      "avgHoldDays": 1.5416666666666667,
+      "avgDepositedUsd": 100
+    },
+    {
+      "poolAddress": "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+      "tokenXSymbol": null,
+      "tokenYSymbol": "SOL",
+      "closes": 1,
+      "pricedCloses": 0,
+      "netPnlUsd": 0,
+      "winRate": null,
+      "avgHoldDays": 20813.458333333332,
+      "avgDepositedUsd": 100
+    },
+    {
+      "poolAddress": "9wFFyRfZBsuAha4YcuxcXLKwMxJR43S7fPfQLusDBzvT",
+      "tokenXSymbol": "SOL",
+      "tokenYSymbol": "USDC",
+      "closes": 6,
+      "pricedCloses": 6,
+      "netPnlUsd": 25,
+      "winRate": 0.6666666666666666,
+      "avgHoldDays": 0.7418981481481481,
+      "avgDepositedUsd": 100
+    }
+  ],
+  "rejections": [
+    {
+      "action": "ENTER",
+      "ruleId": "fee-il-gate",
+      "count": 12
+    },
+    {
+      "action": "ENTER",
+      "ruleId": "weighted-score",
+      "count": 5
+    },
+    {
+      "action": "REBALANCE",
+      "ruleId": "rebalance-cooldown",
+      "count": 2
+    }
+  ],
+  "quarantinedCloses": 4,
+  "quarantinedByReason": {
+    "tx_history_backfill": 2,
+    "empty_reap": 1,
+    "zero_fill_unverified": 0,
+    "zero_deposit": 1
+  },
+  "holdBuckets": {
+    "rows": [
+      {
+        "bucket": "<1h",
+        "lane": "launch",
+        "exitReason": "launch-drawdown",
+        "closes": 2,
+        "pricedCloses": 2,
+        "wins": 0,
+        "losses": 2,
+        "winRate": 0,
+        "netPnlUsd": -8.5,
+        "avgWinUsd": null,
+        "avgLossUsd": -4.25,
+        "profitFactor": 0,
+        "expectancyUsd": -4.25,
+        "sol": {
+          "solPricedCloses": 2,
+          "wins": 0,
+          "losses": 2,
+          "winRate": 0,
+          "netPnlSol": -0.048,
+          "avgWinSol": null,
+          "avgLossSol": -0.024,
+          "profitFactor": 0,
+          "expectancySol": -0.024
+        }
+      },
+      {
+        "bucket": "6-48h",
+        "lane": "normal",
+        "exitReason": "trailing-stop",
+        "closes": 6,
+        "pricedCloses": 5,
+        "wins": 3,
+        "losses": 2,
+        "winRate": 0.6,
+        "netPnlUsd": 22.400000000000002,
+        "avgWinUsd": 9.8,
+        "avgLossUsd": -3.5,
+        "profitFactor": 4.2,
+        "expectancyUsd": 4.48,
+        "sol": {
+          "solPricedCloses": 4,
+          "wins": 2,
+          "losses": 2,
+          "winRate": 0.5,
+          "netPnlSol": 0.08,
+          "avgWinSol": 0.09,
+          "avgLossSol": -0.05,
+          "profitFactor": 1.7999999999999998,
+          "expectancySol": 0.02
+        }
+      },
+      {
+        "bucket": ">48h",
+        "lane": "normal",
+        "exitReason": "unknown",
+        "closes": 3,
+        "pricedCloses": 3,
+        "wins": 2,
+        "losses": 1,
+        "winRate": 0.6666666666666666,
+        "netPnlUsd": 6.199999999999999,
+        "avgWinUsd": 4.1,
+        "avgLossUsd": -2,
+        "profitFactor": 4.1,
+        "expectancyUsd": 2.0666666666666664,
+        "sol": {
+          "solPricedCloses": 2,
+          "wins": 1,
+          "losses": 1,
+          "winRate": 0.5,
+          "netPnlSol": 0.015,
+          "avgWinSol": 0.045,
+          "avgLossSol": -0.03,
+          "profitFactor": 1.5,
+          "expectancySol": 0.0075
+        }
+      },
+      {
+        "bucket": "unknown",
+        "lane": "hot-window",
+        "exitReason": "hot-window:stale-no-fee",
+        "closes": 1,
+        "pricedCloses": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "netPnlUsd": 0,
+        "avgWinUsd": null,
+        "avgLossUsd": null,
+        "profitFactor": null,
+        "expectancyUsd": null,
+        "sol": {
+          "solPricedCloses": 0,
+          "wins": 0,
+          "losses": 0,
+          "winRate": null,
+          "netPnlSol": null,
+          "avgWinSol": null,
+          "avgLossSol": null,
+          "profitFactor": null,
+          "expectancySol": null
+        }
+      }
+    ],
+    "bucketTotals": [
+      {
+        "bucket": "<1h",
+        "closes": 2,
+        "pricedCloses": 2,
+        "wins": 0,
+        "losses": 2,
+        "winRate": 0,
+        "netPnlUsd": -8.5,
+        "avgWinUsd": null,
+        "avgLossUsd": -4.25,
+        "profitFactor": 0,
+        "expectancyUsd": -4.25,
+        "sol": {
+          "solPricedCloses": 2,
+          "wins": 0,
+          "losses": 2,
+          "winRate": 0,
+          "netPnlSol": -0.048,
+          "avgWinSol": null,
+          "avgLossSol": -0.024,
+          "profitFactor": 0,
+          "expectancySol": -0.024
+        }
+      },
+      {
+        "bucket": "6-48h",
+        "closes": 6,
+        "pricedCloses": 5,
+        "wins": 3,
+        "losses": 2,
+        "winRate": 0.6,
+        "netPnlUsd": 22.400000000000002,
+        "avgWinUsd": 9.8,
+        "avgLossUsd": -3.5,
+        "profitFactor": 4.2,
+        "expectancyUsd": 4.48,
+        "sol": {
+          "solPricedCloses": 4,
+          "wins": 2,
+          "losses": 2,
+          "winRate": 0.5,
+          "netPnlSol": 0.08,
+          "avgWinSol": 0.09,
+          "avgLossSol": -0.05,
+          "profitFactor": 1.7999999999999998,
+          "expectancySol": 0.02
+        }
+      },
+      {
+        "bucket": ">48h",
+        "closes": 3,
+        "pricedCloses": 3,
+        "wins": 2,
+        "losses": 1,
+        "winRate": 0.6666666666666666,
+        "netPnlUsd": 6.199999999999999,
+        "avgWinUsd": 4.1,
+        "avgLossUsd": -2,
+        "profitFactor": 4.1,
+        "expectancyUsd": 2.0666666666666664,
+        "sol": {
+          "solPricedCloses": 2,
+          "wins": 1,
+          "losses": 1,
+          "winRate": 0.5,
+          "netPnlSol": 0.015,
+          "avgWinSol": 0.045,
+          "avgLossSol": -0.03,
+          "profitFactor": 1.5,
+          "expectancySol": 0.0075
+        }
+      },
+      {
+        "bucket": "unknown",
+        "closes": 1,
+        "pricedCloses": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "netPnlUsd": 0,
+        "avgWinUsd": null,
+        "avgLossUsd": null,
+        "profitFactor": null,
+        "expectancyUsd": null,
+        "sol": {
+          "solPricedCloses": 0,
+          "wins": 0,
+          "losses": 0,
+          "winRate": null,
+          "netPnlSol": null,
+          "avgWinSol": null,
+          "avgLossSol": null,
+          "profitFactor": null,
+          "expectancySol": null
+        }
+      }
+    ],
+    "quarantinedCloses": 4,
+    "quarantinedByReason": {
+      "tx_history_backfill": 2,
+      "empty_reap": 1,
+      "zero_fill_unverified": 0,
+      "zero_deposit": 1
+    }
+  },
+  "syntheticSettlements": {
+    "totalJobs": 3,
+    "confirmedJobs": 2,
+    "outputUsd": 15.55,
+    "spreadUsd": 0.5700000000000001,
+    "rollback": {
+      "totalJobs": 2,
+      "confirmedJobs": 1,
+      "outputUsd": 12.34,
+      "spreadUsd": 0.45
+    },
+    "orphan": {
+      "totalJobs": 1,
+      "confirmedJobs": 1,
+      "outputUsd": 3.21,
+      "spreadUsd": 0.12
+    },
+    "rollbackOperations": {
+      "total": 3,
+      "failed": 1,
+      "retryable": 1
+    }
+  },
+  "dbPath": "/home/op/.prism/prism.db",
+  "top": 15
+}

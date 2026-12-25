@@ -28,6 +28,7 @@ import {
   readSyntheticSettlementSummary,
   type SyntheticSettlementSummary,
 } from "../engine/synthetic-settlements.js";
+import { requireBloodFrame } from "./blood-binary.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -314,183 +315,43 @@ export function readHoldBucketReport(
   }
 }
 
-export function formatHoldBucketSection(report: HoldBucketReport, top: number): string {
-  const lines: string[] = [];
-  lines.push("HOLD BUCKETS (expectancy by hold time × lane × exit reason; USD + SOL)");
-  lines.push(
-    cell("BUCKET", 10) +
-      cell("LANE", 16) +
-      cell("EXIT", 22) +
-      cell("CLOSES", 8, "right") +
-      cell("PRICED", 8, "right") +
-      cell("WIN", 8, "right") +
-      cell("EXPECT", 11, "right") +
-      cell("NET", 12, "right") +
-      cell("PF", 8, "right") +
-      cell("AVG WIN", 11, "right") +
-      cell("AVG LOSS", 11, "right") +
-      cell("SOL EXPECT", 11, "right") +
-      cell("SOL NET", 11, "right"),
-  );
-  for (const row of report.rows.slice(0, top)) {
-    lines.push(
-      cell(row.bucket, 10) +
-        cell(row.lane, 16) +
-        cell(row.exitReason, 22) +
-        cell(String(row.closes), 8, "right") +
-        cell(String(row.pricedCloses), 8, "right") +
-        cell(fmtPct(row.winRate), 8, "right") +
-        cell(fmtUsd(row.expectancyUsd), 11, "right") +
-        cell(fmtUsd(row.netPnlUsd), 12, "right") +
-        cell(fmtRatio(row.profitFactor), 8, "right") +
-        cell(fmtUsd(row.avgWinUsd), 11, "right") +
-        cell(fmtUsd(row.avgLossUsd), 11, "right") +
-        cell(fmtSol(row.sol.expectancySol), 11, "right") +
-        cell(fmtSol(row.sol.netPnlSol), 11, "right"),
-    );
-  }
-  lines.push("");
-  lines.push("BUCKET TOTALS");
-  lines.push(
-    cell("BUCKET", 10) +
-      cell("CLOSES", 8, "right") +
-      cell("NET", 12, "right") +
-      cell("EXPECT", 11, "right") +
-      cell("PF", 8, "right") +
-      cell("SOL EXPECT", 11, "right") +
-      cell("SOL NET", 11, "right"),
-  );
-  for (const row of report.bucketTotals) {
-    lines.push(
-      cell(row.bucket, 10) +
-        cell(String(row.closes), 8, "right") +
-        cell(fmtUsd(row.netPnlUsd), 12, "right") +
-        cell(fmtUsd(row.expectancyUsd), 11, "right") +
-        cell(fmtRatio(row.profitFactor), 8, "right") +
-        cell(fmtSol(row.sol.expectancySol), 11, "right") +
-        cell(fmtSol(row.sol.netPnlSol), 11, "right"),
-    );
-  }
-  lines.push(
-    `Quarantined non-economic closes excluded above: ${report.quarantinedCloses} (backfill/empty-reap/zero-basis; ledger history kept).`,
-  );
-  lines.push(
-    "SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.",
-  );
-  return lines.join("\n");
+/**
+ * The forensics report document: the `--json` payload plus the header fields the text
+ * renderer needs (the ledger path and the per-table row limit). The `--json` output stays
+ * unchanged and needs no Blood binary.
+ */
+export interface ForensicsDocument extends RuleAttributionReport {
+  readonly holdBuckets: HoldBucketReport;
+  readonly syntheticSettlements: SyntheticSettlementSummary;
+  readonly dbPath: string;
+  readonly top: number;
 }
 
-function fmtUsd(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "n/a";
-  const sign = value < 0 ? "-" : "";
-  return `${sign}$${Math.abs(value).toFixed(2)}`;
-}
-
-function fmtSol(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "n/a";
-  const sign = value < 0 ? "-" : "";
-  return `${sign}${Math.abs(value).toFixed(4)} SOL`;
-}
-
-function fmtPct(value: number | null): string {
-  return value === null ? "n/a" : `${(value * 100).toFixed(1)}%`;
-}
-
-function fmtRatio(value: number | null): string {
-  return value === null ? "n/a" : value.toFixed(2);
-}
-
-function cell(value: string, width: number, align: "left" | "right" = "left"): string {
-  const clipped = value.length > width ? `${value.slice(0, Math.max(0, width - 1))}~` : value;
-  return align === "right" ? clipped.padStart(width) : clipped.padEnd(width);
-}
-
-function pairLabel(x: string | null, y: string | null): string {
-  return `${x ?? "?"}/${y ?? "?"}`;
-}
-
-export function formatForensicsReport(
+function buildForensicsDocument(
   report: RuleAttributionReport,
+  holdBuckets: HoldBucketReport,
+  syntheticSettlements: SyntheticSettlementSummary,
   dbPath: string,
   top: number,
+): ForensicsDocument {
+  return { ...report, holdBuckets, syntheticSettlements, dbPath, top };
+}
+
+/**
+ * The human report: rendered in Blood (`native/blood/forensics_frame.blood`) from the
+ * forensics document. Missing or failing Blood binaries fail with an actionable message.
+ */
+export function renderForensicsReport(
+  document: ForensicsDocument,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  const lines: string[] = [];
-  const windowLabel = report.windowMs > 0 ? `${report.windowMs / DAY_MS}d` : "all history";
-
-  lines.push(`Prism forensics — ${dbPath}`);
-  lines.push(
-    `Window: ${windowLabel} | closes: ${report.closes} (${report.pricedCloses} priced) | ` +
-      `net: ${fmtUsd(report.netPnlUsd)} | win: ${fmtPct(report.winRate)} | ` +
-      `PF: ${fmtRatio(report.profitFactor)}`,
+  return requireBloodFrame(
+    "prism forensics",
+    "forensics",
+    JSON.stringify(document),
+    "Run `prism forensics --json` to emit the JSON document without the renderer.",
+    env,
   );
-  lines.push("");
-
-  lines.push("RULE ATTRIBUTION (worst credited net first)");
-  lines.push(
-    cell("RULE", 28) +
-      cell("CLOSES", 8, "right") +
-      cell("PRICED", 8, "right") +
-      cell("WIN", 8, "right") +
-      cell("CREDITED", 12, "right") +
-      cell("AVG", 10, "right") +
-      cell("SOLO", 7, "right") +
-      cell("SOLO NET", 12, "right"),
-  );
-  for (const row of report.rules.slice(0, top)) {
-    lines.push(
-      cell(row.ruleId, 28) +
-        cell(String(row.closes), 8, "right") +
-        cell(String(row.pricedCloses), 8, "right") +
-        cell(fmtPct(row.winRate), 8, "right") +
-        cell(fmtUsd(row.creditedPnlUsd), 12, "right") +
-        cell(fmtUsd(row.avgCreditedPnlUsd), 10, "right") +
-        cell(String(row.soloCloses), 7, "right") +
-        cell(fmtUsd(row.soloNetPnlUsd), 12, "right"),
-    );
-  }
-  lines.push("");
-
-  lines.push("POOLS (worst net first)");
-  lines.push(
-    cell("POOL", 46) +
-      cell("PAIR", 18) +
-      cell("CLOSES", 8, "right") +
-      cell("NET", 12, "right") +
-      cell("WIN", 8, "right") +
-      cell("HOLD(d)", 9, "right"),
-  );
-  for (const row of report.pools.slice(0, top)) {
-    lines.push(
-      cell(row.poolAddress, 46) +
-        cell(pairLabel(row.tokenXSymbol, row.tokenYSymbol), 18) +
-        cell(String(row.closes), 8, "right") +
-        cell(fmtUsd(row.netPnlUsd), 12, "right") +
-        cell(fmtPct(row.winRate), 8, "right") +
-        cell(row.avgHoldDays === null ? "n/a" : row.avgHoldDays.toFixed(1), 9, "right"),
-    );
-  }
-  lines.push("");
-
-  lines.push("REJECTED DECISIONS (top blockers)");
-  lines.push(cell("ACTION", 10) + cell("RULE", 34) + cell("COUNT", 8, "right"));
-  for (const row of report.rejections.slice(0, top)) {
-    lines.push(cell(row.action, 10) + cell(row.ruleId, 34) + cell(String(row.count), 8, "right"));
-  }
-  lines.push("");
-
-  lines.push(
-    `Attribution: entry rules on the ENTER co-fire share credit equally (${report.enterLookbackMs / 3_600_000}h lookback).`,
-  );
-  lines.push(
-    `Unattributed closes (no ENTER in lookback): ${report.unattributedCloses} | untagged ENTERs: ${report.untaggedCloses}`,
-  );
-  lines.push(
-    `Quarantined non-economic closes excluded above: ${report.quarantinedCloses} (by reason ${JSON.stringify(report.quarantinedByReason)}; ledger history kept).`,
-  );
-  lines.push(
-    "Realized PnL is the ledger value (net of modeled close costs where recorded); NULL closes are excluded from PnL.",
-  );
-  return lines.join("\n");
 }
 
 export interface ForensicsReconcileOptions {
@@ -635,29 +496,6 @@ export async function runForensicsReconcile(
   return reconcileExitCode(artifact.comparison.status);
 }
 
-function formatUsdCompact(value: number): string {
-  const sign = value < 0 ? "-" : "";
-  return `${sign}$${Math.abs(value).toFixed(2)}`;
-}
-
-function formatBreakdown(label: string, breakdown: SyntheticSettlementSummary["rollback"]): string {
-  return (
-    `  ${label}: ${breakdown.confirmedJobs}/${breakdown.totalJobs} confirmed · ` +
-    `proceeds ${formatUsdCompact(breakdown.outputUsd)} · ` +
-    `swap spread ${formatUsdCompact(breakdown.spreadUsd)}`
-  );
-}
-
-function formatSyntheticSettlementSection(summary: SyntheticSettlementSummary): string {
-  const lines = [
-    "Synthetic settlement recovery (not booked in realized PnL)",
-    formatBreakdown("rollback", summary.rollback),
-    formatBreakdown("orphan", summary.orphan),
-    `  rollback operations: ${summary.rollbackOperations.failed} failed · ${summary.rollbackOperations.retryable} retryable`,
-  ];
-  return lines.join("\n");
-}
-
 function printForensicsOutputs(
   report: RuleAttributionReport,
   holdBuckets: HoldBucketReport,
@@ -671,7 +509,9 @@ function printForensicsOutputs(
     return;
   }
   console.log(
-    `${formatForensicsReport(report, dbPath, top)}\n\n${formatHoldBucketSection(holdBuckets, top)}\n\n${formatSyntheticSettlementSection(syntheticSettlements)}`,
+    renderForensicsReport(
+      buildForensicsDocument(report, holdBuckets, syntheticSettlements, dbPath, top),
+    ),
   );
 }
 

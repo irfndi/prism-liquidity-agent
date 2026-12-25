@@ -403,6 +403,29 @@ cannot grow a dead dual implementation:
   `scripts/bundle-import-guard.ts`, `scripts/build-bundle.ts` and `scripts/check-toolchain.ts`.
   The separate `packages/opencode-prism` plugin keeps its own Solid dependencies.
 
+### Stage 4b — the forensics report renderer (W3)
+
+`prism forensics` was the last text report still formatted in TypeScript:
+
+- `cli/forensics.ts` keeps the read-only report readers (`readForensicsReport`,
+  `readHoldBucketReport`) and the unchanged `--json` payload, and builds one forensics
+  document (`buildForensicsDocument` — the report plus `holdBuckets`,
+  `syntheticSettlements`, `dbPath` and `top`) as the renderer's whole input.
+- `native/blood/forensics_frame.blood` renders that document: the rule-attribution table,
+  the pool table, rejected decisions, attribution/quarantine/realized notes, the hold-bucket
+  rows and totals (USD + SOL), and the synthetic settlement recovery section. Cells clip with
+  `~` at their column width like the retired TypeScript formatter.
+- Goldens: `native/blood/golden/forensics/frame-<fixture>.txt` (fixtures `full` and
+  `empty`), gated by the `forensics` family in `scripts/blood/parity.ts`. They were captured
+  from the TypeScript formatter before its helpers were deleted; the goldens are now the
+  contract.
+- `native/blood/prism_kernels.blood` gained the `forensics` subcommand; five new Blood tests
+  cover the empty report, full/top slicing and cell formatting, the `~` clip, the synthetic
+  settlement section, and a malformed payload.
+- `renderForensicsReport` renders through the shared Blood binary resolver; with no binary or
+  a binary that cannot render, the text mode exits 1 with an actionable message pointing at
+  `--json` (which needs no binary).
+
 ### Kernel lane widening — integer-exact families
 
 The next slice of the kernel lane ports only kernels whose TypeScript production path is
@@ -632,14 +655,22 @@ integer-ppm thresholds, plus the exact lamport ceiling and `estimateEntrySolLamp
 `estimateEntrySolLamports`; the negative controls (inclusive boundary compare, floored lamport
 ceiling, dropped wSOL wrap buffer) turn 858, 278 and 1,012 of 1,237 rows red.
 
+After the forensics frame addition (W3): **6,255 fixture rows across sixteen kernel families**
+plus the four frame families; `blood test` 121 tests pass, `blood lint` 0 findings. The
+`forensics` frame ports the `prism forensics` text report (`native/blood/forensics_frame.blood`)
+from the forensics document, covering rule attribution, pools, rejected decisions,
+quarantine/realized notes, hold buckets and synthetic settlement recovery; the goldens are
+`native/blood/golden/forensics/frame-<fixture>.txt` (fixtures `full` and `empty`) and
+`prism forensics --json` is unchanged and needs no binary.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
-  `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`), each a pure
-  `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 116 named tests: the Lean laws for every ported kernel
+  `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`, `forensics`), each a
+  pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 121 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
