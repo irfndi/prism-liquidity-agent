@@ -663,14 +663,28 @@ quarantine/realized notes, hold buckets and synthetic settlement recovery; the g
 `native/blood/golden/forensics/frame-<fixture>.txt` (fixtures `full` and `empty`) and
 `prism forensics --json` is unchanged and needs no binary.
 
+After the entry-band addition (W4): **7,530 fixture rows across seventeen kernel families**
+(6,255 + 1,275) plus the four frame families; `blood test` 129 tests pass, `blood lint` 0
+findings. The `entry-band` family ports the below-market entry-band margin contract
+(`native/blood/entry_band_kernels.blood`): `min_dip_offset_bins`, `fits_below_market_band`,
+`guard_below_market_bins`, `guard_accepts_below_market_band` and
+`clamp_dip_offset_to_guard`, matching `minDipOffsetBins`, `fitsBelowMarketBand`,
+`resolveEntryRangeSupport` (forced-Y below-market band at active bin 5000) and the planner
+clamp `Math.min(raw, minDipOffsetBins(hw))` in `engine/entry-range-guard.ts`; fixtures from
+`scripts/blood/gen-entry-band-fixtures.ts` (Lean boundary vectors, half-width 0..120 ×
+offset floor−4..floor+4 boundary sweeps, and a seeded sweep). Parity lives in
+`scripts/blood/parity-entry-band.ts` (split out to keep `scripts/blood/parity.ts` under the
+2,000-line cap). Negative control: mutating `entry_empty_bin_margin` from 1 to 0 turns 1,977
+field mismatches across the 1,275 rows red (exit 1); reverting returns green.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
-  `epoch`, `exit-impact`, `fee-il`, `tui`, `scan-diag`, `backtest-summary`, `forensics`), each a
-  pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 121 named tests: the Lean laws for every ported kernel
+  `epoch`, `exit-impact`, `fee-il`, `entry-band`, `tui`, `scan-diag`, `backtest-summary`,
+  `forensics`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 129 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -680,10 +694,10 @@ quarantine/realized notes, hold buckets and synthetic settlement recovery; the g
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
   floor/veto, the bin-utilization strict candidate boundary, the tvl-threshold candidate
   boundary, the ticket-sizing fixed-floor boundary, the wallet-reserve inclusive boundary /
-  floored-lamport / dropped-wrap controls or the market-gate inclusive fee-APR floor compare
-  each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3, 21, 75, 15, 134, 858, 278,
-  1,012 and 8 rows respectively); the volume-auth floor control turns every measured at-floor
-  row red.
+  floored-lamport / dropped-wrap controls, the market-gate inclusive fee-APR floor compare or
+  the entry-band margin control each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3,
+  21, 75, 15, 134, 858, 278, 1,012, 8 and 1,977 field mismatches respectively); the
+  volume-auth floor control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -709,10 +723,11 @@ production gate remains the source of truth), the USD quantizer and TVL threshol
 `engine/cycle/program-policy.ts`, the wallet/reserve helpers
 `portfolioDrawdownExceeded` / `allocationCapUsd` / `allocationHeadroomUsd` /
 `withinAllocationCap` in `engine/risk-service.ts` plus `usdToLamports` /
-`estimateEntrySolLamports` in `engine/entry-sol-budget.ts`, and the market-gate
+`estimateEntrySolLamports` in `engine/entry-sol-budget.ts`, the market-gate
 fee-APR/turnover helpers `feeAprBelowFloorMicro` / `turnoverBelowFloorMicro` /
 `turnoverAboveCeilingMicro` / `feeAprThresholdPpm` / `turnoverThresholdPpm` in
-`engine/market-gate.ts`.
+`engine/market-gate.ts`, and the entry-band guard helpers `minDipOffsetBins` /
+`fitsBelowMarketBand` / `resolveEntryRangeSupport` in `engine/entry-range-guard.ts`.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

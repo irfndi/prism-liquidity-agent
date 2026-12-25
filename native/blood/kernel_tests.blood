@@ -1317,3 +1317,107 @@ test "market gate compares stay exact when the naive u64 cross-product overflows
     assert market_gate_kernels.turnover_below(9_999_999_999_999_999, 10_000_000_000_000_000, 1_000_000)
     assert market_gate_kernels.turnover_above(10_000_000_000_000_001, 10_000_000_000_000_000, 1_000_000)
 }
+
+// Below-market entry-band margin kernels (PR #761): replay the Lean laws
+// `guard_agrees_with_fits`, `floor_dip_offset_fits`, `fits_monotone`,
+// `clamp_never_shallower_than_floor`, `clamp_passthrough_when_already_deep`,
+// `clamped_planner_never_rejected(_by_guard)`, `unmargined_floor_rejected`,
+// `band_flush_below_active_rejected`, `guard_accepts_one_bin_deeper`,
+// `min_dip_offset_two_bin_band` and `min_dip_offset_zero_width`.
+
+test "entry band floor vectors and boundary acceptance replay the Lean vectors" {
+    assert entry_band_kernels.entry_empty_bin_margin() == 1
+    assert entry_band_kernels.min_dip_offset_bins(2) == 0 - 4
+    assert entry_band_kernels.min_dip_offset_bins(0) == 0 - 2
+    // Flush band (PR #761): offset -3 for a 2-bin-wide band is rejected by both.
+    assert !entry_band_kernels.fits_below_market_band(0 - 3, 2)
+    assert !entry_band_kernels.guard_accepts_below_market_band(0 - 3, 2)
+    // One bin deeper (offset -4) is the first accepted shape.
+    assert entry_band_kernels.fits_below_market_band(0 - 4, 2)
+    assert entry_band_kernels.guard_accepts_below_market_band(0 - 4, 2)
+    // The guard budget is active - upper - 1 = -(offset + halfWidth) - 1.
+    assert entry_band_kernels.guard_below_market_bins(0 - 3, 2) == 0
+    assert entry_band_kernels.guard_below_market_bins(0 - 4, 2) == 1
+}
+
+test "entry band fits and guard acceptance agree across every boundary" {
+    for hw in 0..121 {
+        let floor = entry_band_kernels.min_dip_offset_bins(hw)
+        for delta in 0..9 {
+            let offset = floor - 4 + delta.to_i64()
+            let fits = entry_band_kernels.fits_below_market_band(offset, hw)
+            let accepted = entry_band_kernels.guard_accepts_below_market_band(offset, hw)
+            assert fits == accepted
+        }
+    }
+}
+
+test "entry band floor is accepted and deeper offsets stay accepted" {
+    for hw in 0..121 {
+        let floor = entry_band_kernels.min_dip_offset_bins(hw)
+        assert entry_band_kernels.fits_below_market_band(floor, hw)
+        assert entry_band_kernels.guard_accepts_below_market_band(floor, hw)
+    }
+    for hw in 0..61 {
+        let floor = entry_band_kernels.min_dip_offset_bins(hw)
+        for delta in 0..5 {
+            let offset = floor - 2 + delta.to_i64()
+            if entry_band_kernels.fits_below_market_band(offset, hw) {
+                assert entry_band_kernels.fits_below_market_band(offset - 1, hw)
+            }
+        }
+    }
+}
+
+test "entry band unmargined floor is rejected for every half width" {
+    for hw in 0..121 {
+        let unmargined = entry_band_kernels.min_dip_offset_bins(hw) + 1
+        assert !entry_band_kernels.fits_below_market_band(unmargined, hw)
+        assert !entry_band_kernels.guard_accepts_below_market_band(unmargined, hw)
+    }
+}
+
+test "entry band clamp passes deep offsets through and deepens shallow ones" {
+    assert entry_band_kernels.clamp_dip_offset_to_guard(0 - 10, 2) == 0 - 10
+    assert entry_band_kernels.clamp_dip_offset_to_guard(0 - 4, 2) == 0 - 4
+    assert entry_band_kernels.clamp_dip_offset_to_guard(0 - 3, 2) == 0 - 4
+    assert entry_band_kernels.clamp_dip_offset_to_guard(5, 2) == 0 - 4
+    assert entry_band_kernels.clamp_dip_offset_to_guard(0 - 2, 0) == 0 - 2
+    assert entry_band_kernels.clamp_dip_offset_to_guard(0 - 1, 0) == 0 - 2
+    assert entry_band_kernels.clamp_dip_offset_to_guard(0 - 10, 0) == 0 - 10
+}
+
+test "entry band clamped planners are never rejected by fits or the guard" {
+    for hw in 0..121 {
+        let floor = entry_band_kernels.min_dip_offset_bins(hw)
+        assert entry_band_kernels.clamp_dip_offset_to_guard(floor, hw) <= floor
+        for delta in 0..9 {
+            let raw = floor - 4 + delta.to_i64()
+            let clamped = entry_band_kernels.clamp_dip_offset_to_guard(raw, hw)
+            assert clamped <= floor
+            if raw <= floor {
+                assert clamped == raw
+            }
+            assert entry_band_kernels.fits_below_market_band(clamped, hw)
+            assert entry_band_kernels.guard_accepts_below_market_band(clamped, hw)
+        }
+    }
+}
+
+test "entry band contract matches the Lean inequalities" (seed: u64, mut random: std.Tape) {
+    let hw = random.pick(121)
+    let floor = entry_band_kernels.min_dip_offset_bins(hw)
+    let raw = floor - 8 + random.pick(17).to_i64()
+    let clamped = entry_band_kernels.clamp_dip_offset_to_guard(raw, hw)
+    assert entry_band_kernels.fits_below_market_band(raw, hw) == entry_band_kernels.guard_accepts_below_market_band(raw, hw)
+    assert entry_band_kernels.fits_below_market_band(clamped, hw)
+    assert entry_band_kernels.guard_accepts_below_market_band(clamped, hw)
+    assert clamped == std.num.min(raw, floor)
+}
+
+test "entry band malformed payload decodes to none" {
+    match entry_band_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

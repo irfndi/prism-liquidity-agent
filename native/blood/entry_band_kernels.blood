@@ -1,0 +1,117 @@
+// Below-market entry-band margin kernels (PR #761 / 2026-12-15 zero-fill incident).
+//
+// Three oracles must agree:
+// - TS oracle: `minDipOffsetBins`, `fitsBelowMarketBand` and the forced-Y
+//   `resolveEntryRangeSupport` verdict in `engine/entry-range-guard.ts` (the
+//   live guard's `supported()` budget is `active - upper - 1 >= 1`)
+// - Lean twin: `entry_empty_bin_margin`, `min_dip_offset_bins`,
+//   `fits_below_market_band`, `guard_below_market_bins`,
+//   `guard_accepts_below_market_band` and `clamp_dip_offset_to_guard` in
+//   `native/lean/PrismFormal/Kernels.lean` (with the laws in `Laws.lean`)
+// - this file
+//
+// Domain: signed bin offsets in i64 and half widths in u64 (bin ids are small
+// integers; the fixture sweeps half widths 0..120). A below-market band keeps
+// `ENTRY_EMPTY_BIN_MARGIN` (= 1) empty bin between its upper edge and the
+// active bin, so `minDipOffsetBins(hw) = -(hw + 1 + margin)` and the guard
+// accepts exactly when `fitsBelowMarketBand` says the band fits.
+namespace entry_band_kernels
+
+/// `MIN_ENTRY_EMPTY_BIN_MARGIN`: empty bins a below-market band keeps between
+/// itself and the active bin.
+pub fn entry_empty_bin_margin() -> i64 {
+    1
+}
+
+/// `minDipOffsetBins(halfWidth) = -(halfWidth + 1 + margin)`: the least-deep
+/// (closest to zero) dip offset the guard still accepts.
+pub fn min_dip_offset_bins(half_width: u64) -> i64 {
+    0 - half_width.to_i64() - 1 - entry_band_kernels.entry_empty_bin_margin()
+}
+
+/// The guard's permitted active-bin slippage for a below-market band:
+/// `active - upper - 1`, with `upper = active + dipOffset + halfWidth`.
+pub fn guard_below_market_bins(dip_offset: i64, half_width: u64) -> i64 {
+    0 - (dip_offset + half_width.to_i64()) - 1
+}
+
+/// `fitsBelowMarketBand`: `-offset - floor(halfWidth) >= 1 + margin`.
+pub fn fits_below_market_band(dip_offset: i64, half_width: u64) -> bool {
+    0 - dip_offset - half_width.to_i64() >= 1 + entry_band_kernels.entry_empty_bin_margin()
+}
+
+/// The guard's `supported()` verdict: a range is compatible iff at least one
+/// bin can accept the leg (`allowedBins >= 1`).
+pub fn guard_accepts_below_market_band(dip_offset: i64, half_width: u64) -> bool {
+    1 <= entry_band_kernels.guard_below_market_bins(dip_offset, half_width)
+}
+
+/// The shared planner clamp: `Math.min(rawOffset, minDipOffsetBins(halfWidth))`
+/// — the deeper (more negative) of the modeled drop and the guard floor.
+pub fn clamp_dip_offset_to_guard(raw_offset: i64, half_width: u64) -> i64 {
+    let floor = entry_band_kernels.min_dip_offset_bins(half_width)
+    if raw_offset < floor { raw_offset } else { floor }
+}
+
+@derive(std.Json)
+pub struct EntryBandCase {
+    pub name: str,
+    pub dip_offset: i64,
+    pub half_width: u64,
+    pub expected_min_dip_offset: i64,
+    pub expected_fits: bool,
+    pub expected_guard_accepts: bool,
+    pub expected_clamped: i64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<EntryBandCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: EntryBandCase, mut out: std.bytes.Bytes) {
+    let floor = entry_band_kernels.min_dip_offset_bins(c.half_width)
+    let fits = entry_band_kernels.fits_below_market_band(c.dip_offset, c.half_width)
+    let accepted = entry_band_kernels.guard_accepts_below_market_band(
+        c.dip_offset,
+        c.half_width,
+    )
+    let clamped = entry_band_kernels.clamp_dip_offset_to_guard(c.dip_offset, c.half_width)
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"min_dip_offset\":")
+    out.push_i64(floor)
+    out.push_str(",\"fits\":")
+    push_bool(mut out, fits)
+    out.push_str(",\"guard_accepts\":")
+    push_bool(mut out, accepted)
+    out.push_str(",\"clamped\":")
+    out.push_i64(clamped)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
