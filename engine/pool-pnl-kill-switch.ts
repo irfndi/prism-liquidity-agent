@@ -11,6 +11,10 @@ export interface PoolPnlObservation {
   readonly positionId: string;
   readonly poolAddress: string;
   readonly realizedPnlUsd: number | null | undefined;
+  /** Closed position cost basis (USD) for the percentage materiality floor. */
+  readonly depositedUsd?: number | null | undefined;
+  /** Close timestamp (ms) for the stale-close arm guard. */
+  readonly closedAt?: number | null | undefined;
 }
 
 interface PoolPnlKillSwitchConfig {
@@ -21,7 +25,23 @@ interface PoolPnlKillSwitchConfig {
 interface ConsecutiveLossConfig {
   /** Consecutive priced losing closes that trip the breaker. 0 = off. */
   readonly maxConsecLosses: number;
+  /**
+   * Absolute loss materiality floor (USD magnitude). Negative closes smaller
+   * than this are immaterial unless the percentage floor catches them. 0
+   * disables this leg; default 0.50.
+   */
+  readonly minLossUsd?: number | undefined;
+  /**
+   * Loss materiality floor as a fraction of `depositedUsd` (0–1). 0 disables
+   * this leg; default 0.01 (1% of the deposited position size).
+   */
+  readonly minLossPct?: number | undefined;
 }
+
+/** Default absolute loss floor (USD) when the config omits one. */
+const DEFAULT_CONSEC_MIN_LOSS_USD = 0.5;
+/** Default percentage-of-deposit loss floor when the config omits one. */
+const DEFAULT_CONSEC_MIN_LOSS_PCT = 0.01;
 
 /** A consecutive-loss trip: the priced losing streak (newest-first). */
 interface ConsecutiveLossTrip {
@@ -29,6 +49,11 @@ interface ConsecutiveLossTrip {
   readonly positionIds: ReadonlyArray<string>;
   readonly realizedPnlUsd: number;
   readonly streakLength: number;
+  /**
+   * Close timestamp (ms) of the newest material losing close in the streak;
+   * null when the observation carries no usable timestamp (legacy caller).
+   */
+  readonly latestLossClosedAt: number | null;
 }
 
 interface PoolPnlKillSwitchTrip {
@@ -136,16 +161,81 @@ export function consecutiveLossStreaksByPool(
   return streaks;
 }
 
+interface MaterialityFloors {
+  readonly minLossUsd: number;
+  readonly minLossPct: number;
+}
+
+function resolveConsecutiveLossFloors(config: ConsecutiveLossConfig): MaterialityFloors {
+  const minLossUsd =
+    config.minLossUsd !== undefined && Number.isFinite(config.minLossUsd)
+      ? Math.max(0, config.minLossUsd)
+      : DEFAULT_CONSEC_MIN_LOSS_USD;
+  const minLossPct =
+    config.minLossPct !== undefined && Number.isFinite(config.minLossPct)
+      ? Math.max(0, config.minLossPct)
+      : DEFAULT_CONSEC_MIN_LOSS_PCT;
+  return { minLossUsd, minLossPct };
+}
+
+function clearsPercentageFloor(
+  observation: PoolPnlObservation,
+  magnitude: number,
+  minLossPct: number,
+): boolean {
+  if (!(minLossPct > 0)) return false;
+  const depositedUsd = observation.depositedUsd;
+  if (depositedUsd === null || depositedUsd === undefined) return false;
+  if (!Number.isFinite(depositedUsd) || depositedUsd <= 0) return false;
+  return magnitude / depositedUsd >= minLossPct;
+}
+
+/**
+ * Materiality predicate for one priced negative close.
+ *
+ * - Both floors 0 = backward-compatible zero-floor mode: every negative close
+ *   is material.
+ * - Otherwise a loss is material when its magnitude clears the absolute USD
+ *   floor (when enabled) OR clears the percentage-of-deposit floor (when
+ *   enabled and `depositedUsd` is known and positive). The OR is deliberate:
+ *   $0.50 catches real dollar losses on large tickets, while 1% catches real
+ *   percentage losses on small tickets where $0.25 matters. A scratch loss
+ *   below BOTH floors is immaterial and is skipped by the streak (it neither
+ *   increments nor breaks it, matching the Lean `consec_streak` code-0 rule).
+ */
+function isMaterialConsecutiveLoss(
+  realizedPnlUsd: number,
+  observation: PoolPnlObservation,
+  floors: MaterialityFloors,
+): boolean {
+  if (realizedPnlUsd >= 0) return false;
+  if (floors.minLossUsd === 0 && floors.minLossPct === 0) return true;
+  const magnitude = Math.abs(realizedPnlUsd);
+  return (
+    (floors.minLossUsd > 0 && magnitude >= floors.minLossUsd) ||
+    clearsPercentageFloor(observation, magnitude, floors.minLossPct)
+  );
+}
+
+function knownClosedAt(observation: PoolPnlObservation | undefined): number | null {
+  const value = observation?.closedAt;
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return null;
+  return value;
+}
+
 /**
  * AX-X per-pool consecutive-loss breaker (separate counter from the
  * trailing-sum trip above; same newest-first observation order and the
  * same valued-only invariant). Unknown/non-finite realized values are
- * filtered BEFORE the streak is counted — matching the trailing-sum
- * rule, a NULL close neither counts toward the streak nor breaks it.
- * A priced non-loss (win or flat ≥ 0) resets the streak. Trips when the
- * newest priced closes form a losing streak of at least
- * `maxConsecLosses`; `maxConsecLosses <= 0` disables the breaker.
- * Realized losses only: a fabricated/mark value can never trip it.
+ * skipped BEFORE the streak is counted — matching the trailing-sum rule, a
+ * NULL close neither counts toward the streak nor breaks it. A priced
+ * non-loss (win or flat >= 0) resets the streak. A negative close below the
+ * materiality floor (`minLossUsd` OR `minLossPct` of `depositedUsd`; both
+ * floors 0 = count every negative) is also skipped, neither counting nor
+ * breaking the streak. Trips when the newest priced closes form a material
+ * losing streak of at least `maxConsecLosses`; `maxConsecLosses <= 0`
+ * disables the breaker. Realized losses only: a fabricated/mark value can
+ * never trip it.
  */
 export function findConsecutiveLossTrips(
   observations: ReadonlyArray<PoolPnlObservation>,
@@ -153,6 +243,7 @@ export function findConsecutiveLossTrips(
 ): ReadonlyArray<ConsecutiveLossTrip> {
   const maxConsecLosses = Math.floor(config.maxConsecLosses);
   if (!(maxConsecLosses > 0)) return [];
+  const floors = resolveConsecutiveLossFloors(config);
 
   const byPool = new Map<string, PoolPnlObservation[]>();
   for (const observation of observations) {
@@ -172,6 +263,7 @@ export function findConsecutiveLossTrips(
       const realized = knownRealized(observation);
       if (realized === null) continue;
       if (realized >= 0) break;
+      if (!isMaterialConsecutiveLoss(realized, observation, floors)) continue;
       streak.push(observation);
       streakPnlUsd += realized;
     }
@@ -181,6 +273,7 @@ export function findConsecutiveLossTrips(
         positionIds: streak.map((observation) => observation.positionId),
         realizedPnlUsd: streakPnlUsd,
         streakLength: streak.length,
+        latestLossClosedAt: knownClosedAt(streak[0]),
       });
     }
   }

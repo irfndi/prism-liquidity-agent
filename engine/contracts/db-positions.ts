@@ -269,6 +269,8 @@ export interface DbPositionsApi {
       readonly positionId: string;
       readonly poolAddress: string;
       readonly realizedPnlUsd: number | null;
+      readonly depositedUsd?: number | null;
+      readonly closedAt?: number | null;
     }>,
     Error
   >;

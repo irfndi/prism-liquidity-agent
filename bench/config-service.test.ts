@@ -186,6 +186,22 @@ describe("ConfigService POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES (default armed at
     const cfg = await loadConfig();
     expect(cfg.poolPnlKillSwitchMaxConsecLosses).toBe(0);
   });
+
+  it("defaults materiality floors to $0.50 and 1% of deposit, clamped to [0, 1]", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.poolPnlKillSwitchMinLossUsd).toBe(0.5);
+    expect(cfg.poolPnlKillSwitchMinLossPct).toBe(0.01);
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MIN_LOSS_USD", "-1");
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MIN_LOSS_PCT", "2");
+    const clamped = await loadConfig();
+    expect(clamped.poolPnlKillSwitchMinLossUsd).toBe(0);
+    expect(clamped.poolPnlKillSwitchMinLossPct).toBe(1);
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MIN_LOSS_USD", "0.25");
+    vi.stubEnv("POOL_PNL_KILL_SWITCH_MIN_LOSS_PCT", "0");
+    const custom = await loadConfig();
+    expect(custom.poolPnlKillSwitchMinLossUsd).toBe(0.25);
+    expect(custom.poolPnlKillSwitchMinLossPct).toBe(0);
+  });
 });
 
 describe("ConfigService EXIT_IMPACT (AX-X exit-impact probe)", () => {

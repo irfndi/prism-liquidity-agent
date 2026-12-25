@@ -850,7 +850,9 @@ still projects ≥ 1e6 — a fixed scale would round 1e-7 and 9e-8 both to 0
 and erase the movement), the known flags project the TS finite-and-positive
 price guards, `stepPct` is `step_num/step_den` (millionths in parity), and
 consecutive-loss observations are per-pool newest-first codes
-(0 unknown/non-finite, 1 priced loss, 2 priced non-loss). Cross-multiplication
+(0 unknown/non-finite OR immaterial scratch below the TS materiality floor,
+which is ignored exactly like unknown — neither counts nor breaks the streak
+— 1 material priced loss, 2 priced non-loss). Cross-multiplication
 keeps the step comparison exact on projected integers:
 rise ≥ step ⟺ current×den ≥ anchor×(den+num);
 drop ≥ step ⟺ anchor×den ≥ current×den + anchor×num. -/

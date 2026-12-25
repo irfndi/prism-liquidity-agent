@@ -122,6 +122,20 @@ function withDiagnosticPersistenceBatch<A, E, R>(
   );
 }
 
+function resolveConsecutiveLossArmArgs(config: LiveProgramRuntime["config"]) {
+  const maxConsecLosses = config.poolPnlKillSwitchMaxConsecLosses ?? 0;
+  if (!(maxConsecLosses > 0)) return null;
+  return {
+    maxConsecLosses,
+    cooldownMs:
+      config.poolPnlKillSwitchConsecCooldownMs ??
+      config.poolPnlKillSwitchCooldownMs ??
+      48 * 60 * 60 * 1000,
+    minLossUsd: config.poolPnlKillSwitchMinLossUsd ?? 0.5,
+    minLossPct: config.poolPnlKillSwitchMinLossPct ?? 0.01,
+  };
+}
+
 export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   let lastEpochRegressionCheckCycle = Number.NEGATIVE_INFINITY;
 
@@ -522,15 +536,16 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     },
     never
   > {
-    // AX-PERF: the pool-local PnL kill switches and the System One measured
-    // loss-streak input only need identity + realized USD, so read the
-    // projected columns instead of the full closed ledger (~40 cols/row,
-    // unbounded history). The rolling halt reads its newest window directly
-    // in SQL (getRecentClosedRealizations). System One-only scans skip the
-    // read entirely when the target is not ready (missing credentials) —
-    // an uncredentialed shadow consult cannot use the streak. A read failure
-    // fails open here (and marks the streak unavailable/unknown); it must
-    // not prevent existing positions from reaching EXIT evaluation.
+    // AX-PERF: the pool kill switches and the System One measured
+    // loss-streak input read only the projected columns — identity + realized
+    // USD, plus cost basis (percentage materiality floor) and close time
+    // (stale-close arm guard) — instead of the full closed ledger (~40
+    // cols/row, unbounded history). The rolling halt reads its newest window
+    // directly in SQL (getRecentClosedRealizations). System One-only scans
+    // skip the read entirely when the target is not ready (missing
+    // credentials) — an uncredentialed shadow consult cannot use the streak. A
+    // read failure fails open here (and marks the streak unavailable/unknown);
+    // it must not prevent existing positions from reaching EXIT evaluation.
     const killSwitchNeedsLedger =
       (rt.config.poolPnlKillSwitchEnabled ?? false) ||
       (rt.config.poolPnlKillSwitchMaxConsecLosses ?? 0) > 0;
@@ -547,6 +562,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
                 positionId: row.positionId,
                 poolAddress: row.poolAddress,
                 realizedPnlUsd: row.realizedPnlUsd,
+                depositedUsd: row.depositedUsd,
+                closedAt: row.closedAt ?? row.paperExitedAt,
               })),
             ),
           )
@@ -671,16 +688,12 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           cooldownMs: rt.config.poolPnlKillSwitchCooldownMs ?? 48 * 60 * 60 * 1000,
         });
       }
-      const maxConsecLosses = rt.config.poolPnlKillSwitchMaxConsecLosses ?? 0;
-      if (maxConsecLosses > 0) {
+      const consecArm = resolveConsecutiveLossArmArgs(rt.config);
+      if (consecArm !== null) {
         yield* armConsecutiveLossCooldowns({
           db: rt.db,
           closedPositions: closedPositionsForCycle,
-          maxConsecLosses,
-          cooldownMs:
-            rt.config.poolPnlKillSwitchConsecCooldownMs ??
-            rt.config.poolPnlKillSwitchCooldownMs ??
-            48 * 60 * 60 * 1000,
+          ...consecArm,
         });
       }
     });
