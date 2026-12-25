@@ -52,6 +52,10 @@ fi
 # for a slow box or a state-heavy config). A config that exceeds it fails by
 # name instead of hanging the whole gate forever.
 TLA_PER_CONFIG_TIMEOUT_S="${TLA_PER_CONFIG_TIMEOUT_S:-120}"
+# Per-config search threads (everystate `-workers`). The two heaviest configs
+# (ProposalsFixed, SettlementFixed) dominate the serial tail, and parallel
+# search cuts them ~3.6x on top of the outer pool. Set to 1 to disable.
+TLA_EVERYSTATE_WORKERS="${TLA_EVERYSTATE_WORKERS:-auto}"
 case "$TLA_PER_CONFIG_TIMEOUT_S" in
   ''|*[!0-9]*)
     echo "FAIL: TLA_PER_CONFIG_TIMEOUT_S must be a positive integer (got: $TLA_PER_CONFIG_TIMEOUT_S)"
@@ -103,71 +107,99 @@ echo "== TLA+ registry preflight ok: $REGISTERED_COUNT configs, every spec has p
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# Every registration below is queued and executed by a bounded worker pool
+# (TLA_JOBS, default: every core). The configs are independent model checks,
+# so wall time drops from the serial sum of all 168 runs to roughly the
+# slowest single config. Results replay in registration order, so output and
+# exit semantics match the serial run.
+JOB_MODE=()
+JOB_SPEC=()
+JOB_CFG=()
+JOB_LABEL=()
+JOB_INVARIANT=()
+
 run_must_pass() {
   local spec="$1" cfg="$2" label="$3"
   EXECUTED_CFGS+=("$cfg")
-  local log="$WORK/${cfg%.cfg}-pass.log"
-  echo "== TLA+ $label (must pass) =="
-  set +e
-  (cd "$TLA_DIR" && "${TIMEOUT_CMD[@]}" "$EVERYSTATE" -config "$cfg" "$spec" > "$log" 2>&1)
-  local rc=$?
-  set -e
-  if [ "$rc" -eq 124 ]; then
-    echo "FAIL: $label timed out after ${TLA_PER_CONFIG_TIMEOUT_S}s (per-config timeout TLA_PER_CONFIG_TIMEOUT_S)"
-    tail -n 30 "$log"
-    exit 1
-  fi
-  if [ "$rc" -ne 0 ]; then
-    echo "FAIL: $label violated an invariant or liveness property"
-    tail -n 30 "$log"
-    exit 1
-  fi
-  echo "ok: $label holds"
+  JOB_MODE+=("pass")
+  JOB_SPEC+=("$spec")
+  JOB_CFG+=("$cfg")
+  JOB_LABEL+=("$label")
+  JOB_INVARIANT+=("")
 }
 
 run_must_fail() {
   local spec="$1" cfg="$2" label="$3" invariant="$4"
   EXECUTED_CFGS+=("$cfg")
-  local log="$WORK/${cfg%.cfg}-fail.log"
-  echo "== TLA+ $label (must fail) =="
+  JOB_MODE+=("fail")
+  JOB_SPEC+=("$spec")
+  JOB_CFG+=("$cfg")
+  JOB_LABEL+=("$label")
+  JOB_INVARIANT+=("$invariant")
+}
+
+run_job() {
+  local i="$1"
+  local mode="${JOB_MODE[$i]}" spec="${JOB_SPEC[$i]}" cfg="${JOB_CFG[$i]}" label="${JOB_LABEL[$i]}" invariant="${JOB_INVARIANT[$i]}"
+  local log="$WORK/job-$i.log"
+  local out="$WORK/job-$i.out"
   set +e
-  (cd "$TLA_DIR" && "${TIMEOUT_CMD[@]}" "$EVERYSTATE" -config "$cfg" "$spec" > "$log" 2>&1)
+  (cd "$TLA_DIR" && "${TIMEOUT_CMD[@]}" "$EVERYSTATE" -workers "$TLA_EVERYSTATE_WORKERS" -config "$cfg" "$spec" > "$log" 2>&1)
   local rc=$?
   set -e
-  if [ "$rc" -eq 0 ]; then
-    echo "FAIL: $label passed — the model cannot detect the regression it was written for"
-    exit 1
-  fi
-  if [ "$rc" -eq 124 ]; then
-    echo "FAIL: $label timed out after ${TLA_PER_CONFIG_TIMEOUT_S}s (per-config timeout TLA_PER_CONFIG_TIMEOUT_S)"
-    tail -n 30 "$log"
-    exit 1
-  fi
-  if [ "$rc" -ne 12 ]; then
-    echo "FAIL: $label failed for the wrong reason (exit $rc)"
-    tail -n 30 "$log"
-    exit 1
-  fi
-  # everystate halts at the FIRST violated invariant (exit 12), so the log
-  # holds exactly one violation line: the first-found one. It must name the
-  # expected invariant. Defects are constructed to violate only their target
-  # invariant; if another invariant were found first, this check fails and
-  # the control is proving the wrong thing. (This does not prove the buggy
-  # model violates no other invariant in unexplored states — everystate
-  # stopped at the first counterexample.)
-  local violations
-  violations="$(grep -cE 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true)"
-  if [ "$violations" -ne 1 ]; then
-    echo "FAIL: $label reported $violations violation lines (expected exactly 1 first-found: $invariant)"
-    grep -E 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true
-    exit 1
-  fi
-  if ! grep -qE "Invariant $invariant is violated" "$log"; then
-    echo "FAIL: $label did not violate $invariant"
-    tail -n 30 "$log"
-    exit 1
-  fi
-  echo "ok: $label first-violates $invariant"
+  {
+    if [ "$mode" = "pass" ]; then
+      echo "== TLA+ $label (must pass) =="
+      if [ "$rc" -eq 124 ]; then
+        echo "FAIL: $label timed out after ${TLA_PER_CONFIG_TIMEOUT_S}s (per-config timeout TLA_PER_CONFIG_TIMEOUT_S)"
+        tail -n 30 "$log"
+        return 1
+      fi
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL: $label violated an invariant or liveness property"
+        tail -n 30 "$log"
+        return 1
+      fi
+      echo "ok: $label holds"
+      return 0
+    fi
+    echo "== TLA+ $label (must fail) =="
+    if [ "$rc" -eq 0 ]; then
+      echo "FAIL: $label passed — the model cannot detect the regression it was written for"
+      return 1
+    fi
+    if [ "$rc" -eq 124 ]; then
+      echo "FAIL: $label timed out after ${TLA_PER_CONFIG_TIMEOUT_S}s (per-config timeout TLA_PER_CONFIG_TIMEOUT_S)"
+      tail -n 30 "$log"
+      return 1
+    fi
+    if [ "$rc" -ne 12 ]; then
+      echo "FAIL: $label failed for the wrong reason (exit $rc)"
+      tail -n 30 "$log"
+      return 1
+    fi
+    # everystate halts at the FIRST violated invariant (exit 12), so the log
+    # holds exactly one violation line: the first-found one. It must name the
+    # expected invariant. Defects are constructed to violate only their target
+    # invariant; if another invariant were found first, this check fails and
+    # the control is proving the wrong thing. (This does not prove the buggy
+    # model violates no other invariant in unexplored states — everystate
+    # stopped at the first counterexample.)
+    local violations
+    violations="$(grep -cE 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true)"
+    if [ "$violations" -ne 1 ]; then
+      echo "FAIL: $label reported $violations violation lines (expected exactly 1 first-found: $invariant)"
+      grep -E 'Invariant [A-Za-z0-9_]+ is violated' "$log" || true
+      return 1
+    fi
+    if ! grep -qE "Invariant $invariant is violated" "$log"; then
+      echo "FAIL: $label did not violate $invariant"
+      tail -n 30 "$log"
+      return 1
+    fi
+    echo "ok: $label first-violates $invariant"
+    return 0
+  } > "$out"
 }
 
 run_must_pass Ledger.tla LedgerFixed.cfg "LedgerFixed (accounting identities + rolling halt/override)"
@@ -373,6 +405,42 @@ run_must_pass RwaMarketHours.tla RwaMarketHoursOpenFixed.cfg "RwaMarketHoursOpen
 run_must_fail RwaMarketHours.tla RwaMarketHoursIgnoreEnterBuggy.cfg "buggy rwa guard ignores closed-session ENTER block" ClosedRwaBlocksEnter
 run_must_fail RwaMarketHours.tla RwaMarketHoursExitWithoutOpenBuggy.cfg "buggy rwa guard exits without an open position" ExitRequiresOpenPosition
 run_must_fail RwaMarketHours.tla RwaMarketHoursBlockWhenOpenBuggy.cfg "buggy rwa guard blocks open-session ENTER" OpenSessionNeverBlocks
+
+TLA_JOBS="${TLA_JOBS:-}"
+if [ -z "$TLA_JOBS" ]; then
+  TLA_JOBS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+fi
+case "$TLA_JOBS" in
+  ''|*[!0-9]*|0)
+    echo "FAIL: TLA_JOBS must be a positive integer (got: $TLA_JOBS)"
+    exit 1
+    ;;
+esac
+
+echo "== TLA+ running ${#JOB_CFG[@]} configs with $TLA_JOBS parallel workers =="
+for i in "${!JOB_CFG[@]}"; do
+  run_job "$i" &
+  while [ "$(jobs -rp | wc -l)" -ge "$TLA_JOBS" ]; do
+    wait -n || true
+  done
+done
+wait || true
+
+FAILED=0
+for i in "${!JOB_CFG[@]}"; do
+  if [ -f "$WORK/job-$i.out" ]; then
+    cat "$WORK/job-$i.out"
+    if grep -q '^FAIL:' "$WORK/job-$i.out"; then
+      FAILED=1
+    fi
+  else
+    echo "FAIL: ${JOB_LABEL[$i]} produced no result"
+    FAILED=1
+  fi
+done
+if [ "$FAILED" -ne 0 ]; then
+  exit 1
+fi
 
 # Registry completeness (executed set): every .cfg under native/tla/ must
 # have been registered and executed above. The preflight at the top already
