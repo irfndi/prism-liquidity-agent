@@ -1,0 +1,721 @@
+/**
+ * Fast held-position risk watchdog (`POSITION_RISK_POLL_MS`) and its
+ * inter-cycle scheduler slicing.
+ *
+ * Verifies:
+ *   - inter-cycle fast tick runs the poll between cycles, never overlaps a
+ *     cycle, skips when no positions are held, and skips when poll ms = 0;
+ *   - the poll fires `[position-loss-cap]` and `[tremor-exit]` on held paper
+ *     positions, closing through the real paper executor with audit, alert,
+ *     cooldown, DB close and tremor-state cleanup;
+ *   - the STRICT NON-DISTORTION INVARIANT: no `pool_snapshots` writes, no
+ *     ENTER/REBALANCE, no OOR-counter mutation, only unique held pools read;
+ *   - fail-open on RPC errors (per pool, other held pools still evaluated);
+ *   - normal scan cycles also get `[tremor-exit]` protection in paper mode.
+ */
+import { describe, expect, it } from "vitest";
+import { Effect } from "effect";
+import {
+  DbService,
+  EntryPrepService,
+  StrategyService,
+  type AdapterApi,
+  type AuditApi,
+  type DbApi,
+  type DecisionRecord,
+  type EngineAlert,
+  type MemoryApi,
+  type RevenueConfigApi,
+} from "../engine/services.js";
+import { DbLive } from "../engine/db-service.js";
+import { StrategyLive } from "../engine/strategy-service.js";
+import { installPositionRiskWatchdog } from "../engine/cycle/position-risk-watchdog.js";
+import { runLiveProgramLifecycle } from "../engine/cycle/program-lifecycle.js";
+import { TremorTracker } from "../engine/tremor-exit.js";
+import { paperCloseCostDepsFromConfig } from "../engine/paper-ledger.js";
+import type { AppConfig } from "../engine/config-service.js";
+import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
+import type { PositionRecord } from "../engine/db-service.js";
+import type { PoolState } from "../engine/types.js";
+import { program } from "../engine/program.js";
+import { AuditService } from "../engine/services.js";
+import {
+  asOwner,
+  defaultAppConfig,
+  makeAdapter,
+  makeDatapiStats,
+  makePosition,
+  makePool,
+  makeTestLayer,
+  runProgramCycle,
+} from "./helpers.js";
+
+const POOL = "PoolWatchdog111111111111111111111111111111111";
+const POOL_B = "PoolWatchdogB11111111111111111111111111111111";
+const POSITION_ID = "paper-watchdog-position";
+
+function paperPosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
+  return {
+    ...makePosition({
+      positionId: POSITION_ID,
+      poolAddress: POOL,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      entryPriceUsd: 150,
+      entryAmountXUsd: 500,
+      entryAmountYUsd: 500,
+      timestamp: Date.now() - 60_000,
+    }),
+    // makePosition pins default range/counters after its overrides; restate the
+    // fixture's wide range and caller overrides explicitly.
+    activeBinId: 5000,
+    lowerBinId: 4800,
+    upperBinId: 5200,
+    oorCycleCount: 0,
+    outOfRangeSince: null,
+    ...overrides,
+  };
+}
+
+async function acquireDb(): Promise<DbApi> {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        return yield* DbService;
+      }),
+      DbLive(":memory:"),
+    ),
+  );
+}
+
+async function acquireStrategy() {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        return yield* StrategyService;
+      }),
+      StrategyLive,
+    ),
+  );
+}
+
+interface WatchdogCounters {
+  enter: number;
+  rebalance: number;
+  poolStateCalls: string[];
+  prefetchCalls: string[][];
+  snapshotSaves: number;
+}
+
+interface WatchdogHarness {
+  readonly rt: LiveProgramRuntime;
+  readonly db: DbApi;
+  readonly decisions: DecisionRecord[];
+  readonly alerts: EngineAlert[];
+  readonly counters: WatchdogCounters;
+}
+
+async function makeHarness(
+  options: {
+    readonly config?: Partial<AppConfig>;
+    readonly pools?: Record<string, PoolState>;
+    readonly failPools?: ReadonlySet<string>;
+    readonly adapterOverrides?: Partial<AdapterApi>;
+  } = {},
+): Promise<WatchdogHarness> {
+  const db = await acquireDb();
+  const strategy = await acquireStrategy();
+  const config = defaultAppConfig({
+    paperTrading: true,
+    watchlistPools: [POOL],
+    tremorExitMinDrops: 2,
+    ...options.config,
+  });
+  const pools = options.pools ?? { [POOL]: makePool({ address: POOL, currentPrice: 150 }) };
+  const failPools = options.failPools ?? new Set<string>();
+  const counters: WatchdogCounters = {
+    enter: 0,
+    rebalance: 0,
+    poolStateCalls: [],
+    prefetchCalls: [],
+    snapshotSaves: 0,
+  };
+  const baseAdapter = makeAdapter(pools);
+  const adapter: AdapterApi = {
+    ...baseAdapter,
+    ...options.adapterOverrides,
+    getPoolState: (address, opts) => {
+      counters.poolStateCalls.push(address);
+      if (failPools.has(address)) {
+        return Effect.fail(new Error(`rpc down for ${address}`));
+      }
+      return baseAdapter.getPoolState(address, opts);
+    },
+    enterPosition: (...args) => {
+      counters.enter += 1;
+      return baseAdapter.enterPosition(...args);
+    },
+    rebalancePosition: (...args) => {
+      counters.rebalance += 1;
+      return baseAdapter.rebalancePosition(...args);
+    },
+    prefetchActiveSlices: (addresses) => {
+      counters.prefetchCalls.push([...addresses]);
+      return Effect.void;
+    },
+  };
+  const dbWithCounters: DbApi = {
+    ...db,
+    saveSnapshot: (snapshot) => {
+      counters.snapshotSaves += 1;
+      return db.saveSnapshot(snapshot);
+    },
+  };
+  const decisions: DecisionRecord[] = [];
+  const audit: AuditApi = {
+    recordDecision: (record) =>
+      Effect.sync(() => {
+        decisions.push(record);
+      }),
+    getRecentDecisions: () => Effect.succeed(decisions),
+  };
+  const alerts: EngineAlert[] = [];
+  const memoryStub = asOwner<MemoryApi>({
+    upsert: () => Effect.void,
+    initialize: () => Effect.void,
+  });
+  const revenueStub = asOwner<RevenueConfigApi>({
+    getConfig: () =>
+      Effect.succeed({
+        tier: "free",
+        platformFeeRate: 0,
+        revenueShareEnabled: false,
+        revenueShareOperatorPct: 0,
+        feeWalletAddress: "",
+      }),
+  });
+  const rt = asOwner<LiveProgramRuntime>({
+    config,
+    adapter,
+    executionWalletAddress: null,
+    autonomousExecution: null,
+    strategy,
+    memory: memoryStub,
+    db: dbWithCounters,
+    revenueConfigSvc: revenueStub,
+    audit,
+    alertSvc: {
+      sendAlert: (alert: EngineAlert) =>
+        Effect.sync(() => {
+          alerts.push(alert);
+        }),
+      recordFeeClaim: () => Effect.void,
+    },
+    trackedPositions: new Map<string, PositionRecord>(),
+    tremorTracker: new TremorTracker(),
+    shuttingDown: false,
+    cycleInFlight: false,
+    reconcileRequestedPools: new Set<string>(),
+    unpricedExitWarnedPools: new Set<string>(),
+    liveCycleSolPriceUsd: null,
+    paperCashUsd: 10_000,
+    paperRentLockedUsd: 0,
+    entrySolPriceUsd: 0,
+    paperCostDispatchDeps: () => ({
+      ...paperCloseCostDepsFromConfig(config, null),
+      solPriceUsd: config.solPriceUsd,
+      rebalanceCostUsd: 0,
+      debitPaperCash: (sizeUsd: number) => {
+        if (Number.isFinite(sizeUsd) && sizeUsd >= 0) rt.paperCashUsd -= sizeUsd;
+      },
+      creditPaperCash: (netCreditUsd: number) => {
+        if (Number.isFinite(netCreditUsd)) rt.paperCashUsd += netCreditUsd;
+      },
+      lockPaperRent: (rentLockUsd: number) => {
+        if (Number.isFinite(rentLockUsd) && rentLockUsd >= 0) rt.paperRentLockedUsd += rentLockUsd;
+      },
+      releasePaperRent: (rentLockUsd: number) => {
+        if (Number.isFinite(rentLockUsd) && rentLockUsd >= 0) {
+          rt.paperRentLockedUsd = Math.max(rt.paperRentLockedUsd - rentLockUsd, 0);
+        }
+      },
+    }),
+    runnerDispatchDeps: () => ({ poolAprByAddress: new Map() }),
+    harvestDispatchDeps: () => ({
+      harvestGate: {
+        harvestMinNetUsd: config.harvestMinNetUsd,
+        harvestMaxCostPct: config.harvestMaxCostPct,
+        harvestTxCostUsdEst: config.harvestTxCostUsdEst,
+      },
+    }),
+    liveCostDispatchDeps: () => ({
+      runnerSwapCostPct: config.runnerSwapCostPct,
+      feeCaptureHarvestCostUsd: config.feeCaptureHarvestCostUsd,
+    }),
+    rugDispatchDeps: () => ({
+      rugExitLossPct: config.rugExitLossPct,
+      rugTokenBlockMs: config.rugTokenBlockMs,
+      stablecoinMints: config.stablecoinMints,
+    }),
+    capitalMinTicketUsd: () => 0,
+    effectiveMaxOpenPositions: () => config.maxOpenPositions,
+  });
+  installPositionRiskWatchdog(rt);
+  return { rt, db, decisions, alerts, counters };
+}
+
+function seedPosition(h: WatchdogHarness, position: PositionRecord): Promise<void> {
+  h.rt.trackedPositions.set(position.positionId, position);
+  return Effect.runPromise(h.db.savePosition(position));
+}
+
+function poll(h: WatchdogHarness): Promise<void> {
+  return Effect.runPromise(
+    Effect.provideService(h.rt.runHeldPositionRiskPoll(), EntryPrepService, {
+      prepareEntryTokens: () => Effect.succeed(undefined),
+    }),
+  );
+}
+
+describe("position risk watchdog — protective exits on held paper positions", () => {
+  it("fires [position-loss-cap] with clean close, cooldown, audit, alert, and zero snapshots", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 40 });
+    const h = await makeHarness({ pools: { [POOL]: pool } });
+    const pos = paperPosition({
+      oorCycleCount: 2,
+      outOfRangeSince: 1_700_000_000_000,
+    });
+    await seedPosition(h, pos);
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    const decision = h.decisions[0]!;
+    expect(decision.action).toBe("EXIT");
+    expect(decision.executed).toBe(true);
+    expect(decision.positionId).toBe(POSITION_ID);
+    expect(decision.reasoning).toContain("[position-loss-cap]");
+    expect(decision.reasoning).toContain("[risk-watchdog]");
+    expect(decision.riskResult.approved).toBe(true);
+    expect(decision.cycleId).toContain("risk-watchdog");
+
+    const exitAlert = h.alerts.find((a) => a.type === "exit_executed");
+    expect(exitAlert).toBeDefined();
+    expect(exitAlert?.positionId).toBe(POSITION_ID);
+    expect(exitAlert?.message).toContain("[risk-watchdog]");
+
+    expect(h.rt.trackedPositions.size).toBe(0);
+    expect(h.rt.tremorTracker.get(POSITION_ID)).toBeUndefined();
+
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row).not.toBeNull();
+    expect(row?.closedAt).not.toBeNull();
+    expect(row?.realizedPnlUsd).not.toBeNull();
+    // OOR cycle counters were never mutated by the watchdog.
+    expect(row?.oorCycleCount).toBe(2);
+    expect(row?.outOfRangeSince).toBe(1_700_000_000_000);
+
+    const cooldown = await Effect.runPromise(h.db.getPoolCooldown(POOL));
+    expect(cooldown).not.toBeNull();
+    expect(cooldown?.reason).toBe("Loss-cap exit");
+    expect(cooldown?.cooldownUntil).toBeGreaterThan(Date.now());
+
+    expect(h.counters.enter).toBe(0);
+    expect(h.counters.rebalance).toBe(0);
+    expect(h.counters.snapshotSaves).toBe(0);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+    expect(h.counters.poolStateCalls).toEqual([POOL]);
+    expect(h.counters.prefetchCalls).toEqual([[POOL]]);
+  });
+
+  it("fires [tremor-exit] bounce after repeated flash-dump tremors (HELP-SOL sequence)", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 132 }); // −8.02% severe dip
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: { minReentryCooldownMs: 3_600_000 },
+    });
+    const pos = paperPosition({ oorCycleCount: 2, outOfRangeSince: 1_700_000_000_000 });
+    await seedPosition(h, pos);
+
+    // First dip arms via severe single dip; no exit yet.
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+    expect(h.rt.tremorTracker.get(POSITION_ID)?.severeHitAtMs).not.toBeNull();
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+
+    // Prolonged dip (still in dip) counts once; no exit.
+    pool.currentPrice = 131.5;
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+
+    pool.currentPrice = 132.2;
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+
+    // Bounce to −1.82% (≥ −2.5% ceiling) fires the bounce exit.
+    pool.currentPrice = 145;
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    const decision = h.decisions[0]!;
+    expect(decision.action).toBe("EXIT");
+    expect(decision.executed).toBe(true);
+    expect(decision.reasoning).toContain("[tremor-exit]");
+    expect(decision.reasoning).toContain("bounce");
+    expect(decision.reasoning).toContain("[risk-watchdog]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+    expect(h.rt.tremorTracker.get(POSITION_ID)).toBeUndefined();
+
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row?.closedAt).not.toBeNull();
+    expect(row?.oorCycleCount).toBe(2);
+    expect(row?.outOfRangeSince).toBe(1_700_000_000_000);
+
+    const cooldown = await Effect.runPromise(h.db.getPoolCooldown(POOL));
+    expect(cooldown).not.toBeNull();
+    expect(cooldown?.reason).toContain("Re-entry cooldown after exit");
+
+    const exitAlert = h.alerts.find((a) => a.type === "exit_executed");
+    expect(exitAlert?.positionId).toBe(POSITION_ID);
+    expect(h.counters.enter).toBe(0);
+    expect(h.counters.rebalance).toBe(0);
+    expect(h.counters.snapshotSaves).toBe(0);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+  });
+
+  it("refreshes marks without writing snapshots, ENTER/REBALANCE or OOR counters when no gate fires", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 150 });
+    const h = await makeHarness({ pools: { [POOL]: pool } });
+    const pos = paperPosition({ oorCycleCount: 1, outOfRangeSince: null });
+    await seedPosition(h, pos);
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(0);
+    expect(h.alerts).toHaveLength(0);
+    expect(h.counters.enter).toBe(0);
+    expect(h.counters.rebalance).toBe(0);
+    expect(h.counters.snapshotSaves).toBe(0);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+    expect(h.counters.poolStateCalls).toEqual([POOL]);
+    expect(h.counters.prefetchCalls).toEqual([[POOL]]);
+
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row?.oorCycleCount).toBe(1);
+    expect(row?.outOfRangeSince).toBeNull();
+    expect(row?.currentValueUsd).toBeCloseTo(1_000, 2);
+    expect(h.rt.trackedPositions.size).toBe(1);
+  });
+
+  it("skips with zero RPC when no positions are held", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 40 });
+    const h = await makeHarness({ pools: { [POOL]: pool } });
+    await poll(h);
+    expect(h.counters.poolStateCalls).toEqual([]);
+    expect(h.counters.prefetchCalls).toEqual([]);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.alerts).toHaveLength(0);
+  });
+
+  it("executes a live protective EXIT through executeLive when paperTrading=false", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 150 });
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: { paperTrading: false, autonomousTokenMode: "live" },
+      adapterOverrides: {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-live",
+        getPositionValueUsd: () => Effect.succeed(100),
+      },
+    });
+    const pos = paperPosition({
+      positionId: "live-watchdog-position",
+      positionPubKey: "live-position-pubkey",
+    });
+    await seedPosition(h, pos);
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.action).toBe("EXIT");
+    expect(h.decisions[0]?.executed).toBe(true);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.decisions[0]?.reasoning).toContain("[risk-watchdog]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+    const row = await Effect.runPromise(h.db.getPosition("live-watchdog-position"));
+    expect(row?.closedAt).not.toBeNull();
+    const cooldown = await Effect.runPromise(h.db.getPoolCooldown(POOL));
+    expect(cooldown?.reason).toBe("Loss-cap exit");
+    expect(h.counters.snapshotSaves).toBe(0);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+  });
+
+  it("keeps protective EXITs deterministic under supervised mode (no ENTER/REBALANCE emitted)", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 40 });
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: { agentProposalMode: "supervised", autonomousTokenMode: "off" },
+    });
+    await seedPosition(h, paperPosition());
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.action).toBe("EXIT");
+    expect(h.decisions[0]?.executed).toBe(true);
+    expect(h.decisions.some((d) => d.action === "ENTER" || d.action === "REBALANCE")).toBe(false);
+    expect(h.counters.enter).toBe(0);
+    expect(h.counters.rebalance).toBe(0);
+  });
+
+  it("disables [tremor-exit] when TREMOR_EXIT_MIN_DROPS=0 (loss-cap still active)", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 132 });
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: { tremorExitMinDrops: 0 },
+    });
+    await seedPosition(h, paperPosition());
+    await poll(h);
+    pool.currentPrice = 145;
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+  });
+
+  it("fails open per pool on RPC errors: a failing pool never blocks another held pool", async () => {
+    const poolA = makePool({ address: POOL, currentPrice: 40 });
+    const poolB = makePool({ address: POOL_B, currentPrice: 40 });
+    const h = await makeHarness({
+      pools: { [POOL]: poolA, [POOL_B]: poolB },
+      failPools: new Set([POOL]),
+    });
+    const posA = paperPosition({ positionId: "paper-fail-open-a", poolAddress: POOL });
+    const posB = paperPosition({ positionId: "paper-fail-open-b", poolAddress: POOL_B });
+    await seedPosition(h, posA);
+    await seedPosition(h, posB);
+
+    await poll(h);
+
+    expect(h.counters.poolStateCalls).toEqual([POOL, POOL_B]);
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.positionId).toBe("paper-fail-open-b");
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.has("paper-fail-open-a")).toBe(true);
+    expect(h.rt.trackedPositions.has("paper-fail-open-b")).toBe(false);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL_B))).toBe(0);
+  });
+});
+
+describe("position risk watchdog — normal scan-cycle [tremor-exit] (paper mode)", () => {
+  it("fires [tremor-exit] in a full scan cycle after a severe dip and bounce", async () => {
+    const prices = [132, 145];
+    let getPoolCalls = 0;
+    const basePool = makePool({ address: POOL, currentPrice: 150 });
+    const adapter = makeAdapter(
+      { [POOL]: basePool },
+      {
+        getPoolState: () => {
+          const price = prices[Math.min(getPoolCalls, prices.length - 1)] ?? 150;
+          getPoolCalls += 1;
+          basePool.currentPrice = price;
+          return Effect.succeed({ ...basePool, currentPrice: price });
+        },
+      },
+    );
+    const layer = makeTestLayer({
+      adapter,
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: POOL,
+              tvlUsd: 100_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 2_000,
+            }),
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [POOL],
+        paperTrading: true,
+        scanIntervalMs: 120,
+        tremorExitMinDrops: 2,
+        maxPositionLossPct: 0.35,
+        positionRiskPollMs: 0,
+        minPoolTvlUsd: 0,
+        minBinUtilization: 0,
+        volumeAuthThreshold: 0,
+        ilProtectionEnabled: false,
+        trailingStopPct: 0.5,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition(paperPosition());
+      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 4_000 });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRecord>, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+    const tremorExit = decisions.find(
+      (d) =>
+        d.poolAddress === POOL &&
+        d.action === "EXIT" &&
+        d.executed &&
+        d.reasoning.includes("[tremor-exit]"),
+    );
+    expect(tremorExit, "normal scan cycle should fire [tremor-exit] on the bounce").toBeDefined();
+    expect(tremorExit?.reasoning).toContain("bounce");
+  }, 15_000);
+});
+
+// ─── Scheduler slicing tests (runLiveProgramLifecycle) ────────────────────────
+
+interface LifecycleObservation {
+  readonly scans: number;
+  readonly polls: number;
+  readonly pollSawCycleInFlight: boolean[];
+  readonly pollOffsetsMs: number[];
+  readonly overlapWithScan: boolean;
+  readonly finalCycleInFlight: boolean;
+}
+
+async function observeLifecycle(options: {
+  readonly scanIntervalMs: number;
+  readonly positionRiskPollMs: number;
+  readonly heldPositions: number;
+  readonly externalBusyMs?: number;
+}): Promise<LifecycleObservation> {
+  const pollSawCycleInFlight: boolean[] = [];
+  const pollOffsetsMs: number[] = [];
+  const observed = {
+    scans: 0,
+    polls: 0,
+    overlapWithScan: false,
+    finalCycleInFlight: true,
+  };
+  let runtime!: LiveProgramRuntime;
+  let scanActive = false;
+  let externalBusy = false;
+  let firstCycleDoneAt = 0;
+  const trackedPositions = new Map<string, PositionRecord>();
+  for (let i = 0; i < options.heldPositions; i += 1) {
+    trackedPositions.set(`pos-${i}`, paperPosition({ positionId: `pos-${i}` }));
+  }
+  const config = defaultAppConfig({
+    scanIntervalMs: options.scanIntervalMs,
+    positionRiskPollMs: options.positionRiskPollMs,
+    paperTrading: true,
+    autoUpdate: false,
+    versionPolicyEnabled: false,
+    forceUpdateEnabled: false,
+    updateCheckIntervalMs: 10 ** 15,
+  });
+  runtime = asOwner<LiveProgramRuntime>({
+    config,
+    db: {
+      getMetadata: () => Effect.succeed(null),
+      setMetadata: () => Effect.void,
+      deleteMetadata: () => Effect.void,
+    },
+    memory: { initialize: () => Effect.void },
+    adapter: { hasWallet: () => false, getWalletAddress: () => null },
+    trackedPositions,
+    shuttingDown: false,
+    cycleInFlight: false,
+    lastTxHistorySweepAtMs: 0,
+    raydiumPaperRefreshFiber: null,
+    orcaPaperRefreshFiber: null,
+    dlmmProPaperRefreshFiber: null,
+    scheduleRaydiumPaperRefresh: () => Effect.void,
+    scheduleOrcaPaperRefresh: () => Effect.void,
+    scheduleDlmmProPaperRefresh: () => Effect.void,
+    approvedPoolAddresses: [],
+    marketScanPools: new Set<string>(),
+    autonomousCandidatePoolAddresses: new Set<string>(),
+    reconcileRequestedPools: new Set<string>(),
+    refreshPoolsToScan: () => {},
+    maybeScheduleTxHistoryBackfill: () => Effect.void,
+    claimAllFees: () => Effect.void,
+    removeShutdownListeners: () => {},
+    runHeldPositionRiskPoll: () =>
+      Effect.gen(function* () {
+        observed.polls += 1;
+        pollSawCycleInFlight.push(runtime.cycleInFlight === true);
+        if (scanActive || externalBusy) observed.overlapWithScan = true;
+        pollOffsetsMs.push(Date.now() - firstCycleDoneAt);
+        yield* Effect.void;
+      }),
+    runScanCycle: () =>
+      Effect.gen(function* () {
+        observed.scans += 1;
+        scanActive = true;
+        if (observed.scans === 1) {
+          firstCycleDoneAt = Date.now();
+          if (options.externalBusyMs !== undefined) {
+            const busyMs = options.externalBusyMs;
+            setTimeout(() => {
+              externalBusy = true;
+              runtime.cycleInFlight = true;
+              setTimeout(() => {
+                runtime.cycleInFlight = false;
+                externalBusy = false;
+              }, busyMs);
+            }, 20);
+          }
+        } else {
+          runtime.shuttingDown = true;
+        }
+        scanActive = false;
+      }),
+  });
+  await Effect.runPromise(
+    Effect.provideService(runLiveProgramLifecycle(runtime), EntryPrepService, {
+      prepareEntryTokens: () => Effect.succeed(undefined),
+    }),
+  );
+  observed.finalCycleInFlight = runtime.cycleInFlight;
+  return { ...observed, pollSawCycleInFlight, pollOffsetsMs };
+}
+
+describe("position risk watchdog — scheduler inter-cycle slicing", () => {
+  it("runs the fast tick between cycles, skips while a cycle is in flight, and never overlaps a scan", async () => {
+    const observed = await observeLifecycle({
+      scanIntervalMs: 1_300,
+      positionRiskPollMs: 50,
+      heldPositions: 1,
+      externalBusyMs: 120,
+    });
+    expect(observed.scans).toBe(2);
+    expect(observed.polls).toBeGreaterThan(0);
+    expect(observed.overlapWithScan).toBe(false);
+    expect(observed.pollSawCycleInFlight.every(Boolean)).toBe(true);
+    // External in-flight window holds the first poll until after the busy window.
+    expect(observed.pollOffsetsMs[0]).toBeGreaterThanOrEqual(120);
+    expect(observed.finalCycleInFlight).toBe(false);
+  }, 10_000);
+
+  it("skips the fast tick when no positions are held", async () => {
+    const observed = await observeLifecycle({
+      scanIntervalMs: 1_300,
+      positionRiskPollMs: 50,
+      heldPositions: 0,
+    });
+    expect(observed.scans).toBe(2);
+    expect(observed.polls).toBe(0);
+  }, 10_000);
+
+  it("skips the fast tick when POSITION_RISK_POLL_MS=0", async () => {
+    const observed = await observeLifecycle({
+      scanIntervalMs: 1_300,
+      positionRiskPollMs: 0,
+      heldPositions: 1,
+    });
+    expect(observed.scans).toBe(2);
+    expect(observed.polls).toBe(0);
+  }, 10_000);
+});

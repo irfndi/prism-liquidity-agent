@@ -1,0 +1,930 @@
+/**
+ * Fast held-position risk watchdog (`POSITION_RISK_POLL_MS`).
+ *
+ * Held-position exit risk used to be coupled to the full-universe scan loop
+ * (`SCAN_INTERVAL_MS`, often 5–10 minutes). Live forensics (HELP-SOL) showed a
+ * position can flash-dump three times, bounce, and then cliff −2% → −13% in
+ * under 2 minutes while the scan loop slept.
+ *
+ * This module runs a lightweight poll on the inter-cycle scheduler sleep: it
+ * inspects ONLY the unique pool addresses of currently-tracked positions and
+ * evaluates ONLY wall-clock / price-level protective EXIT gates in priority
+ * order:
+ *
+ *   1. `[position-loss-cap]`
+ *   2. `[tremor-exit]` (repeated-tremor bounce / re-break)
+ *   3. `[il-dominance]`
+ *   4. `[tp-target]` (profit-gated)
+ *
+ * STRICT NON-DISTORTION INVARIANT: zero universe discovery, zero ENTERs, zero
+ * rebalances, zero fee claims, zero rotation, zero `pool_snapshots` writes, and
+ * zero mutation of `oorCycleCount` / `outOfRangeSince` / cycle-counted
+ * volatility or OOR windows. Every exit executes through the same
+ * `executeLive` / `executePaper` paths as a scan cycle (DB close, settlement,
+ * realized PnL, cooldown stamp, audit, alert, tracking cleanup).
+ */
+
+import { randomUUID } from "crypto";
+import { Effect } from "effect";
+import {
+  applyMinReentryFloor,
+  computeCooldownForExit,
+  DEFAULT_WIN_REENTRY_COOLDOWN_MS,
+  DEFAULT_WIN_REENTRY_MIN_NET_USD,
+  heavyLossCooldownMsFor,
+  isWinReentryEligible,
+  mergePoolCooldown,
+  nextOorExitCount,
+  resolveReentryCooldownMs,
+  type ExitCooldownTrigger,
+} from "../cooldown.js";
+import { PositionRecord } from "../db-service.js";
+import { resolveLegacyPositionFundedBounds } from "../entry-range-guard.js";
+import { exitReasonTag, taggedExitReason } from "../exit-reason.js";
+import { paperMarkTotalUsd } from "../paper-execution.js";
+import { advanceEquityPeak, computeHodlValueUsd, paperClmmMarkDetailsUsd } from "../pnl.js";
+import {
+  isPositionLossCapBreached,
+  positionLossCapReasoning,
+  positionLossFraction,
+} from "../position-loss-cap.js";
+import { solBidResearchActive } from "../sol-bid-research.js";
+import { EntryPrepService, type EntryPrepApi } from "../services.js";
+import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
+import {
+  DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+  DEFAULT_TREMOR_EXIT_DROP_PCT,
+  DEFAULT_TREMOR_EXIT_MIN_DROPS,
+  type TremorExitVerdict,
+} from "../tremor-exit.js";
+import {
+  AgentDecision,
+  EntryStrategySpec,
+  PoolState,
+  poolQuotePriceUsd,
+  type PoolCooldown,
+} from "../types.js";
+import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
+import { isIlDominant, trailingEquityUsd } from "./launch-helpers.js";
+import { executeLive } from "./live-rebalance-dispatch.js";
+import { executePaper } from "./paper-execution.js";
+import { classifyExitCooldownTrigger, shouldPaperExitGoLive } from "./program-policy.js";
+import { estimatePositionValue, quoteAdjustedHodlUsd } from "./position-mark.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+function effectiveBounds(pos: PositionRecord): {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+} {
+  const resolved = resolveLegacyPositionFundedBounds({
+    lowerBinId: pos.lowerBinId,
+    upperBinId: pos.upperBinId,
+    entryActiveBinId: pos.activeBinId,
+    entryAmountXUsd: pos.entryAmountXUsd,
+    entryAmountYUsd: pos.entryAmountYUsd,
+    lastRebalanceAt: pos.lastRebalanceAt,
+  });
+  return resolved.ok
+    ? { lowerBinId: resolved.lowerBinId, upperBinId: resolved.upperBinId }
+    : { lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId };
+}
+
+function computePositionHodlUsd(pos: PositionRecord, pool: PoolState): number | null {
+  if (pos.entryAmountXUsd == null || pos.entryAmountYUsd == null || pos.entryPriceUsd == null) {
+    return null;
+  }
+  const hodlLegacyUsd = computeHodlValueUsd(
+    pos.entryAmountXUsd,
+    pos.entryAmountYUsd,
+    pos.entryPriceUsd,
+    pool.currentPrice,
+  );
+  return hodlLegacyUsd === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacyUsd);
+}
+
+/**
+ * Refresh one held position's mark from fresh pool state (and, for live rows,
+ * one `getPositionValueUsd` read). Mirrors `refreshPositionValue`'s mark math
+ * WITHOUT paper fee accrual, compounding, hedge updates, OOR tracking or
+ * `pool_snapshots` writes.
+ */
+function refreshWatchdogMark(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const bounds = effectiveBounds(pos);
+    const realMark =
+      pos.positionPubKey != null && rt.adapter.getPositionValueUsd != null
+        ? yield* rt.adapter
+            .getPositionValueUsd(pool.address, pos.positionPubKey)
+            .pipe(Effect.catch(() => Effect.succeed(null)))
+        : null;
+    const paperMarkDetails =
+      pos.positionPubKey == null
+        ? paperClmmMarkDetailsUsd({
+            depositedUsd: pos.depositedUsd,
+            entryPriceUsd: pos.entryPriceUsd,
+            anchorBinId: pos.activeBinId,
+            currentPrice: pool.currentPrice,
+            lowerBinId: bounds.lowerBinId,
+            upperBinId: bounds.upperBinId,
+            binStep: pool.binStep,
+            entryAmountXUsd: pos.entryAmountXUsd,
+            entryAmountYUsd: pos.entryAmountYUsd,
+            valuationAnchorPriceUsd: pos.valuationAnchorPriceUsd,
+            valuationAnchorBinId: pos.valuationAnchorBinId,
+            valuationAnchorValueUsd: pos.valuationAnchorValueUsd,
+            valuationAnchorQuotePriceUsd: pos.valuationAnchorQuotePriceUsd,
+            currentQuotePriceUsd: poolQuotePriceUsd(pool),
+            allowSingleSidedOutsideAnchor: solBidResearchActive(
+              rt.config.solBidResearchEnabled,
+              rt.config.paperTrading,
+            ),
+          })
+        : null;
+    const paperMark = paperMarkTotalUsd(paperMarkDetails);
+    const fallbackMark = paperMark ?? estimatePositionValue(pos, pool);
+    const estimatedValue = realMark !== null ? realMark : fallbackMark;
+    pos.currentValueUsd = estimatedValue;
+    // Fresh pool state backs the paper mark; a live fallback HODL/deposit mark
+    // is NOT a valuation of what a close would withdraw.
+    pos.valueMarkKnown = realMark !== null || pos.positionPubKey == null;
+    const equityValueUsd = trailingEquityUsd({
+      currentValueUsd: estimatedValue,
+      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+      depositedUsd: pos.depositedUsd,
+      entryAmountXUsd: pos.entryAmountXUsd,
+      entryAmountYUsd: pos.entryAmountYUsd,
+    });
+    pos.highestValueUsd = advanceEquityPeak({
+      highestValueUsd: pos.highestValueUsd ?? null,
+      depositedUsd: pos.depositedUsd,
+      equityValueUsd,
+      valueMarkKnown: pos.valueMarkKnown === true,
+    });
+    // Persist the mark only; OOR fields are passed through UNCHANGED so the
+    // cycle-counted range windows are never mutated by a watchdog tick.
+    yield* rt.db
+      .updatePositionCycleState(pos.positionId, {
+        currentValueUsd: pos.currentValueUsd,
+        highestValueUsd: pos.highestValueUsd,
+        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+        outOfRangeSince: pos.outOfRangeSince,
+        oorCycleCount: pos.oorCycleCount,
+      })
+      .pipe(
+        Effect.catch(() =>
+          Effect.sync(() => {
+            logger.warn("[risk-watchdog] failed to persist refreshed position mark", {
+              pool: pool.address,
+              position: pos.positionId,
+            });
+          }),
+        ),
+      );
+  });
+}
+
+function withWatchdogTag(reasoning: string): string {
+  return reasoning.includes("[risk-watchdog]") ? reasoning : `${reasoning} [risk-watchdog]`;
+}
+
+function watchdogExitDecision(
+  poolAddress: string,
+  positionId: string,
+  reasoning: string,
+): AgentDecision {
+  return {
+    action: "EXIT",
+    poolAddress,
+    positionId,
+    confidence: 1,
+    reasoning: withWatchdogTag(reasoning),
+  };
+}
+
+function watchdogTpLadderTarget(pos: PositionRecord, currentPrice: number): number | null {
+  if (pos.positionMode === "fallen-angel" || pos.tpLadderJson == null) return null;
+  const ladder = parseTpLadder(pos.tpLadderJson);
+  if (ladder === null) return null;
+  const ladderEval = evaluateTpLadder(currentPrice, ladder, pos.invalidationStopPrice ?? 0);
+  return ladderEval.status === "tp" && ladderEval.rungReached
+    ? ladderEval.rungReached.targetPrice
+    : null;
+}
+
+function watchdogTpFallbackTarget(
+  pos: PositionRecord,
+  currentPrice: number,
+  takeProfitPct: number,
+): number | null {
+  if (pos.entryPriceUsd == null || pos.entryPriceUsd <= 0) return null;
+  const target = pos.entryPriceUsd * (1 + takeProfitPct);
+  return Number.isFinite(target) && currentPrice >= target ? target : null;
+}
+
+function watchdogTpProfitReason(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+  targetPrice: number,
+): string | null {
+  const minNetUsd = rt.config.takeProfitMinNetUsd ?? 0.05;
+  const netPnlUsd =
+    pos.currentValueUsd +
+    pos.cumulativeFeesClaimedUsd +
+    pos.cumulativeRewardsClaimedUsd -
+    pos.depositedUsd;
+  if (!Number.isFinite(netPnlUsd)) return null;
+  if (Number.isFinite(minNetUsd) && minNetUsd > 0 && netPnlUsd < minNetUsd) return null;
+  return `[tp-target] Price ${pool.currentPrice.toFixed(6)} reached target ${targetPrice.toFixed(6)} — take profit (net $${netPnlUsd.toFixed(2)})`;
+}
+
+function evaluateWatchdogTpTarget(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+): string | null {
+  if (rt.config.takeProfitEnabled !== true) return null;
+  const takeProfitPct = rt.config.takeProfitPct ?? 0;
+  if (!(Number.isFinite(takeProfitPct) && takeProfitPct > 0)) return null;
+  if (pos.valueMarkKnown !== true) return null;
+  const targetPrice =
+    watchdogTpLadderTarget(pos, pool.currentPrice) ??
+    watchdogTpFallbackTarget(pos, pool.currentPrice, takeProfitPct);
+  if (targetPrice === null) return null;
+  return watchdogTpProfitReason(rt, pos, pool, targetPrice);
+}
+
+function evaluateWatchdogIlDominance(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+): {
+  readonly ilUsd: number;
+  readonly hodlValueUsd: number;
+  readonly feesClaimedUsd: number;
+} | null {
+  if (rt.config.ilProtectionEnabled !== true) return null;
+  if (pos.valueMarkKnown !== true) return null;
+  if (pos.entryAmountXUsd == null || pos.entryAmountYUsd == null || pos.entryPriceUsd == null) {
+    return null;
+  }
+  const bounds = effectiveBounds(pos);
+  const inRange = pool.activeBinId >= bounds.lowerBinId && pool.activeBinId <= bounds.upperBinId;
+  if (inRange) return null;
+  const hodlValueUsd = computePositionHodlUsd(pos, pool);
+  if (hodlValueUsd === null) return null;
+  const ilUsd = hodlValueUsd - pos.currentValueUsd;
+  const feesClaimedUsd = pos.cumulativeFeesClaimedUsd;
+  if (
+    !isIlDominant(
+      ilUsd,
+      feesClaimedUsd,
+      rt.config.ilDominanceExitFactor,
+      rt.config.ilDominanceMinUsd,
+    )
+  ) {
+    return null;
+  }
+  return { ilUsd, hodlValueUsd, feesClaimedUsd };
+}
+
+function evaluateProtectiveExit(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+  tremorVerdict: TremorExitVerdict | null,
+): Effect.Effect<AgentDecision | null, never> {
+  return Effect.gen(function* () {
+    // 1. Left-tail hard stop (capital protection wins over every other gate).
+    const lossInput = {
+      depositedUsd: pos.depositedUsd,
+      currentValueUsd: pos.currentValueUsd,
+      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+      maxLossPct: rt.config.maxPositionLossPct ?? 0.35,
+    };
+    if (isPositionLossCapBreached(lossInput)) {
+      return watchdogExitDecision(
+        pool.address,
+        pos.positionId,
+        positionLossCapReasoning(lossInput),
+      );
+    }
+    // 2. Repeated-tremor bounce / re-break exit.
+    if (tremorVerdict?.exit === true && tremorVerdict.reasoning !== null) {
+      return watchdogExitDecision(pool.address, pos.positionId, tremorVerdict.reasoning);
+    }
+    // 3. IL-dominance (out of range, known HODL benchmark, mark-verified).
+    const ilDominance = evaluateWatchdogIlDominance(rt, pos, pool);
+    if (ilDominance !== null) {
+      yield* rt.alertSvc.sendAlert({
+        type: "il_dominance",
+        severity: "critical",
+        message: `IL dominance EXIT on ${pool.tokenXSymbol}/${pool.tokenYSymbol} position ${pos.positionId}: IL $${ilDominance.ilUsd.toFixed(2)} exceeds ${rt.config.ilDominanceExitFactor ?? 2}× fees ($${ilDominance.feesClaimedUsd.toFixed(2)})`,
+        poolAddress: pool.address,
+        positionId: pos.positionId,
+        data: {
+          ilUsd: ilDominance.ilUsd,
+          hodlValueUsd: ilDominance.hodlValueUsd,
+          feesClaimedUsd: ilDominance.feesClaimedUsd,
+        },
+      });
+      return watchdogExitDecision(
+        pool.address,
+        pos.positionId,
+        taggedExitReason(
+          "il-dominance",
+          `$${ilDominance.ilUsd.toFixed(2)} IL exceeds ${rt.config.ilDominanceExitFactor ?? 2}× cumulative fees ($${ilDominance.feesClaimedUsd.toFixed(2)}) while out of range`,
+        ),
+      );
+    }
+    // 4. Profit-gated take-profit target.
+    const tpReasoning = evaluateWatchdogTpTarget(rt, pos, pool);
+    if (tpReasoning !== null) {
+      return watchdogExitDecision(pool.address, pos.positionId, tpReasoning);
+    }
+    return null;
+  });
+}
+
+function watchdogEntryStrategySpec(rt: LiveProgramRuntime): EntryStrategySpec {
+  const configured = rt.config.entryStrategyType;
+  return configured === "curve" || configured === "bidask" ? configured : "spot";
+}
+
+function maybeArmWatchdogTpRearm(
+  rt: LiveProgramRuntime,
+  decision: AgentDecision,
+  realizedPnlUsd: number | null,
+): Effect.Effect<boolean, never> {
+  if (rt.config.tpRearmEnabled !== true) return Effect.succeed(false);
+  if (exitReasonTag(decision.reasoning) !== "tp-target") return Effect.succeed(false);
+  const winReentryMinNetUsd = rt.config.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD;
+  if (!isWinReentryEligible(decision.reasoning, realizedPnlUsd, winReentryMinNetUsd)) {
+    return Effect.succeed(false);
+  }
+  return rt.db.setMetadata(`tp_rearm:${decision.poolAddress}`, String(Date.now())).pipe(
+    Effect.as(true),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+}
+
+function watchdogTriggerCooldownArm(
+  rt: LiveProgramRuntime,
+  trigger: ExitCooldownTrigger,
+  targetPoolAddress: string,
+  existingCooldown: PoolCooldown | null,
+  existingOorCount: number,
+  minReentryMs: number,
+): PoolCooldown | null {
+  if (trigger === "loss-cap") {
+    const triggerDuration = computeCooldownForExit({
+      trigger: "loss-cap",
+      consecutiveOorExits: existingOorCount,
+      config: rt.config,
+      feeDensityPpmPerDay: null,
+    });
+    if (triggerDuration <= 0) return null;
+    const duration = applyMinReentryFloor(triggerDuration, minReentryMs);
+    return mergePoolCooldown(existingCooldown, {
+      poolAddress: targetPoolAddress,
+      cooldownUntil: Date.now() + duration,
+      reason: "Loss-cap exit",
+      consecutiveOorExits: existingOorCount,
+    });
+  }
+  if (trigger === "oor") {
+    const newOorCount = nextOorExitCount("oor", existingOorCount);
+    const duration = applyMinReentryFloor(
+      computeCooldownForExit({
+        trigger: "oor",
+        consecutiveOorExits: existingOorCount,
+        config: rt.config,
+        feeDensityPpmPerDay: null,
+      }),
+      minReentryMs,
+    );
+    return mergePoolCooldown(existingCooldown, {
+      poolAddress: targetPoolAddress,
+      cooldownUntil: Date.now() + duration,
+      reason: `OOR exit (#${newOorCount})`,
+      consecutiveOorExits: newOorCount,
+    });
+  }
+  const duration = applyMinReentryFloor(
+    computeCooldownForExit({
+      trigger: "low-yield",
+      consecutiveOorExits: existingOorCount,
+      config: rt.config,
+      feeDensityPpmPerDay: null,
+    }),
+    minReentryMs,
+  );
+  return mergePoolCooldown(existingCooldown, {
+    poolAddress: targetPoolAddress,
+    cooldownUntil: Date.now() + duration,
+    reason: "Low yield exit",
+    consecutiveOorExits: nextOorExitCount("low-yield", existingOorCount),
+  });
+}
+
+interface WatchdogCooldownInputs {
+  readonly cooldownTrigger: ExitCooldownTrigger | null;
+  readonly genericDurationMs: number;
+  readonly winEligible: boolean;
+  readonly heavyLossMs: number;
+  readonly minReentryMs: number;
+}
+
+function resolveWatchdogCooldownInputs(
+  rt: LiveProgramRuntime,
+  decision: AgentDecision,
+  pos: PositionRecord,
+  realizedPnlUsd: number | null,
+): WatchdogCooldownInputs {
+  const rawTrigger = classifyExitCooldownTrigger(
+    decision.reasoning,
+    pos,
+    rt.config.oorGracePeriodCycles,
+  );
+  const minReentryMs = rt.config.minReentryCooldownMs;
+  const winReentryCooldownMs = rt.config.winReentryCooldownMs ?? DEFAULT_WIN_REENTRY_COOLDOWN_MS;
+  const winReentryMinNetUsd = rt.config.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD;
+  const winEligible = isWinReentryEligible(decision.reasoning, realizedPnlUsd, winReentryMinNetUsd);
+  const cooldownTrigger =
+    winEligible && rawTrigger === "oor" && exitReasonTag(decision.reasoning) === "volatility"
+      ? null
+      : rawTrigger;
+  const genericDurationMs = resolveReentryCooldownMs({
+    exitReason: decision.reasoning,
+    realizedPnlUsd,
+    winReentryCooldownMs,
+    winReentryMinNetUsd,
+    minReentryCooldownMs: minReentryMs,
+  });
+  return {
+    cooldownTrigger,
+    genericDurationMs,
+    winEligible,
+    heavyLossMs: heavyLossCooldownMsFor(positionLossFraction(pos), rt.config),
+    minReentryMs,
+  };
+}
+
+function buildWatchdogCooldownArm(
+  rt: LiveProgramRuntime,
+  decision: AgentDecision,
+  inputs: WatchdogCooldownInputs,
+  existingCooldown: PoolCooldown | null,
+): PoolCooldown | null {
+  const targetPoolAddress = decision.poolAddress;
+  const existingOorCount = existingCooldown?.consecutiveOorExits ?? 0;
+  let arm =
+    inputs.cooldownTrigger === null
+      ? null
+      : watchdogTriggerCooldownArm(
+          rt,
+          inputs.cooldownTrigger,
+          targetPoolAddress,
+          existingCooldown,
+          existingOorCount,
+          inputs.minReentryMs,
+        );
+  if (arm === null && inputs.genericDurationMs > 0) {
+    const winAware = inputs.cooldownTrigger === null && inputs.winEligible;
+    arm = mergePoolCooldown(existingCooldown, {
+      poolAddress: targetPoolAddress,
+      cooldownUntil: Date.now() + inputs.genericDurationMs,
+      reason: winAware
+        ? "Re-entry cooldown after exit (win-aware)"
+        : "Re-entry cooldown after exit (churn throttle)",
+      consecutiveOorExits: existingOorCount,
+    });
+  }
+  if (inputs.heavyLossMs <= 0) return arm;
+  return mergePoolCooldown(arm ?? existingCooldown, {
+    poolAddress: targetPoolAddress,
+    cooldownUntil: Date.now() + inputs.heavyLossMs,
+    reason: "Heavy-loss exit",
+    consecutiveOorExits: existingOorCount,
+  });
+}
+
+function readWatchdogExistingCooldown(
+  rt: LiveProgramRuntime,
+  targetPoolAddress: string,
+): Effect.Effect<{ readonly ok: boolean; readonly cooldown: PoolCooldown | null }, never> {
+  return rt.db.getPoolCooldown(targetPoolAddress).pipe(
+    Effect.map((cooldown) => ({ ok: true as const, cooldown })),
+    Effect.catch(() => {
+      poolCooldownWriteFailures.add(targetPoolAddress);
+      logger.warn(
+        "[cooldown-gate] existing cooldown read FAILED — watchdog exit cooldown arm deferred, ENTER blocked fail-closed until a merged arm persists",
+        { pool: targetPoolAddress },
+      );
+      return Effect.succeed({ ok: false as const, cooldown: null });
+    }),
+  );
+}
+
+function persistWatchdogCooldown(
+  rt: LiveProgramRuntime,
+  targetPoolAddress: string,
+  cooldown: PoolCooldown,
+): Effect.Effect<void, never> {
+  return rt.db.setPoolCooldown(cooldown).pipe(
+    Effect.as(true),
+    Effect.catch(() => Effect.succeed(false)),
+    Effect.tap((persisted) =>
+      Effect.sync(() => {
+        if (persisted) {
+          poolCooldownWriteFailures.delete(targetPoolAddress);
+          return;
+        }
+        poolCooldownWriteFailures.add(targetPoolAddress);
+        logger.warn(
+          "[cooldown-gate] cooldown write FAILED — ENTER blocked fail-closed for this process until a cooldown arm persists",
+          { pool: targetPoolAddress },
+        );
+      }),
+    ),
+    Effect.asVoid,
+  );
+}
+
+/**
+ * Persist the post-exit pool cooldown for a watchdog protective EXIT, mirroring
+ * the scan-cycle arm (`resolveExitCooldown`): trigger class, win-aware generic
+ * buffer, heavy-loss merge, and fail-closed write accounting.
+ */
+function armWatchdogExitCooldown(
+  rt: LiveProgramRuntime,
+  decision: AgentDecision,
+  pos: PositionRecord,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const targetPoolAddress = decision.poolAddress;
+    const realizedPnlUsd = pos.realizedPnlUsd ?? null;
+    if (yield* maybeArmWatchdogTpRearm(rt, decision, realizedPnlUsd)) return;
+    const inputs = resolveWatchdogCooldownInputs(rt, decision, pos, realizedPnlUsd);
+    if (
+      inputs.cooldownTrigger === null &&
+      inputs.genericDurationMs <= 0 &&
+      inputs.heavyLossMs <= 0
+    ) {
+      return;
+    }
+    const existingRead = yield* readWatchdogExistingCooldown(rt, targetPoolAddress);
+    if (!existingRead.ok) return;
+    const arm = buildWatchdogCooldownArm(rt, decision, inputs, existingRead.cooldown);
+    if (arm === null) return;
+    yield* persistWatchdogCooldown(rt, targetPoolAddress, arm);
+  });
+}
+
+interface WatchdogExecResult {
+  readonly executed: boolean;
+  readonly error: string | undefined;
+}
+
+function watchdogEmptyReapHook(rt: LiveProgramRuntime) {
+  if (rt.correctDailyBaselineForEmptyReap === undefined) return {};
+  return {
+    onEmptyReap: ({
+      markUsd,
+      positionTimestampMs,
+      positionId,
+    }: {
+      markUsd: number;
+      positionTimestampMs: number;
+      positionId: string;
+    }) =>
+      rt.correctDailyBaselineForEmptyReap({
+        markUsd,
+        positionTimestampMs,
+        positionId,
+      }),
+  };
+}
+
+function dispatchWatchdogLiveExit(
+  rt: LiveProgramRuntime,
+  entryPrep: EntryPrepApi,
+  pool: PoolState,
+  decision: AgentDecision,
+  signalTimestamp: number,
+): Effect.Effect<WatchdogExecResult, never> {
+  const entryStrategySpec = watchdogEntryStrategySpec(rt);
+  return executeLive(
+    {
+      adapter: rt.adapter,
+      strategy: rt.strategy,
+      db: rt.db,
+      revenueConfigSvc: rt.revenueConfigSvc,
+      trackedPositions: rt.trackedPositions,
+      entryPrep,
+      solPriceUsd: rt.liveCycleSolPriceUsd ?? 0,
+      entryStrategySpec,
+      entryRangeHalfWidth: rt.config.entryRangeHalfWidthBins,
+      reconcileRequestedPools: rt.reconcileRequestedPools,
+      memory: rt.memory,
+      unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
+      ...watchdogEmptyReapHook(rt),
+      ...rt.runnerDispatchDeps(decision.poolAddress),
+      ...rt.harvestDispatchDeps(),
+      ...rt.liveCostDispatchDeps(),
+      ...rt.rugDispatchDeps(),
+      ...(rt.autonomousExecution ? { autonomous: rt.autonomousExecution } : undefined),
+    },
+    decision,
+    pool,
+    signalTimestamp,
+    undefined,
+  ).pipe(
+    Effect.map((result) => ({
+      executed: result.executed && result.error === undefined,
+      error: result.error,
+    })),
+  );
+}
+
+function dispatchWatchdogPaperExit(
+  rt: LiveProgramRuntime,
+  pool: PoolState,
+  decision: AgentDecision,
+  signalTimestamp: number,
+): Effect.Effect<WatchdogExecResult, never> {
+  const entryStrategySpec = watchdogEntryStrategySpec(rt);
+  return executePaper(
+    {
+      ...rt.paperCostDispatchDeps(),
+      db: rt.db,
+      trackedPositions: rt.trackedPositions,
+      strategy: rt.strategy,
+      entryStrategySpec,
+      entryRangeHalfWidth: rt.config.entryRangeHalfWidthBins,
+      ladderEnabled: false,
+      ladderTightMult: rt.config.ladderTightMult ?? 0.6,
+      ladderWideMult: rt.config.ladderWideMult ?? 1.6,
+      paperLadderMinLegUsd: rt.capitalMinTicketUsd(),
+      maxOpenPositions: rt.effectiveMaxOpenPositions(),
+      maxPositionsPerPool: rt.config.maxPositionsPerPool,
+      poolStateFresh: true,
+      ...rt.runnerDispatchDeps(decision.poolAddress),
+      ...rt.rugDispatchDeps(),
+    },
+    decision,
+    pool,
+    signalTimestamp,
+    undefined,
+  ).pipe(
+    Effect.map((result) => ({
+      executed: result.executed && result.error === undefined,
+      error: result.error,
+    })),
+  );
+}
+
+function dispatchWatchdogExit(
+  rt: LiveProgramRuntime,
+  entryPrep: EntryPrepApi,
+  pool: PoolState,
+  pos: PositionRecord,
+  decision: AgentDecision,
+): Effect.Effect<WatchdogExecResult, never> {
+  return Effect.gen(function* () {
+    const signalTimestamp = Date.now();
+    const paperExitShouldGoLive = shouldPaperExitGoLive({
+      paperTrading: rt.config.paperTrading,
+      action: decision.action,
+      positionPubKey: pos.positionPubKey,
+      paperModeExitLive: rt.config.paperModeExitLive === true,
+    });
+    if (
+      !paperExitShouldGoLive &&
+      !rt.config.paperTrading &&
+      rt.config.autonomousTokenMode === "shadow"
+    ) {
+      // Shadow mode never executes live decisions; record the protective EXIT
+      // as observed-only, mirroring the scan-cycle dispatch.
+      return { executed: false, error: undefined };
+    }
+    if (paperExitShouldGoLive || !rt.config.paperTrading) {
+      return yield* dispatchWatchdogLiveExit(rt, entryPrep, pool, decision, signalTimestamp);
+    }
+    return yield* dispatchWatchdogPaperExit(rt, pool, decision, signalTimestamp);
+  });
+}
+
+function sendWatchdogExitAlert(
+  rt: LiveProgramRuntime,
+  pool: PoolState,
+  pos: PositionRecord,
+  decision: AgentDecision,
+): Effect.Effect<void, never> {
+  return rt.alertSvc.sendAlert({
+    type: "exit_executed",
+    severity: "critical",
+    message: `[risk-watchdog] EXIT executed on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ${decision.reasoning}`,
+    poolAddress: decision.poolAddress,
+    positionId: pos.positionId,
+    data: {
+      reasoning: decision.reasoning,
+      paperTrading: rt.config.paperTrading,
+      watchdog: true,
+    },
+  });
+}
+
+function recordWatchdogAudit(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  decision: AgentDecision,
+  result: WatchdogExecResult,
+): Effect.Effect<void, never> {
+  return rt.audit
+    .recordDecision({
+      timestamp: Date.now(),
+      cycleId: `risk-watchdog-${randomUUID()}`,
+      poolAddress: decision.poolAddress,
+      action: "EXIT",
+      confidence: decision.confidence,
+      reasoning: decision.reasoning,
+      riskResult: { approved: true, reason: "risk-watchdog protective exit" },
+      executed: result.executed,
+      ...(result.error !== undefined ? { error: result.error } : undefined),
+      paperTrading: rt.config.paperTrading,
+      positionId: pos.positionId,
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+function executeWatchdogExit(
+  rt: LiveProgramRuntime,
+  entryPrep: EntryPrepApi,
+  pool: PoolState,
+  pos: PositionRecord,
+  decision: AgentDecision,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const result = yield* dispatchWatchdogExit(rt, entryPrep, pool, pos, decision);
+    if (result.executed) {
+      yield* armWatchdogExitCooldown(rt, decision, pos);
+      yield* sendWatchdogExitAlert(rt, pool, pos, decision);
+      rt.trackedPositions.delete(pos.positionId);
+      rt.tremorTracker.clear(pos.positionId);
+      logger.info("[risk-watchdog] protective EXIT executed", {
+        pool: decision.poolAddress,
+        position: pos.positionId,
+        reasoning: decision.reasoning,
+      });
+    } else if (result.error !== undefined) {
+      logger.warn("[risk-watchdog] protective EXIT failed — position retained for retry", {
+        pool: decision.poolAddress,
+        position: pos.positionId,
+        reasoning: decision.reasoning,
+        error: result.error,
+      });
+    }
+    yield* recordWatchdogAudit(rt, pos, decision, result);
+  });
+}
+
+function readWatchdogPoolState(
+  rt: LiveProgramRuntime,
+  poolAddress: string,
+): Effect.Effect<PoolState | null, never> {
+  return rt.adapter.getPoolState(poolAddress, { skipStats: true }).pipe(
+    Effect.catch((error) => {
+      logger.warn("[risk-watchdog] pool state read failed — skipping pool (fail-open)", {
+        pool: poolAddress,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return Effect.succeed(null);
+    }),
+  );
+}
+
+function evaluateTremorVerdict(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+): TremorExitVerdict | null {
+  const lossFraction = positionLossFraction({
+    depositedUsd: pos.depositedUsd,
+    currentValueUsd: pos.currentValueUsd,
+    cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+    cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+  });
+  if (lossFraction === null) return null;
+  return rt.tremorTracker.evaluate(pos.positionId, -lossFraction, Date.now(), {
+    minDrops: rt.config.tremorExitMinDrops ?? DEFAULT_TREMOR_EXIT_MIN_DROPS,
+    dropPct: rt.config.tremorExitDropPct ?? DEFAULT_TREMOR_EXIT_DROP_PCT,
+    bouncePct: rt.config.tremorExitBouncePct ?? DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+  });
+}
+
+function pollHeldPosition(
+  rt: LiveProgramRuntime,
+  entryPrep: EntryPrepApi,
+  pool: PoolState,
+  pos: PositionRecord,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    yield* refreshWatchdogMark(rt, pos, pool).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.warn("[risk-watchdog] position mark refresh failed (fail-open)", {
+            pool: pool.address,
+            position: pos.positionId,
+            error: String(cause),
+          });
+        }),
+      ),
+    );
+    const tremorVerdict = evaluateTremorVerdict(rt, pos);
+    const decision = yield* evaluateProtectiveExit(rt, pos, pool, tremorVerdict);
+    if (decision === null) return;
+    yield* executeWatchdogExit(rt, entryPrep, pool, pos, decision).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.warn("[risk-watchdog] protective EXIT handling failed (fail-open)", {
+            pool: pool.address,
+            position: pos.positionId,
+            error: String(cause),
+          });
+        }),
+      ),
+    );
+  });
+}
+
+function pollHeldPool(
+  rt: LiveProgramRuntime,
+  entryPrep: EntryPrepApi,
+  poolAddress: string,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const pool = yield* readWatchdogPoolState(rt, poolAddress);
+    if (pool === null) return;
+    for (const pos of positions) {
+      if (rt.shuttingDown) return;
+      if (!rt.trackedPositions.has(pos.positionId)) continue;
+      yield* pollHeldPosition(rt, entryPrep, pool, pos);
+    }
+  });
+}
+
+function runHeldPositionRiskPoll(
+  rt: LiveProgramRuntime,
+): Effect.Effect<void, never, EntryPrepService> {
+  return Effect.gen(function* () {
+    if (rt.shuttingDown) return;
+    const entryPrep = yield* EntryPrepService;
+    const positionsByPool = new Map<string, PositionRecord[]>();
+    const activeIds = new Set<string>();
+    for (const pos of rt.trackedPositions.values()) {
+      if (pos.closedAt !== null || pos.paperExitedAt !== null) continue;
+      activeIds.add(pos.positionId);
+      const list = positionsByPool.get(pos.poolAddress);
+      if (list === undefined) positionsByPool.set(pos.poolAddress, [pos]);
+      else list.push(pos);
+    }
+    rt.tremorTracker.prune(activeIds);
+    if (positionsByPool.size === 0) return;
+    const heldPools = [...positionsByPool.keys()];
+    const prefetchActiveSlices = rt.adapter.prefetchActiveSlices;
+    if (prefetchActiveSlices !== undefined) {
+      yield* prefetchActiveSlices(heldPools).pipe(Effect.catchCause(() => Effect.void));
+    }
+    for (const [poolAddress, positions] of positionsByPool) {
+      if (rt.shuttingDown) return;
+      yield* pollHeldPool(rt, entryPrep, poolAddress, positions).pipe(
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            logger.warn("[risk-watchdog] pool poll failed (fail-open)", {
+              pool: poolAddress,
+              error: String(cause),
+            });
+          }),
+        ),
+      );
+    }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        logger.warn("[risk-watchdog] poll failed (fail-open)", { error: String(cause) });
+      }),
+    ),
+  );
+}
+
+/** Install the fast held-position risk watchdog poll closure on the runtime. */
+export function installPositionRiskWatchdog(rt: LiveProgramRuntime): void {
+  rt.runHeldPositionRiskPoll = () => runHeldPositionRiskPoll(rt);
+}

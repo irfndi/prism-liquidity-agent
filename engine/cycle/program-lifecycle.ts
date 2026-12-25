@@ -59,6 +59,61 @@ function poolLookupErrorIsPermanent(error: Error): boolean {
   );
 }
 
+/** Inter-cycle risk-poll slice (0 = poll disabled or not shorter than scan cadence). */
+function riskWatchdogSliceMs(rt: LiveProgramRuntime): number {
+  const riskPollMs = rt.config.positionRiskPollMs ?? 0;
+  return riskPollMs > 0 && riskPollMs < rt.config.scanIntervalMs ? riskPollMs : 0;
+}
+
+/** One fast held-position risk watchdog sub-tick, guarded by `cycleInFlight`. */
+function runRiskWatchdogSubTick(
+  rt: LiveProgramRuntime,
+  nextStartAtMs: number,
+): Effect.Effect<void, never, EntryPrepService> {
+  return Effect.gen(function* () {
+    if (rt.shuttingDown) return;
+    if (nextStartAtMs - Date.now() <= 1_000) return;
+    if (rt.cycleInFlight || rt.trackedPositions.size === 0) return;
+    rt.cycleInFlight = true;
+    yield* rt.runHeldPositionRiskPoll().pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          logger.warn("Risk watchdog tick failed (fail-open)", { error: String(cause) });
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          rt.cycleInFlight = false;
+        }),
+      ),
+    );
+  });
+}
+
+/**
+ * Wait until `nextStartAtMs`, slicing the wait in `POSITION_RISK_POLL_MS`
+ * chunks when active and shorter than the scan interval so held positions get
+ * protective risk checks between full scan cycles.
+ */
+function waitForNextCycle(
+  rt: LiveProgramRuntime,
+  nextStartAtMs: number,
+): Effect.Effect<void, never, EntryPrepService> {
+  return Effect.gen(function* () {
+    while (!rt.shuttingDown) {
+      const waitMs = nextStartAtMs - Date.now();
+      if (waitMs <= 0) return;
+      const sliceMs = riskWatchdogSliceMs(rt);
+      if (sliceMs === 0 || waitMs <= sliceMs) {
+        yield* Effect.sleep(waitMs);
+        return;
+      }
+      yield* Effect.sleep(sliceMs);
+      yield* runRiskWatchdogSubTick(rt, nextStartAtMs);
+    }
+  });
+}
+
 export function runLiveProgramLifecycle(
   rt: LiveProgramRuntime,
 ): Effect.Effect<void, Error, EntryPrepService> {
@@ -302,8 +357,7 @@ export function runLiveProgramLifecycle(
         // cycle above already ran); later cycles pace start-to-start.
         let nextStartAtMs = Date.now() + rt.config.scanIntervalMs;
         while (!rt.shuttingDown) {
-          const waitMs = nextStartAtMs - Date.now();
-          if (waitMs > 0) yield* Effect.sleep(waitMs);
+          yield* waitForNextCycle(rt, nextStartAtMs);
           if (rt.shuttingDown) break;
           const startedAtMs = Date.now();
           rt.cycleInFlight = true;
