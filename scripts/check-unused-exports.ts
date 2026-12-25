@@ -100,6 +100,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "engine/downtrend-entry-guard.ts",
     "pure integer-exact guard kernel + threshold constants (Lean/Blood parity surface)",
   ],
+  [
+    "engine/tremor-exit.ts",
+    "pure integer-bps tremor step kernel + window/threshold constants (Lean/Blood parity surface)",
+  ],
   ["cli/index.ts", "CLI entry point (command registry)"],
 ]);
 

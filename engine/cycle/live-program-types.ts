@@ -28,6 +28,7 @@ import type { DexscreenerPoolStats } from "../dexscreener-service.js";
 import type { DiscoveredStatsCache } from "../discovered-stats-cache.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";
 import type { FallingKnifeHysteresisTracker } from "../falling-knife.js";
+import type { TremorTracker } from "../tremor-exit.js";
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";
@@ -241,6 +242,8 @@ export interface LiveProgramRuntime {
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
   /** In-process falling-knife trip memory for `[falling-knife-gate]` hysteresis. */
   fallingKnifeHysteresis: FallingKnifeHysteresisTracker;
+  /** In-process repeated-tremor memory for `[tremor-exit]` bounce/rebreak exits. */
+  tremorTracker: TremorTracker;
   /**
    * Per-token quote-failure backoff: a SWAP_QUOTE_FAILED for one pool leg
    * suppresses sibling pools sharing that non-major mint for the same
@@ -1153,4 +1156,11 @@ export interface LiveProgramRuntime {
     scanSetPools: ReadonlySet<string>,
   ) => Effect.Effect<void, never, never>;
   runScheduledCycle: Effect.Effect<void, never, EntryPrepService>;
+  /**
+   * Fast held-position risk watchdog poll: re-marks ONLY held positions and
+   * evaluates wall-clock/price protective EXIT gates (loss-cap, tremor,
+   * IL-dominance, TP-target) without the full scan cycle. Installed by
+   * `installPositionRiskWatchdog`.
+   */
+  runHeldPositionRiskPoll: () => Effect.Effect<void, never, EntryPrepService>;
 }

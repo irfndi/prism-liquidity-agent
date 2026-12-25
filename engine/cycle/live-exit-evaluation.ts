@@ -59,8 +59,17 @@ import {
   type PaperPositionEvent,
 } from "../paper-ledger.js";
 import { computeHodlValueUsd, hasMeasuredEntryOverhead } from "../pnl.js";
-import { isPositionLossCapBreached, positionLossCapReasoning } from "../position-loss-cap.js";
+import {
+  isPositionLossCapBreached,
+  positionLossCapReasoning,
+  positionLossFraction,
+} from "../position-loss-cap.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
+import {
+  DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+  DEFAULT_TREMOR_EXIT_DROP_PCT,
+  DEFAULT_TREMOR_EXIT_MIN_DROPS,
+} from "../tremor-exit.js";
 import { staleReadForcedExitReasoning } from "../stale-position-read.js";
 import {
   TA_EXHAUSTION_MIN_POINTS,
@@ -900,6 +909,23 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     if (!isPositionLossCapBreached(lossInput)) return null;
     return frame.conf1PositionExit(pos, positionLossCapReasoning(lossInput));
   }
+  /** Repeated-tremor bounce/re-break EXIT (runs right after loss-cap). */
+  function maybeTremorExit(pos: PositionRecord): AgentDecision | null {
+    const lossFraction = positionLossFraction({
+      depositedUsd: pos.depositedUsd,
+      currentValueUsd: pos.currentValueUsd,
+      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+    });
+    if (lossFraction === null) return null;
+    const verdict = rt.tremorTracker.evaluate(pos.positionId, -lossFraction, Date.now(), {
+      minDrops: rt.config.tremorExitMinDrops ?? DEFAULT_TREMOR_EXIT_MIN_DROPS,
+      dropPct: rt.config.tremorExitDropPct ?? DEFAULT_TREMOR_EXIT_DROP_PCT,
+      bouncePct: rt.config.tremorExitBouncePct ?? DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+    });
+    if (!verdict.exit || verdict.reasoning === null) return null;
+    return frame.conf1PositionExit(pos, verdict.reasoning);
+  }
   function maybeMaxPositionAgeExit(pos: PositionRecord): AgentDecision | null {
     const ageInput = {
       positionMode: pos.positionMode ?? null,
@@ -1113,6 +1139,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
         const lossCapExit = frame.maybePositionLossCapExit(pos);
         if (lossCapExit) return lossCapExit;
+        // [tremor-exit] right after [position-loss-cap]: repeated flash-dump
+        // tremors armed a bounce/re-break exit on the same mark basis.
+        const tremorExit = maybeTremorExit(pos);
+        if (tremorExit) return tremorExit;
         if (!isDustExit(rt.config.dustExitUsd, pos.currentValueUsd)) return null;
         // Dust cleanup: a position whose REAL mark fell below the dust
         // threshold is dead capital — reclaim the slot for a real position.
@@ -1585,6 +1615,9 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // Phase 1: per-position EXIT evaluation.
   function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
+      // Drop tremor memory for positions that closed since the last evaluation
+      // (closes happen in the decision tail / watchdog, outside this helper).
+      rt.tremorTracker.prune(new Set(rt.trackedPositions.keys()));
       // [rwa-market-closed] opt-in RWA guard: while the US equity session is
       // closed, every open position in an RWA pool exits at confidence 1.
       // Time/pool-mint based only (mark-independent), so a cached pool state

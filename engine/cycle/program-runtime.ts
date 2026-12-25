@@ -64,6 +64,7 @@ import { installClaimFeesHelpers } from "./live-claim-fees.js";
 import { installPoolScreeningHelpers } from "./live-pool-screening.js";
 import { installPoolSupportHelpers } from "./live-pool-support.js";
 import { installEvaluatePool } from "./live-evaluate-pool.js";
+import { installPositionRiskWatchdog } from "./position-risk-watchdog.js";
 import { runLiveProgramLifecycle } from "./program-lifecycle.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
@@ -260,6 +261,7 @@ export const program = Effect.gen(function* () {
   installPoolScreeningHelpers(rt);
   installPoolSupportHelpers(rt);
   installEvaluatePool(rt);
+  installPositionRiskWatchdog(rt);
 
   const shouldContinue = yield* startupLiveRuntime(rt);
   if (!shouldContinue) return;

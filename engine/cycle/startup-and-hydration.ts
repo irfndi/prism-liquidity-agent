@@ -54,6 +54,7 @@ import {
 import { usdToSol } from "../sol-equity.js";
 import { StalePositionReadTracker } from "../stale-position-read.js";
 import { FallingKnifeHysteresisTracker } from "../falling-knife.js";
+import { TremorTracker } from "../tremor-exit.js";
 import { initialAgentPolicyFromConfig } from "../state-service.js";
 import { EVOLVED_LANE_THRESHOLD_PREFIX, THRESHOLD_EVOLUTION_COUNT_KEY } from "../db/signals.js";
 import {
@@ -826,6 +827,9 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.entryFailureBackoff = new Map<string, EntryFailureBackoff>();
     rt.entryMintBackoff = new Map<string, EntryFailureBackoff>();
     rt.fallingKnifeHysteresis = new FallingKnifeHysteresisTracker();
+    // Repeated-tremor bounce-exit memory (in-process only, bounded): shared by
+    // the full scan cycle and the fast held-position risk watchdog.
+    rt.tremorTracker = new TremorTracker();
     // Stale-read guard (2026-12-14): last successful live position-value read
     // per position, in-memory only. `refreshPositionValue` records every live
     // chain read; evaluatePool derives the per-cycle stale set from it.

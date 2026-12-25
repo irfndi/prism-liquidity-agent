@@ -297,6 +297,29 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const agentInstanceId = yield* requireAgentInstanceId(agentInstanceIdRaw);
     const scanIntervalMs = yield* validatedNumber("SCAN_INTERVAL_MS", 10_000, 600_000, 3_600_000);
     const scanCycleBudgetMs = yield* validatedNumber("SCAN_CYCLE_BUDGET_MS", 0, 0, 3_600_000);
+    // Fast held-position risk watchdog poll cadence (ms): 0 disables. Active
+    // values below the 10s floor clamp up to 10s (valid 0 or 10_000..300_000).
+    const positionRiskPollMsRaw = yield* validatedNumber(
+      "POSITION_RISK_POLL_MS",
+      0,
+      30_000,
+      300_000,
+    );
+    const positionRiskPollMs =
+      positionRiskPollMsRaw === 0 ? 0 : Math.max(10_000, positionRiskPollMsRaw);
+    if (positionRiskPollMs !== positionRiskPollMsRaw) {
+      recordConfigWarning(
+        "POSITION_RISK_POLL_MS",
+        String(positionRiskPollMsRaw),
+        String(positionRiskPollMs),
+      );
+    }
+    // Repeated-tremor bounce-exit knobs (numeric; TREMOR_EXIT_MIN_DROPS=0 disables).
+    const tremorExitMinDrops = Math.floor(
+      yield* validatedNumber("TREMOR_EXIT_MIN_DROPS", 0, 2, 10),
+    );
+    const tremorExitDropPct = yield* validatedNumber("TREMOR_EXIT_DROP_PCT", 0.01, 0.05, 0.25);
+    const tremorExitBouncePct = yield* validatedNumber("TREMOR_EXIT_BOUNCE_PCT", 0, 0.025, 0.15);
     const minPoolTvlUsd = yield* validatedNumber("MIN_POOL_TVL_USD", 0, 50_000);
     const minFeeIlRatio = yield* validatedNumber("MIN_FEE_IL_RATIO", 0, 1.2, 10);
     // Fee-vs-realised-volatility ENTER screen: ships DISABLED because no
@@ -463,6 +486,10 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         agentInstanceId,
         scanIntervalMs,
         scanCycleBudgetMs,
+        positionRiskPollMs,
+        tremorExitMinDrops,
+        tremorExitDropPct,
+        tremorExitBouncePct,
         minPoolTvlUsd,
         minFeeIlRatio,
         feeVolatilityGateEnabled,

@@ -1316,3 +1316,48 @@ describe("ConfigService paper-only venue lane guard", () => {
     expect(defaults.dlmmProPaperEnabled).toBe(false);
   });
 });
+
+describe("ConfigService POSITION_RISK_POLL_MS and TREMOR_EXIT_* knobs", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to a 30s risk poll and the 2-drop / 5% / 2.5% tremor gate", async () => {
+    vi.stubEnv("POSITION_RISK_POLL_MS", undefined);
+    vi.stubEnv("TREMOR_EXIT_MIN_DROPS", undefined);
+    vi.stubEnv("TREMOR_EXIT_DROP_PCT", undefined);
+    vi.stubEnv("TREMOR_EXIT_BOUNCE_PCT", undefined);
+    const cfg = await loadConfig();
+    expect(cfg.positionRiskPollMs).toBe(30_000);
+    expect(cfg.tremorExitMinDrops).toBe(2);
+    expect(cfg.tremorExitDropPct).toBe(0.05);
+    expect(cfg.tremorExitBouncePct).toBe(0.025);
+  });
+
+  it("accepts 0 (disabled) and clamps out-of-range values", async () => {
+    vi.stubEnv("POSITION_RISK_POLL_MS", "0");
+    vi.stubEnv("TREMOR_EXIT_MIN_DROPS", "0");
+    const disabled = await loadConfig();
+    expect(disabled.positionRiskPollMs).toBe(0);
+    expect(disabled.tremorExitMinDrops).toBe(0);
+
+    vi.stubEnv("POSITION_RISK_POLL_MS", "5000");
+    vi.stubEnv("TREMOR_EXIT_MIN_DROPS", "99");
+    vi.stubEnv("TREMOR_EXIT_DROP_PCT", "0.5");
+    vi.stubEnv("TREMOR_EXIT_BOUNCE_PCT", "0.5");
+    const clamped = await loadConfig();
+    expect(clamped.positionRiskPollMs).toBe(10_000);
+    expect(clamped.tremorExitMinDrops).toBe(10);
+    expect(clamped.tremorExitDropPct).toBe(0.25);
+    expect(clamped.tremorExitBouncePct).toBe(0.15);
+
+    vi.stubEnv("POSITION_RISK_POLL_MS", "999999");
+    vi.stubEnv("TREMOR_EXIT_MIN_DROPS", "2");
+    vi.stubEnv("TREMOR_EXIT_DROP_PCT", "0.001");
+    vi.stubEnv("TREMOR_EXIT_BOUNCE_PCT", "-0.5");
+    const other = await loadConfig();
+    expect(other.positionRiskPollMs).toBe(300_000);
+    expect(other.tremorExitDropPct).toBe(0.01);
+    expect(other.tremorExitBouncePct).toBe(0);
+  });
+});

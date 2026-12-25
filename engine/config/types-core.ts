@@ -115,6 +115,18 @@ export interface AppConfigCore {
   readonly maxConsecutiveExecutionFailures: number;
   readonly agentInstanceId: string;
   readonly scanIntervalMs: number;
+  /**
+   * Fast held-position risk watchdog poll cadence (ms). Default 30_000; 0
+   * disables. Active values clamp to 10_000..300_000 and only slice the
+   * inter-cycle wait when shorter than `scanIntervalMs`.
+   */
+  readonly positionRiskPollMs?: number;
+  /** Repeated-tremor bounce-exit minimum tremor crossings (0 disables; default 2). */
+  readonly tremorExitMinDrops?: number;
+  /** Tremor drop floor as a fraction (default 0.05 = −5.0%). */
+  readonly tremorExitDropPct?: number;
+  /** Armed bounce-exit recovery ceiling as a fraction (default 0.025 = −2.5%). */
+  readonly tremorExitBouncePct?: number;
   /** Per-cycle wall-clock budget (ms) for NEW-pool evaluations; held pools
    * always scan. 0/unset = disabled (unbounded candidate tail, pre-AX-X
    * behaviour). Optional so standalone fixtures that omit it keep compiling. */
