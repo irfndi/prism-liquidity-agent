@@ -6,7 +6,6 @@
  * second renderer consumes (docs/blood-migration.md, "Stage 4").
  */
 import { requireBloodFrame } from "../../cli/blood-binary.js";
-import { fixed } from "../../cli/fixed.js";
 import type { BacktestConfigReport, BacktestPoolReport, WalkForwardBacktest } from "./types.js";
 
 interface BacktestSummaryCi {
@@ -26,8 +25,6 @@ interface BacktestSummaryRow {
   readonly admits: number;
   readonly enterAttempts: number;
   readonly rejects: string;
-  readonly exitWinRates: string;
-  readonly avgHoldHours: string;
   readonly netPnlCi: BacktestSummaryCi;
   readonly profitFactorCi: BacktestSummaryCi;
 }
@@ -66,13 +63,10 @@ function ci(point: number | null, low: number | null, high: number | null): Back
   return { point, low, high };
 }
 
-function joinCounts(
-  record: Readonly<Record<string, number>> | undefined,
-  scale: (value: number) => string = (value) => `${value}`,
-): string {
+function joinCounts(record: Readonly<Record<string, number>> | undefined): string {
   if (record === undefined || Object.keys(record).length === 0) return "-";
   return Object.entries(record)
-    .map(([key, value]) => `${key}:${scale(value)}`)
+    .map(([key, value]) => `${key}:${value}`)
     .join(" ");
 }
 
@@ -89,8 +83,6 @@ function summarizeConfig(configReport: BacktestConfigReport): BacktestSummaryRow
     admits: r.admitted ?? 0,
     enterAttempts: r.enterAttempts ?? 0,
     rejects: joinCounts(r.rejectionsByReason),
-    exitWinRates: joinCounts(r.winrateByExitReason, (value) => `${fixed(value * 100, 0)}%`),
-    avgHoldHours: joinCounts(r.avgHoldHoursByExitReason, (value) => fixed(value, 1)),
     netPnlCi: ci(
       configReport.netPnlCi.point,
       configReport.netPnlCi.low,

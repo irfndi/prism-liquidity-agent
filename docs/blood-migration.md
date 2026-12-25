@@ -261,11 +261,11 @@ own merits, not a migration step.
 - `native/blood/prism_kernels.blood` gained a fifth subcommand, `tui <fixture.json> <out.txt>`:
   JSON families print one trailing newline, the frame already fills its viewport.
 - **One rounding rule, both lanes.** Money and percentages round half-up over the shortest
-  decimal text of the value (`fixed_abs` in Blood, `fixed` in `cli/fixed.ts`), not over the
-  binary value. JS `toFixed` prints 2.15 as `2.1` and 2.25 as `2.3`; no second language
-  reproduces that cheaply, so the TypeScript dashboard switched to the shared rule. That is a
-  deliberate display change: the `full` golden now reads `2.2%` where #826's harness recorded
-  `2.1%`, and the goldens were regenerated from the TypeScript harness.
+  decimal text of the value (`fixed_abs` in the Blood renderers), not over the binary value.
+  JS `toFixed` prints 2.15 as `2.1` and 2.25 as `2.3`; no second language reproduces that
+  cheaply, so the TypeScript dashboard switched to the shared rule before it was retired. That
+  is a deliberate display change: the `full` golden now reads `2.2%` where #826's harness
+  recorded `2.1%`, and the goldens were regenerated from the TypeScript harness.
 - `scripts/blood/parity.ts` diffs both frames (`full`, `empty`) line by line against
   `native/blood/golden/tui/frame-*-100x30.txt`; the CI job also regenerates the goldens from
   the TypeScript harness and fails on a diff, so the goldens cannot drift from the live
@@ -320,9 +320,10 @@ report `prism scan-diag` prints.
   tags).
 - **Two reproducibility fixes on the way.** TVL lost its `toLocaleString()` grouping — the
   separators changed with the operator's locale, so the output was not a function of the
-  payload. And the shared half-up rounding rule moved out of the TUI module into
-  `cli/fixed.ts`, now that a third consumer needs it; the Blood side implements the same
-  rule.
+  payload. And the shared half-up rounding rule moved into a small TypeScript helper, now
+  that a third consumer needed it; the Blood renderers implement the same rule. That helper
+  (cli/fixed.ts) and the dead backtest-summary preformatting it formatted were later deleted
+  with zero rendered output change.
 - Goldens: `native/blood/golden/scan-diag/frame-<fixture>.txt` (fixtures `full` and
   `empty`), gated by the `scan-diag` family in `scripts/blood/parity.ts`. They were
   originally generated from the TypeScript formatter, which has since been removed; the

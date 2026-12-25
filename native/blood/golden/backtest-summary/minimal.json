@@ -16,8 +16,6 @@
       "admits": 0,
       "enterAttempts": 0,
       "rejects": "-",
-      "exitWinRates": "-",
-      "avgHoldHours": "-",
       "netPnlCi": { "point": null, "low": null, "high": null },
       "profitFactorCi": { "point": null, "low": null, "high": null }
     }
