@@ -65,6 +65,11 @@ import {
   type ReportDeployEpochsBlock,
 } from "./deploy-epochs.js";
 import {
+  summarizeFeeDisposition,
+  type FeeDispositionEvent,
+  type FeeDispositionSummary,
+} from "./fee-disposition.js";
+import {
   rangeWidthPctFromBins,
   summarizeRangeCohorts,
   summarizeTicketSizeCohorts,
@@ -420,6 +425,8 @@ export interface ReportAnalytics {
   readonly deployEpochs: ReportDeployEpochsBlock;
   /** Additive economic view incl. synthetic settlement spread (unchanged closed-trade cohorts). */
   readonly economicAccounting: ReportEconomicAccounting;
+  /** Where claimed fees went: idle wallet tokens vs compounded vs converted to SOL/quote. */
+  readonly feeDisposition: FeeDispositionSummary;
 }
 
 export interface ReportAnalyticsInput {
@@ -1250,7 +1257,13 @@ function readExitLedgerMetadata(
   db: DbApi,
   closed: ReadonlyArray<PositionRecord>,
 ): Effect.Effect<
-  ReadonlyMap<string, LedgerMetadataView & { readonly classification: LedgerClassification }>,
+  {
+    readonly byPosition: ReadonlyMap<
+      string,
+      LedgerMetadataView & { readonly classification: LedgerClassification }
+    >;
+    readonly eventsByPosition: ReadonlyMap<string, ReadonlyArray<FeeDispositionEvent>>;
+  },
   never
 > {
   return Effect.gen(function* () {
@@ -1258,6 +1271,7 @@ function readExitLedgerMetadata(
       string,
       LedgerMetadataView & { readonly classification: LedgerClassification }
     >();
+    const eventsByPosition = new Map<string, ReadonlyArray<FeeDispositionEvent>>();
     for (const position of closed) {
       const events = yield* db
         .getPositionEventsByPosition(position.positionId)
@@ -1274,8 +1288,17 @@ function readExitLedgerMetadata(
           repaired: view.repaired,
         }),
       });
+      eventsByPosition.set(
+        position.positionId,
+        events.map((event) => ({
+          event: event.event,
+          valueUsd: event.valueUsd,
+          feesUsd: event.feesUsd,
+          metadata: event.metadata,
+        })),
+      );
     }
-    return byPosition;
+    return { byPosition, eventsByPosition };
   });
 }
 
@@ -1608,7 +1631,8 @@ export function buildReportAnalytics(
         ? requestedNow
         : Date.now();
     const allClosed = yield* readClosedPositions(input.db);
-    const ledgerMetadataByPosition = yield* readExitLedgerMetadata(input.db, allClosed);
+    const ledgerRead = yield* readExitLedgerMetadata(input.db, allClosed);
+    const ledgerMetadataByPosition = ledgerRead.byPosition;
     const classificationOf = (position: PositionRecord): LedgerClassification =>
       ledgerMetadataByPosition.get(position.positionId)?.classification ??
       classifyLedgerRow({
@@ -1646,6 +1670,9 @@ export function buildReportAnalytics(
       quarantinedTrades: quarantineSummary.count,
       quarantinedByReason: quarantineSummary.byReason,
     });
+    const feeDisposition = summarizeFeeDisposition(
+      closed.flatMap((position) => ledgerRead.eventsByPosition.get(position.positionId) ?? []),
+    );
     const closedCohortRows = closed.map((position) => {
       const metadata = ledgerMetadataByPosition.get(position.positionId);
       const binStep = binStepsByPool.get(position.poolAddress);
@@ -1700,6 +1727,7 @@ export function buildReportAnalytics(
       rangeCohorts,
       ticketSizeCohorts,
       economicAccounting: buildEconomicAccounting(performance, syntheticSummary),
+      feeDisposition,
       // Open positions are threaded in so the LP diagnostic's excludedOpen
       // count is real (they never score — closed-only by design). Pass the
       // unfiltered ledger so coverage still counts rent-unaccounted/unknown-

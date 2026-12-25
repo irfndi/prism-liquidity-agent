@@ -733,6 +733,24 @@ const reportFields = {
     }),
   ),
   economicAccounting: optional(obj(reportEconomicAccountingFields)),
+  // Additive in schema v1: fee-disposition summary from position_events.
+  feeDisposition: optional(
+    obj({
+      claimedFeesUsd: num({ minimum: 0 }),
+      exitSweptFeesUsd: num({ minimum: 0 }),
+      compoundedFeesUsd: num({ minimum: 0 }),
+      convertedToSolUsd: num({ minimum: 0 }),
+      convertedToQuoteUsd: num({ minimum: 0 }),
+      convertedFeesBookedUsd: num({ minimum: 0 }),
+      conversionShortfallUsd: num({ minimum: 0 }),
+      idleFeeTokensUsd: num({ minimum: 0 }),
+      conversionFailureEvents: num({ minimum: 0, integer: true }),
+      conversionUnresolvedEvents: num({ minimum: 0, integer: true }),
+      feeRetentionPct: nullable(num({ minimum: 0, maximum: 100 })),
+      feeEfficiencyPct: nullable(num({ minimum: 0, maximum: 100 })),
+      note: str(),
+    }),
+  ),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 function readModelFields(portfolioFields: Readonly<Record<string, EnvelopeFieldContract>>) {

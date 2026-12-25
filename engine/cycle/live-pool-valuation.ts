@@ -499,6 +499,8 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
               price: pool.currentPrice,
               metadata: {
                 kind: "paper_compound",
+                disposition: "compounded",
+                destination: "compound",
                 compoundedFeesUsd: targetUsd,
                 deferredFeesUsd: remainingPendingUsd,
                 headroomUsd,
