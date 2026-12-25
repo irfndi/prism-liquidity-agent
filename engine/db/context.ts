@@ -72,6 +72,13 @@ export function runOne(db: Database, sql: string, ...params: unknown[]): number 
   return Number(result.changes);
 }
 
+export function runInsert(db: Database, sql: string, ...params: unknown[]): number {
+  // SAFETY: callers pass bun:sqlite bindings; the previous db.run call
+  // accepted the same unknown[] spread.
+  const result = cachedStatement<unknown>(db, sql).run(...(params as SQLQueryBindings[]));
+  return Number(result.lastInsertRowid);
+}
+
 export function requireOneChange(changes: number, entity: string): void {
   if (changes !== 1) throw new Error(`${entity} affected ${changes} rows; expected exactly one`);
 }

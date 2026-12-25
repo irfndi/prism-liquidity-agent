@@ -236,16 +236,23 @@ describe("chunked SQLite retention pruning", () => {
         `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
          VALUES (vec_f32(?), ?, 'pattern', ?, ?, ?)`,
       );
-      const vector = new Float32Array(384).fill(0.01);
-      insert.run(vector, "expired", "expired row", nowMs - 2 * 86_400_000, nowMs - 1000);
-      insert.run(
-        vector,
-        "legacy",
-        "legacy over-age row",
-        nowMs - 60 * 86_400_000,
-        nowMs + 30 * 86_400_000,
+      const insertKey = seed.prepare(
+        `INSERT INTO vec_memory_keys (rowid, category, pool_address, content, expiresAt, createdAt)
+         VALUES (?, 'pattern', NULL, ?, ?, ?)`,
       );
-      insert.run(vector, "recent", "recent row", nowMs - 1000, nowMs + 86_400_000);
+      const vector = new Float32Array(384).fill(0.01);
+      const insertRow = (
+        id: string,
+        content: string,
+        createdAt: number,
+        expiresAt: number,
+      ): void => {
+        const result = insert.run(vector, id, content, createdAt, expiresAt);
+        insertKey.run(Number(result.lastInsertRowid), content, expiresAt, createdAt);
+      };
+      insertRow("expired", "expired row", nowMs - 2 * 86_400_000, nowMs - 1000);
+      insertRow("legacy", "legacy over-age row", nowMs - 60 * 86_400_000, nowMs + 30 * 86_400_000);
+      insertRow("recent", "recent row", nowMs - 1000, nowMs + 86_400_000);
     } finally {
       seed.close();
     }
@@ -292,16 +299,23 @@ describe("chunked SQLite retention pruning", () => {
         `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
          VALUES (vec_f32(?), ?, 'pattern', ?, ?, ?)`,
       );
+      const insertKey = seed.prepare(
+        `INSERT INTO vec_memory_keys (rowid, category, pool_address, content, expiresAt, createdAt)
+         VALUES (?, 'pattern', NULL, ?, ?, ?)`,
+      );
       const vector = new Float32Array(384).fill(0.01);
       seed.transaction(() => {
         for (let index = 0; index < seededRows; index += 1) {
-          insert.run(
+          const createdAt = nowMs - (seededRows - index) * 1000;
+          const expiresAt = nowMs + 86_400_000;
+          const result = insert.run(
             vector,
             `cap-${index}`,
             `cap row ${index}`,
-            nowMs - (seededRows - index) * 1000,
-            nowMs + 86_400_000,
+            createdAt,
+            expiresAt,
           );
+          insertKey.run(Number(result.lastInsertRowid), `cap row ${index}`, expiresAt, createdAt);
         }
       })();
     } finally {
@@ -504,6 +518,38 @@ describe("prism db compact", () => {
       check.close();
     }
     expect(compactLegacyAuditMetricsJson('{"binArray":{"bins":[]}}')).toBeNull();
+  });
+
+  it("compacts a pre-v57 database whose vec_memory_keys shadow table does not exist", () => {
+    const dir = scratchDir("compact-prev57");
+    const dbPath = path.join(dir, "prism.db");
+    const lockfilePath = path.join(dir, "dev.lock");
+    const nowMs = Date.now();
+    const seed = createDatabase(dbPath);
+    try {
+      if (!hasVecMemoryTable(seed)) return;
+      seed
+        .prepare(
+          `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
+           VALUES (vec_f32(?), 'pre-v57', 'warning', 'expired pre-v57 row', ?, ?)`,
+        )
+        .run(new Float32Array(384).fill(0.01), nowMs - 60_000, nowMs - 1000);
+      seed.exec("DROP TABLE vec_memory_keys");
+      seed.run("DELETE FROM _migrations WHERE version = 57");
+    } finally {
+      seed.close();
+    }
+    const report = compactDatabase({ dbPath, lockfilePath, nowMs });
+    expect(report.prunedVecMemoryRows).toBe(1);
+    const check = new Database(dbPath, { readonly: true });
+    attachVecExtension(check);
+    try {
+      // SAFETY: COUNT(*) returns one integer `n` column.
+      const count = check.query("SELECT COUNT(*) AS n FROM vec_memory").get() as { n: number };
+      expect(count.n).toBe(0);
+    } finally {
+      check.close();
+    }
   });
 
   it("refuses to run while dev.lock names a live daemon", () => {
