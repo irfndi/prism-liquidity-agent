@@ -13,7 +13,6 @@
     "engine/ata-rent-reclaim.ts::ATA_RECLAIM_MAX_BATCH",
     "engine/ata-rent-reclaim.ts::ATA_RECLAIM_MAX_TX_BYTES",
     "engine/ata-rent-reclaim.ts::estimateLegacyWireSize",
-    "engine/backup.ts::sha256File",
     "engine/bidask-flip.ts::planBidaskFlipRange",
     "engine/bigint-json.ts::bigintReviver",
     "engine/bin-crowding.ts::BIN_CROWDING_SHARE_THRESHOLD",
