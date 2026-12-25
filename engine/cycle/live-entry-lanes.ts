@@ -43,14 +43,23 @@ import { rangeWidthGateCheck } from "../range-stats.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
 import { isKnownFallingKnife } from "../scan-set.js";
 import { SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
-import { entryConfidenceForMetrics, laneCapAllows } from "../strategy-service.js";
+import {
+  normalBelowSpotBidAskEnabled,
+  normalBelowSpotBidAskReasonSuffix,
+  resolveNormalBelowSpotBidAskPlan,
+} from "../normal-bidask-entry.js";
+import {
+  entryConfidenceForMetrics,
+  laneCapAllows,
+  MAX_SINGLE_POSITION_WIDTH_BINS,
+} from "../strategy-service.js";
 import {
   consultTokenRisks,
   type TokenRiskConfigLike,
   type TokenRiskSignal,
 } from "../token-risk-service.js";
 import { planTpRearm } from "../tp-rearm.js";
-import { AgentDecision, hasMeasuredFees } from "../types.js";
+import { AgentDecision, hasMeasuredFees, type NormalBelowSpotBidAskPlan } from "../types.js";
 import { logger, numberOrDefault } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
@@ -756,6 +765,47 @@ export function runEnterSlotPhase(
         // silent so the isolated research book never mixes strategies.
         if (frame.solBidResearch) return Effect.succeed(true);
         let tpRearmPlan: ReturnType<typeof planTpRearm> = null;
+        let belowSpotBidAskPlan: NormalBelowSpotBidAskPlan | null = null;
+
+        function resolveBelowSpotBidAskPlan(): NormalBelowSpotBidAskPlan | null {
+          return resolveNormalBelowSpotBidAskPlan({
+            activeBinId: frame.pool.activeBinId,
+            binStep: frame.pool.binStep,
+            halfWidthBins: frame.rangeHalfWidth,
+            dipOffsetPct: rt.config.taLimitDipPct ?? 0.03,
+            maxBins: Math.min(
+              MAX_SINGLE_POSITION_WIDTH_BINS,
+              Math.max(3, Math.floor(rt.config.maxRebalanceRangeBins)),
+            ),
+            isMajor: !frame.poolHasNonMajorLeg,
+            enabled: normalBelowSpotBidAskEnabled(),
+          });
+        }
+
+        function normalEntryExpectedHalfWidth(supportRangePlan: SupportRangePlan | null): number {
+          if (belowSpotBidAskPlan !== null) {
+            return Math.max(0, (belowSpotBidAskPlan.bandBins - 1) / 2);
+          }
+          return expectedProfitRangeHalfWidth(supportRangePlan, frame.rangeHalfWidth);
+        }
+
+        function normalEntryCandidateRange(
+          supportRangePlan: SupportRangePlan | null,
+          expectedProfitHalfWidthBins: number,
+        ) {
+          if (belowSpotBidAskPlan !== null) {
+            return {
+              lowerBinId: belowSpotBidAskPlan.lowerBinId,
+              upperBinId: belowSpotBidAskPlan.upperBinId,
+            };
+          }
+          const symmetricHalfWidth = Math.round(expectedProfitHalfWidthBins);
+          return {
+            lowerBinId: supportRangePlan?.lowerBinId ?? frame.pool.activeBinId - symmetricHalfWidth,
+            upperBinId: supportRangePlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
+          };
+        }
+
         // Final normal ENTER push (sized + vetted): builds the decision in
         // statements so TA shape/dip fields attach only when present.
         function pushNormalEnterDecision(args: {
@@ -769,9 +819,11 @@ export function runEnterSlotPhase(
           const baseReasoning = args.halved
             ? `Strong pool: Fee/IL ${frame.feeIlRatio.toFixed(2)}, auth ${frame.volumeAuth.toFixed(2)}, TVL ${frame.pool.tvlUsd.toFixed(0)} [systemOne-stress-halve stress=${args.stress.toFixed(2)}]`
             : `Strong pool: Fee/IL ${frame.feeIlRatio.toFixed(2)}, auth ${frame.volumeAuth.toFixed(2)}, TVL ${frame.pool.tvlUsd.toFixed(0)}`;
-          const reasoning =
-            baseReasoning +
-            normalEntryRangeReasonSuffix(supportRangePlan, frame.poolTaDip, tpRearmPlan);
+          const rangeSuffix =
+            belowSpotBidAskPlan !== null
+              ? normalBelowSpotBidAskReasonSuffix(belowSpotBidAskPlan)
+              : normalEntryRangeReasonSuffix(supportRangePlan, frame.poolTaDip, tpRearmPlan);
+          const reasoning = baseReasoning + rangeSuffix;
           const decision: AgentDecision = {
             action: "ENTER",
             poolAddress: frame.poolAddress,
@@ -803,7 +855,14 @@ export function runEnterSlotPhase(
               rt.config.volatilityExitStddev,
             );
           }
-          applyNormalEntryRangeFields(decision, supportRangePlan, frame.poolTaDip, tpRearmPlan);
+          if (belowSpotBidAskPlan !== null) {
+            decision.entryStrategySpec = belowSpotBidAskPlan.strategySpec;
+            decision.entrySingleSidedSide = belowSpotBidAskPlan.forceSingleSided;
+            decision.entryDipOffsetBins = -belowSpotBidAskPlan.dipOffsetBins;
+            decision.entryBelowSpotBidAsk = belowSpotBidAskPlan;
+          } else {
+            applyNormalEntryRangeFields(decision, supportRangePlan, frame.poolTaDip, tpRearmPlan);
+          }
           frame.rawDecisions.push(decision);
         }
 
@@ -912,22 +971,16 @@ export function runEnterSlotPhase(
               };
             }
             const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
-            const expectedProfitHalfWidthBins = expectedProfitRangeHalfWidth(
-              supportRangePlan,
-              frame.rangeHalfWidth,
-            );
+            const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth(supportRangePlan);
             const candidateTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
               frame.recentBins,
               expectedProfitHalfWidthBins,
             );
             const valuedBins = yield* resolveFrameValuedBins(rt, frame);
-            const symmetricHalfWidth = Math.round(expectedProfitHalfWidthBins);
-            const candidateRange = {
-              lowerBinId:
-                supportRangePlan?.lowerBinId ?? frame.pool.activeBinId - symmetricHalfWidth,
-              upperBinId:
-                supportRangePlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
-            };
+            const candidateRange = normalEntryCandidateRange(
+              supportRangePlan,
+              expectedProfitHalfWidthBins,
+            );
             const candidateShareEstimate = rangeActiveShare({
               positionSizeUsd: sizeUsd,
               poolTvlUsd: frame.pool.tvlUsd,
@@ -1324,6 +1377,7 @@ export function runEnterSlotPhase(
         // oxlint-disable-next-line complexity -- normal-lane ENTER gate chain + System One consumption persistence.
         return Effect.gen(function* () {
           tpRearmPlan = yield* loadTpRearmPlan();
+          belowSpotBidAskPlan = resolveBelowSpotBidAskPlan();
           if (yield* checkRunnerSlotClaim()) return true;
           if (yield* checkNormalLaneCap()) return true;
           const proposedSizeUsd = proposedNormalEntrySizeUsd();
@@ -1447,13 +1501,22 @@ export function runEnterSlotPhase(
             // Resolve the support-range geometry BEFORE expected-profit so
             // that gate prices the range that will actually be submitted
             // (wider/anchored bands dilute fee share and change churn math);
-            // null plan keeps the symmetric rangeHalfWidth fallback.
+            // null plan keeps the symmetric rangeHalfWidth fallback. The
+            // deliberate below-spot BidAsk plan takes precedence when enabled.
             const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
-            const expectedProfitHalfWidthBins = expectedProfitRangeHalfWidth(
-              supportRangePlan,
-              frame.rangeHalfWidth,
-            );
-            if (supportRangePlan !== null) {
+            const effectiveSupportRangePlan =
+              belowSpotBidAskPlan === null ? supportRangePlan : null;
+            const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth(supportRangePlan);
+            if (belowSpotBidAskPlan !== null) {
+              logger.info("[below-spot-bidask] normal-lane entry plan", {
+                pool: frame.poolAddress,
+                lowerBinId: belowSpotBidAskPlan.lowerBinId,
+                upperBinId: belowSpotBidAskPlan.upperBinId,
+                bandBins: belowSpotBidAskPlan.bandBins,
+                dipOffsetBins: belowSpotBidAskPlan.dipOffsetBins,
+                dipOffsetPct: belowSpotBidAskPlan.dipOffsetPct,
+              });
+            } else if (supportRangePlan !== null) {
               logger.info("[support-range] resolved asymmetric entry range", {
                 pool: frame.poolAddress,
                 lowerBinId: supportRangePlan.lowerBinId,
@@ -1627,7 +1690,7 @@ export function runEnterSlotPhase(
               halved: enterSize.halved,
               stress: enterSize.stress,
               tpLadder,
-              supportRangePlan,
+              supportRangePlan: effectiveSupportRangePlan,
             });
           }
           return true;

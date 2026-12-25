@@ -752,6 +752,24 @@ export interface RebalanceParams {
 /** Pool leg a forced single-sided deposit funds ("x" | "y"). */
 export type EntrySingleSidedSide = "x" | "y";
 
+/**
+ * Opt-in normal-lane below-spot one-sided BidAsk entry plan
+ * (`NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED=true`). Decouples band width from
+ * dip depth: the band sits wholly below the active bin with the entry-range
+ * guard's empty-bin margin, funded single-sided in the quote leg (Y), and
+ * deposited with the Meteora BidAsk distribution.
+ */
+export interface NormalBelowSpotBidAskPlan {
+  readonly strategySpec: "bidask";
+  readonly forceSingleSided: "y";
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  /** Positive bin depth of the target dip below the active bin. */
+  readonly dipOffsetBins: number;
+  readonly dipOffsetPct: number;
+  readonly bandBins: number;
+}
+
 export interface AgentDecision {
   action: ActionType;
   poolAddress: string;
@@ -783,6 +801,9 @@ export interface AgentDecision {
   /** Force the below-market range single-sided in the quote leg (tokenY);
    *  a two-sided support shift leaves this unset. */
   entrySingleSidedSide?: EntrySingleSidedSide | undefined;
+  /** Opt-in normal-lane below-spot one-sided BidAsk plan (explicit bounds,
+   *  forced quote leg Y, BidAsk distribution). */
+  entryBelowSpotBidAsk?: NormalBelowSpotBidAskPlan | undefined;
   /** Serialized TP-ladder JSON (see engine/tp-ladder.ts) for FA positions. */
   tpLadderJson?: string | undefined;
   /** Invalidation stop price for FA positions. */

@@ -238,6 +238,35 @@ function finalizePaperEnterPosition(
   });
 }
 
+interface PaperEntryPlan {
+  readonly strategySpec: EntryStrategySpec;
+  readonly singleSidedSide: PaperExecDeps["entrySingleSidedSide"];
+  readonly rangeBounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
+  readonly ladderAllowed: boolean;
+}
+
+function resolvePaperEntryPlan(
+  deps: PaperExecDeps,
+  decision: AgentDecision,
+  entryStrategySpec: EntryStrategySpec,
+): PaperEntryPlan {
+  const plan = decision.entryBelowSpotBidAsk;
+  if (plan === undefined) {
+    return {
+      strategySpec: entryStrategySpec,
+      singleSidedSide: deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
+      rangeBounds: deps.entryRangeBounds,
+      ladderAllowed: true,
+    };
+  }
+  return {
+    strategySpec: plan.strategySpec,
+    singleSidedSide: plan.forceSingleSided,
+    rangeBounds: { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId },
+    ladderAllowed: false,
+  };
+}
+
 /** Paper ENTER: laddered tight+wide pair or a single position (paper/live parity range). */
 function executePaperEnter(
   deps: PaperExecDeps,
@@ -253,16 +282,17 @@ function executePaperEnter(
     const liveExited = positionsForPool(deps.trackedPositions, decision.poolAddress).find(
       (p) => p.paperExitedAt !== null && p.positionPubKey !== null,
     );
+    const entryPlan = resolvePaperEntryPlan(deps, decision, entryStrategySpec);
     // Laddering: tight+wide split (paper-first, OFF by default). Reuses existing
     // MAX_POSITIONS_PER_POOL capacity; tight harvests fees, wide survives chop.
     // Fail-closed: single position when capacity, size, or live-identity would break the invariant.
-    const ladderPlan = paperLadderPlan(deps, decision, liveExited);
+    const ladderPlan = entryPlan.ladderAllowed ? paperLadderPlan(deps, decision, liveExited) : null;
     if (ladderPlan) {
       return yield* executePaperLadderEnter(
         deps,
         decision,
         pool,
-        entryStrategySpec,
+        entryPlan.strategySpec,
         signalTimestamp,
         signalSnapshotId,
         ladderPlan,
@@ -270,23 +300,23 @@ function executePaperEnter(
     }
     // Paper/live parity: the simulated range comes from the same
     // recommendBinRange live entries use, so paper validates real behavior.
-    // Support-range entries carry explicit asym bounds from the decision.
+    // Support-range entries carry explicit asym bounds from the decision; a
+    // below-spot BidAsk plan carries its explicit decoupled band bounds.
     const recommended = resolveEntryRangeForExecution(
       deps.strategy,
-      deps.entryRangeBounds,
+      entryPlan.rangeBounds,
       pool.activeBinId,
       pool.binStep,
       deps.entryRangeHalfWidth,
       deps.entryDipOffsetBins,
     );
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
-    const singleSidedSide = deps.entrySingleSidedSide ?? decision.entrySingleSidedSide;
     const bounds = paperEntryBoundsForRange({
       lowerBinId: recommended.lowerBinId,
       upperBinId: recommended.upperBinId,
       activeBinId: pool.activeBinId,
       fullSizeUsd: positionSizeUsd,
-      entrySingleSidedSide: singleSidedSide,
+      entrySingleSidedSide: entryPlan.singleSidedSide,
       poolAddress: decision.poolAddress,
     });
     if (!bounds.ok) {
@@ -311,14 +341,14 @@ function executePaperEnter(
       deps,
       decision,
       pool,
-      entryStrategySpec,
+      entryStrategySpec: entryPlan.strategySpec,
       signalTimestamp,
       signalSnapshotId,
       liveExited,
       recommended: fundedRecommended,
       positionSizeUsd,
       paperPositionId,
-      entrySingleSidedSide: singleSidedSide,
+      entrySingleSidedSide: entryPlan.singleSidedSide,
     });
   });
 }

@@ -1,3 +1,5 @@
+import type { DiscoveredPool } from "./contracts/adapter-types.js";
+import { computePoolScore, poolScoreInputFromDiscoveredPool } from "./pool-score.js";
 import type { PoolSnapshot } from "./types.js";
 
 /** Minimum snapshot-window span before a measured drift replaces the proxy.
@@ -102,6 +104,19 @@ export interface MeasuredFeeApr {
   readonly measured: boolean;
 }
 
+/** Address index over the discovered-pool rows the caller already holds
+ *  (market top-K + launch radar). Zero extra RPC: the pool score is computed
+ *  from these certified rows plus the explicit clock. */
+export function buildDiscoveredPoolsByAddress(
+  groups: ReadonlyArray<Iterable<{ readonly pool: DiscoveredPool }>>,
+): Map<string, DiscoveredPool> {
+  const byAddress = new Map<string, DiscoveredPool>();
+  for (const group of groups) {
+    for (const rank of group) byAddress.set(rank.pool.address, rank.pool);
+  }
+  return byAddress;
+}
+
 /** The APR that MAY order a candidate: the pool's last measured fee APR, or
  *  null when there is no observation, the observation is modeled/fabricated,
  *  or the value is not a finite number. Provenance lives HERE rather than in
@@ -112,43 +127,84 @@ function rankableMeasuredApr(observation: MeasuredFeeApr | undefined): number | 
   return Number.isFinite(observation.feeAprPct) ? observation.feeAprPct : null;
 }
 
-/** Order the positionless candidate tail by MEASURED fee APR, descending.
- * The tail is otherwise taken in discovery order, so the cycle's ENTER slots
- * go to whichever pools the universe listed first: measured 2026-12-23, a
- * 3-slot book filled from the first three admissible rows of a 30-pool tail
- * while higher-APR pools in the same tail were never reached (this is the
- * ordering half of the lane-starvation defect; the claimed-slot half lives in
- * `engine/cycle/runner-slot-claim.ts`).
- *
- * An unmeasured value NEVER outranks a measured one: pools with no rankable
- * print keep their relative discovery order at the END rather than being
- * dropped, so a cold starter still gets evaluated once the measured hot pools
- * have had their turn. Ties (equal APR, and every unmeasured pool) fall back
- * to discovery index, so the order is deterministic for a given input. */
-function orderCandidatesByMeasuredApr(
+/** Raw 24h fee APR of a discovered universe row (the market-gate formula). */
+function discoveredFeeAprPct(pool: DiscoveredPool): number | null {
+  if (!(Number.isFinite(pool.tvlUsd) && pool.tvlUsd > 0)) return null;
+  const apr = (pool.fees24hUsd * 365 * 100) / pool.tvlUsd;
+  return Number.isFinite(apr) ? apr : null;
+}
+
+function candidateFeeAprPct(
+  poolAddress: string,
+  feeAprByPool: ReadonlyMap<string, MeasuredFeeApr> | undefined,
+  discovered: DiscoveredPool | undefined,
+): number | null {
+  const measured = rankableMeasuredApr(feeAprByPool?.get(poolAddress));
+  if (measured !== null) return measured;
+  return discovered === undefined ? null : discoveredFeeAprPct(discovered);
+}
+
+interface RankedCandidate {
+  readonly pool: string;
+  readonly index: number;
+  readonly score: number | null;
+  readonly apr: number | null;
+}
+
+function compareNullableDesc(a: number | null, b: number | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return b - a;
+}
+
+function compareRankedCandidates(a: RankedCandidate, b: RankedCandidate): number {
+  const byScore = compareNullableDesc(a.score, b.score);
+  if (byScore !== 0) return byScore;
+  const byApr = compareNullableDesc(a.apr, b.apr);
+  if (byApr !== 0) return byApr;
+  // Pools with neither a composite score nor a rankable APR keep their relative
+  // discovery order (the pre-ranking behavior for cold/unknown rows).
+  if (a.score === null && a.apr === null) return a.index - b.index;
+  if (a.pool !== b.pool) return a.pool < b.pool ? -1 : 1;
+  return a.index - b.index;
+}
+
+/** Order discovered candidates by the Blood-ported composite pool score
+ *  (descending), tie-breaking on measured fee APR then pool address so the
+ *  order is deterministic for a given input. A raw-APR trap — e.g. a draining
+ *  thin-TVL pool whose 24h fee/TVL explodes — is penalized by the pool-score
+ *  anti-wash/anti-thin tiers instead of leading the tail. Rows without a
+ *  discovered pool payload keep measured-APR ordering; unmeasured rows keep
+ *  their relative discovery order at the end. */
+function orderCandidatesByPoolScore(
   candidates: ReadonlyArray<string>,
   feeAprByPool: ReadonlyMap<string, MeasuredFeeApr> | undefined,
+  discoveredPoolsByAddress: ReadonlyMap<string, DiscoveredPool> | undefined,
+  nowMs: number | undefined,
 ): Array<string> {
-  if (feeAprByPool === undefined || candidates.length < 2) return [...candidates];
-  const ranked = candidates.map((pool, index) => ({
-    pool,
-    index,
-    apr: rankableMeasuredApr(feeAprByPool.get(pool)),
-  }));
-  ranked.sort((a, b) => {
-    if (a.apr === null || b.apr === null) {
-      if (a.apr === b.apr) return a.index - b.index;
-      return a.apr === null ? 1 : -1;
-    }
-    if (a.apr === b.apr) return a.index - b.index;
-    return b.apr - a.apr;
+  const ranked: RankedCandidate[] = candidates.map((pool, index) => {
+    const discovered = discoveredPoolsByAddress?.get(pool);
+    const score =
+      discovered === undefined
+        ? null
+        : computePoolScore(poolScoreInputFromDiscoveredPool(discovered, { nowMs })).score;
+    return {
+      pool,
+      index,
+      score,
+      apr: candidateFeeAprPct(pool, feeAprByPool, discovered),
+    };
   });
+  ranked.sort(compareRankedCandidates);
   return ranked.map((entry) => entry.pool);
 }
 
 /** Assemble the positionless candidate tail: the pools a budget-truncated
- * cycle did NOT reach come FIRST in their saved order, then the rest in
- * measured-APR order.
+ *  cycle did NOT reach come FIRST in their saved order, then explicit
+ *  configured/pinned pools (`approvedPoolAddresses`) in their configured
+ *  order, then discovered candidates ranked by composite pool score (with
+ *  measured-APR → pool-address tie-breaks).
  *
  * The pending list is what makes a truncated sweep safe under re-sorting. A
  * positional cursor (the previous design) named a stable pool only while the
@@ -159,18 +215,31 @@ function orderCandidatesByMeasuredApr(
  * A pending list keyed by POOL IDENTITY always finishes the sweep before the
  * new order is applied, and pools that left the scan set simply drop out.
  */
-function orderCandidateTail(
-  candidates: ReadonlyArray<string>,
-  feeAprByPool: ReadonlyMap<string, MeasuredFeeApr> | undefined,
-  pendingTail: ReadonlyArray<string> | undefined,
-): Array<string> {
-  const measured = orderCandidatesByMeasuredApr(candidates, feeAprByPool);
-  if (pendingTail === undefined || pendingTail.length === 0) return measured;
-  const candidateSet = new Set(candidates);
-  const pending = pendingTail.filter((pool) => candidateSet.has(pool));
-  if (pending.length === 0) return measured;
+function orderCandidateTail(args: {
+  readonly candidates: ReadonlyArray<string>;
+  readonly pinnedPoolAddresses: ReadonlySet<string>;
+  readonly feeAprByPool: ReadonlyMap<string, MeasuredFeeApr> | undefined;
+  readonly discoveredPoolsByAddress: ReadonlyMap<string, DiscoveredPool> | undefined;
+  readonly nowMs: number | undefined;
+  readonly pendingTail: ReadonlyArray<string> | undefined;
+}): Array<string> {
+  const candidateSet = new Set(args.candidates);
+  const pending = (args.pendingTail ?? []).filter((pool) => candidateSet.has(pool));
   const pendingSet = new Set(pending);
-  return [...pending, ...measured.filter((pool) => !pendingSet.has(pool))];
+  const pinned = args.candidates.filter(
+    (pool) => !pendingSet.has(pool) && args.pinnedPoolAddresses.has(pool),
+  );
+  const pinnedSet = new Set(pinned);
+  const discovered = args.candidates.filter(
+    (pool) => !pendingSet.has(pool) && !pinnedSet.has(pool),
+  );
+  const ranked = orderCandidatesByPoolScore(
+    discovered,
+    args.feeAprByPool,
+    args.discoveredPoolsByAddress,
+    args.nowMs,
+  );
+  return [...pending, ...pinned, ...ranked];
 }
 
 /** The sweep remainder to carry into the next rebuild: every UNHELD pool this
@@ -198,8 +267,12 @@ export function nextPendingTail(args: {
 
 /** Pure active-scan-set assembly: every held pool FIRST, then the approved
  * snapshot + market top-K + eligible autonomous candidates + fallen-angel
- * candidates + launch pools as one positionless tail, ordered by measured fee
- * APR (unmeasured last) with any pending sweep remainder first.
+ * candidates + launch pools as one positionless tail: explicit configured /
+ * pinned pools (approved snapshot) stay ahead of discovered candidates, and
+ * discovered candidates are ordered by the composite pool score (computed from
+ * the discovered universe rows already fetched — zero extra RPC), tie-broken
+ * by measured fee APR then pool address, with any pending sweep remainder
+ * first.
  * Held pools must survive every rebuild — a pool that drops out of the
  * market top-K while a position is still open needs its protective exits
  * (timebox/max-age/fee-il) evaluated until it actually closes — and they
@@ -220,6 +293,12 @@ export function buildActiveScanSet(args: {
   /** Per-pool fee observations (`poolFeeAprByAddress`). Only `measured: true`
    *  rows rank the tail; absent = discovery order. */
   readonly feeAprByPool?: ReadonlyMap<string, MeasuredFeeApr> | undefined;
+  /** Discovered universe rows (market top-K + launch radar) keyed by pool
+   *  address; the composite pool score is computed from these rows with zero
+   *  extra RPC. Absent = measured-APR fallback ordering. */
+  readonly discoveredPoolsByAddress?: ReadonlyMap<string, DiscoveredPool> | undefined;
+  /** Explicit clock for pool-score age (never read from the wall clock here). */
+  readonly nowMs?: number | undefined;
 }): Array<string> {
   const held: Array<string> = [];
   mergePoolSet(held, args.heldPoolAddresses);
@@ -237,7 +316,14 @@ export function buildActiveScanSet(args: {
   mergePoolSet(candidates, args.launchScanPools);
   const heldSet = new Set(held);
   const positionless = candidates.filter((poolAddress) => !heldSet.has(poolAddress));
-  const ordered = orderCandidateTail(positionless, args.feeAprByPool, args.pendingTail);
+  const ordered = orderCandidateTail({
+    candidates: positionless,
+    pinnedPoolAddresses: new Set(args.approvedPoolAddresses),
+    feeAprByPool: args.feeAprByPool,
+    discoveredPoolsByAddress: args.discoveredPoolsByAddress,
+    nowMs: args.nowMs,
+    pendingTail: args.pendingTail,
+  });
   return [...held, ...ordered];
 }
 

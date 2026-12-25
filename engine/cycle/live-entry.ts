@@ -338,6 +338,15 @@ function prepReceiptCostUsd(receipt: EntryPreparationReceipt): number | null {
   return Math.max(0, inputUsd - acquiredUsd) + feeUsd;
 }
 
+/** Plan-derived forced side wins over the dispatcher default. */
+function resolvedSingleSidedSide(
+  decision: AgentDecision,
+  fallback: EntrySingleSidedSide | undefined,
+): EntrySingleSidedSide | undefined {
+  const plan = decision.entryBelowSpotBidAsk;
+  return plan !== undefined ? plan.forceSingleSided : fallback;
+}
+
 /** Fund the ENTER legs via entry-prep; failed funding persists rollback settlements.
  * A failed prep never reaches the chain — the ENTER is rejected deterministically. */
 export function prepareLiveEntryTokens(
@@ -355,11 +364,12 @@ export function prepareLiveEntryTokens(
   const autonomous = deps.autonomous;
   return Effect.gen(function* () {
     const prepSizeUsd = decision.positionSizeUsd ?? 0;
+    const plannedSide = resolvedSingleSidedSide(decision, entrySingleSidedSide);
     const prepResult = yield* deps.entryPrep
       .prepareEntryTokens(
         decision.poolAddress,
         prepSizeUsd,
-        entrySingleSidedSide !== undefined ? { onlySide: entrySingleSidedSide } : undefined,
+        plannedSide !== undefined ? { onlySide: plannedSide } : undefined,
       )
       .pipe(
         Effect.matchEffect({
@@ -927,6 +937,37 @@ function finalizeLiveEnterPosition(
   });
 }
 
+interface LiveEntryPlan {
+  readonly strategySpec: EntryStrategySpec;
+  readonly singleSidedSide: EntrySingleSidedSide | undefined;
+  readonly dipOffsetBins: number | undefined;
+  readonly rangeBounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
+}
+
+function resolveLiveEntryPlan(
+  decision: AgentDecision,
+  entryStrategySpec: EntryStrategySpec,
+  entryRangeBounds: { readonly lowerBinId: number; readonly upperBinId: number } | undefined,
+  entryDipOffsetBins: number | undefined,
+  entrySingleSidedSide: EntrySingleSidedSide | undefined,
+): LiveEntryPlan {
+  const plan = decision.entryBelowSpotBidAsk;
+  if (plan === undefined) {
+    return {
+      strategySpec: entryStrategySpec,
+      singleSidedSide: entrySingleSidedSide,
+      dipOffsetBins: entryDipOffsetBins,
+      rangeBounds: entryRangeBounds,
+    };
+  }
+  return {
+    strategySpec: plan.strategySpec,
+    singleSidedSide: plan.forceSingleSided,
+    dipOffsetBins: -plan.dipOffsetBins,
+    rangeBounds: { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId },
+  };
+}
+
 /** Execute the live ENTER: range, deposit, ledger row, failure rollback. */
 export function executeLiveEnterPosition(
   deps: LiveExecDeps,
@@ -944,19 +985,26 @@ export function executeLiveEnterPosition(
 ): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
+    const entryPlan = resolveLiveEntryPlan(
+      decision,
+      entryStrategySpec,
+      entryRangeBounds,
+      entryDipOffsetBins,
+      entrySingleSidedSide,
+    );
     const recommended = resolveEntryRangeForExecution(
       deps.strategy,
-      entryRangeBounds,
+      entryPlan.rangeBounds,
       pool.activeBinId,
       pool.binStep,
       entryRangeHalfWidth,
-      entryDipOffsetBins,
+      entryPlan.dipOffsetBins,
     );
     const plannedBounds = resolvePlannedEntryBounds({
       lowerBinId: recommended.lowerBinId,
       upperBinId: recommended.upperBinId,
       activeBinId: pool.activeBinId,
-      entrySingleSidedSide,
+      entrySingleSidedSide: entryPlan.singleSidedSide,
       poolAddress: decision.poolAddress,
     });
     if (!plannedBounds.ok) {
@@ -969,8 +1017,8 @@ export function executeLiveEnterPosition(
       plannedBounds.lowerBinId,
       plannedBounds.upperBinId,
       positionSizeUsd,
-      entryStrategySpec,
-      entrySingleSidedSide,
+      entryPlan.strategySpec,
+      entryPlan.singleSidedSide,
     );
     if (!enterResult.result) {
       // Only a known position identity can be matched by reconcile later.
@@ -980,10 +1028,10 @@ export function executeLiveEnterPosition(
         pool,
         lowerBinId: plannedBounds.lowerBinId,
         upperBinId: plannedBounds.upperBinId,
-        entryDipOffsetBins,
+        entryDipOffsetBins: entryPlan.dipOffsetBins,
         launchRunner: deps.launchRunner === true,
         entrySolPriceUsd: solPriceOrNull(liveCycleSolPriceUsd(deps)),
-        entryStrategySpec,
+        entryStrategySpec: entryPlan.strategySpec,
         signalTimestamp,
         signalSnapshotId,
       });
@@ -1001,7 +1049,7 @@ export function executeLiveEnterPosition(
       plannedLowerBinId: plannedBounds.lowerBinId,
       plannedUpperBinId: plannedBounds.upperBinId,
       activeBinId: pool.activeBinId,
-      entrySingleSidedSide,
+      entrySingleSidedSide: entryPlan.singleSidedSide,
       poolAddress: decision.poolAddress,
     });
     if (!executedBounds.ok) {
@@ -1017,7 +1065,7 @@ export function executeLiveEnterPosition(
       decision,
       pool,
       positionSizeUsd,
-      entryStrategySpec,
+      entryStrategySpec: entryPlan.strategySpec,
       signalTimestamp,
       signalSnapshotId,
       preparation,
