@@ -190,6 +190,11 @@ function resolveClosesFromBars(series: ReadonlyArray<SolUsdDailySeriesEntry>): n
     bars.push(bar);
   }
   bars.sort((a, b) => a.timestampSec - b.timestampSec);
+  for (let index = 1; index < bars.length; index += 1) {
+    const previous = bars[index - 1]!;
+    const current = bars[index]!;
+    if (current.timestampSec === previous.timestampSec) return null;
+  }
   return bars.map((bar) => bar.close);
 }
 
@@ -277,8 +282,16 @@ function validHerdingPairCount(pairCount: number): boolean {
   return Number.isInteger(pairCount) && pairCount >= 1;
 }
 
-function validHerdingCorrelation(meanCorrelation: number): boolean {
-  return Number.isFinite(meanCorrelation) && meanCorrelation >= -1 && meanCorrelation <= 1;
+const HERDING_CORRELATION_ROUNDOFF_TOLERANCE = 1e-12;
+
+/** Accept [-1, 1] and clamp tiny floating-point excursions; reject material ones. */
+function normalizeHerdingCorrelation(meanCorrelation: number): number | null {
+  if (!Number.isFinite(meanCorrelation)) return null;
+  if (meanCorrelation >= -1 && meanCorrelation <= 1) return meanCorrelation;
+  if (Math.abs(meanCorrelation) <= 1 + HERDING_CORRELATION_ROUNDOFF_TOLERANCE) {
+    return Math.max(-1, Math.min(1, meanCorrelation));
+  }
+  return null;
 }
 
 function validHerdingEdgeDensity(edgeDensity: number): boolean {
@@ -295,13 +308,14 @@ function resolveHerding(input: MarketHerdingAssessment | null | undefined): Herd
   if (input == null) return unknown;
   if (input.known !== true) return unknown;
   if (!validHerdingPairCount(input.pairCount)) return unknown;
-  if (!validHerdingCorrelation(input.meanCorrelation)) return unknown;
+  const meanCorrelation = normalizeHerdingCorrelation(input.meanCorrelation);
+  if (meanCorrelation === null) return unknown;
   if (!validHerdingEdgeDensity(input.edgeDensity)) return unknown;
   return {
     known: true,
-    high: herdingBlocksEntry(input),
+    high: herdingBlocksEntry({ ...input, meanCorrelation }),
     edgeDensity: input.edgeDensity,
-    meanCorrelation: input.meanCorrelation,
+    meanCorrelation,
   };
 }
 

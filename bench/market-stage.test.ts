@@ -289,6 +289,34 @@ describe("reversal stage", () => {
     expect(result.stage).toBe("unknown");
     expect(result.known.herding).toBe(false);
   });
+
+  it("preserves valid herding at the correlation bound while rejecting materially out-of-range values", () => {
+    const base = Array.from({ length: 15 }, (_, index) => (index + 1) * 0.001);
+    const herdMap = new Map(
+      [1, 3, 6, 9].map((scale) => [`p${scale}`, base.map((v) => v * scale)] as const),
+    );
+    const herd = assessHerding(herdMap);
+    expect(herd.known).toBe(true);
+    expect(herd.meanCorrelation).toBe(1);
+
+    const result = classifyMarketStage({ herding: herd });
+    expect(result.known.herding).toBe(true);
+    expect(result.stage).toBe("reversal");
+
+    const roundoff = classifyMarketStage({
+      herding: { known: true, pairCount: 20, meanCorrelation: 1 + 1e-12, edgeDensity: 0 },
+    });
+    expect(roundoff.known.herding).toBe(true);
+    expect(roundoff.stage).toBe("reversal");
+
+    for (const meanCorrelation of [1.01, -1.01, 1.5, -1.5]) {
+      const rejected = classifyMarketStage({
+        herding: { known: true, pairCount: 20, meanCorrelation, edgeDensity: 0 },
+      });
+      expect(rejected.known.herding).toBe(false);
+      expect(rejected.stage).toBe("unknown");
+    }
+  });
 });
 
 describe("crash stage", () => {
@@ -499,6 +527,19 @@ describe("unknown stage and fail-closed honesty", () => {
     expect(result.stage).toBe("unknown");
     expect(result.known.solTrend).toBe(false);
     expect(result.known.feeAltitude).toBe(true);
+  });
+
+  it("rejects OHLCV bars with duplicate timestampSec values as unknown", () => {
+    const duplicateTimestampBars: ReadonlyArray<SolUsdDailySeriesEntry> = UP_CLOSES.map(
+      (close, index) => ({
+        timestampSec: 1_700_000_000 + (index === 6 ? 5 : index) * 86_400,
+        close,
+      }),
+    );
+    const result = classifyMarketStage(growthInput({ solUsdDailySeries: duplicateTimestampBars }));
+    expect(result.stage).toBe("unknown");
+    expect(result.known.solTrend).toBe(false);
+    expect(result.reasons[1]).toContain("solTrend: unknown");
   });
 
   it("requires at least 7 finite positive SOL closes and rejects NaN/Infinity/zero/negative/mixed input", () => {

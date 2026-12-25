@@ -20,9 +20,9 @@ imply a stage.
 
 | Field | Shape | Known when |
 | --- | --- | --- |
-| `solUsdDailySeries` | Oldest-first SOL/USD daily closes (numbers), or OHLCV bar objects with `timestampSec` + `close` (sorted ascending internally; compatible with `engine/gecko-ohlcv-service.ts` bars, which may arrive newest-first) | At least 7 finite positive closes; every entry valid |
+| `solUsdDailySeries` | Oldest-first SOL/USD daily closes (numbers), or OHLCV bar objects with `timestampSec` + `close` (sorted ascending internally; compatible with `engine/gecko-ohlcv-service.ts` bars, which may arrive newest-first) | At least 7 finite positive closes; every entry valid; bar `timestampSec` values must be unique (duplicate timestamps fail closed to unknown) |
 | `feeAltitude` | `{ measured, currentFeeTvlRatio, baselineFeeTvlRatio, sustainedLowObservations }` — aggregate measured datapi `fees24h / TVL` across the scan set vs its own trailing baseline | `measured === true`, current finite `>= 0`, baseline finite `> 0`, ratio finite |
-| `herding` | The object returned by `assessHerding` from `engine/regime-gate.ts` | `known === true`, positive integer `pairCount`, finite `meanCorrelation` in `[-1, 1]` and `edgeDensity` in `[0, 1]` |
+| `herding` | The object returned by `assessHerding` from `engine/regime-gate.ts` | `known === true`, positive integer `pairCount`, finite `meanCorrelation` in `[-1, 1]` (tiny float roundoff within `1e-12` is clamped; materially out-of-range values are rejected) and `edgeDensity` in `[0, 1]` |
 | `crash` | Optional `{ multiDayDrawdownPct, priceVsAtrDrawdown }` | At least one finite valid value: drawdown percent in `[0, 100]` or ATR multiple `>= 0` |
 
 Modeled (DexScreener/GeckoTerminal base-rate) and heuristic fees are **never**
