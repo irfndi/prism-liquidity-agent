@@ -751,6 +751,8 @@ const reportFields = {
       note: str(),
     }),
   ),
+  // Additive in schema v1: shadow market-stage classification + history.
+  marketStage: optional(nullable(field("object"))),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 function readModelFields(portfolioFields: Readonly<Record<string, EnvelopeFieldContract>>) {
@@ -780,6 +782,8 @@ function readModelFields(portfolioFields: Readonly<Record<string, EnvelopeFieldC
     positionsReadFailed: bool(),
     settlements: obj(settlementsSummaryFields),
     lastCycle: obj(lastCycleFields),
+    // Additive in schema v1: shadow market-stage classification + history.
+    marketStage: optional(nullable(field("object"))),
     managedPools: arr(),
     autonomous: obj(autonomousFields),
     realizedPnlUsd: num(),

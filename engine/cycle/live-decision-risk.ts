@@ -22,6 +22,8 @@ import {
   evaluatePaperValidation,
 } from "../risk-service.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
+import { effectiveMarketMinFeeApr } from "../market-gate.js";
+import { applyMarketStageSizeMult, resolveMarketStageEntryPolicy } from "../market-stage-policy.js";
 import { estimateRecoveryProbability } from "../strategy-service.js";
 import { resolveStoredVersionPolicy, versionPolicyBlocksAction } from "../version-policy.js";
 import {
@@ -668,8 +670,105 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         });
       }
 
+      // Market-stage ENTER-only posture (Issue #574 Slice 3): crash blocks new
+      // ENTERs (all lanes); thin raises the measured market fee-APR floor and
+      // scales ENTER size down. Disabled/unknown/growth/reversal are no-ops.
+      function currentMarketStagePolicy(): ReturnType<typeof resolveMarketStageEntryPolicy> {
+        return resolveMarketStageEntryPolicy({
+          enabled: rt.config.marketStagePolicyEnabled === true,
+          stage: rt.marketStageResult.stage,
+          feeFloorMult: rt.config.marketStageThinFeeFloorMult,
+          sizeMult: rt.config.marketStageThinSizeMult,
+        });
+      }
+
+      function skipMarketStageEnter(
+        reason: string,
+        memoryContent: string,
+      ): Effect.Effect<{ done: boolean }, never> {
+        return Effect.gen(function* () {
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: reason,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({ category: "warning", content: memoryContent, poolAddress: frame.poolAddress })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      function checkMarketStageCrashBlock(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          const policy = currentMarketStagePolicy();
+          if (!policy.blockEnter) return null;
+          const reason = `[market-stage] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true — new ENTERs blocked (entry-only; EXIT/REBALANCE unaffected)`;
+          logger.warn("Enter skipped by market-stage crash block", {
+            pool: frame.poolAddress,
+            stage: rt.marketStageResult.stage,
+          });
+          return yield* skipMarketStageEnter(
+            reason,
+            `Entry skipped for ${frame.poolAddress}: ${reason}`,
+          );
+        });
+      }
+
+      function checkMarketStageThinFeeFloor(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          const policy = currentMarketStagePolicy();
+          if (policy.action !== "throttle" || policy.feeFloorMult <= 1) return null;
+          // Measured datapi fees only — modeled/heuristic fees fail open here.
+          if (!hasMeasuredFees(frame.metrics) || !Number.isFinite(frame.poolFeeAprPct)) {
+            return null;
+          }
+          const baseFloor = effectiveMarketMinFeeApr(frame.pool, {
+            minFeeApr: rt.config.marketScanMinFeeApr,
+            majorMinFeeApr: rt.config.marketScanMajorMinFeeApr,
+            stablecoinMints: rt.config.stablecoinMints,
+          });
+          const floor = baseFloor * policy.feeFloorMult;
+          if (!(Number.isFinite(floor) && frame.poolFeeAprPct < floor)) return null;
+          const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true fee-floor=${floor.toFixed(1)}% (base ${baseFloor.toFixed(1)}% × ${policy.feeFloorMult}) > measured fee APR ${frame.poolFeeAprPct.toFixed(1)}% — ENTER skipped (entry-only; EXIT/REBALANCE unaffected)`;
+          logger.info(reason, {
+            pool: frame.poolAddress,
+            stage: rt.marketStageResult.stage,
+          });
+          return yield* skipMarketStageEnter(
+            reason,
+            `Entry skipped for ${frame.poolAddress}: ${reason}`,
+          );
+        });
+      }
+
       const versionGate = yield* checkVersionPolicyEnter();
       if (versionGate) return versionGate;
+
+      const marketStageCrashGate = yield* checkMarketStageCrashBlock();
+      if (marketStageCrashGate) return marketStageCrashGate;
+
+      const marketStageFeeGate = yield* checkMarketStageThinFeeFloor();
+      if (marketStageFeeGate) return marketStageFeeGate;
 
       // AX-X min-ticket expectancy guard: the FINAL size (post risk-cap,
       // post allocation — this tail is the shared choke point for the
@@ -903,6 +1002,41 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       }
 
       const activeDepthCap = yield* capEntrySizeToActiveBandDepth();
+
+      // Thin-stage size throttle: reduce the finalized ENTER size by the
+      // configured multiplier; never raised to meet the min ticket (a
+      // below-minimum throttled size is skipped with a [market-stage-throttle]
+      // row). Other stages / disabled policy are byte-identical no-ops.
+      function applyMarketStageThinSize(): Effect.Effect<{ done: boolean } | null, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return null;
+          const policy = currentMarketStagePolicy();
+          if (policy.action !== "throttle" || policy.sizeMult >= 1) return null;
+          const currentSize = decision.positionSizeUsd;
+          if (currentSize === undefined || !(currentSize > 0)) return null;
+          const reduced = applyMarketStageSizeMult(currentSize, policy.sizeMult);
+          if (!(reduced > 0) || reduced >= currentSize) return null;
+          if (belowEnterMinTicket(rt, frame, reduced)) {
+            const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
+            const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true size×${policy.sizeMult} ($${currentSize.toFixed(2)} -> $${reduced.toFixed(2)}) below minimum ticket $${minEntrySizeUsd.toFixed(2)} — ENTER skipped (size not raised; entry-only)`;
+            logger.info(reason, { pool: frame.poolAddress, stage: rt.marketStageResult.stage });
+            return yield* skipMarketStageEnter(
+              reason,
+              `Entry skipped for ${frame.poolAddress}: ${reason}`,
+            );
+          }
+          decision.positionSizeUsd = reduced;
+          decision.reasoning += ` ([market-stage-throttle] stage=${rt.marketStageResult.stage} size×${policy.sizeMult} $${currentSize.toFixed(2)} -> $${reduced.toFixed(2)})`;
+          logger.info(
+            `[market-stage-throttle] thin stage scaled ENTER size for ${frame.poolAddress}: $${currentSize.toFixed(2)} -> $${reduced.toFixed(2)}`,
+            { stage: rt.marketStageResult.stage, sizeMult: policy.sizeMult },
+          );
+          return null;
+        });
+      }
+
+      const marketStageSizeGate = yield* applyMarketStageThinSize();
+      if (marketStageSizeGate) return marketStageSizeGate;
 
       const minTicketGate = yield* checkMinTicketEnter();
       if (minTicketGate) return minTicketGate;

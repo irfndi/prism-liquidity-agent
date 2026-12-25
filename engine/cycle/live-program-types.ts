@@ -30,6 +30,7 @@ import type { EntryFailureBackoff } from "../entry-backoff.js";
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";
+import type { MarketHerdingAssessment, MarketStageResult } from "../market-stage.js";
 import type { OrcaPoolObservation } from "../orca-market-service.js";
 import type { evaluateOrcaPaperLane } from "../orca-paper-service.js";
 import type { DecisionExecPool } from "../paper-ledger.js";
@@ -282,6 +283,10 @@ export interface LiveProgramRuntime {
    */
   unconsumedAppliedProposalIds?: Set<string> | undefined;
   cycleHerdingBlock: boolean;
+  /** Cross-pool herding assessment for the current cycle (shared with market-stage telemetry). */
+  cycleHerdingAssessment: MarketHerdingAssessment | null;
+  /** Market-stage classifier result for the current cycle (shadow telemetry). */
+  marketStageResult: MarketStageResult;
   dailyBaselineScope: {
     walletAddress: string;
     agentInstanceId: string;

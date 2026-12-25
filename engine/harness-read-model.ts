@@ -31,6 +31,11 @@ import {
   TOKEN_META_CACHE_NAMESPACE,
 } from "./token-metadata-cache.js";
 import { CYCLE_HEALTH_METADATA_KEY, parseCycleHealth } from "./cycle-health.js";
+import {
+  MARKET_STAGE_HISTORY_METADATA_KEY,
+  readMarketStageStatus,
+  type MarketStageStatusView,
+} from "./market-stage-telemetry.js";
 import { getPrismUserConfigDir } from "./paths.js";
 import { parseRuleIdsJson } from "./rule-attribution.js";
 import {
@@ -304,6 +309,8 @@ export interface HarnessReadModel {
   readonly walletAddressError: string | null;
   readonly settlements: HarnessSettlementSummary;
   readonly lastCycle: HarnessLastCycle;
+  /** Latest shadow market-stage classification + bounded recent history (null until first cycle). */
+  readonly marketStage: MarketStageStatusView | null;
   readonly managedPools: ReadonlyArray<HarnessManagedPool>;
   readonly autonomous: {
     readonly mode: string;
@@ -1143,6 +1150,7 @@ interface CycleState {
   readonly auditRows: ReadonlyArray<RawAuditRow>;
   readonly lastCycle: HarnessLastCycle;
   readonly health: ReturnType<typeof parseCycleHealth>;
+  readonly marketStage: MarketStageStatusView | null;
 }
 
 interface AutonomousState {
@@ -1197,6 +1205,10 @@ function readCycleState(
       .getMetadata(CYCLE_HEALTH_METADATA_KEY)
       .pipe(Effect.catch(() => Effect.succeed(null)));
     const health = parseCycleHealth(healthRaw);
+    const marketStageRaw = yield* db
+      .getMetadata(MARKET_STAGE_HISTORY_METADATA_KEY)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const marketStage = readMarketStageStatus(marketStageRaw);
     // Projected read: the decision projection below consumes only scalar
     // fields (plus the small rule-ids blob), so never SELECT * — that pulled
     // every row's metrics/risk JSON through SQLite on each status call.
@@ -1215,6 +1227,7 @@ function readCycleState(
       auditRows,
       lastCycle: readLastCycle(config, health, latestDecisionTs, now),
       health,
+      marketStage,
     };
   });
 }
@@ -1459,6 +1472,7 @@ export function readHarnessReadModel(
       walletAddressError,
       settlements: settlementSummary,
       lastCycle,
+      marketStage: cycleState.marketStage,
       managedPools: buildManagedPools(config, projectedPositions, candidatesJson),
       autonomous: {
         mode: config.autonomousTokenMode,

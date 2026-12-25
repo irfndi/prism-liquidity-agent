@@ -2383,3 +2383,34 @@ as `mint === SOL_MINT || stablecoinMints.has(mint)`. -/
 def token_block_row_blocks_enter
     (mint_is_base : Bool) (has_row : Bool) (now_ms expires_ms : Nat) : Bool :=
   !mint_is_base && has_row && decide (now_ms < expires_ms)
+
+/-! ## Market-stage ENTER posture (Issue #574 Slice 3)
+
+Ported from `engine/market-stage-policy.ts` (`resolveMarketStageEntryPolicy`).
+Stage codes: 0 = unknown, 1 = growth, 2 = reversal, 3 = thin, 4 = crash.
+Action codes: 0 = none (no opinion), 1 = throttle (thin: raise fee floor,
+scale size down), 2 = block (crash: new ENTERs only). Policy disabled, unknown,
+growth and reversal all return 0 (fail-open, no opinion). The fee-floor and
+size multipliers are integer basis points (10000 = 1x): thin clamps the fee
+floor multiplier to [1x, 10x] and the size multiplier to [0.05x, 1x]. -/
+
+def market_stage_entry_action (enabled : Bool) (stage_code : Nat) : Nat :=
+  if enabled then
+    match stage_code with
+    | 4 => 2
+    | 3 => 1
+    | _ => 0
+  else 0
+
+def market_stage_blocks_enter (enabled : Bool) (stage_code : Nat) : Bool :=
+  market_stage_entry_action enabled stage_code == 2
+
+def market_stage_fee_floor_mult_bps (enabled : Bool) (stage_code : Nat) (mult_bps : Nat) : Nat :=
+  if market_stage_entry_action enabled stage_code = 1 then
+    max 10000 (min 100000 mult_bps)
+  else 10000
+
+def market_stage_size_mult_bps (enabled : Bool) (stage_code : Nat) (mult_bps : Nat) : Nat :=
+  if market_stage_entry_action enabled stage_code = 1 then
+    max 500 (min 10000 mult_bps)
+  else 10000
