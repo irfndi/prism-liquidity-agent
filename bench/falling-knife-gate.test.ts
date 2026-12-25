@@ -13,6 +13,10 @@ import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import {
+  FallingKnifeHysteresisTracker,
+  evaluateFallingKnifeHysteresis,
+} from "../engine/falling-knife.js";
+import {
   makeAdapter,
   makeDatapiStats,
   makePool,
@@ -168,5 +172,190 @@ describe("[falling-knife-gate] normal-lane cold-ring ENTER block", () => {
     const POOL = "KnifeGateShallowPool11111111111111111111111111";
     const rows = await runOnce(POOL, layerFor(POOL, { currentPrice: 90 }), true);
     expect(knifeRows(rows)).toHaveLength(0);
+  });
+});
+
+describe("falling-knife hysteresis (SOLC/SOL 1-tick cliff)", () => {
+  const T0 = 1_000_000_000;
+  const base = {
+    driftKnown: false,
+    hasNonMajorLeg: true,
+    dropFloorPct: 0.25,
+    hysteresisPct: 0.05,
+    cooldownMs: 1_800_000,
+  };
+
+  it("trips at −26.5% and stays blocked at −24.9% ten minutes later", () => {
+    const fresh = evaluateFallingKnifeHysteresis({ ...base, changePct: -0.265, nowMs: T0 });
+    expect(fresh.blocked).toBe(true);
+    expect(fresh.mode).toBe("fresh");
+    expect(fresh.trippedAtMs).toBe(T0);
+
+    const later = evaluateFallingKnifeHysteresis({
+      ...base,
+      changePct: -0.249,
+      nowMs: T0 + 10 * 60_000,
+      lastTripAtMs: fresh.trippedAtMs ?? undefined,
+    });
+    expect(later.blocked).toBe(true);
+    expect(later.mode).toBe("active");
+    expect(later.trippedAtMs).toBe(T0);
+  });
+
+  it("clears early only once the change recovers strictly above −(floor − hysteresis) = −20%", () => {
+    const atBoundary = evaluateFallingKnifeHysteresis({
+      ...base,
+      changePct: -0.2,
+      nowMs: T0 + 10 * 60_000,
+      lastTripAtMs: T0,
+    });
+    expect(atBoundary.blocked).toBe(true);
+    const recovered = evaluateFallingKnifeHysteresis({
+      ...base,
+      changePct: -0.195,
+      nowMs: T0 + 10 * 60_000,
+      lastTripAtMs: T0,
+    });
+    expect(recovered.blocked).toBe(false);
+    expect(recovered.recovered).toBe(true);
+    expect(recovered.trippedAtMs).toBeNull();
+  });
+
+  it("clears after the 30m cooldown expires when the change is above the raw drop floor", () => {
+    const expired = evaluateFallingKnifeHysteresis({
+      ...base,
+      changePct: -0.249,
+      nowMs: T0 + 30 * 60_000,
+      lastTripAtMs: T0,
+    });
+    expect(expired.blocked).toBe(false);
+    expect(expired.trippedAtMs).toBeNull();
+    expect(expired.recovered).toBe(false);
+  });
+
+  it("re-trips fresh after the cooldown when the change is still below the drop floor", () => {
+    const retripped = evaluateFallingKnifeHysteresis({
+      ...base,
+      changePct: -0.265,
+      nowMs: T0 + 30 * 60_000,
+      lastTripAtMs: T0,
+    });
+    expect(retripped.blocked).toBe(true);
+    expect(retripped.mode).toBe("fresh");
+    expect(retripped.trippedAtMs).toBe(T0 + 30 * 60_000);
+  });
+
+  it("never trips without a non-major leg or a known change, and hysteresis=0 clears at the floor", () => {
+    expect(
+      evaluateFallingKnifeHysteresis({
+        ...base,
+        hasNonMajorLeg: false,
+        changePct: -0.9,
+        nowMs: T0,
+      }).blocked,
+    ).toBe(false);
+    expect(evaluateFallingKnifeHysteresis({ ...base, changePct: null, nowMs: T0 }).blocked).toBe(
+      false,
+    );
+    expect(
+      evaluateFallingKnifeHysteresis({
+        ...base,
+        hysteresisPct: 0,
+        changePct: -0.249,
+        nowMs: T0 + 10 * 60_000,
+        lastTripAtMs: T0,
+      }).blocked,
+    ).toBe(false);
+  });
+
+  it("tracks per-pool trips in the bounded tracker", () => {
+    const tracker = new FallingKnifeHysteresisTracker();
+    tracker.record("pool-a", 123);
+    expect(tracker.get("pool-a")).toBe(123);
+    tracker.clear("pool-a");
+    expect(tracker.get("pool-a")).toBeUndefined();
+  });
+});
+
+describe("[falling-knife-gate] SOLC/SOL multi-cycle regression", () => {
+  it("−26.5% trips, −24.9% ten minutes later stays blocked by hysteresis, −19.5% clears", async () => {
+    const POOL = "KnifeGateHysteresisPool111111111111111111111";
+    const prices = [73.5, 75.1, 80.5];
+    let phase = 0;
+    const baseAdapter = makeAdapter({
+      [POOL]: makePool({
+        address: POOL,
+        tvlUsd: 100_000,
+        fees24hUsd: 300,
+        currentPrice: prices[0]!,
+      }),
+    });
+    const adapter = {
+      ...baseAdapter,
+      getPoolState: (poolAddress: string, opts?: { readonly skipStats?: boolean }) =>
+        poolAddress === POOL
+          ? baseAdapter.getPoolState(poolAddress, opts).pipe(
+              Effect.map((pool) => ({
+                ...pool,
+                currentPrice: prices[Math.min(phase, prices.length - 1)]!,
+                timestamp: Date.now(),
+              })),
+            )
+          : baseAdapter.getPoolState(poolAddress, opts),
+    };
+    const layer = makeTestLayer({
+      adapter,
+      datapi: {
+        getPoolData: () => Effect.succeed(makeDatapiStats({ address: POOL, fees24hUsd: 300 })),
+      },
+      configOverrides: {
+        paperTrading: true,
+        scanIntervalMs: 200,
+        watchlistPools: [POOL],
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      const anchor = Date.now() - 21 * HOUR;
+      yield* db.saveSnapshot({
+        poolAddress: POOL,
+        timestamp: anchor,
+        activeBinId: 5000,
+        tvlUsd: 100_000,
+        volume24hUsd: 30_000,
+        fees24hUsd: 300,
+        apr: 30,
+        currentPrice: 100,
+        binStep: 10,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        binArray: { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
+        statsSource: "datapi",
+      });
+      yield* runProgramCycle(program, {
+        cycles: prices.length,
+        fallbackMs: 6_000,
+        until: () => {
+          phase += 1;
+          return phase >= prices.length;
+        },
+      });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(200);
+    });
+    const decisions: ReadonlyArray<DecisionRow> = await Effect.runPromise(
+      Effect.provide(test, layer),
+    );
+    const rows = knifeRows(decisions.filter((d) => d.poolAddress === POOL));
+    expect(rows, `knife rows: ${JSON.stringify(rows)}`).toHaveLength(2);
+    const freshRow = rows.find((row) => row.reasoning.includes("-26.5%"));
+    const activeRow = rows.find((row) => row.reasoning.includes("-24.9%"));
+    expect(freshRow, `missing fresh trip row: ${JSON.stringify(rows)}`).toBeDefined();
+    expect(freshRow!.reasoning).toContain("falling knife, no entry");
+    expect(activeRow, `missing hysteresis row: ${JSON.stringify(rows)}`).toBeDefined();
+    expect(activeRow!.reasoning).toContain("-24.9%");
+    expect(activeRow!.reasoning).toContain("-20%");
+    expect(activeRow!.executed).toBe(false);
+    expect(rows.some((row) => row.reasoning.includes("-19.5%"))).toBe(false);
   });
 });

@@ -138,6 +138,8 @@ export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestC
     ["taExhaustionEnabled", app.taExhaustionEnabled],
     ["taRsiThreshold", app.taExhaustionRsiThreshold],
     ["taMinHoldMs", app.taExhaustionMinHoldMs],
+    ["taMinNetUsd", app.taExhaustionMinNetUsd],
+    ["taMinNetPct", app.taExhaustionMinNetPct],
     ["taMaturityFloor", app.taExhaustionMaturityFloor],
     ["expectedProfitMinNetUsd", app.expectedProfitMinNetUsd],
     ["expectedProfitHoldingMs", app.expectedProfitHoldingMs],

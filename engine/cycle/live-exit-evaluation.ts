@@ -999,6 +999,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           rsiThreshold: rt.config.taExhaustionRsiThreshold,
           minHoldMs: rt.config.taExhaustionMinHoldMs,
           minNetUsd: rt.config.taExhaustionMinNetUsd,
+          minNetPct: rt.config.taExhaustionMinNetPct,
         });
         // Dynamic maturity floor (TA_EXHAUSTION_MATURITY_FLOOR, default
         // on): the TA exit may not fire before this position's realized
@@ -1070,6 +1071,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
             closes,
             ageMs,
             netPnlUsd,
+            depositedUsd: position.depositedUsd,
             policy,
           });
         });

@@ -127,6 +127,8 @@ export function buildTaInputs(inputs: {
     enabled: cfg.taExhaustionEnabled,
     rsiThreshold: cfg.taRsiThreshold,
     minHoldMs: cfg.taMinHoldMs,
+    minNetUsd: cfg.taMinNetUsd,
+    minNetPct: cfg.taMinNetPct,
   });
   const roundTripCostUsd = resolveTaRoundTripCostUsd(cfg, ageMs, positionSizeUsd);
   const minHoldMs = resolveTaMinHoldMs(

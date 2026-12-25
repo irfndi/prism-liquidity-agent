@@ -608,7 +608,7 @@ describe("SOL deep-bid research lane — paper program E2E", () => {
       positionMode: null,
       launchRunner: null,
       timestamp: now - 3_600_000,
-      cumulativeFeesClaimedUsd: 0.5,
+      cumulativeFeesClaimedUsd: 5,
     });
     position.entryPriceUsd = 100;
     position.valuationAnchorPriceUsd = 100;

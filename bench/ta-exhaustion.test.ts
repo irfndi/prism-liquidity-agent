@@ -14,6 +14,7 @@ import {
   isTaExhausted,
   maybeTaExhaustionExit,
   resolveTaExhaustionPolicy,
+  taExhaustionEffectiveMinNetUsd,
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
@@ -376,6 +377,49 @@ describe("TA-exhaustion policy gates", () => {
     expect(admitted).not.toBeNull();
     expect(admitted?.reasoning).toContain("profit-exhaustion");
   });
+
+  it("TA_EXHAUSTION_MIN_NET_PCT suppresses micro-wins on a $50 position (IMAGINE +$0.15)", () => {
+    // Default 1% floor: $50 × 0.01 = $0.50. +$0.15 (+0.3%) must not harvest.
+    const blocked = maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.15 }));
+    expect(blocked).toBeNull();
+    // +$0.65 (+1.3%) clears the $0.50 floor and exits cleanly.
+    const admitted = maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.65 }));
+    expect(admitted).not.toBeNull();
+    expect(admitted?.reasoning).toContain("profit-exhaustion");
+  });
+
+  it("the effective floor is max(minNetUsd, depositedUsd × minNetPct)", () => {
+    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, 50)).toBeCloseTo(
+      0.5,
+      10,
+    );
+    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 2, minNetPct: 0.01 }, 50)).toBe(2);
+    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0 }, 50)).toBe(0);
+    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, 0)).toBe(0);
+    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, -50)).toBe(0);
+    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, undefined)).toBe(0);
+    const largeUsdFloor = {
+      ...TA_EXHAUSTION_DEFAULT_POLICY,
+      minNetUsd: 1,
+    };
+    expect(
+      maybeTaExhaustionExit(
+        exitInput({ depositedUsd: 50, netPnlUsd: 0.65, policy: largeUsdFloor }),
+      ),
+    ).toBeNull();
+  });
+
+  it("TA_EXHAUSTION_MIN_NET_PCT=0 preserves the legacy USD-only floor", () => {
+    const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, minNetPct: 0 };
+    expect(
+      maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.15, policy })),
+    ).not.toBeNull();
+    expect(
+      maybeTaExhaustionExit(
+        exitInput({ depositedUsd: 50, netPnlUsd: 0.15, policy: { ...policy, minNetUsd: 1 } }),
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("resolveTaExhaustionPolicy", () => {
@@ -399,7 +443,17 @@ describe("resolveTaExhaustionPolicy", () => {
       rsiThreshold: 95,
       minHoldMs: 0,
       minNetUsd: 0,
+      minNetPct: 0.01,
     });
+  });
+
+  it("defaults minNetPct to 1% and clamps overrides to [0, 0.5]", () => {
+    expect(TA_EXHAUSTION_DEFAULT_POLICY.minNetPct).toBe(0.01);
+    expect(resolveTaExhaustionPolicy({}).minNetPct).toBe(0.01);
+    expect(resolveTaExhaustionPolicy({ minNetPct: Number.NaN }).minNetPct).toBe(0.01);
+    expect(resolveTaExhaustionPolicy({ minNetPct: 0.02 }).minNetPct).toBe(0.02);
+    expect(resolveTaExhaustionPolicy({ minNetPct: -1 }).minNetPct).toBe(0);
+    expect(resolveTaExhaustionPolicy({ minNetPct: 2 }).minNetPct).toBe(0.5);
   });
 
   it("carries a positive net-P&L buffer and clamps negatives to 0", () => {

@@ -301,6 +301,7 @@ interface QuantizedTaPolicy {
   readonly rsiThresholdPpm: number | null;
   readonly minHoldMs: number | null;
   readonly minNetMicro: bigint | null;
+  readonly minNetPctPpm: number | null;
 }
 
 interface QuantizedExpectedProfitPolicy {
@@ -755,6 +756,7 @@ function resolveTaPolicy(policy: TaExhaustionPolicy | null | undefined): Quantiz
     rsiThresholdPpm: quantizePpm(policy.rsiThreshold),
     minHoldMs: quantizeDurationMs(policy.minHoldMs),
     minNetMicro: quantizeMicroUsd(policy.minNetUsd),
+    minNetPctPpm: quantizePpm(policy.minNetPct),
   });
 }
 

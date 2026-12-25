@@ -55,14 +55,20 @@ export interface TaExhaustionPolicy {
   /** Required projected net P&L buffer above modeled close costs, USD.
    *  Default 0 (non-negative). Set positive to require a profit cushion. */
   readonly minNetUsd: number;
+  /** Relative minimum projected net P&L floor as a fraction of depositedUsd
+   *  (default 0.01 = 1%; 0 disables). The effective floor is
+   *  `max(minNetUsd, depositedUsd * minNetPct)` when both are positive. */
+  readonly minNetPct: number;
 }
 
-/** Defaults: on, RSI > 90, no static hold floor, non-negative net P&L. */
+/** Defaults: on, RSI > 90, no static hold floor, non-negative net P&L,
+ *  and a 1% relative floor so young small positions never harvest micro-wins. */
 export const TA_EXHAUSTION_DEFAULT_POLICY: TaExhaustionPolicy = {
   enabled: true,
   rsiThreshold: TA_RSI_OVERBOUGHT,
   minHoldMs: 0,
   minNetUsd: 0,
+  minNetPct: 0.01,
 };
 
 /**
@@ -74,6 +80,7 @@ export function resolveTaExhaustionPolicy(overrides: {
   readonly rsiThreshold?: number | undefined;
   readonly minHoldMs?: number | undefined;
   readonly minNetUsd?: number | undefined;
+  readonly minNetPct?: number | undefined;
 }): TaExhaustionPolicy {
   const defaults = TA_EXHAUSTION_DEFAULT_POLICY;
   return {
@@ -81,7 +88,31 @@ export function resolveTaExhaustionPolicy(overrides: {
     rsiThreshold: finiteOr(overrides.rsiThreshold, defaults.rsiThreshold),
     minHoldMs: Math.max(finiteOr(overrides.minHoldMs, defaults.minHoldMs), 0),
     minNetUsd: Math.max(finiteOr(overrides.minNetUsd, defaults.minNetUsd), 0),
+    minNetPct: Math.min(Math.max(finiteOr(overrides.minNetPct, defaults.minNetPct), 0), 0.5),
   };
+}
+
+/**
+ * Effective minimum projected net P&L (USD) for the TA-exhaustion gate:
+ * `max(minNetUsd, depositedUsd * minNetPct)` when the relative floor is
+ * enabled and depositedUsd is positive; otherwise the USD floor alone.
+ * Integer-exact callers pass this effective USD floor into
+ * `taExhaustionPnlGateSatisfied` (Lean/Blood `ta_pnl_gate_min`).
+ */
+export function taExhaustionEffectiveMinNetUsd(
+  policy: Pick<TaExhaustionPolicy, "minNetUsd" | "minNetPct">,
+  depositedUsd: number | undefined,
+): number {
+  const usdFloor = Number.isFinite(policy.minNetUsd) ? Math.max(policy.minNetUsd, 0) : 0;
+  const pctFloor =
+    Number.isFinite(policy.minNetPct) &&
+    policy.minNetPct > 0 &&
+    depositedUsd !== undefined &&
+    Number.isFinite(depositedUsd) &&
+    depositedUsd > 0
+      ? depositedUsd * policy.minNetPct
+      : 0;
+  return Math.max(usdFloor, pctFloor);
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -396,6 +427,9 @@ export interface TaExhaustionExitInput {
   readonly ageMs: number;
   /** Projected realized P&L at close, net of modeled close costs. */
   readonly netPnlUsd: number;
+  /** Position cost basis (USD); when present, enables the relative
+   *  `minNetPct` profit floor on top of `minNetUsd`. */
+  readonly depositedUsd?: number | undefined;
   readonly policy?: TaExhaustionPolicy | undefined;
 }
 
@@ -433,7 +467,8 @@ export function maybeTaExhaustionExit(input: TaExhaustionExitInput): AgentDecisi
   const signals = taExhaustionVote(input);
   if (signals === null) return null;
   const policy = input.policy ?? TA_EXHAUSTION_DEFAULT_POLICY;
-  if (!taExhaustionPnlGateSatisfied(input.netPnlUsd, policy.minNetUsd)) {
+  const effectiveMinNetUsd = taExhaustionEffectiveMinNetUsd(policy, input.depositedUsd);
+  if (!taExhaustionPnlGateSatisfied(input.netPnlUsd, effectiveMinNetUsd)) {
     return null;
   }
   return {

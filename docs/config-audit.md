@@ -494,6 +494,8 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `MIN_YIELD_EXIT_AGE_MS` | `43_200_000` | number | 13 (engine/cycle/evaluate-pool.ts, engine/cycle/launch-helpers.ts) | operator decision |
 | `NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED` | `true` | boolean | 1 (engine/cycle/live-entry-gates.ts) | operator decision |
 | `NORMAL_LANE_FALLING_KNIFE_DROP_PCT` | `0.25` | number | 1 (engine/cycle/live-entry-gates.ts) | operator decision |
+| `FALLING_KNIFE_COOLDOWN_MS` | `1800000` | number | 1 (engine/cycle/live-entry-gates.ts) | operator decision |
+| `FALLING_KNIFE_HYSTERESIS_PCT` | `0.05` | number | 1 (engine/cycle/live-entry-gates.ts) | operator decision |
 | `NORMAL_LANE_MAX_OPEN_POSITIONS` | `0` | number | 1 (engine/cycle/live-entry-lanes.ts) | operator decision |
 | `NORMAL_LANE_ROTATION_APR_MULT` | `3` | number | 2 (engine/cycle/live-entry-lanes.ts, engine/db-config.ts) | operator decision |
 | `NORMAL_LANE_ROTATION_ENABLED` | `false` | boolean | 3 (engine/cycle/live-entry-lanes.ts, engine/db-config.ts) | operator decision |
@@ -658,6 +660,7 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `TA_EXHAUSTION_MATURITY_FLOOR` | `true` | boolean | 3 (engine/cycle/live-exit-evaluation.ts, engine/db-config.ts) | operator decision |
 | `TA_EXHAUSTION_MIN_HOLD_MS` | `0` | number | 2 (engine/cycle/live-exit-evaluation.ts, ops/backtest/replay-config.ts) | operator decision |
 | `TA_EXHAUSTION_MIN_NET_USD` | `0` | number | 1 (engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `TA_EXHAUSTION_MIN_NET_PCT` | `0.01` | number | 1 (engine/cycle/live-exit-evaluation.ts) | operator decision |
 | `TA_EXHAUSTION_RSI_THRESHOLD` | `90` | number | 2 (engine/cycle/live-exit-evaluation.ts, ops/backtest/replay-config.ts) | operator decision |
 | `TA_GATE_ENABLED` | `true` | boolean | 4 (engine/cycle/live-entry-gates.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
 | `TA_LIMIT_DIP_PCT` | `0.03` | number | 1 (engine/cycle/live-entry-gates.ts) | operator decision |

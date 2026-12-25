@@ -20,6 +20,12 @@ import {
 } from "../fee-volatility.js";
 import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../scan-set.js";
 import {
+  FALLING_KNIFE_COOLDOWN_MS,
+  FALLING_KNIFE_HYSTERESIS_PCT,
+  evaluateFallingKnifeHysteresis,
+  formatFallingKnifeGateMessage,
+} from "../falling-knife.js";
+import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   computeConcentrationMultiplier,
 } from "../strategy-service.js";
@@ -894,33 +900,46 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             return false;
           }
           const dropFloorPct = rt.config.normalLaneFallingKnifeDropPct ?? FALLING_KNIFE_DROP_PCT;
-          if (
-            !isKnownFallingKnife({
-              driftKnown: frame.recentBins.length >= 2,
-              changePct: frame.known24hPriceChangePct,
-              hasNonMajorLeg: frame.poolHasNonMajorLeg,
-              dropFloorPct,
-            })
-          ) {
-            return false;
+          const hysteresisPct = rt.config.fallingKnifeHysteresisPct ?? FALLING_KNIFE_HYSTERESIS_PCT;
+          const cooldownMs = rt.config.fallingKnifeCooldownMs ?? FALLING_KNIFE_COOLDOWN_MS;
+          const nowMs = Date.now();
+          const verdict = evaluateFallingKnifeHysteresis({
+            driftKnown: frame.recentBins.length >= 2,
+            changePct: frame.known24hPriceChangePct,
+            hasNonMajorLeg: frame.poolHasNonMajorLeg,
+            dropFloorPct,
+            hysteresisPct,
+            cooldownMs,
+            nowMs,
+            lastTripAtMs: rt.fallingKnifeHysteresis.get(frame.poolAddress),
+          });
+          if (verdict.trippedAtMs !== null) {
+            rt.fallingKnifeHysteresis.record(frame.poolAddress, verdict.trippedAtMs);
+          } else {
+            rt.fallingKnifeHysteresis.clear(frame.poolAddress);
           }
-          const changePct = frame.known24hPriceChangePct ?? 0;
+          if (!verdict.blocked) return false;
+          const message = formatFallingKnifeGateMessage({
+            verdict,
+            changePct: frame.known24hPriceChangePct,
+            dropFloorPct,
+            hysteresisPct,
+            cooldownMs,
+            nowMs,
+          });
           logger.info(
-            `[falling-knife-gate] Rejecting ENTER ${frame.poolAddress} — known 24h change ${(changePct * 100).toFixed(1)}% below -${(dropFloorPct * 100).toFixed(0)}% on a non-major pool (drift ring cold)`,
+            `[falling-knife-gate] Rejecting ENTER ${frame.poolAddress} — ${message.detail}`,
           );
           yield* rt.audit
             .recordDecision({
-              timestamp: Date.now(),
+              timestamp: nowMs,
               cycleId: frame.cycleId,
               poolAddress: frame.poolAddress,
               action: "ENTER",
               confidence: 0,
-              reasoning: `[falling-knife-gate] known 24h change ${(changePct * 100).toFixed(1)}% below -${(dropFloorPct * 100).toFixed(0)}% on a non-major pool with no fresh bin drift — falling knife, no entry`,
+              reasoning: `[falling-knife-gate] ${message.detail} — falling knife, no entry`,
               metrics: frame.metrics,
-              riskResult: {
-                approved: false,
-                reason: `[falling-knife-gate] 24h ${(changePct * 100).toFixed(1)}% < -${(dropFloorPct * 100).toFixed(0)}%`,
-              },
+              riskResult: { approved: false, reason: message.riskReason },
               executed: false,
               paperTrading: rt.config.paperTrading,
             })

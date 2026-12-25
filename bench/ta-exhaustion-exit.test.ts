@@ -38,6 +38,8 @@ interface ClosedRow {
 interface CycleOptions {
   /** Live pool price; below the entry price marks the position at a loss. */
   currentPrice: number;
+  /** Position cost basis (USD); defaults to $1,000. */
+  depositedUsd?: number;
   /** Claimed fees seeded on the position. */
   seededFeesUsd?: number;
   /** A prior paper REBALANCE event's modeled cost. */
@@ -119,6 +121,7 @@ async function runCycle(opts: CycleOptions): Promise<CycleResult> {
     // ratio is unknown and cannot satisfy the P&L gate's alternative leg.
   });
   const positionPubKey = opts.positionPubKey ?? null;
+  const depositUsd = opts.depositedUsd ?? 1_000;
   const test = Effect.gen(function* () {
     const db = yield* DbService;
     for (const [index, close] of TRIGGER_CLOSES.entries()) {
@@ -146,19 +149,19 @@ async function runCycle(opts: CycleOptions): Promise<CycleResult> {
         positionId: POS_ID,
         positionPubKey,
         timestamp: now - 3_600_000,
-        depositedUsd: 1_000,
-        currentValueUsd: 1_000,
+        depositedUsd: depositUsd,
+        currentValueUsd: depositUsd,
         cumulativeFeesClaimedUsd: opts.seededFeesUsd ?? 0,
         cumulativeRewardsClaimedUsd: 0,
         entryPriceUsd: 100,
-        entryAmountXUsd: 500,
-        entryAmountYUsd: 500,
+        entryAmountXUsd: depositUsd / 2,
+        entryAmountYUsd: depositUsd / 2,
         activeBinId: 5000,
         lowerBinId: 4980,
         upperBinId: 5020,
         valuationAnchorPriceUsd: 100,
         valuationAnchorBinId: 5000,
-        valuationAnchorValueUsd: 1_000,
+        valuationAnchorValueUsd: depositUsd,
         entryOverheadUsd: opts.entryOverheadUsd,
       }),
     );
@@ -261,6 +264,47 @@ describe("TA-exhaustion E2E (#237, profit-only)", () => {
     });
     expect(taExit(allowed.decisions)).toBeDefined();
     expect(taExit(allowed.decisions)?.reasoning).toContain("profit-exhaustion");
+  }, 15_000);
+
+  it("TA_EXHAUSTION_MIN_NET_PCT suppresses a $50 micro-win (+$0.15) under the default 1% floor", async () => {
+    // IMAGINE/JELLYT regression: $50 position, net ≈ +$0.15 (+0.3%) after the
+    // modeled close costs — below the default 1% floor ($0.50). TA must stay
+    // silent instead of harvesting a tiny win while losers run to −10%.
+    const blocked = await runCycle({
+      currentPrice: 100,
+      depositedUsd: 50,
+      seededFeesUsd: 0.69,
+    });
+    expect(taExit(blocked.decisions)).toBeUndefined();
+    expect(blocked.decisions.some((row) => row.action !== "ENTER")).toBe(true);
+  }, 15_000);
+
+  it("TA_EXHAUSTION_MIN_NET_PCT admits a $50 position once net clears the 1% floor (+$0.65)", async () => {
+    const allowed = await runCycle({
+      currentPrice: 100,
+      depositedUsd: 50,
+      seededFeesUsd: 1.22,
+      expectClose: true,
+    });
+    const exit = taExit(allowed.decisions);
+    expect(exit, "TA confluence must exit once net clears $0.50").toBeDefined();
+    expect(exit?.reasoning).toContain("profit-exhaustion");
+    const realized = settledRealized(allowed.closed);
+    expect(realized).not.toBeNull();
+    expect(realized!).toBeGreaterThan(0);
+  }, 15_000);
+
+  it("TA_EXHAUSTION_MIN_NET_PCT=0 preserves the legacy USD-only floor", async () => {
+    const allowed = await runCycle({
+      currentPrice: 100,
+      depositedUsd: 50,
+      seededFeesUsd: 0.69,
+      config: { taExhaustionMinNetPct: 0 },
+      expectClose: true,
+    });
+    const exit = taExit(allowed.decisions);
+    expect(exit).toBeDefined();
+    expect(exit?.reasoning).toContain("profit-exhaustion");
   }, 15_000);
 
   it("debits prior paper rebalance costs in the projection (a net loss after costs suppresses the exit)", async () => {

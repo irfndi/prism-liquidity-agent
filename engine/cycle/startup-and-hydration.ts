@@ -53,6 +53,7 @@ import {
 } from "../shutdown-drain.js";
 import { usdToSol } from "../sol-equity.js";
 import { StalePositionReadTracker } from "../stale-position-read.js";
+import { FallingKnifeHysteresisTracker } from "../falling-knife.js";
 import { initialAgentPolicyFromConfig } from "../state-service.js";
 import { EVOLVED_LANE_THRESHOLD_PREFIX, THRESHOLD_EVOLUTION_COUNT_KEY } from "../db/signals.js";
 import {
@@ -824,6 +825,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.positionRangeStatsCache = new Map<string, PositionRangeStats>();
     rt.entryFailureBackoff = new Map<string, EntryFailureBackoff>();
     rt.entryMintBackoff = new Map<string, EntryFailureBackoff>();
+    rt.fallingKnifeHysteresis = new FallingKnifeHysteresisTracker();
     // Stale-read guard (2026-12-14): last successful live position-value read
     // per position, in-memory only. `refreshPositionValue` records every live
     // chain read; evaluatePool derives the per-cycle stale set from it.

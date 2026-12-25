@@ -13,7 +13,9 @@ because the pre-#237 build fired on price confluence alone and closed
 losing positions almost immediately:
 
 - **Profit-only:** the projected realized P&L, net of modeled close costs
-  (and any configured `minNetUsd` buffer), is known and non-negative.
+  and the effective minimum buffer
+  `max(TA_EXHAUSTION_MIN_NET_USD, depositedUsd × TA_EXHAUSTION_MIN_NET_PCT)`
+  (default 1% relative floor, `0` disables), is known and non-negative.
   A losing **or unknown** projection can never be closed by the TA path —
   measured fee/IL is not an alternative gate. Unknown (non-finite/netted
   inputs missing) is quiet, never a vote.
@@ -46,7 +48,9 @@ crashes in any of these failures; only the temporal contract notices.
   `taExhaustionVote` + `taExhaustionPnlGateSatisfied`),
   `taExhaustionVote` (enabled + age floor + signals + `isTaExhausted`),
   `taExhaustionPnlGateSatisfied(netPnlUsd, minNetUsd)` (finite, `>=`
-  clamped-positive minimum), `taExhaustionNetPnlUsd` (projected net incl.
+  clamped-positive minimum), `taExhaustionEffectiveMinNetUsd`
+  (`max(minNetUsd, depositedUsd × minNetPct)` when the relative floor is
+  enabled; passed into the same integer-exact gate), `taExhaustionNetPnlUsd` (projected net incl.
   pending fees/rewards and modeled costs; `TaExhaustionNetPnlInput`
   known-flags), `taExhaustionSignals`, `isTaExhausted`, `computeRsi2`,
   `computeBollingerPercentB`/`computeBollingerUpper`,
@@ -60,7 +64,7 @@ crashes in any of these failures; only the temporal contract notices.
 - `engine/ta-signals.ts`: the ENTER-side `[ta-gate]` (`taEnterBlocked`
   analogue) — related indicators, separate contract; do not conflate.
 - `engine/config-service.ts`: `TA_EXHAUSTION_*` policy wiring
-  (enabled, `minHoldMs`, `minNetUsd`, RSI threshold).
+  (enabled, `minHoldMs`, `minNetUsd`, `minNetPct`, RSI threshold).
 - Formal:
   - `native/tla/TaExhaustion.tla` — invariants `NoLossTaClose`
     (`closedByTa => PnlOk`), `NoImmatureTaClose`
@@ -160,7 +164,7 @@ the parity vector path.
 
 | Covered files | Covered symbols |
 | --- | --- |
-| `engine/ta-exhaustion.ts` | `maybeTaExhaustionExit`, `taExhaustionVote`, `taExhaustionPnlGateSatisfied`, `taExhaustionNetPnlUsd`, `taExhaustionSignals`, `isTaExhausted`, RSI/BB/MACD helpers, `resolveTaExhaustionPolicy` |
+| `engine/ta-exhaustion.ts` | `maybeTaExhaustionExit`, `taExhaustionVote`, `taExhaustionPnlGateSatisfied`, `taExhaustionEffectiveMinNetUsd`, `taExhaustionNetPnlUsd`, `taExhaustionSignals`, `isTaExhausted`, RSI/BB/MACD helpers, `resolveTaExhaustionPolicy` |
 | `engine/program.ts`, `engine/config-service.ts` | TA branch placement, net-P&L projection inputs, `TA_EXHAUSTION_*` wiring |
 | `native/tla/TaExhaustion.tla` + 5 configs, `scripts/tla-verify.sh` | `NoLossTaClose`, `NoImmatureTaClose`, `EventuallyTaClose`; fixed/win/toxic pass, 2 buggy controls |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `ta_*` kernels, 55 laws, `ta_pnl_gate`/`ta_pnl_gate_min` parity vectors |
