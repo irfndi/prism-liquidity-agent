@@ -223,16 +223,17 @@ export interface AppConfigStrategy {
   readonly repeatOorCooldownMs: number;
   readonly maxOorCooldownExits: number;
   /**
-   * Same-pool re-entry churn throttle (MIN_REENTRY_COOLDOWN_MS). Arms a pool
-   * cooldown on EVERY exit (not just OOR/low-yield), so an exited pool is not
-   * re-admitted for at least this long regardless of exit type. Fixes the
-   * pathological churn class found in live forensics (2026-08): the pre-existing
-   * cooldown armed only for OOR/low-yield exits, so trailing-stop/rotation/TP/
-   * yield-regression exits armed NOTHING and a hot pool could exit and re-admit
-   * the same pool every ~10 min (one pool: 221 round-trips / 2 days, −$163 of pure
-   * swap/spread cost drag at ~50% win rate). A 2h throttle blocks ~90% of the
-   * observed re-entries. OOR/low-yield exits keep their own (possibly longer)
-   * cooldown above it. 0 disables. Default 7 200 000 (2 h).
+   * Same-pool re-entry churn throttle (MIN_REENTRY_COOLDOWN_MS). Floors EVERY
+   * exit cooldown at this duration (and arms it on exits with no
+   * trigger-specific arm), so an exited pool is not re-admitted for at least
+   * this long regardless of exit type. Fixes the pathological churn class
+   * found in live forensics (2026-08): the pre-existing cooldown armed only for
+   * OOR/low-yield exits, so trailing-stop/rotation/TP/yield-regression exits
+   * armed NOTHING and a hot pool could exit and re-admit the same pool every
+   * ~10 min (one pool: 221 round-trips / 2 days, −$163 of pure swap/spread
+   * cost drag at ~50% win rate). A 2h throttle blocks ~90% of the observed
+   * re-entries. OOR/low-yield/loss-cap trigger durations are floored at this
+   * value and keep the longer of the two. 0 disables. Default 7 200 000 (2 h).
    */
   readonly minReentryCooldownMs: number;
   /**

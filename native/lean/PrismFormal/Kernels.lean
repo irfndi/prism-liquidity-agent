@@ -960,6 +960,14 @@ def cooldown_ms
   | false =>
       cooldown_low_yield_ms fee_density_enabled density_known density oor_ms min_ms high low
 
+/-- Exit cooldown floored at the same-pool re-entry churn throttle
+(`MIN_REENTRY_COOLDOWN_MS`), matching `applyMinReentryFloor` in
+`engine/cooldown.ts` (shared by live `live-pool-signals.ts` and replay
+`ops/backtest/cooldowns.ts`): a trigger-derived duration below `min_reentry_ms`
+is raised to the floor, a longer trigger duration governs. -/
+def cooldown_min_reentry_floor (trigger_ms min_reentry_ms : Nat) : Nat :=
+  max trigger_ms min_reentry_ms
+
 /-- The `consecutive_oor_exits` value an exit persists (`nextOorExitCount`):
 only an OOR exit advances the escalation counter; low-yield preserves it. -/
 def next_oor_exit_count (is_oor : Bool) (existing : Nat) : Nat :=

@@ -5,6 +5,7 @@
 
 import { evaluateBonusStage, evaluateBonusStageSupport } from "../bonus-stage.js";
 import {
+  applyMinReentryFloor,
   computeCooldownForExit,
   heavyLossCooldownMsFor,
   mergePoolCooldown,
@@ -676,23 +677,29 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   /**
    * Per-trigger cooldown arm. OOR keeps its escalation, low-yield scales by
    * measured fee density, loss-cap applies the long thesis-failure block.
-   * Null means "no trigger-specific arm" (loss-cap disabled → the generic
-   * re-entry buffer applies).
+   * Every trigger duration is floored at `MIN_REENTRY_COOLDOWN_MS`
+   * (`applyMinReentryFloor`, shared with replay) so a shorter trigger can
+   * never shorten the generic churn throttle. Null means "no trigger-specific
+   * arm" (loss-cap disabled → the generic re-entry buffer applies).
    */
   function triggerCooldownArm(
     trigger: ExitCooldownTrigger,
     targetPoolAddress: string,
     existingCooldown: PoolCooldown | null,
     existingOorCount: number,
+    minReentryMs: number,
   ): PoolCooldown | null {
     if (trigger === "oor") {
       const newOorCount = nextOorExitCount("oor", existingOorCount);
-      const cooldownDuration = computeCooldownForExit({
-        trigger: "oor",
-        consecutiveOorExits: existingOorCount,
-        config: rt.config,
-        feeDensityPpmPerDay: null,
-      });
+      const cooldownDuration = applyMinReentryFloor(
+        computeCooldownForExit({
+          trigger: "oor",
+          consecutiveOorExits: existingOorCount,
+          config: rt.config,
+          feeDensityPpmPerDay: null,
+        }),
+        minReentryMs,
+      );
       const hours = (cooldownDuration / 3_600_000).toFixed(1);
       logger.info(
         `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — OOR exit #${newOorCount}`,
@@ -705,7 +712,12 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       });
     }
     if (trigger === "loss-cap") {
-      return lossCapCooldownArm(targetPoolAddress, existingCooldown, existingOorCount);
+      return lossCapCooldownArm(
+        targetPoolAddress,
+        existingCooldown,
+        existingOorCount,
+        minReentryMs,
+      );
     }
     if (trigger === "low-yield") {
       // Fee density is trusted ONLY from the Data API (the only source
@@ -717,12 +729,15 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       // and keeps the static legacy duration. Deliberately NOT
       // isMeasuredStatsSource(), which would admit gecko.
       const feeDensityPpmPerDay = frame.resolveExitFeeDensity(frame.pool, targetPoolAddress);
-      const cooldownDuration = computeCooldownForExit({
-        trigger: "low-yield",
-        consecutiveOorExits: existingOorCount,
-        config: rt.config,
-        feeDensityPpmPerDay,
-      });
+      const cooldownDuration = applyMinReentryFloor(
+        computeCooldownForExit({
+          trigger: "low-yield",
+          consecutiveOorExits: existingOorCount,
+          config: rt.config,
+          feeDensityPpmPerDay,
+        }),
+        minReentryMs,
+      );
       const hours = (cooldownDuration / 3_600_000).toFixed(1);
       logger.info(
         `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — low yield exit`,
@@ -741,21 +756,24 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   /**
    * Loss-cap arm: a `[position-loss-cap]` EXIT closed the position at its hard
    * loss fraction, so the pool's entry thesis failed and it cools for the (long)
-   * `lossCapCooldownMs` instead of the generic 2h churn throttle. Null when the
-   * knob is 0 (disabled) — the caller then falls through to that generic buffer.
+   * `lossCapCooldownMs` floored at `minReentryMs` instead of the generic churn
+   * throttle. Null when the knob is 0 (disabled) — the caller then falls
+   * through to that generic buffer.
    */
   function lossCapCooldownArm(
     targetPoolAddress: string,
     existingCooldown: PoolCooldown | null,
     existingOorCount: number,
+    minReentryMs: number,
   ): PoolCooldown | null {
-    const duration = computeCooldownForExit({
+    const triggerDuration = computeCooldownForExit({
       trigger: "loss-cap",
       consecutiveOorExits: existingOorCount,
       config: rt.config,
       feeDensityPpmPerDay: null,
     });
-    if (duration <= 0) return null;
+    if (triggerDuration <= 0) return null;
+    const duration = applyMinReentryFloor(triggerDuration, minReentryMs);
     const hours = (duration / 3_600_000).toFixed(1);
     logger.info(`[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — loss-cap exit`);
     return mergePoolCooldown(existingCooldown, {
@@ -790,6 +808,60 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       reason: "Heavy-loss exit",
       consecutiveOorExits: existingOorCount,
     });
+  }
+  /**
+   * Generic same-pool re-entry churn throttle (MIN_REENTRY_COOLDOWN_MS). It
+   * floors EVERY exit at this duration and arms it when no trigger-specific
+   * duration governs (a disabled loss-cap also falls through here). All other
+   * exit types — trailing-stop, rotation, take-profit, yield-regression, W15,
+   * fallen-angel — armed NOTHING before, so a hot pool could exit and re-admit
+   * the same pool minutes later. Live forensics (2026-08): 5rCf1 re-entered
+   * the same pool every ~10 min — 221 round-trips / 2 days, −$163 of pure
+   * swap/spread cost drag at ~50% win rate. A 2h throttle blocks ~90% of that
+   * churn class. 0 disables.
+   */
+  function minReentryCooldownArm(
+    targetPoolAddress: string,
+    existingCooldown: PoolCooldown | null,
+    existingOorCount: number,
+    minReentryMs: number,
+  ): PoolCooldown | null {
+    if (minReentryMs <= 0) return null;
+    const cooldownUntil = Date.now() + minReentryMs;
+    const hours = (minReentryMs / 3_600_000).toFixed(1);
+    logger.info(
+      `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — re-entry buffer after exit`,
+    );
+    return mergePoolCooldown(existingCooldown, {
+      poolAddress: targetPoolAddress,
+      cooldownUntil,
+      reason: "Re-entry cooldown after exit (churn throttle)",
+      consecutiveOorExits: existingOorCount,
+    });
+  }
+  function armForExit(
+    cooldownTrigger: ExitCooldownTrigger | null,
+    targetPoolAddress: string,
+    existingCooldown: PoolCooldown | null,
+    existingOorCount: number,
+    minReentryMs: number,
+  ): PoolCooldown | null {
+    if (cooldownTrigger !== null) {
+      const triggerArm = triggerCooldownArm(
+        cooldownTrigger,
+        targetPoolAddress,
+        existingCooldown,
+        existingOorCount,
+        minReentryMs,
+      );
+      if (triggerArm !== null) return triggerArm;
+    }
+    return minReentryCooldownArm(
+      targetPoolAddress,
+      existingCooldown,
+      existingOorCount,
+      minReentryMs,
+    );
   }
   frame.resolveExitCooldown = (
     exitDecision: AgentDecision,
@@ -828,36 +900,13 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       const existingCooldown = existingRead.cooldown;
       const existingOorCount = frame.existingOorExitCount(existingCooldown);
 
-      let arm: PoolCooldown | null = null;
-      if (cooldownTrigger !== null) {
-        arm = triggerCooldownArm(
-          cooldownTrigger,
-          targetPoolAddress,
-          existingCooldown,
-          existingOorCount,
-        );
-      } else if (minReentryMs > 0) {
-        // Same-pool re-entry churn throttle (MIN_REENTRY_COOLDOWN_MS): arm a
-        // cooldown on EVERY exit, not just OOR/low-yield (which returned
-        // above, possibly longer). All other exit types — trailing-stop,
-        // rotation, take-profit, yield-regression, W15, fallen-angel —
-        // armed NOTHING before, so a hot pool could exit and re-admit the
-        // same pool minutes later. Live forensics (2026-08): 5rCf1 re-entered
-        // the same pool every ~10 min — 221 round-trips / 2 days, −$163 of
-        // pure swap/spread cost drag at ~50% win rate. A 2h throttle blocks
-        // ~90% of that churn class. 0 disables.
-        const cooldownUntil = Date.now() + minReentryMs;
-        const hours = (minReentryMs / 3_600_000).toFixed(1);
-        logger.info(
-          `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — re-entry buffer after exit`,
-        );
-        arm = mergePoolCooldown(existingCooldown, {
-          poolAddress: targetPoolAddress,
-          cooldownUntil,
-          reason: "Re-entry cooldown after exit (churn throttle)",
-          consecutiveOorExits: existingOorCount,
-        });
-      }
+      const arm = armForExit(
+        cooldownTrigger,
+        targetPoolAddress,
+        existingCooldown,
+        existingOorCount,
+        minReentryMs,
+      );
       return applyHeavyLossArm(
         heavyLossMs,
         targetPoolAddress,

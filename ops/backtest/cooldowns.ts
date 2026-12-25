@@ -14,13 +14,14 @@
  * so the two cannot drift apart.
  */
 import {
+  applyMinReentryFloor,
   computeCooldownForExit,
   type ExitCooldownConfig,
   type ExitCooldownTrigger,
 } from "../../engine/cooldown.js";
 
 export interface ReplayCooldownConfig extends ExitCooldownConfig {
-  /** Churn throttle armed on EVERY exit (live `MIN_REENTRY_COOLDOWN_MS`). */
+  /** Floors every exit cooldown (live `MIN_REENTRY_COOLDOWN_MS`). */
   readonly minReentryCooldownMs: number;
   /** Consecutive priced losing closes that trip the breaker. 0 = off. */
   readonly maxConsecLosses: number;
@@ -117,7 +118,7 @@ export function createReplayCooldowns(cfg: ReplayCooldownConfig): ReplayCooldown
             config: cfg,
             feeDensityPpmPerDay: null,
           });
-    const durationMs = Math.max(triggerMs, cfg.minReentryCooldownMs);
+    const durationMs = applyMinReentryFloor(triggerMs, cfg.minReentryCooldownMs);
     if (durationMs > 0) armFor(durationMs, atMs, trigger === null ? "re-entry buffer" : trigger);
 
     // Per-pool consecutive-loss breaker (live AX-X). NULL realized is not a

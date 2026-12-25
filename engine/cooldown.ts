@@ -23,6 +23,14 @@
  * every density returns the static duration: normalizing the two values
  * (swapping min/max) would INVERT their meanings — high-density exits would
  * get the static duration and thin pools the larger "minimum".
+ *
+ * Every trigger-derived duration is then floored at the generic same-pool
+ * re-entry churn throttle (`MIN_REENTRY_COOLDOWN_MS`) by
+ * `applyMinReentryFloor`, shared by the live arm site
+ * (`engine/cycle/live-pool-signals.ts`) and the replay model
+ * (`ops/backtest/cooldowns.ts`): an exited pool is never re-admitted sooner
+ * than that throttle, while a longer trigger duration (OOR escalation,
+ * low-yield density band, loss-cap) still governs.
  */
 
 import type { PoolCooldown } from "./types.js";
@@ -182,6 +190,22 @@ export function computeCooldownForExit(request: ExitCooldownRequest): number {
       return Number.isFinite(configured) && configured > 0 ? configured : 0;
     }
   }
+}
+
+/**
+ * Floor a trigger-derived exit cooldown at the generic same-pool re-entry
+ * churn throttle (`MIN_REENTRY_COOLDOWN_MS`). The throttle applies on EVERY
+ * exit: an exited pool is never re-admitted sooner than
+ * `minReentryCooldownMs`, while a longer trigger duration (OOR escalation,
+ * low-yield fee-density band, loss-cap) still governs. Live
+ * (`engine/cycle/live-pool-signals.ts`) and replay (`ops/backtest/cooldowns.ts`)
+ * both call this so the two cannot drift.
+ */
+export function applyMinReentryFloor(
+  triggerDurationMs: number,
+  minReentryCooldownMs: number,
+): number {
+  return Math.max(triggerDurationMs, minReentryCooldownMs);
 }
 
 /**
