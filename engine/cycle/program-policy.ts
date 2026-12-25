@@ -415,6 +415,10 @@ export function classifyExitCooldownTrigger(
   if (exitReasoning.includes("[position-loss-cap]")) return "loss-cap";
   if (
     exitReasoning.includes("volatility") ||
+    // IL-dominance fires only while out of range and is a capital-protection
+    // stop, so it takes the escalating OOR cooldown instead of the generic
+    // 2h churn throttle that other exit classes fall back to.
+    exitReasoning.includes("[il-dominance]") ||
     (position !== undefined &&
       position.oorCycleCount >= oorGracePeriodCycles &&
       position.oorCycleCount > 0)

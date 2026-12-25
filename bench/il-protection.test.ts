@@ -351,6 +351,63 @@ describe("IL protection — IL-dominance fast EXIT (Task 3b)", () => {
     expect(String(exit.reasoning)).toContain("IL");
   }, 15_000);
 
+  it("arms the escalating OOR pool cooldown after an IL-dominance EXIT", async () => {
+    const OOR_COOLDOWN_MS = 4 * 60 * 60 * 1000;
+    const MIN_REENTRY_COOLDOWN_MS = 60 * 60 * 1000;
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        { [POOL]: ilPool() },
+        { getPositionValueUsd: () => Effect.succeed(500) },
+      ),
+      configOverrides: {
+        watchlistPools: [POOL],
+        ilProtectionEnabled: true,
+        oorCooldownMs: OOR_COOLDOWN_MS,
+        minReentryCooldownMs: MIN_REENTRY_COOLDOWN_MS,
+      },
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* db.savePosition({
+        ...ilDominantPosition(),
+        positionId: "il-pos-paper",
+        positionPubKey: null,
+        valuationAnchorPriceUsd: 100,
+        valuationAnchorBinId: 4950,
+        valuationAnchorValueUsd: 1000,
+      });
+      const armedAt = Date.now();
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const cooldown = yield* db
+        .getPoolCooldown(POOL)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return { cooldown, armedAt };
+    });
+    const { cooldown, armedAt } = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          {
+            cooldown: {
+              cooldownUntil: number;
+              reason: string;
+              consecutiveOorExits: number;
+            } | null;
+            armedAt: number;
+          },
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(cooldown, "an IL-dominance exit must arm a pool cooldown").not.toBeNull();
+    expect(cooldown?.reason).toBe("OOR exit (#1)");
+    expect(cooldown?.consecutiveOorExits).toBe(1);
+    const horizonMs = (cooldown?.cooldownUntil ?? 0) - armedAt;
+    // The OOR duration governs, not the shorter generic churn throttle.
+    expect(horizonMs).toBeGreaterThan(MIN_REENTRY_COOLDOWN_MS);
+    expect(horizonMs).toBeLessThanOrEqual(OOR_COOLDOWN_MS + 5_000);
+  }, 15_000);
+
   it("skips the IL exit when entry legs are NULL (fail-open, pre-v16 rows)", async () => {
     // OOR like the positive case but with NULL entry legs (pre-v16 row) → the
     // HODL benchmark is uncomputable, so the IL exit must skip (fail-open).

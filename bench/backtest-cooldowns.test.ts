@@ -54,6 +54,7 @@ describe("replay cooldown model", () => {
   it("maps replay exit tags onto the engine's cooldown trigger classes", () => {
     expect(replayCooldownTrigger("position-loss-cap")).toBe("loss-cap");
     expect(replayCooldownTrigger("volatility")).toBe("oor");
+    expect(replayCooldownTrigger("il-dominance")).toBe("oor");
     expect(replayCooldownTrigger("fee-il")).toBe("low-yield");
     expect(replayCooldownTrigger("volume-authenticity")).toBe("low-yield");
     expect(replayCooldownTrigger("fee-decay")).toBe("low-yield");
