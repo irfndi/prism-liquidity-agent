@@ -14,6 +14,7 @@ import {
   type EntryExecutionBounds,
 } from "../execution-helpers.js";
 import { executePaperExit, executePaperRebalance } from "../paper-execution.js";
+import { entryDepositModeForSingleSidedSide } from "../entry-range-guard.js";
 import {
   buildPaperPositionRecord,
   clearSolBidFillMarkerIfResearch,
@@ -23,6 +24,7 @@ import {
   parseJsonMetadata,
   parsePaperRebalanceMetadata,
   persistSupportRangeEntryMetadataStrict,
+  resolvePaperEntryFundingGeometry,
   resolvePaperEntryReality,
   savePaperLadderLeg,
   strategyIdOf,
@@ -42,6 +44,37 @@ import { finiteNonNegativeValue } from "./cycle-support.js";
 import { randomUUID } from "crypto";
 import { Effect } from "effect";
 
+function paperFundingError(reason: string, poolAddress: string): string {
+  return `[entry-range-guard] ${reason} — refusing to open an unfunded paper band for pool ${poolAddress}`;
+}
+
+function paperEntryBoundsForRange(input: {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly fullSizeUsd: number;
+  readonly entrySingleSidedSide: PaperExecDeps["entrySingleSidedSide"];
+  readonly poolAddress: string;
+}):
+  | { readonly ok: true; readonly lowerBinId: number; readonly upperBinId: number }
+  | { readonly ok: false; readonly error: string } {
+  const funding = resolvePaperEntryFundingGeometry({
+    lowerBinId: input.lowerBinId,
+    upperBinId: input.upperBinId,
+    activeBinId: input.activeBinId,
+    fullSizeUsd: input.fullSizeUsd,
+    entrySingleSidedSide: input.entrySingleSidedSide,
+  });
+  if (!funding.ok) {
+    return { ok: false, error: paperFundingError(funding.reason, input.poolAddress) };
+  }
+  return {
+    ok: true,
+    lowerBinId: funding.geometry.lowerBinId,
+    upperBinId: funding.geometry.upperBinId,
+  };
+}
+
 /** Paper ladder ENTER: tight+wide pair under one shared pair id. */
 function executePaperLadderEnter(
   deps: PaperExecDeps,
@@ -54,6 +87,7 @@ function executePaperLadderEnter(
 ): Effect.Effect<DecisionExecutionResult, never> {
   return Effect.gen(function* () {
     const { halfSize } = ladderPlan;
+    const singleSidedSide = deps.entrySingleSidedSide ?? decision.entrySingleSidedSide;
     // Shared pair id: the tight+wide legs are ONE split unit for the
     // equal-capital cohort comparison (a $10+$10 pair vs a $20 single).
     const pairId = `paper-${decision.poolAddress}-${randomUUID()}`;
@@ -69,8 +103,24 @@ function executePaperLadderEnter(
       ladderPlan.wideHalf,
       deps.entryDipOffsetBins,
     );
-    const positionIds: string[] = [];
+    const legs: Array<{
+      readonly range: { readonly lowerBinId: number; readonly upperBinId: number };
+      readonly label: "tight" | "wide";
+    }> = [];
     for (const [range, label] of [[tightRange, "tight"] as const, [wideRange, "wide"] as const]) {
+      const bounds = paperEntryBoundsForRange({
+        lowerBinId: range.lowerBinId,
+        upperBinId: range.upperBinId,
+        activeBinId: pool.activeBinId,
+        fullSizeUsd: halfSize,
+        entrySingleSidedSide: singleSidedSide,
+        poolAddress: decision.poolAddress,
+      });
+      if (!bounds.ok) return { executed: false, error: bounds.error };
+      legs.push({ range: bounds, label });
+    }
+    const positionIds: string[] = [];
+    for (const { range, label } of legs) {
       positionIds.push(
         yield* savePaperLadderLeg(
           deps,
@@ -106,12 +156,14 @@ interface FinalizePaperEnterArgs {
   readonly recommended: EntryExecutionBounds;
   readonly positionSizeUsd: number;
   readonly paperPositionId: string;
+  readonly entrySingleSidedSide: PaperExecDeps["entrySingleSidedSide"];
 }
 
 function finalizePaperEnterPosition(
   args: FinalizePaperEnterArgs,
 ): Effect.Effect<DecisionExecutionResult, never> {
-  const { deps, decision, pool, entryStrategySpec, liveExited, recommended } = args;
+  const { deps, decision, pool, entryStrategySpec, liveExited, recommended, entrySingleSidedSide } =
+    args;
   return Effect.gen(function* () {
     const pos = buildPaperPositionRecord({
       decision,
@@ -125,7 +177,7 @@ function finalizePaperEnterPosition(
       upperBinId: recommended.upperBinId,
       entryStrategySpec,
       launchRunner: deps.launchRunner,
-      entrySingleSidedSide: deps.entrySingleSidedSide,
+      entrySingleSidedSide,
       signalTimestamp: args.signalTimestamp,
       signalSnapshotId: args.signalSnapshotId,
       paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
@@ -171,6 +223,7 @@ function finalizePaperEnterPosition(
         metadata: {
           lowerBinId: pos.lowerBinId,
           upperBinId: pos.upperBinId,
+          depositMode: entryDepositModeForSingleSidedSide(entrySingleSidedSide),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
           pairId: pos.positionId,
@@ -227,6 +280,19 @@ function executePaperEnter(
       deps.entryDipOffsetBins,
     );
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
+    const singleSidedSide = deps.entrySingleSidedSide ?? decision.entrySingleSidedSide;
+    const bounds = paperEntryBoundsForRange({
+      lowerBinId: recommended.lowerBinId,
+      upperBinId: recommended.upperBinId,
+      activeBinId: pool.activeBinId,
+      fullSizeUsd: positionSizeUsd,
+      entrySingleSidedSide: singleSidedSide,
+      poolAddress: decision.poolAddress,
+    });
+    if (!bounds.ok) {
+      return { executed: false, error: bounds.error };
+    }
+    const fundedRecommended = { lowerBinId: bounds.lowerBinId, upperBinId: bounds.upperBinId };
     const paperPositionId = liveExited
       ? liveExited.positionPubKey!
       : `paper-${decision.poolAddress}-${randomUUID()}`;
@@ -249,9 +315,10 @@ function executePaperEnter(
       signalTimestamp,
       signalSnapshotId,
       liveExited,
-      recommended,
+      recommended: fundedRecommended,
       positionSizeUsd,
       paperPositionId,
+      entrySingleSidedSide: singleSidedSide,
     });
   });
 }

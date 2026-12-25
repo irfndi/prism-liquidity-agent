@@ -74,6 +74,12 @@ export interface PositionRecord {
   upperBinId: number;
   timestamp: number;
   outOfRangeSince: number | null;
+  /**
+   * Runtime-only OOR side stamped by range tracking: "above" when the active
+   * bin is above the effective funded range (all-quote upper-OOR), "below"
+   * when below it (all-base lower-OOR), null in range. Not persisted.
+   */
+  oorSide?: "above" | "below" | null | undefined;
   oorCycleCount: number;
   lastFeeClaimAt: number;
   trailingStopThreshold: number | null;

@@ -3,6 +3,7 @@
  */
 
 import type { BidaskFlipFacts } from "../bidask-flip.js";
+import type { OorSide } from "../entry-range-guard.js";
 import type { BonusStageTimeframe, BonusStageVerdict } from "../bonus-stage.js";
 import type { DynamicFeeRegimeVerdict } from "./dynamic-fee-regime.js";
 import type {
@@ -145,7 +146,18 @@ export interface LivePoolFrame {
   volumeAuthMilli: number;
   tvlVelocity: number;
   binUtilization: number;
-  trackPositionRange: (pos: PositionRecord, pool: PoolState) => Effect.Effect<void, never>;
+  trackPositionRange: (
+    pos: PositionRecord,
+    pool: PoolState,
+  ) => Effect.Effect<
+    {
+      readonly inRange: boolean;
+      readonly oorSide: OorSide;
+      readonly lowerBinId: number;
+      readonly upperBinId: number;
+    },
+    never
+  >;
   reconcileExternalCloses: (
     poolPositions: ReadonlyArray<PositionRecord>,
   ) => Effect.Effect<PositionRecord[], never>;

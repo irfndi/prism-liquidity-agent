@@ -10,6 +10,7 @@ import { splitTwoSidedEntryLegsUsd } from "../entry-sizing.js";
 import {
   entrySlippagePercentForBins,
   resolveEntryRangeSupport,
+  resolveFundedBinBounds,
   type EntryRangeSupportInput,
 } from "../entry-range-guard.js";
 import { computeRequiredAtomic } from "../entry-prep-service.js";
@@ -454,6 +455,40 @@ export function requestedEntryLegAmounts(input: {
         ? 0n
         : computeRequiredAtomic(split.yUsd, input.priceY, input.tokenYDecimals),
   };
+}
+
+/**
+ * Effective funded bounds for the resolved deposit mode: single-sided-Y stops
+ * at the active bin (nothing above it can accept Y), single-sided-X starts at
+ * the active bin (nothing below it can accept X). A forced single-sided entry
+ * clamps with the range guard's one-empty-bin margin instead (strictly below
+ * / above the active bin). Fails closed when the band has no bin the deposit
+ * can fill so the adapter never opens an unfunded band.
+ */
+export function resolveEntryFundedBounds(input: {
+  readonly activeBinId: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly depositMode: EntryDepositMode;
+  readonly forcedSide?: EntrySingleSidedSide | undefined;
+  readonly poolAddress: string;
+}): Effect.Effect<{ readonly lowerBinId: number; readonly upperBinId: number }, AdapterError> {
+  const funded = resolveFundedBinBounds(
+    input.lowerBinId,
+    input.upperBinId,
+    input.activeBinId,
+    input.depositMode,
+    input.forcedSide,
+  );
+  if (!funded.ok) {
+    return Effect.fail(
+      new AdapterError({
+        message: `[entry-range-guard] ${funded.reason} — refusing to open an unfunded ${input.depositMode} band for pool ${input.poolAddress}`,
+        poolAddress: input.poolAddress,
+      }),
+    );
+  }
+  return Effect.succeed({ lowerBinId: funded.lowerBinId, upperBinId: funded.upperBinId });
 }
 
 /**
