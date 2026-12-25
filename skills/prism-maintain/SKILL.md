@@ -46,7 +46,7 @@ rm .oxlint-cc6.json
 2. Report hotspots with numbers BEFORE touching anything.
 3. Refactor worst first, one function at a time.
 4. Re-measure; close with the report table below.
-5. Verify: `bun run lint`, `bun run format`, full `bun run test` green with
+5. Verify: `bun run lint`, `bun run check:pr`, `bun run format`, full `bun run test` green with
    ZERO test edits (unchanged tests passing is the behavior proof).
 
 ```md
