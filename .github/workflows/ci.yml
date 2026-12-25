@@ -138,13 +138,21 @@ jobs:
       - name: Agent evals
         run: bun run test:evals --quiet
 
-  # The coverage gate (istanbul thresholds in vitest.config.ts). Sharding with
-  # coverage would need a blob merge for a ~45 s saving; the suite runs whole
-  # here and shards only in release.yml, where the threshold is not enforced.
+  # The coverage gate (istanbul thresholds in vitest.config.ts), sharded across
+  # four parallel runners. Each shard runs a disjoint slice of bench/**/*.test.ts
+  # with coverage and uploads its blob report; the `test-gate` job (named `test`
+  # so the required status check keeps its name) merges the blobs and enforces
+  # the thresholds on the merged map — the same gate as the unsharded run, at
+  # roughly a quarter of the wall time.
   test:
+    name: test (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env: &test-env
       CI: true
       NODE_ENV: test
       ANTHROPIC_API_KEY: test-anthropic-key
@@ -177,10 +185,72 @@ jobs:
       - name: Generate embedded sqlite-vec extension
         run: bun run scripts/generate-vec-embed.ts linux x64
 
-      # Coverage was local-only; this also enforces the istanbul thresholds
-      # configured in vitest.config.ts so PRs can't silently regress them.
-      - name: Run tests with coverage gate
-        run: bun run coverage
+      # Thresholds are zeroed here so a partial map never fails a shard; the
+      # test-gate job enforces the real thresholds on the merged coverage.
+      - name: Run tests with coverage (shard ${{ matrix.shard }}/4)
+        run: >-
+          bun --bun vitest run --coverage
+          --coverage.thresholds.lines=0
+          --coverage.thresholds.branches=0
+          --coverage.thresholds.functions=0
+          --coverage.thresholds.statements=0
+          --reporter=blob
+          --reporter=dot
+          --outputFile=blob-report/shard-${{ matrix.shard }}.json
+          --shard=${{ matrix.shard }}/4
+
+      - name: Upload coverage blob
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-blob-${{ matrix.shard }}
+          path: blob-report/shard-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # Required status check `test`: merges the shard coverage maps, enforces the
+  # istanbul thresholds and runs the deterministic Tear models.
+  test-gate:
+    name: test
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: *test-env
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun install artifacts
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate embedded sqlite-vec extension
+        run: bun run scripts/generate-vec-embed.ts linux x64
+
+      - name: Download shard coverage blobs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-blob-*
+          path: blob-report
+          merge-multiple: true
+
+      # Reports the merged test results and enforces the istanbul thresholds
+      # from vitest.config.ts against the merged coverage map.
+      - name: Merge coverage and enforce thresholds
+        run: bun --bun vitest run --merge-reports=blob-report --coverage
 
       - name: Run deterministic Tear models
         run: bun run test:tear
