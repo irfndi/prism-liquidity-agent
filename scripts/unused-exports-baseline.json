@@ -99,7 +99,6 @@
     "engine/logger.ts::flushLogRotation",
     "engine/logger.ts::sortStagedAuditSources",
     "engine/market-gate.ts::SOL_MINT",
-    "engine/market-gate.ts::effectiveMarketMinFeeApr",
     "engine/market-gate.ts::isStableStablePair",
     "engine/market-gate.ts::runnerPresetReject",
     "engine/market-hours.ts::isNyseEarlyClose",

@@ -301,6 +301,8 @@ import {
   versionPolicyBlocksAction,
   type EvaluateVersionPolicyInput,
 } from "../engine/version-policy.js";
+import { resolveMarketStageEntryPolicy } from "../engine/market-stage-policy.js";
+import type { MarketStage } from "../engine/market-stage.js";
 import {
   compareV2AgainstV1Route,
   computeJupiterV2NetOutputBreakdown,
@@ -7347,6 +7349,85 @@ describeIf("lean parity version policy #499 (enter-only halt)", () => {
     ]) {
       expect(versionPolicyBlocksAction(action, { blocksEnter: true })).toBe(false);
     }
+  });
+});
+
+describeIf("lean parity market stage posture #574", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+  const STAGE_CODES: ReadonlyArray<readonly [MarketStage, number]> = [
+    ["unknown", 0],
+    ["growth", 1],
+    ["reversal", 2],
+    ["thin", 3],
+    ["crash", 4],
+  ];
+  const ACTION_CODES = { none: 0, throttle: 1, block: 2 } as const;
+
+  it("resolveMarketStageEntryPolicy matches action, block, fee-floor and size kernels over every stage × enabled × mult", () => {
+    for (const enabled of [false, true]) {
+      for (const [stage, code] of STAGE_CODES) {
+        for (const multBps of [100, 500, 5000, 10000, 20000, 999999]) {
+          const mult = multBps / 10_000;
+          const decision = resolveMarketStageEntryPolicy({
+            enabled,
+            stage,
+            feeFloorMult: mult,
+            sizeMult: mult,
+          });
+          const leanAction = runLeanNat(
+            `K.market_stage_entry_action(${boolLit(enabled)}, ${code}n)`,
+          );
+          expect(ACTION_CODES[decision.action], `${enabled}/${stage}/action`).toBe(
+            Number(leanAction),
+          );
+          const leanBlocks = runLeanBool(
+            `K.market_stage_blocks_enter(${boolLit(enabled)}, ${code}n)`,
+          );
+          expect(decision.blockEnter, `${enabled}/${stage}/block`).toBe(leanBlocks);
+          const leanFloor = runLeanNat(
+            `K.market_stage_fee_floor_mult_bps(${boolLit(enabled)}, ${code}n, ${multBps}n)`,
+          );
+          expect(Math.round(decision.feeFloorMult * 10_000), `${enabled}/${stage}/floor`).toBe(
+            Number(leanFloor),
+          );
+          const leanSize = runLeanNat(
+            `K.market_stage_size_mult_bps(${boolLit(enabled)}, ${code}n, ${multBps}n)`,
+          );
+          expect(Math.round(decision.sizeMult * 10_000), `${enabled}/${stage}/size`).toBe(
+            Number(leanSize),
+          );
+        }
+      }
+    }
+  });
+
+  it("Lean fail-open, crash-block and thin-throttle laws match TS", () => {
+    expect(runLeanBool("K.market_stage_blocks_enter(True{}, 0n)")).toBe(false);
+    expect(runLeanBool("K.market_stage_blocks_enter(True{}, 1n)")).toBe(false);
+    expect(runLeanBool("K.market_stage_blocks_enter(True{}, 2n)")).toBe(false);
+    expect(runLeanBool("K.market_stage_blocks_enter(True{}, 3n)")).toBe(false);
+    expect(runLeanBool("K.market_stage_blocks_enter(True{}, 4n)")).toBe(true);
+    expect(runLeanNat("K.market_stage_fee_floor_mult_bps(True{}, 3n, 20000n)")).toBe(20_000n);
+    expect(runLeanNat("K.market_stage_size_mult_bps(True{}, 3n, 5000n)")).toBe(5_000n);
+    expect(resolveMarketStageEntryPolicy({ enabled: false, stage: "crash" })).toEqual({
+      action: "none",
+      blockEnter: false,
+      feeFloorMult: 1,
+      sizeMult: 1,
+    });
+    expect(resolveMarketStageEntryPolicy({ enabled: true, stage: "unknown" })).toEqual({
+      action: "none",
+      blockEnter: false,
+      feeFloorMult: 1,
+      sizeMult: 1,
+    });
+    expect(resolveMarketStageEntryPolicy({ enabled: true, stage: "crash" }).blockEnter).toBe(true);
+    expect(resolveMarketStageEntryPolicy({ enabled: true, stage: "thin" })).toMatchObject({
+      action: "throttle",
+      blockEnter: false,
+      feeFloorMult: 2,
+      sizeMult: 0.5,
+    });
   });
 });
 

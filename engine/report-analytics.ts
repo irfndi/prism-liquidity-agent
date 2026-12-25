@@ -76,6 +76,11 @@ import {
   type ReportRangeCohortsBlock,
   type ReportTicketSizeCohortsBlock,
 } from "./report-range-cohorts.js";
+import {
+  MARKET_STAGE_HISTORY_METADATA_KEY,
+  readMarketStageStatus,
+  type MarketStageStatusView,
+} from "./market-stage-telemetry.js";
 
 /**
  * Read-only profitability analytics for `prism report`, the MCP `prism_report`
@@ -427,6 +432,8 @@ export interface ReportAnalytics {
   readonly economicAccounting: ReportEconomicAccounting;
   /** Where claimed fees went: idle wallet tokens vs compounded vs converted to SOL/quote. */
   readonly feeDisposition: FeeDispositionSummary;
+  /** Latest shadow market-stage classification + bounded recent history (additive; null before first cycle). */
+  readonly marketStage?: MarketStageStatusView | null | undefined;
 }
 
 export interface ReportAnalyticsInput {
@@ -1696,6 +1703,10 @@ export function buildReportAnalytics(
     const syntheticSummary = yield* readReportSyntheticSettlements(input);
     const configHistory = yield* readConfigHistory(input.db);
     const deployMarkers = yield* readDeployEpochs(input.db);
+    const marketStageRaw = yield* input.db
+      .getMetadata(MARKET_STAGE_HISTORY_METADATA_KEY)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const marketStage = readMarketStageStatus(marketStageRaw);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,
       input.meteoraHistoryOptions,
@@ -1752,6 +1763,7 @@ export function buildReportAnalytics(
         modeledCostsByPosition,
       ),
       deployEpochs: summarizeDeployEpochs(deployEpochTradeRows(closed), deployMarkers),
+      marketStage,
     };
   });
 }

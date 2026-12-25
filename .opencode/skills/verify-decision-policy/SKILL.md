@@ -36,6 +36,16 @@ Two decision tables, both exhaustive over their observation spaces:
 - Every fail-open state (disabled, override, invalid, stale, unverified,
   in grace, supported version, fetch failure) never blocks ENTER.
 
+**Market-stage ENTER posture (Issue #574 Slice 3):**
+
+- `resolveMarketStageEntryPolicy` maps the shadow classifier stage to an
+  ENTER-only posture: disabled/unknown/growth/reversal are no-ops; crash blocks
+  new ENTERs; thin throttles (raises the measured market fee-APR floor and
+  scales ENTER size down, never raising a below-min-ticket size).
+- Non-ENTER actions (EXIT/REBALANCE/HOLD/SETTLEMENT/CLAIM/RECONCILE/CLOSE) are
+  never blocked by the market-stage gates; unknown stage and unmeasured fees
+  fail open; disabled policy is byte-identical to prior behavior.
+
 ## The harm if it breaks
 
 An economic exit on positive carry pays a round trip to leave a trade
@@ -77,7 +87,18 @@ when dated silently runs unsupported code the operators intended to stop.
     `rebalanceForceOk` with `rebalance_*` laws in `Laws.lean` (floored
     crystallization debit, strict min-benefit gate, positive-carry force
     requirement).
-  - `scripts/tla-verify.sh` registers all five configs.
+  - `native/tla/MarketStage.tla` — invariants `NoNonEnterActionBlocked`,
+    `CrashBlocksEnterOnly`, `DisabledNeverBlocks`, `UnknownStageNeverBlocks`,
+    `GrowthReversalNeverBlocked`, `ThinStageThrottlesOnly`;
+    `MarketStageFixed.cfg` (pass), `MarketStageExitBlockBuggy.cfg`,
+    `MarketStageUnknownBlocksBuggy.cfg`,
+    `MarketStageThinNoThrottleBuggy.cfg`; `engine/market-stage-policy.ts` +
+    shared ENTER tail in `engine/cycle/live-decision-risk.ts`;
+    `market_stage_entry_action` / `market_stage_blocks_enter` /
+    `market_stage_fee_floor_mult_bps` / `market_stage_size_mult_bps` Lean
+    kernels + `market_stage_*` laws/pins in `Kernels.lean`/`Laws.lean`.
+  - `scripts/tla-verify.sh` registers all five VersionPolicy configs and all
+    four MarketStage configs.
   - Blood leg (three-way parity, W8): `native/blood/policy_guard_kernels.blood`
     — `should_hold_for_supervised_approval` (vs
     `shouldHoldForSupervisedApproval`), `rebalance_direction_ok` (vs
@@ -169,8 +190,9 @@ condition; block on `blocksEnter` without the action check in
 | --- | --- |
 | `engine/cycle/evaluate-pool.ts`, `engine/program.ts`, `engine/cycle/proposal-dispatch.ts` | safety/economic/rotate ordering, `shouldHoldForSupervisedApproval` |
 | `engine/version-policy.ts`, `engine/update-check.ts`, `engine/cycle/live-decision-risk.ts` | `evaluateVersionPolicy`, `versionPolicyBlocksAction`, ENTER-tail call sites |
-| `native/tla/Policy.tla`, `native/tla/VersionPolicy.tla` + configs, `scripts/tla-verify.sh` | 10 + 3 invariants, fixed pass + 3 buggy controls |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean` | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter`, 19 laws |
+| `engine/market-stage-policy.ts`, `engine/market-stage.ts`, `engine/cycle/live-decision-risk.ts` | `resolveMarketStageEntryPolicy`, crash block + thin fee-floor/size gates |
+| `native/tla/Policy.tla`, `native/tla/VersionPolicy.tla`, `native/tla/MarketStage.tla` + configs, `scripts/tla-verify.sh` | 10 + 3 + 6 invariants, fixed pass + 3 + 3 buggy controls |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean` | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter` + 19 laws; `market_stage_*` kernels + 20 laws |
 | `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts` | real-code companion tests |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue` (16 + 27 + 411 rows in the `policy-guards` family) + Lean law replays |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `Main.lean`, `bench/lean-parity.test.ts` | rebalance `adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`, `rebalanceForceOk` + laws/pins/parity vectors |
@@ -204,3 +226,11 @@ and seven frames (15,716 rows), `blood check`/`blood lint` are clean, and
 failed 420 `rebalance-force` rows and 2 Blood law tests (negative control
 verified, reverted). Lean and TLA+ sources were unchanged by W11 — the three
 kernels + laws already existed and are now replayed in Blood too.
+
+Market-stage Slice 3 recheck (2026-12-25): `engine/market-stage-policy.ts` +
+shared ENTER tail (`engine/cycle/live-decision-risk.ts`) add crash-block and
+thin-throttle ENTER-only gates (default OFF, unknown/unmeasured fail open).
+`MarketStage.tla` + 4 configs are registered in `scripts/tla-verify.sh`
+(172 configs executed, 0 Java), Lean `market_stage_*` kernels/laws/parity are
+green, and `bench/market-stage-policy.test.ts` covers the runtime wiring.
+Last confirmed in sync at commit: current branch HEAD.

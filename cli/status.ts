@@ -25,6 +25,7 @@ import {
   type SystemOneStatusSummary,
 } from "../engine/systemone-report.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
+import { formatMarketStageStatusLines } from "../engine/market-stage-telemetry.js";
 import { createLogger } from "../engine/logger.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import type { DbApi } from "../engine/services.js";
@@ -354,6 +355,7 @@ function statusDiagnosticLines(model: HarnessReadModel, systemOne: SystemOneStat
     ...capitalDeploymentStatusLines(model.capitalEfficiency),
     ...(model.paperTrading ? [`  ${model.paperFidelity.banner}`] : []),
     ...systemOneStatusLines(systemOne),
+    ...formatMarketStageStatusLines(model.marketStage),
     ...walletLines,
     ...conflictLines,
     ...staleLine,
@@ -462,6 +464,7 @@ function messageSummaryLines(
     `Unrealized: ${pnlEmoji} $${summary.totalUnrealizedPnlUsd.toFixed(2)} (${summary.totalUnrealizedPnlPct.toFixed(2)}%)`,
     `Realized:  $${summary.realizedPnlUsd.toFixed(2)}`,
     `Proposals: ${model.proposals.mode} — ${model.proposals.pending} pending / ${model.proposals.approved} approved`,
+    ...(model.marketStage !== null ? [`Market stage: ${model.marketStage.stage}`] : []),
   ];
 }
 

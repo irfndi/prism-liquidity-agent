@@ -1385,6 +1385,25 @@ private def runKernel : String → List String → Option String
       let versionBelow ← parseBool g
       return toString
         (versionPolicyBlocksEnter enabled override valid fresh verified inGrace versionBelow)
+  -- Market-stage ENTER posture (Issue #574 Slice 3).
+  | "market_stage_entry_action", [a, b] => do
+      let enabled ← parseBool a
+      let stageCode ← parseNat b
+      return toString (market_stage_entry_action enabled stageCode)
+  | "market_stage_blocks_enter", [a, b] => do
+      let enabled ← parseBool a
+      let stageCode ← parseNat b
+      return toString (market_stage_blocks_enter enabled stageCode)
+  | "market_stage_fee_floor_mult_bps", [a, b, c] => do
+      let enabled ← parseBool a
+      let stageCode ← parseNat b
+      let multBps ← parseNat c
+      return toString (market_stage_fee_floor_mult_bps enabled stageCode multBps)
+  | "market_stage_size_mult_bps", [a, b, c] => do
+      let enabled ← parseBool a
+      let stageCode ← parseNat b
+      let multBps ← parseNat c
+      return toString (market_stage_size_mult_bps enabled stageCode multBps)
   -- Jupiter Swap V2 route selection + fail-closed verifier gates.
   | "jupiter_v2_route_action", [a, b, c, d] => do
       let mode ← parseNat a

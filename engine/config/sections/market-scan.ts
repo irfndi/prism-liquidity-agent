@@ -1,5 +1,13 @@
 import { Config, Effect } from "effect";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "../../market-runner.js";
+import {
+  DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
+  DEFAULT_MARKET_STAGE_THIN_SIZE_MULT,
+  MAX_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
+  MAX_MARKET_STAGE_THIN_SIZE_MULT,
+  MIN_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
+  MIN_MARKET_STAGE_THIN_SIZE_MULT,
+} from "../../market-stage-policy.js";
 import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
 
@@ -224,6 +232,23 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       0.5,
       0.98,
       0.999,
+    );
+    // ── Market-stage policy (Issue #574 Slice 3, paper-first, default OFF) ──
+    // ENTER-only posture from the shadow market-stage classifier: crash blocks
+    // new ENTERs (like the herding gate); thin raises the market fee-APR floor
+    // and scales ENTER size down. EXIT/REBALANCE/cooldowns/risk gates untouched.
+    const marketStagePolicyEnabled = yield* validatedBoolean("MARKET_STAGE_POLICY_ENABLED", false);
+    const marketStageThinFeeFloorMult = yield* validatedNumber(
+      "MARKET_STAGE_THIN_FEE_FLOOR_MULT",
+      MIN_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
+      DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
+      MAX_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
+    );
+    const marketStageThinSizeMult = yield* validatedNumber(
+      "MARKET_STAGE_THIN_SIZE_MULT",
+      MIN_MARKET_STAGE_THIN_SIZE_MULT,
+      DEFAULT_MARKET_STAGE_THIN_SIZE_MULT,
+      MAX_MARKET_STAGE_THIN_SIZE_MULT,
     );
 
     // ── Flash volume trigger (hot-window lane, paper-first) ────────────────
@@ -570,6 +595,9 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       regimeHerdingCorrThreshold,
       runnerAprOutlierEnabled,
       runnerAprOutlierPercentile,
+      marketStagePolicyEnabled,
+      marketStageThinFeeFloorMult,
+      marketStageThinSizeMult,
       flashVolumeTriggerEnabled,
       flashMinSpikeRatio,
       flashBaselineWindow,

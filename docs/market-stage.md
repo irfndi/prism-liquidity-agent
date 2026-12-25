@@ -1,16 +1,18 @@
-# Market-stage classifier (observation only)
+# Market-stage classifier, shadow telemetry and ENTER posture (Issue #574)
 
 `engine/market-stage.ts` is a pure, deterministic, zero-IO classifier for the
-global Solana market stage (Issue #574 Slice 1). It classifies a pre-fetched
-snapshot into one of five stages:
+global Solana market stage. It classifies a pre-fetched snapshot into one of
+five stages:
 
 `growth` | `reversal` | `crash` | `thin` | `unknown`
 
-It has **zero trading authority**: it never gates ENTER or EXIT, never sizes,
-rotates, or pauses a position, never changes a lane or config default, and
-never writes state. It is not wired into the scan loop yet and has no
-persistence or report/status surface in this slice. The only output is the
-pure classification plus per-input known flags and reasons.
+- **Slice 1** shipped the pure classifier (observation only).
+- **Slice 2** wires it once per scan cycle as always-on shadow telemetry with
+  bounded metadata history and additive `status` / `report` exposure.
+- **Slice 3** adds an opt-in, default-OFF, ENTER-only posture policy
+  (`MARKET_STAGE_POLICY_ENABLED=false`): crash blocks new ENTERs; thin raises
+  the measured market fee-APR floor and scales ENTER size down. EXIT,
+  REBALANCE, cooldowns and risk gates are never touched.
 
 ## Inputs
 
@@ -55,9 +57,6 @@ Additional honesty details:
   when the uptrend and healthy fee altitude required by `growth` are confirmed.
   A missing/invalid crash input never triggers `crash`; an explicit valid crash
   breach always wins over every other stage.
-- Thresholds are documented default heuristics for observation only. They are
-  not calibrated expectancy and carry no authority; any later posture change
-  needs paper evidence and a separate slice.
 
 ## Output
 
@@ -80,29 +79,115 @@ interface MarketStageResult {
 returns the same output for the same input (no clocks, randomness, IO, or
 environment reads).
 
-## Non-authority boundary and next slices
+## Slice 2 — shadow telemetry (always-on, observation only)
 
-This module deliberately has no consumer in the engine loop yet (Issue #574
-Slice 1 is the pure classifier only). Explicitly out of scope here:
+`engine/cycle/market-stage-telemetry.ts` runs once per scan cycle in the cycle
+maintenance flow (`runScanCycle`, after wallet/SOL reconciliation and before
+pool decisions; also on empty-scan cycles), using only pre-fetched inputs —
+zero extra per-pool RPC and zero network reads:
 
-- no lane enable/disable, sizing, exit, rotation, or risk-gate change;
-- no config flags or defaults;
-- no cycle logging, bounded history persistence, or `status`/`report` exposure;
-- no replay schema changes or formal posture law (a later slice, if any posture
-  is promoted).
+- **SOL/USD daily series** — a persisted bounded UTC-day close ring
+  (`market_stage_sol_daily`, max 14 days) fed by the cycle's already-measured
+  SOL price (`liveCycleSolPriceUsd` or the paper measured
+  `cycleSolPriceUsdForEquity`). Missing/non-positive price leaves the ring
+  unchanged; the classifier resolves `known.solTrend: false` until 7 days exist.
+- **Measured datapi aggregate fee altitude** — TVL-weighted aggregate of the
+  scan set's datapi-measured fee APR (`poolFeeAprByAddress` entries with
+  `measured === true`, i.e. `statsSource === "datapi"`; modeled gecko/DexScreener
+  and heuristic observations never qualify) versus a bounded trailing baseline
+  (`market_stage_fee_altitude`: 30 UTC days storing each day's high-water ratio
+  plus the last 8 cycle observations for the sustained-low streak). Thin
+  requires the current ratio `<= 0.5x` baseline for at least 2 consecutive
+  observations. Missing/unmeasured aggregate stays unknown.
+- **Herding** — the cross-pool `assessHerding` assessment computed once per
+  cycle by `assessCycleHerding` and shared with the regime gate (the gate's
+  `REGIME_HERDING_GATE_ENABLED` switch still controls whether herding blocks;
+  telemetry always records the assessment).
+- **Crash** — optional drawdown derived from the SOL daily ring (highest close
+  to latest close, percent) when at least two daily closes exist; never
+  fabricated.
 
-The classifier's exported surface is recorded in the unused-export audit's
-standalone surface exclusions so it can ship ahead of its telemetry consumer;
-that exclusion is expected to be removed once the wiring slice lands.
+Each cycle logs/audits `[market-stage] stage=... known.*=... policy=... | reasons`
+(a sentinel executed `HOLD` row on `__market-stage__`, like `[capital-policy]`)
+and persists a bounded stage history ring (`market_stage_history`, newest-first,
+max 48 rows). Telemetry failures are fail-open and never affect trading.
+
+### Status / report exposure (additive)
+
+- `prism status --json` (and the shared harness read model used by MCP, HTTP,
+  TUI, watch) gains `marketStage`: `{ stage, known, reasons, updatedAt,
+  cycleId, history }` (recent history capped at 12 rows; `null` before the
+  first cycle). Human `prism status` prints a `Market stage:` block with known
+  flags, reasons and recent history; `--message` adds a one-line stage summary.
+- `prism report --json` gains the same additive `marketStage` field; human
+  report output appends the market-stage lines when present.
+- Existing fields are unchanged; unknown/unmeasured stages never block anything.
+
+## Slice 3 — paper-first ENTER posture (opt-in, default OFF)
+
+Config keys (also documented in `docs/environment.md` and `.env.example`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `MARKET_STAGE_POLICY_ENABLED` | `false` | Master switch for the ENTER-only posture. OFF is byte-identical to prior behavior. |
+| `MARKET_STAGE_THIN_FEE_FLOOR_MULT` | `2` | Thin-stage multiplier on the effective market entry fee-APR floor (clamped 1–10). |
+| `MARKET_STAGE_THIN_SIZE_MULT` | `0.5` | Thin-stage ENTER size multiplier (clamped 0.05–1; never increases size). |
+
+Policy mapping (`engine/market-stage-policy.ts`, pure):
+
+- disabled / `unknown` / `growth` / `reversal` → no opinion (no size/floor change);
+- `crash` → block new ENTERs (entry-only, same posture as the herding gate);
+- `thin` → throttle: raise the market fee-APR floor by
+  `MARKET_STAGE_THIN_FEE_FLOOR_MULT` and scale ENTER size by
+  `MARKET_STAGE_THIN_SIZE_MULT`.
+
+Runtime enforcement is in the shared ENTER tail
+(`engine/cycle/live-decision-risk.ts`, all ENTER lanes and applied proposals):
+
+- `[market-stage] stage=crash ...` — new ENTER skipped (audited ENTER rejection,
+  warning memory, applied proposal handled capacity-style; never an execution
+  failure). EXIT/REBALANCE are untouched.
+- `[market-stage-throttle] stage=thin ... fee-floor=...` — only datapi-measured
+  fee APR votes; modeled/heuristic fee APR fails open. The floor is the
+  effective market floor (`MARKET_SCAN_MIN_FEE_APR`, or the major-pair floor
+  when higher) times the configured multiplier. Below the raised floor the
+  ENTER is skipped with an audit row.
+- `[market-stage-throttle] stage=thin ... size×...` — the finalized ENTER size
+  is multiplied down (clamped by existing max-ticket rules and never raised);
+  the throttled size is then checked against the existing min-ticket rule, and
+  a below-minimum throttled size is skipped with an audit row (never raised).
+  Executed ENTER decisions carry the tag in their reasoning/audit row.
+
+Unknown stage, unmeasured fees, and disabled policy always fail open. Hard
+EXITs, risk gates, rebalances, and cooldowns are never weakened or blocked.
+
+## Formal assets
+
+- Lean: `market_stage_entry_action`, `market_stage_blocks_enter`,
+  `market_stage_fee_floor_mult_bps`, `market_stage_size_mult_bps` in
+  `native/lean/PrismFormal/Kernels.lean`, with `market_stage_*` laws/pins in
+  `Laws.lean`, probe dispatch in `native/lean/Main.lean`, and TS parity vectors
+  in `bench/lean-parity.test.ts`.
+- TLA+: `native/tla/MarketStage.tla` (`NoNonEnterActionBlocked`,
+  `CrashBlocksEnterOnly`, `DisabledNeverBlocks`, `UnknownStageNeverBlocks`,
+  `GrowthReversalNeverBlocked`, `ThinStageThrottlesOnly`) with
+  `MarketStageFixed.cfg` (pass) and three single-defect negative controls
+  (`MarketStageExitBlockBuggy.cfg`, `MarketStageUnknownBlocksBuggy.cfg`,
+  `MarketStageThinNoThrottleBuggy.cfg`), registered in
+  `scripts/tla-verify.sh`.
 
 ## Tests
 
-`bench/market-stage.test.ts` covers all five stages, every boundary threshold,
-crash precedence, compatibility with `assessHerding` and newest-first OHLCV
-bars, missing/NaN/Infinity fail-closed behavior, deterministic reason ordering,
-input immutability, and fast-check property invariants (honesty flags,
-precedence, unmeasured fees, non-finite closes). Run it with:
+- `bench/market-stage.test.ts` — pure classifier: all five stages, boundary
+  thresholds, crash precedence, fail-closed honesty, deterministic reasons,
+  input immutability, fast-check properties.
+- `bench/market-stage-policy.test.ts` — policy pure tests, config defaults and
+  clamps, telemetry ring/aggregate helpers, cycle wiring + metadata persistence
+  + status/report exposure, default-OFF byte-identical regression, crash
+  ENTER-only block (EXIT unaffected), thin fee floor + size throttle + min
+  ticket skip, unknown fail-open.
+- `bench/lean-parity.test.ts` — Lean ↔ TS parity for the market-stage kernels.
 
 ```bash
-bun run test -- bench/market-stage.test.ts
+bun run test -- bench/market-stage.test.ts bench/market-stage-policy.test.ts
 ```

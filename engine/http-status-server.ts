@@ -293,6 +293,7 @@ export class HttpStatusServer {
         scanCount,
         source: lastCycleAt === null ? "none" : "heartbeat",
       },
+      marketStage: null,
       managedPools: [],
       autonomous: {
         mode: this.config.autonomousTokenMode,

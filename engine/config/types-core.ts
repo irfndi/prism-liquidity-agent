@@ -289,6 +289,12 @@ export interface AppConfigCore {
   readonly runnerAprOutlierEnabled?: boolean;
   /** Self-rank at/above which a runner APR is a spike outlier (default 0.98). */
   readonly runnerAprOutlierPercentile?: number;
+  /** Market-stage ENTER posture policy (Issue #574 Slice 3). Default false. */
+  readonly marketStagePolicyEnabled?: boolean;
+  /** Thin-stage multiplier on the market entry fee-APR floor (default 2, clamped 1–10). */
+  readonly marketStageThinFeeFloorMult?: number;
+  /** Thin-stage ENTER size multiplier (default 0.5, clamped 0.05–1). */
+  readonly marketStageThinSizeMult?: number;
   /** Arms the volume-burst trigger inside the hot-window lane. Default false. */
   readonly flashVolumeTriggerEnabled?: boolean;
   /** Volume burst multiple vs trailing median required (default 2.5). */

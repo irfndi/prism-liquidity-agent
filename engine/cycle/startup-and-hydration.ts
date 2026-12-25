@@ -25,6 +25,7 @@ import {
   effectiveMinEntrySizeUsd,
 } from "../entry-sizing.js";
 import { SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../constants.js";
+import { classifyMarketStage } from "../market-stage.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import {
@@ -867,6 +868,8 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // runScanCycle (module scope: the ENTER gate chain lives in a sibling
     // function). Advisory-only — see the runScanCycle block for semantics.
     rt.cycleHerdingBlock = false;
+    rt.cycleHerdingAssessment = null;
+    rt.marketStageResult = classifyMarketStage();
     rt.dailyBaselineScope = {
       walletAddress: resolveCandidateWallet(rt.executionWalletAddress),
       agentInstanceId: rt.config.agentInstanceId,

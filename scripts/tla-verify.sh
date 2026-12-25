@@ -30,8 +30,10 @@
 # the Jupiter Swap V2 quote→verify→compare→fallback
 # state machine, the marketplace copy-signal v2 + config pack model, the
 # paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, and Venue
-# — each with the negative control that proves the model still detects the
-# defect it was written for. (Also called by scripts/verify.sh and CI.)
+# VersionPolicy (enter-only halt, fail-open, non-ENTER never blocked) and
+# MarketStage (crash blocks ENTER only, thin throttles only, unknown/disabled
+# never block), each with the negative control that proves the model still
+# detects the defect it was written for. (Also called by scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
 # binary for each supported platform, so no JDK or mutable jar download is
@@ -182,6 +184,11 @@ run_must_fail Policy.tla PolicyBuggy.cfg "buggy policy" NoEconomicExitOnPositive
 run_must_pass VersionPolicy.tla VersionPolicyFixed.cfg "VersionPolicyFixed (enter-only halt, non-ENTER never blocked, fail-open)"
 run_must_fail VersionPolicy.tla VersionPolicyExitBlockBuggy.cfg "buggy version policy EXIT block" NoNonEnterActionBlocked
 run_must_fail VersionPolicy.tla VersionPolicyFailClosedBuggy.cfg "buggy version policy fail-closed" FailOpenNeverBlocksEnter
+
+run_must_pass MarketStage.tla MarketStageFixed.cfg "MarketStageFixed (crash blocks ENTER only, thin throttles only, unknown/growth/reversal/disabled never block)"
+run_must_fail MarketStage.tla MarketStageExitBlockBuggy.cfg "buggy market-stage EXIT block" NoNonEnterActionBlocked
+run_must_fail MarketStage.tla MarketStageUnknownBlocksBuggy.cfg "buggy market-stage unknown stage blocks ENTER" UnknownStageNeverBlocks
+run_must_fail MarketStage.tla MarketStageThinNoThrottleBuggy.cfg "buggy market-stage thin does not throttle" ThinStageThrottlesOnly
 
 run_must_pass JupiterSwapV2.tla JupiterSwapV2Fixed.cfg "JupiterSwapV2Fixed (off/shadow never submit, fee caps, RFQ immutability, fallback)"
 run_must_fail JupiterSwapV2.tla JupiterSwapV2FeeCapBypassBuggy.cfg "buggy jupiter-v2 v1 ComputeBudget fee-cap bypass" SubmittedOnlyWithValidFeeCap

@@ -40,6 +40,7 @@ import {
 import { solPriceOrNull } from "../pnl.js";
 import { consecutiveLossStreaksByPool } from "../pool-pnl-kill-switch.js";
 import { assessHerding, herdingBlocksEntry } from "../regime-gate.js";
+import { refreshMarketStageTelemetry } from "./market-stage-telemetry.js";
 import {
   expectedPoolsAfterBudgetSkips,
   nextPendingTail,
@@ -585,36 +586,36 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // construction: too few comparable pools → known:false → no block.
   function assessCycleHerding(): void {
     rt.cycleHerdingBlock = false;
-    if (rt.config.regimeHerdingGateEnabled === true) {
-      const seriesByPool = new Map<string, ReturnSeries>();
-      for (const [addr, bins] of rt.binHistory) {
-        const bs = rt.binStepByAddress.get(addr) ?? 0;
-        if (!Number.isFinite(bs) || bs <= 0 || bins.length < 2) continue;
-        const factor = Math.log(1 + bs / 10_000);
-        seriesByPool.set(
-          addr,
-          bins.slice(1).map((b, i) => (b - bins[i]!) * factor),
-        );
-      }
-      // The bin-history ring caps at max(VOLATILITY_LOOKBACK_SNAPSHOTS,
-      // OOR_RECOVERY_LOOKBACK_CYCLES, 2) entries = cap−1 return points per
-      // pool. Derive the minimum from the REAL cap — demanding more points
-      // than the ring can ever hold would keep the assessment permanently
-      // unknown (silent fail-open dead code). Floor 6: fewer points make
-      // pairwise correlation noise; below that stay unknown instead.
-      const herdingMinPoints = Math.min(12, Math.max(6, rt.binHistoryCap - 1));
-      const herding = assessHerding(seriesByPool, { minPoints: herdingMinPoints });
-      rt.cycleHerdingBlock =
-        herding.known &&
-        herdingBlocksEntry(herding, {
-          edgeDensityThreshold: rt.config.regimeHerdingEdgeThreshold,
-          meanCorrThreshold: rt.config.regimeHerdingCorrThreshold,
-        });
-      if (herding.known) {
-        logger.info(
-          `[regime-gate] herding known: pairs=${herding.pairCount} meanCorr=${herding.meanCorrelation.toFixed(3)} edgeDensity=${herding.edgeDensity.toFixed(2)} block=${rt.cycleHerdingBlock}`,
-        );
-      }
+    const seriesByPool = new Map<string, ReturnSeries>();
+    for (const [addr, bins] of rt.binHistory) {
+      const bs = rt.binStepByAddress.get(addr) ?? 0;
+      if (!Number.isFinite(bs) || bs <= 0 || bins.length < 2) continue;
+      const factor = Math.log(1 + bs / 10_000);
+      seriesByPool.set(
+        addr,
+        bins.slice(1).map((b, i) => (b - bins[i]!) * factor),
+      );
+    }
+    // The bin-history ring caps at max(VOLATILITY_LOOKBACK_SNAPSHOTS,
+    // OOR_RECOVERY_LOOKBACK_CYCLES, 2) entries = cap−1 return points per
+    // pool. Derive the minimum from the REAL cap — demanding more points
+    // than the ring can ever hold would keep the assessment permanently
+    // unknown (silent fail-open dead code). Floor 6: fewer points make
+    // pairwise correlation noise; below that stay unknown instead.
+    const herdingMinPoints = Math.min(12, Math.max(6, rt.binHistoryCap - 1));
+    const herding = assessHerding(seriesByPool, { minPoints: herdingMinPoints });
+    rt.cycleHerdingAssessment = herding.known ? herding : null;
+    if (rt.config.regimeHerdingGateEnabled !== true) return;
+    rt.cycleHerdingBlock =
+      herding.known &&
+      herdingBlocksEntry(herding, {
+        edgeDensityThreshold: rt.config.regimeHerdingEdgeThreshold,
+        meanCorrThreshold: rt.config.regimeHerdingCorrThreshold,
+      });
+    if (herding.known) {
+      logger.info(
+        `[regime-gate] herding known: pairs=${herding.pairCount} meanCorr=${herding.meanCorrelation.toFixed(3)} edgeDensity=${herding.edgeDensity.toFixed(2)} block=${rt.cycleHerdingBlock}`,
+      );
     }
   }
   // Rolling realized-PnL loss halt (REALIZED_PNL_HALT_*): computed ONCE per
@@ -1879,6 +1880,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         // this return skips finalizeScanCycle, so without this the
         // core_data_unavailable breaker could never see a discovery outage.
         yield* rt.accountCoreDataAvailability(0, rt.expectsPoolsToScan() ? 1 : 0);
+        yield* refreshMarketStageTelemetry(rt, cycleId);
         yield* rt.runDueSnapshotRetention(Date.now());
         yield* rt.refreshRaydiumRadar(Date.now());
         yield* rt.scheduleRaydiumPaperRefresh(Date.now());
@@ -1897,6 +1899,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
 
       yield* rt.reconcileCycleWallet();
       yield* rt.refreshCycleSolBudget();
+      yield* refreshMarketStageTelemetry(rt, cycleId);
       yield* rt.logWalletComposition();
 
       // Follow-up 3655404926: every pool whose EXIT actually executes this cycle

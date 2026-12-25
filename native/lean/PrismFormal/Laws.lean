@@ -5453,3 +5453,91 @@ theorem token_block_one_ms_before_expiry_blocks :
 /-- An active unexpired row on a base leg never blocks (closed pin). -/
 theorem token_block_base_unexpired_row_skipped :
     token_block_row_blocks_enter true true 999 1000 = false := by decide
+
+/-! ## Market-stage ENTER posture (Issue #574 Slice 3) -/
+
+/-- A disabled policy has no opinion for every stage code. -/
+theorem market_stage_disabled_allows :
+    ∀ (stage_code : Nat), market_stage_entry_action false stage_code = 0 := by
+  intro stage_code
+  rfl
+
+/-- A disabled policy never blocks ENTER. -/
+theorem market_stage_disabled_never_blocks :
+    ∀ (stage_code : Nat), market_stage_blocks_enter false stage_code = false := by
+  intro stage_code
+  rfl
+
+/-- Unknown stage (code 0) never blocks or throttles ENTER. -/
+theorem market_stage_unknown_allows : market_stage_entry_action true 0 = 0 := by decide
+
+/-- Growth stage (code 1) never blocks or throttles ENTER. -/
+theorem market_stage_growth_allows : market_stage_entry_action true 1 = 0 := by decide
+
+/-- Reversal stage (code 2) never blocks or throttles ENTER. -/
+theorem market_stage_reversal_allows : market_stage_entry_action true 2 = 0 := by decide
+
+/-- Thin stage (code 3) throttles ENTER. -/
+theorem market_stage_thin_throttles : market_stage_entry_action true 3 = 1 := by decide
+
+/-- Crash stage (code 4) blocks ENTER. -/
+theorem market_stage_crash_blocks : market_stage_entry_action true 4 = 2 := by decide
+
+/-- Thin throttles only: it never blocks ENTER outright. -/
+theorem market_stage_thin_never_blocks : market_stage_blocks_enter true 3 = false := by decide
+
+/-- Crash blocks new ENTERs when the policy is enabled. -/
+theorem market_stage_crash_blocks_enter : market_stage_blocks_enter true 4 = true := by decide
+
+/-- Unknown stage never blocks ENTER (fail-open). -/
+theorem market_stage_unknown_never_blocks : market_stage_blocks_enter true 0 = false := by decide
+
+/-- Growth/reversal never block ENTER. -/
+theorem market_stage_growth_never_blocks : market_stage_blocks_enter true 1 = false := by decide
+theorem market_stage_reversal_never_blocks : market_stage_blocks_enter true 2 = false := by decide
+
+/-- Disabled policy leaves the fee-floor multiplier at 1x for every stage. -/
+theorem market_stage_fee_floor_disabled_unit :
+    ∀ (stage_code mult_bps : Nat),
+      market_stage_fee_floor_mult_bps false stage_code mult_bps = 10000 := by
+  intro stage_code mult_bps
+  rfl
+
+/-- Disabled policy leaves the size multiplier at 1x for every stage. -/
+theorem market_stage_size_disabled_unit :
+    ∀ (stage_code mult_bps : Nat),
+      market_stage_size_mult_bps false stage_code mult_bps = 10000 := by
+  intro stage_code mult_bps
+  rfl
+
+/-- Thin uses the configured fee-floor multiplier (2x pin). -/
+theorem market_stage_fee_floor_thin_mult :
+    market_stage_fee_floor_mult_bps true 3 20000 = 20000 := by decide
+
+/-- Thin fee-floor multiplier clamps below 1x up to 1x. -/
+theorem market_stage_fee_floor_thin_clamps_min :
+    market_stage_fee_floor_mult_bps true 3 100 = 10000 := by decide
+
+/-- Thin fee-floor multiplier clamps above 10x down to 10x. -/
+theorem market_stage_fee_floor_thin_clamps_max :
+    market_stage_fee_floor_mult_bps true 3 999999 = 100000 := by decide
+
+/-- Crash never applies a fee-floor multiplier (ENTER is blocked instead). -/
+theorem market_stage_fee_floor_crash_unit :
+    market_stage_fee_floor_mult_bps true 4 20000 = 10000 := by decide
+
+/-- Thin uses the configured size multiplier (0.5x pin). -/
+theorem market_stage_size_thin_mult :
+    market_stage_size_mult_bps true 3 5000 = 5000 := by decide
+
+/-- Thin size multiplier clamps below 0.05x up to 0.05x. -/
+theorem market_stage_size_thin_clamps_min :
+    market_stage_size_mult_bps true 3 1 = 500 := by decide
+
+/-- Thin size multiplier clamps above 1x down to 1x (never increases size). -/
+theorem market_stage_size_thin_clamps_max :
+    market_stage_size_mult_bps true 3 20000 = 10000 := by decide
+
+/-- Crash never applies a size multiplier (ENTER is blocked instead). -/
+theorem market_stage_size_crash_unit :
+    market_stage_size_mult_bps true 4 5000 = 10000 := by decide
