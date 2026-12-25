@@ -347,6 +347,11 @@ const URL_SECRET_PARAM_RE =
   /([?&](?:api[-_]?key|apikey|access[-_]?token|token|secret|key)=)[^&\s"'\\]+/gi;
 
 export function redactSecrets(text: string): string {
+  // Fast path for short identifier-shaped text (log keys, enums): every
+  // configured secret candidate is >= 8 chars (see buildConfiguredSecretCache)
+  // and the URL-credential shapes require `=` or `://`, so a shorter plain
+  // identifier cannot carry either. Skips the env-cache validation + full pass.
+  if (text.length < 8 && text.indexOf("=") === -1 && text.indexOf("://") === -1) return text;
   // Exact configured values first: `redactRpcText` lowercases hostnames, so a
   // configured `https://RPC.example/opaque` would no longer match verbatim.
   let out = redactConfiguredSecrets(text, SECRET_ENV_KEYS);
@@ -623,11 +628,14 @@ function formatConsoleLine(entry: LogEntry): string {
 function writeAuditLine(entry: LogEntry): void {
   // Ensure the fd exists (which seeds the byte count from an existing file)
   // before deciding whether this emit needs to rotate.
-  if (getAuditFd() === null) return;
-  rotateAuditTrailIfNeeded();
-  const lineOut = serializeEntry(entry) + "\n";
-  const fd = getAuditFd();
+  let fd = getAuditFd();
   if (fd === null) return;
+  if (auditBytesWritten >= AUDIT_TRAIL_MAX_BYTES) {
+    rotateAuditTrailIfNeeded();
+    fd = getAuditFd();
+    if (fd === null) return;
+  }
+  const lineOut = serializeEntry(entry) + "\n";
   try {
     fs.writeSync(fd, lineOut);
     auditBytesWritten += Buffer.byteLength(lineOut, "utf8");
@@ -636,13 +644,13 @@ function writeAuditLine(entry: LogEntry): void {
   }
 }
 
-function emit(level: LogLevel, component: string, msg: string, data?: LoggableData): void {
+function emit(level: LogLevel, safeComponent: string, msg: string, data?: LoggableData): void {
   try {
     const safeData = buildSafeData(data);
     const entry: LogEntry = {
       ts: new Date().toISOString(),
       level,
-      component: redactSecrets(component),
+      component: safeComponent,
       msg: redactSecrets(msg),
     };
     if (safeData !== undefined) entry.data = safeData;
@@ -655,11 +663,14 @@ function emit(level: LogLevel, component: string, msg: string, data?: LoggableDa
 }
 
 export function createLogger(component: string) {
+  // The component is fixed at logger construction: redact it once instead of
+  // on every emit (redaction is part of the per-line hot path).
+  const safeComponent = redactSecrets(component);
   return {
-    debug: (msg: string, data?: LoggableData) => emit("debug", component, msg, data),
-    info: (msg: string, data?: LoggableData) => emit("info", component, msg, data),
-    warn: (msg: string, data?: LoggableData) => emit("warn", component, msg, data),
-    error: (msg: string, data?: LoggableData) => emit("error", component, msg, data),
+    debug: (msg: string, data?: LoggableData) => emit("debug", safeComponent, msg, data),
+    info: (msg: string, data?: LoggableData) => emit("info", safeComponent, msg, data),
+    warn: (msg: string, data?: LoggableData) => emit("warn", safeComponent, msg, data),
+    error: (msg: string, data?: LoggableData) => emit("error", safeComponent, msg, data),
   };
 }
 
