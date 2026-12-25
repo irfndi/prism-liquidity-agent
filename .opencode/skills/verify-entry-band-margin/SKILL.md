@@ -1,6 +1,6 @@
 ---
 name: verify-entry-band-margin
-description: Check the below-market entry-band margin contract (a dip band must keep at least one empty bin between itself and the active bin; minDipOffsetBins/fitsBelowMarketBand and the entry-range-guard's own supported() budget are the same predicate; every dip-band planner clamps to that floor so it can never emit a band the guard rejects) with Lean 4 kernels/laws, differential parity vectors, and the real guard/planner tests. Use when touching engine/entry-range-guard.ts, the dip-band planners engine/tp-rearm.ts planTpRearm, engine/ta-signals.ts limitProxyDip/supportSpotDip, engine/cycle/entry-geometry.ts resolveRunnerBandGeometry, native/tla/RunnerDipLifecycle.tla, or the entry_band_* Lean kernels/parity.
+description: Check the below-market entry-band margin contract (a dip band must keep at least one empty bin between itself and the active bin; minDipOffsetBins/fitsBelowMarketBand and the entry-range-guard's own supported() budget are the same predicate; every dip-band planner clamps to that floor so it can never emit a band the guard rejects) with Lean 4 kernels/laws, differential parity vectors, the Blood `entry-band` parity leg, and the real guard/planner tests. Use when touching engine/entry-range-guard.ts, the dip-band planners engine/tp-rearm.ts planTpRearm, engine/ta-signals.ts limitProxyDip/supportSpotDip, engine/cycle/entry-geometry.ts resolveRunnerBandGeometry, native/tla/RunnerDipLifecycle.tla, or the entry_band_* Lean kernels/parity.
 ---
 
 # Verify the below-market entry-band margin
@@ -69,6 +69,17 @@ Two directions, both observed in production:
   `floor - 4 .. 2`, and asserts at least one shallower offset is actually
   rejected (the margin cannot be decorative). Parity detects TS↔kernel DRIFT
   only — it computes its own clamp, so it cannot see a planner mutation.
+- Blood leg (three-way parity): `native/blood/entry_band_kernels.blood` —
+  `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`,
+  `guard_below_market_bins`, `guard_accepts_below_market_band`,
+  `clamp_dip_offset_to_guard`; fixtures from
+  `scripts/blood/gen-entry-band-fixtures.ts`
+  (`native/blood/fixtures/entry-band-cases.json`, 1,275 rows covering the Lean
+  boundary vectors, half widths 0..120 × offsets `floor - 4 .. floor + 4`, and
+  a seeded sweep); parity in `scripts/blood/parity-entry-band.ts` (registered
+  as `entry-band` in `scripts/blood/parity.ts`, split out to keep the gate
+  file under the 2,000-line cap); the Lean laws replayed as 8 Blood tests in
+  `native/blood/kernel_tests.blood`.
 - **Planner-exercising control**: `bench/entry-dip-band-guard.tear.ts`
   (`entry-dip-band-planners-meet-entry-range-guard`) drives the real planners
   (TP re-arm, TA limit proxy, runner band, chase-up, sell ladder) and asserts
@@ -95,6 +106,7 @@ LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
   bun run test -- bench/lean-parity.test.ts
 bun run test -- bench/entry-range-guard.test.ts
 bun run test:tear            # includes entry-dip-band-guard.tear.ts
+PATH="$HOME/.blood/bin:$PATH" bun run verify:blood   # includes the entry-band family
 ```
 
 Pass:
@@ -107,7 +119,10 @@ Pass:
   margin, the slippage-tolerance cap);
 - the tear model passes 200/200 runs (`entry-dip-band-planners-meet-
   entry-range-guard`), so the planners themselves are exercised, not just the
-  pure predicate.
+  pure predicate;
+- `verify:blood` agrees on all 1,275 `entry-band` rows (TS oracle and Blood
+  binary), `blood check`/`blood lint` are clean, and `blood test` passes all
+  129 tests including the 8 entry-band law replays.
 
 Probe a single case directly (no Java, no TS):
 
@@ -160,7 +175,12 @@ the fast way to see this check fail is to break a constant on a scratch edit:
    mutated planner emits rejected bands. Verified 2026-12-22 by mutating
    `planTpRearm` to `Math.max`, which produced
    `FAIL test entry-dip-band-planners-meet-entry-range-guard — 0/1 passed`.
-4. Revert and re-run the commands above.
+4. Set `entry_empty_bin_margin` from `1` to `0` in
+   `native/blood/entry_band_kernels.blood` → `verify:blood` exits 1 with 1,977
+   field mismatches across the 1,275 `entry-band` rows (floor, fits, guard and
+   clamp all drift from the TS oracle). Verified 2026-12-25; reverting returns
+   green.
+5. Revert and re-run the commands above.
 
 A check you have never seen fail proves nothing.
 
@@ -187,8 +207,11 @@ A check you have never seen fail proves nothing.
 | `engine/entry-range-guard.ts` | reviewed target: `MIN_ENTRY_EMPTY_BIN_MARGIN`, `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` / `forcedYSupport` / `singleSidedYSupport` / `supported` |
 | `engine/tp-rearm.ts`, `engine/ta-signals.ts`, `engine/cycle/entry-geometry.ts` | reviewed target: `planTpRearm`, `limitProxyDip`, `resolveRunnerBandGeometry` (the three clamps) |
 | `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) |
+| `native/blood/entry_band_kernels.blood`, `native/blood/kernel_tests.blood` | Blood twin: `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard` + 8 Blood law tests replaying the Lean contract |
+| `scripts/blood/gen-entry-band-fixtures.ts`, `native/blood/fixtures/entry-band-cases.json`, `scripts/blood/parity-entry-band.ts` | 1,275 generated rows from the TS guard oracle (Lean vectors, half widths 0..120 × offsets floor−4..floor+4, seeded sweep); `entry-band` parity family registered in `scripts/blood/parity.ts` |
 | `bench/entry-range-guard.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, and the planner-exercising tear model that is the real planner-mutation control |
 
-Last confirmed in sync: 2026-12-22 (PR for the Lean money-path wave; `lake
-build` green, parity vectors green, `scripts/tla-verify.sh` unchanged by this
-skill).
+Last confirmed in sync: 2026-12-25 (Blood W4 entry-band kernel family; `verify:blood`
+green with 1,275 `entry-band` rows and all other families/frames, 129 Blood tests,
+`blood check`/`blood lint` clean, `scripts/blood/parity.ts` 1,907 lines, Lean laws
+and `scripts/tla-verify.sh` unchanged by this skill).
