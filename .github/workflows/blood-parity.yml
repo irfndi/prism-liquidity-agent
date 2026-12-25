@@ -35,6 +35,7 @@ on:
       - "engine/entry-sol-budget.ts"
       - "engine/epoch-regression.ts"
       - "engine/exit-impact.ts"
+      - "engine/falling-knife.ts"
       - "engine/fee-il-exact.ts"
       - "engine/fixed-usd.ts"
       - "engine/hold-policy.ts"
@@ -43,6 +44,7 @@ on:
       - "engine/market-hours.ts"
       - "engine/market-stage-policy.ts"
       - "engine/market-stage.ts"
+      - "engine/normal-bidask-entry.ts"
       - "engine/pnl-halt.ts"
       - "engine/pool-pnl-kill-switch.ts"
       - "engine/pool-score.ts"
@@ -152,6 +154,13 @@ jobs:
           bun run scripts/blood/gen-runner-guard-fixtures.ts
           bun run scripts/blood/gen-exit-ta-guard-fixtures.ts
           bun run scripts/blood/gen-ops-market-guard-fixtures.ts
+          bun run scripts/blood/gen-cooldown-win-fixtures.ts
+          bun run scripts/blood/gen-rebalance-force-fixtures.ts
+          bun run scripts/blood/gen-config-units-fixtures.ts
+          bun run scripts/blood/gen-market-stage-fixtures.ts
+          bun run scripts/blood/gen-falling-knife-fixtures.ts
+          bun run scripts/blood/gen-normal-bidask-fixtures.ts
+          bun run scripts/blood/gen-ta-profit-floor-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

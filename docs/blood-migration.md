@@ -125,9 +125,9 @@ no back-compat, so a compiler bump is a deliberate commit that re-verifies the l
 breaking list (workspace cache moved out of `.blood/`, minimum checkout pin raised to
 0.0.23, relative rpaths refused, external namespace declarations confined, non-zero trace
 IDs, cache vintage 34 → 36) does not touch this single-package kernel tree — and parity
-stayed at 100%: all 21 kernel families (12,434 fixture rows) plus all seven frame renderers
+stayed at 100%: all 28 kernel families (28,160 fixture rows) plus all seven frame renderers
 (TUI, scan-diag, backtest-summary, forensics, audit-replay, venue-paper and report) agree,
-and `blood check`, `blood test` (188 tests) and `blood lint` (0 findings) are clean on
+and `blood check`, `blood test` (225 tests) and `blood lint` (0 findings) are clean on
 0.0.23.
 
 The pin carries two digests, bumped in the same commit as BLOOD_PIN:
@@ -991,16 +991,105 @@ kernel families** (9,422 + 1,970 + 1,042) plus the seven frame families;
 `blood test` 188 tests pass, `blood lint` 0 findings, and `blood check` is
 clean.
 
+### W10–W12 — cooldown-win, funded bounds, rebalance-force, config units and market stage
+
+- **W10** — `native/blood/cooldown_win_kernels.blood` ports `cooldown_win_reentry_ms`
+  against `resolveReentryCooldownMs` / `isWinReentryEligible`
+  (`cooldown-win`, 547 rows); `native/blood/entry_band_kernels.blood` gained
+  P0-1 funded single-sided bounds + OOR side (`funded_lower_bin`,
+  `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side`, Lean twins +
+  laws/pins + `Main.lean` probes; `entry-band` grew to 1,680 rows: 1,275 band
+  + 274 funded_bounds + 131 oor_side). After W10: 22 families, 13,388 rows,
+  `blood test` 195 tests.
+- **W11** — `native/blood/rebalance_force_kernels.blood` ports
+  `adjusted_rebalance_benefit_cents`, `rebalance_benefit_ok` and
+  `rebalance_force_ok` against `adjustedRebalanceBenefitUsd` /
+  `phase2RebalanceVerdict` (`rebalance-force`, 2,328 rows: 1,123
+  adjusted_benefit + 965 benefit_ok + 240 force_ok) plus 10 Blood law replays.
+  After W11: 23 families, 15,716 rows, `blood test` 205 tests.
+- **W12** — `native/blood/market_stage_kernels.blood` ports
+  `market_stage_entry_action`, `market_stage_blocks_enter`,
+  `market_stage_fee_floor_mult_bps` and `market_stage_size_mult_bps` against
+  `resolveMarketStageEntryPolicy` (`market-stage`, 1,748 rows: disabled/unknown/
+  growth/reversal and out-of-range codes fail open to action 0 with unit
+  multipliers; crash blocks ENTER only; thin throttles and clamps the fee-floor
+  multiplier to [1x, 10x] and size multiplier to [0.05x, 1x]) plus 6 Blood law
+  replays. After W12: 25 families, 18,345 rows, `blood test` 213 tests.
+
+### W13 — profitability kernels (falling-knife, normal-bidask, ta-profit-floor)
+
+Three profitability families port the W13 TS oracles with Lean twins, laws and
+fixture parity:
+
+- **`falling-knife`** (`native/blood/falling_knife_kernels.blood`) —
+  `falling_knife_recovery_floor_bps`, `falling_knife_fresh_trip`,
+  `falling_knife_active_window`, `falling_knife_change_recovered`,
+  `falling_knife_recovered`, `falling_knife_mode`, `falling_knife_blocked` and
+  `falling_knife_tripped_at` against `evaluateFallingKnifeHysteresis` in
+  `engine/falling-knife.ts` (integer-bps change/drop/hysteresis, ms cooldown;
+  fresh trip only with unknown drift + non-major leg + known change strictly
+  below `-dropFloor`; an active trip blocks until the cooldown expires or the
+  known change recovers strictly above `-(dropFloor - hysteresis)`; unknown
+  change never trips and never recovers). Lean kernels + laws in
+  `native/lean/PrismFormal/Kernels.lean` / `Laws.lean` (monotonicity,
+  zero-hysteresis equivalence, strict hysteresis boundary, cooldown expiry,
+  unknown-change safety, mode/tripped-at pins) and `Main.lean` probes;
+  fixtures `native/blood/fixtures/falling-knife-cases.json` (5,217 rows: Lean
+  pins, float-exact bps-pair boundary grid × flags × cooldown edges, seeded
+  sweep) via `scripts/blood/gen-falling-knife-fixtures.ts`; parity in
+  `scripts/blood/parity-falling-knife.ts`; 5 Blood law-replay/property/malformed
+  tests in `native/blood/kernel_tests.blood`.
+- **`normal-bidask`** (`native/blood/normal_bidask_kernels.blood`) —
+  `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`
+  and `normal_bidask_lower_bin` against `resolveNormalBelowSpotBidAskPlan` in
+  `engine/normal-bidask-entry.ts` (opt-in + non-major + valid geometry;
+  `upper = active - emptyMargin - dipOffset`, `band = clamp(halfWidth, 1,
+  maxBins - 1)`, `lower = upper - band + 1`; host projects the float
+  `dipOffsetBinsForPct` log/round step to `dip_offset_bins`). Lean laws prove
+  eligible bands keep `upper <= active - 2` (strictly below active with the
+  empty-bin margin), `lower <= upper` and `1 <= band <= maxBins - 1`; fixtures
+  `native/blood/fixtures/normal-bidask-cases.json` (3,145 rows: Lean pins,
+  invalid-input matrix, valid-geometry grid, seeded sweep) via
+  `scripts/blood/gen-normal-bidask-fixtures.ts`; parity in
+  `scripts/blood/parity-normal-bidask.ts`; 3 Blood tests.
+- **`ta-profit-floor`** (`native/blood/ta_profit_floor_kernels.blood`) —
+  `ta_min_net_pct_cents` (`round_div(deployedCents × minNetBps, 10_000)`
+  matching the `Math.round(usd * 100)` projection),
+  `ta_effective_min_net_cents` (`max(minNetUsdCents, relative floor)`) and
+  `ta_pnl_gate_relative` against `taExhaustionEffectiveMinNetUsd` /
+  `taExhaustionPnlGateSatisfied` in `engine/ta-exhaustion.ts` (PR #945 relative
+  floor). Lean laws prove floor monotonicity in deployed cents and bps,
+  `effective >= minNetUsdCents`, `effective >= pct floor`, zero clamps and gate
+  safety; fixtures `native/blood/fixtures/ta-profit-floor-cases.json` (1,453
+  rows: 845 floor + 608 gate) via `scripts/blood/gen-ta-profit-floor-fixtures.ts`;
+  parity in `scripts/blood/parity-ta-profit-floor.ts`; 3 Blood tests.
+- `native/blood/prism_kernels.blood` gained `falling-knife`, `normal-bidask` and
+  `ta-profit-floor` (35 subcommands: 28 integer kernel families plus 7 frames);
+  `native/blood/kernel_tests.blood` gained 12 law-replay/property/malformed
+  tests (225 total).
+- Negative controls (reverted to green): mutating `falling_knife_change_recovered`
+  to an inclusive recovery boundary (`>` → `>=`) turned `verify:blood` red on
+  268 of 5,217 falling-knife rows; mutating `normal_bidask_upper_bin` off by one
+  (`+ 1`) turned it red on 1,732 of 3,145 normal-bidask rows; mutating
+  `ta_min_net_pct_cents` to floor instead of nearest-cent rounding (`+ 5_000`
+  removed) turned it red on 338 of 1,453 ta-profit-floor rows.
+
+After the W13 addition (2026-12-26): **28,160 fixture rows across twenty-eight
+kernel families** (18,345 + 5,217 + 3,145 + 1,453) plus the seven frame families;
+`blood test` 225 tests pass, `blood lint` 0 findings, and `blood check` is clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
-  `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
-  `epoch`, `exit-impact`, `fee-il`, `entry-band`, `policy-guards`, `runner-guards`,
-  `exit-ta-guards`, `ops-market-guards`, `tui`,
-  `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`, `report`), each a
+  (`pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
+  `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
+  `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`,
+  `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
+  `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
+  `falling-knife`, `normal-bidask`, `ta-profit-floor`, `tui`, `scan-diag`,
+  `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`, `report`), each a
   pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 188 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 225 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -1016,6 +1105,8 @@ clean.
   the ops-market-guards inclusive halt threshold boundary each turns the gate red (40, 9, 160, 3,
   1, 4, 8, 12, 4, 97, 3, 21, 75, 15, 134, 858, 278, 1,012, 8, 1,977, 8, 5, 13 and 9 field
   mismatches respectively); the volume-auth floor control turns every measured at-floor row red.
+  W13 controls add 268 (falling-knife recovery boundary `>` → `>=`), 1,732 (normal-bidask
+  upper edge off-by-one) and 338 (ta-profit-floor floor-vs-nearest rounding) mismatches.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -1069,6 +1160,11 @@ calls the same helpers) and `resolveDyadicSaleProbe` in
 `engine/autonomous/settlement-execution.ts` (production `dyadicSaleProbe`
 consumes the same outcome fold) — with parity in
 `scripts/blood/parity-exit-ta-guards.ts` and `scripts/blood/parity-ops-market-guards.ts`.
+The W13 families add `evaluateFallingKnifeHysteresis` (`engine/falling-knife.ts`),
+`resolveNormalBelowSpotBidAskPlan` (`engine/normal-bidask-entry.ts`) and
+`taExhaustionEffectiveMinNetUsd` (`engine/ta-exhaustion.ts`), with parity in
+`scripts/blood/parity-falling-knife.ts`, `scripts/blood/parity-normal-bidask.ts`
+and `scripts/blood/parity-ta-profit-floor.ts`.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

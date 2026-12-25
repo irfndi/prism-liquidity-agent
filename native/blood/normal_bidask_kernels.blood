@@ -1,0 +1,188 @@
+// Normal-lane below-spot one-sided BidAsk integer kernels (W13 normal-bidask family).
+//
+// Three oracles must agree:
+// - TS oracle: `resolveNormalBelowSpotBidAskPlan` in
+//   `engine/normal-bidask-entry.ts` (with `MIN_ENTRY_EMPTY_BIN_MARGIN` from
+//   `engine/entry-range-guard.ts` and `dipOffsetBinsForPct` from
+//   `engine/strategy-service.ts`)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `normal_bidask_eligible`, `normal_bidask_band_bins`,
+//   `normal_bidask_upper_bin`, `normal_bidask_lower_bin`
+//   (laws in `Laws.lean`: eligible bounds are strictly below the active bin
+//   with the empty-bin margin and the band is non-empty)
+// - this file
+//
+// Host projection: `bin_step_milli` = binStep × 1000, `dip_offset_pct_micros`
+// = dipOffsetPct × 1_000_000, `half_width_bins` = floor(halfWidthBins), and
+// `dip_offset_bins` = max(1, |dipOffsetBinsForPct(binStep, dipOffsetPct)|)
+// (the float log/round step stays in the host, matching the TS planner).
+// `empty_margin_bins` is `MIN_ENTRY_EMPTY_BIN_MARGIN` (= 1). `is_major` is
+// the host projection of `!poolHasNonMajorLeg` (major-or-stable pairs are
+// untouched). The resolved plan is always `strategySpec: "bidask"` with
+// `forceSingleSided: "y"`; `strategy_bidask` / `force_single_sided_y` echo
+// that shape when eligible.
+namespace normal_bidask_kernels
+
+@derive(Copy)
+pub struct NormalBidAskFlags {
+    pub enabled: bool,
+    pub is_major: bool,
+}
+
+/// Eligibility: opt-in enabled, non-major pair, valid integer geometry
+/// (`binStep > 0`, floored `halfWidthBins >= 1`, `maxBins >= 2`, unit-fraction
+/// `dipOffsetPct`, positive empty-bin margin and dip offset).
+pub fn normal_bidask_eligible(
+    flags: NormalBidAskFlags,
+    bin_step_milli: u64,
+    dip_offset_pct_micros: u64,
+    half_width_bins: u64,
+    max_bins: u64,
+    empty_margin_bins: u64,
+    dip_offset_bins: u64,
+) -> bool {
+    flags.enabled &&
+        !flags.is_major &&
+        0 < bin_step_milli &&
+        0 < half_width_bins &&
+        2 <= max_bins &&
+        0 < dip_offset_pct_micros &&
+        dip_offset_pct_micros < 1_000_000 &&
+        1 <= empty_margin_bins &&
+        1 <= dip_offset_bins
+}
+
+/// Decoupled band width: `clamp(halfWidthBins, 1, maxBins - 1)`.
+pub fn normal_bidask_band_bins(half_width_bins: u64, max_bins: u64) -> u64 {
+    let max_band = if max_bins > 0 { max_bins - 1 } else { 0 }
+    let floor = if half_width_bins < 1 { 1 } else { half_width_bins }
+    if floor < max_band {
+        floor
+    } else {
+        max_band
+    }
+}
+
+/// Below-spot upper edge: `activeBinId - emptyMarginBins - dipOffsetBins`.
+pub fn normal_bidask_upper_bin(
+    active_bin_id: i64,
+    empty_margin_bins: u64,
+    dip_offset_bins: u64,
+) -> i64 {
+    active_bin_id - empty_margin_bins.to_i64() - dip_offset_bins.to_i64()
+}
+
+/// Below-spot lower edge: `upperBinId - bandBins + 1`.
+pub fn normal_bidask_lower_bin(
+    active_bin_id: i64,
+    half_width_bins: u64,
+    max_bins: u64,
+    empty_margin_bins: u64,
+    dip_offset_bins: u64,
+) -> i64 {
+    normal_bidask_upper_bin(active_bin_id, empty_margin_bins, dip_offset_bins)
+        - normal_bidask_band_bins(half_width_bins, max_bins).to_i64()
+        + 1
+}
+
+@derive(std.Json)
+pub struct NormalBidAskCase {
+    pub name: str,
+    pub enabled: bool,
+    pub is_major: bool,
+    pub active_bin_id: i64,
+    pub bin_step_milli: u64,
+    pub dip_offset_pct_micros: u64,
+    pub half_width_bins: u64,
+    pub max_bins: u64,
+    pub empty_margin_bins: u64,
+    pub dip_offset_bins: u64,
+    pub expected_eligible: bool,
+    pub expected_lower_bin_id: Option<i64>,
+    pub expected_upper_bin_id: Option<i64>,
+    pub expected_band_bins: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<NormalBidAskCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: NormalBidAskCase, mut out: std.bytes.Bytes) {
+    let flags = NormalBidAskFlags {
+        enabled: c.enabled,
+        is_major: c.is_major,
+    }
+    let eligible = normal_bidask_eligible(
+        flags,
+        c.bin_step_milli,
+        c.dip_offset_pct_micros,
+        c.half_width_bins,
+        c.max_bins,
+        c.empty_margin_bins,
+        c.dip_offset_bins,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"eligible\":")
+    push_bool(mut out, eligible)
+    out.push_str(",\"lower_bin_id\":")
+    if eligible {
+        out.push_i64(normal_bidask_lower_bin(
+            c.active_bin_id,
+            c.half_width_bins,
+            c.max_bins,
+            c.empty_margin_bins,
+            c.dip_offset_bins,
+        ))
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"upper_bin_id\":")
+    if eligible {
+        out.push_i64(normal_bidask_upper_bin(
+            c.active_bin_id,
+            c.empty_margin_bins,
+            c.dip_offset_bins,
+        ))
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"band_bins\":")
+    if eligible {
+        out.push_u64(normal_bidask_band_bins(c.half_width_bins, c.max_bins))
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"strategy_bidask\":")
+    push_bool(mut out, eligible)
+    out.push_str(",\"force_single_sided_y\":")
+    push_bool(mut out, eligible)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

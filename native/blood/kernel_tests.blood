@@ -3435,3 +3435,322 @@ test "market stage malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// W13 falling-knife hysteresis kernels (falling-knife family): replay the Lean
+// laws `falling_knife_recovery_floor_le_drop`,
+// `falling_knife_recovery_floor_zero_hysteresis`,
+// `falling_knife_fresh_trip_requires_unknown_drift`,
+// `falling_knife_fresh_trip_requires_non_major`,
+// `falling_knife_unknown_change_never_fresh`,
+// `falling_knife_unknown_change_never_recovers`,
+// `falling_knife_fresh_trip_monotone_change`,
+// `falling_knife_change_recovered_iff`,
+// `falling_knife_zero_hysteresis_recovers_iff`,
+// `falling_knife_zero_hysteresis_at_floor_neither`,
+// `falling_knife_hysteresis_boundary_blocks`,
+// `falling_knife_hysteresis_one_bp_above_recovers`,
+// `falling_knife_active_window_at_expiry`,
+// `falling_knife_active_window_within_cooldown`,
+// `falling_knife_active_window_no_last_trip`,
+// `falling_knife_no_non_major_never_blocks`,
+// `falling_knife_unknown_change_active_blocks`,
+// `falling_knife_mode_pins`, `falling_knife_recovered_pins` and
+// `falling_knife_tripped_at_pins`.
+
+priv fn fk_flags(
+    has_non_major: bool,
+    drift_known: bool,
+    change_known: bool,
+    has_last_trip: bool,
+) -> falling_knife_kernels.FallingKnifeFlags {
+    falling_knife_kernels.FallingKnifeFlags {
+        has_non_major: has_non_major,
+        drift_known: drift_known,
+        change_known: change_known,
+        has_last_trip: has_last_trip,
+    }
+}
+
+test "falling knife recovery floor and zero-hysteresis laws" {
+    assert falling_knife_kernels.falling_knife_recovery_floor_bps(2_500, 500) == 2_000
+    assert falling_knife_kernels.falling_knife_recovery_floor_bps(2_500, 0) == 2_500
+    assert falling_knife_kernels.falling_knife_recovery_floor_bps(2_500, 3_000) == 0
+    assert falling_knife_kernels.falling_knife_recovery_floor_bps(0, 0) == 0
+    assert falling_knife_kernels.falling_knife_change_recovered(true, 0 - 2_490, 2_500, 0)
+    assert !falling_knife_kernels.falling_knife_change_recovered(true, 0 - 2_500, 2_500, 0)
+    assert falling_knife_kernels.falling_knife_change_recovered(true, 0 - 1_950, 2_500, 500)
+    assert !falling_knife_kernels.falling_knife_change_recovered(true, 0 - 2_000, 2_500, 500)
+    assert !falling_knife_kernels.falling_knife_change_recovered(false, 0 - 1_950, 2_500, 500)
+    assert !falling_knife_kernels.falling_knife_change_recovered(true, 0, 2_500, 3_000)
+    assert falling_knife_kernels.falling_knife_change_recovered(true, 100, 2_500, 3_000)
+}
+
+test "falling knife fresh-trip flags and monotonicity" {
+    assert !falling_knife_kernels.falling_knife_fresh_trip(fk_flags(true, true, true, false), 0 - 3_000, 2_500)
+    assert !falling_knife_kernels.falling_knife_fresh_trip(fk_flags(false, false, true, false), 0 - 3_000, 2_500)
+    assert !falling_knife_kernels.falling_knife_fresh_trip(fk_flags(true, false, false, false), 0 - 3_000, 2_500)
+    assert !falling_knife_kernels.falling_knife_fresh_trip(fk_flags(true, false, true, false), 0 - 2_500, 2_500)
+    assert falling_knife_kernels.falling_knife_fresh_trip(fk_flags(true, false, true, false), 0 - 2_501, 2_500)
+    assert falling_knife_kernels.falling_knife_fresh_trip(fk_flags(true, false, true, false), 0 - 3_000, 2_500)
+}
+
+test "falling knife cooldown window boundaries" {
+    assert !falling_knife_kernels.falling_knife_active_window(fk_flags(true, false, true, false), 1_000_000_000, 1_000_000_100, 1_800_000)
+    assert falling_knife_kernels.falling_knife_active_window(fk_flags(true, false, true, true), 1_000_000_000, 1_000_000_000, 1_800_000)
+    assert falling_knife_kernels.falling_knife_active_window(fk_flags(true, false, true, true), 1_000_000_000, 1_001_799_999, 1_800_000)
+    assert !falling_knife_kernels.falling_knife_active_window(fk_flags(true, false, true, true), 1_000_000_000, 1_001_800_000, 1_800_000)
+    // A backwards clock is a negative elapsed: inside any non-negative cooldown.
+    assert falling_knife_kernels.falling_knife_active_window(fk_flags(true, false, true, true), 1_000_000_000, 999_999_999, 0)
+    assert !falling_knife_kernels.falling_knife_active_window(fk_flags(true, false, true, true), 1_000_000_000, 1_000_000_000, 0)
+}
+
+test "falling knife mode and tripped-at pins replay Lean" {
+    let fresh = fk_flags(true, false, true, false)
+    assert falling_knife_kernels.falling_knife_mode(fresh, 0 - 2_650, 2_500, 500, 0, 1_000_000_000, 1_800_000) == 1
+    assert falling_knife_kernels.falling_knife_blocked(fresh, 0 - 2_650, 2_500, 500, 0, 1_000_000_000, 1_800_000)
+    assert !falling_knife_kernels.falling_knife_recovered(fresh, 0 - 2_650, 2_500, 500, 0, 1_000_000_000, 1_800_000)
+    assert opt_u64_is(
+        falling_knife_kernels.falling_knife_tripped_at(fresh, 0 - 2_650, 2_500, 500, 0, 1_000_000_000, 1_800_000),
+        1_000_000_000,
+    )
+
+    let active = fk_flags(true, false, true, true)
+    assert falling_knife_kernels.falling_knife_mode(active, 0 - 2_490, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000) == 2
+    assert falling_knife_kernels.falling_knife_blocked(active, 0 - 2_490, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000)
+    assert opt_u64_is(
+        falling_knife_kernels.falling_knife_tripped_at(active, 0 - 2_490, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000),
+        1_000_000_000,
+    )
+    assert falling_knife_kernels.falling_knife_mode(active, 0 - 2_000, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000) == 2
+    assert falling_knife_kernels.falling_knife_mode(active, 0 - 1_950, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000) == 0
+    assert falling_knife_kernels.falling_knife_recovered(active, 0 - 1_950, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000)
+    assert falling_knife_kernels.falling_knife_tripped_at(active, 0 - 1_950, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000) is .None
+    assert falling_knife_kernels.falling_knife_mode(active, 0 - 2_490, 2_500, 500, 1_000_000_000, 1_001_800_000, 1_800_000) == 0
+    assert !falling_knife_kernels.falling_knife_recovered(active, 0 - 1_950, 2_500, 500, 1_000_000_000, 1_001_800_000, 1_800_000)
+    assert falling_knife_kernels.falling_knife_mode(active, 0 - 2_650, 2_500, 500, 1_000_000_000, 1_001_800_000, 1_800_000) == 1
+    assert opt_u64_is(
+        falling_knife_kernels.falling_knife_tripped_at(active, 0 - 2_650, 2_500, 500, 1_000_000_000, 1_001_800_000, 1_800_000),
+        1_001_800_000,
+    )
+
+    // Unknown change never trips fresh; an active trip stays blocked.
+    let unknown = fk_flags(true, false, false, false)
+    assert falling_knife_kernels.falling_knife_mode(unknown, 0, 2_500, 500, 0, 1_000_000_000, 1_800_000) == 0
+    let unknown_active = fk_flags(true, false, false, true)
+    assert falling_knife_kernels.falling_knife_mode(unknown_active, 0, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000) == 2
+    assert !falling_knife_kernels.falling_knife_recovered(unknown_active, 0, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000)
+    // No non-major leg never blocks.
+    let major = fk_flags(false, false, true, true)
+    assert falling_knife_kernels.falling_knife_mode(major, 0 - 9_000, 2_500, 500, 1_000_000_000, 1_000_600_000, 1_800_000) == 0
+}
+
+test "falling knife mode invariants hold across random inputs" (seed: u64, mut random: std.Tape) {
+    let has_non_major = random.pick(2) == 1
+    let drift_known = random.pick(2) == 1
+    let change_known = random.pick(2) == 1
+    let change_bps = random.pick(20_001).to_i64() - 10_000
+    let has_last_trip = random.pick(2) == 1
+    let elapsed = random.pick(2_400_001)
+    let last = 1_000_000_000
+    let now = last + elapsed
+    let flags = fk_flags(has_non_major, drift_known, change_known, has_last_trip)
+    let mode = falling_knife_kernels.falling_knife_mode(flags, change_bps, 2_500, 500, last, now, 1_800_000)
+    let blocked = falling_knife_kernels.falling_knife_blocked(flags, change_bps, 2_500, 500, last, now, 1_800_000)
+    let recovered = falling_knife_kernels.falling_knife_recovered(flags, change_bps, 2_500, 500, last, now, 1_800_000)
+    assert mode == 0 || mode == 1 || mode == 2
+    assert blocked == (mode != 0)
+    if recovered {
+        assert mode == 0
+    }
+    if !has_non_major {
+        assert mode == 0
+        assert !recovered
+    }
+    if !change_known {
+        assert mode != 1
+        assert !recovered
+    }
+    if mode == 1 {
+        assert change_known && !drift_known && has_non_major
+        assert change_bps < 0 - 2_500
+        assert opt_u64_is(
+            falling_knife_kernels.falling_knife_tripped_at(flags, change_bps, 2_500, 500, last, now, 1_800_000),
+            now,
+        )
+    }
+    if mode == 2 {
+        assert has_last_trip
+        assert opt_u64_is(
+            falling_knife_kernels.falling_knife_tripped_at(flags, change_bps, 2_500, 500, last, now, 1_800_000),
+            last,
+        )
+    }
+    // Fresh-trip monotonicity: a lower change keeps a fresh trip blocked.
+    if mode == 1 {
+        let lower_mode = falling_knife_kernels.falling_knife_mode(flags, change_bps - 1, 2_500, 500, last, now, 1_800_000)
+        assert lower_mode == 1 || lower_mode == 2
+    }
+}
+
+// W13 normal-lane below-spot BidAsk kernels (normal-bidask family): replay the
+// Lean laws `normal_bidask_disabled_ineligible`, `normal_bidask_major_ineligible`,
+// `normal_bidask_invalid_pins`, `normal_bidask_eligible_band_bounds`,
+// `normal_bidask_upper_lt_active`, `normal_bidask_upper_le_active_sub_two`,
+// `normal_bidask_lower_le_upper` and `normal_bidask_pins`.
+
+priv fn nb_flags(enabled: bool, is_major: bool) -> normal_bidask_kernels.NormalBidAskFlags {
+    normal_bidask_kernels.NormalBidAskFlags {
+        enabled: enabled,
+        is_major: is_major,
+    }
+}
+
+test "normal bidask eligibility invalid pins replay Lean" {
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(false, false), 100_000, 30_000, 20, 70, 1, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, true), 100_000, 30_000, 20, 70, 1, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 0, 30_000, 20, 70, 1, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 100_000, 0, 20, 70, 1, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 100_000, 1_000_000, 20, 70, 1, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 100_000, 30_000, 0, 70, 1, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 100_000, 30_000, 20, 1, 1, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 100_000, 30_000, 20, 70, 0, 3)
+    assert !normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 100_000, 30_000, 20, 70, 1, 0)
+    assert normal_bidask_kernels.normal_bidask_eligible(nb_flags(true, false), 100_000, 30_000, 20, 70, 1, 3)
+}
+
+test "normal bidask band clamp and bin-bound pins replay Lean" {
+    assert normal_bidask_kernels.normal_bidask_band_bins(20, 70) == 20
+    assert normal_bidask_kernels.normal_bidask_band_bins(99, 70) == 69
+    assert normal_bidask_kernels.normal_bidask_band_bins(20, 2) == 1
+    assert normal_bidask_kernels.normal_bidask_band_bins(1, 70) == 1
+    assert normal_bidask_kernels.normal_bidask_upper_bin(5_000, 1, 3) == 4_996
+    assert normal_bidask_kernels.normal_bidask_lower_bin(5_000, 20, 70, 1, 3) == 4_977
+    assert normal_bidask_kernels.normal_bidask_upper_bin(0 - 450, 1, 3) == 0 - 454
+    assert normal_bidask_kernels.normal_bidask_lower_bin(0 - 450, 20, 70, 1, 3) == 0 - 473
+}
+
+test "normal bidask eligible bounds are below active and non-empty across random inputs" (seed: u64, mut random: std.Tape) {
+    let enabled = random.pick(2) == 1
+    let is_major = random.pick(2) == 1
+    let bin_step_milli = random.pick(300_001)
+    let dip_pct_micros = random.pick(1_200_000)
+    let half_width = random.pick(150)
+    let max_bins = random.pick(150)
+    let empty_margin = 1
+    let dip_offset = random.pick(60) + 1
+    let active = random.pick(20_001).to_i64() - 10_000
+    let flags = nb_flags(enabled, is_major)
+    let eligible = normal_bidask_kernels.normal_bidask_eligible(
+        flags, bin_step_milli, dip_pct_micros, half_width, max_bins, empty_margin, dip_offset,
+    )
+    if eligible {
+        let band = normal_bidask_kernels.normal_bidask_band_bins(half_width, max_bins)
+        let upper = normal_bidask_kernels.normal_bidask_upper_bin(active, empty_margin, dip_offset)
+        let lower = normal_bidask_kernels.normal_bidask_lower_bin(
+            active, half_width, max_bins, empty_margin, dip_offset,
+        )
+        assert enabled && !is_major
+        assert bin_step_milli > 0 && dip_pct_micros > 0 && dip_pct_micros < 1_000_000
+        assert half_width > 0 && max_bins >= 2
+        assert 1 <= band
+        assert band <= max_bins - 1
+        assert upper < active
+        assert upper <= active - 2
+        assert lower <= upper
+        assert lower == upper - band.to_i64() + 1
+    } else {
+        assert !enabled || is_major || bin_step_milli == 0 || dip_pct_micros == 0
+            || dip_pct_micros >= 1_000_000 || half_width == 0 || max_bins < 2
+    }
+}
+
+// W13 TA-exhaustion relative profit-floor kernels (ta-profit-floor family):
+// replay the Lean laws `ta_min_net_pct_cents_monotone_deployed`,
+// `ta_min_net_pct_cents_monotone_bps`,
+// `ta_effective_min_net_cents_ge_usd_floor`,
+// `ta_effective_min_net_cents_ge_pct_floor`,
+// `ta_effective_min_net_cents_zero_bps`,
+// `ta_effective_min_net_cents_zero_deployed`,
+// `ta_min_net_pct_cents_zero_bps`, `ta_min_net_pct_cents_zero_deployed`,
+// `ta_effective_min_net_cents_monotone_deployed`,
+// `ta_effective_min_net_cents_monotone_bps`,
+// `ta_pnl_gate_relative_unknown_false`,
+// `ta_pnl_gate_relative_negative_fails` and `ta_pnl_gate_relative_pins`.
+
+test "ta profit floor pins and zero clamps replay Lean" {
+    assert ta_profit_floor_kernels.ta_min_net_pct_cents(5_000, 100) == 50
+    assert ta_profit_floor_kernels.ta_min_net_pct_cents(100_000, 100) == 1_000
+    assert ta_profit_floor_kernels.ta_min_net_pct_cents(50, 100) == 1
+    assert ta_profit_floor_kernels.ta_min_net_pct_cents(49, 100) == 0
+    assert ta_profit_floor_kernels.ta_min_net_pct_cents(12_345, 100) == 123
+    assert ta_profit_floor_kernels.ta_min_net_pct_cents(5_000, 0) == 0
+    assert ta_profit_floor_kernels.ta_min_net_pct_cents(0, 100) == 0
+    assert ta_profit_floor_kernels.ta_effective_min_net_cents(5_000, 0, 100) == 50
+    assert ta_profit_floor_kernels.ta_effective_min_net_cents(5_000, 200, 100) == 200
+    assert ta_profit_floor_kernels.ta_effective_min_net_cents(100_000, 200, 100) == 1_000
+    assert ta_profit_floor_kernels.ta_effective_min_net_cents(5_000, 77, 0) == 77
+    assert ta_profit_floor_kernels.ta_effective_min_net_cents(0, 77, 100) == 77
+}
+
+priv fn ta_gate_flags(known: bool, net_neg: bool) -> ta_profit_floor_kernels.TaRelativeGateFlags {
+    ta_profit_floor_kernels.TaRelativeGateFlags {
+        known: known,
+        net_neg: net_neg,
+    }
+}
+
+test "ta profit floor gate pins replay Lean" {
+    assert ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 50, 5_000, 0, 100)
+    assert !ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 49, 5_000, 0, 100)
+    assert ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 15, 5_000, 0, 0)
+    assert !ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 15, 5_000, 0, 100)
+    assert !ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, true), 100, 5_000, 0, 100)
+    assert !ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(false, false), 100_000, 5_000, 0, 100)
+    assert ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 0, 0, 0, 0)
+    assert !ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 65, 5_000, 100, 100)
+    // Sub-cent relative floors fail closed exactly as the TS float gate does.
+    assert !ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 0, 49, 0, 100)
+    assert ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 1, 49, 0, 100)
+    assert !ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 123, 12_345, 0, 100)
+    assert ta_profit_floor_kernels.ta_pnl_gate_relative(ta_gate_flags(true, false), 124, 12_345, 0, 100)
+}
+
+test "ta profit floor monotonicity and gate laws hold across random inputs" (seed: u64, mut random: std.Tape) {
+    let deployed = random.pick(2_000_001)
+    let bps = random.pick(5_001)
+    let usd_floor = random.pick(2_001)
+    let pct_floor = ta_profit_floor_kernels.ta_min_net_pct_cents(deployed, bps)
+    let effective = ta_profit_floor_kernels.ta_effective_min_net_cents(deployed, usd_floor, bps)
+    assert effective >= usd_floor
+    assert effective >= pct_floor
+    assert pct_floor <= ta_profit_floor_kernels.ta_min_net_pct_cents(deployed + 1, bps)
+    assert pct_floor <= ta_profit_floor_kernels.ta_min_net_pct_cents(deployed, bps + 1)
+    assert effective <= ta_profit_floor_kernels.ta_effective_min_net_cents(deployed + 1, usd_floor, bps)
+    assert effective <= ta_profit_floor_kernels.ta_effective_min_net_cents(deployed, usd_floor, bps + 1)
+    if bps == 0 || deployed == 0 {
+        assert pct_floor == 0
+    }
+    let known = random.pick(2) == 1
+    let net_neg = random.pick(2) == 1
+    let net_mag = random.pick(3_000)
+    let gate = ta_profit_floor_kernels.ta_pnl_gate_relative(
+        ta_gate_flags(known, net_neg), net_mag, deployed, usd_floor, bps,
+    )
+    assert gate == (known && !(net_neg && 0 < net_mag) && usd_floor <= net_mag
+        && deployed * bps <= net_mag * 10_000)
+}
+
+test "W13 profitability kernels malformed payloads decode to none" {
+    match falling_knife_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+    match normal_bidask_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+    match ta_profit_floor_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

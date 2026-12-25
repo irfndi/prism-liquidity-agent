@@ -140,6 +140,17 @@ never preempts the existing launch rules.
     132 band side, 90 top-up split, 162 net-bleed range, 107 falling knife;
     parity in `scripts/blood/parity-runner-guards.ts`); Lean laws replayed in
     `native/blood/kernel_tests.blood`.
+  - Blood leg (three-way parity, W13): `native/blood/falling_knife_kernels.blood`
+    ports the normal-lane `[falling-knife-gate]` hysteresis decision
+    (`evaluateFallingKnifeHysteresis` in `engine/falling-knife.ts`:
+    `falling_knife_recovery_floor_bps`, `falling_knife_fresh_trip`,
+    `falling_knife_active_window`, `falling_knife_change_recovered`,
+    `falling_knife_recovered`, `falling_knife_mode`, `falling_knife_blocked`,
+    `falling_knife_tripped_at`) with Lean twins/laws/probes, 5,217 fixture rows
+    (`scripts/blood/gen-falling-knife-fixtures.ts`,
+    `native/blood/fixtures/falling-knife-cases.json`, parity in
+    `scripts/blood/parity-falling-knife.ts`) and 5 Blood law replays. The
+    runner admission predicate stays `falling_knife_blocks` (W8).
 - Tests: `bench/market-runner.test.ts`, `bench/runner-chase-relist.test.ts`,
   `bench/runner-dip.test.ts`, `bench/runner-dip-lifecycle-properties.test.ts`,
   `bench/net-bleed-dip-entry.test.ts`, `bench/launch-helpers.test.ts`,
@@ -231,6 +242,7 @@ ahead of the fee-IL rule.
 | `native/tla/LaunchStaleNoFee.tla` + configs, `scripts/tla-verify.sh` | 7 invariants, 1 pass + 7 buggy configs |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `runner_*` (20), `dip_scale_*` (9), `net_bleed_*` (16), `runner_provenance_*` (4), `scale_in_*` (11), `launch_stale_no_fee_*` (9) laws + parity vectors |
 | `native/blood/runner_guard_kernels.blood`, `scripts/blood/gen-runner-guard-fixtures.ts`, `native/blood/fixtures/runner-guard-cases.json`, `scripts/blood/parity-runner-guards.ts` | Blood twin: `runner_provenance`, `scale_in_band_side`, `scale_in_topup_x`/`_y`, `net_bleed_in_range`, `falling_knife_blocks` (507 rows in the `runner-guards` family) + Lean law replays |
+| `native/blood/falling_knife_kernels.blood`, `scripts/blood/gen-falling-knife-fixtures.ts`, `native/blood/fixtures/falling-knife-cases.json`, `scripts/blood/parity-falling-knife.ts` | Blood twin (W13): normal-lane falling-knife hysteresis (`evaluateFallingKnifeHysteresis`) with Lean `falling_knife_*` kernels/laws/probes, 5,217 fixture rows and 5 Blood law replays |
 | `bench/market-runner.test.ts`, `bench/runner-*.test.ts`, `bench/net-bleed-dip-entry.test.ts`, `bench/launch-*.test.ts`, `bench/decision-loop-exit.test.ts` | real-code companion tests |
 
 Last confirmed in sync at commit: `67252ecc`.
@@ -267,3 +279,15 @@ predicates and the `RunnerDipLifecycle` / `NetBleed` / `LaunchStaleNoFee` TLA
 models are unchanged; `bench/config-units-phase2.test.ts`,
 `bench/runner-apr-ring.tear.ts`, and `bench/market-runner.test.ts` cover the
 window + ring. See `verify-config-units`.
+
+Blood W13 recheck (2026-12-26): the `falling-knife` family ports the normal-lane
+falling-knife hysteresis decision (`evaluateFallingKnifeHysteresis`: fresh trip
+on unknown drift + non-major leg + known change strictly below the drop floor,
+active cooldown until expiry or strict recovery above `-(dropFloor - hysteresis)`,
+unknown-change safety) with Lean `falling_knife_*` kernels/laws/probes, 5,217
+fixture rows and 5 Blood law replays; `verify:blood` is green across all
+twenty-eight kernel families and seven frames (28,160 rows), `blood check`/
+`blood lint` clean, `blood test` 225 tests. Mutating the strict recovery
+boundary `>` to `>=` failed 268 of 5,217 rows (negative control verified,
+reverted). The runner admission predicate (`falling_knife_blocks` / W8) and
+RunnerDipLifecycle/NetBleed/LaunchStaleNoFee TLA models are unchanged.

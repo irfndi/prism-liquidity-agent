@@ -1,0 +1,291 @@
+// Falling-knife hysteresis integer kernels (W13 falling-knife family).
+//
+// Three oracles must agree:
+// - TS oracle: `evaluateFallingKnifeHysteresis` / `isKnownFallingKnife` in
+//   `engine/falling-knife.ts` + `engine/scan-set.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `falling_knife_recovery_floor_bps`, `falling_knife_fresh_trip`,
+//   `falling_knife_active_window`, `falling_knife_change_recovered`,
+//   `falling_knife_recovered`, `falling_knife_mode`,
+//   `falling_knife_blocked`, `falling_knife_tripped_at` (laws in `Laws.lean`)
+// - this file
+//
+// Host projection: the TS float percentages are projected to integer basis
+// points (`change_bps` signed; `drop_floor_bps` / `hysteresis_bps`
+// non-negative) and `changePct === null || !Number.isFinite` to
+// `change_known = false`. `last_trip_at_ms` is milliseconds; `has_last_trip`
+// encodes TS `lastTripAtMs !== undefined && Number.isFinite`. The host resolves
+// TS defaults (`finitePositiveOr` drop floor 2500 bps, `nonNegativeOr`
+// hysteresis 500 bps / cooldown 1_800_000 ms) before calling the kernel.
+// Mode codes: 0 = none, 1 = fresh trip (trippedAtMs = nowMs), 2 = active trip
+// (trippedAtMs = lastTripAtMs).
+namespace falling_knife_kernels
+
+@derive(Copy)
+pub struct FallingKnifeFlags {
+    pub has_non_major: bool,
+    pub drift_known: bool,
+    pub change_known: bool,
+    pub has_last_trip: bool,
+}
+
+/// `max(dropFloor - hysteresis, 0)` in bps (Lean `falling_knife_recovery_floor_bps`).
+pub fn falling_knife_recovery_floor_bps(drop_floor_bps: u64, hysteresis_bps: u64) -> u64 {
+    if hysteresis_bps > drop_floor_bps {
+        0
+    } else {
+        drop_floor_bps - hysteresis_bps
+    }
+}
+
+/// Fresh trip predicate (`isKnownFallingKnife` on the bps grid): unknown bin
+/// drift AND a non-major leg AND a known change strictly below `-dropFloor`.
+pub fn falling_knife_fresh_trip(
+    flags: FallingKnifeFlags,
+    change_bps: i64,
+    drop_floor_bps: u64,
+) -> bool {
+    !flags.drift_known &&
+        flags.has_non_major &&
+        flags.change_known &&
+        change_bps < (0 - drop_floor_bps.to_i64())
+}
+
+/// Active cooldown window: a prior trip exists and `elapsed < cooldownMs`.
+/// A now-before-last clock reads as a negative elapsed, which is always inside
+/// any non-negative cooldown (TS signed subtraction semantics).
+pub fn falling_knife_active_window(
+    flags: FallingKnifeFlags,
+    last_trip_at_ms: u64,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> bool {
+    if !flags.has_last_trip {
+        false
+    } else if now_ms < last_trip_at_ms {
+        true
+    } else {
+        now_ms - last_trip_at_ms < cooldown_ms
+    }
+}
+
+/// Clean recovery: known change strictly above `-(dropFloor - hysteresis)`.
+/// Hysteresis 0 therefore recovers only strictly above the raw drop floor.
+pub fn falling_knife_change_recovered(
+    change_known: bool,
+    change_bps: i64,
+    drop_floor_bps: u64,
+    hysteresis_bps: u64,
+) -> bool {
+    let floor = falling_knife_recovery_floor_bps(drop_floor_bps, hysteresis_bps)
+    change_known && change_bps > (0 - floor.to_i64())
+}
+
+/// Early recovery flag: non-major leg, active trip window, clean recovery.
+pub fn falling_knife_recovered(
+    flags: FallingKnifeFlags,
+    change_bps: i64,
+    drop_floor_bps: u64,
+    hysteresis_bps: u64,
+    last_trip_at_ms: u64,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> bool {
+    flags.has_non_major &&
+        falling_knife_active_window(flags, last_trip_at_ms, now_ms, cooldown_ms) &&
+        falling_knife_change_recovered(
+            flags.change_known,
+            change_bps,
+            drop_floor_bps,
+            hysteresis_bps,
+        )
+}
+
+/// Hysteresis decision mode: 0 none, 1 fresh, 2 active.
+pub fn falling_knife_mode(
+    flags: FallingKnifeFlags,
+    change_bps: i64,
+    drop_floor_bps: u64,
+    hysteresis_bps: u64,
+    last_trip_at_ms: u64,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> u64 {
+    if !flags.has_non_major {
+        0
+    } else if falling_knife_active_window(flags, last_trip_at_ms, now_ms, cooldown_ms) {
+        if falling_knife_change_recovered(
+            flags.change_known,
+            change_bps,
+            drop_floor_bps,
+            hysteresis_bps,
+        ) {
+            0
+        } else {
+            2
+        }
+    } else if falling_knife_fresh_trip(flags, change_bps, drop_floor_bps) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Blocked verdict: mode != none.
+pub fn falling_knife_blocked(
+    flags: FallingKnifeFlags,
+    change_bps: i64,
+    drop_floor_bps: u64,
+    hysteresis_bps: u64,
+    last_trip_at_ms: u64,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> bool {
+    falling_knife_mode(
+        flags,
+        change_bps,
+        drop_floor_bps,
+        hysteresis_bps,
+        last_trip_at_ms,
+        now_ms,
+        cooldown_ms,
+    ) != 0
+}
+
+/// Trip timestamp to persist: fresh -> nowMs, active -> lastTripAtMs, none -> null.
+pub fn falling_knife_tripped_at(
+    flags: FallingKnifeFlags,
+    change_bps: i64,
+    drop_floor_bps: u64,
+    hysteresis_bps: u64,
+    last_trip_at_ms: u64,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> Option<u64> {
+    let mode = falling_knife_mode(
+        flags,
+        change_bps,
+        drop_floor_bps,
+        hysteresis_bps,
+        last_trip_at_ms,
+        now_ms,
+        cooldown_ms,
+    )
+    if mode == 1 {
+        .Some(now_ms)
+    } else if mode == 2 {
+        .Some(last_trip_at_ms)
+    } else {
+        .None
+    }
+}
+
+@derive(std.Json)
+pub struct FallingKnifeCase {
+    pub name: str,
+    pub has_non_major: bool,
+    pub drift_known: bool,
+    pub change_known: bool,
+    pub change_bps: i64,
+    pub drop_floor_bps: u64,
+    pub hysteresis_bps: u64,
+    pub has_last_trip: bool,
+    pub last_trip_at_ms: u64,
+    pub now_ms: u64,
+    pub cooldown_ms: u64,
+    pub expected_blocked: bool,
+    pub expected_mode: u64,
+    pub expected_tripped_at_ms: Option<u64>,
+    pub expected_recovered: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<FallingKnifeCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: FallingKnifeCase, mut out: std.bytes.Bytes) {
+    let flags = FallingKnifeFlags {
+        has_non_major: c.has_non_major,
+        drift_known: c.drift_known,
+        change_known: c.change_known,
+        has_last_trip: c.has_last_trip,
+    }
+    let mode = falling_knife_mode(
+        flags,
+        c.change_bps,
+        c.drop_floor_bps,
+        c.hysteresis_bps,
+        c.last_trip_at_ms,
+        c.now_ms,
+        c.cooldown_ms,
+    )
+    let blocked = falling_knife_blocked(
+        flags,
+        c.change_bps,
+        c.drop_floor_bps,
+        c.hysteresis_bps,
+        c.last_trip_at_ms,
+        c.now_ms,
+        c.cooldown_ms,
+    )
+    let recovered = falling_knife_recovered(
+        flags,
+        c.change_bps,
+        c.drop_floor_bps,
+        c.hysteresis_bps,
+        c.last_trip_at_ms,
+        c.now_ms,
+        c.cooldown_ms,
+    )
+    let tripped = falling_knife_tripped_at(
+        flags,
+        c.change_bps,
+        c.drop_floor_bps,
+        c.hysteresis_bps,
+        c.last_trip_at_ms,
+        c.now_ms,
+        c.cooldown_ms,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"blocked\":")
+    push_bool(mut out, blocked)
+    out.push_str(",\"mode\":")
+    out.push_u64(mode)
+    out.push_str(",\"tripped_at_ms\":")
+    if tripped is .Some(value) {
+        out.push_u64(value)
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"recovered\":")
+    push_bool(mut out, recovered)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

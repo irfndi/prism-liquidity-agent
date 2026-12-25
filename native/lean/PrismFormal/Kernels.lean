@@ -2439,3 +2439,142 @@ def effective_cycles_for_duration (duration_ms cycle_ms : Nat) : Nat :=
   if duration_ms == 0 then 0
   else if cycle_ms == 0 then 2
   else max 2 (ceil_div duration_ms cycle_ms)
+
+/-! ## Falling-knife hysteresis (W13 falling-knife family)
+
+Ported from `engine/falling-knife.ts` (`evaluateFallingKnifeHysteresis`).
+Price changes are signed integer basis points of the known ~24h change; drop
+floor and hysteresis are non-negative basis points; timestamps are
+milliseconds. The host resolves the TS defaults (drop floor 2500 bps,
+hysteresis 500 bps, cooldown 1_800_000 ms) and projects
+`changePct === null || !Number.isFinite` to `change_known = false`. Mode
+codes: 0 = none, 1 = fresh trip (`trippedAtMs = nowMs`), 2 = active trip
+(`trippedAtMs = lastTripAtMs`). -/
+
+def falling_knife_recovery_floor_bps (drop_floor_bps hysteresis_bps : Nat) : Nat :=
+  drop_floor_bps - hysteresis_bps
+
+def falling_knife_fresh_trip
+    (drift_known has_non_major change_known : Bool)
+    (change_bps : Int) (drop_floor_bps : Nat) : Bool :=
+  !drift_known && has_non_major && change_known &&
+    decide (change_bps < -(drop_floor_bps : Int))
+
+def falling_knife_active_window
+    (has_last_trip : Bool) (last_trip_at_ms now_ms cooldown_ms : Nat) : Bool :=
+  has_last_trip &&
+    (decide (now_ms < last_trip_at_ms) || decide (now_ms - last_trip_at_ms < cooldown_ms))
+
+def falling_knife_change_recovered
+    (change_known : Bool) (change_bps : Int)
+    (drop_floor_bps hysteresis_bps : Nat) : Bool :=
+  change_known &&
+    decide
+      (change_bps >
+        -((falling_knife_recovery_floor_bps drop_floor_bps hysteresis_bps : Nat) : Int))
+
+def falling_knife_recovered
+    (has_non_major : Bool) (has_last_trip : Bool)
+    (last_trip_at_ms now_ms cooldown_ms : Nat)
+    (change_known : Bool) (change_bps : Int)
+    (drop_floor_bps hysteresis_bps : Nat) : Bool :=
+  has_non_major &&
+    falling_knife_active_window has_last_trip last_trip_at_ms now_ms cooldown_ms &&
+    falling_knife_change_recovered change_known change_bps drop_floor_bps hysteresis_bps
+
+def falling_knife_mode
+    (has_non_major drift_known change_known : Bool)
+    (change_bps : Int)
+    (drop_floor_bps hysteresis_bps : Nat)
+    (has_last_trip : Bool) (last_trip_at_ms now_ms cooldown_ms : Nat) : Nat :=
+  if !has_non_major then 0
+  else if falling_knife_active_window has_last_trip last_trip_at_ms now_ms cooldown_ms then
+    if falling_knife_change_recovered change_known change_bps drop_floor_bps hysteresis_bps then
+      0
+    else 2
+  else if falling_knife_fresh_trip drift_known has_non_major change_known change_bps
+      drop_floor_bps then
+    1
+  else 0
+
+def falling_knife_blocked
+    (has_non_major drift_known change_known : Bool)
+    (change_bps : Int)
+    (drop_floor_bps hysteresis_bps : Nat)
+    (has_last_trip : Bool) (last_trip_at_ms now_ms cooldown_ms : Nat) : Bool :=
+  falling_knife_mode has_non_major drift_known change_known change_bps drop_floor_bps
+    hysteresis_bps has_last_trip last_trip_at_ms now_ms cooldown_ms != 0
+
+def falling_knife_tripped_at
+    (has_non_major drift_known change_known : Bool)
+    (change_bps : Int)
+    (drop_floor_bps hysteresis_bps : Nat)
+    (has_last_trip : Bool) (last_trip_at_ms now_ms cooldown_ms : Nat) : Option Nat :=
+  match falling_knife_mode has_non_major drift_known change_known change_bps drop_floor_bps
+    hysteresis_bps has_last_trip last_trip_at_ms now_ms cooldown_ms with
+  | 1 => some now_ms
+  | 2 => some last_trip_at_ms
+  | _ => none
+
+/-! ## Normal-lane below-spot BidAsk eligibility and bin bounds (W13
+normal-bidask family)
+
+Ported from `engine/normal-bidask-entry.ts`
+(`resolveNormalBelowSpotBidAskPlan`). `bin_step_milli` is binStep × 1000,
+`dip_offset_pct_micros` is dipOffsetPct × 1_000_000, `half_width_bins` is
+floor(halfWidthBins), and `dip_offset_bins` is the host-projected
+`max(1, |dipOffsetBinsForPct|)` (the float log/round step stays in the host).
+`empty_margin_bins` is `MIN_ENTRY_EMPTY_BIN_MARGIN` (= 1); `is_major` projects
+`!poolHasNonMajorLeg` (major-or-stable pairs are untouched). The resolved plan
+is always `bidask` with a forced single-sided quote leg `y`; eligibility makes
+the band non-empty and strictly below the active bin with the empty-bin
+margin. -/
+
+def normal_bidask_eligible
+    (enabled is_major : Bool)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
+      dip_offset_bins : Nat) : Bool :=
+  enabled && !is_major &&
+    decide (0 < bin_step_milli) && decide (0 < half_width_bins) &&
+    decide (2 ≤ max_bins) && decide (0 < dip_offset_pct_micros) &&
+    decide (dip_offset_pct_micros < 1_000_000) &&
+    decide (1 ≤ empty_margin_bins) && decide (1 ≤ dip_offset_bins)
+
+def normal_bidask_band_bins (half_width_bins max_bins : Nat) : Nat :=
+  min (max half_width_bins 1) (max_bins - 1)
+
+def normal_bidask_upper_bin
+    (active_bin_id : Int) (empty_margin_bins dip_offset_bins : Nat) : Int :=
+  active_bin_id - (empty_margin_bins : Int) - (dip_offset_bins : Int)
+
+def normal_bidask_lower_bin
+    (active_bin_id : Int)
+    (half_width_bins max_bins empty_margin_bins dip_offset_bins : Nat) : Int :=
+  normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins -
+    (normal_bidask_band_bins half_width_bins max_bins : Int) + 1
+
+/-! ## TA-exhaustion relative profit floor (W13 ta-profit-floor family)
+
+Ported from `engine/ta-exhaustion.ts` (`taExhaustionEffectiveMinNetUsd` /
+`taExhaustionPnlGateSatisfied`). All money is integer cents and `min_net_bps`
+is the relative floor in basis points (100 = 1%). The relative floor rounds to
+the nearest cent using `round_div` (`(num + den / 2) / den`), matching the
+`Math.round(usd * 100)` projection used by the parity harness; the effective
+floor is `max(minNetUsdCents, relative floor)`. The gate reuses the
+`ta_pnl_gate_min` signed-loss convention: unknown fails closed, a strictly
+negative net fails closed, and a non-negative net must clear the effective
+floor. -/
+
+def ta_min_net_pct_cents (deployed_cents min_net_bps : Nat) : Nat :=
+  round_div (deployed_cents * min_net_bps) 10_000
+
+def ta_effective_min_net_cents
+    (deployed_cents min_net_usd_cents min_net_bps : Nat) : Nat :=
+  max min_net_usd_cents (ta_min_net_pct_cents deployed_cents min_net_bps)
+
+def ta_pnl_gate_relative
+    (known net_neg : Bool)
+    (net_mag_cents deployed_cents min_net_usd_cents min_net_bps : Nat) : Bool :=
+  known && !(net_neg && decide (0 < net_mag_cents)) &&
+    decide (min_net_usd_cents ≤ net_mag_cents) &&
+    decide (deployed_cents * min_net_bps ≤ net_mag_cents * 10_000)

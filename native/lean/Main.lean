@@ -1597,6 +1597,137 @@ private def runKernel : String → List String → Option String
       let durationMs ← parseNat a
       let cycleMs ← parseNat b
       return toString (effective_cycles_for_duration durationMs cycleMs)
+  -- W13 falling-knife hysteresis kernels.
+  | "falling_knife_recovery_floor_bps", [a, b] => do
+      let dropFloorBps ← parseNat a
+      let hysteresisBps ← parseNat b
+      return toString (falling_knife_recovery_floor_bps dropFloorBps hysteresisBps)
+  | "falling_knife_fresh_trip", [a, b, c, d, e] => do
+      let driftKnown ← parseBool a
+      let hasNonMajor ← parseBool b
+      let changeKnown ← parseBool c
+      let changeBps ← parseSigned d
+      let dropFloorBps ← parseNat e
+      return toString
+        (falling_knife_fresh_trip driftKnown hasNonMajor changeKnown changeBps dropFloorBps)
+  | "falling_knife_active_window", [a, b, c, d] => do
+      let hasLastTrip ← parseBool a
+      let lastTripAtMs ← parseNat b
+      let nowMs ← parseNat c
+      let cooldownMs ← parseNat d
+      return toString
+        (falling_knife_active_window hasLastTrip lastTripAtMs nowMs cooldownMs)
+  | "falling_knife_change_recovered", [a, b, c, d] => do
+      let changeKnown ← parseBool a
+      let changeBps ← parseSigned b
+      let dropFloorBps ← parseNat c
+      let hysteresisBps ← parseNat d
+      return toString
+        (falling_knife_change_recovered changeKnown changeBps dropFloorBps hysteresisBps)
+  | "falling_knife_recovered", [a, b, c, d, e, f, g, h, i] => do
+      let hasNonMajor ← parseBool a
+      let hasLastTrip ← parseBool b
+      let lastTripAtMs ← parseNat c
+      let nowMs ← parseNat d
+      let cooldownMs ← parseNat e
+      let changeKnown ← parseBool f
+      let changeBps ← parseSigned g
+      let dropFloorBps ← parseNat h
+      let hysteresisBps ← parseNat i
+      return toString
+        (falling_knife_recovered hasNonMajor hasLastTrip lastTripAtMs nowMs cooldownMs
+          changeKnown changeBps dropFloorBps hysteresisBps)
+  | "falling_knife_mode", [a, b, c, d, e, f, g, h, i, j] => do
+      let hasNonMajor ← parseBool a
+      let driftKnown ← parseBool b
+      let changeKnown ← parseBool c
+      let changeBps ← parseSigned d
+      let dropFloorBps ← parseNat e
+      let hysteresisBps ← parseNat f
+      let hasLastTrip ← parseBool g
+      let lastTripAtMs ← parseNat h
+      let nowMs ← parseNat i
+      let cooldownMs ← parseNat j
+      return toString
+        (falling_knife_mode hasNonMajor driftKnown changeKnown changeBps dropFloorBps
+          hysteresisBps hasLastTrip lastTripAtMs nowMs cooldownMs)
+  | "falling_knife_blocked", [a, b, c, d, e, f, g, h, i, j] => do
+      let hasNonMajor ← parseBool a
+      let driftKnown ← parseBool b
+      let changeKnown ← parseBool c
+      let changeBps ← parseSigned d
+      let dropFloorBps ← parseNat e
+      let hysteresisBps ← parseNat f
+      let hasLastTrip ← parseBool g
+      let lastTripAtMs ← parseNat h
+      let nowMs ← parseNat i
+      let cooldownMs ← parseNat j
+      return toString
+        (falling_knife_blocked hasNonMajor driftKnown changeKnown changeBps dropFloorBps
+          hysteresisBps hasLastTrip lastTripAtMs nowMs cooldownMs)
+  | "falling_knife_tripped_at", [a, b, c, d, e, f, g, h, i, j] => do
+      let hasNonMajor ← parseBool a
+      let driftKnown ← parseBool b
+      let changeKnown ← parseBool c
+      let changeBps ← parseSigned d
+      let dropFloorBps ← parseNat e
+      let hysteresisBps ← parseNat f
+      let hasLastTrip ← parseBool g
+      let lastTripAtMs ← parseNat h
+      let nowMs ← parseNat i
+      let cooldownMs ← parseNat j
+      return renderOptNat
+        (falling_knife_tripped_at hasNonMajor driftKnown changeKnown changeBps dropFloorBps
+          hysteresisBps hasLastTrip lastTripAtMs nowMs cooldownMs)
+  -- W13 normal-lane below-spot BidAsk kernels.
+  | "normal_bidask_eligible", [a, b, c, d, e, f, g, h] => do
+      let enabled ← parseBool a
+      let isMajor ← parseBool b
+      let binStepMilli ← parseNat c
+      let dipOffsetPctMicros ← parseNat d
+      let halfWidthBins ← parseNat e
+      let maxBins ← parseNat f
+      let emptyMarginBins ← parseNat g
+      let dipOffsetBins ← parseNat h
+      return toString
+        (normal_bidask_eligible enabled isMajor binStepMilli dipOffsetPctMicros halfWidthBins
+          maxBins emptyMarginBins dipOffsetBins)
+  | "normal_bidask_band_bins", [a, b] => do
+      let halfWidthBins ← parseNat a
+      let maxBins ← parseNat b
+      return toString (normal_bidask_band_bins halfWidthBins maxBins)
+  | "normal_bidask_upper_bin", [a, b, c] => do
+      let activeBinId ← parseSigned a
+      let emptyMarginBins ← parseNat b
+      let dipOffsetBins ← parseNat c
+      return toString (normal_bidask_upper_bin activeBinId emptyMarginBins dipOffsetBins)
+  | "normal_bidask_lower_bin", [a, b, c, d, e] => do
+      let activeBinId ← parseSigned a
+      let halfWidthBins ← parseNat b
+      let maxBins ← parseNat c
+      let emptyMarginBins ← parseNat d
+      let dipOffsetBins ← parseNat e
+      return toString
+        (normal_bidask_lower_bin activeBinId halfWidthBins maxBins emptyMarginBins dipOffsetBins)
+  -- W13 TA-exhaustion relative profit-floor kernels.
+  | "ta_min_net_pct_cents", [a, b] => do
+      let deployedCents ← parseNat a
+      let minNetBps ← parseNat b
+      return toString (ta_min_net_pct_cents deployedCents minNetBps)
+  | "ta_effective_min_net_cents", [a, b, c] => do
+      let deployedCents ← parseNat a
+      let minNetUsdCents ← parseNat b
+      let minNetBps ← parseNat c
+      return toString (ta_effective_min_net_cents deployedCents minNetUsdCents minNetBps)
+  | "ta_pnl_gate_relative", [a, b, c, d, e, f] => do
+      let known ← parseBool a
+      let netNeg ← parseBool b
+      let netMagCents ← parseNat c
+      let deployedCents ← parseNat d
+      let minNetUsdCents ← parseNat e
+      let minNetBps ← parseNat f
+      return toString
+        (ta_pnl_gate_relative known netNeg netMagCents deployedCents minNetUsdCents minNetBps)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
