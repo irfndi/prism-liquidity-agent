@@ -33,15 +33,28 @@
  */
 const USD_MICRO_POW = 6;
 
+/** Bound for the quantization memos; the cache clears wholesale when full so
+ *  a pool universe with many one-off floats cannot grow memory unboundedly. */
+const QUANTIZE_CACHE_LIMIT = 8192;
+
 interface DecimalParts {
   readonly digits: bigint;
   readonly exponent: number;
 }
 
-/** A finite number as an exact decimal `digits × 10^exponent`, parsed from
- *  its shortest round-trip string. Null for non-finite/absent input. */
-function decimalOf(value: number | null | undefined): DecimalParts | null {
-  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+const decimalCache = new Map<number, DecimalParts>();
+const microCache = new Map<number, bigint | null>();
+const thresholdMicroCache = new Map<number, bigint | null>();
+const scaledThresholdMicroCache = new Map<number, Map<number, bigint | null>>();
+
+function memoPut<K, V>(cache: Map<K, V>, key: K, value: V): void {
+  if (cache.size >= QUANTIZE_CACHE_LIMIT) cache.clear();
+  cache.set(key, value);
+}
+
+/** Parse a finite number as an exact decimal `digits × 10^exponent` from its
+ *  shortest round-trip string. */
+function parseDecimal(value: number): DecimalParts | null {
   if (value === 0) return { digits: 0n, exponent: 0 };
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(value));
   if (match === null) return null;
@@ -50,6 +63,17 @@ function decimalOf(value: number | null | undefined): DecimalParts | null {
   const exp = match[4] === undefined ? 0 : Number(match[4]);
   const magnitude = BigInt(whole + frac);
   return { digits: match[1] === "-" ? -magnitude : magnitude, exponent: exp - frac.length };
+}
+
+/** A finite number as an exact decimal `digits × 10^exponent`, memoized by
+ *  its value. Null for non-finite/absent input. */
+function decimalOf(value: number | null | undefined): DecimalParts | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  const cached = decimalCache.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = parseDecimal(value);
+  if (parsed !== null) memoPut(decimalCache, value, parsed);
+  return parsed;
 }
 
 /** Rounds a non-negative magnitude `× 10^shift` to the nearest integer,
@@ -101,7 +125,42 @@ export function usdToMicroUsdScaledFloor(
 /** Quantize a provider USD double into integer micro-USD. Signed (negative
  *  values keep their sign); null when non-finite/absent. */
 export function usdToMicroUsd(value: number | null | undefined): bigint | null {
-  return usdToMicroUsdScaled(value, 1);
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  const cached = microCache.get(value);
+  if (cached !== undefined) return cached;
+  const result = usdToMicroUsdScaled(value, 1);
+  memoPut(microCache, value, result);
+  return result;
+}
+
+/** Memoized threshold quantization for the repeated USD gate compares: the
+ *  threshold is a config constant while each pool supplies a fresh value. */
+function thresholdMicroUsd(thresholdUsd: number): bigint | null {
+  if (!Number.isFinite(thresholdUsd)) return null;
+  const cached = thresholdMicroCache.get(thresholdUsd);
+  if (cached !== undefined) return cached;
+  const result = usdToMicroUsd(thresholdUsd);
+  memoPut(thresholdMicroCache, thresholdUsd, result);
+  return result;
+}
+
+function scaledThresholdMicroUsd(thresholdUsd: number, factor: number): bigint | null {
+  if (!Number.isFinite(thresholdUsd) || !Number.isFinite(factor)) return null;
+  let byFactor = scaledThresholdMicroCache.get(thresholdUsd);
+  if (byFactor !== undefined) {
+    const cached = byFactor.get(factor);
+    if (cached !== undefined) return cached;
+    const result = usdToMicroUsdScaled(thresholdUsd, factor);
+    if (byFactor.size >= 16) byFactor.clear();
+    byFactor.set(factor, result);
+    return result;
+  }
+  const result = usdToMicroUsdScaled(thresholdUsd, factor);
+  if (scaledThresholdMicroCache.size >= QUANTIZE_CACHE_LIMIT) scaledThresholdMicroCache.clear();
+  byFactor = new Map<number, bigint | null>();
+  byFactor.set(factor, result);
+  scaledThresholdMicroCache.set(thresholdUsd, byFactor);
+  return result;
 }
 
 /** USD number for an exact micro-USD amount (the nearest double to the exact
@@ -181,7 +240,7 @@ export function usdBelowUsdThreshold(
   thresholdUsd: number,
 ): boolean {
   const quantized = fieldToMicroBigInt(valueMicro, valueUsd);
-  const thresholdMicro = usdToMicroUsd(thresholdUsd);
+  const thresholdMicro = thresholdMicroUsd(thresholdUsd);
   if (quantized !== null && thresholdMicro !== null) return quantized < thresholdMicro;
   return valueUsd < thresholdUsd;
 }
@@ -193,7 +252,7 @@ export function usdAboveUsdThreshold(
   thresholdUsd: number,
 ): boolean {
   const quantized = fieldToMicroBigInt(valueMicro, valueUsd);
-  const thresholdMicro = usdToMicroUsd(thresholdUsd);
+  const thresholdMicro = thresholdMicroUsd(thresholdUsd);
   if (quantized !== null && thresholdMicro !== null) return quantized > thresholdMicro;
   return valueUsd > thresholdUsd;
 }
@@ -207,7 +266,7 @@ export function usdAboveScaledThreshold(
   factor: number,
 ): boolean {
   const quantized = fieldToMicroBigInt(valueMicro, valueUsd);
-  const thresholdMicro = usdToMicroUsdScaled(thresholdUsd, factor);
+  const thresholdMicro = scaledThresholdMicroUsd(thresholdUsd, factor);
   if (quantized !== null && thresholdMicro !== null) return quantized > thresholdMicro;
   return valueUsd > thresholdUsd * factor;
 }
