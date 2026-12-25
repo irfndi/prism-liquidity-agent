@@ -164,6 +164,12 @@ interface PathOutcome {
   readonly durationMs: number;
 }
 
+interface StepObservation {
+  readonly priceBps: number;
+  readonly markPnlBps: number;
+  readonly recentDriftBps: number;
+}
+
 function roundUsd(value: number): number {
   return Math.round(value * 10_000) / 10_000;
 }
@@ -172,11 +178,74 @@ function roundPct(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** Even bin weights (bps of notional) summing to exactly 10_000. */
-function binWeights(widthBins: number): number[] {
-  const base = Math.floor(10_000 / widthBins);
-  const remainder = 10_000 - base * widthBins;
-  return Array.from({ length: widthBins }, (_, index) => base + (index < remainder ? 1 : 0));
+function validBinGeometry(binStep: number, widthBins: number, minOffsetBins: number): boolean {
+  return (
+    Number.isSafeInteger(binStep) &&
+    binStep >= 1 &&
+    Number.isSafeInteger(widthBins) &&
+    widthBins >= 1 &&
+    Number.isSafeInteger(minOffsetBins) &&
+    minOffsetBins >= 1
+  );
+}
+
+/**
+ * SDK `toWeightAscendingOrder` Ask BidAsk allocation in bps of notional:
+ * weights `k = 1..widthBins` divided by each bin's compounded price
+ * `(1 + binStep / 10_000)^offset`, then normalized to sum to 10_000 bps.
+ */
+export function makerUnwindAskBinWeightsBps(
+  binStep: number,
+  widthBins: number,
+  minOffsetBins: number,
+): number[] {
+  if (!validBinGeometry(binStep, widthBins, minOffsetBins)) return [];
+  const step = 1 + binStep / 10_000;
+  const rawWeights = Array.from({ length: widthBins }, (_, index) => {
+    const offset = minOffsetBins + index;
+    return (index + 1) / step ** offset;
+  });
+  const total = rawWeights.reduce((sum, weight) => sum + weight, 0);
+  const shares = rawWeights.map((weight) => (weight / total) * 10_000);
+  const weights = shares.map((share) => Math.floor(share));
+  let remainder = 10_000 - weights.reduce((sum, weight) => sum + weight, 0);
+  const order = shares
+    .map((share, index) => ({ index, fraction: share - Math.floor(share) }))
+    .sort((left, right) => right.fraction - left.fraction || left.index - right.index);
+  let cursor = 0;
+  while (remainder > 0 && order.length > 0) {
+    const entry = order[cursor % order.length];
+    if (entry !== undefined) {
+      weights[entry.index] = (weights[entry.index] ?? 0) + 1;
+    }
+    remainder -= 1;
+    cursor += 1;
+  }
+  return weights;
+}
+
+function exactBinThresholdBps(binStep: number, offset: number): number {
+  const base = 10_000n + BigInt(binStep);
+  const unit = 10_000n;
+  const numerator = base ** BigInt(offset) - unit ** BigInt(offset);
+  const denominator = unit ** BigInt(offset - 1);
+  return Number((numerator + denominator - 1n) / denominator);
+}
+
+/**
+ * Ask bin crossing thresholds in bps vs the decision-time price, using the
+ * compounded bin price `(1 + binStep / 10_000)^offset` with an exact ceiling
+ * (never rounded downward).
+ */
+export function makerUnwindAskBinThresholdsBps(
+  binStep: number,
+  widthBins: number,
+  minOffsetBins: number,
+): number[] {
+  if (!validBinGeometry(binStep, widthBins, minOffsetBins)) return [];
+  return Array.from({ length: widthBins }, (_, index) =>
+    exactBinThresholdBps(binStep, minOffsetBins + index),
+  );
 }
 
 function optionOrDefault<T>(value: T | undefined, fallback: T): T {
@@ -333,17 +402,26 @@ function fillCrossedAskBins(
   }
 }
 
+function observationAtStep(
+  path: CanonicalPath,
+  model: ResolvedModel,
+  state: UnwindSimState,
+  step: number,
+): StepObservation {
+  const priceBps = pathPriceAt(path, step);
+  const lookbackStartPrice = pathPriceAt(path, Math.max(0, step - model.recentDriftLookbackSteps));
+  const recentDriftBps = priceBps - lookbackStartPrice;
+  const markPnlBps = Math.round(
+    (state.valueNumerator + (10_000 - state.soldWeightBps) * priceBps) / 10_000,
+  );
+  return { priceBps, markPnlBps, recentDriftBps };
+}
+
 /** Arm B: evaluateMakerUnwind Ask BidAsk relist with hard fallback to taker exit. */
 function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOutcome {
   const { config } = model;
-  const widthBins = config.widthBins;
-  const weights = binWeights(widthBins);
-  const thresholds = Array.from(
-    { length: widthBins },
-    (_, index) => (config.minOffsetBins + index) * model.binStep,
-  );
-  const state: UnwindSimState = {
-    filled: Array.from({ length: widthBins }, () => false),
+  const initialState: UnwindSimState = {
+    filled: [],
     filledCount: 0,
     soldWeightBps: 0,
     valueNumerator: 0,
@@ -352,9 +430,10 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
     unwindStartedAtMs: null,
   };
 
-  // t=0 placement decision.
+  // t=0 placement decision — evaluated before allocating bin arrays so an
+  // invalid widthBins (e.g. Infinity) returns the policy's invalid-input exit.
   const initialVerdict = evaluateMakerUnwind(
-    makeSimInput(model, state, {
+    makeSimInput(model, initialState, {
       nowMs: 0,
       unrealizedPnlBps: 0,
       recentDriftBps: 0,
@@ -373,40 +452,65 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
       durationMs: 0,
     });
   }
-  state.unwindStartedAtMs = 0;
-  state.gasUsd = model.relistGasCostUsd;
+
+  const widthBins = config.widthBins;
+  const weights = makerUnwindAskBinWeightsBps(model.binStep, widthBins, config.minOffsetBins);
+  const thresholds = makerUnwindAskBinThresholdsBps(model.binStep, widthBins, config.minOffsetBins);
+  const state: UnwindSimState = {
+    filled: Array.from({ length: widthBins }, () => false),
+    filledCount: 0,
+    soldWeightBps: 0,
+    valueNumerator: 0,
+    makerFeeNumerator: 0,
+    gasUsd: model.relistGasCostUsd,
+    unwindStartedAtMs: 0,
+  };
 
   for (let step = 1; step <= path.priceBps.length; step += 1) {
     const nowMs = step * model.stepIntervalMs;
-    const priceBps = pathPriceAt(path, step);
-    const lookbackStartPrice = pathPriceAt(
-      path,
-      Math.max(0, step - model.recentDriftLookbackSteps),
-    );
-    const recentDriftBps = priceBps - lookbackStartPrice;
-    const markPnlBps = Math.round(
-      (state.valueNumerator + (10_000 - state.soldWeightBps) * priceBps) / 10_000,
-    );
+
+    // A timeout deadline strictly between observations exits at exact
+    // timeoutAtMs on the last-observed price, never the next observation's.
+    if (state.unwindStartedAtMs !== null) {
+      const timeoutAtMs = state.unwindStartedAtMs + config.maxTimeoutMs;
+      if (timeoutAtMs < nowMs) {
+        const lastObservation = observationAtStep(path, model, state, step - 1);
+        const timeoutVerdict = evaluateMakerUnwind(
+          makeSimInput(model, state, {
+            nowMs: timeoutAtMs,
+            unrealizedPnlBps: lastObservation.markPnlBps,
+            recentDriftBps: lastObservation.recentDriftBps,
+            lossCapBreached: lastObservation.markPnlBps <= config.maxLossBps,
+          }),
+          config,
+        );
+        return exitAtMark(
+          model,
+          state,
+          lastObservation.priceBps,
+          timeoutVerdict.action === "force-taker-exit" ? timeoutVerdict.reason : "timeout",
+          timeoutAtMs,
+        );
+      }
+    }
+
+    const observation = observationAtStep(path, model, state, step);
     const verdict = evaluateMakerUnwind(
       makeSimInput(model, state, {
         nowMs,
-        unrealizedPnlBps: markPnlBps,
-        recentDriftBps,
-        lossCapBreached: markPnlBps <= config.maxLossBps,
+        unrealizedPnlBps: observation.markPnlBps,
+        recentDriftBps: observation.recentDriftBps,
+        lossCapBreached: observation.markPnlBps <= config.maxLossBps,
       }),
       config,
     );
 
     if (verdict.action === "force-taker-exit") {
-      return exitAtMark(model, state, priceBps, verdict.reason, nowMs);
-    }
-    if (verdict.action === "place-maker-unwind" && state.unwindStartedAtMs === null) {
-      state.unwindStartedAtMs = nowMs;
-      state.gasUsd = model.relistGasCostUsd;
+      return exitAtMark(model, state, observation.priceBps, verdict.reason, nowMs);
     }
 
     // Price crossing an ask bin fills that slice at the bin's ask price.
-    fillCrossedAskBins(state, model, priceBps, thresholds, weights);
+    fillCrossedAskBins(state, model, observation.priceBps, thresholds, weights);
     if (state.filledCount === widthBins) {
       return finalizeOutcome(model, {
         exitReason: "filled",
@@ -509,7 +613,7 @@ export function runMakerUnwindAbBenchmark(options?: MakerUnwindAbOptions): Maker
     },
     regimes,
     aggregate,
-    note: "Deterministic canonical trajectories — not live evidence. Arm A is an immediate taker swap exit paying estimatedTakerImpactBps; Arm B is evaluateMakerUnwind Ask BidAsk unwind with timeout/loss-cap fallback. feeRetentionPct = (gross LP fees + maker fees - taker impact - gas) / gross LP fees; netPnlUsd also includes price PnL during the unwind.",
+    note: "Deterministic canonical trajectories — not live evidence. Arm A is an immediate taker swap exit paying estimatedTakerImpactBps; Arm B is evaluateMakerUnwind Ask BidAsk unwind with SDK ascending Ask weights, compounded bin prices, and timeout/loss-cap fallback. feeRetentionPct = (gross LP fees + maker fees - taker impact - gas) / gross LP fees; netPnlUsd also includes price PnL during the unwind. The loss cap is a mark trigger; exit taker impact and gas apply on top.",
   };
 }
 

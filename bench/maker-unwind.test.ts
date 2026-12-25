@@ -11,6 +11,8 @@ import {
   type MakerUnwindOorSide,
 } from "../engine/maker-unwind.js";
 import {
+  makerUnwindAskBinThresholdsBps,
+  makerUnwindAskBinWeightsBps,
   runMakerUnwindAbBenchmark,
   type MakerUnwindAbOptions,
   type MakerUnwindAbRegimeResult,
@@ -95,8 +97,10 @@ describe("evaluateMakerUnwind — defaults and placement geometry", () => {
     });
   });
 
-  it("computes gas cost bps with integer-exact ceiling", () => {
+  it("computes gas cost bps with integer-exact conservative ceiling", () => {
     expect(makerUnwindGasCostBps(100, 0.02)).toBe(2);
+    // Upward gas / downward notional: nearest micro-USD rounding would give 2.
+    expect(makerUnwindGasCostBps(100, 0.0200004)).toBe(3);
     expect(makerUnwindGasCostBps(10, 0.02)).toBe(20);
     expect(makerUnwindGasCostBps(3, 0.01)).toBe(34);
     expect(makerUnwindGasCostBps(100, 0)).toBe(0);
@@ -314,6 +318,14 @@ describe("evaluateMakerUnwind — safety invariants 3-5: geometry, legs, edge ga
     });
   });
 
+  it("never places with a negative expectedEdgeBps even when minExpectedSaveBps is 0", () => {
+    const negativeEdge = input({ estimatedTakerImpactBps: -10, baseFeeRateBps: 0 });
+    expect(evaluateMakerUnwind(negativeEdge, { enabled: true, minExpectedSaveBps: 0 })).toEqual({
+      action: "force-taker-exit",
+      reason: "unprofitable-vs-gas",
+    });
+  });
+
   it("fails closed on small tickets where relist gas exceeds the edge", () => {
     // $1 ticket: $0.02 gas = 200 bps, edge = 150 + 25 - 200 = -25 bps.
     expect(evaluateMakerUnwind(input({ positionSizeUsd: 1 }), ENABLED)).toEqual({
@@ -388,6 +400,7 @@ describe("evaluateMakerUnwind — safety invariant 6: fail closed on malformed i
       { enabled: true, minOffsetBins: -1 },
       { enabled: true, maxTimeoutMs: 0 },
       { enabled: true, maxLossBps: Number.NaN },
+      { enabled: true, minExpectedSaveBps: -1 },
       { enabled: true, minExpectedSaveBps: Number.POSITIVE_INFINITY },
       { enabled: true, maxDowntrendBps: 0.5 },
     ];
@@ -486,6 +499,7 @@ describe("evaluateMakerUnwind — property invariants", () => {
           expect(verdict.upperBinId).toBe(verdict.lowerBinId + config.widthBins - 1);
           expect(verdict.strategy).toBe("bidask");
           expect(verdict.expectedEdgeBps).toBeGreaterThanOrEqual(config.minExpectedSaveBps);
+          expect(verdict.expectedEdgeBps).toBeGreaterThanOrEqual(0);
           expect(verdict.timeoutAtMs).toBe(evalInput.nowMs + config.maxTimeoutMs);
         }
         if (verdict.action === "hold-maker-unwind") {
@@ -587,13 +601,16 @@ describe("runMakerUnwindAbBenchmark — deterministic A/B results", () => {
     );
   });
 
-  it("flash crash stays strictly loss-bounded by the loss-cap exit", () => {
+  it("flash crash exits on the loss-cap mark trigger; canonical fees keep the net loss within the cap", () => {
     const result = runMakerUnwindAbBenchmark();
     const crash = regimeResult(result, "flash-crash");
     const notional = result.model.positionSizeUsd;
     const maxLossBoundUsd = (notional * Math.abs(result.config.maxLossBps)) / 10_000;
     expect(crash.makerUnwind.exitReasons).toEqual({ "loss-cap": 1 });
     expect(crash.makerUnwind.worstCaseLossUsd).toBeGreaterThan(0);
+    // The loss cap is a mark trigger (-500 bps); the exit's taker impact
+    // (-150 bps) and gas apply on top, offset by the canonical 280 bps gross
+    // fee input, so this net bound holds only for that canonical fee input.
     expect(crash.makerUnwind.worstCaseLossUsd).toBeLessThanOrEqual(maxLossBoundUsd);
     expect(crash.makerUnwind.averageUnwindDurationMs).toBeLessThanOrEqual(
       result.model.stepIntervalMs,
@@ -672,6 +689,92 @@ describe("runMakerUnwindAbBenchmark — deterministic A/B results", () => {
     const result = runMakerUnwindAbBenchmark({ positionSizeUsd: 1 });
     for (const regime of result.regimes) {
       expect(regime.makerUnwind.exitReasons).toEqual({ "unprofitable-vs-gas": 1 });
+      expect(regime.makerUnwind.averageUnwindDurationMs).toBe(0);
+    }
+  });
+
+  it("weights Ask BidAsk bins by SDK ascending weights over compounded prices", () => {
+    const binStep = 20;
+    const widthBins = 6;
+    const minOffsetBins = 1;
+    const weights = makerUnwindAskBinWeightsBps(binStep, widthBins, minOffsetBins);
+    expect(weights).toHaveLength(widthBins);
+    expect(weights.reduce((sum, weight) => sum + weight, 0)).toBe(10_000);
+    for (let index = 1; index < weights.length; index += 1) {
+      expect(weights[index] ?? 0).toBeGreaterThan(weights[index - 1] ?? 0);
+    }
+    const step = 1 + binStep / 10_000;
+    const raw = Array.from(
+      { length: widthBins },
+      (_, index) => (index + 1) / step ** (minOffsetBins + index),
+    );
+    const total = raw.reduce((sum, weight) => sum + weight, 0);
+    raw.forEach((weight, index) => {
+      const expectedShareBps = (weight / total) * 10_000;
+      expect(Math.abs((weights[index] ?? 0) - expectedShareBps)).toBeLessThanOrEqual(1);
+    });
+    // Ascending SDK weights skew allocation toward higher ask bins (not uniform).
+    const uniformBps = 10_000 / widthBins;
+    expect(weights[0] ?? 0).toBeLessThan(uniformBps);
+    expect(weights[widthBins - 1] ?? 0).toBeGreaterThan(uniformBps);
+  });
+
+  it("uses geometric compounded bin thresholds, never rounded downward", () => {
+    expect(makerUnwindAskBinThresholdsBps(65, 2, 1)).toEqual([65, 131]);
+    const result = runMakerUnwindAbBenchmark({ binStep: 65, config: { widthBins: 2 } });
+    const chop = regimeResult(result, "mean-reverting-chop");
+    // The chop path peaks at 130 bps: the second ask bin sits at 130.4225 bps
+    // (ceiling 131), so 130 bps does not cross it and the path never fills.
+    expect(chop.makerUnwind.exitReasons).toEqual({ "path-exhausted": 1 });
+  });
+
+  it("processes a mid-interval timeout deadline at exact timeoutAtMs on the last-observed price", () => {
+    const result = runMakerUnwindAbBenchmark({ config: { maxTimeoutMs: 90_000 } });
+    const bleed = regimeResult(result, "slow-bleed");
+    expect(bleed.makerUnwind.exitReasons).toEqual({ timeout: 1 });
+    expect(bleed.makerUnwind.averageUnwindDurationMs).toBe(90_000);
+
+    const bounce = regimeResult(result, "post-dip-bounce");
+    expect(bounce.makerUnwind.exitReasons).toEqual({ timeout: 1 });
+    expect(bounce.makerUnwind.averageUnwindDurationMs).toBe(90_000);
+
+    // Bounce step 1 (60s, +40 bps) fills only the first ask bin; the 90s
+    // timeout uses that last-observed +40 bps mark, not step 2's +85 bps.
+    const weights = makerUnwindAskBinWeightsBps(
+      result.model.binStep,
+      result.config.widthBins,
+      result.config.minOffsetBins,
+    );
+    const thresholds = makerUnwindAskBinThresholdsBps(
+      result.model.binStep,
+      result.config.widthBins,
+      result.config.minOffsetBins,
+    );
+    const filledWeight = weights[0] ?? 0;
+    const firstThreshold = thresholds[0] ?? 0;
+    const lastPriceBps = 40;
+    const valueNumerator = filledWeight * firstThreshold + (10_000 - filledWeight) * lastPriceBps;
+    const takerImpactNumerator = (10_000 - filledWeight) * result.model.estimatedTakerImpactBps;
+    const marketPnlBps = Math.round((valueNumerator - takerImpactNumerator) / 10_000);
+    const makerFeesBps = Math.round((filledWeight * result.model.baseFeeRateBps) / 10_000);
+    const expectedNetPnlUsd =
+      (result.model.positionSizeUsd * result.model.grossFeesBps) / 10_000 +
+      (result.model.positionSizeUsd * marketPnlBps) / 10_000 +
+      (result.model.positionSizeUsd * makerFeesBps) / 10_000 -
+      result.model.relistGasCostUsd;
+    expect(bounce.makerUnwind.netPnlUsd).toBeCloseTo(expectedNetPnlUsd, 3);
+
+    for (const regime of result.regimes) {
+      expect(regime.makerUnwind.averageUnwindDurationMs).toBeLessThanOrEqual(90_000);
+    }
+  });
+
+  it("returns the policy invalid-input exit for widthBins Infinity without throwing", () => {
+    const result = runMakerUnwindAbBenchmark({
+      config: { widthBins: Number.POSITIVE_INFINITY },
+    });
+    for (const regime of result.regimes) {
+      expect(regime.makerUnwind.exitReasons).toEqual({ "invalid-input": 1 });
       expect(regime.makerUnwind.averageUnwindDurationMs).toBe(0);
     }
   });

@@ -1,4 +1,4 @@
-import { usdToMicroUsd } from "./fixed-usd.js";
+import { usdToMicroUsdScaledCeil, usdToMicroUsdScaledFloor } from "./fixed-usd.js";
 
 /**
  * Normal-lane maker-unwind policy (pure, integer-exact).
@@ -148,7 +148,7 @@ function configValid(config: MakerUnwindConfig): boolean {
   if (!isIntegerAtLeast(config.minOffsetBins, 1)) return false;
   if (!isIntegerAtLeast(config.maxTimeoutMs, 1)) return false;
   if (!isSafeInteger(config.maxLossBps)) return false;
-  if (!isSafeInteger(config.minExpectedSaveBps)) return false;
+  if (!isIntegerAtLeast(config.minExpectedSaveBps, 0)) return false;
   if (!isSafeInteger(config.maxDowntrendBps)) return false;
   return true;
 }
@@ -197,11 +197,13 @@ export function makerUnwindGasCostBps(
 ): number | null {
   if (!isPositiveFinite(positionSizeUsd)) return null;
   if (!isFiniteNonNegative(relistGasCostUsd)) return null;
-  const sizeMicro = usdToMicroUsd(positionSizeUsd);
-  const gasMicro = usdToMicroUsd(relistGasCostUsd);
+  // Conservative bound: floor the notional and ceiling the gas cost in exact
+  // decimal micro-USD so nearest rounding can never understate the gas bps.
+  const sizeMicro = usdToMicroUsdScaledFloor(positionSizeUsd, 1);
+  const gasMicro = usdToMicroUsdScaledCeil(relistGasCostUsd, 1);
   if (sizeMicro === null || gasMicro === null) return null;
   if (sizeMicro <= 0n) return null;
-  if (gasMicro === 0n) return 0;
+  if (gasMicro <= 0n) return 0;
   const gasBps = Number((gasMicro * 10_000n + sizeMicro - 1n) / sizeMicro);
   return Number.isSafeInteger(gasBps) ? gasBps : null;
 }
@@ -236,7 +238,7 @@ function placementVerdict(input: MakerUnwindInput, config: MakerUnwindConfig): M
   const gasCostBps = makerUnwindGasCostBps(input.positionSizeUsd, input.relistGasCostUsd);
   if (gasCostBps === null) return forceTakerExit("invalid-input");
   const expectedEdgeBps = input.estimatedTakerImpactBps + input.baseFeeRateBps - gasCostBps;
-  if (expectedEdgeBps < config.minExpectedSaveBps) {
+  if (expectedEdgeBps < 0 || expectedEdgeBps < config.minExpectedSaveBps) {
     return forceTakerExit("unprofitable-vs-gas");
   }
   const lowerBinId = input.activeBinId + config.minOffsetBins;
