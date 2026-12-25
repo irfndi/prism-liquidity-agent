@@ -77,6 +77,20 @@ export interface DiscoveredPool {
    *  coin floor (bear lane) reads them. Absent/zero fails open there. */
   readonly tokenXMarketCapUsd?: number;
   readonly tokenYMarketCapUsd?: number;
+  /** Per-leg chart metadata carried when an already-fetched price/chart source
+   *  supplies it (fractions: 0.12 = +12%, 0.35 = 35% below the 24h high).
+   *  Optional and fail-open: absent/non-finite values are unknown, never
+   *  fabricated. The market gate's dead-cat-bounce / macro-downtrend guard
+   *  reads them; `tokenXHigh24hUsd`/`tokenYHigh24hUsd` derive drawdown from the
+   *  current leg price when no explicit drawdown is present. */
+  readonly tokenXPriceChange1hPct?: number;
+  readonly tokenXPriceChange24hPct?: number;
+  readonly tokenXDrawdownFrom24hHighPct?: number;
+  readonly tokenXHigh24hUsd?: number;
+  readonly tokenYPriceChange1hPct?: number;
+  readonly tokenYPriceChange24hPct?: number;
+  readonly tokenYDrawdownFrom24hHighPct?: number;
+  readonly tokenYHigh24hUsd?: number;
   /** True when the leg mint carries a Token-2022 transfer-fee extension with
    *  a non-zero fee (Robinhood rule 4 tax screen). Optional so legacy
    *  mappers/tests compile unchanged; absent fails open (no fee assumed) and
