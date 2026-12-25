@@ -1,4 +1,5 @@
 import { assessRunnerPool } from "./runner-preset.js";
+import { evaluateDowntrendAndMcapGuard } from "./downtrend-entry-guard.js";
 /** @file Market-scan gate: turns a raw universe snapshot into a ranked,
  * IL-safe candidate set. Pure and unit-testable — no Effect, no network.
  *
@@ -63,6 +64,13 @@ export interface MarketGateConfig {
    *  market cap below this is a micro-cap round-trip risk (AMA bear play).
    *  0/absent disables; unknown mcap fails open like holders. */
   readonly minTokenMarketCapUsd?: number | undefined;
+  /**
+   * Dead-cat-bounce / macro-downtrend chart guard (default true; env
+   * DEAD_CAT_BOUNCE_GUARD_ENABLED). Rejects a non-major leg with a known
+   * 24h-high drawdown + red 24h trend or a sharp 1h green bounce inside a red
+   * 24h trend. Absent means enabled; false leaves only the mcap floor active.
+   */
+  readonly deadCatBounceGuardEnabled?: boolean | undefined;
   /**
    * Rug-factory age floor (hours): reject a pool younger than this.
    * 0 disables. Unknown age (`createdAtMs` absent) fails open — the per-pool
@@ -607,7 +615,7 @@ function marketScaleRejectReason(pool: DiscoveredPool, config: MarketGateConfig)
   if (holderReason !== null) {
     return holderReason;
   }
-  return marketThinMarketCapRejectReason(pool, config);
+  return marketDowntrendAndMcapRejectReason(pool, config);
 }
 
 function marketActivityRejectReason(pool: DiscoveredPool, config: MarketGateConfig): string | null {
@@ -703,34 +711,79 @@ function marketThinHoldersRejectReason(
     .join(", ")} below ${config.minHolders} holders`;
 }
 
-/** Market-cap floor for the traded leg: a non-stable, non-SOL leg whose
- *  KNOWN market cap sits below the floor is a micro-cap round-trip setup
- *  even with real holders/volume. Fail-open on unknown/zero mcap (the
- *  per-pool screen still adjudicates ENTER). */
-function marketThinMarketCapRejectReason(
+function positiveFiniteNumber(value: number | undefined): number | null {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** Explicit drawdown when supplied; else derive it from the 24h high and the
+ *  current leg price when both are known positive values. Unknown stays null
+ *  (fail open — never fabricate a chart reading). */
+function resolveLegDrawdownFrom24hHighPct(
+  explicitDrawdownPct: number | undefined,
+  high24hUsd: number | undefined,
+  priceUsd: number | undefined,
+): number | undefined {
+  if (explicitDrawdownPct !== undefined && Number.isFinite(explicitDrawdownPct)) {
+    return explicitDrawdownPct;
+  }
+  const high = positiveFiniteNumber(high24hUsd);
+  const price = positiveFiniteNumber(priceUsd);
+  if (high === null || price === null) return undefined;
+  return Math.max(0, 1 - price / high);
+}
+
+/**
+ * Micro-cap floor + dead-cat-bounce / macro-downtrend guard for every
+ * non-major leg (the traded memecoin side). Major legs and major pairs are
+ * exempt; absent chart/mcap metadata fails open. Rejection reasons carry the
+ * `[mcap-floor]`, `[macro-downtrend]` or `[dead-cat-bounce]` tag.
+ */
+function marketDowntrendAndMcapRejectReason(
   pool: DiscoveredPool,
   config: MarketGateConfig,
 ): string | null {
-  const floor = config.minTokenMarketCapUsd ?? 0;
-  if (!(floor > 0)) return null;
-  const thinLegs = [pool.tokenX, pool.tokenY]
-    .map((mint) => ({
-      mint,
-      marketCapUsd: mint === pool.tokenX ? pool.tokenXMarketCapUsd : pool.tokenYMarketCapUsd,
-      symbol: mint === pool.tokenX ? pool.tokenXSymbol : pool.tokenYSymbol,
-    }))
-    .filter((leg) => !isStableOrSol(leg.mint, config.stablecoinMints))
-    .filter(
-      (leg) =>
-        leg.marketCapUsd != null &&
-        Number.isFinite(leg.marketCapUsd) &&
-        leg.marketCapUsd > 0 &&
-        leg.marketCapUsd < floor,
-    );
-  if (thinLegs.length === 0) return null;
-  return `leg ${thinLegs
-    .map((l) => `${l.symbol ?? l.mint} (mcap $${l.marketCapUsd})`)
-    .join(", ")} below $${floor} market cap (micro-cap round-trip risk)`;
+  const legs = [
+    {
+      mint: pool.tokenX,
+      symbol: pool.tokenXSymbol,
+      marketCapUsd: pool.tokenXMarketCapUsd,
+      drawdownFrom24hHighPct: resolveLegDrawdownFrom24hHighPct(
+        pool.tokenXDrawdownFrom24hHighPct,
+        pool.tokenXHigh24hUsd,
+        pool.tokenXPriceUsd,
+      ),
+      priceChange1hPct: pool.tokenXPriceChange1hPct,
+      priceChange24hPct: pool.tokenXPriceChange24hPct,
+    },
+    {
+      mint: pool.tokenY,
+      symbol: pool.tokenYSymbol,
+      marketCapUsd: pool.tokenYMarketCapUsd,
+      drawdownFrom24hHighPct: resolveLegDrawdownFrom24hHighPct(
+        pool.tokenYDrawdownFrom24hHighPct,
+        pool.tokenYHigh24hUsd,
+        pool.tokenYPriceUsd,
+      ),
+      priceChange1hPct: pool.tokenYPriceChange1hPct,
+      priceChange24hPct: pool.tokenYPriceChange24hPct,
+    },
+  ];
+  for (const leg of legs) {
+    if (isStableOrSol(leg.mint, config.stablecoinMints)) continue;
+    const verdict = evaluateDowntrendAndMcapGuard({
+      isMajor: false,
+      tokenMint: leg.mint,
+      tokenSymbol: leg.symbol,
+      tokenMcapUsd: leg.marketCapUsd,
+      drawdownFrom24hHighPct: leg.drawdownFrom24hHighPct,
+      priceChange1hPct: leg.priceChange1hPct,
+      priceChange24hPct: leg.priceChange24hPct,
+      minTokenMcapUsd: config.minTokenMarketCapUsd,
+      deadCatBounceGuardEnabled: config.deadCatBounceGuardEnabled,
+    });
+    if (!verdict.allowed && verdict.reason !== null) return verdict.reason;
+  }
+  return null;
 }
 
 /** Token-leg safety for BOTH legs in original order (X then Y): the
@@ -1024,6 +1077,8 @@ interface MarketScanConfigSource {
   readonly marketScanMaxPoolsPerPair: number;
   readonly marketScanExcludeStablePairs?: boolean | undefined;
   readonly allowTransferFeeTokens?: boolean | undefined;
+  readonly deadCatBounceGuardEnabled?: boolean | undefined;
+  readonly marketScanDeadCatBounceGuardEnabled?: boolean | undefined;
 }
 
 /**
@@ -1054,6 +1109,45 @@ function resolveRunnerPresetGate(enabled: boolean | undefined): RunnerPresetGate
   };
 }
 
+/** Parse a boolean env flag; undefined when unset or unrecognized. */
+function parseEnvBooleanFlag(raw: string | undefined): boolean | undefined {
+  if (raw === undefined) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") {
+    return true;
+  }
+  if (normalized === "0" || normalized === "false" || normalized === "no" || normalized === "off") {
+    return false;
+  }
+  return undefined;
+}
+
+/** Parse a finite non-negative numeric env override; undefined when unset/invalid. */
+function parseEnvNonNegativeNumber(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+/** Dead-cat / macro-downtrend guard switch: env override > config field > true. */
+function resolveDeadCatBounceGuardEnabled(config: MarketScanConfigSource): boolean {
+  const envFlag = parseEnvBooleanFlag(process.env.DEAD_CAT_BOUNCE_GUARD_ENABLED);
+  if (envFlag !== undefined) return envFlag;
+  if (config.deadCatBounceGuardEnabled === true) return true;
+  if (config.deadCatBounceGuardEnabled === false) return false;
+  if (config.marketScanDeadCatBounceGuardEnabled === true) return true;
+  if (config.marketScanDeadCatBounceGuardEnabled === false) return false;
+  return true;
+}
+
+/** Micro-cap floor: a positive MARKET_SCAN_MIN_TOKEN_MCAP_USD env alias wins;
+ *  otherwise the canonical config field (with a 0 alias as the off fallback). */
+function resolveMinTokenMarketCapUsd(config: MarketScanConfigSource): number | undefined {
+  const envFloor = parseEnvNonNegativeNumber(process.env.MARKET_SCAN_MIN_TOKEN_MCAP_USD);
+  if (envFloor !== undefined && envFloor > 0) return envFloor;
+  return config.marketScanMinTokenMarketCapUsd ?? envFloor;
+}
+
 export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketGateConfig {
   return {
     minTvlUsd: config.marketScanMinTvlUsd,
@@ -1064,7 +1158,8 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
     minVolume24hUsd: config.marketScanMinVolume24hUsd,
     ...resolveTurnoverBand(config),
     minHolders: config.marketScanMinHolders,
-    minTokenMarketCapUsd: config.marketScanMinTokenMarketCapUsd,
+    minTokenMarketCapUsd: resolveMinTokenMarketCapUsd(config),
+    deadCatBounceGuardEnabled: resolveDeadCatBounceGuardEnabled(config),
     minPoolAgeHours: config.marketScanMinPoolAgeHours,
     minBinStep: config.marketScanMinBinStep,
     maxBinStep: config.marketScanMaxBinStep,

@@ -96,6 +96,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
   ["engine/services.ts", "service/type barrel — the Effect Context hub"],
   ["engine/types.ts", "shared type barrel"],
   ["engine/errors.ts", "tagged-error barrel"],
+  [
+    "engine/downtrend-entry-guard.ts",
+    "pure integer-exact guard kernel + threshold constants (Lean/Blood parity surface)",
+  ],
   ["cli/index.ts", "CLI entry point (command registry)"],
 ]);
 
