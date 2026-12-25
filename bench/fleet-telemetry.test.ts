@@ -657,6 +657,129 @@ describe("fleet telemetry bounded spool + disable semantics", () => {
     expect(existsSync(spoolPath)).toBe(true);
     expect(result.consent.categories).toEqual(ALL_CATEGORIES_DISABLED);
   });
+
+  it("tolerates torn and corrupt spool lines on append and keeps 0600 mode", () => {
+    const dir = makeStateDir("append-torn");
+    enableTelemetryCategory(dir, "pool-intel");
+    const env = { PRISM_TELEMETRY: "1" };
+    const base = Date.parse("2026-12-20T00:00:00Z");
+    expect(enqueueTelemetryEvent(dir, poolEvent(base), { env })).toBe(true);
+    const spoolPath = getTelemetrySpoolPath(dir);
+
+    // Simulate a crash mid-append: partial trailing line with no newline.
+    writeFileSync(
+      spoolPath,
+      `${readFileSync(spoolPath, "utf8")}{"type":"pool_observation","timest`,
+      "utf8",
+    );
+    expect(enqueueTelemetryEvent(dir, poolEvent(base + 900_000), { env })).toBe(true);
+    let exported = exportTelemetrySpool(dir);
+    expect(exported).toHaveLength(2);
+    expect(parseJsonLine(exported[1] ?? "", "torn tail row")).toMatchObject({
+      type: "pool_observation",
+      timestampBucket: "2026-12-20T00:15:00.000Z",
+    });
+    expect(statSync(spoolPath).mode & 0o777).toBe(0o600);
+
+    // Corrupt row stays tolerated; a later append still lands on its own valid line.
+    writeFileSync(spoolPath, `${readFileSync(spoolPath, "utf8")}not-json\n`, "utf8");
+    expect(enqueueTelemetryEvent(dir, poolEvent(base + 1_800_000), { env })).toBe(true);
+    exported = exportTelemetrySpool(dir);
+    expect(exported).toHaveLength(3);
+    expect(parseJsonLine(exported[2] ?? "", "post-corrupt row").timestampBucket).toBe(
+      "2026-12-20T00:30:00.000Z",
+    );
+
+    // An externally loosened spool mode is tightened back to 0600 on append.
+    chmodSync(spoolPath, 0o644);
+    expect(enqueueTelemetryEvent(dir, poolEvent(base + 2_700_000), { env })).toBe(true);
+    expect(statSync(spoolPath).mode & 0o777).toBe(0o600);
+    expect(exportTelemetrySpool(dir)).toHaveLength(4);
+  });
+
+  it("bounds lazily across many appends while retaining the newest entries in order", () => {
+    const dir = makeStateDir("lazy-cap");
+    enableTelemetryCategory(dir, "rpc-health");
+    const env = { PRISM_TELEMETRY: "1" };
+    const base = Date.parse("2026-12-20T00:00:00Z");
+    const total = 100;
+    const maxEntries = 10;
+    for (let index = 0; index < total; index++) {
+      expect(
+        enqueueTelemetryEvent(dir, rpcEvent(base + index * 900_000), { env, maxEntries }),
+      ).toBe(true);
+    }
+    const lines = exportTelemetrySpool(dir);
+    expect(lines.length).toBeGreaterThanOrEqual(maxEntries);
+    expect(lines.length).toBeLessThanOrEqual(maxEntries * 2);
+    const buckets = lines.map((line) =>
+      stringField(parseJsonLine(line, "spool line"), "timestampBucket", "spool line"),
+    );
+    const expectedTail = Array.from({ length: lines.length }, (_, offset) => {
+      const index = total - lines.length + offset;
+      return new Date(base + index * 900_000).toISOString();
+    });
+    expect(buckets).toEqual(expectedTail);
+    expect(statSync(getTelemetrySpoolPath(dir)).mode & 0o777).toBe(0o600);
+  });
+
+  it("keeps every line valid under concurrent-ish enqueues and external appends", () => {
+    const dir = makeStateDir("concurrentish");
+    enableTelemetryCategory(dir, "pool-intel");
+    const env = { PRISM_TELEMETRY: "1" };
+    const base = Date.parse("2026-12-20T00:00:00Z");
+    const bursts = Array.from({ length: 40 }, (_, index) => poolEvent(base + index * 900_000));
+    const results = bursts.map((event) => enqueueTelemetryEvent(dir, event, { env }));
+    expect(results.every((ok) => ok)).toBe(true);
+    expect(exportTelemetrySpool(dir)).toHaveLength(40);
+
+    // Simulate another writer appending a valid line out of band.
+    const spoolPath = getTelemetrySpoolPath(dir);
+    const externalLine = JSON.stringify(rpcEvent(base + 3_600_000));
+    writeFileSync(spoolPath, `${readFileSync(spoolPath, "utf8")}${externalLine}\n`, "utf8");
+    expect(enqueueTelemetryEvent(dir, poolEvent(base + 4_500_000), { env })).toBe(true);
+    const exported = exportTelemetrySpool(dir);
+    expect(exported).toHaveLength(42);
+    for (const line of exported) {
+      expect(validateFleetTelemetryEvent(JSON.parse(line)).ok).toBe(true);
+    }
+    expect(parseJsonLine(exported[41] ?? "", "last row").timestampBucket).toBe(
+      "2026-12-20T01:15:00.000Z",
+    );
+  });
+
+  it("purges one category cleanly after append-only writes and preserves the export format", () => {
+    const dir = makeStateDir("purge-after-append");
+    enableTelemetryCategory(dir, "pool-intel");
+    enableTelemetryCategory(dir, "rpc-health");
+    enableTelemetryCategory(dir, "systemone-calibration");
+    const env = { PRISM_TELEMETRY: "1" };
+    expect(enqueueTelemetryEvent(dir, poolEvent(), { env })).toBe(true);
+    expect(enqueueTelemetryEvent(dir, rpcEvent(), { env })).toBe(true);
+    expect(enqueueTelemetryEvent(dir, systemOneEvent(), { env })).toBe(true);
+    const spoolPath = getTelemetrySpoolPath(dir);
+    chmodSync(spoolPath, 0o644);
+
+    const purged = disableTelemetry(dir, "rpc-health");
+    expect(purged.spoolApplied).toBe(true);
+    expect(purged.removedEntries).toBe(1);
+    expect(purged.droppedCorruptLines).toBe(0);
+    expect(statSync(spoolPath).mode & 0o777).toBe(0o600);
+    const raw = readFileSync(spoolPath, "utf8");
+    expect(raw.endsWith("\n")).toBe(true);
+    const categories = raw
+      .split("\n")
+      .filter((entry) => entry.length > 0)
+      .map((line) => stringField(parseJsonLine(line, "spool line"), "category", "spool line"));
+    expect(categories).toEqual(["pool-intel", "systemone-calibration"]);
+    // Export remains the newline-joined valid lines, unchanged in shape.
+    const exported = exportTelemetrySpool(dir);
+    expect(exported).toEqual(raw.split("\n").filter((entry) => entry.length > 0));
+
+    // Appending after the purge continues to work off a fresh state.
+    expect(enqueueTelemetryEvent(dir, poolEvent(), { env })).toBe(true);
+    expect(exportTelemetrySpool(dir)).toHaveLength(3);
+  });
 });
 
 describe("fleet telemetry preview + export", () => {
