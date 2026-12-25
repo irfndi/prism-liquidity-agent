@@ -1,0 +1,202 @@
+// Rebalance crystallization debit and recovery-force integer kernels
+// (W11 rebalance-force family).
+//
+// Three oracles must agree:
+// - TS oracles: `adjustedRebalanceBenefitUsd` and `phase2RebalanceVerdict` in
+//   `engine/rebalance-policy.ts` (with `effectiveMinRebalanceNetBenefitUsd` in
+//   `engine/fee-capture.ts` and the force-withhold check in
+//   `engine/cycle/live-rebalance-evaluation.ts`)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`, `rebalanceForceOk`
+//   (with the laws in `Laws.lean`)
+// - this file
+//
+// Host projections: money in whole US cents (signed fixture inputs clamp to
+// Nat), fractions in BPS (10000 = 100%; `factor_bps` clamps to 0..20000 like
+// the config bound, matching the Lean header). The debit
+// `factor_bps × crystallized_cents / 10000` floors to whole cents and the
+// subtraction saturates at 0. `rebalance_benefit_ok` is the strict `>` gate
+// (`min_benefit < adjusted`); `rebalance_force_ok` requires `force_eligible`
+// (`recoveryProb <= forceThreshold`) AND strictly positive carry (`0 < net`).
+//
+// u64 bounds the debit product: `(crystallized_cents / 10000) * factor_bps`
+// plus the remainder term must fit u64. Fixture values stay far below that
+// (~$10M tickets); the Lean twin is unbounded Nat.
+namespace rebalance_force_kernels
+
+const FACTOR_BPS_MAX: u64 = 20_000
+
+/// `floor(factor_bps * crystallized_cents / 10000)` without intermediate
+/// overflow on the remainder term.
+fn debit_cents(factor_bps: u64, crystallized_cents: u64) -> u64 {
+    let whole = crystallized_cents / 10_000
+    let rem = crystallized_cents % 10_000
+    whole * factor_bps + (rem * factor_bps) / 10_000
+}
+
+/// Adjusted rebalance benefit: net minus the floored crystallization debit,
+/// saturating subtraction (a debit at/above net floors the benefit at 0).
+pub fn adjusted_rebalance_benefit_cents(
+    net_cents: u64,
+    factor_bps: u64,
+    crystallized_cents: u64,
+) -> u64 {
+    let debit = debit_cents(factor_bps, crystallized_cents)
+    if net_cents > debit {
+        net_cents - debit
+    } else {
+        0
+    }
+}
+
+/// Benefit gate: the rebalance is allowed iff the adjusted benefit is
+/// STRICTLY above `min_benefit_cents`.
+pub fn rebalance_benefit_ok(
+    net_cents: u64,
+    factor_bps: u64,
+    crystallized_cents: u64,
+    min_benefit_cents: u64,
+) -> bool {
+    min_benefit_cents
+        < adjusted_rebalance_benefit_cents(net_cents, factor_bps, crystallized_cents)
+}
+
+/// Recovery-force guard: the force path may bypass the minimum-benefit floor
+/// ONLY when the recovery is unlikely (`force_eligible`) AND adjusted forward
+/// carry is strictly positive. Zero/negative carry never forces.
+pub fn rebalance_force_ok(net_benefit_cents: u64, force_eligible: bool) -> bool {
+    force_eligible && 0 < net_benefit_cents
+}
+
+@derive(std.Json)
+pub struct AdjustedBenefitCase {
+    pub name: str,
+    pub net_cents: i64,
+    pub factor_bps: i64,
+    pub crystallized_cents: i64,
+}
+
+@derive(std.Json)
+pub struct BenefitOkCase {
+    pub name: str,
+    pub net_cents: i64,
+    pub factor_bps: i64,
+    pub crystallized_cents: i64,
+    pub min_benefit_cents: u64,
+}
+
+@derive(std.Json)
+pub struct ForceOkCase {
+    pub name: str,
+    pub net_benefit_cents: i64,
+    pub force_eligible: bool,
+}
+
+@derive(std.Json)
+pub struct RebalanceForceFile {
+    pub adjusted_benefit: Vec<AdjustedBenefitCase>,
+    pub benefit_ok: Vec<BenefitOkCase>,
+    pub force_ok: Vec<ForceOkCase>,
+}
+
+fn clamp_nonneg(value: i64) -> u64 {
+    if value < 0 {
+        0
+    } else {
+        value.to_u64()
+    }
+}
+
+fn clamp_factor_bps(value: i64) -> u64 {
+    if value < 0 {
+        0
+    } else if value > FACTOR_BPS_MAX.to_i64() {
+        FACTOR_BPS_MAX
+    } else {
+        value.to_u64()
+    }
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_adjusted_row(c: AdjustedBenefitCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"adjusted_benefit\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"cents\":")
+    out.push_u64(adjusted_rebalance_benefit_cents(
+        clamp_nonneg(c.net_cents),
+        clamp_factor_bps(c.factor_bps),
+        clamp_nonneg(c.crystallized_cents),
+    ))
+    out.push_str("}")
+}
+
+fn emit_benefit_ok_row(c: BenefitOkCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"benefit_ok\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"ok\":")
+    push_bool(
+        mut out,
+        rebalance_benefit_ok(
+            clamp_nonneg(c.net_cents),
+            clamp_factor_bps(c.factor_bps),
+            clamp_nonneg(c.crystallized_cents),
+            c.min_benefit_cents,
+        ),
+    )
+    out.push_str("}")
+}
+
+fn emit_force_ok_row(c: ForceOkCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"force_ok\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"force\":")
+    push_bool(
+        mut out,
+        rebalance_force_ok(clamp_nonneg(c.net_benefit_cents), c.force_eligible),
+    )
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<RebalanceForceFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.adjusted_benefit.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_adjusted_row(file.adjusted_benefit[i], mut out)
+    }
+    for i in 0..file.benefit_ok.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_benefit_ok_row(file.benefit_ok[i], mut out)
+    }
+    for i in 0..file.force_ok.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_force_ok_row(file.force_ok[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
