@@ -681,8 +681,8 @@ describe("exit-impact gate in the program tail (normal lane opt-in)", () => {
             makeDatapiStats({
               address: NORMAL_POOL,
               tvlUsd: 200_000,
-              volume24hUsd: 40_000,
-              fees24hUsd: 400,
+              volume24hUsd: 200_000,
+              fees24hUsd: 2_000,
               tokenXPriceUsd: 150,
               tokenYPriceUsd: 2,
             }),

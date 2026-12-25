@@ -125,27 +125,12 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     ]);
     // Independent expectations from the reference run (not snapshot-derived):
     // seed 42 / 3 days admits a handful of entries under the conservative
-    // config at a loss on this synthetic strip. (Pre-accounting-fix replay reported
-    // $-40 here by never debiting non-IL exit losses; honest settling at
-    // exit value gives $-197. The ENTER-range re-centering fix — re-entries
-    // used to inherit the tick-0 range and bleed instant-OOR IL — improves
-    // this strip to $-127. Same-tick exit→drift-reenter guard then moved it
-    // to $-129, modeled paper close costs as the CLI default debit the
-    // round trips to $-170, and the replay ENTER quality chain (drift /
-    // fee-IL / candidate / score / provenance confidence parity; synthetic
-    // ticks now datapi-tagged) gates out the worst synthetic admissions
-    // → $-47. The equity trailing stop with 2-cycle confirmation (PR3) then
-    // delays one synthetic exit by a tick → $-46. TA-exhaustion parity
-    // (BR8) exits one synthetic position at exhaustion instead of bleeding
-    // to the trailing stop → $-44. W3-FIDELITY then added execution-reality
-    // entry overhead / exit costs + capped replay fee share (B2) and
-    // AppConfig-derived risk/range defaults (B4) → $-46. AX-CAP stage 2 makes
-    // the ticket ceiling a fraction of equity (MAX_ENTRY_SIZE_PCT 0.05,
-    // MAX_ENTRY_SIZE_USD the absolute clamp); on this synthetic strip that
-    // reproduces the flat-$500 result exactly, at $-46. (At a 0.1 ceiling the
-    // same strip reported $-45, which is one of the reasons 0.05 ships.)
-    expect(firstRows[0]?.["Net PnL"]).toBeCloseTo(-45.78, 2);
-    expect(firstRows[0]?.Admits).toBe("4/119");
+    // config. The expected-profit gate now uses the capped active-bin share
+    // (≤ 5× concentration) instead of the old uncapped 25×–50× model, so the
+    // conservative config admits 3 of 113 attempts on this synthetic strip
+    // (net +$7.01) instead of the pre-cap-share 4/119 at $-45.78.
+    expect(firstRows[0]?.["Net PnL"]).toBeCloseTo(7.0145, 2);
+    expect(firstRows[0]?.Admits).toBe("3/113");
     expect(firstRows[0]?.Rebal).toBe(0);
 
     // The verifiable artifact: the exact seeded rows the CLI computed.

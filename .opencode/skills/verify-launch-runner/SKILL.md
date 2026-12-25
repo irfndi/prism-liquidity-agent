@@ -235,6 +235,16 @@ ahead of the fee-IL rule.
 
 Last confirmed in sync at commit: `67252ecc`.
 
+Measured active-bin share recheck (2026-12-25): `evaluateRunnerNetBleed`
+now feeds the measured active-bin share from valued `cycleBinArray` into
+`computePositionSignedNetDailyPct` (capped concentration ≤ 5× fallback, never
+the uncapped reference-span model), and normal rotation arms persist
+`shareEstimate` for revalidation in `engine/market-runner.ts`. The
+`netBleedFires` conjunction, `RunnerDipLifecycle.tla`, `NetBleed.tla`, and
+the Lean runner/net-bleed kernels are unchanged. Re-ran the runner/net-bleed/
+rotation/Lean suites, `verify:tla` (168 configs), and `verify:lean` green.
+Last confirmed in sync at commit: `d618623b`.
+
 Blood W8 recheck (2026-12-25): the `runner-guards` family ports
 `runner_provenance`, `scale_in_band_side`, `scale_in_topup_x`/`_y`,
 `net_bleed_in_range` and `falling_knife_blocks` (507 rows); `verify:blood` was

@@ -280,7 +280,11 @@ function makeDatapi(): MeteoraDatapiApi {
               fees24hUsd: 300,
             })
           : addr === SHARED_POOL || addr === CLEAN_POOL
-            ? makeDatapiStats({ address: addr })
+            ? makeDatapiStats({
+                address: addr,
+                volume24hUsd: 200_000,
+                fees24hUsd: 2_000,
+              })
             : null,
       ),
   };

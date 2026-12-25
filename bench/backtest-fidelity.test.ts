@@ -28,7 +28,7 @@ import { DbService } from "../engine/services.js";
 import type { BacktestResult } from "../engine/types.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import { makeBinArray } from "./helpers.js";
-import { activeShareEstimate } from "../engine/fee-capture.js";
+import { cappedConcentrationShare } from "../engine/fee-capture.js";
 import { modelEntryOverhead } from "../engine/execution-reality.js";
 import type { PoolSnapshot } from "../engine/types.js";
 
@@ -64,6 +64,10 @@ const BASE_CONFIG: BacktestConfig = {
   // (default 50k → >100k fails). Lower the fixture floor so admission tests
   // exercise the gates they intend, not the TVL boundary.
   minPoolTvlUsd: 25_000,
+  // Default fixture fees ($300/day at $500 size) clear the round trip over a
+  // 2-day hold under the capped-concentration share; tests that exercise the
+  // expected-profit gate override this explicitly.
+  expectedProfitHoldingMs: 2 * 86_400_000,
 };
 
 function makeResult(overrides: Partial<BacktestResult>): BacktestResult {
@@ -573,13 +577,13 @@ describe("backtest replay fidelity", () => {
       // 5× (PAPER_ACCRUAL_MAX_CONCENTRATION) instead of the old uncapped
       // activeShareEstimate (which credited 100× here). Size $500 / TVL 100k
       // → 0.005 × 5 = 0.025.
-      const uncapped = activeShareEstimate({
+      const cappedShare = cappedConcentrationShare({
         positionSizeUsd: 500,
         poolTvlUsd: 100_000,
         rangeHalfWidthBins: BASE_CONFIG.halfWidth,
         binStep: 10,
       });
-      const cappedShare = Math.min(uncapped, (500 / 100_000) * 5);
+      expect(cappedShare).toBeCloseTo(0.025, 12);
       const expectedFeePerTick =
         (300 / ((365 * 24 * 60 * 60 * 1000) / tenMinutes)) * 365 * cappedShare;
 

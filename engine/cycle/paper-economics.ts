@@ -8,7 +8,7 @@
 import { ATA_RENT_EXEMPT_LAMPORTS } from "../adapter-service.js";
 import { finiteNonNegativeNumber } from "../execution-helpers.js";
 import {
-  activeShareEstimate,
+  forwardRangeCaptureUsd,
   resolvePaperAccrualShare,
   type PaperAccrualResolution,
   type ValuedBinUsd,
@@ -166,31 +166,6 @@ function resolvePaperAccrualWindowMs(input: {
   return dtMs > 0 ? dtMs : 0;
 }
 
-/**
- * Concentration-aware fee share (0 when out of range or unmeasurable).
- * Absent range/binStep falls back to the flat TVL slice (legacy callers).
- */
-function resolvePaperFeeShare(input: {
-  readonly tvlUsd: number;
-  readonly depositedUsd: number;
-  readonly activeBinId: number;
-  readonly lowerBinId: number;
-  readonly upperBinId: number;
-  readonly rangeHalfWidthBins?: number | undefined;
-  readonly binStep?: number | undefined;
-}): number {
-  if (input.activeBinId < input.lowerBinId || input.activeBinId > input.upperBinId) return 0;
-  if (input.rangeHalfWidthBins != null && input.binStep != null) {
-    return activeShareEstimate({
-      positionSizeUsd: input.depositedUsd,
-      poolTvlUsd: input.tvlUsd,
-      rangeHalfWidthBins: input.rangeHalfWidthBins,
-      binStep: input.binStep,
-    });
-  }
-  return Math.min(input.depositedUsd / input.tvlUsd, 1);
-}
-
 export interface RebalanceBenefitEstimate {
   readonly estimatedFeesUsd: number;
   readonly currentEstimatedFeesUsd: number;
@@ -212,6 +187,10 @@ interface PaperRebalanceBenefitInput {
   readonly binStep: number;
   readonly holdingDays: number;
   readonly rebalanceCostUsd: number;
+  /** USD-valued bin reserves from the already-fetched cycle bin array. */
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+  /** Entry distribution shape for active-bin weighting. */
+  readonly entryDistribution?: string | null | undefined;
 }
 
 function validPaperRebalanceInput(args: PaperRebalanceBenefitInput): boolean {
@@ -226,10 +205,11 @@ function validPaperRebalanceInput(args: PaperRebalanceBenefitInput): boolean {
 }
 
 /**
- * Paper-mode rebalance benefit. Estimate the position's incremental fees over
- * the same stated horizon used by the gas gate, then subtract the configured
- * rebalance cost. A range does not earn the whole pool's fees: its share is
- * position size / TVL with the existing concentration model.
+ * Paper-mode rebalance benefit. Estimate the position's incremental forward
+ * fees over the same stated horizon used by the gas gate, then subtract the
+ * configured rebalance cost. A range does not earn the whole pool's fees: its
+ * share is the measured active-bin share when valued bins are available, else
+ * the capped concentration fallback (≤ 5×) — never the uncapped model.
  */
 export function estimatePaperRebalanceBenefit(
   args: PaperRebalanceBenefitInput,
@@ -247,22 +227,21 @@ export function estimatePaperRebalanceBenefit(
       holdingDays: finitePositiveNumber(args.holdingDays) ? args.holdingDays : 0,
     };
   }
-  const feeShareForRange = (lowerBinId: number, upperBinId: number): number =>
-    resolvePaperFeeShare({
-      tvlUsd: args.poolTvlUsd,
-      depositedUsd: args.positionSizeUsd,
+  const captureForRange = (lowerBinId: number, upperBinId: number): number =>
+    forwardRangeCaptureUsd({
+      dailyFeesUsd: args.fees24hUsd,
+      positionSizeUsd: args.positionSizeUsd,
+      poolTvlUsd: args.poolTvlUsd,
+      binStep: args.binStep,
       activeBinId: args.activeBinId,
       lowerBinId,
       upperBinId,
-      rangeHalfWidthBins: (upperBinId - lowerBinId) / 2,
-      binStep: args.binStep,
+      holdingDays: args.holdingDays,
+      valuedBins: args.valuedBins,
+      entryDistribution: args.entryDistribution,
     });
-  const estimatedFeesUsd =
-    args.fees24hUsd * feeShareForRange(args.newLowerBinId, args.newUpperBinId) * args.holdingDays;
-  const currentEstimatedFeesUsd =
-    args.fees24hUsd *
-    feeShareForRange(args.currentLowerBinId, args.currentUpperBinId) *
-    args.holdingDays;
+  const estimatedFeesUsd = captureForRange(args.newLowerBinId, args.newUpperBinId);
+  const currentEstimatedFeesUsd = captureForRange(args.currentLowerBinId, args.currentUpperBinId);
   if (!Number.isFinite(estimatedFeesUsd) || !Number.isFinite(currentEstimatedFeesUsd)) {
     return {
       estimatedFeesUsd: 0,

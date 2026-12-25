@@ -1,14 +1,18 @@
 /**
  * Property invariants for the fee-capture model.
  *
- * Catches: activeShareEstimate exceeding its [0,1] share domain (overstating
- * paper fee accrual), wider ranges failing to dilute concentration, negative
+ * Catches: cappedConcentrationShare exceeding its [0,1] share domain (or the
+ * 5× concentration cap), wider ranges failing to dilute concentration, negative
  * net fee velocity, and runnerNetAprPct advertising more than the pool's gross
  * APR from an impossible capture multiple.
  */
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
-import { activeShareEstimate, netFeeVelocityUsd, runnerNetAprPct } from "../engine/fee-capture.js";
+import {
+  cappedConcentrationShare,
+  netFeeVelocityUsd,
+  runnerNetAprPct,
+} from "../engine/fee-capture.js";
 
 const SEED = 987654;
 const NUM_RUNS = 300;
@@ -25,10 +29,10 @@ const shareParamsArb = fc.record({
 });
 
 describe("property: fee-capture invariants", () => {
-  it("activeShareEstimate stays within [0,1] on valid inputs and is 0 on degenerate inputs", async () => {
+  it("cappedConcentrationShare stays within [0,1] and ≤ 5× the TVL slice on valid inputs, 0 on degenerate inputs", async () => {
     await fc.assert(
       fc.property(shareParamsArb, (params) => {
-        const share = activeShareEstimate(params);
+        const share = cappedConcentrationShare(params);
         expect(Number.isFinite(share)).toBe(true);
         expect(share).toBeGreaterThanOrEqual(0);
         expect(share).toBeLessThanOrEqual(1);
@@ -40,17 +44,17 @@ describe("property: fee-capture invariants", () => {
         shareParamsArb,
         fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, 0, -1, -0.0001),
         (params, bad) => {
-          expect(activeShareEstimate({ ...params, poolTvlUsd: bad })).toBe(0);
-          expect(activeShareEstimate({ ...params, positionSizeUsd: bad })).toBe(0);
-          expect(activeShareEstimate({ ...params, rangeHalfWidthBins: bad })).toBe(0);
-          expect(activeShareEstimate({ ...params, binStep: bad })).toBe(0);
+          expect(cappedConcentrationShare({ ...params, poolTvlUsd: bad })).toBe(0);
+          expect(cappedConcentrationShare({ ...params, positionSizeUsd: bad })).toBe(0);
+          expect(cappedConcentrationShare({ ...params, rangeHalfWidthBins: bad })).toBe(0);
+          expect(cappedConcentrationShare({ ...params, binStep: bad })).toBe(0);
         },
       ),
       { numRuns: NUM_RUNS, seed: SEED + 1 },
     );
   });
 
-  it("activeShareEstimate is monotone non-increasing as range width widens", async () => {
+  it("cappedConcentrationShare is monotone non-increasing as range width widens", async () => {
     await fc.assert(
       fc.property(
         fc.double({ min: 1e-6, max: 1_000_000, noNaN: true, noDefaultInfinity: true }),
@@ -61,11 +65,11 @@ describe("property: fee-capture invariants", () => {
         (positionSizeUsd, poolTvlUsd, binStep, narrowHalfWidth, widthDelta) => {
           const wideHalfWidth = narrowHalfWidth + widthDelta;
           const base = { positionSizeUsd, poolTvlUsd, binStep };
-          const narrow = activeShareEstimate({
+          const narrow = cappedConcentrationShare({
             ...base,
             rangeHalfWidthBins: narrowHalfWidth,
           });
-          const wide = activeShareEstimate({ ...base, rangeHalfWidthBins: wideHalfWidth });
+          const wide = cappedConcentrationShare({ ...base, rangeHalfWidthBins: wideHalfWidth });
           expect(wide).toBeLessThanOrEqual(narrow + EPS);
         },
       ),

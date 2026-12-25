@@ -151,7 +151,7 @@ function clamp01(n: number): number {
  *
  * Fail-closed: non-positive or non-finite tvl / size / bins / binStep → 0.
  */
-export function activeShareEstimate(params: ActiveShareParams): number {
+function activeShareEstimate(params: ActiveShareParams): number {
   const { positionSizeUsd, poolTvlUsd, rangeHalfWidthBins, binStep } = params;
   if (
     !finitePositive(positionSizeUsd) ||
@@ -469,6 +469,171 @@ export function cappedConcentrationShare(params: ActiveShareParams): number {
     PAPER_ACCRUAL_MAX_CONCENTRATION,
   );
   return Math.min((positionSizeUsd / poolTvlUsd) * concentration, 1);
+}
+
+interface RangeActiveShareParams {
+  readonly positionSizeUsd: number;
+  readonly poolTvlUsd: number;
+  readonly binStep: number;
+  readonly activeBinId: number;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+  readonly entryDistribution?: string | null | undefined;
+}
+
+/**
+ * Active-bin share for a concrete range: measured from valued per-bin
+ * reserves when available (`measuredActiveShare`), else the capped
+ * concentration fallback (≤ 5×) — never the uncapped reference-span model.
+ * Out-of-range (active bin outside `[lowerBinId, upperBinId]`) or degenerate
+ * inputs return 0.
+ */
+export function rangeActiveShare(params: RangeActiveShareParams): number {
+  const { activeBinId, lowerBinId, upperBinId } = params;
+  if (
+    !Number.isFinite(activeBinId) ||
+    !Number.isFinite(lowerBinId) ||
+    !Number.isFinite(upperBinId) ||
+    upperBinId < lowerBinId ||
+    activeBinId < lowerBinId ||
+    activeBinId > upperBinId
+  ) {
+    return 0;
+  }
+  if (params.valuedBins != null && params.valuedBins.length > 0) {
+    const measured = measuredActiveShare({
+      positionSizeUsd: params.positionSizeUsd,
+      lowerBinId,
+      upperBinId,
+      activeBinId,
+      valuedBins: params.valuedBins,
+      entryDistribution: params.entryDistribution,
+    });
+    if (measured !== null) return measured.share;
+  }
+  return cappedConcentrationShare({
+    positionSizeUsd: params.positionSizeUsd,
+    poolTvlUsd: params.poolTvlUsd,
+    rangeHalfWidthBins: (upperBinId - lowerBinId) / 2,
+    binStep: params.binStep,
+  });
+}
+
+interface ForwardRangeCaptureParams extends RangeActiveShareParams {
+  /** Daily pool fees USD (conservative measured base). */
+  readonly dailyFeesUsd: number;
+  /** Holding horizon in days. */
+  readonly holdingDays: number;
+}
+
+/**
+ * Forward fee capture of a position in a concrete range over `holdingDays`:
+ * `dailyFeesUsd × rangeActiveShare × holdingDays`. Measured active-bin share
+ * wins when valued bins are supplied; otherwise capped concentration. Zero on
+ * invalid inputs or when the active bin is outside the range (no fees accrue
+ * out of range).
+ */
+export function forwardRangeCaptureUsd(params: ForwardRangeCaptureParams): number {
+  if (!Number.isFinite(params.dailyFeesUsd) || params.dailyFeesUsd < 0) return 0;
+  if (!finitePositive(params.holdingDays)) return 0;
+  const share = rangeActiveShare(params);
+  const capture = params.dailyFeesUsd * share * params.holdingDays;
+  return Number.isFinite(capture) && capture > 0 ? capture : 0;
+}
+
+export interface ForwardRebalanceBenefitParams {
+  readonly dailyFeesUsd: number;
+  readonly positionSizeUsd: number;
+  readonly poolTvlUsd: number;
+  readonly binStep: number;
+  readonly activeBinId: number;
+  readonly currentLowerBinId: number;
+  readonly currentUpperBinId: number;
+  readonly newLowerBinId: number;
+  readonly newUpperBinId: number;
+  readonly holdingDays: number;
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+  readonly entryDistribution?: string | null | undefined;
+  /** Rent for any new bin arrays/bitmap extension, USD. */
+  readonly rentCostUsd: number;
+  /** Rebalance transaction gas, USD. Defaults to 0. */
+  readonly gasCostUsd?: number | undefined;
+  /** Reversible IL the range move crystallizes, USD. Defaults to 0. */
+  readonly crystallizedIlUsd?: number | undefined;
+  /** Crystallization debit factor (0-2); defaults to 1 (full debit). */
+  readonly crystallizationFactor?: number | undefined;
+}
+
+export interface ForwardRebalanceBenefit {
+  readonly currentCaptureUsd: number;
+  readonly newCaptureUsd: number;
+  readonly incrementalFeesUsd: number;
+  readonly estimatedCostUsd: number;
+  readonly crystallizedIlDebitUsd: number;
+  readonly netBenefitUsd: number;
+}
+
+/**
+ * Forward incremental rebalance economics:
+ *
+ *   forwardCapture(newRange) − forwardCapture(currentRange)
+ *     − rent − gas − crystallizedIlCost
+ *
+ * Past uncollected/pending fees are deliberately NOT an input: they are
+ * harvested regardless of whether the range moves, so they are telemetry, not
+ * a rebalance benefit. Measured active-bin liquidity wins when supplied; the
+ * fallback is the capped concentration share (≤ 5×).
+ */
+export function forwardRebalanceBenefitUsd(
+  params: ForwardRebalanceBenefitParams,
+): ForwardRebalanceBenefit {
+  const common = {
+    dailyFeesUsd: params.dailyFeesUsd,
+    positionSizeUsd: params.positionSizeUsd,
+    poolTvlUsd: params.poolTvlUsd,
+    binStep: params.binStep,
+    activeBinId: params.activeBinId,
+    holdingDays: params.holdingDays,
+    valuedBins: params.valuedBins,
+    entryDistribution: params.entryDistribution,
+  };
+  const currentCaptureUsd = forwardRangeCaptureUsd({
+    ...common,
+    lowerBinId: params.currentLowerBinId,
+    upperBinId: params.currentUpperBinId,
+  });
+  const newCaptureUsd = forwardRangeCaptureUsd({
+    ...common,
+    lowerBinId: params.newLowerBinId,
+    upperBinId: params.newUpperBinId,
+  });
+  const incrementalFeesUsd = newCaptureUsd - currentCaptureUsd;
+  const rent =
+    Number.isFinite(params.rentCostUsd) && params.rentCostUsd > 0 ? params.rentCostUsd : 0;
+  const gas =
+    params.gasCostUsd != null && Number.isFinite(params.gasCostUsd) && params.gasCostUsd > 0
+      ? params.gasCostUsd
+      : 0;
+  const estimatedCostUsd = rent + gas;
+  const crystallized =
+    params.crystallizedIlUsd != null && Number.isFinite(params.crystallizedIlUsd)
+      ? Math.max(0, params.crystallizedIlUsd)
+      : 0;
+  const factor =
+    params.crystallizationFactor != null && Number.isFinite(params.crystallizationFactor)
+      ? Math.max(0, params.crystallizationFactor)
+      : 1;
+  const crystallizedIlDebitUsd = factor * crystallized;
+  const netBenefitUsd = incrementalFeesUsd - estimatedCostUsd - crystallizedIlDebitUsd;
+  return {
+    currentCaptureUsd,
+    newCaptureUsd,
+    incrementalFeesUsd,
+    estimatedCostUsd,
+    crystallizedIlDebitUsd,
+    netBenefitUsd,
+  };
 }
 
 type PaperAccrualSource = "measured" | "stable-capped" | "legacy";
@@ -895,6 +1060,21 @@ interface NetFeeWithCostsParams {
   readonly conversionCostPct?: number | undefined;
   readonly timeInRangePct: number;
   readonly maxExitsPerDay: number;
+  /**
+   * Pre-resolved active-bin share in [0, 1] (measured from valued
+   * frame.cycleBinArray when available, else the capped-concentration
+   * fallback). When absent/invalid the model falls back to the capped
+   * concentration share (≤ 5×) — never the uncapped reference-span estimate.
+   */
+  readonly activeBinShare?: number | null | undefined;
+  /**
+   * Measured pool active-bin liquidity USD. Used to derive a uniform (spot)
+   * measured share when activeBinShare is absent: range bins = 2 ×
+   * floor(rangeHalfWidthBins) + 1, share = positionPerBin / (positionPerBin +
+   * activeBinLiquidity). Zero liquidity means the position is alone at the
+   * active bin (share 1).
+   */
+  readonly measuredActiveBinLiquidityUsd?: number | null | undefined;
 }
 
 function nonNegativeFinite(value: number): boolean {
@@ -917,7 +1097,42 @@ function validSignedNetInputs(params: NetFeeWithCostsParams): boolean {
     params.conversionCostPct ?? 0,
     params.maxExitsPerDay,
   ];
-  return positive.every(finitePositive) && nonNegative.every(nonNegativeFinite);
+  const optionalNonNegative = [params.activeBinShare, params.measuredActiveBinLiquidityUsd];
+  return (
+    positive.every(finitePositive) &&
+    nonNegative.every(nonNegativeFinite) &&
+    optionalNonNegative.every(
+      (value) => value === null || value === undefined || nonNegativeFinite(value),
+    )
+  );
+}
+
+/**
+ * Share used by the signed net-velocity model. Precedence: pre-resolved
+ * active-bin share → measured active-bin liquidity (uniform spot range) →
+ * capped-concentration fallback (≤ 5×). The uncapped reference-span estimate
+ * is never used here.
+ */
+function signedNetActiveShare(params: NetFeeWithCostsParams): number {
+  if (params.activeBinShare != null && Number.isFinite(params.activeBinShare)) {
+    return clamp01(params.activeBinShare);
+  }
+  if (
+    params.measuredActiveBinLiquidityUsd != null &&
+    Number.isFinite(params.measuredActiveBinLiquidityUsd) &&
+    params.measuredActiveBinLiquidityUsd >= 0
+  ) {
+    const rangeBins = 2 * Math.floor(params.rangeHalfWidthBins) + 1;
+    const positionPerBinUsd = params.positionSizeUsd / Math.max(rangeBins, 1);
+    const poolPerBinUsd = params.measuredActiveBinLiquidityUsd;
+    return poolPerBinUsd > 0 ? clamp01(positionPerBinUsd / (positionPerBinUsd + poolPerBinUsd)) : 1;
+  }
+  return cappedConcentrationShare({
+    positionSizeUsd: params.positionSizeUsd,
+    poolTvlUsd: params.poolTvlUsd,
+    rangeHalfWidthBins: params.rangeHalfWidthBins,
+    binStep: params.binStep,
+  });
 }
 
 /**
@@ -935,12 +1150,7 @@ function validSignedNetInputs(params: NetFeeWithCostsParams): boolean {
 export function runnerSignedNetVelocityUsd(params: NetFeeWithCostsParams): number | null {
   if (!validSignedNetInputs(params)) return null;
   const conversionCost = params.conversionCostPct ?? 0;
-  const share = activeShareEstimate({
-    positionSizeUsd: params.positionSizeUsd,
-    poolTvlUsd: params.poolTvlUsd,
-    rangeHalfWidthBins: params.rangeHalfWidthBins,
-    binStep: params.binStep,
-  });
+  const share = signedNetActiveShare(params);
   const gross = params.fees24hUsd * share * clamp01(params.timeInRangePct);
   const capturedAfterConversion = gross * (1 - clamp01(conversionCost));
   const harvest = params.harvestCostUsd;
@@ -1086,24 +1296,29 @@ interface ExpectedProfitParams {
   readonly timeInRangePct: number;
   /** Upper bound on exits/day, from the scan cadence. */
   readonly maxExitsPerDay?: number;
+  /** Pre-resolved active-bin share (measured or capped fallback), [0,1]. */
+  readonly activeBinShare?: number | null | undefined;
+  /** Measured pool active-bin liquidity USD (uniform spot share fallback). */
+  readonly measuredActiveBinLiquidityUsd?: number | null | undefined;
 }
 
 function validExpectedProfitInputs(params: ExpectedProfitParams): boolean {
-  return (
-    Number.isFinite(params.dailyFeesUsd) &&
-    params.dailyFeesUsd >= 0 &&
-    finitePositive(params.positionSizeUsd) &&
-    finitePositive(params.holdingDays) &&
-    params.timeInRangePct !== undefined &&
-    Number.isFinite(params.timeInRangePct) &&
-    allFinite([
+  if (params.timeInRangePct === undefined || !Number.isFinite(params.timeInRangePct)) return false;
+  if (!nonNegativeFinite(params.dailyFeesUsd)) return false;
+  if (!finitePositive(params.positionSizeUsd) || !finitePositive(params.holdingDays)) return false;
+  if (
+    !allFinite([
       params.swapCostPct,
       params.txCostUsd,
       params.harvestCostUsd,
       params.conversionCostPct,
       params.maxExitsPerDay,
     ])
-  );
+  ) {
+    return false;
+  }
+  const optional = [params.activeBinShare, params.measuredActiveBinLiquidityUsd];
+  return optional.every((value) => value == null || nonNegativeFinite(value));
 }
 
 /**
@@ -1135,6 +1350,8 @@ export function expectedNetProfitUsd(params: ExpectedProfitParams): number | nul
     conversionCostPct: params.conversionCostPct,
     timeInRangePct: params.timeInRangePct,
     maxExitsPerDay: params.maxExitsPerDay ?? 86_400_000 / 600_000,
+    activeBinShare: params.activeBinShare,
+    measuredActiveBinLiquidityUsd: params.measuredActiveBinLiquidityUsd,
   });
   const roundTrip = 2 * clamp01(swapCostPct) * positionSizeUsd + 2 * Math.max(txCostUsd, 0);
   return velocity * positionSizeUsd * holdingDays - roundTrip;
@@ -1199,6 +1416,10 @@ export function expectedEnterProfitUsd(input: {
   readonly txCostUsd: number | undefined;
   /** Explicit fraction of time in range in [0, 1] (empirical or cold-start prior). */
   readonly timeInRangePct: number;
+  /** Pre-resolved active-bin share (measured or capped fallback), [0,1]. */
+  readonly activeBinShare?: number | null | undefined;
+  /** Measured pool active-bin liquidity USD (uniform spot share fallback). */
+  readonly measuredActiveBinLiquidityUsd?: number | null | undefined;
 }): number | null {
   return expectedNetProfitUsd({
     dailyFeesUsd: input.dailyFeesUsd,
@@ -1213,6 +1434,8 @@ export function expectedEnterProfitUsd(input: {
     conversionCostPct: input.conversionCostPct ?? 0.05,
     txCostUsd: input.txCostUsd ?? 0.001,
     timeInRangePct: input.timeInRangePct,
+    activeBinShare: input.activeBinShare,
+    measuredActiveBinLiquidityUsd: input.measuredActiveBinLiquidityUsd,
   });
 }
 

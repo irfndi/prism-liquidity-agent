@@ -51,7 +51,7 @@ async function runLaunchCycle(maxEntrySizePct: number | undefined): Promise<{
     marketScanRunnerConfirmCycles: 1,
     // Fixed claim/convert cost: at $100 notional the runner clears the 1%
     // daily net floor; scaled down to $1 it does not.
-    feeCaptureHarvestCostUsd: 50,
+    feeCaptureHarvestCostUsd: 10,
   } satisfies Partial<AppConfig>;
   const configOverrides: Partial<AppConfig> =
     maxEntrySizePct === undefined

@@ -12,11 +12,16 @@ import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import { underlyingErrorMessage } from "../errors.js";
 import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
-import { effectiveMinRebalanceNetBenefitUsd, resolveEnterDailyFeesUsd } from "../fee-capture.js";
+import {
+  effectiveMinRebalanceNetBenefitUsd,
+  rangeActiveShare,
+  resolveEnterDailyFeesUsd,
+} from "../fee-capture.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import {
   adjustedRebalanceBenefitUsd,
   crystallizedIlUsd,
+  phase2RebalanceVerdict,
   planRedistribution,
   rebalanceDirectionOk,
   redistributionAnchorBinId,
@@ -52,6 +57,7 @@ import {
   stringOrNull,
 } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
+import { resolveFrameValuedBins } from "./active-band-depth.js";
 import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   isNetBleedCandidate,
@@ -80,87 +86,186 @@ import type { LivePoolFrame } from "./live-pool-types.js";
 import type { RunnerNetBleed } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
+function resolveRebalanceForwardDailyFeesUsd(frame: LivePoolFrame): number {
+  const stable = resolveEnterDailyFeesUsd(
+    frame.datapiStats,
+    frame.pool.tvlUsd,
+    frame.pool.statsSource,
+    frame.pool.fees24hUsd,
+  );
+  if (stable !== null) return stable;
+  return hasMeasuredFees(frame.metrics) ? frame.pool.fees24hUsd : 0;
+}
+
+function adjustedRebalanceNetBenefitUsd(
+  sim: { readonly netBenefitUsd: number; readonly forwardFeesUsd?: number | undefined },
+  crystallizedUsd: number,
+  crystallizationFactor: number,
+): number {
+  return sim.forwardFeesUsd !== undefined
+    ? sim.netBenefitUsd
+    : adjustedRebalanceBenefitUsd(sim.netBenefitUsd, crystallizedUsd, crystallizationFactor);
+}
+
+function shouldWithholdForceRebalance(
+  recoveryProb: number,
+  adjustedNetBenefitUsd: number,
+  forceThreshold: number,
+): boolean {
+  return recoveryProb <= forceThreshold && adjustedNetBenefitUsd <= 0;
+}
+
+function resolveCrystallizationFactor(factor: number | undefined): number {
+  return factor ?? 1;
+}
+
+function resolveRebalanceDirection(direction: "both" | "up" | "down" | undefined) {
+  return direction ?? "both";
+}
+
+function resolveSimForwardFeesUsd(sim: {
+  readonly netBenefitUsd: number;
+  readonly forwardFeesUsd?: number | undefined;
+}): number | undefined {
+  return sim.forwardFeesUsd;
+}
+
+function formatForwardFeesUsd(value: number | undefined): string {
+  return (value ?? 0).toFixed(2);
+}
+
 export function installRebalanceEvaluationHelpers(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): void {
-  function evaluateRunnerNetBleed(pos: PositionRecord, positionHalfWidth: number): RunnerNetBleed {
-    // Cost-aware runner guard ("no bleeds at all"): the launch lifecycle owns
-    // a runner's timebox / volume-decay / drawdown exits, but NONE of those
-    // name the churn cost of a volatile pool — a runner can sit in-range,
-    // accrue fees, and still net-negative once OOR-exit swap cost + realized
-    // IL are charged. Exit only genuine negative carry from a realized
-    // in-range position; RUNNER_NET_FLOOR_PCT applies to ENTER/rotation only.
-    // Age grace: cap at 15m so a fresh dip-entry runner is never churn-killed
-    // at 2m, while honoring a shorter explicit maturity (0 in tests).
-    const minObsMs = resolveNetBleedMinAgeMs(
-      rt.config.minYieldExitAgeMs,
-      DEFAULT_NET_BLEED_MIN_AGE_MS,
-    );
-    const positionAgeMs = Date.now() - pos.timestamp;
-    const measured = hasMeasuredFees(frame.metrics);
-    const candidate = isNetBleedCandidate(
-      pos.launchRunner,
-      pos.positionMode,
-      rt.config.marketScanRunnerEnabled,
-      measured,
-      pos.currentValueUsd,
-      pos.depositedUsd,
-      positionAgeMs,
-      minObsMs,
-    );
-    if (!candidate) return { bleed: false, reason: "" };
-    // Above-range (active > upper: unfilled dip bid / round-tripped SOL) has
-    // $0 IL and $0 fee bleed and is owned by chase-up/relist + launch exits;
-    // below-range (active < lower: 100% X) is directional risk owned by the
-    // launch drawdown / loss-cap / OOR exits. Neither can fee-velocity bleed.
-    const inRange = isNetBleedInRange(frame.pool.activeBinId, pos.lowerBinId, pos.upperBinId);
-    if (!inRange) return { bleed: false, reason: "" };
-    // Genuine realized observation only — never fall back to empirical pool
-    // time-in-range for [net-bleed]. An unfilled bid never observed in range
-    // (null or <= 0) is not bleeding.
-    const timeInRangePct = rt.resolvePositionRealizedTimeInRangePct(pos.positionId);
-    if (timeInRangePct === null || !(timeInRangePct > 0)) {
-      return { bleed: false, reason: "" };
-    }
-    const sizeUsd = resolveRunnerSizeUsd(pos.currentValueUsd, pos.depositedUsd);
-    const posHalfWidth = resolveRunnerHalfWidth(positionHalfWidth, frame.rangeHalfWidth);
-    const stableDailyFees =
-      resolveEnterDailyFeesUsd(
-        frame.datapiStats,
-        frame.pool.tvlUsd,
-        frame.pool.statsSource,
-        frame.pool.fees24hUsd,
-      ) ?? frame.pool.fees24hUsd;
-    const signedNetPct = computePositionSignedNetDailyPct(
-      stableDailyFees,
-      frame.pool.tvlUsd,
-      sizeUsd,
-      posHalfWidth,
-      frame.pool.binStep,
-      frame.volatilityStddev,
-      rt.config.runnerSwapCostPct,
-      rt.config.feeCaptureHarvestCostUsd,
-      rt.config.feeCaptureConversionCostPct,
-      rt.config.scanIntervalMs,
-      timeInRangePct,
-    );
+  function maybeRecordForceRebalanceWithheld(
+    pos: PositionRecord,
+    recoveryProb: number,
+    adjustedNetBenefitUsd: number,
+    decision: AgentDecision | null,
+  ): Effect.Effect<void, never> {
     if (
-      !netBleedFires({
-        candidate,
-        measured,
-        inRange,
-        observed: timeInRangePct !== null,
-        timeInRangePct,
-        signedNetPct,
-      })
+      decision !== null ||
+      !shouldWithholdForceRebalance(
+        recoveryProb,
+        adjustedNetBenefitUsd,
+        rt.config.oorRecoveryForceRebalanceThreshold,
+      )
     ) {
-      return { bleed: false, reason: "" };
+      return Effect.void;
     }
-    return {
-      bleed: true,
-      reason: `[net-bleed] runner net ${signedNetPct!.toFixed(2)}%/day < 0%/day (in-range ${(timeInRangePct * 100).toFixed(0)}%) after churn/IL/swap/conversion cost — exiting to stop the bleed`,
-    };
+    const reason = `[recovery-gate] force-rebalance withheld — probability ${recoveryProb.toFixed(2)} <= ${rt.config.oorRecoveryForceRebalanceThreshold} but forward carry $${adjustedNetBenefitUsd.toFixed(2)} <= $0 (negative-EV recenter skipped)`;
+    logger.info(reason, { pool: frame.poolAddress, position: pos.positionId });
+    return rt.audit
+      .recordDecision({
+        timestamp: Date.now(),
+        cycleId: frame.cycleId,
+        poolAddress: frame.poolAddress,
+        action: "HOLD",
+        confidence: recoveryProb,
+        reasoning: reason,
+        metrics: frame.metrics,
+        riskResult: { approved: false, reason },
+        executed: false,
+        paperTrading: rt.config.paperTrading,
+        positionId: pos.positionId,
+      })
+      .pipe(Effect.catch(() => Effect.void));
+  }
+  function evaluateRunnerNetBleed(
+    pos: PositionRecord,
+    positionHalfWidth: number,
+  ): Effect.Effect<RunnerNetBleed, never> {
+    return Effect.gen(function* () {
+      // Cost-aware runner guard ("no bleeds at all"): the launch lifecycle owns
+      // a runner's timebox / volume-decay / drawdown exits, but NONE of those
+      // name the churn cost of a volatile pool — a runner can sit in-range,
+      // accrue fees, and still net-negative once OOR-exit swap cost + realized
+      // IL are charged. Exit only genuine negative carry from a realized
+      // in-range position; RUNNER_NET_FLOOR_PCT applies to ENTER/rotation only.
+      // Age grace: cap at 15m so a fresh dip-entry runner is never churn-killed
+      // at 2m, while honoring a shorter explicit maturity (0 in tests).
+      const minObsMs = resolveNetBleedMinAgeMs(
+        rt.config.minYieldExitAgeMs,
+        DEFAULT_NET_BLEED_MIN_AGE_MS,
+      );
+      const positionAgeMs = Date.now() - pos.timestamp;
+      const measured = hasMeasuredFees(frame.metrics);
+      const candidate = isNetBleedCandidate(
+        pos.launchRunner,
+        pos.positionMode,
+        rt.config.marketScanRunnerEnabled,
+        measured,
+        pos.currentValueUsd,
+        pos.depositedUsd,
+        positionAgeMs,
+        minObsMs,
+      );
+      if (!candidate) return { bleed: false, reason: "" };
+      // Above-range (active > upper: unfilled dip bid / round-tripped SOL) has
+      // $0 IL and $0 fee bleed and is owned by chase-up/relist + launch exits;
+      // below-range (active < lower: 100% X) is directional risk owned by the
+      // launch drawdown / loss-cap / OOR exits. Neither can fee-velocity bleed.
+      const inRange = isNetBleedInRange(frame.pool.activeBinId, pos.lowerBinId, pos.upperBinId);
+      if (!inRange) return { bleed: false, reason: "" };
+      // Genuine realized observation only — never fall back to empirical pool
+      // time-in-range for [net-bleed]. An unfilled bid never observed in range
+      // (null or <= 0) is not bleeding.
+      const timeInRangePct = rt.resolvePositionRealizedTimeInRangePct(pos.positionId);
+      if (timeInRangePct === null || !(timeInRangePct > 0)) {
+        return { bleed: false, reason: "" };
+      }
+      const sizeUsd = resolveRunnerSizeUsd(pos.currentValueUsd, pos.depositedUsd);
+      const posHalfWidth = resolveRunnerHalfWidth(positionHalfWidth, frame.rangeHalfWidth);
+      const stableDailyFees =
+        resolveEnterDailyFeesUsd(
+          frame.datapiStats,
+          frame.pool.tvlUsd,
+          frame.pool.statsSource,
+          frame.pool.fees24hUsd,
+        ) ?? frame.pool.fees24hUsd;
+      const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+      const activeBinShare = rangeActiveShare({
+        positionSizeUsd: sizeUsd,
+        poolTvlUsd: frame.pool.tvlUsd,
+        binStep: frame.pool.binStep,
+        activeBinId: frame.pool.activeBinId,
+        lowerBinId: pos.lowerBinId,
+        upperBinId: pos.upperBinId,
+        valuedBins,
+        entryDistribution: preservedEntryDistribution(pos),
+      });
+      const signedNetPct = computePositionSignedNetDailyPct(
+        stableDailyFees,
+        frame.pool.tvlUsd,
+        sizeUsd,
+        posHalfWidth,
+        frame.pool.binStep,
+        frame.volatilityStddev,
+        rt.config.runnerSwapCostPct,
+        rt.config.feeCaptureHarvestCostUsd,
+        rt.config.feeCaptureConversionCostPct,
+        rt.config.scanIntervalMs,
+        timeInRangePct,
+        activeBinShare,
+      );
+      if (
+        !netBleedFires({
+          candidate,
+          measured,
+          inRange,
+          observed: timeInRangePct !== null,
+          timeInRangePct,
+          signedNetPct,
+        })
+      ) {
+        return { bleed: false, reason: "" };
+      }
+      return {
+        bleed: true,
+        reason: `[net-bleed] runner net ${signedNetPct!.toFixed(2)}%/day < 0%/day (in-range ${(timeInRangePct * 100).toFixed(0)}%) after churn/IL/swap/conversion cost — exiting to stop the bleed`,
+      };
+    });
   }
   /** Net-bleed + volatility EXIT gates for Phase 2 (runners exempt from vol). */
   function volatilitySignalVerified(pos: PositionRecord): boolean {
@@ -380,17 +485,38 @@ export function installRebalanceEvaluationHelpers(
       // into a fresh range (that crystallizes IL into the bleed); the
       // recovery/EXIT gates own the downside path instead.
       const recommendedCenter = (recommended.lowerBinId + recommended.upperBinId) / 2;
-      if (
-        !rebalanceDirectionOk(
-          rt.config.rebalanceDirection ?? "both",
-          recommendedCenter - positionCenter,
-        )
-      ) {
+      const rebalanceDirection = resolveRebalanceDirection(rt.config.rebalanceDirection);
+      if (!rebalanceDirectionOk(rebalanceDirection, recommendedCenter - positionCenter)) {
         logger.info(
-          `[rebalance-direction] Holding ${frame.poolAddress} — direction ${rt.config.rebalanceDirection ?? "both"} refuses move to center ${recommendedCenter} from ${positionCenter}`,
+          `[rebalance-direction] Holding ${frame.poolAddress} — direction ${rebalanceDirection} refuses move to center ${recommendedCenter} from ${positionCenter}`,
         );
         return null;
       }
+      // Forward economics inputs (zero extra RPC): valued bins come from the
+      // cycle's already-fetched bin array, daily fees from the same
+      // conservative measured base the ENTER gates use, and the dwell horizon
+      // is the gas-aware holding window. Past pending fees are NEVER a
+      // rebalance benefit — they are harvested whether or not the range moves.
+      const rebalanceSolPriceUsd = resolveCycleSolPriceUsd({
+        paperTrading: rt.config.paperTrading,
+        entrySolPriceUsd: rt.entrySolPriceUsd,
+        liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+        paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+      });
+      const rebalanceGasCostUsd = rt.config.rebalanceGasCostSol * rebalanceSolPriceUsd;
+      const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+      const forwardDailyFeesUsd = resolveRebalanceForwardDailyFeesUsd(frame);
+      const forwardHoldingDays = Math.max(rt.config.gasAwareMinDaysOfFeesPaidAhead, 1);
+      // Crystallization debit: the move locks in the reversible IL (HODL −
+      // mark). Computed before simulation so the live adapter's forward net
+      // benefit includes it in one place (never double-debited below).
+      const crystallizedUsd = crystallizedIlUsd(
+        frame.computePositionHodlUsd(pos),
+        pos.currentValueUsd,
+      );
+      const crystallizationFactor = resolveCrystallizationFactor(
+        rt.config.rebalanceCrystallizationFactor,
+      );
       // Simulation-first: live mode runs the SDK's atomic-rebalance
       // simulation against the real position; on any simulation/transport
       // failure the gate fails closed (no rebalance this cycle).
@@ -403,7 +529,7 @@ export function installRebalanceEvaluationHelpers(
             estimatePaperRebalanceBenefit({
               // Modeled/fabricated fees must never manufacture a paper
               // rebalance benefit — unmeasured → 0 fees → benefit < 0.
-              fees24hUsd: hasMeasuredFees(frame.metrics) ? frame.pool.fees24hUsd : 0,
+              fees24hUsd: forwardDailyFeesUsd,
               poolTvlUsd: frame.pool.tvlUsd,
               positionSizeUsd: pos.currentValueUsd,
               activeBinId: frame.pool.activeBinId,
@@ -412,15 +538,10 @@ export function installRebalanceEvaluationHelpers(
               newLowerBinId: recommended.lowerBinId,
               newUpperBinId: recommended.upperBinId,
               binStep: frame.pool.binStep,
-              holdingDays: Math.max(rt.config.gasAwareMinDaysOfFeesPaidAhead, 1),
-              rebalanceCostUsd:
-                rt.config.rebalanceGasCostSol *
-                resolveCycleSolPriceUsd({
-                  paperTrading: rt.config.paperTrading,
-                  entrySolPriceUsd: rt.entrySolPriceUsd,
-                  liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
-                  paperFallbackSolPriceUsd: rt.config.solPriceUsd,
-                }),
+              holdingDays: forwardHoldingDays,
+              rebalanceCostUsd: rebalanceGasCostUsd,
+              valuedBins,
+              entryDistribution: preservedEntryDistribution(pos),
             }),
           );
         }
@@ -432,6 +553,17 @@ export function installRebalanceEvaluationHelpers(
             recommended.lowerBinId,
             recommended.upperBinId,
             preservedEntryDistribution(pos),
+            {
+              dailyFeesUsd: forwardDailyFeesUsd,
+              poolTvlUsd: frame.pool.tvlUsd,
+              holdingDays: forwardHoldingDays,
+              valuedBins,
+              entryDistribution: preservedEntryDistribution(pos),
+              positionSizeUsd: pos.currentValueUsd,
+              gasCostUsd: rebalanceGasCostUsd,
+              crystallizedIlUsd: crystallizedUsd,
+              crystallizationFactor,
+            },
           )
           .pipe(
             Effect.catch((err) =>
@@ -457,21 +589,17 @@ export function installRebalanceEvaluationHelpers(
           .pipe(Effect.catch(() => Effect.void));
         return null;
       }
-      // Crystallization debit: the simulation prices fees vs gas but not
-      // the reversible IL (HODL − mark) this move would lock in. The
-      // recovery-force path below still bypasses the benefit gate —
-      // when price will not recover, the IL is sunk either way.
-      const crystallizedUsd = crystallizedIlUsd(
-        frame.computePositionHodlUsd(pos),
-        pos.currentValueUsd,
-      );
-      const adjustedNetBenefitUsd = adjustedRebalanceBenefitUsd(
-        sim.netBenefitUsd,
+      // A live forward-priced simulation already debited the crystallization
+      // cost inside netBenefitUsd; legacy/mock/paper shapes still carry the
+      // pre-crystallization net and get the debit applied here.
+      const forwardFeesUsd = resolveSimForwardFeesUsd(sim);
+      const adjustedNetBenefitUsd = adjustedRebalanceNetBenefitUsd(
+        sim,
         crystallizedUsd,
-        rt.config.rebalanceCrystallizationFactor ?? 1,
+        crystallizationFactor,
       );
       logger.info(
-        `[rebalance-sim] ${frame.poolAddress} source=${sim.source} fees=$${sim.estimatedFeesUsd.toFixed(2)} cost=$${sim.estimatedCostUsd.toFixed(2)} net=$${sim.netBenefitUsd.toFixed(2)} crystallized=$${crystallizedUsd.toFixed(2)} adjusted=$${adjustedNetBenefitUsd.toFixed(2)}`,
+        `[rebalance-sim] ${frame.poolAddress} source=${sim.source} pendingFees=$${sim.estimatedFeesUsd.toFixed(2)} forwardFees=$${formatForwardFeesUsd(forwardFeesUsd)} cost=$${sim.estimatedCostUsd.toFixed(2)} net=$${sim.netBenefitUsd.toFixed(2)} crystallized=$${crystallizedUsd.toFixed(2)} adjusted=$${adjustedNetBenefitUsd.toFixed(2)}`,
       );
       // F1: gas-aware gate — skip rebalance when gas cost > N days of position fees
       // Use currentValueUsd (not depositedUsd) so the share reflects the
@@ -486,12 +614,7 @@ export function installRebalanceEvaluationHelpers(
       });
       const gasGate = evaluateGasGate({
         rebalanceGasCostSol: rt.config.rebalanceGasCostSol,
-        solPriceUsd: resolveCycleSolPriceUsd({
-          paperTrading: rt.config.paperTrading,
-          entrySolPriceUsd: rt.entrySolPriceUsd,
-          liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
-          paperFallbackSolPriceUsd: rt.config.solPriceUsd,
-        }),
+        solPriceUsd: rebalanceSolPriceUsd,
         positionDailyFeesUsd,
         minDaysOfFeesPaidAhead: rt.config.gasAwareMinDaysOfFeesPaidAhead,
       });
@@ -574,20 +697,21 @@ export function installRebalanceEvaluationHelpers(
           pct: rt.config.minRebalanceNetBenefitPct,
           ticketUsd: pos.currentValueUsd,
         });
-        if (
-          netBenefitUsd <= effectiveMinNetBenefitUsd &&
-          recoveryProb > rt.config.oorRecoveryForceRebalanceThreshold
-        ) {
-          return null;
-        }
-        const forceRebalance = recoveryProb <= rt.config.oorRecoveryForceRebalanceThreshold;
+        const verdict = phase2RebalanceVerdict({
+          adjustedNetBenefitUsd: netBenefitUsd,
+          effectiveMinNetBenefitUsd,
+          recoveryProb,
+          forceThreshold: rt.config.oorRecoveryForceRebalanceThreshold,
+        });
+        if (verdict === "none") return null;
+        const forceRebalance = verdict === "force";
         return {
           action: "REBALANCE",
           poolAddress: frame.poolAddress,
           positionId: pos.positionId,
           confidence: laneConfidenceFromMetrics(frame.metrics, 0.7, 0.1, 0.9),
           reasoning: forceRebalance
-            ? `[recovery-gate] force-rebalance — probability ${recoveryProb.toFixed(2)} <= ${rt.config.oorRecoveryForceRebalanceThreshold}. Drift ${(driftPct * 100).toFixed(0)}%`
+            ? `[recovery-gate] force-rebalance — probability ${recoveryProb.toFixed(2)} <= ${rt.config.oorRecoveryForceRebalanceThreshold}. Forward carry $${netBenefitUsd.toFixed(2)}. Drift ${(driftPct * 100).toFixed(0)}%`
             : `Drift ${(driftPct * 100).toFixed(0)}%. Net benefit: $${netBenefitUsd.toFixed(2)}`,
           rebalanceParams: {
             newLowerBinId: recommended.lowerBinId,
@@ -597,7 +721,9 @@ export function installRebalanceEvaluationHelpers(
         } as const;
       }
 
-      return buildPhase2RebalanceDecision(recoveryProb, adjustedNetBenefitUsd);
+      const decision = buildPhase2RebalanceDecision(recoveryProb, adjustedNetBenefitUsd);
+      yield* maybeRecordForceRebalanceWithheld(pos, recoveryProb, adjustedNetBenefitUsd, decision);
+      return decision;
     });
   }
   /** HOLD — a healthy fee/IL position with no recent warnings stays put. */
@@ -1149,9 +1275,9 @@ export function installRebalanceEvaluationHelpers(
     // runner exits; the trailing stop stays as a generic safety net.
     const isRunnerPosition = isLaunchRunnerPosition(pos);
     /** Net-bleed verdict, suppressed on a blind mark (vol exit still fires). */
-    function runnerBleedUnlessStale() {
+    function runnerBleedUnlessStale(): Effect.Effect<RunnerNetBleed, never> {
       return frame.isStaleRead(pos)
-        ? { bleed: false, reason: "" }
+        ? Effect.succeed({ bleed: false, reason: "" })
         : frame.evaluateRunnerNetBleed(pos, positionHalfWidth);
     }
 
@@ -1161,7 +1287,7 @@ export function installRebalanceEvaluationHelpers(
       if (bonusHold !== null) return bonusHold;
       // Net-bleed sizes off the mark — suppressed on a blind mark; the
       // volatility exit below prices pool drift only and still fires.
-      const bleed = runnerBleedUnlessStale();
+      const bleed = yield* runnerBleedUnlessStale();
       const exitDecision = yield* frame.decidePhase2Exit(
         pos,
         isRunnerPosition,

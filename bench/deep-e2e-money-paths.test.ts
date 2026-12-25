@@ -462,7 +462,16 @@ describe("wallet-reserve gate — SOL-funded canary (live loop)", () => {
     );
     const layer = makeLiveLayer({
       adapter,
-      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ address: RESERVE_POOL })) },
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: RESERVE_POOL,
+              volume24hUsd: 200_000,
+              fees24hUsd: 2_000,
+            }),
+          ),
+      },
       configOverrides: {
         watchlistPools: [RESERVE_POOL],
         autonomousTokenMode: "canary",
@@ -549,7 +558,16 @@ describe("wallet-reserve gate — SOL-funded canary (live loop)", () => {
     );
     const layer = makeLiveLayer({
       adapter,
-      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ address: RESERVE_POOL })) },
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: RESERVE_POOL,
+              volume24hUsd: 200_000,
+              fees24hUsd: 2_000,
+            }),
+          ),
+      },
       configOverrides: {
         watchlistPools: [RESERVE_POOL],
         autonomousTokenMode: "canary",
@@ -607,7 +625,16 @@ describe("wallet-reserve gate — SOL-funded canary (live loop)", () => {
     const layer = makeLiveLayer({
       adapter,
       entryPrep,
-      datapi: { getPoolData: () => Effect.succeed(makeDatapiStats({ address: QUOTE_FAIL_POOL })) },
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            makeDatapiStats({
+              address: QUOTE_FAIL_POOL,
+              volume24hUsd: 200_000,
+              fees24hUsd: 2_000,
+            }),
+          ),
+      },
       configOverrides: {
         watchlistPools: [QUOTE_FAIL_POOL],
         autonomousTokenMode: "canary",

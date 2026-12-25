@@ -1029,9 +1029,9 @@ floors and subtraction saturates, matching the TS `Math.max(…, 0)` floors.
 Host projections: `crystallized` is `max(0, hodlValueUsd − currentValueUsd)`
 when entry legs are known, else 0 (cents); `factorBps` is clamped 0..20000
 by the host (10000 = 1× default). The recovery-force rebalance path bypasses
-the benefit gate entirely in TS — that exception is host-side and is
-deliberately NOT modeled in this kernel (like EXIT precedence in
-`capital_exit`, it cannot be blocked here). -/
+the configured minimum-benefit floor, but only when adjusted forward carry is
+strictly positive — modeled by `rebalanceForceOk` below (the probability
+comparison itself is host-side). -/
 
 /-- Adjusted rebalance benefit: net minus the crystallization debit
 `factorBps × crystallized / 10000` (floored division, saturating
@@ -1043,6 +1043,15 @@ def adjustedRebalanceBenefitCents (net factorBps crystallized : Nat) : Nat :=
 STRICTLY above `minBenefit`. -/
 def rebalanceBenefitOk (net factorBps crystallized minBenefit : Nat) : Bool :=
   decide (minBenefit < adjustedRebalanceBenefitCents net factorBps crystallized)
+
+/-- Recovery-force rebalance guard: the recovery-force path may bypass the
+configured minimum-benefit floor, but ONLY when adjusted forward carry is
+strictly positive (`0 < netBenefit`). Non-positive carry must fall through to
+HOLD/EXIT instead of forcing a negative-EV recenter. `forceEligible` is the
+host's `recoveryProb <= forceThreshold`; negative TS benefits saturate to 0
+here and therefore never force. -/
+def rebalanceForceOk (netBenefit : Nat) (forceEligible : Bool) : Bool :=
+  forceEligible && decide (0 < netBenefit)
 
 /-- Launch equity take-profit. TS: `equityUsd = currentValueUsd +
 cumulativeFeesUsd + cumulativeRewardsUsd − depositedUsd` fires iff

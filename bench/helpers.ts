@@ -628,8 +628,11 @@ export function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): Mete
     address: "unset",
     name: "TEST",
     tvlUsd: 200_000,
-    volume24hUsd: 40_000,
-    fees24hUsd: 400,
+    volume24hUsd: 200_000,
+    // Strong default fixture: under the capped-concentration share the
+    // normal-lane [expected-profit] gate needs meaningful fee production to
+    // clear a round trip; tests that assert low-fee rejection override this.
+    fees24hUsd: 2_000,
     apr: 20,
     apy: 20,
     currentPrice: 150,

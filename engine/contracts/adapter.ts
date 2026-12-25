@@ -13,6 +13,7 @@ import type {
   PoolState,
 } from "../types.js";
 import type { ClaimedReward } from "../rewards.js";
+import type { ValuedBinUsd } from "../fee-capture.js";
 import type { WashEvidence } from "../wash-forensics.js";
 import type {
   AtaRentReclaimOptions,
@@ -350,16 +351,41 @@ export interface AdapterSwapsApi {
   ) => Effect.Effect<{ feeAtomic: bigint } | null, Error>;
 }
 
+/** Forward-economics context for a live rebalance simulation. */
+export interface RebalanceForwardContext {
+  /** Conservative daily pool fees USD used to price forward capture. */
+  readonly dailyFeesUsd: number;
+  /** Pool TVL USD for the capped-concentration fallback share. */
+  readonly poolTvlUsd: number;
+  /** Rebalance dwell horizon in days. */
+  readonly holdingDays: number;
+  /** USD-valued bin reserves from the already-fetched cycle bin array. */
+  readonly valuedBins?: ReadonlyArray<ValuedBinUsd> | null | undefined;
+  /** Entry distribution shape for active-bin weighting. */
+  readonly entryDistribution?: string | null | undefined;
+  /** Position size override in USD; defaults to the on-chain position value. */
+  readonly positionSizeUsd?: number | undefined;
+  /** Rebalance transaction gas cost, USD. */
+  readonly gasCostUsd?: number | undefined;
+  /** Crystallized IL the range move would lock in, USD. */
+  readonly crystallizedIlUsd?: number | undefined;
+  /** Crystallization debit factor (0-2); defaults to 1. */
+  readonly crystallizationFactor?: number | undefined;
+}
+
 /** Position lifecycle execution: enter, exit, simulate, and atomic rebalance. */
 export interface AdapterExecutionApi {
   /**
-   * Estimate the benefit of rebalancing `positionPubKey` into a new range.
-   * Live mode runs the Meteora SDK's atomic-rebalance simulation against the
-   * real on-chain position: `estimatedFeesUsd` is the position's real
-   * claimable fees and `estimatedCostUsd` is the quoted bin-array/bitmap
-   * rent for the target range. Paper mode has no on-chain position to
-   * simulate, so it reports a pool-level heuristic (`source:
-   * "pool-heuristic"`) that only shapes simulated decisions.
+   * Estimate the forward benefit of rebalancing `positionPubKey` into a new
+   * range. Live mode runs the Meteora SDK's atomic-rebalance simulation against
+   * the real on-chain position: `estimatedCostUsd` is the quoted bin-array/
+   * bitmap rent (+ gas when supplied), and with `forwardContext` the
+   * incremental forward fee capture (`forwardCapture(newRange) −
+   * forwardCapture(currentRange)` over the dwell horizon) is priced net of
+   * rent, gas and crystallized IL. `estimatedFeesUsd` is the position's real
+   * PENDING (past, uncollected) fees — claim/fill telemetry only, never the
+   * rebalance benefit. Paper mode has no on-chain position to simulate, so it
+   * reports a pool-level heuristic (`source: "pool-heuristic"`).
    */
   readonly simulateRebalance: (
     poolAddress: string,
@@ -367,11 +393,19 @@ export interface AdapterExecutionApi {
     newLowerBinId: number,
     newUpperBinId: number,
     strategySpec?: EntryStrategySpec,
+    forwardContext?: RebalanceForwardContext,
   ) => Effect.Effect<
     {
+      /** Real pending (past, uncollected) claimable fees, USD — telemetry only. */
       estimatedFeesUsd: number;
+      /** Incremental forward fee capture over the dwell horizon, USD. */
+      forwardFeesUsd?: number | undefined;
+      /** Rent + gas (and any supplied crystallization debit) costs, USD. */
       estimatedCostUsd: number;
+      /** Forward net benefit; never derived from past pending fees. */
       netBenefitUsd: number;
+      /** Crystallized IL debited from the net benefit, USD. */
+      crystallizedIlDebitUsd?: number | undefined;
       source: "sdk-simulation" | "pool-heuristic";
       /**
        * Raw claimable-fee atomics from the simulation's fresh position read

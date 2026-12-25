@@ -7,9 +7,14 @@
  * larger pre-cap size.
  */
 import { Effect } from "effect";
-import { expectedEnterProfitUsd, resolveEnterDailyFeesUsd } from "../fee-capture.js";
+import {
+  expectedEnterProfitUsd,
+  rangeActiveShare,
+  resolveEnterDailyFeesUsd,
+} from "../fee-capture.js";
 import { expectedProfitRangeHalfWidth } from "../paper-ledger.js";
 import { hasMeasuredFees } from "../types.js";
+import { resolveFrameValuedBins } from "./active-band-depth.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import { computePositionNetDailyPct } from "./program-policy.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -46,6 +51,17 @@ export function evaluateLaunchEntryNetGate(
       frame.recentBins,
       frame.rangeHalfWidth,
     );
+    const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+    const launchHalfWidth = Math.round(frame.rangeHalfWidth);
+    const activeBinShare = rangeActiveShare({
+      positionSizeUsd: launchSizeUsd,
+      poolTvlUsd: frame.pool.tvlUsd,
+      binStep: frame.pool.binStep,
+      activeBinId: frame.pool.activeBinId,
+      lowerBinId: frame.pool.activeBinId - launchHalfWidth,
+      upperBinId: frame.pool.activeBinId + launchHalfWidth,
+      valuedBins,
+    });
     const entryNetPct = computePositionNetDailyPct(
       entryStableDailyFees,
       frame.pool.tvlUsd,
@@ -58,6 +74,7 @@ export function evaluateLaunchEntryNetGate(
       rt.config.feeCaptureConversionCostPct,
       rt.config.scanIntervalMs,
       entryTimeInRangePct,
+      activeBinShare,
     );
     const floor = rt.config.runnerNetFloorPct ?? 1;
     if (entryNetPct >= floor) return PASS;
@@ -113,6 +130,17 @@ export function evaluateExpectedProfitGate(
       frame.recentBins,
       expectedProfitHalfWidthBins,
     );
+    const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+    const symmetricHalfWidth = Math.round(expectedProfitHalfWidthBins);
+    const activeBinShare = rangeActiveShare({
+      positionSizeUsd,
+      poolTvlUsd: frame.pool.tvlUsd,
+      binStep: frame.pool.binStep,
+      activeBinId: frame.pool.activeBinId,
+      lowerBinId: supportRangePlan?.lowerBinId ?? frame.pool.activeBinId - symmetricHalfWidth,
+      upperBinId: supportRangePlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
+      valuedBins,
+    });
     const expected = expectedEnterProfitUsd({
       dailyFeesUsd,
       positionSizeUsd,
@@ -126,6 +154,7 @@ export function evaluateExpectedProfitGate(
       conversionCostPct: rt.config.feeCaptureConversionCostPct,
       txCostUsd: rt.config.harvestTxCostUsdEst,
       timeInRangePct: expectedTimeInRangePct,
+      activeBinShare,
     });
     const derivedMinNetUsd = rt.expectedProfitMinNetUsdFor({
       sizeUsd: positionSizeUsd,

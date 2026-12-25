@@ -616,6 +616,7 @@ function positionNetVelocityParams(
   conversionCostPct: number | undefined,
   scanIntervalMs: number | undefined,
   timeInRangePct: number,
+  activeBinShare?: number | null,
 ) {
   return {
     fees24hUsd,
@@ -629,6 +630,7 @@ function positionNetVelocityParams(
     conversionCostPct: conversionCostPct ?? 0.05,
     timeInRangePct,
     maxExitsPerDay: 86_400_000 / (scanIntervalMs ?? 600_000),
+    activeBinShare,
   };
 }
 
@@ -645,6 +647,7 @@ export function computePositionNetDailyPct(
   conversionCostPct: number | undefined,
   scanIntervalMs: number | undefined,
   timeInRangePct: number,
+  activeBinShare?: number | null,
 ): number {
   return runnerNetDailyPctAfterCosts(
     positionNetVelocityParams(
@@ -659,6 +662,7 @@ export function computePositionNetDailyPct(
       conversionCostPct,
       scanIntervalMs,
       timeInRangePct,
+      activeBinShare,
     ),
   );
 }
@@ -680,6 +684,7 @@ export function computePositionSignedNetDailyPct(
   conversionCostPct: number | undefined,
   scanIntervalMs: number | undefined,
   timeInRangePct: number,
+  activeBinShare?: number | null,
 ): number | null {
   const signed = runnerSignedNetVelocityUsd(
     positionNetVelocityParams(
@@ -694,6 +699,7 @@ export function computePositionSignedNetDailyPct(
       conversionCostPct,
       scanIntervalMs,
       timeInRangePct,
+      activeBinShare,
     ),
   );
   return signed === null ? null : signed * 100;

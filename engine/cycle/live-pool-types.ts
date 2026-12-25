@@ -466,7 +466,10 @@ export interface LivePoolFrame {
     dailyDrawdownPct: number;
   };
   recentPnlUsd: number;
-  evaluateRunnerNetBleed: (pos: PositionRecord, positionHalfWidth: number) => RunnerNetBleed;
+  evaluateRunnerNetBleed: (
+    pos: PositionRecord,
+    positionHalfWidth: number,
+  ) => Effect.Effect<RunnerNetBleed, never>;
   volatilitySignalVerified: (pos: PositionRecord) => boolean;
   volatilityExitEligible: (
     isRunnerPosition: boolean,

@@ -262,7 +262,7 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
       `in-range observed negative-carry runner should net-bleed-exit: ${JSON.stringify(decisions)}`,
     ).toHaveLength(1);
     expect(exits[0]!.reasoning).toContain(
-      "[net-bleed] runner net -5.75%/day < 0%/day (in-range 100%) after churn/IL/swap/conversion cost — exiting to stop the bleed",
+      "[net-bleed] runner net -18.57%/day < 0%/day (in-range 100%) after churn/IL/swap/conversion cost — exiting to stop the bleed",
     );
   }, 20_000);
 
@@ -274,7 +274,10 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
       positionAgeMs: 16 * MINUTE,
       trackedRangeMs: 16 * MINUTE,
       inRangeMs: 16 * MINUTE,
-      configOverrides: { feeCaptureHarvestCostUsd: 137.5, runnerNetFloorPct: 1 },
+      // Capped-concentration share 0.05 on $300/day = $15 gross/day (after
+      // conversion $14.25); $10 harvest leaves ~0.43%/day — positive but
+      // below the 1%/day ENTER/rotation floor.
+      configOverrides: { feeCaptureHarvestCostUsd: 10, runnerNetFloorPct: 1 },
     });
     expect(
       netBleedExits(decisions),

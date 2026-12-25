@@ -152,6 +152,15 @@ only after re-running the check and reading both decision tables at
 their call sites. New actions entering either table must be added to
 the TLA enumerations first.
 
+Recovery-force rebalance guard recheck (2026-12-25): `phase2RebalanceVerdict`
+in `engine/rebalance-policy.ts` now requires strictly positive adjusted
+forward carry before the recovery-force path may bypass the configured
+minimum-benefit floor; non-positive carry is withheld with an explicit
+`[recovery-gate] force-rebalance withheld` audit note and falls through to
+HOLD/EXIT. The Lean twin `rebalanceForceOk` (+ laws/parity) models the same
+positive-carry requirement; `verify:tla` (168 configs) and `verify:lean`
+remain green. Last confirmed in sync at commit: `d618623b`.
+
 Blood W8 recheck (2026-12-25): the `policy-guards` family ports
 `should_hold_for_supervised_approval`, `rebalance_direction_ok` and
 `reshape_due`; `verify:blood` was green across all nineteen kernel families and

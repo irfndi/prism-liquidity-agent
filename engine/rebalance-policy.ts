@@ -41,6 +41,29 @@ export function adjustedRebalanceBenefitUsd(
   return netBenefitUsd - f * debit;
 }
 
+/**
+ * Phase-2 rebalance verdict from the adjusted forward net benefit and the OOR
+ * recovery probability. The recovery-force path bypasses the configured
+ * minimum-benefit floor when price is unlikely to revert, but it may NOT force
+ * a negative-EV recenter: forcing requires strictly positive forward carry
+ * (`adjustedNetBenefitUsd > 0`). Zero/negative carry returns "none" so the
+ * position falls through to HOLD/EXIT instead of crystallizing IL for no
+ * forward edge.
+ */
+export type Phase2RebalanceVerdict = "none" | "force" | "benefit";
+
+export function phase2RebalanceVerdict(args: {
+  readonly adjustedNetBenefitUsd: number;
+  readonly effectiveMinNetBenefitUsd: number;
+  readonly recoveryProb: number;
+  readonly forceThreshold: number;
+}): Phase2RebalanceVerdict {
+  if (args.recoveryProb <= args.forceThreshold) {
+    return args.adjustedNetBenefitUsd > 0 ? "force" : "none";
+  }
+  return args.adjustedNetBenefitUsd > args.effectiveMinNetBenefitUsd ? "benefit" : "none";
+}
+
 export type RebalanceDirection = "both" | "up" | "down";
 
 /**
