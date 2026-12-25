@@ -1,6 +1,13 @@
 import { Context, Effect, Layer } from "effect";
 import bs58 from "bs58";
-import type { Keypair, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
+import type { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
+import {
+  PolicyGuardedSigner,
+  SignerPolicyViolationError,
+  type SignableTransaction,
+  type Signer,
+  type SignerPolicyOptions,
+} from "./signer-policy.js";
 
 /**
  * Pluggable transaction-signing boundary (issue #551, M0).
@@ -11,22 +18,7 @@ import type { Keypair, PublicKey, Transaction, VersionedTransaction } from "@sol
  * and hardware signers land later behind the same interface.
  */
 
-export type SignableTransaction = Transaction | VersionedTransaction;
-
-export interface Signer {
-  /** Base58-encoded Solana public key controlled by this signer. */
-  readonly address: string;
-  /** Parsed public key for transaction/SDK construction. */
-  readonly publicKey: PublicKey;
-  /** Sign a legacy or versioned transaction, returning the signed transaction. */
-  readonly signTransaction: <T extends SignableTransaction>(
-    transaction: T,
-  ) => Effect.Effect<T, Error>;
-  /** Sign every transaction in order, returning the signed transactions. */
-  readonly signAllTransactions: <T extends SignableTransaction>(
-    transactions: ReadonlyArray<T>,
-  ) => Effect.Effect<ReadonlyArray<T>, Error>;
-}
+export type { SignableTransaction, Signer } from "./signer-policy.js";
 
 export class SignerService extends Context.Service<SignerService, Signer>()("SignerService") {}
 
@@ -43,6 +35,7 @@ export class SignerLoadError extends Error {
 }
 
 function toError(cause: unknown): Error {
+  if (cause instanceof SignerPolicyViolationError) return cause;
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 
@@ -118,6 +111,12 @@ export class LocalKeypairSigner implements Signer {
 
 export function LocalKeypairSignerLive(
   secretKeyBase58: string,
+  policy: SignerPolicyOptions = {},
 ): Layer.Layer<SignerService, SignerLoadError, never> {
-  return Layer.effect(SignerService, LocalKeypairSigner.fromSecretKeyBase58(secretKeyBase58));
+  return Layer.effect(
+    SignerService,
+    LocalKeypairSigner.fromSecretKeyBase58(secretKeyBase58).pipe(
+      Effect.map((signer) => new PolicyGuardedSigner(signer, policy)),
+    ),
+  );
 }
