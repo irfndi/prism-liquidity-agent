@@ -1,8 +1,108 @@
+import { existsSync } from "node:fs";
 import { Effect } from "effect";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import type { SignalSnapshot, SignalWeights } from "../types.js";
 import type { EvolvableThresholds, LaneOutcomeRecord } from "../contracts/strategy-and-risk.js";
 import { DbRow, queryAll, queryOne, runOne, tryDb } from "./context.js";
+
+/** Global evolved-threshold metadata keys written by `saveEvolvedThresholds`. */
+export const EVOLVED_THRESHOLD_METADATA_KEYS = [
+  "evolved_min_fee_il_ratio",
+  "evolved_volume_auth_threshold",
+  "evolved_min_bin_utilization",
+] as const;
+
+/** Per-lane evolved-threshold metadata key prefix (`evolved_thresholds:<lane>`). */
+export const EVOLVED_LANE_THRESHOLD_PREFIX = "evolved_thresholds:";
+
+/** Cycle counter gating the next threshold-evolution pass. */
+export const THRESHOLD_EVOLUTION_COUNT_KEY = "threshold_evolution_count";
+
+export interface PersistedThresholdMetadata {
+  readonly key: string;
+  readonly value: string;
+}
+
+const THRESHOLD_METADATA_SELECT = `SELECT key, value FROM metadata
+  WHERE key IN (?, ?, ?)
+     OR substr(key, 1, ?) = ?
+     OR key = ?
+  ORDER BY key`;
+
+const THRESHOLD_METADATA_DELETE = `DELETE FROM metadata
+  WHERE key IN (?, ?, ?)
+     OR substr(key, 1, ?) = ?
+     OR key = ?`;
+
+function thresholdMetadataParams(): [string, string, string, number, string, string] {
+  return [
+    ...EVOLVED_THRESHOLD_METADATA_KEYS,
+    EVOLVED_LANE_THRESHOLD_PREFIX.length,
+    EVOLVED_LANE_THRESHOLD_PREFIX,
+    THRESHOLD_EVOLUTION_COUNT_KEY,
+  ];
+}
+
+function metadataTableExists(db: Database): boolean {
+  return (
+    queryOne<{ name: string }>(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'metadata'",
+    ) !== null
+  );
+}
+
+function readThresholdMetadataRows(db: Database): ReadonlyArray<PersistedThresholdMetadata> {
+  return queryAll<{ key: string; value: string }>(
+    db,
+    THRESHOLD_METADATA_SELECT,
+    ...thresholdMetadataParams(),
+  ).map((row) => ({ key: row.key, value: row.value }));
+}
+
+/**
+ * Read persisted threshold-evolution metadata (global keys, every
+ * `evolved_thresholds:<lane>` row, and the evolution counter) without writing
+ * or creating the database. Missing DB/table returns [].
+ */
+export function readPersistedThresholdMetadata(
+  dbPath: string,
+): ReadonlyArray<PersistedThresholdMetadata> {
+  if (!existsSync(dbPath)) return [];
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (!metadataTableExists(db)) return [];
+    return readThresholdMetadataRows(db);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Atomically delete every persisted threshold-evolution metadata row (global
+ * keys, all lane rows, and the evolution counter) and return the rows removed.
+ * Never creates a missing DB and never touches unrelated metadata. Missing
+ * DB/table returns [].
+ */
+export function clearPersistedThresholdMetadata(
+  dbPath: string,
+): ReadonlyArray<PersistedThresholdMetadata> {
+  if (!existsSync(dbPath)) return [];
+  const db = new Database(dbPath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (!metadataTableExists(db)) return [];
+    return db.transaction(() => {
+      const rows = readThresholdMetadataRows(db);
+      if (rows.length === 0) return [];
+      runOne(db, THRESHOLD_METADATA_DELETE, ...thresholdMetadataParams());
+      return rows;
+    })();
+  } finally {
+    db.close();
+  }
+}
 
 interface SignalStore {
   readonly saveSignalSnapshot: (snapshot: SignalSnapshot) => Effect.Effect<number, Error>;

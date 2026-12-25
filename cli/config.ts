@@ -1,10 +1,16 @@
 import { Command } from "commander";
+import {
+  clearPersistedThresholdMetadata,
+  readPersistedThresholdMetadata,
+  type PersistedThresholdMetadata,
+} from "../engine/db/signals.js";
 import { showCommand } from "./lib/config-show.js";
 import { profileCommand } from "./lib/config-profile.js";
 import { getCommand, listCommand, setCommand, unsetCommand } from "./lib/config-settings.js";
 import { formatMigrateReport, MigrateRefusedError, runMigrate } from "./lib/config-migrate.js";
 import { runRollback } from "./lib/config-rollback.js";
 import { configHistoryCommand, recordConfigHistoryViaCli } from "./lib/config-history.js";
+import { resolveCliDbPath } from "./runtime.js";
 
 export {
   isKnownConfigKey,
@@ -164,6 +170,82 @@ Breaking paths require a human to run: prism config migrate --acknowledge-breaki
   )
   .action((opts: MigrateActionOpts) => handleMigrateAction(opts));
 
+interface ThresholdResetReport {
+  readonly ok: true;
+  readonly command: "reset-thresholds";
+  readonly dryRun: boolean;
+  readonly dbPath: string;
+  /** Persisted threshold-evolution metadata found (dry-run) or deleted (apply). */
+  readonly keys: ReadonlyArray<PersistedThresholdMetadata>;
+  readonly cleared: number;
+  readonly restartRequired: boolean;
+}
+
+function formatThresholdResetText(report: ThresholdResetReport): string {
+  const count = report.keys.length;
+  const noun = `${count} persisted threshold-evolution metadata key${count === 1 ? "" : "s"}`;
+  const lines: string[] = [];
+  if (report.dryRun) {
+    if (count === 0) {
+      lines.push(
+        `Dry-run: no persisted evolved thresholds found in ${report.dbPath}. Nothing would be cleared.`,
+      );
+      return lines.join("\n");
+    }
+    lines.push(`Dry-run: would clear ${noun} from ${report.dbPath} (nothing deleted):`);
+    for (const entry of report.keys) lines.push(`  ${entry.key} = ${entry.value}`);
+    lines.push(
+      "Re-run without --dry-run to clear them; restarting prism-agent will then re-seed thresholds from current config.toml/env defaults (MIN_FEE_IL_RATIO, VOLUME_AUTH_THRESHOLD, MIN_BIN_UTILIZATION).",
+    );
+    return lines.join("\n");
+  }
+  if (count === 0) {
+    lines.push(`No persisted evolved thresholds found in ${report.dbPath}. Nothing cleared.`);
+    return lines.join("\n");
+  }
+  lines.push(`Cleared ${noun} from ${report.dbPath}:`);
+  for (const entry of report.keys) lines.push(`  ${entry.key} (was ${entry.value})`);
+  lines.push(
+    "Restart prism-agent to re-seed thresholds from current config.toml/env defaults (MIN_FEE_IL_RATIO, VOLUME_AUTH_THRESHOLD, MIN_BIN_UTILIZATION). A running engine keeps its in-memory evolved thresholds until restarted.",
+  );
+  return lines.join("\n");
+}
+
+const resetThresholdsCommand = new Command("reset-thresholds")
+  .description(
+    "Clear persisted evolved thresholds (global + per-lane) and the evolution counter so a restart re-seeds from config.toml/env",
+  )
+  .option("--dry-run", "Show persisted evolved-threshold metadata without deleting it")
+  .option("--json", "Machine-readable report")
+  .action((opts: { readonly dryRun?: boolean; readonly json?: boolean }) => {
+    const dbPath = resolveCliDbPath();
+    const dryRun = opts.dryRun === true;
+    let report: ThresholdResetReport;
+    try {
+      const keys = dryRun
+        ? readPersistedThresholdMetadata(dbPath)
+        : clearPersistedThresholdMetadata(dbPath);
+      report = {
+        ok: true,
+        command: "reset-thresholds",
+        dryRun,
+        dbPath,
+        keys,
+        cleared: dryRun ? 0 : keys.length,
+        restartRequired: !dryRun && keys.length > 0,
+      };
+    } catch (err) {
+      console.error(
+        `Failed to reset persisted thresholds: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    console.log(
+      opts.json === true ? JSON.stringify(report, null, 2) : formatThresholdResetText(report),
+    );
+  });
+
 export const configCommand = new Command("config")
   .description(
     "Inspect or edit config (precedence: env > .env > config.toml > DB > defaults; secrets stay in .env)",
@@ -181,4 +263,5 @@ only — enable via a profile or MARKET_SCAN_*/LAUNCH_* flags, never by default.
   .addCommand(setCommand)
   .addCommand(unsetCommand)
   .addCommand(migrateCommand)
-  .addCommand(configHistoryCommand);
+  .addCommand(configHistoryCommand)
+  .addCommand(resetThresholdsCommand);

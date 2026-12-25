@@ -211,6 +211,24 @@ enforces `0600` permissions. `--dry-run` reports before/after database bytes,
 per-table sizes (via `dbstat` when available, else row counts), `freelist_count`
 and `auto_vacuum` mode without changing anything.
 
+### `prism config reset-thresholds`
+
+Clear persisted evolved-threshold metadata so the next engine start re-seeds
+`MIN_FEE_IL_RATIO`, `VOLUME_AUTH_THRESHOLD`, and `MIN_BIN_UTILIZATION` from
+current `config.toml`/env. Deletes the global `evolved_*` keys, every
+`evolved_thresholds:<lane>` row, and `threshold_evolution_count` in one atomic
+transaction; `--dry-run` prints what would be deleted using a read-only open.
+
+```bash
+prism config reset-thresholds --dry-run          # show persisted evolved keys, delete nothing
+prism config reset-thresholds                    # clear them, then restart prism-agent
+prism config reset-thresholds --dry-run --json
+```
+
+Restart the engine afterwards: a running instance keeps its in-memory evolved
+thresholds (which can silently override configured gates, e.g. an evolved
+`minFeeIlRatio` above `MIN_FEE_IL_RATIO`) until restarted.
+
 ### `prism audit-ledger`
 
 Read-only daily ledger audit: re-runs the closed-position PnL identity audit

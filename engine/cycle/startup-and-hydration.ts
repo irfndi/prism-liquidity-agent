@@ -53,6 +53,7 @@ import {
 import { usdToSol } from "../sol-equity.js";
 import { StalePositionReadTracker } from "../stale-position-read.js";
 import { initialAgentPolicyFromConfig } from "../state-service.js";
+import { EVOLVED_LANE_THRESHOLD_PREFIX, THRESHOLD_EVOLUTION_COUNT_KEY } from "../db/signals.js";
 import {
   EvolvableThresholds,
   LANE_IDS,
@@ -61,9 +62,11 @@ import {
   clampEvolvedThresholds,
   computeSignalWeights,
   evolveThresholds,
+  hydrateThresholds,
   laneIdOfMode,
   prospectiveLaneId,
   refreshConfigBackedThresholds,
+  type ThresholdOverride,
 } from "../strategy-service.js";
 import { PoolState, SignalWeights } from "../types.js";
 import { MAX_TRACKED_POOL_STATE, logger } from "./cycle-support.js";
@@ -686,7 +689,10 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
         rt.laneThresholds[lane] = laneResult.thresholds;
         rt.evolvedLaneThresholds.add(lane);
         yield* rt.db
-          .setMetadata(`evolved_thresholds:${lane}`, JSON.stringify(laneResult.thresholds))
+          .setMetadata(
+            `${EVOLVED_LANE_THRESHOLD_PREFIX}${lane}`,
+            JSON.stringify(laneResult.thresholds),
+          )
           .pipe(Effect.catch(() => Effect.void));
         logger.info("[threshold-evolution] Evolved lane thresholds", {
           lane,
@@ -749,6 +755,48 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   rt.readFiniteLaneNumber = readFiniteLaneNumber;
   rt.parseLaneThresholdsJson = parseLaneThresholdsJson;
   rt.parseSignalWeightsJson = parseSignalWeightsJson;
+}
+
+const THRESHOLD_ENV_KEYS: Readonly<Record<keyof EvolvableThresholds, string>> = {
+  minFeeIlRatio: "MIN_FEE_IL_RATIO",
+  volumeAuthThreshold: "VOLUME_AUTH_THRESHOLD",
+  minBinUtilization: "MIN_BIN_UTILIZATION",
+};
+
+/**
+ * Warn when persisted evolved thresholds override any configured gate value
+ * (so operators see why `MIN_FEE_IL_RATIO` etc. is shadowed and can clear the
+ * rows with `prism config reset-thresholds`). Returns true when a warning was
+ * emitted.
+ */
+export function logThresholdOverrides(
+  configured: EvolvableThresholds,
+  overrides: ReadonlyArray<ThresholdOverride>,
+): boolean {
+  if (overrides.length === 0) return false;
+  const envKeys = [
+    ...new Set(
+      overrides.flatMap((override) =>
+        override.fields.map((field) => THRESHOLD_ENV_KEYS[field.field]),
+      ),
+    ),
+  ];
+  logger.warn(
+    `[threshold-evolution] Persisted evolved thresholds override configured values (${envKeys.join(", ")}) — run \`prism config reset-thresholds\` then restart to re-seed from config.toml/env`,
+    {
+      configured,
+      overrides: overrides.map((override) => ({
+        scope: override.scope,
+        fields: override.fields.map((field) => ({
+          field: field.field,
+          envKey: THRESHOLD_ENV_KEYS[field.field],
+          configured: field.configured,
+          effective: field.effective,
+        })),
+      })),
+    },
+  );
+  return true;
 }
 
 function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
@@ -1031,60 +1079,58 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
       return Number(stored) || 0;
     });
     // ─── Threshold evolution state ────────────────────────────────────────
-    rt.EVOLUTION_COUNT_KEY = "threshold_evolution_count";
+    rt.EVOLUTION_COUNT_KEY = THRESHOLD_EVOLUTION_COUNT_KEY;
     // Provenance: true once the global (or a lane's) thresholds came from the DB
     // or an evolution pass. Config reloads only rebase the values that are still
     // config-backed, so independently evolved thresholds are never overwritten.
     rt.globalThresholdsEvolved = false;
     rt.evolvedThresholds = rt.configThresholdsFrom();
+    let persistedGlobal: EvolvableThresholds | null = null;
+    const persistedLanes: Partial<Record<LaneId, EvolvableThresholds>> = {};
     rt.loadEvolvedThresholds = Effect.gen(function* () {
-      const stored = yield* rt.db
+      persistedGlobal = yield* rt.db
         .getEvolvedThresholds()
         .pipe(Effect.catch(() => Effect.succeed(null)));
-      if (!stored) return;
-      rt.globalThresholdsEvolved = true;
-      // Persisted thresholds are read verbatim, so a value written before the
-      // evolution bands existed (live DB carried volumeAuth 1.01 / feeIl 5.21)
-      // would wedge the gates forever: a volume-auth floor above the score's 1.0
-      // ceiling is unsatisfiable. Repair it at startup and write the repair back.
-      const bounded = clampEvolvedThresholds(stored);
-      rt.evolvedThresholds = bounded;
-      if (
-        bounded.minFeeIlRatio !== stored.minFeeIlRatio ||
-        bounded.volumeAuthThreshold !== stored.volumeAuthThreshold ||
-        bounded.minBinUtilization !== stored.minBinUtilization
-      ) {
-        yield* rt.db.saveEvolvedThresholds(bounded).pipe(Effect.catch(() => Effect.void));
-        logger.warn("[threshold-evolution] Repaired out-of-band persisted thresholds", {
-          stored,
-          repaired: bounded,
-        });
-      }
     });
     yield* rt.loadEvolvedThresholds;
-    rt.laneThresholds = {
-      normal: rt.evolvedThresholds,
-      launch: rt.evolvedThresholds,
-      "fallen-angel": rt.evolvedThresholds,
-      "hot-window": rt.evolvedThresholds,
-    };
-    // Lanes seeded from a persisted GLOBAL row are evolved too (their initial
-    // value is the evolved global, not config); per-lane rows/evolution add more.
-    rt.evolvedLaneThresholds = new Set<LaneId>(rt.globalThresholdsEvolved ? LANE_IDS : []);
     rt.loadLaneThresholds = Effect.gen(function* () {
       for (const lane of LANE_IDS) {
         const raw = yield* rt.db
-          .getMetadata(`evolved_thresholds:${lane}`)
+          .getMetadata(`${EVOLVED_LANE_THRESHOLD_PREFIX}${lane}`)
           .pipe(Effect.catch(() => Effect.succeed(null)));
         if (raw === null) continue;
         const parsed = rt.parseLaneThresholdsJson(raw);
-        if (parsed !== null) {
-          rt.laneThresholds[lane] = parsed;
-          rt.evolvedLaneThresholds.add(lane);
-        }
+        if (parsed !== null) persistedLanes[lane] = parsed;
       }
     });
     yield* rt.loadLaneThresholds;
+    // Pure hydration: cleared rows (prism config reset-thresholds) seed the
+    // global and every lane straight from config; persisted rows (clamped into
+    // their Lean-pinned bands) win and are logged when they override config.
+    const hydrated = hydrateThresholds({
+      configured: rt.configThresholdsFrom(),
+      persistedGlobal,
+      persistedLanes,
+    });
+    rt.globalThresholdsEvolved = hydrated.globalEvolved;
+    rt.evolvedThresholds = hydrated.global;
+    rt.laneThresholds = {
+      normal: hydrated.lanes.normal,
+      launch: hydrated.lanes.launch,
+      "fallen-angel": hydrated.lanes["fallen-angel"],
+      "hot-window": hydrated.lanes["hot-window"],
+    };
+    // Lanes seeded from a persisted GLOBAL row are evolved too (their initial
+    // value is the evolved global, not config); per-lane rows/evolution add more.
+    rt.evolvedLaneThresholds = new Set<LaneId>(hydrated.evolvedLanes);
+    if (hydrated.globalRepaired && persistedGlobal !== null) {
+      yield* rt.db.saveEvolvedThresholds(hydrated.global).pipe(Effect.catch(() => Effect.void));
+      logger.warn("[threshold-evolution] Repaired out-of-band persisted thresholds", {
+        stored: persistedGlobal,
+        repaired: hydrated.global,
+      });
+    }
+    logThresholdOverrides(rt.configThresholdsFrom(), hydrated.overrides);
     rt.tryEvolveThresholds = Effect.gen(function* () {
       const countStr = yield* rt.db
         .getMetadata(rt.EVOLUTION_COUNT_KEY)
