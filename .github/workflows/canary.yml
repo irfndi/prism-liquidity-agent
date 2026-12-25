@@ -49,9 +49,6 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
       - name: Compute canary version and build dir
         id: meta
         run: |
@@ -100,11 +97,6 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 26
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -120,7 +112,7 @@ jobs:
 
       - name: Stamp package.json canary version
         run: |
-          node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=process.env.VERSION;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+          bun -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=process.env.VERSION;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 
       - name: Generate embedded sqlite-vec extension
         run: |
@@ -166,14 +158,6 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 26
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
       - name: Download canary bundle artifacts
         uses: actions/download-artifact@v8
         with:
@@ -195,7 +179,7 @@ jobs:
         env:
           VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
         run: |
-          node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=process.env.VERSION;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+          bun -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=process.env.VERSION;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 
       - name: Build source tarball
         env:
