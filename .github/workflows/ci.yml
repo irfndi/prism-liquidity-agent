@@ -376,9 +376,12 @@ jobs:
 
   # prismd release binary: `cargo build --release` on linux-x64, uploaded as
   # a CI artifact (no release, no deploy). Proves the host compiles clean on
-  # the deploy target every push and gives the box a known-good binary to
-  # pull by hand — the deploy itself stays manual (soak guard binds).
+  # the deploy target and gives the box a known-good binary to pull by hand —
+  # the deploy itself stays manual (soak guard binds). Runs on main pushes and
+  # manual dispatch only: `rust-host` already covers compile/clippy/test on
+  # pull requests, and nothing consumes this artifact on a PR.
   prismd-binary:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
