@@ -43,7 +43,7 @@ import { systemOneCachedVerdictWithAge } from "../systemone-gate.js";
 import { resolveSystemOneTarget } from "../systemone-service.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
 import { TA_SIGNAL_MIN_POINTS, assessTaSignal } from "../ta-signals.js";
-import { AgentDecision, PoolCooldown, PoolSnapshot, PoolState, hasMeasuredFees } from "../types.js";
+import { AgentDecision, PoolCooldown, PoolState, hasMeasuredFees } from "../types.js";
 import {
   booleanOrNull,
   logger,
@@ -82,6 +82,7 @@ import type {
   SystemOneConsult,
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { readSnapshotSeries } from "./snapshot-history.js";
 
 export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
   frame.isStaleRead = (pos: PositionRecord): boolean => frame.stalePositionIds.has(pos.positionId);
@@ -323,18 +324,12 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         60 * 60_000,
         TA_EXHAUSTION_MIN_POINTS * 2 * (rt.config.scanIntervalMs ?? 600_000),
       );
-      const taSnaps = yield* rt.db
-        .getLightSnapshots(
-          frame.poolAddress,
-          frame.pool.timestamp - taWindowMs,
-          frame.pool.timestamp,
-        )
-        .pipe(
-          Effect.catch(() =>
-            // SAFETY: The fallback literal satisfies the declared readonly array type.
-            Effect.succeed([] as ReadonlyArray<PoolSnapshot>),
-          ),
-        );
+      const taSnaps = yield* readSnapshotSeries(
+        rt.db,
+        frame.poolAddress,
+        frame.pool.timestamp - taWindowMs,
+        frame.pool.timestamp,
+      );
       return assessTaSignal({
         closes: taSnaps
           .filter((s) => s.statsSource === "datapi" || s.statsSource === "geckoterminal")

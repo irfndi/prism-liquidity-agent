@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { SnapshotSeriesRow } from "../contracts/db-snapshots.js";
 import type { PoolSnapshot } from "../types.js";
 
 /** The two snapshot-history reads `capturePoolSnapshot` depends on. */
@@ -16,6 +17,46 @@ export interface SnapshotHistorySource {
     startMs: number,
     endMs: number,
   ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+}
+
+/** The narrow series read plus the light read it replaces in test doubles. */
+export interface SnapshotSeriesSource {
+  readonly getSnapshotSeries?:
+    | ((
+        poolAddress: string,
+        startMs: number,
+        endMs: number,
+      ) => Effect.Effect<ReadonlyArray<SnapshotSeriesRow>, Error>)
+    | undefined;
+  readonly getLightSnapshots: (
+    poolAddress: string,
+    startMs: number,
+    endMs: number,
+  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+}
+
+/**
+ * Narrow timestamp-ordered series read for TA closes and hot-volume windows.
+ * Uses `getSnapshotSeries` when present and falls back to the light projection;
+ * a typed query failure degrades to an empty window (fail-open), like
+ * `readPreviousSnapshots`.
+ */
+export function readSnapshotSeries(
+  db: SnapshotSeriesSource,
+  poolAddress: string,
+  startMs: number,
+  endMs: number,
+): Effect.Effect<ReadonlyArray<SnapshotSeriesRow>> {
+  const read: Effect.Effect<ReadonlyArray<SnapshotSeriesRow>, Error> = db.getSnapshotSeries !==
+  undefined
+    ? db.getSnapshotSeries(poolAddress, startMs, endMs)
+    : db.getLightSnapshots(poolAddress, startMs, endMs);
+  return read.pipe(
+    Effect.catch(() => {
+      const empty: ReadonlyArray<SnapshotSeriesRow> = [];
+      return Effect.succeed(empty);
+    }),
+  );
 }
 
 /**

@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { BinArray, PoolSnapshot, RaydiumPoolSnapshot, StatsProvider } from "../types.js";
+import type { SnapshotSeriesRow } from "../contracts/db-snapshots.js";
 import type { VenueId } from "../venue.js";
 import { bigintReplacer } from "../bigint-json.js";
 import { setupCustomSQLite } from "../db.js";
@@ -291,6 +292,11 @@ interface SnapshotStore {
     startMs: number,
     endMs: number,
   ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+  readonly getSnapshotSeries?: (
+    poolAddress: string,
+    startMs: number,
+    endMs: number,
+  ) => Effect.Effect<ReadonlyArray<SnapshotSeriesRow>, Error>;
   readonly getSnapshotPriceAnchors?: (
     poolAddress: string,
     startMs: number,
@@ -454,6 +460,26 @@ export function createSnapshotStore(db: Database): SnapshotStore {
           endMs,
         );
         return rows.map((r) => rowToSnapshot(r, true));
+      }),
+
+    getSnapshotSeries: (poolAddress, startMs, endMs) =>
+      tryDb(() => {
+        const rows = queryAll<DbRow>(
+          db,
+          `SELECT timestamp, current_price, volume_24h_usd, stats_source
+               FROM pool_snapshots
+               WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
+               ORDER BY timestamp ASC`,
+          poolAddress,
+          startMs,
+          endMs,
+        );
+        return rows.map((r) => ({
+          timestamp: Number(r.timestamp),
+          currentPrice: Number(r.current_price),
+          volume24hUsd: Number(r.volume_24h_usd),
+          statsSource: parseStatsSource(String(r.stats_source)),
+        }));
       }),
 
     // R20 anchor projection: oldest row in the window + newest N rows in
