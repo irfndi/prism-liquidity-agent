@@ -1331,7 +1331,9 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
         // invoke it, classify the hit, and gate ENTER on the verdict.
         assertSafetyScreenWiring(
           [
-            read("engine/program.ts"),
+            // The scan-loop assembly lives beside its entrypoint module:
+            // program.ts re-exports `program`/`buildLayer` from here.
+            read("engine/cycle/program-runtime.ts"),
             read("engine/cycle/live-pool-screening.ts"),
             read("engine/cycle/live-pool-valuation.ts"),
             read("engine/cycle/live-evaluate-pool.ts"),

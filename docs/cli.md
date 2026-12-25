@@ -245,6 +245,23 @@ prism audit-ledger --db ./prism.db --window 90 --json
 ```
 
 
+### `prism capture-cycle` / `prism replay-cycle`
+
+Record one paper scan cycle to a JSON fixture and replay it offline through the
+same decision code path. `capture-cycle` refuses a live-trading profile and a
+profile with System One enabled; credentials are redacted before the file is
+written. `replay-cycle` restores the fixture's database seed, answers the
+recorded service and HTTP calls, freezes the clock at the captured instant and
+diffs the replayed decisions against the captured ones, exiting 1 on drift.
+Format, redaction list and determinism guarantees: `docs/replay.md`.
+
+```bash
+prism capture-cycle --fixture prism-cycle.json          # record (paper only)
+prism capture-cycle --db ./prism.db --fixture /tmp/c.json --json
+prism replay-cycle --fixture prism-cycle.json           # replay + diff
+prism replay-cycle --fixture prism-cycle.json --json    # machine-readable report
+```
+
 ### `prism scan-diag`
 
 Run the live market gate against the live universe and print the rejection

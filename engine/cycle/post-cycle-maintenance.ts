@@ -4,6 +4,7 @@
  */
 
 import { getUnpricedWalletMintCount } from "../adapter-service.js";
+import { emitCycleCompleteFrom } from "./cycle-signal.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
@@ -1779,6 +1780,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   rt.runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
     const cycleId = randomUUID();
     let completedCycle: AgentCycle | null = null;
+    let cycleCompleted = false;
     // oxlint-disable-next-line complexity -- one long cycle coordinator; the epoch-regression check is a single guard.
     return Effect.gen(function* () {
       yield* reloadConfigAtCycleBoundary(rt.config);
@@ -1884,6 +1886,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         yield* rt.scheduleDlmmProPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         yield* rt.persistCycleHealth(cycle);
+        cycleCompleted = true;
         return;
       }
 
@@ -1929,6 +1932,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* rt.scheduleRaydiumPaperRefresh(Date.now());
       yield* rt.scheduleOrcaPaperRefresh(Date.now());
       yield* rt.scheduleDlmmProPaperRefresh(Date.now());
+      cycleCompleted = true;
     }).pipe(
       Effect.ensuring(
         Effect.andThen(
@@ -1939,9 +1943,11 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             const wireSnapshot = snapshotAndResetWireBytes();
             createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
             rt.pruneClosedPaperFeeAccruals();
-            if (completedCycle === null) return;
+            if (!cycleCompleted || completedCycle === null) return;
             const cycle = completedCycle;
             const completedAt = cycle.completedAt ?? Date.now();
+            // In-process observers (record-and-replay) take the completion edge here.
+            emitCycleCompleteFrom(cycle);
             logCycleComplete(rt, cycle, wireSnapshot, completedAt);
           }).pipe(
             Effect.catchCause((cause) =>

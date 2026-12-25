@@ -1532,7 +1532,9 @@ describe("graceful SIGTERM cycle drain", () => {
   });
 
   it("registers SIGTERM/SIGINT handlers before the initial scan cycle", () => {
-    const programSource = readFileSync("engine/program.ts", "utf8");
+    // `program` and its lifecycle wiring live in the assembly module; program.ts
+    // is the entrypoint shim that re-exports them.
+    const programSource = readFileSync("engine/cycle/program-runtime.ts", "utf8");
     const startupSource = readFileSync("engine/cycle/startup-and-hydration.ts", "utf8");
     const lifecycleSource = readFileSync("engine/cycle/program-lifecycle.ts", "utf8");
     const handlerIndex = startupSource.indexOf('process.on("SIGTERM"');
@@ -1570,7 +1572,7 @@ describe("graceful SIGTERM cycle drain", () => {
   });
 
   it("forks all venue paper refresh loops from the program fiber, not inside the initial cycle", () => {
-    const programSource = readFileSync("engine/program.ts", "utf8");
+    const programSource = readFileSync("engine/cycle/program-runtime.ts", "utf8");
     const lifecycleSource = readFileSync("engine/cycle/program-lifecycle.ts", "utf8");
     const startupSource = readFileSync("engine/cycle/startup-and-hydration.ts", "utf8");
     const programStart = programSource.indexOf("export const program = Effect.gen");

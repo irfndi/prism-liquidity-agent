@@ -350,6 +350,30 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./audit-replay.js")).auditReplayCommand]),
   },
   {
+    tokens: ["capture-cycle"],
+    stubs: [
+      {
+        name: "capture-cycle",
+        options: true,
+        description:
+          "Record one paper scan cycle (inputs + decisions) to a replayable fixture, secrets redacted",
+      },
+    ],
+    load: exported(async () => [(await import("./capture-cycle.js")).captureCycleCommand]),
+  },
+  {
+    tokens: ["replay-cycle"],
+    stubs: [
+      {
+        name: "replay-cycle",
+        options: true,
+        description:
+          "Replay a captured scan cycle offline and diff its decisions (exit 1 on drift)",
+      },
+    ],
+    load: exported(async () => [(await import("./replay-cycle.js")).replayCycleCommand]),
+  },
+  {
     tokens: ["audit-ledger"],
     stubs: [
       {
