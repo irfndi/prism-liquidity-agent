@@ -1504,8 +1504,8 @@ export function runEnterSlotPhase(
               netDriftBins: frame.netDriftBins,
               recentBinCount: frame.recentBins.length,
               fullSizeUsd: allocation.adjustedDepositUsd,
-              systemOneConsult: frame.systemOneConsult,
-              systemOneJudgments: frame.systemOneJudgments,
+              systemOneConsult: frame.advisory.consult,
+              systemOneJudgments: frame.advisory.judgments,
               paidConsultAllowed: !systemOneGateNeedsHydration(
                 rt.systemOneGateHydration,
                 systemOneBreakerStateKeyForConfig(rt.config),
@@ -1515,12 +1515,12 @@ export function runEnterSlotPhase(
               threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
               systemOneConfig: rt.config,
               datapiStats: frame.datapiStats,
-              oorState: frame.systemOneOorState,
+              oorState: frame.advisory.oorState,
               rangeHalfWidthBins: frame.rangeHalfWidth,
-              cooldownActive: frame.systemOneCooldownActive,
-              recentPoolLossStreak: frame.systemOneLossStreak ?? undefined,
+              cooldownActive: frame.advisory.cooldownActive,
+              recentPoolLossStreak: frame.advisory.lossStreak ?? undefined,
               exitImpactPct: null,
-              onChainFreezeEnabled: frame.systemOneOnChainFreezeEnabled,
+              onChainFreezeEnabled: frame.advisory.onChainFreezeEnabled,
               reserveBudget: rt.reserveSystemOneBudget,
               releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
               minSizeUsd: rt.entryFloorUsd(),
@@ -1539,7 +1539,7 @@ export function runEnterSlotPhase(
             }
             if (enterSize === null) return true;
             const systemOneThreshold = rt.config.systemOneStressHalveThreshold ?? 0.35;
-            const systemOneCacheKey = frame.systemOneCacheKey;
+            const systemOneCacheKey = frame.advisory.cacheKey;
             if (enterSize.failedRefreshJudgments !== null) {
               yield* persistSystemOneVerdict(
                 {
@@ -1577,7 +1577,7 @@ export function runEnterSlotPhase(
                   },
                   rt.config,
                 );
-              } else if (frame.systemOneConsult.fromCache) {
+              } else if (frame.advisory.consult.fromCache) {
                 sizingVerdictId = yield* persistSystemOneVerdict(
                   {
                     db: rt.db,
@@ -1586,17 +1586,17 @@ export function runEnterSlotPhase(
                     statsSource: frame.pool.statsSource ?? null,
                     feesMeasured: hasMeasuredFees(frame.metrics),
                     fromCache: true,
-                    cacheAgeMs: frame.systemOneConsult.cacheAgeMs,
+                    cacheAgeMs: frame.advisory.consult.cacheAgeMs,
                     judgments: enterSize.judgments,
                     halveApplied: enterSize.halved,
                     threshold: systemOneThreshold,
                   },
                   rt.config,
                 );
-              } else if (frame.systemOneConsult.verdictId !== null) {
+              } else if (frame.advisory.consult.verdictId !== null) {
                 const consumed = yield* stampSystemOneVerdictConsumption({
                   db: rt.db,
-                  verdictId: frame.systemOneConsult.verdictId,
+                  verdictId: frame.advisory.consult.verdictId,
                   halveApplied: enterSize.halved,
                   stressScore: enterSize.judgments?.regimeStressNoul ?? null,
                   threshold: systemOneThreshold,
@@ -1604,10 +1604,10 @@ export function runEnterSlotPhase(
                 // Link only a row whose consumption fields actually landed;
                 // an unconfirmed update must not produce a linked row that
                 // reports halve_applied=false. ENTER itself stays fail-open.
-                sizingVerdictId = consumed ? frame.systemOneConsult.verdictId : null;
+                sizingVerdictId = consumed ? frame.advisory.consult.verdictId : null;
               }
             }
-            frame.systemOneSizingVerdictIdForEnter = sizingVerdictId;
+            frame.advisory.sizingVerdictIdForEnter = sizingVerdictId;
             const positionSizeUsd = enterSize.positionSizeUsd;
             // Halved sizes carry the [systemone-stress-halve] reasoning tag below —
             // no separate log branch (keeps the generator under the

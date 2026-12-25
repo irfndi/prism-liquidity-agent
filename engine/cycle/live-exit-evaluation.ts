@@ -4,25 +4,33 @@
  */
 
 import { setBoundedMap, trimOldestMapEntries } from "../bounded-collections.js";
-import { trailingDrawdownBreached } from "../capital-exit-guards.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
-  describeFeeDecayExit,
-  feeDecayExitFires,
   isFeeDecayNormalLane,
   measureFeeDecayFees1h,
   trackFeeDecayPeak,
 } from "../fee-decay-exit.js";
 import { closeCostKnobsFromConfig, configEconomicExitMaturityMs } from "../close-costs.js";
-import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
 import {
-  economicExitRoundTripCostUsd,
-  resolveTaMaturityFloorMs,
-  yieldRegressionFires,
-} from "../hold-policy.js";
+  evaluateFeeDecayExit,
+  evaluateFeeIlExit,
+  evaluateTrailingStopExit,
+  evaluateVolumeAuthExit,
+  evaluateYieldRegressionExit,
+} from "./decide-pool.js";
+import {
+  buildQuantizedDecisionPolicy,
+  buildQuantizedPoolContext,
+  buildQuantizedPositionFacts,
+  withQuantizedPosition,
+  type QuantizedDecisionPolicy,
+  type QuantizedPoolContext,
+  type QuantizedPositionInput,
+} from "./quantized-pool-context.js";
+import { economicExitRoundTripCostUsd, resolveTaMaturityFloorMs } from "../hold-policy.js";
 import {
   isLaunchRunnerPosition,
   LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
@@ -64,8 +72,7 @@ import {
 import { assessTaSignal, isTaProfitLock } from "../ta-signals.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
 import { isTvlDropContradictedByOnChain } from "../tvl-drop-guard.js";
-import { AgentDecision, PoolSnapshot, hasMeasuredFees, hasMeasuredVolume } from "../types.js";
-import { volumeAuthBelowFloor, volumeAuthFloorMilli } from "../volume-auth-floor.js";
+import { AgentDecision, PoolSnapshot, hasMeasuredFees } from "../types.js";
 import {
   DAY_MS,
   EMPTY_TOKEN_PRICES,
@@ -76,8 +83,6 @@ import {
 } from "./cycle-support.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
 import {
-  computeTrailingDrawdown,
-  computeUnrealizedPnlPct,
   describeLaunchDrawdownExit,
   describeLaunchTimeboxExit,
   describeLaunchVolumeDecayExit,
@@ -122,6 +127,68 @@ function trailingStopWindowLabel(config: {
 }
 
 export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+  /**
+   * Quantized exit policy for a position's lane (evolved lane volume-auth
+   * threshold + the live exit config knobs). Built once per exit evaluation
+   * and fed to the unified pure exit verdicts (#889 Slice 1).
+   */
+  function liveExitPolicyFor(pos: PositionRecord): QuantizedDecisionPolicy {
+    return buildQuantizedDecisionPolicy({
+      lane: rt.laneIdOf(pos.positionMode),
+      ilProtectionEnabled: rt.config.ilProtectionEnabled === true,
+      volumeAuthThreshold: rt.thresholdsFor(pos).volumeAuthThreshold,
+      entryVolumeAuthMin: rt.config.entryVolumeAuthMin,
+      trailingStopPct: rt.config.trailingStopPct,
+      trailingStopConfirmCycles: rt.config.trailingStopConfirmCycles,
+      maxPositionLossPct: rt.config.maxPositionLossPct,
+      closeCosts: closeCostKnobsFromConfig(rt.config),
+      minYieldExitAgeMs: rt.config.minYieldExitAgeMs,
+      yieldRegressionPct: rt.config.yieldRegressionExitPct,
+      holdBiasEnabled: rt.config.holdBiasEnabled === true,
+      ilDominanceExitFactor: rt.config.ilDominanceExitFactor,
+      ilDominanceMinUsd: rt.config.ilDominanceMinUsd,
+      feeDecayExitEnabled: rt.config.feeDecayExitEnabled === true,
+      feeDecayExitPct: rt.config.feeDecayExitPct,
+      feeDecayExitMinAgeMs: rt.config.feeDecayExitMinAgeMs,
+      trailingWindowSuffix: trailingStopWindowLabel(rt.config),
+    });
+  }
+  /** Immutable quantized context for one position exit evaluation. */
+  function liveExitContextFor(
+    pos: PositionRecord,
+    overrides: Partial<QuantizedPositionInput> = {},
+  ): QuantizedPoolContext {
+    const position = buildQuantizedPositionFacts({
+      positionId: pos.positionId,
+      positionPubKey: pos.positionPubKey ?? undefined,
+      positionMode:
+        pos.positionMode === "launch" ||
+        pos.positionMode === "hot-window" ||
+        pos.positionMode === "fallen-angel"
+          ? pos.positionMode
+          : "normal",
+      lowerBinId: pos.lowerBinId,
+      upperBinId: pos.upperBinId,
+      depositedUsd: pos.depositedUsd,
+      currentValueUsd: pos.currentValueUsd,
+      highestValueUsd: pos.highestValueUsd,
+      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+      entryAmountXUsd: pos.entryAmountXUsd,
+      entryAmountYUsd: pos.entryAmountYUsd,
+      outOfRange: pos.outOfRangeSince !== null,
+      ageMs: Math.max(Date.now() - pos.timestamp, 0),
+      trailingBreachCount: rt.trailingStopBreachCount.get(pos.positionId) ?? 0,
+      staleRead: frame.isStaleRead(pos),
+      poolStateFresh: frame.poolStateFresh,
+      valueMarkKnown: pos.valueMarkKnown === true,
+      ...overrides,
+    });
+    return withQuantizedPosition(
+      buildQuantizedPoolContext({ pool: frame.quantizedPool, policy: liveExitPolicyFor(pos) }),
+      position,
+    );
+  }
   /** HODL benchmark USD for a position (entry legs repriced, quote-USD
    *  adjusted like the mark), or null when entry legs are unknown. */
   function computePositionHodlUsd(pos: PositionRecord): number | null {
@@ -1139,36 +1206,24 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // Volume-authenticity EXIT (fee-trend signal, not capital danger):
   // hold-bias suppresses it for in-range positions still harvesting.
   function checkVolumeAuthExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    if (
-      hasMeasuredVolume(frame.metrics) &&
-      volumeAuthBelowFloor(
-        frame.volumeAuthMilli,
-        volumeAuthFloorMilli(rt.thresholdsFor(pos).volumeAuthThreshold),
-      )
-    ) {
-      // Hold-bias (HOLD_BIAS_ENABLED): the volume-authenticity EXIT is a
-      // fee-TREND signal — under hold-bias an in-range position keeps
-      // collecting fees instead of being recycled through spread cost.
-      if (rt.config.holdBiasEnabled === true && pos.outOfRangeSince === null) {
-        logger.info(
-          `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
-        );
-        return Effect.succeed(null);
-      }
-      return Effect.gen(function* () {
-        return {
-          action: "EXIT",
-          poolAddress: frame.poolAddress,
-          positionId: pos.positionId,
-          confidence: 0.8,
-          reasoning: taggedExitReason(
-            "volume-authenticity",
-            `Volume authenticity ${frame.volumeAuth.toFixed(2)} below threshold`,
-          ),
-        } as const;
-      });
+    const verdict = evaluateVolumeAuthExit(liveExitContextFor(pos));
+    if (!verdict.fires) return Effect.succeed(null);
+    // Hold-bias (HOLD_BIAS_ENABLED): the volume-authenticity EXIT is a
+    // fee-TREND signal — under hold-bias an in-range position keeps
+    // collecting fees instead of being recycled through spread cost.
+    if (verdict.suppressedByHoldBias) {
+      logger.info(
+        `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
+      );
+      return Effect.succeed(null);
     }
-    return Effect.succeed(null);
+    return Effect.succeed({
+      action: "EXIT",
+      poolAddress: frame.poolAddress,
+      positionId: pos.positionId,
+      confidence: 0.8,
+      reasoning: verdict.reasoning ?? "",
+    } as const);
   }
   // Fee/IL EXIT (immature positions exempt — the ratio is near-zero before
   // fees accrue): hold-bias suppresses in-range wobbles above -10%.
@@ -1238,75 +1293,42 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     );
     trimOldestMapEntries(rt.feeDecayPeakFees1h, MAX_TRACKED_POOL_STATE);
     if (currentFees1hUsd === null || peakFees1hUsd === null) return Effect.succeed(null);
-    const ageMs = Math.max(Date.now() - pos.timestamp, 0);
-    const decayPct = rt.config.feeDecayExitPct ?? 0.25;
-    const fires = feeDecayExitFires({
-      enabled: true,
-      normalLane: true,
-      ageMs,
-      minAgeMs: rt.config.feeDecayExitMinAgeMs ?? 900_000,
-      decayPct,
-      currentFees1hUsd,
-      peakFees1hUsd,
-      holdBiasEnabled: rt.config.holdBiasEnabled === true,
-      inRange: pos.outOfRangeSince === null,
-      nonUnderwater: pos.currentValueUsd >= pos.depositedUsd * 0.9,
-    });
-    if (!fires) return Effect.succeed(null);
+    const verdict = evaluateFeeDecayExit(
+      liveExitContextFor(pos, {
+        feeDecayCurrentFees1hUsd: currentFees1hUsd,
+        feeDecayPeakFees1hUsd: peakFees1hUsd,
+      }),
+    );
+    if (!verdict.fires) return Effect.succeed(null);
     return Effect.succeed({
       action: "EXIT",
       poolAddress: frame.poolAddress,
       positionId: pos.positionId,
       confidence: 0.8,
-      reasoning: taggedExitReason(
-        "fee-decay",
-        describeFeeDecayExit({
-          currentFees1hUsd,
-          peakFees1hUsd,
-          decayPct,
-          ageMs,
-        }),
-      ),
+      reasoning: verdict.reasoning ?? "",
     } as const);
   }
   function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    // The shared predicate carries every guard: measured (datapi) fees only
-    // — a fabricated/modeled-low ratio never forces an exit — plus the
-    // binUtilizationKnown veto (unknown bins → the ratio is untrustworthy →
-    // skip; trailing/loss-cap still guard).
-    const fires = feeIlExitFires({
-      feeIlRatio: frame.feeIlRatio,
-      feesMeasured: hasMeasuredFees(frame.metrics),
-      mature: frame.economicExitMature(pos),
-      binUtilizationKnown: frame.metrics.binUtilizationKnown,
-    });
-    if (fires) {
-      if (
-        rt.config.holdBiasEnabled === true &&
-        pos.outOfRangeSince === null &&
-        pos.currentValueUsd >= pos.depositedUsd * 0.9
-      ) {
-        // Hold-bias: a fee/IL dip on an in-range position not yet down
-        // >10% is a fee-trend wobble, not capital danger — keep harvesting.
-        logger.info(
-          `[hold-bias] suppressing fee/IL EXIT ${frame.poolAddress} — in-range, drawdown ${(100 - (pos.currentValueUsd / Math.max(pos.depositedUsd, 0.01)) * 100).toFixed(1)}% within tolerance`,
-        );
-        return Effect.succeed(null);
-      }
-      return Effect.gen(function* () {
-        return {
-          action: "EXIT",
-          poolAddress: frame.poolAddress,
-          positionId: pos.positionId,
-          confidence: 0.75,
-          reasoning: taggedExitReason(
-            "fee-il",
-            `Fee/IL ratio ${frame.feeIlRatio.toFixed(2)} below ${FEE_IL_EXIT_FLOOR}`,
-          ),
-        } as const;
-      });
+    // The unified pure exit verdict carries every guard: measured (datapi)
+    // fees only — a fabricated/modeled-low ratio never forces an exit — plus
+    // the binUtilizationKnown veto and the hold-bias suppression.
+    const verdict = evaluateFeeIlExit(liveExitContextFor(pos));
+    if (!verdict.fires) return Effect.succeed(null);
+    if (verdict.suppressedByHoldBias) {
+      // Hold-bias: a fee/IL dip on an in-range position not yet down
+      // >10% is a fee-trend wobble, not capital danger — keep harvesting.
+      logger.info(
+        `[hold-bias] suppressing fee/IL EXIT ${frame.poolAddress} — in-range, drawdown ${(100 - (pos.currentValueUsd / Math.max(pos.depositedUsd, 0.01)) * 100).toFixed(1)}% within tolerance`,
+      );
+      return Effect.succeed(null);
     }
-    return Effect.succeed(null);
+    return Effect.succeed({
+      action: "EXIT",
+      poolAddress: frame.poolAddress,
+      positionId: pos.positionId,
+      confidence: 0.75,
+      reasoning: verdict.reasoning ?? "",
+    } as const);
   }
   // G7 yield-regression: a tracked position whose MEASURED fee APR fell
   // below its entry-time APR × threshold is dead capital (launch excluded).
@@ -1338,52 +1360,30 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           entryAprPct = rt.readFiniteLaneNumber(baseline.entryAprPct);
         }
       }
-      const regressionPct = rt.config.yieldRegressionExitPct ?? 0.5;
-      const entryApr = entryAprPct;
-      if (
-        entryApr !== null &&
-        yieldRegressionFires({
-          entryAprPct: entryApr,
-          currentAprPct: frame.poolFeeAprPct,
-          regressionPct,
-        })
-      ) {
-        if (
-          rt.config.holdBiasEnabled === true &&
-          pos.outOfRangeSince === null &&
-          pos.currentValueUsd >= pos.depositedUsd * 0.9
-        ) {
-          // Hold-bias: APR decay alone doesn't sell an in-range position
-          // that isn't materially underwater — fees still accrue.
-          logger.info(
-            `[hold-bias] suppressing yield-regression EXIT ${frame.poolAddress} — in-range, APR decay only`,
-          );
-          return null;
-        }
-        return {
-          action: "EXIT",
-          poolAddress: frame.poolAddress,
-          positionId: pos.positionId,
-          confidence: 1,
-          reasoning: `[yield-regression] APR ${frame.poolFeeAprPct.toFixed(0)}% < ${(regressionPct * 100).toFixed(0)}% of entry ${entryApr.toFixed(0)}%`,
-        } as const;
+      const verdict = evaluateYieldRegressionExit(
+        liveExitContextFor(pos, { entryAprPct: entryAprPct }),
+      );
+      if (!verdict.fires) return null;
+      if (verdict.suppressedByHoldBias) {
+        // Hold-bias: APR decay alone doesn't sell an in-range position
+        // that isn't materially underwater — fees still accrue.
+        logger.info(
+          `[hold-bias] suppressing yield-regression EXIT ${frame.poolAddress} — in-range, APR decay only`,
+        );
+        return null;
       }
-      return null;
+      return {
+        action: "EXIT",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 1,
+        reasoning: verdict.reasoning ?? "",
+      } as const;
     });
   }
   // Trailing stop (profit protection): breach must persist across
   // consecutive cycles (#153) — a single noisy snapshot never fires.
   function checkTrailingStopExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    function trackTrailingBreach(breached: boolean): number {
-      if (!breached) {
-        rt.trailingStopBreachCount.delete(pos.positionId);
-        return 0;
-      }
-      const breaches = (rt.trailingStopBreachCount.get(pos.positionId) ?? 0) + 1;
-      setBoundedMap(rt.trailingStopBreachCount, pos.positionId, breaches, MAX_WARNED_POOLS);
-      return breaches;
-    }
-
     return Effect.gen(function* () {
       // Launch positions are exempt: the launch lifecycle's own
       // drawdown (25% shakeout-tolerant) owns their downside. The
@@ -1391,58 +1391,27 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // underwater by design pre-fill, and a 10-20% generic stop fired
       // before the ladder could fill.
       if (pos.positionMode === "launch") return null;
-      // Equity drawdown prices the mark: a stale cycle neither counts a
-      // breach nor fires — clear any prior count so recovery re-confirms.
-      if (frame.isStaleRead(pos)) {
+      const verdict = evaluateTrailingStopExit(liveExitContextFor(pos));
+      // Sync the live breach-counter map from the shared verdict transition
+      // (breach increments, recovery/stale/unfresh resets to 0).
+      if (verdict.breachCount === 0) {
         rt.trailingStopBreachCount.delete(pos.positionId);
-        return null;
+      } else {
+        setBoundedMap(
+          rt.trailingStopBreachCount,
+          pos.positionId,
+          verdict.breachCount,
+          MAX_WARNED_POOLS,
+        );
       }
-      // Cached pool state + a fallback (price-anchored) mark is not a
-      // current valuation: neither a breach nor a recovery may be
-      // inferred from it. A fresh on-chain value mark still votes.
-      if (!frame.poolStateFresh && pos.valueMarkKnown !== true) {
-        rt.trailingStopBreachCount.delete(pos.positionId);
-        return null;
-      }
-      const estimatedValue = pos.currentValueUsd;
-      // Equity-based drawdown (mark + banked fees net of recompounded
-      // vs the equity peak) — a fee-blind mark drawdown crystallized
-      // round trips on positions whose banked fees already covered the dip.
-      const equityValueUsd = trailingEquityUsd(pos);
-      const { highest, drawdown } = computeTrailingDrawdown(
-        equityValueUsd,
-        pos.highestValueUsd,
-        pos.depositedUsd,
-      );
-      const breached = trailingDrawdownBreached({
-        currentValueUsd: equityValueUsd,
-        highestValueUsd: pos.highestValueUsd,
-        depositedUsd: pos.depositedUsd,
-        trailingStopPct: rt.config.trailingStopPct,
-      });
-      const breaches = trackTrailingBreach(breached);
-      if (breached && breaches >= rt.config.trailingStopConfirmCycles) {
-        const windowLabel = trailingStopWindowLabel(rt.config);
-        return {
-          action: "EXIT",
-          poolAddress: frame.poolAddress,
-          positionId: pos.positionId,
-          confidence: 0.8,
-          reasoning: taggedExitReason(
-            "trailing-stop",
-            `value dropped ${(drawdown * 100).toFixed(1)}% from peak $${highest.toFixed(2)} (${breaches}/${rt.config.trailingStopConfirmCycles} cycles)${windowLabel}`,
-          ),
-        } as const;
-      }
-      if (!breached) {
-        // Only a genuinely non-breaching cycle emits the large-pnl warning;
-        // a breached-but-unconfirmed cycle is on the path to a trailing-stop
-        // EXIT and the confirmed critical alert — no warning spam first.
-        const pnlPct = computeUnrealizedPnlPct(pos.depositedUsd, estimatedValue);
-        if (pnlPct < -0.15) {
-        }
-      }
-      return null;
+      if (!verdict.fires) return null;
+      return {
+        action: "EXIT",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.8,
+        reasoning: verdict.reasoning ?? "",
+      } as const;
     });
   }
   /** Scale-in runner decision; suppressed in degraded exit-only context and bonus stage. */

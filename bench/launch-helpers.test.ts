@@ -12,7 +12,6 @@ import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   buildHotEnterReasoning,
   computeTrailingDrawdown,
-  computeUnrealizedPnlPct,
   isHotBurstEntry,
   isIlDominant,
   isNetBleedCandidate,
@@ -87,14 +86,10 @@ describe("isNetBleedCandidate", () => {
   });
 });
 
-describe("computeTrailingDrawdown / computeUnrealizedPnlPct", () => {
+describe("computeTrailingDrawdown", () => {
   it("falls back to the deposit when no peak was stored", () => {
     expect(computeTrailingDrawdown(80, null, 100)).toEqual({ highest: 100, drawdown: 0.2 });
     expect(computeTrailingDrawdown(50, 0, 0)).toEqual({ highest: 0, drawdown: 0 });
-  });
-  it("is 0 when the deposit is unknown", () => {
-    expect(computeUnrealizedPnlPct(0, 50)).toBe(0);
-    expect(computeUnrealizedPnlPct(100, 110)).toBeCloseTo(0.1, 12);
   });
 });
 

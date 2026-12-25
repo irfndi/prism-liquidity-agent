@@ -738,9 +738,6 @@
     "engine/strategy-service.ts": {
       "exports": {
         "ADAPTIVE_RANGE_MAX_MULTIPLIER": {}
-      },
-      "types": {
-        "CandidateGateLeg": {}
       }
     },
     "engine/support-range.ts": {

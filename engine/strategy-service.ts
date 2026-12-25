@@ -29,6 +29,10 @@ import {
 import { usdAboveScaledThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 import { isHighVolatilityForPool } from "./volatility-units.js";
+import type {
+  CandidateGateFailure,
+  QuantizedCandidateGateOperands,
+} from "./candidate-gate-contract.js";
 
 export type {
   EvolvableThresholds,
@@ -1777,19 +1781,8 @@ function candidateBinUtilizationPasses(
   return binUtilization > CANDIDATE_BIN_UTILIZATION_MIN;
 }
 
-export type CandidateGateLeg = "feeIlRatio" | "volumeAuthenticity" | "binUtilization" | "tvlUsd";
-
-export interface CandidateGateFailure {
-  readonly leg: CandidateGateLeg;
-  /** Observed value this cycle (the unmeasured model's print when unknown). */
-  readonly actual: number;
-  /**
-   * Floor the actual must meet: strict (`actual > required`) for the
-   * multiplier legs, inclusive (`actual >= required`) for the operator-set
-   * volume-authenticity floor.
-   */
-  readonly required: number;
-}
+export type { CandidateGateFailure } from "./candidate-gate-contract.js";
+export { formatCandidateGateFailures } from "./candidate-gate-contract.js";
 
 export interface CandidateGateVerdict {
   readonly passed: boolean;
@@ -1831,6 +1824,7 @@ function candidateTvlFailure(
  * pass their lane floor instead of the normal-lane `2 × minPoolTvlUsd`
  * candidate floor. Omitted → the normal-lane `2 × minPoolTvlUsd` floor.
  */
+// oxlint-disable-next-line complexity -- shared candidate gate verdict with optional quantized operands.
 export function evaluateCandidateGates(
   feeIlRatioKnown: boolean,
   feeIlRatio: number,
@@ -1847,9 +1841,16 @@ export function evaluateCandidateGates(
   binUtilTotal?: number,
   tvlUsdMicro?: number,
   minTvlUsd?: number,
+  quantized?: QuantizedCandidateGateOperands,
 ): CandidateGateVerdict {
   const failures: Array<CandidateGateFailure> = [];
-  if (feeIlRatioKnown && !(feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER)) {
+  const feeIlPasses =
+    quantized !== undefined
+      ? quantized.feeIlRatioPpm !== null &&
+        quantized.minFeeIlRatioPpm !== null &&
+        quantized.feeIlRatioPpm * 2 > quantized.minFeeIlRatioPpm * 3
+      : feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER;
+  if (feeIlRatioKnown && !feeIlPasses) {
     failures.push({
       leg: "feeIlRatio",
       actual: feeIlRatio,
@@ -1875,38 +1876,19 @@ export function evaluateCandidateGates(
       required: CANDIDATE_BIN_UTILIZATION_MIN,
     });
   }
-  const tvlFailure = candidateTvlFailure(tvlUsd, tvlUsdMicro, minPoolTvlUsd, minTvlUsd);
+  let tvlFailure: CandidateGateFailure | null;
+  if (quantized !== undefined) {
+    const passes =
+      quantized.tvlMicro !== null &&
+      quantized.candidateTvlFloorMicro !== null &&
+      quantized.tvlMicro > quantized.candidateTvlFloorMicro;
+    const required = minTvlUsd ?? minPoolTvlUsd * CANDIDATE_TVL_MULTIPLIER;
+    tvlFailure = passes ? null : { leg: "tvlUsd", actual: tvlUsd, required };
+  } else {
+    tvlFailure = candidateTvlFailure(tvlUsd, tvlUsdMicro, minPoolTvlUsd, minTvlUsd);
+  }
   if (tvlFailure !== null) failures.push(tvlFailure);
   return { passed: failures.length === 0, failures };
-}
-
-/** Audit-ready rendering of candidate-gate failures: strict legs render
- *  `actual <= required`, the inclusive volume floor renders `actual < required`,
- *  and an unmeasured-provenance failure names the operator's comparison. */
-export function formatCandidateGateFailures(failures: ReadonlyArray<CandidateGateFailure>): string {
-  return failures
-    .map((failure) => {
-      if (failure.leg === "tvlUsd") {
-        return `tvlUsd ${failure.actual.toFixed(0)} <= ${failure.required.toFixed(0)} required`;
-      }
-      const actual = failure.actual.toFixed(2);
-      const required = failure.required.toFixed(2);
-      if (failure.leg === "volumeAuthenticity") {
-        // Inclusive floor: a print AT the floor is a passing measured value,
-        // so a failure there can only be unknown provenance.
-        if (failure.actual >= failure.required) {
-          return `volumeAuthenticity unmeasured (${actual}, required >= ${required} measured)`;
-        }
-        return `volumeAuthenticity ${actual} < ${required} required`;
-      }
-      // Strict leg: a failed print already above the floor was rejected on
-      // provenance (unknown bin source), not on the number itself.
-      if (failure.leg === "binUtilization" && failure.actual > failure.required) {
-        return `${failure.leg} unmeasured (${actual}, required > ${required} measured)`;
-      }
-      return `${failure.leg} ${actual} <= ${required} required`;
-    })
-    .join("; ");
 }
 
 /** REBALANCE/HOLD-lane confidence: measured fees take the lane formula;
