@@ -66,6 +66,7 @@ import {
   laneIdOfMode,
   prospectiveLaneId,
   refreshConfigBackedThresholds,
+  thresholdOverrideWarning,
   type ThresholdOverride,
 } from "../strategy-service.js";
 import { PoolState, SignalWeights } from "../types.js";
@@ -757,45 +758,13 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   rt.parseSignalWeightsJson = parseSignalWeightsJson;
 }
 
-const THRESHOLD_ENV_KEYS: Readonly<Record<keyof EvolvableThresholds, string>> = {
-  minFeeIlRatio: "MIN_FEE_IL_RATIO",
-  volumeAuthThreshold: "VOLUME_AUTH_THRESHOLD",
-  minBinUtilization: "MIN_BIN_UTILIZATION",
-};
-
-/**
- * Warn when persisted evolved thresholds override any configured gate value
- * (so operators see why `MIN_FEE_IL_RATIO` etc. is shadowed and can clear the
- * rows with `prism config reset-thresholds`). Returns true when a warning was
- * emitted.
- */
-export function logThresholdOverrides(
+function logThresholdOverrides(
   configured: EvolvableThresholds,
   overrides: ReadonlyArray<ThresholdOverride>,
 ): boolean {
-  if (overrides.length === 0) return false;
-  const envKeys = [
-    ...new Set(
-      overrides.flatMap((override) =>
-        override.fields.map((field) => THRESHOLD_ENV_KEYS[field.field]),
-      ),
-    ),
-  ];
-  logger.warn(
-    `[threshold-evolution] Persisted evolved thresholds override configured values (${envKeys.join(", ")}) — run \`prism config reset-thresholds\` then restart to re-seed from config.toml/env`,
-    {
-      configured,
-      overrides: overrides.map((override) => ({
-        scope: override.scope,
-        fields: override.fields.map((field) => ({
-          field: field.field,
-          envKey: THRESHOLD_ENV_KEYS[field.field],
-          configured: field.configured,
-          effective: field.effective,
-        })),
-      })),
-    },
-  );
+  const warning = thresholdOverrideWarning(configured, overrides);
+  if (warning === null) return false;
+  logger.warn(warning.message, warning.data);
   return true;
 }
 

@@ -14,11 +14,10 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import {
   EVOLVED_LANE_THRESHOLD_PREFIX,
-  EVOLVED_THRESHOLD_METADATA_KEYS,
   THRESHOLD_EVOLUTION_COUNT_KEY,
   clearPersistedThresholdMetadata,
   readPersistedThresholdMetadata,
@@ -28,9 +27,9 @@ import { DbService } from "../engine/services.js";
 import {
   LANE_IDS,
   hydrateThresholds,
+  thresholdOverrideWarning,
   type EvolvableThresholds,
 } from "../engine/strategy-service.js";
-import { logThresholdOverrides } from "../engine/cycle/startup-and-hydration.js";
 
 const dirs: string[] = [];
 
@@ -40,15 +39,20 @@ const CONFIGURED: EvolvableThresholds = {
   minBinUtilization: 0.3,
 };
 
+const EVOLVED_THRESHOLD_KEYS = [
+  "evolved_min_fee_il_ratio",
+  "evolved_volume_auth_threshold",
+  "evolved_min_bin_utilization",
+] as const;
+
 const allThresholdKeys = [
-  ...EVOLVED_THRESHOLD_METADATA_KEYS,
+  ...EVOLVED_THRESHOLD_KEYS,
   ...LANE_IDS.map((lane) => `${EVOLVED_LANE_THRESHOLD_PREFIX}${lane}`),
   THRESHOLD_EVOLUTION_COUNT_KEY,
 ].sort();
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  vi.restoreAllMocks();
 });
 
 function tempDir(prefix: string): string {
@@ -335,8 +339,7 @@ describe("startup re-seeding after reset", () => {
     expect(readPersistedThresholdMetadata(dbPath)).toEqual([]);
   });
 
-  it("startup warning names persisted overrides and the reset command; silent when re-seeded", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("hydration surfaces persisted overrides as a startup warning; silent when re-seeded", () => {
     const overridden = hydrateThresholds({
       configured: CONFIGURED,
       persistedGlobal: {
@@ -349,28 +352,14 @@ describe("startup re-seeding after reset", () => {
       },
     });
     expect(overridden.overrides.length).toBeGreaterThan(0);
-    expect(logThresholdOverrides(CONFIGURED, overridden.overrides)).toBe(true);
-    expect(warn).toHaveBeenCalledTimes(1);
-    const [message, data] = warn.mock.calls[0] ?? [];
-    expect(String(message)).toContain("threshold-evolution");
-    expect(String(message)).toContain("override configured values");
-    expect(String(message)).toContain("MIN_FEE_IL_RATIO");
-    expect(String(message)).toContain("prism config reset-thresholds");
-    // SAFETY: logThresholdOverrides emits a plain JSON-serializable payload.
-    const payload = data as {
-      readonly configured: { readonly minFeeIlRatio: number };
-      readonly overrides: ReadonlyArray<{
-        readonly scope: string;
-        readonly fields: ReadonlyArray<{
-          readonly field: string;
-          readonly envKey: string;
-          readonly configured: number;
-          readonly effective: number;
-        }>;
-      }>;
-    };
-    expect(payload.configured.minFeeIlRatio).toBe(1.2);
-    expect(payload.overrides.find((entry) => entry.scope === "global")?.fields).toEqual([
+    const warning = thresholdOverrideWarning(CONFIGURED, overridden.overrides);
+    expect(warning).not.toBeNull();
+    expect(warning?.message).toContain("threshold-evolution");
+    expect(warning?.message).toContain("override configured values");
+    expect(warning?.message).toContain("MIN_FEE_IL_RATIO");
+    expect(warning?.message).toContain("prism config reset-thresholds");
+    expect(warning?.data.configured.minFeeIlRatio).toBe(1.2);
+    expect(warning?.data.overrides.find((entry) => entry.scope === "global")?.fields).toEqual([
       {
         field: "minFeeIlRatio",
         envKey: "MIN_FEE_IL_RATIO",
@@ -378,17 +367,15 @@ describe("startup re-seeding after reset", () => {
         effective: 2.7372,
       },
     ]);
-    expect(payload.overrides.find((entry) => entry.scope === "normal")?.fields).toEqual([
+    expect(warning?.data.overrides.find((entry) => entry.scope === "normal")?.fields).toEqual([
       { field: "minFeeIlRatio", envKey: "MIN_FEE_IL_RATIO", configured: 1.2, effective: 3.0 },
     ]);
 
-    warn.mockClear();
     const reseeded = hydrateThresholds({
       configured: CONFIGURED,
       persistedGlobal: null,
       persistedLanes: {},
     });
-    expect(logThresholdOverrides(CONFIGURED, reseeded.overrides)).toBe(false);
-    expect(warn).not.toHaveBeenCalled();
+    expect(thresholdOverrideWarning(CONFIGURED, reseeded.overrides)).toBeNull();
   });
 });

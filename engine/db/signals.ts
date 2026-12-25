@@ -6,7 +6,7 @@ import type { EvolvableThresholds, LaneOutcomeRecord } from "../contracts/strate
 import { DbRow, queryAll, queryOne, runOne, tryDb } from "./context.js";
 
 /** Global evolved-threshold metadata keys written by `saveEvolvedThresholds`. */
-export const EVOLVED_THRESHOLD_METADATA_KEYS = [
+const EVOLVED_THRESHOLD_METADATA_KEYS = [
   "evolved_min_fee_il_ratio",
   "evolved_volume_auth_threshold",
   "evolved_min_bin_utilization",

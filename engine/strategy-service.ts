@@ -1168,6 +1168,64 @@ export interface ThresholdOverride {
   readonly fields: ReadonlyArray<ThresholdFieldOverride>;
 }
 
+const THRESHOLD_ENV_KEYS: Readonly<Record<keyof EvolvableThresholds, string>> = {
+  minFeeIlRatio: "MIN_FEE_IL_RATIO",
+  volumeAuthThreshold: "VOLUME_AUTH_THRESHOLD",
+  minBinUtilization: "MIN_BIN_UTILIZATION",
+};
+
+/** Operator warning for persisted thresholds that override configured gates. */
+type ThresholdOverrideWarning = {
+  readonly message: string;
+  readonly data: {
+    readonly configured: EvolvableThresholds;
+    readonly overrides: ReadonlyArray<{
+      readonly scope: "global" | LaneId;
+      readonly fields: ReadonlyArray<{
+        readonly field: keyof EvolvableThresholds;
+        readonly envKey: string;
+        readonly configured: number;
+        readonly effective: number;
+      }>;
+    }>;
+  };
+};
+
+/**
+ * Format the startup warning when persisted evolved thresholds override any
+ * configured gate value (so operators see why `MIN_FEE_IL_RATIO` etc. is
+ * shadowed and can clear the rows with `prism config reset-thresholds`).
+ * Returns null when no scope overrides config.
+ */
+export function thresholdOverrideWarning(
+  configured: EvolvableThresholds,
+  overrides: ReadonlyArray<ThresholdOverride>,
+): ThresholdOverrideWarning | null {
+  if (overrides.length === 0) return null;
+  const envKeys = [
+    ...new Set(
+      overrides.flatMap((override) =>
+        override.fields.map((field) => THRESHOLD_ENV_KEYS[field.field]),
+      ),
+    ),
+  ];
+  return {
+    message: `[threshold-evolution] Persisted evolved thresholds override configured values (${envKeys.join(", ")}) — run \`prism config reset-thresholds\` then restart to re-seed from config.toml/env`,
+    data: {
+      configured,
+      overrides: overrides.map((override) => ({
+        scope: override.scope,
+        fields: override.fields.map((field) => ({
+          field: field.field,
+          envKey: THRESHOLD_ENV_KEYS[field.field],
+          configured: field.configured,
+          effective: field.effective,
+        })),
+      })),
+    },
+  };
+}
+
 export interface ThresholdHydration {
   readonly global: EvolvableThresholds;
   readonly lanes: Readonly<Record<LaneId, EvolvableThresholds>>;
