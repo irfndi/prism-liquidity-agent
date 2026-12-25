@@ -1,0 +1,13 @@
+DLMM Pro paper book — closed history
+  MEME12/SOL  $0  reason=take-profit  closed 2026-12-15T12:00:00.000Z  id dlmm-pro-closed-12
+  SOL/USDC  $10.13  reason=timebox  closed 2026-12-15T11:00:00.000Z  id dlmm-pro-closed-11
+  SOL/USDC  $6.25  reason=take-profit  closed 2026-12-15T10:00:00.000Z  id dlmm-pro-closed-10
+  SOL/USDC  $5.5  reason=timebox  closed 2026-12-15T09:00:00.000Z  id dlmm-pro-closed-09
+  MEME8/SOL  $4.75  reason=take-profit  closed 2026-12-15T08:00:00.000Z  id dlmm-pro-closed-08
+  SOL/USDC  $4  reason=timebox  closed 2026-12-15T07:00:00.000Z  id dlmm-pro-closed-07
+  SOL/USDC  $3.25  reason=take-profit  closed 2026-12-15T06:00:00.000Z  id dlmm-pro-closed-06
+  SOL/USDC  $2.5  reason=—  closed 2026-12-15T05:00:00.000Z  id dlmm-pro-closed-05
+  MEME4/SOL  —  reason=take-profit  closed 2026-12-15T04:00:00.000Z  id dlmm-pro-closed-04
+  BAD/SOL  $1  reason=timebox  closed 2026-12-15T03:00:00.000Z  id dlmm-pro-closed-03
+  SOL/USDC  $0.25  reason=take-profit  closed 2026-12-15T02:00:00.000Z  id dlmm-pro-closed-02
+  SOL/USDC  $-2.5  reason=timebox  closed 2026-12-15T01:00:00.000Z  id dlmm-pro-closed-01

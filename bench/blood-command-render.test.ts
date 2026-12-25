@@ -1,5 +1,5 @@
 // Blood-default render branches for `prism scan-diag`, `prism backtest` summary,
-// `prism forensics` and `prism audit-replay`.
+// `prism forensics`, `prism audit-replay` and the venue paper reports.
 //
 // All commands render through the Blood binary using the same resolution order as
 // `prism tui`, and fail honestly with an actionable message when no binary resolves or
@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { renderAuditReplayReport, type AuditReplayOutput } from "../cli/audit-replay.js";
 import { renderForensicsReport, type ForensicsDocument } from "../cli/forensics.js";
+import { renderVenuePaperReport } from "../cli/lib/venue-paper-render.js";
 import { renderScanDiagReport, type ScanDiagReport } from "../cli/scan-diag.js";
 import { renderBacktestSummary, type BacktestSummary } from "../ops/backtest/summary.js";
 
@@ -20,6 +21,7 @@ const SCAN_DIAG_GOLDEN_DIR = join(ROOT, "native/blood/golden/scan-diag");
 const SUMMARY_GOLDEN_DIR = join(ROOT, "native/blood/golden/backtest-summary");
 const FORENSICS_GOLDEN_DIR = join(ROOT, "native/blood/golden/forensics");
 const AUDIT_REPLAY_GOLDEN_DIR = join(ROOT, "native/blood/golden/audit-replay");
+const VENUE_PAPER_GOLDEN_DIR = join(ROOT, "native/blood/golden/venue-paper");
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -67,6 +69,15 @@ function auditReplayOutput(): AuditReplayOutput {
   return JSON.parse(
     readFileSync(join(AUDIT_REPLAY_GOLDEN_DIR, "full.json"), "utf8"),
   ) as AuditReplayOutput;
+}
+
+type VenuePaperDocument = Parameters<typeof renderVenuePaperReport>[1];
+
+function venuePaperDocument(name: string): VenuePaperDocument {
+  // SAFETY: <name>.json is a committed venue-paper renderer document fixture.
+  return JSON.parse(
+    readFileSync(join(VENUE_PAPER_GOLDEN_DIR, `${name}.json`), "utf8"),
+  ) as VenuePaperDocument;
 }
 
 describe("scan-diag Blood render", () => {
@@ -189,6 +200,64 @@ describe("audit-replay Blood render", () => {
     const binary = failingBinary(tempDir("audit-replay-blood-fail-"));
     expect(() => renderAuditReplayReport(auditReplayOutput(), { PRISM_BLOOD_BIN: binary })).toThrow(
       /prism audit-replay failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism audit-replay --json/s,
+    );
+  });
+});
+
+describe("venue-paper Blood render", () => {
+  const golden = readFileSync(join(VENUE_PAPER_GOLDEN_DIR, "frame-full.txt"), "utf8");
+
+  it("renders through the Blood binary when it resolves", () => {
+    const dir = tempDir("venue-paper-blood-");
+    const log = join(dir, "subcommand.txt");
+    const binary = fakeBinary(dir, join(VENUE_PAPER_GOLDEN_DIR, "frame-full.txt"), log);
+    const text = renderVenuePaperReport("prism dlmm-pro-paper status", venuePaperDocument("full"), {
+      PRISM_BLOOD_BIN: binary,
+    });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(`${text}\n`).toBe(golden);
+    expect(readFileSync(log, "utf8")).toBe("venue-paper");
+  });
+
+  it("routes list, history and every venue through the one venue-paper subcommand", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["empty", "prism orca-paper"],
+      ["dlmm-pro-list", "prism dlmm-pro-paper list"],
+      ["dlmm-pro-history", "prism dlmm-pro-paper history"],
+      ["orca-summary", "prism orca-paper"],
+      ["raydium-summary", "prism raydium-paper"],
+    ];
+    for (const [name, command] of cases) {
+      const dir = tempDir(`venue-paper-${name}-`);
+      const log = join(dir, "subcommand.txt");
+      const goldenPath = join(VENUE_PAPER_GOLDEN_DIR, `frame-${name}.txt`);
+      const binary = fakeBinary(dir, goldenPath, log);
+      const text = renderVenuePaperReport(command, venuePaperDocument(name), {
+        PRISM_BLOOD_BIN: binary,
+      });
+      expect(`${text}\n`).toBe(readFileSync(goldenPath, "utf8"));
+      expect(readFileSync(log, "utf8")).toBe("venue-paper");
+    }
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderVenuePaperReport("prism dlmm-pro-paper status", venuePaperDocument("full"), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism dlmm-pro-paper status requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism dlmm-pro-paper status --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("venue-paper-blood-fail-"));
+    expect(() =>
+      renderVenuePaperReport("prism orca-paper", venuePaperDocument("orca-summary"), {
+        PRISM_BLOOD_BIN: binary,
+      }),
+    ).toThrow(
+      /prism orca-paper failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism orca-paper --json/s,
     );
   });
 });

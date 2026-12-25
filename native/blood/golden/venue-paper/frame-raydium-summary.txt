@@ -1,0 +1,14 @@
+Raydium paper book (read-only)
+  open 2  closed 2  open deposited $350.5  value $403.25  fees $1.5  unrealized $54.25  realized $-1,229.75
+
+open positions
+  RBLX/WSOL  raydium-clmm  pool PaperPool111
+    id raydium-paper-open  deposited $100  value $103  fees $1.5  equity $104.5  entryAPR 820.00%
+    range 1.02 .. 1.38  entry 1.2  opened 2026-12-15T00:00:00.000Z
+  TINY/SOL  raydium-clmm  pool PaperPoolTiny
+    id raydium-paper-tiny  deposited $250.5  value $300.25  fees $0  equity $300.25  entryAPR —
+    range 8.500000e-9 .. 1.150000e-8  entry 1.000000e-8  opened 2026-12-14T23:30:00.000Z
+
+recent closed
+  LATEST/SOL  $4.75  reason=take-profit  closed 2026-12-15T05:00:00.000Z  id raydium-paper-closed-new
+  TEST/SOL  $-1,234.5  reason=stop-loss  closed 2026-12-15T01:00:00.000Z  id raydium-paper-closed-old

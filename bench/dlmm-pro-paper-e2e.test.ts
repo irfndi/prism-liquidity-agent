@@ -1,7 +1,15 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Database } from "bun:sqlite";
 import { Effect } from "effect";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -617,7 +625,13 @@ function runCli(args: ReadonlyArray<string>, extraEnv: Readonly<Record<string, s
     if (value !== undefined) env[key] = value;
   }
   const observed = Bun.spawnSync([process.execPath, CLI, ...args], {
-    env: { ...env, NO_COLOR: "1", ...extraEnv },
+    env: {
+      ...env,
+      NO_COLOR: "1",
+      // Keep the human renderer deterministic on machines with a Blood binary on PATH.
+      PRISM_BLOOD_BIN: path.join(tempRoot, "missing-prism-blood-kernels"),
+      ...extraEnv,
+    },
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,
@@ -797,4 +811,96 @@ describe("prism dlmm-pro-paper CLI E2E (status|list|history|reset --json)", () =
     expect(run.exitCode).not.toBe(0);
     expect(run.stderr.trim().length).toBeGreaterThan(0);
   }, 30_000);
+
+  it("routes human status/list/history through Blood and fails honestly without it", async () => {
+    const dbPath = path.join(tempRoot, "cli-human.db");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveDlmmProPaperPosition(
+          makePaperPosition({
+            positionId: "dlmm-pro-paper-open",
+            currentValueUsd: 103,
+            cumulativeFeesUsd: 1.5,
+          }),
+        );
+        yield* db.saveDlmmProPaperPosition(
+          makePaperPosition({
+            positionId: "dlmm-pro-paper-closed",
+            poolAddress: "DlmmProClosed1111111111111111111111111",
+            pairName: "OLD/SOL",
+            closedAt: FIXED_OBSERVED_AT - 3_600_000,
+            closeReason: "stop-loss",
+            realizedPnlUsd: -2.5,
+          }),
+        );
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+
+    for (const subcommand of ["status", "list", "history"] as const) {
+      const missingRun = runCli(["dlmm-pro-paper", subcommand], { SQLITE_DB_PATH: dbPath });
+      expect(missingRun.exitCode).toBe(1);
+      expect(missingRun.stderr).toContain(
+        `prism dlmm-pro-paper ${subcommand} requires the Blood renderer binary`,
+      );
+      expect(missingRun.stderr).toContain(`prism dlmm-pro-paper ${subcommand} --json`);
+    }
+
+    const dir = path.join(tempRoot, "cli-human-blood");
+    mkdirSync(dir, { recursive: true });
+    const log = path.join(dir, "subcommand.txt");
+    const inputCopy = path.join(dir, "input.json");
+    const framePath = path.join(dir, "frame.txt");
+    writeFileSync(framePath, "BLOOD-FRAME\n");
+    const binary = path.join(dir, "prism-blood-kernels");
+    writeFileSync(
+      binary,
+      `#!/bin/sh\nprintf '%s' "$1" > '${log}'\ncp "$2" '${inputCopy}'\ncat '${framePath}' > "$3"\n`,
+    );
+    chmodSync(binary, 0o755);
+    for (const [subcommand, kind] of [
+      ["status", "summary"],
+      ["list", "list"],
+      ["history", "history"],
+    ] as const) {
+      const run = runCli(["dlmm-pro-paper", subcommand], {
+        SQLITE_DB_PATH: dbPath,
+        PRISM_BLOOD_BIN: binary,
+      });
+      expect(run.exitCode, run.stderr).toBe(0);
+      expect(run.stdout).toBe("BLOOD-FRAME\n");
+      expect(readFileSync(log, "utf8")).toBe("venue-paper");
+      // SAFETY: the fake binary copied the CLI's venue-paper document to inputCopy.
+      const document = JSON.parse(readFileSync(inputCopy, "utf8")) as {
+        venue: string;
+        kind: string;
+        summary: {
+          openPositions: number;
+          closedPositions: number;
+          openDepositedUsd: number;
+          openValueUsd: number;
+          openFeesUsd: number;
+          openUnrealizedPnlUsd: number;
+          realizedPnlUsd: number;
+        } | null;
+        positions: ReadonlyArray<{ positionId: string }>;
+      };
+      expect(document.venue).toBe("DLMM Pro");
+      expect(document.kind).toBe(kind);
+      expect(document.positions).toHaveLength(2);
+      if (kind === "summary") {
+        expect(document.summary).toMatchObject({
+          openPositions: 1,
+          closedPositions: 1,
+          openDepositedUsd: 100,
+          openValueUsd: 103,
+          openFeesUsd: 1.5,
+          openUnrealizedPnlUsd: 4.5,
+          realizedPnlUsd: -2.5,
+        });
+      } else {
+        expect(document.summary).toBeNull();
+      }
+    }
+  }, 60_000);
 });
