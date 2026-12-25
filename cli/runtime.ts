@@ -100,35 +100,6 @@ export async function loadCliMetaSafe(): Promise<HarnessResponseMeta> {
   }
 }
 
-/**
- * Resolve the command+argv needed to self-spawn this Prism CLI.
- *
- * Source runs: `bun <cli/index.ts> ...` (execPath = bun, argv[1] = script).
- * Compiled binary runs: `Bun.main` lives under `/$bunfs/...` (or argv[1] is
- * the binary/absent), so the binary itself is `process.execPath` and the
- * script argument must be omitted — passing argv[1] would make the binary
- * treat itself as the command and fail.
- */
-interface SelfCliInvocation {
-  readonly command: string;
-  readonly argv: ReadonlyArray<string>;
-}
-
-export function selfCliInvocation(args: ReadonlyArray<string>): SelfCliInvocation {
-  // SAFETY: globalThis.Bun is the Bun runtime's injected global; reading its main path is a runtime boundary read.
-  const bunMain = (globalThis as { readonly Bun?: { readonly main?: string } }).Bun?.main ?? "";
-  const script = process.argv[1] ?? "";
-  const compiled =
-    bunMain.startsWith("/$bunfs/") ||
-    script === "" ||
-    script === process.execPath ||
-    bunMain === "";
-  if (compiled) {
-    return { command: process.execPath, argv: args };
-  }
-  return { command: process.execPath, argv: [script, ...args] };
-}
-
 /** Run an Effect against a layer and return the value (typed wrapper). */
 export function runCli<
   A,
