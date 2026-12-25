@@ -1,0 +1,160 @@
+// Market-stage ENTER posture integer kernels (W12 market-stage family).
+//
+// Three oracles must agree:
+// - TS oracle: `resolveMarketStageEntryPolicy` in `engine/market-stage-policy.ts`
+//   (stage/action types in `engine/market-stage.ts`)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `market_stage_entry_action`, `market_stage_blocks_enter`,
+//   `market_stage_fee_floor_mult_bps`, `market_stage_size_mult_bps`
+//   (with the laws in `Laws.lean`)
+// - this file
+//
+// Stage codes: 0 = unknown, 1 = growth, 2 = reversal, 3 = thin, 4 = crash.
+// Action codes: 0 = none (no opinion), 1 = throttle (thin), 2 = block (crash).
+// Disabled policy, unknown/growth/reversal stages and out-of-range stage codes
+// all return action 0 (fail-open). Only crash blocks ENTER; only thin applies
+// multipliers, clamping the fee-floor multiplier to [1x, 10x] bps and the size
+// multiplier to [0.05x, 1x] bps (10000 = 1x). Every other posture keeps both
+// multipliers at 10000. Fixture inputs stay far below u64 overflow bounds; the
+// Lean twin is unbounded Nat.
+namespace market_stage_kernels
+
+const STAGE_THIN: u64 = 3
+const STAGE_CRASH: u64 = 4
+const ACTION_NONE: u64 = 0
+const ACTION_THROTTLE: u64 = 1
+const ACTION_BLOCK: u64 = 2
+const UNIT_BPS: u64 = 10_000
+const MIN_FEE_FLOOR_BPS: u64 = 10_000
+const MAX_FEE_FLOOR_BPS: u64 = 100_000
+const MIN_SIZE_BPS: u64 = 500
+const MAX_SIZE_BPS: u64 = 10_000
+
+fn clamp_bps(value: u64, lo: u64, hi: u64) -> u64 {
+    if value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
+}
+
+/// `market_stage_entry_action`: 0 = none, 1 = throttle (thin), 2 = block (crash).
+pub fn market_stage_entry_action(enabled: bool, stage_code: u64) -> u64 {
+    if enabled {
+        if stage_code == STAGE_CRASH {
+            ACTION_BLOCK
+        } else if stage_code == STAGE_THIN {
+            ACTION_THROTTLE
+        } else {
+            ACTION_NONE
+        }
+    } else {
+        ACTION_NONE
+    }
+}
+
+/// `market_stage_blocks_enter`: true iff the posture action is block (crash).
+pub fn market_stage_blocks_enter(enabled: bool, stage_code: u64) -> bool {
+    market_stage_kernels.market_stage_entry_action(enabled, stage_code) == ACTION_BLOCK
+}
+
+/// Thin clamps the fee-floor multiplier to [1x, 10x] bps; every other posture
+/// returns unit (10000) regardless of the configured value.
+pub fn market_stage_fee_floor_mult_bps(
+    enabled: bool,
+    stage_code: u64,
+    mult_bps: u64,
+) -> u64 {
+    if market_stage_kernels.market_stage_entry_action(enabled, stage_code) == ACTION_THROTTLE {
+        clamp_bps(mult_bps, MIN_FEE_FLOOR_BPS, MAX_FEE_FLOOR_BPS)
+    } else {
+        UNIT_BPS
+    }
+}
+
+/// Thin clamps the ENTER size multiplier to [0.05x, 1x] bps; every other
+/// posture returns unit (10000) regardless of the configured value.
+pub fn market_stage_size_mult_bps(
+    enabled: bool,
+    stage_code: u64,
+    mult_bps: u64,
+) -> u64 {
+    if market_stage_kernels.market_stage_entry_action(enabled, stage_code) == ACTION_THROTTLE {
+        clamp_bps(mult_bps, MIN_SIZE_BPS, MAX_SIZE_BPS)
+    } else {
+        UNIT_BPS
+    }
+}
+
+@derive(std.Json)
+pub struct MarketStageCase {
+    pub name: str,
+    pub enabled: bool,
+    pub stage: str,
+    pub stage_code: u64,
+    pub fee_floor_mult_bps: u64,
+    pub size_mult_bps: u64,
+    pub expected_action: u64,
+    pub expected_blocks_enter: bool,
+    pub expected_fee_floor_mult_bps: u64,
+    pub expected_size_mult_bps: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<MarketStageCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: MarketStageCase, mut out: std.bytes.Bytes) {
+    let action = market_stage_kernels.market_stage_entry_action(c.enabled, c.stage_code)
+    let blocks = market_stage_kernels.market_stage_blocks_enter(c.enabled, c.stage_code)
+    let fee_floor = market_stage_kernels.market_stage_fee_floor_mult_bps(
+        c.enabled,
+        c.stage_code,
+        c.fee_floor_mult_bps,
+    )
+    let size = market_stage_kernels.market_stage_size_mult_bps(
+        c.enabled,
+        c.stage_code,
+        c.size_mult_bps,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"action\":")
+    out.push_u64(action)
+    out.push_str(",\"blocks_enter\":")
+    push_bool(mut out, blocks)
+    out.push_str(",\"fee_floor_mult_bps\":")
+    out.push_u64(fee_floor)
+    out.push_str(",\"size_mult_bps\":")
+    out.push_u64(size)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
