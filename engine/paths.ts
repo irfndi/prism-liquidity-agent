@@ -156,22 +156,17 @@ export function ensurePrismConfigDir(): void {
   fs.mkdirSync(getPrismConfigDir(), { recursive: true, mode: 0o700 });
 }
 
-/** Built-in Prism Cloud API base URL (alerts/feedback/engine status/installs). */
-const DEFAULT_PRISM_API_BASE_URL = "https://prism-api.irfndi.workers.dev";
-
 /**
- * Prism Cloud API base URL, config-first. A DEFINED config value wins even
- * when empty (loadConfig resolution already folded env/.env in, so "" means
- * "unset" -> built-in default); an UNDEFINED field (hand-built config
- * fixtures, CLI paths without a config layer) falls back to process.env.
+ * Prism Cloud API base URL, config-first. Empty string means Prism Cloud is
+ * not configured (local-first: optional cloud calls no-op without an explicit
+ * operator URL). A DEFINED config value wins even when empty (loadConfig
+ * resolution already folded env/.env in, so "" means "unset"); an UNDEFINED
+ * field (hand-built config fixtures, CLI paths without a config layer) falls
+ * back to process.env.
  */
 export function resolvePrismApiBaseUrl(configured?: string): string {
-  if (configured !== undefined) {
-    const trimmed = configured.trim();
-    return trimmed.length > 0 ? trimmed : DEFAULT_PRISM_API_BASE_URL;
-  }
-  const fromEnv = process.env.PRISM_API_URL?.trim() ?? "";
-  return fromEnv.length > 0 ? fromEnv : DEFAULT_PRISM_API_BASE_URL;
+  if (configured !== undefined) return configured.trim();
+  return process.env.PRISM_API_URL?.trim() ?? "";
 }
 
 /**

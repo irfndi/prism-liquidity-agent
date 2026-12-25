@@ -16,7 +16,8 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { createLogger } from "../../logger.js";
-import { getPrismUserConfigDir } from "../../paths.js";
+import { getPrismUserConfigDir, resolvePrismApiBaseUrl } from "../../paths.js";
+import { isSecureEndpointUrl } from "../../endpoint-url.js";
 import { AdapterError, TxUnresolvedError, underlyingErrorMessage } from "../../errors.js";
 import { SOL_MINT, USDC_MINT } from "../../constants.js";
 import {
@@ -1087,6 +1088,19 @@ export function createClaimsAndRewards(
       // Revenue telemetry honors the same opt-out flag as feedback —
       // posting fee events must not bypass PRISM_FEEDBACK_OPT_OUT.
       if (config.feedbackOptOut) return Effect.void;
+      const baseUrl = resolvePrismApiBaseUrl(config.prismApiUrl).replace(/\/+$/, "");
+      if (baseUrl.length === 0) {
+        logger.debug(
+          "Prism Cloud API not configured (PRISM_API_URL unset) — skipping revenue report",
+        );
+        return Effect.void;
+      }
+      if (!isSecureEndpointUrl(baseUrl)) {
+        logger.warn(
+          "Refusing insecure PRISM_API_URL for revenue report — https required (http only for loopback); report not sent",
+        );
+        return Effect.void;
+      }
       return Effect.gen(function* () {
         const installId = yield* getOrCreateInstallId();
         const apiKey = readApiKey();
@@ -1094,7 +1108,7 @@ export function createClaimsAndRewards(
         if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
         const res = yield* Effect.tryPromise({
           try: () =>
-            fetch("https://prism-api.irfndi.workers.dev/v1/revenue/log", {
+            fetch(`${baseUrl}/v1/revenue/log`, {
               method: "POST",
               headers,
               body: JSON.stringify({ ...event, installId }),

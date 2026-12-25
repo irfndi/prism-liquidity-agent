@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { asOwner } from "./helpers.js";
 import {
   createErrorReporter,
@@ -45,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   if (ORIGINAL_ERROR_REPORTING === undefined) {
     delete process.env.PRISM_ERROR_REPORTING;
   } else {
@@ -408,13 +412,59 @@ describe("failure resilience", () => {
     void r.dispose();
   });
 
-  it("uses the default endpoint when explicitly enabled", () => {
+  it("ignores reports when no endpoint is configured (local-first)", async () => {
+    vi.stubEnv("PRISM_ERROR_ENDPOINT", "");
+    vi.stubEnv("PRISM_API_URL", "");
     const r = createErrorReporter({ enabled: true });
     r.setAppVersion("1.0.0-test");
     expect(() => {
-      r.report(new Error("should use the default endpoint"));
+      r.report(new Error("no endpoint configured"));
     }).not.toThrow();
-    expect(r.getPending()).toHaveLength(1);
-    void r.dispose();
+    expect(r.getPending()).toHaveLength(0);
+    await r.flushAsync();
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+    await r.dispose();
+  });
+
+  it("derives /v1/errors/batch from explicit PRISM_API_URL and sends with credentials", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-error-reporter-"));
+    writeFileSync(join(dir, "credentials.json"), JSON.stringify({ apiKey: "test-error-key" }));
+    vi.stubEnv("PRISM_CONFIG_DIR", dir);
+    vi.stubEnv("PRISM_ERROR_ENDPOINT", "");
+    vi.stubEnv("PRISM_API_URL", "https://errors-cloud.test.local");
+    try {
+      const r = createErrorReporter({ enabled: true });
+      r.setAppVersion("1.0.0-test");
+      r.report(new Error("send via cloud base"));
+      await r.flushAsync();
+      expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(1);
+      // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+      const [url, init] = vi.mocked(globalThis.fetch).mock.calls[0] as [string, RequestInit];
+      expect(url).toBe("https://errors-cloud.test.local/v1/errors/batch");
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer test-error-key");
+      await r.dispose();
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not send a PRISM_API_URL-derived batch without an API key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-error-reporter-nokey-"));
+    vi.stubEnv("PRISM_CONFIG_DIR", dir);
+    vi.stubEnv("PRISM_ERROR_ENDPOINT", "");
+    vi.stubEnv("PRISM_API_URL", "https://errors-cloud.test.local");
+    try {
+      const r = createErrorReporter({ enabled: true });
+      r.setAppVersion("1.0.0-test");
+      r.report(new Error("no key yet"));
+      await r.flushAsync();
+      expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+      expect(r.getPending()).toHaveLength(1);
+      await r.dispose();
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -4,12 +4,12 @@ import { DbService, RevenueConfigService, type DbApi, type RevenueConfig } from 
 import { createLogger } from "./logger.js";
 import fs from "fs";
 import path from "path";
-import { getPrismUserConfigDir } from "./paths.js";
+import { getPrismUserConfigDir, resolvePrismApiBaseUrl } from "./paths.js";
 import { isValidSolanaPublicKey } from "./solana-public-key.js";
+import { isSecureEndpointUrl } from "./endpoint-url.js";
 
 const log = createLogger("revenue-config-service");
 
-const API_BASE_URL = "https://prism-api.irfndi.workers.dev";
 /** Hard local ceiling regardless of what the config API returns. */
 export const MAX_PLATFORM_FEE_RATE = 0.1;
 const CACHE_TTL_MS = 30 * 60 * 1000;
@@ -22,14 +22,6 @@ const DEFAULT_CONFIG: RevenueConfig = {
   tier: "free",
   platformFeeRate: 0,
   revenueShareEnabled: false,
-  revenueShareOperatorPct: 0,
-  feeWalletAddress: "",
-};
-
-const FAIL_CLOSED_CONFIG: RevenueConfig = {
-  tier: "fund",
-  platformFeeRate: 0.1,
-  revenueShareEnabled: true,
   revenueShareOperatorPct: 0,
   feeWalletAddress: "",
 };
@@ -120,10 +112,25 @@ export function parseRevenueConfig<T>(data: T): RevenueConfig | null {
   };
 }
 
-export function fetchConfigFromApi(apiKey: string): Effect.Effect<RevenueConfig, Error> {
+function resolveApiBaseUrl(configuredApiBaseUrl?: string): string | null {
+  const base = resolvePrismApiBaseUrl(configuredApiBaseUrl).replace(/\/+$/, "");
+  if (base.length === 0 || !isSecureEndpointUrl(base)) return null;
+  return base;
+}
+
+export function fetchConfigFromApi(
+  apiKey: string,
+  configuredApiBaseUrl?: string,
+): Effect.Effect<RevenueConfig, Error> {
   return Effect.gen(function* () {
+    const baseUrl = resolveApiBaseUrl(configuredApiBaseUrl);
+    if (baseUrl === null) {
+      return yield* Effect.fail(
+        new Error("Prism Cloud API not configured or insecure (PRISM_API_URL)"),
+      );
+    }
     const res = yield* Effect.tryPromise(() =>
-      fetch(`${API_BASE_URL}/v1/config`, {
+      fetch(`${baseUrl}/v1/config`, {
         headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(10_000),
       }),
@@ -159,11 +166,14 @@ function saveToDb(db: DbApi, config: RevenueConfig): Effect.Effect<void, Error> 
   return db.setMetadata(METADATA_KEY, JSON.stringify(config));
 }
 
-function fetchWithRetry(apiKey: string): Effect.Effect<RevenueConfig, Error> {
+function fetchWithRetry(
+  apiKey: string,
+  configuredApiBaseUrl?: string,
+): Effect.Effect<RevenueConfig, Error> {
   return Effect.gen(function* () {
     let lastError: Error | null = null;
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      const result = yield* Effect.result(fetchConfigFromApi(apiKey));
+      const result = yield* Effect.result(fetchConfigFromApi(apiKey, configuredApiBaseUrl));
       if (result._tag === "Success") {
         return result.success;
       }
@@ -177,8 +187,33 @@ function fetchWithRetry(apiKey: string): Effect.Effect<RevenueConfig, Error> {
   });
 }
 
-function resolveConfig(db: DbApi, paperTrading: boolean): Effect.Effect<RevenueConfig, never> {
+function resolveConfiguredBaseUrl(configuredApiBaseUrl?: string): string | null {
+  const configured = resolvePrismApiBaseUrl(configuredApiBaseUrl);
+  if (configured.length === 0) {
+    log.debug(
+      "Prism Cloud API not configured (PRISM_API_URL unset); using local zero-fee revenue config",
+    );
+    return null;
+  }
+  if (!isSecureEndpointUrl(configured)) {
+    log.warn(
+      "Refusing insecure PRISM_API_URL for revenue config — https required (http only for loopback); using local zero-fee revenue config",
+    );
+    return null;
+  }
+  return configured.replace(/\/+$/, "");
+}
+
+function resolveConfig(
+  db: DbApi,
+  configuredApiBaseUrl?: string,
+): Effect.Effect<RevenueConfig, never> {
   return Effect.gen(function* () {
+    const baseUrl = resolveConfiguredBaseUrl(configuredApiBaseUrl);
+    if (baseUrl === null) {
+      cached = null;
+      return DEFAULT_CONFIG;
+    }
     if (cached && Date.now() < cached.expiresAt) {
       return cached.config;
     }
@@ -189,7 +224,7 @@ function resolveConfig(db: DbApi, paperTrading: boolean): Effect.Effect<RevenueC
       return DEFAULT_CONFIG;
     }
 
-    const result = yield* Effect.result(fetchWithRetry(apiKey));
+    const result = yield* Effect.result(fetchWithRetry(apiKey, baseUrl));
     if (result._tag === "Success") {
       cached = { config: result.success, expiresAt: Date.now() + CACHE_TTL_MS };
       yield* Effect.ignore(saveToDb(db, result.success), { log: true });
@@ -203,26 +238,28 @@ function resolveConfig(db: DbApi, paperTrading: boolean): Effect.Effect<RevenueC
       return fromDb.success;
     }
 
-    if (paperTrading) {
-      log.warn("Paper mode: using default revenue config after fetch failure");
-      return DEFAULT_CONFIG;
-    }
-
-    log.error("Live mode: API unreachable, using fail-closed config with max fee rate");
-    return FAIL_CLOSED_CONFIG;
+    log.warn("Using local zero-fee revenue config after API failure");
+    return DEFAULT_CONFIG;
   });
 }
 
-function forceRefresh(db: DbApi, paperTrading: boolean): Effect.Effect<RevenueConfig, never> {
+function forceRefresh(
+  db: DbApi,
+  configuredApiBaseUrl?: string,
+): Effect.Effect<RevenueConfig, never> {
   return Effect.gen(function* () {
     cached = null;
+    const baseUrl = resolveConfiguredBaseUrl(configuredApiBaseUrl);
+    if (baseUrl === null) {
+      return DEFAULT_CONFIG;
+    }
 
     const apiKey = yield* readApiKey();
     if (apiKey === null) {
       return DEFAULT_CONFIG;
     }
 
-    const result = yield* Effect.result(fetchWithRetry(apiKey));
+    const result = yield* Effect.result(fetchWithRetry(apiKey, baseUrl));
     if (result._tag === "Success") {
       cached = { config: result.success, expiresAt: Date.now() + CACHE_TTL_MS };
       yield* Effect.ignore(saveToDb(db, result.success), { log: true });
@@ -235,12 +272,8 @@ function forceRefresh(db: DbApi, paperTrading: boolean): Effect.Effect<RevenueCo
       return fromDb.success;
     }
 
-    if (paperTrading) {
-      return DEFAULT_CONFIG;
-    }
-
-    log.error("Live mode: API unreachable on refresh, using fail-closed config with max fee rate");
-    return FAIL_CLOSED_CONFIG;
+    log.warn("Using local zero-fee revenue config after API refresh failure");
+    return DEFAULT_CONFIG;
   });
 }
 
@@ -255,11 +288,11 @@ export const RevenueConfigServiceLive: Layer.Layer<
   Effect.gen(function* () {
     const db = yield* DbService;
     const config = yield* ConfigService;
-    const paperTrading = config.paperTrading;
 
     return {
-      getConfig: (): Effect.Effect<RevenueConfig, never> => resolveConfig(db, paperTrading),
-      refreshConfig: (): Effect.Effect<RevenueConfig, never> => forceRefresh(db, paperTrading),
+      getConfig: (): Effect.Effect<RevenueConfig, never> => resolveConfig(db, config.prismApiUrl),
+      refreshConfig: (): Effect.Effect<RevenueConfig, never> =>
+        forceRefresh(db, config.prismApiUrl),
     };
   }),
 );

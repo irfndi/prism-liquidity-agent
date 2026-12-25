@@ -187,11 +187,13 @@ function enableCredentials(): void {
 
 beforeEach(() => {
   process.env.PRISM_CREDENTIALS_FILE = credentialsFile;
+  vi.stubEnv("PRISM_API_URL", "https://feedback.test.local");
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   delete process.env.PRISM_CREDENTIALS_FILE;
   try {
     unlinkSync(credentialsFile);
@@ -233,18 +235,17 @@ describe("feedback service — no credentials", () => {
 // ─── Cloud feedback fallback ───────────────────────────────────────────────
 
 describe("feedback service — cloud fallback", () => {
-  it("submits to the D1-backed cloud endpoint", async () => {
+  it("submits to the explicit PRISM_API_URL cloud endpoint", async () => {
     enableCredentials();
-    mockFetch(
-      vi.fn(async (url: string | URL | Request) => {
-        // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
-        const u = String(url as string | URL);
-        if (u.includes("/v1/feedback")) {
-          return new Response(JSON.stringify({ id: "cloud-test-id" }), { status: 200 });
-        }
-        return new Response("unexpected", { status: 500 });
-      }),
-    );
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      // SAFETY: The preceding branch or fixture establishes the asserted primitive type before this operation.
+      const u = String(url as string | URL);
+      if (u.includes("/v1/feedback")) {
+        return new Response(JSON.stringify({ id: "cloud-test-id" }), { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
 
     const layer = buildLayer("");
     const program = Effect.gen(function* () {
@@ -257,6 +258,29 @@ describe("feedback service — cloud fallback", () => {
     if (result.kind === "cloud") {
       expect(result.id).toBe("cloud-test-id");
     }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const callUrl = fetchMock.mock.calls[0]?.[0];
+    const url =
+      callUrl instanceof Request ? callUrl.url : callUrl instanceof URL ? callUrl.href : callUrl;
+    expect(url).toBe("https://feedback.test.local/v1/feedback");
+  });
+
+  it("stores feedback locally without network when PRISM_API_URL is unset", async () => {
+    enableCredentials();
+    vi.stubEnv("PRISM_API_URL", "");
+    const fetchMock = vi.fn(async () => new Response("unexpected", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const layer = buildLayer("");
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fb = yield* FeedbackService;
+        return yield* fb.submit(makeFeedback({ summary: "Unconfigured cloud API fallback test" }));
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(result.kind).toBe("local_only");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("falls back to local storage when the cloud endpoint fails", async () => {

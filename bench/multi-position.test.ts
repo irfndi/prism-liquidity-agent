@@ -1491,7 +1491,11 @@ describe("per-position alert cooldowns", () => {
       const dbLayer = DbLive(join(tmpDir, "alerts.db"));
       const configLayer = Layer.succeed(
         ConfigService,
-        defaultAppConfig({ alertsEnabled: true, alertCooldownMinutes: 120 }),
+        defaultAppConfig({
+          alertsEnabled: true,
+          alertCooldownMinutes: 120,
+          prismApiUrl: "https://alerts.test.local",
+        }),
       );
       const layer = Layer.provide(AlertLive, Layer.merge(dbLayer, configLayer));
 

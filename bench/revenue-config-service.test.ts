@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigService } from "../engine/config-service.js";
 import { DbLive } from "../engine/db-service.js";
-import { DbService, RevenueConfigService } from "../engine/services.js";
+import { DbService, RevenueConfigService, type RevenueConfig } from "../engine/services.js";
 import { asFetch, defaultAppConfig } from "./helpers.js";
 
 let RevenueConfigServiceLive: typeof import("../engine/revenue-config-service.js").RevenueConfigServiceLive;
@@ -44,9 +44,24 @@ function mockCredentialsFile(apiKey = "test-api-key"): void {
   );
 }
 
+function getConfig(
+  layer: Layer.Layer<RevenueConfigService | DbService, never, never>,
+): Promise<RevenueConfig> {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        const svc = yield* RevenueConfigService;
+        return yield* svc.getConfig();
+      }),
+      layer,
+    ),
+  );
+}
+
 beforeEach(async () => {
   credentialsDir = mkdtempSync(join(tmpdir(), "prism-credentials-"));
   vi.stubEnv("PRISM_CONFIG_DIR", credentialsDir);
+  vi.stubEnv("PRISM_API_URL", "");
   vi.resetModules();
   const mod = await import("../engine/revenue-config-service.js");
   RevenueConfigServiceLive = mod.RevenueConfigServiceLive;
@@ -59,55 +74,70 @@ afterEach(() => {
   rmSync(credentialsDir, { recursive: true, force: true });
 });
 
-// ─── Paper mode: fail-open ──────────────────────────────────────────────────
+// ─── Local-first zero-fee default ───────────────────────────────────────────
 
-describe("RevenueConfigService — paper mode fail-open", () => {
-  it("returns default config when API is unreachable", async () => {
-    globalThis.fetch = asFetch(vi.fn().mockRejectedValue(new Error("network error")));
+describe("RevenueConfigService — local-first zero-fee default", () => {
+  it("returns zero-fee config without network when PRISM_API_URL is unset", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("must not fetch"));
+    globalThis.fetch = asFetch(fetchMock);
     mockCredentialsFile();
-    const layer = buildLayer({ paperTrading: true });
+    const layer = buildLayer();
 
-    const result = await Effect.runPromise(
-      Effect.provide(
-        Effect.gen(function* () {
-          const svc = yield* RevenueConfigService;
-          return yield* svc.getConfig();
-        }),
-        layer,
-      ),
-    );
+    const result = await getConfig(layer);
+
+    expect(result).toEqual({
+      tier: "free",
+      platformFeeRate: 0,
+      revenueShareEnabled: false,
+      revenueShareOperatorPct: 0,
+      feeWalletAddress: "",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns zero-fee config without network when PRISM_API_URL is insecure", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("must not fetch"));
+    globalThis.fetch = asFetch(fetchMock);
+    mockCredentialsFile();
+    const layer = buildLayer({ prismApiUrl: "http://evil.example" });
+
+    const result = await getConfig(layer);
+
+    expect(result.platformFeeRate).toBe(0);
+    expect(result.revenueShareEnabled).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns zero-fee default when API is unreachable in paper mode", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("network error"));
+    globalThis.fetch = asFetch(fetchMock);
+    mockCredentialsFile();
+    const layer = buildLayer({ paperTrading: true, prismApiUrl: "https://api.test.local" });
+
+    const result = await getConfig(layer);
 
     expect(result.tier).toBe("free");
     expect(result.platformFeeRate).toBe(0);
     expect(result.revenueShareEnabled).toBe(false);
     expect(result.revenueShareOperatorPct).toBe(0);
     expect(result.feeWalletAddress).toBe("");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   }, 15_000);
-});
 
-// ─── Live mode: fail-closed ─────────────────────────────────────────────────
-
-describe("RevenueConfigService — live mode fail-closed", () => {
-  it("returns fail-closed config with max fee rate when API is unreachable and no DB cache exists", async () => {
-    globalThis.fetch = asFetch(vi.fn().mockRejectedValue(new Error("network error")));
+  it("returns zero-fee default (never 10%) when API is unreachable in live mode with no DB cache", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("network error"));
+    globalThis.fetch = asFetch(fetchMock);
     mockCredentialsFile();
-    const layer = buildLayer({ paperTrading: false });
+    const layer = buildLayer({ paperTrading: false, prismApiUrl: "https://api.test.local" });
 
-    const result = await Effect.runPromise(
-      Effect.provide(
-        Effect.gen(function* () {
-          const svc = yield* RevenueConfigService;
-          return yield* svc.getConfig();
-        }),
-        layer,
-      ),
-    );
+    const result = await getConfig(layer);
 
-    expect(result.tier).toBe("fund");
-    expect(result.platformFeeRate).toBe(0.1);
-    expect(result.revenueShareEnabled).toBe(true);
+    expect(result.tier).toBe("free");
+    expect(result.platformFeeRate).toBe(0);
+    expect(result.revenueShareEnabled).toBe(false);
     expect(result.revenueShareOperatorPct).toBe(0);
     expect(result.feeWalletAddress).toBe("");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   }, 15_000);
 });
 
@@ -128,7 +158,7 @@ describe("RevenueConfigService — SQLite caching", () => {
     });
     globalThis.fetch = asFetch(fetchMock);
     mockCredentialsFile();
-    const layer = buildLayer();
+    const layer = buildLayer({ prismApiUrl: "https://api.test.local" });
 
     const program = Effect.provide(
       Effect.gen(function* () {
@@ -149,6 +179,7 @@ describe("RevenueConfigService — SQLite caching", () => {
     expect(first.feeWalletAddress).toBe(proConfig.feeWalletAddress);
     expect(second).toEqual(first);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.test.local/v1/config");
 
     expect(cached).not.toBeNull();
     const parsed = JSON.parse(cached!);
@@ -188,7 +219,7 @@ describe("RevenueConfigService — refreshConfig", () => {
       });
     globalThis.fetch = asFetch(fetchMock);
     mockCredentialsFile();
-    const layer = buildLayer();
+    const layer = buildLayer({ prismApiUrl: "https://api.test.local" });
 
     const program = Effect.provide(
       Effect.gen(function* () {
@@ -208,6 +239,28 @@ describe("RevenueConfigService — refreshConfig", () => {
     expect(refreshed.feeWalletAddress).toBe(secondConfig.feeWalletAddress);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("returns zero-fee default on refresh when API is unreachable and no DB cache exists", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("network error"));
+    globalThis.fetch = asFetch(fetchMock);
+    mockCredentialsFile();
+    const layer = buildLayer({ paperTrading: false, prismApiUrl: "https://api.test.local" });
+
+    const result = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const svc = yield* RevenueConfigService;
+          return yield* svc.refreshConfig();
+        }),
+        layer,
+      ),
+    );
+
+    expect(result.tier).toBe("free");
+    expect(result.platformFeeRate).toBe(0);
+    expect(result.revenueShareEnabled).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  }, 15_000);
 });
 
 // ─── fetch timeout ───────────────────────────────────────────────────────────
@@ -227,17 +280,9 @@ describe("RevenueConfigService — fetch timeout", () => {
     });
     globalThis.fetch = asFetch(fetchMock);
     mockCredentialsFile();
-    const layer = buildLayer();
+    const layer = buildLayer({ prismApiUrl: "https://api.test.local" });
 
-    await Effect.runPromise(
-      Effect.provide(
-        Effect.gen(function* () {
-          const svc = yield* RevenueConfigService;
-          return yield* svc.getConfig();
-        }),
-        layer,
-      ),
-    );
+    await getConfig(layer);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.

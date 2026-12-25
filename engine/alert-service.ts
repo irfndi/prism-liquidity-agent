@@ -114,7 +114,13 @@ function postAlert(
   alert: EngineAlert,
   configuredApiBaseUrl?: string,
 ): Effect.Effect<void, never> {
-  const baseUrl = resolvePrismApiBaseUrl(configuredApiBaseUrl);
+  const baseUrl = resolvePrismApiBaseUrl(configuredApiBaseUrl).replace(/\/+$/, "");
+  if (baseUrl.length === 0) {
+    log.debug("Prism Cloud API not configured (PRISM_API_URL unset) — alert not sent", {
+      type: alert.type,
+    });
+    return Effect.void;
+  }
   if (!isSecureEndpointUrl(baseUrl)) {
     log.warn(
       "Refusing insecure PRISM_API_URL for alert delivery — https required (http only for loopback); alert not sent",
@@ -180,6 +186,15 @@ export const AlertLive: Layer.Layer<AlertService, never, DbService | ConfigServi
         if (!apiKey) {
           // Local-first: unregistered installs keep alerts local (no network). Not an error.
           log.debug("Skipping cloud alert — no Prism credentials registered (local-first mode)", {
+            type: alert.type,
+          });
+          return;
+        }
+
+        if (resolvePrismApiBaseUrl(config.prismApiUrl).length === 0) {
+          // Local-first: cloud alerts need an explicit PRISM_API_URL; do not
+          // consume a cooldown slot for an alert that is never delivered.
+          log.debug("Skipping cloud alert — PRISM_API_URL not configured (local-first mode)", {
             type: alert.type,
           });
           return;

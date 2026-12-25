@@ -11,7 +11,13 @@ import { requireSecureEndpointUrl } from "../engine/endpoint-url.js";
  * from config.toml/DB), so process.env IS the layered value here.
  */
 export function getApiBaseUrl(): string {
-  return requireSecureEndpointUrl(resolvePrismApiBaseUrl(), "PRISM_API_URL");
+  const baseUrl = resolvePrismApiBaseUrl();
+  if (baseUrl.length === 0) {
+    throw new Error(
+      "PRISM_API_URL is not configured. Set PRISM_API_URL to your Prism API base URL to use cloud features.",
+    );
+  }
+  return requireSecureEndpointUrl(baseUrl, "PRISM_API_URL");
 }
 
 /** Credentials file path, resolved per call (PRISM_CREDENTIALS_FILE env wins). */

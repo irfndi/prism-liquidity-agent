@@ -601,6 +601,7 @@ if [ -z "$SKIP_SETUP" ]; then
 fi
 
 # Anonymous install telemetry (opt-out via PRISM_FEEDBACK_OPT_OUT).
+# Local-first: the ping is sent only when PRISM_API_URL is explicitly configured.
 INSTALL_ID_FILE="$CONFIG_DIR/install-id"
 if [ ! -s "$INSTALL_ID_FILE" ]; then
   INSTALL_ID="$(bun -e 'console.log(crypto.randomUUID())' 2>/dev/null || echo "")"
@@ -616,10 +617,11 @@ if [ ! -s "$INSTALL_ID_FILE" ]; then
   fi
 fi
 INSTALL_ID="$(cat "$INSTALL_ID_FILE" 2>/dev/null || echo "")"
-if [ -n "$INSTALL_ID" ] && [ "$IS_OPTED_OUT" -eq 0 ]; then
+if [ -n "$INSTALL_ID" ] && [ "$IS_OPTED_OUT" -eq 0 ] && [ -n "${PRISM_API_URL:-}" ]; then
   PRISM_PLATFORM="$(uname -s | tr A-Z a-z)"
   PRISM_PAYLOAD="{\"installId\":\"$INSTALL_ID\",\"event\":\"install\",\"channel\":\"$CHANNEL\",\"platform\":\"$PRISM_PLATFORM\",\"version\":\"$VERSION\"}"
-  curl -fsS --max-time 5 -X POST "${PRISM_API_URL:-https://prism-api.irfndi.workers.dev}/v1/installs/ping" \
+  PRISM_API_BASE="${PRISM_API_URL%/}"
+  curl -fsS --max-time 5 -X POST "${PRISM_API_BASE}/v1/installs/ping" \
     -H "Content-Type: application/json" \
     -d "$PRISM_PAYLOAD" >/dev/null 2>&1 &
 fi
