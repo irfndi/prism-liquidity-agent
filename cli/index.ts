@@ -226,6 +226,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./report.js")).reportCommand]),
   },
   {
+    tokens: ["export"],
+    stubs: [
+      {
+        name: "export",
+        options: true,
+        description: "Export audit-grade tax & accounting ledger (CSV/JSON + SHA-256 manifest)",
+      },
+    ],
+    load: exported(async () => [(await import("./export.js")).exportCommand]),
+  },
+  {
     tokens: ["jupiter-v2"],
     stubs: [
       {
