@@ -97,6 +97,7 @@ export interface EntryCapDoctorConfig {
   readonly launchPositionMaxSizeUsd?: number | undefined;
   readonly marketScanAllowMintAuthorityRunner?: boolean | undefined;
   readonly marketScanMintAuthorityRunnerMaxSizeUsd?: number | undefined;
+  readonly minRangeHalfWidthPct?: number | undefined;
 }
 
 function entryCapPassCheck(
@@ -160,6 +161,7 @@ export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
     launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
     mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
     mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+    minRangeHalfWidthPct: config.minRangeHalfWidthPct,
   });
   if (conflicts.length > 0) {
     return check("entry-cap", "warn", conflicts.map(formatEntryCapConflict).join(" | "));

@@ -173,6 +173,7 @@ import {
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
+  activeBandDepthCapUsd,
   computeSlotAwareEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
@@ -6128,6 +6129,42 @@ describeIf("lean parity wave3/wave4 financial & safety invariants", () => {
       expect(lean).toBeLessThanOrEqual(Math.round(cap * 100));
       expect(lean).toBeLessThanOrEqual(Math.round(spendable * 100));
       if (c.wallet < c.ticket) expect(lean).toBe(0);
+    }
+  });
+
+  it("active_depth_cap_cents matches activeBandDepthCapUsd / entry sizing within its cents cap", () => {
+    const cases: ReadonlyArray<{
+      readonly rawCents: number;
+      readonly depthCents: number;
+      readonly capBps: number;
+    }> = [
+      { rawCents: 50_000, depthCents: 100_000, capBps: 1_500 },
+      { rawCents: 5_000, depthCents: 100_000, capBps: 1_500 },
+      { rawCents: 50_000, depthCents: 100_000, capBps: 0 },
+      { rawCents: 50_000, depthCents: 0, capBps: 1_500 },
+      { rawCents: 50_000, depthCents: 10_000, capBps: 1_000 },
+      { rawCents: 30_000, depthCents: 25_000, capBps: 1_000 },
+      { rawCents: 1_234, depthCents: 99_999, capBps: 1_500 },
+      { rawCents: 999_999, depthCents: 1_000_000, capBps: 10_000 },
+      { rawCents: 0, depthCents: 100_000, capBps: 1_500 },
+      { rawCents: 50_000, depthCents: 1, capBps: 1_500 },
+    ];
+    for (const c of cases) {
+      const rawUsd = c.rawCents / 100;
+      const depthUsd = c.depthCents / 100;
+      const capUsd = activeBandDepthCapUsd(depthUsd, c.capBps / 10_000);
+      const tsUsd = capUsd === null ? rawUsd : Math.min(rawUsd, capUsd);
+      const lean = Number(
+        runLeanNat(`K.active_depth_cap_cents(${c.rawCents}n, ${c.depthCents}n, ${c.capBps}n)`),
+      );
+      // TS keeps float cents; the kernel floors to whole cents.
+      expect(Math.abs(lean - Math.round(tsUsd * 100))).toBeLessThanOrEqual(1);
+      expect(lean).toBeLessThanOrEqual(c.rawCents);
+      if (c.depthCents > 0 && c.capBps > 0) {
+        expect(lean).toBeLessThanOrEqual(Math.floor((c.depthCents * c.capBps) / 10_000));
+      }
+      // Disabled dimensions are the identity on the raw ticket.
+      if (c.capBps === 0 || c.depthCents === 0) expect(lean).toBe(c.rawCents);
     }
   });
 

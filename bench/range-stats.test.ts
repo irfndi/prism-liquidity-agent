@@ -6,8 +6,10 @@ import { AuditService, DbService } from "../engine/services.js";
 import {
   DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   advancePositionRangeStats,
+  computeGeometricHalfWidthPct,
   computeGeometricTotalWidthPct,
   estimateEmpiricalTimeInRange,
+  minBinStepForRangeHalfWidthPct,
   parsePositionRangeStats,
   positionRangeStatsMetadataKey,
   rangeWidthGateCheck,
@@ -135,6 +137,44 @@ describe("computeGeometricTotalWidthPct / rangeWidthGateCheck", () => {
     expect(rangeWidthGateCheck({ binStep: 4, halfWidthBins: 1, minRangeHalfWidthPct: 0 }).ok).toBe(
       true,
     );
+  });
+
+  it("computes per-side geometric coverage for a half-width", () => {
+    expect(computeGeometricHalfWidthPct(34, 20)).toBeCloseTo(7.032, 2);
+    expect(computeGeometricHalfWidthPct(34, 66)).toBeGreaterThanOrEqual(25);
+    expect(computeGeometricHalfWidthPct(0, 20)).toBe(0);
+    expect(computeGeometricHalfWidthPct(34, 0)).toBe(0);
+    expect(computeGeometricHalfWidthPct(-1, 20)).toBe(0);
+    expect(computeGeometricHalfWidthPct(Number.NaN, 20)).toBe(0);
+  });
+
+  it("derives the exact minimum binStep a coverage floor needs under the 70-bin cap", () => {
+    // Default 5% each side at half-width 34 bins -> binStep 15; 10% -> 29;
+    // 25% (the live prism-new mismatch) -> 66, impossible for binStep <= 50;
+    // 50% (the clamp ceiling) -> 120.
+    expect(minBinStepForRangeHalfWidthPct(5)).toBe(15);
+    expect(minBinStepForRangeHalfWidthPct(10)).toBe(29);
+    expect(minBinStepForRangeHalfWidthPct(25)).toBe(66);
+    expect(minBinStepForRangeHalfWidthPct(50)).toBe(120);
+    // The implied minimum binStep actually clears the requested coverage.
+    for (const pct of [5, 10, 25, 50]) {
+      const step = minBinStepForRangeHalfWidthPct(pct)!;
+      expect(computeGeometricHalfWidthPct(34, step)).toBeGreaterThanOrEqual(pct - 1e-9);
+    }
+    // A wider venue cap needs a smaller binStep (defaults preserve 70 -> 34).
+    expect(minBinStepForRangeHalfWidthPct(25, 100)).toBeLessThan(66);
+    expect(minBinStepForRangeHalfWidthPct(25, 70)).toBe(66);
+    // Off/invalid floors have no requirement.
+    expect(minBinStepForRangeHalfWidthPct(0)).toBeNull();
+    expect(minBinStepForRangeHalfWidthPct(-1)).toBeNull();
+    expect(minBinStepForRangeHalfWidthPct(Number.NaN)).toBeNull();
+    expect(minBinStepForRangeHalfWidthPct(25, 1)).toBeNull();
+    // Monotone in the requested coverage floor.
+    for (let pct = 1; pct < 50; pct++) {
+      expect(minBinStepForRangeHalfWidthPct(pct + 1)!).toBeGreaterThanOrEqual(
+        minBinStepForRangeHalfWidthPct(pct)!,
+      );
+    }
   });
 });
 

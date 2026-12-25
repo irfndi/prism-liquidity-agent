@@ -332,6 +332,124 @@ theorem cap_entry_size_pct_keeps_size_below_ceiling : ∀ (size equity pct : Nat
       | zero => omega
       | succ e => exact Nat.min_eq_left hsize
 
+/-- Active-band depth share cap (`active_depth_cap_cents` /
+`activeBandDepthCapUsd`): never raises a raw ticket. -/
+theorem active_depth_cap_non_raising :
+    ∀ (raw depth bps : Nat), active_depth_cap_cents raw depth bps ≤ raw := by
+  intro raw depth bps
+  cases bps with
+  | zero => simp [active_depth_cap_cents]
+  | succ b =>
+      cases depth with
+      | zero => simp [active_depth_cap_cents]
+      | succ d => exact Nat.min_le_left _ _
+
+/-- An enabled depth share (positive bps and positive depth) bounds the capped ticket. -/
+theorem active_depth_cap_respects_share :
+    ∀ (raw depth bps : Nat),
+      0 < bps → 0 < depth → active_depth_cap_cents raw depth bps ≤ (depth * bps) / 10000 := by
+  intro raw depth bps hbps hdepth
+  cases bps with
+  | zero => omega
+  | succ b =>
+      cases depth with
+      | zero => omega
+      | succ d => exact Nat.min_le_right _ _
+
+theorem active_depth_cap_zero_bps_is_identity :
+    ∀ (raw depth : Nat), active_depth_cap_cents raw depth 0 = raw := by
+  intro raw depth
+  rfl
+
+theorem active_depth_cap_zero_depth_is_identity :
+    ∀ (raw bps : Nat), active_depth_cap_cents raw 0 bps = raw := by
+  intro raw bps
+  cases bps <;> rfl
+
+theorem active_depth_cap_caps_over_share :
+    ∀ (raw depth bps : Nat),
+      0 < bps → 0 < depth → (depth * bps) / 10000 ≤ raw →
+        active_depth_cap_cents raw depth bps = (depth * bps) / 10000 := by
+  intro raw depth bps hbps hdepth hcap
+  cases bps with
+  | zero => omega
+  | succ b =>
+      cases depth with
+      | zero => omega
+      | succ d => exact Nat.min_eq_right hcap
+
+theorem active_depth_cap_keeps_size_below_share :
+    ∀ (raw depth bps : Nat),
+      0 < bps → 0 < depth → raw ≤ (depth * bps) / 10000 →
+        active_depth_cap_cents raw depth bps = raw := by
+  intro raw depth bps hbps hdepth hsize
+  cases bps with
+  | zero => omega
+  | succ b =>
+      cases depth with
+      | zero => omega
+      | succ d => exact Nat.min_eq_left hsize
+
+/-- Monotone in the raw ticket: a larger request never caps below a smaller one. -/
+theorem active_depth_cap_monotone_raw :
+    ∀ (r1 r2 depth bps : Nat),
+      r1 ≤ r2 → active_depth_cap_cents r1 depth bps ≤ active_depth_cap_cents r2 depth bps := by
+  intro r1 r2 depth bps hle
+  cases bps with
+  | zero => simp [active_depth_cap_cents, hle]
+  | succ b =>
+      cases depth with
+      | zero => simp [active_depth_cap_cents, hle]
+      | succ d =>
+          simp only [active_depth_cap_cents]
+          exact min_const_right_mono r1 r2 ((d + 1) * (b + 1) / 10000) hle
+
+/-- Monotone in measured depth on the enabled domain (positive bps, positive depths). -/
+theorem active_depth_cap_monotone_depth :
+    ∀ (raw d1 d2 bps : Nat),
+      0 < bps → 0 < d1 → d1 ≤ d2 →
+        active_depth_cap_cents raw d1 bps ≤ active_depth_cap_cents raw d2 bps := by
+  intro raw d1 d2 bps hbps hd1 hle
+  cases bps with
+  | zero => omega
+  | succ b =>
+      cases d1 with
+      | zero => omega
+      | succ d =>
+          cases d2 with
+          | zero => omega
+          | succ d2 =>
+              simp only [active_depth_cap_cents]
+              exact min_right_mono raw _ _
+                (Nat.div_le_div_right
+                  (Nat.mul_le_mul_right (b + 1) (by omega : d + 1 ≤ d2 + 1)))
+
+/-- Monotone in the configured share on the enabled domain (positive depth, positive bps). -/
+theorem active_depth_cap_monotone_bps :
+    ∀ (raw depth b1 b2 : Nat),
+      0 < depth → 0 < b1 → b1 ≤ b2 →
+        active_depth_cap_cents raw depth b1 ≤ active_depth_cap_cents raw depth b2 := by
+  intro raw depth b1 b2 hdepth hb1 hle
+  cases b1 with
+  | zero => omega
+  | succ b =>
+      cases b2 with
+      | zero => omega
+      | succ b2 =>
+          cases depth with
+          | zero => omega
+          | succ d =>
+              simp only [active_depth_cap_cents]
+              exact min_right_mono raw _ _
+                (Nat.div_le_div_right
+                  (Nat.mul_le_mul_left (d + 1) (by omega : b + 1 ≤ b2 + 1)))
+
+theorem active_depth_cap_concrete_vector :
+    active_depth_cap_cents (50000) (100000) (1500) = 15000 := by decide
+
+theorem active_depth_cap_concrete_raw_below_share :
+    active_depth_cap_cents (5000) (100000) (1500) = 5000 := by decide
+
 theorem exit_impact_zero_spot_never_blocks : ∀ (quoted max_bps : Nat), (exit_impact_blocks (0) (quoted) (max_bps)) = false := by intro quoted max_bps; simp [exit_impact_blocks]
 
 theorem exit_impact_quoted_at_or_above_spot_never_blocks : ∀ (spot quoted max_bps : Nat), spot ≤ quoted → (exit_impact_blocks (spot) (quoted) (max_bps)) = false := by intro spot quoted max_bps h; simp [exit_impact_blocks, Nat.sub_eq_zero_of_le h]

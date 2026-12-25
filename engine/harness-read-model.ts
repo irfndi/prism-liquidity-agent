@@ -1059,6 +1059,7 @@ function buildDiagnostics(
     launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
     mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
     mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+    minRangeHalfWidthPct: config.minRangeHalfWidthPct,
   });
   const diagnostics: HarnessDiagnostic[] = conflicts.map((conflict) => ({
     code: conflict.code,

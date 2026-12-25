@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
+import * as fc from "fast-check";
 import {
+  activeBandDepthCapUsd,
   computeEntrySizeUsd,
   computeSlotAwareEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   effectiveMinEntrySizeUsd,
   isBelowMinTicket,
+  resolveEntrySizeActiveBinDepthFraction,
 } from "../engine/entry-sizing.js";
 import {
   diagnoseEntryCapConflicts,
@@ -200,6 +203,136 @@ describe("computeEntrySizeUsd — floor never breaches the hard cap", () => {
         floorUsd: 10,
       }),
     ).toBe(0);
+  });
+});
+
+describe("active-band depth share cap (ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION)", () => {
+  it("defaults to 15% and treats an explicit 0/negative/non-finite as off", () => {
+    expect(resolveEntrySizeActiveBinDepthFraction(undefined)).toBe(0.15);
+    expect(resolveEntrySizeActiveBinDepthFraction(null)).toBe(0.15);
+    expect(resolveEntrySizeActiveBinDepthFraction(0.25)).toBe(0.25);
+    expect(resolveEntrySizeActiveBinDepthFraction(0)).toBe(0);
+    expect(resolveEntrySizeActiveBinDepthFraction(-1)).toBe(0);
+    expect(resolveEntrySizeActiveBinDepthFraction(Number.NaN)).toBe(0);
+    expect(resolveEntrySizeActiveBinDepthFraction(Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("computes the cap only when BOTH measured depth and fraction are positive finite", () => {
+    expect(activeBandDepthCapUsd(1_000, 0.15)).toBeCloseTo(150, 12);
+    expect(activeBandDepthCapUsd(1_000, undefined)).toBeCloseTo(150, 12);
+    expect(activeBandDepthCapUsd(1_000, 1)).toBe(1_000);
+    // Unmeasured depth or disabled fraction = no cap.
+    expect(activeBandDepthCapUsd(null, 0.15)).toBeNull();
+    expect(activeBandDepthCapUsd(undefined, 0.15)).toBeNull();
+    expect(activeBandDepthCapUsd(0, 0.15)).toBeNull();
+    expect(activeBandDepthCapUsd(-5, 0.15)).toBeNull();
+    expect(activeBandDepthCapUsd(Number.NaN, 0.15)).toBeNull();
+    expect(activeBandDepthCapUsd(Number.POSITIVE_INFINITY, 0.15)).toBeNull();
+    expect(activeBandDepthCapUsd(1_000, 0)).toBeNull();
+    expect(activeBandDepthCapUsd(1_000, -0.1)).toBeNull();
+    expect(activeBandDepthCapUsd(1_000, Number.NaN)).toBeNull();
+  });
+
+  it("caps computeEntrySizeUsd by measured active-band depth when provided", () => {
+    const base = {
+      walletBalanceUsd: 10_000,
+      tvlUsd: 1_000_000,
+      maxSizeUsd: 5_000,
+      walletFraction: 0.5,
+      tvlFraction: 0.005,
+    };
+    // Base (no depth): min(5000 wallet, 5000 TVL, 5000 max) = 5000.
+    expect(computeEntrySizeUsd(base)).toBe(5_000);
+    // Measured $1,000 active band * 15% = $150 binds.
+    expect(
+      computeEntrySizeUsd({
+        ...base,
+        activeBandDepthUsd: 1_000,
+        entrySizeActiveBinDepthFraction: 0.15,
+      }),
+    ).toBe(150);
+    // Default fraction (undefined -> 0.15) also applies when depth is measured.
+    expect(computeEntrySizeUsd({ ...base, activeBandDepthUsd: 1_000 })).toBe(150);
+    // Fraction 0 disables the cap (operator opt-out).
+    expect(
+      computeEntrySizeUsd({
+        ...base,
+        activeBandDepthUsd: 1_000,
+        entrySizeActiveBinDepthFraction: 0,
+      }),
+    ).toBe(5_000);
+    // Unmeasured/zero depth leaves the ticket unchanged.
+    expect(computeEntrySizeUsd({ ...base, activeBandDepthUsd: 0 })).toBe(5_000);
+    expect(computeEntrySizeUsd({ ...base, activeBandDepthUsd: null })).toBe(5_000);
+  });
+
+  it("never raises a ticket above the non-depth result and caps the dust floor too", () => {
+    const base = {
+      walletBalanceUsd: 1_000,
+      tvlUsd: 100_000,
+      maxSizeUsd: 500,
+      floorUsd: 10,
+    };
+    const uncapped = computeEntrySizeUsd(base); // 500
+    const capped = computeEntrySizeUsd({
+      ...base,
+      activeBandDepthUsd: 1_000,
+      entrySizeActiveBinDepthFraction: 0.15,
+    });
+    expect(capped).toBe(150);
+    expect(capped).toBeLessThanOrEqual(uncapped);
+    // $50 depth * 15% = $7.50 < $10 floor: the floor is capped by the depth
+    // share (never fabricates a ticket the active band cannot absorb).
+    expect(
+      computeEntrySizeUsd({
+        ...base,
+        activeBandDepthUsd: 50,
+        entrySizeActiveBinDepthFraction: 0.15,
+      }),
+    ).toBeCloseTo(7.5, 12);
+  });
+
+  it("property: the cap bound, non-raising, and no-cap-without-depth invariants hold", async () => {
+    await fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 1_000_000 }),
+        fc.integer({ min: 0, max: 1_000_000 }),
+        fc.integer({ min: 0, max: 1_000_000 }),
+        fc.integer({ min: 0, max: 10_000 }),
+        fc.integer({ min: 0, max: 1_000 }),
+        fc.integer({ min: 0, max: 10_000 }),
+        (wallet, tvl, maxSize, floorUsd, depth, capBps) => {
+          const base = {
+            walletBalanceUsd: wallet,
+            tvlUsd: tvl,
+            maxSizeUsd: maxSize,
+            floorUsd,
+          };
+          const fraction = capBps / 10_000;
+          const uncapped = computeEntrySizeUsd(base);
+          const capped = computeEntrySizeUsd({
+            ...base,
+            activeBandDepthUsd: depth,
+            entrySizeActiveBinDepthFraction: fraction,
+          });
+          expect(capped).toBeGreaterThanOrEqual(0);
+          expect(capped).toBeLessThanOrEqual(uncapped + 1e-9);
+          if (depth > 0 && fraction > 0) {
+            const cap = depth * fraction;
+            // Allow tiny float tolerance on the strict cap.
+            expect(capped).toBeLessThanOrEqual(cap + 1e-9);
+          }
+          expect(
+            computeEntrySizeUsd({
+              ...base,
+              activeBandDepthUsd: depth,
+              entrySizeActiveBinDepthFraction: 0,
+            }),
+          ).toBe(uncapped);
+        },
+      ),
+      { numRuns: 300 },
+    );
   });
 });
 

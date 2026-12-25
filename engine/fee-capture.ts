@@ -249,6 +249,70 @@ export function valueBinsUsd(params: {
   return out;
 }
 
+function validDepthRange(lowerBinId: number, upperBinId: number): boolean {
+  return Number.isFinite(lowerBinId) && Number.isFinite(upperBinId) && upperBinId >= lowerBinId;
+}
+
+function validValuedBin(bin: ValuedBinUsd): boolean {
+  return Number.isFinite(bin.binId) && Number.isFinite(bin.usd) && bin.usd >= 0;
+}
+
+/** Sum of USD reserves in `[lowerBinId, upperBinId]` plus matched bin count. */
+function sumValuedBinsInRange(
+  valuedBins: ReadonlyArray<ValuedBinUsd>,
+  lowerBinId: number,
+  upperBinId: number,
+): { readonly sum: number; readonly count: number } | null {
+  if (!validDepthRange(lowerBinId, upperBinId)) return null;
+  let sum = 0;
+  let count = 0;
+  for (const b of valuedBins) {
+    if (b.binId < lowerBinId || b.binId > upperBinId) continue;
+    if (!validValuedBin(b)) return null;
+    sum += b.usd;
+    count++;
+  }
+  return Number.isFinite(sum) ? { sum, count } : null;
+}
+
+/**
+ * Sum USD reserves of the fetched bins inside `[lowerBinId, upperBinId]`.
+ * Null when inputs are invalid, any matching reserve is non-finite/negative,
+ * or NO fetched bin falls in the band — unmeasured, never a fabricated 0.
+ */
+export function valuedRangeDepthUsd(
+  valuedBins: ReadonlyArray<ValuedBinUsd>,
+  lowerBinId: number,
+  upperBinId: number,
+): number | null {
+  const totals = sumValuedBinsInRange(valuedBins, lowerBinId, upperBinId);
+  if (totals === null || totals.count === 0) return null;
+  return totals.sum;
+}
+
+/**
+ * Measured USD depth in the active band around `activeBinId`
+ * (`activeBinId ± floor(halfWidthBins)`): the reserves a symmetric entry
+ * competes against and exits through. Reuses the same per-bin valuation as
+ * `measuredActiveShare`; null when no band bin is valued.
+ */
+export function activeBandDepthUsd(params: {
+  readonly valuedBins: ReadonlyArray<ValuedBinUsd>;
+  readonly activeBinId: number;
+  readonly halfWidthBins: number;
+}): number | null {
+  if (!Number.isFinite(params.activeBinId)) return null;
+  const half =
+    Number.isFinite(params.halfWidthBins) && params.halfWidthBins > 0
+      ? Math.floor(params.halfWidthBins)
+      : 0;
+  return valuedRangeDepthUsd(
+    params.valuedBins,
+    params.activeBinId - half,
+    params.activeBinId + half,
+  );
+}
+
 interface MeasuredActiveShare {
   /** Fraction of the pool's active-bin fee flow the position captures, [0, 1]. */
   readonly share: number;
@@ -366,8 +430,9 @@ export function measuredActiveShare(params: {
   });
   const positionPerBinUsd = positionSizeUsd * activeWeight;
   const inRangeBins = valuedBins.filter((b) => b.binId >= lowerBinId && b.binId <= upperBinId);
-  const rangeBinsUsd = inRangeBins.reduce((sum, b) => sum + b.usd, 0);
-  if (!Number.isFinite(rangeBinsUsd)) return null;
+  const rangeTotals = sumValuedBinsInRange(valuedBins, lowerBinId, upperBinId);
+  if (rangeTotals === null) return null;
+  const rangeBinsUsd = rangeTotals.sum;
   const pool = poolLiquidityPerBin(valuedBins, activeBinId, inRangeBins, rangeBinsUsd);
   if (pool === null) return null;
   const { poolPerBinUsd, poolPerBinSource } = pool;

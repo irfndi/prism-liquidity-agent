@@ -642,6 +642,7 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(cfg.normalLaneRotationAprMult).toBe(3);
     expect(cfg.entrySizeWalletFraction).toBe(0.5);
     expect(cfg.entrySizeTvlFraction).toBe(0.005);
+    expect(cfg.entrySizeActiveBinDepthFraction).toBe(0.15);
 
     vi.stubEnv("MARKET_SCAN_ENABLED", "true");
     vi.stubEnv("MARKET_SCAN_TOP_K", "5");
@@ -656,6 +657,7 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     vi.stubEnv("NORMAL_LANE_ROTATION_APR_MULT", "4");
     vi.stubEnv("ENTRY_SIZE_WALLET_FRACTION", "0.8");
     vi.stubEnv("ENTRY_SIZE_TVL_FRACTION", "0.01");
+    vi.stubEnv("ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION", "0.25");
     const overridden = await loadConfig();
     expect(overridden.marketScanEnabled).toBe(true);
     expect(overridden.marketScanTopK).toBe(5);
@@ -670,6 +672,7 @@ describe("ConfigService freeze screening + IL protection flags", () => {
     expect(overridden.normalLaneRotationAprMult).toBe(4);
     expect(overridden.entrySizeWalletFraction).toBe(0.8);
     expect(overridden.entrySizeTvlFraction).toBe(0.01);
+    expect(overridden.entrySizeActiveBinDepthFraction).toBe(0.25);
   });
 });
 

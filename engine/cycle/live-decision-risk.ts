@@ -7,7 +7,11 @@ import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { PositionRecord } from "../db-service.js";
 import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
-import { belowEffectiveMinTicket } from "../entry-sizing.js";
+import {
+  activeBandDepthCapUsd,
+  belowEffectiveMinTicket,
+  resolveEntrySizeActiveBinDepthFraction,
+} from "../entry-sizing.js";
 import {
   resolveCycleSolPriceUsd,
   estimateEntrySolLamports,
@@ -31,6 +35,7 @@ import {
   poolQuotePriceUsd,
   positivePriceOrNull,
 } from "../types.js";
+import { resolveRangeBandDepthUsd } from "./active-band-depth.js";
 import { logger } from "./cycle-support.js";
 import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
 import {
@@ -862,6 +867,48 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       if (capitalPolicyGate) return capitalPolicyGate;
 
       yield* checkCapitalPolicyTopUp();
+
+      // Active/range-band USD depth share cap on the FINALIZED ENTER size:
+      // every lane (normal, launch, hot-window, fallen-angel, proposals) passes
+      // through this tail. Caps the ticket at measured range-band depth ×
+      // ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION so a deep pool with thin active
+      // bins cannot self-dilute or exit into slippage. Unmeasured depth (bins
+      // not fetched/priced, reservesKnown false) or fraction 0 leaves the size
+      // untouched; a cap below the minimum ticket is then skipped by
+      // [min-ticket] below (capacity-style, never raised to meet the floor).
+      function capEntrySizeToActiveBandDepth(): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return;
+          const sizeUsd = decision.positionSizeUsd;
+          if (sizeUsd === undefined || !(sizeUsd > 0)) return;
+          const fraction = resolveEntrySizeActiveBinDepthFraction(
+            rt.config.entrySizeActiveBinDepthFraction,
+          );
+          if (!(fraction > 0)) return;
+          const planResult = resolveGateEntryPlanForPool();
+          if (!planResult.ok) return;
+          const depthUsd = yield* resolveRangeBandDepthUsd(
+            rt,
+            frame,
+            planResult.plan.lowerBinId,
+            planResult.plan.upperBinId,
+          );
+          if (depthUsd === null) return;
+          const capUsd = activeBandDepthCapUsd(depthUsd, fraction);
+          if (capUsd === null || !(capUsd < sizeUsd)) return;
+          decision.positionSizeUsd = capUsd;
+          decision.reasoning += ` ([active-depth] size capped to $${capUsd.toFixed(2)} = ${(fraction * 100).toFixed(1)}% of active-band depth $${depthUsd.toFixed(2)})`;
+          logger.info("[active-depth] entry size capped to active-band depth share", {
+            pool: frame.poolAddress,
+            requestedSizeUsd: sizeUsd,
+            cappedSizeUsd: capUsd,
+            activeBandDepthUsd: depthUsd,
+            fraction,
+          });
+        });
+      }
+
+      yield* capEntrySizeToActiveBandDepth();
 
       const minTicketGate = yield* checkMinTicketEnter();
       if (minTicketGate) return minTicketGate;

@@ -450,6 +450,7 @@ export async function checkConfig(loaded?: LoadedDoctorConfig): Promise<DoctorCh
         launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
         marketScanAllowMintAuthorityRunner: config.marketScanAllowMintAuthorityRunner,
         marketScanMintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+        minRangeHalfWidthPct: config.minRangeHalfWidthPct,
       }),
       checkCapitalDeploymentConfig({
         paperTrading: config.paperTrading,

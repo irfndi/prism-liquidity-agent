@@ -39,6 +39,49 @@ export function splitTwoSidedEntryLegsUsd(positionSizeUsd: number): TwoSidedEntr
 /** Fraction of pool TVL the conservative entry size may use. */
 export const ENTRY_SIZE_TVL_FRACTION = 0.005;
 /**
+ * Fraction of measured active-band USD depth one entry may take
+ * (`ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION`): caps self-dilution and exit
+ * slippage when the active/range bins are thin even though total pool TVL is
+ * deep. 0 = off; applied only when measured active-band depth is provided
+ * (`activeBandDepthUsd > 0`) so unmeasured callers stay backward-compatible.
+ */
+const ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION = 0.15;
+
+/**
+ * Resolve the active-band depth fraction: absent/undefined uses the default
+ * (0.15); an explicit non-positive or non-finite value disables the cap (0).
+ */
+export function resolveEntrySizeActiveBinDepthFraction(value: number | null | undefined): number {
+  if (value === undefined || value === null) return ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value;
+}
+
+/**
+ * USD ticket cap from measured active-band depth:
+ * `activeBandDepthUsd × fraction`. Null (no cap) unless BOTH the measured
+ * depth and the configured fraction are positive finite — unmeasured depth
+ * never fabricates a cap, and fraction 0 disables the knob. Lean twin:
+ * `active_depth_cap_cents` in Kernels.lean (cents + bps quantization).
+ */
+export function activeBandDepthCapUsd(
+  activeBandDepthUsd: number | null | undefined,
+  entrySizeActiveBinDepthFraction?: number | null,
+): number | null {
+  if (
+    activeBandDepthUsd === undefined ||
+    activeBandDepthUsd === null ||
+    !Number.isFinite(activeBandDepthUsd) ||
+    activeBandDepthUsd <= 0
+  ) {
+    return null;
+  }
+  const fraction = resolveEntrySizeActiveBinDepthFraction(entrySizeActiveBinDepthFraction);
+  if (!(fraction > 0)) return null;
+  const cap = activeBandDepthUsd * fraction;
+  return Number.isFinite(cap) && cap > 0 ? cap : null;
+}
+/**
  * Fallback dollar ceiling for a normal (conservative) entry when the caller
  * supplies no configured cap. Kept at the historic $500 so a caller without
  * config behaves exactly as before; the CONFIGURED ceiling is
@@ -239,6 +282,10 @@ interface EntrySizeInput {
   readonly walletFraction?: number | undefined;
   /** Override for ENTRY_SIZE_TVL_FRACTION (default 0.005). */
   readonly tvlFraction?: number | undefined;
+  /** Measured USD depth in the active/range band; absent/0 = uncapped. */
+  readonly activeBandDepthUsd?: number | null | undefined;
+  /** Override for ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION (default 0.15; 0 = off). */
+  readonly entrySizeActiveBinDepthFraction?: number | undefined;
 }
 
 /**
@@ -259,7 +306,16 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   const walletHalfUsd = input.walletBalanceUsd * walletFraction;
   const tvlShareUsd = input.tvlUsd * tvlFraction;
   const maxSizeUsd = input.maxSizeUsd ?? ENTRY_SIZE_CAP_USD;
-  const maxPositionSize = Math.min(walletHalfUsd, tvlShareUsd, maxSizeUsd);
+  const depthCapUsd = activeBandDepthCapUsd(
+    input.activeBandDepthUsd,
+    input.entrySizeActiveBinDepthFraction,
+  );
+  const maxPositionSize = Math.min(
+    walletHalfUsd,
+    tvlShareUsd,
+    maxSizeUsd,
+    depthCapUsd ?? Number.POSITIVE_INFINITY,
+  );
   // The floor must never fabricate size the caps cannot fund: the old
   // unconditional $10 floor sized a $10 entry on an $8 wallet (125% of
   // wallet), which then churned risk-gate dust rejections forever. The
@@ -308,6 +364,10 @@ interface SlotAwareEntrySizeInput {
   readonly poolTvlUsd?: number | null | undefined;
   /** Override for ENTRY_SIZE_TVL_FRACTION (default 0.005) applied to `poolTvlUsd`. */
   readonly tvlFraction?: number | undefined;
+  /** Measured USD depth in the active/range band; absent/0 = uncapped. */
+  readonly activeBandDepthUsd?: number | null | undefined;
+  /** Override for ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION (default 0.15; 0 = off). */
+  readonly entrySizeActiveBinDepthFraction?: number | undefined;
 }
 
 function finiteNonNegativeOrInfinity(value: number | null | undefined): number {
@@ -383,14 +443,28 @@ function resolveSlotAwareTvlCap(input: SlotAwareEntrySizeInput): number | undefi
   );
 }
 
+function resolveSlotAwareActiveDepthCap(input: SlotAwareEntrySizeInput): number | undefined {
+  const cap = activeBandDepthCapUsd(
+    input.activeBandDepthUsd,
+    input.entrySizeActiveBinDepthFraction,
+  );
+  return cap === null ? undefined : cap;
+}
+
+function resolveSlotAwareEntryCap(input: SlotAwareEntrySizeInput): number {
+  return Math.min(
+    finiteNonNegativeOrInfinity(resolveSlotAwareTvlCap(input)),
+    finiteNonNegativeOrInfinity(resolveSlotAwareActiveDepthCap(input)),
+  );
+}
+
 function slotAwareEntryCapUsd(input: SlotAwareEntrySizeInput): number {
   const entryCap =
     Number.isFinite(input.maxEntryUsd) && input.maxEntryUsd >= 0
       ? input.maxEntryUsd
       : Number.POSITIVE_INFINITY;
   const allocationCap = finiteNonNegativeOrInfinity(input.maxPoolAllocationUsd);
-  const tvlCap = finiteNonNegativeOrInfinity(resolveSlotAwareTvlCap(input));
-  return Math.min(entryCap, allocationCap, tvlCap);
+  return Math.min(entryCap, allocationCap, resolveSlotAwareEntryCap(input));
 }
 
 function resolveSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
@@ -407,7 +481,7 @@ function resolveSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
     minTicket,
     maxEntry,
     maxPoolAllocation: finiteNonNegativeOrInfinity(input.maxPoolAllocationUsd),
-    tvlCap: finiteNonNegativeOrInfinity(resolveSlotAwareTvlCap(input)),
+    tvlCap: resolveSlotAwareEntryCap(input),
   });
 }
 

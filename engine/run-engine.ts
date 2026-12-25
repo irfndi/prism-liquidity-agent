@@ -272,6 +272,7 @@ export function runEngine(): Promise<void> {
     launchPositionMaxSizeUsd: config.launchPositionMaxSizeUsd,
     mintAuthorityRunnerEnabled: config.marketScanAllowMintAuthorityRunner,
     mintAuthorityRunnerMaxSizeUsd: config.marketScanMintAuthorityRunnerMaxSizeUsd,
+    minRangeHalfWidthPct: config.minRangeHalfWidthPct,
   })) {
     logger.warn(`[entry-cap] ${formatEntryCapConflict(conflict)}`);
   }

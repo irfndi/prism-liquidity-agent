@@ -956,6 +956,11 @@ private def runKernel : String → List String → Option String
       let equity ← parseNat b
       let pctBps ← parseNat c
       return toString (cap_entry_size_pct_c size equity pctBps)
+  | "active_depth_cap_cents", [a, b, c] => do
+      let raw ← parseNat a
+      let depth ← parseNat b
+      let capBps ← parseNat c
+      return toString (active_depth_cap_cents raw depth capBps)
   -- Supervised proposal hold, entry range compatibility, halt override, metric gates.
   | "supervisedHold", [a, b, c] => do
       let mode ← parseProposalMode a

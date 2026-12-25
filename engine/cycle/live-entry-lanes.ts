@@ -5,7 +5,12 @@
 
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
-import { computeEntrySizeUsd, computeSlotAwareEntrySizeUsd } from "../entry-sizing.js";
+import {
+  activeBandDepthCapUsd,
+  computeEntrySizeUsd,
+  computeSlotAwareEntrySizeUsd,
+  resolveEntrySizeActiveBinDepthFraction,
+} from "../entry-sizing.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -23,6 +28,7 @@ import {
   resolveRotationRunnerSizeUsd,
   shouldRotate,
 } from "../market-runner.js";
+import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { resolveRunnerSlotClaim, runnerSlotClaimFor } from "./runner-slot-claim.js";
 import {
   applyNormalEntryRangeFields,
@@ -97,11 +103,40 @@ function capitalTicketCeilingUsd(rt: LiveProgramRuntime, equityUsd: number): num
   return rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY;
 }
 
+interface ActiveDepthCappedSize {
+  readonly sizeUsd: number;
+  readonly tag: string;
+}
+
+/** Apply the measured active-band depth share cap to a launch/runner ticket. */
+function capLaunchSizeToActiveDepth(args: {
+  readonly rawSizeUsd: number;
+  readonly activeBandDepthUsd: number | null;
+  readonly entrySizeActiveBinDepthFraction: number;
+}): ActiveDepthCappedSize {
+  const capUsd = activeBandDepthCapUsd(
+    args.activeBandDepthUsd,
+    args.entrySizeActiveBinDepthFraction,
+  );
+  if (capUsd === null || !(capUsd < args.rawSizeUsd)) {
+    return { sizeUsd: args.rawSizeUsd, tag: "" };
+  }
+  return { sizeUsd: capUsd, tag: " [active-depth]" };
+}
+
 export function runEnterSlotPhase(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
+    const entrySizeActiveBinDepthFraction = resolveEntrySizeActiveBinDepthFraction(
+      rt.config.entrySizeActiveBinDepthFraction,
+    );
+    // Measured once per pool-cycle (null when bins/prices/decimals unknown).
+    const activeBandDepthUsd =
+      entrySizeActiveBinDepthFraction > 0
+        ? yield* resolveActiveBandDepthUsd(rt, frame, frame.rangeHalfWidth)
+        : null;
     // oxlint-disable-next-line complexity -- extracted live ENTER dispatch keeps the ordered lane chain.
     if (frame.enterCandidate.qualified) {
       // ── Launch ENTER (Launch Mode v2) ─────────────────────────────
@@ -126,7 +161,7 @@ export function runEnterSlotPhase(
             const runnerPoolExposureUsd = Array.from(rt.trackedPositions.values())
               .filter((p) => p.poolAddress === frame.poolAddress)
               .reduce((sum, p) => sum + p.currentValueUsd, 0);
-            const runnerSizeUsd = resolveRotationRunnerSizeUsd({
+            const rawRunnerSizeUsd = resolveRotationRunnerSizeUsd({
               walletBalanceUsd: frame.walletBalanceUsd,
               poolTvlUsd: frame.pool.tvlUsd,
               maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
@@ -136,6 +171,14 @@ export function runEnterSlotPhase(
               walletFraction: rt.config.entrySizeWalletFraction,
               tvlFraction: rt.config.entrySizeTvlFraction,
             });
+            const runnerDepthCapUsd = activeBandDepthCapUsd(
+              activeBandDepthUsd,
+              entrySizeActiveBinDepthFraction,
+            );
+            const runnerSizeUsd =
+              runnerDepthCapUsd === null
+                ? rawRunnerSizeUsd
+                : Math.min(rawRunnerSizeUsd, runnerDepthCapUsd);
             if (!(runnerSizeUsd > 0)) return;
             const harvestCostUsd = rotationCosts.harvestCostUsd;
             const conversionCostPct = rotationCosts.conversionCostPct;
@@ -427,6 +470,13 @@ export function runEnterSlotPhase(
             walletFraction: rt.config.entrySizeWalletFraction,
             tvlFraction: rt.config.entrySizeTvlFraction,
           });
+          const launchDepth = capLaunchSizeToActiveDepth({
+            rawSizeUsd: rawLaunchSizeUsd,
+            activeBandDepthUsd,
+            entrySizeActiveBinDepthFraction,
+          });
+          const depthCappedLaunchSizeUsd = launchDepth.sizeUsd;
+          const activeDepthTag = launchDepth.tag;
           // [mint-authority-cap] AX-R: a runner entry exempted past the
           // renounce gate (live mint authority on a non-trusted leg) is
           // size-capped; a zero cap rejects rather than clamping to a
@@ -479,7 +529,7 @@ export function runEnterSlotPhase(
             });
           }
 
-          const mintCapResult = yield* checkMintAuthorityCap(rawLaunchSizeUsd);
+          const mintCapResult = yield* checkMintAuthorityCap(depthCappedLaunchSizeUsd);
           if (mintCapResult === null) return true;
           const launchSizeUsd = mintCapResult.sizeUsd;
           if (launchSizeUsd <= 0) {
@@ -668,7 +718,7 @@ export function runEnterSlotPhase(
                 // vote), but provenance-aware: launch pools are datapi in
                 // practice, yet a modeled ratio must never vote here.
                 confidence: entryConfidenceForMetrics(frame.metrics, { confBoost: 0 }),
-                reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${finalLaunchSizeUsd.toFixed(0)}${mintCapResult.tag}${solBidReasonTag}`,
+                reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${finalLaunchSizeUsd.toFixed(0)}${mintCapResult.tag}${activeDepthTag}${solBidReasonTag}`,
                 positionSizeUsd: finalLaunchSizeUsd,
                 positionMode: "launch",
                 // Lane-local deposit shape (LAUNCH_ENTRY_STRATEGY_TYPE,
@@ -786,6 +836,8 @@ export function runEnterSlotPhase(
               floorUsd: rt.entryFloorUsd(),
               walletFraction: rt.config.entrySizeWalletFraction,
               tvlFraction: rt.config.entrySizeTvlFraction,
+              activeBandDepthUsd,
+              entrySizeActiveBinDepthFraction,
             });
           }
           const currentPoolExposureUsd = frame.openPositions
@@ -817,6 +869,8 @@ export function runEnterSlotPhase(
             ),
             poolTvlUsd: frame.pool.tvlUsd,
             tvlFraction: rt.config.entrySizeTvlFraction,
+            activeBandDepthUsd,
+            entrySizeActiveBinDepthFraction,
           });
         }
 

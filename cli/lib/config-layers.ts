@@ -418,6 +418,7 @@ export function entryCapShowWarning(layers: ConfigLayerMaps): string | null {
       layers,
       25,
     ),
+    minRangeHalfWidthPct: layerNumber("MIN_RANGE_HALF_WIDTH_PCT", layers, 5),
   });
   if (conflicts.length === 0) return null;
   return conflicts.map(formatEntryCapConflict).join(" | ");

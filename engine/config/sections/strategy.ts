@@ -254,6 +254,16 @@ export function loadStrategySection(
       0.005,
       0.1,
     );
+    // Active/range-band USD depth share cap (0 = off): caps the ticket at
+    // measured active-band reserves × fraction so a deep pool with thin active
+    // bins cannot self-dilute or exit into slippage. Applied only when bin
+    // reserves are measured (reservesKnown), never fabricates depth.
+    const entrySizeActiveBinDepthFraction = yield* validatedNumber(
+      "ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION",
+      0,
+      0.15,
+      1,
+    );
     // AX-X min ticket: 0 = disabled (preserves legacy behavior exactly).
     const minEntrySizeUsd = yield* validatedNumber("MIN_ENTRY_SIZE_USD", 0, 0, 100_000);
     // Dynamic ticket bounds: fractions of current equity; 0 = off (static
@@ -759,6 +769,7 @@ export function loadStrategySection(
         entrySizeFloorUsd,
         entrySizeWalletFraction,
         entrySizeTvlFraction,
+        entrySizeActiveBinDepthFraction,
         minEntrySizeUsd,
         minEntrySizePct,
         exitImpactEnabled,

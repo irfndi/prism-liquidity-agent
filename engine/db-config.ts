@@ -161,6 +161,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 0.005,
   },
   {
+    envKey: "ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION",
+    kind: "number",
+    field: "entrySizeActiveBinDepthFraction",
+    min: 0,
+    max: 1,
+    default: 0.15,
+  },
+  {
     envKey: "ENTRY_SIZE_FLOOR_USD",
     kind: "number",
     field: "entrySizeFloorUsd",
