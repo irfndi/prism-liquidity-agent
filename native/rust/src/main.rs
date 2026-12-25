@@ -3,6 +3,11 @@
 //! Owns process lifecycle, config, scan-loop ticks, SQLite reads, and the
 //! call points where Lean kernels + System One soft consult plug in. TS engine
 //! remains source of truth until parity is green; this binary only SHADOWS.
+//!
+//! FROZEN (#890): bugfix/parity-only maintenance. Do not mirror new TypeScript
+//! features into this Rust host. Blood (`native/blood/`) is the long-term
+//! native lane and the Stage 5 retirement target for `native/rust/`; new
+//! integer kernels go TS -> Lean -> Blood only. See `docs/blood-migration.md`.
 
 use std::env;
 use std::path::Path;
