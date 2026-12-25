@@ -21,6 +21,7 @@ on:
       - "engine/autonomous/settlement-execution.ts"
       - "engine/autonomous/settlement-retry.ts"
       - "engine/bin-utilization.ts"
+      - "engine/bounded-collections.ts"
       - "engine/capital-exit-guards.ts"
       - "engine/config-history.ts"
       - "engine/config/cycle-units.ts"
@@ -30,6 +31,7 @@ on:
       - "engine/cycle/program-policy.ts"
       - "engine/cycle/proposal-dispatch.ts"
       - "engine/deploy-epochs.ts"
+      - "engine/downtrend-entry-guard.ts"
       - "engine/entry-range-guard.ts"
       - "engine/entry-sizing.ts"
       - "engine/entry-sol-budget.ts"
@@ -56,6 +58,7 @@ on:
       - "engine/strategy-service.ts"
       - "engine/ta-exhaustion.ts"
       - "engine/ta-signals.ts"
+      - "engine/tremor-exit.ts"
       - "engine/types.ts"
       - "engine/volatility-units.ts"
       - "engine/volume-auth-floor.ts"
@@ -161,6 +164,8 @@ jobs:
           bun run scripts/blood/gen-falling-knife-fixtures.ts
           bun run scripts/blood/gen-normal-bidask-fixtures.ts
           bun run scripts/blood/gen-ta-profit-floor-fixtures.ts
+          bun run scripts/blood/gen-downtrend-guard-fixtures.ts
+          bun run scripts/blood/gen-tremor-exit-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

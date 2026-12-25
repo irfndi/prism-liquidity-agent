@@ -1,0 +1,260 @@
+// Downtrend + micro-cap entry guard integer kernels (W14 downtrend-guard family).
+//
+// Three oracles must agree:
+// - TS oracle: `downtrendGuardVerdictBps`, `mcapFloorVerdictMicro` and
+//   `evaluateDowntrendAndMcapGuard` in `engine/downtrend-entry-guard.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `downtrend_guard_verdict_bps`, `mcap_floor_verdict_micro`,
+//   `downtrend_and_mcap_guard_verdict` (laws in `Laws.lean`)
+// - this file
+//
+// Host projection: fractional percentages are quantized with
+// `fractionToBps` (`Math.round(value * 10_000)`) to signed integer basis
+// points; unknown/non-finite values set the matching `*_known = false` flag
+// and fail open. The micro-cap floor compares quantized micro-USD `i64`
+// values (fixtures stay well inside the i64 range). Verdict codes: 0 = allow,
+// 1 = mcap floor, 2 = macro downtrend, 3 = dead-cat bounce. Major legs/pairs
+// are always exempt (0).
+namespace downtrend_guard_kernels
+
+pub const VERDICT_ALLOW: u64 = 0
+pub const VERDICT_MCAP_FLOOR: u64 = 1
+pub const VERDICT_MACRO_DOWNTREND: u64 = 2
+pub const VERDICT_DEAD_CAT_BOUNCE: u64 = 3
+
+pub const MACRO_DOWNTREND_DRAWDOWN_MIN_BPS: i64 = 3_500
+pub const MACRO_DOWNTREND_CHANGE24H_MAX_BPS: i64 = 0 - 1_500
+pub const DEAD_CAT_CHANGE24H_MAX_BPS: i64 = 0 - 1_000
+pub const DEAD_CAT_BOUNCE_1H_MIN_BPS: i64 = 1_200
+
+@derive(Copy)
+pub struct DowntrendFlags {
+    pub guard_enabled: bool,
+    pub drawdown_known: bool,
+    pub change24h_known: bool,
+    pub change1h_known: bool,
+}
+
+/// Integer-exact dead-cat / macro-downtrend kernel (Lean
+/// `downtrend_guard_verdict_bps`): macro downtrend is checked first, then
+/// dead-cat bounce; unknown inputs and a disabled guard fail open to allow.
+pub fn downtrend_guard_verdict_bps(
+    flags: DowntrendFlags,
+    drawdown_bps: i64,
+    change24h_bps: i64,
+    change1h_bps: i64,
+) -> u64 {
+    if !flags.guard_enabled {
+        VERDICT_ALLOW
+    } else if flags.drawdown_known &&
+        flags.change24h_known &&
+        drawdown_bps >= MACRO_DOWNTREND_DRAWDOWN_MIN_BPS &&
+        change24h_bps <= MACRO_DOWNTREND_CHANGE24H_MAX_BPS {
+        VERDICT_MACRO_DOWNTREND
+    } else if flags.change24h_known &&
+        flags.change1h_known &&
+        change24h_bps <= DEAD_CAT_CHANGE24H_MAX_BPS &&
+        change1h_bps >= DEAD_CAT_BOUNCE_1H_MIN_BPS {
+        VERDICT_DEAD_CAT_BOUNCE
+    } else {
+        VERDICT_ALLOW
+    }
+}
+
+@derive(Copy)
+pub struct McapFloorFlags {
+    pub token_known: bool,
+    pub floor_known: bool,
+}
+
+/// Integer-exact micro-USD mcap floor kernel (Lean
+/// `mcap_floor_verdict_micro`): unknown or non-positive mcap/floor fails open.
+pub fn mcap_floor_verdict_micro(
+    flags: McapFloorFlags,
+    token_mcap_micro: i64,
+    min_mcap_micro: i64,
+) -> u64 {
+    if !flags.token_known || !flags.floor_known {
+        0
+    } else if min_mcap_micro <= 0 {
+        0
+    } else if token_mcap_micro <= 0 {
+        0
+    } else if token_mcap_micro < min_mcap_micro {
+        1
+    } else {
+        0
+    }
+}
+
+@derive(Copy)
+pub struct GuardFlags {
+    pub is_major: bool,
+    pub guard_enabled: bool,
+    pub token_known: bool,
+    pub floor_known: bool,
+    pub drawdown_known: bool,
+    pub change24h_known: bool,
+    pub change1h_known: bool,
+}
+
+/// Combined entry guard (Lean `downtrend_and_mcap_guard_verdict`): major
+/// legs/pairs are always allowed; otherwise the mcap floor runs before the
+/// chart rules (mcap rejection takes precedence over macro/dead-cat).
+pub fn downtrend_and_mcap_guard_verdict(
+    flags: GuardFlags,
+    token_mcap_micro: i64,
+    min_mcap_micro: i64,
+    drawdown_bps: i64,
+    change24h_bps: i64,
+    change1h_bps: i64,
+) -> u64 {
+    if flags.is_major {
+        VERDICT_ALLOW
+    } else if mcap_floor_verdict_micro(
+        McapFloorFlags {
+            token_known: flags.token_known,
+            floor_known: flags.floor_known,
+        },
+        token_mcap_micro,
+        min_mcap_micro,
+    ) == 1 {
+        VERDICT_MCAP_FLOOR
+    } else {
+        downtrend_guard_verdict_bps(
+            DowntrendFlags {
+                guard_enabled: flags.guard_enabled,
+                drawdown_known: flags.drawdown_known,
+                change24h_known: flags.change24h_known,
+                change1h_known: flags.change1h_known,
+            },
+            drawdown_bps,
+            change24h_bps,
+            change1h_bps,
+        )
+    }
+}
+
+@derive(std.Json)
+pub struct ChartCase {
+    pub name: str,
+    pub guard_enabled: bool,
+    pub drawdown_known: bool,
+    pub drawdown_bps: i64,
+    pub change24h_known: bool,
+    pub change24h_bps: i64,
+    pub change1h_known: bool,
+    pub change1h_bps: i64,
+    pub expected_verdict: u64,
+}
+
+@derive(std.Json)
+pub struct McapCase {
+    pub name: str,
+    pub token_known: bool,
+    pub token_mcap_micro: i64,
+    pub floor_known: bool,
+    pub min_mcap_micro: i64,
+    pub expected_verdict: u64,
+}
+
+@derive(std.Json)
+pub struct CombinedCase {
+    pub name: str,
+    pub is_major: bool,
+    pub guard_enabled: bool,
+    pub token_known: bool,
+    pub token_mcap_micro: i64,
+    pub floor_known: bool,
+    pub min_mcap_micro: i64,
+    pub drawdown_known: bool,
+    pub drawdown_bps: i64,
+    pub change24h_known: bool,
+    pub change24h_bps: i64,
+    pub change1h_known: bool,
+    pub change1h_bps: i64,
+    pub expected_verdict: u64,
+}
+
+@derive(std.Json)
+pub struct DowntrendGuardFile {
+    pub chart: Vec<ChartCase>,
+    pub mcap: Vec<McapCase>,
+    pub combined: Vec<CombinedCase>,
+}
+
+fn emit_row(family: str, name: str, verdict: u64, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    out.push_u64(verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<DowntrendGuardFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.chart.len() {
+        let c = file.chart[i]
+        let verdict = downtrend_guard_verdict_bps(
+            DowntrendFlags {
+                guard_enabled: c.guard_enabled,
+                drawdown_known: c.drawdown_known,
+                change24h_known: c.change24h_known,
+                change1h_known: c.change1h_known,
+            },
+            c.drawdown_bps,
+            c.change24h_bps,
+            c.change1h_bps,
+        )
+        emit_row("chart", c.name, verdict, first, mut out)
+        first = false
+    }
+    for i in 0..file.mcap.len() {
+        let c = file.mcap[i]
+        let verdict = mcap_floor_verdict_micro(
+            McapFloorFlags {
+                token_known: c.token_known,
+                floor_known: c.floor_known,
+            },
+            c.token_mcap_micro,
+            c.min_mcap_micro,
+        )
+        emit_row("mcap", c.name, verdict, first, mut out)
+        first = false
+    }
+    for i in 0..file.combined.len() {
+        let c = file.combined[i]
+        let verdict = downtrend_and_mcap_guard_verdict(
+            GuardFlags {
+                is_major: c.is_major,
+                guard_enabled: c.guard_enabled,
+                token_known: c.token_known,
+                floor_known: c.floor_known,
+                drawdown_known: c.drawdown_known,
+                change24h_known: c.change24h_known,
+                change1h_known: c.change1h_known,
+            },
+            c.token_mcap_micro,
+            c.min_mcap_micro,
+            c.drawdown_bps,
+            c.change24h_bps,
+            c.change1h_bps,
+        )
+        emit_row("combined", c.name, verdict, first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

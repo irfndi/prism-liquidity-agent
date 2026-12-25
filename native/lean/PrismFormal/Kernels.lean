@@ -2578,3 +2578,149 @@ def ta_pnl_gate_relative
   known && !(net_neg && decide (0 < net_mag_cents)) &&
     decide (min_net_usd_cents ≤ net_mag_cents) &&
     decide (deployed_cents * min_net_bps ≤ net_mag_cents * 10_000)
+
+/-! ## Downtrend + micro-cap entry guard (W14 downtrend-guard family)
+
+Ported from `engine/downtrend-entry-guard.ts` (`downtrendGuardVerdictBps`,
+`mcapFloorVerdictMicro`, `evaluateDowntrendAndMcapGuard`). Thresholds are
+integer basis points (100% = 10_000 bps); the micro-cap floor compares
+quantized micro-USD Ints. Verdict codes: 0 = allow, 1 = mcap floor,
+2 = macro downtrend, 3 = dead-cat bounce. Unknown inputs fail open; major
+legs/pairs are always exempt. -/
+
+def downtrend_guard_allow : Nat := 0
+def downtrend_guard_mcap_floor : Nat := 1
+def downtrend_guard_macro_downtrend : Nat := 2
+def downtrend_guard_dead_cat_bounce : Nat := 3
+
+def macro_downtrend_drawdown_min_bps : Nat := 3500
+def macro_downtrend_change24h_max_bps : Int := -1500
+def dead_cat_change24h_max_bps : Int := -1000
+def dead_cat_bounce_1h_min_bps : Nat := 1200
+
+def downtrend_guard_verdict_bps
+    (guard_enabled drawdown_known change24h_known change1h_known : Bool)
+    (drawdown_bps change24h_bps change1h_bps : Int) : Nat :=
+  if !guard_enabled then downtrend_guard_allow
+  else if drawdown_known && change24h_known &&
+      decide ((macro_downtrend_drawdown_min_bps : Int) ≤ drawdown_bps) &&
+      decide (change24h_bps ≤ macro_downtrend_change24h_max_bps) then
+    downtrend_guard_macro_downtrend
+  else if change24h_known && change1h_known &&
+      decide (change24h_bps ≤ dead_cat_change24h_max_bps) &&
+      decide ((dead_cat_bounce_1h_min_bps : Int) ≤ change1h_bps) then
+    downtrend_guard_dead_cat_bounce
+  else downtrend_guard_allow
+
+def mcap_floor_verdict_micro
+    (token_known : Bool) (token_mcap_micro : Int)
+    (floor_known : Bool) (min_mcap_micro : Int) : Nat :=
+  if !token_known || !floor_known then 0
+  else if min_mcap_micro ≤ 0 then 0
+  else if token_mcap_micro ≤ 0 then 0
+  else if token_mcap_micro < min_mcap_micro then 1
+  else 0
+
+def downtrend_and_mcap_guard_verdict
+    (is_major guard_enabled : Bool)
+    (token_known : Bool) (token_mcap_micro : Int)
+    (floor_known : Bool) (min_mcap_micro : Int)
+    (drawdown_known : Bool) (drawdown_bps : Int)
+    (change24h_known : Bool) (change24h_bps : Int)
+    (change1h_known : Bool) (change1h_bps : Int) : Nat :=
+  if is_major then downtrend_guard_allow
+  else if mcap_floor_verdict_micro token_known token_mcap_micro floor_known min_mcap_micro = 1 then
+    downtrend_guard_mcap_floor
+  else
+    downtrend_guard_verdict_bps guard_enabled drawdown_known change24h_known change1h_known
+      drawdown_bps change24h_bps change1h_bps
+
+/-! ## Repeated-tremor bounce exit (W14 tremor-exit family)
+
+Ported from `engine/tremor-exit.ts` (`evaluateTremorStep`). All price levels
+are integer basis points (`pnlBps = round(pnlPct × 10_000)`) and timestamps
+are integer milliseconds. `reason` codes: 0 = none, 1 = bounce, 2 = rebreak.
+Invalid input or a disabled config (`minDrops = 0`) fails closed and returns
+the prior state unchanged. The host normalizes the float config into
+`drop_bps`, `severe_drop_bps`, `rearm_bps`, `bounce_exit_bps`, `rebreak_bps`
+and `min_drops` before calling the kernel. -/
+
+structure TremorState where
+  timestamps : List Int
+  inDip : Bool
+  severeHitAt : Option Int
+  hasRecoveredSinceArm : Bool
+  deriving DecidableEq, Repr
+
+structure TremorStepResult where
+  exit : Bool
+  reason : Nat
+  tremorCount : Nat
+  armed : Bool
+  state : TremorState
+  deriving DecidableEq, Repr
+
+def tremor_prune
+    (timestamps : List Int) (severe_hit : Option Int)
+    (now_ms : Int) (window_ms : Nat) : List Int × Option Int :=
+  (timestamps.filter (fun ts => decide (now_ms - ts ≤ (window_ms : Int))),
+    match severe_hit with
+    | none => none
+    | some t => if decide (now_ms - t ≤ (window_ms : Int)) then some t else none)
+
+def tremor_advance
+    (pnl_bps now_ms : Int) (window_ms : Nat)
+    (drop_bps severe_drop_bps rearm_bps : Int)
+    (min_drops : Nat) (prior : TremorState) :
+    TremorState × Nat × Bool × Bool :=
+  let pruned := tremor_prune prior.timestamps prior.severeHitAt now_ms window_ms
+  let timestamps0 := pruned.1
+  let severe0 := pruned.2
+  let severe := if decide (pnl_bps ≤ severe_drop_bps) then some now_ms else severe0
+  let advanced :=
+    if decide (rearm_bps ≤ pnl_bps) then (timestamps0, false)
+    else if decide (pnl_bps ≤ drop_bps) && !prior.inDip then (timestamps0 ++ [now_ms], true)
+    else (timestamps0, prior.inDip)
+  let timestamps := advanced.1
+  let in_dip := advanced.2
+  let tremor_count := timestamps.length
+  let severe_fresh :=
+    match severe with
+    | none => false
+    | some t => decide (now_ms - t ≤ (window_ms : Int))
+  let armed := decide (min_drops ≤ tremor_count) || severe_fresh
+  let has_recovered :=
+    if !armed then false
+    else if decide (rearm_bps ≤ pnl_bps) then true
+    else prior.hasRecoveredSinceArm
+  ({ timestamps := timestamps, inDip := in_dip, severeHitAt := severe,
+     hasRecoveredSinceArm := has_recovered }, tremor_count, severe_fresh, armed)
+
+def tremor_exit_reason
+    (armed : Bool) (pnl_bps : Int) (tremor_count min_drops : Nat)
+    (has_recovered_since_arm : Bool)
+    (drop_bps bounce_exit_bps rebreak_bps : Int) : Nat :=
+  if !armed then 0
+  else if decide (bounce_exit_bps ≤ pnl_bps) then 1
+  else if (has_recovered_since_arm && decide (pnl_bps ≤ rebreak_bps)) ||
+      (decide (min_drops + 1 ≤ tremor_count) && decide (pnl_bps ≤ drop_bps)) then 2
+  else 0
+
+def tremor_step
+    (valid : Bool) (min_drops : Nat)
+    (pnl_bps now_ms : Int) (window_ms : Nat)
+    (drop_bps severe_drop_bps rearm_bps bounce_exit_bps rebreak_bps : Int)
+    (prior : TremorState) : TremorStepResult :=
+  if !valid || min_drops = 0 then
+    { exit := false, reason := 0, tremorCount := prior.timestamps.length,
+      armed := false, state := prior }
+  else
+    let advanced := tremor_advance pnl_bps now_ms window_ms drop_bps severe_drop_bps rearm_bps
+      min_drops prior
+    let state := advanced.1
+    let tremor_count := advanced.2.1
+    let armed := advanced.2.2.2
+    let reason := tremor_exit_reason armed pnl_bps tremor_count min_drops
+      state.hasRecoveredSinceArm drop_bps bounce_exit_bps rebreak_bps
+    { exit := reason != 0, reason := reason, tremorCount := tremor_count,
+      armed := armed, state := state }

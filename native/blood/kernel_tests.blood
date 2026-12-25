@@ -3754,3 +3754,475 @@ test "W13 profitability kernels malformed payloads decode to none" {
         .Some(_) => assert false,
     }
 }
+
+// W14 downtrend + micro-cap entry guard kernels (downtrend-guard family):
+// replay the Lean laws `downtrend_guard_major_always_allowed`,
+// `downtrend_guard_disabled_allows`, `downtrend_guard_unknown_fails_open`,
+// `downtrend_guard_unknown_24h_never_macro`, `downtrend_guard_threshold_pins`,
+// `mcap_floor_verdict_micro_unknown_fails_open`,
+// `mcap_floor_verdict_micro_token_nonpositive_fails_open`,
+// `mcap_floor_verdict_micro_floor_nonpositive_fails_open`,
+// `mcap_floor_verdict_micro_antitone_token`,
+// `mcap_floor_verdict_micro_monotone_floor`, `mcap_floor_verdict_pins` and
+// `downtrend_and_mcap_guard_pins`.
+
+priv fn dg_flags(
+    guard_enabled: bool,
+    drawdown_known: bool,
+    change24h_known: bool,
+    change1h_known: bool,
+) -> downtrend_guard_kernels.DowntrendFlags {
+    downtrend_guard_kernels.DowntrendFlags {
+        guard_enabled: guard_enabled,
+        drawdown_known: drawdown_known,
+        change24h_known: change24h_known,
+        change1h_known: change1h_known,
+    }
+}
+
+priv fn mcap_flags(token_known: bool, floor_known: bool) -> downtrend_guard_kernels.McapFloorFlags {
+    downtrend_guard_kernels.McapFloorFlags {
+        token_known: token_known,
+        floor_known: floor_known,
+    }
+}
+
+priv fn guard_flags(
+    is_major: bool,
+    guard_enabled: bool,
+    token_known: bool,
+    floor_known: bool,
+    drawdown_known: bool,
+    change24h_known: bool,
+    change1h_known: bool,
+) -> downtrend_guard_kernels.GuardFlags {
+    downtrend_guard_kernels.GuardFlags {
+        is_major: is_major,
+        guard_enabled: guard_enabled,
+        token_known: token_known,
+        floor_known: floor_known,
+        drawdown_known: drawdown_known,
+        change24h_known: change24h_known,
+        change1h_known: change1h_known,
+    }
+}
+
+test "downtrend guard threshold boundaries replay Lean" {
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, true, true, false), 3_500, 0 - 1_500, 0) == 2
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, true, true, false), 3_499, 0 - 1_500, 0) == 0
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, true, true, false), 3_500, 0 - 1_499, 0) == 0
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, true, true, false), 4_500, 0 - 1_800, 0) == 2
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, false, true, true), 0, 0 - 1_000, 1_200) == 3
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, false, true, true), 0, 0 - 999, 1_200) == 0
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, false, true, true), 0, 0 - 1_000, 1_199) == 0
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, false, true, true), 0, 0 - 1_500, 1_200) == 3
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, true, true, true), 4_500, 0 - 1_800, 1_600) == 2
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(false, true, true, true), 4_500, 0 - 1_800, 1_600) == 0
+}
+
+test "downtrend guard unknown inputs fail open and major leg is exempt" {
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, false, false, false), 0, 0, 0) == 0
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(false, false, false, false), 0, 0, 0) == 0
+    assert downtrend_guard_kernels.downtrend_guard_verdict_bps(dg_flags(true, true, false, true), 4_500, 0, 1_600) != 2
+    assert downtrend_guard_kernels.downtrend_and_mcap_guard_verdict(
+        guard_flags(true, true, true, true, true, true, true), 1, 10_000_000, 9_000, 0 - 9_000, 9_000,
+    ) == 0
+}
+
+test "mcap floor pins and monotonicity replay Lean" {
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, true), 400_000_000_000, 1_000_000_000_000) == 1
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, true), 1_000_000_000_000, 1_000_000_000_000) == 0
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, true), 1_000_000_000_001, 1_000_000_000_000) == 0
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, true), 0, 1_000_000_000_000) == 0
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, true), 0 - 5, 1_000_000_000_000) == 0
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, true), 400_000_000_000, 0) == 0
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, true), 400_000_000_000, 0 - 1) == 0
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(false, true), 400_000_000_000, 1_000_000_000_000) == 0
+    assert downtrend_guard_kernels.mcap_floor_verdict_micro(mcap_flags(true, false), 400_000_000_000, 1_000_000_000_000) == 0
+}
+
+test "combined downtrend and mcap guard pins replay Lean" {
+    assert downtrend_guard_kernels.downtrend_and_mcap_guard_verdict(
+        guard_flags(true, true, true, true, true, true, true), 1, 10_000_000, 9_000, 0 - 9_000, 9_000,
+    ) == 0
+    assert downtrend_guard_kernels.downtrend_and_mcap_guard_verdict(
+        guard_flags(false, true, true, true, true, true, true), 400_000_000_000, 1_000_000_000_000, 4_500, 0 - 1_800, 1_600,
+    ) == 1
+    assert downtrend_guard_kernels.downtrend_and_mcap_guard_verdict(
+        guard_flags(false, true, false, false, true, true, true), 0, 0, 4_500, 0 - 1_800, 1_600,
+    ) == 2
+    assert downtrend_guard_kernels.downtrend_and_mcap_guard_verdict(
+        guard_flags(false, true, false, false, false, true, true), 0, 0, 0, 0 - 1_000, 1_200,
+    ) == 3
+    assert downtrend_guard_kernels.downtrend_and_mcap_guard_verdict(
+        guard_flags(false, false, false, false, true, true, true), 0, 0, 4_500, 0 - 1_800, 1_600,
+    ) == 0
+    assert downtrend_guard_kernels.downtrend_and_mcap_guard_verdict(
+        guard_flags(false, false, true, true, false, false, false), 400_000_000_000, 1_000_000_000_000, 0, 0, 0,
+    ) == 1
+}
+
+test "downtrend guard invariants hold across random inputs" (seed: u64, mut random: std.Tape) {
+    let guard_enabled = random.pick(2) == 1
+    let drawdown_known = random.pick(2) == 1
+    let change24h_known = random.pick(2) == 1
+    let change1h_known = random.pick(2) == 1
+    let drawdown_bps = random.pick(10_001).to_i64()
+    let change24h_bps = random.pick(10_001).to_i64() - 5_000
+    let change1h_bps = random.pick(10_001).to_i64() - 5_000
+    let flags = dg_flags(guard_enabled, drawdown_known, change24h_known, change1h_known)
+    let verdict = downtrend_guard_kernels.downtrend_guard_verdict_bps(
+        flags, drawdown_bps, change24h_bps, change1h_bps,
+    )
+    assert verdict == 0 || verdict == 2 || verdict == 3
+    if !guard_enabled {
+        assert verdict == 0
+    }
+    if !drawdown_known || !change24h_known {
+        assert verdict != 2
+    }
+    if !change24h_known || !change1h_known {
+        assert verdict != 3
+    }
+    if verdict == 2 {
+        assert drawdown_bps >= 3_500
+        assert change24h_bps <= 0 - 1_500
+    }
+    if verdict == 3 {
+        assert change24h_bps <= 0 - 1_000
+        assert change1h_bps >= 1_200
+        assert !(drawdown_known && change24h_known && drawdown_bps >= 3_500)
+    }
+    let token_known = random.pick(2) == 1
+    let floor_known = random.pick(2) == 1
+    let token_micro = random.pick(2_000_001).to_i64() - 1_000
+    let floor_micro = random.pick(2_000_001).to_i64() - 1_000
+    let mcap_verdict = downtrend_guard_kernels.mcap_floor_verdict_micro(
+        mcap_flags(token_known, floor_known), token_micro, floor_micro,
+    )
+    assert mcap_verdict == 0 || mcap_verdict == 1
+    if !token_known || !floor_known || token_micro <= 0 || floor_micro <= 0 {
+        assert mcap_verdict == 0
+    } else {
+        assert mcap_verdict == (if token_micro < floor_micro { 1 } else { 0 })
+    }
+    if token_known && floor_known && token_micro > 0 && floor_micro > 0 && token_micro < floor_micro {
+        let higher = downtrend_guard_kernels.mcap_floor_verdict_micro(
+            mcap_flags(token_known, floor_known), token_micro + 1, floor_micro,
+        )
+        assert higher <= mcap_verdict
+    }
+}
+
+// W14 repeated-tremor bounce-exit kernels (tremor-exit family): replay the
+// Lean laws `tremor_step_invalid_fails_closed`,
+// `tremor_step_min_drops_zero_never_exits`,
+// `tremor_step_in_dip_no_double_count`, `tremor_step_severe_arms`,
+// `tremor_exit_reason_bounce`, `tremor_step_bounce_exit`,
+// `tremor_step_pins` and `tremor_step_window_prune_pins`.
+
+priv fn tremor_default_config() -> tremor_exit_kernels.TremorConfig {
+    tremor_exit_kernels.TremorConfig {
+        valid: true,
+        min_drops: 2,
+        drop_bps: 0 - 500,
+        severe_drop_bps: 0 - 750,
+        rearm_bps: 0 - 350,
+        bounce_exit_bps: 0 - 250,
+        rebreak_bps: 0 - 600,
+    }
+}
+
+priv fn tremor_empty_prior() -> tremor_exit_kernels.TremorState {
+    tremor_exit_kernels.TremorState {
+        timestamps_ms: Vec.new<i64>(),
+        in_dip: false,
+        severe_hit_known: false,
+        severe_hit_at_ms: 0,
+        has_recovered_since_arm: false,
+    }
+}
+
+priv fn tremor_prior(
+    timestamps: Vec<i64>,
+    in_dip: bool,
+    severe_known: bool,
+    severe_hit_at_ms: i64,
+    has_recovered: bool,
+) -> tremor_exit_kernels.TremorState {
+    tremor_exit_kernels.TremorState {
+        timestamps_ms: timestamps.clone(),
+        in_dip: in_dip,
+        severe_hit_known: severe_known,
+        severe_hit_at_ms: severe_hit_at_ms,
+        has_recovered_since_arm: has_recovered,
+    }
+}
+
+test "tremor step pins replay Lean" {
+    let config = tremor_default_config()
+    let severe = tremor_exit_kernels.tremor_step(
+        config, 0 - 750, 1_000_000_000, 2_700_000, tremor_empty_prior(),
+    )
+    assert severe.exit == false
+    assert severe.reason == 0
+    assert severe.tremor_count == 1
+    assert severe.armed == true
+    assert severe.timestamps_ms.len() == 1
+    assert severe.timestamps_ms[0] == 1_000_000_000
+    assert severe.in_dip == true
+    assert severe.severe_hit_known == true
+    assert severe.severe_hit_at_ms == 1_000_000_000
+
+    let ts = Vec.new<i64>()
+    ts.push(1_000_000_000)
+    let prolonged = tremor_exit_kernels.tremor_step(
+        config, 0 - 780, 1_000_180_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert prolonged.tremor_count == 1
+    assert prolonged.exit == false
+
+    let bounce = tremor_exit_kernels.tremor_step(
+        config, 0 - 200, 1_001_260_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert bounce.exit == true
+    assert bounce.reason == 1
+    assert bounce.armed == true
+
+    let almost = tremor_exit_kernels.tremor_step(
+        config, 0 - 251, 1_000_060_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert almost.exit == false
+    let at_ceiling = tremor_exit_kernels.tremor_step(
+        config, 0 - 250, 1_000_060_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert at_ceiling.exit == true
+    assert at_ceiling.reason == 1
+
+    let non_severe = tremor_exit_kernels.tremor_step(
+        config, 0 - 600, 1_000_060_000, 2_700_000, tremor_empty_prior(),
+    )
+    assert non_severe.tremor_count == 1
+    assert non_severe.armed == false
+
+    let ts2 = Vec.new<i64>()
+    ts2.push(1_000_000_000)
+    ts2.push(1_000_120_000)
+    let rebreak = tremor_exit_kernels.tremor_step(
+        config, 0 - 600, 1_000_240_000, 2_700_000,
+        tremor_prior(ts2, false, false, 0, true),
+    )
+    assert rebreak.exit == true
+    assert rebreak.reason == 2
+    let third_dip = tremor_exit_kernels.tremor_step(
+        config, 0 - 500, 1_000_240_000, 2_700_000,
+        tremor_prior(ts2, false, false, 0, false),
+    )
+    assert third_dip.exit == true
+    assert third_dip.reason == 2
+
+    let pruned = tremor_exit_kernels.tremor_step(
+        config, 0 - 600, 1_002_700_001, 2_700_000,
+        tremor_prior(ts, false, false, 0, false),
+    )
+    assert pruned.tremor_count == 1
+    let expired = tremor_exit_kernels.tremor_step(
+        config, 0 - 200, 1_002_700_001, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert expired.exit == false
+    assert expired.severe_hit_known == false
+    assert expired.tremor_count == 0
+
+    let exact_window = tremor_exit_kernels.tremor_step(
+        config, 0 - 300, 1_002_700_000, 2_700_000,
+        tremor_prior(ts, true, false, 0, false),
+    )
+    assert exact_window.tremor_count == 1
+    assert exact_window.in_dip == false
+}
+
+test "tremor step invalid and minDrops zero fail closed" {
+    let ts = Vec.new<i64>()
+    ts.push(1_000_000_000)
+    let prior = tremor_prior(ts, true, true, 1_000_000_000, false)
+    let invalid_config = tremor_exit_kernels.TremorConfig {
+        valid: false,
+        min_drops: 2,
+        drop_bps: 0 - 500,
+        severe_drop_bps: 0 - 750,
+        rearm_bps: 0 - 350,
+        bounce_exit_bps: 0 - 250,
+        rebreak_bps: 0 - 600,
+    }
+    let invalid = tremor_exit_kernels.tremor_step(
+        invalid_config, 0 - 750, 1_000_060_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert invalid.exit == false
+    assert invalid.reason == 0
+    assert invalid.tremor_count == 1
+    assert invalid.armed == false
+    assert invalid.timestamps_ms.len() == 1
+    assert invalid.in_dip == true
+    assert invalid.severe_hit_known == true
+    assert invalid.severe_hit_at_ms == 1_000_000_000
+    assert invalid.has_recovered_since_arm == false
+
+    let disabled_config = tremor_exit_kernels.TremorConfig {
+        valid: true,
+        min_drops: 0,
+        drop_bps: 0 - 500,
+        severe_drop_bps: 0 - 750,
+        rearm_bps: 0 - 350,
+        bounce_exit_bps: 0 - 250,
+        rebreak_bps: 0 - 600,
+    }
+    let disabled = tremor_exit_kernels.tremor_step(
+        disabled_config, 0 - 200, 1_000_060_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert disabled.exit == false
+    assert disabled.reason == 0
+    assert disabled.tremor_count == 1
+    assert disabled.timestamps_ms.len() == 1
+    assert disabled.in_dip == true
+    assert disabled.severe_hit_at_ms == 1_000_000_000
+    assert prior.timestamps_ms.len() == 1
+}
+
+test "tremor step in-dip no double count and severe arms" {
+    let config = tremor_default_config()
+    let ts = Vec.new<i64>()
+    ts.push(1_000_000_000)
+    let prolonged = tremor_exit_kernels.tremor_step(
+        config, 0 - 620, 1_000_030_000, 2_700_000,
+        tremor_prior(ts, true, false, 0, false),
+    )
+    assert prolonged.tremor_count == 1
+    assert prolonged.timestamps_ms.len() == 1
+    assert prolonged.timestamps_ms[0] == 1_000_000_000
+    assert prolonged.in_dip == true
+
+    let severe_config = tremor_exit_kernels.TremorConfig {
+        valid: true,
+        min_drops: 3,
+        drop_bps: 0 - 500,
+        severe_drop_bps: 0 - 750,
+        rearm_bps: 0 - 350,
+        bounce_exit_bps: 0 - 250,
+        rebreak_bps: 0 - 600,
+    }
+    let severe = tremor_exit_kernels.tremor_step(
+        severe_config, 0 - 750, 1_000_000_000, 2_700_000, tremor_empty_prior(),
+    )
+    assert severe.armed == true
+    assert severe.exit == false
+    assert severe.severe_hit_known == true
+    assert severe.severe_hit_at_ms == 1_000_000_000
+    assert severe.tremor_count == 1
+}
+
+test "tremor step bounce boundary and rebreak replay Lean" {
+    let config = tremor_default_config()
+    let ts = Vec.new<i64>()
+    ts.push(1_000_000_000)
+    let bounce = tremor_exit_kernels.tremor_step(
+        config, 0 - 250, 1_000_060_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert bounce.exit == true
+    assert bounce.reason == 1
+    let below = tremor_exit_kernels.tremor_step(
+        config, 0 - 251, 1_000_060_000, 2_700_000,
+        tremor_prior(ts, true, true, 1_000_000_000, false),
+    )
+    assert below.exit == false
+    assert below.reason == 0
+    let ts2 = Vec.new<i64>()
+    ts2.push(1_000_000_000)
+    ts2.push(1_000_120_000)
+    let rebreak = tremor_exit_kernels.tremor_step(
+        config, 0 - 600, 1_000_240_000, 2_700_000,
+        tremor_prior(ts2, false, false, 0, true),
+    )
+    assert rebreak.exit == true
+    assert rebreak.reason == 2
+    let near = tremor_exit_kernels.tremor_step(
+        config, 0 - 599, 1_000_240_000, 2_700_000,
+        tremor_prior(ts2, true, false, 0, true),
+    )
+    assert near.exit == false
+    assert near.reason == 0
+}
+
+test "tremor step invariants hold across random inputs" (seed: u64, mut random: std.Tape) {
+    let config = tremor_exit_kernels.TremorConfig {
+        valid: random.pick(2) == 1,
+        min_drops: random.pick(5),
+        drop_bps: 0 - random.pick(3_000).to_i64() - 100,
+        severe_drop_bps: 0 - random.pick(4_500).to_i64() - 150,
+        rearm_bps: 0 - random.pick(2_000).to_i64(),
+        bounce_exit_bps: 0 - random.pick(2_000).to_i64(),
+        rebreak_bps: 0 - random.pick(3_000).to_i64() - 100,
+    }
+    let prior = tremor_prior(
+        Vec.new<i64>(),
+        random.pick(2) == 1,
+        random.pick(2) == 1,
+        1_000_000_000,
+        random.pick(2) == 1,
+    )
+    let pnl_bps = random.pick(10_001).to_i64() - 5_000
+    let now_ms = 1_000_000_000 + random.pick(4_000_000).to_i64()
+    let result = tremor_exit_kernels.tremor_step(
+        config, pnl_bps, now_ms, 2_700_000, prior,
+    )
+    assert result.reason == 0 || result.reason == 1 || result.reason == 2
+    assert result.exit == (result.reason != 0)
+    assert result.tremor_count == result.timestamps_ms.len()
+    if !config.valid || config.min_drops == 0 {
+        assert result.exit == false
+        assert result.reason == 0
+        assert result.armed == false
+        assert result.tremor_count == 0
+        assert result.in_dip == prior.in_dip
+        assert result.severe_hit_known == prior.severe_hit_known
+        assert result.severe_hit_at_ms == prior.severe_hit_at_ms
+        assert result.has_recovered_since_arm == prior.has_recovered_since_arm
+    } else {
+        if result.armed && pnl_bps >= config.bounce_exit_bps {
+            assert result.exit == true
+            assert result.reason == 1
+        }
+        if result.reason == 1 {
+            assert result.armed
+            assert pnl_bps >= config.bounce_exit_bps
+        }
+        if !result.armed {
+            assert result.exit == false
+            assert result.reason == 0
+            assert result.has_recovered_since_arm == false
+        }
+        if result.reason == 2 {
+            assert result.armed
+            assert (result.has_recovered_since_arm && pnl_bps <= config.rebreak_bps)
+                || (result.tremor_count >= config.min_drops + 1 && pnl_bps <= config.drop_bps)
+        }
+    }
+}
+
+test "W14 downtrend and tremor kernels malformed payloads decode to none" {
+    match downtrend_guard_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+    match tremor_exit_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

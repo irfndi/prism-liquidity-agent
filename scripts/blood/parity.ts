@@ -73,6 +73,8 @@ import { opsMarketGuards } from "./parity-ops-market-guards.js";
 import { fallingKnife } from "./parity-falling-knife.js";
 import { normalBidAsk } from "./parity-normal-bidask.js";
 import { taProfitFloor } from "./parity-ta-profit-floor.js";
+import { downtrendGuard } from "./parity-downtrend-guard.js";
+import { tremorExit } from "./parity-tremor-exit.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1870,6 +1872,8 @@ const FAMILIES = [
   fallingKnife,
   normalBidAsk,
   taProfitFloor,
+  downtrendGuard,
+  tremorExit,
 ];
 
 function hasBlood(): boolean {
