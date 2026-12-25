@@ -133,7 +133,12 @@ export const devCommand = new Command("dev")
     requireLiveWallet();
     let creds: PrismCredentials | null = null;
     try {
-      creds = await requireRegistered(true);
+      // Local-first startup: credentials are read offline here. Validating the
+      // key online (`requireRegistered(true)`) blocks startup on an unreachable
+      // or slow API even when telemetry is off, and the stored key is only used
+      // for the opt-in dev_start ping below, which already reports its own
+      // failure.
+      creds = await requireRegistered(false);
     } catch (err) {
       // Local-first: account/telemetry warnings stay silent unless telemetry
       // was explicitly opted into (PRISM_TELEMETRY).
