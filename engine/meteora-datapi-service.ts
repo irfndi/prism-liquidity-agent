@@ -574,14 +574,24 @@ export const MeteoraDatapiLive = Layer.effect(
       return { result, needFetch };
     }
 
+    // The fallback path runs when the batch endpoint is rejected/open. A
+    // chunk is up to 100 pools, and serial detail fetches turned one failed
+    // batch into 100 sequential round-trips (measured: 50 pools at 50 ms RTT
+    // = 2.7s). Bounded fan-out keeps the per-host request rate sane while
+    // collapsing the wall time; results are still applied in address order.
+    const FALLBACK_CONCURRENCY = 16;
+
     const addSinglePoolFallbacks = (
       addresses: readonly string[],
       result: Map<string, MeteoraPoolStats>,
     ): Effect.Effect<void, never> =>
       Effect.gen(function* () {
-        for (const address of addresses) {
-          const single = yield* getPoolData(address);
-          if (single !== null) result.set(address, single);
+        const fetched = yield* Effect.forEach(addresses, (address) => getPoolData(address), {
+          concurrency: FALLBACK_CONCURRENCY,
+        });
+        for (let i = 0; i < addresses.length; i += 1) {
+          const single = fetched[i];
+          if (single !== null && single !== undefined) result.set(addresses[i]!, single);
         }
       });
 
