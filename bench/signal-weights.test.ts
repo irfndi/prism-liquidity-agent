@@ -115,7 +115,9 @@ describe("computeSignalWeights", () => {
     const current = makeWeights({ feeIlRatio: 2.4 });
     const now = Date.now();
     const outcomes: OutcomeRecord[] = Array.from({ length: 20 }, (_, i) => ({
-      feeIlRatio: i === 0 ? 2.0 : 0.3 + i * 0.02,
+      // High-signal trades are winners (+100), low-signal trades are losers
+      // (-50): positive top-quartile expectancy drives the boost to the ceiling.
+      feeIlRatio: i < 10 ? 1.5 + (9 - i) * 0.05 : 0.3 + i * 0.01,
       volumeAuthenticity: 0.5,
       binUtilization: 0.5,
       pnlUsd: i < 10 ? 100 : -50,
@@ -129,6 +131,45 @@ describe("computeSignalWeights", () => {
       boostFactor: 1.5,
     });
     expect(result.feeIlRatio).toBe(2.5);
+  });
+
+  it("positive-expectancy high-signal trades nudge weights up", () => {
+    const current = makeWeights();
+    const outcomes = makeOutcomes(20, { winnersHaveHighSignals: true });
+    const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(result.feeIlRatio).toBeGreaterThan(current.feeIlRatio);
+    expect(result.volumeAuthenticity).toBeGreaterThan(current.volumeAuthenticity);
+    expect(result.binUtilization).toBeGreaterThan(current.binUtilization);
+  });
+
+  it("never boosts a signal from a large losing trade with a top-quartile value", () => {
+    const current = makeWeights();
+    const now = Date.now();
+    // The huge loser is first in the array AND has the highest signal value
+    // (the old computeQuartile(latest) blind-to-pnl path boosted it to 1.05).
+    const outcomes: OutcomeRecord[] = Array.from({ length: 20 }, (_, i) => {
+      const signal = i === 0 ? 5 : i < 10 ? 1.0 + (9 - i) * 0.02 : 0.5 + (i - 10) * 0.02;
+      return {
+        feeIlRatio: signal,
+        volumeAuthenticity: signal,
+        binUtilization: signal,
+        pnlUsd: i === 0 ? -1_000 : i < 10 ? 10 : -5,
+        outcomeRecordedAt: now - i * 60_000,
+      };
+    });
+    const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(result.feeIlRatio).toBeLessThan(current.feeIlRatio);
+    expect(result.volumeAuthenticity).toBeLessThan(current.volumeAuthenticity);
+    expect(result.binUtilization).toBeLessThan(current.binUtilization);
+  });
+
+  it("decays weights when high-signal trades underperform low-signal trades", () => {
+    const current = makeWeights();
+    const outcomes = makeOutcomes(20, { winnersHaveHighSignals: false });
+    const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(result.feeIlRatio).toBeLessThan(current.feeIlRatio);
+    expect(result.volumeAuthenticity).toBeLessThan(current.volumeAuthenticity);
+    expect(result.binUtilization).toBeLessThan(current.binUtilization);
   });
 
   it("updates the updatedAt timestamp", () => {

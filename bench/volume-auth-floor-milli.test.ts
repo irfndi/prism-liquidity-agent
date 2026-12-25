@@ -104,9 +104,24 @@ describe("integer floor on the production path", () => {
     const tiers: ReadonlyArray<[string, Parameters<typeof makePool>[0], number]> = [
       ["healthy", { tvlUsd: 100_000, volume24hUsd: 30_000, fees24hUsd: 300 }, 1000],
       [
-        "elevated-turnover",
-        { tvlUsd: 10_000, volume24hUsd: 80_000, fees24hUsd: 300, baseFeeRate: 0.0025 },
-        850,
+        "healthy-turnover-12x",
+        { tvlUsd: 100_000, volume24hUsd: 1_200_000, fees24hUsd: 6_000 },
+        1000,
+      ],
+      [
+        "healthy-turnover-25x",
+        { tvlUsd: 100_000, volume24hUsd: 2_500_000, fees24hUsd: 12_500 },
+        1000,
+      ],
+      [
+        "elevated-turnover-40x",
+        { tvlUsd: 100_000, volume24hUsd: 4_000_000, fees24hUsd: 20_000 },
+        900,
+      ],
+      [
+        "suspicious-turnover-60x",
+        { tvlUsd: 100_000, volume24hUsd: 6_000_000, fees24hUsd: 30_000 },
+        700,
       ],
       [
         "fee-outlier",

@@ -102,9 +102,10 @@ paper prototypes) are isolated and never execute live.
 - Safety screen passed (blacklist/freeze/token-risk).
 - `feeIlRatio > MIN_FEE_IL_RATIO * 1.5` when fees are measured (default floor
   1.2 → 1.8) and `feeIlRatio >= MIN_FEE_IL_RATIO` hard floor.
-- `volumeAuth > 0.8`.
+- `volumeAuth >= ENTRY_VOLUME_AUTH_MIN` (default 0.85).
 - `binUtilization > 0.4`.
-- `pool.tvlUsd > MIN_POOL_TVL_USD * 2`.
+- `pool.tvlUsd > MIN_POOL_TVL_USD * 2` (normal lane; launch/runner candidates
+  use the `LAUNCH_SCAN_MIN_TVL_USD` lane floor).
 - Weighted entry score > `WEIGHTED_ENTRY_SCORE_THRESHOLD`.
 - Per-pool aggregate allocation cap respected (`MAX_PER_POOL_ALLOCATION_PCT`
   across the sum of the pool's positions).

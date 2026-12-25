@@ -499,11 +499,16 @@ export const DLMMStrategy: StrategyApi = {
 
     const volTvlRatio = pool.volume24hUsd / pool.tvlUsd;
 
-    if (volTvlRatio > 10) {
+    // Healthy DLMM turnover (5x–30x) is where fee yield outruns IL and swap
+    // drag; the old >10x/>5x tiers hard-killed every high-turnover pool at
+    // the default 0.85 ENTER floor. Penalize only true wash extremes:
+    // 30x–50x is elevated (-100 → 0.90, still >= 0.85 unless compounded),
+    // above 50x is suspicious (-300 → 0.70, below the default 0.85 floor).
+    if (volTvlRatio > 50) {
       scoreMilli -= 300;
       flags.push(`vol/tvl=${volTvlRatio.toFixed(1)}x (suspicious)`);
-    } else if (volTvlRatio > 5) {
-      scoreMilli -= 150;
+    } else if (volTvlRatio > 30) {
+      scoreMilli -= 100;
       flags.push(`vol/tvl=${volTvlRatio.toFixed(1)}x (elevated)`);
     }
 
@@ -996,6 +1001,13 @@ export const VOLUME_AUTH_EVOLVED_MIN = 0.1;
 export const VOLUME_AUTH_EVOLVED_MAX = 0.9;
 export const MIN_BIN_UTIL_EVOLVED_MIN = 0.05;
 const MIN_BIN_UTIL_EVOLVED_MAX = 0.8;
+/**
+ * Evolution write ceiling for volumeAuthThreshold: never push the gate past
+ * the default 0.85 ENTER floor into rejecting healthy turnover pools. The
+ * read-repair band stays Lean-pinned at 0.9 (`auth_hi = 90`), so this ceiling
+ * stays inside the proven bounds.
+ */
+const VOLUME_AUTH_EVOLUTION_CEILING = 0.85;
 
 /** Clamp an evolved threshold into its absolute band. */
 export function clampThreshold(value: number, min: number, max: number): number {
@@ -1050,9 +1062,11 @@ export function nudgeThreshold(current: number, target: number, maxChangePct: nu
 }
 
 /**
- * Compute mean-normalized difference between winners (pnlUsd > 0) and losers
- * (pnlUsd <= 0) for a given signal key. Returns 0 when either group is empty
- * or when the winner mean equals the loser mean (no discriminative signal).
+ * Compute PnL-weighted difference between winners (pnlUsd > 0) and losers
+ * (pnlUsd < 0) for a given signal key: each trade's signal value is weighted
+ * by its |pnlUsd| so a +$0.01 scratch cannot outweigh a $100 win and a -$15
+ * blowup outweighs a -$0.10 scratch. Returns 0 when either side has no PnL
+ * mass or when the weighted means are equal (no discriminative signal).
  */
 export function computeSignalLift(
   outcomes: ReadonlyArray<OutcomeRecord>,
@@ -1061,20 +1075,26 @@ export function computeSignalLift(
   // Provenance gate (per-signal): a row whose value for THIS signal was
   // modeled/heuristic/unknown never trains this lift — the same exclusion
   // every live gate applies to the modeled ratio.
-  const winners: number[] = [];
-  const losers: number[] = [];
+  let winWeight = 0;
+  let loseWeight = 0;
+  let winSignalSum = 0;
+  let loseSignalSum = 0;
   for (const o of knownOutcomesForSignal(outcomes, signalKey)) {
     const val = o[signalKey];
+    if (!Number.isFinite(val) || !Number.isFinite(o.pnlUsd)) continue;
     if (o.pnlUsd > 0) {
-      winners.push(val);
-    } else {
-      losers.push(val);
+      winWeight += o.pnlUsd;
+      winSignalSum += val * o.pnlUsd;
+    } else if (o.pnlUsd < 0) {
+      const magnitude = -o.pnlUsd;
+      loseWeight += magnitude;
+      loseSignalSum += val * magnitude;
     }
   }
-  if (winners.length === 0 || losers.length === 0) return 0;
+  if (!(winWeight > 0) || !(loseWeight > 0)) return 0;
 
-  const winMean = winners.reduce((s, v) => s + v, 0) / winners.length;
-  const loseMean = losers.reduce((s, v) => s + v, 0) / losers.length;
+  const winMean = winSignalSum / winWeight;
+  const loseMean = loseSignalSum / loseWeight;
 
   // Normalise by the range to keep lift in a comparable scale.
   const range = Math.max(Math.abs(winMean), Math.abs(loseMean), 1e-9);
@@ -1135,7 +1155,7 @@ export function evolveThresholds(
   const newAuth = clampThreshold(
     nudgeThreshold(current.volumeAuthThreshold, authTarget, maxChangePct),
     VOLUME_AUTH_EVOLVED_MIN,
-    VOLUME_AUTH_EVOLVED_MAX,
+    VOLUME_AUTH_EVOLUTION_CEILING,
   );
   const newUtil = clampThreshold(
     nudgeThreshold(current.minBinUtilization, utilTarget, maxChangePct),
@@ -1461,15 +1481,47 @@ function recentOutcomesInWindow(
   return outcomes.filter((o) => o.outcomeRecordedAt > cutoff);
 }
 
+interface QuartileExpectancy {
+  readonly highMeanPnlUsd: number;
+  readonly lowMeanPnlUsd: number;
+}
+
+/**
+ * Signed PnL expectancy by signal quartile: mean pnlUsd of the top-signal
+ * quartile vs the bottom-signal quartile. Empty/too-small sets return null.
+ */
+function quartileExpectancy(
+  outcomes: ReadonlyArray<OutcomeRecord>,
+  signalKey: OutcomeSignalKey,
+): QuartileExpectancy | null {
+  const known = knownOutcomesForSignal(outcomes, signalKey)
+    .filter((o) => Number.isFinite(o[signalKey]) && Number.isFinite(o.pnlUsd))
+    .sort((a, b) => a[signalKey] - b[signalKey]);
+  if (known.length < 2) return null;
+  const groupSize = Math.max(1, Math.floor(known.length / 4));
+  const meanPnl = (rows: ReadonlyArray<OutcomeRecord>): number =>
+    rows.reduce((sum, row) => sum + row.pnlUsd, 0) / rows.length;
+  return {
+    highMeanPnlUsd: meanPnl(known.slice(-groupSize)),
+    lowMeanPnlUsd: meanPnl(known.slice(0, groupSize)),
+  };
+}
+
+/**
+ * Weight nudge from signed quartile PnL expectancy: boost ONLY when the
+ * high-signal quartile has positive mean PnL AND beats the low-signal
+ * quartile. A losing top-quartile print can never boost a signal; equal
+ * positive expectancy is neutral, and underperformance/losses decay it.
+ */
 function signalWeightNudge(
-  quartile: number,
-  lift: number,
+  expectancy: QuartileExpectancy,
   boostFactor: number,
   decayFactor: number,
 ): number {
-  if (quartile === 0) return decayFactor;
-  if (quartile === 3) return boostFactor;
-  return 1 + lift * 0.05;
+  const { highMeanPnlUsd: high, lowMeanPnlUsd: low } = expectancy;
+  if (high > 0 && high > low) return boostFactor;
+  if (high < low || high <= 0) return decayFactor;
+  return 1;
 }
 
 const WEIGHTED_SIGNALS: ReadonlyArray<OutcomeSignalKey> = [
@@ -1492,9 +1544,9 @@ function applySignalWeightNudges(
     // Per-signal provenance + sample gate: below `minOutcomes` measured rows
     // for this signal its weight stays put (other legs still evolve).
     if (knownOutcomesForSignal(recent, signal).length < minOutcomes) continue;
-    const lift = computeSignalLift(recent, signal);
-    const quartile = computeQuartile(recent, signal);
-    const nudge = signalWeightNudge(quartile, lift, boostFactor, decayFactor);
+    const expectancy = quartileExpectancy(recent, signal);
+    if (expectancy === null) continue;
+    const nudge = signalWeightNudge(expectancy, boostFactor, decayFactor);
     const newWeight = clampWeight(updated[signal] * nudge, weightFloor, weightCeiling);
     updated = { ...updated, [signal]: newWeight };
   }
@@ -1528,27 +1580,6 @@ export function computeSignalWeights(
     resolved.weightCeiling,
     resolved.minOutcomes,
   );
-}
-
-function computeQuartile(
-  outcomes: ReadonlyArray<OutcomeRecord>,
-  signalKey: OutcomeSignalKey,
-): number {
-  // Same per-signal provenance gate as the lift: modeled/heuristic values
-  // must not rank the quartile either. Empty training set → neutral middle
-  // quartile (nudge 1 + lift·0.05 with lift 0 = weight unchanged).
-  const known = knownOutcomesForSignal(outcomes, signalKey);
-  if (known.length === 0) return 1;
-  const sorted = [...known].map((o) => o[signalKey]).sort((a, b) => a - b);
-  const lastValue = sorted[sorted.length - 1] ?? 0;
-  const q3Threshold = sorted[Math.floor(sorted.length * 0.75)] ?? lastValue;
-  const q0Threshold = sorted[Math.floor(sorted.length * 0.25)] ?? 0;
-  const latest = known[0]?.[signalKey] ?? 0;
-
-  if (latest >= q3Threshold) return 3;
-  if (latest <= q0Threshold) return 0;
-  if (latest >= (q0Threshold + q3Threshold) / 2) return 2;
-  return 1;
 }
 
 function clampWeight(value: number, floor: number, ceiling: number): number {
@@ -1723,6 +1754,20 @@ export interface CandidateGateVerdict {
   readonly failures: ReadonlyArray<CandidateGateFailure>;
 }
 
+function candidateTvlFailure(
+  tvlUsd: number,
+  tvlUsdMicro: number | undefined,
+  minPoolTvlUsd: number,
+  minTvlUsd: number | undefined,
+): CandidateGateFailure | null {
+  const required = minTvlUsd ?? minPoolTvlUsd * CANDIDATE_TVL_MULTIPLIER;
+  const passes =
+    minTvlUsd === undefined
+      ? usdAboveScaledThreshold(tvlUsd, tvlUsdMicro, minPoolTvlUsd, CANDIDATE_TVL_MULTIPLIER)
+      : usdAboveScaledThreshold(tvlUsd, tvlUsdMicro, minTvlUsd, 1);
+  return passes ? null : { leg: "tvlUsd", actual: tvlUsd, required };
+}
+
 /**
  * Measured-only ENTER candidate verdict (modeled fee/IL never votes): the
  * fee/IL leg is conditional on measured provenance (an unknown ratio is
@@ -1738,6 +1783,11 @@ export interface CandidateGateVerdict {
  * `minVolumeAuth` is the operator's ENTER floor (config `ENTRY_VOLUME_AUTH_MIN`,
  * default 0.85), so the audit row reports the value the run was configured with
  * rather than a module constant nobody can see.
+ *
+ * `minTvlUsd` is an optional absolute lane TVL floor (strict `tvlUsd >
+ * minTvlUsd`): launch/runner candidates admitted under `LAUNCH_SCAN_MIN_TVL_USD`
+ * pass their lane floor instead of the normal-lane `2 × minPoolTvlUsd`
+ * candidate floor. Omitted → the normal-lane `2 × minPoolTvlUsd` floor.
  */
 export function evaluateCandidateGates(
   feeIlRatioKnown: boolean,
@@ -1754,6 +1804,7 @@ export function evaluateCandidateGates(
   binUtilActive?: number,
   binUtilTotal?: number,
   tvlUsdMicro?: number,
+  minTvlUsd?: number,
 ): CandidateGateVerdict {
   const failures: Array<CandidateGateFailure> = [];
   if (feeIlRatioKnown && !(feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER)) {
@@ -1782,13 +1833,8 @@ export function evaluateCandidateGates(
       required: CANDIDATE_BIN_UTILIZATION_MIN,
     });
   }
-  if (!usdAboveScaledThreshold(tvlUsd, tvlUsdMicro, minPoolTvlUsd, CANDIDATE_TVL_MULTIPLIER)) {
-    failures.push({
-      leg: "tvlUsd",
-      actual: tvlUsd,
-      required: minPoolTvlUsd * CANDIDATE_TVL_MULTIPLIER,
-    });
-  }
+  const tvlFailure = candidateTvlFailure(tvlUsd, tvlUsdMicro, minPoolTvlUsd, minTvlUsd);
+  if (tvlFailure !== null) failures.push(tvlFailure);
   return { passed: failures.length === 0, failures };
 }
 

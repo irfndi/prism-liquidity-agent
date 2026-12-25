@@ -1393,11 +1393,18 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
   ) {
     return Effect.gen(function* () {
       const laneT = rt.laneThresholds[prospectiveLane];
+      // Launch/runner pools are admitted under LAUNCH_SCAN_MIN_TVL_USD; gate
+      // their pre-filter with that lane floor instead of the normal-lane
+      // MIN_POOL_TVL_USD so $5k–$100k launch pools reach the launch gates.
+      const minTvlUsd =
+        prospectiveLane === "launch"
+          ? (rt.config.launchScanMinTvlUsd ?? 5_000)
+          : rt.config.minPoolTvlUsd;
       const entryEligible = rt.strategy.passesPreFilter(
         pool,
         metrics.volumeAuthenticity,
         metrics.binUtilization,
-        rt.config.minPoolTvlUsd,
+        minTvlUsd,
         laneT.volumeAuthThreshold,
         laneT.minBinUtilization,
         hasMeasuredVolume(metrics),
@@ -1413,7 +1420,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
             tvlUsd: pool.tvlUsd,
             authScore: metrics.volumeAuthenticity,
             binUtilization: metrics.binUtilization,
-            minTvlUsd: rt.config.minPoolTvlUsd,
+            minTvlUsd,
             minAuthScore: laneT.volumeAuthThreshold,
             minBinUtilization: laneT.minBinUtilization,
             authKnown: hasMeasuredVolume(metrics),

@@ -416,11 +416,11 @@ describe("snapshot replay", () => {
 
 // ─── Stats-source trust model across the replay round-trip ───────────────────
 
-// Elevated (not wash) volume/TVL plus an outlier fee rate — the exact shape the
-// reviewer flagged: vol/tvl 6.0x → "elevated" (-0.15); fee rate 2.5% → above the
-// 2% band (-0.2, ONLY when fees are measured). With the fee-rate component
-// disabled the pool scores 0.85 and passes the 0.7 prefilter; with it enabled
-// (datapi) it scores 0.65 and is rejected.
+// High turnover plus an outlier fee rate — the exact shape the reviewer
+// flagged: vol/tvl 60x → "suspicious" (-0.3); fee rate 2.5% → above the 2%
+// band (-0.2, ONLY when fees are measured). With the fee-rate component
+// disabled the pool scores 0.70 and passes the 0.7 prefilter (inclusive); with
+// it enabled (datapi) it scores 0.50 and is rejected.
 function replayPool(
   base: Pick<PoolSnapshot, "tvlUsd" | "volume24hUsd" | "fees24hUsd" | "statsSource">,
 ): PoolState {
@@ -445,8 +445,8 @@ function replayPool(
 describe("snapshot statsSource trust model on replay", () => {
   const outlierFees = {
     tvlUsd: 100_000,
-    volume24hUsd: 600_000,
-    fees24hUsd: 600_000 * 0.025,
+    volume24hUsd: 6_000_000,
+    fees24hUsd: 6_000_000 * 0.025,
   };
 
   it("a datapi snapshot restores gate-on: the outlier measured fee rate now rejects at the 0.7 prefilter", () => {
@@ -467,7 +467,7 @@ describe("snapshot statsSource trust model on replay", () => {
         // checkVolumeAuthenticity(pool, statsSource === "datapi")).
         const auth = DLMMStrategy.checkVolumeAuthenticity(pool, pool.statsSource === "datapi");
         expect(auth.flags.some((f: string) => f.includes("outlier"))).toBe(true);
-        expect(auth.score).toBeCloseTo(0.65, 5);
+        expect(auth.score).toBeCloseTo(0.5, 5);
         expect(DLMMStrategy.passesPreFilter(pool, auth.score, 0.5, 50_000, 0.7, 0.3)).toBe(false);
       }),
       layer,
@@ -491,7 +491,7 @@ describe("snapshot statsSource trust model on replay", () => {
         // Fee-rate penalty NOT applied: outlier fee rate cannot push a healthy
         // pool under the prefilter when the source is unknown (deterministic).
         expect(auth.flags.some((f: string) => f.includes("outlier"))).toBe(false);
-        expect(auth.score).toBeCloseTo(0.85, 5);
+        expect(auth.score).toBeCloseTo(0.7, 5);
         expect(DLMMStrategy.passesPreFilter(pool, auth.score, 0.5, 50_000, 0.7, 0.3)).toBe(true);
       }),
       layer,

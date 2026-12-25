@@ -270,6 +270,37 @@ describe("computeSignalLift", () => {
     expect(computeSignalLift(outcomes, "volumeAuthenticity")).toBeCloseTo(0.6 / 0.9, 10);
   });
 
+  it("weights winners and losers by |pnlUsd| so a +$0.01 scratch cannot outweigh a big win", () => {
+    const now = Date.now();
+    const outcomes: OutcomeRecord[] = [
+      // Tiny scratch winner with a very high signal.
+      {
+        feeIlRatio: 5.0,
+        volumeAuthenticity: 0.9,
+        binUtilization: 0.9,
+        pnlUsd: 0.01,
+        outcomeRecordedAt: now,
+      },
+      // Real winner with a low signal dominates by PnL weight.
+      {
+        feeIlRatio: 0.1,
+        volumeAuthenticity: 0.1,
+        binUtilization: 0.1,
+        pnlUsd: 1_000,
+        outcomeRecordedAt: now,
+      },
+      // Real loser with a mid signal.
+      {
+        feeIlRatio: 1.0,
+        volumeAuthenticity: 0.5,
+        binUtilization: 0.5,
+        pnlUsd: -100,
+        outcomeRecordedAt: now,
+      },
+    ];
+    expect(computeSignalLift(outcomes, "feeIlRatio")).toBeLessThan(0);
+  });
+
   it("works with binUtilization signal key", () => {
     const outcomes: OutcomeRecord[] = [
       {
@@ -622,6 +653,28 @@ describe("evolution bands", () => {
     const result = evolveThresholds(outcomes, current);
     expect(result.thresholds.volumeAuthThreshold).toBeLessThanOrEqual(VOLUME_AUTH_EVOLVED_MAX);
     expect(result.thresholds.volumeAuthThreshold).toBeGreaterThanOrEqual(VOLUME_AUTH_EVOLVED_MIN);
+  });
+  it("never evolves volumeAuthThreshold past the 0.85 default ENTER floor", () => {
+    const outcomes = Array.from({ length: 6 }, (_, i) => ({
+      feeIlRatio: 2,
+      volumeAuthenticity: i % 2 === 0 ? 1 : 0.1,
+      binUtilization: 0.7,
+      pnlUsd: i % 2 === 0 ? 100 : -50,
+      outcomeRecordedAt: Date.now(),
+    }));
+    const atFloor = evolveThresholds(outcomes, {
+      minFeeIlRatio: 1.2,
+      volumeAuthThreshold: 0.85,
+      minBinUtilization: 0.3,
+    });
+    expect(atFloor.thresholds.volumeAuthThreshold).toBe(0.85);
+    const nearCeiling = evolveThresholds(
+      outcomes,
+      { minFeeIlRatio: 1.2, volumeAuthThreshold: 0.84, minBinUtilization: 0.3 },
+      { maxChangePct: 0.2 },
+    );
+    expect(nearCeiling.thresholds.volumeAuthThreshold).toBe(0.85);
+    expect(nearCeiling.thresholds.volumeAuthThreshold).toBeLessThanOrEqual(VOLUME_AUTH_EVOLVED_MAX);
   });
 });
 

@@ -2323,7 +2323,7 @@
     "fees24hUsd": 1595.6405977155096,
     "apr": 0.2739598791662535,
     "feeIlRatio": 4.015,
-    "volumeAuth": 0.7,
+    "volumeAuth": 1,
     "binUtilization": 0.4878048780487805,
     "tokenX": "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
     "tokenY": "So11111111111111111111111111111111111111112",
@@ -2471,36 +2471,36 @@
     "score": 0
    },
    {
-    "name": "suspicious vol/tvl 12x in-band",
-    "score": 0.7
+    "name": "healthy vol/tvl 12x in-band",
+    "score": 1
    },
    {
-    "name": "elevated vol/tvl 6x",
-    "score": 0.85
+    "name": "healthy vol/tvl 6x",
+    "score": 1
    },
    {
-    "name": "boundary vol/tvl 11x keeps at 0.7",
-    "score": 0.7
+    "name": "healthy vol/tvl 11x",
+    "score": 1
    },
    {
     "name": "fee-rate below band",
-    "score": 0.65
+    "score": 0.8
    },
    {
     "name": "fee-rate above band",
-    "score": 0.65
+    "score": 0.8
    },
    {
     "name": "wash low-tvl high-volume",
-    "score": 0.2
+    "score": 0.4
    },
    {
     "name": "unmeasured skips fee band",
-    "score": 0.85
+    "score": 1
    },
    {
-    "name": "suspicious + fee-rate chain (no wash: vol 48k < 100k)",
-    "score": 0.5
+    "name": "fee-rate outlier on 12x turnover (no wash)",
+    "score": 0.8
    },
    {
     "name": "zero volume no div-by-zero",
@@ -2508,7 +2508,15 @@
    },
    {
     "name": "combined penalties clamp at floor",
-    "score": 0
+    "score": 0.3
+   },
+   {
+    "name": "elevated vol/tvl 40x",
+    "score": 0.9
+   },
+   {
+    "name": "suspicious vol/tvl 60x",
+    "score": 0.7
    }
   ]
  },
@@ -2521,21 +2529,21 @@
    "measured": true
   },
   {
-   "name": "suspicious vol/tvl 12x in-band",
+   "name": "healthy vol/tvl 12x in-band",
    "tvl": 1000000,
    "volume": 12000000,
    "fees": 12000,
    "measured": true
   },
   {
-   "name": "elevated vol/tvl 6x",
+   "name": "healthy vol/tvl 6x",
    "tvl": 1000000,
    "volume": 6000000,
    "fees": 6000,
    "measured": true
   },
   {
-   "name": "boundary vol/tvl 11x keeps at 0.7",
+   "name": "healthy vol/tvl 11x",
    "tvl": 1000000,
    "volume": 11000000,
    "fees": 11000,
@@ -2570,7 +2578,7 @@
    "measured": false
   },
   {
-   "name": "suspicious + fee-rate chain (no wash: vol 48k < 100k)",
+   "name": "fee-rate outlier on 12x turnover (no wash)",
    "tvl": 4000,
    "volume": 48000,
    "fees": 4800,
@@ -2588,6 +2596,20 @@
    "tvl": 4000,
    "volume": 120000,
    "fees": 6000,
+   "measured": true
+  },
+  {
+   "name": "elevated vol/tvl 40x",
+   "tvl": 1000000,
+   "volume": 40000000,
+   "fees": 200000,
+   "measured": true
+  },
+  {
+   "name": "suspicious vol/tvl 60x",
+   "tvl": 1000000,
+   "volume": 60000000,
+   "fees": 300000,
    "measured": true
   }
  ]
