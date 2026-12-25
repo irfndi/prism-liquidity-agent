@@ -73,11 +73,6 @@
         "DbTableStats": {}
       }
     },
-    "cli/dlmm-pro-paper.ts": {
-      "exports": {
-        "formatDlmmProSummaryText": {}
-      }
-    },
     "cli/doctor.ts": {
       "exports": {
         "isNonHeliusPrimary": {}
@@ -158,11 +153,6 @@
         "LockfileData": {}
       }
     },
-    "cli/orca-paper.ts": {
-      "exports": {
-        "formatOrcaSummaryText": {}
-      }
-    },
     "cli/portfolio.ts": {
       "exports": {
         "enrichPositions": {},
@@ -184,11 +174,6 @@
         "ShadowHedgeExitSummary": {},
         "ShadowHedgePositionSummary": {},
         "SymbolEnrichment": {}
-      }
-    },
-    "cli/raydium-paper.ts": {
-      "exports": {
-        "formatSummaryText": {}
       }
     },
     "cli/runtime.ts": {

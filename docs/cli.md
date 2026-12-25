@@ -86,8 +86,9 @@ cannot render, the command exits 1 with an actionable message naming both
 repair paths and pointing at `prism watch`; the Solid dashboard was removed,
 so `--renderer blood` and `auto` both select Blood and any other name exits 1.
 The `prism scan-diag` report, the `prism backtest` summary, the `prism forensics`
-report and the `prism audit-replay` report use the same binary resolution order, but
-have no TypeScript text fallback:
+report, the `prism audit-replay` report and the human venue paper-book reports
+(`prism dlmm-pro-paper status|list|history`, `prism orca-paper`, `prism raydium-paper`)
+use the same binary resolution order, but have no TypeScript text fallback:
 with no binary they exit with an actionable message and point at `--json`. OpenCode users
 also get the same data inside OpenCode via the TUI plugin in
 `packages/opencode-prism/` (`/prism` route + footer pill).
@@ -584,6 +585,13 @@ Read-only report of the opt-in paper-only Raydium CLMM simulation book
 range/entry/mark/fee accrual, unrealized PnL, closed history, and realized PnL
 including modeled close costs. It never writes, migrates, or creates the DB
 and never touches live/Meteora execution.
+
+The text report is rendered in Blood (`native/blood/venue_paper_frame.blood`)
+from the venue-paper document; the same shared frame also renders
+`prism dlmm-pro-paper status|list|history` and `prism orca-paper`. `--json`
+emits the JSON payload unchanged and needs no Blood binary. With no binary, or
+one that cannot render, the text mode exits 1 with an actionable message
+pointing at `--json`.
 
 ```bash
 prism raydium-paper

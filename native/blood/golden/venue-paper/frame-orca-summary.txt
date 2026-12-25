@@ -1,0 +1,10 @@
+Orca paper book (read-only)
+  open 1  closed 1  open deposited $100  value $103  fees $1.5  unrealized $4.5  realized $2.75
+
+open positions
+  SOL/USDC  orca-whirlpool  pool OrcaPool111
+    id orca-paper-open  deposited $100  value $103  fees $1.5  equity $104.5  entryAPR 820.00%
+    range 85 .. 115  entry 100  opened 2026-12-15T00:00:00.000Z
+
+recent closed
+  TEST/SOL  $2.75  reason=take-profit  closed 2026-12-15T01:00:00.000Z  id orca-paper-closed

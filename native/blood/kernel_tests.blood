@@ -778,6 +778,200 @@ test "a malformed audit-replay payload renders nothing" {
     }
 }
 
+// Venue paper-book report laws: `venue_paper.render` over the venue-paper document
+// (`native/blood/golden/venue-paper/frame-*.txt`, docs/blood-migration.md).
+
+fn venue_paper_summary() -> venue_paper.Summary {
+    venue_paper.Summary {
+        openPositions: 0.0,
+        closedPositions: 0.0,
+        openDepositedUsd: 0.0,
+        openValueUsd: 0.0,
+        openFeesUsd: 0.0,
+        openUnrealizedPnlUsd: 0.0,
+        realizedPnlUsd: 0.0,
+    }
+}
+
+fn venue_paper_doc() -> venue_paper.Document {
+    venue_paper.Document {
+        venue: "Orca",
+        kind: "summary",
+        summary: .Some(venue_paper_summary()),
+        positions: Vec.new<venue_paper.Position>(),
+    }
+}
+
+fn venue_paper_position() -> venue_paper.Position {
+    venue_paper.Position {
+        positionId: "p-1",
+        poolAddress: "Pool111",
+        venue: "meteora-dlmm-pro",
+        pairName: "SOL/USDC",
+        entryPriceNative: 100.0,
+        lowerPrice: 85.0,
+        upperPrice: 115.0,
+        depositedUsd: 100.0,
+        currentValueUsd: 103.0,
+        cumulativeFeesUsd: 1.5,
+        entryFeeAprPct: .Some(820.0),
+        openedAt: 1_797_292_800_000,
+        closedAt: .None,
+        closeReason: .None,
+        realizedPnlUsd: .None,
+    }
+}
+
+test "an empty venue paper summary prints the venue title and (none) sections" {
+    let text = venue_paper.render(venue_paper_doc())
+    assert has_text(text, "Orca paper book (read-only)")
+    assert has_text(text, "  open 0  closed 0  open deposited $0  value $0  fees $0  unrealized $0  realized $0")
+    assert has_text(text, "open positions\n  (none)\n\nrecent closed\n  (none)")
+}
+
+test "venue paper summary formats USD grouping, prices, timestamps and control bytes" {
+    let doc = venue_paper_doc()
+    doc.venue = "Raydium"
+    let summary = venue_paper_summary()
+    summary.openPositions = 2.0
+    summary.closedPositions = 1.0
+    summary.openDepositedUsd = 1334.567
+    summary.openValueUsd = 2103.0
+    summary.openFeesUsd = 1.5
+    summary.openUnrealizedPnlUsd = 769.933
+    summary.realizedPnlUsd = 35.125
+    doc.summary = .Some(summary)
+
+    let positions = Vec.new<venue_paper.Position>()
+    let open1 = venue_paper_position()
+    positions.push(open1)
+    let open2 = venue_paper_position()
+    open2.positionId = "tiny-open"
+    open2.poolAddress = "PoolTiny"
+    let pair = "TINY"
+    pair.push(std.text.from_scalar(1u32))
+    pair.push("/SOL")
+    open2.pairName = pair
+    open2.depositedUsd = 1234.567
+    open2.currentValueUsd = 2000.0
+    open2.cumulativeFeesUsd = 0.0
+    open2.entryFeeAprPct = .None
+    open2.lowerPrice = 8.5e-9
+    open2.upperPrice = 1.15e-8
+    open2.entryPriceNative = 1e-8
+    positions.push(open2)
+
+    let closed = venue_paper_position()
+    closed.positionId = "closed-1"
+    closed.pairName = "TEST/SOL"
+    closed.closedAt = .Some(1_709_251_199_999)
+    closed.closeReason = .Some("stop-loss")
+    closed.realizedPnlUsd = .Some(0.0 - 1234.5)
+    positions.push(closed)
+    // A null realized/reason row prints the em-dash placeholders.
+    let closed2 = venue_paper_position()
+    closed2.positionId = "closed-2"
+    closed2.closedAt = .Some(1_797_296_400_000)
+    positions.push(closed2)
+    doc.positions = positions
+
+    let text = venue_paper.render(doc)
+    assert has_text(text, "Raydium paper book (read-only)")
+    assert has_text(text, "  open 2  closed 1  open deposited $1,334.57  value $2,103  fees $1.5  unrealized $769.93  realized $35.13")
+    assert has_text(text, "  TINY/SOL  meteora-dlmm-pro  pool PoolTiny")
+    assert has_text(text, "    id tiny-open  deposited $1,234.57  value $2,000  fees $0  equity $2,000  entryAPR —")
+    assert has_text(text, "    range 8.500000e-9 .. 1.150000e-8  entry 1.000000e-8  opened 2026-12-15T00:00:00.000Z")
+    assert has_text(text, "  TEST/SOL  $-1,234.5  reason=stop-loss  closed 2024-02-29T23:59:59.999Z  id closed-1")
+    assert has_text(text, "  SOL/USDC  —  reason=—  closed 2026-12-15T01:00:00.000Z  id closed-2")
+}
+
+test "venue paper summary rounds half-up and formats large and tiny prices" {
+    let doc = venue_paper_doc()
+    let positions = Vec.new<venue_paper.Position>()
+    let p = venue_paper_position()
+    p.depositedUsd = 1.005
+    p.currentValueUsd = 2.675
+    p.cumulativeFeesUsd = 0.0
+    p.entryFeeAprPct = .Some(1.235)
+    p.lowerPrice = 1.23456785
+    p.upperPrice = 99_999_999.9999999
+    p.entryPriceNative = 0.000123456789
+    positions.push(p)
+    let q = venue_paper_position()
+    q.positionId = "p-2"
+    q.lowerPrice = 1.23456789e-5
+    q.upperPrice = 9.9999999e-9
+    q.entryPriceNative = 1e9
+    positions.push(q)
+    doc.positions = positions
+    let text = venue_paper.render(doc)
+    assert has_text(text, "deposited $1.01  value $2.68  fees $0  equity $2.68  entryAPR 1.24%")
+    assert has_text(text, "range 1.2345679 .. 100000000  entry 0.00012345679")
+    assert has_text(text, "range 1.234568e-5 .. 1.000000e-8  entry 1.000000e+9")
+}
+
+test "venue paper summary sorts closed newest first and slices to ten" {
+    let doc = venue_paper_doc()
+    doc.venue = "DLMM Pro"
+    let positions = Vec.new<venue_paper.Position>()
+    for i in 0..12 {
+        let p = venue_paper_position()
+        p.positionId = "closed-${i}"
+        p.closedAt = .Some(1_797_292_800_000 + i * 3_600_000)
+        p.closeReason = .Some("take-profit")
+        p.realizedPnlUsd = .Some(i.to_f64())
+        positions.push(p)
+    }
+    doc.positions = positions
+    let text = venue_paper.render(doc)
+    assert has_text(text, "DLMM Pro paper book (read-only)")
+    assert has_text(text, "id closed-11\n  SOL/USDC")
+    assert has_text(text, "id closed-2")
+    assert !has_text(text, "id closed-1\n")
+    assert !has_text(text, "id closed-0")
+
+    doc.kind = "history"
+    doc.summary = .None
+    let history = venue_paper.render(doc)
+    assert has_text(history, "DLMM Pro paper book — closed history")
+    assert has_text(history, "id closed-11\n  SOL/USDC")
+    assert has_text(history, "id closed-0")
+    assert history.split("\n").len() == 13
+}
+
+test "venue paper list shows open positions and history hides open rows" {
+    let doc = venue_paper_doc()
+    doc.venue = "DLMM Pro"
+    let positions = Vec.new<venue_paper.Position>()
+    let p = venue_paper_position()
+    p.positionId = "open-1"
+    positions.push(p)
+    let closed = venue_paper_position()
+    closed.positionId = "closed-1"
+    closed.closedAt = .Some(1_797_296_400_000)
+    positions.push(closed)
+    doc.positions = positions
+    doc.kind = "list"
+    doc.summary = .None
+    let list = venue_paper.render(doc)
+    assert has_text(list, "DLMM Pro paper book — open positions")
+    assert has_text(list, "id open-1")
+    assert !has_text(list, "closed-1")
+
+    doc.kind = "history"
+    let history = venue_paper.render(doc)
+    assert has_text(history, "DLMM Pro paper book — closed history")
+    assert has_text(history, "id closed-1")
+    assert !has_text(history, "open-1")
+}
+
+test "a malformed venue paper payload renders nothing" {
+    match venue_paper.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
 // Settlement sale-impact guard laws (`settlement_shortfall_blocks` in Laws.lean),
 // replayed in the integer USD domain (1e-12 USD units).
 test "settlement shortfall: zero spot never blocks" {

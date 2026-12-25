@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -71,7 +72,13 @@ function runCli(
     if (value !== undefined) env[key] = value;
   }
   const observed = Bun.spawnSync([process.execPath, CLI, ...args], {
-    env: { ...env, NO_COLOR: "1", ...extraEnv },
+    env: {
+      ...env,
+      NO_COLOR: "1",
+      // Keep the human renderer deterministic on machines with a Blood binary on PATH.
+      PRISM_BLOOD_BIN: path.join(tempRoot, "missing-prism-blood-kernels"),
+      ...extraEnv,
+    },
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,
@@ -123,7 +130,7 @@ function makePosition(overrides: Partial<OrcaPaperPositionRecord> = {}): OrcaPap
 
 describe("prism orca-paper (read-only CLI report)", () => {
   // (command name verified below via spawned CLI)
-  it("reports a seeded paper book (JSON + text) with summary and open/closed rows", async () => {
+  it("reports a seeded paper book (JSON) with summary and open/closed rows", async () => {
     const dbPath = path.join(tempRoot, "seeded.db");
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -157,15 +164,83 @@ describe("prism orca-paper (read-only CLI report)", () => {
     });
     expect(payload.positions).toHaveLength(2);
 
-    const textRun = runCli(["orca-paper"], { SQLITE_DB_PATH: dbPath });
-    expect(textRun.exitCode, textRun.stderr).toBe(0);
-    expect(textRun.stdout).toContain("Orca paper book (read-only)");
-    expect(textRun.stdout).toContain("SOL/USDC");
-    expect(textRun.stdout).toContain("TEST/SOL");
-    expect(textRun.stdout).toContain("take-profit");
+    const humanRun = runCli(["orca-paper"], { SQLITE_DB_PATH: dbPath });
+    expect(humanRun.exitCode).toBe(1);
+    expect(humanRun.stderr).toContain("prism orca-paper requires the Blood renderer binary");
+    expect(humanRun.stderr).toContain("prism orca-paper --json");
   });
 
-  it("preserves tiny price digits and sorts recent closed positions by closing time", async () => {
+  it("renders the human report through the Blood binary with the venue document", async () => {
+    const dbPath = path.join(tempRoot, "blood.db");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.saveOrcaPaperPosition(makePosition());
+        yield* db.saveOrcaPaperPosition(
+          makePosition({
+            positionId: "orca-paper-closed",
+            poolAddress: "PaperPool222",
+            pairName: "TEST/SOL",
+            closedAt: Date.parse("2026-12-15T01:00:00Z"),
+            closeReason: "take-profit",
+            realizedPnlUsd: 2.75,
+          }),
+        );
+      }).pipe(Effect.provide(DbLive(dbPath))),
+    );
+    const dir = path.join(tempRoot, "fake-blood");
+    mkdirSync(dir, { recursive: true });
+    const log = path.join(dir, "subcommand.txt");
+    const inputCopy = path.join(dir, "input.json");
+    const goldenPath = path.join(
+      __dirname,
+      "..",
+      "native",
+      "blood",
+      "golden",
+      "venue-paper",
+      "frame-orca-summary.txt",
+    );
+    const binary = path.join(dir, "prism-blood-kernels");
+    writeFileSync(
+      binary,
+      `#!/bin/sh\nprintf '%s' "$1" > '${log}'\ncp "$2" '${inputCopy}'\ncat '${goldenPath}' > "$3"\n`,
+    );
+    chmodSync(binary, 0o755);
+    const run = runCli(["orca-paper"], { SQLITE_DB_PATH: dbPath, PRISM_BLOOD_BIN: binary });
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(run.stdout).toBe(readFileSync(goldenPath, "utf8"));
+    expect(readFileSync(log, "utf8")).toBe("venue-paper");
+    // SAFETY: the fake binary copied the CLI's venue-paper document to inputCopy.
+    const document = JSON.parse(readFileSync(inputCopy, "utf8")) as {
+      venue: string;
+      kind: string;
+      summary: {
+        openPositions: number;
+        closedPositions: number;
+        openDepositedUsd: number;
+        openValueUsd: number;
+        openFeesUsd: number;
+        openUnrealizedPnlUsd: number;
+        realizedPnlUsd: number;
+      };
+      positions: ReadonlyArray<{ positionId: string }>;
+    };
+    expect(document.venue).toBe("Orca");
+    expect(document.kind).toBe("summary");
+    expect(document.summary).toMatchObject({
+      openPositions: 1,
+      closedPositions: 1,
+      openDepositedUsd: 100,
+      openValueUsd: 103,
+      openFeesUsd: 1.5,
+      openUnrealizedPnlUsd: 4.5,
+      realizedPnlUsd: 2.75,
+    });
+    expect(document.positions).toHaveLength(2);
+  });
+
+  it("passes tiny price digits and closed rows to the Blood renderer document", async () => {
     const dbPath = path.join(tempRoot, "formatting.db");
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -205,15 +280,44 @@ describe("prism orca-paper (read-only CLI report)", () => {
         );
       }).pipe(Effect.provide(DbLive(dbPath))),
     );
-    const run = runCli(["orca-paper"], { SQLITE_DB_PATH: dbPath });
+    const dir = path.join(tempRoot, "formatting-blood");
+    mkdirSync(dir, { recursive: true });
+    const log = path.join(dir, "subcommand.txt");
+    const inputCopy = path.join(dir, "input.json");
+    const framePath = path.join(dir, "frame.txt");
+    writeFileSync(framePath, "BLOOD-FRAME\n");
+    const binary = path.join(dir, "prism-blood-kernels");
+    writeFileSync(
+      binary,
+      `#!/bin/sh\nprintf '%s' "$1" > '${log}'\ncp "$2" '${inputCopy}'\ncat '${framePath}' > "$3"\n`,
+    );
+    chmodSync(binary, 0o755);
+    const run = runCli(["orca-paper"], { SQLITE_DB_PATH: dbPath, PRISM_BLOOD_BIN: binary });
     expect(run.exitCode, run.stderr).toBe(0);
-    expect(run.stdout).toContain("8.500000e-9");
-    expect(run.stdout).toContain("1.150000e-8");
-    expect(run.stdout).not.toContain("range 0 .. 0");
-    const latestIndex = run.stdout.indexOf("LATEST/SOL");
-    const olderIndex = run.stdout.indexOf("OLDER/SOL");
-    expect(latestIndex).toBeGreaterThanOrEqual(0);
-    expect(olderIndex).toBeGreaterThan(latestIndex);
+    expect(run.stdout).toBe("BLOOD-FRAME\n");
+    expect(readFileSync(log, "utf8")).toBe("venue-paper");
+    // SAFETY: the fake binary copied the CLI's venue-paper document to inputCopy.
+    const document = JSON.parse(readFileSync(inputCopy, "utf8")) as {
+      venue: string;
+      kind: string;
+      positions: ReadonlyArray<{
+        positionId: string;
+        lowerPrice: number;
+        upperPrice: number;
+        closedAt: number | null;
+      }>;
+    };
+    expect(document.venue).toBe("Orca");
+    expect(document.kind).toBe("summary");
+    expect(document.positions.find((row) => row.positionId === "orca-paper-tiny")).toMatchObject({
+      lowerPrice: 8.5e-9,
+      upperPrice: 1.15e-8,
+    });
+    // Raw rows reach Blood unsorted; the renderer sorts closed rows newest-first.
+    const latest = document.positions.find((row) => row.positionId === "orca-paper-latest");
+    const older = document.positions.find((row) => row.positionId === "orca-paper-older");
+    expect(latest?.closedAt).toBe(Date.parse("2026-12-15T05:00:00Z"));
+    expect(older?.closedAt).toBe(Date.parse("2026-12-15T04:30:00Z"));
   });
 
   it("reports an empty book for a missing DB without creating the file", () => {

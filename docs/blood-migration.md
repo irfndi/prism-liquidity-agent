@@ -451,6 +451,36 @@ cannot grow a dead dual implementation:
   or a binary that cannot render, the text mode exits 1 with an actionable message pointing
   at `--json` (which needs no binary).
 
+### Stage 4d — the venue paper-book report renderers (W6)
+
+`prism dlmm-pro-paper status|list|history`, `prism orca-paper` and `prism raydium-paper`
+shared one text layout in TypeScript (title, summary line, open position blocks, closed
+rows); the three formatters were ported to one Blood frame and deleted:
+
+- `cli/lib/venue-paper-render.ts` builds the venue-paper document — `venue` title (`DLMM
+  Pro`, `Orca`, `Raydium`), `kind` (`summary`, `list`, `history`), the book summary and the
+  raw rows — and renders it through the shared Blood binary resolver. The TypeScript
+  formatters (`formatDlmmProSummaryText`, `formatOrcaSummaryText`, `formatSummaryText`) and
+  their private `formatUsd`/`formatPct`/`formatPrice`/`sanitizeText`/row helpers were
+  deleted; `--json` is unchanged and needs no binary.
+- `native/blood/venue_paper_frame.blood` renders that document: the venue title, summary
+  line, open position blocks (`id`/deposited/value/fees/equity/entryAPR plus
+  range/entry/opened), closed rows (`reason`/closed/id), newest-first closed ordering with
+  the summary's recent-10 slice and the full history list, C0/DEL sanitization, UTC ISO-8601
+  timestamps, `en-US` thousands-grouped USD at ≤2 decimals, half-up percentages, and
+  prices with ≤8 significant digits or six-decimal exponential form outside `[1e-4, 1e9)`.
+- Goldens: `native/blood/golden/venue-paper/frame-<fixture>.txt` (fixtures `full`, `empty`,
+  `dlmm-pro-list`, `dlmm-pro-history`, `orca-summary`, `raydium-summary`), gated by the
+  `venue-paper` family in `scripts/blood/parity.ts`. They were captured from the existing
+  TypeScript formatters before deletion; the goldens are now the contract.
+- `native/blood/prism_kernels.blood` gained the `venue-paper` subcommand; six new Blood tests
+  cover the empty summary, USD/price/timestamp/control-byte formatting, half-up rounding and
+  large/tiny prices, closed ordering with the recent-10 slice, list/history filtering, and a
+  malformed payload.
+- The three CLIs render through the shared resolver; with no binary or a binary that cannot
+  render, the text mode exits 1 with an actionable message pointing at `--json` (which needs
+  no binary).
+
 ### Kernel lane widening — integer-exact families
 
 The next slice of the kernel lane ports only kernels whose TypeScript production path is
@@ -702,13 +732,15 @@ offset floor−4..floor+4 boundary sweeps, and a seeded sweep). Parity lives in
 2,000-line cap). Negative control: mutating `entry_empty_bin_margin` from 1 to 0 turns 1,977
 field mismatches across the 1,275 rows red (exit 1); reverting returns green.
 
-After the audit-replay frame addition (W5): **7,530 fixture rows across seventeen kernel
-families** plus the five frame families; `blood test` 134 tests pass, `blood lint` 0
-findings. The `audit-replay` frame ports the `prism audit-replay` text report
-(`native/blood/audit_replay_frame.blood`) from the calibration document, covering the
-parity banner, missing-database marker, cohort lines, fee/exit bias metrics, gaps and
-notes; the goldens are `native/blood/golden/audit-replay/frame-<fixture>.txt` (fixtures
-`full` and `empty`) and `prism audit-replay --json` is unchanged and needs no binary.
+After the venue-paper frame addition (W6): **7,530 fixture rows across seventeen kernel
+families** plus the six frame families; `blood test` 140 tests pass, `blood lint` 0
+findings. The `venue-paper` frame ports the shared `prism dlmm-pro-paper status|list|history`,
+`prism orca-paper` and `prism raydium-paper` text report
+(`native/blood/venue_paper_frame.blood`) from the venue-paper document, covering the venue
+title, summary line, open position blocks, closed rows, recent-10 slice and history list;
+the goldens are `native/blood/golden/venue-paper/frame-<fixture>.txt` (fixtures `full`,
+`empty`, `dlmm-pro-list`, `dlmm-pro-history`, `orca-summary`, `raydium-summary`) and `--json`
+is unchanged and needs no binary.
 
 ### The gate and its shape
 
@@ -716,8 +748,8 @@ notes; the goldens are `native/blood/golden/audit-replay/frame-<fixture>.txt` (f
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
   `epoch`, `exit-impact`, `fee-il`, `entry-band`, `tui`, `scan-diag`, `backtest-summary`,
-  `forensics`, `audit-replay`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 134 named tests: the Lean laws for every ported kernel
+  `forensics`, `audit-replay`, `venue-paper`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 140 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,

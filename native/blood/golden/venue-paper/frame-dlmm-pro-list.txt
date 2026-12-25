@@ -1,0 +1,7 @@
+DLMM Pro paper book — open positions
+  SOL/USDC  meteora-dlmm-pro  pool DlmmProPool111111111111111111111111111111
+    id dlmm-pro-open-1  deposited $100  value $103  fees $1.5  equity $104.5  entryAPR 820.00%
+    range 85 .. 115  entry 100  opened 2026-12-15T00:00:00.000Z
+  TINY/SOL  meteora-dlmm-pro  pool DlmmProPool222222222222222222222222222222
+    id dlmm-pro-open-2  deposited $1,234.57  value $2,000  fees $0  equity $2,000  entryAPR —
+    range 8.500000e-9 .. 1.150000e-8  entry 1.000000e-8  opened 2026-12-14T23:00:00.000Z

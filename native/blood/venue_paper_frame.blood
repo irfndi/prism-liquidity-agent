@@ -1,0 +1,687 @@
+// The venue paper-book text reports, rendered by Blood.
+//
+// One frame renders `prism dlmm-pro-paper status|list|history`, `prism orca-paper` and
+// `prism raydium-paper`: the three books share the same layout, so the document carries the
+// venue title plus the report kind (`summary`, `list` or `history`), the book summary and
+// the raw rows. There is no clock, no DB and no RPC here — the payload is the whole input,
+// which is what makes the two lanes comparable line for line (docs/blood-migration.md).
+//
+// Number formatting follows the shared half-up rule over the shortest decimal text of the
+// value (never JS `toLocaleString`/`toFixed` binary ties). USD values use `en-US` thousands
+// grouping and at most two fractional digits; prices print up to eight significant digits
+// and switch to six-decimal exponential form outside [1e-4, 1e9). Timestamps are formatted
+// as UTC ISO-8601 (`2026-12-15T00:00:00.000Z`) from epoch milliseconds.
+namespace venue_paper
+
+@derive(std.Json, Copy)
+pub struct Summary {
+    pub openPositions: f64,
+    pub closedPositions: f64,
+    pub openDepositedUsd: f64,
+    pub openValueUsd: f64,
+    pub openFeesUsd: f64,
+    pub openUnrealizedPnlUsd: f64,
+    pub realizedPnlUsd: f64,
+}
+
+@derive(std.Json)
+pub struct Position {
+    pub positionId: str,
+    pub poolAddress: str,
+    pub venue: str,
+    pub pairName: str,
+    pub entryPriceNative: f64,
+    pub lowerPrice: f64,
+    pub upperPrice: f64,
+    pub depositedUsd: f64,
+    pub currentValueUsd: f64,
+    pub cumulativeFeesUsd: f64,
+    pub entryFeeAprPct: Option<f64>,
+    pub openedAt: u64,
+    pub closedAt: Option<u64>,
+    pub closeReason: Option<str>,
+    pub realizedPnlUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Document {
+    pub venue: str,
+    pub kind: str,
+    pub summary: Option<Summary>,
+    pub positions: Vec<Position>,
+}
+
+struct Dec {
+    digits: str,
+    point: i64,
+}
+
+struct Mantissa {
+    digits: str,
+    carry: bool,
+}
+
+struct RoundedSig {
+    digits: str,
+    point: i64,
+}
+
+fn is_finite_value(x: f64) -> bool {
+    let exponent = (std.f64.to_bits(x) >> 52) & 2047
+    exponent != 2047
+}
+
+fn is_negative(x: f64) -> bool {
+    (std.f64.to_bits(x) & std.f64.SIGN) != 0
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn pad_zeros(s: str, width: u64) -> str {
+    let out = ""
+    if width > s.len() {
+        let count = width - s.len()
+        let i: u64 = 0
+        while i < count {
+            out.push("0")
+            i = i + 1
+        }
+    }
+    out.push(s)
+    out
+}
+
+fn pad_u64(value: u64, width: u64) -> str {
+    let s = std.text.show(value)
+    pad_zeros(s, width).clone()
+}
+
+fn parse_signed(raw: str) -> i64 {
+    let neg = raw.len() > 0 && std.text.byte(raw, 0) == '-'
+    let start: u64 = if neg || (raw.len() > 0 && std.text.byte(raw, 0) == '+') { 1 } else { 0 }
+    let value: i64 = 0
+    let i = start
+    while i < raw.len() {
+        let b = std.text.byte(raw, i)
+        if b >= '0' && b <= '9' {
+            value = value * 10 + (b - '0').to_i64()
+        }
+        i = i + 1
+    }
+    if neg { 0 - value } else { value }
+}
+
+/// Split a positive finite `f64`'s shortest decimal text into normalized digits and the
+/// position of the decimal point relative to those digits (value = 0.digits * 10^point).
+fn parse_dec(abs_x: f64) -> Dec {
+    let text = std.text.show(abs_x)
+    let e_pos = try { text.find("e")? } catch { NotFound { .. } => text.len() }
+    let mant = if e_pos < text.len() { text[0..e_pos] } else { text }
+    let exp: i64 = if e_pos < text.len() {
+        parse_signed(text[e_pos + 1..text.len()])
+    } else {
+        0
+    }
+    let dot = try { mant.find(".")? } catch { NotFound { .. } => mant.len() }
+    let int_part = if dot < mant.len() { mant[0..dot] } else { mant }
+    let frac_part = if dot < mant.len() { mant[dot + 1..mant.len()] } else { "" }
+    let raw = ""
+    raw.push(int_part)
+    raw.push(frac_part)
+    let start: u64 = 0
+    while start < raw.len() && std.text.byte(raw, start) == '0' {
+        start = start + 1
+    }
+    let digits = if start < raw.len() { raw[start..raw.len()] } else { "0" }
+    let point = int_part.len().to_i64() - start.to_i64() + exp
+    Dec { digits: digits.clone(), point: point }
+}
+
+/// Add one to a non-negative decimal digit string (empty means zero).
+fn increment_decimal(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    if n == 0 {
+        out.push("1")
+        return out
+    }
+    let trail: u64 = 0
+    while trail < n && std.text.byte(s, n - 1 - trail) == '9' {
+        trail = trail + 1
+    }
+    if trail == n {
+        out.push("1")
+        let z: u64 = 0
+        while z < n {
+            out.push("0")
+            z = z + 1
+        }
+        return out
+    }
+    let idx = n - trail - 1
+    if idx > 0 {
+        out.push(s[0..idx])
+    }
+    let digit = std.text.byte(s, idx)
+    out.push_byte((digit + 1) & 127)
+    let z: u64 = 0
+    while z < trail {
+        out.push("0")
+        z = z + 1
+    }
+    out
+}
+
+/// Round to `k` digits after the decimal point, half-up; returns the unscaled digit string
+/// of the fixed-point result (empty means zero).
+fn round_fixed_digits(digits: str, point: i64, k: u64) -> str {
+    let keep = point + k.to_i64()
+    if keep < 0 {
+        return "0"
+    }
+    let keep_u = keep.to_u64()
+    let n = digits.len()
+    let s = ""
+    if keep_u > 0 {
+        let take = if n < keep_u { n } else { keep_u }
+        s.push(digits[0..take])
+        let pad = keep_u - take
+        let i: u64 = 0
+        while i < pad {
+            s.push("0")
+            i = i + 1
+        }
+    }
+    let next: u8 = if keep_u < n { std.text.byte(digits, keep_u) } else { '0' }
+    if next >= '5' {
+        return increment_decimal(s).clone()
+    }
+    if s.len() == 0 {
+        "0"
+    } else {
+        s
+    }
+}
+
+fn group_thousands(digits: str) -> str {
+    let out = ""
+    let n = digits.len()
+    if n <= 3 {
+        out.push(digits)
+        return out
+    }
+    let first = n % 3
+    let idx: u64 = 0
+    if first > 0 {
+        out.push(digits[0..first])
+        idx = first
+        out.push(",")
+    }
+    while idx < n {
+        out.push(digits[idx..idx + 3])
+        idx = idx + 3
+        if idx < n {
+            out.push(",")
+        }
+    }
+    out
+}
+
+fn usd_body(abs_x: f64) -> str {
+    if abs_x == 0.0 {
+        return "0"
+    }
+    let d = parse_dec(abs_x)
+    let s = round_fixed_digits(d.digits, d.point, 2)
+    let padded = pad_zeros(s, 3)
+    let n = padded.len()
+    let int_part = padded[0..n - 2]
+    let frac_raw = padded[n - 2..n]
+    let frac_end: u64 = 2
+    while frac_end > 0 && std.text.byte(frac_raw, frac_end - 1) == '0' {
+        frac_end = frac_end - 1
+    }
+    let frac_part = frac_raw[0..frac_end]
+    let out = group_thousands(int_part)
+    if frac_part.len() > 0 {
+        out.push(".")
+        out.push(frac_part)
+    }
+    out
+}
+
+/// Dollar amount with `en-US` thousands grouping and at most two fractional digits.
+fn format_usd(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if !is_finite_value(v) {
+            return "—"
+        }
+        let out = "$"
+        if is_negative(v) {
+            out.push("-")
+        }
+        out.push(usd_body(std.f64.abs(v)))
+        out
+    } else {
+        "—"
+    }
+}
+
+/// Percentage with two fixed decimals (`820.00%`), or `—` for a null metric.
+fn format_pct(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if !is_finite_value(v) {
+            return "—"
+        }
+        let out = ""
+        if is_negative(v) {
+            out.push("-")
+        }
+        let abs_x = std.f64.abs(v)
+        if abs_x == 0.0 {
+            out.push("0.00%")
+            return out
+        }
+        let d = parse_dec(abs_x)
+        let s = round_fixed_digits(d.digits, d.point, 2)
+        let padded = pad_zeros(s, 3)
+        let n = padded.len()
+        out.push(padded[0..n - 2])
+        out.push(".")
+        out.push(padded[n - 2..n])
+        out.push("%")
+        out
+    } else {
+        "—"
+    }
+}
+
+fn trim_trailing_zeros(digits: str) -> str {
+    let end = digits.len()
+    while end > 1 && std.text.byte(digits, end - 1) == '0' {
+        end = end - 1
+    }
+    digits[0..end]
+}
+
+fn round_significant8(digits: str, point: i64) -> RoundedSig {
+    let trimmed = trim_trailing_zeros(digits)
+    if trimmed.len() <= 8 {
+        return RoundedSig { digits: trimmed.clone(), point: point }
+    }
+    let kept = ""
+    kept.push(trimmed[0..8])
+    if std.text.byte(trimmed, 8) >= '5' {
+        let inc = increment_decimal(kept)
+        if inc.len() > 8 {
+            return RoundedSig { digits: "1", point: point + 1 }
+        }
+        return RoundedSig { digits: inc, point: point }
+    }
+    RoundedSig { digits: kept, point: point }
+}
+
+fn decimal_significant(abs_x: f64) -> str {
+    let d = parse_dec(abs_x)
+    let r = round_significant8(d.digits, d.point)
+    let out = ""
+    if r.point <= 0 {
+        out.push("0.")
+        let zeros = (0 - r.point).to_u64()
+        let i: u64 = 0
+        while i < zeros {
+            out.push("0")
+            i = i + 1
+        }
+        out.push(r.digits)
+    } else if r.point.to_u64() >= r.digits.len() {
+        out.push(r.digits)
+        let zeros = r.point.to_u64() - r.digits.len()
+        let i: u64 = 0
+        while i < zeros {
+            out.push("0")
+            i = i + 1
+        }
+    } else {
+        let p = r.point.to_u64()
+        let int_part = r.digits[0..p]
+        let frac_raw = r.digits[p..r.digits.len()]
+        let end = frac_raw.len()
+        while end > 0 && std.text.byte(frac_raw, end - 1) == '0' {
+            end = end - 1
+        }
+        out.push(int_part)
+        if end > 0 {
+            out.push(".")
+            out.push(frac_raw[0..end])
+        }
+    }
+    out
+}
+
+fn mantissa_digits(digits: str) -> Mantissa {
+    let out = ""
+    let n = digits.len()
+    if n > 7 {
+        let kept = ""
+        kept.push(digits[0..7])
+        if std.text.byte(digits, 7) >= '5' {
+            let inc = increment_decimal(kept)
+            if inc.len() > 7 {
+                return Mantissa { digits: "1000000", carry: true }
+            }
+            return Mantissa { digits: inc, carry: false }
+        }
+        return Mantissa { digits: kept, carry: false }
+    }
+    out.push(digits)
+    let z: u64 = 0
+    while z < 7 - n {
+        out.push("0")
+        z = z + 1
+    }
+    Mantissa { digits: out, carry: false }
+}
+
+fn exponential_text(abs_x: f64) -> str {
+    let d = parse_dec(abs_x)
+    let m = mantissa_digits(d.digits)
+    let exponent = if m.carry { d.point } else { d.point - 1 }
+    let out = ""
+    out.push(m.digits[0..1])
+    out.push(".")
+    out.push(m.digits[1..7])
+    out.push("e")
+    if exponent >= 0 {
+        out.push("+")
+        std.text.push_u64(mut out, exponent.to_u64())
+    } else {
+        out.push("-")
+        std.text.push_u64(mut out, (0 - exponent).to_u64())
+    }
+    out
+}
+
+/// Price with up to eight significant digits, or six-decimal exponential form outside
+/// [1e-4, 1e9); zero prints `0`, non-finite values print `—`.
+fn format_price(value: f64) -> str {
+    if !is_finite_value(value) {
+        return "—"
+    }
+    if value == 0.0 {
+        return "0"
+    }
+    let out = ""
+    if is_negative(value) {
+        out.push("-")
+    }
+    let abs_x = std.f64.abs(value)
+    if abs_x < 1e-4 || abs_x >= 1e9 {
+        out.push(exponential_text(abs_x))
+    } else {
+        out.push(decimal_significant(abs_x))
+    }
+    out
+}
+
+/// Strip C0 control bytes and DEL from text without disturbing UTF-8 sequences.
+fn sanitize(value: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let n = value.len()
+    while i < n {
+        let b = std.text.byte(value, i)
+        if b < 32 || b == 127 {
+            if i > start {
+                out.push(value[start..i])
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < n {
+        out.push(value[start..n])
+    }
+    out
+}
+
+/// UTC ISO-8601 timestamp (`2026-12-15T00:00:00.000Z`) from epoch milliseconds.
+fn iso_timestamp(ms: u64) -> str {
+    let secs = ms / 1000
+    let millis = ms % 1000
+    let days = secs / 86400
+    let rem = secs % 86400
+    let hour = rem / 3600
+    let minute = (rem % 3600) / 60
+    let second = rem % 60
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if month <= 2 { y + 1 } else { y }
+    let out = ""
+    out.push(pad_u64(year, 4))
+    out.push("-")
+    out.push(pad_u64(month, 2))
+    out.push("-")
+    out.push(pad_u64(day, 2))
+    out.push("T")
+    out.push(pad_u64(hour, 2))
+    out.push(":")
+    out.push(pad_u64(minute, 2))
+    out.push(":")
+    out.push(pad_u64(second, 2))
+    out.push(".")
+    out.push(pad_u64(millis, 3))
+    out.push("Z")
+    out
+}
+
+fn int_text(x: f64) -> str {
+    std.text.show(x.to_u64()).clone()
+}
+
+fn push_open(mut out: str, p: Position) {
+    let line1 = "  "
+    line1.push(sanitize(p.pairName))
+    line1.push("  ")
+    line1.push(p.venue)
+    line1.push("  pool ")
+    line1.push(p.poolAddress)
+    push_line(mut out, line1)
+
+    let equity = p.currentValueUsd + p.cumulativeFeesUsd
+    let line2 = "    id "
+    line2.push(p.positionId)
+    line2.push("  deposited ")
+    line2.push(format_usd(.Some(p.depositedUsd)))
+    line2.push("  value ")
+    line2.push(format_usd(.Some(p.currentValueUsd)))
+    line2.push("  fees ")
+    line2.push(format_usd(.Some(p.cumulativeFeesUsd)))
+    line2.push("  equity ")
+    line2.push(format_usd(.Some(equity)))
+    line2.push("  entryAPR ")
+    line2.push(format_pct(p.entryFeeAprPct))
+    push_line(mut out, line2)
+
+    let line3 = "    range "
+    line3.push(format_price(p.lowerPrice))
+    line3.push(" .. ")
+    line3.push(format_price(p.upperPrice))
+    line3.push("  entry ")
+    line3.push(format_price(p.entryPriceNative))
+    line3.push("  opened ")
+    line3.push(iso_timestamp(p.openedAt))
+    push_line(mut out, line3)
+}
+
+fn push_closed(mut out: str, p: Position) {
+    let line = "  "
+    line.push(sanitize(p.pairName))
+    line.push("  ")
+    line.push(format_usd(p.realizedPnlUsd))
+    line.push("  reason=")
+    if p.closeReason is .Some(reason) {
+        line.push(reason)
+    } else {
+        line.push("—")
+    }
+    line.push("  closed ")
+    if p.closedAt is .Some(closed_at) {
+        line.push(iso_timestamp(closed_at))
+    } else {
+        line.push("—")
+    }
+    line.push("  id ")
+    line.push(p.positionId)
+    push_line(mut out, line)
+}
+
+fn open_indices(positions: [Position]) -> Vec<u64> {
+    let idx = Vec.new<u64>()
+    for i in 0..positions.len() {
+        if positions[i].closedAt is .None {
+            idx.push(i)
+        }
+    }
+    idx
+}
+
+/// Closed rows newest first (descending `closedAt`, ties keep input order).
+fn closed_order(positions: [Position]) -> Vec<u64> {
+    let idx = Vec.new<u64>()
+    for i in 0..positions.len() {
+        if positions[i].closedAt is .Some(_) {
+            idx.push(i)
+        }
+    }
+    let i: u64 = 1
+    while i < idx.len() {
+        let cur = idx[i]
+        let cur_key = positions[cur].closedAt ?? 0
+        let j = i
+        while j > 0 {
+            let prev = idx[j - 1]
+            let prev_key = positions[prev].closedAt ?? 0
+            if prev_key >= cur_key {
+                break
+            }
+            idx.items.set(j, prev)
+            j = j - 1
+        }
+        idx.items.set(j, cur)
+        i = i + 1
+    }
+    idx
+}
+
+fn push_summary_header(mut out: str, venue: str, s: Summary) {
+    let title = venue.clone()
+    title.push(" paper book (read-only)")
+    push_line(mut out, title)
+    let line = "  open "
+    line.push(int_text(s.openPositions))
+    line.push("  closed ")
+    line.push(int_text(s.closedPositions))
+    line.push("  open deposited ")
+    line.push(format_usd(.Some(s.openDepositedUsd)))
+    line.push("  value ")
+    line.push(format_usd(.Some(s.openValueUsd)))
+    line.push("  fees ")
+    line.push(format_usd(.Some(s.openFeesUsd)))
+    line.push("  unrealized ")
+    line.push(format_usd(.Some(s.openUnrealizedPnlUsd)))
+    line.push("  realized ")
+    line.push(format_usd(.Some(s.realizedPnlUsd)))
+    push_line(mut out, line)
+}
+
+fn zero_summary() -> Summary {
+    Summary {
+        openPositions: 0.0,
+        closedPositions: 0.0,
+        openDepositedUsd: 0.0,
+        openValueUsd: 0.0,
+        openFeesUsd: 0.0,
+        openUnrealizedPnlUsd: 0.0,
+        realizedPnlUsd: 0.0,
+    }
+}
+
+fn push_open_section(mut out: str, d: Document) {
+    push_line(mut out, "")
+    push_line(mut out, "open positions")
+    let open = open_indices(d.positions)
+    if open.len() == 0 {
+        push_line(mut out, "  (none)")
+    } else {
+        for k in 0..open.len() {
+            push_open(mut out, d.positions[open[k]])
+        }
+    }
+}
+
+fn push_closed_section(mut out: str, d: Document, limit: u64) {
+    let closed = closed_order(d.positions)
+    let count = if closed.len() < limit { closed.len() } else { limit }
+    if count == 0 {
+        push_line(mut out, "  (none)")
+    } else {
+        for k in 0..count {
+            push_closed(mut out, d.positions[closed[k]])
+        }
+    }
+}
+
+/// The whole report: venue title, summary/list/history header and the position rows.
+pub fn render(d: Document) -> str {
+    let out = ""
+    if d.kind == "summary" {
+        if d.summary is .Some(summary) {
+            push_summary_header(mut out, d.venue, summary)
+        } else {
+            push_summary_header(mut out, d.venue, zero_summary())
+        }
+        push_open_section(mut out, d)
+        push_line(mut out, "")
+        push_line(mut out, "recent closed")
+        push_closed_section(mut out, d, 10)
+    } else if d.kind == "list" {
+        let title = d.venue.clone()
+        title.push(" paper book — open positions")
+        push_line(mut out, title)
+        let open = open_indices(d.positions)
+        if open.len() == 0 {
+            push_line(mut out, "  (none)")
+        } else {
+            for k in 0..open.len() {
+                push_open(mut out, d.positions[open[k]])
+            }
+        }
+    } else {
+        let title = d.venue.clone()
+        title.push(" paper book — closed history")
+        push_line(mut out, title)
+        push_closed_section(mut out, d, d.positions.len())
+    }
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn run(text: str) -> Option<str> {
+    let doc = try {
+        std.json.decode<Document>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(doc))
+}
