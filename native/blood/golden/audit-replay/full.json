@@ -1,0 +1,78 @@
+{
+  "dbPath": "/home/op/.prism/prism.db",
+  "dbMissing": false,
+  "days": 30,
+  "parity": {
+    "isParity": true,
+    "mode": "live-parity",
+    "banner": "Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)",
+    "reasons": [],
+    "checks": {
+      "swapCostConfigured": true,
+      "exitShortfallConfigured": true,
+      "rentLockConfigured": true,
+      "liveSolPriceConfigured": true,
+      "realisticFeesConfigured": true
+    }
+  },
+  "banner": "Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)",
+  "report": {
+    "generatedAtMs": 1798286400000,
+    "windowDays": 30,
+    "windowStartMs": 1795694400000,
+    "zeroCohort": false,
+    "paperOnly": false,
+    "live": {
+      "count": 2,
+      "closedCount": 2,
+      "netPnlUsd": -3.5,
+      "feesUsd": 14.25,
+      "depositedUsd": 150,
+      "winRate": 0.5,
+      "profitFactor": 0.625,
+      "wins": 1,
+      "losses": 1
+    },
+    "paper": {
+      "count": 3,
+      "closedCount": 3,
+      "netPnlUsd": 12.4,
+      "feesUsd": 24.6,
+      "depositedUsd": 250,
+      "winRate": 0.6666666666666666,
+      "profitFactor": 3,
+      "wins": 2,
+      "losses": 1
+    },
+    "feeOverestimationPct": {
+      "mean": 100,
+      "median": 100,
+      "samples": 2,
+      "basis": "exit-metadata"
+    },
+    "exitShortfallBps": {
+      "actualMean": 70,
+      "modeledMean": 50,
+      "gapBps": 20,
+      "actualSamples": 2,
+      "modeledSamples": 2
+    },
+    "winRateGap": 0.16666666666666663,
+    "profitFactorGap": 2.375,
+    "parity": {
+      "isParity": true,
+      "mode": "live-parity",
+      "banner": "Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)",
+      "reasons": [],
+      "checks": {
+        "swapCostConfigured": true,
+        "exitShortfallConfigured": true,
+        "rentLockConfigured": true,
+        "liveSolPriceConfigured": true,
+        "realisticFeesConfigured": true
+      }
+    },
+    "banner": "Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)",
+    "notes": []
+  }
+}

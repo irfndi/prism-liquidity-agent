@@ -1,0 +1,17 @@
+Paper & Backtest vs Live Fidelity Calibration
+=============================================
+Banner: Paper fidelity: IDEALIZED SANDBOX — live SOL price disabled, unset, or SOL_PRICE_USD<=0; tx/harvest/conversion fees all zero
+Database: /home/op/.prism/missing.db (missing)
+Window: last 30d (0 live, 0 paper/replay)
+
+Live cohort:   net $0.00, fees $0.00, win rate +0.00%, PF n/a
+Paper cohort:  net $0.00, fees $0.00, win rate +0.00%, PF n/a
+
+Fee overestimation: mean n/a, median n/a (samples 0, basis none)
+Exit shortfall bps: actual n/a vs modeled n/a (gap n/a bps)
+Win-rate gap (paper - live): n/a
+Profit-factor gap (paper - live): n/a
+
+Notes:
+  - No closed positions in the selected window.
+  - Database not found: /home/op/.prism/missing.db — zero cohort.

@@ -22,8 +22,7 @@
     },
     "cli/audit-replay.ts": {
       "exports": {
-        "buildAuditReplayOutput": {},
-        "formatAuditReplayHuman": {}
+        "buildAuditReplayOutput": {}
       }
     },
     "cli/completion.ts": {

@@ -1,0 +1,87 @@
+{
+  "dbPath": "/home/op/.prism/missing.db",
+  "dbMissing": true,
+  "days": 30,
+  "parity": {
+    "isParity": false,
+    "mode": "idealized-sandbox",
+    "banner": "Paper fidelity: IDEALIZED SANDBOX — live SOL price disabled, unset, or SOL_PRICE_USD<=0; tx/harvest/conversion fees all zero",
+    "reasons": [
+      "live SOL price disabled, unset, or SOL_PRICE_USD<=0",
+      "tx/harvest/conversion fees all zero"
+    ],
+    "checks": {
+      "swapCostConfigured": true,
+      "exitShortfallConfigured": true,
+      "rentLockConfigured": true,
+      "liveSolPriceConfigured": false,
+      "realisticFeesConfigured": false
+    }
+  },
+  "banner": "Paper fidelity: IDEALIZED SANDBOX — live SOL price disabled, unset, or SOL_PRICE_USD<=0; tx/harvest/conversion fees all zero",
+  "report": {
+    "generatedAtMs": 1798286400000,
+    "windowDays": 30,
+    "windowStartMs": 1795694400000,
+    "zeroCohort": true,
+    "paperOnly": false,
+    "live": {
+      "count": 0,
+      "closedCount": 0,
+      "netPnlUsd": 0,
+      "feesUsd": 0,
+      "depositedUsd": 0,
+      "winRate": null,
+      "profitFactor": null,
+      "wins": 0,
+      "losses": 0
+    },
+    "paper": {
+      "count": 0,
+      "closedCount": 0,
+      "netPnlUsd": 0,
+      "feesUsd": 0,
+      "depositedUsd": 0,
+      "winRate": null,
+      "profitFactor": null,
+      "wins": 0,
+      "losses": 0
+    },
+    "feeOverestimationPct": {
+      "mean": null,
+      "median": null,
+      "samples": 0,
+      "basis": "none"
+    },
+    "exitShortfallBps": {
+      "actualMean": null,
+      "modeledMean": null,
+      "gapBps": null,
+      "actualSamples": 0,
+      "modeledSamples": 0
+    },
+    "winRateGap": null,
+    "profitFactorGap": null,
+    "parity": {
+      "isParity": false,
+      "mode": "idealized-sandbox",
+      "banner": "Paper fidelity: IDEALIZED SANDBOX — live SOL price disabled, unset, or SOL_PRICE_USD<=0; tx/harvest/conversion fees all zero",
+      "reasons": [
+        "live SOL price disabled, unset, or SOL_PRICE_USD<=0",
+        "tx/harvest/conversion fees all zero"
+      ],
+      "checks": {
+        "swapCostConfigured": true,
+        "exitShortfallConfigured": true,
+        "rentLockConfigured": true,
+        "liveSolPriceConfigured": false,
+        "realisticFeesConfigured": false
+      }
+    },
+    "banner": "Paper fidelity: IDEALIZED SANDBOX — live SOL price disabled, unset, or SOL_PRICE_USD<=0; tx/harvest/conversion fees all zero",
+    "notes": [
+      "No closed positions in the selected window.",
+      "Database not found: /home/op/.prism/missing.db — zero cohort."
+    ]
+  }
+}

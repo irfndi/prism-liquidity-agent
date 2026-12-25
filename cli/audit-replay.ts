@@ -13,6 +13,7 @@ import {
   type CalibrationObservation,
 } from "../engine/fidelity-calibration.js";
 import { getPrismDbPath } from "../engine/paths.js";
+import { requireBloodFrame } from "./blood-binary.js";
 
 interface AuditReplayArgs {
   readonly dbPath: string;
@@ -179,40 +180,21 @@ export async function buildAuditReplayOutput(input: {
   };
 }
 
-function pct(value: number | null): string {
-  return value == null ? "n/a" : `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
-}
-
-function money(value: number): string {
-  return `${value < 0 ? "-" : ""}$${Math.abs(value).toFixed(2)}`;
-}
-
-function ratio(value: number | null): string {
-  return value == null ? "n/a" : value.toFixed(2);
-}
-
-export function formatAuditReplayHuman(output: AuditReplayOutput): string {
-  const r = output.report;
-  const lines: string[] = [
-    "Paper & Backtest vs Live Fidelity Calibration",
-    "=============================================",
-    `Banner: ${output.banner}`,
-    `Database: ${output.dbPath}${output.dbMissing ? " (missing)" : ""}`,
-    `Window: last ${output.days}d (${r.live.count} live, ${r.paper.count} paper/replay)`,
-    "",
-    `Live cohort:   net ${money(r.live.netPnlUsd)}, fees ${money(r.live.feesUsd)}, win rate ${pct((r.live.winRate ?? 0) * 100)}, PF ${ratio(r.live.profitFactor)}`,
-    `Paper cohort:  net ${money(r.paper.netPnlUsd)}, fees ${money(r.paper.feesUsd)}, win rate ${pct((r.paper.winRate ?? 0) * 100)}, PF ${ratio(r.paper.profitFactor)}`,
-    "",
-    `Fee overestimation: mean ${pct(r.feeOverestimationPct.mean)}, median ${pct(r.feeOverestimationPct.median)} (samples ${r.feeOverestimationPct.samples}, basis ${r.feeOverestimationPct.basis})`,
-    `Exit shortfall bps: actual ${ratio(r.exitShortfallBps.actualMean)} vs modeled ${ratio(r.exitShortfallBps.modeledMean)} (gap ${ratio(r.exitShortfallBps.gapBps)} bps)`,
-    `Win-rate gap (paper - live): ${pct(r.winRateGap == null ? null : r.winRateGap * 100)}`,
-    `Profit-factor gap (paper - live): ${r.profitFactorGap == null ? "n/a" : r.profitFactorGap.toFixed(2)}`,
-  ];
-  if (r.notes.length > 0) {
-    lines.push("", "Notes:");
-    for (const note of r.notes) lines.push(`  - ${note}`);
-  }
-  return lines.join("\n");
+/**
+ * The human report: rendered in Blood (`native/blood/audit_replay_frame.blood`) from the
+ * audit-replay document. Missing or failing Blood binaries fail with an actionable message.
+ */
+export function renderAuditReplayReport(
+  output: AuditReplayOutput,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return requireBloodFrame(
+    "prism audit-replay",
+    "audit-replay",
+    JSON.stringify(output),
+    "Run `prism audit-replay --json` to emit the JSON document without the renderer.",
+    env,
+  );
 }
 
 export const auditReplayCommand = new Command("audit-replay")
@@ -234,7 +216,7 @@ export const auditReplayCommand = new Command("audit-replay")
       if (args.json) {
         console.log(JSON.stringify(output, null, 2));
       } else {
-        console.log(formatAuditReplayHuman(output));
+        console.log(renderAuditReplayReport(output));
       }
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,5 +1,5 @@
-// Blood-default render branches for `prism scan-diag`, `prism backtest` summary and
-// `prism forensics`.
+// Blood-default render branches for `prism scan-diag`, `prism backtest` summary,
+// `prism forensics` and `prism audit-replay`.
 //
 // All commands render through the Blood binary using the same resolution order as
 // `prism tui`, and fail honestly with an actionable message when no binary resolves or
@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { renderAuditReplayReport, type AuditReplayOutput } from "../cli/audit-replay.js";
 import { renderForensicsReport, type ForensicsDocument } from "../cli/forensics.js";
 import { renderScanDiagReport, type ScanDiagReport } from "../cli/scan-diag.js";
 import { renderBacktestSummary, type BacktestSummary } from "../ops/backtest/summary.js";
@@ -18,6 +19,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCAN_DIAG_GOLDEN_DIR = join(ROOT, "native/blood/golden/scan-diag");
 const SUMMARY_GOLDEN_DIR = join(ROOT, "native/blood/golden/backtest-summary");
 const FORENSICS_GOLDEN_DIR = join(ROOT, "native/blood/golden/forensics");
+const AUDIT_REPLAY_GOLDEN_DIR = join(ROOT, "native/blood/golden/audit-replay");
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -58,6 +60,13 @@ function forensicsDocument(): ForensicsDocument {
   return JSON.parse(
     readFileSync(join(FORENSICS_GOLDEN_DIR, "full.json"), "utf8"),
   ) as ForensicsDocument;
+}
+
+function auditReplayOutput(): AuditReplayOutput {
+  // SAFETY: full.json is the committed audit-replay document fixture.
+  return JSON.parse(
+    readFileSync(join(AUDIT_REPLAY_GOLDEN_DIR, "full.json"), "utf8"),
+  ) as AuditReplayOutput;
 }
 
 describe("scan-diag Blood render", () => {
@@ -149,6 +158,37 @@ describe("forensics Blood render", () => {
     const binary = failingBinary(tempDir("forensics-blood-fail-"));
     expect(() => renderForensicsReport(forensicsDocument(), { PRISM_BLOOD_BIN: binary })).toThrow(
       /prism forensics failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism forensics --json/s,
+    );
+  });
+});
+
+describe("audit-replay Blood render", () => {
+  const golden = readFileSync(join(AUDIT_REPLAY_GOLDEN_DIR, "frame-full.txt"), "utf8");
+
+  it("renders through the Blood binary when it resolves", () => {
+    const dir = tempDir("audit-replay-blood-");
+    const log = join(dir, "subcommand.txt");
+    const binary = fakeBinary(dir, join(AUDIT_REPLAY_GOLDEN_DIR, "frame-full.txt"), log);
+    const text = renderAuditReplayReport(auditReplayOutput(), { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(`${text}\n`).toBe(golden);
+    expect(readFileSync(log, "utf8")).toBe("audit-replay");
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderAuditReplayReport(auditReplayOutput(), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism audit-replay requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism audit-replay --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("audit-replay-blood-fail-"));
+    expect(() => renderAuditReplayReport(auditReplayOutput(), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism audit-replay failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism audit-replay --json/s,
     );
   });
 });

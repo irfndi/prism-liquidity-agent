@@ -669,6 +669,115 @@ test "a malformed forensics payload renders nothing" {
     }
 }
 
+// audit-replay report laws: `audit_replay.render` over the audit-replay document
+// (`native/blood/golden/audit-replay/frame-*.txt`, docs/blood-migration.md).
+
+fn audit_replay_cohort() -> audit_replay.Cohort {
+    audit_replay.Cohort {
+        count: 0.0, netPnlUsd: 0.0, feesUsd: 0.0, winRate: .None, profitFactor: .None,
+    }
+}
+
+fn audit_replay_doc() -> audit_replay.Output {
+    audit_replay.Output {
+        dbPath: "/home/op/.prism/prism.db",
+        dbMissing: false,
+        days: 30.0,
+        banner: "Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)",
+        report: audit_replay.Report {
+            live: audit_replay_cohort(),
+            paper: audit_replay_cohort(),
+            feeOverestimationPct: audit_replay.FeeOverestimationPct {
+                mean: .None, median: .None, samples: 0.0, basis: "none",
+            },
+            exitShortfallBps: audit_replay.ExitShortfallBps {
+                actualMean: .None, modeledMean: .None, gapBps: .None,
+            },
+            winRateGap: .None,
+            profitFactorGap: .None,
+            notes: Vec.new<str>(),
+        },
+    }
+}
+
+test "an empty audit-replay report marks a missing database and prints notes" {
+    let doc = audit_replay_doc()
+    doc.dbPath = "/home/op/.prism/missing.db"
+    doc.dbMissing = true
+    doc.banner = "Paper fidelity: IDEALIZED SANDBOX — live SOL price unset"
+    let notes = Vec.new<str>()
+    notes.push("No closed positions in the selected window.")
+    notes.push("Database not found: /home/op/.prism/missing.db — zero cohort.")
+    doc.report.notes = notes
+    let text = audit_replay.render(doc)
+    assert has_text(text, "Paper & Backtest vs Live Fidelity Calibration")
+    assert has_text(text, "=============================================")
+    assert has_text(text, "Banner: Paper fidelity: IDEALIZED SANDBOX — live SOL price unset")
+    assert has_text(text, "Database: /home/op/.prism/missing.db (missing)")
+    assert has_text(text, "Window: last 30d (0 live, 0 paper/replay)")
+    assert has_text(text, "Live cohort:   net $0.00, fees $0.00, win rate +0.00%, PF n/a")
+    assert has_text(text, "Paper cohort:  net $0.00, fees $0.00, win rate +0.00%, PF n/a")
+    assert has_text(text, "Fee overestimation: mean n/a, median n/a (samples 0, basis none)")
+    assert has_text(text, "Exit shortfall bps: actual n/a vs modeled n/a (gap n/a bps)")
+    assert has_text(text, "Win-rate gap (paper - live): n/a")
+    assert has_text(text, "Profit-factor gap (paper - live): n/a")
+    assert has_text(text, "Notes:\n  - No closed positions in the selected window.\n  - Database not found: /home/op/.prism/missing.db — zero cohort.")
+}
+
+test "audit-replay formats signed money, percentages and gaps" {
+    let doc = audit_replay_doc()
+    doc.report.live = audit_replay.Cohort {
+        count: 2.0, netPnlUsd: 0.0 - 3.5, feesUsd: 14.25, winRate: .Some(0.5),
+        profitFactor: .Some(0.625),
+    }
+    doc.report.paper = audit_replay.Cohort {
+        count: 3.0, netPnlUsd: 12.4, feesUsd: 24.6, winRate: .Some(0.6666666666666666),
+        profitFactor: .Some(3.0),
+    }
+    doc.report.feeOverestimationPct = audit_replay.FeeOverestimationPct {
+        mean: .Some(100.0), median: .Some(100.0), samples: 2.0, basis: "exit-metadata",
+    }
+    doc.report.exitShortfallBps = audit_replay.ExitShortfallBps {
+        actualMean: .Some(70.0), modeledMean: .Some(50.0), gapBps: .Some(20.0),
+    }
+    doc.report.winRateGap = .Some(0.16666666666666663)
+    doc.report.profitFactorGap = .Some(2.375)
+    let text = audit_replay.render(doc)
+    assert has_text(text, "Database: /home/op/.prism/prism.db")
+    assert !has_text(text, "(missing)")
+    assert has_text(text, "Window: last 30d (2 live, 3 paper/replay)")
+    assert has_text(text, "Live cohort:   net -$3.50, fees $14.25, win rate +50.00%, PF 0.63")
+    assert has_text(text, "Paper cohort:  net $12.40, fees $24.60, win rate +66.67%, PF 3.00")
+    assert has_text(text, "Fee overestimation: mean +100.00%, median +100.00% (samples 2, basis exit-metadata)")
+    assert has_text(text, "Exit shortfall bps: actual 70.00 vs modeled 50.00 (gap 20.00 bps)")
+    assert has_text(text, "Win-rate gap (paper - live): +16.67%")
+    assert has_text(text, "Profit-factor gap (paper - live): 2.38")
+    assert !has_text(text, "Notes:")
+}
+
+test "audit-replay prints a fractional lookback window" {
+    let doc = audit_replay_doc()
+    doc.days = 7.5
+    let text = audit_replay.render(doc)
+    assert has_text(text, "Window: last 7.5d (0 live, 0 paper/replay)")
+}
+
+test "audit-replay prints negative gaps without a plus sign" {
+    let doc = audit_replay_doc()
+    doc.report.winRateGap = .Some(0.0 - 0.05)
+    doc.report.profitFactorGap = .Some(0.0 - 1.25)
+    let text = audit_replay.render(doc)
+    assert has_text(text, "Win-rate gap (paper - live): -5.00%")
+    assert has_text(text, "Profit-factor gap (paper - live): -1.25")
+}
+
+test "a malformed audit-replay payload renders nothing" {
+    match audit_replay.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
 // Settlement sale-impact guard laws (`settlement_shortfall_blocks` in Laws.lean),
 // replayed in the integer USD domain (1e-12 USD units).
 test "settlement shortfall: zero spot never blocks" {
