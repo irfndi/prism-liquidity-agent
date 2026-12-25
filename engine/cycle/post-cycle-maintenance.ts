@@ -4,6 +4,7 @@
  */
 
 import { getUnpricedWalletMintCount } from "../adapter-service.js";
+import { emitCycleCompleteFrom } from "./cycle-signal.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
@@ -1942,6 +1943,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             if (completedCycle === null) return;
             const cycle = completedCycle;
             const completedAt = cycle.completedAt ?? Date.now();
+            // In-process observers (record-and-replay) take the completion edge here.
+            emitCycleCompleteFrom(cycle);
             logCycleComplete(rt, cycle, wireSnapshot, completedAt);
           }).pipe(
             Effect.catchCause((cause) =>

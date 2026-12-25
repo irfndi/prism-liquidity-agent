@@ -44,6 +44,8 @@ const INTEGRATION_SUITES = [
   "bench/execution-fidelity.test.ts",
   "bench/explorer.test.ts",
   "bench/harness-ax-and-feedback.test.ts",
+  // Real program loop, twice per test: record-and-replay determinism gate.
+  "bench/replay-determinism.test.ts",
   // Real program loop: normal-lane rotation EXIT/ENTER across two pools.
   "bench/normal-lane-rotation.test.ts",
   "bench/ops-lock-updater-security.test.ts",

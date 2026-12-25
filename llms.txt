@@ -41,6 +41,7 @@
 - SQLite schema contract for foreign readers (`PRAGMA user_version`, retention boundaries): docs/schema-contract.md
 - Environment variables (human reference; truth is engine/config-service.ts): docs/environment.md
 - CLI reference: docs/cli.md — Install: docs/install.md
+- Record-and-replay one scan cycle offline (`prism capture-cycle` / `prism replay-cycle`): docs/replay.md
 - Paper-only venue lanes (no live execution; `*_PAPER_ENABLED` + `PAPER_TRADING=true`, config load refuses them outside paper trading): Raydium CLMM docs/raydium-paper-lane.md, Orca Whirlpool docs/orca-paper-lane.md, Meteora DLMM Pro docs/dlmm-pro-paper-lane.md
 - Repo conventions for contributors/agents: AGENTS.md
 

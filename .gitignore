@@ -21,6 +21,12 @@ logs/
 *.db-wal
 /data/
 
+# Cycle replay fixtures + scratch databases (machine-specific; regenerate with
+# `prism capture-cycle`, never commit — they carry wallet addresses)
+prism-cycle.json
+*.replay/
+*.replay-work/
+
 # Editor
 .vscode/
 .idea/
