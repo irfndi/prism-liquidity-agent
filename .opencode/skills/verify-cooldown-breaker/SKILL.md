@@ -159,6 +159,12 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
   `merged.reason === "existing"` against the kernel for every horizon pair;
   the floor vectors compare `applyMinReentryFloor` against
   `cooldown_min_reentry_floor`).
+- Blood leg (three-way parity, W8): `native/blood/policy_guard_kernels.blood` —
+  `cooldown_min_reentry_floor` (vs `applyMinReentryFloor`); fixtures from
+  `scripts/blood/gen-policy-guard-fixtures.ts`
+  (`native/blood/fixtures/policy-guard-cases.json`, 159 cooldown-floor rows in
+  the `policy-guards` family); the Lean max laws are replayed in
+  `native/blood/kernel_tests.blood`.
 - Real-code tests: `bench/cooldown-density.test.ts`,
   `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`,
   `bench/cooldown-read-failure.test.ts` (read-failure deferral at all
@@ -334,6 +340,7 @@ A check you have never seen fail proves nothing.
 | `engine/cycle/program-policy.ts` | reviewed target: `buildKillSwitchCooldown`, `armTrailingPnlCooldowns`, `armConsecutiveLossCooldowns` (stale-close anchor/skip + materiality args), `readExistingCooldownForArm`, `classifyExitCooldownTrigger`, `resolveFeeDensityPerDay` |
 | `engine/cycle/live-entry-gates.ts`, `engine/risk-service.ts` | reviewed target: `checkEnterCooldownGate` (read-failure and write-failure fail-closed), EXIT precedence gate 1 |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `cooldown_min_reentry_floor`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity (incl. materiality projection vectors) |
+| `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `native/blood/fixtures/policy-guard-cases.json`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `cooldown_min_reentry_floor` vs `applyMinReentryFloor` + Lean max-law replay (159 cooldown-floor rows in the `policy-guards` family) |
 | `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`, `bench/cooldown-read-failure.test.ts`, `bench/exit-cooldown-write-failure.test.ts`, `bench/backtest-cooldowns.test.ts`, `bench/il-protection.test.ts` | real-code companion tests (not formal) |
 
 Last confirmed in sync at commit: `3dc919a2` (materiality floor + stale-close
@@ -345,6 +352,12 @@ decision-loop/systemone/db suites (88 tests), `bun run lint`,
 change; `Cooldown.tla` re-read against the cited cooldown/breaker code —
 materiality is host-projected to code 0 and the stale-close guard is modeled
 with `StaleCloseNeverArms`).
+
+Blood W8 recheck (2026-12-25): the `policy-guards` family ports
+`cooldown_min_reentry_floor` (159 cooldown-floor rows); `verify:blood` was
+green across all nineteen kernel families and seven frames, `blood test` passed
+163 tests, and the inclusive lane-cap negative control (unrelated family) was
+verified separately; Lean and TLA+ sources were unchanged by W8.
 
 Move that commit forward only after re-running `bun run verify:tla` (and the
 Lean parity command) — or, for a cooldown-scoped change, the targeted

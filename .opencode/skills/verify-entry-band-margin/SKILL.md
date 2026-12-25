@@ -80,6 +80,13 @@ Two directions, both observed in production:
   as `entry-band` in `scripts/blood/parity.ts`, split out to keep the gate
   file under the 2,000-line cap); the Lean laws replayed as 8 Blood tests in
   `native/blood/kernel_tests.blood`.
+- Blood side-orientation twin (W8): `policy_guard_kernels.entry_range_compatible`
+  in `native/blood/policy_guard_kernels.blood` (the Lean `entryRangeCompatible`
+  predicate vs `resolveEntryRangeSupport`'s side-orientation half on 260
+  generous-margin rows in the `policy-guards` family, fixtures from
+  `scripts/blood/gen-policy-guard-fixtures.ts`, parity in
+  `scripts/blood/parity-policy-guards.ts`). The empty-bin margin contract
+  itself stays owned by `entry_band_kernels.blood`.
 - **Planner-exercising control**: `bench/entry-dip-band-guard.tear.ts`
   (`entry-dip-band-planners-meet-entry-range-guard`) drives the real planners
   (TP re-arm, TA limit proxy, runner band, chase-up, sell ladder) and asserts
@@ -121,8 +128,10 @@ Pass:
   entry-range-guard`), so the planners themselves are exercised, not just the
   pure predicate;
 - `verify:blood` agrees on all 1,275 `entry-band` rows (TS oracle and Blood
-  binary), `blood check`/`blood lint` are clean, and `blood test` passes all
-  129 tests including the 8 entry-band law replays.
+  binary) plus the W8 `policy-guards` (1,385 rows incl. 260
+  `entry_range_compatible` rows) and `runner-guards` (507 rows) families,
+  `blood check`/`blood lint` are clean, and `blood test` passes all 163 tests
+  including the 8 entry-band law replays.
 
 Probe a single case directly (no Java, no TS):
 
@@ -209,9 +218,12 @@ A check you have never seen fail proves nothing.
 | `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) |
 | `native/blood/entry_band_kernels.blood`, `native/blood/kernel_tests.blood` | Blood twin: `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard` + 8 Blood law tests replaying the Lean contract |
 | `scripts/blood/gen-entry-band-fixtures.ts`, `native/blood/fixtures/entry-band-cases.json`, `scripts/blood/parity-entry-band.ts` | 1,275 generated rows from the TS guard oracle (Lean vectors, half widths 0..120 × offsets floor−4..floor+4, seeded sweep); `entry-band` parity family registered in `scripts/blood/parity.ts` |
+| `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood side-orientation twin: `entry_range_compatible` vs `resolveEntryRangeSupport` orientation (260 generous-margin rows in the `policy-guards` family) + Lean `entry_range_*` law replay; margin stays in `entry_band_kernels.blood` |
 | `bench/entry-range-guard.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, and the planner-exercising tear model that is the real planner-mutation control |
 
-Last confirmed in sync: 2026-12-25 (Blood W4 entry-band kernel family; `verify:blood`
-green with 1,275 `entry-band` rows and all other families/frames, 129 Blood tests,
-`blood check`/`blood lint` clean, `scripts/blood/parity.ts` 1,907 lines, Lean laws
+Last confirmed in sync: 2026-12-25 (Blood W4 entry-band kernel family plus W8
+policy-guards/runner-guards additions; `verify:blood` green with 1,275 `entry-band`
+rows, 1,385 policy-guards rows (incl. 260 `entry_range_compatible` rows) and 507
+runner-guards rows plus all other families/frames, 163 Blood tests,
+`blood check`/`blood lint` clean, `scripts/blood/parity.ts` 1,939 lines, Lean laws
 and `scripts/tla-verify.sh` unchanged by this skill).

@@ -74,6 +74,15 @@ when dated silently runs unsupported code the operators intended to stop.
     `versionPolicyBlocksEnter`; 19 `version_policy_*` laws in `Laws.lean`
     (action-exactness iff, per-action never-blocked, each fail-open state).
   - `scripts/tla-verify.sh` registers all five configs.
+  - Blood leg (three-way parity, W8): `native/blood/policy_guard_kernels.blood`
+    — `should_hold_for_supervised_approval` (vs
+    `shouldHoldForSupervisedApproval`), `rebalance_direction_ok` (vs
+    `rebalanceDirectionOk`) and `reshape_due` (vs `redistributionDue`'s inner
+    predicate); fixtures `supervised_hold` (16 rows), `rebalance_direction`
+    (27 rows) and `reshape_due` (411 rows) in
+    `native/blood/fixtures/policy-guard-cases.json` via
+    `scripts/blood/parity-policy-guards.ts`; Lean laws replayed in
+    `native/blood/kernel_tests.blood`.
 - Tests: `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`,
   `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`,
   `bench/lean-parity.test.ts` (version-policy kernels where vectorized),
@@ -136,8 +145,14 @@ condition; block on `blocksEnter` without the action check in
 | `native/tla/Policy.tla`, `native/tla/VersionPolicy.tla` + configs, `scripts/tla-verify.sh` | 10 + 3 invariants, fixed pass + 3 buggy controls |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean` | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter`, 19 laws |
 | `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts` | real-code companion tests |
+| `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue` (16 + 27 + 411 rows in the `policy-guards` family) + Lean law replays |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
 only after re-running the check and reading both decision tables at
 their call sites. New actions entering either table must be added to
 the TLA enumerations first.
+
+Blood W8 recheck (2026-12-25): the `policy-guards` family ports
+`should_hold_for_supervised_approval`, `rebalance_direction_ok` and
+`reshape_due`; `verify:blood` was green across all nineteen kernel families and
+seven frames, and `blood test` passed 163 tests. Lean/TLA sources unchanged.

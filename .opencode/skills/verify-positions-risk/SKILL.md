@@ -56,8 +56,13 @@ position reshaping during a halt.
 - Complementary Lean kernels + parity (pure subsets):
   `native/lean/PrismFormal/Kernels.lean` — `alloc_approved_c`,
   `alloc_adjusted_c`, `size_gate_c`, `halt_blocks_enter`,
-  `pool_count_blocks_enter`, `enter_gate`, `mark_exit_fires`; laws in
-  `Laws.lean`; differential parity in `bench/lean-parity.test.ts`.
+  `pool_count_blocks_enter`, `lane_cap_allows`, `enter_gate`, `mark_exit_fires`;
+  laws in `Laws.lean`; differential parity in `bench/lean-parity.test.ts`.
+- Blood leg (three-way parity, W8): `native/blood/policy_guard_kernels.blood` —
+  `lane_cap_allows` (vs `laneCapAllows` in `engine/strategy-service.ts`; 138
+  lane-cap rows in `native/blood/fixtures/policy-guard-cases.json` via
+  `scripts/blood/parity-policy-guards.ts`); Lean `lane_cap_*` laws replayed in
+  `native/blood/kernel_tests.blood`.
 - Real-code property test: `bench/risk-exit-precedence.test.ts`
   (`verify-exit-precedence` skill).
 
@@ -172,10 +177,16 @@ A check you have never seen fail proves nothing.
 | `scripts/tla-verify.sh` | registration, `run_must_pass`/`run_must_fail`, `.cfg` registry completeness check |
 | `engine/risk-service.ts` | reviewed target: `evaluateRisk` (EXIT gate 1), `checkRollingPnlHaltGate`, `checkPerPoolPositionCapGate`, `checkDrawdownGate`, `checkPositionSizeGate`, `evaluatePerPoolAllocation` |
 | `engine/cycle/live-entry-gates.ts`, `engine/cycle/live-evaluate-pool.ts`, `engine/cycle/live-pool-signals.ts` | reviewed target: `checkEnterCooldownGate`, `checkEnterPoolEligibility` same-cycle/per-pool guards, `poolExitFired`, `resolveExitCooldown` |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `alloc_approved_c`, `alloc_adjusted_c`, `size_gate_c`, `halt_blocks_enter`, `pool_count_blocks_enter`, `enter_gate`, `mark_exit_fires` + parity |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `alloc_approved_c`, `alloc_adjusted_c`, `size_gate_c`, `halt_blocks_enter`, `pool_count_blocks_enter`, `lane_cap_allows`, `enter_gate`, `mark_exit_fires` + parity |
+| `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `lane_cap_allows` vs `laneCapAllows` (138 lane-cap rows in the `policy-guards` family) + Lean `lane_cap_*` law replays |
 | `bench/risk-exit-precedence.test.ts` | constructive real-function EXIT-precedence matrix (companion test) |
 
 Last confirmed in sync at commit: `f65eac5`.
+
+Blood W8 recheck (2026-12-25): the `policy-guards` family ports
+`lane_cap_allows` (138 lane-cap rows); `verify:blood` was green across all
+nineteen kernel families and seven frames, and `blood test` passed 163 tests.
+Lean/TLA sources unchanged.
 
 Move that commit forward only after re-running `bun run verify:tla` and reading
 `PositionsRisk.tla` against the cited `evaluateRisk`/ENTER/EXIT/REBALANCE/

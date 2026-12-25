@@ -1,0 +1,378 @@
+// Core policy-guard integer kernels (W8 policy-guards family).
+//
+// Three oracles must agree:
+// - TS oracles: `applyMinReentryFloor` in `engine/cooldown.ts`;
+//   `activeBandDepthCapUsd` in `engine/entry-sizing.ts`; `laneCapAllows` in
+//   `engine/strategy-service.ts`; `shouldHoldForSupervisedApproval` in
+//   `engine/cycle/proposal-dispatch.ts`; `rebalanceDirectionOk` and
+//   `redistributionDue` in `engine/rebalance-policy.ts`;
+//   `resolveEntryRangeSupport` in `engine/entry-range-guard.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `cooldown_min_reentry_floor`, `active_depth_cap_cents`, `lane_cap_allows`,
+//   `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue`,
+//   `entryRangeCompatible`
+// - this file
+//
+// Host projections:
+// - `supervisedHold`: mode code 1 = supervised, 0 = autonomous; action codes
+//   0 = ENTER, 1 = REBALANCE, 2 = EXIT, 3 = HOLD.
+// - `rebalanceDirectionOk`: direction code 0 = both, 1 = up, 2 = down; signed
+//   delta bins in i64 (TS non-finite delta fails open at the host guard).
+// - `reshapeDue`: drift = |active - anchor| and in-range are host-projected from
+//   `redistributionDue` (the null-anchor guard is host-side).
+// - `entryRangeCompatible`: mode code 1 = forced single-sided Y, 2 = forced
+//   single-sided X, 3 = balance-driven Y, 4 = single-sided X, other = two-sided.
+//   The kernel models the side-orientation predicate; the guard's supported()
+//   empty-bin margin is owned by `entry_band_kernels.blood`.
+// - `active_depth_cap_cents`: cents / integer bps grid (`depth_cents × cap_bps /
+//   10000` floored); TS `activeBandDepthCapUsd` multiplies USD floats and is
+//   compared on exact cent grid points.
+namespace policy_guard_kernels
+
+/// Exit cooldown floored at the same-pool re-entry churn throttle
+/// (`MIN_REENTRY_COOLDOWN_MS`): max of the trigger duration and the floor.
+pub fn cooldown_min_reentry_floor(trigger_ms: u64, min_reentry_ms: u64) -> u64 {
+    if trigger_ms > min_reentry_ms {
+        trigger_ms
+    } else {
+        min_reentry_ms
+    }
+}
+
+/// Active-band depth share cap in whole cents: disabled when `cap_bps = 0`
+/// (knob off) or `depth_cents = 0` (depth unmeasured); otherwise
+/// `min(raw_cents, floor(depth_cents × cap_bps / 10000))`.
+pub fn active_depth_cap_cents(raw_cents: u64, depth_cents: u64, cap_bps: u64) -> u64 {
+    if cap_bps == 0 || depth_cents == 0 {
+        return raw_cents
+    }
+    let whole = depth_cents / 10_000
+    let rem = depth_cents % 10_000
+    let share = whole * cap_bps + (rem * cap_bps) / 10_000
+    if share < raw_cents {
+        share
+    } else {
+        raw_cents
+    }
+}
+
+/// Normal-lane open-position cap: cap 0 means unlimited; otherwise open below
+/// the cap is allowed and open at/over the cap is blocked.
+pub fn lane_cap_allows(open_count: u64, lane_cap: u64) -> bool {
+    lane_cap < 1 || open_count < lane_cap
+}
+
+pub const MODE_AUTONOMOUS: u64 = 0
+pub const MODE_SUPERVISED: u64 = 1
+pub const ACTION_ENTER: u64 = 0
+pub const ACTION_REBALANCE: u64 = 1
+pub const ACTION_EXIT: u64 = 2
+pub const ACTION_HOLD: u64 = 3
+
+/// Supervised-proposal hold: true iff the mode is supervised, no approved
+/// proposal has been applied, and the action deploys or reshapes capital
+/// (ENTER/REBALANCE). EXIT and HOLD are never held; autonomous never holds.
+pub fn should_hold_for_supervised_approval(
+    mode_code: u64,
+    approved_applied: bool,
+    action_code: u64,
+) -> bool {
+    mode_code == MODE_SUPERVISED &&
+        !approved_applied &&
+        (action_code == ACTION_ENTER || action_code == ACTION_REBALANCE)
+}
+
+/// Directional rebalance gate: both always passes; up needs delta >= 0; down
+/// needs delta <= 0; unknown codes fall through to both.
+pub fn rebalance_direction_ok(direction_code: u64, delta_bins: i64) -> bool {
+    if direction_code == 1 {
+        delta_bins >= 0
+    } else if direction_code == 2 {
+        delta_bins <= 0
+    } else {
+        true
+    }
+}
+
+/// Reshape trigger: due iff in range AND a positive trigger is configured AND
+/// the anchor-relative drift has reached the trigger (inclusive).
+pub fn reshape_due(drift_bins: u64, trigger_bins: u64, in_range: bool) -> bool {
+    in_range && trigger_bins > 0 && trigger_bins <= drift_bins
+}
+
+/// Entry range/deposit side compatibility (side-orientation predicate).
+/// Mode 1 = forced single-sided Y (upper < active); mode 2 = forced
+/// single-sided X (active < lower); mode 3 = balance-driven single-sided Y
+/// (lower < active); mode 4 = single-sided X (active < upper); anything else
+/// = two-sided (lower < active < upper).
+pub fn entry_range_compatible(mode: u64, active: i64, lower: i64, upper: i64) -> bool {
+    if mode == 1 {
+        upper < active
+    } else if mode == 2 {
+        active < lower
+    } else if mode == 3 {
+        lower < active
+    } else if mode == 4 {
+        active < upper
+    } else {
+        lower < active && active < upper
+    }
+}
+
+@derive(std.Json)
+pub struct CooldownFloorCase {
+    pub name: str,
+    pub trigger_ms: u64,
+    pub min_reentry_ms: u64,
+    pub expected_ms: u64,
+}
+
+@derive(std.Json)
+pub struct DepthCapCase {
+    pub name: str,
+    pub raw_cents: u64,
+    pub depth_cents: u64,
+    pub cap_bps: u64,
+    pub expected_cents: u64,
+}
+
+@derive(std.Json)
+pub struct LaneCapCase {
+    pub name: str,
+    pub open_count: u64,
+    pub lane_cap: u64,
+    pub expected_allows: bool,
+}
+
+@derive(std.Json)
+pub struct SupervisedHoldCase {
+    pub name: str,
+    pub mode: str,
+    pub approved_applied: bool,
+    pub action: str,
+    pub expected_holds: bool,
+}
+
+@derive(std.Json)
+pub struct RebalanceDirectionCase {
+    pub name: str,
+    pub direction: str,
+    pub delta_bins: i64,
+    pub expected_ok: bool,
+}
+
+@derive(std.Json)
+pub struct RedistributionDueCase {
+    pub name: str,
+    pub active_bin: i64,
+    pub anchor_bin: i64,
+    pub lower_bin: i64,
+    pub upper_bin: i64,
+    pub trigger_bins: u64,
+    pub expected_due: bool,
+}
+
+@derive(std.Json)
+pub struct EntryRangeCase {
+    pub name: str,
+    pub mode: u64,
+    pub active_bin: i64,
+    pub lower_bin: i64,
+    pub upper_bin: i64,
+    pub expected_ok: bool,
+}
+
+@derive(std.Json)
+pub struct PolicyGuardFile {
+    pub cooldown_floor: Vec<CooldownFloorCase>,
+    pub depth_cap: Vec<DepthCapCase>,
+    pub lane_cap: Vec<LaneCapCase>,
+    pub supervised_hold: Vec<SupervisedHoldCase>,
+    pub rebalance_direction: Vec<RebalanceDirectionCase>,
+    pub redistribution_due: Vec<RedistributionDueCase>,
+    pub entry_range: Vec<EntryRangeCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn mode_code(mode: str) -> u64 {
+    if mode == "supervised" {
+        MODE_SUPERVISED
+    } else {
+        MODE_AUTONOMOUS
+    }
+}
+
+fn action_code(action: str) -> u64 {
+    if action == "ENTER" {
+        ACTION_ENTER
+    } else if action == "REBALANCE" {
+        ACTION_REBALANCE
+    } else if action == "EXIT" {
+        ACTION_EXIT
+    } else {
+        ACTION_HOLD
+    }
+}
+
+fn direction_code(direction: str) -> u64 {
+    if direction == "up" {
+        1
+    } else if direction == "down" {
+        2
+    } else {
+        0
+    }
+}
+
+fn emit_cooldown_row(c: CooldownFloorCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"cooldown_floor\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"ms\":")
+    out.push_u64(cooldown_min_reentry_floor(c.trigger_ms, c.min_reentry_ms))
+    out.push_str("}")
+}
+
+fn emit_depth_cap_row(c: DepthCapCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"depth_cap\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"cents\":")
+    out.push_u64(active_depth_cap_cents(c.raw_cents, c.depth_cents, c.cap_bps))
+    out.push_str("}")
+}
+
+fn emit_lane_cap_row(c: LaneCapCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"lane_cap\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"allows\":")
+    push_bool(mut out, lane_cap_allows(c.open_count, c.lane_cap))
+    out.push_str("}")
+}
+
+fn emit_supervised_hold_row(c: SupervisedHoldCase, mut out: std.bytes.Bytes) {
+    let holds = should_hold_for_supervised_approval(
+        mode_code(c.mode),
+        c.approved_applied,
+        action_code(c.action),
+    )
+    out.push_str("{\"family\":\"supervised_hold\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"holds\":")
+    push_bool(mut out, holds)
+    out.push_str("}")
+}
+
+fn emit_rebalance_direction_row(c: RebalanceDirectionCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"rebalance_direction\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"ok\":")
+    push_bool(
+        mut out,
+        rebalance_direction_ok(direction_code(c.direction), c.delta_bins),
+    )
+    out.push_str("}")
+}
+
+fn abs_i64(value: i64) -> u64 {
+    if value < 0 {
+        (0 - value).to_u64()
+    } else {
+        value.to_u64()
+    }
+}
+
+fn emit_redistribution_due_row(c: RedistributionDueCase, mut out: std.bytes.Bytes) {
+    let drift_bins = abs_i64(c.active_bin - c.anchor_bin)
+    let in_range = c.lower_bin <= c.active_bin && c.active_bin <= c.upper_bin
+    out.push_str("{\"family\":\"redistribution_due\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"due\":")
+    push_bool(mut out, reshape_due(drift_bins, c.trigger_bins, in_range))
+    out.push_str("}")
+}
+
+fn emit_entry_range_row(c: EntryRangeCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"family\":\"entry_range\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"ok\":")
+    push_bool(
+        mut out,
+        entry_range_compatible(c.mode, c.active_bin, c.lower_bin, c.upper_bin),
+    )
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<PolicyGuardFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.cooldown_floor.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_cooldown_row(file.cooldown_floor[i], mut out)
+    }
+    for i in 0..file.depth_cap.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_depth_cap_row(file.depth_cap[i], mut out)
+    }
+    for i in 0..file.lane_cap.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_lane_cap_row(file.lane_cap[i], mut out)
+    }
+    for i in 0..file.supervised_hold.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_supervised_hold_row(file.supervised_hold[i], mut out)
+    }
+    for i in 0..file.rebalance_direction.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_rebalance_direction_row(file.rebalance_direction[i], mut out)
+    }
+    for i in 0..file.redistribution_due.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_redistribution_due_row(file.redistribution_due[i], mut out)
+    }
+    for i in 0..file.entry_range.len() {
+        if !first {
+            out.push_str(",")
+        } else {
+            first = false
+        }
+        emit_entry_range_row(file.entry_range[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -789,15 +789,59 @@ optional charts and Meteora history; the goldens are
 `native/blood/golden/report/frame-<fixture>.txt` (fixtures `full` and `minimal`) and
 `--json` is unchanged and needs no binary.
 
+### W8 — core policy-guard and runner-guard integer families
+
+Two cohesive kernel families port the high-safety remaining Lean→Blood guards:
+
+- `native/blood/policy_guard_kernels.blood` — `cooldown_min_reentry_floor`
+  (vs `applyMinReentryFloor`), `active_depth_cap_cents` (vs
+  `activeBandDepthCapUsd` on exact cent/bps grid points), `lane_cap_allows`
+  (vs `laneCapAllows`), `should_hold_for_supervised_approval` (vs
+  `shouldHoldForSupervisedApproval` / Lean `supervisedHold`),
+  `rebalance_direction_ok` (vs `rebalanceDirectionOk`), `reshape_due` (vs
+  `redistributionDue`'s inner predicate after host drift/in-range projection),
+  and `entry_range_compatible` (vs `resolveEntryRangeSupport`'s side-orientation
+  half; the empty-bin margin stays owned by `entry_band_kernels.blood`).
+  Fixtures: `native/blood/fixtures/policy-guard-cases.json` (1,385 rows: 159
+  cooldown floor, 374 depth cap, 138 lane cap, 16 supervised hold, 27 rebalance
+  direction, 411 reshape due, 260 entry range) from
+  `scripts/blood/gen-policy-guard-fixtures.ts`; parity in
+  `scripts/blood/parity-policy-guards.ts`.
+- `native/blood/runner_guard_kernels.blood` — `runner_provenance` (vs
+  `isRunnerLaunchEntry` with the managed-lane host projection),
+  `scale_in_band_side` and `scale_in_topup_x` / `scale_in_topup_y` (vs
+  `scaleInBandLeg` / `scaleInTopUpLegUsd`), `net_bleed_in_range` (vs
+  `isNetBleedInRange`), and `falling_knife_blocks` (vs `isKnownFallingKnife` on
+  the 1e-4 magnitude projection). Fixtures:
+  `native/blood/fixtures/runner-guard-cases.json` (507 rows: 16 provenance, 132
+  band side, 90 top-up split, 162 net-bleed range, 107 falling knife) from
+  `scripts/blood/gen-runner-guard-fixtures.ts`; parity in
+  `scripts/blood/parity-runner-guards.ts`. The top-up parity rows stay on even
+  cents where the TS float USD split is exact; the kernel tests pin the Lean
+  odd-cent floor/conservation laws.
+- `native/blood/prism_kernels.blood` gained `policy-guards` and `runner-guards`
+  (26 subcommands: 19 integer kernel families plus 7 frames);
+  `native/blood/kernel_tests.blood` gained 17 law-replay/property/malformed
+  tests (163 total: Lean vectors, flag matrices, boundaries and property tests).
+- Negative controls: mutating `lane_cap_allows` to an inclusive cap boundary
+  (`open_count < lane_cap` → `<=`) turned `verify:blood` red on 8 of 1,385
+  policy-guards rows (exit 1); mutating `falling_knife_blocks` to an inclusive
+  drop floor (`floor_mag < change_mag` → `<=`) turned it red on 5 of 507
+  runner-guards rows (exit 1). Both revert to green.
+
+After the W8 addition (2026-12-25): **9,422 fixture rows across nineteen kernel
+families** (7,530 + 1,385 + 507) plus the seven frame families; `blood test`
+163 tests pass, `blood lint` 0 findings, and `blood check` is clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
-  `epoch`, `exit-impact`, `fee-il`, `entry-band`, `tui`, `scan-diag`, `backtest-summary`,
-  `forensics`, `audit-replay`, `venue-paper`, `report`), each a pure `str -> str` transform over
-  its fixture.
-- `native/blood/kernel_tests.blood` — 146 named tests: the Lean laws for every ported kernel
+  `epoch`, `exit-impact`, `fee-il`, `entry-band`, `policy-guards`, `runner-guards`, `tui`,
+  `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`, `report`), each a
+  pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 163 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -807,10 +851,11 @@ optional charts and Meteora history; the goldens are
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
   floor/veto, the bin-utilization strict candidate boundary, the tvl-threshold candidate
   boundary, the ticket-sizing fixed-floor boundary, the wallet-reserve inclusive boundary /
-  floored-lamport / dropped-wrap controls, the market-gate inclusive fee-APR floor compare or
-  the entry-band margin control each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12, 4, 97, 3,
-  21, 75, 15, 134, 858, 278, 1,012, 8 and 1,977 field mismatches respectively); the
-  volume-auth floor control turns every measured at-floor row red.
+  floored-lamport / dropped-wrap controls, the market-gate inclusive fee-APR floor compare, the
+  entry-band margin control, the policy-guards inclusive lane-cap boundary or the runner-guards
+  inclusive falling-knife floor boundary each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12,
+  4, 97, 3, 21, 75, 15, 134, 858, 278, 1,012, 8, 1,977, 8 and 5 field mismatches respectively);
+  the volume-auth floor control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -839,8 +884,17 @@ production gate remains the source of truth), the USD quantizer and TVL threshol
 `estimateEntrySolLamports` in `engine/entry-sol-budget.ts`, the market-gate
 fee-APR/turnover helpers `feeAprBelowFloorMicro` / `turnoverBelowFloorMicro` /
 `turnoverAboveCeilingMicro` / `feeAprThresholdPpm` / `turnoverThresholdPpm` in
-`engine/market-gate.ts`, and the entry-band guard helpers `minDipOffsetBins` /
-`fitsBelowMarketBand` / `resolveEntryRangeSupport` in `engine/entry-range-guard.ts`.
+`engine/market-gate.ts`, the entry-band guard helpers `minDipOffsetBins` /
+`fitsBelowMarketBand` / `resolveEntryRangeSupport` in `engine/entry-range-guard.ts`, and the
+W8 policy/runner guard helpers `applyMinReentryFloor` (`engine/cooldown.ts`),
+`activeBandDepthCapUsd` (`engine/entry-sizing.ts`), `laneCapAllows`
+(`engine/strategy-service.ts`), `shouldHoldForSupervisedApproval`
+(`engine/cycle/proposal-dispatch.ts`), `rebalanceDirectionOk` / `redistributionDue`
+(`engine/rebalance-policy.ts`), `isRunnerLaunchEntry` (`engine/cycle/entry-geometry.ts`),
+`scaleInBandLeg` / `scaleInTopUpLegUsd` (`engine/launch-position.ts`), `isNetBleedInRange`
+(`engine/cycle/launch-helpers.ts`) and `isKnownFallingKnife` (`engine/scan-set.ts`), with
+their parity families split into `scripts/blood/parity-policy-guards.ts` and
+`scripts/blood/parity-runner-guards.ts` to keep the gate file under the 2,000-line cap.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 
