@@ -35,6 +35,7 @@
     "backtest": "bun cli/index.ts backtest",
     "fee-realization-ab": "bun scripts/fee-realization-ab.ts",
     "small-book-economics": "bun scripts/small-book-economics.ts",
+    "maker-unwind-ab": "bun ops/maker-unwind-ab.ts",
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
     "test:chaos": "bun --bun vitest run bench/chaos-drills.test.ts",
