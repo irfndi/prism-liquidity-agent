@@ -13,14 +13,14 @@ cloudflare/
 │   │   ├── index.ts                 # Thin composition root + auth policy + scheduled()
 │   │   ├── env.ts                   # Bindings/env contract
 │   │   ├── lib/core.ts              # Auth, rate limits, hashing, audit helpers
-│   │   ├── routes/                  # auth, telemetry, alerts, feedback, ops, heartbeat
+│   │   ├── routes/                  # auth, siws-auth, telemetry, alerts, feedback, ops, heartbeat
 │   │   └── *.test.ts                # API contract + negative tests (vitest-pool-workers)
 │   ├── shared/                      # Shared JSON body limits + security helpers
 │   └── telegram-bot/                # Telegram webhook + ALERT_QUEUE consumer
 │       ├── index.ts                 # Bot commands + queue() consumer + internal endpoints
 │       └── *.test.ts
 ├── infra/                           # Alchemy IaC (workers + D1/KV/R2/Vectorize + Queues + Analytics Engine)
-├── migrations/                      # D1 schema migrations (0018 = edge plane Phase 0–1)
+├── migrations/                      # D1 schema migrations (0018 = edge plane Phase 0–1, 0019 = SIWS/device auth)
 ├── wrangler.telegram.test.toml      # Test-only config (vitest-pool-workers), never deployed
 ├── vitest.config.ts                 # Vitest config with @cloudflare/vitest-pool-workers
 ├── tsconfig.json                    # TypeScript strict config (workers)
@@ -33,6 +33,14 @@ cloudflare/
 > alert delivery runs over Cloudflare Queues (the 5-minute `alert-flush.yml` cron is
 > retired), and the API worker runs a Cron Trigger dead-man's-switch watchdog. Full
 > contract: [docs/edge-plane.md](../docs/edge-plane.md).
+>
+> **Phase 2A (#896):** non-custodial Sign-In With Solana (SIWS / CAIP-122) and
+> RFC 8628 device-flow auth live under `/v1/auth/*` (migration `0019_siws_auth.sql`).
+> Sessions store only SHA-256 bearer-token hashes, scopes are allowlisted
+> (`telemetry:write`, `alerts:write`, `relay:agent`, `signals:publish`,
+> `signals:subscribe`), nonces are 60s single-use, and the CLI signs with a dedicated
+> local identity keypair (`~/.config/prism/identity-keypair.json`, mode 0600) — never
+> the trading wallet. Local trading never depends on edge auth.
 
 ## Live Deployment (Production)
 
@@ -167,6 +175,15 @@ curl "https://api.telegram.org/botYOUR_BOT_TOKEN/getWebhookInfo"
 | `/v1/installs/ping` | POST | Optional bearer⁴ | Anonymous opt-in usage/install ping |
 | `/v1/telemetry/fleet` | POST | None (opt-in) | Validated fleet spool upload (R2/AE/D1 rollups) |
 | `/v1/stats/public` | GET | None | Edge-cached aggregate stats (5m cache) |
+| `/v1/auth/nonce` | POST | None (rate-limited) | Issue a 60s single-use SIWS/CAIP-122 nonce |
+| `/v1/auth/siws/verify` | POST | Nonce + Ed25519 | Verify CAIP-122 signature, create scoped session |
+| `/v1/auth/device/start` | POST | None (rate-limited) | RFC 8628 device flow start (10m TTL) |
+| `/v1/auth/device/approve` | POST | SIWS proof or session Bearer | Approve/deny a pending device user code |
+| `/v1/auth/device/poll` | POST | Device code | Poll device code; exchanges approved code once |
+| `/v1/auth/whoami` | GET | Session Bearer | Current session id/subject/scopes/expiry |
+| `/v1/auth/sessions` | GET | Session Bearer | List sessions for the same subject (no hashes/tokens) |
+| `/v1/auth/sessions/:id` | DELETE | Session Bearer | Revoke a session owned by the same subject |
+| `/v1/auth/sessions/:id/revoke` | POST | Session Bearer | Revoke a session owned by the same subject |
 | `/v1/alerts` | POST | Bearer | Store an engine alert + enqueue delivery |
 | `/v1/alerts/preferences` | POST | Bot secret | Set `alerts_enabled` for a telegram_id |
 | `/v1/audit` | GET | Admin | Query deduplicated audit summaries |
@@ -222,6 +239,30 @@ dedupes retries, archives to `TELEMETRY_ARCHIVE` (R2), writes aggregate points t
 aggregate version adoption, Blood vs TS runtime share, RPC scorecards, and
 pool-intel priors only with `K >= 5` distinct installs (never pool addresses,
 install ids, wallet data, or PnL). See [docs/edge-plane.md](../docs/edge-plane.md).
+
+### Non-custodial SIWS / device-flow auth
+
+`cloudflare/workers/api/routes/siws-auth.ts` + `lib/siws.ts` implement CAIP-122
+SIWS message parsing/formatting, native Web Crypto Ed25519 verification, and
+RFC 8628 device authorization behind `/v1/auth/*`:
+
+- **No custody:** only an Ed25519 identity public key and a SHA-256 bearer-token
+  hash are ever stored in D1 (`auth_sessions`); raw tokens are returned once and
+  never persisted. `auth_nonces` consumes 60s nonces atomically on verify (KV
+  fallback when the table is unavailable); `auth_device_codes` stores hashed
+  device codes with `pending` → `approved`/`denied` → `consumed` states.
+- **Scopes:** allowlist only — `telemetry:write`, `alerts:write`,
+  `relay:agent`, `signals:publish`, `signals:subscribe`; unknown scopes fail
+  closed with 400.
+- **Sessions:** bearer auth hashes the presented token, compares constant-time
+  against `token_hash`, and rejects revoked/expired sessions. Cross-subject
+  revocation returns 403; unknown session ids return 404.
+- **Local CLI:** `prism login --siws` signs with the dedicated
+  `~/.config/prism/identity-keypair.json` (0600, never the trading wallet);
+  `prism login --device` runs the RFC 8628 flow; `prism logout`, `prism auth
+  whoami|sessions|revoke` manage sessions. Every client call requires an
+  explicit `PRISM_API_URL` / `--api-url` (no built-in workers.dev default) and
+  local trading works offline without any session.
 
 ## Telegram Bot Commands
 

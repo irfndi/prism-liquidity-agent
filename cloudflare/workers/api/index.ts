@@ -14,6 +14,7 @@ import { registerAuthRoutes } from "./routes/auth";
 import { registerFeedbackRoutes } from "./routes/feedback";
 import { registerHeartbeatRoutes, runHeartbeatWatchdog } from "./routes/heartbeat";
 import { registerOpsRoutes } from "./routes/ops";
+import { registerSiwsAuthRoutes } from "./routes/siws-auth";
 import { registerTelemetryRoutes } from "./routes/telemetry";
 
 export { timingSafeEqual };
@@ -77,6 +78,13 @@ app.use("/v1/*", async (c, next) => {
   }
 
   const routeKey = `${c.req.method.toUpperCase()} ${c.req.path}`;
+  // Non-custodial SIWS/CAIP-122 + RFC 8628 device-flow auth routes enforce
+  // their own public / SIWS-proof / session-bearer policy inside the route
+  // module (the legacy API-key gate must never reject them).
+  if (c.req.path === "/v1/auth" || c.req.path.startsWith("/v1/auth/")) {
+    await next();
+    return;
+  }
   if (PUBLIC_V1_ROUTES.has(routeKey)) {
     await next();
     return;
@@ -135,6 +143,7 @@ app.use("/v1/*", async (c, next) => {
 });
 
 registerAuthRoutes(app);
+registerSiwsAuthRoutes(app);
 registerAlertRoutes(app);
 registerTelemetryRoutes(app);
 registerFeedbackRoutes(app);

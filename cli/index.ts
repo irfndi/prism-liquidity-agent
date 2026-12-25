@@ -91,10 +91,32 @@ const GROUPS: readonly CommandGroup[] = [
     stubs: [
       {
         name: "login",
-        description: "Validate an existing API key and store it locally",
+        options: true,
+        description: "Sign in to Prism (API key, --siws, or --device)",
       },
     ],
-    load: exported(async () => [(await import("./login.js")).loginCommand]),
+    load: exported(async () => [(await import("./auth.js")).loginCommand]),
+  },
+  {
+    tokens: ["logout"],
+    stubs: [
+      {
+        name: "logout",
+        options: true,
+        description: "Revoke the current edge session (best-effort) and remove local auth session",
+      },
+    ],
+    load: exported(async () => [(await import("./auth.js")).logoutCommand]),
+  },
+  {
+    tokens: ["auth"],
+    stubs: [
+      {
+        name: "auth",
+        description: "Manage non-custodial edge auth sessions (whoami, sessions, revoke)",
+      },
+    ],
+    load: exported(async () => [(await import("./auth.js")).authCommand]),
   },
   {
     tokens: ["whoami"],
