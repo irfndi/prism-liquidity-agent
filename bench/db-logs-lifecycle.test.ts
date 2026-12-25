@@ -251,12 +251,7 @@ describe("chunked SQLite retention pruning", () => {
         insertKey.run(Number(result.lastInsertRowid), content, expiresAt, createdAt);
       };
       insertRow("expired", "expired row", nowMs - 2 * 86_400_000, nowMs - 1000);
-      insertRow(
-        "legacy",
-        "legacy over-age row",
-        nowMs - 60 * 86_400_000,
-        nowMs + 30 * 86_400_000,
-      );
+      insertRow("legacy", "legacy over-age row", nowMs - 60 * 86_400_000, nowMs + 30 * 86_400_000);
       insertRow("recent", "recent row", nowMs - 1000, nowMs + 86_400_000);
     } finally {
       seed.close();
@@ -313,7 +308,13 @@ describe("chunked SQLite retention pruning", () => {
         for (let index = 0; index < seededRows; index += 1) {
           const createdAt = nowMs - (seededRows - index) * 1000;
           const expiresAt = nowMs + 86_400_000;
-          const result = insert.run(vector, `cap-${index}`, `cap row ${index}`, createdAt, expiresAt);
+          const result = insert.run(
+            vector,
+            `cap-${index}`,
+            `cap row ${index}`,
+            createdAt,
+            expiresAt,
+          );
           insertKey.run(Number(result.lastInsertRowid), `cap row ${index}`, expiresAt, createdAt);
         }
       })();
