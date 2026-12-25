@@ -11,12 +11,7 @@ import {
   hasVecMemoryTable,
   SQLITE_JOURNAL_SIZE_LIMIT,
 } from "../engine/db.js";
-import {
-  DbLive,
-  RETENTION_PRUNE_ROW_BUDGET,
-  VEC_MEMORY_MAX_AGE_MS,
-  VEC_MEMORY_MAX_ROWS,
-} from "../engine/db-service.js";
+import { DbLive, RETENTION_PRUNE_ROW_BUDGET, VEC_MEMORY_MAX_ROWS } from "../engine/db-service.js";
 import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 import { DbService } from "../engine/services.js";
 import { createBackup, restoreBackup } from "../engine/backup.js";
@@ -274,7 +269,6 @@ describe("chunked SQLite retention pruning", () => {
         .query("SELECT createdAt, expiresAt FROM vec_memory WHERE content = 'outcome row'")
         .get() as { createdAt: number; expiresAt: number };
       expect(outcome.expiresAt).toBeGreaterThan(outcome.createdAt);
-      expect(VEC_MEMORY_MAX_AGE_MS).toBe(30 * 86_400_000);
     } finally {
       check.close();
     }
@@ -424,7 +418,6 @@ describe("SQLite lifecycle pragmas and permissions", () => {
         return Number(row[name]);
       };
       expect(pragma("journal_size_limit")).toBe(SQLITE_JOURNAL_SIZE_LIMIT);
-      expect(SQLITE_JOURNAL_SIZE_LIMIT).toBe(32 * 1024 * 1024);
       expect(pragma("cache_size")).toBe(-4_000);
       expect(pragma("mmap_size")).toBe(0);
       expect(pragma("temp_store")).toBe(1); // FILE

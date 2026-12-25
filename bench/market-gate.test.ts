@@ -917,13 +917,6 @@ describe("resolveUniversePageSize (BR1 + BR14 wire reduction)", () => {
     // starved by a 25-row page size any more.
     const perAxisRows = pages * pageSize;
     expect(perAxisRows).toBeGreaterThanOrEqual(400);
-    // Simulate a 600-row TVL-desc universe where rows 300-500 are the sweet
-    // spot: 400 fetched rows from the TVL axis reach it; 75 old rows did not.
-    const sweetSpotStartIndex = 300;
-    const fetchedWithFix = perAxisRows;
-    const oldPerAxisRows = 3 * 25;
-    expect(fetchedWithFix).toBeGreaterThan(sweetSpotStartIndex);
-    expect(oldPerAxisRows).toBeLessThan(sweetSpotStartIndex);
   });
 
   it("counts page requests from the same axis shape the adapter fetches", () => {

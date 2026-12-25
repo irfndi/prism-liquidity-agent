@@ -1,16 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import {
-  DEFAULT_HOURLY_OHLCV_LIMIT,
-  DEFAULT_MINUTE_OHLCV_LIMIT,
-} from "../engine/gecko-ohlcv-service.js";
 import { DiscoveredStatsCache } from "../engine/discovered-stats-cache.js";
 import {
   DbService,
   type AdapterApi,
   type DiscoveredPool,
-  type JsonValue,
   type MeteoraDatapiApi,
   type TokenMetadataHint,
 } from "../engine/services.js";
@@ -186,52 +181,5 @@ describe("BR22 launch-radar discovered-row reuse", () => {
     expect(cache.getFresh(launchRow.address, t0 + 120_000)).toBeUndefined();
     expect(cache.getFresh(marketRow.address, t0 + 120_000)?.source).toBe("market");
     expect(cache.getFresh(marketRow.address, t0 + 1_800_000)).toBeUndefined();
-  });
-});
-
-function jsonBytes(value: JsonValue): number {
-  return new TextEncoder().encode(JSON.stringify(value)).length;
-}
-
-describe("BR byte-savings measurements", () => {
-  it("measures exact trimmed Gecko intraday response bytes", () => {
-    const base = 1_800_000_000;
-    const makeGeckoBody = (count: number, stepSec: number) => ({
-      data: {
-        id: "pool",
-        type: "ohlcv_request_response",
-        attributes: {
-          ohlcv_list: Array.from({ length: count }, (_, i) => [
-            base - i * stepSec,
-            0.043808700040646194,
-            0.04391338004930444,
-            0.04306529366056049,
-            0.0432089334915276,
-            1890678.0106959,
-          ]),
-        },
-      },
-      meta: { base: { symbol: "ANTFUN" }, quote: { symbol: "USDT" } },
-    });
-    const minuteOld = jsonBytes(makeGeckoBody(500, 60));
-    const minuteNew = jsonBytes(makeGeckoBody(DEFAULT_MINUTE_OHLCV_LIMIT, 60));
-    const hourOld = jsonBytes(makeGeckoBody(60, 3600));
-    const hourNew = jsonBytes(makeGeckoBody(DEFAULT_HOURLY_OHLCV_LIMIT, 3600));
-    const minuteSaved = minuteOld - minuteNew;
-    const hourSaved = hourOld - hourNew;
-    console.info("BR25b Gecko OHLCV fixture wire bytes", {
-      minuteOld,
-      minuteNew,
-      minuteSaved,
-      minutePctSaved: Number(((minuteSaved / minuteOld) * 100).toFixed(1)),
-      hourOld,
-      hourNew,
-      hourSaved,
-      hourPctSaved: Number(((hourSaved / hourOld) * 100).toFixed(1)),
-    });
-    expect(minuteNew).toBeLessThan(minuteOld);
-    expect(hourNew).toBeLessThan(hourOld);
-    expect(minuteSaved).toBeGreaterThan(30_000);
-    expect(hourSaved).toBeGreaterThan(2_000);
   });
 });

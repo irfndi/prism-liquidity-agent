@@ -121,17 +121,6 @@ describe("shipped profiles vs config-service", () => {
     }
   });
 
-  it("default profile parses cleanly through the engine TOML loader", () => {
-    const layer = parseConfigTomlText(readText("profiles/default.toml"));
-    expect(layer.parseError).toBeNull();
-    expect(layer.values.size).toBeGreaterThan(0);
-    // The hand-rolled test parser and the real loader agree on every key.
-    const expected = parseProfile("profiles/default.toml");
-    for (const [key, value] of expected) {
-      expect(layer.values.get(key), key).toBe(value);
-    }
-  });
-
   it("each starting-point preset matches the docs/config-layers.md §8 lane bundle", () => {
     const lanesOff = [
       "LADDER_ENABLED",

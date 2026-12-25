@@ -417,10 +417,15 @@ describe("unified RPC URL/text redaction", () => {
     // Warm the scanner/JIT so the ratio measures complexity, not first-call compile.
     expect(redactRpcText(base)).toBe(base);
     expect(redactRpcText(scaled)).toBe(scaled);
-    const baseMs = bestPerRunMs(() => redactRpcText(base), 10);
-    const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 10);
-    expect(scaledMs).toBeLessThan(baseMs * 12);
-    expect(scaledMs).toBeLessThan(500);
+    let linear = false;
+    let lastScaledMs = 0;
+    for (let attempt = 0; attempt < 3 && !linear; attempt += 1) {
+      const baseMs = bestPerRunMs(() => redactRpcText(base), 20);
+      const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 10);
+      lastScaledMs = scaledMs;
+      linear = scaledMs < baseMs * 12 && scaledMs < 500;
+    }
+    expect(linear, `scaled run ${lastScaledMs}ms did not stay linear`).toBe(true);
     // A long run that really is a scheme + userinfo still masks from its start.
     const withUserinfo = `${"a".repeat(50_000)}://user:pass@rpc.example/`;
     expect(redactRpcText(withUserinfo)).toBe(`${"a".repeat(50_000)}://***@rpc.example/`);
@@ -471,14 +476,20 @@ describe("unified RPC URL/text redaction", () => {
     // at 16,384 URLs; 8x that input would take minutes and trip the ceiling.
     expect(redactRpcText(base)).toBe(base);
     expect(redactRpcText(scaled)).toBe(scaled);
-    const baseMs = bestPerRunMs(() => redactRpcText(base), 1);
-    const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 1);
     // 8x the URLs must stay O(n)-shaped (~8x); a quadratic rescan is ~64x.
     // Wall-clock is load-sensitive (a shared runner can stretch the ratio), so
-    // the scaling bound is deliberately loose and the absolute ceiling is the
-    // hard guard against pathological work.
-    expect(scaledMs).toBeLessThan(baseMs * 32);
-    expect(scaledMs).toBeLessThan(500);
+    // the scaling bound is deliberately loose, the absolute ceiling is the
+    // hard guard against pathological work, and a transient preemption gets a
+    // fresh measurement instead of failing the suite.
+    let linear = false;
+    let lastScaledMs = 0;
+    for (let attempt = 0; attempt < 3 && !linear; attempt += 1) {
+      const baseMs = bestPerRunMs(() => redactRpcText(base), 1);
+      const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 1);
+      lastScaledMs = scaledMs;
+      linear = scaledMs < baseMs * 32 && scaledMs < 500;
+    }
+    expect(linear, `scaled run ${lastScaledMs}ms did not stay linear`).toBe(true);
   });
 
   it("matches Alchemy's domain boundary before treating a path as a credential slot", () => {

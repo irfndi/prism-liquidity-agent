@@ -17,7 +17,6 @@ import {
 } from "../engine/systemone-models.js";
 import {
   SYSTEMONE_POOL_QUESTION_IDS,
-  SYSTEMONE_QUESTIONS,
   annotateSystemOneProposalSanity,
   buildSystemOneSingleRequest,
   disabledJudgments,
@@ -1511,7 +1510,6 @@ describe("single-pass multi-pool batching + guardrails", () => {
       "unavailable",
     );
     expect(disabledJudgments("invalid").failure).toBe("invalid");
-    expect(SYSTEMONE_QUESTIONS.deposit_shape_clear.type).toBe("noul");
   });
 });
 

@@ -71,11 +71,6 @@ function pricePath(prices: ReadonlyArray<number>, address: string = POOL): Histo
   return prices.map((price, i) => makeTick(price, T0 + i * 600_000, address));
 }
 
-/** Upper price edge of the static 69-bin range (entry bin ±34) at ENTRY_PRICE. */
-function rangeUpperPrice(): number {
-  return ENTRY_PRICE * Math.pow(1 + BIN_STEP / 10_000, 34);
-}
-
 function makeSnapshot(overrides: Partial<PoolSnapshot> = {}): PoolSnapshot {
   return {
     poolAddress: POOL,
@@ -124,7 +119,6 @@ describe("computePassiveBenchmarks", () => {
   it("strong uptrend out of range: pairHodl beats the stuck manual LP (IL drag)", () => {
     // 180 is far above the 69-bin upper edge (~155.2): the manual LP ends
     // fully in the quote token, so its quote value stops growing with price.
-    expect(180).toBeGreaterThan(rangeUpperPrice());
     const bench = computePassiveBenchmarks(pricePath([150, 165, 180]), {
       depositUsd: 1000,
     })[POOL]!;

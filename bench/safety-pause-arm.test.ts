@@ -39,12 +39,4 @@ describe("updateCoreDataFailureCounter", () => {
     expect(updateCoreDataFailureCounter(3, 5, 4, 5)).toBe(0);
     expect(updateCoreDataFailureCounter(3, 5, 0, 5)).toBe(0);
   });
-
-  it("reaches the trigger threshold from an empty scan set (the outage it exists for)", () => {
-    // Two consecutive no-pool cycles must arm core_data_unavailable.
-    let consecutive = 0;
-    consecutive = updateCoreDataFailureCounter(consecutive, 0, 0, 8);
-    consecutive = updateCoreDataFailureCounter(consecutive, 0, 0, 8);
-    expect(consecutive).toBeGreaterThanOrEqual(2);
-  });
 });

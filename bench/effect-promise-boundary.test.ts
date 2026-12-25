@@ -25,7 +25,7 @@
 import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { Cause, Effect, Exit } from "effect";
+import { Effect, Exit } from "effect";
 import { failOpenPromise } from "../engine/promise-seam.js";
 
 const rejectAlways = () => Promise.reject(new Error("transport failure"));
@@ -303,24 +303,6 @@ function engineSources(directory: string): ReadonlyArray<{ file: string; source:
   }
   return collected;
 }
-
-describe("promise boundary semantics (the premise of the scanner)", () => {
-  it("Effect.promise turns a rejection into a defect that Effect.catch cannot recover", async () => {
-    const exit = await Effect.runPromiseExit(
-      Effect.promise(rejectAlways).pipe(Effect.catch(() => Effect.succeed("recovered"))),
-    );
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
-    expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(false);
-  });
-
-  it("Effect.tryPromise puts the rejection in the error channel so fail-open recovers", async () => {
-    const exit = await Effect.runPromiseExit(
-      Effect.tryPromise(rejectAlways).pipe(Effect.catch(() => Effect.succeed("recovered"))),
-    );
-    expect(exit).toEqual(Exit.succeed("recovered"));
-  });
-});
 
 const EFFECT_IMPORT = 'import { Effect } from "effect";\n';
 

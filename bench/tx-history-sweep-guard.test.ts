@@ -55,7 +55,9 @@ describe("tx-history backfill in-flight guard", () => {
     });
 
     let completedCycles = 0;
+    let firstInFlightCycle = -1;
     let callsWhileFirstInFlight = -1;
+    let released = false;
     const test = Effect.gen(function* () {
       yield* runProgramCycle(program, {
         cycles: 99,
@@ -63,14 +65,17 @@ describe("tx-history backfill in-flight guard", () => {
         settleMs: 100,
         until: () => {
           completedCycles += 1;
-          // Cycle 1 is the startup cycle; cycles 2 and 3 are scheduled
-          // cycles. The first sweep is still hung during both scheduled
-          // cycles, so the second trigger must be skipped.
-          if (completedCycles === 3) {
+          // Start counting only once the first sweep's hanging fetch is
+          // actually in flight, so scheduler jitter cannot snapshot before it
+          // starts. Then let two scheduled cycles run while it is hung; the
+          // second trigger must be skipped during both.
+          if (firstInFlightCycle < 0 && rpcCalls >= 1) firstInFlightCycle = completedCycles;
+          if (!released && firstInFlightCycle >= 0 && completedCycles >= firstInFlightCycle + 2) {
             callsWhileFirstInFlight = rpcCalls;
+            released = true;
             pendingRpc[0]?.(new Response(null, { status: 404 }));
           }
-          return completedCycles >= 4 && rpcCalls >= 2;
+          return released && rpcCalls >= 2;
         },
       });
     });

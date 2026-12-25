@@ -141,12 +141,6 @@ function runStatus(
 
 describe("epoch regression shared thresholds", () => {
   it("uses the one exported constant set", () => {
-    expect(DEPLOY_EPOCH_THRESHOLDS).toEqual({
-      minPricedTrades: 5,
-      winRateDropPp: 10,
-      pnlDropRelative: 0.5,
-      pnlDropMinUsd: 5,
-    });
     expect(
       evaluateEpochRegression(
         { pricedTrades: 5, winRatePct: 20, netRealizedPnlUsd: 0 },

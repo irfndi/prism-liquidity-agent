@@ -22,7 +22,7 @@ import type { ValuedBinUsd } from "./fee-capture.js";
  * Per-bin pro-rata share BELOW which a bin counts as contested: incumbents hold
  * more than half of the bin, so the entrant collects less than half its fees.
  */
-export const BIN_CROWDING_SHARE_THRESHOLD = 0.5;
+const BIN_CROWDING_SHARE_THRESHOLD = 0.5;
 
 function finitePositive(value: number): boolean {
   return Number.isFinite(value) && value > 0;

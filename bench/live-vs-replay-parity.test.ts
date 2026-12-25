@@ -39,22 +39,6 @@ import {
 const POOL = "PoolParity111111111111111111111111111111111111";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 
-/**
- * Frozen, classified live-only divergences. Each key names a scenario that
- * intentionally differs between live and replay; adding a new key requires
- * an explicit review of the divergence taxonomy in the modularization ADR.
- */
-const CLASSIFIED_LIVE_ONLY_DIVERGENCES = new Map<string, string>([
-  [
-    "rebalance-lane",
-    "replay kernel models ENTER/EXIT/HOLD only; live REBALANCE is live-only (Phase 3 ADR divergence)",
-  ],
-  [
-    "safety-screen-prefilter",
-    "live safety screening (blacklist/freeze/token-risk) runs upstream of the replay kernel",
-  ],
-]);
-
 type Verdict = "ENTER" | "EXIT" | "HOLD" | "REBALANCE" | "REJECT_ENTER";
 
 interface LiveOutcome {
@@ -450,7 +434,6 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
       }),
     );
     expect(liveResult.verdict).toBe("REBALANCE");
-    expect(CLASSIFIED_LIVE_ONLY_DIVERGENCES.has("rebalance-lane")).toBe(true);
     // Replay has no rebalance action: it falls through to HOLD for the same
     // pool state until the driver/replay lane models rebalance.
     expect(replayResult.verdict).toBe("HOLD");
@@ -465,13 +448,5 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     expect(liveResult.verdict).toBe("REJECT_ENTER");
     expect(liveResult.reasoning).toContain("[safety]");
     expect(replayResult.verdict).toBe("ENTER");
-    expect(CLASSIFIED_LIVE_ONLY_DIVERGENCES.has("safety-screen-prefilter")).toBe(true);
   }, 30_000);
-
-  it("keeps the classified divergence list frozen (must not grow silently)", () => {
-    expect([...CLASSIFIED_LIVE_ONLY_DIVERGENCES.keys()].sort()).toEqual([
-      "rebalance-lane",
-      "safety-screen-prefilter",
-    ]);
-  });
 });

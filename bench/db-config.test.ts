@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Database } from "bun:sqlite";
 import fs from "fs";
+import os from "node:os";
+import path from "node:path";
 import {
   dbConfigKey,
   DB_CONFIG_KEYS,
@@ -322,31 +324,30 @@ describe("parseDbConfigValue", () => {
 
 describe("readDbConfigOverrides + applyDbConfigOverrides", () => {
   it("reads persisted rows from the metadata table", () => {
-    const path = "/tmp/prism-db-config-test.sqlite";
-    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-      fs.rmSync(`${path}${suffix}`, { force: true });
-    }
-    const fileDb = new Database(path);
-    fileDb.exec(
-      "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
-    );
-    fileDb.run("INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?)", [
-      "config.MIN_POOL_TVL_USD",
-      "12345",
-      Date.now(),
-    ]);
-    fileDb.run("INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?)", [
-      "other.key",
-      "junk",
-      Date.now(),
-    ]);
-    fileDb.close();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-db-config-"));
+    try {
+      const dbPath = path.join(dir, "test.sqlite");
+      const fileDb = new Database(dbPath);
+      fileDb.exec(
+        "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+      );
+      fileDb.run("INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?)", [
+        "config.MIN_POOL_TVL_USD",
+        "12345",
+        Date.now(),
+      ]);
+      fileDb.run("INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?)", [
+        "other.key",
+        "junk",
+        Date.now(),
+      ]);
+      fileDb.close();
 
-    const map = readDbConfigOverrides(path);
-    expect(map.get("config.MIN_POOL_TVL_USD")).toBe("12345");
-    expect(map.get("other.key")).toBeUndefined();
-    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-      fs.rmSync(`${path}${suffix}`, { force: true });
+      const map = readDbConfigOverrides(dbPath);
+      expect(map.get("config.MIN_POOL_TVL_USD")).toBe("12345");
+      expect(map.get("other.key")).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -355,15 +356,16 @@ describe("readDbConfigOverrides + applyDbConfigOverrides", () => {
   });
 
   it("returns empty map when the DB predates the metadata table", () => {
-    const path = "/tmp/prism-db-config-predate.sqlite";
-    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-      fs.rmSync(`${path}${suffix}`, { force: true });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-db-config-predate-"));
+    try {
+      const dbPath = path.join(dir, "predate.sqlite");
+      const db = new Database(dbPath);
+      db.exec("CREATE TABLE other_table (id INTEGER PRIMARY KEY)");
+      db.close();
+      expect(readDbConfigOverrides(dbPath).size).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-    const db = new Database(path);
-    db.exec("CREATE TABLE other_table (id INTEGER PRIMARY KEY)");
-    db.close();
-    expect(readDbConfigOverrides(path).size).toBe(0);
-    fs.rmSync(path, { force: true });
   });
 
   it("applies DB overrides for keys whose env var is unset", () => {
