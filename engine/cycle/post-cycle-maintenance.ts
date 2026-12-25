@@ -39,6 +39,7 @@ import {
 } from "../pnl-halt.js";
 import { solPriceOrNull } from "../pnl.js";
 import { consecutiveLossStreaksByPool } from "../pool-pnl-kill-switch.js";
+import { readClosedLedgerForCycle as readClosedLedgerCycle } from "./closed-ledger-read.js";
 import { assessHerding, herdingBlocksEntry } from "../regime-gate.js";
 import { refreshMarketStageTelemetry } from "./market-stage-telemetry.js";
 import {
@@ -136,96 +137,6 @@ function resolveConsecutiveLossArmArgs(config: LiveProgramRuntime["config"]) {
     minLossUsd: config.poolPnlKillSwitchMinLossUsd ?? 0.5,
     minLossPct: config.poolPnlKillSwitchMinLossPct ?? 0.01,
   };
-}
-
-function closedLedgerReadPlan(config: LiveProgramRuntime["config"]) {
-  const needsTrailing = config.poolPnlKillSwitchEnabled ?? false;
-  const maxConsec = Math.floor(config.poolPnlKillSwitchMaxConsecLosses ?? 0);
-  const systemOneNeedsLedger = systemOneTargetReady(config);
-  return {
-    required: needsTrailing || maxConsec > 0 || systemOneNeedsLedger,
-    minClosed: Math.max(1, Math.floor(config.poolPnlKillSwitchMinClosedPositions ?? 10)),
-    needsTrailing,
-    needsStreak: maxConsec > 0 || systemOneNeedsLedger,
-  };
-}
-
-function isKnownObservationValue(value: number | null | undefined): value is number {
-  return value !== null && value !== undefined && Number.isFinite(value);
-}
-
-function closedObservationWindowIsAmbiguous(args: {
-  readonly rows: ReadonlyArray<PoolPnlObservation>;
-  readonly limit: number;
-  readonly minClosed: number;
-  readonly needsTrailing: boolean;
-  readonly needsStreak: boolean;
-}): boolean {
-  const { rows } = args;
-  if (rows.length < args.limit) return false;
-  if (args.needsTrailing) {
-    const known = rows.filter((row) => isKnownObservationValue(row.realizedPnlUsd)).length;
-    if (known < args.minClosed) return true;
-  }
-  if (!args.needsStreak) return false;
-  return !rows.some(
-    (row) => isKnownObservationValue(row.realizedPnlUsd) && row.realizedPnlUsd >= 0,
-  );
-}
-
-function readBoundedClosedPnlObservations(args: {
-  readonly read: (query: {
-    readonly poolAddresses: ReadonlyArray<string>;
-    readonly perPoolLimit: number;
-  }) => Effect.Effect<ReadonlyArray<PoolPnlObservation>, Error>;
-  readonly pools: ReadonlyArray<string>;
-  readonly minClosed: number;
-  readonly needsTrailing: boolean;
-  readonly needsStreak: boolean;
-}): Effect.Effect<ReadonlyArray<PoolPnlObservation>, Error> {
-  const initialLimit = Math.max(25, args.needsTrailing ? args.minClosed : 0);
-  const limits = new Map<string, number>();
-  const rowsByPool = new Map<string, ReadonlyArray<PoolPnlObservation>>();
-  const needsExtension = (poolAddress: string): boolean =>
-    closedObservationWindowIsAmbiguous({
-      rows: rowsByPool.get(poolAddress) ?? [],
-      limit: limits.get(poolAddress) ?? initialLimit,
-      minClosed: args.minClosed,
-      needsTrailing: args.needsTrailing,
-      needsStreak: args.needsStreak,
-    });
-  return Effect.gen(function* () {
-    for (const poolAddress of args.pools) limits.set(poolAddress, initialLimit);
-    const initial = yield* args.read({ poolAddresses: args.pools, perPoolLimit: initialLimit });
-    for (const poolAddress of args.pools) {
-      rowsByPool.set(
-        poolAddress,
-        initial.filter((row) => row.poolAddress === poolAddress),
-      );
-    }
-    // Rows returned by a mock that ignores the pool filter still count toward
-    // the observations below (they are not treated as truncated/ambiguous).
-    const otherRows = initial.filter((row) => !limits.has(row.poolAddress));
-    let pending = args.pools.filter(needsExtension);
-    while (pending.length > 0) {
-      const nextLimit =
-        Math.max(...pending.map((poolAddress) => limits.get(poolAddress) ?? initialLimit)) * 2;
-      for (const poolAddress of pending) limits.set(poolAddress, nextLimit);
-      const extended = yield* args.read({ poolAddresses: pending, perPoolLimit: nextLimit });
-      for (const poolAddress of pending) {
-        rowsByPool.set(
-          poolAddress,
-          extended.filter((row) => row.poolAddress === poolAddress),
-        );
-      }
-      pending = pending.filter(needsExtension);
-    }
-    // Stable sort by close time keeps each pool's SQL newest-first tie order
-    // (timestamp DESC, rowid DESC) intact.
-    return [...[...rowsByPool.values()].flat(), ...otherRows].sort(
-      (left, right) => (right.closedAt ?? 0) - (left.closedAt ?? 0),
-    );
-  });
 }
 
 export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
@@ -628,55 +539,11 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     },
     never
   > {
-    // AX-PERF: the pool kill switches and the System One measured
-    // loss-streak input read only the projected columns — identity + realized
-    // USD, plus cost basis (percentage materiality floor) and close time
-    // (stale-close arm guard) — instead of the full closed ledger (~40
-    // cols/row, unbounded history). The rolling halt reads its newest window
-    // directly in SQL (getRecentClosedRealizations). System One-only scans
-    // skip the read entirely when the target is not ready (missing
-    // credentials) — an uncredentialed shadow consult cannot use the streak. A
-    // read failure fails open here (and marks the streak unavailable/unknown);
-    // it must not prevent existing positions from reaching EXIT evaluation.
-    const plan = closedLedgerReadPlan(rt.config);
-    if (!plan.required) {
-      return Effect.succeed({ rows: [], available: false });
-    }
-    const projected = rt.db.getClosedPnlObservations;
-    if (projected === undefined) {
-      return rt.db.getClosedPositions().pipe(
-        Effect.map((rows) => ({
-          rows: rows.map((row) => ({
-            positionId: row.positionId,
-            poolAddress: row.poolAddress,
-            realizedPnlUsd: row.realizedPnlUsd,
-            depositedUsd: row.depositedUsd,
-            closedAt: row.closedAt ?? row.paperExitedAt,
-          })),
-          available: true,
-        })),
-        Effect.catch(() => Effect.succeed({ rows: [], available: false })),
-      );
-    }
-    // AX-PERF: bound the per-pool read. Kill switches only inspect the newest
-    // multiplied known closes per pool and the loss streak stops at the newest
-    // priced non-loss; fetching the flat lifetime ledger scanned every closed
-    // row on every cycle. Pools whose bounded window is truncated AND still
-    // ambiguous (not enough known values for the trailing window, or a streak
-    // still running at the window edge) are extended with a larger window so
-    // verdicts stay identical to the full-ledger read.
-    const pools = [...new Set(rt.poolsToScan)];
-    if (pools.length === 0) return Effect.succeed({ rows: [], available: true });
-    return readBoundedClosedPnlObservations({
-      read: (query) => projected(query),
-      pools,
-      minClosed: plan.minClosed,
-      needsTrailing: plan.needsTrailing,
-      needsStreak: plan.needsStreak,
-    }).pipe(
-      Effect.map((rows) => ({ rows, available: true })),
-      Effect.catch(() => Effect.succeed({ rows: [], available: false })),
-    );
+    return readClosedLedgerCycle({
+      db: rt.db,
+      config: rt.config,
+      poolsToScan: rt.poolsToScan,
+    });
   }
   // ── Regime gate: once-per-cycle herding assessment ──────────────────
   // ORCA (arXiv:2604.17251): systemic stress shows up as cross-asset
