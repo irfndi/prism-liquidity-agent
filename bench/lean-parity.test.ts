@@ -85,9 +85,11 @@ import {
 } from "../engine/program.js";
 import {
   MIN_ENTRY_EMPTY_BIN_MARGIN,
+  classifyOorSide,
   fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
+  resolveFundedBinBounds,
 } from "../engine/entry-range-guard.js";
 import {
   rollingRealizedPnlHaltedFromCloses,
@@ -5636,6 +5638,251 @@ describeIf("lean parity entry-band margin contract", () => {
   it("settlement_probe_quote_budget matches the probe divisor list length", () => {
     expect(runLeanNat("K.settlement_probe_quote_budget()")).toBe(
       BigInt(SETTLEMENT_IMPACT_PROBE_DIVISORS.length),
+    );
+  });
+});
+
+// ── P0-1 funded single-sided entry bounds + OOR side vs engine/entry-range-guard.ts ──
+// PR #887: a single-sided deposit funds only the side of the active bin that
+// holds its leg, so the planned band clamps to the funded bins; a FORCED
+// single-sided band that overhangs the active bin clamps with the one empty-bin
+// margin the range guard requires, while bands already strictly below/above the
+// active bin stay untouched. `classifyOorSide` reports above/below/in-range.
+describeIf("lean parity funded single-sided bounds + oor side", () => {
+  const lb = (value: boolean): string => (value ? "True{}" : "False{}");
+  const MODE_CODE: Readonly<Record<"two-sided" | "single-sided-y" | "single-sided-x", number>> = {
+    "two-sided": 0,
+    "single-sided-y": 1,
+    "single-sided-x": 2,
+  };
+  const vectors: ReadonlyArray<{
+    readonly name: string;
+    readonly lower: number;
+    readonly upper: number;
+    readonly active: number;
+    readonly mode: "two-sided" | "single-sided-y" | "single-sided-x";
+    readonly forcedSide?: "x" | "y";
+  }> = [
+    { name: "two-sided", lower: 4966, upper: 5034, active: 5000, mode: "two-sided" },
+    {
+      name: "two-sided-forced-ignored",
+      lower: 4966,
+      upper: 5034,
+      active: 5000,
+      mode: "two-sided",
+      forcedSide: "y",
+    },
+    {
+      name: "single-sided-y-pilly",
+      lower: -484,
+      upper: -416,
+      active: -450,
+      mode: "single-sided-y",
+    },
+    {
+      name: "single-sided-y-already-below",
+      lower: 4970,
+      upper: 4978,
+      active: 5000,
+      mode: "single-sided-y",
+    },
+    {
+      name: "single-sided-y-upper-edge",
+      lower: 4980,
+      upper: 5000,
+      active: 5000,
+      mode: "single-sided-y",
+    },
+    {
+      name: "single-sided-y-wholly-above",
+      lower: 5006,
+      upper: 5016,
+      active: 5000,
+      mode: "single-sided-y",
+    },
+    {
+      name: "single-sided-x-symmetric",
+      lower: 4966,
+      upper: 5034,
+      active: 5000,
+      mode: "single-sided-x",
+    },
+    {
+      name: "single-sided-x-already-above",
+      lower: 5002,
+      upper: 5020,
+      active: 5000,
+      mode: "single-sided-x",
+    },
+    {
+      name: "single-sided-x-lower-edge",
+      lower: 5000,
+      upper: 5020,
+      active: 5000,
+      mode: "single-sided-x",
+    },
+    {
+      name: "single-sided-x-wholly-below",
+      lower: 4980,
+      upper: 4994,
+      active: 5000,
+      mode: "single-sided-x",
+    },
+    {
+      name: "forced-y-overhang",
+      lower: 4980,
+      upper: 5020,
+      active: 5000,
+      mode: "single-sided-y",
+      forcedSide: "y",
+    },
+    {
+      name: "forced-y-already-below",
+      lower: 4970,
+      upper: 4978,
+      active: 5000,
+      mode: "single-sided-y",
+      forcedSide: "y",
+    },
+    {
+      name: "forced-y-no-room",
+      lower: 4999,
+      upper: 5020,
+      active: 5000,
+      mode: "single-sided-y",
+      forcedSide: "y",
+    },
+    {
+      name: "forced-y-upper-edge",
+      lower: 4980,
+      upper: 5000,
+      active: 5000,
+      mode: "single-sided-y",
+      forcedSide: "y",
+    },
+    {
+      name: "forced-x-overhang",
+      lower: 4980,
+      upper: 5020,
+      active: 5000,
+      mode: "single-sided-x",
+      forcedSide: "x",
+    },
+    {
+      name: "forced-x-already-above",
+      lower: 5002,
+      upper: 5020,
+      active: 5000,
+      mode: "single-sided-x",
+      forcedSide: "x",
+    },
+    {
+      name: "forced-x-no-room",
+      lower: 4980,
+      upper: 5001,
+      active: 5000,
+      mode: "single-sided-x",
+      forcedSide: "x",
+    },
+    {
+      name: "forced-x-lower-edge",
+      lower: 5000,
+      upper: 5020,
+      active: 5000,
+      mode: "single-sided-x",
+      forcedSide: "x",
+    },
+    { name: "inverted-two-sided", lower: 5020, upper: 4980, active: 5000, mode: "two-sided" },
+    { name: "negative-two-sided", lower: -200, upper: -100, active: -150, mode: "two-sided" },
+    {
+      name: "negative-forced-y-overhang",
+      lower: -490,
+      upper: -400,
+      active: -450,
+      mode: "single-sided-y",
+      forcedSide: "y",
+    },
+    {
+      name: "negative-forced-x-overhang",
+      lower: -490,
+      upper: -400,
+      active: -450,
+      mode: "single-sided-x",
+      forcedSide: "x",
+    },
+  ];
+
+  it("resolveFundedBinBounds ok + clamped bounds match Lean kernels", () => {
+    for (const v of vectors) {
+      const mode = MODE_CODE[v.mode];
+      const forced = v.forcedSide === "y" || v.forcedSide === "x";
+      const ts = resolveFundedBinBounds(v.lower, v.upper, v.active, v.mode, v.forcedSide);
+      expect(
+        runLeanBool(
+          `K.funded_bounds_valid(${mode}n, ${lb(forced)}, ${v.lower}n, ${v.upper}n, ${v.active}n)`,
+        ),
+        v.name,
+      ).toBe(ts.ok);
+      if (!ts.ok) continue;
+      expect(
+        runLeanText(`K.funded_lower_bin(${mode}n, ${lb(forced)}, ${v.lower}n, ${v.active}n)`),
+        `${v.name} lower`,
+      ).toBe(String(ts.lowerBinId));
+      expect(
+        runLeanText(`K.funded_upper_bin(${mode}n, ${lb(forced)}, ${v.upper}n, ${v.active}n)`),
+        `${v.name} upper`,
+      ).toBe(String(ts.upperBinId));
+      if (v.forcedSide !== undefined && v.mode !== "two-sided") {
+        const support = resolveEntryRangeSupport({
+          activeBinId: v.active,
+          lowerBinId: ts.lowerBinId,
+          upperBinId: ts.upperBinId,
+          depositXAtomic: v.forcedSide === "x" ? 1n : 0n,
+          depositYAtomic: v.forcedSide === "y" ? 1n : 0n,
+          forcedSide: v.forcedSide,
+        });
+        expect(support.ok, `${v.name} passes the range guard`).toBe(true);
+      }
+    }
+  });
+
+  it("classify_oor_side matches classifyOorSide above/below/in-range", () => {
+    const sideVectors: ReadonlyArray<{
+      readonly lower: number;
+      readonly upper: number;
+      readonly active: number;
+    }> = [
+      { lower: -484, upper: -450, active: -427 },
+      { lower: -484, upper: -450, active: -450 },
+      { lower: -484, upper: -450, active: -460 },
+      { lower: -484, upper: -450, active: -485 },
+      { lower: 4980, upper: 5020, active: 5021 },
+      { lower: 4980, upper: 5020, active: 4979 },
+      { lower: 4980, upper: 5020, active: 5000 },
+      { lower: 4980, upper: 5020, active: 4980 },
+      { lower: 4980, upper: 5020, active: 5020 },
+      { lower: 5020, upper: 4980, active: 5000 },
+      { lower: 0, upper: 0, active: 0 },
+      { lower: 0, upper: 0, active: 1 },
+      { lower: 0, upper: 0, active: -1 },
+    ];
+    for (const v of sideVectors) {
+      const ts = classifyOorSide(v.lower, v.upper, v.active);
+      const code = ts === "above" ? 1 : ts === "below" ? 2 : 0;
+      expect(
+        runLeanNat(`K.classify_oor_side(${v.lower}n, ${v.upper}n, ${v.active}n)`),
+        `${v.lower}..${v.upper}@${v.active} -> ${String(ts)}`,
+      ).toBe(BigInt(code));
+    }
+    // At least one of each classification is exercised, so a constant kernel cannot pass.
+    expect(sideVectors.some((v) => classifyOorSide(v.lower, v.upper, v.active) === "above")).toBe(
+      true,
+    );
+    expect(sideVectors.some((v) => classifyOorSide(v.lower, v.upper, v.active) === "below")).toBe(
+      true,
+    );
+    expect(sideVectors.some((v) => classifyOorSide(v.lower, v.upper, v.active) === null)).toBe(
+      true,
     );
   });
 });

@@ -2263,6 +2263,63 @@ def guard_accepts_below_market_band (dip_offset : Int) (half_width : Nat) : Bool
 def clamp_dip_offset_to_guard (raw_offset : Int) (half_width : Nat) : Int :=
   min raw_offset (min_dip_offset_bins half_width)
 
+/-! ## P0-1: funded single-sided entry bounds + OOR-side classification
+
+Ported from `engine/entry-range-guard.ts` (`resolveFundedBinBounds` /
+`fundedBoundsForMode` and `classifyOorSide`). Bins ABOVE the active bin fund
+token X and bins BELOW it fund token Y, so a single-sided deposit clamps the
+planned band to the bins it can actually fill. A FORCED single-sided band that
+overhangs the active bin clamps with `entry_empty_bin_margin` (1) empty bin of
+margin — the same boundary `forcedYSupport` / `forcedXSupport` require — while
+a band already strictly below/above the active bin stays untouched. Mode codes:
+0 = two-sided, 1 = single-sided-Y, 2 = single-sided-X. -/
+
+/-- Effective funded lower bound: single-sided-X (mode 2) starts at the active
+bin (`max lower active`); a FORCED single-sided-X band that overhangs the
+active bin (`lower ≤ active`) starts one empty-bin margin above it
+(`active + 1 + margin`), matching `forcedXSupport`; bands already strictly
+above the active bin stay untouched. Two-sided / single-sided-Y lower unchanged. -/
+def funded_lower_bin (mode : Nat) (forced : Bool) (lower active : Int) : Int :=
+  match mode with
+  | 2 =>
+      if forced then
+        if decide (lower ≤ active) then active + 1 + entry_empty_bin_margin else lower
+      else max lower active
+  | _ => lower
+
+/-- Effective funded upper bound: single-sided-Y (mode 1) stops at the active
+bin (`min upper active`); a FORCED single-sided-Y band that overhangs the
+active bin (`active ≤ upper`) stops one empty-bin margin below it
+(`active - 1 - margin`), matching `forcedYSupport`; bands already strictly
+below the active bin stay untouched. Two-sided / single-sided-X upper unchanged. -/
+def funded_upper_bin (mode : Nat) (forced : Bool) (upper active : Int) : Int :=
+  match mode with
+  | 1 =>
+      if forced then
+        if decide (active ≤ upper) then active - 1 - entry_empty_bin_margin else upper
+      else min upper active
+  | _ => upper
+
+/-- `resolveFundedBinBounds(...).ok`: the input range must be ordered
+(`lower ≤ upper`) and the clamped bounds must still leave at least one funded
+bin (`clampedLower ≤ clampedUpper`). Fails closed on an inverted range, a
+single-sided band wholly on the unfunded side, or a forced band with no room
+for the empty-bin margin. -/
+def funded_bounds_valid
+    (mode : Nat) (forced : Bool) (lower upper active : Int) : Bool :=
+  decide (lower ≤ upper) &&
+    decide (funded_lower_bin mode forced lower active ≤
+      funded_upper_bin mode forced upper active)
+
+/-- Which side of its range the active bin sits on (`classifyOorSide` in
+`engine/entry-range-guard.ts`): 0 = in range (TS `null`), 1 = above
+(`active > upper`), 2 = below (`active < lower`). The above check precedes
+below, mirroring TS. -/
+def classify_oor_side (lower upper active : Int) : Nat :=
+  if decide (upper < active) then 1
+  else if decide (active < lower) then 2
+  else 0
+
 /-! ## Settlement sale-impact probe budget + dust floor
 
 Ported from `engine/autonomous/settlement-execution.ts`

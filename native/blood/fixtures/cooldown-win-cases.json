@@ -1,0 +1,5474 @@
+{
+  "cases": [
+    {
+      "name": "lean-default-pin",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "lean-shorter-floor-pin",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "lean-ineligible-pin",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 5,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "eligible-at-exact-min-net",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "ineligible-below-min-net",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.04,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "ineligible-zero-pnl",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "ineligible-negative-pnl",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "ineligible-unknown-pnl",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "eligible-zero-win-disables",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "eligible-win-equals-floor",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "eligible-win-longer-than-floor",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "eligible-zero-floor",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "ineligible-zero-floor",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -0.5,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "ineligible-negative-min-net-floor",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 100,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "eligible-zero-min-net-floor",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "ineligible-null-exit-reason",
+      "exit_reason": null,
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "ineligible-unknown-exit-reason",
+      "exit_reason": "something else",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnlnull-w300000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnlnull-w300000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnlnull-w60000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnlnull-w60000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnlnull-w86400000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnlnull-w86400000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl-1-w300000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl-1-w300000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl-1-w60000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl-1-w60000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl-1-w86400000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl-1-w86400000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0-w300000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0-w300000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0-w60000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0-w60000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0-w86400000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0-w86400000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.049999-w300000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.049999-w300000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.049999-w60000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.049999-w60000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.049999-w86400000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.049999-w86400000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.05-w300000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.05-w300000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.05-w60000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.05-w60000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.05-w86400000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl0.05-w86400000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl1-w300000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl1-w300000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl1-w60000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl1-w60000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl1-w86400000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl1-w86400000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl10-w300000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl10-w300000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl10-w60000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl10-w60000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl10-w86400000-m60000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-exhausti-pnl10-w86400000-m7200000",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnlnull-w300000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnlnull-w300000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnlnull-w60000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnlnull-w60000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnlnull-w86400000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnlnull-w86400000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl-1-w300000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl-1-w300000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl-1-w60000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl-1-w60000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl-1-w86400000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl-1-w86400000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0-w300000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0-w300000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0-w60000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0-w60000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0-w86400000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0-w86400000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.049999-w300000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.049999-w300000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.049999-w60000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.049999-w60000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.049999-w86400000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.049999-w86400000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.05-w300000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.05-w300000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.05-w60000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.05-w60000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.05-w86400000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl0.05-w86400000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl1-w300000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl1-w300000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl1-w60000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl1-w60000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl1-w86400000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl1-w86400000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl10-w300000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl10-w300000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl10-w60000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl10-w60000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl10-w86400000-m60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[tp-target] -pnl10-w86400000-m7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnlnull-w300000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnlnull-w300000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnlnull-w60000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnlnull-w60000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnlnull-w86400000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnlnull-w86400000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl-1-w300000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl-1-w300000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl-1-w60000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl-1-w60000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl-1-w86400000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl-1-w86400000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0-w300000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0-w300000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0-w60000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0-w60000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0-w86400000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0-w86400000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.049999-w300000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.049999-w300000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.049999-w60000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.049999-w60000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.049999-w86400000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.049999-w86400000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.05-w300000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.05-w300000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.05-w60000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.05-w60000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.05-w86400000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl0.05-w86400000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl1-w300000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl1-w300000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl1-w60000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl1-w60000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl1-w86400000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl1-w86400000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl10-w300000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl10-w300000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl10-w60000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl10-w60000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl10-w86400000-m60000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[trailing-st-pnl10-w86400000-m7200000",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnlnull-w300000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnlnull-w300000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnlnull-w60000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnlnull-w60000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnlnull-w86400000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnlnull-w86400000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl-1-w300000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl-1-w300000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl-1-w60000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl-1-w60000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl-1-w86400000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl-1-w86400000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0-w300000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0-w300000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0-w60000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0-w60000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0-w86400000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0-w86400000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.049999-w300000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.049999-w300000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.049999-w60000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.049999-w60000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.049999-w86400000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.049999-w86400000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.05-w300000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.05-w300000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.05-w60000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.05-w60000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.05-w86400000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl0.05-w86400000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl1-w300000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl1-w300000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl1-w60000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl1-w60000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl1-w86400000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl1-w86400000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl10-w300000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl10-w300000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl10-w60000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl10-w60000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl10-w86400000-m60000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-[ta-profit-l-pnl10-w86400000-m7200000",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnlnull-w300000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnlnull-w300000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnlnull-w60000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnlnull-w60000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnlnull-w86400000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnlnull-w86400000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl-1-w300000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl-1-w300000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl-1-w60000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl-1-w60000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl-1-w86400000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl-1-w86400000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0-w300000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0-w300000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0-w60000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0-w60000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0-w86400000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0-w86400000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.049999-w300000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.049999-w300000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.049999-w60000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.049999-w60000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.049999-w86400000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.049999-w86400000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.05-w300000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.05-w300000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.05-w60000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.05-w60000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.05-w86400000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl0.05-w86400000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl1-w300000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl1-w300000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl1-w60000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl1-w60000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl1-w86400000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl1-w86400000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl10-w300000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl10-w300000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl10-w60000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl10-w60000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl10-w86400000-m60000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-High volatil-pnl10-w86400000-m7200000",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnlnull-w300000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnlnull-w300000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnlnull-w60000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnlnull-w60000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnlnull-w86400000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnlnull-w86400000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl-1-w300000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl-1-w300000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl-1-w60000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl-1-w60000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl-1-w86400000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl-1-w86400000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0-w300000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0-w300000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0-w60000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0-w60000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0-w86400000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0-w86400000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.049999-w300000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.049999-w300000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.049999-w60000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.049999-w60000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.049999-w86400000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.049999-w86400000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.049999,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.05-w300000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.05-w300000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.05-w60000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.05-w60000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.05-w86400000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl0.05-w86400000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl1-w300000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl1-w300000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl1-w60000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl1-w60000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl1-w86400000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl1-w86400000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl10-w300000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl10-w300000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl10-w60000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl10-w60000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl10-w86400000-m60000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "tag-eligible-Trailing sto-pnl10-w86400000-m7200000",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnlnull-w0",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnlnull-w300000",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnlnull-w86400000",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnl0.05-w0",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnl0.05-w300000",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnl0.05-w86400000",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnl10-w0",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnl10-w300000",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[position-lo-pnl10-w86400000",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnlnull-w0",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnlnull-w300000",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnlnull-w86400000",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnl0.05-w0",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnl0.05-w300000",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnl0.05-w86400000",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnl10-w0",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnl10-w300000",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[oor] out of-pnl10-w86400000",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnlnull-w0",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnlnull-w300000",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnlnull-w86400000",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnl0.05-w0",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnl0.05-w300000",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnl0.05-w86400000",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnl10-w0",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnl10-w300000",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[il-dominanc-pnl10-w86400000",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnlnull-w0",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnlnull-w300000",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnlnull-w86400000",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnl0.05-w0",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnl0.05-w300000",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnl0.05-w86400000",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnl10-w0",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnl10-w300000",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[low-yield] -pnl10-w86400000",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnlnull-w0",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnlnull-w300000",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnlnull-w86400000",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnl0.05-w0",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnl0.05-w300000",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnl0.05-w86400000",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnl10-w0",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnl10-w300000",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[net-bleed] -pnl10-w86400000",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnlnull-w0",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnlnull-w300000",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnlnull-w86400000",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnl0.05-w0",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnl0.05-w300000",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnl0.05-w86400000",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnl10-w0",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnl10-w300000",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[dust] empty-pnl10-w86400000",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnlnull-w0",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnlnull-w300000",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnlnull-w86400000",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnl0.05-w0",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnl0.05-w300000",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnl0.05-w86400000",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnl10-w0",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnl10-w300000",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[tvl-drop] l-pnl10-w86400000",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnlnull-w0",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnlnull-w300000",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnlnull-w86400000",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnl0.05-w0",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnl0.05-w300000",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnl0.05-w86400000",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnl10-w0",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnl10-w300000",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[fee-il] rat-pnl10-w86400000",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnlnull-w0",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnlnull-w300000",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnlnull-w86400000",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnl0.05-w0",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnl0.05-w300000",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnl0.05-w86400000",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnl10-w0",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnl10-w300000",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[volume-auth-pnl10-w86400000",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnlnull-w0",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnlnull-w300000",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnlnull-w86400000",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnl0.05-w0",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnl0.05-w300000",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnl0.05-w86400000",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnl10-w0",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnl10-w300000",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[rotation] r-pnl10-w86400000",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnlnull-w0",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnlnull-w300000",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnlnull-w86400000",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnl0.05-w0",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnl0.05-w300000",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnl0.05-w86400000",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnl10-w0",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnl10-w300000",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-[w15] fast e-pnl10-w86400000",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnlnull-w0",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnlnull-w300000",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnlnull-w86400000",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnl0.05-w0",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnl0.05-w300000",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnl0.05-w86400000",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 0.05,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnl10-w0",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnl10-w300000",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "tag-ineligible-unknown-pnl10-w86400000",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 10,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "grid-win0-min0",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win0-min60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win0-min7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win0-min14400000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win60000-min0",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win60000-min60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "grid-win60000-min7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "grid-win60000-min14400000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "grid-win300000-min0",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win300000-min60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "grid-win300000-min7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "grid-win300000-min14400000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "grid-win7200000-min0",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win7200000-min60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "grid-win7200000-min7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "grid-win7200000-min14400000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "grid-win86400000-min0",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "grid-win86400000-min60000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "grid-win86400000-min7200000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "grid-win86400000-min14400000",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-0",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1.413,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.03102,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-1",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 1.1773,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.02806,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-2",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": -1.1844,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.07266,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-3",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 0.8537,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.05608,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-4",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": -0.025,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.0117,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-5",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 1.1947,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-6",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": -1.6507,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-7",
+      "exit_reason": null,
+      "realized_pnl_usd": 1.0618,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.08651,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-8",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": -0.9494,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.04988,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-9",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 0.7997,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.08983,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-10",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -0.8302,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.01107,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-11",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 1.9025,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.04839,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-12",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -1.8041,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-13",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.06712,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-14",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.04947,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-15",
+      "exit_reason": null,
+      "realized_pnl_usd": -1.1563,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.02546,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-16",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 1.4761,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.02703,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-17",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": -0.1228,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.03372,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-18",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05984,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-19",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.03215,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-20",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 1.0567,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.07688,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-21",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 0.7208,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.04073,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-22",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": -1.7546,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-23",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1.7854,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.00949,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "seeded-24",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 1.7296,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.07289,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-25",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -0.2172,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-26",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": -0.0157,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.02432,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-27",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1.9049,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.06593,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-28",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.626,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.04022,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-29",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": -0.8872,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.04027,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-30",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.04671,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-31",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": -1.5117,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-32",
+      "exit_reason": null,
+      "realized_pnl_usd": 1.7074,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.06417,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-33",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": -0.7892,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.02685,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-34",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1.6972,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.08127,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "seeded-35",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.3653,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05219,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-36",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.232,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.06563,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-37",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1.8342,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.02662,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-38",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.01348,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-39",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 0.2003,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.09804,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-40",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.07707,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-41",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": -1.2228,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.06954,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-42",
+      "exit_reason": null,
+      "realized_pnl_usd": -1.1232,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.04797,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-43",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.05466,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-44",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1.3932,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05585,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "seeded-45",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 0.4152,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.02317,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-46",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": 0.0209,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.07197,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-47",
+      "exit_reason": null,
+      "realized_pnl_usd": 0.8827,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.0609,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-48",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.00219,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-49",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": -0.0331,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.04396,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-50",
+      "exit_reason": null,
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.06166,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-51",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1.1691,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.06706,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-52",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": 0.9424,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.00547,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-53",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1.4477,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.03724,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-54",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.03276,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-55",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1.2074,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.01144,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "seeded-56",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-57",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": -0.0724,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-58",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 1.8744,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.07347,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-59",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 1.5197,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.04285,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-60",
+      "exit_reason": null,
+      "realized_pnl_usd": -0.4107,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.02434,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-61",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 0.7272,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.07395,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-62",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": -1.0034,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.03462,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-63",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": -0.7529,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.01871,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-64",
+      "exit_reason": null,
+      "realized_pnl_usd": -1.3083,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.02299,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-65",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": -0.7244,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.05713,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-66",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.02023,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-67",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": -0.5888,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.00296,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-68",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 0.7728,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.0945,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-69",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": -1.8985,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.00091,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-70",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": -1.8179,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.00897,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-71",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": -0.0313,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.00396,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-72",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 1.0524,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.02663,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-73",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.04493,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-74",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.07852,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-75",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": 0.2038,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-76",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": -1.3489,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.00828,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-77",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 0.9567,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.03194,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-78",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1.5793,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.04431,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-79",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 0.8082,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.00374,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-80",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 0.071,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.02632,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-81",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": 0.6269,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.02407,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-82",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": -1.7263,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.09705,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-83",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -0.3315,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.03649,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-84",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.4299,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.08781,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-85",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": -0.4613,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.04283,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-86",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 0.4952,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.0545,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-87",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1.4557,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.06236,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-88",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": 1.4974,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.02609,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-89",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": 1.0704,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.00928,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-90",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": 1.6512,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.07603,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-91",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": -1.1758,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.03892,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-92",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 0.1029,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-93",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1.2738,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.09161,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-94",
+      "exit_reason": "Trailing stop hit",
+      "realized_pnl_usd": -1.9602,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.0257,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-95",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": -0.996,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.07961,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-96",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 1.2633,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.08217,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-97",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": -1.4608,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.07065,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-98",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": -1.727,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.00009,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-99",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": -0.0225,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.00442,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-100",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 1.9382,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.06711,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-101",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 1.3099,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05811,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-102",
+      "exit_reason": "[il-dominance] exit",
+      "realized_pnl_usd": -1.292,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.02255,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-103",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": -0.078,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.09301,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-104",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": -0.9866,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.01749,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-105",
+      "exit_reason": null,
+      "realized_pnl_usd": -1.4114,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05767,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-106",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": -1.3117,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.09454,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-107",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": -1.82,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.08153,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-108",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 1.2372,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.02427,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-109",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": -0.6545,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.01678,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-110",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.04334,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-111",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": -1.1551,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.09103,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-112",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-113",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1.5804,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.08777,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-114",
+      "exit_reason": "[w15] fast exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.02549,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-115",
+      "exit_reason": "unknown",
+      "realized_pnl_usd": 0.5756,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.02156,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-116",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": 1.0378,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.04206,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-117",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.08992,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-118",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.6054,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.08649,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-119",
+      "exit_reason": "[position-loss-cap] stop",
+      "realized_pnl_usd": 1.0936,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.07045,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-120",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": -0.8181,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.00656,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-121",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1.9593,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.08324,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-122",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": 1.9655,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-123",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -1.7633,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.03376,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-124",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 0.4738,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.01036,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-125",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": -1.3256,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.05381,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-126",
+      "exit_reason": null,
+      "realized_pnl_usd": -0.9857,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.00825,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-127",
+      "exit_reason": "[low-yield] fee decay",
+      "realized_pnl_usd": -0.1593,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.06711,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-128",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": -0.0551,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.05624,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-129",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": -1.8546,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.04442,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-130",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": -0.2719,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.05341,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-131",
+      "exit_reason": "[dust] empty reap",
+      "realized_pnl_usd": -0.6669,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.03589,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-132",
+      "exit_reason": "[volume-authenticity] wash",
+      "realized_pnl_usd": -1.6278,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.07152,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-133",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": 0.1947,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.04267,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-134",
+      "exit_reason": "[ta-profit-lock] lock",
+      "realized_pnl_usd": 1.1255,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.09251,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-135",
+      "exit_reason": null,
+      "realized_pnl_usd": 1.9225,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.0345,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-136",
+      "exit_reason": "[fee-il] ratio",
+      "realized_pnl_usd": 1.8136,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.09099,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-137",
+      "exit_reason": "[trailing-stop] exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.09822,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-138",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": -0.6349,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-139",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": -0.7412,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.00772,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-140",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.04278,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-141",
+      "exit_reason": "[rotation] rotate",
+      "realized_pnl_usd": 0.4747,
+      "win_reentry_cooldown_ms": 60000,
+      "win_reentry_min_net_usd": 0.01746,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-142",
+      "exit_reason": "[oor] out of range",
+      "realized_pnl_usd": -1.5549,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.07187,
+      "min_reentry_cooldown_ms": 7200000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 7200000
+    },
+    {
+      "name": "seeded-143",
+      "exit_reason": "[tvl-drop] liquidity gone",
+      "realized_pnl_usd": null,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.07223,
+      "min_reentry_cooldown_ms": 60000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 60000
+    },
+    {
+      "name": "seeded-144",
+      "exit_reason": "[ta-exhaustion] exhausted",
+      "realized_pnl_usd": 1.6433,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.03723,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-145",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1.2204,
+      "win_reentry_cooldown_ms": 300000,
+      "win_reentry_min_net_usd": 0.03527,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": true,
+      "expectedWinReentryMs": 300000
+    },
+    {
+      "name": "seeded-146",
+      "exit_reason": "[tp-target] reached",
+      "realized_pnl_usd": -0.0613,
+      "win_reentry_cooldown_ms": 7200000,
+      "win_reentry_min_net_usd": 0.08649,
+      "min_reentry_cooldown_ms": 14400000,
+      "win_eligible": false,
+      "expectedWinReentryMs": 14400000
+    },
+    {
+      "name": "seeded-147",
+      "exit_reason": "[net-bleed] bleeding",
+      "realized_pnl_usd": -0.9072,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": 0.04941,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-148",
+      "exit_reason": "High volatility (σ=3.10) + 5% drift — exit",
+      "realized_pnl_usd": 1.1584,
+      "win_reentry_cooldown_ms": 86400000,
+      "win_reentry_min_net_usd": 0.09512,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": true,
+      "expectedWinReentryMs": 0
+    },
+    {
+      "name": "seeded-149",
+      "exit_reason": null,
+      "realized_pnl_usd": -0.6201,
+      "win_reentry_cooldown_ms": 0,
+      "win_reentry_min_net_usd": -0.01,
+      "min_reentry_cooldown_ms": 0,
+      "win_eligible": false,
+      "expectedWinReentryMs": 0
+    }
+  ]
+}

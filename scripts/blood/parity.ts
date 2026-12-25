@@ -62,6 +62,7 @@ import {
 import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
 import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
+import { cooldownWin } from "./parity-cooldown-win.js";
 import { policyGuards } from "./parity-policy-guards.js";
 import { runnerGuards } from "./parity-runner-guards.js";
 import { exitTaGuards } from "./parity-exit-ta-guards.js";
@@ -1837,6 +1838,7 @@ function frameDiffs(bin: string, family: FrameFamily): Diff[] {
 const FAMILIES = [
   poolScore,
   cooldown,
+  cooldownWin,
   lowYield,
   probe,
   provenance,

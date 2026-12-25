@@ -1,6 +1,6 @@
 ---
 name: verify-entry-band-margin
-description: Check the below-market entry-band margin contract (a dip band must keep at least one empty bin between itself and the active bin; minDipOffsetBins/fitsBelowMarketBand and the entry-range-guard's own supported() budget are the same predicate; every dip-band planner clamps to that floor so it can never emit a band the guard rejects) with Lean 4 kernels/laws, differential parity vectors, the Blood `entry-band` parity leg, and the real guard/planner tests. Use when touching engine/entry-range-guard.ts, the dip-band planners engine/tp-rearm.ts planTpRearm, engine/ta-signals.ts limitProxyDip/supportSpotDip, engine/cycle/entry-geometry.ts resolveRunnerBandGeometry, native/tla/RunnerDipLifecycle.tla, or the entry_band_* Lean kernels/parity.
+description: Check the below-market entry-band margin contract (a dip band must keep at least one empty bin between itself and the active bin; minDipOffsetBins/fitsBelowMarketBand and the entry-range-guard's own supported() budget are the same predicate; every dip-band planner clamps to that floor so it can never emit a band the guard rejects) plus the P0-1 funded single-sided bounds and OOR-side classification with Lean 4 kernels/laws, differential parity vectors, the Blood `entry-band` parity leg, and the real guard/planner tests. Use when touching engine/entry-range-guard.ts, the dip-band planners engine/tp-rearm.ts planTpRearm, engine/ta-signals.ts limitProxyDip/supportSpotDip, engine/cycle/entry-geometry.ts resolveRunnerBandGeometry, native/tla/RunnerDipLifecycle.tla, or the entry_band_* / funded_bounds_* / classify_oor_side Lean kernels/parity.
 ---
 
 # Verify the below-market entry-band margin
@@ -20,6 +20,14 @@ bearing:
   `supported(active - upper - 1 >= 1)` budget are the SAME predicate, and
   every planner clamps with `Math.min(rawOffset, minDipOffsetBins(halfWidth))`
   — so a clamped planner can never emit a band the guard rejects.
+- **Funded single-sided bounds (P0-1, PR #887)**: a single-sided deposit funds
+  only the bins on its side of the active bin (Y below, X above), so
+  `resolveFundedBinBounds` clamps the planned band to the funded side (or fails
+  closed when no funded bin remains). A FORCED single-sided band overhanging
+  the active bin clamps with the same `MIN_ENTRY_EMPTY_BIN_MARGIN` (= 1) empty
+  bin (`upper = active - 1 - margin` for Y, `lower = active + 1 + margin` for
+  X), while bands already strictly below/above stay untouched; `classifyOorSide`
+  reports which side of the range the active bin sits on.
 
 ## The harm if it breaks
 
@@ -42,7 +50,9 @@ Two directions, both observed in production:
   `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` →
   `forcedYSupport` / `singleSidedYSupport` → `supported` (the
   `active - upper - 1 >= 1` budget and the `MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS`
-  cap), `entrySlippagePercentForBins`.
+  cap), `entrySlippagePercentForBins`, plus P0-1 `resolveFundedBinBounds`
+  (`fundedBoundsForMode` clamping for two-sided / single-sided-Y /
+  single-sided-X and forced single-sided margin rules) and `classifyOorSide`.
 - Planners that clamp: `engine/tp-rearm.ts` `planTpRearm`,
   `engine/ta-signals.ts` `limitProxyDip` (both
   `Math.min(rawDropBins, minDipOffsetBins(halfWidth))`) and
@@ -50,8 +60,13 @@ Two directions, both observed in production:
   with `[runner-band]` when `fitsBelowMarketBand` is false).
 - `native/lean/PrismFormal/Kernels.lean` — `entry_empty_bin_margin`,
   `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`,
-  `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`; probe
-  dispatch in `native/lean/Main.lean`.
+  `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, plus P0-1
+  `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`,
+  `classify_oor_side`; probe dispatch in `native/lean/Main.lean`
+  (`min_dip_offset_bins`, `fits_below_market_band`,
+  `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`,
+  `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`,
+  `classify_oor_side`).
 - `native/lean/PrismFormal/Laws.lean` — the contract laws:
   `guard_budget_iff_fits`, `guard_budget_eq_active_minus_upper`,
   `guard_agrees_with_fits`, `fits_monotone`, `floor_dip_offset_fits`,
@@ -62,24 +77,50 @@ Two directions, both observed in production:
   EVERY half width), `band_flush_below_active_rejected`,
   `guard_rejects_band_flush_below_active`, and the boundary vectors
   `guard_accepts_one_bin_deeper`, `min_dip_offset_two_bin_band`,
-  `min_dip_offset_zero_width`.
+  `min_dip_offset_zero_width`. P0-1 laws/pins:
+  `funded_two_sided_lower_unchanged`, `funded_two_sided_upper_unchanged`,
+  `funded_two_sided_valid`, `single_sided_y_upper_clamps_at_active`,
+  `single_sided_x_lower_clamps_at_active`,
+  `forced_y_overhang_clamps_with_margin`, `forced_y_already_below_unchanged`,
+  `forced_y_strictly_below_active`, `forced_x_overhang_clamps_with_margin`,
+  `forced_x_already_above_unchanged`, `forced_x_strictly_above_active`,
+  `inverted_range_invalid`, plus concrete pins
+  (`funded_forced_y_overhang_pin`, `funded_forced_x_overhang_pin`,
+  `funded_forced_y_no_room_invalid_pin`, `funded_forced_x_no_room_invalid_pin`,
+  `funded_single_sided_y_wholly_above_invalid_pin`,
+  `funded_single_sided_x_wholly_below_invalid_pin`, edge pins and
+  `forced_*_overhang_margin_pin`) and OOR-side laws/pins
+  (`classify_oor_side_above_iff`, `classify_oor_side_below_iff`,
+  `classify_oor_side_in_range_iff`, `classify_oor_side_pilly_pins`,
+  `classify_oor_side_boundary_pins`).
 - Differential parity: `bench/lean-parity.test.ts` ("lean parity entry-band
   margin contract") checks `minDipOffsetBins`, `fitsBelowMarketBand` and the
   clamp against the kernels over half widths 0..100 and offsets
   `floor - 4 .. 2`, and asserts at least one shallower offset is actually
-  rejected (the margin cannot be decorative). Parity detects TS↔kernel DRIFT
-  only — it computes its own clamp, so it cannot see a planner mutation.
+  rejected (the margin cannot be decorative). "lean parity funded single-sided
+  bounds + oor side" checks `resolveFundedBinBounds` (ok + clamped lower/upper,
+  two-sided / single-sided-Y / single-sided-X / forced overhang and already
+  strict bands / no-room, unfunded-side and inverted failures, forced results
+  re-checked through `resolveEntryRangeSupport`) and `classifyOorSide`
+  (above/below/in-range, boundaries, Pilly and inverted branch order). Parity
+  detects TS↔kernel DRIFT only — it computes its own clamp, so it cannot see a
+  planner mutation.
 - Blood leg (three-way parity): `native/blood/entry_band_kernels.blood` —
   `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`,
   `guard_below_market_bins`, `guard_accepts_below_market_band`,
-  `clamp_dip_offset_to_guard`; fixtures from
+  `clamp_dip_offset_to_guard`, plus P0-1 `funded_lower_bin`,
+  `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side`; fixtures from
   `scripts/blood/gen-entry-band-fixtures.ts`
-  (`native/blood/fixtures/entry-band-cases.json`, 1,275 rows covering the Lean
-  boundary vectors, half widths 0..120 × offsets `floor - 4 .. floor + 4`, and
-  a seeded sweep); parity in `scripts/blood/parity-entry-band.ts` (registered
-  as `entry-band` in `scripts/blood/parity.ts`, split out to keep the gate
-  file under the 2,000-line cap); the Lean laws replayed as 8 Blood tests in
-  `native/blood/kernel_tests.blood`.
+  (`native/blood/fixtures/entry-band-cases.json`, 1,680 rows: 1,275 band rows
+  covering the Lean boundary vectors, half widths 0..120 × offsets
+  `floor - 4 .. floor + 4`, and a seeded sweep; 274 funded_bounds rows covering
+  funded clamps, overhanging forced Y/X, already-strict bands, no-room /
+  unfunded-side / inverted failures, boundaries and a seeded sweep; 131
+  oor_side rows covering above/below/in-range, boundaries, Pilly and a seeded
+  sweep); parity in `scripts/blood/parity-entry-band.ts` (registered as
+  `entry-band` in `scripts/blood/parity.ts`, split out to keep the gate file
+  under the 2,000-line cap); the Lean laws replayed as 12 Blood tests in
+  `native/blood/kernel_tests.blood` (8 margin + 4 funded/OOR).
 - Blood side-orientation twin (W8): `policy_guard_kernels.entry_range_compatible`
   in `native/blood/policy_guard_kernels.blood` (the Lean `entryRangeCompatible`
   predicate vs `resolveEntryRangeSupport`'s side-orientation half on 260
@@ -121,17 +162,20 @@ Pass:
 - `lake build` completes with zero `sorry` and `prism-kernels main` still
   prints `300`;
 - every entry-band parity vector is green, including the clamp-totality sweep
-  and the "at least one rejected shallower offset" assertion;
+  and the "at least one rejected shallower offset" assertion, plus the P0-1
+  funded-bounds clamp/validity and OOR-side parity vectors;
 - the guard's real-code tests pass (orientation refusals, the empty-bin
-  margin, the slippage-tolerance cap);
+  margin, the slippage-tolerance cap, funded bounds and OOR side);
 - the tear model passes 200/200 runs (`entry-dip-band-planners-meet-
   entry-range-guard`), so the planners themselves are exercised, not just the
   pure predicate;
-- `verify:blood` agrees on all 1,275 `entry-band` rows (TS oracle and Blood
-  binary) plus the W8 `policy-guards` (1,385 rows incl. 260
-  `entry_range_compatible` rows) and `runner-guards` (507 rows) families,
-  `blood check`/`blood lint` are clean, and `blood test` passes all 163 tests
-  including the 8 entry-band law replays.
+- `verify:blood` agrees on all 1,680 `entry-band` rows (1,275 band + 274
+  funded_bounds + 131 oor_side, TS oracle and Blood binary) plus the
+  `cooldown-win` (547 rows), W8 `policy-guards` (1,385 rows incl. 260
+  `entry_range_compatible` rows) and `runner-guards` (507 rows) families and
+  all other families/frames (13,388 rows across 22 families), `blood check`/
+  `blood lint` are clean, and `blood test` passes all 195 tests including the
+  8 entry-band margin law replays and the 4 P0-1 funded/OOR law replays.
 
 Probe a single case directly (no Java, no TS):
 
@@ -142,6 +186,10 @@ native/lean/.lake/build/bin/prism-kernels fits_below_market_band -3 2
 # false  (a 2-bin band flush against the active bin: the PR #761 shape)
 native/lean/.lake/build/bin/prism-kernels guard_accepts_below_market_band -4 2
 # true
+native/lean/.lake/build/bin/prism-kernels funded_bounds_valid 1 true 4980 5020 5000
+# true  (forced Y overhang clamps to 4980..4998)
+native/lean/.lake/build/bin/prism-kernels classify_oor_side -484 -450 -427
+# 1  (above; 0 = in range, 2 = below)
 ```
 
 ## If it fails
@@ -158,6 +206,14 @@ native/lean/.lake/build/bin/prism-kernels guard_accepts_below_market_band -4 2
      moved, and a flush band would be accepted again).
    - `band_flush_below_active_rejected` → the boundary vector flipped: the
      guard now accepts `upper = active - 1`.
+   - `forced_y_strictly_below_active` / `forced_x_strictly_above_active` or
+     `forced_*_overhang_margin_pin` → a forced single-sided clamp stopped
+     keeping the empty-bin margin; `funded_bounds_valid` no longer matches
+     `resolveFundedBinBounds` on no-room / unfunded-side / inverted inputs
+     (`funded_forced_*_no_room_invalid_pin`,
+     `funded_single_sided_*_invalid_pin`, `inverted_range_invalid`).
+   - `classify_oor_side_*` → above/below/in-range encoding or branch order
+     drifted from `classifyOorSide` (0 in range, 1 above, 2 below).
    - A parity vector → the TS source and the kernel disagree; the TS side is
      source of truth, so fix the kernel (and recheck the laws it underpins).
 2. **Confirm against real code**, not only the kernel: re-read
@@ -185,9 +241,14 @@ the fast way to see this check fail is to break a constant on a scratch edit:
    `planTpRearm` to `Math.max`, which produced
    `FAIL test entry-dip-band-planners-meet-entry-range-guard — 0/1 passed`.
 4. Set `entry_empty_bin_margin` from `1` to `0` in
-   `native/blood/entry_band_kernels.blood` → `verify:blood` exits 1 with 1,977
-   field mismatches across the 1,275 `entry-band` rows (floor, fits, guard and
-   clamp all drift from the TS oracle). Verified 2026-12-25; reverting returns
+   `native/blood/entry_band_kernels.blood` → `verify:blood` exits 1 with 2,049
+   field mismatches across the 1,680 `entry-band` rows (floor, fits, guard,
+   clamp and forced-margin clamps all drift from the TS oracle). The same
+   mutation in `native/lean/PrismFormal/Kernels.lean` fails `lake build`
+   (`min_dip_offset_zero_width`, `funded_forced_y_overhang_pin`,
+   `funded_forced_x_overhang_pin`, `funded_forced_y_no_room_invalid_pin`,
+   `funded_forced_x_no_room_invalid_pin`, `funded_forced_y_upper_edge_pin`,
+   `funded_forced_x_lower_edge_pin`). Verified 2026-12-25; reverting returns
    green.
 5. Revert and re-run the commands above.
 
@@ -196,34 +257,43 @@ A check you have never seen fail proves nothing.
 ## Scope and limits
 
 - **Modeled (Lean, total)**: the integer floor, the fits predicate, the
-  guard's above-market budget, and the clamp — for every raw offset and every
-  half width.
+  guard's above-market budget, the clamp — for every raw offset and every
+  half width; the P0-1 funded lower/upper clamps (two-sided / single-sided-Y /
+  single-sided-X, forced margin rules), `funded_bounds_valid`, and the
+  `classify_oor_side` code (0 in range, 1 above, 2 below).
 - **Not modeled**: `Number.isFinite`/floor-sanitization of float inputs
   (`halfWidthBins` is floored by the TS side and projected as a `Nat`),
-  `MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS` capping, the SDK slippage-percent
-  conversion (`entrySlippagePercentForBins`), the sol-bid research band
-  (`resolveSolBidBand`) which fails closed on depth/width infeasibility
-  instead of clamping, and the paper-vs-live deposit-shape divergence itself.
-  Those are covered by `bench/entry-range-guard.test.ts`, the solver band
-  tests, and the runner-lane tear models.
+  non-integer bin-id host validation (`finiteInt`), the legacy-position
+  wrapper `resolveLegacyPositionFundedBounds` (host-side rebalance/leg
+  inference), `MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS` capping, the SDK
+  slippage-percent conversion (`entrySlippagePercentForBins`), the sol-bid
+  research band (`resolveSolBidBand`) which fails closed on depth/width
+  infeasibility instead of clamping, and the paper-vs-live deposit-shape
+  divergence itself. Those are covered by `bench/entry-range-guard.test.ts`,
+  `bench/funded-bounds-oor-side.test.ts`, the solver band tests, and the
+  runner-lane tear models.
 
 ## Coverage record
 
 | Covered files | Covered symbols |
 | --- | --- |
-| `native/lean/PrismFormal/Kernels.lean`, `native/lean/Main.lean` | `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard` + probe dispatch (`min_dip_offset_bins`, `fits_below_market_band`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`) |
-| `native/lean/PrismFormal/Laws.lean` | `guard_budget_iff_fits`, `guard_budget_eq_active_minus_upper`, `guard_agrees_with_fits`, `fits_monotone`, `floor_dip_offset_fits`, `clamp_never_shallower_than_floor`, `clamp_passthrough_when_already_deep`, `clamped_planner_never_rejected`, `clamped_planner_never_rejected_by_guard`, `unmargined_floor_rejected`, `band_flush_below_active_rejected`, `guard_rejects_band_flush_below_active`, `guard_accepts_one_bin_deeper`, `min_dip_offset_two_bin_band`, `min_dip_offset_zero_width` |
-| `engine/entry-range-guard.ts` | reviewed target: `MIN_ENTRY_EMPTY_BIN_MARGIN`, `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` / `forcedYSupport` / `singleSidedYSupport` / `supported` |
+| `native/lean/PrismFormal/Kernels.lean`, `native/lean/Main.lean` | `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side` + probe dispatch (`min_dip_offset_bins`, `fits_below_market_band`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side`) |
+| `native/lean/PrismFormal/Laws.lean` | `guard_budget_iff_fits`, `guard_budget_eq_active_minus_upper`, `guard_agrees_with_fits`, `fits_monotone`, `floor_dip_offset_fits`, `clamp_never_shallower_than_floor`, `clamp_passthrough_when_already_deep`, `clamped_planner_never_rejected`, `clamped_planner_never_rejected_by_guard`, `unmargined_floor_rejected`, `band_flush_below_active_rejected`, `guard_rejects_band_flush_below_active`, `guard_accepts_one_bin_deeper`, `min_dip_offset_two_bin_band`, `min_dip_offset_zero_width`; P0-1 `funded_two_sided_lower_unchanged`, `funded_two_sided_upper_unchanged`, `funded_two_sided_valid`, `single_sided_y_upper_clamps_at_active`, `single_sided_x_lower_clamps_at_active`, `forced_y_overhang_clamps_with_margin`, `forced_y_already_below_unchanged`, `forced_y_strictly_below_active`, `forced_x_overhang_clamps_with_margin`, `forced_x_already_above_unchanged`, `forced_x_strictly_above_active`, `inverted_range_invalid`, concrete funded/edge/margin pins, `classify_oor_side_above_iff`, `classify_oor_side_below_iff`, `classify_oor_side_in_range_iff`, `classify_oor_side_pilly_pins`, `classify_oor_side_boundary_pins` |
+| `engine/entry-range-guard.ts` | reviewed target: `MIN_ENTRY_EMPTY_BIN_MARGIN`, `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` / `forcedYSupport` / `singleSidedYSupport` / `supported`, `resolveFundedBinBounds` / `fundedBoundsForMode`, `classifyOorSide` |
 | `engine/tp-rearm.ts`, `engine/ta-signals.ts`, `engine/cycle/entry-geometry.ts` | reviewed target: `planTpRearm`, `limitProxyDip`, `resolveRunnerBandGeometry` (the three clamps) |
-| `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) |
-| `native/blood/entry_band_kernels.blood`, `native/blood/kernel_tests.blood` | Blood twin: `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard` + 8 Blood law tests replaying the Lean contract |
-| `scripts/blood/gen-entry-band-fixtures.ts`, `native/blood/fixtures/entry-band-cases.json`, `scripts/blood/parity-entry-band.ts` | 1,275 generated rows from the TS guard oracle (Lean vectors, half widths 0..120 × offsets floor−4..floor+4, seeded sweep); `entry-band` parity family registered in `scripts/blood/parity.ts` |
+| `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) + "lean parity funded single-sided bounds + oor side" vectors (ok/clamped bounds, forced overhang/already-strict/no-room, unfunded-side/inverted failures, guard re-check, OOR side above/below/in-range) |
+| `native/blood/entry_band_kernels.blood`, `native/blood/kernel_tests.blood` | Blood twin: `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side` + 12 Blood law tests replaying the Lean contract (8 margin + 4 funded/OOR) |
+| `scripts/blood/gen-entry-band-fixtures.ts`, `native/blood/fixtures/entry-band-cases.json`, `scripts/blood/parity-entry-band.ts` | 1,680 generated rows from the TS guard oracle (1,275 band: Lean vectors, half widths 0..120 × offsets floor−4..floor+4, seeded sweep; 274 funded_bounds: vectors, boundary grid, seeded sweep; 131 oor_side: vectors, boundaries, Pilly, seeded sweep); `entry-band` parity family registered in `scripts/blood/parity.ts` |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood side-orientation twin: `entry_range_compatible` vs `resolveEntryRangeSupport` orientation (260 generous-margin rows in the `policy-guards` family) + Lean `entry_range_*` law replay; margin stays in `entry_band_kernels.blood` |
-| `bench/entry-range-guard.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, and the planner-exercising tear model that is the real planner-mutation control |
+| `bench/entry-range-guard.test.ts`, `bench/funded-bounds-oor-side.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, funded bounds/OOR-side oracle tests, and the planner-exercising tear model that is the real planner-mutation control |
 
-Last confirmed in sync: 2026-12-25 (Blood W4 entry-band kernel family plus W8
-policy-guards/runner-guards additions; `verify:blood` green with 1,275 `entry-band`
-rows, 1,385 policy-guards rows (incl. 260 `entry_range_compatible` rows) and 507
-runner-guards rows plus all other families/frames, 163 Blood tests,
-`blood check`/`blood lint` clean, `scripts/blood/parity.ts` 1,939 lines, Lean laws
-and `scripts/tla-verify.sh` unchanged by this skill).
+Last confirmed in sync: 2026-12-25 (Blood W10 funded single-sided bounds +
+OOR-side extension of the `entry-band` family plus W8/W9 additions;
+`verify:lean` green (zero `sorry`), `bench/lean-parity.test.ts` 145 tests
+green, `verify:blood` green with 1,680 `entry-band` rows (1,275 band + 274
+funded_bounds + 131 oor_side), 547 cooldown-win rows, 1,385 policy-guards rows
+(incl. 260 `entry_range_compatible` rows), 507 runner-guards rows and all
+other families/frames (13,388 rows across 22 families), 195 Blood tests,
+`blood check`/`blood lint` clean, `scripts/blood/parity.ts` 1,945 lines; the
+existing margin laws and `scripts/tla-verify.sh` are unchanged, and P0-1 adds
+the funded/OOR kernels + laws).

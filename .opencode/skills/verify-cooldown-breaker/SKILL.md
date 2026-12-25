@@ -1,6 +1,6 @@
 ---
 name: verify-cooldown-breaker
-description: Check pool cooldown/breaker invariants (OOR escalation, low-yield fee-density band monotone, low-yield exits preserve the OOR escalation count, breaker/kill-switch cooldown horizon merge is max, the two-position merge keeps the max horizon/count and a horizon TIE keeps the persisted reason, a failed existing-cooldown read defers every arm and never shrinks the persisted horizon, consecutive-loss breaker materiality floor ignores immaterial scratch closes, stale closes never retroactively arm the breaker, cooldown blocks ENTER only and never EXIT, failed ledger read blocks ENTER fail-closed) with native everystate TLA+ fixed/buggy configs, cooldown Lean kernels/parity, and the real cooldown tests. Use when touching engine/cooldown.ts, engine/pool-pnl-kill-switch.ts, pool cooldown/breaker wiring in engine/cycle/program-policy.ts / engine/cycle/live-entry-gates.ts / engine/cycle/live-pool-signals.ts, native/tla/Cooldown*, or cooldown Lean kernels/parity.
+description: Check pool cooldown/breaker invariants (OOR escalation, low-yield fee-density band monotone, low-yield exits preserve the OOR escalation count, breaker/kill-switch cooldown horizon merge is max, the two-position merge keeps the max horizon/count and a horizon TIE keeps the persisted reason, a failed existing-cooldown read defers every arm and never shrinks the persisted horizon, consecutive-loss breaker materiality floor ignores immaterial scratch closes, stale closes never retroactively arm the breaker, cooldown blocks ENTER only and never EXIT, failed ledger read blocks ENTER fail-closed) with native everystate TLA+ fixed/buggy configs, cooldown Lean kernels/parity, the Blood `cooldown-win` parity leg, and the real cooldown tests. Use when touching engine/cooldown.ts, engine/pool-pnl-kill-switch.ts, pool cooldown/breaker wiring in engine/cycle/program-policy.ts / engine/cycle/live-entry-gates.ts / engine/cycle/live-pool-signals.ts, native/tla/Cooldown*, or cooldown Lean kernels/parity.
 ---
 
 # Verify cooldown & breaker
@@ -181,7 +181,7 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
   `merged.reason === "existing"` against the kernel for every horizon pair;
   the floor vectors compare `applyMinReentryFloor` against
   `cooldown_min_reentry_floor`).
-- Blood leg (three-way parity, W8/W9): `native/blood/policy_guard_kernels.blood` —
+- Blood leg (three-way parity, W8/W9/W10): `native/blood/policy_guard_kernels.blood` —
   `cooldown_min_reentry_floor` (vs `applyMinReentryFloor`); fixtures from
   `scripts/blood/gen-policy-guard-fixtures.ts`
   (`native/blood/fixtures/policy-guard-cases.json`, 159 cooldown-floor rows in
@@ -191,7 +191,15 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
   `trailingRealizedPnlSumUsd` with override-baseline filtering; 176 + 73 rows
   in `native/blood/fixtures/ops-market-guard-cases.json` via
   `scripts/blood/parity-ops-market-guards.ts`), with the Lean halt laws
-  replayed in `native/blood/kernel_tests.blood`.
+  replayed in `native/blood/kernel_tests.blood`. W10 `cooldown-win` family:
+  `native/blood/cooldown_win_kernels.blood` — `cooldown_win_reentry_ms` (vs
+  `resolveReentryCooldownMs` / `isWinReentryEligible`, host-projected
+  `win_eligible`); fixtures from `scripts/blood/gen-cooldown-win-fixtures.ts`
+  (`native/blood/fixtures/cooldown-win-cases.json`, 547 rows covering every
+  win-eligible/ineligible tag, PnL boundary/null/loss, and win/min duration
+  grid); parity in `scripts/blood/parity-cooldown-win.ts` registered as
+  `cooldown-win` in `scripts/blood/parity.ts`; the Lean win-reentry laws are
+  replayed as 3 Blood tests in `native/blood/kernel_tests.blood`.
 - Real-code tests: `bench/cooldown-density.test.ts`,
   `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`,
   `bench/cooldown-read-failure.test.ts` (read-failure deferral at all
@@ -230,6 +238,11 @@ Pass:
 - For the Lean twin:
   `bun run verify:lean && LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 bun run test -- bench/lean-parity.test.ts`
   passes (cooldown parity vectors included).
+- For the Blood twin:
+  `PATH="$HOME/.blood/bin:$PATH" bun run verify:blood` agrees on the
+  `cooldown-win` family (547 rows) plus `policy-guards`/`ops-market-guards`
+  and all other families/frames; `blood test` passes 195 tests including the
+  3 cooldown-win law replays.
 
 Diagnose with native everystate output (no Java):
 
@@ -379,6 +392,7 @@ A check you have never seen fail proves nothing.
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `cooldown_min_reentry_floor`, `cooldown_win_reentry_ms`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity (incl. materiality projection vectors and win-reentry eligibility vectors) |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `native/blood/fixtures/policy-guard-cases.json`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `cooldown_min_reentry_floor` vs `applyMinReentryFloor` + Lean max-law replay (159 cooldown-floor rows in the `policy-guards` family) |
 | `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood twin (W9): `halt_armed` + `halt_armed_since` vs `rollingRealizedPnlHaltedFromCloses`/`trailingRealizedPnlSumUsd` (176 + 73 rows in the `ops-market-guards` family) + Lean halt-law replays |
+| `native/blood/cooldown_win_kernels.blood`, `scripts/blood/gen-cooldown-win-fixtures.ts`, `native/blood/fixtures/cooldown-win-cases.json`, `scripts/blood/parity-cooldown-win.ts` | Blood twin (W10): `cooldown_win_reentry_ms` vs `resolveReentryCooldownMs`/`isWinReentryEligible` (547 rows in the `cooldown-win` family) + Lean win-reentry law replays (3 Blood tests) |
 | `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`, `bench/cooldown-read-failure.test.ts`, `bench/exit-cooldown-write-failure.test.ts`, `bench/backtest-cooldowns.test.ts`, `bench/il-protection.test.ts`, `bench/win-aware-reentry.test.ts` | real-code companion tests (not formal) |
 
 Last confirmed in sync at commit: `3dc919a2` (materiality floor + stale-close
@@ -430,6 +444,15 @@ Blood W9 recheck (2026-12-25): the `ops-market-guards` family ports
 across all twenty-one kernel families and seven frames, and `blood test` passes
 188 tests. The inclusive `halt_armed` threshold control failed 9
 ops-market-guards rows. Lean and TLA+ sources were unchanged by W9.
+
+Blood W10 recheck (2026-12-25): the `cooldown-win` family ports
+`cooldown_win_reentry_ms` (547 rows); `verify:blood` is green across all
+twenty-two kernel families and seven frames (13,388 rows), `blood check`/
+`blood lint` are clean, and `blood test` passes 195 tests. Mutating the
+ineligible branch of `cooldown_win_reentry_ms` to return 0 failed 360
+cooldown-win rows (negative control verified). The cooldown Lean and TLA+
+sources were unchanged by W10 — the `cooldown_win_reentry_ms` kernel + laws
+already existed and are now replayed in Blood too.
 
 Move that commit forward only after re-running `bun run verify:tla` (and the
 Lean parity command) — or, for a cooldown-scoped change, the targeted

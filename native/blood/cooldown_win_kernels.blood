@@ -1,0 +1,68 @@
+// Win-aware re-entry cooldown kernel (P0-2, cooldown-win family).
+//
+// Three oracles must agree:
+// - TS oracle: `resolveReentryCooldownMs` / `isWinReentryEligible` in
+//   `engine/cooldown.ts`
+// - Lean twin: `cooldown_win_reentry_ms` in
+//   `native/lean/PrismFormal/Kernels.lean` (with the laws in `Laws.lean`)
+// - this file
+//
+// Host projection: `win_eligible` is the TS `isWinReentryEligible` verdict
+// (win-eligible exit tag AND finite realized net PnL >= floor AND non-negative
+// floor); `win_reentry_cooldown_ms` and `min_reentry_cooldown_ms` are integer
+// milliseconds. An eligible verified win uses `min(win_ms, min_reentry_ms)`,
+// never lengthening the generic floor; an ineligible / loss / unknown-PnL exit
+// always returns the full `min_reentry_ms` (fail-closed).
+namespace cooldown_win_kernels
+
+/// Re-entry cooldown in ms for a generic (non-trigger) exit.
+pub fn cooldown_win_reentry_ms(eligible: bool, win_ms: u64, min_reentry_ms: u64) -> u64 {
+    if eligible {
+        if win_ms < min_reentry_ms { win_ms } else { min_reentry_ms }
+    } else {
+        min_reentry_ms
+    }
+}
+
+@derive(std.Json)
+pub struct CooldownWinCase {
+    pub name: str,
+    pub win_eligible: bool,
+    pub win_reentry_cooldown_ms: u64,
+    pub min_reentry_cooldown_ms: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<CooldownWinCase>,
+}
+
+fn emit_row(c: CooldownWinCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"winReentryMs\":")
+    out.push_u64(cooldown_win_kernels.cooldown_win_reentry_ms(
+        c.win_eligible,
+        c.win_reentry_cooldown_ms,
+        c.min_reentry_cooldown_ms,
+    ))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
