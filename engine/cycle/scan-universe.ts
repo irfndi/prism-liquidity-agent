@@ -43,7 +43,7 @@ import {
 } from "../raydium-paper-service.js";
 import { isDefinitiveUnroutableQuoteError, routeProbeAmountAtomic } from "../route-probe.js";
 import { getCachedRugCheckReport } from "../rugcheck-service.js";
-import { buildActiveScanSet } from "../scan-set.js";
+import { buildActiveScanSet, buildDiscoveredPoolsByAddress } from "../scan-set.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import {
   DlmmProPaperPositionRecord,
@@ -592,10 +592,8 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   // Rebuild the active scan set via the pure buildActiveScanSet helper
   // (engine/scan-set.ts): watchlist snapshot + market top-K + eligible
   // autonomous candidates + fallen-angel candidates + launch pools + every
-  // held pool. Held pools must survive every rebuild — a pool that drops out
-  // of the top-K while a position is open needs its protective exits until it
-  // closes — and several positions can share a pool, so the held set dedupes
-  // on the address.
+  // held pool, discovered candidates ranked by the Blood-ported pool score
+  // from the already-fetched universe rows (zero extra RPC).
   rt.rebuildPoolsToScan = (): void => {
     const heldPools = new Set<string>();
     for (const pos of rt.trackedPositions.values()) heldPools.add(pos.poolAddress);
@@ -606,9 +604,12 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       fallenAngelCandidatePools: rt.fallenAngelCandidatePools,
       launchScanPools: rt.launchScanPools,
       heldPoolAddresses: heldPools,
-      // Measured-APR ordering (the module owns the provenance rule) with a
-      // budget-truncated sweep's remainder first, by pool identity.
       feeAprByPool: rt.poolFeeAprByAddress,
+      discoveredPoolsByAddress: buildDiscoveredPoolsByAddress([
+        rt.marketRankedByAddress.values(),
+        rt.launchRankedByAddress.values(),
+      ]),
+      nowMs: Date.now(),
       pendingTail: rt.positionlessPendingTail,
     });
     // Issue #591: positionless pools under an active deterministic safety

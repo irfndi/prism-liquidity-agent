@@ -55,9 +55,12 @@ Two directions, both observed in production:
   single-sided-X and forced single-sided margin rules) and `classifyOorSide`.
 - Planners that clamp: `engine/tp-rearm.ts` `planTpRearm`,
   `engine/ta-signals.ts` `limitProxyDip` (both
-  `Math.min(rawDropBins, minDipOffsetBins(halfWidth))`) and
+  `Math.min(rawDropBins, minDipOffsetBins(halfWidth))`),
   `engine/cycle/entry-geometry.ts` `resolveRunnerBandGeometry` (fails closed
-  with `[runner-band]` when `fitsBelowMarketBand` is false).
+  with `[runner-band]` when `fitsBelowMarketBand` is false), and
+  `engine/normal-bidask-entry.ts` `resolveNormalBelowSpotBidAskPlan` (places
+  `upper = active - MIN_ENTRY_EMPTY_BIN_MARGIN - dipOffsetBins` with a
+  decoupled band width, so its forced-Y band always keeps the margin).
 - `native/lean/PrismFormal/Kernels.lean` — `entry_empty_bin_margin`,
   `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`,
   `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, plus P0-1
@@ -130,9 +133,10 @@ Two directions, both observed in production:
   itself stays owned by `entry_band_kernels.blood`.
 - **Planner-exercising control**: `bench/entry-dip-band-guard.tear.ts`
   (`entry-dip-band-planners-meet-entry-range-guard`) drives the real planners
-  (TP re-arm, TA limit proxy, runner band, chase-up, sell ladder) and asserts
-  every band they emit survives `resolveEntryRangeSupport`. This is the control
-  that catches a planner mutation; the parity sweep cannot.
+  (TP re-arm, TA limit proxy, runner band, chase-up, sell ladder, normal
+  below-spot BidAsk) and asserts every band they emit survives
+  `resolveEntryRangeSupport`. This is the control that catches a planner
+  mutation; the parity sweep cannot.
 - Temporal companion: `native/tla/RunnerDipLifecycle.tla` covers the runner
   dip lifecycle (fill evidence, net-bleed/chase-up/relist) for bands this
   contract produced — the margin itself is static arithmetic, so it lives in
@@ -286,6 +290,7 @@ A check you have never seen fail proves nothing.
 | `scripts/blood/gen-entry-band-fixtures.ts`, `native/blood/fixtures/entry-band-cases.json`, `scripts/blood/parity-entry-band.ts` | 1,680 generated rows from the TS guard oracle (1,275 band: Lean vectors, half widths 0..120 × offsets floor−4..floor+4, seeded sweep; 274 funded_bounds: vectors, boundary grid, seeded sweep; 131 oor_side: vectors, boundaries, Pilly, seeded sweep); `entry-band` parity family registered in `scripts/blood/parity.ts` |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood side-orientation twin: `entry_range_compatible` vs `resolveEntryRangeSupport` orientation (260 generous-margin rows in the `policy-guards` family) + Lean `entry_range_*` law replay; margin stays in `entry_band_kernels.blood` |
 | `bench/entry-range-guard.test.ts`, `bench/funded-bounds-oor-side.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, funded bounds/OOR-side oracle tests, and the planner-exercising tear model that is the real planner-mutation control |
+| `engine/normal-bidask-entry.ts`, `bench/normal-bidask-entry.test.ts` | normal-lane below-spot one-sided BidAsk planner (`resolveNormalBelowSpotBidAskPlan`): forced-Y margin placement, decoupled band width, guard/funded-bounds compatibility, and paper/live explicit-band wiring |
 
 Last confirmed in sync: 2026-12-25 (Blood W10 funded single-sided bounds +
 OOR-side extension of the `entry-band` family plus W8/W9 additions;

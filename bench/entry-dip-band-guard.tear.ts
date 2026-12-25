@@ -21,6 +21,7 @@ import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { resolveRunnerBandGeometry } from "../engine/cycle/entry-geometry.js";
 import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
 import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
+import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
 import { planChaseUpRange } from "../engine/runner-chase-relist.js";
 import type { TaSignal } from "../engine/ta-signals.js";
 import { resolveTaEntryDip } from "../engine/ta-signals.js";
@@ -235,6 +236,25 @@ function sellLadderFact(app: App, geometry: PoolGeometry): BandFact | null {
   );
 }
 
+function normalBidAskFact(app: App, geometry: PoolGeometry): BandFact | null {
+  const plan = resolveNormalBelowSpotBidAskPlan({
+    activeBinId: app.activeBinId,
+    binStep: geometry.binStep,
+    halfWidthBins: geometry.halfWidthBins,
+    dipOffsetPct: geometry.dipPct,
+    maxBins: MAX_RANGE_BINS,
+    isMajor: false,
+    enabled: true,
+  });
+  if (plan === null) return null;
+  return guardVerdict(
+    "normal-below-spot-bidask",
+    plan.forceSingleSided,
+    { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId },
+    app.activeBinId,
+  );
+}
+
 function factsFor(app: App): BandFact[] {
   const geometry = GEOMETRIES[app.geometry];
   const tpRearm = tpRearmFacts(app, geometry);
@@ -245,6 +265,7 @@ function factsFor(app: App): BandFact[] {
     // Chase-up re-anchors the same dip band the TP re-arm lane builds.
     chaseUpFact(app, geometry, tpRearm?.dipOffsetBins ?? -1),
     sellLadderFact(app, geometry),
+    normalBidAskFact(app, geometry),
   ];
   return candidates.filter((fact): fact is BandFact => fact !== null);
 }

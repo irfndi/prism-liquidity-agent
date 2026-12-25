@@ -3,6 +3,7 @@
  * survivors left the market top-K, rebuildPoolsToScan wiped them, and no exit
  * — timebox, max-age, fee-il, starvation — could ever fire). */
 import { describe, expect, it } from "vitest";
+import type { DiscoveredPool } from "../engine/contracts/adapter-types.js";
 import {
   buildActiveScanSet,
   expectedPoolsAfterBudgetSkips,
@@ -267,9 +268,9 @@ describe("candidate-tail ordering by measured APR", () => {
       feeAprByPool: observations,
     });
 
-  it("orders the tail by measured APR and leaves unmeasured prints last", () => {
+  it("orders discovered candidates by measured APR and leaves unmeasured prints last", () => {
     // Unmeasured and non-finite both rank last, in discovery order.
-    expect(scanSet(["Unknown", "Cold", "Hot", "Warm", "Weird", "Modeled"], [])).toEqual([
+    expect(scanSet([], ["Unknown", "Cold", "Hot", "Warm", "Weird", "Modeled"])).toEqual([
       "Hot",
       "Warm",
       "Cold",
@@ -282,11 +283,13 @@ describe("candidate-tail ordering by measured APR", () => {
   it("never ranks a modeled APR above a measured one, however large", () => {
     // A gecko/heuristic 5000 % print is a model, not an observation: it sorts
     // into the unmeasured group, below a measured 88 % and above nothing.
-    expect(scanSet(["Modeled", "Cold"], [])).toEqual(["Cold", "Modeled"]);
+    expect(scanSet([], ["Modeled", "Cold"])).toEqual(["Cold", "Modeled"]);
   });
 
   it("keeps discovery order without observations and inside equal/unknown groups", () => {
-    // No `feeAprByPool` key at all: the pre-ordering behaviour, byte for byte.
+    // No `feeAprByPool` key at all: explicit configured pools stay pinned in
+    // their configured order, and discovered pools keep their input order
+    // when no score/APR data exists.
     const active = buildActiveScanSet({
       approvedPoolAddresses: ["A", "B", "C"],
       marketScanPools: new Set<string>(),
@@ -296,10 +299,32 @@ describe("candidate-tail ordering by measured APR", () => {
       heldPoolAddresses: new Set<string>(),
     });
     expect(active).toEqual(["A", "B", "C"]);
+    const noData = buildActiveScanSet({
+      approvedPoolAddresses: [],
+      marketScanPools: new Set(["B", "A", "C"]),
+      autonomousCandidatePools: new Set<string>(),
+      fallenAngelCandidatePools: new Set<string>(),
+      launchScanPools: new Set<string>(),
+      heldPoolAddresses: new Set<string>(),
+    });
+    expect(noData).toEqual(["B", "A", "C"]);
     const ties = new Map<string, { feeAprPct: number; measured: boolean }>([
       ["X", { feeAprPct: 100, measured: true }],
       ["Y", { feeAprPct: 100, measured: true }],
     ]);
+    expect(
+      buildActiveScanSet({
+        approvedPoolAddresses: [],
+        marketScanPools: new Set(["Y", "X"]),
+        autonomousCandidatePools: new Set<string>(),
+        fallenAngelCandidatePools: new Set<string>(),
+        launchScanPools: new Set<string>(),
+        heldPoolAddresses: new Set<string>(),
+        feeAprByPool: ties,
+      }),
+    ).toEqual(["X", "Y"]);
+    // Explicit configured/pinned pools keep their configured order ahead of
+    // discovered candidates.
     expect(
       buildActiveScanSet({
         approvedPoolAddresses: ["Y", "X"],
@@ -313,9 +338,9 @@ describe("candidate-tail ordering by measured APR", () => {
     ).toEqual(["Y", "X"]);
   });
 
-  it("ranks globally, not per source group: a market hot pool leads an approved cold one", () => {
-    expect(scanSet(["Cold"], ["Hot"])).toEqual(["Hot", "Cold"]);
-    expect(scanSet(["Warm"], ["Cold"], ["Hot"])).toEqual(["Hot", "Warm", "Cold"]);
+  it("keeps configured pools pinned ahead of discovered candidates while ranking discovered globally", () => {
+    expect(scanSet(["Cold"], ["Hot"])).toEqual(["Cold", "Hot"]);
+    expect(scanSet([], ["Warm", "Cold"], ["Hot"])).toEqual(["Hot", "Warm", "Cold"]);
   });
 
   it("records the sweep remainder by visited pool, so a sweep actually completes", () => {
@@ -372,8 +397,8 @@ describe("candidate-tail ordering by measured APR", () => {
     const aprByPool = new Map<string, { feeAprPct: number; measured: boolean }>();
     const order = (pendingTail: ReadonlyArray<string>): Array<string> =>
       buildActiveScanSet({
-        approvedPoolAddresses: ["A", "B", "C"],
-        marketScanPools: new Set<string>(),
+        approvedPoolAddresses: [],
+        marketScanPools: new Set(["A", "B", "C"]),
         autonomousCandidatePools: new Set<string>(),
         fallenAngelCandidatePools: new Set<string>(),
         launchScanPools: new Set<string>(),
@@ -414,8 +439,8 @@ describe("candidate-tail ordering by measured APR", () => {
     ]);
     const order = (pendingTail: ReadonlyArray<string>): Array<string> =>
       buildActiveScanSet({
-        approvedPoolAddresses: ["A", "B", "C"],
-        marketScanPools: new Set<string>(),
+        approvedPoolAddresses: [],
+        marketScanPools: new Set(["A", "B", "C"]),
         autonomousCandidatePools: new Set<string>(),
         fallenAngelCandidatePools: new Set<string>(),
         launchScanPools: new Set<string>(),
@@ -434,5 +459,161 @@ describe("candidate-tail ordering by measured APR", () => {
     expect(cleared).toEqual([]);
     // Fresh ranking now leads with the hottest measured pool, not the sweep.
     expect(order(cleared)).toEqual(["C", "A", "B"]);
+  });
+});
+
+describe("candidate-tail ordering by composite pool score (Blood-ported pool-score)", () => {
+  const NOW_MS = Date.UTC(2026, 11, 21, 12, 0, 0);
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  function discoveredPool(
+    address: string,
+    overrides: Partial<DiscoveredPool> = {},
+  ): DiscoveredPool {
+    return {
+      address,
+      tvlUsd: 1_000_000,
+      volume24hUsd: 1_000_000,
+      fees24hUsd: 5_000,
+      apr: 182,
+      binStep: 100,
+      volumeWindows: { "24h": 1_000_000, "1h": 50_000 },
+      feeYieldWindows: { "24h": 0.5, "12h": 0.25 },
+      feeWindowsUsd: { "24h": 5_000, "12h": 2_500 },
+      protocolFeeWindowsUsd: { "24h": 500, "12h": 250 },
+      baseFeePct: 0.2,
+      dynamicFeePct: 0,
+      tokenX: "So11111111111111111111111111111111111111112",
+      tokenY: "TokenY1111111111111111111111111111111111111",
+      createdAtMs: NOW_MS - 7 * DAY_MS,
+      ...overrides,
+    };
+  }
+
+  function scanSetWithDiscovered(args: {
+    readonly approved?: ReadonlyArray<string>;
+    readonly market: ReadonlyArray<string>;
+    readonly held?: ReadonlyArray<string>;
+    readonly discovered: ReadonlyMap<string, DiscoveredPool>;
+    readonly feeAprByPool?: ReadonlyMap<string, { feeAprPct: number; measured: boolean }>;
+  }): Array<string> {
+    return buildActiveScanSet({
+      approvedPoolAddresses: args.approved ?? [],
+      marketScanPools: new Set(args.market),
+      autonomousCandidatePools: new Set<string>(),
+      fallenAngelCandidatePools: new Set<string>(),
+      launchScanPools: new Set<string>(),
+      heldPoolAddresses: new Set(args.held ?? []),
+      feeAprByPool: args.feeAprByPool,
+      discoveredPoolsByAddress: args.discovered,
+      nowMs: NOW_MS,
+    });
+  }
+
+  const healthy = discoveredPool("Healthy1111111111111111111111111111111111");
+  // Draining-TVL / wash trap: raw 24h fee APR is ~3.4M% (fees 4000 × 365 × 100 / 43)
+  // yet the composite pool score penalizes thin TVL + turnover + wash tiers.
+  const trap = discoveredPool("Trap1111111111111111111111111111111111111", {
+    tvlUsd: 43,
+    volume24hUsd: 200_000,
+    fees24hUsd: 4_000,
+    apr: 3_395_348,
+    volumeWindows: { "24h": 200_000, "1h": 10_000 },
+    feeYieldWindows: { "24h": 9302.3, "12h": 4651.2 },
+    feeWindowsUsd: { "24h": 4_000, "12h": 2_000 },
+    protocolFeeWindowsUsd: { "24h": 400, "12h": 200 },
+    createdAtMs: NOW_MS - 30 * DAY_MS,
+  });
+
+  it("outranks a draining-TVL high-APR trap pool with a healthier composite-scored pool", () => {
+    const rawTrapApr = (trap.fees24hUsd * 365 * 100) / trap.tvlUsd;
+    const rawHealthyApr = (healthy.fees24hUsd * 365 * 100) / healthy.tvlUsd;
+    expect(rawTrapApr).toBeGreaterThan(rawHealthyApr * 10_000);
+    const order = scanSetWithDiscovered({
+      market: [
+        "Trap1111111111111111111111111111111111111",
+        "Healthy1111111111111111111111111111111111",
+      ],
+      discovered: new Map([
+        [healthy.address, healthy],
+        [trap.address, trap],
+      ]),
+      // Even when the raw measured APR observation favors the trap, the
+      // composite score governs the discovered-candidate order.
+      feeAprByPool: new Map([
+        [healthy.address, { feeAprPct: rawHealthyApr, measured: true }],
+        [trap.address, { feeAprPct: rawTrapApr, measured: true }],
+      ]),
+    });
+    expect(order).toEqual([healthy.address, trap.address]);
+  });
+
+  it("keeps explicit configured/pinned pools ahead of scored discovered candidates", () => {
+    const order = scanSetWithDiscovered({
+      approved: ["PinnedPool1111111111111111111111111111111"],
+      market: [
+        "Trap1111111111111111111111111111111111111",
+        "Healthy1111111111111111111111111111111111",
+      ],
+      discovered: new Map([
+        [healthy.address, healthy],
+        [trap.address, trap],
+      ]),
+    });
+    expect(order).toEqual([
+      "PinnedPool1111111111111111111111111111111",
+      healthy.address,
+      trap.address,
+    ]);
+  });
+
+  it("breaks equal composite scores by feeAprPct then poolAddress deterministically", () => {
+    const poolA = discoveredPool("PoolA1111111111111111111111111111111111111");
+    const poolB = discoveredPool("PoolB1111111111111111111111111111111111111");
+    const discovered = new Map([
+      [poolA.address, poolA],
+      [poolB.address, poolB],
+    ]);
+    // Same score and same discovered fee APR: address ascending, independent of
+    // the input discovery order.
+    expect(
+      scanSetWithDiscovered({
+        market: [poolB.address, poolA.address],
+        discovered,
+      }),
+    ).toEqual([poolA.address, poolB.address]);
+    // Equal score, different measured fee APR: higher APR first.
+    expect(
+      scanSetWithDiscovered({
+        market: [poolA.address, poolB.address],
+        discovered,
+        feeAprByPool: new Map([
+          [poolA.address, { feeAprPct: 100, measured: true }],
+          [poolB.address, { feeAprPct: 200, measured: true }],
+        ]),
+      }),
+    ).toEqual([poolB.address, poolA.address]);
+  });
+
+  it("ranks an unscored discovered row after every scored pool even with a huge measured APR", () => {
+    const unscored: DiscoveredPool = {
+      address: "Unscored1111111111111111111111111111111111",
+      tvlUsd: 0,
+      volume24hUsd: 0,
+      fees24hUsd: 0,
+      apr: 0,
+      binStep: 100,
+      tokenX: "So11111111111111111111111111111111111111112",
+      tokenY: "TokenY1111111111111111111111111111111111111",
+    };
+    const order = scanSetWithDiscovered({
+      market: [unscored.address, healthy.address],
+      discovered: new Map([
+        [healthy.address, healthy],
+        [unscored.address, unscored],
+      ]),
+      feeAprByPool: new Map([[unscored.address, { feeAprPct: 999_999, measured: true }]]),
+    });
+    expect(order).toEqual([healthy.address, unscored.address]);
   });
 });

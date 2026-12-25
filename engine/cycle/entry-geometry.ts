@@ -191,7 +191,10 @@ export type GateEntryPlanResult =
   | { readonly ok: false; readonly reason: string };
 
 type EntryGatePlanInput = {
-  readonly decision: Pick<AgentDecision, "entrySupportRange" | "entryDipOffsetBins">;
+  readonly decision: Pick<
+    AgentDecision,
+    "entrySupportRange" | "entryDipOffsetBins" | "entryBelowSpotBidAsk"
+  >;
   readonly pool: Pick<PoolState, "activeBinId" | "binStep">;
   readonly rangeHalfWidth: number;
   readonly runnerEntry: boolean;
@@ -260,6 +263,19 @@ function runnerGatePlan(
 }
 
 export function resolveEntryGatePlan(input: EntryGatePlanInput): GateEntryPlanResult {
+  const bidAsk = input.decision.entryBelowSpotBidAsk;
+  if (bidAsk !== undefined) {
+    return {
+      ok: true,
+      plan: {
+        lowerBinId: bidAsk.lowerBinId,
+        upperBinId: bidAsk.upperBinId,
+        dipOffsetBins: -bidAsk.dipOffsetBins,
+        halfWidthBins: Math.max(0, (bidAsk.upperBinId - bidAsk.lowerBinId) / 2),
+        explicitBounds: true,
+      },
+    };
+  }
   const support = input.decision.entrySupportRange;
   if (support !== undefined) {
     return {
