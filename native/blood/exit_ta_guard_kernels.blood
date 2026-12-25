@@ -1,0 +1,901 @@
+// Exit-precedence and TA-exhaustion integer kernels (W9 exit-ta-guards family).
+//
+// Three oracles must agree:
+// - TS oracles: `engine/ta-exhaustion.ts` (`isTaExhausted`,
+//   `taExhaustionSignals`, `taExhaustionNetPnlUsd`, `taExhaustionReasoning`,
+//   `taExhaustionPnlGateSatisfied`, `maybeTaExhaustionExit`),
+//   `engine/ta-signals.ts` (`isTaEnterBlocked`),
+//   `engine/hold-policy.ts` (`resolveExitMaturityMs`, `resolveTaMaturityFloorMs`),
+//   `engine/position-loss-cap.ts` (`isPositionLossCapBreached`),
+//   `engine/cycle/program-policy.ts` (`isDustExit`),
+//   `engine/risk-service.ts` (`evaluateRisk` EXIT precedence)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `exit_order`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires`,
+//   `ta_exhausted`, `ta_enter_blocked`, `ta_income_c`, `ta_outgo_c`,
+//   `ta_gain_c`, `ta_loss_c`, `ta_known`, `ta_label`, `ta_nonnegative`,
+//   `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`,
+//   `ta_maturity_rt_h`, `ta_maturity_dynamic_h`, `ta_maturity_ge`,
+//   `ta_maturity_h`, `ta_signed_loss_c`, `ta_pnl_gate_min`
+// - this file
+//
+// Host projections:
+// - `capital_exit`: `danger` projects `decision.action === "EXIT"`; the
+//   confidence is accepted and dropped (EXIT is approved before confidence).
+// - `exit_order`: `exit_order` is a pure precedence spec (NOT wired into
+//   `checkDeterministicExits`); the fixture oracle is the documented TS mirror
+//   (lifecycle TP-ladder → TA-exhaustion → loss-side, matching
+//   `bench/lean-parity.test.ts` `tsExitOrder`).
+// - `loss_magnitude_fires`: whole cents; floor magnitude is precomputed by the
+//   host as `deposited × min(pct, 1)`.
+// - `dust_exit_fires`: whole cents; `dust_cents == 0` projects "off".
+// - `ta_*`: money in whole cents (u64), time in ms or whole hours, RSI in
+//   whole points (projected from `Math.round(rsi2)` on integer-RSI vectors).
+//   `ta_gain_c`/`ta_loss_c` implement Lean's saturating Nat subtraction.
+//   `ta_maturity_*` use Lean `round_div` (`(num + den/2) / den`, floored), with
+//   a zero denominator guarded as 0 (Lean Nat division by zero).
+namespace exit_ta_guard_kernels
+
+@derive(Copy)
+pub struct ExitOrderFlags {
+    pub tp_hit: bool,
+    pub ta_hit: bool,
+    pub loss_hit: bool,
+}
+
+/// Pure exit-class precedence (Lean `exit_order`): TP-ladder hit (1) wins over
+/// TA-exhaustion (2), which wins over any loss-side signal (3); none = 0.
+pub fn exit_order(flags: ExitOrderFlags) -> u64 {
+    if flags.tp_hit {
+        1
+    } else if flags.ta_hit {
+        2
+    } else if flags.loss_hit {
+        3
+    } else {
+        0
+    }
+}
+
+/// Capital-protection EXIT (Lean `capital_exit`): fires on the danger signal
+/// alone — the confidence argument is accepted and dropped.
+pub fn capital_exit(danger: bool, _conf: u64) -> bool {
+    danger
+}
+
+/// URANUS-class loss-magnitude floor (Lean `loss_magnitude_fires`): mark PnL
+/// at or below the precomputed floor magnitude; a profit never fires.
+pub fn loss_magnitude_fires(pnl_neg: bool, pnl_mag: u64, floor_mag: u64) -> bool {
+    pnl_neg && floor_mag <= pnl_mag
+}
+
+/// Dust-cleanup EXIT arm (Lean `dust_exit_fires`): floor on and REAL mark
+/// strictly below the dust threshold.
+pub fn dust_exit_fires(floor_on: bool, mark: u64, floor: u64) -> bool {
+    floor_on && mark < floor
+}
+
+@derive(Copy)
+pub struct TaExhaustedFlags {
+    pub rsi_overbought: bool,
+    pub above_bb_upper: bool,
+    pub macd_first_green: bool,
+}
+
+/// TA-exhaustion confluence (Lean `ta_exhausted`): RSI overbought AND
+/// (close above BB-upper OR first MACD-green histogram).
+pub fn ta_exhausted(flags: TaExhaustedFlags) -> bool {
+    flags.rsi_overbought && (flags.above_bb_upper || flags.macd_first_green)
+}
+
+@derive(Copy)
+pub struct TaEnterGateFlags {
+    pub enabled: bool,
+    pub known: bool,
+    pub extended_top: bool,
+    pub broken_support: bool,
+}
+
+/// `[ta-gate]` ENTER damper (Lean `ta_enter_blocked`): blocks only a known
+/// extended top or broken support while the gate is enabled.
+pub fn ta_enter_blocked(flags: TaEnterGateFlags) -> bool {
+    flags.enabled && flags.known && (flags.extended_top || flags.broken_support)
+}
+
+/// TA projected income in cents (Lean `ta_income_c`).
+pub fn ta_income_c(
+    mark_c: u64,
+    fees_c: u64,
+    rewards_c: u64,
+    pending_fees_c: u64,
+    pending_rewards_c: u64,
+) -> u64 {
+    (mark_c + fees_c) + (rewards_c + (pending_fees_c + pending_rewards_c))
+}
+
+/// TA projected outgo in cents (Lean `ta_outgo_c`).
+pub fn ta_outgo_c(deposit_c: u64, rebalance_c: u64, close_c: u64) -> u64 {
+    deposit_c + (rebalance_c + close_c)
+}
+
+/// Projected TA gain in cents (Lean `ta_gain_c`, saturating Nat subtraction).
+pub fn ta_gain_c(
+    mark_c: u64,
+    fees_c: u64,
+    rewards_c: u64,
+    pending_fees_c: u64,
+    pending_rewards_c: u64,
+    deposit_c: u64,
+    rebalance_c: u64,
+    close_c: u64,
+) -> u64 {
+    let income = ta_income_c(mark_c, fees_c, rewards_c, pending_fees_c, pending_rewards_c)
+    let outgo = ta_outgo_c(deposit_c, rebalance_c, close_c)
+    if income > outgo {
+        income - outgo
+    } else {
+        0
+    }
+}
+
+/// Projected TA loss in cents (Lean `ta_loss_c`, saturating Nat subtraction).
+pub fn ta_loss_c(
+    mark_c: u64,
+    fees_c: u64,
+    rewards_c: u64,
+    pending_fees_c: u64,
+    pending_rewards_c: u64,
+    deposit_c: u64,
+    rebalance_c: u64,
+    close_c: u64,
+) -> u64 {
+    let income = ta_income_c(mark_c, fees_c, rewards_c, pending_fees_c, pending_rewards_c)
+    let outgo = ta_outgo_c(deposit_c, rebalance_c, close_c)
+    if outgo > income {
+        outgo - income
+    } else {
+        0
+    }
+}
+
+@derive(Copy)
+pub struct TaKnownFlags {
+    pub mark_known: bool,
+    pub pending_known: bool,
+    pub overhead_known: bool,
+    pub net_known: bool,
+}
+
+/// Provenance conjunction (Lean `ta_known`): any unknown leg makes the TA
+/// projected P&L unknown.
+pub fn ta_known(flags: TaKnownFlags) -> bool {
+    flags.mark_known && (flags.pending_known && (flags.overhead_known && flags.net_known))
+}
+
+/// TA reasoning label (Lean `ta_label`): 0 unknown, 1 losing, 2 profit-exhaustion.
+pub fn ta_label(loss_c: u64, known: bool) -> u64 {
+    if !known {
+        0
+    } else if loss_c == 0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Non-negative projected P&L (Lean `ta_nonnegative`): known and zero loss.
+pub fn ta_nonnegative(known: bool, loss_c: u64) -> bool {
+    known && loss_c == 0
+}
+
+/// Profit-only TA P&L gate (Lean `ta_pnl_gate`).
+pub fn ta_pnl_gate(known: bool, loss_c: u64) -> bool {
+    ta_nonnegative(known, loss_c)
+}
+
+/// TA minimum-hold floor (Lean `ta_hold_ok`): at/above the floor passes.
+pub fn ta_hold_ok(age_ms: u64, min_hold_ms: u64) -> bool {
+    min_hold_ms <= age_ms
+}
+
+/// TA RSI threshold (Lean `ta_rsi_trips`): strict overbought (threshold < rsi).
+pub fn ta_rsi_trips(rsi: u64, threshold: u64) -> bool {
+    threshold < rsi
+}
+
+@derive(Copy)
+pub struct TaVoteFlags {
+    pub enabled: bool,
+    pub hold_ok: bool,
+    pub confluent: bool,
+    pub pnl_ok: bool,
+}
+
+/// Full TA vote (Lean `ta_vote`): enabled AND mature AND confluence AND P&L.
+pub fn ta_vote(flags: TaVoteFlags) -> bool {
+    flags.enabled && (flags.hold_ok && (flags.confluent && flags.pnl_ok))
+}
+
+/// Lean `round_div`: round-to-nearest division `(num + den/2) / den`, floored.
+/// Lean Nat division by zero is 0, so a zero denominator returns 0.
+priv fn round_div(num: u64, den: u64) -> u64 {
+    if den == 0 {
+        0
+    } else {
+        (num + den / 2) / den
+    }
+}
+
+/// Static break-even hold in hours `round_div(roundtrip × age, accrued)`, or
+/// the fallback when the round-trip cost is unknown (Lean `ta_maturity_rt_h`).
+pub fn ta_maturity_rt_h(accrued_c: u64, roundtrip_c: u64, age_h: u64, fallback_h: u64) -> u64 {
+    if roundtrip_c == 0 {
+        fallback_h
+    } else {
+        round_div(roundtrip_c * age_h, accrued_c)
+    }
+}
+
+/// Dynamic maturity core (Lean `ta_maturity_dynamic_h`): zero age falls back.
+pub fn ta_maturity_dynamic_h(
+    accrued_c: u64,
+    roundtrip_c: u64,
+    age_h: u64,
+    fallback_h: u64,
+) -> u64 {
+    if age_h == 0 {
+        fallback_h
+    } else {
+        ta_maturity_rt_h(accrued_c, roundtrip_c, age_h, fallback_h)
+    }
+}
+
+/// Maturity floor with the fee-coverage cliff guard (Lean `ta_maturity_ge`):
+/// covered → max(static, dynamic), uncovered → max(static, fallback).
+pub fn ta_maturity_ge(
+    covered: bool,
+    accrued_c: u64,
+    roundtrip_c: u64,
+    age_h: u64,
+    fallback_h: u64,
+    static_h: u64,
+) -> u64 {
+    let dynamic_h = ta_maturity_dynamic_h(accrued_c, roundtrip_c, age_h, fallback_h)
+    if covered {
+        if static_h > dynamic_h {
+            static_h
+        } else {
+            dynamic_h
+        }
+    } else if static_h > fallback_h {
+        static_h
+    } else {
+        fallback_h
+    }
+}
+
+/// Effective TA min-hold (Lean `ta_maturity_h`): floor off → static; floor on
+/// → `ta_maturity_ge` over the fee-coverage predicate `roundtrip ≤ accrued`.
+pub fn ta_maturity_h(
+    floor_on: bool,
+    accrued_c: u64,
+    roundtrip_c: u64,
+    age_h: u64,
+    fallback_h: u64,
+    static_h: u64,
+) -> u64 {
+    if !floor_on {
+        static_h
+    } else {
+        ta_maturity_ge(
+            roundtrip_c <= accrued_c,
+            accrued_c,
+            roundtrip_c,
+            age_h,
+            fallback_h,
+            static_h,
+        )
+    }
+}
+
+/// Legacy signed→loss projection (Lean `ta_signed_loss_c`): loses only a
+/// strictly positive negative-net magnitude; negative zero encodes as 0.
+pub fn ta_signed_loss_c(net_neg: bool, net_mag: u64) -> u64 {
+    if net_neg && 0 < net_mag {
+        net_mag
+    } else {
+        0
+    }
+}
+
+@derive(Copy)
+pub struct TaPnlGateMinFlags {
+    pub known: bool,
+    pub net_neg: bool,
+}
+
+/// TA P&L gate with a minimum-net buffer (Lean `ta_pnl_gate_min`): unknown
+/// fails closed; strictly negative net fails closed; non-negative net must
+/// clear the buffer. A net_neg with magnitude 0 is zero.
+pub fn ta_pnl_gate_min(flags: TaPnlGateMinFlags, net_mag: u64, min_buffer_c: u64) -> bool {
+    let signed_loss = ta_signed_loss_c(flags.net_neg, net_mag)
+    flags.known && signed_loss == 0 && min_buffer_c <= net_mag
+}
+
+@derive(std.Json)
+pub struct ExitOrderCase {
+    pub name: str,
+    pub tp_hit: bool,
+    pub ta_hit: bool,
+    pub loss_hit: bool,
+    pub expected_code: u64,
+}
+
+@derive(std.Json)
+pub struct CapitalExitCase {
+    pub name: str,
+    pub danger: bool,
+    pub confidence_pct: u64,
+    pub expected_exit: bool,
+}
+
+@derive(std.Json)
+pub struct LossMagnitudeCase {
+    pub name: str,
+    pub pnl_neg: bool,
+    pub pnl_mag_cents: u64,
+    pub floor_mag_cents: u64,
+    pub expected_fires: bool,
+}
+
+@derive(std.Json)
+pub struct DustExitCase {
+    pub name: str,
+    pub dust_cents: u64,
+    pub mark_cents: u64,
+    pub expected_fires: bool,
+}
+
+@derive(std.Json)
+pub struct TaExhaustedCase {
+    pub name: str,
+    pub rsi_overbought: bool,
+    pub above_bb_upper: bool,
+    pub macd_first_green: bool,
+    pub expected_fires: bool,
+}
+
+@derive(std.Json)
+pub struct TaEnterBlockedCase {
+    pub name: str,
+    pub enabled: bool,
+    pub known: bool,
+    pub extended_top: bool,
+    pub broken_support: bool,
+    pub expected_blocks: bool,
+}
+
+@derive(std.Json)
+pub struct TaIncomeCase {
+    pub name: str,
+    pub mark_c: u64,
+    pub fees_c: u64,
+    pub rewards_c: u64,
+    pub pending_fees_c: u64,
+    pub pending_rewards_c: u64,
+    pub expected_income_c: u64,
+}
+
+@derive(std.Json)
+pub struct TaOutgoCase {
+    pub name: str,
+    pub deposit_c: u64,
+    pub rebalance_c: u64,
+    pub close_c: u64,
+    pub expected_outgo_c: u64,
+}
+
+@derive(std.Json)
+pub struct TaPnlCase {
+    pub name: str,
+    pub mark_c: u64,
+    pub fees_c: u64,
+    pub rewards_c: u64,
+    pub pending_fees_c: u64,
+    pub pending_rewards_c: u64,
+    pub deposit_c: u64,
+    pub rebalance_c: u64,
+    pub close_c: u64,
+    pub expected_gain_c: u64,
+    pub expected_loss_c: u64,
+}
+
+@derive(std.Json)
+pub struct TaKnownCase {
+    pub name: str,
+    pub mark_known: bool,
+    pub pending_known: bool,
+    pub overhead_known: bool,
+    pub net_known: bool,
+    pub expected_known: bool,
+}
+
+@derive(std.Json)
+pub struct TaLabelCase {
+    pub name: str,
+    pub loss_c: u64,
+    pub known: bool,
+    pub expected_label: u64,
+}
+
+@derive(std.Json)
+pub struct TaNonnegativeCase {
+    pub name: str,
+    pub known: bool,
+    pub loss_c: u64,
+    pub expected_nonnegative: bool,
+}
+
+@derive(std.Json)
+pub struct TaPnlGateCase {
+    pub name: str,
+    pub known: bool,
+    pub loss_c: u64,
+    pub expected_pass: bool,
+}
+
+@derive(std.Json)
+pub struct TaHoldOkCase {
+    pub name: str,
+    pub age_ms: u64,
+    pub min_hold_ms: u64,
+    pub expected_ok: bool,
+}
+
+@derive(std.Json)
+pub struct TaRsiTripsCase {
+    pub name: str,
+    pub rsi: u64,
+    pub threshold: u64,
+    pub expected_trips: bool,
+}
+
+@derive(std.Json)
+pub struct TaVoteCase {
+    pub name: str,
+    pub enabled: bool,
+    pub hold_ok: bool,
+    pub confluent: bool,
+    pub pnl_ok: bool,
+    pub expected_vote: bool,
+}
+
+@derive(std.Json)
+pub struct TaMaturityRtCase {
+    pub name: str,
+    pub accrued_c: u64,
+    pub roundtrip_c: u64,
+    pub age_h: u64,
+    pub fallback_h: u64,
+    pub expected_h: u64,
+}
+
+@derive(std.Json)
+pub struct TaMaturityDynamicCase {
+    pub name: str,
+    pub accrued_c: u64,
+    pub roundtrip_c: u64,
+    pub age_h: u64,
+    pub fallback_h: u64,
+    pub expected_h: u64,
+}
+
+@derive(std.Json)
+pub struct TaMaturityGeCase {
+    pub name: str,
+    pub covered: bool,
+    pub accrued_c: u64,
+    pub roundtrip_c: u64,
+    pub age_h: u64,
+    pub fallback_h: u64,
+    pub static_h: u64,
+    pub expected_h: u64,
+}
+
+@derive(std.Json)
+pub struct TaMaturityHCase {
+    pub name: str,
+    pub floor_on: bool,
+    pub accrued_c: u64,
+    pub roundtrip_c: u64,
+    pub age_h: u64,
+    pub fallback_h: u64,
+    pub static_h: u64,
+    pub expected_h: u64,
+}
+
+@derive(std.Json)
+pub struct TaSignedLossCase {
+    pub name: str,
+    pub net_neg: bool,
+    pub net_mag_c: u64,
+    pub expected_loss_c: u64,
+}
+
+@derive(std.Json)
+pub struct TaPnlGateMinCase {
+    pub name: str,
+    pub known: bool,
+    pub net_neg: bool,
+    pub net_mag_c: u64,
+    pub min_buffer_c: u64,
+    pub expected_pass: bool,
+}
+
+@derive(std.Json)
+pub struct ExitTaGuardFile {
+    pub exit_order: Vec<ExitOrderCase>,
+    pub capital_exit: Vec<CapitalExitCase>,
+    pub loss_magnitude: Vec<LossMagnitudeCase>,
+    pub dust_exit: Vec<DustExitCase>,
+    pub ta_exhausted: Vec<TaExhaustedCase>,
+    pub ta_enter_blocked: Vec<TaEnterBlockedCase>,
+    pub ta_income: Vec<TaIncomeCase>,
+    pub ta_outgo: Vec<TaOutgoCase>,
+    pub ta_pnl: Vec<TaPnlCase>,
+    pub ta_known: Vec<TaKnownCase>,
+    pub ta_label: Vec<TaLabelCase>,
+    pub ta_nonnegative: Vec<TaNonnegativeCase>,
+    pub ta_pnl_gate: Vec<TaPnlGateCase>,
+    pub ta_hold_ok: Vec<TaHoldOkCase>,
+    pub ta_rsi_trips: Vec<TaRsiTripsCase>,
+    pub ta_vote: Vec<TaVoteCase>,
+    pub ta_maturity_rt: Vec<TaMaturityRtCase>,
+    pub ta_maturity_dynamic: Vec<TaMaturityDynamicCase>,
+    pub ta_maturity_ge: Vec<TaMaturityGeCase>,
+    pub ta_maturity_h: Vec<TaMaturityHCase>,
+    pub ta_signed_loss: Vec<TaSignedLossCase>,
+    pub ta_pnl_gate_min: Vec<TaPnlGateMinCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn begin_row(
+    mut out: std.bytes.Bytes,
+    first: bool,
+    family: str,
+    name: str,
+) -> bool {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    false
+}
+
+priv fn emit_exit_order_row(c: ExitOrderCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "exit_order", c.name)
+    out.push_str(",\"code\":")
+    out.push_u64(exit_order(ExitOrderFlags {
+        tp_hit: c.tp_hit,
+        ta_hit: c.ta_hit,
+        loss_hit: c.loss_hit,
+    }))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_capital_exit_row(c: CapitalExitCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "capital_exit", c.name)
+    out.push_str(",\"fires\":")
+    push_bool(mut out, capital_exit(c.danger, c.confidence_pct))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_loss_magnitude_row(c: LossMagnitudeCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "loss_magnitude", c.name)
+    out.push_str(",\"fires\":")
+    push_bool(mut out, loss_magnitude_fires(c.pnl_neg, c.pnl_mag_cents, c.floor_mag_cents))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_dust_exit_row(c: DustExitCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "dust_exit", c.name)
+    out.push_str(",\"fires\":")
+    push_bool(mut out, dust_exit_fires(0 < c.dust_cents, c.mark_cents, c.dust_cents))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_exhausted_row(c: TaExhaustedCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_exhausted", c.name)
+    out.push_str(",\"fires\":")
+    push_bool(mut out, ta_exhausted(TaExhaustedFlags {
+        rsi_overbought: c.rsi_overbought,
+        above_bb_upper: c.above_bb_upper,
+        macd_first_green: c.macd_first_green,
+    }))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_enter_blocked_row(c: TaEnterBlockedCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_enter_blocked", c.name)
+    out.push_str(",\"blocks\":")
+    push_bool(mut out, ta_enter_blocked(TaEnterGateFlags {
+        enabled: c.enabled,
+        known: c.known,
+        extended_top: c.extended_top,
+        broken_support: c.broken_support,
+    }))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_income_row(c: TaIncomeCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_income", c.name)
+    out.push_str(",\"income_c\":")
+    out.push_u64(ta_income_c(c.mark_c, c.fees_c, c.rewards_c, c.pending_fees_c, c.pending_rewards_c))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_outgo_row(c: TaOutgoCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_outgo", c.name)
+    out.push_str(",\"outgo_c\":")
+    out.push_u64(ta_outgo_c(c.deposit_c, c.rebalance_c, c.close_c))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_pnl_row(c: TaPnlCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_pnl", c.name)
+    out.push_str(",\"gain_c\":")
+    out.push_u64(ta_gain_c(
+        c.mark_c,
+        c.fees_c,
+        c.rewards_c,
+        c.pending_fees_c,
+        c.pending_rewards_c,
+        c.deposit_c,
+        c.rebalance_c,
+        c.close_c,
+    ))
+    out.push_str(",\"loss_c\":")
+    out.push_u64(ta_loss_c(
+        c.mark_c,
+        c.fees_c,
+        c.rewards_c,
+        c.pending_fees_c,
+        c.pending_rewards_c,
+        c.deposit_c,
+        c.rebalance_c,
+        c.close_c,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_known_row(c: TaKnownCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_known", c.name)
+    out.push_str(",\"known\":")
+    push_bool(mut out, ta_known(TaKnownFlags {
+        mark_known: c.mark_known,
+        pending_known: c.pending_known,
+        overhead_known: c.overhead_known,
+        net_known: c.net_known,
+    }))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_label_row(c: TaLabelCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_label", c.name)
+    out.push_str(",\"label\":")
+    out.push_u64(ta_label(c.loss_c, c.known))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_nonnegative_row(c: TaNonnegativeCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_nonnegative", c.name)
+    out.push_str(",\"nonnegative\":")
+    push_bool(mut out, ta_nonnegative(c.known, c.loss_c))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_pnl_gate_row(c: TaPnlGateCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_pnl_gate", c.name)
+    out.push_str(",\"passes\":")
+    push_bool(mut out, ta_pnl_gate(c.known, c.loss_c))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_hold_ok_row(c: TaHoldOkCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_hold_ok", c.name)
+    out.push_str(",\"ok\":")
+    push_bool(mut out, ta_hold_ok(c.age_ms, c.min_hold_ms))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_rsi_trips_row(c: TaRsiTripsCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_rsi_trips", c.name)
+    out.push_str(",\"trips\":")
+    push_bool(mut out, ta_rsi_trips(c.rsi, c.threshold))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_vote_row(c: TaVoteCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_vote", c.name)
+    out.push_str(",\"votes\":")
+    push_bool(mut out, ta_vote(TaVoteFlags {
+        enabled: c.enabled,
+        hold_ok: c.hold_ok,
+        confluent: c.confluent,
+        pnl_ok: c.pnl_ok,
+    }))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_maturity_rt_row(c: TaMaturityRtCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_maturity_rt", c.name)
+    out.push_str(",\"hours\":")
+    out.push_u64(ta_maturity_rt_h(c.accrued_c, c.roundtrip_c, c.age_h, c.fallback_h))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_maturity_dynamic_row(c: TaMaturityDynamicCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_maturity_dynamic", c.name)
+    out.push_str(",\"hours\":")
+    out.push_u64(ta_maturity_dynamic_h(c.accrued_c, c.roundtrip_c, c.age_h, c.fallback_h))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_maturity_ge_row(c: TaMaturityGeCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_maturity_ge", c.name)
+    out.push_str(",\"hours\":")
+    out.push_u64(ta_maturity_ge(
+        c.covered,
+        c.accrued_c,
+        c.roundtrip_c,
+        c.age_h,
+        c.fallback_h,
+        c.static_h,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_maturity_h_row(c: TaMaturityHCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_maturity_h", c.name)
+    out.push_str(",\"hours\":")
+    out.push_u64(ta_maturity_h(
+        c.floor_on,
+        c.accrued_c,
+        c.roundtrip_c,
+        c.age_h,
+        c.fallback_h,
+        c.static_h,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_signed_loss_row(c: TaSignedLossCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_signed_loss", c.name)
+    out.push_str(",\"loss_c\":")
+    out.push_u64(ta_signed_loss_c(c.net_neg, c.net_mag_c))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_pnl_gate_min_row(c: TaPnlGateMinCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_pnl_gate_min", c.name)
+    out.push_str(",\"passes\":")
+    push_bool(mut out, ta_pnl_gate_min(
+        TaPnlGateMinFlags {
+            known: c.known,
+            net_neg: c.net_neg,
+        },
+        c.net_mag_c,
+        c.min_buffer_c,
+    ))
+    out.push_str("}")
+    next
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<ExitTaGuardFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.exit_order.len() {
+        first = emit_exit_order_row(file.exit_order[i], mut out, first)
+    }
+    for i in 0..file.capital_exit.len() {
+        first = emit_capital_exit_row(file.capital_exit[i], mut out, first)
+    }
+    for i in 0..file.loss_magnitude.len() {
+        first = emit_loss_magnitude_row(file.loss_magnitude[i], mut out, first)
+    }
+    for i in 0..file.dust_exit.len() {
+        first = emit_dust_exit_row(file.dust_exit[i], mut out, first)
+    }
+    for i in 0..file.ta_exhausted.len() {
+        first = emit_ta_exhausted_row(file.ta_exhausted[i], mut out, first)
+    }
+    for i in 0..file.ta_enter_blocked.len() {
+        first = emit_ta_enter_blocked_row(file.ta_enter_blocked[i], mut out, first)
+    }
+    for i in 0..file.ta_income.len() {
+        first = emit_ta_income_row(file.ta_income[i], mut out, first)
+    }
+    for i in 0..file.ta_outgo.len() {
+        first = emit_ta_outgo_row(file.ta_outgo[i], mut out, first)
+    }
+    for i in 0..file.ta_pnl.len() {
+        first = emit_ta_pnl_row(file.ta_pnl[i], mut out, first)
+    }
+    for i in 0..file.ta_known.len() {
+        first = emit_ta_known_row(file.ta_known[i], mut out, first)
+    }
+    for i in 0..file.ta_label.len() {
+        first = emit_ta_label_row(file.ta_label[i], mut out, first)
+    }
+    for i in 0..file.ta_nonnegative.len() {
+        first = emit_ta_nonnegative_row(file.ta_nonnegative[i], mut out, first)
+    }
+    for i in 0..file.ta_pnl_gate.len() {
+        first = emit_ta_pnl_gate_row(file.ta_pnl_gate[i], mut out, first)
+    }
+    for i in 0..file.ta_hold_ok.len() {
+        first = emit_ta_hold_ok_row(file.ta_hold_ok[i], mut out, first)
+    }
+    for i in 0..file.ta_rsi_trips.len() {
+        first = emit_ta_rsi_trips_row(file.ta_rsi_trips[i], mut out, first)
+    }
+    for i in 0..file.ta_vote.len() {
+        first = emit_ta_vote_row(file.ta_vote[i], mut out, first)
+    }
+    for i in 0..file.ta_maturity_rt.len() {
+        first = emit_ta_maturity_rt_row(file.ta_maturity_rt[i], mut out, first)
+    }
+    for i in 0..file.ta_maturity_dynamic.len() {
+        first = emit_ta_maturity_dynamic_row(file.ta_maturity_dynamic[i], mut out, first)
+    }
+    for i in 0..file.ta_maturity_ge.len() {
+        first = emit_ta_maturity_ge_row(file.ta_maturity_ge[i], mut out, first)
+    }
+    for i in 0..file.ta_maturity_h.len() {
+        first = emit_ta_maturity_h_row(file.ta_maturity_h[i], mut out, first)
+    }
+    for i in 0..file.ta_signed_loss.len() {
+        first = emit_ta_signed_loss_row(file.ta_signed_loss[i], mut out, first)
+    }
+    for i in 0..file.ta_pnl_gate_min.len() {
+        first = emit_ta_pnl_gate_min_row(file.ta_pnl_gate_min[i], mut out, first)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

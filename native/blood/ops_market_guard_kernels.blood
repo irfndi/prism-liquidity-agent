@@ -1,0 +1,513 @@
+// Ops / market-guard integer kernels (W9 ops-market-guards family).
+//
+// Three oracles must agree:
+// - TS oracles: `engine/risk-service.ts` (`evaluateRisk` gates 1, 2a, 3a),
+//   `engine/pnl-halt.ts` (`rollingRealizedPnlHaltedFromCloses`,
+//   `trailingRealizedPnlSumUsd`), `engine/market-hours.ts`
+//   (`evaluateRwaMarketHoursGate`), `engine/strategy-service.ts`
+//   (`volumeAuthFeeRateCeilingBps`, `volumeAuthFeeRateOutlier`,
+//   `DLMMStrategy.checkVolumeAuthenticity`), `engine/autonomous/settlement-execution.ts`
+//   (`resolveDyadicSaleProbe`), `engine/autonomous/settlement-retry.ts`
+//   (`retryableJob`, `isTransientSettlementError`)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `halt_blocks_enter`, `pool_count_blocks_enter`, `halt_armed`,
+//   `halt_armed_since`, `rwa_market_hours_blocks_enter`,
+//   `rwa_market_hours_exits`, `volume_auth_fee_rate_ceiling_bps`,
+//   `volume_auth_fee_rate_outlier`, `resolve_probe_aux`,
+//   `settlement_retry_state`
+// - this file
+//
+// Host projections:
+// - `halt_blocks_enter`: `is_enter` projects `decision.action === "ENTER"`.
+// - `pool_count_blocks_enter`: `is_enter` projects `action === "ENTER"`;
+//   `pool_present` projects a non-empty `poolAddress`.
+// - `halt_armed` / `halt_armed_since`: rolling sums are projected to a
+//   (negative?, whole-cent magnitude) pair with a whole-cent negative
+//   threshold magnitude; `has_post` is true when the post-baseline window
+//   holds a known realized close.
+// - `rwa_market_hours_*`: `market_open` is host-projected from the NYSE
+//   calendar (pre-close buffer/holiday/early close folded into `now_ms`).
+// - `volume_auth_fee_rate_*`: fee rates are whole basis points; `has_config`
+//   projects whether the pool exposes positive base fee metadata.
+// - `resolve_probe_aux`: probe outcomes 0 = failed, 1 = breaching, 2 = withinCap;
+//   the optional floor is the carried dust-floor chunk (JSON null = None).
+// - `settlement_retry_state`: labels 0 = terminal, 1 = retryable,
+//   2 = prepared-no-signature (ambiguous, never re-quoted).
+namespace ops_market_guard_kernels
+
+@derive(Copy)
+pub struct HaltEnterFlags {
+    pub is_enter: bool,
+    pub halted: bool,
+}
+
+/// Rolling-PnL halt gate (Lean `halt_blocks_enter`): blocks ENTER only.
+pub fn halt_blocks_enter(flags: HaltEnterFlags) -> bool {
+    flags.is_enter && flags.halted
+}
+
+@derive(Copy)
+pub struct PoolCountFlags {
+    pub is_enter: bool,
+    pub pool_present: bool,
+}
+
+/// Per-pool position-count gate (Lean `pool_count_blocks_enter`): blocks ENTER
+/// on a present pool when open-in-pool is at/over the cap (no cap<=0 disable).
+pub fn pool_count_blocks_enter(
+    flags: PoolCountFlags,
+    open_in_pool: u64,
+    max_per_pool: u64,
+) -> bool {
+    flags.is_enter && (flags.pool_present && max_per_pool <= open_in_pool)
+}
+
+/// Rolling realized-PnL halt (Lean `halt_armed`): arms strictly below the
+/// threshold (a negative rolling sum whose magnitude exceeds the threshold).
+pub fn halt_armed(rolling_neg: bool, rolling_mag: u64, threshold_mag: u64) -> bool {
+    rolling_neg && threshold_mag < rolling_mag
+}
+
+@derive(Copy)
+pub struct HaltSinceFlags {
+    pub has_post: bool,
+    pub rolling_neg: bool,
+}
+
+/// Rolling halt with an operator-override baseline (Lean `halt_armed_since`):
+/// pre-baseline closes never halt (including the empty post-baseline window).
+pub fn halt_armed_since(
+    flags: HaltSinceFlags,
+    rolling_mag: u64,
+    threshold_mag: u64,
+) -> bool {
+    flags.has_post && halt_armed(flags.rolling_neg, rolling_mag, threshold_mag)
+}
+
+@derive(Copy)
+pub struct RwaEnterFlags {
+    pub enabled: bool,
+    pub is_rwa: bool,
+    pub market_open: bool,
+}
+
+/// RWA market-hours ENTER gate (Lean `rwa_market_hours_blocks_enter`): blocks
+/// only an enabled, RWA-classified pool while the US equity session is closed.
+pub fn rwa_market_hours_blocks_enter(flags: RwaEnterFlags) -> bool {
+    flags.enabled && flags.is_rwa && !flags.market_open
+}
+
+@derive(Copy)
+pub struct RwaHoursFlags {
+    pub enabled: bool,
+    pub is_rwa: bool,
+    pub market_open: bool,
+    pub has_open_position: bool,
+}
+
+/// RWA market-hours deterministic EXIT (Lean `rwa_market_hours_exits`): a
+/// closed-session RWA pool exits every open position (mark-independent).
+pub fn rwa_market_hours_exits(flags: RwaHoursFlags) -> bool {
+    rwa_market_hours_blocks_enter(RwaEnterFlags {
+        enabled: flags.enabled,
+        is_rwa: flags.is_rwa,
+        market_open: flags.market_open,
+    }) && flags.has_open_position
+}
+
+/// Volume-auth fee-rate ceiling in bps (Lean
+/// `volume_auth_fee_rate_ceiling_bps`): `max(2%, base + dynamic + 1pp)` when
+/// fee config is known, otherwise the legacy 2% ceiling.
+pub fn volume_auth_fee_rate_ceiling_bps(has_config: bool, base_bps: u64, dynamic_bps: u64) -> u64 {
+    if has_config {
+        let configured = base_bps + dynamic_bps + 100
+        if configured > 200 {
+            configured
+        } else {
+            200
+        }
+    } else {
+        200
+    }
+}
+
+@derive(Copy)
+pub struct VolumeAuthFeeOutlierFlags {
+    pub measured: bool,
+    pub has_config: bool,
+}
+
+/// Volume-auth fee-rate outlier (Lean `volume_auth_fee_rate_outlier`): only
+/// measured fees can be an outlier; below 2 bps or above the ceiling flags.
+pub fn volume_auth_fee_rate_outlier(
+    flags: VolumeAuthFeeOutlierFlags,
+    fee_bps: u64,
+    base_bps: u64,
+    dynamic_bps: u64,
+) -> bool {
+    flags.measured &&
+        (fee_bps < 2 ||
+            volume_auth_fee_rate_ceiling_bps(flags.has_config, base_bps, dynamic_bps) < fee_bps)
+}
+
+@derive(std.Json, Copy)
+pub struct ProbeEntry {
+    pub chunk: u64,
+    pub outcome: u64,
+}
+
+/// Settlement sale probe selection (Lean `resolve_probe_aux`): the first
+/// within-cap probe wins; otherwise the last breaching-but-quotable probe is
+/// the dust floor; failed probes keep the carried floor; empty keeps the floor.
+pub fn resolve_probe_aux(probes: Vec<ProbeEntry>, floor: Option<u64>) -> Option<u64> {
+    let chosen = floor
+    let done = false
+    for i in 0..probes.len() {
+        if !done {
+            let entry = probes[i]
+            if entry.outcome == 2 {
+                chosen = .Some(entry.chunk)
+                done = true
+            } else if entry.outcome == 1 {
+                chosen = .Some(entry.chunk)
+            }
+        }
+    }
+    chosen
+}
+
+@derive(Copy)
+pub struct SettlementRetryFlags {
+    pub prepared_no_sig: bool,
+    pub transient: bool,
+    pub expired: bool,
+}
+
+/// Settlement retry state machine (Lean `settlement_retry_state`): 0 =
+/// terminal, 1 = retryable, 2 = prepared-no-signature (ambiguous). Expiry
+/// terminalizes every path; a prepared no-signature job never becomes retryable.
+pub fn settlement_retry_state(flags: SettlementRetryFlags) -> u64 {
+    if flags.expired {
+        0
+    } else if flags.prepared_no_sig {
+        2
+    } else if flags.transient {
+        1
+    } else {
+        0
+    }
+}
+
+@derive(std.Json)
+pub struct HaltEnterCase {
+    pub name: str,
+    pub action: str,
+    pub halted: bool,
+    pub expected_blocks: bool,
+}
+
+@derive(std.Json)
+pub struct PoolCountCase {
+    pub name: str,
+    pub action: str,
+    pub pool_present: bool,
+    pub open_in_pool: u64,
+    pub max_per_pool: u64,
+    pub expected_blocks: bool,
+}
+
+@derive(std.Json)
+pub struct HaltArmedCase {
+    pub name: str,
+    pub rolling_neg: bool,
+    pub rolling_mag_c: u64,
+    pub threshold_mag_c: u64,
+    pub expected_halts: bool,
+}
+
+@derive(std.Json)
+pub struct HaltArmedSinceCase {
+    pub name: str,
+    pub has_post: bool,
+    pub rolling_neg: bool,
+    pub rolling_mag_c: u64,
+    pub threshold_mag_c: u64,
+    pub expected_halts: bool,
+}
+
+@derive(std.Json)
+pub struct RwaMarketHoursCase {
+    pub name: str,
+    pub enabled: bool,
+    pub is_rwa: bool,
+    pub market_open: bool,
+    pub has_open_position: bool,
+    pub expected_block_enter: bool,
+    pub expected_exit: bool,
+}
+
+@derive(std.Json)
+pub struct VolumeAuthFeeCeilingCase {
+    pub name: str,
+    pub has_config: bool,
+    pub base_bps: u64,
+    pub dynamic_bps: u64,
+    pub expected_ceiling_bps: u64,
+}
+
+@derive(std.Json)
+pub struct VolumeAuthFeeOutlierCase {
+    pub name: str,
+    pub measured: bool,
+    pub fee_bps: u64,
+    pub has_config: bool,
+    pub base_bps: u64,
+    pub dynamic_bps: u64,
+    pub expected_outlier: bool,
+}
+
+@derive(std.Json)
+pub struct ResolveProbeAuxCase {
+    pub name: str,
+    pub probes: Vec<ProbeEntry>,
+    pub floor: Option<u64>,
+    pub expected_chunk: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct SettlementRetryStateCase {
+    pub name: str,
+    pub prepared_no_sig: bool,
+    pub transient: bool,
+    pub expired: bool,
+    pub expected_state: u64,
+}
+
+@derive(std.Json)
+pub struct OpsMarketGuardFile {
+    pub halt_blocks_enter: Vec<HaltEnterCase>,
+    pub pool_count_blocks_enter: Vec<PoolCountCase>,
+    pub halt_armed: Vec<HaltArmedCase>,
+    pub halt_armed_since: Vec<HaltArmedSinceCase>,
+    pub rwa_market_hours: Vec<RwaMarketHoursCase>,
+    pub volume_auth_fee_ceiling: Vec<VolumeAuthFeeCeilingCase>,
+    pub volume_auth_fee_outlier: Vec<VolumeAuthFeeOutlierCase>,
+    pub resolve_probe_aux: Vec<ResolveProbeAuxCase>,
+    pub settlement_retry_state: Vec<SettlementRetryStateCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn push_opt_u64(mut out: std.bytes.Bytes, value: Option<u64>) {
+    if value is .Some(v) {
+        out.push_u64(v)
+    } else {
+        out.push_str("null")
+    }
+}
+
+priv fn begin_row(
+    mut out: std.bytes.Bytes,
+    first: bool,
+    family: str,
+    name: str,
+) -> bool {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    false
+}
+
+priv fn emit_halt_blocks_enter_row(
+    c: HaltEnterCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "halt_blocks_enter", c.name)
+    out.push_str(",\"blocks\":")
+    push_bool(mut out, halt_blocks_enter(HaltEnterFlags {
+        is_enter: c.action == "ENTER",
+        halted: c.halted,
+    }))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_pool_count_blocks_enter_row(
+    c: PoolCountCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "pool_count_blocks_enter", c.name)
+    out.push_str(",\"blocks\":")
+    push_bool(mut out, pool_count_blocks_enter(
+        PoolCountFlags {
+            is_enter: c.action == "ENTER",
+            pool_present: c.pool_present,
+        },
+        c.open_in_pool,
+        c.max_per_pool,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_halt_armed_row(c: HaltArmedCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "halt_armed", c.name)
+    out.push_str(",\"halts\":")
+    push_bool(mut out, halt_armed(c.rolling_neg, c.rolling_mag_c, c.threshold_mag_c))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_halt_armed_since_row(
+    c: HaltArmedSinceCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "halt_armed_since", c.name)
+    out.push_str(",\"halts\":")
+    push_bool(mut out, halt_armed_since(
+        HaltSinceFlags {
+            has_post: c.has_post,
+            rolling_neg: c.rolling_neg,
+        },
+        c.rolling_mag_c,
+        c.threshold_mag_c,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_rwa_market_hours_row(
+    c: RwaMarketHoursCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "rwa_market_hours", c.name)
+    out.push_str(",\"block_enter\":")
+    push_bool(mut out, rwa_market_hours_blocks_enter(RwaEnterFlags {
+        enabled: c.enabled,
+        is_rwa: c.is_rwa,
+        market_open: c.market_open,
+    }))
+    out.push_str(",\"exit\":")
+    push_bool(mut out, rwa_market_hours_exits(RwaHoursFlags {
+        enabled: c.enabled,
+        is_rwa: c.is_rwa,
+        market_open: c.market_open,
+        has_open_position: c.has_open_position,
+    }))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_volume_auth_fee_ceiling_row(
+    c: VolumeAuthFeeCeilingCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "volume_auth_fee_ceiling", c.name)
+    out.push_str(",\"ceiling_bps\":")
+    out.push_u64(volume_auth_fee_rate_ceiling_bps(c.has_config, c.base_bps, c.dynamic_bps))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_volume_auth_fee_outlier_row(
+    c: VolumeAuthFeeOutlierCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "volume_auth_fee_outlier", c.name)
+    out.push_str(",\"outlier\":")
+    push_bool(mut out, volume_auth_fee_rate_outlier(
+        VolumeAuthFeeOutlierFlags {
+            measured: c.measured,
+            has_config: c.has_config,
+        },
+        c.fee_bps,
+        c.base_bps,
+        c.dynamic_bps,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_resolve_probe_aux_row(
+    c: ResolveProbeAuxCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "resolve_probe_aux", c.name)
+    out.push_str(",\"chunk\":")
+    push_opt_u64(mut out, resolve_probe_aux(c.probes, c.floor))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_settlement_retry_state_row(
+    c: SettlementRetryStateCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "settlement_retry_state", c.name)
+    out.push_str(",\"state\":")
+    out.push_u64(settlement_retry_state(SettlementRetryFlags {
+        prepared_no_sig: c.prepared_no_sig,
+        transient: c.transient,
+        expired: c.expired,
+    }))
+    out.push_str("}")
+    next
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<OpsMarketGuardFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.halt_blocks_enter.len() {
+        first = emit_halt_blocks_enter_row(file.halt_blocks_enter[i], mut out, first)
+    }
+    for i in 0..file.pool_count_blocks_enter.len() {
+        first = emit_pool_count_blocks_enter_row(file.pool_count_blocks_enter[i], mut out, first)
+    }
+    for i in 0..file.halt_armed.len() {
+        first = emit_halt_armed_row(file.halt_armed[i], mut out, first)
+    }
+    for i in 0..file.halt_armed_since.len() {
+        first = emit_halt_armed_since_row(file.halt_armed_since[i], mut out, first)
+    }
+    for i in 0..file.rwa_market_hours.len() {
+        first = emit_rwa_market_hours_row(file.rwa_market_hours[i], mut out, first)
+    }
+    for i in 0..file.volume_auth_fee_ceiling.len() {
+        first = emit_volume_auth_fee_ceiling_row(file.volume_auth_fee_ceiling[i], mut out, first)
+    }
+    for i in 0..file.volume_auth_fee_outlier.len() {
+        first = emit_volume_auth_fee_outlier_row(file.volume_auth_fee_outlier[i], mut out, first)
+    }
+    for i in 0..file.resolve_probe_aux.len() {
+        first = emit_resolve_probe_aux_row(file.resolve_probe_aux[i], mut out, first)
+    }
+    for i in 0..file.settlement_retry_state.len() {
+        first = emit_settlement_retry_state_row(file.settlement_retry_state[i], mut out, first)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

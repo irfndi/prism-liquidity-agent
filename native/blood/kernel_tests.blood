@@ -2447,3 +2447,600 @@ test "runner guards malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// Exit-precedence and TA-exhaustion kernels (W9): replay the Lean laws for
+// `exit_order`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires`,
+// `ta_exhausted`, `ta_enter_blocked`, `ta_*_c`, `ta_known`, `ta_label`,
+// `ta_nonnegative`, `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`,
+// `ta_maturity_*`, `ta_signed_loss_c` and `ta_pnl_gate_min` in Laws.lean.
+
+priv fn exit_order_flags(tp_hit: bool, ta_hit: bool, loss_hit: bool) -> exit_ta_guard_kernels.ExitOrderFlags {
+    exit_ta_guard_kernels.ExitOrderFlags {
+        tp_hit: tp_hit,
+        ta_hit: ta_hit,
+        loss_hit: loss_hit,
+    }
+}
+
+test "exit order replays the Lean precedence laws" {
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(true, true, true)) == 1
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(true, true, false)) == 1
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(true, false, true)) == 1
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(true, false, false)) == 1
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(false, true, true)) == 2
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(false, true, false)) == 2
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(false, false, true)) == 3
+    assert exit_ta_guard_kernels.exit_order(exit_order_flags(false, false, false)) == 0
+    for tp in 0..2 {
+        for ta in 0..2 {
+            for loss in 0..2 {
+                let code = exit_ta_guard_kernels.exit_order(
+                    exit_order_flags(tp == 1, ta == 1, loss == 1),
+                )
+                let expected = if tp == 1 { 1 } else if ta == 1 { 2 } else if loss == 1 { 3 } else { 0 }
+                assert code == expected
+            }
+        }
+    }
+}
+
+test "capital exit fires on danger at every confidence" {
+    assert exit_ta_guard_kernels.capital_exit(true, 0)
+    assert exit_ta_guard_kernels.capital_exit(true, 5)
+    assert exit_ta_guard_kernels.capital_exit(true, 95)
+    assert !exit_ta_guard_kernels.capital_exit(false, 0)
+    assert !exit_ta_guard_kernels.capital_exit(false, 95)
+    for c in 0..101 {
+        assert exit_ta_guard_kernels.capital_exit(true, c)
+        assert !exit_ta_guard_kernels.capital_exit(false, c)
+    }
+}
+
+test "loss magnitude fires replays the Lean floor laws" {
+    assert !exit_ta_guard_kernels.loss_magnitude_fires(false, 1_000, 1)
+    assert exit_ta_guard_kernels.loss_magnitude_fires(true, 100, 100)
+    assert exit_ta_guard_kernels.loss_magnitude_fires(true, 101, 100)
+    assert !exit_ta_guard_kernels.loss_magnitude_fires(true, 99, 100)
+    assert exit_ta_guard_kernels.loss_magnitude_fires(true, 0, 0)
+    for neg in 0..2 {
+        for mag in 0..25 {
+            for floor in 0..25 {
+                assert exit_ta_guard_kernels.loss_magnitude_fires(neg == 1, mag, floor) == (neg == 1 && floor <= mag)
+            }
+        }
+    }
+}
+
+test "dust exit fires replays the Lean dust laws" {
+    assert !exit_ta_guard_kernels.dust_exit_fires(false, 0, 1_000)
+    assert !exit_ta_guard_kernels.dust_exit_fires(true, 500, 500)
+    assert exit_ta_guard_kernels.dust_exit_fires(true, 499, 500)
+    assert !exit_ta_guard_kernels.dust_exit_fires(true, 501, 500)
+    assert !exit_ta_guard_kernels.dust_exit_fires(true, 0, 0)
+    assert exit_ta_guard_kernels.dust_exit_fires(true, 0, 1)
+}
+
+test "dust exit fires is the strict bellows-floor predicate" (seed: u64, mut random: std.Tape) {
+    let on = random.pick(2) == 0
+    let mark = random.pick(10_000)
+    let floor = random.pick(10_000)
+    assert exit_ta_guard_kernels.dust_exit_fires(on, mark, floor) == (on && mark < floor)
+}
+
+priv fn ta_exhausted_flag(rsi_overbought: bool, above_bb_upper: bool, macd_first_green: bool) -> exit_ta_guard_kernels.TaExhaustedFlags {
+    exit_ta_guard_kernels.TaExhaustedFlags {
+        rsi_overbought: rsi_overbought,
+        above_bb_upper: above_bb_upper,
+        macd_first_green: macd_first_green,
+    }
+}
+
+test "ta exhausted replays the Lean confluence laws" {
+    assert exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(true, true, true))
+    assert exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(true, true, false))
+    assert exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(true, false, true))
+    assert !exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(true, false, false))
+    assert !exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(false, true, true))
+    assert !exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(false, true, false))
+    assert !exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(false, false, true))
+    assert !exit_ta_guard_kernels.ta_exhausted(ta_exhausted_flag(false, false, false))
+}
+
+priv fn ta_enter_gate_flags(enabled: bool, known: bool, extended_top: bool, broken_support: bool) -> exit_ta_guard_kernels.TaEnterGateFlags {
+    exit_ta_guard_kernels.TaEnterGateFlags {
+        enabled: enabled,
+        known: known,
+        extended_top: extended_top,
+        broken_support: broken_support,
+    }
+}
+
+test "ta enter blocked replays the Lean gate laws" {
+    assert !exit_ta_guard_kernels.ta_enter_blocked(ta_enter_gate_flags(false, true, true, true))
+    assert !exit_ta_guard_kernels.ta_enter_blocked(ta_enter_gate_flags(true, false, true, true))
+    assert exit_ta_guard_kernels.ta_enter_blocked(ta_enter_gate_flags(true, true, true, false))
+    assert exit_ta_guard_kernels.ta_enter_blocked(ta_enter_gate_flags(true, true, false, true))
+    assert exit_ta_guard_kernels.ta_enter_blocked(ta_enter_gate_flags(true, true, true, true))
+    assert !exit_ta_guard_kernels.ta_enter_blocked(ta_enter_gate_flags(true, true, false, false))
+    for en in 0..2 {
+        for kn in 0..2 {
+            for top in 0..2 {
+                for broken in 0..2 {
+                    let expected = en == 1 && kn == 1 && (top == 1 || broken == 1)
+                    assert exit_ta_guard_kernels.ta_enter_blocked(
+                        ta_enter_gate_flags(en == 1, kn == 1, top == 1, broken == 1),
+                    ) == expected
+                }
+            }
+        }
+    }
+}
+
+test "ta projected pnl accounting replays the Lean cents laws" {
+    // ta_rebalance_absent_is_gain / ta_rebalance_cost_flips_to_loss
+    assert exit_ta_guard_kernels.ta_gain_c(1_011, 0, 0, 0, 0, 1_000, 0, 10) == 1
+    assert exit_ta_guard_kernels.ta_loss_c(1_011, 0, 0, 0, 0, 1_000, 2, 10) == 1
+    // ta_pending_fees_flip_to_gain / ta_pending_rewards_flip_to_gain
+    assert exit_ta_guard_kernels.ta_gain_c(980, 0, 0, 30, 0, 1_000, 0, 5) == 5
+    assert exit_ta_guard_kernels.ta_gain_c(980, 0, 0, 0, 30, 1_000, 0, 5) == 5
+    // ta_without_pending_is_loss
+    assert exit_ta_guard_kernels.ta_loss_c(980, 0, 0, 0, 0, 1_000, 0, 5) == 25
+    // ta_claimed_fees_and_rewards_credit
+    assert exit_ta_guard_kernels.ta_gain_c(1_000, 10, 2, 0, 0, 1_000, 0, 0) == 12
+    // ta_flat_net_is_no_loss
+    assert exit_ta_guard_kernels.ta_loss_c(1_000, 0, 0, 0, 0, 1_000, 0, 0) == 0
+    assert exit_ta_guard_kernels.ta_gain_c(1_000, 0, 0, 0, 0, 1_000, 0, 0) == 0
+    assert exit_ta_guard_kernels.ta_income_c(1_000, 10, 2, 30, 7) == 1_049
+    assert exit_ta_guard_kernels.ta_outgo_c(1_000, 2, 10) == 1_012
+}
+
+test "ta gain and loss are exclusive and conserve income minus outgo" (seed: u64, mut random: std.Tape) {
+    let mark = random.pick(500_000)
+    let fees = random.pick(5_000)
+    let rewards = random.pick(5_000)
+    let pending_fees = random.pick(5_000)
+    let pending_rewards = random.pick(5_000)
+    let deposit = random.pick(500_000)
+    let rebalance = random.pick(10_000)
+    let close = random.pick(5_000)
+    let gain = exit_ta_guard_kernels.ta_gain_c(mark, fees, rewards, pending_fees, pending_rewards, deposit, rebalance, close)
+    let loss = exit_ta_guard_kernels.ta_loss_c(mark, fees, rewards, pending_fees, pending_rewards, deposit, rebalance, close)
+    assert gain == 0 || loss == 0
+    let income = exit_ta_guard_kernels.ta_income_c(mark, fees, rewards, pending_fees, pending_rewards)
+    let outgo = exit_ta_guard_kernels.ta_outgo_c(deposit, rebalance, close)
+    assert gain != 0 || income <= outgo
+    assert loss != 0 || outgo <= income
+    assert gain + loss == (if income > outgo { income - outgo } else { outgo - income })
+}
+
+priv fn ta_known_flags(mark_known: bool, pending_known: bool, overhead_known: bool, net_known: bool) -> exit_ta_guard_kernels.TaKnownFlags {
+    exit_ta_guard_kernels.TaKnownFlags {
+        mark_known: mark_known,
+        pending_known: pending_known,
+        overhead_known: overhead_known,
+        net_known: net_known,
+    }
+}
+
+test "ta known replays the Lean provenance conjunction laws" {
+    assert !exit_ta_guard_kernels.ta_known(ta_known_flags(false, true, true, true))
+    assert !exit_ta_guard_kernels.ta_known(ta_known_flags(true, false, true, true))
+    assert !exit_ta_guard_kernels.ta_known(ta_known_flags(true, true, false, true))
+    assert !exit_ta_guard_kernels.ta_known(ta_known_flags(true, true, true, false))
+    assert exit_ta_guard_kernels.ta_known(ta_known_flags(true, true, true, true))
+    for m in 0..2 {
+        for p in 0..2 {
+            for o in 0..2 {
+                for n in 0..2 {
+                    assert exit_ta_guard_kernels.ta_known(
+                        ta_known_flags(m == 1, p == 1, o == 1, n == 1),
+                    ) == (m == 1 && p == 1 && o == 1 && n == 1)
+                }
+            }
+        }
+    }
+}
+
+test "ta label and pnl gate replay the Lean label honesty laws" {
+    assert exit_ta_guard_kernels.ta_label(25, true) == 1
+    assert exit_ta_guard_kernels.ta_label(0, true) == 2
+    assert exit_ta_guard_kernels.ta_label(25, false) == 0
+    assert exit_ta_guard_kernels.ta_label(0, false) == 0
+    assert exit_ta_guard_kernels.ta_nonnegative(true, 0)
+    assert !exit_ta_guard_kernels.ta_nonnegative(true, 25)
+    assert !exit_ta_guard_kernels.ta_nonnegative(false, 0)
+    assert !exit_ta_guard_kernels.ta_nonnegative(false, 25)
+    assert exit_ta_guard_kernels.ta_pnl_gate(true, 0)
+    assert !exit_ta_guard_kernels.ta_pnl_gate(true, 1)
+    assert !exit_ta_guard_kernels.ta_pnl_gate(false, 0)
+    for known in 0..2 {
+        for loss in 0..25 {
+            let label = exit_ta_guard_kernels.ta_label(loss, known == 1)
+            if known == 1 {
+                assert label == (if loss == 0 { 2 } else { 1 })
+                assert label < 2 || loss == 0
+            } else {
+                assert label == 0
+            }
+            let neg = exit_ta_guard_kernels.ta_nonnegative(known == 1, loss)
+            assert neg == (known == 1 && loss == 0)
+            assert exit_ta_guard_kernels.ta_pnl_gate(known == 1, loss) == neg
+        }
+    }
+}
+
+test "ta hold ok replays the Lean minimum-hold floor laws" {
+    assert exit_ta_guard_kernels.ta_hold_ok(0, 0)
+    assert exit_ta_guard_kernels.ta_hold_ok(3_500, 3_500)
+    assert !exit_ta_guard_kernels.ta_hold_ok(3_499, 3_500)
+    for age in 0..100 {
+        for floor in 0..100 {
+            assert exit_ta_guard_kernels.ta_hold_ok(age, floor) == (floor <= age)
+        }
+    }
+}
+
+test "ta rsi trips replays the Lean strict threshold laws" {
+    assert exit_ta_guard_kernels.ta_rsi_trips(91, 90)
+    assert !exit_ta_guard_kernels.ta_rsi_trips(90, 90)
+    assert !exit_ta_guard_kernels.ta_rsi_trips(100, 100)
+    assert exit_ta_guard_kernels.ta_rsi_trips(100, 90)
+    for rsi in 0..101 {
+        for threshold in 0..101 {
+            assert exit_ta_guard_kernels.ta_rsi_trips(rsi, threshold) == (threshold < rsi)
+        }
+    }
+}
+
+priv fn ta_vote_flags(enabled: bool, hold_ok: bool, confluent: bool, pnl_ok: bool) -> exit_ta_guard_kernels.TaVoteFlags {
+    exit_ta_guard_kernels.TaVoteFlags {
+        enabled: enabled,
+        hold_ok: hold_ok,
+        confluent: confluent,
+        pnl_ok: pnl_ok,
+    }
+}
+
+test "ta vote replays the Lean conjunction laws" {
+    assert exit_ta_guard_kernels.ta_vote(ta_vote_flags(true, true, true, true))
+    assert !exit_ta_guard_kernels.ta_vote(ta_vote_flags(false, true, true, true))
+    assert !exit_ta_guard_kernels.ta_vote(ta_vote_flags(true, false, true, true))
+    assert !exit_ta_guard_kernels.ta_vote(ta_vote_flags(true, true, false, true))
+    assert !exit_ta_guard_kernels.ta_vote(ta_vote_flags(true, true, true, false))
+    for en in 0..2 {
+        for hold in 0..2 {
+            for conf in 0..2 {
+                for pnl in 0..2 {
+                    assert exit_ta_guard_kernels.ta_vote(
+                        ta_vote_flags(en == 1, hold == 1, conf == 1, pnl == 1),
+                    ) == (en == 1 && hold == 1 && conf == 1 && pnl == 1)
+                }
+            }
+        }
+    }
+}
+
+test "ta maturity replays the Lean break-even and cliff-guard laws" {
+    assert exit_ta_guard_kernels.ta_maturity_h(false, 9_999, 10, 100, 12, 2) == 2
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 1, 500, 1, 12, 0) == 12
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 100, 100, 6, 12, 0) == 6
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 200, 100, 6, 12, 0) == 3
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 100, 100, 0, 12, 0) == 12
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 100, 0, 6, 12, 0) == 12
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 200, 100, 6, 12, 24) == 24
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 1, 500, 1, 12, 24) == 24
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 300, 100, 1, 12, 0) == 0
+    assert exit_ta_guard_kernels.ta_maturity_h(true, 0, 0, 6, 12, 0) == 12
+    assert exit_ta_guard_kernels.ta_maturity_rt_h(100, 100, 6, 12) == 6
+    assert exit_ta_guard_kernels.ta_maturity_rt_h(100, 0, 6, 12) == 12
+    // Lean Nat division by zero is 0: the zero-accrual denominator is guarded.
+    assert exit_ta_guard_kernels.ta_maturity_rt_h(0, 100, 6, 12) == 0
+    assert exit_ta_guard_kernels.ta_maturity_dynamic_h(100, 100, 0, 12) == 12
+    assert exit_ta_guard_kernels.ta_maturity_dynamic_h(100, 100, 6, 12) == 6
+    assert exit_ta_guard_kernels.ta_maturity_ge(true, 100, 100, 6, 12, 0) == 6
+    assert exit_ta_guard_kernels.ta_maturity_ge(false, 1, 500, 1, 12, 0) == 12
+    assert exit_ta_guard_kernels.ta_maturity_ge(true, 100, 100, 6, 12, 24) == 24
+}
+
+test "ta signed loss and pnl gate min replay the Lean buffer laws" {
+    assert exit_ta_guard_kernels.ta_signed_loss_c(true, 25) == 25
+    assert exit_ta_guard_kernels.ta_signed_loss_c(true, 0) == 0
+    assert exit_ta_guard_kernels.ta_signed_loss_c(false, 25) == 0
+    assert !exit_ta_guard_kernels.ta_pnl_gate_min(ta_pnl_gate_min_flags(false, false), 0, 0)
+    assert !exit_ta_guard_kernels.ta_pnl_gate_min(ta_pnl_gate_min_flags(true, true), 100, 0)
+    assert !exit_ta_guard_kernels.ta_pnl_gate_min(ta_pnl_gate_min_flags(true, false), 50, 100)
+    assert exit_ta_guard_kernels.ta_pnl_gate_min(ta_pnl_gate_min_flags(true, false), 100, 100)
+    assert exit_ta_guard_kernels.ta_pnl_gate_min(ta_pnl_gate_min_flags(false, false), 100, 100) == false
+    // Zero buffer matches the legacy signed-loss gate for every sign/magnitude.
+    for known in 0..2 {
+        for neg in 0..2 {
+            for mag in 0..50 {
+                let loss = exit_ta_guard_kernels.ta_signed_loss_c(neg == 1, mag)
+                assert exit_ta_guard_kernels.ta_pnl_gate_min(
+                    ta_pnl_gate_min_flags(known == 1, neg == 1),
+                    mag,
+                    0,
+                ) == exit_ta_guard_kernels.ta_pnl_gate(known == 1, loss)
+            }
+        }
+    }
+}
+
+priv fn ta_pnl_gate_min_flags(known: bool, net_neg: bool) -> exit_ta_guard_kernels.TaPnlGateMinFlags {
+    exit_ta_guard_kernels.TaPnlGateMinFlags {
+        known: known,
+        net_neg: net_neg,
+    }
+}
+
+test "exit ta guards malformed payload decodes to none" {
+    match exit_ta_guard_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
+// Ops / market-guard kernels (W9): replay the Lean laws for
+// `halt_blocks_enter`, `pool_count_blocks_enter`, `halt_armed`,
+// `halt_armed_since`, `rwa_market_hours_*`, `volume_auth_fee_rate_*`,
+// `resolve_probe_aux` and `settlement_retry_state` in Laws.lean.
+
+priv fn halt_enter_flags(is_enter: bool, halted: bool) -> ops_market_guard_kernels.HaltEnterFlags {
+    ops_market_guard_kernels.HaltEnterFlags {
+        is_enter: is_enter,
+        halted: halted,
+    }
+}
+
+test "halt blocks enter replays the Lean ENTER-only laws" {
+    for h in 0..2 {
+        assert ops_market_guard_kernels.halt_blocks_enter(halt_enter_flags(true, h == 1)) == (h == 1)
+        assert !ops_market_guard_kernels.halt_blocks_enter(halt_enter_flags(false, h == 1))
+    }
+    assert !ops_market_guard_kernels.halt_blocks_enter(halt_enter_flags(false, true))
+    assert !ops_market_guard_kernels.halt_blocks_enter(halt_enter_flags(true, false))
+}
+
+priv fn pool_count_flags(is_enter: bool, pool_present: bool) -> ops_market_guard_kernels.PoolCountFlags {
+    ops_market_guard_kernels.PoolCountFlags {
+        is_enter: is_enter,
+        pool_present: pool_present,
+    }
+}
+
+test "pool count blocks enter replays the Lean per-pool cap laws" {
+    assert !ops_market_guard_kernels.pool_count_blocks_enter(pool_count_flags(false, true), 2, 2)
+    assert !ops_market_guard_kernels.pool_count_blocks_enter(pool_count_flags(true, false), 2, 2)
+    assert ops_market_guard_kernels.pool_count_blocks_enter(pool_count_flags(true, true), 2, 2)
+    assert !ops_market_guard_kernels.pool_count_blocks_enter(pool_count_flags(true, true), 1, 2)
+    assert ops_market_guard_kernels.pool_count_blocks_enter(pool_count_flags(true, true), 0, 0)
+    for en in 0..2 {
+        for present in 0..2 {
+            for open in 0..8 {
+                for cap in 0..8 {
+                    assert ops_market_guard_kernels.pool_count_blocks_enter(
+                        pool_count_flags(en == 1, present == 1),
+                        open,
+                        cap,
+                    ) == (en == 1 && present == 1 && cap <= open)
+                }
+            }
+        }
+    }
+}
+
+test "halt armed and halt armed since replay the Lean halt laws" {
+    assert ops_market_guard_kernels.halt_armed(true, 488, 350)
+    assert !ops_market_guard_kernels.halt_armed(true, 350, 350)
+    assert !ops_market_guard_kernels.halt_armed(false, 488, 350)
+    assert !ops_market_guard_kernels.halt_armed_since(halt_since_flags(false, true), 488, 350)
+    assert ops_market_guard_kernels.halt_armed_since(halt_since_flags(false, true), 488, 350) == false
+    assert ops_market_guard_kernels.halt_armed_since(halt_since_flags(true, true), 488, 350)
+    assert !ops_market_guard_kernels.halt_armed_since(halt_since_flags(true, true), 350, 350)
+    assert !ops_market_guard_kernels.halt_armed_since(halt_since_flags(true, false), 488, 350)
+    for post in 0..2 {
+        for neg in 0..2 {
+            for mag in 0..30 {
+                for thr in 0..30 {
+                    let since = ops_market_guard_kernels.halt_armed_since(
+                        halt_since_flags(post == 1, neg == 1),
+                        mag,
+                        thr,
+                    )
+                    let armed = ops_market_guard_kernels.halt_armed(neg == 1, mag, thr)
+                    assert armed == (neg == 1 && thr < mag)
+                    assert since == (post == 1 && armed)
+                }
+            }
+        }
+    }
+}
+
+priv fn halt_since_flags(has_post: bool, rolling_neg: bool) -> ops_market_guard_kernels.HaltSinceFlags {
+    ops_market_guard_kernels.HaltSinceFlags {
+        has_post: has_post,
+        rolling_neg: rolling_neg,
+    }
+}
+
+priv fn rwa_enter_flags(enabled: bool, is_rwa: bool, market_open: bool) -> ops_market_guard_kernels.RwaEnterFlags {
+    ops_market_guard_kernels.RwaEnterFlags {
+        enabled: enabled,
+        is_rwa: is_rwa,
+        market_open: market_open,
+    }
+}
+
+priv fn rwa_hours_flags(enabled: bool, is_rwa: bool, market_open: bool, has_open_position: bool) -> ops_market_guard_kernels.RwaHoursFlags {
+    ops_market_guard_kernels.RwaHoursFlags {
+        enabled: enabled,
+        is_rwa: is_rwa,
+        market_open: market_open,
+        has_open_position: has_open_position,
+    }
+}
+
+test "rwa market hours replays the Lean closed-session laws" {
+    assert !ops_market_guard_kernels.rwa_market_hours_blocks_enter(rwa_enter_flags(false, true, false))
+    assert !ops_market_guard_kernels.rwa_market_hours_blocks_enter(rwa_enter_flags(true, false, false))
+    assert !ops_market_guard_kernels.rwa_market_hours_blocks_enter(rwa_enter_flags(true, true, true))
+    assert ops_market_guard_kernels.rwa_market_hours_blocks_enter(rwa_enter_flags(true, true, false))
+    assert ops_market_guard_kernels.rwa_market_hours_exits(rwa_hours_flags(true, true, false, true))
+    assert !ops_market_guard_kernels.rwa_market_hours_exits(rwa_hours_flags(true, true, false, false))
+    for en in 0..2 {
+        for rwa in 0..2 {
+            for open in 0..2 {
+                for has_pos in 0..2 {
+                    let blocks = ops_market_guard_kernels.rwa_market_hours_blocks_enter(
+                        rwa_enter_flags(en == 1, rwa == 1, open == 1),
+                    )
+                    assert blocks == (en == 1 && rwa == 1 && open == 0)
+                    assert ops_market_guard_kernels.rwa_market_hours_exits(
+                        rwa_hours_flags(en == 1, rwa == 1, open == 1, has_pos == 1),
+                    ) == (blocks && has_pos == 1)
+                }
+            }
+        }
+    }
+}
+
+priv fn volume_auth_outlier_flags(measured: bool, has_config: bool) -> ops_market_guard_kernels.VolumeAuthFeeOutlierFlags {
+    ops_market_guard_kernels.VolumeAuthFeeOutlierFlags {
+        measured: measured,
+        has_config: has_config,
+    }
+}
+
+test "volume auth fee rate band replays the Lean ceiling and outlier laws" {
+    assert ops_market_guard_kernels.volume_auth_fee_rate_ceiling_bps(false, 200, 169) == 200
+    assert ops_market_guard_kernels.volume_auth_fee_rate_ceiling_bps(true, 200, 169) == 469
+    assert ops_market_guard_kernels.volume_auth_fee_rate_ceiling_bps(true, 25, 0) == 200
+    assert !ops_market_guard_kernels.volume_auth_fee_rate_outlier(volume_auth_outlier_flags(true, true), 319, 200, 169)
+    assert ops_market_guard_kernels.volume_auth_fee_rate_outlier(volume_auth_outlier_flags(true, true), 470, 200, 169)
+    assert ops_market_guard_kernels.volume_auth_fee_rate_outlier(volume_auth_outlier_flags(true, false), 1, 0, 0)
+    assert ops_market_guard_kernels.volume_auth_fee_rate_outlier(volume_auth_outlier_flags(true, false), 201, 0, 0)
+    assert !ops_market_guard_kernels.volume_auth_fee_rate_outlier(volume_auth_outlier_flags(false, true), 1_000, 200, 169)
+    for has_config in 0..2 {
+        for base in 0..30 {
+            for dynamic in 0..20 {
+                let ceiling = ops_market_guard_kernels.volume_auth_fee_rate_ceiling_bps(has_config == 1, base, dynamic)
+                assert ceiling >= 200
+                assert ceiling == (if has_config == 1 {
+                    let configured = base + dynamic + 100
+                    if configured > 200 { configured } else { 200 }
+                } else { 200 })
+                for fee in 0..30 {
+                    assert ops_market_guard_kernels.volume_auth_fee_rate_outlier(
+                        volume_auth_outlier_flags(true, has_config == 1),
+                        fee,
+                        base,
+                        dynamic,
+                    ) == (fee < 2 || ceiling < fee)
+                    assert !ops_market_guard_kernels.volume_auth_fee_rate_outlier(
+                        volume_auth_outlier_flags(false, has_config == 1),
+                        fee,
+                        base,
+                        dynamic,
+                    )
+                }
+            }
+        }
+    }
+}
+
+priv fn retry_flags(prepared_no_sig: bool, transient: bool, expired: bool) -> ops_market_guard_kernels.SettlementRetryFlags {
+    ops_market_guard_kernels.SettlementRetryFlags {
+        prepared_no_sig: prepared_no_sig,
+        transient: transient,
+        expired: expired,
+    }
+}
+
+test "settlement retry state replays the Lean state machine laws" {
+    for p in 0..2 {
+        for t in 0..2 {
+            assert ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, t == 1, true)) == 0
+            assert ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, false, true)) == 0
+            let state = ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, t == 1, false))
+            assert state == 0 || state == 1 || state == 2
+            if p == 1 {
+                assert state != 1
+            }
+            let retryable = state == 1
+            assert retryable == (p == 0 && t == 1)
+        }
+    }
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, true, false)) == 1
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, false, false)) == 0
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(true, false, false)) == 2
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(true, true, true)) == 0
+}
+
+priv fn probe_list3(a: u64, b: u64, c: u64) -> Vec<ops_market_guard_kernels.ProbeEntry> {
+    let probes = Vec.new<ops_market_guard_kernels.ProbeEntry>()
+    probes.push(ops_market_guard_kernels.ProbeEntry { chunk: 500, outcome: a })
+    probes.push(ops_market_guard_kernels.ProbeEntry { chunk: 250, outcome: b })
+    probes.push(ops_market_guard_kernels.ProbeEntry { chunk: 125, outcome: c })
+    probes
+}
+
+priv fn resolve_probe_opt(probes: Vec<ops_market_guard_kernels.ProbeEntry>, floor: Option<u64>) -> Option<u64> {
+    ops_market_guard_kernels.resolve_probe_aux(probes, floor)
+}
+
+priv fn opt_u64_is(got: Option<u64>, want: u64) -> bool {
+    match got {
+        .Some(v) => v == want,
+        .None => false,
+    }
+}
+
+test "resolve probe aux replays the Lean selection laws" {
+    // Largest within-cap wins over smaller ones.
+    assert opt_u64_is(resolve_probe_opt(probe_list3(1, 2, 1), .None), 250)
+    // All breaching: smallest (last) becomes the dust floor.
+    assert opt_u64_is(resolve_probe_opt(probe_list3(1, 1, 1), .None), 125)
+    // Failed probe is skipped, not a breach.
+    let failed_then_cap = Vec.new<ops_market_guard_kernels.ProbeEntry>()
+    failed_then_cap.push(ops_market_guard_kernels.ProbeEntry { chunk: 500, outcome: 0 })
+    failed_then_cap.push(ops_market_guard_kernels.ProbeEntry { chunk: 250, outcome: 2 })
+    assert opt_u64_is(ops_market_guard_kernels.resolve_probe_aux(failed_then_cap, .None), 250)
+    // All failed with no floor fails closed.
+    assert opt_u64_is(resolve_probe_opt(probe_list3(0, 0, 0), .None), 0) == false
+    // Carried floor survives later failures.
+    assert opt_u64_is(resolve_probe_opt(probe_list3(1, 0, 0), .None), 500)
+    // Empty probes keep the carried floor; Some/none distinctions.
+    let empty = Vec.new<ops_market_guard_kernels.ProbeEntry>()
+    assert opt_u64_is(ops_market_guard_kernels.resolve_probe_aux(empty, .Some(300)), 300)
+    assert !opt_u64_is(ops_market_guard_kernels.resolve_probe_aux(empty, .None), 0)
+    // Exhaustive outcome matrix: withinCap wins; else last breaching; else none.
+    for a in 0..3 {
+        for b in 0..3 {
+            for c in 0..3 {
+                let got = resolve_probe_opt(probe_list3(a, b, c), .None)
+                if a == 2 {
+                    assert opt_u64_is(got, 500)
+                } else if b == 2 {
+                    assert opt_u64_is(got, 250)
+                } else if c == 2 {
+                    assert opt_u64_is(got, 125)
+                } else if c == 1 {
+                    assert opt_u64_is(got, 125)
+                } else if b == 1 {
+                    assert opt_u64_is(got, 250)
+                } else if a == 1 {
+                    assert opt_u64_is(got, 500)
+                } else {
+                    assert !opt_u64_is(got, 0)
+                }
+            }
+        }
+    }
+}
+
+test "ops market guards malformed payload decodes to none" {
+    match ops_market_guard_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

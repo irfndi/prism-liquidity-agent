@@ -833,15 +833,84 @@ After the W8 addition (2026-12-25): **9,422 fixture rows across nineteen kernel
 families** (7,530 + 1,385 + 507) plus the seven frame families; `blood test`
 163 tests pass, `blood lint` 0 findings, and `blood check` is clean.
 
+### W9 — exit/TA and ops/market-guard integer families
+
+Two more cohesive kernel families port the remaining integer-exact exit, TA,
+risk-halt, market-hours and ops guards:
+
+- `native/blood/exit_ta_guard_kernels.blood` — exit precedence/capital exits
+  `exit_order` (vs the documented TS precedence mirror `tsExitOrder`; a pure
+  spec kernel not wired into `checkDeterministicExits`), `capital_exit` (vs
+  `evaluateRisk` gate 1, confidence-free), `loss_magnitude_fires` (vs
+  `isPositionLossCapBreached` on the precomputed cent floor) and
+  `dust_exit_fires` (vs `isDustExit`); plus all 19 integer-exact `ta_*`
+  kernels: `ta_exhausted` (vs `isTaExhausted`), `ta_enter_blocked` (vs
+  `isTaEnterBlocked`), `ta_income_c`/`ta_outgo_c`/`ta_gain_c`/`ta_loss_c` (vs
+  `taExhaustionNetPnlUsd`, with Lean saturating Nat subtraction),
+  `ta_known` (provenance conjunction vs `taExhaustionNetPnlUsd` finite/NaN),
+  `ta_label` (vs `taExhaustionReasoning`), `ta_nonnegative`/`ta_pnl_gate`/
+  `ta_pnl_gate_min` (vs `taExhaustionPnlGateSatisfied`), `ta_hold_ok`/
+  `ta_rsi_trips`/`ta_vote` (vs `taExhaustionVote`/`taExhaustionSignals`/
+  `maybeTaExhaustionExit`), `ta_maturity_rt_h`/`ta_maturity_dynamic_h`/
+  `ta_maturity_ge`/`ta_maturity_h` (vs `resolveExitMaturityMs`/
+  `resolveTaMaturityFloorMs`; fixtures stay on the hour-exact grid while the
+  kernel tests replay the Lean sub-hour rounding law) and `ta_signed_loss_c`.
+  Fixtures: `native/blood/fixtures/exit-ta-guard-cases.json` (1,970 rows:
+  8 exit order, 18 capital exit, 155 loss magnitude, 166 dust exit, 8
+  ta_exhausted, 16 ta_enter_blocked, 63 ta_income, 63 ta_outgo, 74 ta_pnl,
+  16 ta_known, 10 ta_label, 14 ta_nonnegative, 14 ta_pnl_gate, 105
+  ta_hold_ok, 45 ta_rsi_trips, 16 ta_vote, 6 ta_maturity_rt, 12
+  ta_maturity_dynamic, 506 ta_maturity_ge, 575 ta_maturity_h, 10
+  ta_signed_loss, 70 ta_pnl_gate_min) from
+  `scripts/blood/gen-exit-ta-guard-fixtures.ts`; parity in
+  `scripts/blood/parity-exit-ta-guards.ts`.
+- `native/blood/ops_market_guard_kernels.blood` — risk/capacity gates
+  `halt_blocks_enter` and `pool_count_blocks_enter` (vs real `evaluateRisk`
+  gates 2a/3a), rolling-halt state `halt_armed` and `halt_armed_since` (vs
+  `rollingRealizedPnlHaltedFromCloses`/`trailingRealizedPnlSumUsd` with
+  override-baseline filtering), RWA market-hours gates
+  `rwa_market_hours_blocks_enter` and `rwa_market_hours_exits` (vs
+  `evaluateRwaMarketHoursGate` with NYSE calendar/buffer/probe projection),
+  fee-rate band `volume_auth_fee_rate_ceiling_bps` and
+  `volume_auth_fee_rate_outlier` (vs newly exported pure helpers
+  `volumeAuthFeeRateCeilingBps`/`volumeAuthFeeRateOutlier` in
+  `engine/strategy-service.ts`, cross-checked against
+  `DLMMStrategy.checkVolumeAuthenticity`), settlement probe selection
+  `resolve_probe_aux` (vs newly extracted pure `resolveDyadicSaleProbe` in
+  `engine/autonomous/settlement-execution.ts`) and retry state machine
+  `settlement_retry_state` (vs `retryableJob`/`isTransientSettlementError`).
+  Fixtures: `native/blood/fixtures/ops-market-guard-cases.json` (1,042 rows:
+  8 halt_blocks_enter, 160 pool_count_blocks_enter, 176 halt_armed, 73
+  halt_armed_since, 184 rwa_market_hours, 101 volume_auth_fee_ceiling, 200
+  volume_auth_fee_outlier, 126 resolve_probe_aux, 14 settlement_retry_state)
+  from `scripts/blood/gen-ops-market-guard-fixtures.ts`; parity in
+  `scripts/blood/parity-ops-market-guards.ts`.
+- `native/blood/prism_kernels.blood` gained `exit-ta-guards` and
+  `ops-market-guards` (28 subcommands: 21 integer kernel families plus 7
+  frames); `native/blood/kernel_tests.blood` gained 25 law-replay/property/
+  malformed tests (188 total: Lean vectors, flag matrices, boundaries and
+  property tests).
+- Negative controls (both reverted to green): mutating `ta_rsi_trips` to an
+  inclusive RSI threshold (`threshold < rsi` → `<=`) turned `verify:blood` red
+  on 13 of 1,970 exit-ta-guards rows (exit 1); mutating `halt_armed` to an
+  inclusive loss threshold (`threshold_mag < rolling_mag` → `<=`) turned it
+  red on 9 of 1,042 ops-market-guards rows (exit 1).
+
+After the W9 addition (2026-12-25): **12,434 fixture rows across twenty-one
+kernel families** (9,422 + 1,970 + 1,042) plus the seven frame families;
+`blood test` 188 tests pass, `blood lint` 0 findings, and `blood check` is
+clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
-  `epoch`, `exit-impact`, `fee-il`, `entry-band`, `policy-guards`, `runner-guards`, `tui`,
+  `epoch`, `exit-impact`, `fee-il`, `entry-band`, `policy-guards`, `runner-guards`,
+  `exit-ta-guards`, `ops-market-guards`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`, `report`), each a
   pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 163 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 188 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -852,10 +921,11 @@ families** (7,530 + 1,385 + 507) plus the seven frame families; `blood test`
   floor/veto, the bin-utilization strict candidate boundary, the tvl-threshold candidate
   boundary, the ticket-sizing fixed-floor boundary, the wallet-reserve inclusive boundary /
   floored-lamport / dropped-wrap controls, the market-gate inclusive fee-APR floor compare, the
-  entry-band margin control, the policy-guards inclusive lane-cap boundary or the runner-guards
-  inclusive falling-knife floor boundary each turns the gate red (40, 9, 160, 3, 1, 4, 8, 12,
-  4, 97, 3, 21, 75, 15, 134, 858, 278, 1,012, 8, 1,977, 8 and 5 field mismatches respectively);
-  the volume-auth floor control turns every measured at-floor row red.
+  entry-band margin control, the policy-guards inclusive lane-cap boundary, the runner-guards
+  inclusive falling-knife floor boundary, the exit-ta-guards inclusive RSI threshold boundary or
+  the ops-market-guards inclusive halt threshold boundary each turns the gate red (40, 9, 160, 3,
+  1, 4, 8, 12, 4, 97, 3, 21, 75, 15, 134, 858, 278, 1,012, 8, 1,977, 8, 5, 13 and 9 field
+  mismatches respectively); the volume-auth floor control turns every measured at-floor row red.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -895,6 +965,20 @@ W8 policy/runner guard helpers `applyMinReentryFloor` (`engine/cooldown.ts`),
 (`engine/cycle/launch-helpers.ts`) and `isKnownFallingKnife` (`engine/scan-set.ts`), with
 their parity families split into `scripts/blood/parity-policy-guards.ts` and
 `scripts/blood/parity-runner-guards.ts` to keep the gate file under the 2,000-line cap.
+The W9 families add the live exit/TA/halt/market-hours/retry oracles
+(`isPositionLossCapBreached`, `isDustExit`, `evaluateRisk`,
+`rollingRealizedPnlHaltedFromCloses`/`trailingRealizedPnlSumUsd`,
+`evaluateRwaMarketHoursGate`, `isTaExhausted`, `isTaEnterBlocked`,
+`taExhaustionNetPnlUsd`/`taExhaustionReasoning`/`taExhaustionPnlGateSatisfied`/
+`taExhaustionVote`/`taExhaustionSignals`/`maybeTaExhaustionExit`,
+`resolveExitMaturityMs`/`resolveTaMaturityFloorMs`, `retryableJob`/
+`isTransientSettlementError`) plus two new exported pure helpers —
+`volumeAuthFeeRateCeilingBps`/`volumeAuthFeeRateOutlier` in
+`engine/strategy-service.ts` (production `DLMMStrategy.checkVolumeAuthenticity`
+calls the same helpers) and `resolveDyadicSaleProbe` in
+`engine/autonomous/settlement-execution.ts` (production `dyadicSaleProbe`
+consumes the same outcome fold) — with parity in
+`scripts/blood/parity-exit-ta-guards.ts` and `scripts/blood/parity-ops-market-guards.ts`.
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

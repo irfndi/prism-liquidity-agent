@@ -32,6 +32,15 @@ gate chain.
 - `engine/contracts/strategy-and-risk.ts` `RiskContext` (re-exported from
   `engine/services.ts`) and `engine/risk-service.ts` `RiskConfig` are the input
   contract.
+- Blood leg (three-way parity, W9): `native/blood/exit_ta_guard_kernels.blood`
+  — `capital_exit` (vs `evaluateRisk` gate 1, confidence-free),
+  `exit_order` (pure precedence spec: TP-ladder > TA-exhaustion > loss-side,
+  matching the documented TS mirror), `loss_magnitude_fires` (vs
+  `isPositionLossCapBreached`) and `dust_exit_fires` (vs `isDustExit`); the
+  fixture rows live in `native/blood/fixtures/exit-ta-guard-cases.json` via
+  `scripts/blood/gen-exit-ta-guard-fixtures.ts` and
+  `scripts/blood/parity-exit-ta-guards.ts`, with the Lean laws replayed in
+  `native/blood/kernel_tests.blood`.
 
 ## Run the check
 
@@ -94,8 +103,16 @@ A check you have never seen fail proves nothing.
 | `engine/contracts/strategy-and-risk.ts` (re-exported via `engine/services.ts`) | `RiskContext` |
 | `engine/types.ts` | `AgentDecision`, `Position` |
 | `native/tla/PositionsRisk.tla` + configs | complementary EXIT/REBALANCE hostile-gate model |
+| `native/blood/exit_ta_guard_kernels.blood`, `scripts/blood/gen-exit-ta-guard-fixtures.ts`, `native/blood/fixtures/exit-ta-guard-cases.json`, `scripts/blood/parity-exit-ta-guards.ts` | Blood twin: `capital_exit`, `exit_order`, `loss_magnitude_fires`, `dust_exit_fires` (18 + 8 + 155 + 166 rows of the `exit-ta-guards` family) + Lean law replays |
 
 Last confirmed in sync at commit: `f65eac5`.
+
+Blood W9 recheck (2026-12-25): the `exit-ta-guards` family ports
+`capital_exit`, `exit_order`, `loss_magnitude_fires` and `dust_exit_fires`
+vs `evaluateRisk` gate 1 / `isPositionLossCapBreached` / `isDustExit`;
+`verify:blood` was green across all twenty-one kernel families and seven
+frames, `blood test` passed 188 tests. `evaluateRisk` and the TLA/Lean
+sources were untouched by W9.
 
 Move that commit forward only after re-running the check **and** reading
 `evaluateRisk` to confirm the EXIT branch still precedes every gate. If the gate

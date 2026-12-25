@@ -82,6 +82,20 @@ crashes in any of these failures; only the temporal contract notices.
   - `bench/lean-parity.test.ts`: `ta_pnl_gate` vectors (incl. NaN →
     unknown/false) and `ta_pnl_gate_min` buffer vectors against the real
     `taExhaustionNetPnlUsd`/`taExhaustionPnlGateSatisfied`.
+  - Blood leg (three-way parity, W9): `native/blood/exit_ta_guard_kernels.blood`
+    — all 19 integer-exact `ta_*` kernels (`ta_exhausted`, `ta_enter_blocked`,
+    `ta_income_c`/`ta_outgo_c`/`ta_gain_c`/`ta_loss_c`, `ta_known`, `ta_label`,
+    `ta_nonnegative`, `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`,
+    `ta_maturity_rt_h`/`ta_maturity_dynamic_h`/`ta_maturity_ge`/`ta_maturity_h`,
+    `ta_signed_loss_c`, `ta_pnl_gate_min`) against the live TS oracles
+    (`isTaExhausted`, `isTaEnterBlocked`, `taExhaustionNetPnlUsd`/
+    `taExhaustionReasoning`/`taExhaustionPnlGateSatisfied`/`taExhaustionVote`/
+    `taExhaustionSignals`, `maybeTaExhaustionExit`, `resolveExitMaturityMs`/
+    `resolveTaMaturityFloorMs`); fixtures in
+    `native/blood/fixtures/exit-ta-guard-cases.json` via
+    `scripts/blood/gen-exit-ta-guard-fixtures.ts` and
+    `scripts/blood/parity-exit-ta-guards.ts`; the Lean laws are replayed in
+    `native/blood/kernel_tests.blood`.
 - Tests: `bench/ta-exhaustion.test.ts`, `bench/ta-exhaustion-exit.test.ts`,
   `bench/ta-signals.test.ts`.
 
@@ -151,8 +165,18 @@ the parity vector path.
 | `native/tla/TaExhaustion.tla` + 5 configs, `scripts/tla-verify.sh` | `NoLossTaClose`, `NoImmatureTaClose`, `EventuallyTaClose`; fixed/win/toxic pass, 2 buggy controls |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/lean-parity.test.ts` | `ta_*` kernels, 55 laws, `ta_pnl_gate`/`ta_pnl_gate_min` parity vectors |
 | `bench/ta-exhaustion.test.ts`, `bench/ta-exhaustion-exit.test.ts`, `bench/ta-signals.test.ts` | real-code companion tests |
+| `native/blood/exit_ta_guard_kernels.blood`, `scripts/blood/gen-exit-ta-guard-fixtures.ts`, `native/blood/fixtures/exit-ta-guard-cases.json`, `scripts/blood/parity-exit-ta-guards.ts` | Blood twin (W9): all 19 `ta_*` kernels vs the live TS oracles (1,623 TA rows in the `exit-ta-guards` family) + Lean `ta_*` law replays |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
 only after re-running the check and reading `maybeTaExhaustionExit` plus
 the projection that feeds it. Any change to gate order, the hold floor,
 or the buffer semantics must move TLA, Lean, and parity together.
+
+Blood W9 recheck (2026-12-25): the `exit-ta-guards` family ports all 19
+integer-exact `ta_*` kernels (1,623 TA rows: 8 exhausted, 16 enter-blocked, 63
+income, 63 outgo, 74 pnl, 16 known, 10 label, 14 nonnegative, 14 pnl-gate,
+105 hold, 45 RSI, 16 vote, 6/12/506/575 maturity rt/dynamic/ge/h, 10 signed
+loss, 70 pnl-gate-min); `verify:blood` was green across all twenty-one kernel
+families and seven frames, and `blood test` passed 188 tests. The inclusive
+RSI-threshold negative control (`threshold < rsi` → `<=`) failed 13
+exit-ta-guards rows as expected. Lean/TLA sources unchanged.
