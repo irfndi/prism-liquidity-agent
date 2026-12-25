@@ -801,14 +801,13 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     };
     return Effect.gen(function* () {
       const settlementNow = Date.now();
-      const settlementJobs: SettlementJobRecord[] = [
-        ...(yield* rt.db
-          .listSettlementJobs(
-            autonomousExecution.walletAddress,
-            autonomousExecution.agentInstanceId,
-          )
-          .pipe(Effect.catch(() => Effect.succeed([])))),
-      ];
+      const listedSettlementJobs = yield* rt.db
+        .listSettlementJobs(autonomousExecution.walletAddress, autonomousExecution.agentInstanceId)
+        .pipe(
+          Effect.map((jobs) => ({ available: true as const, jobs })),
+          Effect.catch(() => Effect.succeed({ available: false as const, jobs: [] })),
+        );
+      const settlementJobs: SettlementJobRecord[] = [...listedSettlementJobs.jobs];
       // Issue #166: sweep wallet tokens with no backing position or active
       // settlement job into fresh sell jobs, so a stranded token gets
       // re-queued automatically. New jobs process this cycle.
@@ -822,6 +821,9 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           settlementDustUsd: autonomousExecution.settlementDustUsd,
           now: settlementNow,
           stablecoinMints: rt.config.stablecoinMints,
+          ...(listedSettlementJobs.available
+            ? { existingJobs: listedSettlementJobs.jobs }
+            : undefined),
         });
         const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanJobs);
         settlementJobs.push(...persistedOrphanJobs);
