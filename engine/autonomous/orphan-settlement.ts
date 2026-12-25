@@ -17,6 +17,8 @@ export interface OrphanSettlementSweepInput {
   readonly settlementMaxPendingMs: number;
   readonly settlementDustUsd: number;
   readonly now: number;
+  /** Pre-listed settlement jobs from the caller's cycle; the sweep re-queries when absent. */
+  readonly existingJobs?: ReadonlyArray<SettlementJobRecord> | undefined;
   /** Allowlisted stablecoins are direct cash (like SOL) and must not be sold by settlement jobs. */
   readonly stablecoinMints?: ReadonlySet<string> | undefined;
 }
@@ -371,6 +373,50 @@ export function persistSweptSettlementJobs(
 /** How long after a broadcast a terminal job's mint stays reserved from orphan sweeping. */
 const BROADCAST_LANDING_GRACE_MS = 600_000;
 
+function sweepExistingSettlementJobs(
+  input: OrphanSettlementSweepInput,
+): Effect.Effect<
+  | { readonly available: true; readonly jobs: ReadonlyArray<SettlementJobRecord> }
+  | { readonly available: false; readonly jobs: ReadonlyArray<SettlementJobRecord> },
+  never
+> {
+  if (input.existingJobs !== undefined) {
+    return Effect.succeed({ available: true as const, jobs: input.existingJobs });
+  }
+  return input.db.listSettlementJobs(input.walletAddress, input.agentInstanceId).pipe(
+    Effect.map((jobs) => ({ available: true as const, jobs })),
+    Effect.catch((error) => {
+      logger.warn("Orphan settlement sweep deferred — settlement job ledger unavailable", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return Effect.succeed({ available: false as const, jobs: [] });
+    }),
+  );
+}
+
+function sweepAttributionClosedPositions(
+  input: OrphanSettlementSweepInput,
+): Effect.Effect<
+  | { readonly available: true; readonly rows: ReadonlyArray<OrphanAttributionPosition> }
+  | { readonly available: false; readonly rows: ReadonlyArray<OrphanAttributionPosition> },
+  never
+> {
+  const closedSince = input.now - ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS;
+  const read =
+    input.db.getClosedPositionsSince !== undefined
+      ? input.db.getClosedPositionsSince(closedSince)
+      : input.db.getClosedPositions();
+  return read.pipe(
+    Effect.map((rows) => ({ available: true as const, rows })),
+    Effect.catch((error) => {
+      logger.warn("Orphan settlement sweep deferred — closed-position ledger unavailable", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return Effect.succeed({ available: false as const, rows: [] });
+    }),
+  );
+}
+
 export function sweepOrphanSettlements(
   input: OrphanSettlementSweepInput,
 ): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
@@ -388,17 +434,7 @@ export function sweepOrphanSettlements(
         !isDirectCashWalletMint(mint, input.stablecoinMints) && holding.amountAtomic > 0n,
     );
     if (candidates.length === 0) return [];
-    const existingJobsResult = yield* input.db
-      .listSettlementJobs(input.walletAddress, input.agentInstanceId)
-      .pipe(
-        Effect.map((jobs) => ({ available: true as const, jobs })),
-        Effect.catch((error) => {
-          logger.warn("Orphan settlement sweep deferred — settlement job ledger unavailable", {
-            error: error instanceof Error ? error.message : String(error),
-          });
-          return Effect.succeed({ available: false as const, jobs: [] });
-        }),
-      );
+    const existingJobsResult = yield* sweepExistingSettlementJobs(input);
     if (!existingJobsResult.available) return [];
     const existingJobs = existingJobsResult.jobs;
     // Two distinct backing sources (issue #201): ACTIVE settlement jobs own
@@ -449,15 +485,7 @@ export function sweepOrphanSettlements(
       }),
     );
     const terminalByMint = terminalOrphanByMint(existingJobs);
-    const closedLedger = yield* input.db.getClosedPositions().pipe(
-      Effect.map((rows) => ({ available: true as const, rows })),
-      Effect.catch((error) => {
-        logger.warn("Orphan settlement sweep deferred — closed-position ledger unavailable", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return Effect.succeed({ available: false as const, rows: [] });
-      }),
-    );
+    const closedLedger = yield* sweepAttributionClosedPositions(input);
     if (!closedLedger.available) return [];
     const closedPositions = closedLedger.rows;
     const jobs: SettlementJobRecord[] = [];
