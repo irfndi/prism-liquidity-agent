@@ -619,25 +619,44 @@ function readPositionSnapshotFallback(db: DbApi): Effect.Effect<HarnessPositionS
       emptyIds,
     );
     const resolvedPending = yield* resolvePendingRows(db, activeRead.value, pendingIdsRead.value);
-    const closedRead = yield* readLegOrFailed(db.getClosedPositions(), emptyPositions);
-    const closed = closedRead.value;
-    const closedRealizedPnlUsd = closed.reduce(
-      (sum, row) =>
-        row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
-          ? sum + row.realizedPnlUsd
-          : sum,
-      0,
-    );
-    const knownSol = closed
-      .map((row) => row.realizedPnlSol)
-      .filter((v): v is number => v != null && Number.isFinite(v));
+    // AX-PERF: only the closed-ledger realized totals are needed here, never
+    // the full row set. Use the SQL aggregate when the store provides it and
+    // keep the legacy getClosedPositions reduce for lightweight mocks.
+    let closedReadOk: boolean;
+    let closedRealizedPnlUsd: number;
+    let closedRealizedPnlSol: number | null;
+    const closedTotals = db.getClosedRealizedTotals;
+    if (closedTotals !== undefined) {
+      const totalsRead = yield* readLegOrFailed<{
+        readonly realizedPnlUsd: number;
+        readonly realizedPnlSol: number | null;
+      }>(closedTotals(), { realizedPnlUsd: 0, realizedPnlSol: null });
+      closedReadOk = totalsRead.ok;
+      closedRealizedPnlUsd = totalsRead.value.realizedPnlUsd;
+      closedRealizedPnlSol = totalsRead.value.realizedPnlSol;
+    } else {
+      const closedRead = yield* readLegOrFailed(db.getClosedPositions(), emptyPositions);
+      const closed = closedRead.value;
+      closedReadOk = closedRead.ok;
+      closedRealizedPnlUsd = closed.reduce(
+        (sum, row) =>
+          row.realizedPnlUsd !== null && Number.isFinite(row.realizedPnlUsd)
+            ? sum + row.realizedPnlUsd
+            : sum,
+        0,
+      );
+      const knownSol = closed
+        .map((row) => row.realizedPnlSol)
+        .filter((v): v is number => v != null && Number.isFinite(v));
+      closedRealizedPnlSol = knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null;
+    }
     return {
       activePositions: activeRead.value,
       pendingClosePositions: resolvedPending.pending,
       closedRealizedPnlUsd,
-      closedRealizedPnlSol: knownSol.length > 0 ? knownSol.reduce((sum, v) => sum + v, 0) : null,
+      closedRealizedPnlSol,
       readFailed:
-        !activeRead.ok || !pendingIdsRead.ok || resolvedPending.rowReadFailed || !closedRead.ok,
+        !activeRead.ok || !pendingIdsRead.ok || resolvedPending.rowReadFailed || !closedReadOk,
     };
   });
 }

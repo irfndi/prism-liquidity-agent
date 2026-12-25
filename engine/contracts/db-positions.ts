@@ -264,7 +264,10 @@ export interface DbPositionsApi {
    * and System One loss-streak input; callers fall back to getClosedPositions
    * when an older layer lacks it.
    */
-  readonly getClosedPnlObservations?: () => Effect.Effect<
+  readonly getClosedPnlObservations?: (query?: {
+    readonly poolAddresses?: ReadonlyArray<string> | undefined;
+    readonly perPoolLimit?: number | undefined;
+  }) => Effect.Effect<
     ReadonlyArray<{
       readonly positionId: string;
       readonly poolAddress: string;
@@ -420,6 +423,20 @@ export interface DbPositionsApi {
    * (the harness read model falls back to summing getClosedPositions).
    */
   readonly getRealizedPnlTotal?: () => Effect.Effect<number, Error>;
+
+  /**
+   * Closed-ledger realized totals (USD sum + SOL sum, SOL null when no row
+   * carries a finite SOL figure). SQL aggregate twin of the harness fallback's
+   * getClosedPositions reduce; optional so lightweight mocks keep using the
+   * legacy full-ledger fallback.
+   */
+  readonly getClosedRealizedTotals?: () => Effect.Effect<
+    {
+      readonly realizedPnlUsd: number;
+      readonly realizedPnlSol: number | null;
+    },
+    Error
+  >;
 
   /**
    * Consistent position ledger snapshot (active + pending-close rows and the
