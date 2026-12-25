@@ -1787,6 +1787,13 @@ const FRAME_FAMILIES: ReadonlyArray<FrameFamily> = [
       "raydium-summary",
     ],
   },
+  {
+    id: "report",
+    subcommand: "report",
+    dir: join(PACKAGE_DIR, "golden/report"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "minimal"],
+  },
 ];
 
 function frameDiffs(bin: string, family: FrameFamily): Diff[] {

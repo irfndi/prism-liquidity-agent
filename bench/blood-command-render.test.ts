@@ -13,7 +13,9 @@ import { describe, expect, it } from "vitest";
 import { renderAuditReplayReport, type AuditReplayOutput } from "../cli/audit-replay.js";
 import { renderForensicsReport, type ForensicsDocument } from "../cli/forensics.js";
 import { renderVenuePaperReport } from "../cli/lib/venue-paper-render.js";
+import { renderReportText } from "../cli/report.js";
 import { renderScanDiagReport, type ScanDiagReport } from "../cli/scan-diag.js";
+import type { ReportAnalytics } from "../engine/report-analytics.js";
 import { renderBacktestSummary, type BacktestSummary } from "../ops/backtest/summary.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -22,6 +24,7 @@ const SUMMARY_GOLDEN_DIR = join(ROOT, "native/blood/golden/backtest-summary");
 const FORENSICS_GOLDEN_DIR = join(ROOT, "native/blood/golden/forensics");
 const AUDIT_REPLAY_GOLDEN_DIR = join(ROOT, "native/blood/golden/audit-replay");
 const VENUE_PAPER_GOLDEN_DIR = join(ROOT, "native/blood/golden/venue-paper");
+const REPORT_GOLDEN_DIR = join(ROOT, "native/blood/golden/report");
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -78,6 +81,16 @@ function venuePaperDocument(name: string): VenuePaperDocument {
   return JSON.parse(
     readFileSync(join(VENUE_PAPER_GOLDEN_DIR, `${name}.json`), "utf8"),
   ) as VenuePaperDocument;
+}
+
+interface ReportWrapper {
+  readonly report: ReportAnalytics;
+  readonly charts: boolean;
+}
+
+function reportWrapper(name: string): ReportWrapper {
+  // SAFETY: <name>.json is a committed report renderer wrapper fixture (`{ report, charts }`).
+  return JSON.parse(readFileSync(join(REPORT_GOLDEN_DIR, `${name}.json`), "utf8")) as ReportWrapper;
 }
 
 describe("scan-diag Blood render", () => {
@@ -258,6 +271,92 @@ describe("venue-paper Blood render", () => {
       }),
     ).toThrow(
       /prism orca-paper failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism orca-paper --json/s,
+    );
+  });
+});
+
+describe("report Blood render", () => {
+  function reportBinary(
+    dir: string,
+    goldenPath: string,
+    subcommandLog: string,
+    payloadLog: string,
+  ): string {
+    const path = join(dir, "prism-blood-kernels");
+    writeFileSync(
+      path,
+      `#!/bin/sh\nprintf '%s' "$1" > '${subcommandLog}'\ncat "$2" > '${payloadLog}'\ncat '${goldenPath}' > "$3"\n`,
+    );
+    chmodSync(path, 0o755);
+    return path;
+  }
+
+  it("renders the full and minimal goldens and forwards the charts flag", () => {
+    const full = reportWrapper("full");
+    const fullGolden = readFileSync(join(REPORT_GOLDEN_DIR, "frame-full.txt"), "utf8");
+    const dir = tempDir("report-blood-");
+    const log = join(dir, "subcommand.txt");
+    const payloadLog = join(dir, "payload.json");
+    const binary = reportBinary(dir, join(REPORT_GOLDEN_DIR, "frame-full.txt"), log, payloadLog);
+    const text = renderReportText(full.report, { charts: true }, { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(fullGolden.replace(/\n$/, ""));
+    expect(`${text}\n`).toBe(fullGolden);
+    expect(readFileSync(log, "utf8")).toBe("report");
+    // SAFETY: our own renderer wrapper JSON; a parse failure is a test failure.
+    const payload = JSON.parse(readFileSync(payloadLog, "utf8")) as {
+      readonly report: ReportAnalytics;
+      readonly charts: boolean;
+    };
+    expect(payload.charts).toBe(true);
+    expect(Object.keys(payload.report.performance.quarantinedByReason)).toEqual([
+      "tx_history_backfill",
+      "empty_reap",
+      "zero_fill_unverified",
+      "zero_deposit",
+    ]);
+
+    const minimal = reportWrapper("minimal");
+    const minimalGolden = readFileSync(join(REPORT_GOLDEN_DIR, "frame-minimal.txt"), "utf8");
+    const minimalDir = tempDir("report-blood-minimal-");
+    const minimalLog = join(minimalDir, "subcommand.txt");
+    const minimalPayloadLog = join(minimalDir, "payload.json");
+    const minimalBinary = reportBinary(
+      minimalDir,
+      join(REPORT_GOLDEN_DIR, "frame-minimal.txt"),
+      minimalLog,
+      minimalPayloadLog,
+    );
+    const minimalText = renderReportText(minimal.report, {}, { PRISM_BLOOD_BIN: minimalBinary });
+    expect(minimalText).toBe(minimalGolden.replace(/\n$/, ""));
+    expect(`${minimalText}\n`).toBe(minimalGolden);
+    expect(readFileSync(minimalLog, "utf8")).toBe("report");
+    // SAFETY: our own renderer wrapper JSON; a parse failure is a test failure.
+    const minimalPayload = JSON.parse(readFileSync(minimalPayloadLog, "utf8")) as {
+      readonly charts: boolean;
+    };
+    expect(minimalPayload.charts).toBe(false);
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderReportText(
+        reportWrapper("full").report,
+        { charts: true },
+        {
+          PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+        },
+      ),
+    ).toThrow(
+      /prism report requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism report --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("report-blood-fail-"));
+    expect(() =>
+      renderReportText(reportWrapper("full").report, { charts: true }, { PRISM_BLOOD_BIN: binary }),
+    ).toThrow(
+      /prism report failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism report --json/s,
     );
   });
 });

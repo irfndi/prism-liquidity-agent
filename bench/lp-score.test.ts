@@ -10,7 +10,6 @@ import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { buildReportLpScore, type LpScoreInput, type LpScorePosition } from "../engine/lp-score.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
-import { formatReportText } from "../cli/report.js";
 import { makePosition } from "./helpers.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -695,13 +694,10 @@ describe("prism report LP score diagnostic integration", () => {
     // SAFETY: report is plain JSON serializable data; validate the frozen contract.
     const json = JSON.parse(JSON.stringify(report)) as JsonValue;
     expect(validateCliEnvelope("report", json)).toEqual({ ok: true, issues: [] });
-    const text = formatReportText(report);
-    expect(text).toContain("LP score diagnostic");
-    expect(text).toContain("not an official Fabriq score");
-    expect(text).toContain("SOL:");
-    expect(text).toContain("USD:");
-    expect(text).toContain("SOL (7d):");
-    expect(text).toContain("SOL (30d):");
+    expect(report.lpScore.sol.status).not.toBe("insufficient_data");
+    expect(report.lpScore.usd.coverage.scored).toBe(1);
+    expect(report.lpScore.sol.coverage.excludedRentUnaccounted).toBe(0);
+    expect(report.performance.quarantinedTrades).toBe(0);
   });
 
   it("excludes rent-unaccounted legacy closes and unknown deposits from report analytics", async () => {
@@ -791,9 +787,10 @@ describe("prism report LP score diagnostic integration", () => {
     // SAFETY: JSON.parse output is plain JSON data; the envelope validator checks its shape.
     const json = JSON.parse(JSON.stringify(report)) as JsonValue;
     expect(validateCliEnvelope("report", json)).toEqual({ ok: true, issues: [] });
-    const text = formatReportText(report);
-    expect(text).toContain("provisional");
-    expect(text).toContain("1 rent-unaccounted");
+    expect(report.lpScore.sol.status).toBe("provisional");
+    expect(report.lpScore.usd.coverage.scored).toBe(2);
+    expect(report.lpScore.usd.coverage.excludedRentUnaccounted).toBe(1);
+    expect(report.performance.quarantinedTrades).toBe(0);
   });
 
   it("builds the same month-to-date block directly from positions", () => {

@@ -20,11 +20,7 @@ import { Effect } from "effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { buildReportLpScore, type LpScoreInput, type LpScorePosition } from "../engine/lp-score.js";
-import {
-  attachLpScoreSnapshots,
-  formatLpScoreSnapshotComparisons,
-  parseFabriqSnapshots,
-} from "../engine/lp-score-calibration.js";
+import { attachLpScoreSnapshots, parseFabriqSnapshots } from "../engine/lp-score-calibration.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
 import { asOwner, makePosition } from "./helpers.js";
@@ -735,14 +731,11 @@ describe("Fabriq snapshot fixture import and comparison", () => {
     expect(comparison?.notes.join(" ")).toContain('status is "provisional"');
     expect(comparison?.notes.join(" ")).toContain("no coverage counters");
 
-    const lines = formatLpScoreSnapshotComparisons(attached.snapshotComparisons ?? []);
-    const text = lines.join("\n");
-    expect(lines[0]).toBe("  External Fabriq snapshot comparison (manual fixture; no network)");
-    expect(text).toContain("SOL manual-sol captured 2026-12-21");
-    expect(text).toContain("score Fabriq 25.5 vs Prism");
-    expect(text).toContain("dimensions (Fabriq/Prism/Δ)");
-    expect(text).toContain("policy-excluded n/a/n/a");
-    expect(text).toContain("Fabriq n/a");
+    expect(attached.snapshotComparisons).toHaveLength(1);
+    expect(comparison?.snapshot.source).toBe("manual-sol");
+    expect(comparison?.snapshot.officialScore).toBe(25.5);
+    expect(comparison?.activeScopeComparison.snapshot).toBeNull();
+    expect(comparison?.coverageComparison.local.scored).toBe(block.sol.coverage.scored);
   });
 });
 
@@ -815,6 +808,8 @@ function cliEnv(home: string, dbPath: string) {
     PRISM_CONFIG_DIR: path.join(home, ".config", "prism"),
     PRISM_DATA_DIR: path.join(home, ".local", "share", "prism"),
     SQLITE_DB_PATH: dbPath,
+    // No Blood binary in CI: JSON mode needs none, text mode fails honestly.
+    PRISM_BLOOD_BIN: path.join(home, "missing-prism-blood-kernels"),
     // CI exports WALLET_PRIVATE_KEY=test-private-key; clear it so the report
     // CLI never tries to load a placeholder wallet and log a base58 error.
     WALLET_PRIVATE_KEY: "",
@@ -1008,16 +1003,13 @@ describe("prism report LP score calibration CLI integration", () => {
         "--fabriq-snapshot",
         snapshotPath,
       ]);
-      expect(humanResult.exitCode).toBe(0);
-      expect(humanResult.stdout).toContain("LP score diagnostic (");
-      expect(humanResult.stdout).toContain("not an official Fabriq score");
-      expect(humanResult.stdout).toContain("active scope: 1 position / 1 pool");
-      expect(humanResult.stdout).toContain("included in open-inclusive diagnostic");
-      expect(humanResult.stdout).toContain("Fabriq policy coverage — unavailable locally");
-      expect(humanResult.stdout).toContain("one token Jupiter-verified");
-      expect(humanResult.stdout).toContain("External Fabriq snapshot comparison");
-      expect(humanResult.stdout).toContain("dimensions (Fabriq/Prism/Δ)");
-      expect(humanResult.stdout).toContain("Fabriq 44.0 vs Prism");
+      expect(humanResult.exitCode).toBe(1);
+      expect(humanResult.stderr).toContain("prism report requires the Blood renderer binary");
+      expect(humanResult.stderr).toContain("reinstall Prism");
+      expect(humanResult.stderr).toContain("lib/prism-blood-kernels");
+      expect(humanResult.stderr).toContain("PRISM_BLOOD_BIN");
+      expect(humanResult.stderr).toContain("bun run scripts/blood/parity.ts --build");
+      expect(humanResult.stderr).toContain("prism report --json");
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

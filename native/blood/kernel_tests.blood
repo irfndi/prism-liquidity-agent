@@ -972,6 +972,503 @@ test "a malformed venue paper payload renders nothing" {
     }
 }
 
+// Report frame laws: `report.render` over the `{ report, charts }` document
+// (`native/blood/golden/report/frame-*.txt`, docs/blood-migration.md).
+
+fn report_quarantine() -> report.QuarantineCounts {
+    report.QuarantineCounts {
+        tx_history_backfill: 0.0, empty_reap: 0.0,
+        zero_fill_unverified: 0.0, zero_deposit: 0.0,
+    }
+}
+
+fn report_coverage() -> report.Coverage {
+    report.Coverage {
+        indexedPools: 0.0, omittedPools: 0.0, omittedClosedPositions: 0.0,
+        omittedOpenPositions: 0.0, rangeCapOmittedOpenPositions: 0.0,
+        maxPools: 40.0, maxOpenPositions: 100.0, complete: true,
+    }
+}
+
+fn report_lp_coverage() -> report.LpCoverage {
+    report.LpCoverage {
+        closedInPeriod: 0.0, scored: 0.0, excludedDust: 0.0, excludedIncomplete: 0.0,
+        excludedOpen: 0.0, includedOpen: 0.0, excludedRentUnaccounted: 0.0,
+        excludedQuarantined: 0.0,
+    }
+}
+
+fn report_lp_dimensions() -> report.LpDimensions {
+    report.LpDimensions {
+        profitEarned: .None, capitalEfficiency: .None, feeEfficiency: .None,
+        consistency: .None, lossControl: .None,
+    }
+}
+
+fn report_lp_result() -> report.LpResult {
+    report.LpResult {
+        status: "insufficient_data",
+        score: .None,
+        dimensions: report_lp_dimensions(),
+        metrics: report.LpMetrics { netPnl: .None },
+        coverage: report_lp_coverage(),
+    }
+}
+
+fn report_active_scope() -> report.ActiveScope {
+    report.ActiveScope {
+        includedInScore: false, positions: 0.0, pools: 0.0,
+        depositedUsd: .None, currentValueUsd: .None,
+        unrealizedPnlUsd: .None, unrealizedPnlSol: .None,
+    }
+}
+
+fn report_window() -> report.WindowBlock {
+    report.WindowBlock { sol: report_lp_result(), usd: report_lp_result() }
+}
+
+fn report_lever_report() -> report.LeverReport {
+    report.LeverReport {
+        externalSnapshot: report.ExternalSnapshot { source: "external-basis" },
+        dimensions: Vec.new<report.DimensionLever>(),
+        backlog: Vec.new<report.BacklogItem>(),
+    }
+}
+
+fn report_lp_score() -> report.LpScore {
+    report.LpScore {
+        period: report.Period { label: "month-to-date-utc" },
+        sol: report_lp_result(),
+        usd: report_lp_result(),
+        activeScope: report_active_scope(),
+        policyCoverage: report.PolicyCoverage { rule: "one token verified" },
+        windows: report.Windows { trailing7d: report_window(), trailing30d: report_window() },
+        calibration: report.Calibration { profile: "profile-x" },
+        levers: report.Levers { usd: report_lever_report() },
+        snapshotComparisons: .None,
+    }
+}
+
+fn report_cohort_bucket() -> report.CohortBucket {
+    report.CohortBucket {
+        label: "<5%",
+        closedTrades: 0.0, pricedTrades: 0.0,
+        winRatePct: .None, profitFactor: .None, netRealizedPnlUsd: .None,
+        claimedFeesUsd: 0.0, netIlAdjustedPnlUsd: .None,
+        medianHoldMinutes: .None, avgEntryOverheadUsd: .None,
+    }
+}
+
+fn report_doc() -> report.Output {
+    report.Output {
+        charts: false,
+        report: report.Report {
+            generatedAtMs: 0.0,
+            markouts: report.Markouts {
+                entryRows: 0.0, exitRows: 0.0, coverage: report_coverage(),
+                entryCohorts: Vec.new<report.CohortMarkout>(),
+                exitCohorts: Vec.new<report.CohortMarkout>(),
+            },
+            capitalTime: report.CapitalTime {
+                windowDays: 0.0, averageDeployedUsd: .None, capitalDays: .None,
+                returnOnCapitalDaysPct: .None, timeInMarketPct: .None,
+                totalPnlUsd: .None, totalPnlSol: .None,
+            },
+            charts: report.Charts {
+                pnlSparkline: "", dailyHeatmap: "",
+                positionRangeBars: Vec.new<report.RangeBar>(),
+            },
+            meteoraHistory: report.MeteoraHistory {
+                available: false, provenance: "meteora-datapi-gross",
+                portfolioTotal: .None, note: "not requested",
+            },
+            performance: report.Performance {
+                quarantinedTrades: 0.0, quarantinedByReason: report_quarantine(),
+            },
+            rangeCohorts: report.RangeCohortsBlock {
+                buckets: Vec.new<report.CohortBucket>(),
+                closedTrades: 0.0, coveredTrades: 0.0, unknownRangeTrades: 0.0,
+                note: "range-note",
+            },
+            ticketSizeCohorts: report.TicketSizeCohortsBlock {
+                buckets: Vec.new<report.CohortBucket>(),
+                closedTrades: 0.0, coveredTrades: 0.0, unknownDepositTrades: 0.0,
+                note: "ticket-note",
+            },
+            lpScore: report_lp_score(),
+            strategyTimeline: report.StrategyTimeline {
+                events: Vec.new<report.TimelineEvent>(),
+                epochs: Vec.new<report.StrategyEpoch>(),
+            },
+            deployEpochs: report.DeployEpochs {
+                epochs: Vec.new<report.ReportDeployEpoch>(),
+                thresholds: report.DeployThresholds {
+                    minPricedTrades: 5.0, winRateDropPp: 10.0,
+                    pnlDropRelative: 0.5, pnlDropMinUsd: 5.0,
+                },
+                note: "no-deploy-note",
+            },
+            economicAccounting: report.EconomicAccounting {
+                closedTradeNetRealizedUsd: .None,
+                unbookedSyntheticSettlementSpreadUsd: 0.0,
+                economicNetIncludingSettlementSpreadUsd: .None,
+                syntheticSettlements: report.SyntheticSettlements {
+                    totalJobs: 0.0, confirmedJobs: 0.0, recoveredProceedsUsd: 0.0,
+                },
+                note: "",
+            },
+        },
+    }
+}
+
+fn report_snapshot_comparison() -> report.SnapshotComparison {
+    report.SnapshotComparison {
+        capturedAt: .None,
+        currency: "sol",
+        snapshot: report.FabriqSnapshot {
+            source: "manual-sol",
+            officialScore: .None,
+            dimensions: report.FabriqDimensions {
+                profitEarned: .None, capitalEfficiency: .None, feeEfficiency: .None,
+                consistency: .None, lossControl: .None,
+            },
+            coverage: .None,
+            activeSummary: .None,
+        },
+        prism: report.PrismComparison {
+            score: .None,
+            dimensions: report_lp_dimensions(),
+        },
+        scoreDelta: .None,
+        dimensionDeltas: report_lp_dimensions(),
+        coverageComparison: report.CoverageComparison {
+            local: report_lp_coverage(),
+            snapshot: .None,
+        },
+        activeScopeComparison: report.ActiveScopeComparison {
+            local: report_active_scope(),
+            snapshot: .None,
+        },
+    }
+}
+
+test "an empty report prints the unknown title, empty sections and n-a fields" {
+    let doc = report_doc()
+    doc.report.generatedAtMs = 9000000000000000.0
+    let text = report.render(doc)
+    assert has_text(text, "Profitability report — unknown")
+    assert has_text(text, "Markouts (priced rows: entry 0, exit 0)")
+    assert has_text(text, "  no entry cohorts with stored snapshot observations")
+    assert has_text(text, "Capital-time (window 0.0d): avg deployed n/a · capital-days n/a · return/capital-day n/a · time-in-market n/a")
+    assert has_text(text, "  SOL: n/a (scored 0/0 closed)")
+    assert has_text(text, "  active scope: 0 positions / 0 pools — deposited n/a, value now n/a, unrealized n/a (n/a); excluded from closed-only score")
+    assert has_text(text, "  range-note")
+    assert has_text(text, "  ticket-note")
+    assert has_text(text, "  unbooked synthetic settlement spread: $0.00 (0/0 confirmed rollback/orphan jobs; recovered proceeds $0.00)")
+    assert has_text(text, "Deploy epochs (performance by release; closed trades attributed to the epoch they CLOSED in)")
+    assert has_text(text, "  no-deploy-note")
+    assert has_text(text, "  no config changes recorded yet — history starts on first engine boot / config change")
+    assert has_text(text, "Meteora history: not requested Provenance: meteora-datapi-gross.")
+    assert !has_text(text, "Quarantined non-economic closes")
+    assert !has_text(text, "PnL sparkline")
+}
+
+test "report renders charts only when the charts flag is set" {
+    let doc = report_doc()
+    doc.report.charts.pnlSparkline = "sparkline"
+    doc.report.charts.dailyHeatmap = "2026-12-14  +4.20\n2026-12-15  -1.10"
+    let bars = Vec.new<report.RangeBar>()
+    bars.push(report.RangeBar { poolName: "SOL/MEME", bar: "[E--C]" })
+    doc.report.charts.positionRangeBars = bars
+    doc.charts = false
+    let plain = report.render(doc)
+    assert !has_text(plain, "PnL sparkline")
+    assert !has_text(plain, "Daily heatmap")
+    doc.charts = true
+    let charts = report.render(doc)
+    assert has_text(charts, "  PnL sparkline: sparkline")
+    assert has_text(charts, "  Daily heatmap:\n    2026-12-14  +4.20\n    2026-12-15  -1.10")
+    assert has_text(charts, "  Position range bars (E=entry, C=current):\n    SOL/MEME [E--C]")
+}
+
+test "report formats every section and fixes the quarantine reason key order" {
+    let doc = report_doc()
+    doc.report.generatedAtMs = 1798286400000.0
+    doc.report.markouts.entryRows = 12.0
+    doc.report.markouts.exitRows = 9.0
+    doc.report.markouts.coverage.omittedPools = 5.0
+    doc.report.markouts.coverage.omittedClosedPositions = 7.0
+    doc.report.markouts.coverage.indexedPools = 40.0
+    doc.report.markouts.coverage.complete = false
+    let horizons = Vec.new<report.Horizon>()
+    horizons.push(report.Horizon {
+        key: "15m",
+        stats: report.MarkoutStats {
+            count: 5.0, meanPct: .Some(1.34),
+            standardErrorPct: .Some(0.41), winRatePct: .Some(60.0),
+        },
+    })
+    horizons.push(report.Horizon {
+        key: "4h",
+        stats: report.MarkoutStats {
+            count: 0.0, meanPct: .None, standardErrorPct: .None, winRatePct: .None,
+        },
+    })
+    let cohorts = Vec.new<report.CohortMarkout>()
+    cohorts.push(report.CohortMarkout { cohort: "normal", horizons: horizons })
+    doc.report.markouts.entryCohorts = cohorts
+
+    doc.report.capitalTime.windowDays = 30.0
+    doc.report.capitalTime.averageDeployedUsd = .Some(1234.5)
+    doc.report.capitalTime.capitalDays = .Some(123.45)
+    doc.report.capitalTime.returnOnCapitalDaysPct = .Some(0.07)
+    doc.report.capitalTime.timeInMarketPct = .Some(62.3)
+    doc.report.capitalTime.totalPnlUsd = .Some(12.34)
+    doc.report.capitalTime.totalPnlSol = .Some(0.085)
+
+    let sol_result = report.LpResult {
+        status: "provisional",
+        score: .Some(58.4),
+        dimensions: report.LpDimensions {
+            profitEarned: .Some(22.3), capitalEfficiency: .Some(41.7),
+            feeEfficiency: .Some(33.2), consistency: .Some(78.9),
+            lossControl: .Some(66.6),
+        },
+        metrics: report.LpMetrics { netPnl: .Some(0.084) },
+        coverage: report.LpCoverage {
+            closedInPeriod: 8.0, scored: 5.0, excludedDust: 1.0,
+            excludedIncomplete: 1.0, excludedOpen: 2.0, includedOpen: 0.0,
+            excludedRentUnaccounted: 1.0, excludedQuarantined: 2.0,
+        },
+    }
+    doc.report.lpScore.sol = sol_result
+    doc.report.lpScore.activeScope.includedInScore = true
+    doc.report.lpScore.activeScope.positions = 1.0
+    doc.report.lpScore.activeScope.pools = 1.0
+    doc.report.lpScore.activeScope.depositedUsd = .Some(250.5)
+    doc.report.lpScore.activeScope.currentValueUsd = .Some(260.25)
+    doc.report.lpScore.activeScope.unrealizedPnlUsd = .Some(9.75)
+    doc.report.lpScore.activeScope.unrealizedPnlSol = .Some(0.065)
+
+    let dimensions = Vec.new<report.DimensionLever>()
+    dimensions.push(report.DimensionLever {
+        label: "profit earned",
+        weight: 0.3,
+        curve: "saturating",
+        prismScore: .Some(22.3),
+        externalScore: .Some(0.01),
+        benchmarkScore: .Some(100.0),
+        weightedGapPoints: .Some(30.0),
+        driver: report.Driver {
+            key: "grossProfit", unit: "usd", requiredForBenchmark: .None,
+        },
+        pointsPerDriverUnit: .Some(4.25),
+    })
+    dimensions.push(report.DimensionLever {
+        label: "fee efficiency",
+        weight: 0.2,
+        curve: "linear",
+        prismScore: .Some(33.2),
+        externalScore: .None,
+        benchmarkScore: .None,
+        weightedGapPoints: .None,
+        driver: report.Driver {
+            key: "retainedFeePct", unit: "fraction", requiredForBenchmark: .None,
+        },
+        pointsPerDriverUnit: .None,
+    })
+    let backlog = Vec.new<report.BacklogItem>()
+    backlog.push(report.BacklogItem {
+        rank: 1.0,
+        dimension: "profitEarned",
+        action: "Exit positions",
+        engineKnob: "FEE_DECAY_EXIT_ENABLED",
+        expectedPoints: .Some(12.5),
+        confidence: "heuristic",
+        speculative: false,
+    })
+    backlog.push(report.BacklogItem {
+        rank: 2.0,
+        dimension: "capitalEfficiency",
+        action: "Keep slippage",
+        engineKnob: "SETTLEMENT_MAX_IMPACT_PCT",
+        expectedPoints: .None,
+        confidence: "speculative",
+        speculative: true,
+    })
+    doc.report.lpScore.levers.usd.dimensions = dimensions
+    doc.report.lpScore.levers.usd.backlog = backlog
+
+    let range_buckets = Vec.new<report.CohortBucket>()
+    range_buckets.push(report_cohort_bucket())
+    let range_bucket = report_cohort_bucket()
+    range_bucket.closedTrades = 2.0
+    range_bucket.pricedTrades = 0.0
+    range_buckets.push(range_bucket)
+    doc.report.rangeCohorts.buckets = range_buckets
+    doc.report.rangeCohorts.closedTrades = 2.0
+    doc.report.rangeCohorts.coveredTrades = 2.0
+
+    let events = Vec.new<report.TimelineEvent>()
+    let changes = Vec.new<report.ConfigChange>()
+    changes.push(report.ConfigChange { key: "MIN_ENTRY_SIZE_USD", from: .None, to: .Some("25") })
+    changes.push(report.ConfigChange { key: "MAX_OPEN_POSITIONS", from: .Some("3"), to: .Some("5") })
+    changes.push(report.ConfigChange { key: "OLD_FLAG", from: .Some("true"), to: .None })
+    events.push(report.TimelineEvent {
+        atMs: 1767225600000.0,
+        appliedAtMs: .None,
+        pending: false,
+        prismVersion: "0.9.0",
+        configVersion: 12.0,
+        source: "manual-edit",
+        label: .Some("balanced.toml"),
+        changes: changes,
+    })
+    doc.report.strategyTimeline.events = events
+
+    let epochs = Vec.new<report.ReportDeployEpoch>()
+    let reasons = Vec.new<str>()
+    reasons.push("winrate-drop")
+    reasons.push("net-pnl-drop")
+    epochs.push(report.ReportDeployEpoch {
+        epochIndex: 2.0,
+        prismVersion: .Some("0.9.0"),
+        gitSha: .Some("bbbb2222333344555566667777888899990000aaaa"),
+        bundleSha: .Some("deadbeefcafebabe"),
+        startedAtMs: 1769904000000.0,
+        endedAtMs: .None,
+        closedTrades: 9.0,
+        pricedTrades: 7.0,
+        unpricedTrades: 2.0,
+        wins: 3.0,
+        losses: 4.0,
+        neutrals: 0.0,
+        netRealizedPnlUsd: .Some(0.0 - 6.3),
+        winRatePct: .Some(42.9),
+        claimedFeesUsd: 1.1,
+        capitalDays: 4.25,
+        returnPerCapitalDayUsd: .Some(0.0 - 1.48),
+        delta: .Some(report.DeployDelta {
+            netRealizedPnlUsd: .Some(0.0 - 11.7),
+            winRatePp: .Some(12.3),
+            returnPerCapitalDayUsd: .Some(0.0 - 2.2),
+        }),
+        regression: report.DeployRegression { flagged: true, reasons: reasons },
+    })
+    doc.report.deployEpochs.epochs = epochs
+
+    doc.report.economicAccounting.closedTradeNetRealizedUsd = .Some(10.0)
+    doc.report.economicAccounting.unbookedSyntheticSettlementSpreadUsd = 0.4
+    doc.report.economicAccounting.economicNetIncludingSettlementSpreadUsd = .Some(9.6)
+    doc.report.economicAccounting.syntheticSettlements.totalJobs = 4.0
+    doc.report.economicAccounting.syntheticSettlements.confirmedJobs = 3.0
+    doc.report.economicAccounting.syntheticSettlements.recoveredProceedsUsd = 25.5
+    doc.report.economicAccounting.note = "additive"
+
+    doc.report.performance.quarantinedTrades = 6.0
+    doc.report.performance.quarantinedByReason.tx_history_backfill = 2.0
+    doc.report.performance.quarantinedByReason.empty_reap = 1.0
+    doc.report.performance.quarantinedByReason.zero_fill_unverified = 0.0
+    doc.report.performance.quarantinedByReason.zero_deposit = 3.0
+
+    doc.report.meteoraHistory.available = true
+    doc.report.meteoraHistory.portfolioTotal = .Some(report.MeteoraPortfolioTotal {
+        grossLpPnlUsd: .Some(12.34),
+        grossLpPnlSol: .Some(0.085),
+    })
+
+    let text = report.render(doc)
+    assert has_text(text, "Profitability report — 2026-12-26T12:00:00.000Z")
+    assert has_text(text, "  coverage: 40/45 eligible pools indexed — 5 omitted by the 40-pool cap (7 closed positions); cohort summaries understate those trades")
+    assert has_text(text, "  entry normal: 15m n=5 mean +1.34% ±0.41 win 60% · 4h n=0")
+    assert has_text(text, "Capital-time (window 30.0d): avg deployed +$1234.50 · capital-days 123.45 · return/capital-day +0.07% · time-in-market 62%")
+    assert has_text(text, "  realized PnL in window +$12.34 (+0.0850 SOL)")
+    assert has_text(text, "  SOL: 58.4/100 — profit 22.3 · capital 41.7 · fee 33.2 · consistency 78.9 · loss control 66.6 (net +0.0840 SOL, scored 5/8 closed, 1 dust, 1 incomplete, 1 rent-unaccounted, 2 quarantined, 2 open excluded, provisional)")
+    assert has_text(text, "  active scope: 1 position / 1 pool — deposited $250.50, value now $260.25, unrealized +$9.75 (+0.0650 SOL); included in open-inclusive diagnostic")
+    assert has_text(text, "  profit earned      fabriq   0.0 · prism  22.3 · target 100.0 (w 0.30, gap 30.0 weighted pts) · saturating · +4.25 pts/usd of grossProfit")
+    assert has_text(text, "  fee efficiency     fabriq   n/a · prism  33.2 · target   n/a (w 0.20, gap n/a) · linear · n/a of retainedFeePct")
+    assert has_text(text, "    #1 profitEarned · +12.5 pts [heuristic] — Exit positions (FEE_DECAY_EXIT_ENABLED)")
+    assert has_text(text, "    #2 capitalEfficiency · n/a pts [SPECULATIVE] — Keep slippage (SETTLEMENT_MAX_IMPACT_PCT)")
+    assert has_text(text, "  <5%: n=0")
+    assert has_text(text, "  <5%: n=2 priced=0 net n/a fees $0.00 IL-adj n/a entry overhead n/a win n/a PF n/a median hold n/a")
+    assert has_text(text, "  unbooked synthetic settlement spread: -$0.40 (3/4 confirmed rollback/orphan jobs; recovered proceeds +$25.50)")
+    assert has_text(text, "  economic net incl. settlement spread: +$9.60")
+    assert has_text(text, "Quarantined non-economic closes excluded from performance/LP cohorts: 6 (by reason {\"tx_history_backfill\":2,\"empty_reap\":1,\"zero_fill_unverified\":0,\"zero_deposit\":3}; ledger history kept, repair with prism ledger-repair).")
+    assert has_text(text, "    #2 2026-02-01T00:00:00.000Z -> now · prism 0.9.0 @bbbb2222 bundle deadbeef: closes 9 (2 unpriced, priced 7; 3W/4L/0N) · PnL -$6.30 · win +42.90% · fees +$1.10 · 4.25 cap-days · -$1.48/cap-day · ΔPnL -$11.70 · Δwin +12.3pp · Δ$ -$2.20/cap-day  ⚠ REGRESSION vs previous epoch (winrate-drop + net-pnl-drop)")
+    assert has_text(text, "  2026-01-01T00:00:00.000Z [manual-edit] prism 0.9.0 · config v12 · applied ? · balanced.toml")
+    assert has_text(text, "    + MIN_ENTRY_SIZE_USD = 25")
+    assert has_text(text, "    ~ MAX_OPEN_POSITIONS: 3 -> 5")
+    assert has_text(text, "    - OLD_FLAG (was true)")
+    assert has_text(text, "Meteora history (meteora-datapi-gross — gross LP PnL, NOT net realized):\n  portfolio total: gross USD +$12.34 · gross SOL 0.085")
+}
+
+test "report formats snapshot comparison lines" {
+    let doc = report_doc()
+    let comparisons = Vec.new<report.SnapshotComparison>()
+    let usd = report_snapshot_comparison()
+    usd.capturedAt = .Some("2026-12-21")
+    usd.currency = "usd"
+    usd.snapshot.source = "fabriq"
+    usd.snapshot.officialScore = .Some(44.0)
+    usd.snapshot.dimensions = report.FabriqDimensions {
+        profitEarned: .Some(1.0), capitalEfficiency: .Some(48.0),
+        feeEfficiency: .Some(49.0), consistency: .Some(83.0),
+        lossControl: .Some(78.0),
+    }
+    usd.prism.score = .Some(50.2)
+    usd.prism.dimensions = report.LpDimensions {
+        profitEarned: .Some(18.6), capitalEfficiency: .Some(42.4),
+        feeEfficiency: .Some(39.8), consistency: .Some(76.1),
+        lossControl: .Some(72.3),
+    }
+    usd.scoreDelta = .Some(6.2)
+    usd.dimensionDeltas = report.LpDimensions {
+        profitEarned: .Some(17.6), capitalEfficiency: .Some(0.0 - 5.6),
+        feeEfficiency: .Some(0.0 - 9.2), consistency: .Some(0.0 - 6.9),
+        lossControl: .Some(0.0 - 5.7),
+    }
+    usd.coverageComparison.snapshot = .Some(report.FabriqSnapshotCoverage {
+        positionsScored: .Some(24.0),
+        excludedIneligible: .Some(3.0),
+        excludedUnverifiableQuality: .Some(0.0),
+    })
+    usd.activeScopeComparison.local.positions = 1.0
+    usd.activeScopeComparison.local.depositedUsd = .Some(250.5)
+    usd.activeScopeComparison.local.currentValueUsd = .Some(260.25)
+    usd.activeScopeComparison.snapshot = .Some(report.FabriqActiveSummary {
+        positions: .Some(1.0), depositedUsd: .Some(50.04), currentValueUsd: .Some(50.32),
+    })
+    comparisons.push(usd)
+    comparisons.push(report_snapshot_comparison())
+    doc.report.lpScore.snapshotComparisons = .Some(comparisons)
+    let text = report.render(doc)
+    assert has_text(text, "  External Fabriq snapshot comparison (manual fixture; no network)")
+    assert has_text(text, "    USD fabriq captured 2026-12-21 — score Fabriq 44.0 vs Prism 50.2 (Δ +6.2)")
+    assert has_text(text, "      dimensions (Fabriq/Prism/Δ): profit 1.0/18.6/+17.6 · capital 48.0/42.4/-5.6 · fee 49.0/39.8/-9.2 · consistency 83.0/76.1/-6.9 · loss 78.0/72.3/-5.7")
+    assert has_text(text, "      coverage: Prism scored 0/0 closed; Fabriq scored 24, policy-excluded 3/0")
+    assert has_text(text, "      active positions: Prism 1 (deposited 250.5, now 260.25); Fabriq 1 (deposited 50.04, now 50.32)")
+    assert has_text(text, "    SOL manual-sol — score Fabriq n/a vs Prism n/a (Δ n/a)")
+    assert has_text(text, "      dimensions (Fabriq/Prism/Δ): profit n/a/n/a/n/a · capital n/a/n/a/n/a · fee n/a/n/a/n/a · consistency n/a/n/a/n/a · loss n/a/n/a/n/a")
+    assert has_text(text, "      coverage: Prism scored 0/0 closed; Fabriq scored n/a, policy-excluded n/a/n/a")
+    assert has_text(text, "      active positions: Prism 0 (deposited n/a, now n/a); Fabriq n/a (deposited n/a, now n/a)")
+}
+
+test "report ISO timestamps cover zero, negative and pre-1970 epochs" {
+    assert report.iso_time(.None) == "?"
+    assert report.iso_time(.Some(0.0)) == "1970-01-01T00:00:00.000Z"
+    assert report.iso_time(.Some(0.0 - 1.0)) == "1969-12-31T23:59:59.999Z"
+    assert report.iso_time(.Some(0.0 - 86400000.0)) == "1969-12-31T00:00:00.000Z"
+    assert report.iso_time(.Some(1798286400000.0)) == "2026-12-26T12:00:00.000Z"
+    assert report.iso_time(.Some(0.0 - 2208988800000.0)) == "1900-01-01T00:00:00.000Z"
+}
+
+test "a malformed report payload renders nothing" {
+    match report.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
 // Settlement sale-impact guard laws (`settlement_shortfall_blocks` in Laws.lean),
 // replayed in the integer USD domain (1e-12 USD units).
 test "settlement shortfall: zero spot never blocks" {

@@ -481,6 +481,43 @@ rows); the three formatters were ported to one Blood frame and deleted:
   render, the text mode exits 1 with an actionable message pointing at `--json` (which needs
   no binary).
 
+### Stage 4e — the report renderer (W7)
+
+`prism report` was the last whole profitability report formatted in TypeScript (the text
+helpers in `cli/report.ts` plus `formatLpScoreSnapshotComparisons` in
+`engine/lp-score-calibration.ts`); the formatter stack was ported to one Blood frame and
+deleted:
+
+- `cli/report.ts` keeps `loadReport`, the JSON envelope validation, `--card`/`--fabriq-snapshot`
+  and the `--charts` tip, and exports `renderReportText(report, options, env)` which sends the
+  wrapper document `{ report, charts }` through the shared Blood binary resolver. The ~500
+  lines of `formatUsd`/`formatSol`/`formatPct`/markout/capital/LP/lever/snapshot-comparison/
+  cohort/chart/timeline/deploy-epoch/economic/Meteora formatters were deleted; `--json`,
+  `--card -` and a missing snapshot fixture still need no binary.
+- `native/blood/report_frame.blood` renders the wrapper document: title with UTC ISO-8601
+  `generatedAtMs` (or `unknown` outside `±8.64e15`), markouts + omitted-pool coverage,
+  capital-time, the LP score diagnostic + trailing 7d/30d windows + active scope + Fabriq
+  policy note, lever sensitivity + ranked backlog (6-item slice), external snapshot
+  comparisons, range-width and ticket-size cohorts, economic accounting, the fixed-key-order
+  quarantine counts (`tx_history_backfill`, `empty_reap`, `zero_fill_unverified`,
+  `zero_deposit`), deploy epochs (release label, delta, regression warning), the strategy
+  timeline (change events, 10-change slice, config epochs), the optional `--charts` block
+  (sparkline, heatmap, position range bars) and Meteora gross history. Integer civil-date
+  arithmetic formats signed epoch milliseconds (`?` for null/non-finite) including
+  zero/pre-1970 instants.
+- Goldens: `native/blood/golden/report/frame-<fixture>.txt` (fixtures `full` with
+  `charts:true` covering every section and `minimal` with `charts:false`, null/missing fields
+  and pre-1970 ISO output), gated by the `report` family in `scripts/blood/parity.ts`. They
+  were captured from the TypeScript formatter before it was deleted; the goldens are now the
+  contract.
+- `native/blood/prism_kernels.blood` gained the `report` subcommand; six new Blood tests
+  cover the empty/unknown report, the charts toggle, full section formatting and fixed
+  quarantine key order, snapshot-comparison lines, ISO timestamps (zero/negative/pre-1970)
+  and a malformed payload.
+- `renderReportText` renders through the shared resolver; with no binary or a binary that
+  cannot render, the text mode exits 1 with an actionable message pointing at
+  `prism report --json` (which needs no binary).
+
 ### Kernel lane widening — integer-exact families
 
 The next slice of the kernel lane ports only kernels whose TypeScript production path is
@@ -742,14 +779,25 @@ the goldens are `native/blood/golden/venue-paper/frame-<fixture>.txt` (fixtures 
 `empty`, `dlmm-pro-list`, `dlmm-pro-history`, `orca-summary`, `raydium-summary`) and `--json`
 is unchanged and needs no binary.
 
+After the report frame addition (W7): **7,530 fixture rows across seventeen kernel
+families** plus the seven frame families; `blood test` 146 tests pass, `blood lint` 0
+findings. The `report` frame ports the `prism report` human text report
+(`native/blood/report_frame.blood`) from the `{ report, charts }` wrapper document, covering
+markouts, capital-time, LP score + levers + snapshot comparisons, range/ticket cohorts,
+economic accounting, fixed-order quarantine counts, deploy epochs, strategy timeline,
+optional charts and Meteora history; the goldens are
+`native/blood/golden/report/frame-<fixture>.txt` (fixtures `full` and `minimal`) and
+`--json` is unchanged and needs no binary.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
   `epoch`, `exit-impact`, `fee-il`, `entry-band`, `tui`, `scan-diag`, `backtest-summary`,
-  `forensics`, `audit-replay`, `venue-paper`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 140 named tests: the Lean laws for every ported kernel
+  `forensics`, `audit-replay`, `venue-paper`, `report`), each a pure `str -> str` transform over
+  its fixture.
+- `native/blood/kernel_tests.blood` — 146 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,

@@ -20,7 +20,6 @@ import {
   summarizeTicketSizeCohorts,
   type ClosedTradeCohortInput,
 } from "../engine/report-range-cohorts.js";
-import { formatReportText } from "../cli/report.js";
 import { makeBinArray, makePosition } from "./helpers.js";
 import type { PoolSnapshot } from "../engine/types.js";
 
@@ -296,9 +295,7 @@ describe("report rangeCohorts wiring", () => {
     const whale = report.ticketSizeCohorts.buckets.find((bucket) => bucket.key === "whale");
     expect(whale?.closedTrades).toBeGreaterThanOrEqual(1);
     expect(whale?.avgEntryOverheadUsd).toBeCloseTo(1.25, 6);
-    const text = formatReportText(report);
-    expect(text).toContain("entry overhead +$1.25");
-    expect(text).toContain("Range-width cohorts");
-    expect(text).toContain("Ticket-size cohorts");
+    expect(report.rangeCohorts.buckets.length).toBeGreaterThanOrEqual(1);
+    expect(report.ticketSizeCohorts.buckets.length).toBeGreaterThanOrEqual(1);
   });
 });
