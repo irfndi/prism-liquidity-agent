@@ -273,6 +273,7 @@ describe("wire meter", () => {
     await settleWireMeterResponses();
     const snap = snapshotAndResetWireBytes();
     expect(snap.totals.count).toBe(3);
+    expect(snap.wireCredits).toBe(2);
     expect(snap.byKey["rpc.example.com|POST|rpc:getAccountInfo"]?.count).toBe(2);
     expect(snap.byKey["rpc.example.com|POST|rpc:getAccountInfo"]?.respBytes).toBe(
       encoder.encode(RPC_RESP).byteLength * 2,
@@ -986,6 +987,7 @@ function assertFiniteNonNegative(snap: WireBytesSnapshot): void {
       row.requestBodyBytes,
       row.wsSentBytes,
       row.wsReceivedBytes,
+      row.credits,
     ]),
     ...Object.values(snap.byRpcMethod).flatMap((row) => [
       row.calls,
@@ -993,7 +995,9 @@ function assertFiniteNonNegative(snap: WireBytesSnapshot): void {
       row.responseWireBytes,
       row.decodedResponseBytes,
       row.cacheHits,
+      row.credits,
     ]),
+    snap.wireCredits,
   ];
   for (const value of numbers) {
     expect(Number.isFinite(value)).toBe(true);

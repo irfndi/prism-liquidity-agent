@@ -136,10 +136,42 @@ leg) has no share to reserve. The share is read from the live per-endpoint
 budget state, so a hot-reloaded allowance applies without a restart; the
 observed value is `poolRemainingBudgetFraction` in `engine/rpc-endpoint-budget.ts`.
 
+## Observation-only credit weights (#609)
+
+A dispatch budget bounds HTTP requests, not what providers bill: standard
+Solana JSON-RPC calls cost 1 credit, `getProgramAccounts` costs 10 credits, and
+a JSON-RPC batch is one HTTP request that bills every logical item. To make
+weight spend visible without changing any pacing or shedding behavior, the wire
+meter (`engine/wire-meter.ts`) attaches a deterministic credit estimate to each
+logical RPC call from `engine/rpc-credit-weight.ts`:
+
+| RPC method | Estimated credits |
+| --- | --- |
+| Standard Solana JSON-RPC (`getAccountInfo`, `getMultipleAccounts`, `getSlot`, `getLatestBlockhash`, `getSignaturesForAddress`, `getTransaction`, `getTokenAccountsByOwner`, `sendTransaction`, `simulateTransaction`, …) | 1 per call |
+| `getProgramAccounts` | 10 per call |
+| `getProgramAccountsV2` | 1 per page (each JSON-RPC call is one page) |
+| Helius DAS (`getAsset`, `getAssetBatch`, `getAssetsByOwner`, `getAssetsByGroup`, `getAssetsByCreator`, `getAssetsByAuthority`, `searchAssets`, `getAssetProof`, `getAssetProofBatch`, `getTokenAccounts`) | 10 per call |
+| Unknown or custom methods | 1 (fallback) |
+
+- **Batches sum per logical item.** A batch of two `getAccountInfo` calls and
+  one `getProgramAccounts` call is one HTTP request but `1 + 1 + 10 = 12`
+  credits. Malformed methodless items count toward the batch length and bytes
+  but add 0 credits (no method bucket).
+- **What counts.** `WireMethodStats.credits` reports the estimate per host and
+  per `host|rpcMethod` row; `WireBytesSnapshot.wireCredits` is the external
+  window total. Loopback calls, cache hits and non-RPC HTTP requests add 0.
+- **Where it surfaces.** The `Scan cycle complete` log line carries
+  `wireCredits` beside `wireBytes` and `wireRequests`, and
+  `engine/cycle/cycle-rpc-telemetry.ts` logs it unchanged.
+- **Observation only.** Credits never gate, slow, or shed a request and do not
+  turn `RPC_REQUESTS_PER_DAY` into credit enforcement. The weights are a model
+  of published provider schedules, not a provider invoice.
+
 ## Honest limits
 
 - Only dispatch RATE is bounded, not provider weight: a batch of 100 accounts is
-  one request here and many elsewhere.
+  one request here and many elsewhere. `wireCredits` makes that weight visible
+  (see above), but nothing enforces or sheds on credits.
 - Fairness between arms is still the operator's: run each arm's
   `RPC_REQUESTS_PER_DAY` so the sum fits the shared per-IP quota.
 - The endpoints must publish their limits. Where they do not, an equal split of

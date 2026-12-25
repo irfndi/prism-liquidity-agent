@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { rpcCreditWeight } from "./rpc-credit-weight.js";
 
 /**
  * Wire-byte meter (BR0, upgraded in BR18): counts BOTH decoded and true
@@ -56,6 +57,13 @@ import { isIP } from "node:net";
  * - Per-host and per-RPC-method rollups expose `rpcMethod`, `host`, `calls`,
  *   `requestWireBytes`, `responseWireBytes`, `decodedResponseBytes`,
  *   `cacheHits` so each subsequent BR PR can read exact per-method savings.
+ * - Estimated provider credits (observation-only, #609): each logical RPC call
+ *   adds its deterministic weight from `engine/rpc-credit-weight.ts` to its
+ *   host/method rollup (`WireMethodStats.credits`); batch items are summed per
+ *   logical item, so one physical batch request bills every item's weight.
+ *   `WireBytesSnapshot.wireCredits` is the external-window total (loopback and
+ *   cache hits excluded; non-RPC HTTP and malformed methodless items add 0).
+ *   Weights never gate, slow, or shed a request.
  * - TLS/DNS/TCP handshake bytes are NOT counted (invisible to fetch);
  *   per-origin request counts are the handshake-exposure proxy.
  *
@@ -108,6 +116,8 @@ export type WireMethodStats = {
   readonly cacheHits: number;
   readonly wsSentBytes: number;
   readonly wsReceivedBytes: number;
+  /** Estimated provider credits for the logical RPC calls in this row (0 for non-RPC). */
+  readonly credits: number;
 };
 
 export type WireBytesSnapshot = {
@@ -119,6 +129,8 @@ export type WireBytesSnapshot = {
   readonly byHost: Readonly<Record<string, WireMethodStats>>;
   /** Per-RPC-method breakdown keyed `host|rpcMethod` (external only). */
   readonly byRpcMethod: Readonly<Record<string, WireMethodStats>>;
+  /** Estimated provider credits for external RPC calls in this window. */
+  readonly wireCredits: number;
   /** Loopback totals (excluded from `totals`). */
   readonly local: WireHostStats;
 };
@@ -134,6 +146,7 @@ interface MutableWireStats {
   cacheHits: number;
   wsSentBytes: number;
   wsReceivedBytes: number;
+  credits: number;
 }
 
 interface WireTarget {
@@ -235,6 +248,7 @@ function emptyStats(): MutableWireStats {
     cacheHits: 0,
     wsSentBytes: 0,
     wsReceivedBytes: 0,
+    credits: 0,
   };
 }
 
@@ -565,22 +579,26 @@ function recordRequest(meta: RequestMeta): void {
     count: number,
     bodyBytes: number,
     wire: number,
+    credits = 0,
   ): void => {
     stats.count += count;
     stats.requestBodyBytes += bodyBytes;
     stats.requestWireBytes += wire;
+    stats.credits += credits;
   };
   const keyStats = ensureStats(keyCounters, meta.target.key);
   const hostStats = ensureStats(hostCounters, meta.target.host);
   if (meta.batchItems === null) {
+    const credits = meta.target.rpcMethod === null ? 0 : rpcCreditWeight(meta.target.rpcMethod);
     update(keyStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
-    update(hostStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
+    update(hostStats, 1, meta.requestBodyBytes, meta.requestWireBytes, credits);
     if (meta.target.rpcMethod !== null) {
       update(
         ensureStats(rpcMethodCounters, rpcMethodKey(meta.target.host, meta.target.rpcMethod)),
         1,
         meta.requestBodyBytes,
         meta.requestWireBytes,
+        credits,
       );
     }
     return;
@@ -590,8 +608,14 @@ function recordRequest(meta: RequestMeta): void {
   // carries the item count), logical per-item calls only per method.
   // Physical bytes land once on the key/host buckets; per-method bytes are
   // shares apportioned over ALL items (malformed shares dropped, not reassigned).
+  // Credits, unlike bytes, follow every logical item: a batch is one HTTP
+  // request but each item still bills its own provider credit weight.
+  const batchCredits = meta.batchItems.reduce(
+    (sum, item) => sum + (item.rpcMethod === null ? 0 : rpcCreditWeight(item.rpcMethod)),
+    0,
+  );
   update(keyStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
-  update(hostStats, 1, meta.requestBodyBytes, meta.requestWireBytes);
+  update(hostStats, 1, meta.requestBodyBytes, meta.requestWireBytes, batchCredits);
   if (meta.batchItems.length === 0) return;
   const weights = meta.batchItems.map((item) => item.weight);
   const bodyShares = apportionShares(meta.requestBodyBytes, weights);
@@ -603,6 +627,7 @@ function recordRequest(meta: RequestMeta): void {
       1,
       bodyShares[index] ?? 0,
       wireShares[index] ?? 0,
+      rpcCreditWeight(item.rpcMethod),
     );
   });
 }
@@ -1105,6 +1130,7 @@ function finalizeMethodStats(
     cacheHits: raw.cacheHits,
     wsSentBytes: raw.wsSentBytes,
     wsReceivedBytes: raw.wsReceivedBytes,
+    credits: raw.credits,
   };
 }
 
@@ -1117,6 +1143,7 @@ function mergeStatsInto(target: MutableWireStats, source: MutableWireStats): voi
   target.cacheHits += source.cacheHits;
   target.wsSentBytes += source.wsSentBytes;
   target.wsReceivedBytes += source.wsReceivedBytes;
+  target.credits += source.credits;
 }
 
 function hostKeyParts(key: string) {
@@ -1182,6 +1209,7 @@ export function snapshotAndResetWireBytes(): WireBytesSnapshot {
     byKey,
     byHost,
     byRpcMethod,
+    wireCredits: external.credits,
     local: finalizeHostStats(local),
   };
 }
