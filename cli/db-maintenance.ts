@@ -243,12 +243,15 @@ function deleteVecRows(
 ): number {
   const rows = queryAll<{ rowid: number }>(db, query, ...params);
   if (rows.length === 0) return 0;
+  const hasKeysTable = tableExists(db, "vec_memory_keys");
   db.transaction(() => {
     const statement = db.prepare("DELETE FROM vec_memory WHERE rowid = ?");
-    const keyStatement = db.prepare("DELETE FROM vec_memory_keys WHERE rowid = ?");
+    const keyStatement = hasKeysTable
+      ? db.prepare("DELETE FROM vec_memory_keys WHERE rowid = ?")
+      : null;
     for (const row of rows) {
       statement.run(row.rowid);
-      keyStatement.run(row.rowid);
+      keyStatement?.run(row.rowid);
     }
   })();
   return rows.length;

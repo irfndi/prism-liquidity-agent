@@ -520,6 +520,38 @@ describe("prism db compact", () => {
     expect(compactLegacyAuditMetricsJson('{"binArray":{"bins":[]}}')).toBeNull();
   });
 
+  it("compacts a pre-v57 database whose vec_memory_keys shadow table does not exist", () => {
+    const dir = scratchDir("compact-prev57");
+    const dbPath = path.join(dir, "prism.db");
+    const lockfilePath = path.join(dir, "dev.lock");
+    const nowMs = Date.now();
+    const seed = createDatabase(dbPath);
+    try {
+      if (!hasVecMemoryTable(seed)) return;
+      seed
+        .prepare(
+          `INSERT INTO vec_memory (embedding, id, category, content, createdAt, expiresAt)
+           VALUES (vec_f32(?), 'pre-v57', 'warning', 'expired pre-v57 row', ?, ?)`,
+        )
+        .run(new Float32Array(384).fill(0.01), nowMs - 60_000, nowMs - 1000);
+      seed.exec("DROP TABLE vec_memory_keys");
+      seed.run("DELETE FROM _migrations WHERE version = 57");
+    } finally {
+      seed.close();
+    }
+    const report = compactDatabase({ dbPath, lockfilePath, nowMs });
+    expect(report.prunedVecMemoryRows).toBe(1);
+    const check = new Database(dbPath, { readonly: true });
+    attachVecExtension(check);
+    try {
+      // SAFETY: COUNT(*) returns one integer `n` column.
+      const count = check.query("SELECT COUNT(*) AS n FROM vec_memory").get() as { n: number };
+      expect(count.n).toBe(0);
+    } finally {
+      check.close();
+    }
+  });
+
   it("refuses to run while dev.lock names a live daemon", () => {
     const dir = scratchDir("compact-lock");
     const dbPath = path.join(dir, "prism.db");

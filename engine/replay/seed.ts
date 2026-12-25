@@ -13,6 +13,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, rmSync } from "node:fs";
 import { attachVecExtension, createDatabase } from "../db.js";
+import { rebuildVecMemoryKeys } from "../db/vec-memory-keys.js";
 import {
   decodeCaptured,
   encodeCaptured,
@@ -247,6 +248,7 @@ export function restoreSeed(dbPath: string, seed: CycleFixtureSeed): number {
         }
       }
     }
+    if ((seed.tables.vec_memory?.length ?? 0) > 0) rebuildVecMemoryKeys(db);
   } finally {
     db.close();
   }

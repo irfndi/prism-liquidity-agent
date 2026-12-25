@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { randomUUID } from "crypto";
 import type { Database } from "bun:sqlite";
@@ -6,6 +9,7 @@ import { createDatabase, hasVecMemoryTable } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { MemoryLive } from "../engine/memory-service.js";
 import { getEmbedding } from "../engine/embeddings.js";
+import { dumpSeed, restoreSeed } from "../engine/replay/seed.js";
 import { DbService, MemoryService } from "../engine/services.js";
 import type { MemoryCategory } from "../engine/types.js";
 
@@ -471,6 +475,86 @@ describe("MemoryLive expiry + pruneExpired", () => {
     );
     expect(result.pruned).toBe(0);
     expect(result.recalledCount).toBeGreaterThanOrEqual(1);
+  });
+});
+
+// ─── vec_memory_keys shadow consistency ─────────────────────────────────────
+
+describe("vec_memory_keys shadow consistency", () => {
+  it.skipIf(!vecAvailable)("retries a pending backfill before key-based reads", async () => {
+    const content = "pending backfill warning";
+    const result = await run(
+      Effect.gen(function* () {
+        const dbService = yield* DbService;
+        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+        const raw = dbService.db as Database;
+        const now = Date.now();
+        yield* Effect.promise(() =>
+          insertBackdated(raw, {
+            content,
+            category: "warning",
+            createdAt: now - 1000,
+            expiresAt: now + DAY_MS,
+            poolAddress: "PoolPending",
+          }),
+        );
+        raw.exec("DELETE FROM vec_memory_keys");
+        raw
+          .query(
+            "INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES ('vec_memory_keys_backfill_pending', '1', ?)",
+          )
+          .run(now);
+        const found = yield* dbService.hasRecentPoolWarning("PoolPending", now - DAY_MS);
+        const pending = raw
+          .query("SELECT value FROM metadata WHERE key = 'vec_memory_keys_backfill_pending'")
+          .get();
+        // SAFETY: COUNT(*) returns one integer `n` column.
+        const keys = raw.query("SELECT COUNT(*) AS n FROM vec_memory_keys").get() as { n: number };
+        return { found, pending, keys: keys.n };
+      }),
+      memoryWithDbLayer(),
+    );
+    expect(result).toEqual({ found: true, pending: null, keys: 1 });
+  });
+
+  it.skipIf(!vecAvailable)("restoreSeed rebuilds keys from the restored rowids", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-seed-keys-"));
+    try {
+      const sourcePath = join(dir, "source.db");
+      const targetPath = join(dir, "target.db");
+      const source = createDatabase(sourcePath);
+      try {
+        await insertBackdated(source, {
+          content: "restored warning",
+          category: "warning",
+          createdAt: Date.now(),
+          expiresAt: Date.now() + DAY_MS,
+          poolAddress: "PoolSeed",
+        });
+      } finally {
+        source.close();
+      }
+      const seed = dumpSeed(sourcePath);
+      expect(seed.tables.vec_memory?.length ?? 0).toBeGreaterThanOrEqual(1);
+      expect(restoreSeed(targetPath, seed)).toBeGreaterThan(0);
+      const target = createDatabase(targetPath);
+      try {
+        // SAFETY: vec_memory rows expose rowid and content columns.
+        const rows = target.query("SELECT rowid, content FROM vec_memory").all() as Array<{
+          rowid: number;
+          content: string;
+        }>;
+        // SAFETY: vec_memory_keys rows expose rowid and content columns.
+        const keys = target
+          .query("SELECT rowid, content FROM vec_memory_keys ORDER BY rowid")
+          .all() as Array<{ rowid: number; content: string }>;
+        expect(keys).toEqual([...rows].sort((a, b) => a.rowid - b.rowid));
+      } finally {
+        target.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
