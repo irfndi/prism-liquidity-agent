@@ -6,14 +6,15 @@
 
 ## Configuration layers & where things live
 
-Precedence (highest wins): **process env / systemd `Environment=` > `.env` file > `config.toml` > DB sidecar (`prism config set`) > code defaults.**
+Precedence (highest wins): **`prism.toml` (Tier 0) > process env / systemd `Environment=` > `.env` file > `config.toml` > DB sidecar (`prism config set`) > code defaults.** With no `prism.toml`, precedence reduces to the legacy `env > .env > config.toml > DB > defaults`.
 
-- **One config dir = one wallet/identity** (`PRISM_CONFIG_DIR`, default `~/.config/prism`; box profiles use `~/.config/prism-<name>`). Run as many wallets/profiles side by side as you like — each dir isolates credentials, profile config, and (via `SQLITE_DB_PATH`) its book.
-- **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `config.toml` or the DB sidecar (`prism config profile` refuses secret-looking keys). Config files are tracked in git; secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not wired in CI.
-- **Env-only keys** (`ENV_ONLY_KEYS` in `engine/config/fields.ts`): every secret-shaped key, every `*_URL` override, `PRISM_CREDENTIALS_FILE`, `PRISM_VEC0_PATH`, `CLOUDFLARE_ACCOUNT_ID`, and `OPENCODE_ORG_ID`. These are refused from `config.toml`/profiles/DB at load and live only in process env/`.env`; consumers read the layered `AppConfig` value (config-first, process-env fallback only for hand-built configs without the field), never a parallel env-only path. `bun run docs:audit` gates that each explicit env-only key is documented as env-only here.
+- **One config dir = one wallet/identity** (`PRISM_CONFIG_DIR`, default `~/.config/prism`; box profiles use `~/.config/prism-<name>`). Run as many wallets/profiles side by side as you like — each dir isolates credentials, profile config, and (via `PRISM_DATA_DIR` / `SQLITE_DB_PATH` pairing) its book.
+- **Secrets only in `.env`** (mode 0600): API keys, `WALLET_PRIVATE_KEY`, keyed RPC URLs. Never put secrets in `prism.toml`, `config.toml`, or the DB sidecar (`prism config profile` refuses secret-looking keys). Config files are tracked in git; secret-scanner enforcement (gitleaks/GitGuardian) is external/none — not wired in CI.
+- **Env-only keys** (`ENV_ONLY_KEYS` in `engine/config/fields.ts`): every secret-shaped key, every `*_URL` override, `PRISM_CONFIG_DIR`, `PRISM_CREDENTIALS_FILE`, `PRISM_DATA_DIR`, `PRISM_VEC0_PATH`, `CLOUDFLARE_ACCOUNT_ID`, and `OPENCODE_ORG_ID`. These are refused from `prism.toml`/`config.toml`/profiles/DB at load and live only in process env/`.env`; consumers read the layered `AppConfig` value (config-first, process-env fallback only for hand-built configs without the field), never a parallel env-only path. `bun run docs:audit` gates that each explicit env-only key is documented as env-only here.
+- **Tier 0 operator config in `prism.toml`** (same dir, schema_version 1): ~20 operator decisions (risk envelope, paper/live mode, lanes, kill switches, data toggles, `rpc.provider`) written by `prism setup` / `prism setup --preset conservative|balanced|research` and merged by `prism config migrate` v2→v3. Strict schema: unknown/out-of-range/secret/env-only/path keys reject the whole file with one key+reason warning. `prism.toml` never contains secrets.
 - **Strategy/profile config in `config.toml`** (same dir): nested tables are organizational; every leaf is a full ENV-style key. Install/swap strategies with `prism config profile <path.toml>`, restart to apply. Bundled profiles: `profiles/default.toml` (conservative paper baseline at code defaults) plus the starting-point presets `conservative`, `balanced`, and `research` (docs/config-layers.md §8). Install one with `prism setup --preset <name>` or `prism config profile <name>`. User-owned profiles live outside the repo checkout; install one by path with `prism config profile <path.toml>` (absolute, relative, or `~/…`), and keep private/tuned profiles out of the public tree.
 - **Runtime tweaks via DB sidecar**: `prism config set KEY VALUE` (allowlist, clamped; takes effect on next engine start; env/yaml shadow it when set).
-- **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
+- **Verify, don't guess**: `prism config show` prints the effective value per key with its source layer (`toml`/`preset`/`env`/`.env`/`config.toml`/`db`) and shadow warnings (secrets redacted); `prism config get KEY` resolves one key. Overlapping keys across systemd drop-ins and `.env` silently resolve to systemd — `config show` is how you catch that.
 
 ## Fleet telemetry (local-first, strictly opt-in)
 
@@ -721,9 +722,10 @@ What moves where:
 | ------- | ------- |
 | v0 | Unmarked legacy: no `# prism-config-version:` marker. Includes the pre-layered `.env`-profile era, active-pin `.env` installs, and every box before this change. |
 | v1 | Historical: stamped marker, layered layout with the YAML tuning layer (secrets `.env` / tuning `config.yaml` / DB sidecar / code defaults). |
-| v2 | Current: stamped marker, layered layout with the TOML tuning layer (secrets `.env` / tuning `config.toml` / DB sidecar / code defaults). |
+| v2 | Historical: stamped marker, layered layout with the TOML tuning layer (secrets `.env` / tuning `config.toml` / DB sidecar / code defaults). |
+| v3 | Current: adds the Tier 0 operator `prism.toml` (`schema_version = 1`, preset expansion, provenance) and profile config↔data-dir pairing; v2→v3 is non-breaking and moves only Tier 0 keys out of `.env`/`config.toml`. |
 
-`CURRENT_CONFIG_VERSION=2` and `MIN_AUTO_MIGRATE_VERSION=2` live in
+`CURRENT_CONFIG_VERSION=3` and `MIN_AUTO_MIGRATE_VERSION=2` live in
 `engine/config-service.ts`. Detection is the marker comment
 `# prism-config-version: N` on the **first line** of `.env`/`config.toml`
 (written by setup/postinstall/migrate; a legacy `config.yaml` marker is
@@ -750,21 +752,22 @@ wave forces manual acknowledgment again.
 
 Rollback: `prism config migrate --rollback` restores the timestamped 0600
 backups (latest complete group: an `.env` backup plus exactly one of
-`config.toml`/`config.yaml`; a safety backup of the pre-rollback state is
-taken first). Restoring across formats safety-backs-up and removes the
-other format's live file (restoring a `config.yaml` backup removes the live
-`config.toml`, and vice versa); the reported version comes from the `.env`
-backup, falling back to the tuning-file backup. This is the backwards swap
-if the new layout misbehaves.
+`config.toml`/`config.yaml`, plus `prism.toml` when the v3 step wrote it; a
+safety backup of the pre-rollback state is taken first). Restoring across
+formats safety-backs-up and removes the other format's live file (restoring a
+`config.yaml` backup removes the live `config.toml`, and vice versa; a
+pre-v3 backup removes a live `prism.toml`); the reported version comes from
+the `.env` backup, falling back to the tuning-file backup. This is the
+backwards swap if the new layout misbehaves.
 
 ### Upgrades, config version visibility, and strategy history
 
-`prism update` never rewrites `.env`/`config.toml`: user strategy config is
+`prism update` never rewrites `.env`/`prism.toml`/`config.toml`: user strategy config is
 preserved verbatim, new keys fall back to code defaults, and a non-destructive
 post-update advisory reports config-version drift / unknown `config.toml` keys
 (with the dry-run migration commands — never auto-migration). `prism config
 profile` stamps installed `config.toml` files with
-`# prism-config-version: 2`. Engine startup and `prism doctor` warn when the
+`# prism-config-version: 3`. Engine startup and `prism doctor` warn when the
 config files are unmarked/outdated, carry a newer version than the binary, or
 still have a legacy `config.yaml`; `prism config show` surfaces the detected
 vs expected version. Unknown `config.toml` keys are ignored at runtime and

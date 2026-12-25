@@ -10,6 +10,7 @@ import {
   parseDotEnvText,
   readConfigFile,
 } from "../config-toml.js";
+import { applyPrismTomlLayer, loadPrismTomlLayer, prismProviderWarnings } from "./prism-toml.js";
 import { getPrismConfigDir, getPrismEnvPath } from "../paths.js";
 import { HOT_RELOADABLE_CONFIG_FIELD_NAMES } from "./fields.js";
 
@@ -75,12 +76,27 @@ function resolveDotEnvLayer(env: typeof process.env): string | null {
   return null;
 }
 
+// oxlint-disable-next-line complexity -- ordered layer precedence plus unreadable-.env probe.
 export function resolveHotReloadEnv(
   baseEnv: typeof process.env = PROCESS_ENV_AT_STARTUP,
 ): HotReloadEnvResolution {
   const env: typeof process.env = { ...baseEnv };
+  // Report an unreadable .env before a sibling prism.toml read failure so the
+  // diagnostic still names the file the operator can act on.
+  const dotEnvProbe = readConfigFile(getPrismEnvPath());
+  if (dotEnvProbe.kind === "unreadable") {
+    return { env, error: `.env could not be resolved (${dotEnvProbe.message})` };
+  }
+  const prismLayer = loadPrismTomlLayer(getPrismConfigDir(), {});
+  if (prismLayer.parseError !== null) return { env, error: prismLayer.parseError };
+  applyPrismTomlLayer(prismLayer.values, env);
   const dotEnvError = resolveDotEnvLayer(env);
   if (dotEnvError !== null) return { env, error: dotEnvError };
+  if (prismLayer.provider !== null) {
+    for (const warning of prismProviderWarnings(prismLayer.provider, env)) {
+      logger.warn(`[config-reload] ${warning}`);
+    }
+  }
   const tomlLayer = loadConfigTomlValues(getPrismConfigDir());
   if (tomlLayer.parseError !== null) return { env, error: tomlLayer.parseError };
   // Startup admission rules: env-only and credential-bearing TOML values are

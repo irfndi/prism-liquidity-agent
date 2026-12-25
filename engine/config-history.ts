@@ -26,6 +26,7 @@ import {
   redactConfigValue,
 } from "./config-toml.js";
 import { KNOWN_CONFIG_KEYS, isEnvOnlyConfigKey, isSecretConfigKey } from "./config/fields.js";
+import { loadPrismTomlLayer } from "./config/prism-toml.js";
 import { inspectConfigVersion } from "./config/version-status.js";
 import { getPrismConfigDir } from "./paths.js";
 import { getCurrentVersion } from "./version.js";
@@ -91,16 +92,25 @@ interface ConfigSnapshotLayers {
   readonly dotEnv?: ReadonlyMap<string, string> | undefined;
   readonly toml?: ReadonlyMap<string, string> | undefined;
   readonly db?: ReadonlyMap<string, string> | undefined;
+  readonly prismToml?: ReadonlyMap<string, string> | undefined;
+  readonly preset?: ReadonlyMap<string, string> | undefined;
 }
 
 function isSetValue(key: string, value: string | undefined): value is string {
   return value !== undefined && (value !== "" || INTENTIONAL_EMPTY_KEYS.has(key));
 }
 
+// oxlint-disable-next-line complexity -- ordered layer precedence with empty-string-as-unset rules.
 function layerValue(
   key: string,
   layers: ConfigSnapshotLayers,
 ): { readonly value: string; readonly layer: string } | null {
+  const prism = layers.prismToml?.get(key);
+  if (isSetValue(key, prism)) return { value: prism, layer: "toml" };
+  const preset = layers.preset?.get(key);
+  if (isSetValue(key, preset) && !isSetValue(key, prism)) {
+    return { value: preset, layer: "preset" };
+  }
   const raw = layers.rawEnv?.[key];
   if (isSetValue(key, raw)) return { value: raw, layer: "env" };
   const dotEnv = layers.dotEnv?.get(key);
@@ -200,6 +210,8 @@ export function readConfigHistory(
 interface FileLayers {
   readonly dotEnv: ReadonlyMap<string, string>;
   readonly toml: ReadonlyMap<string, string>;
+  readonly prismToml: ReadonlyMap<string, string>;
+  readonly preset: ReadonlyMap<string, string>;
 }
 
 function readFileLayers(configDir: string, envPath: string): FileLayers {
@@ -207,7 +219,11 @@ function readFileLayers(configDir: string, envPath: string): FileLayers {
   const dotEnv =
     envRead.kind === "text" ? parseDotEnvText(envRead.text) : new Map<string, string>();
   const toml = loadConfigTomlValues(configDir).values;
-  return { dotEnv, toml };
+  const prismLayer = loadPrismTomlLayer(configDir);
+  const prismToml =
+    prismLayer.parseError === null ? prismLayer.explicit : new Map<string, string>();
+  const preset = prismLayer.parseError === null ? prismLayer.preset : new Map<string, string>();
+  return { dotEnv, toml, prismToml, preset };
 }
 
 function dbConfigMap(rows: ReadonlyMap<string, string>): Map<string, string> {
@@ -409,6 +425,8 @@ function loadSnapshotState(
         dotEnv: files.dotEnv,
         toml: files.toml,
         db: dbConfigMap(rows),
+        prismToml: files.prismToml,
+        preset: files.preset,
       });
       return { snapshot, hash: configSnapshotHash(snapshot) };
     }),

@@ -136,7 +136,7 @@ async function handleMigrateAction(opts: MigrateActionOpts): Promise<void> {
 
 const migrateCommand = new Command("migrate")
   .description(
-    "Migrate legacy .env-pin config to the layered system (.env secrets + config.toml tuning)",
+    "Migrate legacy config layouts (v2→v3 moves Tier 0 keys to prism.toml; below v2 needs --acknowledge-breaking)",
   )
   .option(
     "--dry-run",
@@ -160,10 +160,12 @@ const migrateCommand = new Command("migrate")
     "after",
     `
 Old -> new:
+  Tier 0 operator keys (config.toml/.env) -> prism.toml (friendly names; conflicts resolved in favour of .env)
   active strategy pins in .env      -> engine defaults (commented block) or config.toml tuning
   secrets mixed with tuning in .env -> secrets/RPC stay .env (0600), tuning -> config.toml
   legacy config.yaml (v1)           -> backed up, converted to config.toml, then unlinked
   unknown/typo keys                 -> quarantined (listed, never carried over)
+  prism-<name> profiles             -> explicit PRISM_DATA_DIR/SQLITE_DB_PATH pairing lines in .env
 Agents: always --dry-run first and read the plan JSON.
 Exit codes: 0 ok/no-op · 2 refused (needs --acknowledge-breaking, broken chain, or no backup) · 1 other errors.
 Breaking paths require a human to run: prism config migrate --acknowledge-breaking`,
@@ -248,7 +250,7 @@ const resetThresholdsCommand = new Command("reset-thresholds")
 
 export const configCommand = new Command("config")
   .description(
-    "Inspect or edit config (precedence: env > .env > config.toml > DB > defaults; secrets stay in .env)",
+    "Inspect or edit config (precedence: prism.toml > env > .env > config.toml > DB > defaults; secrets stay in .env)",
   )
   .addHelpText(
     "after",

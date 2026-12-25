@@ -1,0 +1,53 @@
+/**
+ * Shared numeric limit registry for layered config validation.
+ *
+ * Tier 0 `prism.toml` validation and (later) config-pack import both read the
+ * SAME declared ranges the engine loader uses, plus the audit range fixes
+ * (`docs/config-layers.md` §2.2 / §10): a value outside its declared range is
+ * a validation error in `prism.toml`, never a silent clamp.
+ *
+ * The loader's `validatedNumber(name, min, fallback, max)` calls remain the
+ * runtime clamp truth; this registry mirrors their declared bounds so strict
+ * schema consumers cannot drift from the loader.
+ */
+
+export interface NumericLimit {
+  readonly min: number;
+  readonly max?: number | undefined;
+  readonly fallback: number;
+  readonly integer?: boolean | undefined;
+}
+
+const NUMERIC_CONFIG_LIMITS: ReadonlyMap<string, NumericLimit> = new Map([
+  // Tier 0 operator keys (mirror the validatedNumber call sites).
+  ["MAX_ENTRY_SIZE_PCT", { min: 0, max: 1, fallback: 0.05 }],
+  ["MAX_OPEN_POSITIONS", { min: 1, fallback: 3, integer: true }],
+  ["MAX_PER_POOL_ALLOCATION_PCT", { min: 0, max: 1, fallback: 0.4 }],
+  ["MAX_DAILY_DRAWDOWN_PCT", { min: 0, max: 100, fallback: 5 }],
+  ["STOP_LOSS_PCT", { min: 0, max: 1, fallback: 0.15 }],
+  ["MIN_POOL_TVL_USD", { min: 0, fallback: 50_000 }],
+  ["MIN_ENTRY_SIZE_USD", { min: 0, max: 100_000, fallback: 0 }],
+  ["MAX_CONSECUTIVE_EXECUTION_FAILURES", { min: 1, fallback: 3, integer: true }],
+  // Audit §10 range fixes (declared ranges shared with packs / prism.toml).
+  ["MAX_SWAP_SLIPPAGE_BPS", { min: 0, max: 50, fallback: 50, integer: true }],
+  ["MAX_SWAP_PRICE_IMPACT_BPS", { min: 0, max: 100, fallback: 100, integer: true }],
+  ["LAUNCH_SCAN_TOP_K", { min: 1, max: 30, fallback: 30, integer: true }],
+]);
+
+export function numericConfigLimitFor(key: string): NumericLimit | undefined {
+  return NUMERIC_CONFIG_LIMITS.get(key);
+}
+
+/**
+ * Validate a numeric value against the shared limit registry. Returns a
+ * human-readable reason when out of range / non-integer, null when valid.
+ */
+export function numericLimitViolation(key: string, value: number): string | null {
+  const limit = numericConfigLimitFor(key);
+  if (limit === undefined) return null;
+  if (!Number.isFinite(value)) return "must be a finite number";
+  if (limit.integer === true && !Number.isInteger(value)) return "must be an integer";
+  if (value < limit.min) return `must be >= ${limit.min}`;
+  if (limit.max !== undefined && value > limit.max) return `must be <= ${limit.max}`;
+  return null;
+}

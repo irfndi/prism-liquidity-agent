@@ -36,6 +36,9 @@ import {
   checkEntryCapConfig,
   checkConfigWarnings,
   checkConfigVersion,
+  checkPrismShadowedConfig,
+  checkPrismTomlConfig,
+  checkProfileDataDirPairing,
   checkUnknownConfigKeys,
   resolveMarketScanFlag,
 } from "./doctor-config.js";
@@ -519,6 +522,9 @@ export function collectLocalChecks(fix: boolean, sourceInstall: boolean): Doctor
   checks.push(checkNativeBindings());
   checks.push(checkConfigVersion());
   checks.push(checkUnknownConfigKeys());
+  checks.push(checkProfileDataDirPairing());
+  checks.push(checkPrismTomlConfig());
+  checks.push(checkPrismShadowedConfig());
   checks.push(checkRpc());
   return checks;
 }

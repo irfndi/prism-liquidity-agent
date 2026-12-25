@@ -5,29 +5,47 @@ import { pingInstall, requireRegistered, type PrismCredentials } from "./api.js"
 import {
   ensurePrismConfigDir,
   getPrismConfigDir,
+  getPrismDataDir,
   getPrismEnvPath,
   getPrismDbPath,
+  profileDbCollisionError,
 } from "../engine/paths.js";
 import { CONFIG_VERSION_MARKER, CURRENT_CONFIG_VERSION } from "../engine/config-service.js";
 import { mergeEnvContent } from "./env-merge.js";
-import { runProfileInstall } from "./lib/config-profile.js";
 import { isValidSolanaPublicKey } from "../engine/solana-public-key.js";
 import { rpcUrlContainsSecret } from "../engine/rpc-url.js";
+import { parseDotEnvText } from "../engine/config-toml.js";
+import {
+  PRISM_TOML_SCHEMA_VERSION,
+  prismTomlPath,
+  serializeMergedTier0Toml,
+  serializeTier0Toml,
+} from "../engine/config/prism-toml.js";
+import { expandTier0Preset, type RpcProvider } from "../engine/config/tier0.js";
+import { DEFAULT_TIER0_PRESET } from "../engine/config/presets.js";
 import bs58 from "bs58";
 
 /** Bundled starting-point profiles `prism setup --preset <name>` can install. */
-export const SETUP_PRESETS = ["conservative", "balanced", "research"] as const;
+const SETUP_PRESETS = ["conservative", "balanced", "research"] as const;
+type SetupPreset = (typeof SETUP_PRESETS)[number];
+const SETUP_DEFAULT_PRESET: SetupPreset = DEFAULT_TIER0_PRESET;
 
 /**
  * Parse the --preset flag: undefined when not requested, the preset name when
  * valid, null when the value is not one of SETUP_PRESETS.
  */
-export function resolveSetupPreset(
-  raw: string | undefined,
-): (typeof SETUP_PRESETS)[number] | null | undefined {
+export function resolveSetupPreset(raw: string | undefined): SetupPreset | null | undefined {
   if (raw === undefined) return undefined;
   const name = raw.trim();
   return SETUP_PRESETS.find((preset) => preset === name) ?? null;
+}
+
+/** Which RPC relationship setup records in prism.toml `rpc.provider`. */
+function resolveSetupRpcProvider(answers: SetupAnswers): RpcProvider {
+  if (answers.rpcProvider !== undefined) return answers.rpcProvider;
+  if (answers.rpcUrl.trim() !== "") return "custom";
+  if (answers.heliusKey.trim() !== "") return "helius";
+  return "keyless";
 }
 
 /** Parsed flags of the setup command (commander supplies the option bag). */
@@ -40,6 +58,8 @@ interface SetupOptions {
   paperTrading?: boolean;
   poolSource?: string;
   autoSwapEntry?: boolean;
+  preset?: string;
+  dryRun?: boolean;
 }
 
 /**
@@ -75,6 +95,8 @@ export interface SetupAnswers {
   jupiterApiKey: string;
   poolSource: PoolSource;
   autoSwapEntry: boolean;
+  riskPreset?: SetupPreset | undefined;
+  rpcProvider?: RpcProvider | undefined;
 }
 
 /**
@@ -197,6 +219,7 @@ function loadNonInteractiveAnswers(options: SetupOptions): SetupAnswers {
     jupiterApiKey: firstNonEmpty(undefined, process.env.JUPITER_API_KEY),
     poolSource,
     autoSwapEntry: options.autoSwapEntry === true,
+    rpcProvider: undefined,
   };
 }
 
@@ -291,6 +314,41 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
           ],
         }),
 
+      riskPreset: () =>
+        p.select<SetupPreset>({
+          message: "Risk preset (written to prism.toml)",
+          initialValue: SETUP_DEFAULT_PRESET,
+          options: [
+            {
+              value: "conservative",
+              label: "Conservative",
+              hint: "smaller tickets, $100k TVL floor",
+            },
+            {
+              value: "balanced",
+              label: "Balanced (recommended)",
+              hint: "market scan, paper-first",
+            },
+            { value: "research", label: "Research", hint: "all paper-only lanes on" },
+          ],
+        }),
+
+      rpcProvider: () =>
+        p.select<RpcProvider>({
+          message: "RPC provider (recorded in prism.toml; secrets stay in .env)",
+          initialValue:
+            (process.env.HELIUS_API_KEY ?? "").trim() !== ""
+              ? "helius"
+              : (process.env.SOLANA_RPC_URL ?? "").trim() !== ""
+                ? "custom"
+                : "keyless",
+          options: [
+            { value: "keyless", label: "Keyless public RPC", hint: "fine for paper, rate-limited" },
+            { value: "helius", label: "Helius", hint: "requires HELIUS_API_KEY" },
+            { value: "custom", label: "Custom RPC", hint: "requires SOLANA_RPC_URL" },
+          ],
+        }),
+
       paperTrading: () =>
         p.confirm({
           message: "Enable paper trading?",
@@ -317,6 +375,10 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
   requireInteractiveWallet(paperTrading, walletKey);
   const chosenSource = answers.poolSource;
   const poolSource = resolvePoolSource(undefined, watchlistPools, chosenSource) ?? "market-scan";
+  // SAFETY: the select prompts above resolve to their declared preset/provider literal types.
+  const riskPreset = answers.riskPreset as SetupPreset;
+  // SAFETY: the select prompt above resolves to its declared RpcProvider literal type.
+  const rpcProvider = answers.rpcProvider as RpcProvider;
 
   return {
     heliusKey,
@@ -328,6 +390,8 @@ async function promptInteractiveSetup(): Promise<SetupAnswers> {
     jupiterApiKey,
     poolSource,
     autoSwapEntry: false,
+    riskPreset,
+    rpcProvider,
   };
 }
 
@@ -361,9 +425,36 @@ function pushIfNonEmpty(lines: string[], key: string, value: string): void {
 function poolSourceEnvLines(answers: SetupAnswers): string[] {
   const lines: string[] = [];
   pushIfNonEmpty(lines, "WATCHLIST_POOLS", answers.watchlistPools);
-  if (answers.poolSource === "market-scan") lines.push("MARKET_SCAN_ENABLED=true");
+  // Pool source policy lives in prism.toml (lanes.market_scan); discovery is
+  // the legacy env prerequisite kept in .env when explicitly chosen.
   if (answers.poolSource === "discovery") lines.push("ENABLE_POOL_DISCOVERY=true");
   return lines;
+}
+
+interface SetupPrismValues {
+  readonly values: Map<string, string>;
+  readonly provider: RpcProvider;
+  readonly preset: SetupPreset;
+}
+
+/** Tier 0 effective values setup writes to prism.toml (preset + answers). */
+function buildPrismTomlValues(
+  answers: SetupAnswers,
+  preset: SetupPreset = answers.riskPreset ?? SETUP_DEFAULT_PRESET,
+): SetupPrismValues {
+  const values = new Map(expandTier0Preset(preset));
+  values.set("PAPER_TRADING", String(answers.paperTrading));
+  values.set("MARKET_SCAN_ENABLED", answers.poolSource === "market-scan" ? "true" : "false");
+  return { values, provider: resolveSetupRpcProvider(answers), preset };
+}
+
+/** Fresh canonical prism.toml content from setup answers + preset. */
+export function buildPrismTomlContent(
+  answers: SetupAnswers,
+  preset: SetupPreset = answers.riskPreset ?? SETUP_DEFAULT_PRESET,
+): string {
+  const { values, provider } = buildPrismTomlValues(answers, preset);
+  return serializeTier0Toml({ preset, provider, values });
 }
 
 export function buildEnvContent(answers: SetupAnswers): string {
@@ -374,14 +465,18 @@ export function buildEnvContent(answers: SetupAnswers): string {
   pushIfNonEmpty(lines, "JUPITER_API_KEY", answers.jupiterApiKey);
   lines.push("", "# Wallet (optional — omitted while paper trading)");
   pushIfNonEmpty(lines, "WALLET_PRIVATE_KEY", answers.walletKey);
-  lines.push("", "# Trading mode", `PAPER_TRADING=${String(answers.paperTrading)}`);
+  lines.push(
+    "",
+    "# Trading mode + operator policy live in prism.toml (Tier 0); secrets stay here.",
+  );
   if (answers.autoSwapEntry) lines.push("AUTO_SWAP_ENTRY=true");
   lines.push(
     "",
     "# Strategy defaults (commented out — engine defaults apply; uncomment to pin):",
     ...STRATEGY_DEFAULT_COMMENT_LINES,
     "",
-    "# SQLite",
+    "# SQLite (explicit profile data dir + ledger path)",
+    `PRISM_DATA_DIR=${escapeEnv(getPrismDataDir())}`,
     `SQLITE_DB_PATH=${escapeEnv(getPrismDbPath())}`,
     "",
     "",
@@ -408,6 +503,78 @@ export function buildEnvContent(answers: SetupAnswers): string {
     ...poolSourceEnvLines(answers),
   );
   return lines.join("\n");
+}
+
+export interface PrismTomlWritePlan {
+  readonly path: string;
+  readonly content: string;
+  readonly shadowedWarnings: ReadonlyArray<string>;
+  readonly schemaVersion: number;
+}
+
+type ParsedTomlDocument = ReturnType<typeof Bun.TOML.parse>;
+
+function setupShadowWarnings(
+  values: ReadonlyMap<string, string>,
+  dotEnv: ReadonlyMap<string, string>,
+): string[] {
+  const warnings: string[] = [];
+  for (const [key, value] of [...values.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const envValue = process.env[key];
+    if (envValue !== undefined && envValue !== "" && envValue !== value) {
+      warnings.push(`prism.toml shadows env: ${key} (env=${envValue}, prism.toml=${value})`);
+    }
+    const dotEnvValue = dotEnv.get(key);
+    if (dotEnvValue !== undefined && dotEnvValue !== "" && dotEnvValue !== value) {
+      warnings.push(`prism.toml shadows .env: ${key} (.env=${dotEnvValue}, prism.toml=${value})`);
+    }
+  }
+  return warnings;
+}
+
+/** Compute prism.toml content (merging unknown existing keys) + shadow warnings. */
+export function planPrismTomlWrite(
+  answers: SetupAnswers,
+  preset: SetupPreset = answers.riskPreset ?? SETUP_DEFAULT_PRESET,
+): PrismTomlWritePlan {
+  const configDir = getPrismConfigDir();
+  const path = prismTomlPath(configDir);
+  const existingText = fs.existsSync(path) ? fs.readFileSync(path, "utf-8") : null;
+  let existingParsed: ParsedTomlDocument | null = null;
+  if (existingText !== null) {
+    try {
+      existingParsed = Bun.TOML.parse(existingText);
+    } catch {
+      existingParsed = null;
+    }
+  }
+  const { values, provider } = buildPrismTomlValues(answers, preset);
+  const content =
+    existingParsed === null
+      ? buildPrismTomlContent(answers, preset)
+      : serializeMergedTier0Toml(existingParsed, { preset, provider, values });
+
+  const envPath = getPrismEnvPath();
+  const dotEnv = fs.existsSync(envPath)
+    ? parseDotEnvText(fs.readFileSync(envPath, "utf-8"))
+    : new Map<string, string>();
+  const shadowedWarnings = setupShadowWarnings(values, dotEnv);
+  return { path, content, shadowedWarnings, schemaVersion: PRISM_TOML_SCHEMA_VERSION };
+}
+
+function writePrismTomlFile(plan: PrismTomlWritePlan): string | undefined {
+  ensurePrismConfigDir();
+  let backupPath: string | undefined;
+  if (fs.existsSync(plan.path)) {
+    const existing = fs.readFileSync(plan.path, "utf-8");
+    backupPath = `${plan.path}.backup.${Date.now()}`;
+    fs.writeFileSync(backupPath, existing, { mode: 0o600, flag: "wx" });
+    fs.chmodSync(backupPath, 0o600);
+    console.warn(`⚠ Existing prism.toml found. Backup created at: ${backupPath}`);
+  }
+  fs.writeFileSync(plan.path, plan.content, { mode: 0o600 });
+  fs.chmodSync(plan.path, 0o600);
+  return backupPath;
 }
 
 function writeEnvFile(envContent: string): void {
@@ -485,15 +652,47 @@ function validateLiveWalletKey(answers: SetupAnswers): void {
   }
 }
 
-function validateSetupAnswers(answers: SetupAnswers): void {
+function validateSetupRpcProvider(answers: SetupAnswers): void {
+  const provider = resolveSetupRpcProvider(answers);
+  if (
+    provider === "helius" &&
+    answers.heliusKey.trim() === "" &&
+    (process.env.HELIUS_API_KEY ?? "").trim() === ""
+  ) {
+    console.error(
+      "Error: rpc.provider=helius requires HELIUS_API_KEY in .env/process env — set HELIUS_API_KEY or choose rpc.provider=keyless/custom.",
+    );
+    process.exit(1);
+  }
+  if (
+    provider === "custom" &&
+    answers.rpcUrl.trim() === "" &&
+    (process.env.SOLANA_RPC_URL ?? "").trim() === ""
+  ) {
+    console.error(
+      "Error: rpc.provider=custom requires SOLANA_RPC_URL in .env/process env — set SOLANA_RPC_URL or choose rpc.provider=keyless/helius.",
+    );
+    process.exit(1);
+  }
+}
+
+// oxlint-disable-next-line complexity -- one branch per setup input/flag validation.
+function validateSetupAnswers(answers: SetupAnswers, preset: SetupPreset): void {
   validateRpcUrlList("SOLANA_RPC_URL", answers.rpcUrl);
   validateRpcUrlList("SOLANA_RPC_FALLBACK_URL", answers.rpcFallbackUrl);
+  if (preset === "research" && !answers.paperTrading) {
+    console.error(
+      "Error: the research preset is paper-only (trading.paper = false is refused) — keep paper trading on or choose conservative/balanced.",
+    );
+    process.exit(1);
+  }
   if (!answers.paperTrading && answers.rpcUrl.trim() === "" && answers.heliusKey.trim() === "") {
     console.error(
       "Error: live trading (--no-paper-trading) requires an RPC — set SOLANA_RPC_URL or HELIUS_API_KEY in the environment.",
     );
     process.exit(1);
   }
+  validateSetupRpcProvider(answers);
   validateWatchlistEntries(answers.watchlistPools);
   if (answers.poolSource === "watchlist" && answers.watchlistPools.trim() === "") {
     console.error(
@@ -524,16 +723,17 @@ export function maskedRpcHost(answers: SetupAnswers): string {
 
 /** Completion-summary lines: where things landed and what to run next. */
 export function setupSummaryLines(answers: SetupAnswers, preset?: string): string[] {
+  const activePreset = preset ?? answers.riskPreset ?? SETUP_DEFAULT_PRESET;
   const lines = [
     `Config dir: ${getPrismConfigDir()}`,
+    `Prism toml: ${prismTomlPath(getPrismConfigDir())}`,
     `Env path:   ${getPrismEnvPath()}`,
+    `Data dir:   ${getPrismDataDir()}`,
     `DB path:    ${getPrismDbPath()}`,
     `RPC:        ${maskedRpcHost(answers)}`,
     `Mode:       ${answers.paperTrading ? "paper" : "live"}`,
     `Pool source: ${answers.poolSource}`,
-    preset === undefined
-      ? `Profile:    engine defaults (prism config profile ${SETUP_PRESETS.join("|")} for a preset)`
-      : `Profile:    ${preset} preset installed as config.toml`,
+    `Profile:    ${activePreset} preset in prism.toml`,
   ];
   if (answers.autoSwapEntry)
     lines.push("Auto-swap entry: AUTO_SWAP_ENTRY=true (live wallet funding)");
@@ -544,18 +744,88 @@ export function setupSummaryLines(answers: SetupAnswers, preset?: string): strin
 function printSetupComplete(
   answers: SetupAnswers,
   isNonInteractive: boolean,
-  preset?: string,
+  preset: SetupPreset,
+  prismPath: string,
+  dryRun: boolean,
 ): void {
   if (!isNonInteractive) {
     p.note(
-      ["✓ .env created", "", ...setupSummaryLines(answers, preset)].join("\n"),
+      [
+        dryRun ? "Dry run — no files written" : `✓ .env and prism.toml (${prismPath}) written`,
+        "",
+        ...setupSummaryLines(answers, preset),
+      ].join("\n"),
       "Setup complete",
     );
     p.outro("Happy rebalancing!");
   } else {
-    console.log("✓ .env created");
+    console.log(
+      dryRun ? `Dry run — would write .env and ${prismPath}` : `✓ .env and ${prismPath} written`,
+    );
     for (const line of setupSummaryLines(answers, preset)) console.log(line);
   }
+}
+
+// oxlint-disable-next-line complexity -- setup wizard/flag validation + write orchestration.
+async function runSetupAction(options: SetupOptions): Promise<void> {
+  const isNonInteractive = options.nonInteractive === true;
+  const resolvedPreset = resolveSetupPreset(options.preset);
+  if (resolvedPreset === null) {
+    console.error(
+      `Error: invalid --preset "${options.preset}" (expected one of: ${SETUP_PRESETS.join("|")}).`,
+    );
+    process.exit(1);
+  }
+  if (resolvedPreset === "research" && options.paperTrading === false) {
+    console.error(
+      "Error: the research preset is paper-only (trading.paper = false is refused) — keep paper trading on or choose conservative/balanced.",
+    );
+    process.exit(1);
+  }
+  // AX P0-4: never hang an agent/CI job on the interactive wizard.
+  if (!isNonInteractive && !process.stdin.isTTY) {
+    console.error(
+      "Error: stdin is not a terminal — interactive setup would hang. " +
+        "Run: prism setup --non-interactive [--pool-source=market-scan] [--rpc-url=<keyless URL>] [--wallet-key-file=<PATH>] [--no-paper-trading]",
+    );
+    process.exit(1);
+  }
+  let credentials: PrismCredentials | null = null;
+  try {
+    credentials = await requireRegistered(true);
+  } catch (err) {
+    console.warn(
+      `Continuing without a Prism account (${err instanceof Error ? err.message : String(err)}). Cloud features stay disabled; setup continues locally.`,
+    );
+  }
+
+  const answers = isNonInteractive
+    ? loadNonInteractiveAnswers(options)
+    : await promptInteractiveSetup();
+  const preset: SetupPreset = resolvedPreset ?? answers.riskPreset ?? SETUP_DEFAULT_PRESET;
+  if (answers.riskPreset === undefined) answers.riskPreset = preset;
+  validateSetupAnswers(answers, preset);
+
+  const collision = profileDbCollisionError(getPrismConfigDir());
+  if (collision !== null) {
+    console.error(`Error: ${collision}`);
+    process.exit(1);
+  }
+
+  const prismPlan = planPrismTomlWrite(answers, preset);
+  for (const warning of prismPlan.shadowedWarnings) console.warn(`⚠ ${warning}`);
+
+  if (options.dryRun === true) {
+    console.log(
+      `Dry run — would write ${getPrismEnvPath()} and ${prismPlan.path} (preset: ${preset}, schema_version: ${prismPlan.schemaVersion})`,
+    );
+    printSetupComplete(answers, isNonInteractive, preset, prismPlan.path, true);
+    return;
+  }
+  writeEnvFile(buildEnvContent(answers));
+  writePrismTomlFile(prismPlan);
+  await pingInstall("setup", credentials ? { userId: credentials.userId } : {});
+  printSetupComplete(answers, isNonInteractive, preset, prismPlan.path, false);
 }
 
 export const setupCommand = new Command("setup")
@@ -579,63 +849,21 @@ export const setupCommand = new Command("setup")
   )
   .option("--wallet-key-file <path>", "Path to Solana wallet keypair file (optional)")
   .option("--watchlist <pools>", "Comma-separated pool addresses")
-  .option(
-    "--preset <name>",
-    "Install a bundled starting-point profile as config.toml: conservative|balanced|research",
-  )
+  .option("--preset <name>", "Tier 0 preset written to prism.toml: conservative|balanced|research")
+  .option("--dry-run", "Print the planned .env/prism.toml writes and stop (writes nothing)")
   .option("--paper-trading", "Enable paper trading (default: true)")
   .option("--no-paper-trading", "Disable paper trading (live; requires a wallet key)")
   .addHelpText(
     "after",
     `
 Opt-in lanes (FALLEN_ANGEL / HOT_WINDOW / LAUNCH / RUNNER) are profile-selected
-only — enable via a profile (prism config profile ...) or MARKET_SCAN_*/LAUNCH_*
+only — enable via prism.toml (lanes.*), a preset, or MARKET_SCAN_*/LAUNCH_*
 flags. Setup never enables them by default.
-Starting-point presets: --preset conservative|balanced|research installs
-profiles/<name>.toml as config.toml (paper trading, market scan; only research
-turns the speculative lanes on).
+Starting-point presets: --preset conservative|balanced|research writes the
+Tier 0 preset + operator choices to prism.toml (paper trading, market scan;
+only research turns the speculative lanes on).
 Secrets: env vars only (HELIUS_API_KEY, JUPITER_API_KEY, SOLANA_RPC_URL,
-SOLANA_RPC_FALLBACK_URL); credential-bearing URLs are rejected in argv flags.`,
+SOLANA_RPC_FALLBACK_URL); credential-bearing URLs are rejected in argv flags.
+prism.toml never contains secrets or env-only/path keys.`,
   )
-  .action(async (options) => {
-    const isNonInteractive = options.nonInteractive;
-    const preset = resolveSetupPreset(options.preset);
-    if (preset === null) {
-      console.error(
-        `Error: invalid --preset "${options.preset}" (expected one of: ${SETUP_PRESETS.join("|")}).`,
-      );
-      process.exit(1);
-    }
-    // AX P0-4: never hang an agent/CI job on the interactive wizard.
-    if (!isNonInteractive && !process.stdin.isTTY) {
-      console.error(
-        "Error: stdin is not a terminal — interactive setup would hang. " +
-          "Run: prism setup --non-interactive [--pool-source=market-scan] [--rpc-url=<keyless URL>] [--wallet-key-file=<PATH>] [--no-paper-trading]",
-      );
-      process.exit(1);
-    }
-    let credentials: PrismCredentials | null = null;
-    try {
-      credentials = await requireRegistered(true);
-    } catch (err) {
-      console.warn(
-        `Continuing without a Prism account (${err instanceof Error ? err.message : String(err)}). Cloud features stay disabled; setup continues locally.`,
-      );
-    }
-
-    const answers = isNonInteractive
-      ? loadNonInteractiveAnswers(options)
-      : await promptInteractiveSetup();
-    validateSetupAnswers(answers);
-
-    writeEnvFile(buildEnvContent(answers));
-    if (preset !== undefined) {
-      const installed = runProfileInstall(preset, {});
-      if (!installed.ok) {
-        console.error(installed.messages.join("\n"));
-        process.exit(1);
-      }
-    }
-    await pingInstall("setup", credentials ? { userId: credentials.userId } : {});
-    printSetupComplete(answers, isNonInteractive, preset);
-  });
+  .action(runSetupAction);

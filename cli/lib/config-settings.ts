@@ -47,7 +47,7 @@ export const listCommand = new Command("list")
           return;
         }
         console.log(
-          "DB-backed config overrides (precedence: env > .env > config.toml > DB > defaults):",
+          "DB-backed config overrides (precedence: prism.toml > env > .env > config.toml > DB > defaults):",
         );
         for (const { key, value } of rows) {
           const resolved = resolveConfigKeySource(key, layers);
@@ -161,12 +161,14 @@ export const setCommand = new Command("set")
         console.log(`Set ${key}=${stored} in DB.`);
         if (clamp) console.log(clamp);
         console.log("Note: the running engine loads config at startup — restart it to apply.");
-        const { dotEnv, toml } = loadFileLayerMaps();
+        const { dotEnv, toml, prismToml, preset } = loadFileLayerMaps();
         const resolved = resolveConfigKeySource(key, {
           rawEnv: PROCESS_ENV_AT_STARTUP,
           dotEnv,
           toml,
           db: new Map([[key, stored]]),
+          prismToml,
+          preset,
         });
         if (resolved.source !== null && resolved.source !== "db") {
           console.warn(
