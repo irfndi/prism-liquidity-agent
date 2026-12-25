@@ -8,6 +8,7 @@ import {
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 import { executeLive } from "../engine/cycle/live-rebalance-dispatch.js";
 import { executePaper } from "../engine/cycle/paper-execution.js";
+import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type AuditApi } from "../engine/services.js";
 import type { AgentDecision, PoolMetrics } from "../engine/types.js";
@@ -537,8 +538,8 @@ describe("candidate-gate audit (E2E paper cycle)", () => {
                 baseFeePct: 2,
                 createdAtMs: now - 3_600_000,
                 isBlacklisted: false,
-                tokenX: "So11111111111111111111111111111111111111112",
-                tokenY: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                tokenX: SOL_MINT,
+                tokenY: USDC_MINT,
                 tokenXSymbol: "SOL",
                 tokenYSymbol: "USDC",
                 tokenXVerified: true,

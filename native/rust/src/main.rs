@@ -4086,7 +4086,11 @@ fn signal_lift(signals: &[(f64, f64)]) -> Option<f64> {
             lose_sum += v * magnitude;
         }
     }
-    if !(win_weight > 0.0) || !(lose_weight > 0.0) {
+    if !win_weight.is_finite()
+        || !lose_weight.is_finite()
+        || win_weight <= 0.0
+        || lose_weight <= 0.0
+    {
         return None;
     }
     let (wm, lm) = (win_sum / win_weight, lose_sum / lose_weight);
