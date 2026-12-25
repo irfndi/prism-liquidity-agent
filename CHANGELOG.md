@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.25.0
+
+### Minor Changes
+
+- e603b7a: Render the `prism report` text output in Blood
+
+  `prism report` now renders its human text report through the Blood binary
+  (`native/blood/report_frame.blood`) from the `{ report, charts }` wrapper document, pinning
+  full and minimal golden frames before deleting the TypeScript formatter stack in
+  `cli/report.ts` and the snapshot-comparison formatter in `engine/lp-score-calibration.ts`.
+  `--json`, `--card` and `--fabriq-snapshot` are unchanged and need no binary; with no Blood
+  binary or a failing one, text mode exits 1 with an actionable message pointing at
+  `prism report --json`.
+
+- 4509f7a: Render the venue paper-book reports in Blood from one shared frame
+
+  `prism dlmm-pro-paper status|list|history`, `prism orca-paper` and `prism raydium-paper` now render their human text reports through the Blood binary (`native/blood/venue_paper_frame.blood`), pinning per-venue golden frames before deleting the TypeScript formatters. `--json` is unchanged and needs no binary; with no Blood binary or a failing one, the text mode exits 1 with an actionable message pointing at `--json`.
+
+- d7df60a: Record-and-replay of one scan cycle: `prism capture-cycle` records a paper cycle's input surface (redacted config, seeded database rows, every adapter/Data-API/venue/revenue/alert call, and the HTTP calls issued outside those services) plus the decision trace it produced; `prism replay-cycle` restores that state, answers the recording under a frozen clock, and re-runs the production scan loop through the unchanged decision chain, exiting 1 on the first divergent decision. The determinism gate pins both directions: an identical replay, insensitivity to fixture re-serialization, sensitivity to a changed decision gate, and independence from the capture source.
+- 4e880fa: Recalibrate the LP-score diagnostic profit, capital-efficiency, and fee-efficiency curves against the 2026-12-23 Fabriq month/week anchors (#726)
+
+  - `profit_earned` now scores positive net PnL (reference $50 / 0.5 SOL) instead of gross profit, so a net-negative month scores 0 rather than 27.5.
+  - `capital_efficiency` now uses gross profit / total deposited capital (reference 1.33%) instead of the churn-inflated time-weighted average-capital denominator that pinned at 100; time-weighted metrics stay reported as diagnostics plus an additive `capitalEfficiencyDepositReturnPct` metric.
+  - `fee_efficiency` now decays exponentially in the IL/fee burden ratio (`max(0, -liquidityPnl) / fees`, decay 0.65), preserving partial credit when liquidity losses reach or exceed fees instead of clamping to 0.
+  - Lever sensitivities and curve inversions in `engine/lp-score-levers.ts` differentiate the same recalibrated formulas; `docs/lp-score-diagnostic.md` documents the anchors and the two-snapshot fit limitation. Diagnostic-only (`official: false`) and JSON shapes stay additive.
+
+- 24e43bc: feat(market-stage): add pure deterministic market-stage classifier (Issue #574 Slice 1)
+
+  Adds `engine/market-stage.ts`, an observation-only, zero-IO classifier returning
+  `growth`, `reversal`, `crash`, `thin`, or `unknown` from a pre-fetched SOL/USD
+  daily series, measured datapi aggregate fee altitude vs its trailing baseline,
+  cross-pool herding (`assessHerding`), and optional drawdown/ATR crash inputs.
+  Missing or non-finite required signals resolve to `unknown` with explicit
+  `known` flags and deterministic reasons; crash has highest precedence, thin
+  requires sustained low measured fee altitude, reversal covers herding or a
+  confirmed SOL downtrend, and growth requires a confirmed uptrend plus healthy
+  measured fee altitude. No gate, sizing, exit, risk, or engine-loop wiring is
+  changed.
+
+- ab48090: Add observation-only RPC credit-weight telemetry (`#609`)
+
+  The wire meter now estimates provider credits per logical Solana JSON-RPC call
+  using a deterministic table in `engine/rpc-credit-weight.ts`: standard methods
+  are 1 credit, `getProgramAccounts` is 10, `getProgramAccountsV2` is 1 credit per
+  page, Helius DAS methods are 10, and unknown methods fall back to 1. JSON-RPC
+  batches sum credits per logical item while still counting as one physical HTTP
+  request. `WireMethodStats.credits` exposes the estimate per host/method row,
+  `WireBytesSnapshot.wireCredits` carries the external window total, and the
+  `Scan cycle complete` line logs `wireCredits` alongside `wireBytes` and
+  `wireRequests`. Weights are observational only: no budget enforcement, pacing
+  change, or request shedding.
+
+### Patch Changes
+
+- 2561b59: Add Blood parity families for core policy and runner integer guards
+
+  Port the high-safety Lean→Blood integer guards into two new Blood kernel families:
+  `policy-guards` (`cooldown_min_reentry_floor`, `active_depth_cap_cents`,
+  `lane_cap_allows`, `should_hold_for_supervised_approval`, `rebalance_direction_ok`,
+  `reshape_due`, `entry_range_compatible`; 1,385 fixture rows) and `runner-guards`
+  (`runner_provenance`, `scale_in_band_side`, `scale_in_topup_x` / `_y`,
+  `net_bleed_in_range`, `falling_knife_blocks`; 507 fixture rows), with TS oracle
+  generators, sibling parity modules, 17 new Blood law tests (163 total) and
+  documented negative controls. `prism-blood-kernels` now exposes 26 subcommands
+  (19 integer kernel families plus 7 renderer frames).
+
+- 81bff38: Add Blood parity families for exit/TA and ops/market-guard integer kernels
+
+  Port the next two cohesive families of integer-exact Lean→Blood kernels: `exit-ta-guards` (`exit_order`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires` plus all 19 integer-exact `ta_*` kernels; 1,970 fixture rows) and `ops-market-guards` (`halt_blocks_enter`, `pool_count_blocks_enter`, `halt_armed`, `halt_armed_since`, `rwa_market_hours_blocks_enter`/`rwa_market_hours_exits`, `volume_auth_fee_rate_ceiling_bps`/`volume_auth_fee_rate_outlier`, `resolve_probe_aux`, `settlement_retry_state`; 1,042 fixture rows), with TS oracle generators, sibling parity modules, 25 new Blood law tests (188 total) and documented negative controls. `prism-blood-kernels` now exposes 28 subcommands (21 integer kernel families plus 7 renderer frames), covering 12,434 fixture rows across twenty-one families.
+
 ## 0.24.0
 
 ### Minor Changes
