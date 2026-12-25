@@ -96,6 +96,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
   ["engine/services.ts", "service/type barrel — the Effect Context hub"],
   ["engine/types.ts", "shared type barrel"],
   ["engine/errors.ts", "tagged-error barrel"],
+  [
+    "engine/market-stage.ts",
+    "standalone pure market-stage classifier public surface (Issue #574 Slice 1) — no runtime consumer until telemetry wiring",
+  ],
   ["cli/index.ts", "CLI entry point (command registry)"],
 ]);
 
