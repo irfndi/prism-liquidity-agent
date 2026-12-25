@@ -1155,6 +1155,181 @@ export function refreshConfigBackedThresholds(
   return { global: ownership.globalEvolved ? state.global : nextConfig, lanes };
 }
 
+/** One threshold field whose persisted/evolved value differs from config. */
+interface ThresholdFieldOverride {
+  readonly field: keyof EvolvableThresholds;
+  readonly configured: number;
+  readonly effective: number;
+}
+
+/** Effective threshold values that override the configured floor in one scope. */
+export interface ThresholdOverride {
+  readonly scope: "global" | LaneId;
+  readonly fields: ReadonlyArray<ThresholdFieldOverride>;
+}
+
+const THRESHOLD_ENV_KEYS: Readonly<Record<keyof EvolvableThresholds, string>> = {
+  minFeeIlRatio: "MIN_FEE_IL_RATIO",
+  volumeAuthThreshold: "VOLUME_AUTH_THRESHOLD",
+  minBinUtilization: "MIN_BIN_UTILIZATION",
+};
+
+/** Operator warning for persisted thresholds that override configured gates. */
+type ThresholdOverrideWarning = {
+  readonly message: string;
+  readonly data: {
+    readonly configured: EvolvableThresholds;
+    readonly overrides: ReadonlyArray<{
+      readonly scope: "global" | LaneId;
+      readonly fields: ReadonlyArray<{
+        readonly field: keyof EvolvableThresholds;
+        readonly envKey: string;
+        readonly configured: number;
+        readonly effective: number;
+      }>;
+    }>;
+  };
+};
+
+/**
+ * Format the startup warning when persisted evolved thresholds override any
+ * configured gate value (so operators see why `MIN_FEE_IL_RATIO` etc. is
+ * shadowed and can clear the rows with `prism config reset-thresholds`).
+ * Returns null when no scope overrides config.
+ */
+export function thresholdOverrideWarning(
+  configured: EvolvableThresholds,
+  overrides: ReadonlyArray<ThresholdOverride>,
+): ThresholdOverrideWarning | null {
+  if (overrides.length === 0) return null;
+  const envKeys = [
+    ...new Set(
+      overrides.flatMap((override) =>
+        override.fields.map((field) => THRESHOLD_ENV_KEYS[field.field]),
+      ),
+    ),
+  ];
+  return {
+    message: `[threshold-evolution] Persisted evolved thresholds override configured values (${envKeys.join(", ")}) — run \`prism config reset-thresholds\` then restart to re-seed from config.toml/env`,
+    data: {
+      configured,
+      overrides: overrides.map((override) => ({
+        scope: override.scope,
+        fields: override.fields.map((field) => ({
+          field: field.field,
+          envKey: THRESHOLD_ENV_KEYS[field.field],
+          configured: field.configured,
+          effective: field.effective,
+        })),
+      })),
+    },
+  };
+}
+
+export interface ThresholdHydration {
+  readonly global: EvolvableThresholds;
+  readonly lanes: Readonly<Record<LaneId, EvolvableThresholds>>;
+  readonly globalEvolved: boolean;
+  readonly evolvedLanes: ReadonlySet<LaneId>;
+  /** True when the persisted global row was outside its absolute band and was clamped. */
+  readonly globalRepaired: boolean;
+  /** Every scope whose effective thresholds differ from the configured values. */
+  readonly overrides: ReadonlyArray<ThresholdOverride>;
+}
+
+const EVOLVABLE_THRESHOLD_FIELDS: ReadonlyArray<keyof EvolvableThresholds> = [
+  "minFeeIlRatio",
+  "volumeAuthThreshold",
+  "minBinUtilization",
+];
+
+function thresholdFieldOverrides(
+  configured: EvolvableThresholds,
+  effective: EvolvableThresholds,
+): ReadonlyArray<ThresholdFieldOverride> {
+  const fields: ThresholdFieldOverride[] = [];
+  for (const field of EVOLVABLE_THRESHOLD_FIELDS) {
+    if (effective[field] !== configured[field]) {
+      fields.push({ field, configured: configured[field], effective: effective[field] });
+    }
+  }
+  return fields;
+}
+
+function thresholdsEqual(a: EvolvableThresholds, b: EvolvableThresholds): boolean {
+  return (
+    a.minFeeIlRatio === b.minFeeIlRatio &&
+    a.volumeAuthThreshold === b.volumeAuthThreshold &&
+    a.minBinUtilization === b.minBinUtilization
+  );
+}
+
+/**
+ * Report every scope whose effective thresholds differ from the configured
+ * floor. Startup uses this to surface silent persisted-evolution overrides
+ * (live incident: `evolved_thresholds:normal.minFeeIlRatio = 3.0` and
+ * `evolved_min_fee_il_ratio = 2.7372` shadowed `MIN_FEE_IL_RATIO=1.2`).
+ */
+function collectThresholdOverrides(input: {
+  readonly configured: EvolvableThresholds;
+  readonly global: EvolvableThresholds;
+  readonly lanes: Readonly<Record<LaneId, EvolvableThresholds>>;
+}): ReadonlyArray<ThresholdOverride> {
+  const overrides: ThresholdOverride[] = [];
+  const globalFields = thresholdFieldOverrides(input.configured, input.global);
+  if (globalFields.length > 0) overrides.push({ scope: "global", fields: globalFields });
+  for (const lane of LANE_IDS) {
+    const fields = thresholdFieldOverrides(input.configured, input.lanes[lane]);
+    if (fields.length > 0) overrides.push({ scope: lane, fields });
+  }
+  return overrides;
+}
+
+/**
+ * Resolve startup threshold state from configured values plus persisted
+ * evolution rows.
+ *
+ * Clearing the persisted keys (`prism config reset-thresholds`) makes both
+ * `persistedGlobal` and `persistedLanes` empty, so this seeds the global and
+ * every lane directly from config with no evolved provenance and no override
+ * warning — startup never resurrects stale values. Persisted global rows are
+ * clamped into the Lean-pinned absolute bands (`clampEvolvedThresholds`);
+ * `globalRepaired` tells the caller to write the clamped repair back.
+ */
+export function hydrateThresholds(input: {
+  readonly configured: EvolvableThresholds;
+  readonly persistedGlobal: EvolvableThresholds | null;
+  readonly persistedLanes: Readonly<Partial<Record<LaneId, EvolvableThresholds | null>>>;
+}): ThresholdHydration {
+  const global =
+    input.persistedGlobal === null
+      ? input.configured
+      : clampEvolvedThresholds(input.persistedGlobal);
+  const globalRepaired =
+    input.persistedGlobal !== null && !thresholdsEqual(global, input.persistedGlobal);
+  const lanes: Record<LaneId, EvolvableThresholds> = {
+    normal: global,
+    launch: global,
+    "fallen-angel": global,
+    "hot-window": global,
+  };
+  const evolvedLanes = new Set<LaneId>(input.persistedGlobal !== null ? LANE_IDS : []);
+  for (const lane of LANE_IDS) {
+    const persisted = input.persistedLanes[lane];
+    if (persisted === undefined || persisted === null) continue;
+    lanes[lane] = clampEvolvedThresholds(persisted);
+    evolvedLanes.add(lane);
+  }
+  return {
+    global,
+    lanes,
+    globalEvolved: input.persistedGlobal !== null,
+    evolvedLanes,
+    globalRepaired,
+    overrides: collectThresholdOverrides({ configured: input.configured, global, lanes }),
+  };
+}
+
 // ─── F4: OOR recovery prediction ──────────────────────────────────────────────
 
 /**

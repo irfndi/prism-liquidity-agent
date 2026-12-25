@@ -5,6 +5,7 @@ import {
   evolveThresholds,
   clampThreshold,
   clampEvolvedThresholds,
+  hydrateThresholds,
 } from "../engine/strategy-service.js";
 import type { EvolvableThresholds, OutcomeRecord } from "../engine/strategy-service.js";
 import {
@@ -13,6 +14,7 @@ import {
   VOLUME_AUTH_EVOLVED_MIN,
   VOLUME_AUTH_EVOLVED_MAX,
   MIN_BIN_UTIL_EVOLVED_MIN,
+  LANE_IDS,
 } from "../engine/strategy-service.js";
 
 // ─── clampEvolvedThresholds (persisted-state repair) ────────────────────────
@@ -620,5 +622,138 @@ describe("evolution bands", () => {
     const result = evolveThresholds(outcomes, current);
     expect(result.thresholds.volumeAuthThreshold).toBeLessThanOrEqual(VOLUME_AUTH_EVOLVED_MAX);
     expect(result.thresholds.volumeAuthThreshold).toBeGreaterThanOrEqual(VOLUME_AUTH_EVOLVED_MIN);
+  });
+});
+
+// ─── Startup hydration + override reporting (reset → config re-seed) ────────
+
+describe("hydrateThresholds", () => {
+  const configured: EvolvableThresholds = {
+    minFeeIlRatio: 1.2,
+    volumeAuthThreshold: 0.7,
+    minBinUtilization: 0.3,
+  };
+
+  it("re-seeds global and every lane from config when no persisted rows exist (post-reset)", () => {
+    const hydrated = hydrateThresholds({
+      configured,
+      persistedGlobal: null,
+      persistedLanes: {},
+    });
+    expect(hydrated.global).toEqual(configured);
+    expect(hydrated.lanes).toEqual({
+      normal: configured,
+      launch: configured,
+      "fallen-angel": configured,
+      "hot-window": configured,
+    });
+    expect(hydrated.globalEvolved).toBe(false);
+    expect([...hydrated.evolvedLanes]).toEqual([]);
+    expect(hydrated.globalRepaired).toBe(false);
+    expect(hydrated.overrides).toEqual([]);
+  });
+
+  it("applies persisted global + lane rows and reports every scope overriding config", () => {
+    const hydrated = hydrateThresholds({
+      configured,
+      // Live incident values: global pushed far above MIN_FEE_IL_RATIO=1.2 and
+      // the normal lane pushed to the Lean-pinned 3.0 band ceiling.
+      persistedGlobal: {
+        minFeeIlRatio: 2.7372,
+        volumeAuthThreshold: 0.7,
+        minBinUtilization: 0.3,
+      },
+      persistedLanes: {
+        normal: { minFeeIlRatio: 3.0, volumeAuthThreshold: 0.7, minBinUtilization: 0.3 },
+      },
+    });
+    expect(hydrated.globalEvolved).toBe(true);
+    expect(hydrated.globalRepaired).toBe(false);
+    expect(hydrated.global).toEqual({
+      minFeeIlRatio: 2.7372,
+      volumeAuthThreshold: 0.7,
+      minBinUtilization: 0.3,
+    });
+    expect(hydrated.lanes.normal).toEqual({
+      minFeeIlRatio: 3.0,
+      volumeAuthThreshold: 0.7,
+      minBinUtilization: 0.3,
+    });
+    // Lanes without a lane row inherit the evolved global.
+    expect(hydrated.lanes.launch).toEqual(hydrated.global);
+    expect(hydrated.lanes["fallen-angel"]).toEqual(hydrated.global);
+    expect(hydrated.lanes["hot-window"]).toEqual(hydrated.global);
+    expect([...hydrated.evolvedLanes]).toEqual([...LANE_IDS]);
+
+    expect(hydrated.overrides.map((override) => override.scope)).toEqual([
+      "global",
+      "normal",
+      "launch",
+      "fallen-angel",
+      "hot-window",
+    ]);
+    expect(hydrated.overrides[0]?.fields).toEqual([
+      { field: "minFeeIlRatio", configured: 1.2, effective: 2.7372 },
+    ]);
+    expect(hydrated.overrides[1]?.fields).toEqual([
+      { field: "minFeeIlRatio", configured: 1.2, effective: 3.0 },
+    ]);
+    // The inherited lanes report the global effective value, not the lane override.
+    expect(hydrated.overrides[2]?.fields).toEqual([
+      { field: "minFeeIlRatio", configured: 1.2, effective: 2.7372 },
+    ]);
+  });
+
+  it("clamps out-of-band persisted global rows into the Lean band and flags the repair", () => {
+    const hydrated = hydrateThresholds({
+      configured,
+      persistedGlobal: {
+        minFeeIlRatio: 5.2078,
+        volumeAuthThreshold: 1.01,
+        minBinUtilization: 0.2707,
+      },
+      persistedLanes: {},
+    });
+    expect(hydrated.globalRepaired).toBe(true);
+    expect(hydrated.global).toEqual({
+      minFeeIlRatio: MIN_FEE_IL_EVOLVED_MAX,
+      volumeAuthThreshold: VOLUME_AUTH_EVOLVED_MAX,
+      minBinUtilization: 0.2707,
+    });
+    expect(hydrated.lanes.normal).toEqual(hydrated.global);
+  });
+
+  it("reports no overrides when persisted thresholds equal configured values", () => {
+    const hydrated = hydrateThresholds({
+      configured,
+      persistedGlobal: configured,
+      persistedLanes: { launch: configured },
+    });
+    expect(hydrated.globalEvolved).toBe(true);
+    expect(hydrated.globalRepaired).toBe(false);
+    expect(hydrated.overrides).toEqual([]);
+  });
+
+  it("applies a lane-only persisted row without marking global or sibling lanes evolved", () => {
+    const hydrated = hydrateThresholds({
+      configured,
+      persistedGlobal: null,
+      persistedLanes: {
+        launch: { minFeeIlRatio: 2.5, volumeAuthThreshold: 0.7, minBinUtilization: 0.3 },
+      },
+    });
+    expect(hydrated.globalEvolved).toBe(false);
+    expect(hydrated.global).toEqual(configured);
+    expect(hydrated.lanes.normal).toEqual(configured);
+    expect(hydrated.lanes.launch.minFeeIlRatio).toBe(2.5);
+    expect(hydrated.lanes["fallen-angel"]).toEqual(configured);
+    expect(hydrated.lanes["hot-window"]).toEqual(configured);
+    expect([...hydrated.evolvedLanes]).toEqual(["launch"]);
+    expect(hydrated.overrides).toEqual([
+      {
+        scope: "launch",
+        fields: [{ field: "minFeeIlRatio", configured: 1.2, effective: 2.5 }],
+      },
+    ]);
   });
 });
