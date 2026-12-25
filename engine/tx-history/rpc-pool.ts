@@ -150,16 +150,23 @@ async function readHttpErrorDetail(response: Response): Promise<string | null> {
  * Transient node-level JSON-RPC errors (server-error range -32099..-32000,
  * e.g. -32005 node unhealthy, plus -32603 internal error) rotate like a
  * retryable HTTP status. Request-scoped codes (parse errors and invalid
- * params) fail every leg identically and throw immediately, except -32601
- * (`isEndpointCapabilityJsonRpcCode`): that is per-METHOD, so the logical
- * call rotates to an untried endpoint without parking this one.
+ * params) fail every leg identically and throw immediately. Capability codes
+ * (`isEndpointCapabilityJsonRpcCode`) rotate to an untried endpoint without
+ * parking the leg:
+ *   - -32601 method not found (per-METHOD);
+ *   - -32015 transaction version not supported (per-request: the node refused
+ *     the requested transaction version, e.g. a v1 tx without
+ *     maxSupportedTransactionVersion >= 1). It is explicitly NOT transient —
+ *     classifying it in the -32099..-32000 range would park every endpoint
+ *     and retry the full budget for one unsupported transaction.
  */
 function isTransientJsonRpcErrorCode(code: number): boolean {
+  if (code === -32015) return false;
   return code === -32603 || (code <= -32000 && code >= -32099);
 }
 
 function isEndpointCapabilityJsonRpcCode(code: number): boolean {
-  return code === -32601;
+  return code === -32601 || code === -32015;
 }
 
 interface MutableRawInstruction {

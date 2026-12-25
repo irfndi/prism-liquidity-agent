@@ -54,10 +54,20 @@ duplicates closed-missed rows and double-counts history.
   pre/postTokenBalances.
 - `engine/tx-history/rpc-pool.ts`: `resolveTxHistoryRpcUrls` (dedicated
   pool, falls back to the adapter RPC legs keyless), per-leg 429
-  parking/rotation, `TX_HISTORY_RPC_MIN_INTERVAL_MS` pacing.
+  parking/rotation, `TX_HISTORY_RPC_MIN_INTERVAL_MS` pacing. JSON-RPC
+  `-32015` (transaction version not supported) is classified as a
+  non-transient endpoint-capability error: it rotates once across untried
+  legs for that logical call without parking or consuming the retry budget,
+  while the other `-32099..-32000` server errors remain transient.
 - `engine/tx-history/http-chain.ts`: `createHttpTxHistoryChain` — the
   standard JSON-RPC chain (Helius enhanced is an optional accelerator,
-  never a requirement).
+  never a requirement); `getTransaction` requests
+  `maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION` (1)
+  so v1 transactions decode.
+- `engine/solana-tx-version.ts`: shared `MAX_SUPPORTED_TRANSACTION_VERSION`
+  (1), imported by the tx-history HTTP chain and the live adapter meta reads
+  (`engine/adapter/live/context.ts` landing monitor,
+  `engine/adapter/live/swaps-and-quotes.ts` confirmed swap output/fee).
 - `engine/tx-history-reconcile.ts`: barrel re-exporting the sweep; the
   production caller in `engine/program.ts` gates on
   `TX_HISTORY_RECONCILE_ENABLED` (default off, live-only) and passes the
@@ -71,7 +81,7 @@ duplicates closed-missed rows and double-counts history.
   (`AdvanceOnPartial` → `WatermarkNeverPastFailure`); registered in
   `scripts/tla-verify.sh`. There is **no Lean kernel** for this lane.
 - Tests: `bench/tx-history-reconcile.test.ts`,
-  `bench/tx-history-sweep-guard.test.ts`.
+  `bench/tx-history-sweep-guard.test.ts`, `bench/adapter-tx-version.test.ts`.
 
 ## Run the check
 
@@ -123,7 +133,10 @@ must catch (revert after): advance unconditionally at the end of
   the disabled/paper caller gate, and Helius-enhanced vs keyless path
   equivalence — covered by the TS tests. Page-fetch abort jumps straight
   to the exhausted inserting phase in the model, exactly like the TS
-  catch; the maxSigs truncation is subsumed as incompleteness.
+  catch; the maxSigs truncation is subsumed as incompleteness. Transaction
+  version negotiation (`maxSupportedTransactionVersion: 1` / v1 decode) and
+  the JSON-RPC `-32015` capability classification are RPC-transport
+  behaviour outside the model too — pinned by the TS tests.
 - **No Lean kernel** exists for tx-history; do not claim parity cover.
   A follow-up kernel is optional — the TLA contract is the formal claim.
 
@@ -132,12 +145,16 @@ must catch (revert after): advance unconditionally at the end of
 | Covered files | Covered symbols |
 | --- | --- |
 | `engine/tx-history/sweep.ts` | `runTxHistorySweep`, `executeTxHistorySweep`, `sweepCompletes`, `insertClosedPositions`, `insertOneClosed`, `advanceWatermark`, `isDlmmCandidate` |
-| `engine/tx-history/dlmm-decode.ts`, `engine/tx-history/rpc-pool.ts`, `engine/tx-history/http-chain.ts` | decode/fold/deltas, pool resolution + pacing, keyless HTTP chain (TS tests; not in TLA) |
+| `engine/tx-history/dlmm-decode.ts`, `engine/tx-history/rpc-pool.ts`, `engine/tx-history/http-chain.ts`, `engine/solana-tx-version.ts` | decode/fold/deltas, pool resolution + pacing (`-32015` capability classification), keyless HTTP chain (v1 `getTransaction` requests; TS tests, not in TLA) |
+| `engine/adapter/live/context.ts`, `engine/adapter/live/swaps-and-quotes.ts` | live adapter `getTransaction` meta reads pinned to `MAX_SUPPORTED_TRANSACTION_VERSION: 1` (TS tests, not in TLA) |
 | `engine/tx-history-reconcile.ts`, `engine/tx-history/types.ts` | barrel exports, `TX_HISTORY_LAST_SIGNATURE_KEY`/`_TS_KEY`, sweep deps/result types |
 | `engine/program.ts` | caller gates (`TX_HISTORY_RECONCILE_ENABLED`, live-only, adoption policy) |
 | `native/tla/TxHistory.tla` + configs, `scripts/tla-verify.sh` | 8 invariants, fixed pass + watermark buggy control |
-| `bench/tx-history-reconcile.test.ts`, `bench/tx-history-sweep-guard.test.ts` | real-code companion tests |
+| `bench/tx-history-reconcile.test.ts`, `bench/tx-history-sweep-guard.test.ts`, `bench/adapter-tx-version.test.ts` | real-code companion tests (v1 decode/watermark, `-32015` fail-fast, adapter meta reads) |
 
-Last confirmed in sync at commit: `66e6640`. Move that marker forward
-only after re-running the check and reading `executeTxHistorySweep`'s
-complete/advance ordering and the deferred-write branch.
+Last confirmed in sync at commit: `9eca9d37` (tx-history v1 support +
+`-32015` non-transient classification: `bun run test -- bench/tx-history-reconcile.test.ts bench/tx-history-sweep-guard.test.ts bench/adapter-tx-version.test.ts`,
+`bun run verify:tla` (all configs, 0 Java), `bun run typecheck:tsc`,
+`bun run lint`, `bun run docs:audit`, and `bun run format:check` all green;
+`executeTxHistorySweep` complete/advance ordering and the deferred-write
+branch re-read — unchanged).

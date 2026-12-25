@@ -12,6 +12,7 @@ import bs58 from "bs58";
 import { parseRpcPoolUrls, type AppConfig } from "../../config-service.js";
 import type { DbApi } from "../../services.js";
 import { createLogger } from "../../logger.js";
+import { MAX_SUPPORTED_TRANSACTION_VERSION } from "../../solana-tx-version.js";
 import { BoundedTtlMap } from "../../bounded-ttl-map.js";
 import { meteredFetchWithSignal } from "../../wire-meter.js";
 import {
@@ -965,7 +966,7 @@ export function createAdapterRuntimeContext(
         transaction: (sig) =>
           rpcCall(async (conn) => {
             const tx = await conn.getTransaction(sig, {
-              maxSupportedTransactionVersion: 0,
+              maxSupportedTransactionVersion: MAX_SUPPORTED_TRANSACTION_VERSION,
               commitment: "confirmed",
             });
             if (tx === null) return null;
