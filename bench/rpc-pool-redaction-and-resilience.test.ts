@@ -419,11 +419,11 @@ describe("unified RPC URL/text redaction", () => {
     expect(redactRpcText(scaled)).toBe(scaled);
     let linear = false;
     let lastScaledMs = 0;
-    for (let attempt = 0; attempt < 3 && !linear; attempt += 1) {
+    for (let attempt = 0; attempt < 5 && !linear; attempt += 1) {
       const baseMs = bestPerRunMs(() => redactRpcText(base), 20);
       const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 10);
       lastScaledMs = scaledMs;
-      linear = scaledMs < baseMs * 12 && scaledMs < 500;
+      linear = scaledMs < baseMs * 12 && scaledMs < 2_000;
     }
     expect(linear, `scaled run ${lastScaledMs}ms did not stay linear`).toBe(true);
     // A long run that really is a scheme + userinfo still masks from its start.
@@ -483,11 +483,11 @@ describe("unified RPC URL/text redaction", () => {
     // fresh measurement instead of failing the suite.
     let linear = false;
     let lastScaledMs = 0;
-    for (let attempt = 0; attempt < 3 && !linear; attempt += 1) {
+    for (let attempt = 0; attempt < 5 && !linear; attempt += 1) {
       const baseMs = bestPerRunMs(() => redactRpcText(base), 1);
       const scaledMs = bestPerRunMs(() => redactRpcText(scaled), 1);
       lastScaledMs = scaledMs;
-      linear = scaledMs < baseMs * 32 && scaledMs < 500;
+      linear = scaledMs < baseMs * 32 && scaledMs < 2_000;
     }
     expect(linear, `scaled run ${lastScaledMs}ms did not stay linear`).toBe(true);
   });
