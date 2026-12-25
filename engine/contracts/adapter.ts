@@ -687,6 +687,30 @@ export interface AdapterClaimsApi {
   >;
 
   /**
+   * Convert one previously-claimed fee token amount already sitting in the
+   * wallet (from a failed earlier conversion) into the destination mint.
+   * Used by the durable fee-conversion retry queue with bigint-exact atomic
+   * amounts; the adapter's quote validation keeps the same Jupiter impact
+   * bound as `convertClaimedFees`. Optional so legacy mocks compile unchanged.
+   */
+  readonly convertFeeTokenAmount?: (input: {
+    readonly mint: string;
+    readonly amountAtomic: bigint;
+    readonly destination: "accumulate-quote" | "accumulate-sol";
+  }) => Effect.Effect<
+    {
+      readonly mint: string;
+      readonly amountAtomic: string;
+      readonly destination: "accumulate-quote" | "accumulate-sol";
+      readonly targetMint: string;
+      readonly signature: string | null;
+      readonly outputAtomic: bigint | null;
+      readonly outputUsd: number | null;
+    },
+    Error
+  >;
+
+  /**
    * Claim LM farm rewards for a position via the SDK's claimAllLMRewards
    * (LM-only — never the combined fee+reward claim, which would move swap
    * fees outside the engine's own fee accounting). Rides the same periodic

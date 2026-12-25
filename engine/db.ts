@@ -13,11 +13,11 @@ import {
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
+import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
-// Database.setCustomSQLite() is a process-wide one-shot; once any candidate
-// wins, later callers (createDatabase, probeVecAvailability) skip the loop.
+// One-shot process-wide SQLite switch; later callers skip candidate probing.
 let customSQLiteConfigured = false;
 
 /**
@@ -159,9 +159,8 @@ function tryEmbeddedVecExtension(db: Database): boolean {
 }
 
 // Load sqlite-vec before migrations so migration v1 can create the vec_memory
-// virtual table without warning. Extension availability is determined by the
-// runtime environment and won't change within a process, so a process-wide
-// flag is used to skip repeated failing attempts.
+// virtual table without warning. Availability is process-stable, so one
+// process-wide flag skips repeated failing attempts.
 function tryLoadVecExtension(db: Database): boolean {
   if (sqliteVecEverFailed) return false;
   try {
@@ -1954,6 +1953,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   },
   positionsClosedLedgerIndexesMigration,
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
+  feeConversionQueueMigration,
 ];
 
 function runMigrations(db: Database) {

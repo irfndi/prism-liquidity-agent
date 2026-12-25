@@ -14,6 +14,7 @@ import {
 } from "../fee-capture.js";
 import { expectedProfitRangeHalfWidth } from "../paper-ledger.js";
 import { hasMeasuredFees } from "../types.js";
+import { effectiveEntrySwapCostPct } from "../exit-impact.js";
 import { resolveFrameValuedBins } from "./active-band-depth.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import { computePositionNetDailyPct } from "./program-policy.js";
@@ -26,11 +27,27 @@ export type EntryEconomicGateResult =
 
 const PASS: EntryEconomicGateResult = { blocked: false };
 
+function measuredExitSlippageNote(
+  staticSwapCostPct: number,
+  measuredExitSlippagePct: number | null | undefined,
+): string {
+  if (
+    measuredExitSlippagePct === null ||
+    measuredExitSlippagePct === undefined ||
+    !Number.isFinite(measuredExitSlippagePct) ||
+    !(measuredExitSlippagePct > staticSwapCostPct)
+  ) {
+    return "";
+  }
+  return ` (measured exit impact ${(measuredExitSlippagePct * 100).toFixed(2)}% used as swap cost vs static ${(staticSwapCostPct * 100).toFixed(2)}%)`;
+}
+
 /** `[entry-net-gate]` for launch/runner entries (true = blocked). */
 export function evaluateLaunchEntryNetGate(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
   launchSizeUsd: number,
+  measuredExitSlippagePct?: number | null,
 ): Effect.Effect<EntryEconomicGateResult, never> {
   return Effect.gen(function* () {
     if (!(
@@ -62,6 +79,9 @@ export function evaluateLaunchEntryNetGate(
       upperBinId: frame.pool.activeBinId + launchHalfWidth,
       valuedBins,
     });
+    const staticSwapCostPct = rt.config.runnerSwapCostPct;
+    const swapCostPct = effectiveEntrySwapCostPct(staticSwapCostPct, measuredExitSlippagePct);
+    const slippageNote = measuredExitSlippageNote(staticSwapCostPct, measuredExitSlippagePct);
     const entryNetPct = computePositionNetDailyPct(
       entryStableDailyFees,
       frame.pool.tvlUsd,
@@ -69,7 +89,7 @@ export function evaluateLaunchEntryNetGate(
       frame.rangeHalfWidth,
       frame.pool.binStep,
       frame.volatilityStddev,
-      rt.config.runnerSwapCostPct,
+      swapCostPct,
       rt.config.feeCaptureHarvestCostUsd,
       rt.config.feeCaptureConversionCostPct,
       rt.config.scanIntervalMs,
@@ -78,7 +98,7 @@ export function evaluateLaunchEntryNetGate(
     );
     const floor = rt.config.runnerNetFloorPct ?? 1;
     if (entryNetPct >= floor) return PASS;
-    const reason = `[entry-net-gate] net ${entryNetPct.toFixed(2)}%/day < ${floor}%/day`;
+    const reason = `[entry-net-gate] net ${entryNetPct.toFixed(2)}%/day < ${floor}%/day${slippageNote}`;
     yield* rt.audit
       .recordDecision({
         timestamp: Date.now(),
@@ -86,7 +106,7 @@ export function evaluateLaunchEntryNetGate(
         poolAddress: frame.poolAddress,
         action: "ENTER",
         confidence: 0,
-        reasoning: `[entry-net-gate] runner net ${entryNetPct.toFixed(2)}%/day < floor ${floor}%/day after churn/IL/swap/conversion cost — entering would not be economical`,
+        reasoning: `[entry-net-gate] runner net ${entryNetPct.toFixed(2)}%/day < floor ${floor}%/day after churn/IL/swap/conversion cost${slippageNote} — entering would not be economical`,
         metrics: frame.metrics,
         riskResult: {
           approved: false,
@@ -105,6 +125,7 @@ export function evaluateExpectedProfitGate(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
   positionSizeUsd: number,
+  measuredExitSlippagePct?: number | null,
 ): Effect.Effect<EntryEconomicGateResult, never> {
   return Effect.gen(function* () {
     if (!(positionSizeUsd > 0)) return PASS;
@@ -141,6 +162,9 @@ export function evaluateExpectedProfitGate(
       upperBinId: supportRangePlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
       valuedBins,
     });
+    const staticSwapCostPct = rt.config.runnerSwapCostPct;
+    const swapCostPct = effectiveEntrySwapCostPct(staticSwapCostPct, measuredExitSlippagePct);
+    const slippageNote = measuredExitSlippageNote(staticSwapCostPct, measuredExitSlippagePct);
     const expected = expectedEnterProfitUsd({
       dailyFeesUsd,
       positionSizeUsd,
@@ -149,7 +173,7 @@ export function evaluateExpectedProfitGate(
       binStep: frame.pool.binStep,
       volatilityStddev: frame.volatilityStddev,
       holdingDays,
-      swapCostPct: rt.config.runnerSwapCostPct,
+      swapCostPct,
       harvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
       conversionCostPct: rt.config.feeCaptureConversionCostPct,
       txCostUsd: rt.config.harvestTxCostUsdEst,
@@ -162,7 +186,7 @@ export function evaluateExpectedProfitGate(
     });
     const minNetUsd = derivedMinNetUsd.value;
     if (expected == null || expected > minNetUsd) return PASS;
-    const reason = `[expected-profit] net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over holding period`;
+    const reason = `[expected-profit] net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over holding period${slippageNote}`;
     yield* rt.audit
       .recordDecision({
         timestamp: Date.now(),
@@ -170,7 +194,7 @@ export function evaluateExpectedProfitGate(
         poolAddress: frame.poolAddress,
         action: "ENTER",
         confidence: 0,
-        reasoning: `[expected-profit] expected net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (stable fees $${dailyFeesUsd.toFixed(2)}/day, size $${positionSizeUsd.toFixed(0)}) — fees do not cover entry/exit costs`,
+        reasoning: `[expected-profit] expected net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (stable fees $${dailyFeesUsd.toFixed(2)}/day, size $${positionSizeUsd.toFixed(0)})${slippageNote} — fees do not cover entry/exit costs`,
         metrics: frame.metrics,
         riskResult: {
           approved: false,
