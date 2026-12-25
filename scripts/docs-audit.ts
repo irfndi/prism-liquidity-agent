@@ -273,17 +273,21 @@ function scriptViolations(doc: string, text: string, base: Set<string>): Violati
   return violations;
 }
 
-function envViolations(doc: string, text: string, source: string): Violation[] {
+function envViolations(doc: string, text: string, sourceTokens: ReadonlySet<string>): Violation[] {
   const violations: Violation[] = [];
   for (const name of envClaims(text)) {
-    if (EXTERNAL_ENV.has(name) || KNOWN_NONEXISTENT_ENV.has(name) || hasWordToken(source, name))
+    if (EXTERNAL_ENV.has(name) || KNOWN_NONEXISTENT_ENV.has(name) || sourceTokens.has(name))
       continue;
     violations.push({ doc, claim: name, reason: "env var never referenced in source" });
   }
   return violations;
 }
 
-function entryViolations(entry: DocEntry, source: string, tree: CommandTree): Violation[] {
+function entryViolations(
+  entry: DocEntry,
+  sourceTokens: ReadonlySet<string>,
+  tree: CommandTree,
+): Violation[] {
   // History is a record, not instructions: a removed path in a dated
   // CHANGELOG entry is expected, while a stale path in AGENTS.md is a defect.
   if (entry.kind === "history") return [];
@@ -293,7 +297,7 @@ function entryViolations(entry: DocEntry, source: string, tree: CommandTree): Vi
   return [
     ...pathViolations(entry.path, text),
     ...scriptViolations(entry.path, text, scripts),
-    ...envViolations(entry.path, text, source),
+    ...envViolations(entry.path, text, sourceTokens),
     ...prismViolations(entry.path, text, tree),
   ];
 }
@@ -369,7 +373,7 @@ function duplicateViolations(entries: DocEntry[]): Violation[] {
  * stale/typo'd/duplicate keys — the drift class that previously shipped six
  * wrong defaults undetected.)
  */
-function envExampleViolations(source: string): Violation[] {
+function envExampleViolations(sourceTokens: ReadonlySet<string>): Violation[] {
   if (!existsSync(".env.example")) return [];
   const violations: Violation[] = [];
   const seen = new Set<string>();
@@ -382,7 +386,7 @@ function envExampleViolations(source: string): Violation[] {
       continue;
     }
     seen.add(name);
-    if (EXTERNAL_ENV.has(name) || hasWordToken(source, name)) continue;
+    if (EXTERNAL_ENV.has(name) || sourceTokens.has(name)) continue;
     violations.push({
       doc: ".env.example",
       claim: name,
@@ -1292,14 +1296,18 @@ function prismViolations(doc: string, text: string, tree: CommandTree): Violatio
 }
 
 function checkDocs(entries: DocEntry[]): Violation[] {
-  const source = repoText();
+  // One token pass over the source tree replaces a whole-repo regex per env
+  // claim (the O(docs x repo-text) scan dominated this audit).
+  const sourceTokens = new Set(
+    repoText().match(/(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{2,}(?![A-Za-z0-9_])/g) ?? [],
+  );
   const tree = prismCommandTree();
   return [
-    ...entries.flatMap((entry) => entryViolations(entry, source, tree)),
+    ...entries.flatMap((entry) => entryViolations(entry, sourceTokens, tree)),
     ...symlinkViolations(),
     ...effectV3Violations(entries),
     ...duplicateViolations(entries),
-    ...envExampleViolations(source),
+    ...envExampleViolations(sourceTokens),
     ...envExampleValueViolations(),
     ...profileViolations(),
     ...configCompletenessViolations(),
