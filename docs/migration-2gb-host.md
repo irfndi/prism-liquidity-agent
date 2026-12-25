@@ -17,7 +17,7 @@ the engine. Nothing here touches D1/KV/R2/Vectorize contents.
 | Restore | `prism restore <archive>` → `engine/backup.ts` | Re-verifies hash/size/integrity/counts, stages, then atomically renames. The previous file is **moved aside**, never deleted. |
 | Restore drill | `prism restore <archive> --verify-only` | The pre-cutover check. Writes nothing. Exit 1 on any problem. |
 | Copy-signal feed | `prism copy-feed` → `engine/copy-signal-feed.ts` | The producer the deleted `prism-copy-signals` service used to be. Bearer auth (constant-time), `/health` that reports *feed* health (empty/stale), `/signals` GET+POST. Refuses to start without `COPY_SIGNALS_TOKEN`. |
-| Small-host caps | `systemd/prism-profile@.service`, `systemd/prismd-shadow.service` | `MemoryMax`, `MemoryHigh`, `CPUQuota`, `LimitNOFILE`, `TasksMax`, crash-loop limits per profile. |
+| Small-host caps | `systemd/prism-profile@.service`, `systemd/prismd-shadow.service` | `MemoryMax`, `MemoryHigh`, `CPUQuota`, `LimitNOFILE`, `TasksMax`, crash-loop limits per profile; unprivileged `prism` user, `UMask=0077`, `ProtectSystem=strict` (issue #551). |
 | E2E proof | `bench/backup-restore.test.ts`, `bench/copy-signal-feed.test.ts` | Three-profile restore onto a simulated fresh host, tamper rejection, WAL displacement, and the feed's auth/health contract driving the engine's own parser. |
 | Repeatable artifact | `bench/tmp-backup-drill.json` | Written by the E2E run: version, per-database schema version, row counts, hashes, integrity. |
 
@@ -107,6 +107,25 @@ pair, so a rollback is a rename back, not a re-restore.
 
 ## 5. Start the profiles under the caps
 
+Both shipped units are **system units** (`/etc/systemd/system`, `sudo systemctl`).
+They run as a dedicated unprivileged `prism` user, never as root; do not install
+them with `systemctl --user` (`User=`/`Group=` are invalid in user units).
+Create the user and move any existing `/root` profile dirs once:
+
+```sh
+sudo useradd --system --create-home --home-dir /home/prism --shell /usr/sbin/nologin prism
+sudo install -d -m 0700 -o prism -g prism /home/prism/.config /home/prism/.local/share /opt/prism/logs
+sudo chown -R prism:prism /opt/prism   # if the checkout is dedicated to prism
+
+# Existing profiles under /root must move to the prism user's home:
+sudo mv /root/.config/prism-paper-bin20 /home/prism/.config/
+sudo mv /root/.local/share/prism-paper-bin20 /home/prism/.local/share/
+sudo chown -R prism:prism /home/prism/.config /home/prism/.local/share
+```
+
+The profile keystore (`wallet.json`) must be owner-only (`0600`): live mode
+refuses to start when it is group/world-readable (`chmod 600 <path>`).
+
 ```sh
 sudo cp systemd/prism-profile@.service /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -157,8 +176,8 @@ service could never tell you.
 # 1. stop one profile
 sudo systemctl stop prism-profile@prism-paper-bin20.service
 # 2. put the previous database back
-mv /root/.local/share/prism/prism-review-20260905.db.pre-restore-<epoch> \
-   /root/.local/share/prism/prism-review-20260905.db
+mv /home/prism/.local/share/prism/prism-review-20260905.db.pre-restore-<epoch> \
+   /home/prism/.local/share/prism/prism-review-20260905.db
 # 3. previous binary (TS tarball rollback — keep the prior release tarball)
 # 4. start and confirm one cycle
 sudo systemctl start prism-profile@prism-paper-bin20.service

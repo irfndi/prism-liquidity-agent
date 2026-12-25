@@ -4,6 +4,16 @@
 # the first thing to cap when RAM is tight: it costs ~10 MB and informs, it does
 # not trade.
 #
+# Security hygiene (issue #551): this is a SYSTEM unit installed under
+# /etc/systemd/system and managed with `sudo systemctl`. It runs as the
+# dedicated unprivileged `prism` user, never as root. Do NOT install or manage
+# it with `systemctl --user`: `User=` and `Group=` are invalid in user units.
+# Create the prism user with the same one-time setup shown in
+# systemd/prism-profile@.service, then give the shadow its own state dir:
+#   sudo install -d -m 0700 -o prism -g prism /home/prism/.prismd
+#   sudo mv /root/.prismd /home/prism/.prismd
+#   sudo chown -R prism:prism /home/prism/.prismd
+#
 # Install:
 #
 # ```sh
@@ -13,7 +23,7 @@
 # journalctl -u prismd-shadow.service -f
 # ```
 #
-# The profile path is positional (`ExecStart=.../prismd /root/.prismd/shadow.env`);
+# The profile path is positional (`ExecStart=.../prismd /home/prism/.prismd/shadow.env`);
 # the env-mirror recipe in `docs/migration-2gb-host.md` makes the
 # shadow read the SAME book as the profile it shadows.
 
@@ -24,8 +34,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/root/.prismd/bin/prismd /root/.prismd/shadow.env
-WorkingDirectory=/root/.prismd
+User=prism
+Group=prism
+ExecStart=/home/prism/.prismd/bin/prismd /home/prism/.prismd/shadow.env
+WorkingDirectory=/home/prism/.prismd
 Restart=on-failure
 RestartSec=60
 MemoryMax=128M
@@ -36,10 +48,11 @@ LimitNOFILE=512
 TasksMax=64
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
+ProtectSystem=strict
+UMask=0077
 # The shadow must be able to READ the live book and write only its own state.
-ReadOnlyPaths=/root/.local/share/prism
-ReadWritePaths=/root/.prismd
+ReadOnlyPaths=/home/prism/.local/share/prism
+ReadWritePaths=/home/prism/.prismd
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=prismd-shadow

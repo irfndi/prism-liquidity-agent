@@ -432,12 +432,27 @@ function parseAutonomousTokenMode(raw: string): Effect.Effect<AutonomousTokenMod
  * enables live trading (engine/adapter-service.ts decodes this base58 key).
  */
 function loadWalletPrivateKey(): Effect.Effect<string> {
-  // Blank counts as absent: setup writes `WALLET_PRIVATE_KEY=` empty, and an
-  // empty value must not shadow a generated keystore wallet.
-  return Config.String("WALLET_PRIVATE_KEY").pipe(
-    Effect.orElseSucceed(() => loadKeystoreSecretKeyBase58() ?? ""),
-    Effect.map((s) => s.trim() || loadKeystoreSecretKeyBase58() || ""),
-  );
+  return Effect.gen(function* () {
+    const env = yield* ConfigEffectiveEnv;
+    const live = parseConfigBoolean(env.PAPER_TRADING ?? "") === false;
+    // Blank counts as absent: setup writes `WALLET_PRIVATE_KEY=` empty, and an
+    // empty value must not shadow a generated keystore wallet.
+    const keystoreKey = yield* Effect.try({
+      try: () => loadKeystoreSecretKeyBase58({ live }) ?? "",
+      catch: (cause) =>
+        new ConfigError({
+          message: cause instanceof Error ? cause.message : String(cause),
+          issues: [
+            {
+              path: "WALLET_PRIVATE_KEY",
+              message: "Wallet keystore permissions are too permissive for live trading",
+            },
+          ],
+        }),
+    }).pipe(Effect.orDie);
+    const envKey = yield* Config.String("WALLET_PRIVATE_KEY").pipe(Effect.orElseSucceed(() => ""));
+    return envKey.trim() || keystoreKey;
+  });
 }
 
 /** AGENT_INSTANCE_ID must not be blank; the instance id owns telemetry and errors. */

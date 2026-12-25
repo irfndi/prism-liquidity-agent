@@ -121,6 +121,7 @@ export {
   HttpStatusServerService,
   RevenueConfigService,
 } from "./contracts/core.js";
+export { LocalKeypairSignerLive, SignerService } from "./signer-service.js";
 export type {
   AgentFeedback,
   AgentStateApi,

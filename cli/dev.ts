@@ -29,7 +29,14 @@ function hasDecodableWallet(candidate: string | null): boolean {
 
 function requireLiveWallet(): void {
   if (!isLiveMode(process.env.PAPER_TRADING)) return;
-  const candidate = (process.env.WALLET_PRIVATE_KEY ?? "").trim() || loadKeystoreSecretKeyBase58();
+  let keystoreKey: string | null = null;
+  try {
+    keystoreKey = loadKeystoreSecretKeyBase58({ live: true });
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  const candidate = (process.env.WALLET_PRIVATE_KEY ?? "").trim() || keystoreKey;
   if (hasDecodableWallet(candidate)) return;
   console.error(
     "Error: PAPER_TRADING=false but no usable wallet is configured.\n" +
