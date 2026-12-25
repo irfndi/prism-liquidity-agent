@@ -1496,14 +1496,39 @@ function quartileExpectancy(
 ): QuartileExpectancy | null {
   const known = knownOutcomesForSignal(outcomes, signalKey)
     .filter((o) => Number.isFinite(o[signalKey]) && Number.isFinite(o.pnlUsd))
-    .sort((a, b) => a[signalKey] - b[signalKey]);
+    // Break signal ties deterministically by PnL so reordering identical
+    // (signal, pnl) rows can never change group membership or float sums.
+    .sort((a, b) => a[signalKey] - b[signalKey] || a.pnlUsd - b.pnlUsd);
   if (known.length < 2) return null;
+  const minSignal = known[0]![signalKey];
+  const maxSignal = known[known.length - 1]![signalKey];
+  // Zero spread: every outcome carries the same signal value, so there is no
+  // signal to rank on. Skip the nudge instead of slicing tied rows arbitrarily.
+  if (minSignal === maxSignal) return null;
   const groupSize = Math.max(1, Math.floor(known.length / 4));
+  const lowBoundary = known[groupSize - 1]![signalKey];
+  const highBoundary = known[known.length - groupSize]![signalKey];
+  let lowRows: ReadonlyArray<OutcomeRecord>;
+  let highRows: ReadonlyArray<OutcomeRecord>;
+  if (lowBoundary < highBoundary) {
+    // Value-based groups: boundary ties join their own side as a whole, so
+    // membership depends only on signal values, never row order.
+    lowRows = known.filter((o) => o[signalKey] <= lowBoundary);
+    highRows = known.filter((o) => o[signalKey] >= highBoundary);
+  } else {
+    // Quartile cutoffs collide inside a tied block (lowBoundary ===
+    // highBoundary): split strictly above/below the median and skip when no
+    // clean separation exists.
+    const median = known[Math.floor(known.length / 2)]![signalKey];
+    lowRows = known.filter((o) => o[signalKey] < median);
+    highRows = known.filter((o) => o[signalKey] > median);
+    if (lowRows.length === 0 || highRows.length === 0) return null;
+  }
   const meanPnl = (rows: ReadonlyArray<OutcomeRecord>): number =>
     rows.reduce((sum, row) => sum + row.pnlUsd, 0) / rows.length;
   return {
-    highMeanPnlUsd: meanPnl(known.slice(-groupSize)),
-    lowMeanPnlUsd: meanPnl(known.slice(0, groupSize)),
+    highMeanPnlUsd: meanPnl(highRows),
+    lowMeanPnlUsd: meanPnl(lowRows),
   };
 }
 

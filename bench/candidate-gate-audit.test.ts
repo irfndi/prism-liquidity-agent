@@ -572,7 +572,7 @@ describe("candidate-gate audit (E2E paper cycle)", () => {
       },
     });
     const test = Effect.gen(function* () {
-      yield* runProgramCycle(program);
+      yield* runProgramCycle(program, { requireCycleComplete: true });
       const audit = yield* AuditService;
       return yield* audit.getRecentDecisions(50);
     });
@@ -582,6 +582,10 @@ describe("candidate-gate audit (E2E paper cycle)", () => {
       ),
     );
     const forPool = decisions.filter((d) => d.poolAddress === launchPool);
+    expect(
+      forPool.length,
+      `launch candidate must be evaluated (not skipped by pre-filter), got: ${JSON.stringify(decisions.map((d) => `${d.action}: ${d.reasoning}`))}`,
+    ).toBeGreaterThan(0);
     expect(
       forPool.some(
         (d) => d.reasoning.includes("[candidate-gate]") && d.reasoning.includes("tvlUsd"),

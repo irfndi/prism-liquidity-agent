@@ -240,6 +240,59 @@ describe("computeSignalWeights", () => {
     expect(result.tvlVelocity).toBe(0.8);
   });
 
+  it("leaves a signal weight unchanged when every outcome ties on that signal", () => {
+    const current = makeWeights();
+    const now = Date.now();
+    // All 12 outcomes share volumeAuthenticity = 1.0 with mixed PnL: slicing
+    // tied rows would let DB row order flip the nudge (0.95 vs 1.05).
+    const outcomes: OutcomeRecord[] = Array.from({ length: 12 }, (_, i) => ({
+      feeIlRatio: 0.5 + i * 0.05,
+      volumeAuthenticity: 1.0,
+      binUtilization: 0.4 + i * 0.04,
+      pnlUsd: i < 6 ? 100 : -50,
+      outcomeRecordedAt: now - i * 24 * 60 * 60 * 1000,
+    }));
+    const forward = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(forward.volumeAuthenticity).toBe(current.volumeAuthenticity);
+    const reversed = computeSignalWeights([...outcomes].reverse(), current, {
+      minOutcomes: 5,
+    });
+    expect(reversed.volumeAuthenticity).toBe(current.volumeAuthenticity);
+  });
+
+  it("is row-order independent when signal values tie across a quartile boundary", () => {
+    const current = makeWeights();
+    const now = Date.now();
+    // Partial tie: 6 low (0.4, all losing) + 6 high (0.9, three +200 and
+    // three -100, so the full high group's mean is +50). The old quartile
+    // slice picked only the last 3 tied rows, so reversing the array flipped
+    // the nudge from decay (0.95) to boost (1.05).
+    const pnls = [200, 200, 200, -100, -100, -100];
+    const outcomes: OutcomeRecord[] = Array.from({ length: 12 }, (_, i) => ({
+      feeIlRatio: 0.2 + i * 0.05,
+      volumeAuthenticity: i < 6 ? 0.4 : 0.9,
+      binUtilization: 0.5,
+      pnlUsd: i < 6 ? -50 : pnls[i - 6]!,
+      outcomeRecordedAt: now - i * 24 * 60 * 60 * 1000,
+    }));
+    const forward = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    const reversed = computeSignalWeights([...outcomes].reverse(), current, {
+      minOutcomes: 5,
+    });
+    const shuffled = computeSignalWeights(
+      [7, 0, 10, 3, 8, 1, 11, 4, 6, 2, 9, 5].map((i) => outcomes[i]!),
+      current,
+      { minOutcomes: 5 },
+    );
+    expect(forward.volumeAuthenticity).toBeCloseTo(1.05, 10);
+    expect(reversed.volumeAuthenticity).toBe(forward.volumeAuthenticity);
+    expect(shuffled.volumeAuthenticity).toBe(forward.volumeAuthenticity);
+    expect(forward.feeIlRatio).toBe(reversed.feeIlRatio);
+    expect(forward.feeIlRatio).toBe(shuffled.feeIlRatio);
+    expect(forward.binUtilization).toBe(current.binUtilization);
+    expect(reversed.binUtilization).toBe(current.binUtilization);
+  });
+
   it("filters outcomes by timestamp window regardless of array order", () => {
     const now = Date.now();
     const day = 24 * 60 * 60 * 1000;
