@@ -332,6 +332,17 @@ jobs:
             curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
           fi
 
+      # Cache the compiled Lean build directory (~23 MB): a cold `lake build`
+      # elaborates every proof (minutes per job), a warm one is seconds. Keyed
+      # on the Lean sources + toolchain pin, so a proof edit still rebuilds.
+      - name: Cache Lean build output
+        uses: actions/cache@v6
+        with:
+          path: native/lean/.lake
+          key: ${{ runner.os }}-lean-lake-${{ hashFiles('native/lean/lean-toolchain', 'native/lean/lakefile.lean', 'native/lean/lake-manifest.json', 'native/lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lean-lake-
+
       - name: Build prism-kernels (Lean probe surface)
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
@@ -423,6 +434,17 @@ jobs:
           if [ ! -x "$HOME/.elan/bin/lake" ]; then
             curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
           fi
+
+      # Cache the compiled Lean build directory (~23 MB): a cold `lake build`
+      # elaborates every proof (minutes per job), a warm one is seconds. Keyed
+      # on the Lean sources + toolchain pin, so a proof edit still rebuilds.
+      - name: Cache Lean build output
+        uses: actions/cache@v6
+        with:
+          path: native/lean/.lake
+          key: ${{ runner.os }}-lean-lake-${{ hashFiles('native/lean/lean-toolchain', 'native/lean/lakefile.lean', 'native/lean/lake-manifest.json', 'native/lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lean-lake-
 
       - name: Build kernels + prove laws (expect pin 300)
         run: |
