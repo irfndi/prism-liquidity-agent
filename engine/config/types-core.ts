@@ -196,8 +196,18 @@ export interface AppConfigCore {
   // New features
   readonly stopLossPct: number;
   readonly trailingStopPct: number;
-  /** Consecutive cycles the trailing-stop drawdown must persist before EXIT (anti-phantom). */
+  /** Wall-clock trailing-stop confirmation window (ms). */
+  readonly trailingStopConfirmMs?: number | undefined;
+  /**
+   * Consecutive cycles the trailing-stop drawdown must persist before EXIT
+   * (anti-phantom): derived from `trailingStopConfirmMs / SCAN_INTERVAL_MS`
+   * (max(2, ceil)) unless the legacy explicit `TRAILING_STOP_CONFIRM_CYCLES`
+   * override won.
+   */
   readonly trailingStopConfirmCycles: number;
+  /** Wall-clock OOR grace window (ms). */
+  readonly oorGracePeriodMs?: number | undefined;
+  /** Effective OOR grace cycles (derived from ms/cadence unless legacy override). */
   readonly oorGracePeriodCycles: number;
   /** Claim cadence. AX-DERIVE: no longer the cadence — the claim interval is
    *  derived per position from its measured accrual rate reaching the
@@ -277,6 +287,9 @@ export interface AppConfigCore {
    *  worst measured normal position into a materially better normal candidate. */
   readonly normalLaneRotationEnabled?: boolean;
   readonly normalLaneRotationAprMult?: number;
+  /** Wall-clock runner APR confirmation window (ms). */
+  readonly marketScanRunnerConfirmMs?: number | undefined;
+  /** Effective runner confirmation cycles (derived from ms/cadence unless legacy override). */
   readonly marketScanRunnerConfirmCycles?: number;
   readonly marketScanRotationArmMs?: number;
   /** Regime-gate master switch: herding ENTER damper. Default false. */

@@ -477,20 +477,33 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
   function resolveEntryStrategySpec(
     entryStrategyType: EntryStrategyType,
     volatilityStddev: number,
-    highVolThreshold: number,
+    highVolThreshold: number | undefined,
     netDriftBins: number,
     taSignal?: TaSignal | null,
     athBidaskThreshold?: number,
+    binStep?: number,
+    volatilityExitPriceBps?: number,
+    legacyVolatilityExitStddev?: number,
   ): EntryStrategySpec {
     if (entryStrategyType !== "auto") return entryStrategyType;
-    return recommendStrategy({
+    const baseArgs = {
       volatilityStddev,
       highVolThreshold,
       netDriftBins,
       athProximity: taSignal?.athProximity ?? null,
       athBidaskThreshold,
       atSupport: taSignal?.atSupport ?? false,
-    });
+    };
+    return recommendStrategy(
+      binStep === undefined
+        ? baseArgs
+        : {
+            ...baseArgs,
+            binStep,
+            volatilityExitPriceBps,
+            legacyVolatilityExitStddev,
+          },
+    );
   }
   function resolveTailPosition(
     trackedPositions: Map<string, PositionRecord>,

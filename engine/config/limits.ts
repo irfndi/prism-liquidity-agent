@@ -28,6 +28,12 @@ const NUMERIC_CONFIG_LIMITS: ReadonlyMap<string, NumericLimit> = new Map([
   ["MIN_POOL_TVL_USD", { min: 0, fallback: 50_000 }],
   ["MIN_ENTRY_SIZE_USD", { min: 0, max: 100_000, fallback: 0 }],
   ["MAX_CONSECUTIVE_EXECUTION_FAILURES", { min: 1, fallback: 3, integer: true }],
+  // Phase 2 unit normalization (ms durations + price-bps volatility threshold).
+  ["VOLATILITY_EXIT_PRICE_BPS", { min: 0, max: 10_000, fallback: 500 }],
+  ["OOR_GRACE_PERIOD_MS", { min: 0, fallback: 1_800_000 }],
+  ["OOR_RECOVERY_LOOKBACK_MS", { min: 0, fallback: 6_000_000 }],
+  ["TRAILING_STOP_CONFIRM_MS", { min: 0, max: 6_000_000, fallback: 1_200_000 }],
+  ["MARKET_SCAN_RUNNER_CONFIRM_MS", { min: 0, max: 2_400_000, fallback: 1_200_000 }],
   // Audit §10 range fixes (declared ranges shared with packs / prism.toml).
   ["MAX_SWAP_SLIPPAGE_BPS", { min: 0, max: 50, fallback: 50, integer: true }],
   ["MAX_SWAP_PRICE_IMPACT_BPS", { min: 0, max: 100, fallback: 100, integer: true }],

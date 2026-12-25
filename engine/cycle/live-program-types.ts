@@ -1028,10 +1028,13 @@ export interface LiveProgramRuntime {
   resolveEntryStrategySpec: (
     entryStrategyType: EntryStrategyType,
     volatilityStddev: number,
-    highVolThreshold: number,
+    highVolThreshold: number | undefined,
     netDriftBins: number,
     taSignal?: TaSignal | null,
     athBidaskThreshold?: number,
+    binStep?: number,
+    volatilityExitPriceBps?: number,
+    legacyVolatilityExitStddev?: number,
   ) => EntryStrategySpec;
   resolveTailPosition: (
     trackedPositions: Map<string, PositionRecord>,

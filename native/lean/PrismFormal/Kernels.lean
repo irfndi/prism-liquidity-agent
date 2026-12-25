@@ -2414,3 +2414,28 @@ def market_stage_size_mult_bps (enabled : Bool) (stage_code : Nat) (mult_bps : N
   if market_stage_entry_action enabled stage_code = 1 then
     max 500 (min 10000 mult_bps)
   else 10000
+
+/-! ## Config unit kernels (Issue #888 Phase 2)
+
+Volatility is normalized to price basis points (`stddev_bins × binStep`, with
+binStep in bps/bin) and wall-clock durations derive effective cycle windows
+against the effective scan cadence. Both are pure integer kernels shared by
+the TS loader and the Blood port. -/
+
+/-- Normalized volatility in milli-bps: stddev (milli-bins) × binStep. -/
+def volatility_price_bps_milli (stddev_milli_bins bin_step_bps : Nat) : Nat :=
+  stddev_milli_bins * bin_step_bps
+
+/-- High-volatility gate: `stddevMilliBins × binStep >= thresholdBps × 1000`
+(inclusive, matching the legacy `>=` boundary). -/
+def is_high_volatility_price_bps
+    (stddev_milli_bins bin_step_bps threshold_bps : Nat) : Bool :=
+  decide (threshold_bps * 1000 ≤ stddev_milli_bins * bin_step_bps)
+
+/-- Effective cycles for a wall-clock duration: 0ms disables (0 cycles); a
+positive duration with an invalid zero cadence falls back to the 2-cycle
+anti-phantom floor; otherwise `max 2 (ceil(duration / cycle))`. -/
+def effective_cycles_for_duration (duration_ms cycle_ms : Nat) : Nat :=
+  if duration_ms == 0 then 0
+  else if cycle_ms == 0 then 2
+  else max 2 (ceil_div duration_ms cycle_ms)

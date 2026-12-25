@@ -126,7 +126,14 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // (`aprob:<pool>`, newest-first, max 4). Fail-open: a metadata read
       // error yields an empty history, so a cold-start pool builds
       // observations before it can qualify.
-      const RUNNER_OBS_RING = MAX_RUNNER_CONFIRM_CYCLES;
+      // Wall-clock confirmation (MARKET_SCAN_RUNNER_CONFIRM_MS) derives the
+      // effective cycle count against the current cadence; keep at least the
+      // legacy 4-slot ring and grow it when a faster cadence needs more prints.
+      const requiredConfirmCycles = rt.config.marketScanRunnerConfirmCycles ?? 2;
+      const RUNNER_OBS_RING = Math.max(
+        MAX_RUNNER_CONFIRM_CYCLES,
+        Math.max(1, Math.ceil(requiredConfirmCycles)),
+      );
       const aprObsRaw = yield* rt.db
         .getMetadata(`aprob:${poolAddress}`)
         .pipe(Effect.catch(() => Effect.succeed(null)));

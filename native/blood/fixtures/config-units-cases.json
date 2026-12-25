@@ -1,0 +1,6704 @@
+{
+  "volatility": [
+    {
+      "name": "lean-zero-price-pin",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "lean-zero-stddev-positive-threshold",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 5,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "lean-equality-pin",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "lean-below-equality-pin",
+      "stddev_milli_bins": 49999,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 49999,
+      "expected_high": false
+    },
+    {
+      "name": "lean-binstep1-100bps",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "lean-binstep100-100bps",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "lean-binstep1-101bps-false",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 101,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "lean-binstep100-101bps-false",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 101,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "lean-100x-skew-legacy-5bins-binstep1",
+      "stddev_milli_bins": 5000,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 5000,
+      "expected_high": false
+    },
+    {
+      "name": "lean-100x-skew-legacy-5bins-binstep100",
+      "stddev_milli_bins": 5000,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 1,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 1,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 1,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 1,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 1,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 1,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 1,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 1,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 999,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 999,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 999,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 999,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 999,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 999,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 999,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 999,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 1000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 1000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 1000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 1000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 1000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 1000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 1000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 1000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 2500,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 2500,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 2500,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 2500,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 2500,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 2500,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 2500,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 2500,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs1-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs1-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 1,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 2,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 2,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 2,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 2,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 2,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 2,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 2,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 2,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 1998,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 1998,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 1998,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 1998,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 1998,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 1998,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 1998,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 1998,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 2000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 2000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 2000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 2000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 2000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 2000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 2000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 2000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 5000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 5000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 5000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 5000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 5000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 5000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 5000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 5000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 20000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 20000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 20000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs2-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs2-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 2,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 4,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 4,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 4,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 4,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 4,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 4,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 4,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 4,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 3996,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 3996,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 3996,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 3996,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 3996,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 3996,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 3996,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 3996,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 4000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 4000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 4000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 4000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 4000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 4000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 4000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 4000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 40000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 40000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 40000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 40000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 40000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 40000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 40000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 40000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 400000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 400000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 400000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 400000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 400000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 400000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 400000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 400000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs4-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs4-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 4,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 4000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 10,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 10,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 10,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 10,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 10,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 10,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 10,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 10,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 9990,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 9990,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 9990,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 9990,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 9990,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 9990,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 9990,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 9990,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 10000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 10000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 25000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 25000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 25000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 25000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 25000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 25000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 25000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 25000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 500000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 500000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs10-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs10-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 10,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 20,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 20,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 20,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 20,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 20,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 20,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 20,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 20,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 19980,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 19980,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 19980,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 19980,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 19980,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 19980,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 19980,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 19980,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 20000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 20000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 20000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 20000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs20-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs20-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 20,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 50,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 50,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 50,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 50,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 50,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 50,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 50,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 50,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 49950,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 49950,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 49950,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 49950,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 49950,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 49950,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 49950,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 49950,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 50000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 50000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 125000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 125000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 125000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 125000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 125000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 125000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 125000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 125000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 500000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 500000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 2500000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs50-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs50-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 50,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 50000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 100,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 100,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 100,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 100,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 100,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 100,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 100,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 99900,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 99900,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 99900,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 99900,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 99900,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 99900,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 99900,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 99900,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 100000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 250000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 250000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 250000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 250000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 250000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 250000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 250000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 250000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 1000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 5000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs100-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs100-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 100,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 100000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std0-thr0",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 0,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std0-thr1",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std0-thr10",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std0-thr50",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std0-thr100",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std0-thr500",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std0-thr501",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std0-thr10000",
+      "stddev_milli_bins": 0,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 0,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1-thr0",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 200,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1-thr1",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 200,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1-thr10",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 200,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1-thr50",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 200,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1-thr100",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 200,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1-thr500",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 200,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1-thr501",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 200,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1-thr10000",
+      "stddev_milli_bins": 1,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 200,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std999-thr0",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 199800,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std999-thr1",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 199800,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std999-thr10",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 199800,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std999-thr50",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 199800,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std999-thr100",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 199800,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std999-thr500",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 199800,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std999-thr501",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 199800,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std999-thr10000",
+      "stddev_milli_bins": 999,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 199800,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1000-thr0",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000-thr1",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000-thr10",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000-thr50",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000-thr100",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 200000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000-thr500",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1000-thr501",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std1000-thr10000",
+      "stddev_milli_bins": 1000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 200000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std2500-thr0",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std2500-thr1",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std2500-thr10",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std2500-thr50",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std2500-thr100",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std2500-thr500",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 500000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std2500-thr501",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 500000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std2500-thr10000",
+      "stddev_milli_bins": 2500,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 500000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std10000-thr0",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std10000-thr1",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std10000-thr10",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std10000-thr50",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std10000-thr100",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std10000-thr500",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std10000-thr501",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std10000-thr10000",
+      "stddev_milli_bins": 10000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 2000000,
+      "expected_high": false
+    },
+    {
+      "name": "grid-bs200-std50000-thr0",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std50000-thr1",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std50000-thr10",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std50000-thr50",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std50000-thr100",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std50000-thr500",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std50000-thr501",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std50000-thr10000",
+      "stddev_milli_bins": 50000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 10000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr0",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr1",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr10",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr50",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr100",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr500",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr501",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std100000-thr10000",
+      "stddev_milli_bins": 100000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 20000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr0",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 0,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr1",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 1,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr10",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr50",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 50,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr100",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 100,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr500",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 500,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr501",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 501,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "grid-bs200-std1000000-thr10000",
+      "stddev_milli_bins": 1000000,
+      "bin_step_bps": 200,
+      "threshold_bps": 10000,
+      "expected_price_bps_milli": 200000000,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v0",
+      "stddev_milli_bins": 21141,
+      "bin_step_bps": 134,
+      "threshold_bps": 7800,
+      "expected_price_bps_milli": 2832894,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v1",
+      "stddev_milli_bins": 739585,
+      "bin_step_bps": 22,
+      "threshold_bps": 5010,
+      "expected_price_bps_milli": 16270870,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v2",
+      "stddev_milli_bins": 145957,
+      "bin_step_bps": 73,
+      "threshold_bps": 7768,
+      "expected_price_bps_milli": 10654861,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v3",
+      "stddev_milli_bins": 298016,
+      "bin_step_bps": 80,
+      "threshold_bps": 503,
+      "expected_price_bps_milli": 23841280,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v4",
+      "stddev_milli_bins": 856784,
+      "bin_step_bps": 110,
+      "threshold_bps": 2289,
+      "expected_price_bps_milli": 94246240,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v5",
+      "stddev_milli_bins": 345930,
+      "bin_step_bps": 103,
+      "threshold_bps": 7684,
+      "expected_price_bps_milli": 35630790,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v6",
+      "stddev_milli_bins": 264911,
+      "bin_step_bps": 83,
+      "threshold_bps": 5415,
+      "expected_price_bps_milli": 21987613,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v7",
+      "stddev_milli_bins": 794871,
+      "bin_step_bps": 86,
+      "threshold_bps": 5772,
+      "expected_price_bps_milli": 68358906,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v8",
+      "stddev_milli_bins": 952771,
+      "bin_step_bps": 10,
+      "threshold_bps": 6633,
+      "expected_price_bps_milli": 9527710,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v9",
+      "stddev_milli_bins": 279740,
+      "bin_step_bps": 49,
+      "threshold_bps": 6782,
+      "expected_price_bps_milli": 13707260,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v10",
+      "stddev_milli_bins": 107036,
+      "bin_step_bps": 42,
+      "threshold_bps": 2814,
+      "expected_price_bps_milli": 4495512,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v11",
+      "stddev_milli_bins": 664402,
+      "bin_step_bps": 129,
+      "threshold_bps": 4800,
+      "expected_price_bps_milli": 85707858,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v12",
+      "stddev_milli_bins": 612010,
+      "bin_step_bps": 6,
+      "threshold_bps": 6638,
+      "expected_price_bps_milli": 3672060,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v13",
+      "stddev_milli_bins": 537364,
+      "bin_step_bps": 55,
+      "threshold_bps": 4061,
+      "expected_price_bps_milli": 29555020,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v14",
+      "stddev_milli_bins": 587556,
+      "bin_step_bps": 58,
+      "threshold_bps": 4446,
+      "expected_price_bps_milli": 34078248,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v15",
+      "stddev_milli_bins": 421665,
+      "bin_step_bps": 190,
+      "threshold_bps": 7449,
+      "expected_price_bps_milli": 80116350,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v16",
+      "stddev_milli_bins": 902986,
+      "bin_step_bps": 160,
+      "threshold_bps": 4895,
+      "expected_price_bps_milli": 144477760,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v17",
+      "stddev_milli_bins": 267593,
+      "bin_step_bps": 187,
+      "threshold_bps": 3802,
+      "expected_price_bps_milli": 50039891,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v18",
+      "stddev_milli_bins": 336780,
+      "bin_step_bps": 33,
+      "threshold_bps": 1136,
+      "expected_price_bps_milli": 11113740,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v19",
+      "stddev_milli_bins": 443667,
+      "bin_step_bps": 7,
+      "threshold_bps": 6565,
+      "expected_price_bps_milli": 3105669,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v20",
+      "stddev_milli_bins": 322188,
+      "bin_step_bps": 128,
+      "threshold_bps": 2641,
+      "expected_price_bps_milli": 41240064,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v21",
+      "stddev_milli_bins": 548199,
+      "bin_step_bps": 52,
+      "threshold_bps": 1567,
+      "expected_price_bps_milli": 28506348,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v22",
+      "stddev_milli_bins": 406268,
+      "bin_step_bps": 91,
+      "threshold_bps": 9619,
+      "expected_price_bps_milli": 36970388,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v23",
+      "stddev_milli_bins": 854444,
+      "bin_step_bps": 171,
+      "threshold_bps": 1687,
+      "expected_price_bps_milli": 146109924,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v24",
+      "stddev_milli_bins": 513191,
+      "bin_step_bps": 63,
+      "threshold_bps": 3198,
+      "expected_price_bps_milli": 32331033,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v25",
+      "stddev_milli_bins": 62699,
+      "bin_step_bps": 52,
+      "threshold_bps": 8594,
+      "expected_price_bps_milli": 3260348,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v26",
+      "stddev_milli_bins": 453293,
+      "bin_step_bps": 197,
+      "threshold_bps": 8100,
+      "expected_price_bps_milli": 89298721,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v27",
+      "stddev_milli_bins": 479165,
+      "bin_step_bps": 156,
+      "threshold_bps": 9674,
+      "expected_price_bps_milli": 74749740,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v28",
+      "stddev_milli_bins": 876088,
+      "bin_step_bps": 51,
+      "threshold_bps": 2694,
+      "expected_price_bps_milli": 44680488,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v29",
+      "stddev_milli_bins": 911488,
+      "bin_step_bps": 189,
+      "threshold_bps": 3732,
+      "expected_price_bps_milli": 172271232,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v30",
+      "stddev_milli_bins": 169104,
+      "bin_step_bps": 103,
+      "threshold_bps": 364,
+      "expected_price_bps_milli": 17417712,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v31",
+      "stddev_milli_bins": 885504,
+      "bin_step_bps": 18,
+      "threshold_bps": 1395,
+      "expected_price_bps_milli": 15939072,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v32",
+      "stddev_milli_bins": 300374,
+      "bin_step_bps": 178,
+      "threshold_bps": 2595,
+      "expected_price_bps_milli": 53466572,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v33",
+      "stddev_milli_bins": 888519,
+      "bin_step_bps": 37,
+      "threshold_bps": 2534,
+      "expected_price_bps_milli": 32875203,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v34",
+      "stddev_milli_bins": 761419,
+      "bin_step_bps": 71,
+      "threshold_bps": 8695,
+      "expected_price_bps_milli": 54060749,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v35",
+      "stddev_milli_bins": 9264,
+      "bin_step_bps": 175,
+      "threshold_bps": 168,
+      "expected_price_bps_milli": 1621200,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v36",
+      "stddev_milli_bins": 501612,
+      "bin_step_bps": 23,
+      "threshold_bps": 253,
+      "expected_price_bps_milli": 11537076,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v37",
+      "stddev_milli_bins": 650438,
+      "bin_step_bps": 125,
+      "threshold_bps": 8907,
+      "expected_price_bps_milli": 81304750,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v38",
+      "stddev_milli_bins": 545002,
+      "bin_step_bps": 88,
+      "threshold_bps": 2682,
+      "expected_price_bps_milli": 47960176,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v39",
+      "stddev_milli_bins": 971297,
+      "bin_step_bps": 5,
+      "threshold_bps": 3449,
+      "expected_price_bps_milli": 4856485,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v40",
+      "stddev_milli_bins": 601664,
+      "bin_step_bps": 183,
+      "threshold_bps": 2146,
+      "expected_price_bps_milli": 110104512,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v41",
+      "stddev_milli_bins": 276451,
+      "bin_step_bps": 51,
+      "threshold_bps": 7230,
+      "expected_price_bps_milli": 14099001,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v42",
+      "stddev_milli_bins": 37936,
+      "bin_step_bps": 188,
+      "threshold_bps": 3093,
+      "expected_price_bps_milli": 7131968,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v43",
+      "stddev_milli_bins": 337358,
+      "bin_step_bps": 191,
+      "threshold_bps": 962,
+      "expected_price_bps_milli": 64435378,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v44",
+      "stddev_milli_bins": 526465,
+      "bin_step_bps": 114,
+      "threshold_bps": 1580,
+      "expected_price_bps_milli": 60017010,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v45",
+      "stddev_milli_bins": 190259,
+      "bin_step_bps": 78,
+      "threshold_bps": 7432,
+      "expected_price_bps_milli": 14840202,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v46",
+      "stddev_milli_bins": 119067,
+      "bin_step_bps": 80,
+      "threshold_bps": 7889,
+      "expected_price_bps_milli": 9525360,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v47",
+      "stddev_milli_bins": 539969,
+      "bin_step_bps": 141,
+      "threshold_bps": 1882,
+      "expected_price_bps_milli": 76135629,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v48",
+      "stddev_milli_bins": 77179,
+      "bin_step_bps": 127,
+      "threshold_bps": 3239,
+      "expected_price_bps_milli": 9801733,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v49",
+      "stddev_milli_bins": 300277,
+      "bin_step_bps": 181,
+      "threshold_bps": 1031,
+      "expected_price_bps_milli": 54350137,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v50",
+      "stddev_milli_bins": 233810,
+      "bin_step_bps": 71,
+      "threshold_bps": 4123,
+      "expected_price_bps_milli": 16600510,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v51",
+      "stddev_milli_bins": 587148,
+      "bin_step_bps": 70,
+      "threshold_bps": 7809,
+      "expected_price_bps_milli": 41100360,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v52",
+      "stddev_milli_bins": 922464,
+      "bin_step_bps": 200,
+      "threshold_bps": 5849,
+      "expected_price_bps_milli": 184492800,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v53",
+      "stddev_milli_bins": 157557,
+      "bin_step_bps": 107,
+      "threshold_bps": 7769,
+      "expected_price_bps_milli": 16858599,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v54",
+      "stddev_milli_bins": 885547,
+      "bin_step_bps": 194,
+      "threshold_bps": 1485,
+      "expected_price_bps_milli": 171796118,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v55",
+      "stddev_milli_bins": 151569,
+      "bin_step_bps": 147,
+      "threshold_bps": 453,
+      "expected_price_bps_milli": 22280643,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v56",
+      "stddev_milli_bins": 51321,
+      "bin_step_bps": 182,
+      "threshold_bps": 3005,
+      "expected_price_bps_milli": 9340422,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v57",
+      "stddev_milli_bins": 576964,
+      "bin_step_bps": 59,
+      "threshold_bps": 8790,
+      "expected_price_bps_milli": 34040876,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v58",
+      "stddev_milli_bins": 756286,
+      "bin_step_bps": 170,
+      "threshold_bps": 8957,
+      "expected_price_bps_milli": 128568620,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v59",
+      "stddev_milli_bins": 305893,
+      "bin_step_bps": 152,
+      "threshold_bps": 3650,
+      "expected_price_bps_milli": 46495736,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v60",
+      "stddev_milli_bins": 579791,
+      "bin_step_bps": 137,
+      "threshold_bps": 810,
+      "expected_price_bps_milli": 79431367,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v61",
+      "stddev_milli_bins": 307706,
+      "bin_step_bps": 103,
+      "threshold_bps": 6852,
+      "expected_price_bps_milli": 31693718,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v62",
+      "stddev_milli_bins": 492102,
+      "bin_step_bps": 103,
+      "threshold_bps": 3717,
+      "expected_price_bps_milli": 50686506,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v63",
+      "stddev_milli_bins": 152902,
+      "bin_step_bps": 150,
+      "threshold_bps": 5874,
+      "expected_price_bps_milli": 22935300,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v64",
+      "stddev_milli_bins": 245746,
+      "bin_step_bps": 107,
+      "threshold_bps": 7490,
+      "expected_price_bps_milli": 26294822,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v65",
+      "stddev_milli_bins": 764399,
+      "bin_step_bps": 17,
+      "threshold_bps": 1537,
+      "expected_price_bps_milli": 12994783,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v66",
+      "stddev_milli_bins": 494354,
+      "bin_step_bps": 170,
+      "threshold_bps": 4005,
+      "expected_price_bps_milli": 84040180,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v67",
+      "stddev_milli_bins": 368874,
+      "bin_step_bps": 118,
+      "threshold_bps": 597,
+      "expected_price_bps_milli": 43527132,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v68",
+      "stddev_milli_bins": 636401,
+      "bin_step_bps": 68,
+      "threshold_bps": 7900,
+      "expected_price_bps_milli": 43275268,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v69",
+      "stddev_milli_bins": 896523,
+      "bin_step_bps": 58,
+      "threshold_bps": 2681,
+      "expected_price_bps_milli": 51998334,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v70",
+      "stddev_milli_bins": 317409,
+      "bin_step_bps": 178,
+      "threshold_bps": 8897,
+      "expected_price_bps_milli": 56498802,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v71",
+      "stddev_milli_bins": 314578,
+      "bin_step_bps": 46,
+      "threshold_bps": 5313,
+      "expected_price_bps_milli": 14470588,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v72",
+      "stddev_milli_bins": 400931,
+      "bin_step_bps": 111,
+      "threshold_bps": 5093,
+      "expected_price_bps_milli": 44503341,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v73",
+      "stddev_milli_bins": 97277,
+      "bin_step_bps": 165,
+      "threshold_bps": 1622,
+      "expected_price_bps_milli": 16050705,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v74",
+      "stddev_milli_bins": 768843,
+      "bin_step_bps": 67,
+      "threshold_bps": 3335,
+      "expected_price_bps_milli": 51512481,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v75",
+      "stddev_milli_bins": 403946,
+      "bin_step_bps": 149,
+      "threshold_bps": 8665,
+      "expected_price_bps_milli": 60187954,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v76",
+      "stddev_milli_bins": 943835,
+      "bin_step_bps": 177,
+      "threshold_bps": 1499,
+      "expected_price_bps_milli": 167058795,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v77",
+      "stddev_milli_bins": 5192,
+      "bin_step_bps": 153,
+      "threshold_bps": 4957,
+      "expected_price_bps_milli": 794376,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v78",
+      "stddev_milli_bins": 996495,
+      "bin_step_bps": 49,
+      "threshold_bps": 6601,
+      "expected_price_bps_milli": 48828255,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v79",
+      "stddev_milli_bins": 718274,
+      "bin_step_bps": 114,
+      "threshold_bps": 1846,
+      "expected_price_bps_milli": 81883236,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v80",
+      "stddev_milli_bins": 869689,
+      "bin_step_bps": 73,
+      "threshold_bps": 4404,
+      "expected_price_bps_milli": 63487297,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v81",
+      "stddev_milli_bins": 557561,
+      "bin_step_bps": 161,
+      "threshold_bps": 1493,
+      "expected_price_bps_milli": 89767321,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v82",
+      "stddev_milli_bins": 701612,
+      "bin_step_bps": 170,
+      "threshold_bps": 700,
+      "expected_price_bps_milli": 119274040,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v83",
+      "stddev_milli_bins": 969723,
+      "bin_step_bps": 10,
+      "threshold_bps": 7145,
+      "expected_price_bps_milli": 9697230,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v84",
+      "stddev_milli_bins": 266129,
+      "bin_step_bps": 79,
+      "threshold_bps": 989,
+      "expected_price_bps_milli": 21024191,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v85",
+      "stddev_milli_bins": 105689,
+      "bin_step_bps": 11,
+      "threshold_bps": 9051,
+      "expected_price_bps_milli": 1162579,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v86",
+      "stddev_milli_bins": 900860,
+      "bin_step_bps": 3,
+      "threshold_bps": 4249,
+      "expected_price_bps_milli": 2702580,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v87",
+      "stddev_milli_bins": 521435,
+      "bin_step_bps": 128,
+      "threshold_bps": 5032,
+      "expected_price_bps_milli": 66743680,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v88",
+      "stddev_milli_bins": 772483,
+      "bin_step_bps": 144,
+      "threshold_bps": 6464,
+      "expected_price_bps_milli": 111237552,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v89",
+      "stddev_milli_bins": 732049,
+      "bin_step_bps": 200,
+      "threshold_bps": 9669,
+      "expected_price_bps_milli": 146409800,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v90",
+      "stddev_milli_bins": 834565,
+      "bin_step_bps": 181,
+      "threshold_bps": 7106,
+      "expected_price_bps_milli": 151056265,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v91",
+      "stddev_milli_bins": 743598,
+      "bin_step_bps": 175,
+      "threshold_bps": 4161,
+      "expected_price_bps_milli": 130129650,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v92",
+      "stddev_milli_bins": 466886,
+      "bin_step_bps": 10,
+      "threshold_bps": 3648,
+      "expected_price_bps_milli": 4668860,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v93",
+      "stddev_milli_bins": 222381,
+      "bin_step_bps": 47,
+      "threshold_bps": 6724,
+      "expected_price_bps_milli": 10451907,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v94",
+      "stddev_milli_bins": 404058,
+      "bin_step_bps": 94,
+      "threshold_bps": 2094,
+      "expected_price_bps_milli": 37981452,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v95",
+      "stddev_milli_bins": 603516,
+      "bin_step_bps": 4,
+      "threshold_bps": 6231,
+      "expected_price_bps_milli": 2414064,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v96",
+      "stddev_milli_bins": 384431,
+      "bin_step_bps": 174,
+      "threshold_bps": 2520,
+      "expected_price_bps_milli": 66890994,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v97",
+      "stddev_milli_bins": 508921,
+      "bin_step_bps": 79,
+      "threshold_bps": 9431,
+      "expected_price_bps_milli": 40204759,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v98",
+      "stddev_milli_bins": 414979,
+      "bin_step_bps": 177,
+      "threshold_bps": 2978,
+      "expected_price_bps_milli": 73451283,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v99",
+      "stddev_milli_bins": 114784,
+      "bin_step_bps": 187,
+      "threshold_bps": 2515,
+      "expected_price_bps_milli": 21464608,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v100",
+      "stddev_milli_bins": 76170,
+      "bin_step_bps": 96,
+      "threshold_bps": 6050,
+      "expected_price_bps_milli": 7312320,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v101",
+      "stddev_milli_bins": 101137,
+      "bin_step_bps": 93,
+      "threshold_bps": 3692,
+      "expected_price_bps_milli": 9405741,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v102",
+      "stddev_milli_bins": 94161,
+      "bin_step_bps": 155,
+      "threshold_bps": 8701,
+      "expected_price_bps_milli": 14594955,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v103",
+      "stddev_milli_bins": 403992,
+      "bin_step_bps": 2,
+      "threshold_bps": 6589,
+      "expected_price_bps_milli": 807984,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v104",
+      "stddev_milli_bins": 448458,
+      "bin_step_bps": 147,
+      "threshold_bps": 2072,
+      "expected_price_bps_milli": 65923326,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v105",
+      "stddev_milli_bins": 942475,
+      "bin_step_bps": 133,
+      "threshold_bps": 4430,
+      "expected_price_bps_milli": 125349175,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v106",
+      "stddev_milli_bins": 857916,
+      "bin_step_bps": 77,
+      "threshold_bps": 5055,
+      "expected_price_bps_milli": 66059532,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v107",
+      "stddev_milli_bins": 866741,
+      "bin_step_bps": 86,
+      "threshold_bps": 784,
+      "expected_price_bps_milli": 74539726,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v108",
+      "stddev_milli_bins": 282837,
+      "bin_step_bps": 55,
+      "threshold_bps": 3093,
+      "expected_price_bps_milli": 15556035,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v109",
+      "stddev_milli_bins": 224391,
+      "bin_step_bps": 93,
+      "threshold_bps": 1868,
+      "expected_price_bps_milli": 20868363,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v110",
+      "stddev_milli_bins": 44311,
+      "bin_step_bps": 23,
+      "threshold_bps": 4305,
+      "expected_price_bps_milli": 1019153,
+      "expected_high": false
+    },
+    {
+      "name": "seeded-v111",
+      "stddev_milli_bins": 877333,
+      "bin_step_bps": 178,
+      "threshold_bps": 9707,
+      "expected_price_bps_milli": 156165274,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v112",
+      "stddev_milli_bins": 718781,
+      "bin_step_bps": 123,
+      "threshold_bps": 8345,
+      "expected_price_bps_milli": 88410063,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v113",
+      "stddev_milli_bins": 693150,
+      "bin_step_bps": 31,
+      "threshold_bps": 5446,
+      "expected_price_bps_milli": 21487650,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v114",
+      "stddev_milli_bins": 349278,
+      "bin_step_bps": 15,
+      "threshold_bps": 3811,
+      "expected_price_bps_milli": 5239170,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v115",
+      "stddev_milli_bins": 695276,
+      "bin_step_bps": 163,
+      "threshold_bps": 5497,
+      "expected_price_bps_milli": 113329988,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v116",
+      "stddev_milli_bins": 267432,
+      "bin_step_bps": 181,
+      "threshold_bps": 2870,
+      "expected_price_bps_milli": 48405192,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v117",
+      "stddev_milli_bins": 283977,
+      "bin_step_bps": 115,
+      "threshold_bps": 2477,
+      "expected_price_bps_milli": 32657355,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v118",
+      "stddev_milli_bins": 526457,
+      "bin_step_bps": 138,
+      "threshold_bps": 2886,
+      "expected_price_bps_milli": 72651066,
+      "expected_high": true
+    },
+    {
+      "name": "seeded-v119",
+      "stddev_milli_bins": 512512,
+      "bin_step_bps": 77,
+      "threshold_bps": 9837,
+      "expected_price_bps_milli": 39463424,
+      "expected_high": true
+    }
+  ],
+  "cycles": [
+    {
+      "name": "lean-zero-duration",
+      "duration_ms": 0,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "lean-zero-duration-zero-cycle",
+      "duration_ms": 0,
+      "cycle_ms": 0,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "lean-oor-grace-default",
+      "duration_ms": 1800000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "lean-recovery-default",
+      "duration_ms": 6000000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 10
+    },
+    {
+      "name": "lean-trailing-default",
+      "duration_ms": 1200000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "lean-runner-default",
+      "duration_ms": 1200000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "lean-fast-minute",
+      "duration_ms": 1200000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 20
+    },
+    {
+      "name": "lean-fast-10s",
+      "duration_ms": 1200000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 120
+    },
+    {
+      "name": "lean-min-floor-sub-cycle",
+      "duration_ms": 1,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "lean-zero-cycle-fallback",
+      "duration_ms": 1,
+      "cycle_ms": 0,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "lean-one-ms-cycle",
+      "duration_ms": 600000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 600000
+    },
+    {
+      "name": "grid-dur0-cyc1",
+      "duration_ms": 0,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "grid-dur0-cyc10000",
+      "duration_ms": 0,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "grid-dur0-cyc60000",
+      "duration_ms": 0,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "grid-dur0-cyc120000",
+      "duration_ms": 0,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "grid-dur0-cyc600000",
+      "duration_ms": 0,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "grid-dur0-cyc1800000",
+      "duration_ms": 0,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "grid-dur0-cyc3600000",
+      "duration_ms": 0,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 0
+    },
+    {
+      "name": "grid-dur1-cyc1",
+      "duration_ms": 1,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1-cyc10000",
+      "duration_ms": 1,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1-cyc60000",
+      "duration_ms": 1,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1-cyc120000",
+      "duration_ms": 1,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1-cyc600000",
+      "duration_ms": 1,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1-cyc1800000",
+      "duration_ms": 1,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1-cyc3600000",
+      "duration_ms": 1,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur9999-cyc1",
+      "duration_ms": 9999,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 9999
+    },
+    {
+      "name": "grid-dur9999-cyc10000",
+      "duration_ms": 9999,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur9999-cyc60000",
+      "duration_ms": 9999,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur9999-cyc120000",
+      "duration_ms": 9999,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur9999-cyc600000",
+      "duration_ms": 9999,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur9999-cyc1800000",
+      "duration_ms": 9999,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur9999-cyc3600000",
+      "duration_ms": 9999,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur10000-cyc1",
+      "duration_ms": 10000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 10000
+    },
+    {
+      "name": "grid-dur10000-cyc10000",
+      "duration_ms": 10000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur10000-cyc60000",
+      "duration_ms": 10000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur10000-cyc120000",
+      "duration_ms": 10000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur10000-cyc600000",
+      "duration_ms": 10000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur10000-cyc1800000",
+      "duration_ms": 10000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur10000-cyc3600000",
+      "duration_ms": 10000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur60000-cyc1",
+      "duration_ms": 60000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 60000
+    },
+    {
+      "name": "grid-dur60000-cyc10000",
+      "duration_ms": 60000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 6
+    },
+    {
+      "name": "grid-dur60000-cyc60000",
+      "duration_ms": 60000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur60000-cyc120000",
+      "duration_ms": 60000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur60000-cyc600000",
+      "duration_ms": 60000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur60000-cyc1800000",
+      "duration_ms": 60000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur60000-cyc3600000",
+      "duration_ms": 60000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur120000-cyc1",
+      "duration_ms": 120000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 120000
+    },
+    {
+      "name": "grid-dur120000-cyc10000",
+      "duration_ms": 120000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 12
+    },
+    {
+      "name": "grid-dur120000-cyc60000",
+      "duration_ms": 120000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur120000-cyc120000",
+      "duration_ms": 120000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur120000-cyc600000",
+      "duration_ms": 120000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur120000-cyc1800000",
+      "duration_ms": 120000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur120000-cyc3600000",
+      "duration_ms": 120000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur600000-cyc1",
+      "duration_ms": 600000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 600000
+    },
+    {
+      "name": "grid-dur600000-cyc10000",
+      "duration_ms": 600000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 60
+    },
+    {
+      "name": "grid-dur600000-cyc60000",
+      "duration_ms": 600000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 10
+    },
+    {
+      "name": "grid-dur600000-cyc120000",
+      "duration_ms": 600000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 5
+    },
+    {
+      "name": "grid-dur600000-cyc600000",
+      "duration_ms": 600000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur600000-cyc1800000",
+      "duration_ms": 600000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur600000-cyc3600000",
+      "duration_ms": 600000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1200000-cyc1",
+      "duration_ms": 1200000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 1200000
+    },
+    {
+      "name": "grid-dur1200000-cyc10000",
+      "duration_ms": 1200000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 120
+    },
+    {
+      "name": "grid-dur1200000-cyc60000",
+      "duration_ms": 1200000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 20
+    },
+    {
+      "name": "grid-dur1200000-cyc120000",
+      "duration_ms": 1200000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 10
+    },
+    {
+      "name": "grid-dur1200000-cyc600000",
+      "duration_ms": 1200000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1200000-cyc1800000",
+      "duration_ms": 1200000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1200000-cyc3600000",
+      "duration_ms": 1200000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1800000-cyc1",
+      "duration_ms": 1800000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 1800000
+    },
+    {
+      "name": "grid-dur1800000-cyc10000",
+      "duration_ms": 1800000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 180
+    },
+    {
+      "name": "grid-dur1800000-cyc60000",
+      "duration_ms": 1800000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 30
+    },
+    {
+      "name": "grid-dur1800000-cyc120000",
+      "duration_ms": 1800000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 15
+    },
+    {
+      "name": "grid-dur1800000-cyc600000",
+      "duration_ms": 1800000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "grid-dur1800000-cyc1800000",
+      "duration_ms": 1800000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur1800000-cyc3600000",
+      "duration_ms": 1800000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur2400000-cyc1",
+      "duration_ms": 2400000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 2400000
+    },
+    {
+      "name": "grid-dur2400000-cyc10000",
+      "duration_ms": 2400000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 240
+    },
+    {
+      "name": "grid-dur2400000-cyc60000",
+      "duration_ms": 2400000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 40
+    },
+    {
+      "name": "grid-dur2400000-cyc120000",
+      "duration_ms": 2400000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 20
+    },
+    {
+      "name": "grid-dur2400000-cyc600000",
+      "duration_ms": 2400000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "grid-dur2400000-cyc1800000",
+      "duration_ms": 2400000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur2400000-cyc3600000",
+      "duration_ms": 2400000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur6000000-cyc1",
+      "duration_ms": 6000000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 6000000
+    },
+    {
+      "name": "grid-dur6000000-cyc10000",
+      "duration_ms": 6000000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 600
+    },
+    {
+      "name": "grid-dur6000000-cyc60000",
+      "duration_ms": 6000000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 100
+    },
+    {
+      "name": "grid-dur6000000-cyc120000",
+      "duration_ms": 6000000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 50
+    },
+    {
+      "name": "grid-dur6000000-cyc600000",
+      "duration_ms": 6000000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 10
+    },
+    {
+      "name": "grid-dur6000000-cyc1800000",
+      "duration_ms": 6000000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "grid-dur6000000-cyc3600000",
+      "duration_ms": 6000000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "grid-dur86400000-cyc1",
+      "duration_ms": 86400000,
+      "cycle_ms": 1,
+      "expected_effective_cycles": 86400000
+    },
+    {
+      "name": "grid-dur86400000-cyc10000",
+      "duration_ms": 86400000,
+      "cycle_ms": 10000,
+      "expected_effective_cycles": 8640
+    },
+    {
+      "name": "grid-dur86400000-cyc60000",
+      "duration_ms": 86400000,
+      "cycle_ms": 60000,
+      "expected_effective_cycles": 1440
+    },
+    {
+      "name": "grid-dur86400000-cyc120000",
+      "duration_ms": 86400000,
+      "cycle_ms": 120000,
+      "expected_effective_cycles": 720
+    },
+    {
+      "name": "grid-dur86400000-cyc600000",
+      "duration_ms": 86400000,
+      "cycle_ms": 600000,
+      "expected_effective_cycles": 144
+    },
+    {
+      "name": "grid-dur86400000-cyc1800000",
+      "duration_ms": 86400000,
+      "cycle_ms": 1800000,
+      "expected_effective_cycles": 48
+    },
+    {
+      "name": "grid-dur86400000-cyc3600000",
+      "duration_ms": 86400000,
+      "cycle_ms": 3600000,
+      "expected_effective_cycles": 24
+    },
+    {
+      "name": "seeded-c0",
+      "duration_ms": 1212465,
+      "cycle_ms": 117102,
+      "expected_effective_cycles": 11
+    },
+    {
+      "name": "seeded-c1",
+      "duration_ms": 4033441,
+      "cycle_ms": 1592173,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c2",
+      "duration_ms": 5164877,
+      "cycle_ms": 266902,
+      "expected_effective_cycles": 20
+    },
+    {
+      "name": "seeded-c3",
+      "duration_ms": 3057994,
+      "cycle_ms": 3281943,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c4",
+      "duration_ms": 3937424,
+      "cycle_ms": 1770586,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c5",
+      "duration_ms": 20856,
+      "cycle_ms": 1087607,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c6",
+      "duration_ms": 4248498,
+      "cycle_ms": 173307,
+      "expected_effective_cycles": 25
+    },
+    {
+      "name": "seeded-c7",
+      "duration_ms": 9930683,
+      "cycle_ms": 126552,
+      "expected_effective_cycles": 79
+    },
+    {
+      "name": "seeded-c8",
+      "duration_ms": 855566,
+      "cycle_ms": 3417420,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c9",
+      "duration_ms": 8028247,
+      "cycle_ms": 1067911,
+      "expected_effective_cycles": 8
+    },
+    {
+      "name": "seeded-c10",
+      "duration_ms": 2738862,
+      "cycle_ms": 3464858,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c11",
+      "duration_ms": 5423941,
+      "cycle_ms": 3193504,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c12",
+      "duration_ms": 9227539,
+      "cycle_ms": 2937890,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c13",
+      "duration_ms": 3862766,
+      "cycle_ms": 1849493,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c14",
+      "duration_ms": 5236130,
+      "cycle_ms": 1687015,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c15",
+      "duration_ms": 4951006,
+      "cycle_ms": 1498048,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c16",
+      "duration_ms": 8818022,
+      "cycle_ms": 2598797,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c17",
+      "duration_ms": 128708,
+      "cycle_ms": 1191861,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c18",
+      "duration_ms": 288435,
+      "cycle_ms": 603028,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c19",
+      "duration_ms": 5515200,
+      "cycle_ms": 2345025,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c20",
+      "duration_ms": 8657634,
+      "cycle_ms": 2756561,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c21",
+      "duration_ms": 1038777,
+      "cycle_ms": 268357,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c22",
+      "duration_ms": 213637,
+      "cycle_ms": 3420819,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c23",
+      "duration_ms": 9267597,
+      "cycle_ms": 736947,
+      "expected_effective_cycles": 13
+    },
+    {
+      "name": "seeded-c24",
+      "duration_ms": 6365877,
+      "cycle_ms": 2027203,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c25",
+      "duration_ms": 6955370,
+      "cycle_ms": 1548614,
+      "expected_effective_cycles": 5
+    },
+    {
+      "name": "seeded-c26",
+      "duration_ms": 6128131,
+      "cycle_ms": 1948919,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c27",
+      "duration_ms": 7797483,
+      "cycle_ms": 2803672,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c28",
+      "duration_ms": 5814720,
+      "cycle_ms": 317672,
+      "expected_effective_cycles": 19
+    },
+    {
+      "name": "seeded-c29",
+      "duration_ms": 5065927,
+      "cycle_ms": 321239,
+      "expected_effective_cycles": 16
+    },
+    {
+      "name": "seeded-c30",
+      "duration_ms": 1873548,
+      "cycle_ms": 2617601,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c31",
+      "duration_ms": 8392522,
+      "cycle_ms": 1836517,
+      "expected_effective_cycles": 5
+    },
+    {
+      "name": "seeded-c32",
+      "duration_ms": 2868958,
+      "cycle_ms": 3325112,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c33",
+      "duration_ms": 3202334,
+      "cycle_ms": 2490254,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c34",
+      "duration_ms": 8901772,
+      "cycle_ms": 152784,
+      "expected_effective_cycles": 59
+    },
+    {
+      "name": "seeded-c35",
+      "duration_ms": 4966459,
+      "cycle_ms": 1847901,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c36",
+      "duration_ms": 3474323,
+      "cycle_ms": 2485711,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c37",
+      "duration_ms": 5163969,
+      "cycle_ms": 107766,
+      "expected_effective_cycles": 48
+    },
+    {
+      "name": "seeded-c38",
+      "duration_ms": 3335117,
+      "cycle_ms": 2888327,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c39",
+      "duration_ms": 8820239,
+      "cycle_ms": 651091,
+      "expected_effective_cycles": 14
+    },
+    {
+      "name": "seeded-c40",
+      "duration_ms": 5906178,
+      "cycle_ms": 3143691,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c41",
+      "duration_ms": 2556164,
+      "cycle_ms": 2359998,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c42",
+      "duration_ms": 3736115,
+      "cycle_ms": 1876958,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c43",
+      "duration_ms": 2838652,
+      "cycle_ms": 2391720,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c44",
+      "duration_ms": 6879515,
+      "cycle_ms": 132858,
+      "expected_effective_cycles": 52
+    },
+    {
+      "name": "seeded-c45",
+      "duration_ms": 4851376,
+      "cycle_ms": 175693,
+      "expected_effective_cycles": 28
+    },
+    {
+      "name": "seeded-c46",
+      "duration_ms": 7060947,
+      "cycle_ms": 3426436,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c47",
+      "duration_ms": 1507327,
+      "cycle_ms": 3574746,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c48",
+      "duration_ms": 7551002,
+      "cycle_ms": 1291693,
+      "expected_effective_cycles": 6
+    },
+    {
+      "name": "seeded-c49",
+      "duration_ms": 902991,
+      "cycle_ms": 2081938,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c50",
+      "duration_ms": 4847625,
+      "cycle_ms": 1215521,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c51",
+      "duration_ms": 7298523,
+      "cycle_ms": 2185539,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c52",
+      "duration_ms": 6107900,
+      "cycle_ms": 1686683,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c53",
+      "duration_ms": 1201516,
+      "cycle_ms": 2463443,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c54",
+      "duration_ms": 5219265,
+      "cycle_ms": 2300423,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c55",
+      "duration_ms": 335198,
+      "cycle_ms": 495250,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c56",
+      "duration_ms": 4247920,
+      "cycle_ms": 1436911,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c57",
+      "duration_ms": 6897730,
+      "cycle_ms": 2233020,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c58",
+      "duration_ms": 8361044,
+      "cycle_ms": 2106567,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c59",
+      "duration_ms": 8693402,
+      "cycle_ms": 3151983,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c60",
+      "duration_ms": 8999000,
+      "cycle_ms": 2917493,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c61",
+      "duration_ms": 2098463,
+      "cycle_ms": 2893479,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c62",
+      "duration_ms": 4566196,
+      "cycle_ms": 2857619,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c63",
+      "duration_ms": 1626163,
+      "cycle_ms": 2818287,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c64",
+      "duration_ms": 8028416,
+      "cycle_ms": 655197,
+      "expected_effective_cycles": 13
+    },
+    {
+      "name": "seeded-c65",
+      "duration_ms": 5865861,
+      "cycle_ms": 1478097,
+      "expected_effective_cycles": 4
+    },
+    {
+      "name": "seeded-c66",
+      "duration_ms": 4630014,
+      "cycle_ms": 657848,
+      "expected_effective_cycles": 8
+    },
+    {
+      "name": "seeded-c67",
+      "duration_ms": 3775230,
+      "cycle_ms": 2283584,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c68",
+      "duration_ms": 9359858,
+      "cycle_ms": 846514,
+      "expected_effective_cycles": 12
+    },
+    {
+      "name": "seeded-c69",
+      "duration_ms": 7565286,
+      "cycle_ms": 540396,
+      "expected_effective_cycles": 14
+    },
+    {
+      "name": "seeded-c70",
+      "duration_ms": 3988486,
+      "cycle_ms": 2962429,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c71",
+      "duration_ms": 9512587,
+      "cycle_ms": 35895,
+      "expected_effective_cycles": 266
+    },
+    {
+      "name": "seeded-c72",
+      "duration_ms": 8412663,
+      "cycle_ms": 469303,
+      "expected_effective_cycles": 18
+    },
+    {
+      "name": "seeded-c73",
+      "duration_ms": 9941406,
+      "cycle_ms": 2155633,
+      "expected_effective_cycles": 5
+    },
+    {
+      "name": "seeded-c74",
+      "duration_ms": 6652992,
+      "cycle_ms": 2715216,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c75",
+      "duration_ms": 2509739,
+      "cycle_ms": 1961262,
+      "expected_effective_cycles": 2
+    },
+    {
+      "name": "seeded-c76",
+      "duration_ms": 7192878,
+      "cycle_ms": 2445447,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c77",
+      "duration_ms": 9762898,
+      "cycle_ms": 1510235,
+      "expected_effective_cycles": 7
+    },
+    {
+      "name": "seeded-c78",
+      "duration_ms": 7878733,
+      "cycle_ms": 3485779,
+      "expected_effective_cycles": 3
+    },
+    {
+      "name": "seeded-c79",
+      "duration_ms": 4281468,
+      "cycle_ms": 759799,
+      "expected_effective_cycles": 6
+    }
+  ]
+}

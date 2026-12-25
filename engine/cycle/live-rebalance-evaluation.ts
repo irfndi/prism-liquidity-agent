@@ -49,6 +49,7 @@ import {
   shouldHoldForRecovery,
 } from "../strategy-service.js";
 import { AgentDecision, hasMeasuredFees } from "../types.js";
+import { binVolatilityPriceBps, DEFAULT_VOLATILITY_EXIT_PRICE_BPS } from "../volatility-units.js";
 import {
   booleanOrNull,
   logger,
@@ -68,6 +69,25 @@ import {
   resolveRunnerSizeUsd,
 } from "./launch-helpers.js";
 import { preservedEntryDistribution } from "./live-rebalance-dispatch.js";
+
+/** Normalized volatility labels for the [vol-gate] audit/log rows. */
+function volatilityExitLabels(
+  stddevBins: number,
+  binStep: number,
+  config: {
+    readonly volatilityExitStddev?: number | undefined;
+    readonly volatilityExitPriceBps?: number | undefined;
+  },
+) {
+  const priceBps = binVolatilityPriceBps(stddevBins, binStep);
+  const normalizedLabel =
+    priceBps === null ? "" : ` ≈ ${priceBps.toFixed(1)} bps @ binStep ${binStep}`;
+  const thresholdLabel =
+    config.volatilityExitStddev !== undefined
+      ? `${config.volatilityExitStddev} bins (legacy override)`
+      : `${config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS} bps`;
+  return { normalizedLabel, thresholdLabel };
+}
 import { estimatePaperRebalanceBenefit } from "./paper-economics.js";
 import {
   bonusStageIsActive,
@@ -347,14 +367,19 @@ export function installRebalanceEvaluationHelpers(
         );
         return null;
       }
+      const { normalizedLabel, thresholdLabel } = volatilityExitLabels(
+        frame.volatilityStddev,
+        frame.pool.binStep,
+        rt.config,
+      );
       logger.info(
-        `[vol-gate] EXITING ${frame.poolAddress} (${pos.positionId}) — high volatility (stddev=${frame.volatilityStddev.toFixed(2)}, threshold=${rt.config.volatilityExitStddev}). Drift=${(driftPct * 100).toFixed(0)}%`,
+        `[vol-gate] EXITING ${frame.poolAddress} (${pos.positionId}) — high volatility (stddev=${frame.volatilityStddev.toFixed(2)} bins${normalizedLabel}, threshold=${thresholdLabel}). Drift=${(driftPct * 100).toFixed(0)}%`,
       );
       if (!frame.poolExitFired) {
         yield* rt.memory
           .upsert({
             category: "warning",
-            content: `Volatility-gate EXIT for ${frame.poolAddress}: stddev=${frame.volatilityStddev.toFixed(2)} over ${frame.volatilityBins.length} snapshots`,
+            content: `Volatility-gate EXIT for ${frame.poolAddress}: stddev=${frame.volatilityStddev.toFixed(2)} bins${normalizedLabel} over ${frame.volatilityBins.length} snapshots (threshold ${thresholdLabel})`,
             poolAddress: frame.poolAddress,
           })
           .pipe(Effect.catch(() => Effect.void));
@@ -366,7 +391,7 @@ export function installRebalanceEvaluationHelpers(
         confidence: 0.8,
         reasoning: taggedExitReason(
           "volatility",
-          `High volatility (σ=${frame.volatilityStddev.toFixed(2)}) + ${(driftPct * 100).toFixed(0)}% drift — exit to wallet rather than rebalancing into new range`,
+          `High volatility (σ=${frame.volatilityStddev.toFixed(2)} bins${normalizedLabel}, threshold ${thresholdLabel}) + ${(driftPct * 100).toFixed(0)}% drift — exit to wallet rather than rebalancing into new range`,
         ),
       } as const;
     });

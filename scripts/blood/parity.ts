@@ -64,6 +64,7 @@ import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
 import { cooldownWin } from "./parity-cooldown-win.js";
 import { rebalanceForce } from "./parity-rebalance-force.js";
+import { configUnits } from "./parity-config-units.js";
 import { policyGuards } from "./parity-policy-guards.js";
 import { runnerGuards } from "./parity-runner-guards.js";
 import { exitTaGuards } from "./parity-exit-ta-guards.js";
@@ -1860,6 +1861,7 @@ const FAMILIES = [
   exitTaGuards,
   opsMarketGuards,
   rebalanceForce,
+  configUnits,
 ];
 
 function hasBlood(): boolean {

@@ -259,7 +259,9 @@ export function resolveSystemOneStressHalve(
 interface SystemOneShadowHeuristicInputs {
   readonly entryStrategyType: EntryStrategyType;
   readonly volatilityStddev: number;
-  readonly volatilityExitStddev: number;
+  readonly volatilityExitStddev: number | undefined;
+  readonly volatilityExitPriceBps?: number | undefined;
+  readonly binStep?: number | undefined;
   readonly netDriftBins: number;
   readonly maxNegativeDriftBins: number | undefined;
 }
@@ -276,6 +278,9 @@ export function buildSystemOneShadowHeuristic(
       : recommendStrategy({
           volatilityStddev: inputs.volatilityStddev,
           highVolThreshold: inputs.volatilityExitStddev,
+          volatilityExitPriceBps: inputs.volatilityExitPriceBps,
+          legacyVolatilityExitStddev: inputs.volatilityExitStddev,
+          binStep: inputs.binStep,
           netDriftBins: inputs.netDriftBins,
         });
   return {

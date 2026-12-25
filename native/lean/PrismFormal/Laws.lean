@@ -5541,3 +5541,86 @@ theorem market_stage_size_thin_clamps_max :
 /-- Crash never applies a size multiplier (ENTER is blocked instead). -/
 theorem market_stage_size_crash_unit :
     market_stage_size_mult_bps true 4 5000 = 10000 := by decide
+
+/-! ## Config unit kernels (Issue #888 Phase 2) -/
+
+/-- Scaling stddev by 100× and binStep by 1/100× preserves normalized price-bps
+volatility exactly: a binStep=1 pool needs 100× the bin stddev of a
+binStep=100 pool for the same price move. -/
+theorem volatility_price_bps_milli_scale_invariant (s : Nat) :
+    volatility_price_bps_milli (100 * s) 1 = volatility_price_bps_milli s 100 := by
+  unfold volatility_price_bps_milli
+  rw [Nat.mul_one, Nat.mul_comm s 100]
+
+/-- The high-volatility verdict is bin-step invariant under that same
+stddev/binStep rescaling (binStep 1 vs 100 equivalence). -/
+theorem is_high_volatility_price_bps_binstep_equivalence (s threshold : Nat) :
+    is_high_volatility_price_bps (100 * s) 1 threshold =
+      is_high_volatility_price_bps s 100 threshold := by
+  unfold is_high_volatility_price_bps
+  rw [Nat.mul_one, Nat.mul_comm s 100]
+
+/-- Raising the normalized stddev never turns a high-volatility verdict off. -/
+theorem is_high_volatility_price_bps_monotone_stddev
+    (s1 s2 b t : Nat) (h : s1 ≤ s2)
+    (hi : is_high_volatility_price_bps s1 b t = true) :
+    is_high_volatility_price_bps s2 b t = true := by
+  unfold is_high_volatility_price_bps at *
+  simp at hi ⊢
+  exact Nat.le_trans hi (Nat.mul_le_mul_right b h)
+
+/-- Raising the threshold never turns a high-volatility verdict on. -/
+theorem is_high_volatility_price_bps_antitone_threshold
+    (s b t1 t2 : Nat) (h : t1 ≤ t2)
+    (hi : is_high_volatility_price_bps s b t2 = true) :
+    is_high_volatility_price_bps s b t1 = true := by
+  unfold is_high_volatility_price_bps at *
+  simp at hi ⊢
+  exact Nat.le_trans (Nat.mul_le_mul_right 1000 h) hi
+
+theorem volatility_price_bps_milli_zero_pin :
+    volatility_price_bps_milli 0 100 = 0 := by decide
+
+theorem volatility_high_at_equality_pin :
+    is_high_volatility_price_bps 50000 1 50 = true := by decide
+
+theorem volatility_high_below_equality_pin :
+    is_high_volatility_price_bps 49999 1 50 = false := by decide
+
+/-- binStep=1 with 100-bin stddev and binStep=100 with 1-bin stddev both hit
+the same 100 bps price move (100,000 milli-bps) and fire at 100 bps. -/
+theorem volatility_high_binstep_1_vs_100_pin :
+    is_high_volatility_price_bps 100000 1 100 = true ∧
+      is_high_volatility_price_bps 1000 100 100 = true := by decide
+
+theorem volatility_high_above_threshold_pin :
+    is_high_volatility_price_bps 1000 100 101 = false := by decide
+
+theorem volatility_high_zero_threshold_pin :
+    is_high_volatility_price_bps 0 100 0 = true := by decide
+
+theorem volatility_high_zero_stddev_positive_threshold_pin :
+    is_high_volatility_price_bps 0 100 5 = false := by decide
+
+/-- 0ms disables the window (0 effective cycles) for every cadence. -/
+theorem effective_cycles_zero_duration (c : Nat) :
+    effective_cycles_for_duration 0 c = 0 := by
+  simp [effective_cycles_for_duration]
+
+/-- Any positive duration enforces the shared 2-cycle anti-phantom floor. -/
+theorem effective_cycles_at_least_two (d c : Nat) (hd : 0 < d) :
+    2 ≤ effective_cycles_for_duration d c := by
+  by_cases hd0 : d = 0
+  · omega
+  · simp [effective_cycles_for_duration, hd0]
+    split
+    · exact Nat.le_refl 2
+    · exact Nat.le_max_left 2 (ceil_div d c)
+
+theorem effective_cycles_default_pins :
+    effective_cycles_for_duration 1_800_000 600_000 = 3 ∧
+      effective_cycles_for_duration 6_000_000 600_000 = 10 ∧
+      effective_cycles_for_duration 1_200_000 600_000 = 2 ∧
+      effective_cycles_for_duration 1_200_000 60_000 = 20 ∧
+      effective_cycles_for_duration 1_200_000 10_000 = 120 ∧
+      effective_cycles_for_duration 1 600_000 = 2 := by decide

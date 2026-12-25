@@ -464,3 +464,14 @@ Lean kernels/laws/parity, and a negative control first.
 
 For bringing this back in line after changes that did not recheck it, use the
 user-level `/maintain-formal-verification-skill` skill.
+
+Config-units Phase 2 recheck (2026-12-25, branch
+`feat/config-layers-phase2-units`): the OOR grace / recovery lookback cycle
+knobs consumed by `live-pool-signals.ts` / `live-rebalance-evaluation.ts` /
+`live-decision-risk.ts` / `startup-and-hydration.ts` now derive effective
+cycles from wall-clock ms (`OOR_GRACE_PERIOD_MS` / `OOR_RECOVERY_LOOKBACK_MS`)
+against `SCAN_INTERVAL_MS`, with explicit legacy `*_CYCLES` overrides preserved
+verbatim. Cooldown trigger/density/merge rules and `Cooldown.tla`/
+`CooldownMergeTie.tla` are unchanged; Lean `effective_cycles_for_duration` +
+laws/parity + the Blood `config-units` family and `bench/config-units-phase2.test.ts`
+cover the derivation. See `verify-config-units`.

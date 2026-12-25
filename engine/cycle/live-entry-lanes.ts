@@ -705,6 +705,11 @@ export function runEnterSlotPhase(
                       frame.volatilityStddev,
                       rt.config.volatilityExitStddev,
                       frame.netDriftBins,
+                      undefined,
+                      undefined,
+                      frame.pool.binStep,
+                      rt.config.volatilityExitPriceBps,
+                      rt.config.volatilityExitStddev,
                     ),
               });
               // Consume the ENTER slot: the launch branch pushed the
@@ -793,6 +798,9 @@ export function runEnterSlotPhase(
               frame.netDriftBins,
               frame.poolTaSignal,
               rt.config.taAthBidaskThreshold,
+              frame.pool.binStep,
+              rt.config.volatilityExitPriceBps,
+              rt.config.volatilityExitStddev,
             );
           }
           applyNormalEntryRangeFields(decision, supportRangePlan, frame.poolTaDip, tpRearmPlan);

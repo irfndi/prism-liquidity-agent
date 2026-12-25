@@ -9,10 +9,11 @@ import {
   MIN_MARKET_STAGE_THIN_SIZE_MULT,
 } from "../../market-stage-policy.js";
 import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
+import { cycleKnobDefinition, resolveCycleKnobResolution } from "../cycle-units.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
 
-export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
-  const { validatedNumber, validatedBoolean, validatedEnum } = helpers;
+export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs: number) {
+  const { validatedNumber, validatedBoolean, configKeyProvided, validatedEnum } = helpers;
   return Effect.gen(function* () {
     // ─── Fallen-angel mode (Wave 19) ───────────────────────────────────────────
     const fallenAngelEnabled = yield* validatedBoolean("FALLEN_ANGEL_ENABLED", false);
@@ -77,13 +78,52 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
     // New feature configs
     const stopLossPct = yield* validatedNumber("STOP_LOSS_PCT", 0, 0.15);
     const trailingStopPct = yield* validatedNumber("TRAILING_STOP_PCT", 0, 0.1);
-    const trailingStopConfirmCycles = yield* validatedNumber(
+    // Wall-clock confirmation/grace windows (ms) with derived effective cycles;
+    // explicit legacy *_CYCLES keys override verbatim and canonical *_MS keys
+    // outrank default-derived durations.
+    const trailingStopDef = cycleKnobDefinition("trailingStopConfirm");
+    const trailingStopConfirmMsRaw = yield* validatedNumber(
+      "TRAILING_STOP_CONFIRM_MS",
+      0,
+      1_200_000,
+      6_000_000,
+    );
+    const trailingStopConfirmCyclesRaw = yield* validatedNumber(
       "TRAILING_STOP_CONFIRM_CYCLES",
       1,
       2,
       10,
     );
-    const oorGracePeriodCycles = yield* validatedNumber("OOR_GRACE_PERIOD_CYCLES", 0, 3);
+    const trailingStopConfirmMsExplicit = yield* configKeyProvided("TRAILING_STOP_CONFIRM_MS");
+    const trailingStopConfirmCyclesExplicit = yield* configKeyProvided(
+      "TRAILING_STOP_CONFIRM_CYCLES",
+    );
+    const trailingStopResolution = resolveCycleKnobResolution({
+      definition: trailingStopDef,
+      msValue: trailingStopConfirmMsRaw,
+      msProvided: trailingStopConfirmMsExplicit,
+      legacyCyclesValue: trailingStopConfirmCyclesRaw,
+      legacyProvided: trailingStopConfirmCyclesExplicit,
+      scanIntervalMs,
+    });
+    const trailingStopConfirmMs = trailingStopResolution.durationMs;
+    const trailingStopConfirmCycles = trailingStopResolution.effectiveCycles;
+
+    const oorGraceDef = cycleKnobDefinition("oorGracePeriod");
+    const oorGracePeriodMsRaw = yield* validatedNumber("OOR_GRACE_PERIOD_MS", 0, 1_800_000);
+    const oorGracePeriodCyclesRaw = yield* validatedNumber("OOR_GRACE_PERIOD_CYCLES", 0, 3);
+    const oorGracePeriodMsExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_MS");
+    const oorGracePeriodCyclesExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_CYCLES");
+    const oorGraceResolution = resolveCycleKnobResolution({
+      definition: oorGraceDef,
+      msValue: oorGracePeriodMsRaw,
+      msProvided: oorGracePeriodMsExplicit,
+      legacyCyclesValue: oorGracePeriodCyclesRaw,
+      legacyProvided: oorGracePeriodCyclesExplicit,
+      scanIntervalMs,
+    });
+    const oorGracePeriodMs = oorGraceResolution.durationMs;
+    const oorGracePeriodCycles = oorGraceResolution.effectiveCycles;
     const feeClaimIntervalMs = yield* validatedNumber(
       "FEE_CLAIM_INTERVAL_MS",
       0,
@@ -173,12 +213,35 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
     const normalLaneRotationAprMult = yield* validatedNumber("NORMAL_LANE_ROTATION_APR_MULT", 1, 3);
     // Runner admission + rotation superiority must persist across this many
     // consecutive above-floor APR observations (rule: no single-cycle spikes).
-    const marketScanRunnerConfirmCycles = yield* validatedNumber(
+    const runnerConfirmDef = cycleKnobDefinition("marketScanRunnerConfirm");
+    const marketScanRunnerConfirmMsRaw = yield* validatedNumber(
+      "MARKET_SCAN_RUNNER_CONFIRM_MS",
+      0,
+      1_200_000,
+      2_400_000,
+    );
+    const marketScanRunnerConfirmCyclesRaw = yield* validatedNumber(
       "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
       1,
       2,
       MAX_RUNNER_CONFIRM_CYCLES,
     );
+    const marketScanRunnerConfirmMsExplicit = yield* configKeyProvided(
+      "MARKET_SCAN_RUNNER_CONFIRM_MS",
+    );
+    const marketScanRunnerConfirmCyclesExplicit = yield* configKeyProvided(
+      "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
+    );
+    const runnerConfirmResolution = resolveCycleKnobResolution({
+      definition: runnerConfirmDef,
+      msValue: marketScanRunnerConfirmMsRaw,
+      msProvided: marketScanRunnerConfirmMsExplicit,
+      legacyCyclesValue: marketScanRunnerConfirmCyclesRaw,
+      legacyProvided: marketScanRunnerConfirmCyclesExplicit,
+      scanIntervalMs,
+    });
+    const marketScanRunnerConfirmMs = runnerConfirmResolution.durationMs;
+    const marketScanRunnerConfirmCycles = runnerConfirmResolution.effectiveCycles;
     // TTL for the rotation arm: the incumbent EXIT executes only while the
     // runner's admission is still fresh (cancel-and-preserve semantics).
     const marketScanRotationArmMs = yield* validatedNumber(
@@ -556,7 +619,9 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
     const fields = {
       stopLossPct,
       trailingStopPct,
+      trailingStopConfirmMs,
       trailingStopConfirmCycles,
+      oorGracePeriodMs,
       oorGracePeriodCycles,
       feeClaimIntervalMs,
       enablePoolDiscovery,
@@ -580,6 +645,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       marketScanRotationAprMult,
       normalLaneRotationEnabled,
       normalLaneRotationAprMult,
+      marketScanRunnerConfirmMs,
       marketScanRunnerConfirmCycles,
       marketScanRotationArmMs,
       yieldRegressionExitPct,

@@ -109,6 +109,36 @@ Semantics of `rpc.provider`:
   operator's risk envelope silently wrong is worse than refusing to apply
   the file.
 
+#### Unit normalization (Issue #888 Phase 2)
+
+Two scale-broken unit classes are normalized in Tier 1/2 config (no Tier 0
+key changes):
+
+- **Volatility threshold** — `VOLATILITY_EXIT_PRICE_BPS` (price basis points,
+  default `500` = 5%, clamped `0..10000`) replaces the raw-bin comparison.
+  The normalized measurement is `stddev_bins × binStep` (DLMM `binStep` is
+  bps/bin), so binStep=1 with 100-bin stddev and binStep=100 with 1-bin
+  stddev both read 100 bps; `isHighVolatilityPriceBps` fires at `>=` and
+  fails closed (false) on unknown/invalid inputs. It is implemented as the
+  integer kernel `volatility_price_bps_milli` / `is_high_volatility_price_bps`
+  in Lean + Blood with fixture parity. Explicit `VOLATILITY_EXIT_STDDEV`
+  remains a legacy raw-bin override that keeps the old `stddev >= threshold`
+  comparison verbatim and wins when set.
+- **Wall-clock cycle windows** — `OOR_GRACE_PERIOD_MS`,
+  `OOR_RECOVERY_LOOKBACK_MS`, `TRAILING_STOP_CONFIRM_MS`, and
+  `MARKET_SCAN_RUNNER_CONFIRM_MS` replace cycle counts coupled to
+  `SCAN_INTERVAL_MS`. Effective cycles derive from the effective cadence:
+  `effectiveCycles = durationMs == 0 ? 0 : max(2, ceil(durationMs / effectiveCycleMs))`
+  (`effectiveCycleMs = SCAN_INTERVAL_MS`, start-to-start). Defaults are the
+  legacy defaults × 10m (3 / 10 / 2 / 2 cycles at the default cadence), so
+  existing profiles keep their behavior at `SCAN_INTERVAL_MS=600000` and
+  keep their real-time window when cadence changes. Explicit legacy
+  `*_CYCLES` keys are preserved verbatim as raw-cycle overrides; an explicit
+  canonical `*_MS` key wins when both are set. `prism config show` reports
+  derived cycle rows with `derived` provenance (rule `cycle-window`, formula,
+  duration/cadence inputs, `fallback: true` when the default duration
+  supplied the value; explicit layer values outrank derivation).
+
 ### 2.3 A canonical Tier 0 file
 
 ```toml
@@ -1131,6 +1161,12 @@ revert is one commit. PR 6 is intentionally separate from the layering work
 — layering removes the confusing surface, but it does not change what the
 gates do.
 
+**Phase 2 unit fixes (landed separately):** the §2.2 unit normalization
+above (`VOLATILITY_EXIT_PRICE_BPS` price-bps kernel + wall-clock `*_MS`
+cycle windows with derived cycles/provenance) supersedes the raw-bin
+`VOLATILITY_EXIT_STDDEV` default and the cadence-coupled `*_CYCLES` default
+semantics while keeping every explicit legacy override intact.
+
 ## 12. Out of scope / open decisions
 
 - No loader, gate, or marketplace code in this PR.
@@ -1163,7 +1199,8 @@ Tier 1 lists in §5). Grouping is for navigation only.
 `IL_DOMINANCE_EXIT_FACTOR`, `IL_DOMINANCE_MIN_USD`, `IL_PROTECTION_ENABLED`, `JITO_DONTFRONT_ENABLED`,
 `MAX_POSITION_AGE_MS`, `MAX_POSITION_LOSS_PCT`, `MAX_PRIORITY_FEE_LAMPORTS`, `MAX_REBALANCE_RANGE_BINS`,
 `MIN_BIN_UTILIZATION`, `MIN_REBALANCE_NET_BENEFIT_USD`, `OOR_GRACE_PERIOD_CYCLES`,
-`OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD`, `OOR_RECOVERY_HOLD_THRESHOLD`, `OOR_RECOVERY_LOOKBACK_CYCLES`,
+`OOR_GRACE_PERIOD_MS`, `OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD`,
+`OOR_RECOVERY_HOLD_THRESHOLD`, `OOR_RECOVERY_LOOKBACK_CYCLES`, `OOR_RECOVERY_LOOKBACK_MS`,
 `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`, `POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS`,
 `POOL_PNL_KILL_SWITCH_THRESHOLD_USD`, `POSITION_STALE_EXIT_MS`, `POSITION_STALE_READ_MS`,
 `PRIORITY_FEE_MICRO_LAMPORTS`, `REALIZED_PNL_HALT_ENABLED`, `REALIZED_PNL_HALT_SOL_THRESHOLD`,
@@ -1280,7 +1317,8 @@ Tier 1 lists in §5). Grouping is for navigation only.
 `LADDER_TIGHT_MULT`, `LADDER_WIDE_MULT`, `MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER`,
 `MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_PCT`, `MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD`,
 `MARKET_SCAN_ROTATION_APR_MULT`, `MARKET_SCAN_ROTATION_ARM_MS`, `MARKET_SCAN_ROTATION_ENABLED`,
-`MARKET_SCAN_RUNNER_CONFIRM_CYCLES`, `MARKET_SCAN_RUNNER_MIN_DRIFT_BINS`,
+`MARKET_SCAN_RUNNER_CONFIRM_CYCLES`, `MARKET_SCAN_RUNNER_CONFIRM_MS`,
+`MARKET_SCAN_RUNNER_MIN_DRIFT_BINS`,
 `NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED`, `NORMAL_LANE_FALLING_KNIFE_DROP_PCT`,
 `NORMAL_LANE_ROTATION_APR_MULT`, `NORMAL_LANE_ROTATION_ENABLED`, `REBALANCE_CRYSTALLIZATION_FACTOR`,
 `REBALANCE_DIRECTION`, `REBALANCE_GAS_COST_SOL`, `REDISTRIBUTION_FLIP_BUFFER_BINS`,
@@ -1298,6 +1336,7 @@ Tier 1 lists in §5). Grouping is for navigation only.
 `TA_EXHAUSTION_MIN_HOLD_MS`, `TA_EXHAUSTION_MIN_NET_USD`, `TA_EXHAUSTION_RSI_THRESHOLD`, `TA_GATE_ENABLED`,
 `TA_LIMIT_DIP_PCT`, `TA_LIMIT_PROXY_ENABLED`, `TA_LIMIT_PROXY_MAX_TURNOVER`, `TOXIC_GAP_ENABLED`,
 `TOXIC_GAP_EXCESS_THRESHOLD_BPS`, `TOXIC_GAP_MAX_REFERENCE_AGE_MS`, `TP_REARM_DIP_PCT`, `TP_REARM_ENABLED`,
-`TP_REARM_WINDOW_MS`, `TRAILING_STOP_CONFIRM_CYCLES`, `TRAILING_STOP_PCT`, `VOLATILITY_ADAPTIVE_RANGES`,
+`TP_REARM_WINDOW_MS`, `TRAILING_STOP_CONFIRM_CYCLES`, `TRAILING_STOP_CONFIRM_MS`,
+`TRAILING_STOP_PCT`, `VOLATILITY_ADAPTIVE_RANGES`, `VOLATILITY_EXIT_PRICE_BPS`,
 `VOLATILITY_EXIT_STDDEV`, `VOLATILITY_LOOKBACK_SNAPSHOTS`, `VOLATILITY_WIDE_HALF_WIDTH_BINS`,
 `WEIGHTED_ENTRY_SCORE_THRESHOLD`
