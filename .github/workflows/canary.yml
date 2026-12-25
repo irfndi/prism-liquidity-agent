@@ -154,6 +154,7 @@ jobs:
             prism-v*.tar.gz
             prism-v*.tar.gz.sha256
           if-no-files-found: error
+          retention-days: 1
 
   canary-publish:
     if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'

@@ -383,6 +383,7 @@ jobs:
             prism-kernels-linux-x64.sha256
             prism-blood-kernels-*
           if-no-files-found: error
+          retention-days: 1
 
   release:
     needs: [version-guard, lint, test, formal-proof, rust-host, build-bundles]
