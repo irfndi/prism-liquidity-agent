@@ -15,8 +15,10 @@ import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
   expectedEnterProfitUsd,
+  rangeActiveShare,
   resolveEnterDailyFeesUsd,
   runnerNetAprPct,
+  type ValuedBinUsd,
 } from "../fee-capture.js";
 import { applyMintAuthorityRunnerCap, launchEntrySizeUsd } from "../launch-position.js";
 import {
@@ -28,7 +30,7 @@ import {
   resolveRotationRunnerSizeUsd,
   shouldRotate,
 } from "../market-runner.js";
-import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
+import { resolveActiveBandDepthUsd, resolveFrameValuedBins } from "./active-band-depth.js";
 import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
 import { belowEnterMinTicket } from "./entry-min-ticket.js";
 import { resolveRunnerSlotClaim, runnerSlotClaimFor } from "./runner-slot-claim.js";
@@ -198,8 +200,6 @@ export function runEnterSlotPhase(
             if (!runnerRotationSizeAllowed(rt, frame, runnerSizeUsd)) return;
             const harvestCostUsd = rotationCosts.harvestCostUsd;
             const conversionCostPct = rotationCosts.conversionCostPct;
-            const shareFor = (sizeUsd: number, tvlUsd: number): number =>
-              tvlUsd > 0 && sizeUsd > 0 ? Math.min(sizeUsd / tvlUsd, 1) : 0;
 
             // Select the incumbent by the same NET fee APR used in the
             // superiority comparison. Gross pool APR can pick the wrong
@@ -242,9 +242,10 @@ export function runEnterSlotPhase(
             );
             if (worst) {
               // G3 net-fee comparison: candidate and incumbent both use
-              // pool TVL, one proportional capture share, conversion cost
-              // and harvest cost. The selection above and this comparison
-              // now share exactly the same units.
+              // pool TVL, conversion cost and harvest cost. The candidate
+              // share is the measured active-bin share when valued bins are
+              // available (capped concentration ≤ 5× otherwise) instead of
+              // the flat size/TVL slice that ignored active-bin depth.
               const rotationBand = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
               // Infeasible approved band (paper SOL deep-bid research): the
               // challenger entry will be rejected as un-fundable as approved,
@@ -255,10 +256,20 @@ export function runEnterSlotPhase(
                 frame.recentBins,
                 rotationBand.halfWidthBins,
               );
+              const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+              const runnerShareEstimate = rangeActiveShare({
+                positionSizeUsd: runnerSizeUsd,
+                poolTvlUsd: frame.pool.tvlUsd,
+                binStep: frame.pool.binStep,
+                activeBinId: frame.pool.activeBinId,
+                lowerBinId: frame.pool.activeBinId - rotationBand.halfWidthBins,
+                upperBinId: frame.pool.activeBinId + rotationBand.halfWidthBins,
+                valuedBins,
+              });
               const runnerNetApr = runnerNetAprPct({
                 grossAprPct: frame.poolFeeAprPct,
                 poolTvlUsd: frame.pool.tvlUsd,
-                shareEstimate: shareFor(runnerSizeUsd, frame.pool.tvlUsd),
+                shareEstimate: runnerShareEstimate,
                 harvestCostUsd,
                 conversionCostPct,
                 positionSizeUsd: runnerSizeUsd,
@@ -864,6 +875,13 @@ export function runEnterSlotPhase(
         interface NormalRotationVetting {
           readonly vetted: boolean;
           readonly candidateTimeInRangePct: number;
+          /** Expected-profit range bounds (null when fees are unmeasurable). */
+          readonly candidateRange: {
+            readonly lowerBinId: number;
+            readonly upperBinId: number;
+          } | null;
+          /** USD-valued bins resolved for the candidate pool (null = unmeasured). */
+          readonly valuedBins: ReadonlyArray<ValuedBinUsd> | null;
         }
 
         // Normal-lane challenger vetting (expected-profit + token-risk gates).
@@ -877,7 +895,14 @@ export function runEnterSlotPhase(
               frame.pool.statsSource,
               frame.pool.fees24hUsd,
             );
-            if (dailyFeesUsd == null) return { vetted: false, candidateTimeInRangePct: 0 };
+            if (dailyFeesUsd == null) {
+              return {
+                vetted: false,
+                candidateTimeInRangePct: 0,
+                candidateRange: null,
+                valuedBins: null,
+              };
+            }
             const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
             const expectedProfitHalfWidthBins = expectedProfitRangeHalfWidth(
               supportRangePlan,
@@ -887,6 +912,23 @@ export function runEnterSlotPhase(
               frame.recentBins,
               expectedProfitHalfWidthBins,
             );
+            const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+            const symmetricHalfWidth = Math.round(expectedProfitHalfWidthBins);
+            const candidateRange = {
+              lowerBinId:
+                supportRangePlan?.lowerBinId ?? frame.pool.activeBinId - symmetricHalfWidth,
+              upperBinId:
+                supportRangePlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
+            };
+            const candidateShareEstimate = rangeActiveShare({
+              positionSizeUsd: sizeUsd,
+              poolTvlUsd: frame.pool.tvlUsd,
+              binStep: frame.pool.binStep,
+              activeBinId: frame.pool.activeBinId,
+              lowerBinId: candidateRange.lowerBinId,
+              upperBinId: candidateRange.upperBinId,
+              valuedBins,
+            });
             const expected = expectedEnterProfitUsd({
               dailyFeesUsd,
               positionSizeUsd: sizeUsd,
@@ -900,6 +942,7 @@ export function runEnterSlotPhase(
               conversionCostPct: rt.config.feeCaptureConversionCostPct,
               txCostUsd: rt.config.harvestTxCostUsdEst,
               timeInRangePct: candidateTimeInRangePct,
+              activeBinShare: candidateShareEstimate,
             });
             // AX-DERIVE: the minimum expected net is ONE modeled round trip on
             // this candidate's ticket (the point estimate's own error margin),
@@ -909,17 +952,22 @@ export function runEnterSlotPhase(
               holdingDays: resolveExpectedProfitHoldingDays(rt.config),
             }).value;
             if (expected == null || expected <= minNetUsd) {
-              return { vetted: false, candidateTimeInRangePct };
+              return { vetted: false, candidateTimeInRangePct, candidateRange, valuedBins };
             }
             if (!tokenRiskScreeningEnabled(rt.config)) {
-              return { vetted: true, candidateTimeInRangePct };
+              return { vetted: true, candidateTimeInRangePct, candidateRange, valuedBins };
             }
             const enterRisk = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
             const riskReasons = [
               resolveLegRiskReason(enterRisk, frame.pool.tokenX, frame.pool.tokenXSymbol),
               resolveLegRiskReason(enterRisk, frame.pool.tokenY, frame.pool.tokenYSymbol),
             ].filter((reason): reason is string => reason !== null);
-            return { vetted: riskReasons.length === 0, candidateTimeInRangePct };
+            return {
+              vetted: riskReasons.length === 0,
+              candidateTimeInRangePct,
+              candidateRange,
+              valuedBins,
+            };
           });
         }
 
@@ -928,6 +976,8 @@ export function runEnterSlotPhase(
         function resolveNormalRotationPlan(
           proposedSizeUsd: number,
           candidateTimeInRangePct: number,
+          candidateRange: { readonly lowerBinId: number; readonly upperBinId: number } | null,
+          valuedBins: ReadonlyArray<ValuedBinUsd> | null,
         ) {
           const normalIncumbents = Array.from(rt.trackedPositions.values()).filter(
             (position) => !position.positionMode,
@@ -971,12 +1021,22 @@ export function runEnterSlotPhase(
             },
           );
           if (!worst) return null;
-          const shareEstimate =
-            frame.pool.tvlUsd > 0 ? Math.min(candidateSizeUsd / frame.pool.tvlUsd, 1) : 0;
+          const candidateShareEstimate =
+            candidateRange === null
+              ? 0
+              : rangeActiveShare({
+                  positionSizeUsd: candidateSizeUsd,
+                  poolTvlUsd: frame.pool.tvlUsd,
+                  binStep: frame.pool.binStep,
+                  activeBinId: frame.pool.activeBinId,
+                  lowerBinId: candidateRange.lowerBinId,
+                  upperBinId: candidateRange.upperBinId,
+                  valuedBins,
+                });
           const candidateNetApr = runnerNetAprPct({
             grossAprPct: frame.poolFeeAprPct,
             poolTvlUsd: frame.pool.tvlUsd,
-            shareEstimate,
+            shareEstimate: candidateShareEstimate,
             harvestCostUsd: rotationCosts.harvestCostUsd,
             conversionCostPct: rotationCosts.conversionCostPct,
             positionSizeUsd: candidateSizeUsd,
@@ -995,6 +1055,7 @@ export function runEnterSlotPhase(
             candidateSizeUsd,
             candidateNetApr,
             candidateTimeInRangePct,
+            candidateShareEstimate,
             rotationAprMult,
             rotationCosts,
             requiredNetAprPct: worst.feeAprPct * rotationAprMult,
@@ -1029,6 +1090,8 @@ export function runEnterSlotPhase(
             const plan = resolveNormalRotationPlan(
               proposedSizeUsd,
               vetting.candidateTimeInRangePct,
+              vetting.candidateRange,
+              vetting.valuedBins,
             );
             if (plan === null) return;
             frame.rawDecisions.push({
@@ -1051,6 +1114,7 @@ export function runEnterSlotPhase(
                   kind: "normal",
                   requiredNetAprPct: plan.requiredNetAprPct,
                   challengerSizeUsd: plan.candidateSizeUsd,
+                  shareEstimate: plan.candidateShareEstimate,
                   harvestCostUsd: plan.rotationCosts.harvestCostUsd,
                   conversionCostPct: plan.rotationCosts.conversionCostPct,
                   timeInRangePct: plan.candidateTimeInRangePct,

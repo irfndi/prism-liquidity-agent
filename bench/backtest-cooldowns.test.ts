@@ -302,6 +302,9 @@ const SYNTHETIC_BASE: BacktestConfig = {
   maxPositionsPerPool: 2,
   minPoolTvlUsd: 25_000,
   maxPositionLossPct: 0.35,
+  // Default fixture fees ($300/day) clear the round trip over 2 days under
+  // the capped active-bin share; isolate the cooldown wiring.
+  expectedProfitHoldingMs: 2 * 86_400_000,
 };
 
 describe("replay driver cooldown wiring", () => {

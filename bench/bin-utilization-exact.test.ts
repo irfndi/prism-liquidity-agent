@@ -304,6 +304,9 @@ describe("integer counts on the production path", () => {
       maxPositionsPerPool: 2,
       minPoolTvlUsd: 25_000,
       minBinUtilization: 0.60001,
+      // Default fixture fees ($300/day) clear the round trip over 2 days under
+      // the capped active-bin share; isolate the bin-utilization boundary.
+      expectedProfitHoldingMs: 2 * 86_400_000,
     };
     const result = runBacktestFromTicks(ticks, config);
     expect(result.admitted ?? 0).toBeGreaterThan(0);

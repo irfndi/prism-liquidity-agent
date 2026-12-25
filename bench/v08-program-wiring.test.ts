@@ -103,7 +103,10 @@ function runnerConfig(overrides: Partial<AppConfig> = {}): Partial<AppConfig> {
     marketScanRunnerEnabled: true,
     marketScanRunnerMinFeeApr: 500,
     marketScanRunnerConfirmCycles: 1,
-    feeCaptureHarvestCostUsd: 50,
+    // Under the capped active-bin share, $5000/day on $100k TVL at a ~$100
+    // ticket clears the 1%/day runner net floor only with a modest harvest
+    // cost (gross capture is ~$16/day vs $50 harvest).
+    feeCaptureHarvestCostUsd: 5,
     ...overrides,
   };
 }

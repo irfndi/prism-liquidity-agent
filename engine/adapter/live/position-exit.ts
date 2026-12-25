@@ -10,6 +10,7 @@ import {
   MAX_INIT_BIN_ARRAY_IXS_PER_TX,
   REBALANCE_SLIPPAGE_PERCENT,
   type MeteoraDlmmClient,
+  type MeteoraDlmmPositionData,
   type TokenPriceMap,
 } from "../types-and-constants.js";
 import {
@@ -27,10 +28,17 @@ import {
   type ExitRewardSlot,
 } from "../withdrawal-settlement.js";
 import { finiteUsdOrNull } from "./market-and-pool.js";
+import { forwardRebalanceBenefitUsd } from "../../fee-capture.js";
 import type { ClaimedReward } from "../../rewards.js";
-import type { DirectLegAtomicLeg, DirectLegAtomics } from "../../types.js";
+import {
+  positivePriceOrNull,
+  type DirectLegAtomicLeg,
+  type DirectLegAtomics,
+  type EntryStrategySpec,
+} from "../../types.js";
 import { buildAtomicRebalancePlan, type FilledAmounts } from "../entry-planning.js";
 import type { AdapterApi } from "../../services.js";
+import type { RebalanceForwardContext } from "../../contracts/adapter.js";
 import type { AdapterRuntimeContext } from "./context.js";
 import type { PricesRuntime } from "./prices-and-metadata.js";
 import type { WalletAndPositionsRuntime } from "./wallet-and-positions.js";
@@ -43,6 +51,91 @@ import type { WalletAndPositionsRuntime } from "./wallet-and-positions.js";
  */
 
 const logger = createLogger("adapter-service");
+
+function resolveForwardPositionSizeUsd(params: {
+  readonly positionData: MeteoraDlmmPositionData;
+  readonly decimalsX: number;
+  readonly decimalsY: number;
+  readonly prices: TokenPriceMap;
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly override: number | undefined;
+}): number {
+  const override = params.override;
+  if (override != null && Number.isFinite(override) && override > 0) return override;
+  const amountX = Number(params.positionData.totalXAmount.toString()) / 10 ** params.decimalsX;
+  const amountY = Number(params.positionData.totalYAmount.toString()) / 10 ** params.decimalsY;
+  const sizeUsd =
+    amountX * (params.prices[params.tokenXMint] ?? 0) +
+    amountY * (params.prices[params.tokenYMint] ?? 0);
+  return Number.isFinite(sizeUsd) && sizeUsd > 0 ? sizeUsd : 0;
+}
+
+interface ForwardRebalanceEconomics {
+  readonly forwardFeesUsd: number | undefined;
+  readonly estimatedCostUsd: number;
+  readonly netBenefitUsd: number;
+  readonly crystallizedIlDebitUsd: number | undefined;
+}
+
+function resolveForwardRebalanceEconomics(args: {
+  readonly forwardContext: RebalanceForwardContext | undefined;
+  readonly positionData: MeteoraDlmmPositionData;
+  readonly decimalsX: number;
+  readonly decimalsY: number;
+  readonly prices: TokenPriceMap;
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly binStep: number;
+  readonly activeBinId: number;
+  readonly newLowerBinId: number;
+  readonly newUpperBinId: number;
+  readonly rentCostUsd: number;
+  readonly strategySpec: EntryStrategySpec | undefined;
+}): ForwardRebalanceEconomics {
+  const context = args.forwardContext;
+  if (context === undefined) {
+    return {
+      forwardFeesUsd: undefined,
+      estimatedCostUsd: args.rentCostUsd,
+      netBenefitUsd: -args.rentCostUsd,
+      crystallizedIlDebitUsd: undefined,
+    };
+  }
+  const positionSizeUsd = resolveForwardPositionSizeUsd({
+    positionData: args.positionData,
+    decimalsX: args.decimalsX,
+    decimalsY: args.decimalsY,
+    prices: args.prices,
+    tokenXMint: args.tokenXMint,
+    tokenYMint: args.tokenYMint,
+    override: context.positionSizeUsd,
+  });
+  const forward = forwardRebalanceBenefitUsd({
+    dailyFeesUsd: context.dailyFeesUsd,
+    positionSizeUsd,
+    poolTvlUsd: context.poolTvlUsd,
+    binStep: args.binStep,
+    activeBinId: args.activeBinId,
+    currentLowerBinId: args.positionData.lowerBinId,
+    currentUpperBinId: args.positionData.upperBinId,
+    newLowerBinId: args.newLowerBinId,
+    newUpperBinId: args.newUpperBinId,
+    holdingDays: context.holdingDays,
+    valuedBins: context.valuedBins,
+    entryDistribution: context.entryDistribution ?? args.strategySpec,
+    rentCostUsd: args.rentCostUsd,
+    gasCostUsd: context.gasCostUsd,
+    crystallizedIlUsd: context.crystallizedIlUsd,
+    crystallizationFactor: context.crystallizationFactor,
+  });
+  return {
+    forwardFeesUsd: forward.incrementalFeesUsd,
+    estimatedCostUsd: forward.estimatedCostUsd,
+    netBenefitUsd: forward.netBenefitUsd,
+    crystallizedIlDebitUsd: forward.crystallizedIlDebitUsd,
+  };
+}
 
 export interface ExitPositionRuntime extends Pick<
   AdapterApi,
@@ -307,8 +400,140 @@ export function createExitPosition(
       ),
     );
   }
+  function simulateRebalanceOutcome(
+    poolAddress: string,
+    dlmm: MeteoraDlmmClient,
+    positionData: MeteoraDlmmPositionData,
+    positionPubKey: string,
+    newLowerBinId: number,
+    newUpperBinId: number,
+    strategySpec: EntryStrategySpec | undefined,
+    forwardContext: RebalanceForwardContext | undefined,
+    feeTelemetry: {
+      readonly feeXUsd: number;
+      readonly feeYUsd: number;
+      readonly tokenXMint: string;
+      readonly tokenYMint: string;
+      readonly decimalsX: number;
+      readonly decimalsY: number;
+      readonly prices: TokenPriceMap;
+    },
+  ) {
+    return Effect.gen(function* () {
+      const plan = buildAtomicRebalancePlan({
+        activeBinId: dlmm.lbPair.activeId,
+        binStep: dlmm.lbPair.binStep,
+        positionData,
+        newLowerBinId,
+        newUpperBinId,
+        strategySpec,
+      });
+      if (plan === null) {
+        return yield* Effect.fail(
+          new AdapterError({
+            message: "Cannot simulate a rebalance with negative or empty token amounts",
+            poolAddress,
+          }),
+        );
+      }
+      const simulation = yield* Effect.tryPromise(() =>
+        dlmm.simulateRebalancePosition(
+          new PublicKey(positionPubKey),
+          positionData,
+          false,
+          false,
+          plan.deposits,
+          plan.withdraws,
+        ),
+      );
+
+      // binArrayCost / bitmapExtensionCost are quoted in SOL (SDK rent
+      // constants) — the real, on-chain cost of the rebalance.
+      const rentCostSol = simulation.binArrayCost + simulation.bitmapExtensionCost;
+      // Dynamic SOL price only (never a static config price): without one
+      // the rent cost cannot be valued in USD, so fail the simulation —
+      // the decision gate holds the position fail-closed rather than
+      // rebalancing on a fabricated benefit.
+      const liveSolPrice = positivePriceOrNull(feeTelemetry.prices[SOL_MINT]);
+      if (liveSolPrice === null) {
+        return yield* Effect.fail(
+          new AdapterError({
+            message: "SOL price unavailable — cannot value rebalance rent cost in USD",
+            poolAddress,
+          }),
+        );
+      }
+      const rentCostUsd = rentCostSol * liveSolPrice;
+      const estimatedFeesUsd = feeTelemetry.feeXUsd + feeTelemetry.feeYUsd;
+
+      // Forward economics: incremental fee capture of the new range over the
+      // current range across the rebalance dwell horizon. Pending fees are
+      // NOT a rebalance benefit (they are harvested whether the range moves or
+      // not) — they stay strictly as fill/claim telemetry.
+      const forward = resolveForwardRebalanceEconomics({
+        forwardContext,
+        positionData,
+        decimalsX: feeTelemetry.decimalsX,
+        decimalsY: feeTelemetry.decimalsY,
+        prices: feeTelemetry.prices,
+        tokenXMint: feeTelemetry.tokenXMint,
+        tokenYMint: feeTelemetry.tokenYMint,
+        binStep: dlmm.lbPair.binStep,
+        activeBinId: dlmm.lbPair.activeId,
+        newLowerBinId,
+        newUpperBinId,
+        rentCostUsd,
+        strategySpec,
+      });
+
+      logger.info("rebalance simulation", {
+        pool: poolAddress,
+        position: positionPubKey,
+        feeXUsd: feeTelemetry.feeXUsd,
+        feeYUsd: feeTelemetry.feeYUsd,
+        pendingFeeUsd: estimatedFeesUsd,
+        forwardFeesUsd: forward.forwardFeesUsd ?? null,
+        rentCostSol,
+        estimatedCostUsd: forward.estimatedCostUsd,
+        newBinArrays: simulation.binArrayCount,
+        netBenefitUsd: forward.netBenefitUsd,
+      });
+
+      return {
+        estimatedFeesUsd,
+        forwardFeesUsd: forward.forwardFeesUsd,
+        estimatedCostUsd: forward.estimatedCostUsd,
+        netBenefitUsd: forward.netBenefitUsd,
+        crystallizedIlDebitUsd: forward.crystallizedIlDebitUsd,
+        source: "sdk-simulation" as const,
+        // Raw claimable-fee atomics from the SAME fresh position read:
+        // the USD estimate is 0 whenever a fee leg is unpriceable, so
+        // fill proofs must key on these, not on estimatedFeesUsd.
+        claimableFeeXAtomic: BigInt(positionData.feeX.toString()),
+        claimableFeeYAtomic: BigInt(positionData.feeY.toString()),
+      };
+    }).pipe(
+      Effect.catch((err) => {
+        if (err instanceof AdapterError) return Effect.fail(err);
+        return Effect.fail(
+          new AdapterError({
+            message: `Failed to simulate rebalance: ${underlyingErrorMessage(err)}`,
+            poolAddress,
+            cause: err,
+          }),
+        );
+      }),
+    );
+  }
   const exitApi: ExitPositionRuntime = {
-    simulateRebalance: (poolAddress, positionPubKey, newLowerBinId, newUpperBinId, strategySpec) =>
+    simulateRebalance: (
+      poolAddress,
+      positionPubKey,
+      newLowerBinId,
+      newUpperBinId,
+      strategySpec,
+      forwardContext,
+    ) =>
       Effect.gen(function* () {
         if (!wallet) {
           return yield* Effect.fail(
@@ -334,91 +559,44 @@ export function createExitPosition(
         });
         const decimalsX = dlmm.tokenX.mint.decimals;
         const decimalsY = dlmm.tokenY.mint.decimals;
-        // The position's real claimable fees — the measurable benefit of the
-        // rebalance (they are harvested by the engine's own claim path).
+        // The position's real claimable fees — fill/claim telemetry, NOT the
+        // measurable benefit of the rebalance (pending fees are harvested by
+        // the engine's own claim path whether or not the range moves).
         const feeXUsd =
           (Number(positionData.feeX.toString()) / 10 ** decimalsX) * (prices[tokenXMint] ?? 0);
         const feeYUsd =
           (Number(positionData.feeY.toString()) / 10 ** decimalsY) * (prices[tokenYMint] ?? 0);
-        const estimatedFeesUsd = feeXUsd + feeYUsd;
 
-        const plan = buildAtomicRebalancePlan({
-          activeBinId: dlmm.lbPair.activeId,
-          binStep: dlmm.lbPair.binStep,
+        return yield* simulateRebalanceOutcome(
+          poolAddress,
+          dlmm,
           positionData,
+          positionPubKey,
           newLowerBinId,
           newUpperBinId,
           strategySpec,
-        });
-        if (plan === null) {
-          return yield* Effect.fail(
-            new AdapterError({
-              message: "Cannot simulate a rebalance with negative or empty token amounts",
-              poolAddress,
-            }),
-          );
-        }
-        const simulation = yield* Effect.tryPromise(() =>
-          dlmm.simulateRebalancePosition(
-            positionPubkey,
-            positionData,
-            false,
-            false,
-            plan.deposits,
-            plan.withdraws,
-          ),
+          forwardContext,
+          {
+            feeXUsd,
+            feeYUsd,
+            tokenXMint,
+            tokenYMint,
+            decimalsX,
+            decimalsY,
+            prices,
+          },
         );
-
-        // binArrayCost / bitmapExtensionCost are quoted in SOL (SDK rent
-        // constants) — the real, on-chain cost of the rebalance.
-        const rentCostSol = simulation.binArrayCost + simulation.bitmapExtensionCost;
-        // Dynamic SOL price only (never a static config price): without one
-        // the rent cost cannot be valued in USD, so fail the simulation —
-        // the decision gate holds the position fail-closed rather than
-        // rebalancing on a fabricated benefit.
-        const liveSolPrice = prices[SOL_MINT];
-        if (liveSolPrice == null || !Number.isFinite(liveSolPrice) || liveSolPrice <= 0) {
-          return yield* Effect.fail(
-            new AdapterError({
-              message: "SOL price unavailable — cannot value rebalance rent cost in USD",
-              poolAddress,
-            }),
-          );
-        }
-        const estimatedCostUsd = rentCostSol * liveSolPrice;
-        const netBenefitUsd = estimatedFeesUsd - estimatedCostUsd;
-
-        logger.info("rebalance simulation", {
-          pool: poolAddress,
-          position: positionPubKey,
-          feeXUsd,
-          feeYUsd,
-          rentCostSol,
-          newBinArrays: simulation.binArrayCount,
-          netBenefitUsd,
-        });
-
-        return {
-          estimatedFeesUsd,
-          estimatedCostUsd,
-          netBenefitUsd,
-          source: "sdk-simulation" as const,
-          // Raw claimable-fee atomics from the SAME fresh position read:
-          // the USD estimate is 0 whenever a fee leg is unpriceable, so
-          // fill proofs must key on these, not on estimatedFeesUsd.
-          claimableFeeXAtomic: BigInt(positionData.feeX.toString()),
-          claimableFeeYAtomic: BigInt(positionData.feeY.toString()),
-        };
       }).pipe(
-        Effect.catch((err) =>
-          Effect.fail(
+        Effect.catch((err) => {
+          if (err instanceof AdapterError) return Effect.fail(err);
+          return Effect.fail(
             new AdapterError({
               message: `Failed to simulate rebalance: ${underlyingErrorMessage(err)}`,
               poolAddress,
               cause: err,
             }),
-          ),
-        ),
+          );
+        }),
       ),
     exitPosition: (poolAddress, positionPubKey, options) =>
       Effect.gen(function* () {

@@ -929,18 +929,24 @@ describe("prism audit-replay --json live-cohort calibration", () => {
 
 describe("backtest --json output", () => {
   it("emits decomposition, walk-forward, bootstrap CI, and stress grid", () => {
-    const run = spawnCli([
-      "backtest",
-      "--source",
-      "synthetic",
-      "--seed",
-      "42",
-      "--days",
-      "1",
-      "--pools",
-      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "--json",
-    ]);
+    const run = spawnCli(
+      [
+        "backtest",
+        "--source",
+        "synthetic",
+        "--seed",
+        "42",
+        "--days",
+        "1",
+        "--pools",
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "--json",
+      ],
+      // Synthetic ticks print ~0.15-0.3%/day fees; under the capped active-bin
+      // share a 1-day holding horizon cannot amortize the round trip, so use
+      // the config's 30-day maximum horizon to keep the report exercised.
+      { EXPECTED_PROFIT_HOLDING_MS: String(30 * 86_400_000) },
+    );
     expect(run.exitCode, run.stderr).toBe(0);
     // SAFETY: backtest --json emits the structured report shape asserted below.
     const report = JSON.parse(run.stdout) as {

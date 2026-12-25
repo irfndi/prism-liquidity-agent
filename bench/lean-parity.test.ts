@@ -115,6 +115,7 @@ import {
 import { feeDecayExitFires, updateFeeDecayPeak } from "../engine/fee-decay-exit.js";
 import {
   adjustedRebalanceBenefitUsd,
+  phase2RebalanceVerdict,
   rebalanceDirectionOk,
   redistributionDue,
 } from "../engine/rebalance-policy.js";
@@ -3783,6 +3784,31 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
         toNat(v.minBenefit),
       ].join(", ");
       expect(runLeanBool(`K.rebalanceBenefitOk(${args})`)).toBe(tsAllowed);
+    }
+  });
+
+  it("recovery-force rebalance guard matches positive-carry requirement", () => {
+    // TS: force-rebalance requires recoveryProb <= forceThreshold AND
+    // adjustedNetBenefitUsd > 0; non-positive carry is withheld.
+    const vectors = [
+      { net: -5, recoveryProb: 0.2, forceThreshold: 0.3, forceEligible: true },
+      { net: 0, recoveryProb: 0.2, forceThreshold: 0.3, forceEligible: true },
+      { net: 0.01, recoveryProb: 0.2, forceThreshold: 0.3, forceEligible: true },
+      { net: 5, recoveryProb: 0.2, forceThreshold: 0.3, forceEligible: true },
+      { net: 5, recoveryProb: 0.5, forceThreshold: 0.3, forceEligible: false },
+      { net: 0, recoveryProb: 0.5, forceThreshold: 0.3, forceEligible: false },
+    ] as const;
+    for (const v of vectors) {
+      const tsForce =
+        phase2RebalanceVerdict({
+          adjustedNetBenefitUsd: v.net,
+          effectiveMinNetBenefitUsd: 10,
+          recoveryProb: v.recoveryProb,
+          forceThreshold: v.forceThreshold,
+        }) === "force";
+      const netCents = BigInt(Math.max(0, Math.round(v.net * 100)));
+      const lean = runLeanBool(`K.rebalanceForceOk(${netCents}n, ${hawkBool(v.forceEligible)})`);
+      expect(lean, JSON.stringify(v)).toBe(tsForce);
     }
   });
 

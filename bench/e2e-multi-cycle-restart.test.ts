@@ -295,8 +295,8 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
         activeBinId: 5000,
         currentPrice: 150,
         tvlUsd: 100_000,
-        volume24hUsd: 30_000,
-        fees24hUsd: 300,
+        volume24hUsd: 150_000,
+        fees24hUsd: 1_500,
       });
       const entryAdapter = makeLiveAdapter({
         pool: entryPool,
@@ -345,8 +345,8 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
               ? makeDatapiStats({
                   address: POOL,
                   tvlUsd: 100_000,
-                  volume24hUsd: 30_000,
-                  fees24hUsd: 300,
+                  volume24hUsd: 150_000,
+                  fees24hUsd: 1_500,
                   currentPrice: 150,
                   tokenXSymbol: "SOL",
                   tokenYSymbol: "TOKEN",

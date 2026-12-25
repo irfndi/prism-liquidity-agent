@@ -103,7 +103,7 @@ describe("buildAtomicRebalancePlan amount validation", () => {
 // ─── Paper heuristic (decision-layer estimate for simulated mode) ────────────
 
 describe("estimatePaperRebalanceBenefit", () => {
-  it("estimates incremental position fees over the rebalance horizon", () => {
+  it("estimates incremental position fees over the rebalance horizon (capped fallback)", () => {
     const est = estimatePaperRebalanceBenefit({
       fees24hUsd: 300,
       poolTvlUsd: 10_000,
@@ -118,11 +118,39 @@ describe("estimatePaperRebalanceBenefit", () => {
       rebalanceCostUsd: 0.5,
     });
     expect(est.source).toBe("pool-heuristic");
-    expect(est.currentEstimatedFeesUsd).toBeCloseTo(60, 8);
-    expect(est.estimatedFeesUsd).toBeCloseTo(150, 8);
+    // Capped concentration (≤ 5×) saturates both narrow ranges at the same
+    // share (100/10_000 × 5 = 0.05): 300 × 0.05 = $15/day each.
+    expect(est.currentEstimatedFeesUsd).toBeCloseTo(15, 8);
+    expect(est.estimatedFeesUsd).toBeCloseTo(15, 8);
     expect(est.estimatedCostUsd).toBeCloseTo(0.5, 8);
-    expect(est.netBenefitUsd).toBeCloseTo(89.5, 8);
+    expect(est.netBenefitUsd).toBeCloseTo(-0.5, 8);
     expect(est.holdingDays).toBe(1);
+  });
+
+  it("prices measured active-bin depth: a tighter range captures a larger share", () => {
+    // Position per-bin liquidity vs the active bin's measured reserves.
+    // Current 101 bins → 100/101 per bin; new 41 bins → 100/41 per bin;
+    // active bin holds $10 → current share 0.99/10.99, new 2.439/12.439.
+    const est = estimatePaperRebalanceBenefit({
+      fees24hUsd: 300,
+      poolTvlUsd: 10_000,
+      positionSizeUsd: 100,
+      activeBinId: 5000,
+      currentLowerBinId: 4950,
+      currentUpperBinId: 5050,
+      newLowerBinId: 4980,
+      newUpperBinId: 5020,
+      binStep: 10,
+      holdingDays: 1,
+      rebalanceCostUsd: 0.5,
+      valuedBins: [{ binId: 5000, usd: 10 }],
+    });
+    const currentShare = 100 / 101 / (100 / 101 + 10);
+    const newShare = 100 / 41 / (100 / 41 + 10);
+    expect(est.currentEstimatedFeesUsd).toBeCloseTo(300 * currentShare, 8);
+    expect(est.estimatedFeesUsd).toBeCloseTo(300 * newShare, 8);
+    expect(est.netBenefitUsd).toBeCloseTo(300 * (newShare - currentShare) - 0.5, 8);
+    expect(est.estimatedFeesUsd).toBeGreaterThan(est.currentEstimatedFeesUsd);
   });
 
   it("caps the position share at the full pool", () => {
@@ -771,5 +799,120 @@ describe("rebalance gate consumes the SDK simulation (live loop)", () => {
       rebalances,
       `no REBALANCE expected below the net-benefit threshold: ${stringifySafe(decisions)}`,
     ).toHaveLength(0);
+  }, 15_000);
+
+  it("withholds force-rebalance when forward carry is non-positive despite pending fees", async () => {
+    let rebalanceCalled = 0;
+    const adapter = makeLoopAdapter({
+      pools: {
+        [GATE_POOL]: makePool({ address: GATE_POOL, activeBinId: 5000, fees24hUsd: 2_000 }),
+      },
+      onChainPositions: [
+        { poolAddress: GATE_POOL, positionPubKey: GATE_POS, lowerBinId: 4900, upperBinId: 4920 },
+      ],
+      simulateRebalance: () =>
+        Effect.succeed({
+          estimatedFeesUsd: 500, // large past pending fees — telemetry only
+          forwardFeesUsd: 0,
+          estimatedCostUsd: 5,
+          netBenefitUsd: -5,
+          source: "sdk-simulation" as const,
+        }),
+      rebalancePosition: () => {
+        rebalanceCalled++;
+        return Effect.succeed({ positionPubKey: GATE_POS, txSignatures: ["tx-atomic"] });
+      },
+    });
+    const layer = makeLoopLayer({
+      adapter,
+      configOverrides: {
+        ...gateConfigOverrides,
+        oorRecoveryHoldThreshold: 1.1,
+        oorRecoveryForceRebalanceThreshold: 0.9,
+        minRebalanceNetBenefitUsd: 10,
+      },
+    });
+
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.savePosition(seedGatePosition());
+            yield* runProgramCycle(program);
+            const audit = yield* AuditService;
+            return yield* audit.getRecentDecisions(50);
+          }),
+          layer,
+        ),
+      ),
+    );
+
+    expect(rebalanceCalled).toBe(0);
+    expect(
+      decisions.some((d) => d.poolAddress === GATE_POOL && d.action === "REBALANCE"),
+      `force-rebalance must be withheld on non-positive forward carry: ${stringifySafe(decisions)}`,
+    ).toBe(false);
+    const withheld = decisions.find(
+      (d) => d.poolAddress === GATE_POOL && d.reasoning.includes("force-rebalance withheld"),
+    );
+    expect(withheld, stringifySafe(decisions)).toBeDefined();
+    expect(withheld!.action).toBe("HOLD");
+    expect(withheld!.reasoning).toContain("forward carry $-5.00");
+    expect(withheld!.reasoning).toContain("negative-EV recenter skipped");
+  }, 15_000);
+
+  it("force-rebalances on strictly positive forward carry even below the min floor", async () => {
+    let rebalanceCalled = 0;
+    const adapter = makeLoopAdapter({
+      pools: {
+        [GATE_POOL]: makePool({ address: GATE_POOL, activeBinId: 5000, fees24hUsd: 2_000 }),
+      },
+      onChainPositions: [
+        { poolAddress: GATE_POOL, positionPubKey: GATE_POS, lowerBinId: 4900, upperBinId: 4920 },
+      ],
+      simulateRebalance: () =>
+        Effect.succeed({
+          estimatedFeesUsd: 0,
+          forwardFeesUsd: 6,
+          estimatedCostUsd: 5,
+          netBenefitUsd: 1, // positive, but below the $10 normal floor
+          source: "sdk-simulation" as const,
+        }),
+      rebalancePosition: () => {
+        rebalanceCalled++;
+        return Effect.succeed({ positionPubKey: GATE_POS, txSignatures: ["tx-atomic"] });
+      },
+    });
+    const layer = makeLoopLayer({
+      adapter,
+      configOverrides: {
+        ...gateConfigOverrides,
+        oorRecoveryHoldThreshold: 1.1,
+        oorRecoveryForceRebalanceThreshold: 0.9,
+        minRebalanceNetBenefitUsd: 10,
+      },
+    });
+
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.savePosition(seedGatePosition());
+            yield* runProgramCycle(program);
+            const audit = yield* AuditService;
+            return yield* audit.getRecentDecisions(50);
+          }),
+          layer,
+        ),
+      ),
+    );
+
+    expect(rebalanceCalled).toBe(1);
+    const forced = decisions.find((d) => d.poolAddress === GATE_POOL && d.action === "REBALANCE");
+    expect(forced, stringifySafe(decisions)).toBeDefined();
+    expect(forced!.reasoning).toContain("force-rebalance");
+    expect(forced!.reasoning).toContain("Forward carry $1.00");
   }, 15_000);
 });

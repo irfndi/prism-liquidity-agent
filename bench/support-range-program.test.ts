@@ -5,7 +5,7 @@ import { AuditService, DbService, type DbApi } from "../engine/services.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import { assessTaSignal } from "../engine/ta-signals.js";
-import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
+import { expectedEnterProfitUsd, rangeActiveShare } from "../engine/fee-capture.js";
 import {
   buildSupportRangeEntryMeta,
   parseSupportRangeEntryMeta,
@@ -797,6 +797,44 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     });
     expect(supportPlan).not.toBeNull();
     expect(supportPlan!.widthClamped).toBe(true);
+    // Measured active-bin depth so the geometry test is not saturated by the
+    // capped-concentration fallback: active bin $100, every other bin $1,000.
+    const activeBinUsd = 100;
+    const otherBinUsd = 1_000;
+    const depthLower = ACTIVE_BIN - 50;
+    const depthUpper = ACTIVE_BIN + 50;
+    const depthBins = {
+      lowerBinId: depthLower,
+      upperBinId: depthUpper,
+      bins: Array.from({ length: depthUpper - depthLower + 1 }, (_, i) => {
+        const binId = depthLower + i;
+        const usd = binId === ACTIVE_BIN ? activeBinUsd : otherBinUsd;
+        return {
+          binId,
+          price: POOL_PRICE,
+          reserveX: BigInt(Math.round((usd / POOL_PRICE) * 1e9)),
+          reserveY: 0n,
+          liquiditySupply: 1_000_000_000n,
+        };
+      }),
+      activeBinId: ACTIVE_BIN,
+      binStep: testBinStep,
+      reservesKnown: true,
+    };
+    const valuedBins = depthBins.bins.map((b) => ({
+      binId: b.binId,
+      usd: b.binId === ACTIVE_BIN ? activeBinUsd : otherBinUsd,
+    }));
+    const depthAdapter = makeAdapter(
+      {
+        [POOL]: supportPool({
+          binStep: testBinStep,
+          tokenXPriceUsd: POOL_PRICE,
+          tokenYPriceUsd: 1,
+        }),
+      },
+      { getBinArray: () => Effect.succeed(depthBins) },
+    );
     const profitParams = {
       dailyFeesUsd: 15_000,
       positionSizeUsd: 100,
@@ -810,13 +848,34 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       txCostUsd: undefined,
       timeInRangePct: 0.65,
     };
+    const symmetricShare = rangeActiveShare({
+      positionSizeUsd: profitParams.positionSizeUsd,
+      poolTvlUsd: profitParams.poolTvlUsd,
+      binStep: testBinStep,
+      activeBinId: ACTIVE_BIN,
+      lowerBinId: ACTIVE_BIN - 20,
+      upperBinId: ACTIVE_BIN + 20,
+      valuedBins,
+    });
+    const supportShare = rangeActiveShare({
+      positionSizeUsd: profitParams.positionSizeUsd,
+      poolTvlUsd: profitParams.poolTvlUsd,
+      binStep: testBinStep,
+      activeBinId: ACTIVE_BIN,
+      lowerBinId: supportPlan!.lowerBinId,
+      upperBinId: supportPlan!.upperBinId,
+      valuedBins,
+    });
+    expect(symmetricShare).toBeGreaterThan(supportShare);
     const symmetricExpected = expectedEnterProfitUsd({
       ...profitParams,
       rangeHalfWidthBins: 20, // binStep tier baseline for 20
+      activeBinShare: symmetricShare,
     });
     const supportRangeExpected = expectedEnterProfitUsd({
       ...profitParams,
       rangeHalfWidthBins: (supportPlan!.upperBinId - supportPlan!.lowerBinId) / 2,
+      activeBinShare: supportShare,
     });
     expect(symmetricExpected).not.toBeNull();
     expect(supportRangeExpected).not.toBeNull();
@@ -825,7 +884,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
 
     const blocked = await runCycle({
       bars: null,
-      poolOverrides: { binStep: testBinStep },
+      adapter: depthAdapter,
       config: {
         supportRangeEnabled: true,
         expectedProfitMinNetUsd: threshold,
@@ -846,7 +905,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     resetGeckoOhlcvCache();
     const symmetricControl = await runCycle({
       bars: null,
-      poolOverrides: { binStep: testBinStep },
+      adapter: depthAdapter,
       config: {
         supportRangeEnabled: false,
         expectedProfitMinNetUsd: threshold,
@@ -870,7 +929,9 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const upper = Math.max(plan.upperBinId, symUpper) + 2;
     // Support band 4995..5003 holds $85.50 -> 15% cap $12.825 (above the $10
     // floor); the symmetric-only bins hold $4,180 so normal sizing proposes
-    // the full $100 ticket, whose expected-profit passes at the $30 floor.
+    // the full $100 ticket. With measured active-bin depth the capped ticket
+    // captures a much smaller share than the full ticket; set the profit floor
+    // between their modeled expectations so the cap re-evaluation is isolated.
     const depthBins = {
       lowerBinId: lower,
       upperBinId: upper,
@@ -890,6 +951,44 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       binStep: BIN_STEP,
       reservesKnown: true,
     };
+    const valuedBins = depthBins.bins.map((b) => ({
+      binId: b.binId,
+      usd: (Number(b.reserveX) / 1e9) * POOL_PRICE,
+    }));
+    const supportBandDepthUsd = valuedBins
+      .filter((b) => b.binId >= plan.lowerBinId && b.binId <= plan.upperBinId)
+      .reduce((sum, b) => sum + b.usd, 0);
+    const cappedTicketUsd = Math.min(100, 0.15 * supportBandDepthUsd);
+    const profitFor = (sizeUsd: number) =>
+      expectedEnterProfitUsd({
+        dailyFeesUsd: 15_000,
+        positionSizeUsd: sizeUsd,
+        poolTvlUsd: 200_000,
+        rangeHalfWidthBins: (plan.upperBinId - plan.lowerBinId) / 2,
+        binStep: BIN_STEP,
+        volatilityStddev: 0,
+        holdingDays: 1,
+        swapCostPct: undefined,
+        harvestCostUsd: undefined,
+        conversionCostPct: undefined,
+        txCostUsd: undefined,
+        timeInRangePct: 0.65,
+        activeBinShare: rangeActiveShare({
+          positionSizeUsd: sizeUsd,
+          poolTvlUsd: 200_000,
+          binStep: BIN_STEP,
+          activeBinId: ACTIVE_BIN,
+          lowerBinId: plan.lowerBinId,
+          upperBinId: plan.upperBinId,
+          valuedBins,
+        }),
+      });
+    const uncappedExpected = profitFor(100);
+    const cappedExpected = profitFor(cappedTicketUsd);
+    expect(uncappedExpected).not.toBeNull();
+    expect(cappedExpected).not.toBeNull();
+    expect(uncappedExpected!).toBeGreaterThan(cappedExpected!);
+    const profitFloorUsd = (uncappedExpected! + cappedExpected!) / 2;
     const depthAdapter = makeAdapter(
       { [POOL]: supportPool({ tokenXPriceUsd: POOL_PRICE, tokenYPriceUsd: 1 }) },
       { getBinArray: () => Effect.succeed(depthBins) },
@@ -900,7 +999,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       adapter: depthAdapter,
       config: {
         supportRangeEnabled: true,
-        expectedProfitMinNetUsd: 30,
+        expectedProfitMinNetUsd: profitFloorUsd,
         entrySizeActiveBinDepthFraction: 0,
       },
     });
@@ -916,7 +1015,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       adapter: depthAdapter,
       config: {
         supportRangeEnabled: true,
-        expectedProfitMinNetUsd: 30,
+        expectedProfitMinNetUsd: profitFloorUsd,
         entrySizeActiveBinDepthFraction: 0.15,
       },
     });

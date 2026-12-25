@@ -67,8 +67,8 @@ function scenarioPool(overrides: Partial<PoolState> = {}): PoolState {
   return makePool({
     address: POOL,
     tvlUsd: 200_000,
-    volume24hUsd: 40_000,
-    fees24hUsd: 400,
+    volume24hUsd: 120_000,
+    fees24hUsd: 1_200,
     ...overrides,
   });
 }

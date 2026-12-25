@@ -187,7 +187,10 @@ describe("OOR truth in expectedEnterProfitUsd", () => {
     expect(estimate.timeInRangePct).toBeLessThan(0.6);
 
     const params = {
-      dailyFeesUsd: 15,
+      // Capped-concentration fallback share = (50/100_000) × 5 = 0.0025;
+      // $300/day gross clears the round trip at 100% time-in-range and fails
+      // at the empirical ~50% OOR fraction.
+      dailyFeesUsd: 300,
       positionSizeUsd: 50,
       poolTvlUsd: 100_000,
       rangeHalfWidthBins: 5,

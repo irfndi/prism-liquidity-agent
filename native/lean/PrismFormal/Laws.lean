@@ -1539,6 +1539,30 @@ theorem rebalance_benefit_ok_above_min_after_debit : (rebalanceBenefitOk (1000) 
 
 theorem rebalance_benefit_blocked_below_min_after_debit : (rebalanceBenefitOk (1000) (10000) (950) (100)) = false := by decide
 
+/-! ## Recovery-force rebalance guard -/
+
+theorem rebalance_force_zero_carry_never : ∀ (forceEligible : Bool), (rebalanceForceOk (0) (forceEligible)) = false := by
+  intro f
+  cases f <;> simp [rebalanceForceOk]
+
+theorem rebalance_force_requires_positive_carry : ∀ (net : Nat) (forceEligible : Bool), (rebalanceForceOk (net) (forceEligible)) = true → 0 < net ∧ forceEligible = true := by
+  intro net f h
+  cases f with
+  | false => simp [rebalanceForceOk] at h
+  | true =>
+    simp [rebalanceForceOk] at h
+    exact ⟨h, rfl⟩
+
+theorem rebalance_force_positive_carry_eligible : ∀ (net : Nat), 0 < net → (rebalanceForceOk (net) true) = true := by
+  intro net h
+  simp [rebalanceForceOk, h]
+
+theorem rebalance_force_ineligible_never : ∀ (net : Nat), (rebalanceForceOk (net) false) = false := by
+  intro net
+  simp [rebalanceForceOk]
+
+theorem rebalance_force_cases : (rebalanceForceOk (0) true) = false ∧ (rebalanceForceOk (1) true) = true ∧ (rebalanceForceOk (100) false) = false := by decide
+
 /-! ## Launch equity take-profit -/
 
 theorem launch_tp_semantics : ∀ (p b t : Nat), (launchTpTriggered (p) (b) (t)) = (decide (0 < t) && decide (0 < b) && decide (b * (10000 + t) ≤ p * 10000)) := by intro p b t; rfl

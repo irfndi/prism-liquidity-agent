@@ -408,6 +408,9 @@ interface RotationArmMetadata {
   /** Required challenger net APR (normal arms); recomputed at EXIT execution. */
   readonly requiredNetAprPct?: number;
   readonly challengerSizeUsd?: number;
+  /** Active-bin capture share captured when the arm was written (measured or
+   *  capped fallback); absent on legacy arms → flat size/TVL fallback. */
+  readonly shareEstimate?: number;
   readonly harvestCostUsd?: number;
   readonly conversionCostPct?: number;
   /** Empirical/realized time-in-range fraction captured when the arm was written. */
@@ -481,6 +484,7 @@ function rotationArmPassesRunnerGate(
 interface NormalArmFields {
   readonly requiredNetAprPct: number;
   readonly challengerSizeUsd: number;
+  readonly shareEstimate: number;
   readonly harvestCostUsd: number;
   readonly conversionCostPct: number;
   readonly tvlUsd: number;
@@ -511,6 +515,7 @@ function resolveNormalArmFields(
 ): NormalArmFields | null {
   const requiredNetAprPct = finiteOptional(arm.requiredNetAprPct);
   const challengerSizeUsd = positiveOptional(arm.challengerSizeUsd);
+  const shareEstimate = positiveOptional(arm.shareEstimate);
   const harvestCostUsd = finiteOptional(arm.harvestCostUsd);
   const conversionCostPct = finiteOptional(arm.conversionCostPct);
   const tvlUsd = positiveOptional(challengerStats?.tvlUsd);
@@ -524,6 +529,7 @@ function resolveNormalArmFields(
   return {
     requiredNetAprPct,
     challengerSizeUsd,
+    shareEstimate: shareEstimate ?? Math.min(challengerSizeUsd / tvlUsd, 1),
     harvestCostUsd,
     conversionCostPct,
     tvlUsd,
@@ -545,7 +551,7 @@ function normalRotationArmIsValid(
   const netApr = runnerNetAprPct({
     grossAprPct: challengerApr,
     poolTvlUsd: fields.tvlUsd,
-    shareEstimate: Math.min(fields.challengerSizeUsd / fields.tvlUsd, 1),
+    shareEstimate: fields.shareEstimate,
     harvestCostUsd: fields.harvestCostUsd,
     conversionCostPct: fields.conversionCostPct,
     positionSizeUsd: fields.challengerSizeUsd,

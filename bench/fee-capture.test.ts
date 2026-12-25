@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
 import {
-  activeShareEstimate,
   bandWidthPctFromBins,
   cappedConcentrationShare,
   expectedIlCapturedPerExitUsd,
@@ -23,95 +22,6 @@ import {
   stableDailyFeesUsd,
   valueBinsUsd,
 } from "../engine/fee-capture.js";
-
-describe("activeShareEstimate", () => {
-  it("fails closed on degenerate inputs (tvl / size / bins / binStep)", () => {
-    const base = {
-      positionSizeUsd: 1000,
-      poolTvlUsd: 1_000_000,
-      rangeHalfWidthBins: 5,
-      binStep: 40,
-    };
-    expect(activeShareEstimate({ ...base, poolTvlUsd: 0 })).toBe(0);
-    expect(activeShareEstimate({ ...base, poolTvlUsd: -1 })).toBe(0);
-    expect(activeShareEstimate({ ...base, positionSizeUsd: 0 })).toBe(0);
-    expect(activeShareEstimate({ ...base, positionSizeUsd: -1 })).toBe(0);
-    expect(activeShareEstimate({ ...base, rangeHalfWidthBins: 0 })).toBe(0);
-    expect(activeShareEstimate({ ...base, rangeHalfWidthBins: -5 })).toBe(0);
-    expect(activeShareEstimate({ ...base, binStep: 0 })).toBe(0);
-    expect(activeShareEstimate({ ...base, binStep: -40 })).toBe(0);
-    expect(activeShareEstimate({ ...base, poolTvlUsd: Number.NaN })).toBe(0);
-    expect(activeShareEstimate({ ...base, positionSizeUsd: Number.POSITIVE_INFINITY })).toBe(0);
-  });
-
-  it("computes the reference-span concentration model by hand", () => {
-    // Rank-time/legacy model only (#324 accrual uses the measured share):
-    // spanPct = 2 * 5 * 40 * 0.0001 = 0.04 -> concentration = 2 / 0.04 = 50
-    // share = (1000 / 1_000_000) * 50 = 0.05
-    expect(
-      activeShareEstimate({
-        positionSizeUsd: 1000,
-        poolTvlUsd: 1_000_000,
-        rangeHalfWidthBins: 5,
-        binStep: 40,
-      }),
-    ).toBeCloseTo(0.05, 12);
-  });
-
-  it("uses the full-range reference span as concentration 1 (share = size / tvl)", () => {
-    // A range spanning exactly ±100%: bins * binStep = 1 / (2 * 0.0001) = 5000.
-    const share = activeShareEstimate({
-      positionSizeUsd: 1000,
-      poolTvlUsd: 100_000,
-      rangeHalfWidthBins: 5000,
-      binStep: 100,
-    });
-    expect(share).toBeCloseTo(1000 / 100_000, 12);
-    expect(share).toBeCloseTo(0.01, 12);
-  });
-
-  it("clamps at 1 when the position dominates the pool", () => {
-    expect(
-      activeShareEstimate({
-        positionSizeUsd: 10_000,
-        poolTvlUsd: 100,
-        rangeHalfWidthBins: 5,
-        binStep: 40,
-      }),
-    ).toBe(1);
-  });
-
-  it("never exceeds 1, even for a wide range with a huge position", () => {
-    const share = activeShareEstimate({
-      positionSizeUsd: 1_000_000,
-      poolTvlUsd: 10_000,
-      rangeHalfWidthBins: 1,
-      binStep: 100,
-    });
-    expect(share).toBeLessThanOrEqual(1);
-  });
-
-  it("narrower ranges concentrate more (share strictly shrinks with rangeHalfWidthBins)", () => {
-    // Narrow range -> smaller spanPct -> higher concentration -> larger share
-    // of pool fees per dollar while in range (time-in-range downstream is the
-    // de-risker for narrow churn — share must not pre-discount it).
-    const narrow = activeShareEstimate({
-      positionSizeUsd: 1000,
-      poolTvlUsd: 1_000_000,
-      rangeHalfWidthBins: 1,
-      binStep: 40,
-    });
-    const wide = activeShareEstimate({
-      positionSizeUsd: 1000,
-      poolTvlUsd: 1_000_000,
-      rangeHalfWidthBins: 100,
-      binStep: 40,
-    });
-    expect(narrow).toBeGreaterThan(wide);
-    // #324: the REF_SPAN=2 pin is retired — this estimate now backs only
-    // rank-time gates and the legacy accrual fallback, never booked income.
-  });
-});
 
 describe("netFeeVelocityUsd", () => {
   it("fails closed on degenerate inputs (fees / size / timeInRange)", () => {
@@ -326,15 +236,15 @@ describe("runnerNetAprPct", () => {
 });
 
 describe("pipeline", () => {
-  it("composes activeShareEstimate into netFeeVelocityUsd (a share from rank-time inputs)", () => {
-    // share = (5000 / 500_000) * 50 = 0.5 (halfWidth 5 @ binStep 40 concentrates 50x)
-    const share = activeShareEstimate({
+  it("composes the capped share into netFeeVelocityUsd (rank-time fallback)", () => {
+    // Capped concentration: (5000 / 500_000) * 5 = 0.05 (uncapped would be 0.5).
+    const share = cappedConcentrationShare({
       positionSizeUsd: 5000,
       poolTvlUsd: 500_000,
       rangeHalfWidthBins: 5,
       binStep: 40,
     });
-    expect(share).toBeCloseTo(0.5, 12);
+    expect(share).toBeCloseTo(0.05, 12);
     const velocity = netFeeVelocityUsd({
       fees24hUsd: 1200,
       shareEstimate: share,
@@ -343,8 +253,8 @@ describe("pipeline", () => {
       positionSizeUsd: 5000,
       timeInRangePct: 0.95,
     });
-    // gross = 1200 * 0.5 * 0.95 = 570; net = 570 * 0.95 - 0.05 = 541.45; /5000
-    expect(velocity).toBeCloseTo(541.45 / 5000, 12);
+    // gross = 1200 * 0.05 * 0.95 = 57; net = 57 * 0.95 - 0.05 = 54.1; /5000
+    expect(velocity).toBeCloseTo(54.1 / 5000, 12);
     expect(velocity).toBeGreaterThan(0);
   });
 

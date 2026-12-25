@@ -1550,8 +1550,8 @@ function makeDatapiStats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPool
     address: POOL,
     name: "SOL-USDC",
     tvlUsd: 200_000,
-    volume24hUsd: 40_000,
-    fees24hUsd: 400,
+    volume24hUsd: 200_000,
+    fees24hUsd: 2_000,
     apr: 20,
     apy: 20,
     currentPrice: 150,
@@ -1848,14 +1848,19 @@ describe("program — multiple positions per pool", () => {
   it("honors MAX_ENTRY_SIZE_USD on the normal ENTER path (raised cap reaches execution)", async () => {
     // Default $500 cap would bind (wallet half 5000, tvl fraction 5000);
     // with the cap raised to $2000 the executed paper position must be $2000.
-    // Fees are strong ($4000/day on $1M TVL) so the [expected-profit] ENTER
-    // gate — round-trip coverage over the holding period — lets it through.
+    // Fees are strong ($12,000/day on $1M TVL, 1% of $1.2M volume) so the
+    // [expected-profit] ENTER gate — round-trip coverage over the holding
+    // period under the capped-concentration share — lets it through.
     const layer = makeProgramLayer({
       adapter: makeProgramAdapter({ [POOL]: makePool({ address: POOL, tvlUsd: 1_000_000 }) }),
       datapi: {
         getPoolData: () =>
           Effect.succeed(
-            makeDatapiStats({ tvlUsd: 1_000_000, fees24hUsd: 4_000, volume24hUsd: 400_000 }),
+            makeDatapiStats({
+              tvlUsd: 1_000_000,
+              fees24hUsd: 12_000,
+              volume24hUsd: 1_200_000,
+            }),
           ),
       },
       configOverrides: {

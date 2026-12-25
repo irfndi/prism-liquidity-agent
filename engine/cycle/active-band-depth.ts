@@ -18,7 +18,13 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 type DepthRuntime = Pick<LiveProgramRuntime, "adapter">;
 type DepthFrame = Pick<LivePoolFrame, "pool" | "cycleBinArray">;
 
-function resolveFrameValuedBins(
+/**
+ * Value the frame's already-fetched `cycleBinArray` reserves to USD per bin
+ * (zero extra RPC beyond cached token decimals). Null when reserves were not
+ * fetched (`reservesKnown !== true`), the bin array is empty, or prices /
+ * decimals cannot be resolved — callers fall back rather than fabricate.
+ */
+export function resolveFrameValuedBins(
   rt: DepthRuntime,
   frame: DepthFrame,
 ): Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never> {

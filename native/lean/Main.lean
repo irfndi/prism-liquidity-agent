@@ -734,6 +734,10 @@ private def runKernel : String → List String → Option String
       let crystallized ← parseNat c
       let minBenefit ← parseNat d
       return toString (rebalanceBenefitOk net factorBps crystallized minBenefit)
+  | "rebalanceForceOk", [a, b] => do
+      let netBenefit ← parseNat a
+      let forceEligible ← parseBool b
+      return toString (rebalanceForceOk netBenefit forceEligible)
   | "launchTpTriggered", [a, b, c] => do
       let proceeds ← parseNat a
       let basis ← parseNat b

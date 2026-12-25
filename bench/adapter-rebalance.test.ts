@@ -760,12 +760,16 @@ describe("adapter.simulateRebalance (SDK simulation of the real position)", () =
       );
 
       expect(sim.source).toBe("sdk-simulation");
-      // Real claimable fees: 1 SOL × $150 + 50 USDC × $1.
+      // Real claimable fees: 1 SOL × $150 + 50 USDC × $1. These are PENDING
+      // fee telemetry — never the rebalance benefit.
       expect(sim.estimatedFeesUsd).toBeCloseTo(200, 6);
       // Quoted rent: (2 bin arrays + bitmap extension) × $150/SOL.
       const expectedRentSol = 2 * BIN_ARRAY_FEE_SOL + BITMAP_FEE_SOL;
       expect(sim.estimatedCostUsd).toBeCloseTo(expectedRentSol * 150, 6);
-      expect(sim.netBenefitUsd).toBeCloseTo(200 - expectedRentSol * 150, 6);
+      // Without forward context there is no forward capture, so pending fees
+      // cannot manufacture a positive benefit: net = −rent.
+      expect(sim.forwardFeesUsd).toBeUndefined();
+      expect(sim.netBenefitUsd).toBeCloseTo(-expectedRentSol * 150, 6);
     } finally {
       restore();
     }
@@ -796,6 +800,91 @@ describe("adapter.simulateRebalance (SDK simulation of the real position)", () =
       expect(deposits[0]!.minDeltaId.toNumber()).toBe(4995 - ACTIVE_BIN_ID);
       expect(deposits[0]!.maxDeltaId.toNumber()).toBe(5015 - ACTIVE_BIN_ID);
       expect(withdraws[0]!.bps.toNumber()).toBe(10_000);
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not treat large past pending fees on a dead pool as rebalance benefit", async () => {
+    // 1 SOL + 50 USDC pending fees ($200 telemetry) but zero forward fees.
+    const positionData = makePositionData({
+      feeX: new BN(1_000_000_000),
+      feeY: new BN(50_000_000),
+    });
+    dlmmState.current = makeFakeDlmm({ positionData });
+    const restore = mockTokenPrices();
+
+    try {
+      const sim = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.simulateRebalance(
+            POOL_ADDRESS,
+            POSITION_ADDRESS,
+            4990,
+            5030,
+            "spot",
+            {
+              dailyFeesUsd: 0,
+              poolTvlUsd: 100_000,
+              holdingDays: 1,
+              valuedBins: [{ binId: ACTIVE_BIN_ID, usd: 100 }],
+            },
+          );
+        }),
+      );
+      expect(sim.estimatedFeesUsd).toBeCloseTo(200, 6); // pending telemetry only
+      expect(sim.forwardFeesUsd).toBe(0);
+      const expectedRentSol = 2 * BIN_ARRAY_FEE_SOL + BITMAP_FEE_SOL;
+      expect(sim.estimatedCostUsd).toBeCloseTo(expectedRentSol * 150, 6);
+      expect(sim.netBenefitUsd).toBeCloseTo(-expectedRentSol * 150, 6);
+      expect(sim.netBenefitUsd).toBeLessThan(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("scores a hot pool with zero pending fees positively when forward capture clears costs", async () => {
+    const positionData = makePositionData({
+      feeX: new BN(0),
+      feeY: new BN(0),
+    });
+    dlmmState.current = makeFakeDlmm({ positionData });
+    const restore = mockTokenPrices();
+
+    try {
+      const sim = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          return yield* adapter.simulateRebalance(
+            POOL_ADDRESS,
+            POSITION_ADDRESS,
+            4990,
+            5010,
+            "spot",
+            {
+              dailyFeesUsd: 1000,
+              poolTvlUsd: 100_000,
+              holdingDays: 1,
+              valuedBins: [{ binId: ACTIVE_BIN_ID, usd: 100 }],
+              gasCostUsd: 0.5,
+              crystallizedIlUsd: 5,
+              crystallizationFactor: 1,
+            },
+          );
+        }),
+      );
+      // On-chain position value: 2 SOL × $150 + 300 USDC × $1 = $600.
+      // New range 4990..5010 (21 bins) → $600/21 per bin vs $100 active bin.
+      const expectedShare = 600 / 21 / (600 / 21 + 100);
+      const expectedForward = 1000 * expectedShare;
+      const expectedRentSol = 2 * BIN_ARRAY_FEE_SOL + BITMAP_FEE_SOL;
+      expect(sim.estimatedFeesUsd).toBe(0);
+      expect(sim.forwardFeesUsd).toBeCloseTo(expectedForward, 6);
+      expect(sim.estimatedCostUsd).toBeCloseTo(expectedRentSol * 150 + 0.5, 6);
+      expect(sim.crystallizedIlDebitUsd).toBeCloseTo(5, 6);
+      expect(sim.netBenefitUsd).toBeCloseTo(expectedForward - (expectedRentSol * 150 + 0.5) - 5, 6);
+      expect(sim.netBenefitUsd).toBeGreaterThan(0);
     } finally {
       restore();
     }
