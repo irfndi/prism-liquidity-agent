@@ -18,13 +18,20 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fchmodSync,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -798,9 +805,8 @@ interface SpoolSnapshot {
   readonly bytes: number;
 }
 
-function readSpoolSnapshot(stateDir: string | undefined): SpoolSnapshot {
+function readSpoolSnapshotPath(path: string): SpoolSnapshot {
   try {
-    const path = getTelemetrySpoolPath(stateDir);
     if (!existsSync(path)) return { lines: [], corruptLines: 0, bytes: 0 };
     const raw = readFileSync(path, "utf8");
     const bytes = Buffer.byteLength(raw, "utf8");
@@ -818,6 +824,115 @@ function readSpoolSnapshot(stateDir: string | undefined): SpoolSnapshot {
   }
 }
 
+function readSpoolSnapshot(stateDir: string | undefined): SpoolSnapshot {
+  return readSpoolSnapshotPath(getTelemetrySpoolPath(stateDir));
+}
+
+interface SpoolAppendState {
+  lines: number;
+  appendedSinceCompaction: number;
+  size: number;
+}
+
+const spoolAppendStates = new Map<string, SpoolAppendState>();
+
+function invalidateSpoolAppendState(path: string): void {
+  spoolAppendStates.delete(path);
+}
+
+function countSpoolFileLines(path: string) {
+  const raw = readFileSync(path, "utf8");
+  let lines = 0;
+  for (const rawLine of raw.split(/\r?\n/)) {
+    if (rawLine.trim().length > 0) lines += 1;
+  }
+  return { lines, size: Buffer.byteLength(raw, "utf8") };
+}
+
+function loadSpoolAppendState(path: string): SpoolAppendState {
+  const cached = spoolAppendStates.get(path);
+  if (cached !== undefined) {
+    try {
+      if (statSync(path).size === cached.size) return cached;
+    } catch {
+      // missing/unreadable spool: fall through to a fresh recount
+    }
+    spoolAppendStates.delete(path);
+  }
+  let counted = { lines: 0, size: 0 };
+  try {
+    counted = countSpoolFileLines(path);
+  } catch {
+    counted = { lines: 0, size: 0 };
+  }
+  const state: SpoolAppendState = {
+    lines: counted.lines,
+    appendedSinceCompaction: 0,
+    size: counted.size,
+  };
+  spoolAppendStates.set(path, state);
+  return state;
+}
+
+function appendSpoolLine(path: string, line: string): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const state = loadSpoolAppendState(path);
+  const fd = openSync(
+    path,
+    fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_APPEND,
+    0o600,
+  );
+  try {
+    fchmodSync(fd, 0o600);
+    const sizeBefore = fstatSync(fd).size;
+    let prefix = "";
+    if (sizeBefore > 0) {
+      const lastByte = Buffer.alloc(1);
+      readSync(fd, lastByte, 0, 1, sizeBefore - 1);
+      if (lastByte[0] !== 0x0a) prefix = "\n";
+    }
+    const payload = Buffer.from(`${prefix}${line}\n`, "utf8");
+    let written = 0;
+    while (written < payload.length) {
+      written += writeSync(fd, payload, written, payload.length - written);
+    }
+    state.size = fstatSync(fd).size;
+  } finally {
+    closeSync(fd);
+  }
+  state.lines += 1;
+  state.appendedSinceCompaction += 1;
+}
+
+function shouldCompactSpool(state: SpoolAppendState, maxEntries: number): boolean {
+  return state.appendedSinceCompaction >= maxEntries || state.lines > maxEntries * 2;
+}
+
+function compactSpoolFile(path: string, maxEntries: number): boolean {
+  const snapshot = readSpoolSnapshotPath(path);
+  const kept =
+    snapshot.lines.length > maxEntries
+      ? snapshot.lines.slice(snapshot.lines.length - maxEntries)
+      : snapshot.lines;
+  try {
+    if (kept.length === 0) {
+      if (existsSync(path)) unlinkSync(path);
+      invalidateSpoolAppendState(path);
+      return true;
+    }
+    const content = `${kept.join("\n")}\n`;
+    writeSecureAtomic(path, content);
+    spoolAppendStates.set(path, {
+      lines: kept.length,
+      appendedSinceCompaction: 0,
+      size: Buffer.byteLength(content, "utf8"),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface SpoolWriteResult {
   readonly ok: boolean;
   readonly error?: string;
@@ -831,9 +946,11 @@ function writeSpoolLines(
   try {
     if (lines.length === 0) {
       if (existsSync(path)) unlinkSync(path);
+      invalidateSpoolAppendState(path);
       return { ok: true };
     }
     writeSecureAtomic(path, `${lines.join("\n")}\n`);
+    invalidateSpoolAppendState(path);
     return { ok: true };
   } catch (error) {
     // Local spool writes never throw into callers, but failures are reported to them.
@@ -1081,11 +1198,13 @@ export function enqueueTelemetryEvent(
     const env = options.env ?? process.env;
     if (!isFleetTelemetryEnabledForCategory(stateDir, normalized.category, env)) return false;
     const maxEntries = normalizeSpoolMaxEntries(options.maxEntries);
-    const existing = readSpoolSnapshot(stateDir).lines;
-    const nextLines = [...existing, JSON.stringify(normalized)];
-    const bounded =
-      nextLines.length > maxEntries ? nextLines.slice(nextLines.length - maxEntries) : nextLines;
-    return writeSpoolLines(stateDir, bounded).ok;
+    const path = getTelemetrySpoolPath(stateDir);
+    appendSpoolLine(path, JSON.stringify(normalized));
+    const state = spoolAppendStates.get(path);
+    if (state !== undefined && shouldCompactSpool(state, maxEntries)) {
+      compactSpoolFile(path, maxEntries);
+    }
+    return true;
   } catch {
     return false;
   }
