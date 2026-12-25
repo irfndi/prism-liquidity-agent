@@ -31,11 +31,84 @@
  * (`ops/backtest/cooldowns.ts`): an exited pool is never re-admitted sooner
  * than that throttle, while a longer trigger duration (OOR escalation,
  * low-yield density band, loss-cap) still governs.
+ *
+ * Win-aware re-entry cooldown (`resolveReentryCooldownMs`): a VERIFIED
+ * profitable win on a win-eligible exit tag (`ta-exhaustion`, `tp-target`,
+ * `trailing-stop`, `ta-profit-lock`, `volatility`) uses
+ * `WIN_REENTRY_COOLDOWN_MS` instead of the blanket `MIN_REENTRY_COOLDOWN_MS`
+ * churn throttle, capped at `min(minReentryCooldownMs, winReentryCooldownMs)`
+ * so a shorter generic throttle is never lengthened. Unknown/non-finite/losing
+ * PnL ALWAYS falls back to the full `minReentryCooldownMs` (fail-closed), and
+ * loss-cap / OOR / low-yield / heavy-loss trigger cooldowns are never
+ * shortened (they merge by max horizon).
  */
 
+import { exitReasonTag } from "./exit-reason.js";
 import type { PoolCooldown } from "./types.js";
 
 export type ExitCooldownTrigger = "oor" | "low-yield" | "loss-cap";
+
+/** Default cooldown for a verified profitable win (`WIN_REENTRY_COOLDOWN_MS`). */
+export const DEFAULT_WIN_REENTRY_COOLDOWN_MS = 5 * 60 * 1000;
+/** Default realized net-PnL floor for win-aware re-entry (`WIN_REENTRY_MIN_NET_USD`). */
+export const DEFAULT_WIN_REENTRY_MIN_NET_USD = 0.05;
+
+/** Exit tags whose verified profitable close may use the win-aware cooldown. */
+const WIN_REENTRY_ELIGIBLE_EXIT_TAGS: ReadonlySet<string> = new Set([
+  "ta-exhaustion",
+  "tp-target",
+  "trailing-stop",
+  "ta-profit-lock",
+  "volatility",
+]);
+
+export interface ReentryCooldownRequest {
+  readonly exitReason: string | null | undefined;
+  readonly realizedPnlUsd: number | null;
+  readonly winReentryCooldownMs: number;
+  readonly winReentryMinNetUsd: number;
+  readonly minReentryCooldownMs: number;
+}
+
+/**
+ * True when an exit is a VERIFIED profitable win on a win-eligible exit tag:
+ * the realized net PnL is finite and at least `winReentryMinNetUsd`, the
+ * floor is a valid non-negative number, and the exit tag is one of
+ * `ta-exhaustion`, `tp-target`, `trailing-stop`, `ta-profit-lock`, or
+ * `volatility`. Loss-cap, OOR, il-dominance, low-yield, net-bleed, dust,
+ * tvl-drop and unknown-PnL exits are never eligible.
+ */
+export function isWinReentryEligible(
+  exitReason: string | null | undefined,
+  realizedPnlUsd: number | null,
+  winReentryMinNetUsd: number,
+): boolean {
+  if (realizedPnlUsd === null || !Number.isFinite(realizedPnlUsd)) return false;
+  if (!Number.isFinite(winReentryMinNetUsd) || winReentryMinNetUsd < 0) return false;
+  if (realizedPnlUsd < winReentryMinNetUsd) return false;
+  return WIN_REENTRY_ELIGIBLE_EXIT_TAGS.has(exitReasonTag(exitReason));
+}
+
+/**
+ * Re-entry cooldown duration (integer ms) for a generic (non-trigger) exit.
+ *
+ * Hard safety invariant: an unknown, non-finite, or losing `realizedPnlUsd`
+ * (or an ineligible exit tag) ALWAYS falls back to the full
+ * `minReentryCooldownMs` floor — fail-closed, never a shorter win cooldown.
+ * A verified win returns `min(winReentryCooldownMs, minReentryCooldownMs)` so
+ * a shorter generic throttle is never lengthened and a longer win setting can
+ * never exceed the configured floor.
+ */
+export function resolveReentryCooldownMs(input: ReentryCooldownRequest): number {
+  const floorMs = finiteNonNegative(input.minReentryCooldownMs);
+  if (!isWinReentryEligible(input.exitReason, input.realizedPnlUsd, input.winReentryMinNetUsd)) {
+    return floorMs;
+  }
+  if (!Number.isFinite(input.winReentryCooldownMs) || input.winReentryCooldownMs < 0) {
+    return floorMs;
+  }
+  return Math.min(input.winReentryCooldownMs, floorMs);
+}
 
 /**
  * Default block after a POSITION LOSS-CAP exit (`[position-loss-cap]`, the

@@ -25,6 +25,20 @@ The persisted per-pool cooldown path:
   (`engine/cycle/live-pool-signals.ts`) and replay
   (`ops/backtest/cooldowns.ts`) share the floor so routing an exit to a
   trigger can never shorten the same-pool churn throttle.
+- **Win-aware re-entry cooldown** (`resolveReentryCooldownMs` /
+  `isWinReentryEligible` in `engine/cooldown.ts`): a VERIFIED profitable win
+  (`realizedPnlUsd` finite and `>= WIN_REENTRY_MIN_NET_USD`) on a win-eligible
+  exit tag (`ta-exhaustion`, `tp-target`, `trailing-stop`, `ta-profit-lock`,
+  `volatility`) uses `min(WIN_REENTRY_COOLDOWN_MS, MIN_REENTRY_COOLDOWN_MS)`
+  instead of the blanket floor. Unknown/non-finite/losing PnL and every other
+  tag (`position-loss-cap`, `oor`, `il-dominance`, `low-yield`, `net-bleed`,
+  `dust`, `tvl-drop`, unknown) ALWAYS fall back to the full
+  `MIN_REENTRY_COOLDOWN_MS` (fail-closed). Loss-cap/OOR/low-yield/heavy-loss
+  trigger cooldowns are never shortened (max-merge); a profitable `volatility`
+  exit is treated as a win rotation, while OOR-grace/il-dominance exits keep
+  their OOR trigger arm. TP re-arm (`TP_REARM_ENABLED`) requires a profitable
+  `[tp-target]` close (`isTpRearmEligible`), so losing TP exits never bypass
+  the cooldown.
 - **Consecutive-loss breaker** (`findConsecutiveLossTrips`) and
   **trailing-sum kill switch** (`findPoolPnlKillSwitchTrips`) arm the same
   pool cooldown and merge horizons by **max(existing, desired)**
@@ -121,7 +135,9 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
 - Engine source the model mirrors (read alongside any change):
   `engine/cooldown.ts` `computeCooldownForExit`,
   `computeLowYieldCooldownMs`, `applyMinReentryFloor`, `nextOorExitCount`,
-  `mergePoolCooldown`; `engine/pool-pnl-kill-switch.ts`
+  `mergePoolCooldown`, `resolveReentryCooldownMs`, `isWinReentryEligible`;
+  `engine/tp-rearm.ts` `isTpRearmEligible`;
+  `engine/pool-pnl-kill-switch.ts`
   `findConsecutiveLossTrips` (materiality floor: `minLossUsd` OR
   `minLossPct` of `depositedUsd`, immaterial negatives skipped; returns
   `latestLossClosedAt`), `findPoolPnlKillSwitchTrips`;
@@ -139,8 +155,8 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
   branch); `engine/risk-service.ts` EXIT precedence (gate 1).
 - Complementary Lean kernels + laws + parity:
   `native/lean/PrismFormal/Kernels.lean` — `cooldown_low_yield_ms`,
-  `cooldown_ms`, `cooldown_min_reentry_floor`, `next_oor_exit_count`,
-  `cooldown_merge_until`, `cooldown_merge_oor_count`,
+  `cooldown_ms`, `cooldown_min_reentry_floor`, `cooldown_win_reentry_ms`,
+  `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`,
   `cooldown_merge_keeps_existing_reason`, `consec_streak`, `consec_trip`,
   `halt_blocks_enter`, `capital_exit`; laws in `Laws.lean`
   (`cooldown_low_yield_monotone_density`, OOR escalation/first-principles,
@@ -148,6 +164,12 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
   `cooldown_min_reentry_floor_ge_min_reentry`,
   `cooldown_min_reentry_floor_keeps_longer_trigger`,
   `cooldown_min_reentry_floor_raises_short_trigger`,
+  `cooldown_win_reentry_ineligible_full_floor`,
+  `cooldown_win_reentry_eligible_is_min`,
+  `cooldown_win_reentry_never_lengthens_floor`,
+  `cooldown_win_reentry_default_pin`,
+  `cooldown_win_reentry_shorter_floor_pin`,
+  `cooldown_win_reentry_ineligible_pin`,
   `next_oor_exit_count_low_yield_preserves`, `cooldown_merge_until_ge_existing`,
   `cooldown_merge_until_ge_candidate`, `cooldown_merge_until_never_shortens`,
   `cooldown_merge_oor_count_ge_existing`,
@@ -176,7 +198,9 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
   three arm sites), `bench/exit-cooldown-write-failure.test.ts`,
   `bench/backtest-cooldowns.test.ts` (replay floor/escalation),
   `bench/il-protection.test.ts` (live IL-dominance floor + live/replay
-  parity).
+  parity), `bench/win-aware-reentry.test.ts` (profitable TP exit win-aware
+  horizon, TP re-arm profitability gate, losing TP exit keeps the full floor,
+  loss-cap cooldown never shortened with `WIN_REENTRY_COOLDOWN_MS=0`).
 
 ## Tool and why
 
@@ -310,25 +334,32 @@ A check you have never seen fail proves nothing.
   `findConsecutiveLossTrips`/`findPoolPnlKillSwitchTrips` array/sort/NULL/
   materiality filtering logic is covered by TS tests + Lean parity vectors.
 - **Modeled (Lean, pure)**: `computeCooldownForExit` OOR/low-yield integer
-  kernels, `applyMinReentryFloor`, `nextOorExitCount`, `mergePoolCooldown`
-  horizon/count max merges, density monotonicity/bounds,
-  consecutive-loss streak/trip/provenance laws (materiality host projection
-  maps immaterial scratch negatives to code 0, covered by parity vectors);
-  exact-division parity vectors against the real TS functions (floor division
-  = documented cent/ms quantization band).
+  kernels, `applyMinReentryFloor`, `cooldown_win_reentry_ms`
+  (`resolveReentryCooldownMs`: eligible win = `min(win, floor)`, ineligible =
+  full floor; eligibility/PnL comparison is host-projected into the Bool),
+  `nextOorExitCount`, `mergePoolCooldown` horizon/count max merges, density
+  monotonicity/bounds, consecutive-loss streak/trip/provenance laws
+  (materiality host projection maps immaterial scratch negatives to code 0,
+  covered by parity vectors); exact-division parity vectors against the real
+  TS functions (floor division = documented cent/ms quantization band).
 - **Not modeled**: DB persistence (`pool_cooldowns` UPSERT), wall-clock
   timestamps vs cycle abstraction (the stale guard uses logical `clock` /
   `latestLossAt` in TLA and real `Date.now()` / `closedAt` in TS),
   the in-process fail-closed latch set
   (`poolCooldownWriteFailures`) and its clear-on-success/covering-row
   transitions, `MIN_REENTRY_COOLDOWN_MS` churn throttle
-  exact duration (every-exit cooldown beyond the kernelized floor), TP re-arm,
-  rotation arms, hourly/daily drawdown pauses, and multi-pool concurrency.
+  exact duration (every-exit cooldown beyond the kernelized floor), the
+  live-only win-aware tag/trigger routing (`isWinReentryEligible` tag set and
+  the live `resolveExitCooldown` trigger precedence; replay
+  `ops/backtest/cooldowns.ts` keeps its existing floor/trigger mapping), TP
+  re-arm profitability gate, rotation arms, hourly/daily drawdown pauses, and
+  multi-pool concurrency.
   Covered by `bench/property-cooldown.test.ts`,
   `bench/cooldown-density.test.ts`, `bench/oor-cooldown-rotation.tear.ts`,
   `bench/pool-pnl-kill-switch.test.ts`, `bench/cooldown-read-failure.test.ts`,
   `bench/exit-cooldown-write-failure.test.ts`,
-  `bench/backtest-cooldowns.test.ts`, and `bench/il-protection.test.ts`.
+  `bench/backtest-cooldowns.test.ts`, `bench/il-protection.test.ts`, and
+  `bench/win-aware-reentry.test.ts`.
 
 ## Coverage record
 
@@ -338,16 +369,17 @@ A check you have never seen fail proves nothing.
 | `native/tla/CooldownMergeTie.tla` | `Write1`, `Write2` (`MergeUntil`/`MergeReason`/`MergeCount`), `Finish`; invariants `HorizonIsMax`, `TieKeepsPersistedReason`, `HorizonExtensionWinsReason`, `ShorterCandidateCannotRelabel`, `CountIsMax`, `TypeInvariant` |
 | `native/tla/Cooldown*.cfg` | four fixed + thirteen negative-control constant sets (including `CooldownExitHorizonBuggy.cfg`, `CooldownReadFailBuggy.cfg`, `CooldownStaleCloseBuggy.cfg`, `CooldownMergeTieBuggy.cfg`, `CooldownMergeTieShrinkBuggy.cfg`) |
 | `scripts/tla-verify.sh` | registration, `run_must_pass`/`run_must_fail`, `.cfg` registry completeness check |
-| `engine/cooldown.ts` | `computeCooldownForExit`, `computeLowYieldCooldownMs`, `applyMinReentryFloor`, `nextOorExitCount`, `mergePoolCooldown`, `ExitCooldownConfig` |
-| `engine/cycle/live-pool-signals.ts` | `resolveExitCooldown` (exit cooldown writes merged via `mergePoolCooldown`, trigger durations floored at `minReentryCooldownMs`, disabled loss-cap falls through to the generic buffer), `readExistingCooldownForArm` (defer on read error + fail-closed latch) |
+| `engine/cooldown.ts` | `computeCooldownForExit`, `computeLowYieldCooldownMs`, `applyMinReentryFloor`, `resolveReentryCooldownMs`, `isWinReentryEligible`, `nextOorExitCount`, `mergePoolCooldown`, `ExitCooldownConfig` |
+| `engine/tp-rearm.ts` | `isTpRearmEligible` (profitable `[tp-target]` required for the re-arm bypass) |
+| `engine/cycle/live-pool-signals.ts` | `resolveExitCooldown` (exit cooldown writes merged via `mergePoolCooldown`, trigger durations floored at `minReentryCooldownMs`, disabled loss-cap falls through to the generic buffer, win-aware profitable-win duration + trigger precedence, profitable-only TP re-arm), `readExistingCooldownForArm` (defer on read error + fail-closed latch) |
 | `ops/backtest/cooldowns.ts` | `createReplayCooldowns` (same `applyMinReentryFloor`, `il-dominance` → `oor` trigger mapping) |
 | `engine/pool-pnl-kill-switch.ts` | `findConsecutiveLossTrips` (materiality floor + `latestLossClosedAt`), `findPoolPnlKillSwitchTrips` |
 | `engine/cycle/program-policy.ts` | reviewed target: `buildKillSwitchCooldown`, `armTrailingPnlCooldowns`, `armConsecutiveLossCooldowns` (stale-close anchor/skip + materiality args), `readExistingCooldownForArm`, `classifyExitCooldownTrigger`, `resolveFeeDensityPerDay` |
 | `engine/cycle/live-entry-gates.ts`, `engine/risk-service.ts` | reviewed target: `checkEnterCooldownGate` (read-failure and write-failure fail-closed), EXIT precedence gate 1 |
-| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `cooldown_min_reentry_floor`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity (incl. materiality projection vectors) |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `cooldown_min_reentry_floor`, `cooldown_win_reentry_ms`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity (incl. materiality projection vectors and win-reentry eligibility vectors) |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `native/blood/fixtures/policy-guard-cases.json`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `cooldown_min_reentry_floor` vs `applyMinReentryFloor` + Lean max-law replay (159 cooldown-floor rows in the `policy-guards` family) |
 | `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood twin (W9): `halt_armed` + `halt_armed_since` vs `rollingRealizedPnlHaltedFromCloses`/`trailingRealizedPnlSumUsd` (176 + 73 rows in the `ops-market-guards` family) + Lean halt-law replays |
-| `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`, `bench/cooldown-read-failure.test.ts`, `bench/exit-cooldown-write-failure.test.ts`, `bench/backtest-cooldowns.test.ts`, `bench/il-protection.test.ts` | real-code companion tests (not formal) |
+| `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`, `bench/cooldown-read-failure.test.ts`, `bench/exit-cooldown-write-failure.test.ts`, `bench/backtest-cooldowns.test.ts`, `bench/il-protection.test.ts`, `bench/win-aware-reentry.test.ts` | real-code companion tests (not formal) |
 
 Last confirmed in sync at commit: `3dc919a2` (materiality floor + stale-close
 guard: `bun run verify:lean`, full `bun run verify:tla` (168 configs, 0 Java),
@@ -358,6 +390,34 @@ decision-loop/systemone/db suites (88 tests), `bun run lint`,
 change; `Cooldown.tla` re-read against the cited cooldown/breaker code —
 materiality is host-projected to code 0 and the stale-close guard is modeled
 with `StaleCloseNeverArms`).
+
+Win-aware re-entry recheck (2026-12-25, branch
+`feat/win-aware-reentry-and-tp-gate`): `resolveReentryCooldownMs` /
+`isWinReentryEligible` (`WIN_REENTRY_COOLDOWN_MS` default 5 min,
+`WIN_REENTRY_MIN_NET_USD` default $0.05) added with Lean twin
+`cooldown_win_reentry_ms` + laws + parity vectors, and live wiring in
+`resolveExitCooldown` / `maybeArmTpRearm` (profitable-only re-arm via
+`isTpRearmEligible`; profitable `volatility` treated as win rotation; all
+other trigger arms unchanged). Verified: `bun run verify:lean`,
+`LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1
+bun run test -- bench/lean-parity.test.ts` (143 tests),
+`PATH="$HOME/.blood/bin:$PATH" bun run verify:blood`, targeted
+cooldown/kill-switch/TP/config suites (`bench/il-protection.test.ts`,
+`bench/property-cooldown.test.ts`, `bench/backtest-cooldowns.test.ts`,
+`bench/take-profit-lane.test.ts`, `bench/position-loss-cap.test.ts`,
+`bench/win-aware-reentry.test.ts`, `bench/config-service.test.ts`,
+`bench/exit-cooldown-write-failure.test.ts`,
+`bench/cooldown-read-failure.test.ts`, `bench/cooldown-density.test.ts`,
+`bench/loss-cluster-gates.test.ts`), `bun run typecheck:tsc`,
+`bun run lint`, `bun run docs:audit`, `bun run format:check`,
+`bun run check:unused-exports`, `bun run check:boundaries`,
+`bun run check:file-size`; all 17 Cooldown/CooldownMergeTie TLA+ configs
+(4 fixed + 11 negative controls + merge-tie fixed + 2 merge-tie negative
+controls) passed via `everystate` (full `bun run verify:tla` was terminated at
+the 300 s shell budget mid-run after ProposalsFixed, with no failing config
+reported); `Cooldown.tla` re-read — trigger/density/merge rules unchanged,
+win-aware duration is additive and live-only (not modeled in TLA+; Lean
+kernel covers the duration math with host-projected eligibility).
 
 Blood W8 recheck (2026-12-25): the `policy-guards` family ports
 `cooldown_min_reentry_floor` (159 cooldown-floor rows); `verify:blood` was

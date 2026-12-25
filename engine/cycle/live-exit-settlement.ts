@@ -904,6 +904,9 @@ export function settleLiveExitAttribution(
     // its entry-signal outcome now, instead of depending on settlement
     // finalization (which skips groups that never complete).
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
+    // Runtime stamp for the post-close win-aware cooldown: the verified
+    // realized net PnL computed above.
+    pos.realizedPnlUsd = realizedPnlUsd;
     deps.trackedPositions.delete(pos.positionId);
     const exitSolPrices = liveExitSolPrices(deps, pos);
     const withdrawnUsd = exitResultData.withdrawnUsd ?? null;
@@ -1099,6 +1102,9 @@ export function finalizeLiveExitLedger(
       })
       .pipe(Effect.catch(() => Effect.void));
     yield* warnUnpricedExitOnce(deps, decision, pos, pricingUnresolved);
+    // Runtime stamp for the post-close win-aware cooldown: the verified
+    // realized net PnL computed above.
+    pos.realizedPnlUsd = realizedPnlUsd;
     deps.trackedPositions.delete(pos.positionId);
   });
 }

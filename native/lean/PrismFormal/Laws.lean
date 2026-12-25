@@ -1458,6 +1458,33 @@ theorem cooldown_min_reentry_floor_keeps_four_hours_over_two :
 theorem cooldown_min_reentry_floor_arms_floor_without_trigger :
     cooldown_min_reentry_floor 0 7200000 = 7200000 := by decide
 
+theorem cooldown_win_reentry_ineligible_full_floor : ∀ (win_ms min_reentry_ms : Nat),
+    cooldown_win_reentry_ms (false) win_ms min_reentry_ms = min_reentry_ms := by
+  intro win_ms min_reentry_ms
+  rfl
+
+theorem cooldown_win_reentry_eligible_is_min : ∀ (win_ms min_reentry_ms : Nat),
+    cooldown_win_reentry_ms (true) win_ms min_reentry_ms = min win_ms min_reentry_ms := by
+  intro win_ms min_reentry_ms
+  rfl
+
+theorem cooldown_win_reentry_never_lengthens_floor :
+    ∀ (eligible : Bool) (win_ms min_reentry_ms : Nat),
+      cooldown_win_reentry_ms eligible win_ms min_reentry_ms ≤ min_reentry_ms := by
+  intro eligible win_ms min_reentry_ms
+  cases eligible with
+  | false => exact Nat.le_refl min_reentry_ms
+  | true => exact Nat.min_le_right win_ms min_reentry_ms
+
+theorem cooldown_win_reentry_default_pin :
+    cooldown_win_reentry_ms (true) 300000 7200000 = 300000 := by decide
+
+theorem cooldown_win_reentry_shorter_floor_pin :
+    cooldown_win_reentry_ms (true) 300000 60000 = 60000 := by decide
+
+theorem cooldown_win_reentry_ineligible_pin :
+    cooldown_win_reentry_ms (false) 300000 7200000 = 7200000 := by decide
+
 theorem cooldown_low_yield_trigger_uses_band : ∀ (existing oor_ms repeat_ms max_exits d min_ms high low : Nat) (en k : Bool),
     cooldown_ms (false) existing oor_ms repeat_ms max_exits en k d min_ms high low =
       cooldown_low_yield_ms en k d oor_ms min_ms high low := by

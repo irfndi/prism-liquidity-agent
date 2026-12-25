@@ -442,9 +442,12 @@ export function loadStrategySection(
     );
     const entryUtcSessionEndHour = yield* validatedNumber("ENTRY_UTC_SESSION_END_HOUR", 0, 8, 24);
     // Loss-cap ordering guard: cap branch preempts the drift-volatility branch.
+    // Default ON — a position breaching the loss cap must exit through the cap
+    // branch before `[volatility]` can preempt it (field: a -69% SOL/HYPE
+    // volatility close realized -$13.04 instead of the cap's tighter stop).
     const exitLossCapOrderGuardEnabled = yield* validatedBoolean(
       "EXIT_LOSS_CAP_ORDER_GUARD_ENABLED",
-      false,
+      true,
     );
 
     // ─── F6: Paper-trading validation period ────────────────────────────────────
@@ -465,6 +468,26 @@ export function loadStrategySection(
       "MIN_REENTRY_COOLDOWN_MS",
       0,
       2 * 60 * 60 * 1000,
+    );
+    // Win-aware re-entry cooldown: a verified profitable win (realized net PnL
+    // >= WIN_REENTRY_MIN_NET_USD on a win-eligible exit tag) uses this shorter
+    // cooldown instead of the blanket MIN_REENTRY_COOLDOWN_MS churn throttle,
+    // capped at MIN_REENTRY_COOLDOWN_MS so a shorter generic throttle is never
+    // lengthened. Losses/unknown PnL and loss-cap/OOR/low-yield exits keep the
+    // full floor/trigger cooldown. 0 = no cooldown for verified wins.
+    const winReentryCooldownMs = yield* validatedNumber(
+      "WIN_REENTRY_COOLDOWN_MS",
+      0,
+      300_000,
+      86_400_000,
+    );
+    // Minimum realized net PnL (USD) required to qualify as a profitable win
+    // for the win-aware cooldown (and TP re-arm). 0 = any non-negative close.
+    const winReentryMinNetUsd = yield* validatedNumber(
+      "WIN_REENTRY_MIN_NET_USD",
+      0,
+      0.05,
+      1_000_000,
     );
     // Loss-cap exit cooldown: a position closed at its hard loss stop is a
     // failed thesis on that pool, so it cools far longer than the 2 h churn
@@ -787,6 +810,8 @@ export function loadStrategySection(
         repeatOorCooldownMs,
         maxOorCooldownExits,
         minReentryCooldownMs,
+        winReentryCooldownMs,
+        winReentryMinNetUsd,
         lossCapCooldownMs,
         heavyLossCooldownMs,
         heavyLossCooldownPct,

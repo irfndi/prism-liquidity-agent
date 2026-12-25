@@ -7,14 +7,19 @@ import { evaluateBonusStage, evaluateBonusStageSupport } from "../bonus-stage.js
 import {
   applyMinReentryFloor,
   computeCooldownForExit,
+  DEFAULT_WIN_REENTRY_COOLDOWN_MS,
+  DEFAULT_WIN_REENTRY_MIN_NET_USD,
   heavyLossCooldownMsFor,
+  isWinReentryEligible,
   mergePoolCooldown,
   nextOorExitCount,
+  resolveReentryCooldownMs,
   type ExitCooldownTrigger,
 } from "../cooldown.js";
 import { PositionRecord } from "../db-service.js";
 import { positionLossFraction } from "../position-loss-cap.js";
 import { exitReasonTag } from "../exit-reason.js";
+import { isTpRearmEligible } from "../tp-rearm.js";
 import {
   DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
   DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
@@ -651,9 +656,17 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
   function maybeArmTpRearm(
     exitDecision: AgentDecision,
     targetPoolAddress: string,
+    realizedPnlUsd: number | null,
   ): Effect.Effect<boolean, never> {
     if (rt.config.tpRearmEnabled !== true) return Effect.succeed(false);
     if (exitReasonTag(exitDecision.reasoning) !== "tp-target") return Effect.succeed(false);
+    const winReentryMinNetUsd = rt.config.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD;
+    if (!isTpRearmEligible(exitDecision.reasoning, realizedPnlUsd, winReentryMinNetUsd)) {
+      logger.info(
+        `[tp-rearm] Pool ${targetPoolAddress} TP exit was not a verified profitable win (realized $${realizedPnlUsd === null ? "null" : realizedPnlUsd.toFixed(2)} < $${winReentryMinNetUsd.toFixed(2)}) — re-arm skipped, normal exit cooldown applies`,
+      );
+      return Effect.succeed(false);
+    }
     return Effect.gen(function* () {
       const stamped = yield* rt.db
         .setMetadata(`tp_rearm:${targetPoolAddress}`, String(Date.now()))
@@ -810,32 +823,39 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
     });
   }
   /**
-   * Generic same-pool re-entry churn throttle (MIN_REENTRY_COOLDOWN_MS). It
-   * floors EVERY exit at this duration and arms it when no trigger-specific
-   * duration governs (a disabled loss-cap also falls through here). All other
-   * exit types — trailing-stop, rotation, take-profit, yield-regression, W15,
+   * Generic same-pool re-entry throttle. It floors EVERY exit at
+   * `MIN_REENTRY_COOLDOWN_MS` and arms it when no trigger-specific duration
+   * governs (a disabled loss-cap also falls through here). All other exit
+   * types — trailing-stop, rotation, take-profit, yield-regression, W15,
    * fallen-angel — armed NOTHING before, so a hot pool could exit and re-admit
    * the same pool minutes later. Live forensics (2026-08): 5rCf1 re-entered
    * the same pool every ~10 min — 221 round-trips / 2 days, −$163 of pure
    * swap/spread cost drag at ~50% win rate. A 2h throttle blocks ~90% of that
-   * churn class. 0 disables.
+   * churn class. `durationMs` is the resolved generic duration: the full
+   * `minReentryMs` for losses/unknown PnL, or the capped win-aware cooldown
+   * (`WIN_REENTRY_COOLDOWN_MS`) for a verified profitable win. 0 disables.
    */
   function minReentryCooldownArm(
     targetPoolAddress: string,
     existingCooldown: PoolCooldown | null,
     existingOorCount: number,
-    minReentryMs: number,
+    durationMs: number,
+    winAware: boolean,
   ): PoolCooldown | null {
-    if (minReentryMs <= 0) return null;
-    const cooldownUntil = Date.now() + minReentryMs;
-    const hours = (minReentryMs / 3_600_000).toFixed(1);
+    if (durationMs <= 0) return null;
+    const cooldownUntil = Date.now() + durationMs;
+    const hours = (durationMs / 3_600_000).toFixed(1);
     logger.info(
-      `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — re-entry buffer after exit`,
+      `[cooldown] Pool ${targetPoolAddress} on cooldown for ${hours}h — ${
+        winAware ? "win-aware re-entry buffer after profitable exit" : "re-entry buffer after exit"
+      }`,
     );
     return mergePoolCooldown(existingCooldown, {
       poolAddress: targetPoolAddress,
       cooldownUntil,
-      reason: "Re-entry cooldown after exit (churn throttle)",
+      reason: winAware
+        ? "Re-entry cooldown after exit (win-aware)"
+        : "Re-entry cooldown after exit (churn throttle)",
       consecutiveOorExits: existingOorCount,
     });
   }
@@ -845,6 +865,8 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
     existingCooldown: PoolCooldown | null,
     existingOorCount: number,
     minReentryMs: number,
+    genericDurationMs: number,
+    winAware: boolean,
   ): PoolCooldown | null {
     if (cooldownTrigger !== null) {
       const triggerArm = triggerCooldownArm(
@@ -860,8 +882,54 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       targetPoolAddress,
       existingCooldown,
       existingOorCount,
-      minReentryMs,
+      genericDurationMs,
+      winAware,
     );
+  }
+  function resolveWinAwareTrigger(
+    rawTrigger: ExitCooldownTrigger | null,
+    winEligible: boolean,
+    exitReason: string,
+  ): ExitCooldownTrigger | null {
+    if (!winEligible) return rawTrigger;
+    if (rawTrigger === null) return null;
+    // Profitable volatility exits are win rotations (tag `volatility`, not
+    // `oor`/`il-dominance`); every other trigger class (loss-cap, OOR,
+    // il-dominance, low-yield, or an OOR-grace exit) keeps its trigger arm
+    // and is never shortened by the win-aware cooldown.
+    if (rawTrigger === "oor" && exitReasonTag(exitReason) === "volatility") return null;
+    return rawTrigger;
+  }
+  function resolveExitCooldownArmInputs(exitDecision: AgentDecision, position: PositionRecord) {
+    const exitReason = exitDecision.reasoning;
+    // Runtime stamp written by every close path (live + paper) immediately
+    // after settlement computes the verified realized net PnL. Absent/null
+    // on unpriceable or empty-reap closes → win-aware fails closed.
+    const realizedPnlUsd = position.realizedPnlUsd ?? null;
+    const rawTrigger = classifyExitCooldownTrigger(
+      exitReason,
+      position,
+      rt.config.oorGracePeriodCycles,
+    );
+    const minReentryMs = rt.config.minReentryCooldownMs;
+    const winReentryCooldownMs = rt.config.winReentryCooldownMs ?? DEFAULT_WIN_REENTRY_COOLDOWN_MS;
+    const winReentryMinNetUsd = rt.config.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD;
+    const winEligible = isWinReentryEligible(exitReason, realizedPnlUsd, winReentryMinNetUsd);
+    const cooldownTrigger = resolveWinAwareTrigger(rawTrigger, winEligible, exitReason);
+    const genericDurationMs = resolveReentryCooldownMs({
+      exitReason,
+      realizedPnlUsd,
+      winReentryCooldownMs,
+      winReentryMinNetUsd,
+      minReentryCooldownMs: minReentryMs,
+    });
+    return {
+      cooldownTrigger,
+      minReentryMs,
+      genericDurationMs,
+      winAware: cooldownTrigger === null && winEligible,
+      heavyLossMs: heavyLossCooldownMsFor(positionLossFraction(position), rt.config),
+    };
   }
   frame.resolveExitCooldown = (
     exitDecision: AgentDecision,
@@ -876,39 +944,38 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
     Error
   > =>
     Effect.gen(function* () {
-      if (exitDecision.action !== "EXIT" || position === undefined) return null;
+      if (exitDecision.action !== "EXIT") return null;
+      if (position === undefined) return null;
       const targetPoolAddress = exitDecision.poolAddress;
+      const realizedPnlUsd = position.realizedPnlUsd ?? null;
 
-      // TP re-arm ("repo bawah"): a take-profit exit stamps a short-lived
-      // re-arm window instead of arming the pool cooldown; the next normal
-      // ENTER on this pool becomes a below-market single-sided quote bid.
-      if (yield* frame.maybeArmTpRearm(exitDecision, targetPoolAddress)) return null;
+      // TP re-arm ("repo bawah"): a VERIFIED PROFITABLE take-profit exit
+      // stamps a short-lived re-arm window instead of arming the pool cooldown;
+      // the next normal ENTER on this pool becomes a below-market single-sided
+      // quote bid. A losing/unknown-PnL TP exit never bypasses the cooldown.
+      if (yield* frame.maybeArmTpRearm(exitDecision, targetPoolAddress, realizedPnlUsd)) {
+        return null;
+      }
 
-      const cooldownTrigger = classifyExitCooldownTrigger(
-        exitDecision.reasoning,
-        position,
-        rt.config.oorGracePeriodCycles,
-      );
-      const minReentryMs = rt.config.minReentryCooldownMs;
-      const heavyLossMs = heavyLossCooldownMsFor(
-        position === undefined ? null : positionLossFraction(position),
-        rt.config,
-      );
-      const willArm = cooldownTrigger !== null || minReentryMs > 0 || heavyLossMs > 0;
+      const inputs = resolveExitCooldownArmInputs(exitDecision, position);
+      const willArm =
+        inputs.cooldownTrigger !== null || inputs.genericDurationMs > 0 || inputs.heavyLossMs > 0;
       const existingRead = yield* readExistingCooldownForArm(targetPoolAddress, willArm);
       if (existingRead.tag !== "read") return null;
       const existingCooldown = existingRead.cooldown;
       const existingOorCount = frame.existingOorExitCount(existingCooldown);
 
       const arm = armForExit(
-        cooldownTrigger,
+        inputs.cooldownTrigger,
         targetPoolAddress,
         existingCooldown,
         existingOorCount,
-        minReentryMs,
+        inputs.minReentryMs,
+        inputs.genericDurationMs,
+        inputs.winAware,
       );
       return applyHeavyLossArm(
-        heavyLossMs,
+        inputs.heavyLossMs,
         targetPoolAddress,
         existingCooldown,
         arm,

@@ -981,6 +981,15 @@ is raised to the floor, a longer trigger duration governs. -/
 def cooldown_min_reentry_floor (trigger_ms min_reentry_ms : Nat) : Nat :=
   max trigger_ms min_reentry_ms
 
+/-- Win-aware re-entry cooldown (`resolveReentryCooldownMs` in
+`engine/cooldown.ts`): an eligible verified profitable win uses
+`min win_ms min_reentry_ms` (capped at the generic floor, never lengthened);
+an ineligible / loss / unknown-PnL exit falls back to the full floor. The host
+projects exit-tag eligibility and the realized-net floor comparison into
+`eligible`. -/
+def cooldown_win_reentry_ms (eligible : Bool) (win_ms min_reentry_ms : Nat) : Nat :=
+  if eligible then min win_ms min_reentry_ms else min_reentry_ms
+
 /-- The `consecutive_oor_exits` value an exit persists (`nextOorExitCount`):
 only an OOR exit advances the escalation counter; low-yield preserves it. -/
 def next_oor_exit_count (is_oor : Bool) (existing : Nat) : Nat :=

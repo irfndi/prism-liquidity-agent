@@ -31,13 +31,22 @@ function tpLadderedPosition() {
     fractions: [1],
     invalidationStopPct: 0.1,
   })!;
-  return makePosition({
-    poolAddress: EXIT_POOL,
-    depositedUsd: 1_000,
-    currentValueUsd: 1_000,
-    tpLadderJson: serializeTpLadder(ladder.ladder),
-    invalidationStopPrice: ladder.invalidationPrice,
-  });
+  return {
+    ...makePosition({
+      poolAddress: EXIT_POOL,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      // Profitable two-sided position (entry 150, pool 200, wide range) so the
+      // `[tp-target]` profit gate sees a positive projected net PnL.
+      entryPriceUsd: 150,
+      entryAmountXUsd: 500,
+      entryAmountYUsd: 500,
+      tpLadderJson: serializeTpLadder(ladder.ladder),
+      invalidationStopPrice: ladder.invalidationPrice,
+    }),
+    lowerBinId: 4800,
+    upperBinId: 5200,
+  };
 }
 
 /**

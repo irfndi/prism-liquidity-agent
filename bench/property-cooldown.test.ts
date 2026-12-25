@@ -3,9 +3,12 @@ import * as fc from "fast-check";
 import {
   applyMinReentryFloor,
   computeCooldownForExit,
+  isWinReentryEligible,
   nextOorExitCount,
+  resolveReentryCooldownMs,
   type ExitCooldownConfig,
 } from "../engine/cooldown.js";
+import { isTpRearmEligible } from "../engine/tp-rearm.js";
 
 const NUM_RUNS = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -139,6 +142,133 @@ describe("property: MIN_REENTRY_COOLDOWN_MS floors every exit cooldown", () => {
       ),
       { numRuns: NUM_RUNS },
     );
+  });
+});
+
+describe("property: win-aware re-entry cooldown", () => {
+  const eligibleReasons = [
+    "[ta-exhaustion] RSI overbought",
+    "[tp-target] Price reached target",
+    "Trailing stop: value dropped 12% from peak",
+    "[ta-profit-lock] extended top",
+    "High volatility (σ=3.10) + 5% drift — exit",
+  ];
+  const ineligibleReasons = [
+    "[position-loss-cap] mark PnL -$5",
+    "[oor] out of range",
+    "[il-dominance] IL exceeds fees",
+    "Fee/IL ratio 0.2 below 0.5",
+    "[net-bleed] runner net bleed",
+    "[dust-cleanup] below floor",
+    "TVL dropped 40.0% — capital protection exit",
+    "[rotation] runner rotation",
+    "unknown exit",
+  ];
+  const base = {
+    winReentryCooldownMs: 300_000,
+    winReentryMinNetUsd: 0.05,
+    minReentryCooldownMs: 7_200_000,
+  };
+
+  it("uses the capped win cooldown for verified profitable eligible exits", () => {
+    for (const exitReason of eligibleReasons) {
+      expect(
+        resolveReentryCooldownMs({ ...base, exitReason, realizedPnlUsd: 0.05 }),
+        exitReason,
+      ).toBe(300_000);
+      expect(
+        resolveReentryCooldownMs({ ...base, exitReason, realizedPnlUsd: 2.5 }),
+        exitReason,
+      ).toBe(300_000);
+    }
+  });
+
+  it("fails closed to the full floor for losses, unknown PnL and ineligible tags", () => {
+    for (const exitReason of eligibleReasons) {
+      for (const realizedPnlUsd of [null, Number.NaN, Number.POSITIVE_INFINITY, 0.0499, 0, -1]) {
+        expect(
+          resolveReentryCooldownMs({ ...base, exitReason, realizedPnlUsd }),
+          `${exitReason} @ ${String(realizedPnlUsd)}`,
+        ).toBe(base.minReentryCooldownMs);
+      }
+    }
+    for (const exitReason of ineligibleReasons) {
+      expect(resolveReentryCooldownMs({ ...base, exitReason, realizedPnlUsd: 5 }), exitReason).toBe(
+        base.minReentryCooldownMs,
+      );
+    }
+  });
+
+  it("never lengthens a shorter generic floor and caps the win duration at the floor", () => {
+    expect(
+      resolveReentryCooldownMs({
+        ...base,
+        exitReason: "[tp-target]",
+        realizedPnlUsd: 1,
+        minReentryCooldownMs: 60_000,
+      }),
+    ).toBe(60_000);
+    expect(
+      resolveReentryCooldownMs({
+        ...base,
+        exitReason: "[tp-target]",
+        realizedPnlUsd: 1,
+        winReentryCooldownMs: 0,
+      }),
+    ).toBe(0);
+    expect(
+      resolveReentryCooldownMs({
+        ...base,
+        exitReason: "[tp-target]",
+        realizedPnlUsd: 1,
+        winReentryCooldownMs: 86_400_000,
+      }),
+    ).toBe(base.minReentryCooldownMs);
+    expect(
+      resolveReentryCooldownMs({
+        ...base,
+        exitReason: "[tp-target]",
+        realizedPnlUsd: 1,
+        winReentryMinNetUsd: Number.NaN,
+      }),
+    ).toBe(base.minReentryCooldownMs);
+  });
+
+  it("property: win-aware result is bounded by the floor and ineligible never shortens", async () => {
+    await fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: DAY_MS }),
+        fc.integer({ min: 0, max: DAY_MS }),
+        fc.integer({ min: 0, max: 1_000_000 }),
+        fc.oneof(fc.constant(null), fc.double({ min: -100, max: 100, noNaN: false })),
+        fc.boolean(),
+        (minMs, winMs, minNetMicro, realized, eligible) => {
+          const exitReason = eligible ? "[tp-target] done" : "[position-loss-cap] stop";
+          const got = resolveReentryCooldownMs({
+            exitReason,
+            realizedPnlUsd: realized,
+            winReentryCooldownMs: winMs,
+            winReentryMinNetUsd: minNetMicro / 1_000_000,
+            minReentryCooldownMs: minMs,
+          });
+          expect(Number.isFinite(got)).toBe(true);
+          expect(got).toBeGreaterThanOrEqual(0);
+          expect(got).toBeLessThanOrEqual(minMs);
+          if (!eligible) expect(got).toBe(minMs);
+        },
+      ),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  it("only arms TP re-arm for profitable [tp-target] wins", () => {
+    expect(isTpRearmEligible("[tp-target] reached", 0.05, 0.05)).toBe(true);
+    expect(isTpRearmEligible("[tp-target] reached", 0.049, 0.05)).toBe(false);
+    expect(isTpRearmEligible("[tp-target] reached", null, 0.05)).toBe(false);
+    expect(isTpRearmEligible("[trailing-stop] exit", 2, 0.05)).toBe(false);
+    expect(isWinReentryEligible("[tp-target] reached", Number.NaN, 0.05)).toBe(false);
+    expect(isWinReentryEligible("[volatility] exit", 1, 0.05)).toBe(true);
+    expect(isWinReentryEligible("[il-dominance] exit", 1, 0.05)).toBe(false);
   });
 });
 
