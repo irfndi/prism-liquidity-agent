@@ -13,7 +13,6 @@ import { readHarnessReadModel } from "../engine/harness-read-model.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
 import { formatConfigHistory } from "../cli/lib/config-history.js";
-import { formatReportText } from "../cli/report.js";
 import { defaultAppConfig, makePosition } from "./helpers.js";
 
 const dirs: string[] = [];
@@ -382,12 +381,11 @@ describe("recordConfigHistory + report strategy timeline", () => {
     // SAFETY: the report is plain JSON-serializable data (same contract validation as `prism report --json`).
     const reportJson = JSON.parse(JSON.stringify(report)) as JsonValue;
     expect(validateCliEnvelope("report", reportJson)).toEqual({ ok: true, issues: [] });
-    const text = formatReportText(report);
-    expect(text).toContain("Strategy timeline");
-    expect(text).toContain("PENDING restart");
-    expect(text).toContain("Performance by config epoch");
-    expect(text).toContain("prism 1.0.0");
-    expect(text).toContain("prism 1.1.0");
+    expect(report.strategyTimeline.epochs.map((epoch) => epoch.prismVersion)).toEqual([
+      "1.0.0",
+      "1.1.0",
+    ]);
+    expect(report.strategyTimeline.events.map((event) => event.pending)).toContain(true);
 
     const humanHistory = formatConfigHistory(
       report.strategyTimeline.events.map((event) => ({

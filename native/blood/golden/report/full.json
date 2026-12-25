@@ -1,0 +1,1912 @@
+{
+  "report": {
+    "schemaVersion": 3,
+    "generatedAtMs": 1798286400000,
+    "markouts": {
+      "horizons": [
+        {
+          "key": "15m",
+          "horizonMs": 900000
+        },
+        {
+          "key": "1h",
+          "horizonMs": 3600000
+        },
+        {
+          "key": "4h",
+          "horizonMs": 14400000
+        }
+      ],
+      "entryRows": 12,
+      "exitRows": 9,
+      "coverage": {
+        "indexedPools": 40,
+        "omittedPools": 5,
+        "omittedClosedPositions": 7,
+        "omittedOpenPositions": 2,
+        "rangeCapOmittedOpenPositions": 3,
+        "maxPools": 40,
+        "maxOpenPositions": 100,
+        "complete": false
+      },
+      "entryCohorts": [
+        {
+          "cohort": "normal",
+          "horizons": [
+            {
+              "key": "15m",
+              "horizonMs": 900000,
+              "stats": {
+                "count": 5,
+                "meanPct": 1.34,
+                "standardErrorPct": 0.41,
+                "minPct": -1.2,
+                "maxPct": 3.1,
+                "winRatePct": 60
+              }
+            },
+            {
+              "key": "1h",
+              "horizonMs": 3600000,
+              "stats": {
+                "count": 4,
+                "meanPct": -0.72,
+                "standardErrorPct": 0.25,
+                "minPct": -1.5,
+                "maxPct": 0.4,
+                "winRatePct": 50
+              }
+            },
+            {
+              "key": "4h",
+              "horizonMs": 14400000,
+              "stats": {
+                "count": 0,
+                "meanPct": null,
+                "standardErrorPct": null,
+                "minPct": null,
+                "maxPct": null,
+                "winRatePct": null
+              }
+            }
+          ]
+        },
+        {
+          "cohort": "launch",
+          "horizons": [
+            {
+              "key": "15m",
+              "horizonMs": 900000,
+              "stats": {
+                "count": 2,
+                "meanPct": 3.4,
+                "standardErrorPct": null,
+                "minPct": 1.2,
+                "maxPct": 5.6,
+                "winRatePct": null
+              }
+            },
+            {
+              "key": "1h",
+              "horizonMs": 3600000,
+              "stats": {
+                "count": 0,
+                "meanPct": null,
+                "standardErrorPct": null,
+                "minPct": null,
+                "maxPct": null,
+                "winRatePct": null
+              }
+            }
+          ]
+        }
+      ],
+      "exitCohorts": [
+        {
+          "cohort": "normal",
+          "horizons": [
+            {
+              "key": "15m",
+              "horizonMs": 900000,
+              "stats": {
+                "count": 3,
+                "meanPct": -1.9,
+                "standardErrorPct": 0.33,
+                "minPct": -3.1,
+                "maxPct": -0.5,
+                "winRatePct": 33.3
+              }
+            },
+            {
+              "key": "1h",
+              "horizonMs": 3600000,
+              "stats": {
+                "count": 2,
+                "meanPct": 0.44,
+                "standardErrorPct": null,
+                "minPct": -0.2,
+                "maxPct": 1.1,
+                "winRatePct": 50
+              }
+            },
+            {
+              "key": "4h",
+              "horizonMs": 14400000,
+              "stats": {
+                "count": 0,
+                "meanPct": null,
+                "standardErrorPct": null,
+                "minPct": null,
+                "maxPct": null,
+                "winRatePct": null
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "capitalTime": {
+      "windowStartMs": 1795694400000,
+      "windowEndMs": 1798286400000,
+      "windowDays": 30,
+      "averageDeployedUsd": 1234.5,
+      "capitalDays": 123.45,
+      "timeInMarketPct": 62.3,
+      "totalPnlUsd": 12.34,
+      "returnOnCapitalDaysPct": 0.07,
+      "capitalDaysSol": 12.345,
+      "totalPnlSol": 0.085,
+      "returnOnCapitalDaysPctSol": 0.69,
+      "totalIntervals": 12,
+      "pricedIntervalsUsd": 10,
+      "pricedIntervalsSol": 9
+    },
+    "charts": {
+      "pnlSparkline": "▁▂▃▅▂▇",
+      "dailyHeatmap": "2026-12-14  +4.20\n2026-12-15  -1.10\n2026-12-16  +0.50",
+      "positionRangeBars": [
+        {
+          "poolAddress": "PoolA",
+          "poolName": "SOL/MEME",
+          "bar": "[---E--C---]"
+        },
+        {
+          "poolAddress": "PoolB",
+          "poolName": "USDC/BONK",
+          "bar": "[E---C-----]"
+        }
+      ]
+    },
+    "meteoraHistory": {
+      "available": true,
+      "fetched": true,
+      "reason": "fetched",
+      "provenance": "meteora-datapi-gross",
+      "portfolioTotal": {
+        "wallet": "wallet-not-rendered",
+        "grossLpPnlUsd": 12.34,
+        "grossLpPnlSol": 0.085,
+        "pnlPctChange": 3.4,
+        "pnlSolPctChange": 2.1,
+        "provenance": "meteora-datapi-gross",
+        "raw": {}
+      },
+      "portfolio": null,
+      "note": "gross LP/token-leg PnL from the Meteora Data API — NOT comparable to net realized PnL (no swap costs, settlement slippage, rent, or gas)"
+    },
+    "performance": {
+      "closedTrades": 12,
+      "pricedTrades": 10,
+      "unpricedTrades": 2,
+      "wins": 6,
+      "losses": 3,
+      "neutrals": 1,
+      "winRatePct": 60,
+      "profitFactor": 1.9,
+      "grossProfitUsd": 20.1,
+      "grossLossUsd": 10.1,
+      "totalDepositedUsd": 1200,
+      "netRealizedPnlUsd": 10,
+      "netRealizedPnlPct": 0.83,
+      "netRealizedPnlSol": 0.062,
+      "netRealizedPnlSolPct": 0.5,
+      "solPricedTrades": 9,
+      "solBasisTrades": 9,
+      "claimedFeesUsd": 3.2,
+      "claimedRewardsUsd": 0,
+      "netIlAdjustedPnlUsd": 6.8,
+      "topLane": "normal",
+      "topBinStep": 100,
+      "byLane": [],
+      "quarantinedTrades": 6,
+      "quarantinedByReason": {
+        "tx_history_backfill": 2,
+        "empty_reap": 1,
+        "zero_fill_unverified": 0,
+        "zero_deposit": 3
+      }
+    },
+    "rangeCohorts": {
+      "buckets": [
+        {
+          "label": "<5%",
+          "closedTrades": 0,
+          "pricedTrades": 0,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": null,
+          "profitFactor": null,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": null,
+          "claimedFeesUsd": 0.4,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": null,
+          "medianHoldMinutes": null,
+          "avgEntryOverheadUsd": null
+        },
+        {
+          "label": "5-20%",
+          "closedTrades": 4,
+          "pricedTrades": 3,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": 66.7,
+          "profitFactor": 1.85,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": 7.42,
+          "claimedFeesUsd": 2.15,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": 5.27,
+          "medianHoldMinutes": 42.4,
+          "avgEntryOverheadUsd": 1.25
+        },
+        {
+          "label": "20-50%",
+          "closedTrades": 3,
+          "pricedTrades": 3,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": 33.3,
+          "profitFactor": null,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": -1.5,
+          "claimedFeesUsd": 0.9,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": null,
+          "medianHoldMinutes": 95.6,
+          "avgEntryOverheadUsd": null
+        },
+        {
+          "label": "50%+",
+          "closedTrades": 2,
+          "pricedTrades": 2,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": 50,
+          "profitFactor": 2.4,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": 3.21,
+          "claimedFeesUsd": 0,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": 2.71,
+          "medianHoldMinutes": null,
+          "avgEntryOverheadUsd": 1.5
+        }
+      ],
+      "closedTrades": 10,
+      "coveredTrades": 9,
+      "unknownRangeTrades": 1,
+      "note": "diagnostic only: geometric total range width from ENTRY bins and pool binStep; net realized PnL includes fees, divergence/IL, and costs (not gross APR)"
+    },
+    "ticketSizeCohorts": {
+      "buckets": [
+        {
+          "label": "<$15",
+          "closedTrades": 0,
+          "pricedTrades": 0,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": null,
+          "profitFactor": null,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": null,
+          "claimedFeesUsd": 0.4,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": null,
+          "medianHoldMinutes": null,
+          "avgEntryOverheadUsd": null
+        },
+        {
+          "label": "$15-25",
+          "closedTrades": 2,
+          "pricedTrades": 2,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": 50,
+          "profitFactor": 1.5,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": 1.8,
+          "claimedFeesUsd": 0.4,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": 1.4,
+          "medianHoldMinutes": 18.4,
+          "avgEntryOverheadUsd": 1.25
+        },
+        {
+          "label": "$25-40",
+          "closedTrades": 3,
+          "pricedTrades": 2,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": 66.7,
+          "profitFactor": 2.1,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": 4.6,
+          "claimedFeesUsd": 0.8,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": 3.8,
+          "medianHoldMinutes": 55.2,
+          "avgEntryOverheadUsd": 1.5
+        },
+        {
+          "label": "$40-60",
+          "closedTrades": 1,
+          "pricedTrades": 1,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": 100,
+          "profitFactor": null,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": 4.2,
+          "claimedFeesUsd": 0.7,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": 3.5,
+          "medianHoldMinutes": 1440,
+          "avgEntryOverheadUsd": 2.5
+        },
+        {
+          "label": "$60+",
+          "closedTrades": 2,
+          "pricedTrades": 2,
+          "unpricedTrades": 0,
+          "wins": 1,
+          "losses": 1,
+          "neutrals": 0,
+          "winRatePct": null,
+          "profitFactor": 0.8,
+          "totalDepositedUsd": 100,
+          "netRealizedPnlUsd": -0.9,
+          "claimedFeesUsd": 0.3,
+          "claimedRewardsUsd": 0,
+          "netIlAdjustedPnlUsd": -1.2,
+          "medianHoldMinutes": 720,
+          "avgEntryOverheadUsd": 2.25
+        }
+      ],
+      "closedTrades": 10,
+      "coveredTrades": 7,
+      "unknownDepositTrades": 3,
+      "note": "diagnostic only: buckets closed trades by deposited USD; net realized PnL includes fees, divergence/IL, and costs (not gross APR)"
+    },
+    "lpScore": {
+      "modelVersion": "prism-lp-diagnostic-v2",
+      "official": false,
+      "note": "internal diagnostic only",
+      "period": {
+        "fromMs": 1796083200000,
+        "toMs": 1798286400000,
+        "label": "month-to-date-utc"
+      },
+      "sol": {
+        "modelVersion": "prism-lp-diagnostic-v2",
+        "official": false,
+        "status": "provisional",
+        "scope": "closed-only",
+        "currency": "sol",
+        "fromMs": 1796083200000,
+        "toMs": 1798286400000,
+        "score": 58.4,
+        "dimensions": {
+          "profitEarned": 22.3,
+          "capitalEfficiency": 41.7,
+          "feeEfficiency": 33.2,
+          "consistency": 78.9,
+          "lossControl": 66.6
+        },
+        "metrics": {
+          "netPnl": 0.084,
+          "grossProfit": 12.4,
+          "grossLoss": -6.67,
+          "profitFactor": 1.86,
+          "totalDeposits": 800,
+          "capitalAtWorkUsd": 610,
+          "capitalEfficiencyReturnPct": 2.03,
+          "returnOnCapitalPct": 0.72,
+          "winRatePct": 57.1,
+          "fees": 3.2,
+          "rewards": 0,
+          "liquidityPnl": 2.53,
+          "retainedFeePct": 79.1,
+          "feeShareOfProfit": 55.8,
+          "profitSource": "mixed",
+          "worstLossPctOfCapital": -4.2,
+          "maxDrawdownPctOfCapital": -6.8
+        },
+        "coverage": {
+          "closedInPeriod": 8,
+          "scored": 5,
+          "excludedDust": 1,
+          "excludedIncomplete": 1,
+          "excludedOpen": 2,
+          "includedOpen": 0,
+          "excludedOutsidePeriod": 0,
+          "excludedRentUnaccounted": 1,
+          "excludedQuarantined": 2,
+          "quarantinedByReason": {
+            "tx_history_backfill": 1,
+            "empty_reap": 0,
+            "zero_fill_unverified": 1,
+            "zero_deposit": 0
+          },
+          "coverageComplete": false,
+          "incompleteSharePct": 40
+        },
+        "evidence": {
+          "activeWeeks": 4,
+          "requiredWeeks": 8,
+          "factor": 0.5,
+          "level": "developing",
+          "qualifyingProfitThreshold": 100,
+          "qualifyingProfitMet": false
+        }
+      },
+      "usd": {
+        "modelVersion": "prism-lp-diagnostic-v2",
+        "official": false,
+        "status": "ready",
+        "scope": "closed-only",
+        "currency": "usd",
+        "fromMs": 1796083200000,
+        "toMs": 1798286400000,
+        "score": 50.2,
+        "dimensions": {
+          "profitEarned": 18.6,
+          "capitalEfficiency": 42.4,
+          "feeEfficiency": 39.8,
+          "consistency": 76.1,
+          "lossControl": 72.3
+        },
+        "metrics": {
+          "netPnl": 5.73,
+          "grossProfit": 12.4,
+          "grossLoss": -6.67,
+          "profitFactor": 1.86,
+          "totalDeposits": 800,
+          "capitalAtWorkUsd": 610,
+          "capitalEfficiencyReturnPct": 2.03,
+          "returnOnCapitalPct": 0.72,
+          "winRatePct": 57.1,
+          "fees": 3.2,
+          "rewards": 0,
+          "liquidityPnl": 2.53,
+          "retainedFeePct": 79.1,
+          "feeShareOfProfit": 55.8,
+          "profitSource": "mixed",
+          "worstLossPctOfCapital": -4.2,
+          "maxDrawdownPctOfCapital": -6.8
+        },
+        "coverage": {
+          "closedInPeriod": 8,
+          "scored": 5,
+          "excludedDust": 1,
+          "excludedIncomplete": 1,
+          "excludedOpen": 2,
+          "includedOpen": 0,
+          "excludedOutsidePeriod": 0,
+          "excludedRentUnaccounted": 1,
+          "excludedQuarantined": 2,
+          "quarantinedByReason": {
+            "tx_history_backfill": 1,
+            "empty_reap": 0,
+            "zero_fill_unverified": 1,
+            "zero_deposit": 0
+          },
+          "coverageComplete": false,
+          "incompleteSharePct": 40
+        },
+        "evidence": {
+          "activeWeeks": 4,
+          "requiredWeeks": 8,
+          "factor": 0.5,
+          "level": "developing",
+          "qualifyingProfitThreshold": 100,
+          "qualifyingProfitMet": false
+        }
+      },
+      "windows": {
+        "trailing7d": {
+          "label": "trailing-7d",
+          "fromMs": 1797681600000,
+          "toMs": 1798286400000,
+          "sol": {
+            "modelVersion": "prism-lp-diagnostic-v2",
+            "official": false,
+            "status": "ready",
+            "scope": "closed-only",
+            "currency": "sol",
+            "fromMs": 1796083200000,
+            "toMs": 1798286400000,
+            "score": 61.2,
+            "dimensions": {
+              "profitEarned": 30.1,
+              "capitalEfficiency": 50.4,
+              "feeEfficiency": 40.8,
+              "consistency": 80.2,
+              "lossControl": 70.1
+            },
+            "metrics": {
+              "netPnl": -0.015,
+              "grossProfit": 12.4,
+              "grossLoss": -6.67,
+              "profitFactor": 1.86,
+              "totalDeposits": 800,
+              "capitalAtWorkUsd": 610,
+              "capitalEfficiencyReturnPct": 2.03,
+              "returnOnCapitalPct": 0.72,
+              "winRatePct": 57.1,
+              "fees": 3.2,
+              "rewards": 0,
+              "liquidityPnl": 2.53,
+              "retainedFeePct": 79.1,
+              "feeShareOfProfit": 55.8,
+              "profitSource": "mixed",
+              "worstLossPctOfCapital": -4.2,
+              "maxDrawdownPctOfCapital": -6.8
+            },
+            "coverage": {
+              "closedInPeriod": 4,
+              "scored": 3,
+              "excludedDust": 0,
+              "excludedIncomplete": 1,
+              "excludedOpen": 0,
+              "includedOpen": 1,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 0,
+              "excludedQuarantined": 0,
+              "quarantinedByReason": {
+                "tx_history_backfill": 1,
+                "empty_reap": 0,
+                "zero_fill_unverified": 1,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": 40
+            },
+            "evidence": {
+              "activeWeeks": 4,
+              "requiredWeeks": 8,
+              "factor": 0.5,
+              "level": "developing",
+              "qualifyingProfitThreshold": 100,
+              "qualifyingProfitMet": false
+            }
+          },
+          "usd": {
+            "modelVersion": "prism-lp-diagnostic-v2",
+            "official": false,
+            "status": "ready",
+            "scope": "closed-only",
+            "currency": "usd",
+            "fromMs": 1796083200000,
+            "toMs": 1798286400000,
+            "score": 47.8,
+            "dimensions": {
+              "profitEarned": 20.4,
+              "capitalEfficiency": 42.1,
+              "feeEfficiency": 35.6,
+              "consistency": 72.8,
+              "lossControl": 61.9
+            },
+            "metrics": {
+              "netPnl": 2.51,
+              "grossProfit": 12.4,
+              "grossLoss": -6.67,
+              "profitFactor": 1.86,
+              "totalDeposits": 800,
+              "capitalAtWorkUsd": 610,
+              "capitalEfficiencyReturnPct": 2.03,
+              "returnOnCapitalPct": 0.72,
+              "winRatePct": 57.1,
+              "fees": 3.2,
+              "rewards": 0,
+              "liquidityPnl": 2.53,
+              "retainedFeePct": 79.1,
+              "feeShareOfProfit": 55.8,
+              "profitSource": "mixed",
+              "worstLossPctOfCapital": -4.2,
+              "maxDrawdownPctOfCapital": -6.8
+            },
+            "coverage": {
+              "closedInPeriod": 4,
+              "scored": 3,
+              "excludedDust": 0,
+              "excludedIncomplete": 1,
+              "excludedOpen": 0,
+              "includedOpen": 1,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 0,
+              "excludedQuarantined": 0,
+              "quarantinedByReason": {
+                "tx_history_backfill": 1,
+                "empty_reap": 0,
+                "zero_fill_unverified": 1,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": 40
+            },
+            "evidence": {
+              "activeWeeks": 4,
+              "requiredWeeks": 8,
+              "factor": 0.5,
+              "level": "developing",
+              "qualifyingProfitThreshold": 100,
+              "qualifyingProfitMet": false
+            }
+          }
+        },
+        "trailing30d": {
+          "label": "trailing-30d",
+          "fromMs": 1795694400000,
+          "toMs": 1798286400000,
+          "sol": {
+            "modelVersion": "prism-lp-diagnostic-v2",
+            "official": false,
+            "status": "insufficient_data",
+            "scope": "closed-only",
+            "currency": "sol",
+            "fromMs": 1796083200000,
+            "toMs": 1798286400000,
+            "score": null,
+            "dimensions": {
+              "profitEarned": null,
+              "capitalEfficiency": null,
+              "feeEfficiency": null,
+              "consistency": null,
+              "lossControl": null
+            },
+            "metrics": {
+              "netPnl": null,
+              "grossProfit": null,
+              "grossLoss": null,
+              "profitFactor": null,
+              "totalDeposits": null,
+              "capitalAtWorkUsd": null,
+              "capitalEfficiencyReturnPct": null,
+              "returnOnCapitalPct": null,
+              "winRatePct": null,
+              "fees": null,
+              "rewards": null,
+              "liquidityPnl": null,
+              "retainedFeePct": null,
+              "feeShareOfProfit": null,
+              "profitSource": "no_profit",
+              "worstLossPctOfCapital": null,
+              "maxDrawdownPctOfCapital": null
+            },
+            "coverage": {
+              "closedInPeriod": 6,
+              "scored": 0,
+              "excludedDust": 0,
+              "excludedIncomplete": 0,
+              "excludedOpen": 0,
+              "includedOpen": 0,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 0,
+              "excludedQuarantined": 0,
+              "quarantinedByReason": {
+                "tx_history_backfill": 0,
+                "empty_reap": 0,
+                "zero_fill_unverified": 0,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": null
+            },
+            "evidence": {
+              "activeWeeks": 4,
+              "requiredWeeks": 8,
+              "factor": 0.5,
+              "level": "developing",
+              "qualifyingProfitThreshold": 100,
+              "qualifyingProfitMet": false
+            }
+          },
+          "usd": {
+            "modelVersion": "prism-lp-diagnostic-v2",
+            "official": false,
+            "status": "ready",
+            "scope": "closed-only",
+            "currency": "usd",
+            "fromMs": 1796083200000,
+            "toMs": 1798286400000,
+            "score": 50.2,
+            "dimensions": {
+              "profitEarned": 18.4,
+              "capitalEfficiency": 44.6,
+              "feeEfficiency": 36.1,
+              "consistency": 76.3,
+              "lossControl": 68.2
+            },
+            "metrics": {
+              "netPnl": 5.73,
+              "grossProfit": 12.4,
+              "grossLoss": -6.67,
+              "profitFactor": 1.86,
+              "totalDeposits": 800,
+              "capitalAtWorkUsd": 610,
+              "capitalEfficiencyReturnPct": 2.03,
+              "returnOnCapitalPct": 0.72,
+              "winRatePct": 57.1,
+              "fees": 3.2,
+              "rewards": 0,
+              "liquidityPnl": 2.53,
+              "retainedFeePct": 79.1,
+              "feeShareOfProfit": 55.8,
+              "profitSource": "mixed",
+              "worstLossPctOfCapital": -4.2,
+              "maxDrawdownPctOfCapital": -6.8
+            },
+            "coverage": {
+              "closedInPeriod": 6,
+              "scored": 4,
+              "excludedDust": 1,
+              "excludedIncomplete": 1,
+              "excludedOpen": 0,
+              "includedOpen": 0,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 0,
+              "excludedQuarantined": 0,
+              "quarantinedByReason": {
+                "tx_history_backfill": 1,
+                "empty_reap": 0,
+                "zero_fill_unverified": 1,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": 40
+            },
+            "evidence": {
+              "activeWeeks": 4,
+              "requiredWeeks": 8,
+              "factor": 0.5,
+              "level": "developing",
+              "qualifyingProfitThreshold": 100,
+              "qualifyingProfitMet": false
+            }
+          }
+        }
+      },
+      "activeScope": {
+        "includedInScore": false,
+        "positions": 1,
+        "pools": 1,
+        "depositedUsd": 250.5,
+        "currentValueUsd": 260.25,
+        "claimedFeesUsd": 4.2,
+        "claimedRewardsUsd": 0,
+        "unrealizedPnlUsd": 9.75,
+        "depositedSol": 2.505,
+        "currentValueSol": 2.6025,
+        "claimedFeesSol": 0.042,
+        "claimedRewardsSol": null,
+        "unrealizedPnlSol": 0.065,
+        "note": "active positions are shown separately from the closed-only score"
+      },
+      "policyCoverage": {
+        "estimated": false,
+        "status": "unavailable",
+        "rule": "one token Jupiter-verified and the other organic score > 30",
+        "excludedIneligible": null,
+        "excludedUnverifiableQuality": null,
+        "note": "unavailable locally"
+      },
+      "calibration": {
+        "profile": "fabriq-snapshot-2026-12-21",
+        "confidence": "heuristic",
+        "official": false,
+        "anchors": [],
+        "notes": []
+      },
+      "levers": {
+        "usd": {
+          "modelVersion": "prism-lp-diagnostic-v2",
+          "official": false,
+          "currency": "usd",
+          "score": 50.2,
+          "gapBasis": "external-fabriq-snapshot",
+          "externalSnapshot": {
+            "source": "external Fabriq snapshot 2026-12-23 (USD, \"this year\")",
+            "capturedAt": "2026-12-23",
+            "score": 24,
+            "dimensions": {
+              "profitEarned": 0.01,
+              "capitalEfficiency": 8,
+              "feeEfficiency": 1,
+              "consistency": 76,
+              "lossControl": 73
+            }
+          },
+          "benchmark": {
+            "source": "healthy-LP reference",
+            "dimensions": {
+              "profitEarned": 100,
+              "capitalEfficiency": 100,
+              "feeEfficiency": 100,
+              "consistency": 90,
+              "lossControl": 100
+            }
+          },
+          "dimensions": [
+            {
+              "dimension": "profitEarned",
+              "label": "profit earned",
+              "weight": 0.3,
+              "curve": "saturating",
+              "curveModel": "saturating($100 reference)",
+              "prismScore": 22.3,
+              "externalScore": 0.01,
+              "benchmarkScore": 100,
+              "gapPoints": 99.99,
+              "weightedGapPoints": 30,
+              "driver": {
+                "key": "grossProfit",
+                "unit": "usd",
+                "current": 22.3,
+                "requiredForBenchmark": null
+              },
+              "pointsPerDriverUnit": 4.25,
+              "inputs": []
+            },
+            {
+              "dimension": "capitalEfficiency",
+              "label": "capital efficiency",
+              "weight": 0.2,
+              "curve": "saturating",
+              "curveModel": "saturating($100 reference)",
+              "prismScore": 41.7,
+              "externalScore": 8,
+              "benchmarkScore": 100,
+              "gapPoints": 92,
+              "weightedGapPoints": 18.4,
+              "driver": {
+                "key": "capitalEfficiencyReturnPct",
+                "unit": "pp",
+                "current": 2.03,
+                "requiredForBenchmark": 40.5
+              },
+              "pointsPerDriverUnit": -0.12,
+              "inputs": []
+            },
+            {
+              "dimension": "feeEfficiency",
+              "label": "fee efficiency",
+              "weight": 0.2,
+              "curve": "linear",
+              "curveModel": "linear",
+              "prismScore": 33.2,
+              "externalScore": null,
+              "benchmarkScore": null,
+              "gapPoints": null,
+              "weightedGapPoints": null,
+              "driver": {
+                "key": "retainedFeePct",
+                "unit": "fraction",
+                "current": null,
+                "requiredForBenchmark": null
+              },
+              "pointsPerDriverUnit": null,
+              "inputs": []
+            },
+            {
+              "dimension": "consistency",
+              "label": "consistency",
+              "weight": 0.15,
+              "curve": "concave",
+              "curveModel": "concave^0.45",
+              "prismScore": 78.9,
+              "externalScore": 76,
+              "benchmarkScore": 90,
+              "gapPoints": 14,
+              "weightedGapPoints": 2.1,
+              "driver": {
+                "key": "rawConsistencyBlend",
+                "unit": "fraction",
+                "current": 0.62,
+                "requiredForBenchmark": 0.82
+              },
+              "pointsPerDriverUnit": 12.5,
+              "inputs": []
+            },
+            {
+              "dimension": "lossControl",
+              "label": "loss control",
+              "weight": 0.15,
+              "curve": "exponential-decay",
+              "curveModel": "exp(-depth/3.5)",
+              "prismScore": 66.6,
+              "externalScore": 73,
+              "benchmarkScore": 100,
+              "gapPoints": 27,
+              "weightedGapPoints": 4.2,
+              "driver": {
+                "key": "worstDepthPct",
+                "unit": "pp",
+                "current": 1.42,
+                "requiredForBenchmark": null
+              },
+              "pointsPerDriverUnit": 0.85,
+              "inputs": []
+            }
+          ],
+          "backlog": [
+            {
+              "rank": 1,
+              "dimension": "profitEarned",
+              "action": "Exit positions once measured fee income is being eaten by IL",
+              "engineKnob": "FEE_DECAY_EXIT_ENABLED",
+              "inputKey": "grossProfit",
+              "inputChange": null,
+              "expectedPoints": 12.5,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 2,
+              "dimension": "feeEfficiency",
+              "action": "Stop selecting pools whose price divergence outruns their fee stream",
+              "engineKnob": "MIN_FEE_IL_RATIO",
+              "inputKey": "retainedFeePct",
+              "inputChange": null,
+              "expectedPoints": 8.4,
+              "confidence": "measured",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 3,
+              "dimension": "capitalEfficiency",
+              "action": "Keep settlement/exit slippage from spending captured fees",
+              "engineKnob": "SETTLEMENT_MAX_IMPACT_PCT",
+              "inputKey": "capitalAtWorkUsd",
+              "inputChange": null,
+              "expectedPoints": null,
+              "confidence": "speculative",
+              "speculative": true,
+              "assumption": "unmeasurable delta"
+            },
+            {
+              "rank": 4,
+              "dimension": "lossControl",
+              "action": "Cut losing positions at the per-pool consecutive-loss breaker instead of holding them",
+              "engineKnob": "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
+              "inputKey": "worstLossPctOfCapital",
+              "inputChange": null,
+              "expectedPoints": 4.1,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 5,
+              "dimension": "consistency",
+              "action": "Stop trading the ticket sizes that lose money on this ledger",
+              "engineKnob": "MIN_ENTRY_SIZE_USD",
+              "inputKey": "rawConsistencyBlend",
+              "inputChange": null,
+              "expectedPoints": 2.7,
+              "confidence": "measured",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 6,
+              "dimension": "lossControl",
+              "action": "Cap per-pool concentration so one pool cannot carry the loss book",
+              "engineKnob": "MAX_PER_POOL_ALLOCATION_PCT",
+              "inputKey": "maxDrawdownPctOfCapital",
+              "inputChange": null,
+              "expectedPoints": 1.9,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 7,
+              "dimension": "consistency",
+              "action": "Raise the win rate by trading only measured-fee pools with real volume",
+              "engineKnob": "ENTRY_VOLUME_AUTH_MIN",
+              "inputKey": "winRatePct",
+              "inputChange": null,
+              "expectedPoints": 1.1,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            }
+          ],
+          "note": "read-only diagnostic"
+        },
+        "sol": {
+          "modelVersion": "prism-lp-diagnostic-v2",
+          "official": false,
+          "currency": "sol",
+          "score": 0,
+          "gapBasis": "external-fabriq-snapshot",
+          "externalSnapshot": {
+            "source": "external Fabriq snapshot 2026-12-23 (USD, \"this year\")",
+            "capturedAt": "2026-12-23",
+            "score": 24,
+            "dimensions": {
+              "profitEarned": 0.01,
+              "capitalEfficiency": 8,
+              "feeEfficiency": 1,
+              "consistency": 76,
+              "lossControl": 73
+            }
+          },
+          "benchmark": {
+            "source": "healthy-LP reference",
+            "dimensions": {
+              "profitEarned": 100,
+              "capitalEfficiency": 100,
+              "feeEfficiency": 100,
+              "consistency": 90,
+              "lossControl": 100
+            }
+          },
+          "dimensions": [
+            {
+              "dimension": "profitEarned",
+              "label": "profit earned",
+              "weight": 0.3,
+              "curve": "saturating",
+              "curveModel": "saturating($100 reference)",
+              "prismScore": 22.3,
+              "externalScore": 0.01,
+              "benchmarkScore": 100,
+              "gapPoints": 99.99,
+              "weightedGapPoints": 30,
+              "driver": {
+                "key": "grossProfit",
+                "unit": "usd",
+                "current": 22.3,
+                "requiredForBenchmark": null
+              },
+              "pointsPerDriverUnit": 4.25,
+              "inputs": []
+            },
+            {
+              "dimension": "capitalEfficiency",
+              "label": "capital efficiency",
+              "weight": 0.2,
+              "curve": "saturating",
+              "curveModel": "saturating($100 reference)",
+              "prismScore": 41.7,
+              "externalScore": 8,
+              "benchmarkScore": 100,
+              "gapPoints": 92,
+              "weightedGapPoints": 18.4,
+              "driver": {
+                "key": "capitalEfficiencyReturnPct",
+                "unit": "pp",
+                "current": 2.03,
+                "requiredForBenchmark": 40.5
+              },
+              "pointsPerDriverUnit": -0.12,
+              "inputs": []
+            },
+            {
+              "dimension": "feeEfficiency",
+              "label": "fee efficiency",
+              "weight": 0.2,
+              "curve": "linear",
+              "curveModel": "linear",
+              "prismScore": 33.2,
+              "externalScore": null,
+              "benchmarkScore": null,
+              "gapPoints": null,
+              "weightedGapPoints": null,
+              "driver": {
+                "key": "retainedFeePct",
+                "unit": "fraction",
+                "current": null,
+                "requiredForBenchmark": null
+              },
+              "pointsPerDriverUnit": null,
+              "inputs": []
+            },
+            {
+              "dimension": "consistency",
+              "label": "consistency",
+              "weight": 0.15,
+              "curve": "concave",
+              "curveModel": "concave^0.45",
+              "prismScore": 78.9,
+              "externalScore": 76,
+              "benchmarkScore": 90,
+              "gapPoints": 14,
+              "weightedGapPoints": 2.1,
+              "driver": {
+                "key": "rawConsistencyBlend",
+                "unit": "fraction",
+                "current": 0.62,
+                "requiredForBenchmark": 0.82
+              },
+              "pointsPerDriverUnit": 12.5,
+              "inputs": []
+            },
+            {
+              "dimension": "lossControl",
+              "label": "loss control",
+              "weight": 0.15,
+              "curve": "exponential-decay",
+              "curveModel": "exp(-depth/3.5)",
+              "prismScore": 66.6,
+              "externalScore": 73,
+              "benchmarkScore": 100,
+              "gapPoints": 27,
+              "weightedGapPoints": 4.2,
+              "driver": {
+                "key": "worstDepthPct",
+                "unit": "pp",
+                "current": 1.42,
+                "requiredForBenchmark": null
+              },
+              "pointsPerDriverUnit": 0.85,
+              "inputs": []
+            }
+          ],
+          "backlog": [
+            {
+              "rank": 1,
+              "dimension": "profitEarned",
+              "action": "Exit positions once measured fee income is being eaten by IL",
+              "engineKnob": "FEE_DECAY_EXIT_ENABLED",
+              "inputKey": "grossProfit",
+              "inputChange": null,
+              "expectedPoints": 12.5,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 2,
+              "dimension": "feeEfficiency",
+              "action": "Stop selecting pools whose price divergence outruns their fee stream",
+              "engineKnob": "MIN_FEE_IL_RATIO",
+              "inputKey": "retainedFeePct",
+              "inputChange": null,
+              "expectedPoints": 8.4,
+              "confidence": "measured",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 3,
+              "dimension": "capitalEfficiency",
+              "action": "Keep settlement/exit slippage from spending captured fees",
+              "engineKnob": "SETTLEMENT_MAX_IMPACT_PCT",
+              "inputKey": "capitalAtWorkUsd",
+              "inputChange": null,
+              "expectedPoints": null,
+              "confidence": "speculative",
+              "speculative": true,
+              "assumption": "unmeasurable delta"
+            },
+            {
+              "rank": 4,
+              "dimension": "lossControl",
+              "action": "Cut losing positions at the per-pool consecutive-loss breaker instead of holding them",
+              "engineKnob": "POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES",
+              "inputKey": "worstLossPctOfCapital",
+              "inputChange": null,
+              "expectedPoints": 4.1,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 5,
+              "dimension": "consistency",
+              "action": "Stop trading the ticket sizes that lose money on this ledger",
+              "engineKnob": "MIN_ENTRY_SIZE_USD",
+              "inputKey": "rawConsistencyBlend",
+              "inputChange": null,
+              "expectedPoints": 2.7,
+              "confidence": "measured",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 6,
+              "dimension": "lossControl",
+              "action": "Cap per-pool concentration so one pool cannot carry the loss book",
+              "engineKnob": "MAX_PER_POOL_ALLOCATION_PCT",
+              "inputKey": "maxDrawdownPctOfCapital",
+              "inputChange": null,
+              "expectedPoints": 1.9,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            },
+            {
+              "rank": 7,
+              "dimension": "consistency",
+              "action": "Raise the win rate by trading only measured-fee pools with real volume",
+              "engineKnob": "ENTRY_VOLUME_AUTH_MIN",
+              "inputKey": "winRatePct",
+              "inputChange": null,
+              "expectedPoints": 1.1,
+              "confidence": "heuristic",
+              "speculative": false,
+              "assumption": "at today's sensitivity"
+            }
+          ],
+          "note": "read-only diagnostic"
+        }
+      },
+      "snapshotComparisons": [
+        {
+          "source": "fabriq-manual-2026-12-21",
+          "capturedAt": "2026-12-21T10:00:00Z",
+          "currency": "usd",
+          "snapshot": {
+            "source": "fabriq-manual-2026-12-21",
+            "capturedAt": "2026-12-21",
+            "periodLabel": "this-month-utc",
+            "fromMs": 1796083200000,
+            "toMs": 1798286400000,
+            "currency": "usd",
+            "status": "ready",
+            "officialModelVersion": "lp-v9",
+            "officialScore": 44,
+            "dimensions": {
+              "profitEarned": 1,
+              "capitalEfficiency": 48,
+              "feeEfficiency": 49,
+              "consistency": 83,
+              "lossControl": 78
+            },
+            "evidence": null,
+            "coverage": {
+              "positionsScored": 24,
+              "excludedIncomplete": 0,
+              "excludedUnverifiableQuality": 0,
+              "excludedIneligible": 3,
+              "excludedDust": 2,
+              "excludedEmpty": 0
+            },
+            "profitability": null,
+            "feeBreakdown": null,
+            "activeSummary": {
+              "positions": 1,
+              "pools": 1,
+              "depositedUsd": 50.04,
+              "currentValueUsd": 50.32,
+              "withdrawnUsd": 0,
+              "claimedFeesUsd": 0,
+              "pendingFeesUsd": 0
+            },
+            "notes": null
+          },
+          "prism": {
+            "modelVersion": "prism-lp-diagnostic-v2",
+            "official": false,
+            "status": "ready",
+            "scope": "closed-only",
+            "score": 50.2,
+            "dimensions": {
+              "profitEarned": 18.6,
+              "capitalEfficiency": 42.4,
+              "feeEfficiency": 39.8,
+              "consistency": 76.1,
+              "lossControl": 72.3
+            },
+            "metrics": {
+              "netPnl": 5.73,
+              "grossProfit": 12.4,
+              "grossLoss": -6.67,
+              "profitFactor": 1.86,
+              "totalDeposits": 800,
+              "capitalAtWorkUsd": 610,
+              "capitalEfficiencyReturnPct": 2.03,
+              "returnOnCapitalPct": 0.72,
+              "winRatePct": 57.1,
+              "fees": 3.2,
+              "rewards": 0,
+              "liquidityPnl": 2.53,
+              "retainedFeePct": 79.1,
+              "feeShareOfProfit": 55.8,
+              "profitSource": "mixed",
+              "worstLossPctOfCapital": -4.2,
+              "maxDrawdownPctOfCapital": -6.8
+            },
+            "coverage": {
+              "closedInPeriod": 8,
+              "scored": 5,
+              "excludedDust": 1,
+              "excludedIncomplete": 1,
+              "excludedOpen": 2,
+              "includedOpen": 0,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 1,
+              "excludedQuarantined": 2,
+              "quarantinedByReason": {
+                "tx_history_backfill": 1,
+                "empty_reap": 0,
+                "zero_fill_unverified": 1,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": 40
+            },
+            "evidence": {
+              "activeWeeks": 4,
+              "requiredWeeks": 8,
+              "factor": 0.5,
+              "level": "developing",
+              "qualifyingProfitThreshold": 100,
+              "qualifyingProfitMet": false
+            }
+          },
+          "scoreDelta": 6.2,
+          "dimensionDeltas": {
+            "profitEarned": 17.6,
+            "capitalEfficiency": -5.6,
+            "feeEfficiency": -9.2,
+            "consistency": -6.9,
+            "lossControl": -5.7
+          },
+          "periodComparison": {
+            "prismFromMs": 1796083200000,
+            "prismToMs": 1798286400000,
+            "snapshotFromMs": 1796083200000,
+            "snapshotToMs": 1798286400000,
+            "overlaps": true
+          },
+          "coverageComparison": {
+            "local": {
+              "closedInPeriod": 8,
+              "scored": 5,
+              "excludedDust": 1,
+              "excludedIncomplete": 1,
+              "excludedOpen": 2,
+              "includedOpen": 0,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 1,
+              "excludedQuarantined": 2,
+              "quarantinedByReason": {
+                "tx_history_backfill": 1,
+                "empty_reap": 0,
+                "zero_fill_unverified": 1,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": 40
+            },
+            "snapshot": {
+              "positionsScored": 24,
+              "excludedIncomplete": 0,
+              "excludedUnverifiableQuality": 0,
+              "excludedIneligible": 3,
+              "excludedDust": 2,
+              "excludedEmpty": 0
+            },
+            "policyNote": "unavailable locally"
+          },
+          "activeScopeComparison": {
+            "local": {
+              "includedInScore": false,
+              "positions": 1,
+              "pools": 1,
+              "depositedUsd": 250.5,
+              "currentValueUsd": 260.25,
+              "claimedFeesUsd": 4.2,
+              "claimedRewardsUsd": 0,
+              "unrealizedPnlUsd": 9.75,
+              "depositedSol": 2.505,
+              "currentValueSol": 2.6025,
+              "claimedFeesSol": 0.042,
+              "claimedRewardsSol": null,
+              "unrealizedPnlSol": 0.065,
+              "note": "active positions are shown separately from the closed-only score"
+            },
+            "snapshot": {
+              "positions": 1,
+              "pools": 1,
+              "depositedUsd": 50.04,
+              "currentValueUsd": 50.32,
+              "withdrawnUsd": 0,
+              "claimedFeesUsd": 0,
+              "pendingFeesUsd": 0
+            }
+          },
+          "notes": []
+        },
+        {
+          "source": "manual-sol",
+          "capturedAt": null,
+          "currency": "sol",
+          "snapshot": {
+            "source": "manual-sol",
+            "capturedAt": null,
+            "periodLabel": null,
+            "fromMs": null,
+            "toMs": null,
+            "currency": "sol",
+            "status": "provisional",
+            "officialModelVersion": null,
+            "officialScore": null,
+            "dimensions": {
+              "profitEarned": null,
+              "capitalEfficiency": null,
+              "feeEfficiency": null,
+              "consistency": null,
+              "lossControl": null
+            },
+            "evidence": null,
+            "coverage": null,
+            "profitability": null,
+            "feeBreakdown": null,
+            "activeSummary": null,
+            "notes": null
+          },
+          "prism": {
+            "modelVersion": "prism-lp-diagnostic-v2",
+            "official": false,
+            "status": "insufficient_data",
+            "scope": "closed-only",
+            "score": null,
+            "dimensions": {
+              "profitEarned": null,
+              "capitalEfficiency": null,
+              "feeEfficiency": null,
+              "consistency": null,
+              "lossControl": null
+            },
+            "metrics": {
+              "netPnl": 5.73,
+              "grossProfit": 12.4,
+              "grossLoss": -6.67,
+              "profitFactor": 1.86,
+              "totalDeposits": 800,
+              "capitalAtWorkUsd": 610,
+              "capitalEfficiencyReturnPct": 2.03,
+              "returnOnCapitalPct": 0.72,
+              "winRatePct": 57.1,
+              "fees": 3.2,
+              "rewards": 0,
+              "liquidityPnl": 2.53,
+              "retainedFeePct": 79.1,
+              "feeShareOfProfit": 55.8,
+              "profitSource": "mixed",
+              "worstLossPctOfCapital": -4.2,
+              "maxDrawdownPctOfCapital": -6.8
+            },
+            "coverage": {
+              "closedInPeriod": 0,
+              "scored": 0,
+              "excludedDust": 0,
+              "excludedIncomplete": 0,
+              "excludedOpen": 0,
+              "includedOpen": 0,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 0,
+              "excludedQuarantined": 0,
+              "quarantinedByReason": {
+                "tx_history_backfill": 0,
+                "empty_reap": 0,
+                "zero_fill_unverified": 0,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": null
+            },
+            "evidence": {
+              "activeWeeks": 4,
+              "requiredWeeks": 8,
+              "factor": 0.5,
+              "level": "developing",
+              "qualifyingProfitThreshold": 100,
+              "qualifyingProfitMet": false
+            }
+          },
+          "scoreDelta": null,
+          "dimensionDeltas": {
+            "profitEarned": null,
+            "capitalEfficiency": null,
+            "feeEfficiency": null,
+            "consistency": null,
+            "lossControl": null
+          },
+          "periodComparison": {
+            "prismFromMs": 1796083200000,
+            "prismToMs": 1798286400000,
+            "snapshotFromMs": null,
+            "snapshotToMs": null,
+            "overlaps": null
+          },
+          "coverageComparison": {
+            "local": {
+              "closedInPeriod": 0,
+              "scored": 0,
+              "excludedDust": 0,
+              "excludedIncomplete": 0,
+              "excludedOpen": 0,
+              "includedOpen": 0,
+              "excludedOutsidePeriod": 0,
+              "excludedRentUnaccounted": 0,
+              "excludedQuarantined": 0,
+              "quarantinedByReason": {
+                "tx_history_backfill": 0,
+                "empty_reap": 0,
+                "zero_fill_unverified": 0,
+                "zero_deposit": 0
+              },
+              "coverageComplete": false,
+              "incompleteSharePct": null
+            },
+            "snapshot": null,
+            "policyNote": "unavailable locally"
+          },
+          "activeScopeComparison": {
+            "local": {
+              "includedInScore": false,
+              "positions": 0,
+              "pools": 0,
+              "depositedUsd": null,
+              "currentValueUsd": null,
+              "claimedFeesUsd": null,
+              "claimedRewardsUsd": null,
+              "unrealizedPnlUsd": null,
+              "depositedSol": null,
+              "currentValueSol": null,
+              "claimedFeesSol": null,
+              "claimedRewardsSol": null,
+              "unrealizedPnlSol": null,
+              "note": "no open positions"
+            },
+            "snapshot": null
+          },
+          "notes": []
+        }
+      ]
+    },
+    "strategyTimeline": {
+      "events": [
+        {
+          "id": "evt-1",
+          "atMs": 1767225600000,
+          "appliedAtMs": 1767225660000,
+          "pending": false,
+          "prismVersion": "0.8.0",
+          "configVersion": 11,
+          "source": "startup",
+          "label": null,
+          "changeCount": 3,
+          "changes": [
+            {
+              "key": "MIN_ENTRY_SIZE_USD",
+              "from": null,
+              "to": "25"
+            },
+            {
+              "key": "MAX_OPEN_POSITIONS",
+              "from": "3",
+              "to": "5"
+            },
+            {
+              "key": "OLD_FLAG",
+              "from": "true",
+              "to": null
+            }
+          ]
+        },
+        {
+          "id": "evt-2",
+          "atMs": 1769904000000,
+          "appliedAtMs": null,
+          "pending": true,
+          "prismVersion": "0.9.0",
+          "configVersion": 12,
+          "source": "manual-edit",
+          "label": "balanced.toml",
+          "changeCount": 12,
+          "changes": [
+            {
+              "key": "CHANGE_1",
+              "from": null,
+              "to": "1"
+            },
+            {
+              "key": "B_FLAG",
+              "from": null,
+              "to": null
+            },
+            {
+              "key": "C_LIMIT",
+              "from": "1",
+              "to": "2"
+            },
+            {
+              "key": "D_OLD",
+              "from": "x",
+              "to": null
+            },
+            {
+              "key": "CHANGE_5",
+              "from": null,
+              "to": "5"
+            },
+            {
+              "key": "CHANGE_6",
+              "from": "6",
+              "to": "7"
+            },
+            {
+              "key": "CHANGE_7",
+              "from": null,
+              "to": "7"
+            },
+            {
+              "key": "CHANGE_8",
+              "from": null,
+              "to": "8"
+            },
+            {
+              "key": "CHANGE_9",
+              "from": "9",
+              "to": "10"
+            },
+            {
+              "key": "CHANGE_10",
+              "from": null,
+              "to": "10"
+            },
+            {
+              "key": "CHANGE_11",
+              "from": null,
+              "to": "11"
+            },
+            {
+              "key": "CHANGE_12",
+              "from": "12",
+              "to": "13"
+            }
+          ]
+        },
+        {
+          "id": "evt-3",
+          "atMs": 1770000000000,
+          "appliedAtMs": null,
+          "pending": false,
+          "prismVersion": "0.9.0",
+          "configVersion": 12,
+          "source": "hot-reload",
+          "label": null,
+          "changeCount": 0,
+          "changes": []
+        }
+      ],
+      "epochs": [
+        {
+          "epochId": "e1",
+          "eventId": "evt-1",
+          "startedAtMs": 1767225600000,
+          "endedAtMs": 1769904000000,
+          "prismVersion": "0.8.0",
+          "configVersion": 11,
+          "source": "startup",
+          "label": null,
+          "changes": [],
+          "performance": {
+            "closedTrades": 6,
+            "pricedTrades": 5,
+            "unpricedTrades": 1,
+            "wins": 3,
+            "losses": 2,
+            "neutrals": 0,
+            "solPricedTrades": 5,
+            "netRealizedPnlUsd": 8.4,
+            "netRealizedPnlSol": 0.062,
+            "winRatePct": 60,
+            "profitFactor": 1.8,
+            "totalDepositedUsd": 300,
+            "claimedFeesUsd": 1.8,
+            "claimedRewardsUsd": 0,
+            "netIlAdjustedPnlUsd": 6.6
+          }
+        },
+        {
+          "epochId": "e2",
+          "eventId": null,
+          "startedAtMs": 1769904000000,
+          "endedAtMs": null,
+          "prismVersion": null,
+          "configVersion": null,
+          "source": null,
+          "label": null,
+          "changes": [],
+          "performance": {
+            "closedTrades": 0,
+            "pricedTrades": 0,
+            "unpricedTrades": 0,
+            "wins": 0,
+            "losses": 0,
+            "neutrals": 0,
+            "solPricedTrades": 0,
+            "netRealizedPnlUsd": null,
+            "netRealizedPnlSol": null,
+            "winRatePct": null,
+            "profitFactor": null,
+            "totalDepositedUsd": 0,
+            "claimedFeesUsd": 0,
+            "claimedRewardsUsd": 0,
+            "netIlAdjustedPnlUsd": null
+          }
+        }
+      ],
+      "pendingEvents": 1,
+      "note": "config changes by epoch"
+    },
+    "deployEpochs": {
+      "epochs": [
+        {
+          "epochId": "epoch-0",
+          "epochIndex": 0,
+          "prismVersion": null,
+          "gitSha": null,
+          "bundleSha": null,
+          "startedAtMs": 1764547200000,
+          "endedAtMs": 1767225600000,
+          "closedTrades": 10,
+          "pricedTrades": 8,
+          "unpricedTrades": 2,
+          "wins": 5,
+          "losses": 2,
+          "neutrals": 1,
+          "netRealizedPnlUsd": 12.5,
+          "winRatePct": 62.5,
+          "claimedFeesUsd": 3.2,
+          "claimedRewardsUsd": 0,
+          "capitalDays": 12.34,
+          "returnPerCapitalDayUsd": 1.01,
+          "delta": null,
+          "regression": {
+            "flagged": false,
+            "reasons": []
+          }
+        },
+        {
+          "epochId": "epoch-1",
+          "epochIndex": 1,
+          "prismVersion": "0.8.0",
+          "gitSha": "aaaa111122223333444455556666777788889999",
+          "bundleSha": null,
+          "startedAtMs": 1767225600000,
+          "endedAtMs": 1769904000000,
+          "closedTrades": 7,
+          "pricedTrades": 7,
+          "unpricedTrades": 0,
+          "wins": 4,
+          "losses": 3,
+          "neutrals": 0,
+          "netRealizedPnlUsd": 5.4,
+          "winRatePct": 57.1,
+          "claimedFeesUsd": 1.4,
+          "claimedRewardsUsd": 0,
+          "capitalDays": 7.5,
+          "returnPerCapitalDayUsd": 0.72,
+          "delta": {
+            "netRealizedPnlUsd": 4.2,
+            "winRatePp": -5.4,
+            "returnPerCapitalDayUsd": 0.16
+          },
+          "regression": {
+            "flagged": false,
+            "reasons": []
+          }
+        },
+        {
+          "epochId": "epoch-2",
+          "epochIndex": 2,
+          "prismVersion": "0.9.0",
+          "gitSha": "bbbb2222333344555566667777888899990000aaaa",
+          "bundleSha": "deadbeefcafebabe00112233445566778899aabb",
+          "startedAtMs": 1769904000000,
+          "endedAtMs": null,
+          "closedTrades": 9,
+          "pricedTrades": 9,
+          "unpricedTrades": 0,
+          "wins": 3,
+          "losses": 5,
+          "neutrals": 1,
+          "netRealizedPnlUsd": -6.3,
+          "winRatePct": 33.3,
+          "claimedFeesUsd": 1.1,
+          "claimedRewardsUsd": 0,
+          "capitalDays": 4.25,
+          "returnPerCapitalDayUsd": -1.48,
+          "delta": {
+            "netRealizedPnlUsd": -11.7,
+            "winRatePp": 12.3,
+            "returnPerCapitalDayUsd": -2.2
+          },
+          "regression": {
+            "flagged": true,
+            "reasons": [
+              "winrate-drop",
+              "net-pnl-drop"
+            ]
+          }
+        }
+      ],
+      "markers": 3,
+      "thresholds": {
+        "minPricedTrades": 5,
+        "winRateDropPp": 10,
+        "pnlDropRelative": 0.5,
+        "pnlDropMinUsd": 5
+      },
+      "note": "one epoch per release identity (Prism version + git sha) the agent actually booted; diagnostic only, never trading behaviour"
+    },
+    "economicAccounting": {
+      "closedTradeNetRealizedUsd": 10,
+      "unbookedSyntheticSettlementSpreadUsd": 0.4,
+      "economicNetIncludingSettlementSpreadUsd": 9.6,
+      "syntheticSettlements": {
+        "totalJobs": 4,
+        "confirmedJobs": 3,
+        "recoveredProceedsUsd": 25.5,
+        "swapSpreadUsd": 0.4,
+        "rollback": {
+          "totalJobs": 3,
+          "confirmedJobs": 2,
+          "recoveredProceedsUsd": 20.5,
+          "swapSpreadUsd": 0.3
+        },
+        "orphan": {
+          "totalJobs": 1,
+          "confirmedJobs": 1,
+          "recoveredProceedsUsd": 5,
+          "swapSpreadUsd": 0.1
+        },
+        "rollbackOperations": {
+          "total": 2,
+          "failed": 1,
+          "retryable": 1
+        },
+        "provenance": "settlement_jobs.execution_cost_usd (confirmed rollback:/orphan: groups, all-history)"
+      },
+      "note": "Additive only — closed-trade performance and Fabriq/LP-score cohorts are unchanged. Swap spread is the confirmed sale slippage cost vs sale-time spot for synthetic groups with no position row (rollback:/orphan:); recovered proceeds are capital recovery, not profit. Original failed-entry prep slippage/fees are not persisted and are not included."
+    }
+  },
+  "charts": true
+}

@@ -1,0 +1,40 @@
+Profitability report — unknown
+
+Markouts (priced rows: entry 0, exit 0)
+  no entry cohorts with stored snapshot observations
+
+Capital-time (window 0.0d): avg deployed n/a · capital-days n/a · return/capital-day n/a · time-in-market n/a
+
+LP score diagnostic (month-to-date-utc + trailing 7d/30d, fabriq-snapshot-2026-12-21 heuristic — not an official Fabriq score)
+  SOL: n/a (scored 0/0 closed)
+  USD: n/a (scored 0/0 closed)
+  active scope: 0 positions / 0 pools — deposited n/a, value now n/a, unrealized n/a (n/a); excluded from closed-only score
+  Fabriq policy coverage — unavailable locally (one token Jupiter-verified and the other organic score > 30); local coverage is ledger-only — import a snapshot with --fabriq-snapshot to compare
+  SOL (7d): n/a (scored 0/0 closed)
+  USD (7d): n/a (scored 0/0 closed)
+  SOL (30d): n/a (scored 0/0 closed)
+  USD (30d): n/a (scored 0/0 closed)
+LP score levers (USD; non-official, read-only — gap vs the external Fabriq snapshot, sensitivity = weighted points per unit of input on Prism's own curve)
+  external basis: external Fabriq snapshot 2026-12-23 (USD, "this year")
+
+Range-width cohorts (2/2 closed trades with known range; 0 unknown)
+  <5%: n=2 priced=0 net n/a fees $0.00 IL-adj n/a entry overhead n/a win n/a PF n/a median hold n/a
+  5-20%: n=0
+  diagnostic only: empty cohort fixture
+
+Ticket-size cohorts (0/0 closed trades with known deposit; 0 unknown)
+  diagnostic only: empty ticket-size fixture
+
+Economic accounting (closed trades + synthetic settlement spread; separate from Fabriq/LP-score cohorts)
+  closed-trade net realized: n/a
+  unbooked synthetic settlement spread: $0.00 (0/0 confirmed rollback/orphan jobs; recovered proceeds $0.00)
+  economic net incl. settlement spread: n/a
+  note: 
+
+
+Deploy epochs (performance by release; closed trades attributed to the epoch they CLOSED in)
+  no deploy epoch recorded yet — the next engine boot writes a marker (deploy_epoch:<id> in the local metadata table) for the release it runs, so trades closed before it belong to no epoch
+Strategy timeline (config changes × Prism version × performance)
+  1970-01-01T00:00:00.000Z [startup] prism 0.9.0 · config v1 · applied ?
+
+Meteora history: not requested — pass --live-history to fetch gross LP/token-leg PnL from the Meteora Data API (never comparable to net realized PnL: no swap costs, settlement slippage, rent, or gas) Provenance: meteora-datapi-gross.

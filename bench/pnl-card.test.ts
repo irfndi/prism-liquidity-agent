@@ -598,13 +598,29 @@ describe("prism report --card CLI", () => {
   it("supports stdout ('-'), file output, --json coexistence, and leaves default output unchanged", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-card-cli-"));
     fs.mkdirSync(path.join(home, "install"), { recursive: true });
+    const golden = path.join(__dirname, "..", "native/blood/golden/report/frame-full.txt");
+    const bloodLog = path.join(home, "blood-subcommand.txt");
+    const bloodPayload = path.join(home, "blood-payload.json");
+    const binary = path.join(home, "prism-blood-kernels");
+    fs.writeFileSync(
+      binary,
+      `#!/bin/sh\nprintf '%s' "$1" > '${bloodLog}'\ncat "$2" > '${bloodPayload}'\ncat '${golden}' > "$3"\n`,
+    );
+    fs.chmodSync(binary, 0o755);
     const env = makeEnv(home);
+    env.PRISM_BLOOD_BIN = binary;
 
     // 1. Default report output is unchanged (no SVG emitted).
     const plain = runCli(env, ["report"]);
     expect(plain.exitCode).toBe(0);
     expect(plain.stdout).toContain("Profitability report");
     expect(plain.stdout).not.toContain("<svg");
+    expect(fs.readFileSync(bloodLog, "utf8")).toBe("report");
+    // SAFETY: our own CLI emits the renderer wrapper JSON; a parse failure is a test failure.
+    const plainPayload = JSON.parse(fs.readFileSync(bloodPayload, "utf8")) as {
+      charts: boolean;
+    };
+    expect(plainPayload.charts).toBe(false);
 
     // 2. `--card -` writes ONLY the SVG card to stdout.
     const stdoutCard = runCli(env, ["report", "--card", "-"]);
@@ -623,6 +639,11 @@ describe("prism report --card CLI", () => {
     expectWellFormedSvg(fileSvg);
     expect(fileCard.stdout).toContain("Profitability report");
     expect(fileCard.stdout).not.toContain("<svg");
+    // SAFETY: our own CLI emits the renderer wrapper JSON; a parse failure is a test failure.
+    const chartsPayload = JSON.parse(fs.readFileSync(bloodPayload, "utf8")) as {
+      charts: boolean;
+    };
+    expect(chartsPayload.charts).toBe(true);
 
     // 4. `--card` without a path writes prism-pnl-card.svg in the current directory.
     const defaultCardCwd = fs.mkdtempSync(path.join(os.tmpdir(), "prism-card-default-"));

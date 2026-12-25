@@ -4,7 +4,6 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
-import { formatReportText } from "../cli/report.js";
 import {
   LP_SCORE_CURVES,
   capitalEfficiencyLeverSensitivity,
@@ -295,10 +294,9 @@ describe("lp score levers in prism report", () => {
     expect(validateCliEnvelope("report", json).issues).toEqual([]);
     expect(json.lpScore.levers.usd.dimensions).toHaveLength(5);
     expect(json.lpScore.levers.usd.backlog.length).toBeGreaterThan(0);
-
-    const text = formatReportText(report);
-    expect(text).toContain("LP score levers (USD");
-    expect(text).toContain("fabriq");
-    expect(text).toContain("ranked backlog");
+    expect(report.lpScore.levers.usd.externalSnapshot.source).toContain("Fabriq");
+    expect(
+      report.lpScore.levers.usd.dimensions.some((dim) => dim.driver.key === "grossProfit"),
+    ).toBe(true);
   });
 });

@@ -1,0 +1,1693 @@
+// The `prism report` text report, rendered by Blood.
+//
+// The report is a pure function of the wrapper document `{ report, charts }`
+// (`cli/report.ts`): the profitability report (`ReportAnalytics`) plus the
+// `--charts` toggle. There is no clock, no DB and no RPC here — the payload is
+// the whole input, which is what makes the two lanes comparable line for line
+// (docs/blood-migration.md).
+//
+// Number formatting follows the shared half-up rule: round half-up over the
+// shortest decimal text of the value, never JS `toFixed`'s binary tie rule.
+// Raw template interpolations (counts, active-scope amounts) use the shortest
+// number text, matching JavaScript's `${number}`. Timestamps are formatted as
+// UTC ISO-8601 from integer civil-date arithmetic, including pre-1970 epochs.
+namespace report
+
+@derive(std.Json, Copy)
+pub struct QuarantineCounts {
+    pub tx_history_backfill: f64,
+    pub empty_reap: f64,
+    pub zero_fill_unverified: f64,
+    pub zero_deposit: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct Coverage {
+    pub indexedPools: f64,
+    pub omittedPools: f64,
+    pub omittedClosedPositions: f64,
+    pub omittedOpenPositions: f64,
+    pub rangeCapOmittedOpenPositions: f64,
+    pub maxPools: f64,
+    pub maxOpenPositions: f64,
+    pub complete: bool,
+}
+
+@derive(std.Json, Copy)
+pub struct MarkoutStats {
+    pub count: f64,
+    pub meanPct: Option<f64>,
+    pub standardErrorPct: Option<f64>,
+    pub winRatePct: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Horizon {
+    pub key: str,
+    pub stats: MarkoutStats,
+}
+
+@derive(std.Json)
+pub struct CohortMarkout {
+    pub cohort: str,
+    pub horizons: Vec<Horizon>,
+}
+
+@derive(std.Json)
+pub struct Markouts {
+    pub entryRows: f64,
+    pub exitRows: f64,
+    pub coverage: Coverage,
+    pub entryCohorts: Vec<CohortMarkout>,
+    pub exitCohorts: Vec<CohortMarkout>,
+}
+
+@derive(std.Json)
+pub struct CapitalTime {
+    pub windowDays: f64,
+    pub averageDeployedUsd: Option<f64>,
+    pub capitalDays: Option<f64>,
+    pub returnOnCapitalDaysPct: Option<f64>,
+    pub timeInMarketPct: Option<f64>,
+    pub totalPnlUsd: Option<f64>,
+    pub totalPnlSol: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Period {
+    pub label: str,
+}
+
+@derive(std.Json)
+pub struct Calibration {
+    pub profile: str,
+}
+
+@derive(std.Json, Copy)
+pub struct LpCoverage {
+    pub closedInPeriod: f64,
+    pub scored: f64,
+    pub excludedDust: f64,
+    pub excludedIncomplete: f64,
+    pub excludedOpen: f64,
+    pub includedOpen: f64,
+    pub excludedRentUnaccounted: f64,
+    pub excludedQuarantined: f64,
+}
+
+@derive(std.Json)
+pub struct LpDimensions {
+    pub profitEarned: Option<f64>,
+    pub capitalEfficiency: Option<f64>,
+    pub feeEfficiency: Option<f64>,
+    pub consistency: Option<f64>,
+    pub lossControl: Option<f64>,
+}
+
+@derive(std.Json, Copy)
+pub struct LpMetrics {
+    pub netPnl: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct LpResult {
+    pub status: str,
+    pub score: Option<f64>,
+    pub dimensions: LpDimensions,
+    pub metrics: LpMetrics,
+    pub coverage: LpCoverage,
+}
+
+@derive(std.Json)
+pub struct ActiveScope {
+    pub includedInScore: bool,
+    pub positions: f64,
+    pub pools: f64,
+    pub depositedUsd: Option<f64>,
+    pub currentValueUsd: Option<f64>,
+    pub unrealizedPnlUsd: Option<f64>,
+    pub unrealizedPnlSol: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct PolicyCoverage {
+    pub rule: str,
+}
+
+@derive(std.Json)
+pub struct WindowBlock {
+    pub sol: LpResult,
+    pub usd: LpResult,
+}
+
+@derive(std.Json)
+pub struct Windows {
+    pub trailing7d: WindowBlock,
+    pub trailing30d: WindowBlock,
+}
+
+@derive(std.Json)
+pub struct ExternalSnapshot {
+    pub source: str,
+}
+
+@derive(std.Json)
+pub struct Driver {
+    pub key: str,
+    pub unit: str,
+    pub requiredForBenchmark: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct DimensionLever {
+    pub label: str,
+    pub weight: f64,
+    pub curve: str,
+    pub prismScore: Option<f64>,
+    pub externalScore: Option<f64>,
+    pub benchmarkScore: Option<f64>,
+    pub weightedGapPoints: Option<f64>,
+    pub driver: Driver,
+    pub pointsPerDriverUnit: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct BacklogItem {
+    pub rank: f64,
+    pub dimension: str,
+    pub action: str,
+    pub engineKnob: str,
+    pub expectedPoints: Option<f64>,
+    pub confidence: str,
+    pub speculative: bool,
+}
+
+@derive(std.Json)
+pub struct LeverReport {
+    pub externalSnapshot: ExternalSnapshot,
+    pub dimensions: Vec<DimensionLever>,
+    pub backlog: Vec<BacklogItem>,
+}
+
+@derive(std.Json)
+pub struct Levers {
+    pub usd: LeverReport,
+}
+
+@derive(std.Json)
+pub struct FabriqDimensions {
+    pub profitEarned: Option<f64>,
+    pub capitalEfficiency: Option<f64>,
+    pub feeEfficiency: Option<f64>,
+    pub consistency: Option<f64>,
+    pub lossControl: Option<f64>,
+}
+
+@derive(std.Json, Copy)
+pub struct FabriqSnapshotCoverage {
+    pub positionsScored: Option<f64>,
+    pub excludedIneligible: Option<f64>,
+    pub excludedUnverifiableQuality: Option<f64>,
+}
+
+@derive(std.Json, Copy)
+pub struct FabriqActiveSummary {
+    pub positions: Option<f64>,
+    pub depositedUsd: Option<f64>,
+    pub currentValueUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct FabriqSnapshot {
+    pub source: str,
+    pub officialScore: Option<f64>,
+    pub dimensions: FabriqDimensions,
+    pub coverage: Option<FabriqSnapshotCoverage>,
+    pub activeSummary: Option<FabriqActiveSummary>,
+}
+
+@derive(std.Json)
+pub struct PrismComparison {
+    pub score: Option<f64>,
+    pub dimensions: LpDimensions,
+}
+
+@derive(std.Json)
+pub struct CoverageComparison {
+    pub local: LpCoverage,
+    pub snapshot: Option<FabriqSnapshotCoverage>,
+}
+
+@derive(std.Json)
+pub struct ActiveScopeComparison {
+    pub local: ActiveScope,
+    pub snapshot: Option<FabriqActiveSummary>,
+}
+
+@derive(std.Json)
+pub struct SnapshotComparison {
+    pub capturedAt: Option<str>,
+    pub currency: str,
+    pub snapshot: FabriqSnapshot,
+    pub prism: PrismComparison,
+    pub scoreDelta: Option<f64>,
+    pub dimensionDeltas: LpDimensions,
+    pub coverageComparison: CoverageComparison,
+    pub activeScopeComparison: ActiveScopeComparison,
+}
+
+@derive(std.Json)
+pub struct LpScore {
+    pub period: Period,
+    pub sol: LpResult,
+    pub usd: LpResult,
+    pub activeScope: ActiveScope,
+    pub policyCoverage: PolicyCoverage,
+    pub windows: Windows,
+    pub calibration: Calibration,
+    pub levers: Levers,
+    pub snapshotComparisons: Option<Vec<SnapshotComparison>>,
+}
+
+@derive(std.Json)
+pub struct CohortBucket {
+    pub label: str,
+    pub closedTrades: f64,
+    pub pricedTrades: f64,
+    pub winRatePct: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub netRealizedPnlUsd: Option<f64>,
+    pub claimedFeesUsd: f64,
+    pub netIlAdjustedPnlUsd: Option<f64>,
+    pub medianHoldMinutes: Option<f64>,
+    pub avgEntryOverheadUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct RangeCohortsBlock {
+    pub buckets: Vec<CohortBucket>,
+    pub closedTrades: f64,
+    pub coveredTrades: f64,
+    pub unknownRangeTrades: f64,
+    pub note: str,
+}
+
+@derive(std.Json)
+pub struct TicketSizeCohortsBlock {
+    pub buckets: Vec<CohortBucket>,
+    pub closedTrades: f64,
+    pub coveredTrades: f64,
+    pub unknownDepositTrades: f64,
+    pub note: str,
+}
+
+@derive(std.Json)
+pub struct ConfigChange {
+    pub key: str,
+    pub from: Option<str>,
+    pub to: Option<str>,
+}
+
+@derive(std.Json)
+pub struct TimelineEvent {
+    pub atMs: f64,
+    pub appliedAtMs: Option<f64>,
+    pub pending: bool,
+    pub prismVersion: str,
+    pub configVersion: f64,
+    pub source: str,
+    pub label: Option<str>,
+    pub changes: Vec<ConfigChange>,
+}
+
+@derive(std.Json)
+pub struct EpochPerformance {
+    pub closedTrades: f64,
+    pub pricedTrades: f64,
+    pub netRealizedPnlUsd: Option<f64>,
+    pub netRealizedPnlSol: Option<f64>,
+    pub winRatePct: Option<f64>,
+    pub claimedFeesUsd: f64,
+}
+
+@derive(std.Json)
+pub struct StrategyEpoch {
+    pub startedAtMs: f64,
+    pub endedAtMs: Option<f64>,
+    pub prismVersion: Option<str>,
+    pub configVersion: Option<f64>,
+    pub source: Option<str>,
+    pub performance: EpochPerformance,
+}
+
+@derive(std.Json)
+pub struct StrategyTimeline {
+    pub events: Vec<TimelineEvent>,
+    pub epochs: Vec<StrategyEpoch>,
+}
+
+@derive(std.Json, Copy)
+pub struct DeployThresholds {
+    pub minPricedTrades: f64,
+    pub winRateDropPp: f64,
+    pub pnlDropRelative: f64,
+    pub pnlDropMinUsd: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct DeployDelta {
+    pub netRealizedPnlUsd: Option<f64>,
+    pub winRatePp: Option<f64>,
+    pub returnPerCapitalDayUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct DeployRegression {
+    pub flagged: bool,
+    pub reasons: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ReportDeployEpoch {
+    pub epochIndex: f64,
+    pub prismVersion: Option<str>,
+    pub gitSha: Option<str>,
+    pub bundleSha: Option<str>,
+    pub startedAtMs: f64,
+    pub endedAtMs: Option<f64>,
+    pub closedTrades: f64,
+    pub pricedTrades: f64,
+    pub unpricedTrades: f64,
+    pub wins: f64,
+    pub losses: f64,
+    pub neutrals: f64,
+    pub netRealizedPnlUsd: Option<f64>,
+    pub winRatePct: Option<f64>,
+    pub claimedFeesUsd: f64,
+    pub capitalDays: f64,
+    pub returnPerCapitalDayUsd: Option<f64>,
+    pub delta: Option<DeployDelta>,
+    pub regression: DeployRegression,
+}
+
+@derive(std.Json)
+pub struct DeployEpochs {
+    pub epochs: Vec<ReportDeployEpoch>,
+    pub thresholds: DeployThresholds,
+    pub note: str,
+}
+
+@derive(std.Json, Copy)
+pub struct SyntheticSettlements {
+    pub totalJobs: f64,
+    pub confirmedJobs: f64,
+    pub recoveredProceedsUsd: f64,
+}
+
+@derive(std.Json)
+pub struct EconomicAccounting {
+    pub closedTradeNetRealizedUsd: Option<f64>,
+    pub unbookedSyntheticSettlementSpreadUsd: f64,
+    pub economicNetIncludingSettlementSpreadUsd: Option<f64>,
+    pub syntheticSettlements: SyntheticSettlements,
+    pub note: str,
+}
+
+@derive(std.Json, Copy)
+pub struct Performance {
+    pub quarantinedTrades: f64,
+    pub quarantinedByReason: QuarantineCounts,
+}
+
+@derive(std.Json)
+pub struct RangeBar {
+    pub poolName: str,
+    pub bar: str,
+}
+
+@derive(std.Json)
+pub struct Charts {
+    pub pnlSparkline: str,
+    pub dailyHeatmap: str,
+    pub positionRangeBars: Vec<RangeBar>,
+}
+
+@derive(std.Json, Copy)
+pub struct MeteoraPortfolioTotal {
+    pub grossLpPnlUsd: Option<f64>,
+    pub grossLpPnlSol: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct MeteoraHistory {
+    pub available: bool,
+    pub provenance: str,
+    pub portfolioTotal: Option<MeteoraPortfolioTotal>,
+    pub note: str,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub generatedAtMs: f64,
+    pub markouts: Markouts,
+    pub capitalTime: CapitalTime,
+    pub charts: Charts,
+    pub meteoraHistory: MeteoraHistory,
+    pub performance: Performance,
+    pub rangeCohorts: RangeCohortsBlock,
+    pub ticketSizeCohorts: TicketSizeCohortsBlock,
+    pub lpScore: LpScore,
+    pub strategyTimeline: StrategyTimeline,
+    pub deployEpochs: DeployEpochs,
+    pub economicAccounting: EconomicAccounting,
+}
+
+@derive(std.Json)
+pub struct Output {
+    pub report: Report,
+    pub charts: bool,
+}
+
+fn is_finite_value(x: f64) -> bool {
+    let exponent = (std.f64.to_bits(x) >> 52) & 2047
+    exponent != 2047
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else if digits == 3 {
+        1000
+    } else {
+        10000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let threshold = scale / 10
+        while threshold > 1 {
+            if out_frac < threshold {
+                out.push("0")
+            }
+            threshold = threshold / 10
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+/// JavaScript `${number}` text: shortest decimal without a trailing `.0`.
+fn number_text(x: f64) -> str {
+    let text = std.text.show(x)
+    let out = ""
+    if text.len() >= 2 && text[text.len() - 2..text.len()] == ".0" {
+        out.push(text[0..text.len() - 2])
+    } else {
+        out.push(text)
+    }
+    if out == "-0" {
+        return "0"
+    }
+    out
+}
+
+fn option_number(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        number_text(v)
+    } else {
+        "n/a"
+    }
+}
+
+fn format_usd(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if !is_finite_value(v) {
+            return "n/a"
+        }
+        let out = if v > 0.0 { "+$" } else if v < 0.0 { "-$" } else { "$" }
+        let abs_v = if v < 0.0 { 0.0 - v } else { v }
+        out.push(fixed_abs(abs_v, 2))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn format_sol(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if !is_finite_value(v) {
+            return "n/a"
+        }
+        let out = if v > 0.0 { "+" } else if v < 0.0 { "-" } else { "" }
+        let abs_v = if v < 0.0 { 0.0 - v } else { v }
+        out.push(fixed_abs(abs_v, 4))
+        out.push(" SOL")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn format_pct(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if !is_finite_value(v) {
+            return "n/a"
+        }
+        let out = if v >= 0.0 { "+" } else { "" }
+        out.push(fixed(v, 2))
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn format_usd_plain(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if !is_finite_value(v) {
+            return "n/a"
+        }
+        let out = "$"
+        out.push(fixed(v, 2))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn format_dimension(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        fixed(v, 1)
+    } else {
+        "n/a"
+    }
+}
+
+fn format_score(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        fixed(v, 1)
+    } else {
+        "n/a"
+    }
+}
+
+fn format_delta(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = if v >= 0.0 { "+" } else { "" }
+        out.push(fixed(v, 1))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn format_lever_number(value: Option<f64>, digits: u64) -> str {
+    if value is .Some(v) {
+        fixed(v, digits)
+    } else {
+        "n/a"
+    }
+}
+
+fn format_lever_points(points: Option<f64>, unit: str) -> str {
+    if points is .Some(v) {
+        let out = if v > 0.0 { "+" } else { "" }
+        out.push(fixed(v, 2))
+        out.push(" pts/")
+        out.push(unit)
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn pad_start(value: str, width: u64) -> str {
+    let out = ""
+    let mut_len = value.len()
+    while mut_len < width {
+        out.push(" ")
+        mut_len = mut_len + 1
+    }
+    out.push(value)
+    out
+}
+
+fn pad_end(value: str, width: u64) -> str {
+    let out = value.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn plural(count: f64, noun: str) -> str {
+    let out = number_text(count)
+    out.push(" ")
+    out.push(noun)
+    if count != 1.0 {
+        out.push("s")
+    }
+    out
+}
+
+fn slice_prefix(value: str, width: u64) -> str {
+    if value.len() <= width {
+        value.clone()
+    } else {
+        let out = ""
+        out.push(value[0..width])
+        out
+    }
+}
+
+// ─── ISO-8601 timestamps (integer civil date, signed epoch milliseconds) ─────
+
+fn floor_div_pos(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+fn floor_mod_pos(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+fn padded_i64(value: i64, width: u64) -> str {
+    let raw = ""
+    std.text.push_i64(mut raw, value)
+    let out = ""
+    let mut_len = raw.len()
+    while mut_len < width {
+        out.push("0")
+        mut_len = mut_len + 1
+    }
+    out.push(raw)
+    out
+}
+
+fn iso_from_ms(ms: i64) -> str {
+    let days = floor_div_pos(ms, 86_400_000)
+    let rem = floor_mod_pos(ms, 86_400_000)
+    let millis = rem % 1000
+    let secs = rem / 1000
+    let hour = secs / 3600
+    let minute = (secs % 3600) / 60
+    let second = secs % 60
+    let z = days + 719_468
+    let era = floor_div_pos(z, 146_097)
+    let doe = floor_mod_pos(z, 146_097)
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if month <= 2 { y + 1 } else { y }
+    let out = ""
+    out.push(padded_i64(year, 4))
+    out.push("-")
+    out.push(padded_i64(month, 2))
+    out.push("-")
+    out.push(padded_i64(day, 2))
+    out.push("T")
+    out.push(padded_i64(hour, 2))
+    out.push(":")
+    out.push(padded_i64(minute, 2))
+    out.push(":")
+    out.push(padded_i64(second, 2))
+    out.push(".")
+    out.push(padded_i64(millis, 3))
+    out.push("Z")
+    out
+}
+
+/// ISO-8601 text for an optional epoch-millisecond value (`?` for null/non-finite).
+pub fn iso_time(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if !is_finite_value(v) {
+            return "?"
+        }
+        iso_from_ms(v.to_i64())
+    } else {
+        "?"
+    }
+}
+
+// ─── Markouts and capital-time ───────────────────────────────────────────────
+
+fn cohort_line(label: str, horizons: Vec<Horizon>) -> str {
+    let out = "  "
+    out.push(label)
+    out.push(": ")
+    for i in 0..horizons.len() {
+        if i > 0 {
+            out.push(" · ")
+        }
+        let horizon = horizons[i]
+        let stats = horizon.stats
+        if stats.count == 0.0 {
+            out.push(horizon.key)
+            out.push(" n=0")
+        } else {
+            out.push(horizon.key)
+            out.push(" n=")
+            out.push(number_text(stats.count))
+            out.push(" mean ")
+            out.push(format_pct(stats.meanPct))
+            out.push(" ±")
+            if stats.standardErrorPct is .Some(se) {
+                out.push(fixed(se, 2))
+            } else {
+                out.push("n/a")
+            }
+            out.push(" win ")
+            if stats.winRatePct is .Some(win) {
+                out.push(fixed(win, 0))
+                out.push("%")
+            } else {
+                out.push("n/a")
+            }
+        }
+    }
+    out
+}
+
+fn coverage_line(c: Coverage) -> str {
+    if c.complete {
+        return ""
+    }
+    let out = "  coverage: "
+    out.push(number_text(c.indexedPools))
+    out.push("/")
+    out.push(number_text(c.indexedPools + c.omittedPools))
+    out.push(" eligible pools indexed — ")
+    let reasons = Vec.new<str>()
+    if c.omittedPools > 0.0 {
+        let reason = number_text(c.omittedPools)
+        reason.push(" omitted by the ")
+        reason.push(number_text(c.maxPools))
+        reason.push("-pool cap")
+        let detail = Vec.new<str>()
+        if c.omittedClosedPositions > 0.0 {
+            detail.push(plural(c.omittedClosedPositions, "closed position"))
+        }
+        if c.omittedOpenPositions > 0.0 {
+            detail.push(plural(c.omittedOpenPositions, "open position"))
+        }
+        if detail.len() > 0 {
+            reason.push(" (")
+            for i in 0..detail.len() {
+                if i > 0 {
+                    reason.push(", ")
+                }
+                reason.push(detail[i])
+            }
+            reason.push(")")
+        }
+        reasons.push(reason)
+    } else if c.omittedOpenPositions > 0.0 {
+        let reason = plural(c.omittedOpenPositions, "open position")
+        reason.push(" on unindexed pools")
+        reasons.push(reason)
+    }
+    if c.rangeCapOmittedOpenPositions > 0.0 {
+        let reason = plural(c.rangeCapOmittedOpenPositions, "open position")
+        reason.push(" beyond the ")
+        reason.push(number_text(c.maxOpenPositions))
+        reason.push("-position range-bar render cap")
+        reasons.push(reason)
+    }
+    for i in 0..reasons.len() {
+        if i > 0 {
+            out.push("; ")
+        }
+        out.push(reasons[i])
+    }
+    out.push("; ")
+    if c.omittedClosedPositions > 0.0 {
+        out.push("cohort summaries understate those trades")
+    } else {
+        out.push("range bars only — no closed positions omitted by the pool cap")
+    }
+    out
+}
+
+fn push_markout_section(mut out: str, m: Markouts) {
+    let header = "Markouts (priced rows: entry "
+    header.push(number_text(m.entryRows))
+    header.push(", exit ")
+    header.push(number_text(m.exitRows))
+    header.push(")")
+    push_line(mut out, header)
+    let cov = coverage_line(m.coverage)
+    if cov.len() > 0 {
+        push_line(mut out, cov)
+    }
+    if m.entryCohorts.len() == 0 {
+        push_line(mut out, "  no entry cohorts with stored snapshot observations")
+    }
+    for i in 0..m.entryCohorts.len() {
+        let cohort = m.entryCohorts[i]
+        let label = "entry "
+        label.push(cohort.cohort)
+        push_line(mut out, cohort_line(label, cohort.horizons))
+    }
+    for i in 0..m.exitCohorts.len() {
+        let cohort = m.exitCohorts[i]
+        let label = "exit "
+        label.push(cohort.cohort)
+        push_line(mut out, cohort_line(label, cohort.horizons))
+    }
+}
+
+fn push_capital_section(mut out: str, c: CapitalTime) {
+    let line = "Capital-time (window "
+    line.push(fixed(c.windowDays, 1))
+    line.push("d): avg deployed ")
+    line.push(format_usd(c.averageDeployedUsd))
+    line.push(" · capital-days ")
+    if c.capitalDays is .Some(v) {
+        line.push(fixed(v, 2))
+    } else {
+        line.push("n/a")
+    }
+    line.push(" · return/capital-day ")
+    line.push(format_pct(c.returnOnCapitalDaysPct))
+    line.push(" · time-in-market ")
+    if c.timeInMarketPct is .Some(v) {
+        line.push(fixed(v, 0))
+        line.push("%")
+    } else {
+        line.push("n/a")
+    }
+    push_line(mut out, line)
+    if c.windowDays > 0.0 {
+        let pnl = "  realized PnL in window "
+        pnl.push(format_usd(c.totalPnlUsd))
+        pnl.push(" (")
+        pnl.push(format_sol(c.totalPnlSol))
+        pnl.push(")")
+        push_line(mut out, pnl)
+    }
+}
+
+// ─── LP score diagnostic, levers and snapshot comparisons ───────────────────
+
+fn lp_coverage_text(c: LpCoverage) -> str {
+    let out = "scored "
+    out.push(number_text(c.scored))
+    out.push("/")
+    out.push(number_text(c.closedInPeriod))
+    out.push(" closed")
+    if c.excludedDust > 0.0 {
+        out.push(", ")
+        out.push(number_text(c.excludedDust))
+        out.push(" dust")
+    }
+    if c.excludedIncomplete > 0.0 {
+        out.push(", ")
+        out.push(number_text(c.excludedIncomplete))
+        out.push(" incomplete")
+    }
+    if c.excludedRentUnaccounted > 0.0 {
+        out.push(", ")
+        out.push(number_text(c.excludedRentUnaccounted))
+        out.push(" rent-unaccounted")
+    }
+    if c.excludedQuarantined > 0.0 {
+        out.push(", ")
+        out.push(number_text(c.excludedQuarantined))
+        out.push(" quarantined")
+    }
+    if c.includedOpen > 0.0 {
+        out.push(", ")
+        out.push(number_text(c.includedOpen))
+        out.push(" open included (diagnostic)")
+    } else if c.excludedOpen > 0.0 {
+        out.push(", ")
+        out.push(number_text(c.excludedOpen))
+        out.push(" open excluded")
+    }
+    out
+}
+
+fn lp_score_line(label: str, is_sol: bool, result: LpResult) -> str {
+    let cov = lp_coverage_text(result.coverage)
+    let out = "  "
+    out.push(label)
+    out.push(": ")
+    if result.status == "insufficient_data" || result.score is .None {
+        out.push("n/a (")
+        out.push(cov)
+        out.push(")")
+        return out
+    }
+    let score = result.score ?? 0.0
+    out.push(fixed(score, 1))
+    out.push("/100 — profit ")
+    out.push(format_dimension(result.dimensions.profitEarned))
+    out.push(" · capital ")
+    out.push(format_dimension(result.dimensions.capitalEfficiency))
+    out.push(" · fee ")
+    out.push(format_dimension(result.dimensions.feeEfficiency))
+    out.push(" · consistency ")
+    out.push(format_dimension(result.dimensions.consistency))
+    out.push(" · loss control ")
+    out.push(format_dimension(result.dimensions.lossControl))
+    out.push(" (net ")
+    if is_sol {
+        out.push(format_sol(result.metrics.netPnl))
+    } else {
+        out.push(format_usd(result.metrics.netPnl))
+    }
+    out.push(", ")
+    out.push(cov)
+    out.push(", ")
+    out.push(result.status)
+    out.push(")")
+    out
+}
+
+fn push_lever_section(mut out: str, levers: LeverReport, label: str) {
+    let header = "LP score levers ("
+    header.push(label)
+    header.push("; non-official, read-only — gap vs the external Fabriq snapshot, sensitivity = weighted points per unit of input on Prism's own curve)")
+    push_line(mut out, header)
+    let basis = "  external basis: "
+    basis.push(levers.externalSnapshot.source)
+    push_line(mut out, basis)
+    for i in 0..levers.dimensions.len() {
+        let dim = levers.dimensions[i]
+        let line = "  "
+        line.push(pad_end(dim.label, 18))
+        line.push(" fabriq ")
+        line.push(pad_start(format_lever_number(dim.externalScore, 1), 5))
+        line.push(" · prism ")
+        line.push(pad_start(format_lever_number(dim.prismScore, 1), 5))
+        line.push(" · target ")
+        line.push(pad_start(format_lever_number(dim.benchmarkScore, 1), 5))
+        line.push(" (w ")
+        line.push(fixed(dim.weight, 2))
+        line.push(", ")
+        if dim.weightedGapPoints is .Some(gap) {
+            line.push("gap ")
+            line.push(fixed(gap, 1))
+            line.push(" weighted pts")
+        } else {
+            line.push("gap n/a")
+        }
+        line.push(") · ")
+        line.push(dim.curve)
+        line.push(" · ")
+        line.push(format_lever_points(dim.pointsPerDriverUnit, dim.driver.unit))
+        line.push(" of ")
+        line.push(dim.driver.key)
+        if dim.driver.requiredForBenchmark is .Some(req) {
+            line.push(" · target needs ")
+            line.push(fixed(req, 2))
+        }
+        push_line(mut out, line)
+    }
+    let top_n = if levers.backlog.len() > 6 { 6 } else { levers.backlog.len() }
+    if top_n > 0 {
+        push_line(mut out, "  ranked backlog (real engine knobs; expected points are curve-derived under each assumption):")
+        for i in 0..top_n {
+            let item = levers.backlog[i]
+            let line = "    #"
+            line.push(number_text(item.rank))
+            line.push(" ")
+            line.push(item.dimension)
+            line.push(" · ")
+            if item.expectedPoints is .Some(points) {
+                line.push("+")
+                line.push(fixed(points, 1))
+            } else {
+                line.push("n/a")
+            }
+            line.push(" pts")
+            if item.speculative {
+                line.push(" [SPECULATIVE]")
+            } else {
+                line.push(" [")
+                line.push(item.confidence)
+                line.push("]")
+            }
+            line.push(" — ")
+            line.push(item.action)
+            line.push(" (")
+            line.push(item.engineKnob)
+            line.push(")")
+            push_line(mut out, line)
+        }
+    }
+}
+
+fn push_snapshot_comparison(mut out: str, c: SnapshotComparison) {
+    let header = "    "
+    if c.currency == "sol" {
+        header.push("SOL")
+    } else if c.currency == "usd" {
+        header.push("USD")
+    } else {
+        header.push(c.currency)
+    }
+    header.push(" ")
+    header.push(c.snapshot.source)
+    if c.capturedAt is .Some(captured) {
+        header.push(" captured ")
+        header.push(captured)
+    }
+    header.push(" — score Fabriq ")
+    header.push(format_score(c.snapshot.officialScore))
+    header.push(" vs Prism ")
+    header.push(format_score(c.prism.score))
+    header.push(" (Δ ")
+    header.push(format_delta(c.scoreDelta))
+    header.push(")")
+    push_line(mut out, header)
+
+    let dims = "      dimensions (Fabriq/Prism/Δ): profit "
+    dims.push(format_score(c.snapshot.dimensions.profitEarned))
+    dims.push("/")
+    dims.push(format_score(c.prism.dimensions.profitEarned))
+    dims.push("/")
+    dims.push(format_delta(c.dimensionDeltas.profitEarned))
+    dims.push(" · capital ")
+    dims.push(format_score(c.snapshot.dimensions.capitalEfficiency))
+    dims.push("/")
+    dims.push(format_score(c.prism.dimensions.capitalEfficiency))
+    dims.push("/")
+    dims.push(format_delta(c.dimensionDeltas.capitalEfficiency))
+    dims.push(" · fee ")
+    dims.push(format_score(c.snapshot.dimensions.feeEfficiency))
+    dims.push("/")
+    dims.push(format_score(c.prism.dimensions.feeEfficiency))
+    dims.push("/")
+    dims.push(format_delta(c.dimensionDeltas.feeEfficiency))
+    dims.push(" · consistency ")
+    dims.push(format_score(c.snapshot.dimensions.consistency))
+    dims.push("/")
+    dims.push(format_score(c.prism.dimensions.consistency))
+    dims.push("/")
+    dims.push(format_delta(c.dimensionDeltas.consistency))
+    dims.push(" · loss ")
+    dims.push(format_score(c.snapshot.dimensions.lossControl))
+    dims.push("/")
+    dims.push(format_score(c.prism.dimensions.lossControl))
+    dims.push("/")
+    dims.push(format_delta(c.dimensionDeltas.lossControl))
+    push_line(mut out, dims)
+
+    let cov = "      coverage: Prism scored "
+    cov.push(number_text(c.coverageComparison.local.scored))
+    cov.push("/")
+    cov.push(number_text(c.coverageComparison.local.closedInPeriod))
+    cov.push(" closed; Fabriq scored ")
+    if c.coverageComparison.snapshot is .Some(snap) {
+        cov.push(option_number(snap.positionsScored))
+        cov.push(", policy-excluded ")
+        cov.push(option_number(snap.excludedIneligible))
+        cov.push("/")
+        cov.push(option_number(snap.excludedUnverifiableQuality))
+    } else {
+        cov.push("n/a, policy-excluded n/a/n/a")
+    }
+    push_line(mut out, cov)
+
+    let active = "      active positions: Prism "
+    active.push(number_text(c.activeScopeComparison.local.positions))
+    active.push(" (deposited ")
+    active.push(option_number(c.activeScopeComparison.local.depositedUsd))
+    active.push(", now ")
+    active.push(option_number(c.activeScopeComparison.local.currentValueUsd))
+    active.push("); Fabriq ")
+    if c.activeScopeComparison.snapshot is .Some(snap) {
+        active.push(option_number(snap.positions))
+        active.push(" (deposited ")
+        active.push(option_number(snap.depositedUsd))
+        active.push(", now ")
+        active.push(option_number(snap.currentValueUsd))
+        active.push(")")
+    } else {
+        active.push("n/a (deposited n/a, now n/a)")
+    }
+    push_line(mut out, active)
+}
+
+fn push_lp_score_section(mut out: str, lp: LpScore) {
+    let header = "LP score diagnostic ("
+    header.push(lp.period.label)
+    header.push(" + trailing 7d/30d, ")
+    header.push(lp.calibration.profile)
+    header.push(" heuristic — not an official Fabriq score)")
+    push_line(mut out, header)
+    push_line(mut out, lp_score_line("SOL", true, lp.sol))
+    push_line(mut out, lp_score_line("USD", false, lp.usd))
+    let active = lp.activeScope
+    let active_line = "  active scope: "
+    active_line.push(plural(active.positions, "position"))
+    active_line.push(" / ")
+    active_line.push(plural(active.pools, "pool"))
+    active_line.push(" — deposited ")
+    active_line.push(format_usd_plain(active.depositedUsd))
+    active_line.push(", value now ")
+    active_line.push(format_usd_plain(active.currentValueUsd))
+    active_line.push(", unrealized ")
+    active_line.push(format_usd(active.unrealizedPnlUsd))
+    active_line.push(" (")
+    active_line.push(format_sol(active.unrealizedPnlSol))
+    active_line.push("); ")
+    if active.includedInScore {
+        active_line.push("included in open-inclusive diagnostic")
+    } else {
+        active_line.push("excluded from closed-only score")
+    }
+    push_line(mut out, active_line)
+    let policy = "  Fabriq policy coverage — unavailable locally ("
+    policy.push(lp.policyCoverage.rule)
+    policy.push("); local coverage is ledger-only — import a snapshot with --fabriq-snapshot to compare")
+    push_line(mut out, policy)
+    push_line(mut out, lp_score_line("SOL (7d)", true, lp.windows.trailing7d.sol))
+    push_line(mut out, lp_score_line("USD (7d)", false, lp.windows.trailing7d.usd))
+    push_line(mut out, lp_score_line("SOL (30d)", true, lp.windows.trailing30d.sol))
+    push_line(mut out, lp_score_line("USD (30d)", false, lp.windows.trailing30d.usd))
+    push_lever_section(mut out, lp.levers.usd, "USD")
+    if lp.snapshotComparisons is .Some(comparisons) {
+        if comparisons.len() > 0 {
+            push_line(mut out, "  External Fabriq snapshot comparison (manual fixture; no network)")
+            for i in 0..comparisons.len() {
+                push_snapshot_comparison(mut out, comparisons[i])
+            }
+        }
+    }
+}
+
+// ─── Range and ticket-size cohorts ───────────────────────────────────────────
+
+fn push_cohort_section(mut out: str, header: str, buckets: Vec<CohortBucket>, note: str) {
+    push_line(mut out, header)
+    for i in 0..buckets.len() {
+        let b = buckets[i]
+        if b.closedTrades == 0.0 {
+            let line = "  "
+            line.push(b.label)
+            line.push(": n=0")
+            push_line(mut out, line)
+        } else {
+            let line = "  "
+            line.push(b.label)
+            line.push(": n=")
+            line.push(number_text(b.closedTrades))
+            line.push(" priced=")
+            line.push(number_text(b.pricedTrades))
+            line.push(" net ")
+            line.push(format_usd(b.netRealizedPnlUsd))
+            line.push(" fees ")
+            line.push(format_usd(.Some(b.claimedFeesUsd)))
+            line.push(" IL-adj ")
+            line.push(format_usd(b.netIlAdjustedPnlUsd))
+            line.push(" entry overhead ")
+            line.push(format_usd(b.avgEntryOverheadUsd))
+            line.push(" win ")
+            if b.winRatePct is .Some(win) {
+                line.push(fixed(win, 1))
+                line.push("%")
+            } else {
+                line.push("n/a")
+            }
+            line.push(" PF ")
+            if b.profitFactor is .Some(pf) {
+                line.push(fixed(pf, 2))
+            } else {
+                line.push("n/a")
+            }
+            line.push(" median hold ")
+            if b.medianHoldMinutes is .Some(minutes) {
+                line.push(fixed(std.f64.floor(minutes + 0.5), 0))
+                line.push("m")
+            } else {
+                line.push("n/a")
+            }
+            push_line(mut out, line)
+        }
+    }
+    let note_line = "  "
+    note_line.push(note)
+    push_line(mut out, note_line)
+}
+
+fn push_range_cohorts_section(mut out: str, rc: RangeCohortsBlock) {
+    let header = "Range-width cohorts ("
+    header.push(number_text(rc.coveredTrades))
+    header.push("/")
+    header.push(number_text(rc.closedTrades))
+    header.push(" closed trades with known range; ")
+    header.push(number_text(rc.unknownRangeTrades))
+    header.push(" unknown)")
+    push_cohort_section(mut out, header, rc.buckets, rc.note)
+}
+
+fn push_ticket_size_cohorts_section(mut out: str, tc: TicketSizeCohortsBlock) {
+    let header = "Ticket-size cohorts ("
+    header.push(number_text(tc.coveredTrades))
+    header.push("/")
+    header.push(number_text(tc.closedTrades))
+    header.push(" closed trades with known deposit; ")
+    header.push(number_text(tc.unknownDepositTrades))
+    header.push(" unknown)")
+    push_cohort_section(mut out, header, tc.buckets, tc.note)
+}
+
+fn push_charts_section(mut out: str, charts: Charts) {
+    if charts.pnlSparkline.len() > 0 {
+        let line = "  PnL sparkline: "
+        line.push(charts.pnlSparkline)
+        push_line(mut out, line)
+    }
+    if charts.dailyHeatmap.len() > 0 {
+        push_line(mut out, "  Daily heatmap:")
+        let rows = charts.dailyHeatmap.split("\n")
+        for i in 0..rows.len() {
+            let line = "    "
+            line.push(rows[i])
+            push_line(mut out, line)
+        }
+    }
+    if charts.positionRangeBars.len() > 0 {
+        push_line(mut out, "  Position range bars (E=entry, C=current):")
+        for i in 0..charts.positionRangeBars.len() {
+            let bar = charts.positionRangeBars[i]
+            let line = "    "
+            line.push(bar.poolName)
+            line.push(" ")
+            line.push(bar.bar)
+            push_line(mut out, line)
+        }
+    }
+}
+
+// ─── Strategy timeline ───────────────────────────────────────────────────────
+
+fn push_history_change_line(mut out: str, change: ConfigChange) {
+    let line = "    "
+    if change.from is .None {
+        line.push("+ ")
+        line.push(change.key)
+        line.push(" = ")
+        if change.to is .Some(to) {
+            line.push(to)
+        }
+    } else if change.to is .None {
+        line.push("- ")
+        line.push(change.key)
+        line.push(" (was ")
+        if change.from is .Some(from) {
+            line.push(from)
+        }
+        line.push(")")
+    } else {
+        line.push("~ ")
+        line.push(change.key)
+        line.push(": ")
+        if change.from is .Some(from) {
+            line.push(from)
+        }
+        line.push(" -> ")
+        if change.to is .Some(to) {
+            line.push(to)
+        }
+    }
+    push_line(mut out, line)
+}
+
+fn push_timeline_event(mut out: str, event: TimelineEvent) {
+    let line = "  "
+    line.push(iso_time(.Some(event.atMs)))
+    line.push(" [")
+    line.push(event.source)
+    line.push("] prism ")
+    line.push(event.prismVersion)
+    line.push(" · config v")
+    line.push(number_text(event.configVersion))
+    line.push(" · ")
+    if event.pending {
+        line.push("PENDING restart")
+    } else {
+        line.push("applied ")
+        line.push(iso_time(event.appliedAtMs))
+    }
+    if event.label is .Some(label) {
+        line.push(" · ")
+        line.push(label)
+    }
+    push_line(mut out, line)
+    let shown = if event.changes.len() > 10 { 10 } else { event.changes.len() }
+    for i in 0..shown {
+        push_history_change_line(mut out, event.changes[i])
+    }
+    if event.changes.len() > shown {
+        let more = "    … "
+        std.text.push_u64(mut more, event.changes.len() - shown)
+        more.push(" more change(s); run prism config history")
+        push_line(mut out, more)
+    }
+}
+
+fn push_strategy_epoch(mut out: str, epoch: StrategyEpoch) {
+    let line = "    "
+    line.push(iso_time(.Some(epoch.startedAtMs)))
+    line.push(" -> ")
+    if epoch.endedAtMs is .Some(ended) {
+        line.push(iso_time(.Some(ended)))
+    } else {
+        line.push("now")
+    }
+    line.push(" · ")
+    if epoch.source is .Some(src) {
+        line.push(src)
+    } else {
+        line.push("unrecorded")
+    }
+    line.push(" · ")
+    if epoch.prismVersion is .Some(version) {
+        line.push("prism ")
+        line.push(version)
+    } else {
+        line.push("prism unknown")
+    }
+    line.push(" · ")
+    if epoch.configVersion is .Some(cfg) {
+        line.push("config v")
+        line.push(number_text(cfg))
+    } else {
+        line.push("config unknown")
+    }
+    line.push(": trades ")
+    line.push(number_text(epoch.performance.closedTrades))
+    line.push(" (priced ")
+    line.push(number_text(epoch.performance.pricedTrades))
+    line.push(") · PnL ")
+    line.push(format_usd(epoch.performance.netRealizedPnlUsd))
+    line.push(" / ")
+    line.push(format_sol(epoch.performance.netRealizedPnlSol))
+    line.push(" · win ")
+    line.push(format_pct(epoch.performance.winRatePct))
+    line.push(" · fees ")
+    line.push(format_usd(.Some(epoch.performance.claimedFeesUsd)))
+    push_line(mut out, line)
+}
+
+fn push_strategy_timeline_section(mut out: str, timeline: StrategyTimeline) {
+    push_line(mut out, "Strategy timeline (config changes × Prism version × performance)")
+    if timeline.events.len() == 0 {
+        push_line(mut out, "  no config changes recorded yet — history starts on first engine boot / config change")
+        return
+    }
+    for i in 0..timeline.events.len() {
+        push_timeline_event(mut out, timeline.events[i])
+    }
+    if timeline.epochs.len() > 0 {
+        push_line(mut out, "  Performance by config epoch (closed trades attributed at entry):")
+        for i in 0..timeline.epochs.len() {
+            push_strategy_epoch(mut out, timeline.epochs[i])
+        }
+    }
+}
+
+// ─── Deploy epochs ───────────────────────────────────────────────────────────
+
+fn deploy_delta_text(delta: Option<DeployDelta>) -> str {
+    if delta is .Some(d) {
+        let out = " · ΔPnL "
+        out.push(format_usd(d.netRealizedPnlUsd))
+        out.push(" · Δwin ")
+        if d.winRatePp is .Some(pp) {
+            if pp >= 0.0 {
+                out.push("+")
+            }
+            out.push(fixed(pp, 1))
+            out.push("pp")
+        } else {
+            out.push("n/a")
+        }
+        out.push(" · Δ$ ")
+        out.push(format_usd(d.returnPerCapitalDayUsd))
+        out.push("/cap-day")
+        out
+    } else {
+        ""
+    }
+}
+
+fn deploy_regression_text(regression: DeployRegression) -> str {
+    if !regression.flagged {
+        return ""
+    }
+    let out = "  ⚠ REGRESSION vs previous epoch ("
+    for i in 0..regression.reasons.len() {
+        if i > 0 {
+            out.push(" + ")
+        }
+        out.push(regression.reasons[i])
+    }
+    out.push(")")
+    out
+}
+
+fn release_label(epoch: ReportDeployEpoch) -> str {
+    if epoch.prismVersion is .None {
+        return "before first deploy epoch"
+    }
+    let out = "prism "
+    if epoch.prismVersion is .Some(version) {
+        out.push(version)
+    }
+    if epoch.gitSha is .Some(sha) {
+        out.push(" @")
+        out.push(slice_prefix(sha, 8))
+    }
+    if epoch.bundleSha is .Some(bundle) {
+        out.push(" bundle ")
+        out.push(slice_prefix(bundle, 8))
+    }
+    out
+}
+
+fn push_deploy_epoch(mut out: str, epoch: ReportDeployEpoch) {
+    let line = "    #"
+    line.push(number_text(epoch.epochIndex))
+    line.push(" ")
+    line.push(iso_time(.Some(epoch.startedAtMs)))
+    line.push(" -> ")
+    if epoch.endedAtMs is .Some(ended) {
+        line.push(iso_time(.Some(ended)))
+    } else {
+        line.push("now")
+    }
+    line.push(" · ")
+    line.push(release_label(epoch))
+    line.push(": closes ")
+    line.push(number_text(epoch.closedTrades))
+    line.push(" (")
+    if epoch.unpricedTrades != 0.0 {
+        line.push(number_text(epoch.unpricedTrades))
+        line.push(" unpriced, ")
+    }
+    line.push("priced ")
+    line.push(number_text(epoch.pricedTrades))
+    line.push("; ")
+    line.push(number_text(epoch.wins))
+    line.push("W/")
+    line.push(number_text(epoch.losses))
+    line.push("L/")
+    line.push(number_text(epoch.neutrals))
+    line.push("N) · PnL ")
+    line.push(format_usd(epoch.netRealizedPnlUsd))
+    line.push(" · win ")
+    line.push(format_pct(epoch.winRatePct))
+    line.push(" · fees ")
+    line.push(format_usd(.Some(epoch.claimedFeesUsd)))
+    line.push(" · ")
+    line.push(fixed(epoch.capitalDays, 2))
+    line.push(" cap-days · ")
+    line.push(format_usd(epoch.returnPerCapitalDayUsd))
+    line.push("/cap-day")
+    line.push(deploy_delta_text(epoch.delta))
+    line.push(deploy_regression_text(epoch.regression))
+    push_line(mut out, line)
+}
+
+fn push_deploy_epochs_section(mut out: str, deploy: DeployEpochs) {
+    push_line(mut out, "Deploy epochs (performance by release; closed trades attributed to the epoch they CLOSED in)")
+    if deploy.epochs.len() == 0 {
+        let note_line = "  "
+        note_line.push(deploy.note)
+        push_line(mut out, note_line)
+        return
+    }
+    for i in 0..deploy.epochs.len() {
+        push_deploy_epoch(mut out, deploy.epochs[i])
+    }
+    let t = deploy.thresholds
+    let line = "  regression thresholds: ≥"
+    line.push(number_text(t.minPricedTrades))
+    line.push(" priced closes in both epochs, win rate down ≥")
+    line.push(number_text(t.winRateDropPp))
+    line.push("pp, or net PnL down ≥")
+    line.push(fixed(std.f64.floor(t.pnlDropRelative * 100.0 + 0.5), 0))
+    line.push("% and ≥$")
+    line.push(fixed(t.pnlDropMinUsd, 2))
+    push_line(mut out, line)
+}
+
+// ─── Economic accounting, quarantines and Meteora history ────────────────────
+
+fn push_economic_accounting_section(mut out: str, accounting: EconomicAccounting) {
+    push_line(mut out, "Economic accounting (closed trades + synthetic settlement spread; separate from Fabriq/LP-score cohorts)")
+    let closed = "  closed-trade net realized: "
+    closed.push(format_usd(accounting.closedTradeNetRealizedUsd))
+    push_line(mut out, closed)
+    let spread = "  unbooked synthetic settlement spread: "
+    spread.push(format_usd(.Some(0.0 - accounting.unbookedSyntheticSettlementSpreadUsd)))
+    spread.push(" (")
+    spread.push(number_text(accounting.syntheticSettlements.confirmedJobs))
+    spread.push("/")
+    spread.push(number_text(accounting.syntheticSettlements.totalJobs))
+    spread.push(" confirmed rollback/orphan jobs; recovered proceeds ")
+    spread.push(format_usd(.Some(accounting.syntheticSettlements.recoveredProceedsUsd)))
+    spread.push(")")
+    push_line(mut out, spread)
+    let net = "  economic net incl. settlement spread: "
+    net.push(format_usd(accounting.economicNetIncludingSettlementSpreadUsd))
+    push_line(mut out, net)
+    let note = "  note: "
+    note.push(accounting.note)
+    push_line(mut out, note)
+}
+
+fn push_meteora_history_section(mut out: str, history: MeteoraHistory) {
+    if !history.available {
+        let line = "Meteora history: "
+        line.push(history.note)
+        line.push(" Provenance: ")
+        line.push(history.provenance)
+        line.push(".")
+        push_line(mut out, line)
+        return
+    }
+    let header = "Meteora history ("
+    header.push(history.provenance)
+    header.push(" — gross LP PnL, NOT net realized):")
+    push_line(mut out, header)
+    let total = "  portfolio total: gross USD "
+    if history.portfolioTotal is .Some(p) {
+        total.push(format_usd(p.grossLpPnlUsd))
+        total.push(" · gross SOL ")
+        total.push(option_number(p.grossLpPnlSol))
+    } else {
+        total.push("n/a · gross SOL n/a")
+    }
+    push_line(mut out, total)
+}
+
+/// The whole report: every section in the retired TypeScript formatter's order.
+pub fn render(o: Output) -> str {
+    let r = o.report
+    let out = ""
+    let title = "Profitability report — "
+    if is_finite_value(r.generatedAtMs) && std.f64.abs(r.generatedAtMs) <= 8.64e15 {
+        title.push(iso_from_ms(r.generatedAtMs.to_i64()))
+    } else {
+        title.push("unknown")
+    }
+    push_line(mut out, title)
+    push_line(mut out, "")
+    push_markout_section(mut out, r.markouts)
+    push_line(mut out, "")
+    push_capital_section(mut out, r.capitalTime)
+    push_line(mut out, "")
+    push_lp_score_section(mut out, r.lpScore)
+    push_line(mut out, "")
+    push_range_cohorts_section(mut out, r.rangeCohorts)
+    push_line(mut out, "")
+    push_ticket_size_cohorts_section(mut out, r.ticketSizeCohorts)
+    push_line(mut out, "")
+    push_economic_accounting_section(mut out, r.economicAccounting)
+    if r.performance.quarantinedTrades > 0.0 {
+        let q = "Quarantined non-economic closes excluded from performance/LP cohorts: "
+        q.push(number_text(r.performance.quarantinedTrades))
+        q.push(" (by reason {\"tx_history_backfill\":")
+        q.push(number_text(r.performance.quarantinedByReason.tx_history_backfill))
+        q.push(",\"empty_reap\":")
+        q.push(number_text(r.performance.quarantinedByReason.empty_reap))
+        q.push(",\"zero_fill_unverified\":")
+        q.push(number_text(r.performance.quarantinedByReason.zero_fill_unverified))
+        q.push(",\"zero_deposit\":")
+        q.push(number_text(r.performance.quarantinedByReason.zero_deposit))
+        q.push("}; ledger history kept, repair with prism ledger-repair).")
+        push_line(mut out, q)
+    }
+    push_line(mut out, "")
+    push_line(mut out, "")
+    push_deploy_epochs_section(mut out, r.deployEpochs)
+    push_strategy_timeline_section(mut out, r.strategyTimeline)
+    if o.charts {
+        push_charts_section(mut out, r.charts)
+    }
+    push_line(mut out, "")
+    push_meteora_history_section(mut out, r.meteoraHistory)
+    let report_text = ""
+    report_text.push(out[0..out.len() - 1])
+    report_text
+}
+
+pub fn run(text: str) -> Option<str> {
+    let doc = try {
+        std.json.decode<Output>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(doc))
+}

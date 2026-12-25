@@ -86,9 +86,10 @@ cannot render, the command exits 1 with an actionable message naming both
 repair paths and pointing at `prism watch`; the Solid dashboard was removed,
 so `--renderer blood` and `auto` both select Blood and any other name exits 1.
 The `prism scan-diag` report, the `prism backtest` summary, the `prism forensics`
-report, the `prism audit-replay` report and the human venue paper-book reports
-(`prism dlmm-pro-paper status|list|history`, `prism orca-paper`, `prism raydium-paper`)
-use the same binary resolution order, but have no TypeScript text fallback:
+report, the `prism audit-replay` report, the `prism report` profitability text report and
+the human venue paper-book reports (`prism dlmm-pro-paper status|list|history`,
+`prism orca-paper`, `prism raydium-paper`) use the same binary resolution order, but have
+no TypeScript text fallback:
 with no binary they exit with an actionable message and point at `--json`. OpenCode users
 also get the same data inside OpenCode via the TUI plugin in
 `packages/opencode-prism/` (`/prism` route + footer pill).
@@ -288,6 +289,12 @@ Fabriq score, with no trading or risk-gate authority.
 - `--card [outputPath]` — privacy-safe PnL card SVG (`-` for stdout)
 - `--fabriq-snapshot <path>` — compare `lpScore` to a local manual Fabriq snapshot fixture (JSON or CSV; no network)
 - `--lp-include-open` — diagnostic only: include active positions in `lpScore` (default closed-only)
+
+The human text report is rendered in Blood (`native/blood/report_frame.blood`) from the
+`{ report, charts }` wrapper document (the same report document that drives `--json`, plus
+the `--charts` boolean); `--json` and `--card -` need no Blood binary. With no binary, or
+one that cannot render, the text mode exits 1 with an actionable message pointing at
+`prism report --json`.
 
 The `deployEpochs` block answers "did performance drop after the last
 deploy?" in one command. A deploy epoch opens whenever the agent boots a

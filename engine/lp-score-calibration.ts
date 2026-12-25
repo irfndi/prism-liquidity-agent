@@ -27,7 +27,6 @@ export type {
   FabriqSnapshotEvidence,
   FabriqSnapshotFeeBreakdown,
   FabriqSnapshotProfitability,
-  LpScoreSnapshotComparison,
 } from "./lp-score-types.js";
 
 /** Parse/validation failure for a manual Fabriq snapshot file. */
@@ -784,67 +783,4 @@ export function attachLpScoreSnapshots(
     ...block,
     snapshotComparisons: snapshots.map((snapshot) => compareLpScoreToSnapshot(block, snapshot)),
   };
-}
-
-function formatScore(value: number | null): string {
-  return value === null ? "n/a" : value.toFixed(1);
-}
-
-function formatDelta(value: number | null): string {
-  return value === null ? "n/a" : `${value >= 0 ? "+" : ""}${value.toFixed(1)}`;
-}
-
-function formatDimensionComparison(comparison: LpScoreSnapshotComparison): string {
-  const external = comparison.snapshot.dimensions;
-  const prism = comparison.prism.dimensions;
-  const delta = comparison.dimensionDeltas;
-  return (
-    `      dimensions (Fabriq/Prism/Δ): ` +
-    `profit ${formatScore(external.profitEarned)}/${formatScore(prism.profitEarned)}/${formatDelta(delta.profitEarned)} · ` +
-    `capital ${formatScore(external.capitalEfficiency)}/${formatScore(prism.capitalEfficiency)}/${formatDelta(delta.capitalEfficiency)} · ` +
-    `fee ${formatScore(external.feeEfficiency)}/${formatScore(prism.feeEfficiency)}/${formatDelta(delta.feeEfficiency)} · ` +
-    `consistency ${formatScore(external.consistency)}/${formatScore(prism.consistency)}/${formatDelta(delta.consistency)} · ` +
-    `loss ${formatScore(external.lossControl)}/${formatScore(prism.lossControl)}/${formatDelta(delta.lossControl)}`
-  );
-}
-
-function formatCoverageComparison(comparison: LpScoreSnapshotComparison): string {
-  const local = comparison.coverageComparison.local;
-  const snapshot = comparison.coverageComparison.snapshot;
-  return (
-    `      coverage: Prism scored ${local.scored}/${local.closedInPeriod} closed` +
-    `; Fabriq scored ${snapshot?.positionsScored ?? "n/a"}` +
-    `, policy-excluded ${snapshot?.excludedIneligible ?? "n/a"}/${snapshot?.excludedUnverifiableQuality ?? "n/a"}`
-  );
-}
-
-function formatActiveComparison(comparison: LpScoreSnapshotComparison): string {
-  const local = comparison.activeScopeComparison.local;
-  const snapshot = comparison.activeScopeComparison.snapshot;
-  return (
-    `      active positions: Prism ${local.positions} (deposited ${local.depositedUsd ?? "n/a"}, now ${local.currentValueUsd ?? "n/a"})` +
-    `; Fabriq ${snapshot?.positions ?? "n/a"} (deposited ${snapshot?.depositedUsd ?? "n/a"}, now ${snapshot?.currentValueUsd ?? "n/a"})`
-  );
-}
-
-function formatOneComparison(comparison: LpScoreSnapshotComparison): string[] {
-  const header =
-    `    ${comparison.currency.toUpperCase()} ${comparison.snapshot.source}` +
-    (comparison.capturedAt !== null ? ` captured ${comparison.capturedAt}` : "") +
-    ` — score Fabriq ${formatScore(comparison.snapshot.officialScore)} vs Prism ${formatScore(comparison.prism.score)} (Δ ${formatDelta(comparison.scoreDelta)})`;
-  return [
-    header,
-    formatDimensionComparison(comparison),
-    formatCoverageComparison(comparison),
-    formatActiveComparison(comparison),
-  ];
-}
-
-/** Format comparison lines for the human `prism report` output. */
-export function formatLpScoreSnapshotComparisons(
-  comparisons: ReadonlyArray<LpScoreSnapshotComparison>,
-): string[] {
-  const lines: string[] = ["  External Fabriq snapshot comparison (manual fixture; no network)"];
-  for (const comparison of comparisons) lines.push(...formatOneComparison(comparison));
-  return lines;
 }

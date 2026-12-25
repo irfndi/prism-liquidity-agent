@@ -5,7 +5,6 @@ import { DbService, type DbApi } from "../engine/services.js";
 import type { ExecutionOperationRecord, SettlementJobRecord } from "../engine/types.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
-import { formatReportText } from "../cli/report.js";
 import { makePosition } from "./helpers.js";
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
@@ -169,10 +168,8 @@ describe("report economic accounting (synthetic settlement spread)", () => {
     // SAFETY: JSON round-trip is plain serializable report data.
     const json = JSON.parse(JSON.stringify(report)) as never;
     expect(validateCliEnvelope("report", json)).toEqual({ ok: true, issues: [] });
-    const text = formatReportText(report);
-    expect(text).toContain("Economic accounting");
-    expect(text).toContain("unbooked synthetic settlement spread: -$0.40");
-    expect(text).toContain("economic net incl. settlement spread: +$9.60");
+    expect(accounting.unbookedSyntheticSettlementSpreadUsd).toBeCloseTo(0.4, 10);
+    expect(accounting.economicNetIncludingSettlementSpreadUsd).toBeCloseTo(9.6, 10);
   });
 
   it("keeps synthetic spread zero when no wallet is scoped", async () => {

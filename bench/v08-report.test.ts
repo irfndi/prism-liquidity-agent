@@ -31,7 +31,6 @@ import {
   REPORT_CLOSE_PRICE_MAX_GAP_MS,
   REPORT_MAX_OPEN_POSITIONS,
 } from "../engine/report-limits.js";
-import { formatReportText } from "../cli/report.js";
 import { formatHistoryCharts } from "../cli/portfolio.js";
 import { makeBinArray, makePosition } from "./helpers.js";
 
@@ -176,10 +175,6 @@ describe("report analytics (seeded ledger)", () => {
     expect(report.markouts.coverage.complete).toBe(false);
     // Indexed pools still contribute markouts; omitted ones are absent by design.
     expect(report.markouts.entryRows).toBe(40);
-    const text = formatReportText(report);
-    expect(text).toContain("coverage: 40/45 eligible pools indexed");
-    expect(text).toContain("5 omitted by the 40-pool cap");
-    expect(text).toContain("5 closed positions");
   });
 
   it("counts open positions omitted by the render cap in coverage", async () => {
@@ -212,11 +207,9 @@ describe("report analytics (seeded ledger)", () => {
     expect(report.markouts.coverage.omittedOpenPositions).toBe(0);
     expect(report.markouts.coverage.rangeCapOmittedOpenPositions).toBe(1);
     expect(report.markouts.coverage.maxOpenPositions).toBe(REPORT_MAX_OPEN_POSITIONS);
+    expect(report.markouts.coverage.omittedPools).toBe(0);
+    expect(report.markouts.coverage.omittedClosedPositions).toBe(0);
     expect(report.markouts.coverage.complete).toBe(false);
-    const text = formatReportText(report);
-    expect(text).toContain("1 open position beyond the 100-position range-bar render cap");
-    expect(text).toContain("range bars only — no closed positions omitted by the pool cap");
-    expect(text).not.toContain("cohort summaries understate");
   });
 
   it("does not claim closed cohorts are complete when retention dropped a close baseline", async () => {
@@ -262,10 +255,9 @@ describe("report analytics (seeded ledger)", () => {
     });
     const report = await Effect.runPromise(Effect.provide(effect, layer));
     expect(report.markouts.coverage.omittedClosedPositions).toBe(0);
+    expect(report.markouts.coverage.omittedPools).toBe(0);
+    expect(report.markouts.coverage.rangeCapOmittedOpenPositions).toBe(1);
     expect(report.markouts.coverage.complete).toBe(false);
-    const text = formatReportText(report);
-    expect(text).toContain("no closed positions omitted by the pool cap");
-    expect(text).not.toContain("closed cohorts are complete");
   });
 
   it("keeps a close-price baseline that sits just before the lookback window", async () => {
@@ -311,20 +303,18 @@ describe("report analytics (seeded ledger)", () => {
   it("marks coverage complete when every eligible pool is indexed", async () => {
     const report = await seedAndBuildReport();
     expect(report.markouts.coverage.omittedPools).toBe(0);
+    expect(report.markouts.coverage.omittedClosedPositions).toBe(0);
+    expect(report.markouts.coverage.omittedOpenPositions).toBe(0);
+    expect(report.markouts.coverage.rangeCapOmittedOpenPositions).toBe(0);
     expect(report.markouts.coverage.complete).toBe(true);
-    expect(formatReportText(report)).not.toContain("coverage:");
   });
 
-  it("renders charts only on request and always labels gross history", async () => {
+  it("builds the chart payloads and always labels gross history", async () => {
     const report = await seedAndBuildReport();
-    const plain = formatReportText(report);
-    expect(plain).toContain("Markouts");
-    expect(plain).toContain("Capital-time");
-    expect(plain).not.toContain("PnL sparkline");
-    expect(plain).toContain("meteora-datapi-gross");
-    const charts = formatReportText(report, { charts: true });
-    expect(charts).toContain("PnL sparkline");
-    expect(charts).toContain("Position range bars");
+    expect(report.charts.pnlSparkline.length).toBeGreaterThan(0);
+    expect(report.charts.dailyHeatmap.length).toBeGreaterThan(0);
+    expect(report.charts.positionRangeBars.some((bar) => bar.poolAddress === POOL)).toBe(true);
+    expect(report.meteoraHistory.provenance).toBe("meteora-datapi-gross");
   });
 
   it("derives bin prices geometrically for the range bar", () => {
@@ -801,13 +791,10 @@ describe("report aggregates over the full closed ledger", () => {
     expect(report.capitalTime.totalPnlUsd).toBeCloseTo(3);
   });
 
-  it("renders SOL PnL in SOL units with SOL precision", async () => {
+  it("reports SOL PnL in SOL units beside USD", async () => {
     const report = await seedAndBuildReport();
-    const text = formatReportText(report);
-    // `totalPnlSol` is 0.02 SOL; a USD formatter would print `$0.02`.
-    expect(text).toContain("+0.0200 SOL");
-    expect(text).not.toContain("$0.02)");
-    expect(text).toContain("$4.00");
+    expect(report.capitalTime.totalPnlSol).toBeCloseTo(0.02, 10);
+    expect(report.capitalTime.totalPnlUsd).toBeCloseTo(4, 10);
   });
 
   it("reserves snapshot capacity for open positions ahead of closed pools", async () => {

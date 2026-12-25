@@ -1,0 +1,104 @@
+Profitability report — 2026-12-26T12:00:00.000Z
+
+Markouts (priced rows: entry 12, exit 9)
+  coverage: 40/45 eligible pools indexed — 5 omitted by the 40-pool cap (7 closed positions, 2 open positions); 3 open positions beyond the 100-position range-bar render cap; cohort summaries understate those trades
+  entry normal: 15m n=5 mean +1.34% ±0.41 win 60% · 1h n=4 mean -0.72% ±0.25 win 50% · 4h n=0
+  entry launch: 15m n=2 mean +3.40% ±n/a win n/a · 1h n=0
+  exit normal: 15m n=3 mean -1.90% ±0.33 win 33% · 1h n=2 mean +0.44% ±n/a win 50% · 4h n=0
+
+Capital-time (window 30.0d): avg deployed +$1234.50 · capital-days 123.45 · return/capital-day +0.07% · time-in-market 62%
+  realized PnL in window +$12.34 (+0.0850 SOL)
+
+LP score diagnostic (month-to-date-utc + trailing 7d/30d, fabriq-snapshot-2026-12-21 heuristic — not an official Fabriq score)
+  SOL: 58.4/100 — profit 22.3 · capital 41.7 · fee 33.2 · consistency 78.9 · loss control 66.6 (net +0.0840 SOL, scored 5/8 closed, 1 dust, 1 incomplete, 1 rent-unaccounted, 2 quarantined, 2 open excluded, provisional)
+  USD: 50.2/100 — profit 18.6 · capital 42.4 · fee 39.8 · consistency 76.1 · loss control 72.3 (net +$5.73, scored 5/8 closed, 1 dust, 1 incomplete, 1 rent-unaccounted, 2 quarantined, 2 open excluded, ready)
+  active scope: 1 position / 1 pool — deposited $250.50, value now $260.25, unrealized +$9.75 (+0.0650 SOL); excluded from closed-only score
+  Fabriq policy coverage — unavailable locally (one token Jupiter-verified and the other organic score > 30); local coverage is ledger-only — import a snapshot with --fabriq-snapshot to compare
+  SOL (7d): 61.2/100 — profit 30.1 · capital 50.4 · fee 40.8 · consistency 80.2 · loss control 70.1 (net -0.0150 SOL, scored 3/4 closed, 1 incomplete, 1 open included (diagnostic), ready)
+  USD (7d): 47.8/100 — profit 20.4 · capital 42.1 · fee 35.6 · consistency 72.8 · loss control 61.9 (net +$2.51, scored 3/4 closed, 1 incomplete, 1 open included (diagnostic), ready)
+  SOL (30d): n/a (scored 0/6 closed)
+  USD (30d): 50.2/100 — profit 18.4 · capital 44.6 · fee 36.1 · consistency 76.3 · loss control 68.2 (net +$5.73, scored 4/6 closed, 1 dust, 1 incomplete, ready)
+LP score levers (USD; non-official, read-only — gap vs the external Fabriq snapshot, sensitivity = weighted points per unit of input on Prism's own curve)
+  external basis: external Fabriq snapshot 2026-12-23 (USD, "this year")
+  profit earned      fabriq   0.0 · prism  22.3 · target 100.0 (w 0.30, gap 30.0 weighted pts) · saturating · +4.25 pts/usd of grossProfit
+  capital efficiency fabriq   8.0 · prism  41.7 · target 100.0 (w 0.20, gap 18.4 weighted pts) · saturating · -0.12 pts/pp of capitalEfficiencyReturnPct · target needs 40.50
+  fee efficiency     fabriq   n/a · prism  33.2 · target   n/a (w 0.20, gap n/a) · linear · n/a of retainedFeePct
+  consistency        fabriq  76.0 · prism  78.9 · target  90.0 (w 0.15, gap 2.1 weighted pts) · concave · +12.50 pts/fraction of rawConsistencyBlend · target needs 0.82
+  loss control       fabriq  73.0 · prism  66.6 · target 100.0 (w 0.15, gap 4.2 weighted pts) · exponential-decay · +0.85 pts/pp of worstDepthPct
+  ranked backlog (real engine knobs; expected points are curve-derived under each assumption):
+    #1 profitEarned · +12.5 pts [heuristic] — Exit positions once measured fee income is being eaten by IL (FEE_DECAY_EXIT_ENABLED)
+    #2 feeEfficiency · +8.4 pts [measured] — Stop selecting pools whose price divergence outruns their fee stream (MIN_FEE_IL_RATIO)
+    #3 capitalEfficiency · n/a pts [SPECULATIVE] — Keep settlement/exit slippage from spending captured fees (SETTLEMENT_MAX_IMPACT_PCT)
+    #4 lossControl · +4.1 pts [heuristic] — Cut losing positions at the per-pool consecutive-loss breaker instead of holding them (POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES)
+    #5 consistency · +2.7 pts [measured] — Stop trading the ticket sizes that lose money on this ledger (MIN_ENTRY_SIZE_USD)
+    #6 lossControl · +1.9 pts [heuristic] — Cap per-pool concentration so one pool cannot carry the loss book (MAX_PER_POOL_ALLOCATION_PCT)
+  External Fabriq snapshot comparison (manual fixture; no network)
+    USD fabriq-manual-2026-12-21 captured 2026-12-21T10:00:00Z — score Fabriq 44.0 vs Prism 50.2 (Δ +6.2)
+      dimensions (Fabriq/Prism/Δ): profit 1.0/18.6/+17.6 · capital 48.0/42.4/-5.6 · fee 49.0/39.8/-9.2 · consistency 83.0/76.1/-6.9 · loss 78.0/72.3/-5.7
+      coverage: Prism scored 5/8 closed; Fabriq scored 24, policy-excluded 3/0
+      active positions: Prism 1 (deposited 250.5, now 260.25); Fabriq 1 (deposited 50.04, now 50.32)
+    SOL manual-sol — score Fabriq n/a vs Prism n/a (Δ n/a)
+      dimensions (Fabriq/Prism/Δ): profit n/a/n/a/n/a · capital n/a/n/a/n/a · fee n/a/n/a/n/a · consistency n/a/n/a/n/a · loss n/a/n/a/n/a
+      coverage: Prism scored 0/0 closed; Fabriq scored n/a, policy-excluded n/a/n/a
+      active positions: Prism 0 (deposited n/a, now n/a); Fabriq n/a (deposited n/a, now n/a)
+
+Range-width cohorts (9/10 closed trades with known range; 1 unknown)
+  <5%: n=0
+  5-20%: n=4 priced=3 net +$7.42 fees +$2.15 IL-adj +$5.27 entry overhead +$1.25 win 66.7% PF 1.85 median hold 42m
+  20-50%: n=3 priced=3 net -$1.50 fees +$0.90 IL-adj n/a entry overhead n/a win 33.3% PF n/a median hold 96m
+  50%+: n=2 priced=2 net +$3.21 fees $0.00 IL-adj +$2.71 entry overhead +$1.50 win 50.0% PF 2.40 median hold n/a
+  diagnostic only: geometric total range width from ENTRY bins and pool binStep; net realized PnL includes fees, divergence/IL, and costs (not gross APR)
+
+Ticket-size cohorts (7/10 closed trades with known deposit; 3 unknown)
+  <$15: n=0
+  $15-25: n=2 priced=2 net +$1.80 fees +$0.40 IL-adj +$1.40 entry overhead +$1.25 win 50.0% PF 1.50 median hold 18m
+  $25-40: n=3 priced=2 net +$4.60 fees +$0.80 IL-adj +$3.80 entry overhead +$1.50 win 66.7% PF 2.10 median hold 55m
+  $40-60: n=1 priced=1 net +$4.20 fees +$0.70 IL-adj +$3.50 entry overhead +$2.50 win 100.0% PF n/a median hold 1440m
+  $60+: n=2 priced=2 net -$0.90 fees +$0.30 IL-adj -$1.20 entry overhead +$2.25 win n/a PF 0.80 median hold 720m
+  diagnostic only: buckets closed trades by deposited USD; net realized PnL includes fees, divergence/IL, and costs (not gross APR)
+
+Economic accounting (closed trades + synthetic settlement spread; separate from Fabriq/LP-score cohorts)
+  closed-trade net realized: +$10.00
+  unbooked synthetic settlement spread: -$0.40 (3/4 confirmed rollback/orphan jobs; recovered proceeds +$25.50)
+  economic net incl. settlement spread: +$9.60
+  note: Additive only — closed-trade performance and Fabriq/LP-score cohorts are unchanged. Swap spread is the confirmed sale slippage cost vs sale-time spot for synthetic groups with no position row (rollback:/orphan:); recovered proceeds are capital recovery, not profit. Original failed-entry prep slippage/fees are not persisted and are not included.
+Quarantined non-economic closes excluded from performance/LP cohorts: 6 (by reason {"tx_history_backfill":2,"empty_reap":1,"zero_fill_unverified":0,"zero_deposit":3}; ledger history kept, repair with prism ledger-repair).
+
+
+Deploy epochs (performance by release; closed trades attributed to the epoch they CLOSED in)
+    #0 2025-12-01T00:00:00.000Z -> 2026-01-01T00:00:00.000Z · before first deploy epoch: closes 10 (2 unpriced, priced 8; 5W/2L/1N) · PnL +$12.50 · win +62.50% · fees +$3.20 · 12.34 cap-days · +$1.01/cap-day
+    #1 2026-01-01T00:00:00.000Z -> 2026-02-01T00:00:00.000Z · prism 0.8.0 @aaaa1111: closes 7 (priced 7; 4W/3L/0N) · PnL +$5.40 · win +57.10% · fees +$1.40 · 7.50 cap-days · +$0.72/cap-day · ΔPnL +$4.20 · Δwin -5.4pp · Δ$ +$0.16/cap-day
+    #2 2026-02-01T00:00:00.000Z -> now · prism 0.9.0 @bbbb2222 bundle deadbeef: closes 9 (priced 9; 3W/5L/1N) · PnL -$6.30 · win +33.30% · fees +$1.10 · 4.25 cap-days · -$1.48/cap-day · ΔPnL -$11.70 · Δwin +12.3pp · Δ$ -$2.20/cap-day  ⚠ REGRESSION vs previous epoch (winrate-drop + net-pnl-drop)
+  regression thresholds: ≥5 priced closes in both epochs, win rate down ≥10pp, or net PnL down ≥50% and ≥$5.00
+Strategy timeline (config changes × Prism version × performance)
+  2026-01-01T00:00:00.000Z [startup] prism 0.8.0 · config v11 · applied 2026-01-01T00:01:00.000Z
+    + MIN_ENTRY_SIZE_USD = 25
+    ~ MAX_OPEN_POSITIONS: 3 -> 5
+    - OLD_FLAG (was true)
+  2026-02-01T00:00:00.000Z [manual-edit] prism 0.9.0 · config v12 · PENDING restart · balanced.toml
+    + CHANGE_1 = 1
+    + B_FLAG = 
+    ~ C_LIMIT: 1 -> 2
+    - D_OLD (was x)
+    + CHANGE_5 = 5
+    ~ CHANGE_6: 6 -> 7
+    + CHANGE_7 = 7
+    + CHANGE_8 = 8
+    ~ CHANGE_9: 9 -> 10
+    + CHANGE_10 = 10
+    … 2 more change(s); run prism config history
+  2026-02-02T02:40:00.000Z [hot-reload] prism 0.9.0 · config v12 · applied ?
+  Performance by config epoch (closed trades attributed at entry):
+    2026-01-01T00:00:00.000Z -> 2026-02-01T00:00:00.000Z · startup · prism 0.8.0 · config v11: trades 6 (priced 5) · PnL +$8.40 / +0.0620 SOL · win +60.00% · fees +$1.80
+    2026-02-01T00:00:00.000Z -> now · unrecorded · prism unknown · config unknown: trades 0 (priced 0) · PnL n/a / n/a · win n/a · fees $0.00
+  PnL sparkline: ▁▂▃▅▂▇
+  Daily heatmap:
+    2026-12-14  +4.20
+    2026-12-15  -1.10
+    2026-12-16  +0.50
+  Position range bars (E=entry, C=current):
+    SOL/MEME [---E--C---]
+    USDC/BONK [E---C-----]
+
+Meteora history (meteora-datapi-gross — gross LP PnL, NOT net realized):
+  portfolio total: gross USD +$12.34 · gross SOL 0.085

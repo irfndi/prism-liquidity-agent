@@ -16,7 +16,6 @@ import {
 } from "../engine/deploy-epochs.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";
-import { formatReportText } from "../cli/report.js";
 import { makePosition } from "./helpers.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -483,15 +482,13 @@ describe("report integration", () => {
     expect(block.epochs[1]?.winRatePct).toBe(60);
     expect(block.epochs[1]?.delta?.winRatePp).toBe(-10);
     expect(block.epochs[1]?.regression.flagged).toBe(true);
+    expect(block.epochs[1]?.regression.reasons).toEqual(["winrate-drop", "net-pnl-drop"]);
+    expect(block.epochs[1]?.gitSha).toBe("bbbb222");
+    expect(block.epochs[0]?.epochIndex).toBe(1);
+    expect(block.epochs[1]?.epochIndex).toBe(2);
 
     // SAFETY: JSON round-trip yields the exact JSON graph the CLI prints; ReportAnalytics is plain serializable data.
     const reportJson = JSON.parse(JSON.stringify(report));
     expect(validateCliEnvelope("report", reportJson).ok).toBe(true);
-
-    const text = formatReportText(report);
-    expect(text).toContain("Deploy epochs");
-    expect(text).toContain("#2");
-    expect(text).toContain("REGRESSION vs previous epoch");
-    expect(text).toContain("bbbb222".slice(0, 7));
   });
 });
