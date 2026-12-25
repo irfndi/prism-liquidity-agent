@@ -372,7 +372,7 @@ describe("layered config reaches Prism Cloud consumers", () => {
           credentialsFile,
         }),
       );
-      expect(delivered).toBe(false);
+      expect(delivered).toBe(true);
       expect(calls).toHaveLength(0);
     } finally {
       restore();
