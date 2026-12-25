@@ -45,6 +45,22 @@ import {
 } from "../engine/ta-exhaustion.js";
 import { evaluateFallingKnifeHysteresis } from "../engine/falling-knife.js";
 import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
+import {
+  downtrendGuardVerdictBps,
+  evaluateDowntrendAndMcapGuard,
+  fractionToBps,
+  mcapFloorVerdictMicro,
+} from "../engine/downtrend-entry-guard.js";
+import { usdToMicroUsd } from "../engine/fixed-usd.js";
+import {
+  DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+  DEFAULT_TREMOR_EXIT_DROP_PCT,
+  DEFAULT_TREMOR_EXIT_MIN_DROPS,
+  TREMOR_EXIT_WINDOW_MS,
+  evaluateTremorStep,
+  type TremorExitConfig,
+  type TremorPositionState,
+} from "../engine/tremor-exit.js";
 import { systemOneCohortFloor, systemOnePromotionReady } from "../engine/systemone-promotion.js";
 import {
   compoundAllocationHeadroomUsd,
@@ -9568,6 +9584,686 @@ describeIf("lean parity W13 profitability kernels", () => {
               `${label}-net${netMagCents}-k${known ? 1 : 0}-neg${netNeg ? 1 : 0}`,
             ).toBe(expected);
           }
+        }
+      }
+    }
+  });
+});
+
+// ── W14 downtrend + micro-cap entry guard and repeated-tremor bounce exit ──
+describeIf("lean parity W14 downtrend and tremor kernels", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+
+  function projectBps(value: number | null) {
+    const bps = fractionToBps(value);
+    return { known: bps !== null, bps: bps ?? 0 };
+  }
+
+  function positiveFinite(value: number | null): number | null {
+    if (value === null || !Number.isFinite(value) || value <= 0) return null;
+    return value;
+  }
+
+  it("downtrend-guard chart kernel matches downtrendGuardVerdictBps on thresholds and unknowns", () => {
+    const vectors: ReadonlyArray<readonly [boolean, number | null, number | null, number | null]> =
+      [
+        [true, 0.35, -0.15, null],
+        [true, 0.3499, -0.15, null],
+        [true, 0.35, -0.1499, null],
+        [true, 0.45, -0.18, null],
+        [true, null, -0.1, 0.12],
+        [true, null, -0.0999, 0.12],
+        [true, null, -0.1, 0.1199],
+        [true, null, -0.15, 0.12],
+        [true, 0.45, -0.18, 0.16],
+        [true, null, null, null],
+        [true, 0.05, 0.25, 0.08],
+        [false, 0.45, -0.18, 0.16],
+        [true, 0.35005, -0.15, null],
+        [true, 0.34995, -0.15, null],
+      ];
+    for (const [guardEnabled, drawdownPct, change24hPct, change1hPct] of vectors) {
+      const label = `g${guardEnabled ? 1 : 0}-d${String(drawdownPct)}-c24-${String(change24hPct)}-c1-${String(change1hPct)}`;
+      const expected = downtrendGuardVerdictBps(
+        fractionToBps(drawdownPct),
+        fractionToBps(change24hPct),
+        fractionToBps(change1hPct),
+        guardEnabled,
+      );
+      const dd = projectBps(drawdownPct);
+      const c24 = projectBps(change24hPct);
+      const c1 = projectBps(change1hPct);
+      const lean = Number(
+        runLeanNat(
+          `K.downtrend_guard_verdict_bps(${boolLit(guardEnabled)}, ${boolLit(dd.known)}, ${dd.bps}n, ${boolLit(c24.known)}, ${c24.bps}n, ${boolLit(c1.known)}, ${c1.bps}n)`,
+        ),
+      );
+      expect(lean, label).toBe(expected);
+    }
+    // Integer bps boundary grid (all three inputs known).
+    for (const guardEnabled of [true, false]) {
+      for (const drawdownBps of [0, 3_499, 3_500, 3_501, 4_500]) {
+        for (const change24hBps of [-1_501, -1_500, -1_499, -1_001, -1_000, -999, 0]) {
+          for (const change1hBps of [-500, 1_199, 1_200, 1_201, 1_600]) {
+            const label = `g${guardEnabled ? 1 : 0}-d${drawdownBps}-c24-${change24hBps}-c1-${change1hBps}`;
+            const expected = downtrendGuardVerdictBps(
+              drawdownBps,
+              change24hBps,
+              change1hBps,
+              guardEnabled,
+            );
+            const lean = Number(
+              runLeanNat(
+                `K.downtrend_guard_verdict_bps(${boolLit(guardEnabled)}, True{}, ${drawdownBps}n, True{}, ${change24hBps}n, True{}, ${change1hBps}n)`,
+              ),
+            );
+            expect(lean, label).toBe(expected);
+          }
+        }
+      }
+    }
+  });
+
+  it("mcap-floor kernel matches mcapFloorVerdictMicro incl. unknown and non-positive fail-open", () => {
+    const micros = [
+      -5, 0, 1, 400_000_000_000, 999_999_999_999, 1_000_000_000_000, 1_000_000_000_001,
+      5_000_000_000_000,
+    ] as const;
+    for (const tokenKnown of [true, false]) {
+      for (const floorKnown of [true, false]) {
+        for (const tokenMicro of micros) {
+          for (const floorMicro of micros) {
+            const label = `tk${tokenKnown ? 1 : 0}-fk${floorKnown ? 1 : 0}-t${tokenMicro}-f${floorMicro}`;
+            const expected = mcapFloorVerdictMicro(
+              tokenKnown ? BigInt(tokenMicro) : null,
+              floorKnown ? BigInt(floorMicro) : null,
+            );
+            const lean = Number(
+              runLeanNat(
+                `K.mcap_floor_verdict_micro(${boolLit(tokenKnown)}, ${tokenMicro}n, ${boolLit(floorKnown)}, ${floorMicro}n)`,
+              ),
+            );
+            expect(lean, label).toBe(expected);
+          }
+        }
+      }
+    }
+  });
+
+  it("combined guard matches evaluateDowntrendAndMcapGuard on projected inputs", () => {
+    const cases: ReadonlyArray<{
+      readonly isMajor: boolean;
+      readonly guardEnabled: boolean;
+      readonly tokenMcapUsd: number | null;
+      readonly tokenFdvUsd: number | null;
+      readonly minTokenMcapUsd: number | null;
+      readonly drawdownPct: number | null;
+      readonly change24hPct: number | null;
+      readonly change1hPct: number | null;
+    }> = [
+      {
+        isMajor: true,
+        guardEnabled: true,
+        tokenMcapUsd: 1,
+        tokenFdvUsd: null,
+        minTokenMcapUsd: 10_000_000,
+        drawdownPct: 0.9,
+        change24hPct: -0.9,
+        change1hPct: 0.9,
+      },
+      {
+        isMajor: false,
+        guardEnabled: true,
+        tokenMcapUsd: 400_000,
+        tokenFdvUsd: null,
+        minTokenMcapUsd: 1_000_000,
+        drawdownPct: 0.45,
+        change24hPct: -0.18,
+        change1hPct: 0.16,
+      },
+      {
+        isMajor: false,
+        guardEnabled: true,
+        tokenMcapUsd: 400_000,
+        tokenFdvUsd: null,
+        minTokenMcapUsd: null,
+        drawdownPct: 0.45,
+        change24hPct: -0.18,
+        change1hPct: 0.16,
+      },
+      {
+        isMajor: false,
+        guardEnabled: true,
+        tokenMcapUsd: 900_000,
+        tokenFdvUsd: null,
+        minTokenMcapUsd: null,
+        drawdownPct: null,
+        change24hPct: -0.15,
+        change1hPct: 0.15,
+      },
+      {
+        isMajor: false,
+        guardEnabled: false,
+        tokenMcapUsd: 400_000,
+        tokenFdvUsd: null,
+        minTokenMcapUsd: 1_000_000,
+        drawdownPct: 0.45,
+        change24hPct: -0.18,
+        change1hPct: 0.16,
+      },
+      {
+        isMajor: false,
+        guardEnabled: true,
+        tokenMcapUsd: null,
+        tokenFdvUsd: 500_000,
+        minTokenMcapUsd: 1_000_000,
+        drawdownPct: null,
+        change24hPct: null,
+        change1hPct: null,
+      },
+      {
+        isMajor: false,
+        guardEnabled: true,
+        tokenMcapUsd: null,
+        tokenFdvUsd: 5_000_000,
+        minTokenMcapUsd: 1_000_000,
+        drawdownPct: 0.05,
+        change24hPct: 0.25,
+        change1hPct: 0.08,
+      },
+      {
+        isMajor: false,
+        guardEnabled: true,
+        tokenMcapUsd: 0,
+        tokenFdvUsd: null,
+        minTokenMcapUsd: 1_000_000,
+        drawdownPct: null,
+        change24hPct: null,
+        change1hPct: null,
+      },
+      {
+        isMajor: false,
+        guardEnabled: true,
+        tokenMcapUsd: 5_000_000,
+        tokenFdvUsd: null,
+        minTokenMcapUsd: 1_000_000,
+        drawdownPct: 0.05,
+        change24hPct: 0.25,
+        change1hPct: 0.08,
+      },
+    ];
+    for (let i = 0; i < cases.length; i += 1) {
+      const c = cases[i]!;
+      const label = `combined-${i}`;
+      const expected = evaluateDowntrendAndMcapGuard({
+        isMajor: c.isMajor,
+        tokenMcapUsd: c.tokenMcapUsd,
+        tokenFdvUsd: c.tokenFdvUsd,
+        minTokenMcapUsd: c.minTokenMcapUsd ?? undefined,
+        drawdownFrom24hHighPct: c.drawdownPct,
+        priceChange24hPct: c.change24hPct,
+        priceChange1hPct: c.change1hPct,
+        deadCatBounceGuardEnabled: c.guardEnabled,
+      });
+      const minFloor = positiveFinite(c.minTokenMcapUsd);
+      const tokenCap = positiveFinite(c.tokenMcapUsd) ?? positiveFinite(c.tokenFdvUsd);
+      const tokenMicro = tokenCap !== null ? usdToMicroUsd(tokenCap) : null;
+      const floorMicro = minFloor !== null ? usdToMicroUsd(minFloor) : null;
+      const dd = projectBps(c.drawdownPct);
+      const c24 = projectBps(c.change24hPct);
+      const c1 = projectBps(c.change1hPct);
+      const lean = Number(
+        runLeanNat(
+          `K.downtrend_and_mcap_guard_verdict(${boolLit(c.isMajor)}, ${boolLit(c.guardEnabled)}, ${boolLit(tokenCap !== null)}, ${Number(tokenMicro ?? 0n)}n, ${boolLit(minFloor !== null)}, ${Number(floorMicro ?? 0n)}n, ${boolLit(dd.known)}, ${dd.bps}n, ${boolLit(c24.known)}, ${c24.bps}n, ${boolLit(c1.known)}, ${c1.bps}n)`,
+        ),
+      );
+      expect(lean, label).toBe(expected.verdict);
+    }
+  });
+
+  interface TremorNorm {
+    readonly minDrops: number;
+    readonly dropBps: number;
+    readonly severeDropBps: number;
+    readonly rearmBps: number;
+    readonly bounceExitBps: number;
+    readonly rebreakBps: number;
+  }
+
+  function normalizeTremor(minDrops: number, dropPct: number, bouncePct: number): TremorNorm {
+    if (!Number.isFinite(minDrops) || minDrops <= 0) {
+      return {
+        minDrops: 0,
+        dropBps: 0,
+        severeDropBps: 0,
+        rearmBps: 0,
+        bounceExitBps: 0,
+        rebreakBps: 0,
+      };
+    }
+    const floorDrops = Math.min(Math.floor(minDrops), 10);
+    if (floorDrops <= 0) {
+      return {
+        minDrops: 0,
+        dropBps: 0,
+        severeDropBps: 0,
+        rearmBps: 0,
+        bounceExitBps: 0,
+        rebreakBps: 0,
+      };
+    }
+    const drop = Math.min(
+      Math.max(Number.isFinite(dropPct) ? dropPct : DEFAULT_TREMOR_EXIT_DROP_PCT, 0.01),
+      0.25,
+    );
+    const bounce = Math.min(
+      Math.max(Number.isFinite(bouncePct) ? bouncePct : DEFAULT_TREMOR_EXIT_BOUNCE_PCT, 0),
+      0.15,
+    );
+    const dropBps = -Math.round(drop * 10_000);
+    return {
+      minDrops: floorDrops,
+      dropBps,
+      severeDropBps: Math.round(dropBps * 1.5),
+      rearmBps: dropBps + 150,
+      bounceExitBps: -Math.round(bounce * 10_000),
+      rebreakBps: Math.round(dropBps * 1.2),
+    };
+  }
+
+  interface LeanTremorStep {
+    readonly exit: boolean;
+    readonly reason: number;
+    readonly tremorCount: number;
+    readonly armed: boolean;
+    readonly state: TremorPositionState;
+  }
+
+  function parseBoolToken(raw: string): boolean {
+    return raw === "true";
+  }
+
+  function parseOptionalInt(raw: string): number | null {
+    return raw === "none" ? null : Number(raw);
+  }
+
+  function parseIntList(raw: string): number[] {
+    return raw === "" ? [] : raw.split(",").map((v) => Number(v));
+  }
+
+  function parseLeanTremor(text: string): LeanTremorStep {
+    const parts = text.split("|");
+    if (parts.length !== 8) throw new Error(`unparseable tremor result: ${JSON.stringify(text)}`);
+    return {
+      exit: parseBoolToken(parts[0]!),
+      reason: Number(parts[1]!),
+      tremorCount: Number(parts[2]!),
+      armed: parseBoolToken(parts[3]!),
+      state: {
+        tremorTimestampsMs: parseIntList(parts[7]!),
+        inDip: parseBoolToken(parts[4]!),
+        severeHitAtMs: parseOptionalInt(parts[5]!),
+        hasRecoveredSinceArm: parseBoolToken(parts[6]!),
+      },
+    };
+  }
+
+  const EMPTY_TREMOR_STATE: TremorPositionState = {
+    tremorTimestampsMs: [],
+    inDip: false,
+    severeHitAtMs: null,
+    hasRecoveredSinceArm: false,
+  };
+  const TREMOR_T0 = 1_700_000_000_000;
+  const TREMOR_MIN = 60_000;
+  const DEFAULT_TREMOR_CONFIG = {
+    minDrops: DEFAULT_TREMOR_EXIT_MIN_DROPS,
+    dropPct: DEFAULT_TREMOR_EXIT_DROP_PCT,
+    bouncePct: DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+  };
+
+  function checkTremorStep(
+    label: string,
+    input: {
+      readonly minDrops: number;
+      readonly dropPct: number;
+      readonly bouncePct: number;
+      readonly pnlPct: number;
+      readonly nowMs: number;
+      readonly prior: TremorPositionState | null;
+      readonly invalidInput?: "pnl" | "now";
+    },
+  ): ReturnType<typeof evaluateTremorStep> {
+    const config: TremorExitConfig = {
+      minDrops: input.minDrops,
+      dropPct: input.dropPct,
+      bouncePct: input.bouncePct,
+    };
+    const pnlPct = input.invalidInput === "pnl" ? Number.NaN : input.pnlPct;
+    const nowMs = input.invalidInput === "now" ? Number.NaN : input.nowMs;
+    const verdict = evaluateTremorStep({
+      state: input.prior,
+      pnlPct,
+      nowMs,
+      config,
+    });
+    const norm = normalizeTremor(input.minDrops, input.dropPct, input.bouncePct);
+    const prior = input.prior ?? EMPTY_TREMOR_STATE;
+    const pnlBps = Number.isFinite(input.pnlPct) ? Math.round(input.pnlPct * 10_000) : 0;
+    const leanArgs = [
+      boolLit(verdict.valid),
+      `${norm.minDrops}n`,
+      `${pnlBps}n`,
+      `${input.nowMs}n`,
+      `${TREMOR_EXIT_WINDOW_MS}n`,
+      `${norm.dropBps}n`,
+      `${norm.severeDropBps}n`,
+      `${norm.rearmBps}n`,
+      `${norm.bounceExitBps}n`,
+      `${norm.rebreakBps}n`,
+      boolLit(prior.inDip),
+      boolLit(prior.hasRecoveredSinceArm),
+      boolLit(prior.severeHitAtMs !== null),
+      `${prior.severeHitAtMs ?? 0}n`,
+      ...prior.tremorTimestampsMs.map((t) => `${t}n`),
+    ];
+    const lean = parseLeanTremor(runLeanText(`K.tremor_step(${leanArgs.join(", ")})`));
+    expect(lean.exit, label).toBe(verdict.exit);
+    expect(lean.reason, label).toBe(
+      verdict.reason === "bounce" ? 1 : verdict.reason === "rebreak" ? 2 : 0,
+    );
+    expect(lean.tremorCount, label).toBe(verdict.tremorCount);
+    expect(lean.armed, label).toBe(verdict.armed);
+    expect(lean.state.tremorTimestampsMs, label).toEqual([...verdict.state.tremorTimestampsMs]);
+    expect(lean.state.inDip, label).toBe(verdict.state.inDip);
+    expect(lean.state.severeHitAtMs, label).toBe(verdict.state.severeHitAtMs);
+    expect(lean.state.hasRecoveredSinceArm, label).toBe(verdict.state.hasRecoveredSinceArm);
+    return verdict;
+  }
+
+  function runTremorSequence(
+    labelPrefix: string,
+    config: { readonly minDrops: number; readonly dropPct: number; readonly bouncePct: number },
+    steps: ReadonlyArray<{ readonly pnlPct: number; readonly nowMs: number }>,
+  ): ReadonlyArray<ReturnType<typeof evaluateTremorStep>> {
+    const verdicts: ReturnType<typeof evaluateTremorStep>[] = [];
+    let prior: TremorPositionState | null = null;
+    for (let i = 0; i < steps.length; i += 1) {
+      const step = steps[i]!;
+      const verdict = checkTremorStep(`${labelPrefix}-step${i + 1}`, {
+        ...config,
+        pnlPct: step.pnlPct,
+        nowMs: step.nowMs,
+        prior,
+      });
+      verdicts.push(verdict);
+      prior = verdict.state;
+    }
+    return verdicts;
+  }
+
+  it("tremor-exit kernel matches evaluateTremorStep on sequences and window pruning", () => {
+    const T0 = TREMOR_T0;
+    const MIN = TREMOR_MIN;
+    const config = DEFAULT_TREMOR_CONFIG;
+    expect(TREMOR_EXIT_WINDOW_MS).toBe(2_700_000);
+    expect(normalizeTremor(config.minDrops, config.dropPct, config.bouncePct)).toEqual({
+      minDrops: 2,
+      dropBps: -500,
+      severeDropBps: -750,
+      rearmBps: -350,
+      bounceExitBps: -250,
+      rebreakBps: -600,
+    });
+
+    // HELP-SOL live replay: three −7.5%…−8% tremors, then the −2% bounce exit.
+    const help = runTremorSequence("help-sol", config, [
+      { pnlPct: -0.075, nowMs: T0 },
+      { pnlPct: -0.078, nowMs: T0 + 3 * MIN },
+      { pnlPct: -0.076, nowMs: T0 + 15 * MIN },
+      { pnlPct: -0.02, nowMs: T0 + 21 * MIN },
+    ]);
+    expect(help[0]!.armed).toBe(true);
+    expect(help[1]!.tremorCount).toBe(1);
+    expect(help[2]!.tremorCount).toBe(1);
+    expect(help[3]!.exit).toBe(true);
+    expect(help[3]!.reason).toBe("bounce");
+
+    // A single prolonged dip counts once; a fresh crossing after rearm counts again.
+    const prolonged = runTremorSequence("prolonged", config, [
+      { pnlPct: -0.06, nowMs: T0 },
+      { pnlPct: -0.062, nowMs: T0 + 30_000 },
+      { pnlPct: -0.07, nowMs: T0 + 60_000 },
+      { pnlPct: -0.03, nowMs: T0 + 120_000 },
+      { pnlPct: -0.06, nowMs: T0 + 180_000 },
+      { pnlPct: -0.02, nowMs: T0 + 240_000 },
+    ]);
+    expect(prolonged[0]!.tremorCount).toBe(1);
+    expect(prolonged[1]!.tremorCount).toBe(1);
+    expect(prolonged[2]!.tremorCount).toBe(1);
+    expect(prolonged[3]!.armed).toBe(false);
+    expect(prolonged[4]!.tremorCount).toBe(2);
+    expect(prolonged[4]!.armed).toBe(true);
+    expect(prolonged[4]!.exit).toBe(false);
+    expect(prolonged[5]!.reason).toBe("bounce");
+
+    // Severe dip arms immediately even with minDrops 3.
+    const severe = runTremorSequence(
+      "severe",
+      {
+        minDrops: 3,
+        dropPct: DEFAULT_TREMOR_EXIT_DROP_PCT,
+        bouncePct: DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+      },
+      [
+        { pnlPct: -0.075, nowMs: T0 },
+        { pnlPct: -0.02, nowMs: T0 + MIN },
+      ],
+    );
+    expect(severe[0]!.armed).toBe(true);
+    expect(severe[0]!.exit).toBe(false);
+    expect(severe[1]!.exit).toBe(true);
+    expect(severe[1]!.reason).toBe("bounce");
+
+    // Rebreak after recovery and third-dip rebreak.
+    const rebreak = runTremorSequence("rebreak", config, [
+      { pnlPct: -0.06, nowMs: T0 },
+      { pnlPct: -0.03, nowMs: T0 + MIN },
+      { pnlPct: -0.06, nowMs: T0 + 2 * MIN },
+      { pnlPct: -0.03, nowMs: T0 + 3 * MIN },
+      { pnlPct: -0.06, nowMs: T0 + 4 * MIN },
+    ]);
+    expect(rebreak[4]!.exit).toBe(true);
+    expect(rebreak[4]!.reason).toBe("rebreak");
+    const third = runTremorSequence("third", config, [
+      { pnlPct: -0.06, nowMs: T0 },
+      { pnlPct: -0.03, nowMs: T0 + MIN },
+      { pnlPct: -0.06, nowMs: T0 + 2 * MIN },
+      { pnlPct: -0.03, nowMs: T0 + 3 * MIN },
+      { pnlPct: -0.05, nowMs: T0 + 4 * MIN },
+    ]);
+    expect(third[4]!.exit).toBe(true);
+    expect(third[4]!.reason).toBe("rebreak");
+
+    // Bounce ceiling boundary: −2.51% does not exit, −2.50% does.
+    const ceiling = runTremorSequence("ceiling", config, [
+      { pnlPct: -0.075, nowMs: T0 },
+      { pnlPct: -0.0251, nowMs: T0 + MIN },
+      { pnlPct: -0.025, nowMs: T0 + 2 * MIN },
+    ]);
+    expect(ceiling[1]!.exit).toBe(false);
+    expect(ceiling[2]!.exit).toBe(true);
+    expect(ceiling[2]!.reason).toBe("bounce");
+
+    // Window pruning expires timestamps and the severe anchor.
+    const window = runTremorSequence("window", config, [
+      { pnlPct: -0.06, nowMs: T0 },
+      { pnlPct: -0.03, nowMs: T0 + MIN },
+      { pnlPct: -0.06, nowMs: T0 + TREMOR_EXIT_WINDOW_MS + MIN },
+    ]);
+    expect(window[2]!.tremorCount).toBe(1);
+    expect(window[2]!.armed).toBe(false);
+    const severeExpire = runTremorSequence("severe-expire", config, [
+      { pnlPct: -0.075, nowMs: T0 },
+      { pnlPct: -0.02, nowMs: T0 + TREMOR_EXIT_WINDOW_MS + 1 },
+    ]);
+    expect(severeExpire[1]!.exit).toBe(false);
+  });
+
+  it("tremor-exit kernel fails closed on disabled config and invalid inputs", () => {
+    const T0 = TREMOR_T0;
+    const MIN = TREMOR_MIN;
+    for (const minDrops of [0, -1, Number.NaN]) {
+      checkTremorStep(`disabled-${String(minDrops)}`, {
+        minDrops,
+        dropPct: DEFAULT_TREMOR_EXIT_DROP_PCT,
+        bouncePct: DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+        pnlPct: -0.075,
+        nowMs: T0,
+        prior: null,
+      });
+      checkTremorStep(`disabled-bounce-${String(minDrops)}`, {
+        minDrops,
+        dropPct: DEFAULT_TREMOR_EXIT_DROP_PCT,
+        bouncePct: DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+        pnlPct: -0.02,
+        nowMs: T0 + MIN,
+        prior: {
+          tremorTimestampsMs: [T0],
+          inDip: true,
+          severeHitAtMs: T0,
+          hasRecoveredSinceArm: false,
+        },
+      });
+    }
+    const seeded: TremorPositionState = {
+      tremorTimestampsMs: [T0],
+      inDip: true,
+      severeHitAtMs: T0,
+      hasRecoveredSinceArm: false,
+    };
+    for (const invalidInput of ["pnl", "now"] as const) {
+      checkTremorStep(`invalid-${invalidInput}`, {
+        ...DEFAULT_TREMOR_CONFIG,
+        pnlPct: -0.075,
+        nowMs: T0 + MIN,
+        prior: seeded,
+        invalidInput,
+      });
+    }
+  });
+
+  it("tremor-exit kernel matches evaluateTremorStep across config clamps and prior states", () => {
+    const T0 = TREMOR_T0;
+    const MIN = TREMOR_MIN;
+    const configs: ReadonlyArray<readonly [number, number, number]> = [
+      [2, 0.05, 0.025],
+      [1, 0.05, 0.025],
+      [3, 0.05, 0.025],
+      [10, 0.05, 0.025],
+      [12, 0.05, 0.025],
+      [2, 0.01, 0.025],
+      [2, 0.25, 0.025],
+      [2, 0.05, 0],
+      [2, 0.05, 0.15],
+      [2, 0.05, 0.2],
+      [2, 0.5, 0.025],
+      [2, 0.001, 0.025],
+    ];
+    const priors: ReadonlyArray<TremorPositionState> = [
+      EMPTY_TREMOR_STATE,
+      {
+        tremorTimestampsMs: [T0 - MIN],
+        inDip: true,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [T0 - MIN],
+        inDip: true,
+        severeHitAtMs: T0 - MIN,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [T0 - 2 * MIN, T0 - MIN],
+        inDip: false,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [T0 - 2 * MIN, T0 - MIN],
+        inDip: false,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: true,
+      },
+      {
+        tremorTimestampsMs: [T0 - 2 * MIN, T0 - MIN, T0 - 30_000],
+        inDip: true,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [T0 - TREMOR_EXIT_WINDOW_MS],
+        inDip: false,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [T0 - TREMOR_EXIT_WINDOW_MS - 1],
+        inDip: false,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [T0 + MIN],
+        inDip: true,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [T0 - MIN],
+        inDip: true,
+        severeHitAtMs: T0 - TREMOR_EXIT_WINDOW_MS,
+        hasRecoveredSinceArm: false,
+      },
+      {
+        tremorTimestampsMs: [],
+        inDip: false,
+        severeHitAtMs: T0 - MIN,
+        hasRecoveredSinceArm: true,
+      },
+    ];
+    for (let ci = 0; ci < configs.length; ci += 1) {
+      const [minDrops, dropPct, bouncePct] = configs[ci]!;
+      const norm = normalizeTremor(minDrops, dropPct, bouncePct);
+      const pnlBpsGrid = [
+        norm.severeDropBps,
+        norm.severeDropBps - 1,
+        norm.severeDropBps + 1,
+        norm.dropBps,
+        norm.dropBps + 1,
+        norm.rebreakBps,
+        norm.rebreakBps + 1,
+        norm.rearmBps,
+        norm.rearmBps - 1,
+        norm.bounceExitBps,
+        norm.bounceExitBps - 1,
+        norm.bounceExitBps + 1,
+        -10_000,
+        1_000,
+      ];
+      const uniquePnl = [...new Set(pnlBpsGrid)];
+      for (let pi = 0; pi < uniquePnl.length; pi += 1) {
+        const pnlBps = uniquePnl[pi]!;
+        for (let si = 0; si < priors.length; si += 1) {
+          checkTremorStep(`grid-c${ci}-p${pnlBps}-s${si}`, {
+            minDrops,
+            dropPct,
+            bouncePct,
+            pnlPct: pnlBps / 10_000,
+            nowMs: T0,
+            prior: priors[si]!,
+          });
         }
       }
     }

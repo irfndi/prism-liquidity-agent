@@ -5927,3 +5927,261 @@ theorem ta_pnl_gate_relative_pins :
       ta_pnl_gate_relative true false 1 49 0 100 = true ∧
       ta_pnl_gate_relative true false 123 12345 0 100 = false ∧
       ta_pnl_gate_relative true false 124 12345 0 100 = true := by decide
+
+/-! ## W14 downtrend + micro-cap entry guard -/
+
+theorem downtrend_guard_major_always_allowed
+    (guard_enabled token_known floor_known : Bool)
+    (token_mcap_micro min_mcap_micro : Int)
+    (drawdown_known change24h_known change1h_known : Bool)
+    (drawdown_bps change24h_bps change1h_bps : Int) :
+    downtrend_and_mcap_guard_verdict true guard_enabled token_known token_mcap_micro
+      floor_known min_mcap_micro drawdown_known drawdown_bps change24h_known change24h_bps
+      change1h_known change1h_bps = downtrend_guard_allow := by
+  simp [downtrend_and_mcap_guard_verdict]
+
+theorem downtrend_guard_disabled_allows
+    (drawdown_known change24h_known change1h_known : Bool)
+    (drawdown_bps change24h_bps change1h_bps : Int) :
+    downtrend_guard_verdict_bps false drawdown_known change24h_known change1h_known
+      drawdown_bps change24h_bps change1h_bps = downtrend_guard_allow := by
+  simp [downtrend_guard_verdict_bps]
+
+theorem downtrend_guard_unknown_fails_open
+    (guard_enabled : Bool) (change1h_bps : Int) :
+    downtrend_guard_verdict_bps guard_enabled false false false 0 0 change1h_bps =
+      downtrend_guard_allow := by
+  cases guard_enabled <;> simp [downtrend_guard_verdict_bps]
+
+theorem downtrend_guard_unknown_24h_never_macro
+    (guard_enabled drawdown_known change1h_known : Bool)
+    (drawdown_bps change1h_bps : Int) :
+    downtrend_guard_verdict_bps guard_enabled drawdown_known false change1h_known
+      drawdown_bps 0 change1h_bps ≠ downtrend_guard_macro_downtrend := by
+  cases guard_enabled <;> simp [downtrend_guard_verdict_bps] <;> decide
+
+theorem downtrend_guard_threshold_pins :
+    downtrend_guard_verdict_bps true true true false 3500 (-1500) 0 = 2 ∧
+      downtrend_guard_verdict_bps true true true false 3499 (-1500) 0 = 0 ∧
+      downtrend_guard_verdict_bps true true true false 3500 (-1499) 0 = 0 ∧
+      downtrend_guard_verdict_bps true true true false 4500 (-1800) 0 = 2 ∧
+      downtrend_guard_verdict_bps true false true true 0 (-1000) 1200 = 3 ∧
+      downtrend_guard_verdict_bps true false true true 0 (-999) 1200 = 0 ∧
+      downtrend_guard_verdict_bps true false true true 0 (-1000) 1199 = 0 ∧
+      downtrend_guard_verdict_bps true false true true 0 (-1500) 1200 = 3 ∧
+      downtrend_guard_verdict_bps true true true true 4500 (-1800) 1600 = 2 ∧
+      downtrend_guard_verdict_bps false true true true 4500 (-1800) 1600 = 0 := by decide
+
+theorem mcap_floor_verdict_micro_unknown_fails_open
+    (token_mcap_micro min_mcap_micro : Int) :
+    mcap_floor_verdict_micro false token_mcap_micro true min_mcap_micro = 0 ∧
+      mcap_floor_verdict_micro true token_mcap_micro false min_mcap_micro = 0 := by
+  simp [mcap_floor_verdict_micro]
+
+theorem mcap_floor_verdict_micro_token_nonpositive_fails_open
+    (token_mcap_micro min_mcap_micro : Int) (ht : token_mcap_micro ≤ 0) :
+    mcap_floor_verdict_micro true token_mcap_micro true min_mcap_micro = 0 := by
+  unfold mcap_floor_verdict_micro
+  by_cases hf : min_mcap_micro ≤ 0
+  · simp [hf]
+  · have ht' : token_mcap_micro ≤ 0 := ht
+    simp [hf, ht']
+
+theorem mcap_floor_verdict_micro_floor_nonpositive_fails_open
+    (token_mcap_micro min_mcap_micro : Int) (hf : min_mcap_micro ≤ 0) :
+    mcap_floor_verdict_micro true token_mcap_micro true min_mcap_micro = 0 := by
+  unfold mcap_floor_verdict_micro
+  simp [hf]
+
+theorem mcap_floor_verdict_micro_antitone_token
+    (t1 t2 f : Int)
+    (ht1 : 0 < t1) (ht2 : 0 < t2) (hf : 0 < f)
+    (hle : t1 ≤ t2) :
+    mcap_floor_verdict_micro true t2 true f ≤ mcap_floor_verdict_micro true t1 true f := by
+  unfold mcap_floor_verdict_micro
+  have hf' : ¬ (f ≤ 0) := by omega
+  have ht1' : ¬ (t1 ≤ 0) := by omega
+  have ht2' : ¬ (t2 ≤ 0) := by omega
+  simp [hf', ht1', ht2']
+  by_cases h1 : t1 < f <;> by_cases h2 : t2 < f <;> simp [h1, h2] <;> omega
+
+theorem mcap_floor_verdict_micro_monotone_floor
+    (t f1 f2 : Int)
+    (ht : 0 < t) (hf1 : 0 < f1) (hle : f1 ≤ f2) :
+    mcap_floor_verdict_micro true t true f1 ≤ mcap_floor_verdict_micro true t true f2 := by
+  unfold mcap_floor_verdict_micro
+  have h1 : ¬ (f1 ≤ 0) := by omega
+  have h2 : ¬ (f2 ≤ 0) := by omega
+  have ht' : ¬ (t ≤ 0) := by omega
+  simp [h1, h2, ht']
+  by_cases hlow : t < f1
+  · have hhigh : t < f2 := by omega
+    simp [hlow, hhigh]
+  · by_cases hhigh : t < f2 <;> simp [hlow, hhigh]
+
+theorem mcap_floor_verdict_pins :
+    mcap_floor_verdict_micro true 400000000000 true 1000000000000 = 1 ∧
+      mcap_floor_verdict_micro true 1000000000000 true 1000000000000 = 0 ∧
+      mcap_floor_verdict_micro true 1000000000001 true 1000000000000 = 0 ∧
+      mcap_floor_verdict_micro true 0 true 1000000000000 = 0 ∧
+      mcap_floor_verdict_micro true (-5) true 1000000000000 = 0 ∧
+      mcap_floor_verdict_micro true 400000000000 true 0 = 0 ∧
+      mcap_floor_verdict_micro true 400000000000 true (-1) = 0 ∧
+      mcap_floor_verdict_micro false 400000000000 true 1000000000000 = 0 ∧
+      mcap_floor_verdict_micro true 400000000000 false 1000000000000 = 0 := by decide
+
+theorem downtrend_and_mcap_guard_pins :
+    downtrend_and_mcap_guard_verdict true true true 1 true 10000000
+      true 9000 true (-9000) true 9000 = 0 ∧
+    downtrend_and_mcap_guard_verdict false true true 400000000000 true 1000000000000
+      true 4500 true (-1800) true 1600 = 1 ∧
+    downtrend_and_mcap_guard_verdict false true false 0 false 0
+      true 4500 true (-1800) true 1600 = 2 ∧
+    downtrend_and_mcap_guard_verdict false true false 0 false 0
+      false 0 true (-1000) true 1200 = 3 ∧
+    downtrend_and_mcap_guard_verdict false false false 0 false 0
+      true 4500 true (-1800) true 1600 = 0 ∧
+    downtrend_and_mcap_guard_verdict false false true 400000000000 true 1000000000000
+      false 0 false 0 false 0 = 1 := by decide
+
+/-! ## W14 tremor exit -/
+
+theorem tremor_step_invalid_fails_closed
+    (min_drops : Nat) (pnl_bps now_ms : Int) (window_ms : Nat)
+    (drop_bps severe_drop_bps rearm_bps bounce_exit_bps rebreak_bps : Int)
+    (prior : TremorState) :
+    (tremor_step false min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+      rearm_bps bounce_exit_bps rebreak_bps prior).exit = false ∧
+    (tremor_step false min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+      rearm_bps bounce_exit_bps rebreak_bps prior).reason = 0 ∧
+    (tremor_step false min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+      rearm_bps bounce_exit_bps rebreak_bps prior).state = prior := by
+  simp [tremor_step]
+
+theorem tremor_step_min_drops_zero_never_exits
+    (valid : Bool) (pnl_bps now_ms : Int) (window_ms : Nat)
+    (drop_bps severe_drop_bps rearm_bps bounce_exit_bps rebreak_bps : Int)
+    (prior : TremorState) :
+    (tremor_step valid 0 pnl_bps now_ms window_ms drop_bps severe_drop_bps
+      rearm_bps bounce_exit_bps rebreak_bps prior).exit = false ∧
+    (tremor_step valid 0 pnl_bps now_ms window_ms drop_bps severe_drop_bps
+      rearm_bps bounce_exit_bps rebreak_bps prior).state = prior := by
+  simp [tremor_step]
+
+theorem tremor_step_in_dip_no_double_count
+    (valid : Bool) (min_drops : Nat)
+    (pnl_bps now_ms : Int) (window_ms : Nat)
+    (drop_bps severe_drop_bps rearm_bps bounce_exit_bps rebreak_bps : Int)
+    (prior : TremorState)
+    (hvalid : valid = true) (hmin : 0 < min_drops)
+    (hdip : prior.inDip = true)
+    (hdrop : drop_bps < rearm_bps)
+    (hle : pnl_bps ≤ drop_bps) :
+    (tremor_step valid min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+        rearm_bps bounce_exit_bps rebreak_bps prior).state.timestamps =
+      (tremor_prune prior.timestamps prior.severeHitAt now_ms window_ms).1 ∧
+    (tremor_step valid min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+        rearm_bps bounce_exit_bps rebreak_bps prior).tremorCount =
+      (tremor_prune prior.timestamps prior.severeHitAt now_ms window_ms).1.length := by
+  have hne : min_drops ≠ 0 := by omega
+  have hlt : ¬ (rearm_bps ≤ pnl_bps) := by omega
+  have hdec : decide (rearm_bps ≤ pnl_bps) = false := decide_eq_false hlt
+  unfold tremor_step tremor_advance
+  simp [hvalid, hne, hdip, hdec]
+
+theorem tremor_step_severe_arms
+    (valid : Bool) (min_drops : Nat)
+    (pnl_bps now_ms : Int) (window_ms : Nat)
+    (drop_bps severe_drop_bps rearm_bps bounce_exit_bps rebreak_bps : Int)
+    (prior : TremorState)
+    (hvalid : valid = true) (hmin : 0 < min_drops)
+    (hsevere : pnl_bps ≤ severe_drop_bps) :
+    (tremor_step valid min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+        rearm_bps bounce_exit_bps rebreak_bps prior).armed = true ∧
+    (tremor_step valid min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+        rearm_bps bounce_exit_bps rebreak_bps prior).state.severeHitAt = some now_ms := by
+  have hne : min_drops ≠ 0 := by omega
+  have hsevere' : decide (pnl_bps ≤ severe_drop_bps) = true := decide_eq_true hsevere
+  unfold tremor_step tremor_advance
+  simp [hvalid, hne, hsevere']
+
+theorem tremor_exit_reason_bounce
+    (armed : Bool) (pnl_bps : Int) (tremor_count min_drops : Nat)
+    (has_recovered : Bool) (drop_bps bounce_exit_bps rebreak_bps : Int)
+    (harmed : armed = true) (hbounce : bounce_exit_bps ≤ pnl_bps) :
+    tremor_exit_reason armed pnl_bps tremor_count min_drops has_recovered
+      drop_bps bounce_exit_bps rebreak_bps = 1 := by
+  unfold tremor_exit_reason
+  have hdec : decide (bounce_exit_bps ≤ pnl_bps) = true := decide_eq_true hbounce
+  simp [harmed, hdec]
+
+theorem tremor_step_bounce_exit
+    (valid : Bool) (min_drops : Nat)
+    (pnl_bps now_ms : Int) (window_ms : Nat)
+    (drop_bps severe_drop_bps rearm_bps bounce_exit_bps rebreak_bps : Int)
+    (prior : TremorState)
+    (hvalid : valid = true) (hmin : 0 < min_drops)
+    (hbounce : bounce_exit_bps ≤ pnl_bps)
+    (harmed : (tremor_step valid min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+        rearm_bps bounce_exit_bps rebreak_bps prior).armed = true) :
+    (tremor_step valid min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+        rearm_bps bounce_exit_bps rebreak_bps prior).exit = true ∧
+    (tremor_step valid min_drops pnl_bps now_ms window_ms drop_bps severe_drop_bps
+        rearm_bps bounce_exit_bps rebreak_bps prior).reason = 1 := by
+  have hne : min_drops ≠ 0 := by omega
+  have hbad : (!valid || min_drops = 0) = false := by simp [hvalid, hne]
+  unfold tremor_step at harmed ⊢
+  simp only [hbad] at harmed ⊢
+  have hreason := tremor_exit_reason_bounce
+    (tremor_advance pnl_bps now_ms window_ms drop_bps severe_drop_bps rearm_bps min_drops
+      prior).2.2.2 pnl_bps
+    (tremor_advance pnl_bps now_ms window_ms drop_bps severe_drop_bps rearm_bps min_drops
+      prior).2.1
+    min_drops
+    (tremor_advance pnl_bps now_ms window_ms drop_bps severe_drop_bps rearm_bps min_drops
+      prior).1.hasRecoveredSinceArm
+    drop_bps bounce_exit_bps rebreak_bps harmed hbounce
+  rw [hreason]
+  simp
+
+theorem tremor_step_pins :
+    (tremor_step true 2 (-750) 1000000000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).armed = true ∧
+    (tremor_step true 2 (-750) 1000000000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).tremorCount = 1 ∧
+    (tremor_step true 2 (-750) 1000000000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).exit = false ∧
+    (tremor_step true 2 (-780) 1000180000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).tremorCount = 1 ∧
+    (tremor_step true 2 (-200) 1001260000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).exit = true ∧
+    (tremor_step true 2 (-200) 1001260000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).reason = 1 ∧
+    (tremor_step true 2 (-251) 1000060000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).exit = false ∧
+    (tremor_step true 2 (-250) 1000060000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).exit = true ∧
+    (tremor_step true 2 (-600) 1000060000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).tremorCount = 1 ∧
+    (tremor_step true 2 (-600) 1000060000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).armed = false ∧
+    (tremor_step true 2 (-600) 1000240000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000, 1000120000], inDip := false, severeHitAt := none, hasRecoveredSinceArm := true }).exit = true ∧
+    (tremor_step true 2 (-600) 1000240000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000, 1000120000], inDip := false, severeHitAt := none, hasRecoveredSinceArm := true }).reason = 2 ∧
+    (tremor_step true 2 (-500) 1000240000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000, 1000120000], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).reason = 2 ∧
+    (tremor_step true 2 (-600) 1002700001 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).tremorCount = 1 ∧
+    (tremor_step true 2 (-200) 1002700001 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).exit = false := by decide
+
+theorem tremor_step_window_prune_pins :
+    (tremor_step true 2 (-300) 1002700000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := false, severeHitAt := none, hasRecoveredSinceArm := false }).tremorCount = 1 ∧
+    (tremor_step true 2 (-300) 1002700000 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := none, hasRecoveredSinceArm := false }).state.inDip = false ∧
+    (tremor_step true 2 (-200) 1002700001 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).state.severeHitAt = none ∧
+    (tremor_step true 2 (-200) 1002700001 2700000 (-500) (-750) (-350) (-250) (-600)
+      { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).tremorCount = 0 := by decide

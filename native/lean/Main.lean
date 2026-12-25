@@ -82,6 +82,30 @@ private def parseNatList : List String → Option (List Nat)
       let xs ← parseNatList rest
       return x :: xs
 
+private def parseSignedList : List String → Option (List Int)
+  | [] => some []
+  | a :: rest => do
+      let x ← parseSigned a
+      let xs ← parseSignedList rest
+      return x :: xs
+
+private def renderSignedList (xs : List Int) : String :=
+  match xs with
+  | [] => ""
+  | [x] => toString x
+  | x :: rest => s!"{x},{renderSignedList rest}"
+
+private def renderTremorState (s : TremorState) : String :=
+  let sev := match s.severeHitAt with | none => "none" | some t => toString t
+  let dip := if s.inDip then "true" else "false"
+  let recovered := if s.hasRecoveredSinceArm then "true" else "false"
+  s!"{dip}|{sev}|{recovered}|{renderSignedList s.timestamps}"
+
+private def renderTremorResult (r : TremorStepResult) : String :=
+  let ex := if r.exit then "true" else "false"
+  let armed := if r.armed then "true" else "false"
+  s!"{ex}|{r.reason}|{r.tremorCount}|{armed}|{renderTremorState r.state}"
+
 /-- Alternating `kind flag` TLV entries (Token-2022 extension type + decoded
 payload condition) for the token2022 probes. -/
 private def parseNatPairList : List String → Option (List (Nat × Bool))
@@ -1728,6 +1752,68 @@ private def runKernel : String → List String → Option String
       let minNetBps ← parseNat f
       return toString
         (ta_pnl_gate_relative known netNeg netMagCents deployedCents minNetUsdCents minNetBps)
+  -- W14 downtrend + micro-cap entry guard kernels.
+  | "downtrend_guard_verdict_bps", [a, b, c, d, e, f, g] => do
+      let guardEnabled ← parseBool a
+      let drawdownKnown ← parseBool b
+      let drawdownBps ← parseSigned c
+      let change24hKnown ← parseBool d
+      let change24hBps ← parseSigned e
+      let change1hKnown ← parseBool f
+      let change1hBps ← parseSigned g
+      return toString
+        (downtrend_guard_verdict_bps guardEnabled drawdownKnown change24hKnown change1hKnown
+          drawdownBps change24hBps change1hBps)
+  | "mcap_floor_verdict_micro", [a, b, c, d] => do
+      let tokenKnown ← parseBool a
+      let tokenMcapMicro ← parseSigned b
+      let floorKnown ← parseBool c
+      let minMcapMicro ← parseSigned d
+      return toString
+        (mcap_floor_verdict_micro tokenKnown tokenMcapMicro floorKnown minMcapMicro)
+  | "downtrend_and_mcap_guard_verdict", [a, b, c, d, e, f, g, h, i, j, k, l] => do
+      let isMajor ← parseBool a
+      let guardEnabled ← parseBool b
+      let tokenKnown ← parseBool c
+      let tokenMcapMicro ← parseSigned d
+      let floorKnown ← parseBool e
+      let minMcapMicro ← parseSigned f
+      let drawdownKnown ← parseBool g
+      let drawdownBps ← parseSigned h
+      let change24hKnown ← parseBool i
+      let change24hBps ← parseSigned j
+      let change1hKnown ← parseBool k
+      let change1hBps ← parseSigned l
+      return toString
+        (downtrend_and_mcap_guard_verdict isMajor guardEnabled tokenKnown tokenMcapMicro
+          floorKnown minMcapMicro drawdownKnown drawdownBps change24hKnown change24hBps
+          change1hKnown change1hBps)
+  -- W14 repeated-tremor bounce-exit kernel.
+  | "tremor_step",
+      a :: b :: c :: d :: e :: f :: g :: h :: i :: j :: k :: l :: m :: n :: rest => do
+      let valid ← parseBool a
+      let minDrops ← parseNat b
+      let pnlBps ← parseSigned c
+      let nowMs ← parseSigned d
+      let windowMs ← parseNat e
+      let dropBps ← parseSigned f
+      let severeDropBps ← parseSigned g
+      let rearmBps ← parseSigned h
+      let bounceExitBps ← parseSigned i
+      let rebreakBps ← parseSigned j
+      let inDip ← parseBool k
+      let hasRecovered ← parseBool l
+      let severeKnown ← parseBool m
+      let severeHitAt ← parseSigned n
+      let timestamps ← parseSignedList rest
+      let prior : TremorState :=
+        { timestamps := timestamps,
+          inDip := inDip,
+          severeHitAt := if severeKnown then some severeHitAt else none,
+          hasRecoveredSinceArm := hasRecovered }
+      let result := tremor_step valid minDrops pnlBps nowMs windowMs dropBps severeDropBps
+        rearmBps bounceExitBps rebreakBps prior
+      return renderTremorResult result
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

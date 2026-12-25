@@ -125,9 +125,9 @@ no back-compat, so a compiler bump is a deliberate commit that re-verifies the l
 breaking list (workspace cache moved out of `.blood/`, minimum checkout pin raised to
 0.0.23, relative rpaths refused, external namespace declarations confined, non-zero trace
 IDs, cache vintage 34 → 36) does not touch this single-package kernel tree — and parity
-stayed at 100%: all 28 kernel families (28,160 fixture rows) plus all seven frame renderers
+stayed at 100%: all 30 kernel families (33,026 fixture rows) plus all seven frame renderers
 (TUI, scan-diag, backtest-summary, forensics, audit-replay, venue-paper and report) agree,
-and `blood check`, `blood test` (225 tests) and `blood lint` (0 findings) are clean on
+and `blood check`, `blood test` (236 tests) and `blood lint` (0 findings) are clean on
 0.0.23.
 
 The pin carries two digests, bumped in the same commit as BLOOD_PIN:
@@ -1078,6 +1078,65 @@ After the W13 addition (2026-12-26): **28,160 fixture rows across twenty-eight
 kernel families** (18,345 + 5,217 + 3,145 + 1,453) plus the seven frame families;
 `blood test` 225 tests pass, `blood lint` 0 findings, and `blood check` is clean.
 
+### W14 — downtrend/micro-cap entry guard and repeated-tremor bounce exit
+
+Two P0 guard families port the Wave 3 TS oracles with Lean twins, laws and
+fixture parity:
+
+- **`downtrend-guard`** (`native/blood/downtrend_guard_kernels.blood`) —
+  `downtrend_guard_verdict_bps`, `mcap_floor_verdict_micro` and
+  `downtrend_and_mcap_guard_verdict` against `downtrendGuardVerdictBps`,
+  `mcapFloorVerdictMicro` and `evaluateDowntrendAndMcapGuard` in
+  `engine/downtrend-entry-guard.ts` (macro downtrend: drawdown ≥ 3,500 bps
+  with 24h change ≤ −1,500 bps, checked before dead-cat bounce 24h ≤ −1,000
+  bps with 1h ≥ +1,200 bps; micro-USD mcap floor compares quantized micro
+  values with unknown/non-positive fail-open; major legs/pairs always
+  exempt). Lean kernels + laws in `native/lean/PrismFormal/Kernels.lean` /
+  `Laws.lean` (major-leg exemption, disabled/unknown fail-open, exact
+  threshold pins, mcap token-antitone / floor-monotone laws, combined
+  precedence pins) and `Main.lean` probes; fixtures
+  `native/blood/fixtures/downtrend-guard-cases.json` (1,266 rows: 614 chart
+  + 302 mcap + 350 combined) via `scripts/blood/gen-downtrend-guard-fixtures.ts`;
+  parity in `scripts/blood/parity-downtrend-guard.ts`; 5 Blood
+  law-replay/property tests plus the shared malformed-payload test in
+  `native/blood/kernel_tests.blood`.
+- **`tremor-exit`** (`native/blood/tremor_exit_kernels.blood`) —
+  `tremor_prune`, `tremor_advance`, `tremor_exit_reason` and `tremor_step`
+  against `evaluateTremorStep` in `engine/tremor-exit.ts` (integer-bps
+  `pnlBps`, explicit `nowMs`/`windowMs`, normalized `drop_bps`,
+  `severe_drop_bps`, `rearm_bps`, `bounce_exit_bps`, `rebreak_bps` and
+  `min_drops`, prior tremor state → exit/reason (`none`/`bounce`/`rebreak`)
+  + next state; `inDip` hysteresis counts a prolonged dip once, a severe dip
+  arms immediately, an armed bounce at/above `bounceExitBps` exits, and a
+  rebreak after recovery or a third dip exits; invalid/disabled input fails
+  closed with the prior state unchanged). Lean kernels + laws in
+  `Kernels.lean` / `Laws.lean` (`minDrops = 0`/invalid never exits and returns
+  the prior state, in-dip no double count, severe dip immediately arms, armed
+  bounce recovery exits with reason 1, window-prune and sequence pins) and
+  `Main.lean` probes; fixtures
+  `native/blood/fixtures/tremor-exit-cases.json` (3,600 rows: Lean sequence
+  pins, config-normalization grid × prior states, seeded sweep) via
+  `scripts/blood/gen-tremor-exit-fixtures.ts` (shared projection in
+  `scripts/blood/tremor-exit-projection.ts`); parity in
+  `scripts/blood/parity-tremor-exit.ts`; 5 Blood law-replay/property tests
+  plus the shared malformed-payload test.
+- `native/blood/prism_kernels.blood` gained `downtrend-guard` and
+  `tremor-exit` (37 subcommands: 30 integer kernel families plus 7 frames);
+  `native/blood/kernel_tests.blood` gained 11 law-replay/property/malformed
+  tests (236 total).
+- Negative controls (reverted to green): mutating `tremor_step` bounce
+  recovery to a strict boundary (`pnl_bps >= bounce_exit_bps` → `>`) turned
+  `verify:blood` red on 218 of 3,600 tremor-exit rows; mutating
+  `mcap_floor_verdict_micro` to an inclusive floor boundary (`<` → `<=`)
+  turned it red on 35 of 1,266 downtrend-guard rows; removing the `inDip`
+  hysteresis guard in `tremor_step` (double-counting a prolonged dip) turned
+  it red on 2,550 of 3,600 tremor-exit rows.
+
+After the W14 addition (2026-12-26): **33,026 fixture rows across thirty
+kernel families** (28,160 + 1,266 + 3,600) plus the seven frame families;
+`blood test` 236 tests pass, `blood lint` 0 findings, and `blood check` is
+clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
@@ -1086,10 +1145,11 @@ kernel families** (18,345 + 5,217 + 3,145 + 1,453) plus the seven frame families
   `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`,
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
   `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
-  `falling-knife`, `normal-bidask`, `ta-profit-floor`, `tui`, `scan-diag`,
+  `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
+  `tremor-exit`, `tui`, `scan-diag`,
   `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`, `report`), each a
   pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 225 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 236 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -1107,6 +1167,8 @@ kernel families** (18,345 + 5,217 + 3,145 + 1,453) plus the seven frame families
   mismatches respectively); the volume-auth floor control turns every measured at-floor row red.
   W13 controls add 268 (falling-knife recovery boundary `>` → `>=`), 1,732 (normal-bidask
   upper edge off-by-one) and 338 (ta-profit-floor floor-vs-nearest rounding) mismatches.
+  W14 controls add 218 (tremor bounce boundary `>=` → `>`), 35 (mcap floor inclusive
+  boundary) and 2,550 (tremor in-dip double-count guard removed) mismatches.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
@@ -1165,6 +1227,12 @@ The W13 families add `evaluateFallingKnifeHysteresis` (`engine/falling-knife.ts`
 `taExhaustionEffectiveMinNetUsd` (`engine/ta-exhaustion.ts`), with parity in
 `scripts/blood/parity-falling-knife.ts`, `scripts/blood/parity-normal-bidask.ts`
 and `scripts/blood/parity-ta-profit-floor.ts`.
+The W14 families add `downtrendGuardVerdictBps` / `mcapFloorVerdictMicro` /
+`evaluateDowntrendAndMcapGuard` (`engine/downtrend-entry-guard.ts`) and
+`evaluateTremorStep` (`engine/tremor-exit.ts`), with parity in
+`scripts/blood/parity-downtrend-guard.ts` and
+`scripts/blood/parity-tremor-exit.ts` (shared fixture projection in
+`scripts/blood/tremor-exit-projection.ts`).
 
 Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing at a build).
 

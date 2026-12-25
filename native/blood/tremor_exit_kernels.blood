@@ -1,0 +1,258 @@
+// Repeated-tremor bounce-exit integer kernels (W14 tremor-exit family).
+//
+// Three oracles must agree:
+// - TS oracle: `evaluateTremorStep` in `engine/tremor-exit.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `tremor_prune`, `tremor_advance`, `tremor_exit_reason`, `tremor_step`
+//   (laws in `Laws.lean`)
+// - this file
+//
+// Host projection: `pnlBps = Math.round(pnlPct * 10_000)`; the host normalizes
+// the float config into `drop_bps`, `severe_drop_bps`, `rearm_bps`,
+// `bounce_exit_bps`, `rebreak_bps` and `min_drops` (0 = disabled) and sets
+// `valid = false` on non-finite `pnlPct`/`nowMs` or a disabled config.
+// `window_ms` is `TREMOR_EXIT_WINDOW_MS` (45 minutes). Reason codes:
+// 0 = none, 1 = bounce, 2 = rebreak. Timestamps are integer milliseconds.
+namespace tremor_exit_kernels
+
+pub const REASON_NONE: u64 = 0
+pub const REASON_BOUNCE: u64 = 1
+pub const REASON_REBREAK: u64 = 2
+
+@derive(Copy)
+pub struct TremorConfig {
+    pub valid: bool,
+    pub min_drops: u64,
+    pub drop_bps: i64,
+    pub severe_drop_bps: i64,
+    pub rearm_bps: i64,
+    pub bounce_exit_bps: i64,
+    pub rebreak_bps: i64,
+}
+
+pub struct TremorState {
+    pub timestamps_ms: Vec<i64>,
+    pub in_dip: bool,
+    pub severe_hit_known: bool,
+    pub severe_hit_at_ms: i64,
+    pub has_recovered_since_arm: bool,
+}
+
+pub struct TremorStepResult {
+    pub exit: bool,
+    pub reason: u64,
+    pub tremor_count: u64,
+    pub armed: bool,
+    pub timestamps_ms: Vec<i64>,
+    pub in_dip: bool,
+    pub severe_hit_known: bool,
+    pub severe_hit_at_ms: i64,
+    pub has_recovered_since_arm: bool,
+}
+
+fn within_window(now_ms: i64, timestamp_ms: i64, window_ms: u64) -> bool {
+    now_ms - timestamp_ms <= window_ms.to_i64()
+}
+
+/// Pruned timestamps within `window_ms` of `now_ms` (signed subtraction, so a
+/// future timestamp has a negative age and stays inside the window).
+fn prune_timestamps(prior: Vec<i64>, now_ms: i64, window_ms: u64) -> Vec<i64> {
+    let kept = Vec.new<i64>()
+    for i in 0..prior.len() {
+        let ts = prior[i]
+        if within_window(now_ms, ts, window_ms) {
+            kept.push(ts)
+        }
+    }
+    kept
+}
+
+/// Pure integer-bps tremor step (Lean `tremor_step`). Invalid/disabled input
+/// fails closed and returns the prior state unchanged.
+pub fn tremor_step(
+    config: TremorConfig,
+    pnl_bps: i64,
+    now_ms: i64,
+    window_ms: u64,
+    prior: TremorState,
+) -> TremorStepResult {
+    if !config.valid || config.min_drops == 0 {
+        return TremorStepResult {
+            exit: false,
+            reason: REASON_NONE,
+            tremor_count: prior.timestamps_ms.len(),
+            armed: false,
+            timestamps_ms: prior.timestamps_ms.clone(),
+            in_dip: prior.in_dip,
+            severe_hit_known: prior.severe_hit_known,
+            severe_hit_at_ms: prior.severe_hit_at_ms,
+            has_recovered_since_arm: prior.has_recovered_since_arm,
+        }
+    }
+    let timestamps = prune_timestamps(prior.timestamps_ms, now_ms, window_ms)
+    let severe_known = prior.severe_hit_known
+        && within_window(now_ms, prior.severe_hit_at_ms, window_ms)
+    let severe_hit_at_ms = if prior.severe_hit_known { prior.severe_hit_at_ms } else { 0 }
+    let severe_known_final = severe_known
+    let severe_hit_final = severe_hit_at_ms
+    if pnl_bps <= config.severe_drop_bps {
+        severe_known_final = true
+        severe_hit_final = now_ms
+    }
+    let in_dip = prior.in_dip
+    if pnl_bps >= config.rearm_bps {
+        in_dip = false
+    } else if pnl_bps <= config.drop_bps && !in_dip {
+        timestamps.push(now_ms)
+        in_dip = true
+    }
+    let tremor_count = timestamps.len()
+    let severe_fresh = severe_known_final
+        && within_window(now_ms, severe_hit_final, window_ms)
+    let armed = tremor_count >= config.min_drops || severe_fresh
+    let has_recovered = prior.has_recovered_since_arm
+    if !armed {
+        has_recovered = false
+    } else if pnl_bps >= config.rearm_bps {
+        has_recovered = true
+    }
+    let reason = REASON_NONE
+    if armed {
+        if pnl_bps >= config.bounce_exit_bps {
+            reason = REASON_BOUNCE
+        } else if (has_recovered && pnl_bps <= config.rebreak_bps) ||
+            (tremor_count >= config.min_drops + 1 && pnl_bps <= config.drop_bps) {
+            reason = REASON_REBREAK
+        }
+    }
+    TremorStepResult {
+        exit: reason != REASON_NONE,
+        reason: reason,
+        tremor_count: tremor_count,
+        armed: armed,
+        timestamps_ms: timestamps,
+        in_dip: in_dip,
+        severe_hit_known: severe_known_final,
+        severe_hit_at_ms: severe_hit_final,
+        has_recovered_since_arm: has_recovered,
+    }
+}
+
+@derive(std.Json)
+pub struct TremorCase {
+    pub name: str,
+    pub valid: bool,
+    pub min_drops: u64,
+    pub pnl_bps: i64,
+    pub now_ms: i64,
+    pub window_ms: u64,
+    pub drop_bps: i64,
+    pub severe_drop_bps: i64,
+    pub rearm_bps: i64,
+    pub bounce_exit_bps: i64,
+    pub rebreak_bps: i64,
+    pub prior_timestamps_ms: Vec<i64>,
+    pub prior_in_dip: bool,
+    pub prior_severe_known: bool,
+    pub prior_severe_hit_at_ms: i64,
+    pub prior_has_recovered_since_arm: bool,
+    pub expected_exit: bool,
+    pub expected_reason: u64,
+    pub expected_tremor_count: u64,
+    pub expected_armed: bool,
+    pub expected_next_timestamps_ms: Vec<i64>,
+    pub expected_next_in_dip: bool,
+    pub expected_next_severe_known: bool,
+    pub expected_next_severe_hit_at_ms: i64,
+    pub expected_next_has_recovered_since_arm: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<TremorCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn push_i64_array(mut out: std.bytes.Bytes, xs: Vec<i64>) {
+    out.push_str("[")
+    for i in 0..xs.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_i64(xs[i])
+    }
+    out.push_str("]")
+}
+
+fn emit_row(c: TremorCase, mut out: std.bytes.Bytes) {
+    let prior = TremorState {
+        timestamps_ms: c.prior_timestamps_ms.clone(),
+        in_dip: c.prior_in_dip,
+        severe_hit_known: c.prior_severe_known,
+        severe_hit_at_ms: c.prior_severe_hit_at_ms,
+        has_recovered_since_arm: c.prior_has_recovered_since_arm,
+    }
+    let result = tremor_step(
+        TremorConfig {
+            valid: c.valid,
+            min_drops: c.min_drops,
+            drop_bps: c.drop_bps,
+            severe_drop_bps: c.severe_drop_bps,
+            rearm_bps: c.rearm_bps,
+            bounce_exit_bps: c.bounce_exit_bps,
+            rebreak_bps: c.rebreak_bps,
+        },
+        c.pnl_bps,
+        c.now_ms,
+        c.window_ms,
+        prior,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"exit\":")
+    push_bool(mut out, result.exit)
+    out.push_str(",\"reason\":")
+    out.push_u64(result.reason)
+    out.push_str(",\"tremor_count\":")
+    out.push_u64(result.tremor_count)
+    out.push_str(",\"armed\":")
+    push_bool(mut out, result.armed)
+    out.push_str(",\"next_timestamps_ms\":")
+    push_i64_array(mut out, result.timestamps_ms)
+    out.push_str(",\"next_in_dip\":")
+    push_bool(mut out, result.in_dip)
+    out.push_str(",\"next_severe_hit_at_ms\":")
+    if result.severe_hit_known {
+        out.push_i64(result.severe_hit_at_ms)
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"next_has_recovered_since_arm\":")
+    push_bool(mut out, result.has_recovered_since_arm)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
