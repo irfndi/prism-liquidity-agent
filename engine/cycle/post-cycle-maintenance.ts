@@ -1626,16 +1626,16 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* rt.refreshAgentState();
     });
   }
-  // Token-risk prefetch: warm the overlay cache for the active scan set's
-  // market-pool legs in O(1) batched Jupiter requests (≤100 mints/chunk)
-  // instead of one paced slot per pool reaching a token-risk gate inside the
-  // sequential loop (~30 rotating pools ≈ 75s of pacing serialized into the
-  // cycle). Forked fire-and-forget so EXIT evaluation never waits on it; a
-  // gate consult racing it shares the in-flight refresh inside
-  // token-risk-service. Mints are known without extra RPC only for
-  // market-ranked pools — watchlist/launch/held legs are few and stable, so
-  // they keep consulting per-pool (status quo, cache-warm after cycle 1).
-  // Bounded + fail-open inside the service.
+  // Token-risk prefetch: warm the overlay cache for the active scan set in
+  // O(1) batched Jupiter requests (≤100 mints/chunk) instead of one paced
+  // slot per pool reaching a token-risk gate inside the sequential loop (~30
+  // rotating pools ≈ 75s of pacing serialized into the cycle). Forked
+  // fire-and-forget so EXIT evaluation never waits on it; a gate consult
+  // racing it shares the in-flight refresh inside token-risk-service. The
+  // scan-set walk covers watchlist/autonomous pools whose legs are already in
+  // lastKnownPoolStates, so they stop issuing per-pool requests. Bounded
+  // (MAX_TOKEN_RISK_PREFETCH_MINTS, collectors first) + fail-open inside the
+  // service.
   function appendPoolLegMints(
     mints: string[],
     tokenX: string | null | undefined,
@@ -1687,6 +1687,10 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     // the sequential scan loop (bounded by MAX_TOKEN_RISK_PREFETCH_MINTS).
     rt.collectLaunchRiskMints(activeScanSet, prefetchMints);
     rt.collectHeldPoolRiskMints(activeScanSet, prefetchMints);
+    for (const poolAddress of rt.poolsToScan) {
+      const known = rt.lastKnownPoolStates.get(poolAddress);
+      if (known !== undefined) rt.appendPoolLegMints(prefetchMints, known.tokenX, known.tokenY);
+    }
     const uniqueMints = [...new Set(prefetchMints)];
     if (uniqueMints.length === 0) return Effect.void;
     return Effect.forkChild(
