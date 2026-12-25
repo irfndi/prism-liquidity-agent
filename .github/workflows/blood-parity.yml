@@ -93,9 +93,9 @@ jobs:
         # from the same origin as the artifact, so it would accept a silently
         # re-uploaded release. The digest here is the reviewed one.
         env:
-          BLOOD_PIN: 0.0.22
-          BLOOD_SHA256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
-          BLOOD_INSTALL_SHA256: 1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd
+          BLOOD_PIN: 0.0.23
+          BLOOD_SHA256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+          BLOOD_INSTALL_SHA256: efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3
         run: |
           set -euo pipefail
           # Pinned to the reviewed release tag and digest like the artifact: the
@@ -131,6 +131,11 @@ jobs:
           bun run scripts/blood/gen-capital-fixtures.ts
           bun run scripts/blood/gen-epoch-fixtures.ts
           bun run scripts/blood/gen-fee-il-fixtures.ts
+          bun run scripts/blood/gen-entry-band-fixtures.ts
+          bun run scripts/blood/gen-policy-guard-fixtures.ts
+          bun run scripts/blood/gen-runner-guard-fixtures.ts
+          bun run scripts/blood/gen-exit-ta-guard-fixtures.ts
+          bun run scripts/blood/gen-ops-market-guard-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint
