@@ -245,6 +245,34 @@ describe("renderPnlCardSvg", () => {
     expect(svg).not.toContain("<foreignObject");
   });
 
+  it("renders the upgraded Metina-style card: equity staircase, win streak, avg hold, fee retention, volume, and badges", async () => {
+    const report = await seedAndBuildReport();
+    const svg = renderPnlCardSvg(report, { periodLabel: "Q4 2026" });
+    expectWellFormedSvg(svg);
+    expect(svg).toContain("Max Win Streak");
+    expect(svg).toContain("1 in a row");
+    expect(svg).toContain("Best Win");
+    expect(svg).toContain("+$30.00");
+    expect(svg).toContain("Avg Hold");
+    expect(svg).toContain("4.0h");
+    expect(svg).toContain("Fee Retention");
+    expect(svg).toContain("400.0%");
+    expect(svg).toContain("Volume (Deployed USD)");
+    expect(svg).toContain("$300.00");
+    expect(svg).toContain("Cumulative Equity Staircase");
+    expect(svg).toContain('id="prism-equity-fill"');
+    expect(svg).toContain('stroke-linejoin="round"');
+    expect(svg).toContain("<circle");
+    expect(svg).toMatch(/<path d="M [0-9.]+ [0-9.]+ L [0-9.]+ [0-9.]+/);
+    expect(svg).toContain("2 won / 1 lost");
+    expect(svg).not.toContain("<image");
+    expect(svg).not.toContain("href=");
+    expect(svg).not.toContain("xlink:");
+    expect(svg).not.toContain("<script");
+    expect(svg).not.toContain(POOL);
+    expect(svg).not.toContain(WALLET);
+  });
+
   it("never leaks wallet addresses, secrets, RPC URLs, hostnames, or paths from metadata or labels", async () => {
     const base = await seedAndBuildReport();
     const poisoned: ReportAnalytics = {
@@ -284,6 +312,33 @@ describe("renderPnlCardSvg", () => {
     expect(svg).not.toContain("<img");
     expect(svg).toContain("&lt;img src=x onerror=alert(1)&gt;");
     expect(svg).toContain("2026-12-19T12:00:00.000Z");
+
+    const poisonedCurve: ReportAnalytics = {
+      ...base,
+      performance: {
+        ...base.performance,
+        equityCurve: [
+          {
+            closedAt: NOW - 2 * 3_600_000,
+            cumulativeNetPnlUsd: 10,
+            deltaPnlUsd: 10,
+            symbol: WALLET,
+            quoteSymbol: "USDC",
+          },
+          {
+            closedAt: NOW - 3_600_000,
+            cumulativeNetPnlUsd: 5,
+            deltaPnlUsd: -5,
+            symbol: POOL,
+            quoteSymbol: "SOL",
+          },
+        ],
+      },
+    };
+    const curveSvg = renderPnlCardSvg(poisonedCurve, { generatedAtMs: NOW });
+    expectWellFormedSvg(curveSvg);
+    expectNoSentinels(curveSvg, [WALLET, POOL]);
+    expect(curveSvg).toContain("<circle");
   });
 
   it("renders honest n/a values for an empty ledger without crashing", async () => {

@@ -87,6 +87,11 @@ import {
   readMarketStageStatus,
   type MarketStageStatusView,
 } from "./market-stage-telemetry.js";
+import {
+  summarizeReportTradeExtras,
+  type ReportEquityCurvePoint,
+  type ReportQuoteMintPerformance,
+} from "./report-quote-cohorts.js";
 
 /**
  * Read-only profitability analytics for `prism report`, the MCP `prism_report`
@@ -286,6 +291,22 @@ export interface ReportPerformanceSummary {
   readonly topBinStep: number | null;
   /** Per-lane priced breakdown, sorted by lane name. See `ReportLanePerformance`. */
   readonly byLane: ReadonlyArray<ReportLanePerformance>;
+  /** Per-quote-currency cohort breakdown over closed live trades (additive). */
+  readonly byQuoteMint: ReadonlyArray<ReportQuoteMintPerformance>;
+  /** Longest consecutive run of winning priced closes (chronological). */
+  readonly maxWinStreak: number;
+  /** Trailing consecutive winning priced closes at the end of the ledger. */
+  readonly currentWinStreak: number;
+  /** Mean hold time in hours across closes with valid open/close timestamps. */
+  readonly avgHoldHours: number | null;
+  /** Unclamped net realized PnL / claimed fees × 100 (can be negative or > 100). */
+  readonly unclampedFeeRetentionPct: number | null;
+  /** Clamped [0, 100] share of claimed fees surviving negative liquidity PnL. */
+  readonly retainedFeePct: number | null;
+  /** Largest single-trade realized profit; null when no winning priced close exists. */
+  readonly bestWinUsd: number | null;
+  /** Chronological cumulative realized PnL series (privacy-safe: symbols only). */
+  readonly equityCurve: ReadonlyArray<ReportEquityCurvePoint>;
   /** Non-economic quarantined closes excluded above (additive; ledger history kept). */
   readonly quarantinedTrades: number;
   readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
@@ -1411,6 +1432,7 @@ function computePerformanceSummary(
     usd.netRealizedPnlUsd === null
       ? null
       : usd.netRealizedPnlUsd - usd.claimedFeesUsd - usd.claimedRewardsUsd;
+  const extras = summarizeReportTradeExtras(closed);
 
   return {
     closedTrades: closed.length,
@@ -1436,6 +1458,14 @@ function computePerformanceSummary(
     topLane: laneBin.topLane,
     topBinStep: laneBin.topBinStep,
     byLane: computeByLane(closed, modeledCostsByPosition),
+    byQuoteMint: extras.byQuoteMint,
+    maxWinStreak: extras.maxWinStreak,
+    currentWinStreak: extras.currentWinStreak,
+    avgHoldHours: extras.avgHoldHours,
+    unclampedFeeRetentionPct: extras.unclampedFeeRetentionPct,
+    retainedFeePct: extras.retainedFeePct,
+    bestWinUsd: extras.bestWinUsd,
+    equityCurve: extras.equityCurve,
     quarantinedTrades: quarantine?.quarantinedTrades ?? 0,
     quarantinedByReason: quarantine?.quarantinedByReason ?? emptyQuarantineByReason(),
   };

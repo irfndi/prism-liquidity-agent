@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { detectDepegAndLiquidityDrain } from "../engine/depeg-liquidity-detector.js";
+import {
+  detectDepegAndLiquidityDrain,
+  EURC_MINT,
+  stablecoinPegCurrency,
+} from "../engine/depeg-liquidity-detector.js";
 import type { PoolSnapshot, PoolState } from "../engine/types.js";
 
 const config = {
@@ -70,5 +74,82 @@ describe("W15 depeg and liquidity signals", () => {
       { ...config, liquidityDrainPct: 0.1, liquidityDrainLookbackSnapshots: 2 },
     );
     expect(result.liquidityDrain).toEqual({ tvlPct: -0.6, volumePct: -0.6 });
+  });
+
+  it("does not false-alarm on EURC/USDC normal EUR/USD FX rates (~1.05-1.15)", () => {
+    const eurcConfig = {
+      ...config,
+      stablecoinMints: new Set([EURC_MINT, "USDC", "USDT"]),
+    };
+    const eurcPool: PoolState = {
+      ...pool,
+      tokenX: EURC_MINT,
+      tokenY: "USDC",
+      tokenXSymbol: "EURC",
+      tokenYSymbol: "USDC",
+    };
+    for (const rate of [1.05, 1.08, 1.12, 1.15]) {
+      const result = detectDepegAndLiquidityDrain(
+        { ...eurcPool, currentPrice: rate },
+        [],
+        eurcConfig,
+      );
+      expect(result.depeg).toBeNull();
+    }
+    // Reverse leg ordering is symmetric.
+    const reverse = detectDepegAndLiquidityDrain(
+      { ...eurcPool, tokenX: "USDC", tokenY: EURC_MINT, currentPrice: 1 / 1.08 },
+      [],
+      eurcConfig,
+    );
+    expect(reverse.depeg).toBeNull();
+  });
+
+  it("adjudicates EURC against a supplied EUR/USD reference and tags peg currency", () => {
+    expect(stablecoinPegCurrency(EURC_MINT)).toBe("EUR");
+    const eurcConfig = {
+      ...config,
+      stablecoinMints: new Set([EURC_MINT, "USDC"]),
+      fxRatesUsd: { EUR: 1.08 },
+    };
+    const eurcPool: PoolState = {
+      ...pool,
+      tokenX: EURC_MINT,
+      tokenY: "USDC",
+      tokenXSymbol: "EURC",
+      tokenYSymbol: "USDC",
+    };
+    expect(
+      detectDepegAndLiquidityDrain({ ...eurcPool, currentPrice: 1.08 }, [], eurcConfig).depeg,
+    ).toBeNull();
+    const depeg = detectDepegAndLiquidityDrain(
+      { ...eurcPool, currentPrice: 1.0 },
+      [],
+      eurcConfig,
+    ).depeg;
+    expect(depeg?.tokenMint).toBe(EURC_MINT);
+    expect(depeg?.pegCurrency).toBe("EUR");
+    expect(depeg?.deviationUsd).toBeCloseTo(0.08, 6);
+  });
+
+  it("still detects a same-peg EURC/EURC deviation from 1.00", () => {
+    const eurcConfig = {
+      ...config,
+      stablecoinMints: new Set([EURC_MINT]),
+    };
+    const result = detectDepegAndLiquidityDrain(
+      {
+        ...pool,
+        tokenX: EURC_MINT,
+        tokenY: EURC_MINT,
+        tokenXSymbol: "EURC",
+        tokenYSymbol: "EURC",
+        currentPrice: 0.97,
+      },
+      [],
+      eurcConfig,
+    );
+    expect(result.depeg?.tokenMint).toBe(EURC_MINT);
+    expect(result.depeg?.pegCurrency).toBe("EUR");
   });
 });
