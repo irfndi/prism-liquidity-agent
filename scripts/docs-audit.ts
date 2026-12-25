@@ -767,6 +767,102 @@ function migrationDocViolations(): Violation[] {
   return violations;
 }
 
+/**
+ * License claims: LICENSE must carry the approved BUSL-1.1 Additional Use Grant
+ * (not the pre-approval `None`), package.json must declare BUSL-1.1, and
+ * top-level docs must not claim Prism itself is MIT (the historical note that
+ * versions previously released under MIT remain MIT is allowed).
+ */
+function licenseFileViolations(): Violation[] {
+  const licensePath = "LICENSE";
+  if (!existsSync(licensePath)) {
+    return [{ doc: licensePath, claim: licensePath, reason: "LICENSE file missing" }];
+  }
+  const violations: Violation[] = [];
+  const text = readFileSync(licensePath, "utf8");
+  if (/Additional Use Grant:\s*None\b/i.test(text)) {
+    violations.push({
+      doc: licensePath,
+      claim: "Additional Use Grant: None",
+      reason: "LICENSE reverted to the pre-approval no-grant BUSL-1.1 parameter",
+    });
+  } else if (!/Additional Use Grant:\s*\S/.test(text)) {
+    violations.push({
+      doc: licensePath,
+      claim: "Additional Use Grant",
+      reason: "LICENSE missing the approved Additional Use Grant text",
+    });
+  }
+  const required = [
+    "Business Source License 1.1",
+    "Change Date:          December 22, 2030",
+    "Change License:       Apache License, Version 2.0",
+    "self-hosted",
+    "manage its own capital",
+    "hosted/managed SaaS",
+    "Copy-LP",
+    "B2B",
+  ];
+  for (const needle of required) {
+    if (text.includes(needle)) continue;
+    violations.push({
+      doc: licensePath,
+      claim: needle,
+      reason: "LICENSE missing approved BUSL-1.1 parameter or Additional Use Grant term",
+    });
+  }
+  return violations;
+}
+
+function packageLicenseViolations(): Violation[] {
+  if (!existsSync("package.json")) return [];
+  // SAFETY: package.json is the repo's own manifest; `license` is a string field
+  // (or absent), and any other value still fails the equality check below.
+  const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { license?: string };
+  if (pkg.license === "BUSL-1.1") return [];
+  return [
+    {
+      doc: "package.json",
+      claim: pkg.license ?? "missing",
+      reason: 'package.json "license" must be BUSL-1.1',
+    },
+  ];
+}
+
+function topLevelLicenseDocViolations(): Violation[] {
+  const violations: Violation[] = [];
+  const topLevelDocs = trackedDocs().filter(
+    (path) => !path.includes("/") && classify(path) !== "history",
+  );
+  for (const path of topLevelDocs) {
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (!/\bMIT\b/.test(line)) continue;
+      if (/previously (?:released|distributed) under (?:the )?MIT/i.test(line)) continue;
+      violations.push({
+        doc: path,
+        claim: "MIT",
+        reason: "top-level doc claims MIT licensing for Prism; current license is BUSL-1.1",
+      });
+    }
+  }
+  if (existsSync("README.md") && !readFileSync("README.md", "utf8").includes("BUSL-1.1")) {
+    violations.push({
+      doc: "README.md",
+      claim: "BUSL-1.1",
+      reason: "README.md does not state the current BUSL-1.1 license",
+    });
+  }
+  return violations;
+}
+
+function licenseViolations(): Violation[] {
+  return [
+    ...licenseFileViolations(),
+    ...packageLicenseViolations(),
+    ...topLevelLicenseDocViolations(),
+  ];
+}
+
 // ─── Prism command tree ───────────────────────────────────────────────────────
 
 interface CommandTree {
@@ -1305,6 +1401,7 @@ function checkDocs(entries: DocEntry[]): Violation[] {
     ...configCompletenessViolations(),
     ...envOnlyDocViolations(),
     ...migrationDocViolations(),
+    ...licenseViolations(),
   ];
 }
 

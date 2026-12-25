@@ -8,7 +8,15 @@ Licensed Work:        Prism (prism-liquidity-agent), as distributed from this
                       2026. The Licensed Work is Copyright (c) 2026 irfndi
                       <join.mantap@gmail.com>. Versions previously distributed
                       under the MIT License remain under the MIT License.
-Additional Use Grant: None
+Additional Use Grant: Permitted Production Use (Free): An individual or single legal
+                      entity may run Prism in production on its own self-hosted
+                      infrastructure to manage its own capital/wallets (no hidden
+                      platform fee skims). Restricted Without Commercial License
+                      (until the Change Date, December 22, 2030, when this License
+                      converts to Apache License 2.0): Offering Prism (or a modified
+                      version) as a hosted/managed SaaS, paid Copy-LP /
+                      signal-brokerage platform, or third-party B2B
+                      liquidity-management / POL service for external clients.
 Change Date:          December 22, 2030
 Change License:       Apache License, Version 2.0
 
