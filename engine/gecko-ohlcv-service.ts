@@ -62,11 +62,11 @@ export function defaultOhlcvLimitForTimeframe(timeframe: OhlcvTimeframe): number
 }
 /**
  * How long a last-good OHLCV series is served without re-fetching (#154).
- * Daily candles move at most once a day, so 6h is a safe reuse window and it
+ * Daily candles move at most once a day, so 12h is a safe reuse window and it
  * slashes repeated fetches + failure warnings across discovery cycles.
  * Intraday series (hour/minute) move every bar and use a short reuse window.
  */
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const INTRADAY_CACHE_TTL_MS = 5 * 60 * 1000;
 /** Exponential backoff for failing pools: base 5 min, cap 1 h. */
 const BACKOFF_BASE_MS = 5 * 60 * 1000;
