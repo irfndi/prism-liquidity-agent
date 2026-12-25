@@ -3162,3 +3162,130 @@ test "oor side matches range comparison for every offset" (seed: u64, mut random
         assert side == 0
     }
 }
+
+// W11 rebalance crystallization debit + recovery-force kernels
+// (rebalance-force family): replay the Lean laws
+// `rebalance_factor_zero_no_debit`, `rebalance_zero_crystallized_no_debit`,
+// `rebalance_default_factor_debits_crystallized`,
+// `rebalance_adjusted_saturates_at_zero`, `rebalance_monotone_in_crystallized`,
+// `rebalance_debit_covering_net_never_ok`,
+// `rebalance_zero_crystallized_ok_iff_above_min`,
+// `rebalance_benefit_ok_above_min_after_debit`,
+// `rebalance_benefit_blocked_below_min_after_debit`,
+// `rebalance_force_zero_carry_never`,
+// `rebalance_force_requires_positive_carry`,
+// `rebalance_force_positive_carry_eligible`,
+// `rebalance_force_ineligible_never` and `rebalance_force_cases`.
+
+test "rebalance adjusted benefit replays the Lean pins" {
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(1_000, 0, 300) == 1_000
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(1_000, 10_000, 0) == 1_000
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(1_000, 10_000, 300) == 700
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(100, 10_000, 300) == 0
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(300, 10_000, 300) == 0
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(301, 10_000, 300) == 1
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(1_000, 20_000, 300) == 400
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(1_000, 5_000, 300) == 850
+    // Fractional debits floor to whole cents (101 cents - floor(33.33) = 68).
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(101, 3_333, 100) == 68
+    // Large values stay exact without u64 overflow.
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(
+        1_000_000_000_000,
+        10_000,
+        333_333_333_333,
+    ) == 666_666_666_667
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(
+        1_000_000_000_000,
+        20_000,
+        500_000_000_000,
+    ) == 0
+}
+
+test "rebalance factor zero and zero crystallized never debit" (seed: u64, mut random: std.Tape) {
+    let net = random.pick(1_000_000_000)
+    let crystallized = random.pick(1_000_000_000)
+    let factor = random.pick(20_001)
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(net, 0, crystallized) == net
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(net, factor, 0) == net
+}
+
+test "rebalance adjusted benefit is monotone in crystallized" (seed: u64, mut random: std.Tape) {
+    let net = random.pick(10_000_000)
+    let factor = random.pick(20_001)
+    let c1 = random.pick(1_000_000)
+    let c2 = c1 + random.pick(1_000_000)
+    assert rebalance_force_kernels.adjusted_rebalance_benefit_cents(net, factor, c2)
+        <= rebalance_force_kernels.adjusted_rebalance_benefit_cents(net, factor, c1)
+}
+
+test "rebalance benefit gate is strict above minBenefit" {
+    assert rebalance_force_kernels.rebalance_benefit_ok(1_000, 10_000, 300, 100)
+    assert !rebalance_force_kernels.rebalance_benefit_ok(1_000, 10_000, 950, 100)
+    // Equality at the floor never passes: adjusted == 700.
+    assert !rebalance_force_kernels.rebalance_benefit_ok(1_000, 10_000, 300, 700)
+    assert rebalance_force_kernels.rebalance_benefit_ok(1_000, 10_000, 300, 699)
+    assert !rebalance_force_kernels.rebalance_benefit_ok(1_000, 10_000, 300, 701)
+    // Fractional debit boundary: 101 - floor(33.33) = 68 cents.
+    assert !rebalance_force_kernels.rebalance_benefit_ok(101, 3_333, 100, 68)
+    assert rebalance_force_kernels.rebalance_benefit_ok(101, 3_333, 100, 67)
+    // Zero adjusted never passes even a zero floor.
+    assert !rebalance_force_kernels.rebalance_benefit_ok(100, 10_000, 300, 0)
+    // Zero crystallized passes iff min < net.
+    assert rebalance_force_kernels.rebalance_benefit_ok(500, 10_000, 0, 499)
+    assert !rebalance_force_kernels.rebalance_benefit_ok(500, 10_000, 0, 500)
+}
+
+test "rebalance benefit gate matches strict min comparison" (seed: u64, mut random: std.Tape) {
+    let net = random.pick(5_000_000)
+    let factor = random.pick(20_001)
+    let crystallized = random.pick(5_000_000)
+    let adjusted = rebalance_force_kernels.adjusted_rebalance_benefit_cents(net, factor, crystallized)
+    let min_benefit = random.pick(5_000_000)
+    assert rebalance_force_kernels.rebalance_benefit_ok(net, factor, crystallized, min_benefit)
+        == (min_benefit < adjusted)
+    // A debit covering the whole net floors the benefit at 0 and never passes.
+    if adjusted == 0 {
+        assert !rebalance_force_kernels.rebalance_benefit_ok(net, factor, crystallized, 0)
+    }
+}
+
+test "rebalance force zero carry never forces" {
+    assert !rebalance_force_kernels.rebalance_force_ok(0, true)
+    assert !rebalance_force_kernels.rebalance_force_ok(0, false)
+}
+
+test "rebalance force ineligible never forces" {
+    assert !rebalance_force_kernels.rebalance_force_ok(1, false)
+    assert !rebalance_force_kernels.rebalance_force_ok(100, false)
+    assert !rebalance_force_kernels.rebalance_force_ok(1_000_000_000_000, false)
+}
+
+test "rebalance force positive carry eligible forces" {
+    assert rebalance_force_kernels.rebalance_force_ok(1, true)
+    assert rebalance_force_kernels.rebalance_force_ok(100, true)
+    assert rebalance_force_kernels.rebalance_force_ok(1_000_000_000_000, true)
+}
+
+test "rebalance force requires positive carry and eligibility" (seed: u64, mut random: std.Tape) {
+    let net = random.pick(1_000_000_000)
+    let eligible = random.pick(2) == 1
+    let fires = rebalance_force_kernels.rebalance_force_ok(net, eligible)
+    assert fires == (eligible && 0 < net)
+    if fires {
+        assert 0 < net
+        assert eligible
+    }
+    if !eligible {
+        assert !fires
+    }
+    if net == 0 {
+        assert !fires
+    }
+}
+
+test "rebalance force malformed payload decodes to none" {
+    match rebalance_force_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

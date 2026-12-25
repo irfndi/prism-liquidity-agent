@@ -63,6 +63,7 @@ import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.j
 import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
 import { cooldownWin } from "./parity-cooldown-win.js";
+import { rebalanceForce } from "./parity-rebalance-force.js";
 import { policyGuards } from "./parity-policy-guards.js";
 import { runnerGuards } from "./parity-runner-guards.js";
 import { exitTaGuards } from "./parity-exit-ta-guards.js";
@@ -1858,6 +1859,7 @@ const FAMILIES = [
   runnerGuards,
   exitTaGuards,
   opsMarketGuards,
+  rebalanceForce,
 ];
 
 function hasBlood(): boolean {

@@ -1,6 +1,6 @@
 ---
 name: verify-decision-policy
-description: Check the decision-policy invariants (never exit a positive-carry matured position economically, safety-exit precedence, rotation only out of non-earning positions at a material multiple, supervised-proposal hold layer) and the signed version-policy ENTER-only halt (fail-open, non-ENTER never blocked) against Policy.tla, VersionPolicy.tla, Lean versionPolicyBlocks* laws, and the policy suites. Use when touching engine/policy decision selection, shouldHoldForSupervisedApproval, engine/version-policy.ts, or their call sites in engine/cycle/live-decision-risk.ts.
+description: Check the decision-policy invariants (never exit a positive-carry matured position economically, safety-exit precedence, rotation only out of non-earning positions at a material multiple, supervised-proposal hold layer) and the signed version-policy ENTER-only halt (fail-open, non-ENTER never blocked) against Policy.tla, VersionPolicy.tla, Lean versionPolicyBlocks* and rebalance-force kernels/laws, the Blood `rebalance-force` parity leg, and the policy suites. Use when touching engine/policy decision selection, shouldHoldForSupervisedApproval, engine/rebalance-policy.ts, engine/version-policy.ts, or their call sites in engine/cycle/live-decision-risk.ts.
 ---
 
 # Verify decision & version policy
@@ -72,7 +72,11 @@ when dated silently runs unsupported code the operators intended to stop.
     `VersionPolicyExitBlockBuggy.cfg`, `VersionPolicyFailClosedBuggy.cfg`.
   - `native/lean/PrismFormal/Kernels.lean`: `versionPolicyBlocksAction`,
     `versionPolicyBlocksEnter`; 19 `version_policy_*` laws in `Laws.lean`
-    (action-exactness iff, per-action never-blocked, each fail-open state).
+    (action-exactness iff, per-action never-blocked, each fail-open state);
+    rebalance `adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`,
+    `rebalanceForceOk` with `rebalance_*` laws in `Laws.lean` (floored
+    crystallization debit, strict min-benefit gate, positive-carry force
+    requirement).
   - `scripts/tla-verify.sh` registers all five configs.
   - Blood leg (three-way parity, W8): `native/blood/policy_guard_kernels.blood`
     — `should_hold_for_supervised_approval` (vs
@@ -83,6 +87,17 @@ when dated silently runs unsupported code the operators intended to stop.
     `native/blood/fixtures/policy-guard-cases.json` via
     `scripts/blood/parity-policy-guards.ts`; Lean laws replayed in
     `native/blood/kernel_tests.blood`.
+  - Blood leg (three-way parity, W11): `native/blood/rebalance_force_kernels.blood`
+    — `adjusted_rebalance_benefit_cents` (vs `adjustedRebalanceBenefitUsd`),
+    `rebalance_benefit_ok` (strict `>` effective min after the floored
+    crystallization debit, with min from `effectiveMinRebalanceNetBenefitUsd`)
+    and `rebalance_force_ok` (vs `phase2RebalanceVerdict`'s force branch:
+    `force_eligible` AND strictly positive carry); fixtures `adjusted_benefit`
+    (1,123 rows), `benefit_ok` (965 rows) and `force_ok` (240 rows) in
+    `native/blood/fixtures/rebalance-force-cases.json` via
+    `scripts/blood/gen-rebalance-force-fixtures.ts` and
+    `scripts/blood/parity-rebalance-force.ts`; Lean laws replayed as 10 Blood
+    tests in `native/blood/kernel_tests.blood`.
 - Tests: `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`,
   `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`,
   `bench/lean-parity.test.ts` (version-policy kernels where vectorized),
@@ -96,6 +111,12 @@ bun run test -- bench/version-policy.test.ts bench/hold-policy.test.ts bench/poo
 
 Pass: the suites pass, `PolicyFixed`/`VersionPolicyFixed` report `ok`,
 each buggy config violates exactly its named invariant, and Lean builds.
+
+- For the Blood twin: `PATH="$HOME/.blood/bin:$PATH" bun run verify:blood`
+  agrees on the `rebalance-force` family (2,328 rows: 1,123 `adjusted_benefit`
+  + 965 `benefit_ok` + 240 `force_ok`) plus all other families/frames (15,716
+  rows across 23 kernel families and 7 frames); `blood check`/`blood lint` are
+  clean and `blood test` passes 205 tests including the 10 W11 law replays.
 
 ## If it fails
 
@@ -121,6 +142,10 @@ suites must catch (revert after): drop `carry < 0` from the economic-exit
 condition; block on `blocksEnter` without the action check in
 `live-decision-risk.ts`; return halted on fetch failure in
 `evaluateVersionPolicy`; hold EXIT for supervised approval.
+- Blood scratch break (reverted): changing the benefit gate's strict `<` to
+  `<=` in `native/blood/rebalance_force_kernels.blood` turned `verify:blood`
+  red on 420 of 2,328 `rebalance-force` rows (exit 1) and failed 2 Blood law
+  tests; reverting returns green.
 
 ## Scope and limits
 
@@ -128,8 +153,10 @@ condition; block on `blocksEnter` without the action check in
   (carry, maturity, safety, challenger/incumbent NET, proposal mode ×
   action × approval). Real carry/maturity arithmetic and proposal
   validation are TS-tested.
-- **Modeled (Lean)**: only the version-policy action kernel (19 laws);
-  Policy.tla has no Lean twin — its formal claim is the TLA table plus
+- **Modeled (Lean)**: the version-policy action kernel (19 laws) and the
+  rebalance crystallization debit / benefit / recovery-force kernels
+  (`adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`, `rebalanceForceOk` +
+  laws); Policy.tla has no Lean twin — its formal claim is the TLA table plus
   the TS suites.
 - **Not covered**: proposal structural validation
   (`evaluateAgentProposal` — see `verify-proposals`), signature
@@ -146,6 +173,8 @@ condition; block on `blocksEnter` without the action check in
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean` | `versionPolicyBlocksAction`/`versionPolicyBlocksEnter`, 19 laws |
 | `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts` | real-code companion tests |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue` (16 + 27 + 411 rows in the `policy-guards` family) + Lean law replays |
+| `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `Main.lean`, `bench/lean-parity.test.ts` | rebalance `adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`, `rebalanceForceOk` + laws/pins/parity vectors |
+| `native/blood/rebalance_force_kernels.blood`, `scripts/blood/gen-rebalance-force-fixtures.ts`, `native/blood/fixtures/rebalance-force-cases.json`, `scripts/blood/parity-rebalance-force.ts` | Blood twin (W11): `adjusted_rebalance_benefit_cents` vs `adjustedRebalanceBenefitUsd`, `rebalance_benefit_ok` vs strict adjusted > effective min, `rebalance_force_ok` vs `phase2RebalanceVerdict` force branch (1,123 + 965 + 240 rows in the `rebalance-force` family) + 10 Lean law replays |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
 only after re-running the check and reading both decision tables at
@@ -165,3 +194,13 @@ Blood W8 recheck (2026-12-25): the `policy-guards` family ports
 `should_hold_for_supervised_approval`, `rebalance_direction_ok` and
 `reshape_due`; `verify:blood` was green across all nineteen kernel families and
 seven frames, and `blood test` passed 163 tests. Lean/TLA sources unchanged.
+
+Blood W11 recheck (2026-12-25): the `rebalance-force` family ports
+`adjusted_rebalance_benefit_cents`, `rebalance_benefit_ok` and
+`rebalance_force_ok` (2,328 rows: 1,123 `adjusted_benefit` + 965 `benefit_ok` +
+240 `force_ok`); `verify:blood` is green across all twenty-three kernel families
+and seven frames (15,716 rows), `blood check`/`blood lint` are clean, and
+`blood test` passes 205 tests. Mutating the strict benefit boundary `<` to `<=`
+failed 420 `rebalance-force` rows and 2 Blood law tests (negative control
+verified, reverted). Lean and TLA+ sources were unchanged by W11 — the three
+kernels + laws already existed and are now replayed in Blood too.
