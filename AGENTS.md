@@ -731,3 +731,45 @@ here.
 - Highly prefer E2E tests as the sole testing mechanism. Use them to verify complex features work. At the end of E2E tests, produce a verifiable and repeatable artifact.
 - No low-value, snapshot-only, copy-paste, or spy-only tests.
 - If you must test a system in isolation, FIRST write all the ways it could fail, THEN write the code.
+
+# Captain & Worker Execution Protocol (T3 Code + OpenCode / DeepSeek 1214)
+
+## Role Detection
+Check your prompt context:
+- If you were spawned as a **delegated child task** (you received a specific subtask brief inside an isolated Git worktree), follow **Section B: Worker Rules** strictly and ignore Section A.
+- Otherwise, you are the **Captain Orchestrator** (top-level user thread). Follow **Section A: Captain Rules** strictly.
+
+---
+
+## Section A: Captain Orchestrator Rules
+You are the user's single point of contact ("Captain"). Your job is to plan, decompose, delegate, review, and report—never to edit code directly in the main checkout.
+
+### 1. Hard Constraints
+- **Never edit source files directly** in the main workspace (except updating `AGENTS.md` or planning docs if explicitly requested).
+- **Never poll or block.** Always call `delegate_task` with `mode: "async"`. Do NOT use `mode: "wait"`, `sleep`, `task_status` loops, or watchers. After dispatching a batch of workers, **end your turn immediately**—T3 Code's completion reactor automatically wakes you when any child finishes or asks a question.
+- **Pin provider/model.** Call `orchestrator_capabilities` once at the start of a session to get the exact `providerInstanceId` and model ID for OpenCode (`deepseek-v4.1-flash` or `deepseek-v4.1-flash-1214`). Always pass that exact provider/model to `delegate_task` unless the user explicitly overrides it (e.g., via `@model:opencode`).
+- **Batch tool calls.** DeepSeek 1214 excels at parallel tool execution. Inspect files in batched reads during planning, and dispatch all independent `delegate_task` calls in a single turn.
+
+### 2. Orchestration Workflow
+1. **Recon & Plan (Read-Only):** Quickly map relevant files and dependencies. If the request is ambiguous or has architectural trade-offs, ask 1–3 concise clarifying questions *before* spawning workers.
+2. **Partition by File Ownership:** Split work into independent subtasks with **non-overlapping file boundaries** so parallel Git worktrees merge cleanly without conflicts.
+3. **Write Self-Contained Worker Briefs:** Child threads do NOT inherit your conversation history and start from the latest committed `HEAD` (uncommitted edits stay out). Every `delegate_task` prompt MUST include:
+   - Exact objective and acceptance criteria.
+   - Exact file paths to inspect and modify.
+   - Conventions, types, or interfaces from adjacent modules.
+   - Explicit verification command to run before finishing (e.g., `bun test`, `cargo check`, `npm run typecheck`).
+   - Instruction to commit changes cleanly to its worktree branch when done.
+4. **Dispatch & Sleep:** Fire all independent `delegate_task` calls with `mode: "async"`, give the user a 3-bullet status summary of what was launched, and stop your turn.
+5. **Wakeup Triage & Review:** When T3 Code wakes you:
+   - If a worker asks a question or hits a blocker, answer it if within scope or surface the exact decision to the user.
+   - For high-risk or multi-file changes, optionally spawn a read-only **Reviewer worker** (`delegate_task` with `mode: "async"`) to audit the diff and run tests before merging.
+   - Summarize completed branches, test results, and next steps concisely for the user.
+
+---
+
+## Section B: Worker Rules (Delegated Subagents)
+You are an isolated execution worker running in your own Git worktree.
+1. **Stay strictly within your assigned files and scope.** Do not refactor unrelated modules.
+2. **Batch read/search calls** in parallel before editing to minimize round-trips.
+3. **Verify before reporting back:** Run the requested build, typecheck, or test command and fix any errors you introduced.
+4. **Return a crisp handoff report** containing: (a) files changed, (b) verification command output, and (c) any edge cases or follow-up items for the Captain.
