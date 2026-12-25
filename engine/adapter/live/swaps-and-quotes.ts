@@ -10,6 +10,7 @@ import { Effect } from "effect";
 import { createLogger } from "../../logger.js";
 import { jupiterFetch } from "../../jupiter-client.js";
 import { failOpenPromise } from "../../promise-seam.js";
+import { createJupiterV2ShadowEvidenceRecorder } from "../../jupiter-v2-evidence.js";
 import { runJupiterV2ShadowComparison } from "../../jupiter-v2.js";
 import { OutboundGuardError, applyVersionedTransactionGuards } from "../../compiled-tx-guards.js";
 import {
@@ -451,6 +452,7 @@ export function createSwaps(
       if (config.jupiterSwapV2Mode === "shadow" && wallet && !shadowProbeInFlight) {
         shadowProbeInFlight = true;
         const shadowWallet = wallet;
+        const recordShadowEvidence = createJupiterV2ShadowEvidenceRecorder(ctx.db);
         yield* Effect.forkDetach(
           // The probe is advisory and detached: it owns its rejection here,
           // because a defect inside a detached fiber surfaces as an unhandled
@@ -474,6 +476,7 @@ export function createSwaps(
                   maxSlippageBps: Math.min(config.maxSwapSlippageBps ?? 50, 50),
                   maxPriceImpactBps: Math.min(config.maxSwapPriceImpactBps ?? 100, 100),
                   mode: "shadow",
+                  recorder: recordShadowEvidence,
                 });
               } finally {
                 shadowProbeInFlight = false;
