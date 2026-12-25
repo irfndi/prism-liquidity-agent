@@ -412,6 +412,7 @@ jobs:
           name: prismd-linux-x64
           path: native/rust/target/release/prismd
           if-no-files-found: error
+          retention-days: 7
 
   # Lean proof gate: `lake build` in native/lean proves every law in
   # PrismFormal/Laws.lean (Lean 4 core only, no Mathlib) and builds the
