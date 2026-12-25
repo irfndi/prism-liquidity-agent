@@ -1,7 +1,9 @@
 import { Command } from "commander";
-import { execFile } from "node:child_process";
-import type { JsonValue } from "../engine/services.js";
-import { selfCliInvocation } from "./runtime.js";
+import { Effect, ManagedRuntime } from "effect";
+import { ConfigService } from "../engine/config-service.js";
+import { DbService, type JsonValue } from "../engine/services.js";
+import { buildCliDbConfigLayer, resolveCliDbPath } from "./runtime.js";
+import { buildStatusPayload } from "./status-payload.js";
 
 /**
  * `prism watch` — a dependency-free live dashboard for any terminal.
@@ -9,9 +11,10 @@ import { selfCliInvocation } from "./runtime.js";
  * OpenCode users get the richer version as a TUI plugin
  * (packages/opencode-prism: `/prism` route + footer pill); every other
  * harness/terminal uses this. Both render the same `prism status --json`
- * payload (DB-only `--offline` read model) this command re-fetches on an
- * interval by spawning itself, so the dashboard never needs the engine's
- * in-memory state or a lock.
+ * payload (DB-only `--offline` read model) that this command reads in-process
+ * through the shared status read model on an interval, so the dashboard never
+ * needs the engine's in-memory state or a lock — and never spawns a child
+ * CLI process per refresh.
  */
 
 interface UnknownRecord {
@@ -338,23 +341,55 @@ export function formatWatchDashboard(
   ].join("\n");
 }
 
-export function fetchWatchStatus(): Promise<WatchStatus | null> {
-  const invocation = selfCliInvocation(["status", "--json", "--offline"]);
-  return new Promise((resolve) => {
-    execFile(
-      invocation.command,
-      [...invocation.argv],
-      { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          resolve(null);
-          return;
-        }
-        const json = extractStatusJson(stdout);
-        resolve(json !== null ? parseWatchStatus(json) : null);
-      },
-    );
-  });
+export interface WatchStatusSource {
+  /** Read one offline status frame from the shared read model (null = retry/stale). */
+  read(): Promise<WatchStatus | null>;
+  /** Release the shared DB handle. */
+  close(): Promise<void>;
+}
+
+/**
+ * In-process status source: builds the Db+Config layer once (kept across
+ * refreshes) and reuses the exact `prism status --json --offline` payload
+ * builder. Any read/layer failure resolves to null so callers keep the last
+ * good frame; the next read recreates the runtime so a missing/unreadable DB
+ * can recover once it becomes available.
+ */
+export function createWatchStatusSource(
+  options: { readonly dbPath?: string; readonly decisionLimit?: number } = {},
+): WatchStatusSource {
+  const dbPath = options.dbPath ?? resolveCliDbPath();
+  const decisionLimit = options.decisionLimit ?? 20;
+  const makeRuntime = () => ManagedRuntime.make(buildCliDbConfigLayer(dbPath));
+  let runtime: ReturnType<typeof makeRuntime> | null = null;
+  const dropRuntime = async (): Promise<void> => {
+    const current = runtime;
+    runtime = null;
+    if (current !== null) await current.dispose();
+  };
+  return {
+    async read(): Promise<WatchStatus | null> {
+      const current = (runtime ??= makeRuntime());
+      try {
+        const payload = await current.runPromise(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            const config = yield* ConfigService;
+            return yield* buildStatusPayload({ db, config, dbPath, decisionLimit });
+          }),
+        );
+        // SAFETY: the payload is the plain DB/config read-model object; the JSON round-trip carries the same fields the spawned CLI printed.
+        return parseWatchStatus(JSON.parse(JSON.stringify(payload)) as JsonValue);
+      } catch {
+        if (runtime === current) await dropRuntime().catch(() => undefined);
+        else await current.dispose().catch(() => undefined);
+        return null;
+      }
+    },
+    async close(): Promise<void> {
+      await dropRuntime().catch(() => undefined);
+    },
+  };
 }
 
 export const watchCommand = new Command("watch")
@@ -374,7 +409,10 @@ data inside OpenCode (/prism). Ctrl-C exits.`,
     const intervalSec = Number.isFinite(parsed) ? Math.max(2, parsed) : 10;
     const isTTY = process.stdout.isTTY === true;
     const color = isTTY && process.env.NO_COLOR === undefined;
-    process.on("SIGINT", () => process.exit(0));
+    const source = createWatchStatusSource();
+    process.on("SIGINT", () => {
+      void source.close().finally(() => process.exit(0));
+    });
     let state: WatchState = INITIAL_WATCH_STATE;
     let inFlight = false;
 
@@ -400,7 +438,7 @@ data inside OpenCode (/prism). Ctrl-C exits.`,
       if (inFlight) return;
       inFlight = true;
       try {
-        const next = await fetchWatchStatus();
+        const next = await source.read();
         state = applyWatchResult(state, next, Date.now());
       } finally {
         inFlight = false;

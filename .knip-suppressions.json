@@ -187,9 +187,6 @@
       }
     },
     "cli/status.ts": {
-      "exports": {
-        "mergeSystemOneLocalSkips": {}
-      },
       "types": {
         "StatusJsonOutput": {},
         "SystemOneStatusJson": {}

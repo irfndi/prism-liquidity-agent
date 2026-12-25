@@ -1,5 +1,5 @@
 import { requireBloodBinary } from "./blood-binary.js";
-import { fetchWatchStatus } from "./watch.js";
+import { createWatchStatusSource, type WatchStatusSource } from "./watch.js";
 import {
   RENDERER_BLOOD,
   bloodFrame,
@@ -13,8 +13,8 @@ import {
  * (`native/blood/tui_frame.blood`, gated cell for cell against the golden
  * frames). Data comes from the same `prism status --json --offline` payload as
  * `prism watch` (the pipe/CI fallback) and the OpenCode TUI plugin
- * (packages/opencode-prism). Transient poll errors keep the last good frame
- * visible.
+ * (packages/opencode-prism), read in-process once the Db+Config layer is built.
+ * Transient poll errors keep the last good frame visible.
  */
 
 const WATCH_HINT = "Use `prism watch` for the same data without the Blood binary.";
@@ -28,19 +28,22 @@ const RESTORE_TERMINAL = "\x1b[?1049l\x1b[?25h";
  * once there is no frame to keep.
  */
 async function runBloodDashboard(binary: string): Promise<void> {
+  const source: WatchStatusSource = createWatchStatusSource();
   const failRender = (): never => {
+    void source.close();
     process.stdout.write(RESTORE_TERMINAL);
     console.error(renderFailureMessage(binary));
-    process.exit(1);
+    return process.exit(1);
   };
   let frame: string | null = null;
-  const first = await fetchWatchStatus();
+  const first = await source.read();
   if (first !== null) {
     const outcome = nextFrame(null, bloodFrame(binary, first));
     if (outcome.kind === "fail") failRender();
     else frame = outcome.frame;
   }
   const quit = (): void => {
+    void source.close();
     process.stdout.write(RESTORE_TERMINAL);
     process.exit(0);
   };
@@ -52,7 +55,7 @@ async function runBloodDashboard(binary: string): Promise<void> {
     if (inFlight) return;
     inFlight = true;
     try {
-      const status = await fetchWatchStatus();
+      const status = await source.read();
       if (status !== null) {
         const outcome = nextFrame(frame, bloodFrame(binary, status));
         if (outcome.kind === "fail") failRender();
