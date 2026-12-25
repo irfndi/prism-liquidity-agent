@@ -1,0 +1,13 @@
+Paper & Backtest vs Live Fidelity Calibration
+=============================================
+Banner: Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)
+Database: /home/op/.prism/prism.db
+Window: last 30d (2 live, 3 paper/replay)
+
+Live cohort:   net -$3.50, fees $14.25, win rate +50.00%, PF 0.63
+Paper cohort:  net $12.40, fees $24.60, win rate +66.67%, PF 3.00
+
+Fee overestimation: mean +100.00%, median +100.00% (samples 2, basis exit-metadata)
+Exit shortfall bps: actual 70.00 vs modeled 50.00 (gap 20.00 bps)
+Win-rate gap (paper - live): +16.67%
+Profit-factor gap (paper - live): 2.38

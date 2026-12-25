@@ -23,13 +23,14 @@
 //   prism-blood-kernels scan-diag  REPORT.json FRAME.txt
 //   prism-blood-kernels backtest-summary SUMMARY.json FRAME.txt
 //   prism-blood-kernels forensics REPORT.json FRAME.txt
+//   prism-blood-kernels audit-replay REPORT.json FRAME.txt
 //
 // Each family is a pure `str -> str` transform in its own file; this file only reads the
 // fixture, dispatches, and writes the results. The TypeScript harness diffs the answers
 // against the production oracle, so a family that disagrees fails the gate, not the build.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 21] = ["pool-score", "cooldown", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "tui", "scan-diag", "backtest-summary", "forensics", "entry-band"]
+pub const FAMILIES: [str; 22] = ["pool-score", "cooldown", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "tui", "scan-diag", "backtest-summary", "forensics", "entry-band", "audit-replay"]
 
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
@@ -74,6 +75,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         forensics.run(text)
     } else if family == "entry-band" {
         entry_band_kernels.run(text)
+    } else if family == "audit-replay" {
+        audit_replay.run(text)
     } else {
         .None
     }
@@ -98,7 +101,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             return 1
         },
     }
-    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20])
+    let known = 0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20] || family == FAMILIES[21])
     if !known {
         std.sys.Stdio.eprintln("prism-blood-kernels: unknown kernel family ${family}")
         return 2

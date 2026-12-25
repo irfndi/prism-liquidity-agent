@@ -97,7 +97,10 @@ interface SpawnCliResult {
   stderr: string;
 }
 
-function spawnCli(args: ReadonlyArray<string>): SpawnCliResult {
+function spawnCli(
+  args: ReadonlyArray<string>,
+  extraEnv: Readonly<Record<string, string>> = {},
+): SpawnCliResult {
   const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-fidelity-cli-"));
   const sandboxInstall = path.join(isolatedHome, "install");
   fs.mkdirSync(sandboxInstall, { recursive: true });
@@ -107,8 +110,11 @@ function spawnCli(args: ReadonlyArray<string>): SpawnCliResult {
     NO_COLOR: "1",
     HOME: isolatedHome,
     PRISM_INSTALL_DIR: sandboxInstall,
+    // Keep the human renderer deterministic on machines with a Blood binary on PATH.
+    PRISM_BLOOD_BIN: path.join(isolatedHome, "missing-prism-blood-kernels"),
     PRISM_CONFIG_DIR: path.join(isolatedHome, ".config", "prism"),
     PRISM_DATA_DIR: path.join(isolatedHome, ".local", "share", "prism"),
+    ...extraEnv,
   })) {
     if (value !== undefined) childEnv[key] = value;
   }
@@ -885,8 +891,36 @@ describe("prism audit-replay --json live-cohort calibration", () => {
       expect(paperOut.report.notes.join(" ")).toContain("Paper-only cohort");
 
       const humanRun = spawnCli(["audit-replay", "--db", paperDb]);
-      expect(humanRun.exitCode, humanRun.stderr).toBe(0);
-      expect(humanRun.stdout).toContain("Paper & Backtest vs Live Fidelity Calibration");
+      expect(humanRun.exitCode).toBe(1);
+      expect(humanRun.stderr).toContain("prism audit-replay requires the Blood renderer binary");
+      expect(humanRun.stderr).toContain("prism audit-replay --json");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("renders the human report through the Blood binary when it resolves", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-audit-replay-human-"));
+    try {
+      const goldenPath = path.join(
+        __dirname,
+        "..",
+        "native/blood/golden/audit-replay/frame-full.txt",
+      );
+      const golden = fs.readFileSync(goldenPath, "utf8");
+      const log = path.join(dir, "subcommand.txt");
+      const binary = path.join(dir, "prism-blood-kernels");
+      fs.writeFileSync(
+        binary,
+        `#!/bin/sh\nprintf '%s' "$1" > '${log}'\ncat '${goldenPath}' > "$3"\n`,
+      );
+      fs.chmodSync(binary, 0o755);
+      const run = spawnCli(["audit-replay", "--db", path.join(dir, "missing.db")], {
+        PRISM_BLOOD_BIN: binary,
+      });
+      expect(run.exitCode, run.stderr).toBe(0);
+      expect(run.stdout).toBe(golden);
+      expect(fs.readFileSync(log, "utf8")).toBe("audit-replay");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

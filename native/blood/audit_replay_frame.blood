@@ -1,0 +1,272 @@
+// The `prism audit-replay` text report, rendered by Blood.
+//
+// The report is a pure function of the audit-replay document (`cli/audit-replay.ts`): the
+// calibration output — database path + missing flag, lookback window, parity banner, the
+// live/paper cohort stats, fee-overestimation + exit-shortfall bias, the win-rate and
+// profit-factor gaps, and the report notes. There is no clock, no DB and no RPC here — the
+// payload is the whole input, which is what makes the two lanes comparable line for line
+// (docs/blood-migration.md).
+//
+// Number formatting follows the shared half-up rule: round half-up over the shortest
+// decimal text of the value, never JS `toFixed`'s binary tie rule. Signed percentages
+// carry an explicit `+` for non-negative values; money prints `-$x.xx` for negatives.
+namespace audit_replay
+
+@derive(std.Json, Copy)
+pub struct Cohort {
+    pub count: f64,
+    pub netPnlUsd: f64,
+    pub feesUsd: f64,
+    pub winRate: Option<f64>,
+    pub profitFactor: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct FeeOverestimationPct {
+    pub mean: Option<f64>,
+    pub median: Option<f64>,
+    pub samples: f64,
+    pub basis: str,
+}
+
+@derive(std.Json, Copy)
+pub struct ExitShortfallBps {
+    pub actualMean: Option<f64>,
+    pub modeledMean: Option<f64>,
+    pub gapBps: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub live: Cohort,
+    pub paper: Cohort,
+    pub feeOverestimationPct: FeeOverestimationPct,
+    pub exitShortfallBps: ExitShortfallBps,
+    pub winRateGap: Option<f64>,
+    pub profitFactorGap: Option<f64>,
+    pub notes: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Output {
+    pub dbPath: str,
+    pub dbMissing: bool,
+    pub days: f64,
+    pub banner: str,
+    pub report: Report,
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else if digits == 3 {
+        1000
+    } else {
+        10000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let threshold = scale / 10
+        while threshold > 1 {
+            if out_frac < threshold {
+                out.push("0")
+            }
+            threshold = threshold / 10
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+/// An integral JSON number as text (`5000.0` shows as `5000.0` otherwise).
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+/// The `--days` lookback as JavaScript template text: `30` stays `30`, `7.5` stays `7.5`.
+fn days_text(x: f64) -> str {
+    let text = std.text.show(x)
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let out = ""
+    if dot < text.len() && text[dot + 1..text.len()] == "0" {
+        out.push(text[0..dot])
+    } else {
+        out.push(text)
+    }
+    out
+}
+
+/// Signed percentage with two decimals (`+50.00%`), or `n/a` for a null metric.
+fn pct_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = if v >= 0.0 { "+" } else { "" }
+        out.push(fixed(v, 2))
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+/// Dollar amount with two decimals (`-$3.50`, `$14.25`); negatives carry the minus
+/// before the dollar sign.
+fn money_text(value: f64) -> str {
+    let out = if value < 0.0 { "-$" } else { "$" }
+    out.push(fixed_abs(if value < 0.0 { 0.0 - value } else { value }, 2))
+    out
+}
+
+/// Plain ratio with two decimals (`0.63`, `n/a`).
+fn ratio_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        fixed(v, 2)
+    } else {
+        "n/a"
+    }
+}
+
+/// A ratio gap scaled by 100 into the signed percentage format.
+fn gap_pct_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        pct_text(.Some(v * 100.0))
+    } else {
+        "n/a"
+    }
+}
+
+fn cohort_line(prefix: str, c: Cohort) -> str {
+    let line = ""
+    line.push(prefix)
+    line.push("net ")
+    line.push(money_text(c.netPnlUsd))
+    line.push(", fees ")
+    line.push(money_text(c.feesUsd))
+    line.push(", win rate ")
+    let win_rate = if c.winRate is .Some(v) { v } else { 0.0 }
+    line.push(pct_text(.Some(win_rate * 100.0)))
+    line.push(", PF ")
+    line.push(ratio_text(c.profitFactor))
+    line
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+/// The whole report: title, banner/database/window header, cohort lines, bias metrics,
+/// and the optional notes list.
+pub fn render(o: Output) -> str {
+    let out = ""
+    push_line(mut out, "Paper & Backtest vs Live Fidelity Calibration")
+    push_line(mut out, "=============================================")
+
+    let banner = "Banner: "
+    banner.push(o.banner)
+    push_line(mut out, banner)
+
+    let database = "Database: "
+    database.push(o.dbPath)
+    if o.dbMissing {
+        database.push(" (missing)")
+    }
+    push_line(mut out, database)
+
+    let window = "Window: last "
+    window.push(days_text(o.days))
+    window.push("d (")
+    window.push(int_text(o.report.live.count))
+    window.push(" live, ")
+    window.push(int_text(o.report.paper.count))
+    window.push(" paper/replay)")
+    push_line(mut out, window)
+
+    push_line(mut out, "")
+    push_line(mut out, cohort_line("Live cohort:   ", o.report.live))
+    push_line(mut out, cohort_line("Paper cohort:  ", o.report.paper))
+    push_line(mut out, "")
+
+    let fee = "Fee overestimation: mean "
+    fee.push(pct_text(o.report.feeOverestimationPct.mean))
+    fee.push(", median ")
+    fee.push(pct_text(o.report.feeOverestimationPct.median))
+    fee.push(" (samples ")
+    fee.push(int_text(o.report.feeOverestimationPct.samples))
+    fee.push(", basis ")
+    fee.push(o.report.feeOverestimationPct.basis)
+    fee.push(")")
+    push_line(mut out, fee)
+
+    let shortfall = "Exit shortfall bps: actual "
+    shortfall.push(ratio_text(o.report.exitShortfallBps.actualMean))
+    shortfall.push(" vs modeled ")
+    shortfall.push(ratio_text(o.report.exitShortfallBps.modeledMean))
+    shortfall.push(" (gap ")
+    shortfall.push(ratio_text(o.report.exitShortfallBps.gapBps))
+    shortfall.push(" bps)")
+    push_line(mut out, shortfall)
+
+    let win_rate_gap = "Win-rate gap (paper - live): "
+    win_rate_gap.push(gap_pct_text(o.report.winRateGap))
+    push_line(mut out, win_rate_gap)
+
+    let profit_factor_gap = "Profit-factor gap (paper - live): "
+    profit_factor_gap.push(ratio_text(o.report.profitFactorGap))
+    push_line(mut out, profit_factor_gap)
+
+    if o.report.notes.len() > 0 {
+        push_line(mut out, "")
+        push_line(mut out, "Notes:")
+        for i in 0..o.report.notes.len() {
+            let note = "  - "
+            note.push(o.report.notes[i])
+            push_line(mut out, note)
+        }
+    }
+
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn run(text: str) -> Option<str> {
+    let output = try {
+        std.json.decode<Output>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(output))
+}

@@ -85,8 +85,9 @@ resolution order: `PRISM_BLOOD_BIN`, the bundled `lib/prism-blood-kernels`,
 cannot render, the command exits 1 with an actionable message naming both
 repair paths and pointing at `prism watch`; the Solid dashboard was removed,
 so `--renderer blood` and `auto` both select Blood and any other name exits 1.
-The `prism scan-diag` report, the `prism backtest` summary and the `prism forensics`
-report use the same binary resolution order, but have no TypeScript text fallback:
+The `prism scan-diag` report, the `prism backtest` summary, the `prism forensics`
+report and the `prism audit-replay` report use the same binary resolution order, but
+have no TypeScript text fallback:
 with no binary they exit with an actionable message and point at `--json`. OpenCode users
 also get the same data inside OpenCode via the TUI plugin in
 `packages/opencode-prism/` (`/prism` route + footer pill).
@@ -332,6 +333,26 @@ with an actionable message pointing at `--json`.
 prism forensics                     # trailing 30 days
 prism forensics --all --top 30
 prism forensics --json
+```
+
+### `prism audit-replay`
+
+Compare paper/backtest modeled PnL against closed live positions and report the
+calibration bias: fee overestimation (exit-metadata or paper-cohort fee ratio),
+exit-shortfall bps, win-rate gap, profit-factor gap, and the paper-fidelity
+parity banner. `--days` bounds the closed-position lookback (default 30) and
+`--db` selects the SQLite ledger. A missing or uninitialized DB reports a zero
+cohort instead of crashing.
+
+The text report is rendered in Blood (`native/blood/audit_replay_frame.blood`)
+from the calibration document; `--json` emits the document unchanged and needs
+no Blood binary. With no binary, or one that cannot render, the text mode exits
+1 with an actionable message pointing at `--json`.
+
+```bash
+prism audit-replay                  # trailing 30 days, text report
+prism audit-replay --days 90 --db ./prism.db
+prism audit-replay --json
 ```
 
 ### `prism audit-pnl`

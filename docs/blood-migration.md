@@ -426,6 +426,31 @@ cannot grow a dead dual implementation:
   a binary that cannot render, the text mode exits 1 with an actionable message pointing at
   `--json` (which needs no binary).
 
+### Stage 4c — the audit-replay report renderer (W5)
+
+`prism audit-replay` was the last text report still formatted in TypeScript:
+
+- `cli/audit-replay.ts` keeps the read-only observation reader (`readObservations`) and the
+  unchanged `--json` payload (`AuditReplayOutput`), and renders the human report through the
+  shared Blood binary resolver (`renderAuditReplayReport`). The TypeScript formatter
+  (`formatAuditReplayHuman`) and its `pct`/`money`/`ratio` helpers were deleted.
+- `native/blood/audit_replay_frame.blood` renders that document: the title/separator, parity
+  banner, database path with the `(missing)` marker, lookback window plus live/paper cohort
+  counts, the live/paper cohort lines (signed money, win rate, PF), fee-overestimation and
+  exit-shortfall bias, the win-rate and profit-factor gaps, and the optional notes list.
+  Money prints `-$x.xx`, percentages carry an explicit `+` when non-negative, and rounding
+  follows the shared half-up rule.
+- Goldens: `native/blood/golden/audit-replay/frame-<fixture>.txt` (fixtures `full` and
+  `empty`), gated by the `audit-replay` family in `scripts/blood/parity.ts`. They were
+  captured from the TypeScript formatter before it was deleted; the goldens are now the
+  contract.
+- `native/blood/prism_kernels.blood` gained the `audit-replay` subcommand; five new Blood
+  tests cover the empty/missing-database report and notes list, the full formatting path,
+  fractional lookback days, negative gaps, and a malformed payload.
+- `renderAuditReplayReport` renders through the shared Blood binary resolver; with no binary
+  or a binary that cannot render, the text mode exits 1 with an actionable message pointing
+  at `--json` (which needs no binary).
+
 ### Kernel lane widening — integer-exact families
 
 The next slice of the kernel lane ports only kernels whose TypeScript production path is
@@ -677,14 +702,22 @@ offset floor−4..floor+4 boundary sweeps, and a seeded sweep). Parity lives in
 2,000-line cap). Negative control: mutating `entry_empty_bin_margin` from 1 to 0 turns 1,977
 field mismatches across the 1,275 rows red (exit 1); reverting returns green.
 
+After the audit-replay frame addition (W5): **7,530 fixture rows across seventeen kernel
+families** plus the five frame families; `blood test` 134 tests pass, `blood lint` 0
+findings. The `audit-replay` frame ports the `prism audit-replay` text report
+(`native/blood/audit_replay_frame.blood`) from the calibration document, covering the
+parity banner, missing-database marker, cohort lines, fee/exit bias metrics, gaps and
+notes; the goldens are `native/blood/golden/audit-replay/frame-<fixture>.txt` (fixtures
+`full` and `empty`) and `prism audit-replay --json` is unchanged and needs no binary.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `low-yield`, `probe`, `provenance`, `shortfall`, `volume-auth`,
   `bin-utilization`, `tvl-threshold`, `ticket-sizing`, `wallet-reserve`, `market-gate`, `capital`,
   `epoch`, `exit-impact`, `fee-il`, `entry-band`, `tui`, `scan-diag`, `backtest-summary`,
-  `forensics`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 129 named tests: the Lean laws for every ported kernel
+  `forensics`, `audit-replay`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 134 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
