@@ -56,6 +56,7 @@ import {
   type CandidateGateFailure,
 } from "../strategy-service.js";
 import {
+  taExhaustionEffectiveMinNetUsd,
   taExhaustionNetPnlUsd,
   taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
@@ -727,6 +728,31 @@ function resolveLossCapReason(context: QuantizedPoolContext): string | null {
   });
 }
 
+function decodeTaPolicy(taPolicy: NonNullable<QuantizedDecisionPolicy["taPolicy"]>): Parameters<
+  typeof taExhaustionEffectiveMinNetUsd
+>[0] & {
+  readonly enabled: boolean;
+  readonly rsiThreshold: number;
+  readonly minHoldMs: number;
+} {
+  return {
+    enabled: taPolicy.enabled,
+    rsiThreshold: ppmToRate(taPolicy.rsiThresholdPpm) ?? Number.NaN,
+    minHoldMs: taPolicy.minHoldMs ?? 0,
+    minNetUsd: taPolicy.minNetMicro !== null ? microUsdToUsd(taPolicy.minNetMicro) : 0,
+    minNetPct: ppmToRate(taPolicy.minNetPctPpm) ?? 0,
+  };
+}
+
+function effectiveTaMinNetUsd(
+  context: QuantizedPoolContext,
+  taPolicy: Parameters<typeof taExhaustionEffectiveMinNetUsd>[0],
+): number {
+  const depositedMicro = context.position?.depositedMicro ?? null;
+  const depositedUsd = depositedMicro === null ? undefined : microUsdToUsd(depositedMicro);
+  return taExhaustionEffectiveMinNetUsd(taPolicy, depositedUsd);
+}
+
 function resolveTaExitReason(context: QuantizedPoolContext): string | null {
   const { position, policy } = context;
   if (position === null) return null;
@@ -735,17 +761,13 @@ function resolveTaExitReason(context: QuantizedPoolContext): string | null {
   }
   const closes = position.taClosesFixed.map((close) => priceFixedToUsd(close));
   const ageMs = position.ageMs;
-  const taPolicy = {
-    enabled: policy.taPolicy.enabled,
-    rsiThreshold: ppmToRate(policy.taPolicy.rsiThresholdPpm) ?? Number.NaN,
-    minHoldMs: policy.taPolicy.minHoldMs ?? 0,
-    minNetUsd:
-      policy.taPolicy.minNetMicro !== null ? microUsdToUsd(policy.taPolicy.minNetMicro) : 0,
-  };
+  const taPolicy = decodeTaPolicy(policy.taPolicy);
   const vote = taExhaustionVote({ closes, ageMs, policy: taPolicy });
   if (vote === null) return null;
   const netPnlUsd = replayTaNetPnlUsd(context, ageMs);
-  if (!taExhaustionPnlGateSatisfied(netPnlUsd)) return null;
+  if (!taExhaustionPnlGateSatisfied(netPnlUsd, effectiveTaMinNetUsd(context, taPolicy))) {
+    return null;
+  }
   return taExhaustionReasoning(vote, netPnlUsd);
 }
 

@@ -843,6 +843,7 @@ describe("backtest replay fidelity", () => {
       ilProtectionEnabled: false,
       taExhaustionEnabled: enabled,
       taMaturityFloor: false, // isolate the vote from the 12h fallback
+      taMinNetPct: 0, // isolate the confluence vote from the default 1% relative floor
     });
 
     it("records a ta-exhaustion exit on the confluence (and none when disabled)", () => {

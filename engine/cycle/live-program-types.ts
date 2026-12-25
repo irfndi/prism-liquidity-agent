@@ -27,6 +27,7 @@ import type { evaluateDlmmProPaperLane } from "../dlmm-pro-paper-service.js";
 import type { DexscreenerPoolStats } from "../dexscreener-service.js";
 import type { DiscoveredStatsCache } from "../discovered-stats-cache.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";
+import type { FallingKnifeHysteresisTracker } from "../falling-knife.js";
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";
@@ -238,6 +239,8 @@ export interface LiveProgramRuntime {
   ) => number;
   resolvePositionRealizedTimeInRangePct: (positionId: string) => number | null;
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
+  /** In-process falling-knife trip memory for `[falling-knife-gate]` hysteresis. */
+  fallingKnifeHysteresis: FallingKnifeHysteresisTracker;
   /**
    * Per-token quote-failure backoff: a SWAP_QUOTE_FAILED for one pool leg
    * suppresses sibling pools sharing that non-major mint for the same

@@ -167,12 +167,30 @@ describe("ConfigService NORMAL_LANE_FALLING_KNIFE_* (normal-lane falling-knife E
     const cfg = await loadConfig();
     expect(cfg.normalLaneFallingKnifeBlockEnabled).toBe(true);
     expect(cfg.normalLaneFallingKnifeDropPct).toBe(0.25);
+    expect(cfg.fallingKnifeHysteresisPct).toBe(0.05);
+    expect(cfg.fallingKnifeCooldownMs).toBe(1_800_000);
   });
 
   it("honors an explicit drop floor", async () => {
     vi.stubEnv("NORMAL_LANE_FALLING_KNIFE_DROP_PCT", "0.4");
     const cfg = await loadConfig();
     expect(cfg.normalLaneFallingKnifeDropPct).toBe(0.4);
+  });
+
+  it("carries explicit hysteresis and cooldown overrides", async () => {
+    vi.stubEnv("FALLING_KNIFE_HYSTERESIS_PCT", "0.08");
+    vi.stubEnv("FALLING_KNIFE_COOLDOWN_MS", "600000");
+    const cfg = await loadConfig();
+    expect(cfg.fallingKnifeHysteresisPct).toBe(0.08);
+    expect(cfg.fallingKnifeCooldownMs).toBe(600_000);
+  });
+
+  it("clamps hysteresis and cooldown to their bounds", async () => {
+    vi.stubEnv("FALLING_KNIFE_HYSTERESIS_PCT", "5");
+    vi.stubEnv("FALLING_KNIFE_COOLDOWN_MS", "-1");
+    const cfg = await loadConfig();
+    expect(cfg.fallingKnifeHysteresisPct).toBe(0.5);
+    expect(cfg.fallingKnifeCooldownMs).toBe(0);
   });
 
   it("can be turned off", async () => {
@@ -432,6 +450,7 @@ describe("ConfigService TA-exhaustion policy (#237)", () => {
     expect(cfg.taExhaustionRsiThreshold).toBe(90);
     expect(cfg.taExhaustionMinHoldMs).toBe(0);
     expect(cfg.taExhaustionMinNetUsd).toBe(0);
+    expect(cfg.taExhaustionMinNetPct).toBe(0.01);
   });
 
   it("carries explicit overrides", async () => {
@@ -439,21 +458,25 @@ describe("ConfigService TA-exhaustion policy (#237)", () => {
     vi.stubEnv("TA_EXHAUSTION_RSI_THRESHOLD", "95");
     vi.stubEnv("TA_EXHAUSTION_MIN_HOLD_MS", "3600000");
     vi.stubEnv("TA_EXHAUSTION_MIN_NET_USD", "2.5");
+    vi.stubEnv("TA_EXHAUSTION_MIN_NET_PCT", "0.02");
     const cfg = await loadConfig();
     expect(cfg.taExhaustionEnabled).toBe(false);
     expect(cfg.taExhaustionRsiThreshold).toBe(95);
     expect(cfg.taExhaustionMinHoldMs).toBe(3_600_000);
     expect(cfg.taExhaustionMinNetUsd).toBe(2.5);
+    expect(cfg.taExhaustionMinNetPct).toBe(0.02);
   });
 
   it("clamps the threshold, hold floor, and net buffer to their bounds", async () => {
     vi.stubEnv("TA_EXHAUSTION_RSI_THRESHOLD", "200");
     vi.stubEnv("TA_EXHAUSTION_MIN_HOLD_MS", "-1");
     vi.stubEnv("TA_EXHAUSTION_MIN_NET_USD", "-5");
+    vi.stubEnv("TA_EXHAUSTION_MIN_NET_PCT", "2");
     const cfg = await loadConfig();
     expect(cfg.taExhaustionRsiThreshold).toBe(100);
     expect(cfg.taExhaustionMinHoldMs).toBe(0);
     expect(cfg.taExhaustionMinNetUsd).toBe(0);
+    expect(cfg.taExhaustionMinNetPct).toBe(0.5);
   });
 });
 

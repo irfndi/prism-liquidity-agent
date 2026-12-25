@@ -572,6 +572,7 @@ describe("evaluateReplayPool", () => {
     rsiThreshold: 90,
     minHoldMs: 0,
     minNetUsd: 0,
+    minNetPct: 0.01,
   } as const;
 
   it("fires a TA-exhaustion EXIT at confidence 1 on confluence + maturity", () => {
@@ -603,6 +604,31 @@ describe("evaluateReplayPool", () => {
     });
 
     expect(result.decision.action).toBe("HOLD");
+  });
+
+  it("applies the relative TA profit floor (minNetPct) on top of minNetUsd", () => {
+    // Projected net ≈ +$60 on a $1,000 position; a 10% relative floor ($100)
+    // blocks it, while minNetPct=0 admits the same confluence exit.
+    const blocked = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy: { ...taPolicy, minNetUsd: 0, minNetPct: 0.1 },
+    });
+    expect(blocked.decision.action).toBe("HOLD");
+
+    const allowed = evaluateReplayPool({
+      ...base,
+      position: taPosition,
+      openPositions: [],
+      taCloses,
+      positionAgeMs: 86_400_000,
+      taPolicy: { ...taPolicy, minNetUsd: 0, minNetPct: 0 },
+    });
+    expect(allowed.decision.action).toBe("EXIT");
+    expect(allowed.decision.reasoning).toContain("[ta-exhaustion]");
   });
 
   it("respects the maturity min-hold even with confluence present", () => {

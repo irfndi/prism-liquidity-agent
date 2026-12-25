@@ -126,11 +126,13 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // Independent expectations from the reference run (not snapshot-derived):
     // seed 42 / 3 days admits a handful of entries under the conservative
     // config. The expected-profit gate now uses the capped active-bin share
-    // (≤ 5× concentration) instead of the old uncapped 25×–50× model, so the
-    // conservative config admits 3 of 113 attempts on this synthetic strip
-    // (net +$7.01) instead of the pre-cap-share 4/119 at $-45.78.
-    expect(firstRows[0]?.["Net PnL"]).toBeCloseTo(7.0145, 2);
-    expect(firstRows[0]?.Admits).toBe("3/113");
+    // (≤ 5× concentration) instead of the old uncapped 25×–50× model, and the
+    // TA-exhaustion relative profit floor (1% of deposit) lets winners run
+    // past micro-wins, so the conservative config admits 3 of 98 attempts on
+    // this synthetic strip (net +$13.74) instead of the pre-cap-share 4/119 at
+    // $-45.78 (or 3/113 at +$7.01 without the relative floor).
+    expect(firstRows[0]?.["Net PnL"]).toBeCloseTo(13.7416, 2);
+    expect(firstRows[0]?.Admits).toBe("3/98");
     expect(firstRows[0]?.Rebal).toBe(0);
 
     // The verifiable artifact: the exact seeded rows the CLI computed.

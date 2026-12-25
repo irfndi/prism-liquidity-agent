@@ -478,6 +478,21 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0.25,
       0.9,
     );
+    // Hysteresis + cooldown for [falling-knife-gate]: once a pool trips the
+    // drop floor it stays blocked for the cooldown unless the known ~24h
+    // change recovers cleanly above -(dropFloorPct - hysteresisPct).
+    const fallingKnifeHysteresisPct = yield* validatedNumber(
+      "FALLING_KNIFE_HYSTERESIS_PCT",
+      0,
+      0.05,
+      0.5,
+    );
+    const fallingKnifeCooldownMs = yield* validatedNumber(
+      "FALLING_KNIFE_COOLDOWN_MS",
+      0,
+      1_800_000,
+      86_400_000,
+    );
     const entryMomentumConfBoost = yield* validatedNumber("ENTRY_MOMENTUM_CONF_BOOST", 0, 0.05);
     const entryMomentumReferenceBins = yield* validatedNumber(
       "ENTRY_MOMENTUM_REFERENCE_BINS",
@@ -522,6 +537,10 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       1_000_000,
     );
+    // Relative profit floor (fraction of depositedUsd): a young $50 position
+    // must clear $0.50 (1%) net before TA exhaustion may harvest it, not
+    // $0.11 (0.2%). 0 disables the relative floor (USD floor only).
+    const taExhaustionMinNetPct = yield* validatedNumber("TA_EXHAUSTION_MIN_NET_PCT", 0, 0.01, 0.5);
     const taExhaustionMaturityFloor = yield* validatedBoolean("TA_EXHAUSTION_MATURITY_FLOOR", true);
     // Bear-market TA lane (AMA playbook): Bollinger/Supertrend/Fib ENTER damper
     // + profit-lock EXIT + ATH bidask / support spot shape picks. Fail-open on
@@ -692,6 +711,8 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       marketScanMaxNegativeDriftBins,
       normalLaneFallingKnifeBlockEnabled,
       normalLaneFallingKnifeDropPct,
+      fallingKnifeHysteresisPct,
+      fallingKnifeCooldownMs,
       entryMomentumConfBoost,
       entryMomentumReferenceBins,
       entryMomentumScoreWeight,
@@ -702,6 +723,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       taExhaustionRsiThreshold,
       taExhaustionMinHoldMs,
       taExhaustionMinNetUsd,
+      taExhaustionMinNetPct,
       taExhaustionMaturityFloor,
       taGateEnabled,
       taLimitProxyEnabled,

@@ -54,6 +54,8 @@ export interface BacktestConfig {
   taExhaustionEnabled?: boolean;
   taRsiThreshold?: number;
   taMinHoldMs?: number;
+  taMinNetUsd?: number;
+  taMinNetPct?: number;
   taMaturityFloor?: boolean;
   minYieldExitAgeMs?: number | undefined;
   taRoundTripSwapCostPct?: number;

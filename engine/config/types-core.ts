@@ -430,6 +430,12 @@ export interface AppConfigCore {
   readonly normalLaneFallingKnifeBlockEnabled?: boolean;
   /** Drop floor for `[falling-knife-gate]` as a fraction (default 0.25). */
   readonly normalLaneFallingKnifeDropPct?: number;
+  /** Recovery band above the drop floor required to clear an active
+   *  falling-knife trip early, as a fraction (default 0.05 = 5pp). */
+  readonly fallingKnifeHysteresisPct?: number;
+  /** How long a tripped `[falling-knife-gate]` pool stays blocked (ms,
+   *  default 1_800_000 = 30m; 0 disables the cooldown). */
+  readonly fallingKnifeCooldownMs?: number;
   readonly entryMomentumConfBoost?: number;
   readonly entryMomentumReferenceBins?: number;
   readonly entryMomentumScoreWeight?: number;
@@ -450,6 +456,10 @@ export interface AppConfigCore {
    *  TA-exhaustion EXIT, USD. Default 0 (non-negative profit-only gate);
    *  a positive value requires a profit cushion after all modeled costs. */
   readonly taExhaustionMinNetUsd?: number;
+  /** Relative minimum projected net P&L floor as a fraction of depositedUsd
+   *  (default 0.01 = 1%; 0 disables). Effective floor is
+   *  `max(taExhaustionMinNetUsd, depositedUsd * taExhaustionMinNetPct)`. */
+  readonly taExhaustionMinNetPct?: number;
   /** Floor the TA exit at the position's dynamic economic maturity
    *  (break-even hold from realized fees, hold-policy) in addition to
    *  `taExhaustionMinHoldMs`. Default true: without it the gate fired at
