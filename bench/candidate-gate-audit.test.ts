@@ -8,6 +8,7 @@ import {
 import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 import { executeLive } from "../engine/cycle/live-rebalance-dispatch.js";
 import { executePaper } from "../engine/cycle/paper-execution.js";
+import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type AuditApi } from "../engine/services.js";
 import type { AgentDecision, PoolMetrics } from "../engine/types.js";
@@ -413,6 +414,7 @@ describe("HOLD execution is a non-execution, never an error (#712)", () => {
 // ─── E2E: full paper cycle audit rows ───────────────────────────────────────
 
 const POOL = "PoolGateAudit11111111111111111111111111111111";
+type AuditDecisionRow = Effect.Success<ReturnType<AuditApi["getRecentDecisions"]>>[number];
 
 async function runOneCycle(opts: {
   tvlUsd: number;
@@ -462,7 +464,6 @@ async function runOneCycle(opts: {
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(50);
   });
-  type AuditDecisionRow = Effect.Success<ReturnType<AuditApi["getRecentDecisions"]>>[number];
   return Effect.runPromise(
     asOwner<Effect.Effect<ReadonlyArray<AuditDecisionRow>, Error, never>>(
       Effect.provide(test, layer),
@@ -506,5 +507,90 @@ describe("candidate-gate audit (E2E paper cycle)", () => {
       expect(row.reasoning).not.toContain("No live execution path");
     }
     expect(decisions.some((d) => d.error?.includes("execution path"))).toBe(false);
+  }, 15_000);
+
+  it("lets a $25k launch candidate pass the lane TVL floor instead of dying at [candidate-gate]", async () => {
+    const launchPool = "LaunchTvlFloorPool11111111111111111111111111";
+    const now = Date.now();
+    const layer = makeTestLayer({
+      adapter: makeAdapter(
+        {
+          [launchPool]: makePool({
+            address: launchPool,
+            tvlUsd: 25_000,
+            volume24hUsd: 75_000,
+            fees24hUsd: 300,
+            binStep: 100,
+          }),
+        },
+        {
+          discoverHotPools: () =>
+            Effect.succeed([
+              {
+                address: launchPool,
+                tvlUsd: 25_000,
+                volume24hUsd: 75_000,
+                fees24hUsd: 300,
+                apr: 60,
+                binStep: 100,
+                volume1hUsd: 20_000,
+                feeYield1hPct: 5,
+                baseFeePct: 2,
+                createdAtMs: now - 3_600_000,
+                isBlacklisted: false,
+                tokenX: SOL_MINT,
+                tokenY: USDC_MINT,
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+                tokenXVerified: true,
+                tokenYVerified: true,
+                tokenXFreezeDisabled: true,
+                tokenYFreezeDisabled: true,
+              },
+            ]),
+        },
+      ),
+      datapi: {
+        getPoolData: (addr: string) =>
+          Effect.succeed(
+            addr === launchPool
+              ? makeDatapiStats({
+                  address: launchPool,
+                  tvlUsd: 25_000,
+                  volume24hUsd: 75_000,
+                  fees24hUsd: 300,
+                  apr: 60,
+                  feeTvlRatio1h: 0.05,
+                })
+              : null,
+          ),
+      },
+      configOverrides: {
+        watchlistPools: [],
+        launchScanEnabled: true,
+        launchExecutionEnabled: true,
+      },
+    });
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { requireCycleComplete: true });
+      const audit = yield* AuditService;
+      return yield* audit.getRecentDecisions(50);
+    });
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<AuditDecisionRow>, Error, never>>(
+        Effect.provide(test, layer),
+      ),
+    );
+    const forPool = decisions.filter((d) => d.poolAddress === launchPool);
+    expect(
+      forPool.length,
+      `launch candidate must be evaluated (not skipped by pre-filter), got: ${JSON.stringify(decisions.map((d) => `${d.action}: ${d.reasoning}`))}`,
+    ).toBeGreaterThan(0);
+    expect(
+      forPool.some(
+        (d) => d.reasoning.includes("[candidate-gate]") && d.reasoning.includes("tvlUsd"),
+      ),
+      `launch candidate must not fail the normal-lane candidate TVL floor, got: ${JSON.stringify(forPool)}`,
+    ).toBe(false);
   }, 15_000);
 });

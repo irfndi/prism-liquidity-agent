@@ -54,10 +54,11 @@ describe("DLMMStrategy", () => {
       expect(result.flags).toHaveLength(0);
     });
 
-    it("penalizes volume/TVL ratio > 10x", () => {
-      const pool = makePool({ tvlUsd: 10_000, volume24hUsd: 200_000, fees24hUsd: 1000 });
+    it("penalizes extreme volume/TVL ratio > 50x", () => {
+      const pool = makePool({ tvlUsd: 10_000, volume24hUsd: 600_000, fees24hUsd: 3_000 });
       const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
-      expect(result.score).toBeLessThan(0.8);
+      expect(result.score).toBe(0.7);
+      expect(result.score).toBeLessThan(0.85);
       expect(result.flags.some((f: string) => f.includes("suspicious"))).toBe(true);
     });
 
@@ -164,24 +165,100 @@ describe("DLMMStrategy", () => {
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
     });
 
-    it("flags elevated vol/tvl ratio", () => {
-      const pool = makePool({ tvlUsd: 50_000, volume24hUsd: 300_000 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
-      expect(result.score).toBeLessThan(1.0);
-      expect(result.flags.some((f: string) => f.includes("elevated"))).toBe(true);
+    it("keeps healthy DLMM turnover 5x–30x at 1.0 (12x and 25x pass the 0.85 gate)", () => {
+      for (const volume24hUsd of [1_200_000, 2_500_000]) {
+        const pool = makePool({ tvlUsd: 100_000, volume24hUsd, fees24hUsd: volume24hUsd * 0.005 });
+        const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+        expect(result.score).toBe(1);
+        expect(result.flags).toEqual([]);
+        expect(
+          evaluateCandidateGates(
+            true,
+            2.5,
+            1.2,
+            true,
+            result.score,
+            0.85,
+            true,
+            0.6,
+            200_000,
+            25_000,
+          ).passed,
+        ).toBe(true);
+      }
     });
 
-    it("returns exact tier values so an inclusive floor at 0.65 admits a 0.65 print", () => {
-      // vol/tvl = 6x (elevated, -0.15) and fee rate 5% (outlier, -0.2) →
-      // the 0.65 tier. In binary floats 1 - 0.15 - 0.2 = 0.6499999999999999,
-      // which would miss an inclusive `>= 0.65` ENTER floor.
-      const pool = makePool({ tvlUsd: 100_000, volume24hUsd: 600_000, fees24hUsd: 30_000 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
-      expect(result.score).toBe(0.65);
+    it("penalizes 30x–50x turnover to 0.90 (still passes 0.85 unless compounded)", () => {
+      const clean = makePool({ tvlUsd: 100_000, volume24hUsd: 4_000_000, fees24hUsd: 20_000 });
+      const cleanResult = DLMMStrategy.checkVolumeAuthenticity(clean, true);
+      expect(cleanResult.score).toBe(0.9);
+      expect(cleanResult.flags.some((f: string) => f.includes("elevated"))).toBe(true);
+
+      const compounded = makePool({
+        tvlUsd: 100_000,
+        volume24hUsd: 4_000_000,
+        fees24hUsd: 200_000,
+      });
+      const compoundedResult = DLMMStrategy.checkVolumeAuthenticity(compounded, true);
+      expect(compoundedResult.score).toBe(0.7);
       expect(
-        evaluateCandidateGates(true, 10, 1.2, true, result.score, 0.65, true, 0.9, 100_000, 20_000)
+        evaluateCandidateGates(
+          true,
+          2.5,
+          1.2,
+          true,
+          compoundedResult.score,
+          0.85,
+          true,
+          0.6,
+          200_000,
+          25_000,
+        ).passed,
+      ).toBe(false);
+    });
+
+    it("penalizes > 50x turnover to 0.70 and fails the 0.85 gate", () => {
+      const pool = makePool({ tvlUsd: 100_000, volume24hUsd: 6_000_000, fees24hUsd: 30_000 });
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      expect(result.score).toBe(0.7);
+      expect(result.flags.some((f: string) => f.includes("suspicious"))).toBe(true);
+      expect(
+        evaluateCandidateGates(true, 2.5, 1.2, true, result.score, 0.85, true, 0.6, 200_000, 25_000)
+          .passed,
+      ).toBe(false);
+    });
+
+    it("returns exact tier values so an inclusive floor at 0.70 admits a 0.70 print", () => {
+      // vol/tvl = 40x (elevated, -0.10) and fee rate 5% (outlier, -0.20) →
+      // the 0.70 tier. Integer milli accumulation keeps the score exact so an
+      // inclusive `>= 0.70` ENTER floor admits it.
+      const pool = makePool({ tvlUsd: 100_000, volume24hUsd: 4_000_000, fees24hUsd: 200_000 });
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      expect(result.score).toBe(0.7);
+      expect(
+        evaluateCandidateGates(true, 10, 1.2, true, result.score, 0.7, true, 0.9, 100_000, 20_000)
           .passed,
       ).toBe(true);
+    });
+
+    it("uses the launch/runner lane TVL floor for launch candidates while normal keeps 2x", () => {
+      const base = [true, 2.5, 1.2, true, 0.9, 0.85, true, 0.6, 25_000, 50_000] as const;
+      // Normal lane: $25k <= 2 × $50k candidate floor → rejected.
+      const normal = evaluateCandidateGates(...base);
+      expect(normal.passed).toBe(false);
+      expect(normal.failures.map((f) => f.leg)).toEqual(["tvlUsd"]);
+      expect(normal.failures[0]?.required).toBe(100_000);
+      // Launch/runner lane: $25k > $5k lane floor → clears the candidate TVL leg.
+      const launch = evaluateCandidateGates(
+        ...base,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        5_000,
+      );
+      expect(launch.passed).toBe(true);
+      expect(launch.failures).toEqual([]);
     });
   });
 

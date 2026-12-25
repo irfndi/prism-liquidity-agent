@@ -1106,6 +1106,8 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
     }
 
     return Effect.gen(function* () {
+      const laneMinTvlUsd =
+        frame.prospectiveLane === "launch" ? (rt.config.launchScanMinTvlUsd ?? 5_000) : undefined;
       const verdict = evaluateCandidateGates(
         hasMeasuredFees(frame.metrics),
         frame.feeIlRatio,
@@ -1121,6 +1123,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         frame.metrics.binUtilizationActive,
         frame.metrics.binUtilizationTotal,
         frame.pool.tvlUsdMicro,
+        laneMinTvlUsd,
       );
       if (!verdict.passed) {
         // Explicit [candidate-gate] rejection instead of the silent

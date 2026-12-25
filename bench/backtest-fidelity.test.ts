@@ -1217,24 +1217,24 @@ describe("backtest replay fidelity", () => {
       expect(filled.minBinUtilization).toBe(0.1);
     });
 
-    it("forwards entryVolumeAuthMin to the replay candidate gate on the 0.85 tier", () => {
-      // vol/tvl = 6x (elevated, -0.15), fee rate 0.5% (within band) → exact
-      // 0.85 authenticity. An 0.85 floor admits it; a 0.95 floor rejects it
+    it("forwards entryVolumeAuthMin to the replay candidate gate on the 0.90 tier", () => {
+      // vol/tvl = 40x (elevated, -0.10), fee rate 0.5% (within band) → exact
+      // 0.90 authenticity. A 0.90 floor admits it; a 0.95 floor rejects it
       // with [candidate-gate] instead of silently using the 0.85 default.
       const ticks = snapshotsToTicks(
         Array.from({ length: 6 }, (_v, k) =>
           makeSnapshot({
             timestamp: 1_800_000_000_000 + k * 600_000,
             tvlUsd: 100_000,
-            volume24hUsd: 600_000,
-            fees24hUsd: 3_000,
+            volume24hUsd: 4_000_000,
+            fees24hUsd: 20_000,
             binArray: makeBinArray(5000),
           }),
         ),
       );
       const atFloor = runBacktestFromTicks(ticks, {
         ...boundaryConfig,
-        entryVolumeAuthMin: 0.85,
+        entryVolumeAuthMin: 0.9,
       });
       expect(atFloor.admitted ?? 0).toBeGreaterThan(0);
       expect(atFloor.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBe(0);

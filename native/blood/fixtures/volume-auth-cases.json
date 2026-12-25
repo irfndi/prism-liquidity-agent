@@ -2188,13 +2188,31 @@
       "expected_fires": false
     },
     {
-      "name": "pool-elevated-turnover-vs-085",
+      "name": "pool-healthy-turnover-vs-085",
       "measured": true,
-      "auth_milli": 850,
+      "auth_milli": 1000,
       "threshold": 0.85,
       "floor_milli": 850,
       "expected_pass": true,
       "expected_fires": false
+    },
+    {
+      "name": "pool-elevated-turnover-vs-085",
+      "measured": true,
+      "auth_milli": 900,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": true,
+      "expected_fires": false
+    },
+    {
+      "name": "pool-suspicious-turnover-vs-085",
+      "measured": true,
+      "auth_milli": 700,
+      "threshold": 0.85,
+      "floor_milli": 850,
+      "expected_pass": false,
+      "expected_fires": true
     },
     {
       "name": "pool-fee-outlier-vs-085",

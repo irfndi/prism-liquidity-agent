@@ -27,8 +27,10 @@ entry.
 
 A 0–1 score that penalizes:
 
-- Volume/TVL ratio above 10x.
-- Fee rate outside 0.02%–2%.
+- Extreme volume/TVL ratio above 50x (-0.30 → 0.70); 30x–50x is elevated
+  (-0.10 → 0.90), while healthy 5x–30x DLMM turnover is penalty-free.
+- Fee rate outside 0.02%–2% (or the pool's configured base + dynamic + 1pp
+  ceiling when fee metadata is known).
 - Low TVL with outsized volume.
 
 Pools below 0.70 are skipped.

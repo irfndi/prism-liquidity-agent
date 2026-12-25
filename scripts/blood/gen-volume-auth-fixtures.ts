@@ -127,9 +127,15 @@ function sweepCases(rows: Row[]): void {
 
 const POOL_CASES: ReadonlyArray<[string, Partial<PoolState>, boolean]> = [
   ["pool-healthy", { tvlUsd: 100_000, volume24hUsd: 30_000, fees24hUsd: 300 }, true],
+  ["pool-healthy-turnover", { tvlUsd: 100_000, volume24hUsd: 2_500_000, fees24hUsd: 12_500 }, true],
   [
     "pool-elevated-turnover",
-    { tvlUsd: 10_000, volume24hUsd: 80_000, fees24hUsd: 300, baseFeeRate: 0.0025 },
+    { tvlUsd: 100_000, volume24hUsd: 4_000_000, fees24hUsd: 20_000 },
+    true,
+  ],
+  [
+    "pool-suspicious-turnover",
+    { tvlUsd: 100_000, volume24hUsd: 6_000_000, fees24hUsd: 30_000 },
     true,
   ],
   [

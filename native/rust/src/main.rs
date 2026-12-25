@@ -4069,23 +4069,31 @@ fn write_shadow_observation(sqlite_path: &str, tick: u64, decision: &str) {
 /// by max(|winMean|,|loseMean|,1e-9)). `None` on empty/non-finite — the Lean
 /// `evolve_thr up` flag simply stays false and the leg holds.
 fn signal_lift(signals: &[(f64, f64)]) -> Option<f64> {
-    let (mut sw, mut nw, mut sl, mut nl) = (0.0, 0i64, 0.0, 0i64);
+    // PnL-weighted winner/loser signal means (mirrors TS `computeSignalLift`):
+    // a +$0.01 scratch cannot outweigh a real win and zero-PnL rows carry no
+    // weight.
+    let (mut win_weight, mut win_sum, mut lose_weight, mut lose_sum) = (0.0, 0.0, 0.0, 0.0);
     for (v, pnl) in signals {
         if !v.is_finite() || !pnl.is_finite() {
             return None;
         }
         if *pnl > 0.0 {
-            sw += v;
-            nw += 1;
-        } else {
-            sl += v;
-            nl += 1;
+            win_weight += *pnl;
+            win_sum += v * pnl;
+        } else if *pnl < 0.0 {
+            let magnitude = -*pnl;
+            lose_weight += magnitude;
+            lose_sum += v * magnitude;
         }
     }
-    if nw == 0 || nl == 0 {
+    if !win_weight.is_finite()
+        || !lose_weight.is_finite()
+        || win_weight <= 0.0
+        || lose_weight <= 0.0
+    {
         return None;
     }
-    let (wm, lm) = (sw / nw as f64, sl / nl as f64);
+    let (wm, lm) = (win_sum / win_weight, lose_sum / lose_weight);
     Some((wm - lm) / wm.abs().max(lm.abs()).max(1e-9))
 }
 
@@ -5446,10 +5454,12 @@ fn evolve_shadow(cfg: &config::Config) {
         st.auth_floor.unwrap_or(cfg.volume_auth_threshold),
         st.util_floor.unwrap_or(cfg.min_bin_utilization),
     );
-    // Bands mirror the TS absolute bands (strategy-service.ts:543-548).
+    // Bands mirror the TS absolute bands (strategy-service.ts): the auth
+    // evolution write ceiling is 0.85 (default ENTER floor), inside the
+    // Lean-pinned 0.90 read-repair band.
     let legs = [
         ("feeIl", cur_fee, fee_lift, 0.3, 3.0),
-        ("auth", cur_auth, auth_lift, 0.1, 0.9),
+        ("auth", cur_auth, auth_lift, 0.1, 0.85),
         ("util", cur_util, util_lift, 0.05, 0.8),
     ];
     for (name, cur, lift, lo, hi) in legs {
@@ -6630,15 +6640,15 @@ mod discovery {
             return 0.0;
         }
         // Accumulate integer milli-units so the discrete tiers stay exact
-        // (mirrors TS `checkVolumeAuthenticity`): subtracting 0.15 and 0.2
-        // from 1.0 in binary floats yields 0.6499999999999999, which misses an
-        // inclusive 0.65 floor.
+        // (mirrors TS `checkVolumeAuthenticity`). Healthy DLMM turnover
+        // (5x–30x) is penalty-free; 30x–50x is elevated (-100 → 0.90) and
+        // >50x is suspicious (-300 → 0.70).
         let mut score_milli: i32 = 1000;
         let vol_tvl_ratio = volume24h_usd / tvl_usd;
-        if vol_tvl_ratio > 10.0 {
+        if vol_tvl_ratio > 50.0 {
             score_milli -= 300;
-        } else if vol_tvl_ratio > 5.0 {
-            score_milli -= 150;
+        } else if vol_tvl_ratio > 30.0 {
+            score_milli -= 100;
         }
         if fees_measured && volume24h_usd > 0.0 {
             // Basis-point quantization mirrors TS `checkVolumeAuthenticity`
@@ -11319,6 +11329,11 @@ mod tests {
         assert_eq!(signal_lift(&[(1.0, f64::INFINITY), (0.5, -1.0)]), None);
         // Zero-spread (winners == losers mean) lifts 0, not None.
         assert_eq!(signal_lift(&[(1.0, 2.0), (1.0, -2.0)]), Some(0.0));
+        // PnL weighting: a tiny scratch with a high signal cannot outweigh a
+        // real win with a low signal against a real loser.
+        assert!(signal_lift(&[(5.0, 0.01), (0.1, 1_000.0), (1.0, -100.0)]).unwrap() < 0.0);
+        // Zero-PnL rows carry no weight (one-sided set stays None).
+        assert_eq!(signal_lift(&[(5.0, 0.0), (0.1, 10.0)]), None);
     }
 
     #[test]
@@ -12134,12 +12149,12 @@ mod tests {
             1
         );
         assert!(screen_gates(vec![pool("T2", 99_999.99, 300_000.0, 600.0)], &cfg).is_empty());
-        // Auth boundary: vol/tvl 11× loses exactly 0.3 → score == threshold → KEPT.
-        let gated = screen_gates(vec![pool("A1", 1_000_000.0, 11_000_000.0, 11_000.0)], &cfg);
+        // Auth boundary: vol/tvl 51× loses exactly 0.3 → score == threshold → KEPT.
+        let gated = screen_gates(vec![pool("A1", 1_000_000.0, 51_000_000.0, 51_000.0)], &cfg);
         assert_eq!(gated.len(), 1, "auth == threshold must keep");
         assert_eq!(gated[0].volume_auth, 0.7);
         // One more penalty (fee-rate outlier below the band) → 0.5 → DROPPED.
-        assert!(screen_gates(vec![pool("A2", 1_000_000.0, 6_000_000.0, 300.0)], &cfg).is_empty());
+        assert!(screen_gates(vec![pool("A2", 1_000_000.0, 51_000_000.0, 300.0)], &cfg).is_empty());
         // Fee/TVL floor is inclusive; the f64 chain is exact (1.5*365/365).
         let loose = ScreenerCfg {
             min_tvl_usd: 0.0,
@@ -12154,6 +12169,23 @@ mod tests {
         // Zero TVL fails authenticity first (score 0), never a divide panic.
         assert!(screen_gates(vec![pool("Z1", 0.0, 300_000.0, 500.0)], &loose).is_empty());
         assert_eq!(check_volume_authenticity(0.0, 300_000.0, 500.0, true), 0.0);
+        // Healthy turnover 5x–30x stays penalty-free; 30x–50x is elevated 0.9.
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 12_000_000.0, 60_000.0, true),
+            1.0
+        );
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 25_000_000.0, 125_000.0, true),
+            1.0
+        );
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 40_000_000.0, 200_000.0, true),
+            0.9
+        );
+        assert_eq!(
+            check_volume_authenticity(1_000_000.0, 60_000_000.0, 300_000.0, true),
+            0.7
+        );
         // Fee-rate band is inclusive at both basis-point bounds (2..=200 bps).
         assert_eq!(
             check_volume_authenticity(1_000_000.0, 10_000.0, 2.0, true),

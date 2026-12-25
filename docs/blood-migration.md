@@ -554,7 +554,7 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   `checkVolumeAuthenticity` returns `scoreMilli`, `PoolMetrics`/the live frame carry it,
   and the ENTER/exit/pre-filter gates compare it without dividing. The Lean twin is the
   volume leg of `candidate_gates` and `volume_auth_fires` in `Kernels.lean`. Fixtures:
-  `native/blood/fixtures/volume-auth-cases.json` (256 cases, including floor boundary
+  `native/blood/fixtures/volume-auth-cases.json` (258 cases, including floor boundary
   deltas, off-grid thresholds, reachable score tiers, pool-derived scores and unmeasured
   fail-closed rows) from `scripts/blood/gen-volume-auth-fixtures.ts`.
 - `native/blood/epoch_kernels.blood` — the integer-exact comparator layer of the epoch

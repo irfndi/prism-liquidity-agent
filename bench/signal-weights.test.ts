@@ -115,7 +115,9 @@ describe("computeSignalWeights", () => {
     const current = makeWeights({ feeIlRatio: 2.4 });
     const now = Date.now();
     const outcomes: OutcomeRecord[] = Array.from({ length: 20 }, (_, i) => ({
-      feeIlRatio: i === 0 ? 2.0 : 0.3 + i * 0.02,
+      // High-signal trades are winners (+100), low-signal trades are losers
+      // (-50): positive top-quartile expectancy drives the boost to the ceiling.
+      feeIlRatio: i < 10 ? 1.5 + (9 - i) * 0.05 : 0.3 + i * 0.01,
       volumeAuthenticity: 0.5,
       binUtilization: 0.5,
       pnlUsd: i < 10 ? 100 : -50,
@@ -129,6 +131,45 @@ describe("computeSignalWeights", () => {
       boostFactor: 1.5,
     });
     expect(result.feeIlRatio).toBe(2.5);
+  });
+
+  it("positive-expectancy high-signal trades nudge weights up", () => {
+    const current = makeWeights();
+    const outcomes = makeOutcomes(20, { winnersHaveHighSignals: true });
+    const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(result.feeIlRatio).toBeGreaterThan(current.feeIlRatio);
+    expect(result.volumeAuthenticity).toBeGreaterThan(current.volumeAuthenticity);
+    expect(result.binUtilization).toBeGreaterThan(current.binUtilization);
+  });
+
+  it("never boosts a signal from a large losing trade with a top-quartile value", () => {
+    const current = makeWeights();
+    const now = Date.now();
+    // The huge loser is first in the array AND has the highest signal value
+    // (the old computeQuartile(latest) blind-to-pnl path boosted it to 1.05).
+    const outcomes: OutcomeRecord[] = Array.from({ length: 20 }, (_, i) => {
+      const signal = i === 0 ? 5 : i < 10 ? 1.0 + (9 - i) * 0.02 : 0.5 + (i - 10) * 0.02;
+      return {
+        feeIlRatio: signal,
+        volumeAuthenticity: signal,
+        binUtilization: signal,
+        pnlUsd: i === 0 ? -1_000 : i < 10 ? 10 : -5,
+        outcomeRecordedAt: now - i * 60_000,
+      };
+    });
+    const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(result.feeIlRatio).toBeLessThan(current.feeIlRatio);
+    expect(result.volumeAuthenticity).toBeLessThan(current.volumeAuthenticity);
+    expect(result.binUtilization).toBeLessThan(current.binUtilization);
+  });
+
+  it("decays weights when high-signal trades underperform low-signal trades", () => {
+    const current = makeWeights();
+    const outcomes = makeOutcomes(20, { winnersHaveHighSignals: false });
+    const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(result.feeIlRatio).toBeLessThan(current.feeIlRatio);
+    expect(result.volumeAuthenticity).toBeLessThan(current.volumeAuthenticity);
+    expect(result.binUtilization).toBeLessThan(current.binUtilization);
   });
 
   it("updates the updatedAt timestamp", () => {
@@ -197,6 +238,59 @@ describe("computeSignalWeights", () => {
     const result = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
     expect(result.tvlUsd).toBe(1.5);
     expect(result.tvlVelocity).toBe(0.8);
+  });
+
+  it("leaves a signal weight unchanged when every outcome ties on that signal", () => {
+    const current = makeWeights();
+    const now = Date.now();
+    // All 12 outcomes share volumeAuthenticity = 1.0 with mixed PnL: slicing
+    // tied rows would let DB row order flip the nudge (0.95 vs 1.05).
+    const outcomes: OutcomeRecord[] = Array.from({ length: 12 }, (_, i) => ({
+      feeIlRatio: 0.5 + i * 0.05,
+      volumeAuthenticity: 1.0,
+      binUtilization: 0.4 + i * 0.04,
+      pnlUsd: i < 6 ? 100 : -50,
+      outcomeRecordedAt: now - i * 24 * 60 * 60 * 1000,
+    }));
+    const forward = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    expect(forward.volumeAuthenticity).toBe(current.volumeAuthenticity);
+    const reversed = computeSignalWeights([...outcomes].reverse(), current, {
+      minOutcomes: 5,
+    });
+    expect(reversed.volumeAuthenticity).toBe(current.volumeAuthenticity);
+  });
+
+  it("is row-order independent when signal values tie across a quartile boundary", () => {
+    const current = makeWeights();
+    const now = Date.now();
+    // Partial tie: 6 low (0.4, all losing) + 6 high (0.9, three +200 and
+    // three -100, so the full high group's mean is +50). The old quartile
+    // slice picked only the last 3 tied rows, so reversing the array flipped
+    // the nudge from decay (0.95) to boost (1.05).
+    const pnls = [200, 200, 200, -100, -100, -100];
+    const outcomes: OutcomeRecord[] = Array.from({ length: 12 }, (_, i) => ({
+      feeIlRatio: 0.2 + i * 0.05,
+      volumeAuthenticity: i < 6 ? 0.4 : 0.9,
+      binUtilization: 0.5,
+      pnlUsd: i < 6 ? -50 : pnls[i - 6]!,
+      outcomeRecordedAt: now - i * 24 * 60 * 60 * 1000,
+    }));
+    const forward = computeSignalWeights(outcomes, current, { minOutcomes: 5 });
+    const reversed = computeSignalWeights([...outcomes].reverse(), current, {
+      minOutcomes: 5,
+    });
+    const shuffled = computeSignalWeights(
+      [7, 0, 10, 3, 8, 1, 11, 4, 6, 2, 9, 5].map((i) => outcomes[i]!),
+      current,
+      { minOutcomes: 5 },
+    );
+    expect(forward.volumeAuthenticity).toBeCloseTo(1.05, 10);
+    expect(reversed.volumeAuthenticity).toBe(forward.volumeAuthenticity);
+    expect(shuffled.volumeAuthenticity).toBe(forward.volumeAuthenticity);
+    expect(forward.feeIlRatio).toBe(reversed.feeIlRatio);
+    expect(forward.feeIlRatio).toBe(shuffled.feeIlRatio);
+    expect(forward.binUtilization).toBe(current.binUtilization);
+    expect(reversed.binUtilization).toBe(current.binUtilization);
   });
 
   it("filters outcomes by timestamp window regardless of array order", () => {
