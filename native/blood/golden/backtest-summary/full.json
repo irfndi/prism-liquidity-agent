@@ -16,8 +16,6 @@
       "admits": 42,
       "enterAttempts": 60,
       "rejects": "tvl-low:12 holders-low:6",
-      "exitWinRates": "trail:60% time:50%",
-      "avgHoldHours": "trail:4.5 time:2.0",
       "netPnlCi": { "point": 123.45, "low": -20.0, "high": 260.5 },
       "profitFactorCi": { "point": 1.8, "low": 0.9, "high": 3.1 }
     },
@@ -32,8 +30,6 @@
       "admits": 10,
       "enterAttempts": 60,
       "rejects": "tvl-low:50",
-      "exitWinRates": "-",
-      "avgHoldHours": "time:6.25",
       "netPnlCi": { "point": -4.05, "low": null, "high": null },
       "profitFactorCi": { "point": null, "low": null, "high": null }
     }

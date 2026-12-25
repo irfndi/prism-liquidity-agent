@@ -477,7 +477,7 @@ fn backtest_summary_doc() -> backtest_summary.Summary {
     rows.push(backtest_summary.Row {
         config: "default", netPnlUsd: 123.45, feesUsd: 200.5, ilUsd: 0.0 - 80.25,
         rebalances: 12.0, winRatePct: 58.3, sharpe: 1.25, admits: 42.0, enterAttempts: 60.0,
-        rejects: "tvl-low:12 holders-low:6", exitWinRates: "trail:60%", avgHoldHours: "trail:4.5",
+        rejects: "tvl-low:12 holders-low:6",
         netPnlCi: backtest_summary.Ci { point: .Some(123.45), low: .Some(0.0 - 20.0), high: .Some(260.5) },
         profitFactorCi: backtest_summary.Ci { point: .Some(1.8), low: .Some(0.9), high: .Some(3.1) },
     })

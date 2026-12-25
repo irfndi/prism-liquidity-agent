@@ -6,10 +6,10 @@
 // here — the payload is the whole input, which is what makes the two lanes comparable cell
 // for cell (docs/blood-migration.md, "Stage 3").
 //
-// Number formatting follows the shared rule (`fixed` in cli/fixed.ts): round half-up over
-// the shortest decimal text of the value, never JS `toFixed`'s binary tie rule. TVL is a
-// plain integer — `toLocaleString` printed grouping separators that changed with the
-// operator's locale, so it cannot be part of a parity contract.
+// Number formatting follows the shared half-up rule: round half-up over the shortest
+// decimal text of the value, never JS `toFixed`'s binary tie rule. TVL is a plain integer —
+// `toLocaleString` printed grouping separators that changed with the operator's locale, so
+// it cannot be part of a parity contract.
 namespace scan_diag
 
 @derive(std.Json)

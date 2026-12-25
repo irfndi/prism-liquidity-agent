@@ -6,9 +6,10 @@
 // input, which is what makes the two lanes comparable line for line (docs/blood-migration.md,
 // "Stage 4").
 //
-// Numbers follow the shared rule (`fixed` in cli/fixed.ts): round half-up over the shortest
-// decimal text of the value, never JS `toFixed`'s binary tie rule. Counts are plain integers
-// and money is always `+$x.xx` / `-$x.xx`, so nothing depends on the machine's locale.
+// Numbers follow the shared half-up rounding rule (`fixed_abs` below): round half-up over
+// the shortest decimal text of the value, never JS `toFixed`'s binary tie rule. Counts are
+// plain integers and money is always `+$x.xx` / `-$x.xx`, so nothing depends on the machine's
+// locale.
 namespace backtest_summary
 
 @derive(std.Json, Copy)
@@ -30,8 +31,6 @@ pub struct Row {
     pub admits: f64,
     pub enterAttempts: f64,
     pub rejects: str,
-    pub exitWinRates: str,
-    pub avgHoldHours: str,
     pub netPnlCi: Ci,
     pub profitFactorCi: Ci,
 }
