@@ -401,6 +401,16 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
     // waiting for a loss-side exit). Single-rung full exit at the target.
     const takeProfitEnabled = yield* validatedBoolean("TAKE_PROFIT_ENABLED", false);
     const takeProfitPct = yield* validatedNumber("TAKE_PROFIT_PCT", 0.01, 0.15); // 0 would build an at-entry rung -> instant zero-profit EXIT
+    // Profit floor for `[tp-target]`: price reaching the rung is not enough —
+    // projected net PnL (mark + claimed fees/rewards + pending income − basis −
+    // modeled close costs) must clear this USD floor (0 disables the check).
+    // Prevents single-sided-Y positions from closing at a loss "at take-profit".
+    const takeProfitMinNetUsd = yield* validatedNumber(
+      "TAKE_PROFIT_MIN_NET_USD",
+      0,
+      0.05,
+      1_000_000,
+    );
     // TA-exhaustion EXIT policy (#237): the trigger is price-only, so its
     // threshold and hold floor are operator-tunable. The exit is always
     // profit-only (known non-negative projected P&L); losses are left to the
@@ -593,6 +603,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers) {
       entryMomentumScoreWeight,
       takeProfitEnabled,
       takeProfitPct,
+      takeProfitMinNetUsd,
       taExhaustionEnabled,
       taExhaustionRsiThreshold,
       taExhaustionMinHoldMs,

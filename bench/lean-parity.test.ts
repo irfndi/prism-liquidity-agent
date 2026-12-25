@@ -189,8 +189,10 @@ import {
 import {
   applyMinReentryFloor,
   computeCooldownForExit,
+  isWinReentryEligible,
   mergePoolCooldown,
   nextOorExitCount,
+  resolveReentryCooldownMs,
 } from "../engine/cooldown.js";
 import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
 import {
@@ -5443,6 +5445,89 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
       expect(runLeanNat(`K.cooldown_min_reentry_floor(${c.triggerMs}n, ${c.minReentryMs}n)`)).toBe(
         BigInt(applyMinReentryFloor(c.triggerMs, c.minReentryMs)),
       );
+    }
+  });
+
+  it("resolveReentryCooldownMs matches Lean cooldown_win_reentry_ms kernel", () => {
+    const cases = [
+      {
+        exitReason: "[tp-target] reached",
+        realizedPnlUsd: 0.05,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "[trailing-stop] exit",
+        realizedPnlUsd: 2,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "High volatility (σ=3.10) + 5% drift — exit",
+        realizedPnlUsd: 1,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "[tp-target] reached",
+        realizedPnlUsd: 0.04,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "[tp-target] reached",
+        realizedPnlUsd: null,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "[position-loss-cap] stop",
+        realizedPnlUsd: 5,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "[il-dominance] exit",
+        realizedPnlUsd: 5,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "[tp-target] reached",
+        realizedPnlUsd: 1,
+        winReentryCooldownMs: 300_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 60_000,
+      },
+      {
+        exitReason: "[tp-target] reached",
+        realizedPnlUsd: 1,
+        winReentryCooldownMs: 86_400_000,
+        winReentryMinNetUsd: 0.05,
+        minReentryCooldownMs: 7_200_000,
+      },
+      {
+        exitReason: "[tp-target] reached",
+        realizedPnlUsd: 1,
+        winReentryCooldownMs: 0,
+        winReentryMinNetUsd: 0,
+        minReentryCooldownMs: 7_200_000,
+      },
+    ];
+    for (const c of cases) {
+      const eligible = isWinReentryEligible(c.exitReason, c.realizedPnlUsd, c.winReentryMinNetUsd);
+      expect(
+        runLeanNat(
+          `K.cooldown_win_reentry_ms(${lb(eligible)}, ${c.winReentryCooldownMs}n, ${c.minReentryCooldownMs}n)`,
+        ),
+      ).toBe(BigInt(resolveReentryCooldownMs(c)));
     }
   });
 

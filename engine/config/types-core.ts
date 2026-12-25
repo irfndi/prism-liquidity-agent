@@ -416,6 +416,9 @@ export interface AppConfigCore {
   readonly entryMomentumScoreWeight?: number;
   readonly takeProfitEnabled?: boolean;
   readonly takeProfitPct?: number;
+  /** Minimum projected net PnL (USD) required before `[tp-target]` may fire
+   *  (`TAKE_PROFIT_MIN_NET_USD`, default 0.05; 0 disables the check). */
+  readonly takeProfitMinNetUsd?: number;
   /** TA-exhaustion EXIT master switch (#237). Default true — preserves the
    *  pre-#237 always-on behavior; false disables the gate entirely. */
   readonly taExhaustionEnabled?: boolean;

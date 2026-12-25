@@ -592,6 +592,10 @@ export function executePaperExit(
     // paper close must never write a training label.
     yield* recordSignalOutcomeIfKnown(deps.db, pos.entrySignalSnapshotId, realizedPnlUsd);
     yield* persist(`markPaperExited ${pos.positionId}`, deps.db.markPaperExited(pos.positionId));
+    // Runtime stamp for the post-close win-aware cooldown: the verified
+    // realized net PnL computed above (never persisted from here — closePosition
+    // already booked it).
+    pos.realizedPnlUsd = realizedPnlUsd;
     deps.trackedPositions.delete(pos.positionId);
     deps.releasePaperRent?.(settlement.rentLockRefundUsd);
     deps.creditPaperCash?.(

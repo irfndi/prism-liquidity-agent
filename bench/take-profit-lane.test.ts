@@ -68,14 +68,24 @@ function seedLadderedPosition(): PositionRecord {
     fractions: [1],
     invalidationStopPct: 0.1,
   })!;
-  return makePosition({
-    poolAddress: POOL,
-    positionPubKey: null,
-    depositedUsd: 1_000,
-    currentValueUsd: 1_000,
-    tpLadderJson: serializeTpLadder(ladderSpec.ladder),
-    invalidationStopPrice: ladderSpec.invalidationPrice,
-  });
+  return {
+    ...makePosition({
+      poolAddress: POOL,
+      positionPubKey: null,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      // Profitable two-sided position (entry 150, pool 200, wide range) so the
+      // `[tp-target]` profit gate sees a positive projected net PnL after the
+      // modeled close costs.
+      entryPriceUsd: 150,
+      entryAmountXUsd: 500,
+      entryAmountYUsd: 500,
+      tpLadderJson: serializeTpLadder(ladderSpec.ladder),
+      invalidationStopPrice: ladderSpec.invalidationPrice,
+    }),
+    lowerBinId: 4800,
+    upperBinId: 5200,
+  };
 }
 
 async function runWithSeededPosition(
@@ -239,6 +249,57 @@ describe("normal-lane take-profit (winrate fix)", () => {
     );
     expect(tpExits).toHaveLength(0);
   }, 20_000);
+
+  it("(e) skips [tp-target] when price reaches the rung but projected net PnL is below TAKE_PROFIT_MIN_NET_USD", async () => {
+    // Single-sided-Y / flat-mark shape: price 200 >= rung 172.5, but the
+    // position mark stays at the $1,000 cost basis (no inventory gain), so
+    // projected net PnL after modeled close costs is negative — never close
+    // at a loss claiming take-profit.
+    const ladderSpec = buildTpLadder(150, {
+      rungs: [0.15],
+      fractions: [1],
+      invalidationStopPct: 0.1,
+    })!;
+    const unprofitable = makePosition({
+      poolAddress: POOL,
+      positionPubKey: null,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      tpLadderJson: serializeTpLadder(ladderSpec.ladder),
+      invalidationStopPrice: ladderSpec.invalidationPrice,
+    });
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    const layer = makeTestLayer({
+      adapter: makeAdapter({ [POOL]: makePool({ address: POOL, currentPrice: 200 }) }),
+      configOverrides: {
+        watchlistPools: [POOL],
+        takeProfitEnabled: true,
+        maxOpenPositions: 1,
+      },
+    }) as never;
+    const decisions = await runWithSeededPosition(layer, unprofitable);
+    const tpExits = decisions.filter(
+      (d) => d.action === "EXIT" && d.poolAddress === POOL && d.reasoning.startsWith("[tp-target]"),
+    );
+    expect(tpExits).toHaveLength(0);
+
+    // TAKE_PROFIT_MIN_NET_USD=0 restores the legacy price-only trigger.
+    // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+    const disabledGateLayer = makeTestLayer({
+      adapter: makeAdapter({ [POOL]: makePool({ address: POOL, currentPrice: 200 }) }),
+      configOverrides: {
+        watchlistPools: [POOL],
+        takeProfitEnabled: true,
+        takeProfitMinNetUsd: 0,
+        maxOpenPositions: 1,
+      },
+    }) as never;
+    const disabledDecisions = await runWithSeededPosition(disabledGateLayer, unprofitable);
+    const fired = disabledDecisions.filter(
+      (d) => d.action === "EXIT" && d.poolAddress === POOL && d.reasoning.startsWith("[tp-target]"),
+    );
+    expect(fired).toHaveLength(1);
+  }, 25_000);
 });
 
 describe("fallen-angel TP-ladder full-exit reasoning (truthful semantics)", () => {

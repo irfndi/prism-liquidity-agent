@@ -277,7 +277,7 @@ export interface LivePoolFrame {
   computePositionHodlUsd: (pos: PositionRecord) => number | null;
   computeIlDominance: (pos: PositionRecord) => IlDominanceSignal | null;
   evaluateFallenAngelExit: (pos: PositionRecord) => LifecycleExit | null;
-  evaluateTpTargetExit: (pos: PositionRecord) => LifecycleExit | null;
+  evaluateTpTargetExit: (pos: PositionRecord) => Effect.Effect<LifecycleExit | null, never>;
   measureLaunchFees1h: (pos: PositionRecord) => LaunchFees1h;
   describeLaunchExitReason: (
     launchReason: string,
@@ -430,6 +430,7 @@ export interface LivePoolFrame {
   maybeArmTpRearm: (
     exitDecision: AgentDecision,
     targetPoolAddress: string,
+    realizedPnlUsd: number | null,
   ) => Effect.Effect<boolean, never>;
   resolveExitCooldown: (
     exitDecision: AgentDecision,

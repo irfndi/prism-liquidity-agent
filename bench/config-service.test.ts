@@ -75,6 +75,66 @@ describe("ConfigService MIN_REENTRY_COOLDOWN_MS (same-pool re-entry churn thrott
   });
 });
 
+describe("ConfigService WIN_REENTRY_* (win-aware re-entry cooldown)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to 5 min and a $0.05 realized-net floor when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.winReentryCooldownMs).toBe(300_000);
+    expect(cfg.winReentryMinNetUsd).toBe(0.05);
+  });
+
+  it("carries custom values and clamps negatives to zero", async () => {
+    vi.stubEnv("WIN_REENTRY_COOLDOWN_MS", "60000");
+    vi.stubEnv("WIN_REENTRY_MIN_NET_USD", "0.25");
+    const cfg = await loadConfig();
+    expect(cfg.winReentryCooldownMs).toBe(60_000);
+    expect(cfg.winReentryMinNetUsd).toBe(0.25);
+    vi.stubEnv("WIN_REENTRY_COOLDOWN_MS", "-1");
+    vi.stubEnv("WIN_REENTRY_MIN_NET_USD", "-1");
+    const clamped = await loadConfig();
+    expect(clamped.winReentryCooldownMs).toBe(0);
+    expect(clamped.winReentryMinNetUsd).toBe(0);
+  });
+});
+
+describe("ConfigService TAKE_PROFIT_MIN_NET_USD (profit-gated [tp-target])", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to $0.05 when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.takeProfitMinNetUsd).toBe(0.05);
+  });
+
+  it("carries a custom floor and clamps negatives to zero", async () => {
+    vi.stubEnv("TAKE_PROFIT_MIN_NET_USD", "0.5");
+    expect((await loadConfig()).takeProfitMinNetUsd).toBe(0.5);
+    vi.stubEnv("TAKE_PROFIT_MIN_NET_USD", "-1");
+    expect((await loadConfig()).takeProfitMinNetUsd).toBe(0);
+  });
+});
+
+describe("ConfigService EXIT_LOSS_CAP_ORDER_GUARD_ENABLED (default on)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to true when unset", async () => {
+    const cfg = await loadConfig();
+    expect(cfg.exitLossCapOrderGuardEnabled).toBe(true);
+  });
+
+  it("honors an explicit false opt-out", async () => {
+    vi.stubEnv("EXIT_LOSS_CAP_ORDER_GUARD_ENABLED", "false");
+    const cfg = await loadConfig();
+    expect(cfg.exitLossCapOrderGuardEnabled).toBe(false);
+  });
+});
+
 describe("ConfigService FEE_VOLATILITY_* (fee-vs-volatility ENTER screen)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

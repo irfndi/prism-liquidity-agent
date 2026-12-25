@@ -241,6 +241,23 @@ export interface AppConfigStrategy {
    */
   readonly minReentryCooldownMs: number;
   /**
+   * Win-aware re-entry cooldown (`WIN_REENTRY_COOLDOWN_MS`, default 300 000 =
+   * 5 min): cooldown used instead of `MIN_REENTRY_COOLDOWN_MS` when an exit is
+   * a VERIFIED profitable win (realized net PnL >= `winReentryMinNetUsd` on a
+   * win-eligible exit tag: `ta-exhaustion`, `tp-target`, `trailing-stop`,
+   * `ta-profit-lock`, profitable `volatility`). Capped at
+   * `min(winReentryCooldownMs, minReentryCooldownMs)`; unknown/loss PnL and
+   * loss-cap/OOR/low-yield exits keep the full floor/trigger cooldown. 0 = no
+   * cooldown for verified wins.
+   */
+  readonly winReentryCooldownMs?: number;
+  /**
+   * Minimum realized net PnL (USD) required to qualify as a profitable win for
+   * `WIN_REENTRY_COOLDOWN_MS` and TP re-arm (`WIN_REENTRY_MIN_NET_USD`,
+   * default 0.05; 0 = any non-negative close).
+   */
+  readonly winReentryMinNetUsd?: number;
+  /**
    * Pool cooldown after a loss-cap exit (`LOSS_CAP_COOLDOWN_MS`, default
    * 12 h) — the hard capital-protection stop closing a position at its
    * configured loss fraction. A loss-cap exit means the pool's entry thesis
@@ -403,7 +420,7 @@ export interface AppConfigStrategy {
   readonly entryUtcSessionEndHour?: number | undefined;
   /**
    * Loss-cap ordering guard (PRIS-18 ledger proposal 3,
-   * `EXIT_LOSS_CAP_ORDER_GUARD_ENABLED`, default false = off). When on, a
+   * `EXIT_LOSS_CAP_ORDER_GUARD_ENABLED`, default true = on). When on, a
    * position breaching the position-loss cap exits through the cap branch
    * BEFORE the drift-volatility branch in Phase 2.
    */

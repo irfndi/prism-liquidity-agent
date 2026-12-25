@@ -48,6 +48,7 @@ import {
   paperRebalanceCostsUsd,
   parseJsonMetadata,
   resolvePaperCloseCostsUsd,
+  type PaperPositionEvent,
 } from "../paper-ledger.js";
 import { computeHodlValueUsd, hasMeasuredEntryOverhead } from "../pnl.js";
 import { isPositionLossCapBreached, positionLossCapReasoning } from "../position-loss-cap.js";
@@ -189,35 +190,248 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     }
     return null;
   }
+  // Shared TA/TP close projection helpers: live vs paper accounting, pending
+  // income reads, transfer-fee provenance and paper rebalance/close costs.
+  // Mirrors the EXIT execution dispatch: live mode always uses live
+  // accounting, and paper mode's PAPER_MODE_EXIT_LIVE hybrid uses it for a
+  // live-identity position. The projection must price the close the selected
+  // executor will actually run.
+  function taLiveAccounting(position: PositionRecord): boolean {
+    return (
+      !rt.config.paperTrading ||
+      (rt.config.paperModeExitLive === true && position.positionPubKey !== null)
+    );
+  }
+  /**
+   * Selected paper close cost for the projection when the SOL deep-bid
+   * research lane is active: the same shared helper the paper settlement uses
+   * (X-leg-only swap cost), so projection and close agree. Undefined preserves
+   * the generic paper/live calculation.
+   */
+  function researchTaCloseCostsUsd(position: PositionRecord, ageMs: number): number | undefined {
+    if (taLiveAccounting(position)) return undefined;
+    if (!solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading)) {
+      return undefined;
+    }
+    return resolvePaperCloseCostsUsd(
+      position,
+      paperCloseCostDepsFromConfig(rt.config),
+      Math.max(ageMs, 0) / DAY_MS,
+      resolveSolBidCurrentXLegValueUsd(position, frame.pool),
+    );
+  }
+  // A live close withdraws pending swap fees and sweeps pending LM rewards;
+  // the mark (position holdings) includes neither. Reads are bounded so a
+  // stalled RPC can never hold an exit gate (and the loss-side exits queued
+  // behind it); a timeout or failed read is unknown (NaN), never zero.
+  function readTaPendingFeesUsd(position: PositionRecord): Effect.Effect<number, never> {
+    if (!taLiveAccounting(position) || position.positionPubKey === null) {
+      return Effect.succeed(0);
+    }
+    const read = rt.adapter.getClaimableFeesUsd;
+    if (read === undefined) return Effect.succeed(Number.NaN);
+    return read(frame.poolAddress, position.positionPubKey).pipe(
+      Effect.timeout(TA_PENDING_READ_TIMEOUT),
+      Effect.map((usd) => (usd === null ? Number.NaN : usd)),
+      Effect.catch(() => Effect.succeed(Number.NaN)),
+    );
+  }
+  function readTaPendingRewardsUsd(position: PositionRecord): Effect.Effect<number, never> {
+    if (!taLiveAccounting(position) || position.positionPubKey === null) {
+      return Effect.succeed(0);
+    }
+    const read = rt.adapter.getClaimableRewardsUsd;
+    if (read === undefined) return Effect.succeed(Number.NaN);
+    return read(frame.poolAddress, position.positionPubKey).pipe(
+      Effect.timeout(TA_PENDING_READ_TIMEOUT),
+      Effect.map((usd) => (usd === null ? Number.NaN : usd)),
+      Effect.catch(() => Effect.succeed(Number.NaN)),
+    );
+  }
+  // A Token-2022 transfer-fee leg makes the mark/pending USD (gross amounts)
+  // differ from the close withdrawal (exclude-transfer-fee amounts). Mint
+  // authorities are cached; a fee leg or an unreadable mint makes the
+  // projection unknown rather than guessing a sign.
+  function readTaNetAmountsKnown(position: PositionRecord): Effect.Effect<boolean, never> {
+    if (!taLiveAccounting(position)) return Effect.succeed(true);
+    return Effect.all(
+      [
+        rt.adapter.getMintAuthorities(frame.pool.tokenX),
+        rt.adapter.getMintAuthorities(frame.pool.tokenY),
+      ],
+      { concurrency: 2 },
+    ).pipe(
+      Effect.map(([x, y]) => x.transferFeeEnabled !== true && y.transferFeeEnabled !== true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+  }
+  function projectionMarkKnown(pos: PositionRecord): boolean {
+    if (frame.isStaleRead(pos)) return false;
+    return pos.valueMarkKnown === true;
+  }
+  function projectionEntryOverheadKnown(pos: PositionRecord, liveAccounting: boolean): boolean {
+    if (!(liveAccounting && pos.positionPubKey !== null)) return true;
+    return hasMeasuredEntryOverhead(pos.entryOverheadUsd);
+  }
+  function projectionPaperEvents(
+    pos: PositionRecord,
+    liveAccounting: boolean,
+  ): Effect.Effect<ReadonlyArray<PaperPositionEvent>, never> {
+    if (liveAccounting) return Effect.succeed([]);
+    return rt.db
+      .getPositionEventsByPosition(pos.positionId)
+      .pipe(Effect.catch(() => Effect.succeed([])));
+  }
+  function projectionCloseCostsUsd(
+    pos: PositionRecord,
+    liveAccounting: boolean,
+    ageMs: number,
+    rebalanceCostsUsd: number,
+    events: ReadonlyArray<PaperPositionEvent>,
+  ): number | undefined {
+    const researchCloseCostsUsd = researchTaCloseCostsUsd(pos, ageMs);
+    if (researchCloseCostsUsd !== undefined) return researchCloseCostsUsd;
+    if (liveAccounting) return undefined;
+    return resolvePaperTaProjectionCloseCostsUsd(
+      pos,
+      paperCloseCostDepsFromConfig(rt.config),
+      rebalanceCostsUsd,
+      events,
+      frame.pool,
+    );
+  }
+  function projectionNetPnlUsd(input: {
+    readonly pos: PositionRecord;
+    readonly liveAccounting: boolean;
+    readonly ageMs: number;
+    readonly rebalanceCostsUsd: number;
+    readonly pendingFeesUsd: number;
+    readonly pendingRewardsUsd: number;
+    readonly netAmountsKnown: boolean;
+    readonly closeCostsUsd: number | undefined;
+  }): number {
+    const { pos, liveAccounting } = input;
+    return taExhaustionNetPnlUsd({
+      depositedUsd: pos.depositedUsd,
+      currentValueUsd: pos.currentValueUsd,
+      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+      pendingFeesUsd: input.pendingFeesUsd,
+      pendingRewardsUsd: input.pendingRewardsUsd,
+      rebalanceCostsUsd: input.rebalanceCostsUsd,
+      markKnown: pos.valueMarkKnown === true,
+      // A live row without a measured entry overhead settles as NULL
+      // (exitOverheadUnknown); its projection is unknown too.
+      entryOverheadKnown: projectionEntryOverheadKnown(pos, liveAccounting),
+      transferFeeKnown: input.netAmountsKnown,
+      ageMs: input.ageMs,
+      paperTrading: !liveAccounting,
+      swapCostPct: rt.config.runnerSwapCostPct,
+      harvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
+      conversionCostPct: rt.config.feeCaptureConversionCostPct,
+      txCostUsd: rt.config.harvestTxCostUsdEst,
+      ...(input.closeCostsUsd !== undefined ? { closeCostsUsd: input.closeCostsUsd } : undefined),
+    });
+  }
+  /**
+   * Projected realized net P&L at close (mark + claimed fees/rewards + pending
+   * live income − basis − prior paper rebalance costs − modeled close costs),
+   * or NaN when any input is unknown (stale/blind mark, unreadable pending
+   * income, missing entry overhead, transfer-fee leg). Shared by the TA-
+   * exhaustion and `[tp-target]` profit gates so neither closes at a loss
+   * claiming profit.
+   */
+  function projectPositionNetPnlUsd(pos: PositionRecord): Effect.Effect<number, never> {
+    return Effect.gen(function* () {
+      if (!projectionMarkKnown(pos)) return Number.NaN;
+      const liveAccounting = taLiveAccounting(pos);
+      const ageMs = Math.max(Date.now() - pos.timestamp, 0);
+      const events = yield* projectionPaperEvents(pos, liveAccounting);
+      const rebalanceCostsUsd = liveAccounting ? 0 : paperRebalanceCostsUsd(events, pos.positionId);
+      const [pendingFeesUsd, pendingRewardsUsd, netAmountsKnown] = yield* Effect.all(
+        [readTaPendingFeesUsd(pos), readTaPendingRewardsUsd(pos), readTaNetAmountsKnown(pos)],
+        { concurrency: 3 },
+      );
+      const closeCostsUsd = projectionCloseCostsUsd(
+        pos,
+        liveAccounting,
+        ageMs,
+        rebalanceCostsUsd,
+        events,
+      );
+      return projectionNetPnlUsd({
+        pos,
+        liveAccounting,
+        ageMs,
+        rebalanceCostsUsd,
+        pendingFeesUsd,
+        pendingRewardsUsd,
+        netAmountsKnown,
+        closeCostsUsd,
+      });
+    });
+  }
+  /** Target price when a normal-lane TP ladder's rung is reached, else null. */
+  function tpTargetRungTargetPrice(pos: PositionRecord): number | null {
+    if (pos.positionMode === "fallen-angel" || pos.tpLadderJson == null) return null;
+    if ((rt.config.takeProfitEnabled ?? false) !== true) return null;
+    const tpLadderParsed = parseTpLadder(pos.tpLadderJson);
+    if (tpLadderParsed === null) return null;
+    const tpEval = evaluateTpLadder(
+      frame.pool.currentPrice,
+      tpLadderParsed,
+      // The normal lane stores an invalidation price (entry ×
+      // (1 − trailingStopPct)), so evaluateTpLadder can return
+      // "invalidation". This branch deliberately ignores that status:
+      // the trailing stop and the loss-side exits own the downside.
+      // 0 is only the fallback for a legacy row with no stored price.
+      pos.invalidationStopPrice ?? 0,
+    );
+    if (tpEval.status !== "tp" || !tpEval.rungReached) return null;
+    return tpEval.rungReached.targetPrice;
+  }
+  function tpProfitGateProjectedNetPnlUsd(
+    pos: PositionRecord,
+    minNetUsd: number,
+  ): Effect.Effect<number | null, never> {
+    return projectPositionNetPnlUsd(pos).pipe(
+      Effect.map((projectedNetPnlUsd) => {
+        if (Number.isFinite(projectedNetPnlUsd) && projectedNetPnlUsd >= minNetUsd) {
+          return projectedNetPnlUsd;
+        }
+        logger.debug("[tp-target] skipped — projected net PnL below floor or unknown", {
+          pool: frame.poolAddress,
+          positionId: pos.positionId,
+          projectedNetPnlUsd: Number.isFinite(projectedNetPnlUsd) ? projectedNetPnlUsd : null,
+          minNetUsd,
+        });
+        return null;
+      }),
+    );
+  }
   // Normal-lane take-profit: a non-FA position carrying a single-rung TP
   // ladder exits deterministically at its rung — profits lock BEFORE the
   // loss-side exits. The ladder's "invalidation" status fires nothing here.
-  function evaluateTpTargetExit(pos: PositionRecord): LifecycleExit | null {
-    if (
-      pos.positionMode !== "fallen-angel" &&
-      pos.tpLadderJson != null &&
-      (rt.config.takeProfitEnabled ?? false)
-    ) {
-      const tpLadderParsed = parseTpLadder(pos.tpLadderJson);
-      if (tpLadderParsed !== null) {
-        const tpEval = evaluateTpLadder(
-          frame.pool.currentPrice,
-          tpLadderParsed,
-          // The normal lane stores an invalidation price (entry ×
-          // (1 − trailingStopPct)), so evaluateTpLadder can return
-          // "invalidation". This branch deliberately ignores that status:
-          // the trailing stop and the loss-side exits own the downside.
-          // 0 is only the fallback for a legacy row with no stored price.
-          pos.invalidationStopPrice ?? 0,
-        );
-        if (tpEval.status === "tp" && tpEval.rungReached) {
-          return {
-            reasoning: `[tp-target] Price ${frame.pool.currentPrice.toFixed(6)} reached target ${tpEval.rungReached.targetPrice.toFixed(6)} — take profit`,
-          };
-        }
-      }
+  // Profit-gated (`TAKE_PROFIT_MIN_NET_USD`, default $0.05): price reaching
+  // the rung is not enough — the projected net PnL must be KNOWN and at or
+  // above the floor, so a single-sided-Y position whose price rallied without
+  // inventory gain never closes at a loss claiming take-profit. `0` disables
+  // the check.
+  function evaluateTpTargetExit(pos: PositionRecord): Effect.Effect<LifecycleExit | null, never> {
+    const targetPrice = tpTargetRungTargetPrice(pos);
+    if (targetPrice === null) return Effect.succeed(null);
+    const minNetUsd = rt.config.takeProfitMinNetUsd ?? 0.05;
+    const baseReasoning = `[tp-target] Price ${frame.pool.currentPrice.toFixed(6)} reached target ${targetPrice.toFixed(6)} — take profit`;
+    if (!(Number.isFinite(minNetUsd) && minNetUsd > 0)) {
+      return Effect.succeed({ reasoning: baseReasoning });
     }
-    return null;
+    return tpProfitGateProjectedNetPnlUsd(pos, minNetUsd).pipe(
+      Effect.map((projectedNetPnlUsd) =>
+        projectedNetPnlUsd === null
+          ? null
+          : { reasoning: `${baseReasoning} (projected net $${projectedNetPnlUsd.toFixed(2)})` },
+      ),
+    );
   }
   // Launch 1h-fee measurement (datapi only) + tracked-peak update for the
   // volume-decay gate. A non-datapi source degrades the gate with a bounded
@@ -735,88 +949,6 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         });
         return minHoldMs > base.minHoldMs ? { ...base, minHoldMs } : base;
       }
-      // Mirror the EXIT execution dispatch: live mode always uses live
-      // accounting, and paper mode's PAPER_MODE_EXIT_LIVE hybrid uses it for
-      // a live-identity position. The projection must price the close the
-      // selected executor will actually run.
-      function taLiveAccounting(position: PositionRecord): boolean {
-        return (
-          !rt.config.paperTrading ||
-          (rt.config.paperModeExitLive === true && position.positionPubKey !== null)
-        );
-      }
-      /**
-       * Selected paper close cost for the TA projection when the SOL
-       * deep-bid research lane is active: the same shared helper the paper
-       * settlement uses (X-leg-only swap cost), so projection and close
-       * agree. Undefined preserves the generic paper/live calculation.
-       */
-      function researchTaCloseCostsUsd(
-        position: PositionRecord,
-        ageMs: number,
-      ): number | undefined {
-        if (taLiveAccounting(position)) return undefined;
-        if (!solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading)) {
-          return undefined;
-        }
-        return resolvePaperCloseCostsUsd(
-          position,
-          paperCloseCostDepsFromConfig(rt.config),
-          Math.max(ageMs, 0) / DAY_MS,
-          resolveSolBidCurrentXLegValueUsd(position, frame.pool),
-        );
-      }
-      // Paper settlement debits the modeled costs of every prior rebalance
-      // (paperRebalanceCostsUsd over the position's REBALANCE events), so
-      // the projection must debit them too. A live-executed close does not
-      // charge them; a read failure matches the close path (caught → 0).
-
-      // A live close withdraws pending swap fees and sweeps pending LM
-      // rewards; the mark (position holdings) includes neither. Reads are
-      // bounded so a stalled RPC can never hold the TA vote (and the
-      // loss-side exits queued behind it); a timeout or failed read is
-      // unknown (NaN), never zero.
-      function readTaPendingFeesUsd(position: PositionRecord): Effect.Effect<number, never> {
-        if (!taLiveAccounting(position) || position.positionPubKey === null) {
-          return Effect.succeed(0);
-        }
-        const read = rt.adapter.getClaimableFeesUsd;
-        if (read === undefined) return Effect.succeed(Number.NaN);
-        return read(frame.poolAddress, position.positionPubKey).pipe(
-          Effect.timeout(TA_PENDING_READ_TIMEOUT),
-          Effect.map((usd) => (usd === null ? Number.NaN : usd)),
-          Effect.catch(() => Effect.succeed(Number.NaN)),
-        );
-      }
-      function readTaPendingRewardsUsd(position: PositionRecord): Effect.Effect<number, never> {
-        if (!taLiveAccounting(position) || position.positionPubKey === null) {
-          return Effect.succeed(0);
-        }
-        const read = rt.adapter.getClaimableRewardsUsd;
-        if (read === undefined) return Effect.succeed(Number.NaN);
-        return read(frame.poolAddress, position.positionPubKey).pipe(
-          Effect.timeout(TA_PENDING_READ_TIMEOUT),
-          Effect.map((usd) => (usd === null ? Number.NaN : usd)),
-          Effect.catch(() => Effect.succeed(Number.NaN)),
-        );
-      }
-      // A Token-2022 transfer-fee leg makes the mark/pending USD (gross
-      // amounts) differ from the close withdrawal (exclude-transfer-fee
-      // amounts). Mint authorities are cached; a fee leg or an unreadable
-      // mint makes the projection unknown rather than guessing a sign.
-      function readTaNetAmountsKnown(position: PositionRecord): Effect.Effect<boolean, never> {
-        if (!taLiveAccounting(position)) return Effect.succeed(true);
-        return Effect.all(
-          [
-            rt.adapter.getMintAuthorities(frame.pool.tokenX),
-            rt.adapter.getMintAuthorities(frame.pool.tokenY),
-          ],
-          { concurrency: 2 },
-        ).pipe(
-          Effect.map(([x, y]) => x.transferFeeEnabled !== true && y.transferFeeEnabled !== true),
-          Effect.catch(() => Effect.succeed(false)),
-        );
-      }
       function maybeTaProfitLockExit(
         closes: readonly number[],
         position: PositionRecord,
@@ -853,68 +985,13 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           // Pure preflight: the per-position DB/SDK reads below only run
           // when the confluence would actually vote.
           if (taExhaustionVote({ closes, ageMs, policy }) === null) return null;
-          const liveAccounting = taLiveAccounting(position);
-          const taEvents = liveAccounting
-            ? []
-            : yield* rt.db
-                .getPositionEventsByPosition(position.positionId)
-                .pipe(Effect.catch(() => Effect.succeed([])));
-          const rebalanceCostsUsd = liveAccounting
-            ? 0
-            : paperRebalanceCostsUsd(taEvents, position.positionId);
-          const [pendingFeesUsd, pendingRewardsUsd, netAmountsKnown] = yield* Effect.all(
-            [
-              readTaPendingFeesUsd(position),
-              readTaPendingRewardsUsd(position),
-              readTaNetAmountsKnown(position),
-            ],
-            { concurrency: 3 },
-          );
-          const researchCloseCostsUsd = researchTaCloseCostsUsd(position, ageMs);
-          const paperProjectionCloseCostsUsd =
-            !liveAccounting && researchCloseCostsUsd === undefined
-              ? resolvePaperTaProjectionCloseCostsUsd(
-                  position,
-                  paperCloseCostDepsFromConfig(rt.config),
-                  rebalanceCostsUsd,
-                  taEvents,
-                  frame.pool,
-                )
-              : undefined;
-          const selectedCloseCostsUsd =
-            researchCloseCostsUsd !== undefined
-              ? researchCloseCostsUsd
-              : paperProjectionCloseCostsUsd;
+          const netPnlUsd = yield* projectPositionNetPnlUsd(position);
           return maybeTaExhaustionExit({
             poolAddress: frame.poolAddress,
             positionId: position.positionId,
             closes,
             ageMs,
-            netPnlUsd: taExhaustionNetPnlUsd({
-              depositedUsd: position.depositedUsd,
-              currentValueUsd: position.currentValueUsd,
-              cumulativeFeesClaimedUsd: position.cumulativeFeesClaimedUsd,
-              cumulativeRewardsClaimedUsd: position.cumulativeRewardsClaimedUsd,
-              pendingFeesUsd,
-              pendingRewardsUsd,
-              rebalanceCostsUsd,
-              markKnown: position.valueMarkKnown === true,
-              // A live row without a measured entry overhead settles as
-              // NULL (exitOverheadUnknown); its projection is unknown too.
-              entryOverheadKnown:
-                !(liveAccounting && position.positionPubKey !== null) ||
-                hasMeasuredEntryOverhead(position.entryOverheadUsd),
-              transferFeeKnown: netAmountsKnown,
-              ageMs,
-              paperTrading: !liveAccounting,
-              swapCostPct: rt.config.runnerSwapCostPct,
-              harvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
-              conversionCostPct: rt.config.feeCaptureConversionCostPct,
-              txCostUsd: rt.config.harvestTxCostUsdEst,
-              ...(selectedCloseCostsUsd !== undefined
-                ? { closeCostsUsd: selectedCloseCostsUsd }
-                : undefined),
-            }),
+            netPnlUsd,
             policy,
           });
         });
@@ -1486,7 +1563,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       return {
         ilDominance: frame.computeIlDominance(pos),
         faLifecycle: frame.evaluateFallenAngelExit(pos),
-        tpTargetLifecycle: frame.evaluateTpTargetExit(pos),
+        tpTargetLifecycle: yield* frame.evaluateTpTargetExit(pos),
         supportRangeLifecycle: yield* frame.resolveSupportRangeLifecycleExitForPosition(pos),
         bonusStage: yield* frame.resolveBonusStageForPosition(pos),
       };

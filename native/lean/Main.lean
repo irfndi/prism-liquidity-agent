@@ -1089,6 +1089,11 @@ private def runKernel : String → List String → Option String
   | "cooldown_merge_until", args => runN2 cooldown_merge_until args
   | "cooldown_merge_oor_count", args => runN2 cooldown_merge_oor_count args
   | "cooldown_min_reentry_floor", args => runN2 cooldown_min_reentry_floor args
+  | "cooldown_win_reentry_ms", [a, b, c] => do
+      let eligible ← parseBool a
+      let winMs ← parseNat b
+      let minMs ← parseNat c
+      return toString (cooldown_win_reentry_ms eligible winMs minMs)
   -- Shadow hedge (#493) kernels.
   | "hedged_net_pnl_c", [a, b, c, d, e] => do
       let lp ← parseOptSigned a
