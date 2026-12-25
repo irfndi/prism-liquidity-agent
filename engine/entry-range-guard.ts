@@ -179,6 +179,37 @@ export type FundedBinBoundsResult =
   | { readonly ok: true; readonly lowerBinId: number; readonly upperBinId: number }
   | { readonly ok: false; readonly reason: string };
 
+interface FundedBinRange {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+}
+
+function fundedBoundsForMode(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  depositMode: EntryDepositMode,
+  forcedSide?: EntrySingleSidedSide,
+): FundedBinRange {
+  if (depositMode === "single-sided-y") {
+    if (forcedSide === "y") {
+      return upperBinId >= activeBinId
+        ? { lowerBinId, upperBinId: activeBinId - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN }
+        : { lowerBinId, upperBinId };
+    }
+    return { lowerBinId, upperBinId: Math.min(upperBinId, activeBinId) };
+  }
+  if (depositMode === "single-sided-x") {
+    if (forcedSide === "x") {
+      return lowerBinId <= activeBinId
+        ? { lowerBinId: activeBinId + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN, upperBinId }
+        : { lowerBinId, upperBinId };
+    }
+    return { lowerBinId: Math.max(lowerBinId, activeBinId), upperBinId };
+  }
+  return { lowerBinId, upperBinId };
+}
+
 /**
  * Effective funded bin bounds for a deposit mode. DLMM bins ABOVE the active
  * bin accept token X and bins BELOW it accept token Y, so a single-sided-Y
@@ -191,10 +222,12 @@ export type FundedBinBoundsResult =
  * band wholly above the active bin).
  *
  * A FORCED single-sided deposit (`forcedSide`, matching `forcedYSupport` /
- * `forcedXSupport`) must also stay strictly below/above the active bin with
- * one empty bin of margin, so the clamp keeps the same boundary the range
- * guard requires instead of emitting a band `requireEntryRangeSlippage`
- * rejects. Held-leg native single-sided deposits clamp at the active bin
+ * `forcedXSupport`) that overhangs the active bin clamps with one empty bin of
+ * margin instead of the active bin, so the clamp keeps the same boundary the
+ * range guard requires instead of emitting a band `requireEntryRangeSlippage`
+ * rejects. Bands already strictly below/above the active bin (e.g. the
+ * paper SOL deep-bid band ending at `active - 1`) are deliberate and stay
+ * untouched. Held-leg native single-sided deposits clamp at the active bin
  * (`singleSidedYSupport` / `singleSidedXSupport`).
  */
 export function resolveFundedBinBounds(
@@ -210,24 +243,14 @@ export function resolveFundedBinBounds(
   if (lowerBinId > upperBinId) {
     return { ok: false, reason: `inverted range ${lowerBinId}..${upperBinId}` };
   }
-  let fundedLower = lowerBinId;
-  let fundedUpper = upperBinId;
-  if (depositMode === "single-sided-y") {
-    const maxUpper =
-      forcedSide === "y" ? activeBinId - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN : activeBinId;
-    fundedUpper = Math.min(upperBinId, maxUpper);
-  } else if (depositMode === "single-sided-x") {
-    const minLower =
-      forcedSide === "x" ? activeBinId + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN : activeBinId;
-    fundedLower = Math.max(lowerBinId, minLower);
-  }
-  if (fundedLower > fundedUpper) {
+  const funded = fundedBoundsForMode(lowerBinId, upperBinId, activeBinId, depositMode, forcedSide);
+  if (funded.lowerBinId > funded.upperBinId) {
     return {
       ok: false,
       reason: `deposit mode ${depositMode} has no funded bins in range ${lowerBinId}..${upperBinId} at active bin ${activeBinId}`,
     };
   }
-  return { ok: true, lowerBinId: fundedLower, upperBinId: fundedUpper };
+  return { ok: true, lowerBinId: funded.lowerBinId, upperBinId: funded.upperBinId };
 }
 
 /** Classify an active bin's position relative to a range (null = in range). */
