@@ -235,12 +235,20 @@ jobs:
         include:
           - os: ubuntu-latest
             platform-key: linux-x64
+            blood_archive: blood-0.0.23-linux-x86_64.tar.gz
+            blood_sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
           - os: ubuntu-24.04-arm
             platform-key: linux-arm64
+            blood_archive: blood-0.0.23-linux-arm64.tar.gz
+            blood_sha256: d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
           - os: macos-15-intel
             platform-key: darwin-x64
+            blood_archive: ""
+            blood_sha256: ""
           - os: macos-latest
             platform-key: darwin-arm64
+            blood_archive: blood-0.0.23-macos-arm64.tar.gz
+            blood_sha256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -272,45 +280,73 @@ jobs:
           PLATFORM_KEY="${{ matrix.platform-key }}"
           bun add --no-save "sqlite-vec-${PLATFORM_KEY%%-*}-${PLATFORM_KEY##*-}@0.1.9"
 
-      # Blood TUI renderer binary (deploy target linux-x64): pinned toolchain,
-      # sha256-checked. Built before the bundle so lib/prism-blood-kernels ships
-      # inside prism-vX.Y.Z-linux-x64.tar.gz and `prism tui` resolves it as the
-      # bundled default renderer. Other platforms have no pinned artifact and
-      # fall back to the Solid dashboard.
-      - name: Build Blood TUI renderer binary (linux-x64 deploy target)
-        if: matrix.platform-key == 'linux-x64'
+      # Blood renderer binary: pinned toolchain (0.0.23), sha256-checked, built
+      # before the bundle so lib/prism-blood-kernels ships inside the platform
+      # tarball and `prism tui` / `prism scan-diag` / `prism backtest` /
+      # `prism forensics` / `prism audit-replay` / the venue paper reports /
+      # `prism report` resolve it as the bundled default renderer on linux-x64,
+      # linux-arm64 and darwin-arm64. darwin-x64 has no upstream Blood 0.0.23
+      # prebuilt archive: it ships unbundled (set PRISM_BLOOD_BIN, or use
+      # `--json` on the text-only commands).
+      - name: Build Blood renderer binary (${{ matrix.platform-key }})
+        if: matrix.blood_archive != ''
         env:
-          BLOOD_PIN: 0.0.22
-          BLOOD_SHA256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
-          BLOOD_INSTALL_SHA256: 1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd
+          PLATFORM_KEY: ${{ matrix.platform-key }}
+          BLOOD_PIN: 0.0.23
+          BLOOD_ARCHIVE: ${{ matrix.blood_archive }}
+          BLOOD_SHA256: ${{ matrix.blood_sha256 }}
+          BLOOD_INSTALL_SHA256: efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3
         run: |
           set -euo pipefail
           if ! command -v clang >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y clang lld
+            if [ "${RUNNER_OS}" = "Linux" ]; then
+              sudo apt-get update && sudo apt-get install -y clang lld
+            else
+              echo "::error::clang is required to build Blood kernels on ${RUNNER_OS} but was not found (install the Xcode Command Line Tools)"
+              exit 1
+            fi
           fi
+          # Linux runners ship sha256sum; macOS ships shasum.
+          sha256_check() {
+            local expected="$1" file="$2"
+            if command -v sha256sum >/dev/null 2>&1; then
+              printf '%s  %s\n' "$expected" "$file" | sha256sum -c -
+            else
+              printf '%s  %s\n' "$expected" "$file" | shasum -a 256 -c -
+            fi
+          }
+          sha256_file() {
+            local file="$1"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$file"
+            else
+              shasum -a 256 "$file"
+            fi
+          }
           # The installer is pinned to the reviewed release tag and digest like
           # the artifact below: a moving raw/HEAD ref changed under us once
           # (it began requiring --version with --archive) and broke the lane.
           curl -fsSL -o install.sh \
             "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_PIN}/tools/install/install.sh"
-          echo "${BLOOD_INSTALL_SHA256}  install.sh" | sha256sum -c -
-          archive="blood-${BLOOD_PIN}-linux-x86_64.tar.gz"
+          sha256_check "${BLOOD_INSTALL_SHA256}" install.sh
+          archive="${BLOOD_ARCHIVE}"
           curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/${archive}"
-          echo "${BLOOD_SHA256}  ${archive}" | sha256sum -c -
+          sha256_check "${BLOOD_SHA256}" "$archive"
           curl -fsSL -o SHA256SUMS.txt "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/SHA256SUMS.txt"
           sh install.sh --archive "$archive" --checksums SHA256SUMS.txt --version "$BLOOD_PIN"
           export PATH="$HOME/.blood/bin:$PATH"
           blood --version
-          (cd native/blood && blood build -o "$GITHUB_WORKSPACE/prism-blood-kernels-linux-x64")
-          test -x ./prism-blood-kernels-linux-x64
-          sha256sum ./prism-blood-kernels-linux-x64 > ./prism-blood-kernels-linux-x64.sha256
-          cat ./prism-blood-kernels-linux-x64.sha256
+          binary="prism-blood-kernels-${PLATFORM_KEY}"
+          (cd native/blood && blood build -o "$GITHUB_WORKSPACE/${binary}")
+          test -x "./${binary}"
+          sha256_file "./${binary}" > "./${binary}.sha256"
+          cat "./${binary}.sha256"
 
       # Un-compiled Bun-run tarball only: compiled Bun binaries are not shipped
       # while released Bun hits oven-sh/bun#42664 (fix in unmerged #51228).
       - name: Build bundle
         env:
-          PRISM_BLOOD_BIN: ${{ matrix.platform-key == 'linux-x64' && 'prism-blood-kernels-linux-x64' || '' }}
+          PRISM_BLOOD_BIN: ${{ matrix.blood_archive != '' && format('prism-blood-kernels-{0}', matrix.platform-key) || '' }}
         run: bun run scripts/build-bundle.ts
 
       # Rust shadow host (read-only decision mirror), distinct from the
@@ -345,8 +381,7 @@ jobs:
             prismd-linux-x64.sha256
             prism-kernels-linux-x64
             prism-kernels-linux-x64.sha256
-            prism-blood-kernels-linux-x64
-            prism-blood-kernels-linux-x64.sha256
+            prism-blood-kernels-*
           if-no-files-found: error
 
   release:
@@ -471,13 +506,21 @@ jobs:
                 (cd release-assets && sha256sum "prism-kernels-${VERSION}-linux-x64" \
                   > "prism-kernels-${VERSION}-linux-x64.sha256")
               fi
-              # Blood TUI renderer binary (linux-x64 only), also bundled inside
-              # the platform tarball at lib/prism-blood-kernels.
-              if [ -f "$dir/prism-blood-kernels-linux-x64" ]; then
-                cp "$dir/prism-blood-kernels-linux-x64" "release-assets/prism-blood-kernels-${VERSION}-linux-x64"
-                (cd release-assets && sha256sum "prism-blood-kernels-${VERSION}-linux-x64" \
-                  > "prism-blood-kernels-${VERSION}-linux-x64.sha256")
-              fi
+              # Blood renderer binary: bundled inside the platform tarball at
+              # lib/prism-blood-kernels, and published as a versioned standalone
+              # asset on platforms with an upstream Blood 0.0.23 prebuilt
+              # (linux-x64, linux-arm64, darwin-arm64). darwin-x64 has no
+              # upstream archive and publishes no standalone binary.
+              for blood_bin in "$dir"/prism-blood-kernels-*; do
+                [ -f "$blood_bin" ] || continue
+                case "$blood_bin" in
+                  *.sha256) continue ;;
+                esac
+                blood_platform="${blood_bin##*/prism-blood-kernels-}"
+                cp "$blood_bin" "release-assets/prism-blood-kernels-${VERSION}-${blood_platform}"
+                (cd release-assets && sha256sum "prism-blood-kernels-${VERSION}-${blood_platform}" \
+                  > "prism-blood-kernels-${VERSION}-${blood_platform}.sha256")
+              done
             fi
           done
 

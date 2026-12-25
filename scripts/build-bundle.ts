@@ -105,12 +105,14 @@ fs.mkdirSync(libDir, { recursive: true });
 fs.copyFileSync(vec0Path, path.join(libDir, `vec0.${extensionSuffix}`));
 
 // The Blood renderer binary (`native/blood` built with the pinned Blood
-// toolchain). Staged into lib/ so `prism tui`, `prism scan-diag` and `prism
-// backtest` resolve it as the bundled binary (cli/blood-binary.ts resolution
-// order: PRISM_BLOOD_BIN -> bundled lib -> PATH -> source parity build).
-// Platforms without a pinned Blood toolchain omit PRISM_BLOOD_BIN; the
-// renderer commands then exit 1 with an actionable message naming the
-// release-install repair (`PRISM_BLOOD_BIN` / reinstall).
+// toolchain). Staged into lib/ so `prism tui`, `prism scan-diag`, `prism
+// backtest`, `prism forensics`, `prism audit-replay`, the venue paper reports
+// and `prism report` resolve it as the bundled binary (cli/blood-binary.ts
+// resolution order: PRISM_BLOOD_BIN -> bundled lib -> PATH -> source parity
+// build). Platforms without a pinned Blood 0.0.23 prebuilt archive (darwin-x64)
+// omit PRISM_BLOOD_BIN; the renderer commands then exit 1 with an actionable
+// message naming the release-install repair (`PRISM_BLOOD_BIN` / reinstall),
+// and the text-only commands can emit `--json` without a binary.
 const bloodBin = process.env.PRISM_BLOOD_BIN;
 if (bloodBin !== undefined && bloodBin.length > 0) {
   if (!fs.existsSync(bloodBin)) {
@@ -120,9 +122,9 @@ if (bloodBin !== undefined && bloodBin.length > 0) {
   const stagedBlood = path.join(libDir, "prism-blood-kernels");
   fs.copyFileSync(bloodBin, stagedBlood);
   fs.chmodSync(stagedBlood, 0o755);
-  console.log(`✓ Staged Blood TUI binary: ${stagedBlood}`);
+  console.log(`✓ Staged Blood renderer binary: ${stagedBlood}`);
 } else {
-  console.log("  (PRISM_BLOOD_BIN unset — bundle ships without the Blood TUI binary)");
+  console.log("  (PRISM_BLOOD_BIN unset — bundle ships without the Blood renderer binary)");
 }
 
 // Compiled Bun binaries (`scripts/compile-binary.ts`) are deliberately not

@@ -45,26 +45,39 @@ glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 | Parity run: 312 fixture rows | 4–6 ms (52k–78k rows/s) |
 | **Compiler self-build from source** | **did not complete: OOM-killed twice** |
 
-**Toolchain pin (0.0.22).** The lane is pinned to **Blood 0.0.22** (`#22a8a91f`, store
-vintage `#97d9c993`) in `.github/workflows/blood-parity.yml` and the release build-bundles job
+**Toolchain pin (0.0.23).** The lane is pinned to **Blood 0.0.23** (`#304e45c1`, store
+vintage `#ce5d0f30`) in `.github/workflows/blood-parity.yml` and the release build-bundles job
 (`.github/workflows/release.yml`) — the BLOOD_PIN env var — not to `latest`: pre-alpha has
 no back-compat, so a compiler bump is a deliberate commit that re-verifies the lane. The
-0.0.21 → 0.0.22 upgrade needed **no source change** in `native/blood/` — the release's
-breaking list (cross-package `priv` field reads, `std.dbg_site`/`expect_at` sites, `pkg/`
-seals and field additions) does not touch this single-package kernel tree — and parity
-stayed at 100%: all 14 kernel families (3,985 fixture rows) plus the TUI, scan-diag and
-backtest-summary frame goldens agree, and `blood check`, `blood test` (107 tests) and
-`blood lint` (0 findings) are clean on 0.0.22.
+0.0.22 → 0.0.23 upgrade needed **no source change** in `native/blood/` — the release's
+breaking list (workspace cache moved out of `.blood/`, minimum checkout pin raised to
+0.0.23, relative rpaths refused, external namespace declarations confined, non-zero trace
+IDs, cache vintage 34 → 36) does not touch this single-package kernel tree — and parity
+stayed at 100%: all 21 kernel families (12,434 fixture rows) plus all seven frame renderers
+(TUI, scan-diag, backtest-summary, forensics, audit-replay, venue-paper and report) agree,
+and `blood check`, `blood test` (188 tests) and `blood lint` (0 findings) are clean on
+0.0.23.
 
 The pin carries two digests, bumped in the same commit as BLOOD_PIN:
 
-- BLOOD_SHA256 = `f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b` for
-  `blood-0.0.22-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
-  (`anomalyco/blood` tag `v0.0.22`; independently re-computed on download).
-- BLOOD_INSTALL_SHA256 = `1ea6e84a721766502bac2cdcb22c96eb5157e161f321ef13d95f656d68ffc6cd`
-  for `tools/install/install.sh` at tag `v0.0.22`.
+- BLOOD_SHA256 = `22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a` for
+  `blood-0.0.23-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
+  (`anomalyco/blood` tag `v0.0.23`; independently re-computed on download).
+- BLOOD_INSTALL_SHA256 = `efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3`
+  for `tools/install/install.sh` at tag `v0.0.23`.
 
-The 0.0.20 → 0.0.21 upgrade likewise needed no source change.
+The release workflow bundles the renderer binary on `linux-x64`, `linux-arm64` and
+`darwin-arm64` from the matching v0.0.23 prebuilt archives, each pinned by digest in the
+matrix: `blood-0.0.23-linux-x86_64.tar.gz`
+(`22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a`),
+`blood-0.0.23-linux-arm64.tar.gz`
+(`d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e`), and
+`blood-0.0.23-macos-arm64.tar.gz`
+(`f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355`). `darwin-x64` has no
+upstream v0.0.23 prebuilt archive and stays unbundled (set `PRISM_BLOOD_BIN`, or use `--json`
+on the text-only commands).
+
+The 0.0.20 → 0.0.21 and 0.0.21 → 0.0.22 upgrades likewise needed no source change.
 
 Toolchain requirements actually exercised here:
 
@@ -289,8 +302,9 @@ Binary resolution order, first hit wins:
 1. `PRISM_BLOOD_BIN` — explicit override (absent path fails closed).
 2. Bundled `lib/prism-blood-kernels` — `$PRISM_INSTALL_DIR/lib/` in an installed release, or
    `<install root>/lib/` relative to the CLI bundle. The release workflow builds the binary
-   with the pinned Blood toolchain (same version + linux-x86_64 sha256 as the parity job) and
-   stages it into the linux-x64 bundle tarball.
+   with the pinned Blood toolchain on linux-x64, linux-arm64 and darwin-arm64 (per-platform
+   archive + sha256; same version and install digest as the parity job) and stages it into
+   the platform bundle tarball; darwin-x64 ships unbundled.
 3. `prism-blood-kernels` on `PATH`.
 4. `native/blood/.out/prism-blood-kernels` — the parity build in a source checkout.
 
