@@ -4,7 +4,7 @@
 
 ## Prism Architecture
 
-Prism has 3 layers. The CLI is the operating boundary and runs locally. A cloud API account is optional and only enables account, telemetry, feedback, subscription, and Telegram features. Telegram is optional.
+Prism has 3 layers. The CLI is the operating boundary and runs locally. A cloud API account is optional and only enables account, opt-in telemetry, feedback, and Telegram features. Telegram is optional.
 
 1. **CLI (Local)** — The trading agent runs on your machine. All strategy, memory,
    risk management, and position execution lives here. Commands: `prism dev`,
@@ -12,8 +12,8 @@ Prism has 3 layers. The CLI is the operating boundary and runs locally. A cloud 
    **REQUIRED.**
 
 2. **API (Cloud)** — A Cloudflare Worker that handles user accounts, API keys,
-   and subscription tiers. Commands that need it: `prism register`, `prism whoami`,
-   `prism login`, `prism link-telegram`, `prism subscription`.
+   and linked Telegram alerts. Commands that need it: `prism register`, `prism whoami`,
+   `prism login`, `prism link-telegram`.
    **OPTIONAL.** `prism register` stores the cloud account key locally.
 
 3. **Telegram (Chat)** — A Telegram bot (`@prism_agent_bot`) for monitoring and
@@ -34,7 +34,7 @@ prism doctor
 prism dev                                                  # start paper trading
 ```
 
-**Option B: CLI + optional cloud account + Telegram** — Adds subscription management,
+**Option B: CLI + optional cloud account + Telegram** — Adds linked Telegram alerts,
 multi-device support, and Telegram monitoring.
 
 ```bash
@@ -171,7 +171,7 @@ Creates your identity with Prism's Cloudflare Worker and returns an API key. Sto
 securely in `~/.config/prism/credentials.json`.
 
 Setup and dev run locally without this key. Feedback, issue reporting, cloud telemetry,
-subscriptions, and Telegram use the stored account key.
+alerts, and Telegram use the stored account key.
 
 ### 3. Configure RPC providers
 

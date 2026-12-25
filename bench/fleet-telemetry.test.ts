@@ -59,6 +59,8 @@ const POOL = "11111111111111111111111111111111";
 const FIXED_TIME = Date.parse("2026-12-20T12:34:56.789Z");
 const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ALL_CATEGORIES_DISABLED = {
+  usage: false,
+  crashes: false,
   "pool-intel": false,
   "rpc-health": false,
   "systemone-calibration": false,
@@ -98,6 +100,13 @@ function parseJsonObject(text: string): JsonRecord {
 function parseJsonLine(text: string, label: string): JsonRecord {
   const parsed: JsonValue = JSON.parse(text);
   return jsonRecord(parsed, label);
+}
+
+function consentCrashes(file: string): boolean {
+  const parsed = parseJsonLine(readFileSync(file, "utf8"), "consent");
+  // SAFETY: the unified consent fixture always stores categories as an object with boolean leaves.
+  const categories = parsed.categories as { readonly crashes?: boolean };
+  return categories.crashes === true;
 }
 
 function stringField(record: JsonRecord, key: string, label: string): string {
@@ -797,6 +806,7 @@ describe("fleet telemetry preview + export", () => {
       "pool_observation",
       "rpc_health",
       "systemone_verdict_outcome",
+      "usage",
     ]);
     for (const event of sample.events) {
       expect(validateFleetTelemetryEvent(event).ok).toBe(true);
@@ -847,7 +857,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     expect(status.uploadMode).toBe("local-only");
     expect(status.consentPath).toBe(path.join(dir, "telemetry-consent.json"));
     expect(status.spoolPath).toBe(path.join(dir, "telemetry-spool.ndjson"));
-    expect(status.errorReportingPreferenceEnabled).toBe(true);
+    expect(status.errorReportingPreferenceEnabled).toBe(false);
     expect(status.errorReportingActive).toBe(false);
     expect(stringField(status, "installId", "status")).toMatch(UUID_V4_REGEX);
     expect(statSync(path.join(dir, "telemetry-consent.json")).mode & 0o777).toBe(0o600);
@@ -858,7 +868,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     expect(humanStatus.stdout).toContain("PRISM_TELEMETRY");
     expect(humanStatus.stdout).toContain("pool-intel");
     expect(humanStatus.stdout).toContain("consent=no");
-    expect(humanStatus.stdout).toContain("Client error reporting: preference=enabled");
+    expect(humanStatus.stdout).toContain("Client error reporting (crashes): preference=disabled");
     expect(humanStatus.stdout).toContain("disabled");
 
     const legacyEnable = runCli(["telemetry", "enable", "--json"], env);
@@ -873,7 +883,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       runCli(["telemetry", "status", "--json"], env).stdout,
     );
     expect(afterLegacyEnable.errorReportingPreferenceEnabled).toBe(true);
-    expect(afterLegacyEnable.categories).toEqual(ALL_CATEGORIES_DISABLED);
+    expect(afterLegacyEnable.categories).toEqual({ ...ALL_CATEGORIES_DISABLED, crashes: true });
     const invalid = runCli(["telemetry", "enable", "--category", "nope", "--json"], env);
     expect(invalid.exitCode).toBe(1);
     expect(parseJsonObject(invalid.stdout)).toMatchObject({
@@ -898,6 +908,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     const afterEnable = parseJsonObject(afterEnableRun.stdout);
     expect(afterEnable.categories).toEqual({
       ...ALL_CATEGORIES_DISABLED,
+      crashes: true,
       "pool-intel": true,
       "rpc-health": true,
     });
@@ -921,6 +932,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       "pool_observation",
       "rpc_health",
       "systemone_verdict_outcome",
+      "usage",
     ]);
 
     const humanPreview = runCli(["telemetry", "preview"], env);
@@ -1030,10 +1042,10 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
   it("round-trips legacy error reporting via bare enable/disable without touching fleet categories", () => {
     const dir = makeStateDir("cli-error-reporting-toggle");
     const env = { PRISM_CONFIG_DIR: dir };
-    const preferencePath = path.join(dir, "telemetry-preference.json");
+    const consentPath = path.join(dir, "telemetry-consent.json");
 
     const initialStatus = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
-    expect(initialStatus.errorReportingPreferenceEnabled).toBe(true);
+    expect(initialStatus.errorReportingPreferenceEnabled).toBe(false);
     expect(initialStatus.categories).toEqual(ALL_CATEGORIES_DISABLED);
 
     const disableRun = runCli(["telemetry", "disable", "--json"], env);
@@ -1047,12 +1059,12 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       spoolApplied: true,
       errorReportingEnabled: false,
     });
-    expect(parseJsonLine(readFileSync(preferencePath, "utf8"), "preference").enabled).toBe(false);
+    expect(consentCrashes(consentPath)).toBe(false);
     const statusDisabled = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
     expect(statusDisabled.errorReportingPreferenceEnabled).toBe(false);
     expect(statusDisabled.categories).toEqual(ALL_CATEGORIES_DISABLED);
 
-    // Bare enable restores the legacy preference and enables NO fleet category.
+    // Bare enable enables ONLY the unified crashes category.
     const enableRun = runCli(["telemetry", "enable", "--json"], env);
     expect(enableRun.exitCode, enableRun.stderr).toBe(0);
     expect(parseJsonObject(enableRun.stdout)).toMatchObject({
@@ -1061,13 +1073,13 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       scope: "error-reporting",
       errorReportingEnabled: true,
     });
-    expect(parseJsonLine(readFileSync(preferencePath, "utf8"), "preference").enabled).toBe(true);
+    expect(consentCrashes(consentPath)).toBe(true);
     const statusEnabled = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
     expect(statusEnabled.errorReportingPreferenceEnabled).toBe(true);
-    expect(statusEnabled.categories).toEqual(ALL_CATEGORIES_DISABLED);
-    expect(statusEnabled.enabledCategories).toEqual([]);
+    expect(statusEnabled.categories).toEqual({ ...ALL_CATEGORIES_DISABLED, crashes: true });
+    expect(statusEnabled.enabledCategories).toEqual(["crashes"]);
 
-    // Scoped category disable purges that category without touching error reporting.
+    // Scoped category disable purges that category without touching crashes.
     expect(
       runCli(["telemetry", "enable", "--category", "pool-intel", "--json"], env).exitCode,
     ).toBe(0);
@@ -1076,10 +1088,10 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       env,
     );
     expect(scopedDisable.exitCode, scopedDisable.stderr).toBe(0);
-    expect(parseJsonLine(readFileSync(preferencePath, "utf8"), "preference").enabled).toBe(true);
+    expect(consentCrashes(consentPath)).toBe(true);
     const afterScoped = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
     expect(afterScoped.errorReportingPreferenceEnabled).toBe(true);
-    expect(afterScoped.categories).toEqual(ALL_CATEGORIES_DISABLED);
+    expect(afterScoped.categories).toEqual({ ...ALL_CATEGORIES_DISABLED, crashes: true });
 
     const humanEnable = runCli(["telemetry", "enable"], env);
     expect(humanEnable.exitCode, humanEnable.stderr).toBe(0);
@@ -1092,7 +1104,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
     expect(humanDisable.stdout).toContain("Disabled all fleet telemetry categories");
     const humanStatus = runCli(["telemetry", "status"], env);
     expect(humanStatus.exitCode, humanStatus.stderr).toBe(0);
-    expect(humanStatus.stdout).toContain("Client error reporting: preference=disabled");
+    expect(humanStatus.stdout).toContain("Client error reporting (crashes): preference=disabled");
   });
 
   it("exits non-zero and reports failure honestly when the spool wipe cannot be applied", () => {
@@ -1115,10 +1127,7 @@ describe("prism telemetry CLI E2E (isolated config dir)", () => {
       errorReportingEnabled: false,
     });
     expect(stringField(payload, "error", "disable failure").length).toBeGreaterThan(0);
-    expect(
-      parseJsonLine(readFileSync(path.join(dir, "telemetry-preference.json"), "utf8"), "preference")
-        .enabled,
-    ).toBe(false);
+    expect(consentCrashes(path.join(dir, "telemetry-consent.json"))).toBe(false);
     const status = parseJsonObject(runCli(["telemetry", "status", "--json"], env).stdout);
     expect(status.categories).toEqual(ALL_CATEGORIES_DISABLED);
 

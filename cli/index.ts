@@ -117,11 +117,6 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./telegram.js")).telegramCommand]),
   },
   {
-    tokens: ["subscription"],
-    stubs: [{ name: "subscription", description: "Manage subscription" }],
-    load: exported(async () => [(await import("./subscription.js")).subscriptionCommand]),
-  },
-  {
     tokens: ["issue", "support"],
     stubs: [
       {
@@ -185,11 +180,6 @@ const GROUPS: readonly CommandGroup[] = [
       },
     ],
     load: exported(async () => [(await import("./feedback.js")).feedbackCommand]),
-  },
-  {
-    tokens: ["referral"],
-    stubs: [{ name: "referral", description: "Manage referrals and earn credits" }],
-    load: exported(async () => [(await import("./referral.js")).referralCommand]),
   },
   {
     tokens: ["portfolio"],
@@ -320,6 +310,17 @@ const GROUPS: readonly CommandGroup[] = [
       },
     ],
     load: exported(async () => [(await import("./telemetry.js")).telemetryCommand]),
+  },
+  {
+    tokens: ["heartbeat"],
+    stubs: [
+      {
+        name: "heartbeat",
+        options: true,
+        description: "Send one opt-in dead-man's-switch heartbeat ping (fail-open)",
+      },
+    ],
+    load: exported(async () => [(await import("./heartbeat.js")).heartbeatCommand]),
   },
   {
     tokens: ["config"],

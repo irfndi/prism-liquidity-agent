@@ -689,7 +689,7 @@ here.
 ## Common gotchas
 
 - `WATCHLIST_POOLS` is parsed as comma-separated Solana public keys during configuration loading; invalid entries fail closed with the variable name and offending values. Numeric settings clamp to their configured bounds and emit a structured warning; non-finite values use the documented fallback.
-- The former `RevenueService`/`ReferralService` Effect tags were deleted (no production consumer; the referral impl was a dummy stub). The revenue tier/fee pure functions live in `engine/revenue.ts`. `RevenueConfigService` remains wired for fee-share configuration.
+- The former `RevenueService`/`ReferralService` Effect tags were deleted (no production consumer; the referral impl was a dummy stub). `RevenueConfigService` remains wired for fee-share configuration.
 
 - **`bun run dev` is guarded.** Use `prism dev` or `bun cli/index.ts dev`. Set `PRISM_ALLOW_DIRECT=true` only if you deliberately need direct execution.
 - **`LOG_LEVEL` does not silence output.** `engine/logger.ts` never reads it: every level writes to `logs/audit-trail.jsonl` (debug lines skip the console echo only when stdout is not a TTY — piped/test output stays lean; the trail still records every level). `PRISM_LOGS_DIR` overrides the logs directory (tests redirect it to tmp).

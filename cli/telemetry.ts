@@ -12,8 +12,10 @@ import {
 
 /**
  * `prism telemetry` — local-first, strictly opt-in fleet telemetry consent and
- * bounded NDJSON spool management. Nothing is ever uploaded: this CLI only
- * inspects/edits `~/.config/prism/telemetry-consent.json`,
+ * bounded NDJSON spool management. Nothing is uploaded unless the operator opts
+ * in and configures a secure endpoint; `prism telemetry sync` performs an
+ * explicit bounded upload. This CLI inspects/edits
+ * `~/.config/prism/telemetry-consent.json`,
  * `~/.config/prism/telemetry-spool.ndjson`, and local previews/exports.
  */
 
@@ -225,8 +227,8 @@ function formatStatusText(
     `  Consent file:   ${status.consentPath}`,
     `  Spool:          ${status.spoolCount} event(s), ${status.spoolBytes} byte(s) (${status.spoolPath})`,
     `  Last sent:      ${status.lastSentAt ?? "never"}`,
-    `  Network upload: ${status.networkUploadEnabled ? "enabled" : "disabled"} (${status.uploadMode})`,
-    `  Client error reporting: preference=${preferenceEnabled ? "enabled" : "disabled"} ` +
+    `  Network upload: ${status.networkUploadEnabled ? "configured (opt-in)" : "disabled"} (${status.uploadMode})`,
+    `  Client error reporting (crashes): preference=${preferenceEnabled ? "enabled" : "disabled"} ` +
       `active=${active ? "enabled" : "disabled"} (${getTelemetryPreferencePath()})`,
     "  Categories:",
   ];
@@ -467,6 +469,42 @@ const rotateIdCommand = new Command("rotate-id")
     }
   });
 
+function printSyncResult(json: boolean, result: fleetTelemetry.TelemetryUploadResult): void {
+  if (json) {
+    console.log(JSON.stringify({ command: "sync", ...result }, null, 2));
+    return;
+  }
+  if (result.skipped) {
+    console.log(`Fleet telemetry sync skipped (${result.reason ?? "not configured"}).`);
+    return;
+  }
+  if (result.ok) {
+    console.log(
+      `Uploaded ${result.uploaded} fleet telemetry event(s); ${result.remaining} remaining.`,
+    );
+    return;
+  }
+  console.error(`Fleet telemetry sync failed: ${result.error ?? "unknown error"}`);
+}
+
+const syncCommand = new Command("sync")
+  .description("Upload the local telemetry spool to the configured opt-in endpoint (fail-open)")
+  .option("--endpoint <url>", "Explicit HTTPS upload endpoint (overrides env)")
+  .option("-j, --json", "Emit JSON")
+  .action(async (options: JsonOption & { readonly endpoint?: string }) => {
+    try {
+      const result = await fleetTelemetry.uploadTelemetrySpool(undefined, {
+        endpoint: options.endpoint,
+        env: process.env,
+      });
+      printSyncResult(options.json === true, result);
+      if (!result.ok && !result.skipped) process.exitCode = 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      fail(options.json === true, "sync", "sync_failed", message);
+    }
+  });
+
 export const telemetryCommand = new Command("telemetry")
   .description(DESCRIPTION)
   .addCommand(statusCommand)
@@ -474,4 +512,5 @@ export const telemetryCommand = new Command("telemetry")
   .addCommand(disableCommand)
   .addCommand(previewCommand)
   .addCommand(exportCommand)
+  .addCommand(syncCommand)
   .addCommand(rotateIdCommand);

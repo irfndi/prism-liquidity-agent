@@ -84,6 +84,26 @@ export const memory = Cloudflare.Vectorize.Index("memory", {
   metric: "cosine",
 });
 
+/**
+ * Workers Analytics Engine dataset for high-volume opt-in usage telemetry
+ * (#896 Phase 1). No raw events/install ids: only bucketed counters.
+ */
+export const telemetryAnalytics = Cloudflare.AnalyticsEngine.Dataset("telemetryAnalytics", {
+  dataset: "prism_telemetry_events",
+});
+
+/**
+ * Cloudflare Queue for alert delivery (API → ALERT_QUEUE → Telegram bot
+ * consumer), replacing the retired alert-flush GitHub Actions cron (#896
+ * Phase 0). Failed deliveries dead-letter to a bounded DLQ.
+ */
+export const alertQueueResource = Cloudflare.Queues.Queue("alertQueue", {
+  name: "prism-alert-queue",
+});
+export const alertDeadLetterQueue = Cloudflare.Queues.Queue("alertDeadLetterQueue", {
+  name: "prism-alert-dlq",
+});
+
 // ---------------------------------------------------------------------------
 // Workers — plain Hono modules, bound as async Workers. Secrets are
 // `Config.Redacted("<NAME>")` values: resolved from CI env vars at deploy
@@ -103,6 +123,11 @@ const compatibility = {
   date: "2026-07-20",
   flags: ["nodejs_compat"],
 };
+
+// Deploy-time environment (optional watchdog secrets are uploaded only when
+// supplied); avoids requiring @types/node in the infra package.
+const deployEnv =
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 
 // Workers Observability: logs and traces enabled. Every invocation is logged;
 // traces are head-sampled at 10% to keep telemetry volume and cost bounded.
@@ -124,23 +149,45 @@ const observability = {
 };
 
 /** API worker — `prism-api.irfndi.workers.dev`. */
+// Legacy FEE_WALLET_ADDRESS is intentionally no longer bound (#896/#892).
 export const api = Cloudflare.Worker("api", {
   name: "prism-api",
   main: "../dist/api/index.mjs",
   bundle: false,
   compatibility,
   observability,
+  // Dead-man's-switch watchdog (#896 Phase 1): Cron Trigger checks stale live
+  // heartbeats every 5 minutes.
+  crons: ["*/5 * * * *"],
   env: {
     // Native Cloudflare bindings (least privilege: only what the API uses).
     DB: database,
     CACHE: cache,
     TELEMETRY_ARCHIVE: telemetryArchive,
+    TELEMETRY_ANALYTICS: telemetryAnalytics,
+    ALERT_QUEUE: alertQueueResource,
     // Plain vars (literal string -> `plain_text`).
     ENVIRONMENT: "production",
+    WATCHDOG_STALE_MS: "900000",
+    WATCHDOG_COALESCE_MS: "3600000",
+    WATCHDOG_MAX_ALERTS_PER_RUN: "25",
     // Secrets (Config.Redacted -> `secret_text`, read from CI env at deploy).
     BOT_API_SECRET: Config.Redacted("BOT_API_SECRET"),
     ADMIN_API_KEY: Config.Redacted("ADMIN_API_KEY"),
-    FEE_WALLET_ADDRESS: Config.Redacted("FEE_WALLET_ADDRESS"),
+    // Optional watchdog destinations: uploaded only when supplied at deploy
+    // time (secrets remain env-only, never D1).
+    ...(deployEnv.TELEGRAM_BOT_TOKEN
+      ? { TELEGRAM_BOT_TOKEN: Config.Redacted("TELEGRAM_BOT_TOKEN") }
+      : {}),
+    ...(deployEnv.WATCHDOG_TELEGRAM_CHAT_ID
+      ? { WATCHDOG_TELEGRAM_CHAT_ID: Config.Redacted("WATCHDOG_TELEGRAM_CHAT_ID") }
+      : {}),
+    ...(deployEnv.WATCHDOG_DISCORD_WEBHOOK_URL
+      ? { WATCHDOG_DISCORD_WEBHOOK_URL: Config.Redacted("WATCHDOG_DISCORD_WEBHOOK_URL") }
+      : {}),
+    ...(deployEnv.WATCHDOG_WEBHOOK_URL
+      ? { WATCHDOG_WEBHOOK_URL: Config.Redacted("WATCHDOG_WEBHOOK_URL") }
+      : {}),
   },
 });
 
@@ -192,9 +239,27 @@ export default Alchemy.Stack(
     yield* backups;
     yield* telemetryArchive;
     yield* memory;
+    yield* telemetryAnalytics;
+    const alertQueue = yield* alertQueueResource;
+    const alertDlq = yield* alertDeadLetterQueue;
 
     const apiWorker = yield* api;
     const botWorker = yield* telegramBot;
+
+    // Alert queue consumer: the Telegram bot worker consumes ALERT_QUEUE
+    // messages and dead-letters after bounded retries.
+    yield* Cloudflare.Queues.Consumer("alertConsumer", {
+      queueId: alertQueue.queueId,
+      scriptName: botWorker.workerName,
+      deadLetterQueue: alertDlq.queueName,
+      settings: {
+        batchSize: 10,
+        maxConcurrency: 1,
+        maxRetries: 5,
+        maxWaitTimeMs: 5000,
+        retryDelay: 30,
+      },
+    });
 
     return {
       databaseName: db.databaseName,

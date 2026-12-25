@@ -353,6 +353,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
               postEngineStatus("stopped", count, stoppedPnl, {
                 apiBaseUrl: rt.config.prismApiUrl,
                 credentialsFile: rt.config.prismCredentialsFile,
+                mode: rt.config.paperTrading ? "paper" : "live",
               }),
             ),
             Effect.timeout("4 seconds"),

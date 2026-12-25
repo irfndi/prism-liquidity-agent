@@ -9,31 +9,30 @@ Cloudflare Workers subproject for the Prism Liquidity Agent platform. Hosts the 
 ```
 cloudflare/
 ├── workers/
-│   ├── api/                         # Main API Worker (Hono + Effect-TS)
-│   │   ├── index.ts                 # Routes: /health, /v1/register, /v1/login, etc.
-│   │   └── api.test.ts              # API tests (vitest-pool-workers)
-│   └── telegram-bot/                # Telegram webhook handler
-│       ├── index.ts                 # Bot commands: /start, /register, /link, /whoami, /status
-│       └── telegram-bot.test.ts     # Bot tests (vitest-pool-workers)
-├── infra/                           # Bun workspace package — Alchemy IaC (Effect 4 runtime)
-│   ├── alchemy.run.ts               # Alchemy composition root: both workers + D1/KV/R2/Vectorize
-│   ├── package.json                 # @prism-liquidity-agent/infra: alchemy 2.0.0-beta.88 + effect 4.2.1
-│   └── tsconfig.json                # Strict config for the composition root
-├── migrations/
-│   └── NNNN_*.sql                   # D1 schema migrations (users, api_keys, telegram_link_codes, …)
+│   ├── api/                         # API Worker (Hono + Effect)
+│   │   ├── index.ts                 # Thin composition root + auth policy + scheduled()
+│   │   ├── env.ts                   # Bindings/env contract
+│   │   ├── lib/core.ts              # Auth, rate limits, hashing, audit helpers
+│   │   ├── routes/                  # auth, telemetry, alerts, feedback, ops, heartbeat
+│   │   └── *.test.ts                # API contract + negative tests (vitest-pool-workers)
+│   ├── shared/                      # Shared JSON body limits + security helpers
+│   └── telegram-bot/                # Telegram webhook + ALERT_QUEUE consumer
+│       ├── index.ts                 # Bot commands + queue() consumer + internal endpoints
+│       └── *.test.ts
+├── infra/                           # Alchemy IaC (workers + D1/KV/R2/Vectorize + Queues + Analytics Engine)
+├── migrations/                      # D1 schema migrations (0018 = edge plane Phase 0–1)
 ├── wrangler.telegram.test.toml      # Test-only config (vitest-pool-workers), never deployed
 ├── vitest.config.ts                 # Vitest config with @cloudflare/vitest-pool-workers
 ├── tsconfig.json                    # TypeScript strict config (workers)
-└── package.json                     # Workspace root; workers + infra on effect 4.2.1 / hono 5; dev: wrangler, vitest
+└── package.json                     # Workspace root; workers + infra on effect 4.2.1 / hono 5
 ```
 
-> **One Effect runtime, one workspace.** All of `cloudflare/` (workers,
-> `hono@5.0.3`, and the Alchemy composition root) runs on `effect@4.2.1`.
-> Alchemy v2 (`alchemy@2.0.0-beta.88` and `@alchemy.run/cloudflare@2.0.0-beta.88`)
-> peers on `effect "~4.2.0"`. The workers and `infra/` are pinned to the same
-> `4.2.1` line, so a single `bun install` at `cloudflare/` resolves one Effect
-> tree for the whole subproject. Worker entries are prebuilt with esbuild and
-> uploaded as-is (`bundle: false`).
+> **Phase 0–1 (#896):** the worker stack is a **thin, strictly opt-in, zero-custody,
+> fail-open edge plane**. The local engine works 100% offline/unregistered. Legacy
+> referral/revenue/fee-wallet/subscription/config/wallet routes are removed (404),
+> alert delivery runs over Cloudflare Queues (the 5-minute `alert-flush.yml` cron is
+> retired), and the API worker runs a Cron Trigger dead-man's-switch watchdog. Full
+> contract: [docs/edge-plane.md](../docs/edge-plane.md).
 
 ## Live Deployment (Production)
 
@@ -146,43 +145,83 @@ curl "https://api.telegram.org/botYOUR_BOT_TOKEN/getWebhookInfo"
 
 ## API Endpoints
 
-| Endpoint                    | Method | Auth        | Description                           |
-| --------------------------- | ------ | ----------- | ------------------------------------- |
-| `/health`                   | GET    | None        | Health check                          |
-| `/v1/register`              | POST   | None¹       | Register new user, returns API key    |
-| `/v1/login`                 | POST   | Bearer      | Validate API key, returns user info   |
-| `/v1/whoami`                | GET    | Bearer      | Get current user info                 |
-| `/v1/whoami-telegram`       | POST   | Bot secret  | Look up user by telegram_id (for bot) |
-| `/v1/link-telegram/start`   | POST   | Bearer      | Generate `LINK-<16 hex>` code         |
-| `/v1/link-telegram/confirm` | POST   | Rate-limited² | Confirm Telegram link with code     |
-| `/v1/register-telegram`     | POST   | Bot secret  | Register via Telegram (for bot)       |
-| `/v1/agent-status`          | POST   | Bot secret  | Get agent status (for Telegram bot)   |
-| `/v1/issue`                 | POST   | Bearer      | Store an issue in D1                  |
-| `/v1/feedback`              | POST   | Bearer      | Store deduplicated agent feedback     |
-| `/v1/errors/report`         | POST   | Bearer      | Store one authenticated error report  |
-| `/v1/errors/batch`          | POST   | Bearer      | Store authenticated error reports     |
-| `/v1/installs/ping`         | POST   | Mixed       | Anonymous install; auth for lifecycle|
-| `/v1/alerts`                | POST   | Bearer      | Store an engine alert + push to Telegram |
-| `/v1/alerts/preferences`    | POST   | Bot secret  | Set `alerts_enabled` for a telegram_id |
-| `/v1/audit`                 | GET    | Admin       | Query deduplicated audit summaries   |
+| Endpoint | Method | Auth | Description |
+| --- | --- | --- | --- |
+| `/health` | GET | None | Health check |
+| `/v1/register` | POST | None¹ | Register new user, returns API key |
+| `/v1/login` | POST | Bearer | Validate API key, returns user info |
+| `/v1/whoami` | GET | Bearer | Get current user info |
+| `/v1/whoami-telegram` | POST | Bot secret | Look up user by telegram_id (for bot) |
+| `/v1/link-telegram/start` | POST | Bearer | Generate `LINK-<16 hex>` code |
+| `/v1/link-telegram/confirm` | POST | Rate-limited² | Confirm Telegram link with code |
+| `/v1/register-telegram` | POST | Bot secret | Register via Telegram (for bot) |
+| `/v1/agent-status` | POST | Bot secret | Get agent status (for Telegram bot) |
+| `/v1/agent-status/report` | POST | Bearer | Engine status + heartbeat report |
+| `/v1/heartbeat` | POST | None (opt-in) | Lightweight dead-man's-switch heartbeat |
+| `/v1/issue` | POST | Bearer | Store an issue in D1 |
+| `/v1/feedback` | POST | Bearer | Store deduplicated agent feedback |
+| `/v1/feedback` | GET | Admin | Query feedback |
+| `/v1/errors/report` | POST | Optional bearer³ | Store one sanitized error report |
+| `/v1/errors/batch` | POST | Optional bearer³ | Store sanitized error reports |
+| `/v1/errors/stats` | GET | Admin | Query aggregate error stats |
+| `/v1/installs/ping` | POST | Optional bearer⁴ | Anonymous opt-in usage/install ping |
+| `/v1/telemetry/fleet` | POST | None (opt-in) | Validated fleet spool upload (R2/AE/D1 rollups) |
+| `/v1/stats/public` | GET | None | Edge-cached aggregate stats (5m cache) |
+| `/v1/alerts` | POST | Bearer | Store an engine alert + enqueue delivery |
+| `/v1/alerts/preferences` | POST | Bot secret | Set `alerts_enabled` for a telegram_id |
+| `/v1/audit` | GET | Admin | Query deduplicated audit summaries |
 
 ¹ `/v1/register` is open for normal CLI registration, but binding a `telegram_id`
 in the same call requires the `X-Bot-Api-Secret` header.
 ² `/v1/link-telegram/confirm` is limited to 10 attempts/hour/IP, and each code is
 burned after 5 attempts. Link codes expire 10 minutes after issue (unixepoch
 comparison) and requesting a new code invalidates the user's outstanding ones.
+³ Anonymous opt-in crash ingestion is accepted; a valid bearer token still maps
+the report to the registered account.
+⁴ Anonymous opt-in `dev_start`/usage pings are accepted; a valid bearer token
+still attaches `user_id`.
 
-### Proactive alerts (engine → Telegram push)
+Removed in Phase 0 (#896/#892): `/v1/referral*`, `/v1/revenue*`, `/v1/fee-wallet`,
+`/v1/subscription*`, `/v1/config`, `/v1/wallet` — all return 404. Cloudflare
+never stores wallet data or billing state.
+
+### Proactive alerts (engine → Telegram via Queue)
 
 The engine emits alert events (`position_out_of_range`, `range_warning`,
-`exit_executed`, `risk_rejection`, `fee_milestone`) to `POST /v1/alerts` with
-its API key. The API worker stores every alert in the `alerts` D1 table
-(60/hour per user cap) and, when the user has a linked `telegram_id` and
-`alerts_enabled = 1`, forwards it to the bot worker's internal
-`POST /internal/deliver-alert` endpoint (authenticated with the same
-`BOT_API_SECRET` shared secret) which formats and pushes the Telegram message.
-Delivery is best-effort: undelivered alerts stay in D1 with `delivered_at`
-NULL. Users toggle delivery with `/alerts on|off` in the bot.
+`exit_executed`, `risk_rejection`, `fee_milestone`, `stablecoin_depeg`,
+`liquidity_drain`, `il_dominance`) to `POST /v1/alerts` with its API key. The
+API worker stores every alert in the `alerts` D1 table (60/hour per user cap) and
+enqueues `{ alertId, userId }` on `ALERT_QUEUE` when the binding is present. The
+Telegram bot worker consumes `prism-alert-queue`, re-reads D1, and pushes the
+formatted message when the user has a linked `telegram_id` and `alerts_enabled = 1`.
+Failed deliveries retry with bounded attempts and dead-letter to `prism-alert-dlq`;
+the old 5-minute GitHub Actions `alert-flush.yml` cron is retired. Users toggle
+delivery with `/alerts on|off` in the bot. `/internal/deliver-alert` and
+`/internal/flush-alerts` stay as fail-closed (`X-Bot-Api-Secret`) internal
+recovery endpoints.
+
+### Dead-man's-switch watchdog
+
+`POST /v1/heartbeat` (and `/v1/agent-status/report`) upsert `heartbeat_instances`.
+The API worker Cron Trigger (`*/5 * * * *`, `scheduled()` handler) calls
+`runHeartbeatWatchdog`, alerting configured Telegram/Discord/generic HTTPS webhook
+destinations when a running live instance's last heartbeat is older than
+`WATCHDOG_STALE_MS` (default 15m). Alerts coalesce per instance for
+`WATCHDOG_COALESCE_MS` (default 1h) and are bounded per run
+(`WATCHDOG_MAX_ALERTS_PER_RUN`, default 25). Destinations are env-only secrets
+(`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` or `WATCHDOG_TELEGRAM_*`,
+`WATCHDOG_DISCORD_WEBHOOK_URL`, `WATCHDOG_WEBHOOK_URL`); missing config is a
+no-op and one failing destination never blocks another.
+
+### Public stats + fleet telemetry
+
+`POST /v1/telemetry/fleet` validates/privacy-screens spool batches fail-closed,
+dedupes retries, archives to `TELEMETRY_ARCHIVE` (R2), writes aggregate points to
+`TELEMETRY_ANALYTICS` (Analytics Engine), and maintains bounded D1 rollups.
+`GET /v1/stats/public` returns `Cache-Control: public, max-age=300, s-maxage=300`
+aggregate version adoption, Blood vs TS runtime share, RPC scorecards, and
+pool-intel priors only with `K >= 5` distinct installs (never pool addresses,
+install ids, wallet data, or PnL). See [docs/edge-plane.md](../docs/edge-plane.md).
 
 ## Telegram Bot Commands
 
@@ -207,11 +246,18 @@ replies.
 
 ## Bindings
 
-Least-privilege bindings per Worker:
+Least-privilege bindings per Worker (declared in `cloudflare/infra/alchemy.run.ts`):
 
-- **API worker** — **DB** (D1, `prism-db`), **CACHE** (KV, `prism-cache`), **TELEMETRY_ARCHIVE** (R2, `prism-telemetry`: latest deduplicated error summaries)
-- **Telegram bot worker** — **DB** (D1, `prism-db`), **CACHE** (KV, `prism-cache`), plus the `API_SERVICE` binding to the API worker
-- The adopted `prism-backups` R2 bucket and `prism-memory` Vectorize index stay declared for stack management but are **not bound** to either Worker.
+- **API worker** — **DB** (D1, `prism-db`), **CACHE** (KV, `prism-cache`),
+  **TELEMETRY_ARCHIVE** (R2, `prism-telemetry`: error summaries + fleet batches),
+  **TELEMETRY_ANALYTICS** (Workers Analytics Engine `prism_telemetry_events`),
+  **ALERT_QUEUE** (Queue producer `prism-alert-queue`), Cron Trigger
+  `*/5 * * * *` for the heartbeat watchdog
+- **Telegram bot worker** — **DB** (D1, `prism-db`), **CACHE** (KV, `prism-cache`),
+  `API_SERVICE` service binding to the API worker, and the **ALERT_QUEUE**
+  consumer (`prism-alert-queue`, DLQ `prism-alert-dlq`)
+- The adopted `prism-backups` R2 bucket and `prism-memory` Vectorize index stay
+  declared for stack management but are **not bound** to either Worker.
 
 ## Observability
 
@@ -232,6 +278,13 @@ sanitized summary for each fingerprint is mirrored to the `prism-telemetry`
 R2 bucket (`TELEMETRY_ARCHIVE` binding) under `telemetry/errors/`. Retries
 with the same report ID are idempotent and do not increment the occurrence
 count.
+
+## Data export (before any legacy table retirement)
+
+`scripts/cf-export.sh [OUT_DIR]` exports D1 (`prism-db.sql`), R2 backups and
+telemetry buckets (when `R2_ENDPOINT` + S3 creds are set), and a SHA-256
+`MANIFEST.sha256`. Verify with `(cd <archive> && sha256sum -c MANIFEST.sha256)`.
+Never drop/export legacy D1/KV/R2/Vectorize data without a verified archive.
 
 ## Testing
 
@@ -307,9 +360,9 @@ The GitHub Actions workflow at `.github/workflows/deploy-cloudflare.yml` runs on
 | `TELEGRAM_WEBHOOK_SECRET`   | **NEW**      | Telegram `setWebhook` secret_token (bot worker)                           |
 | `BOT_API_SECRET`            | **NEW**      | Shared bot↔API secret; one value, set on both workers                     |
 | `ADMIN_API_KEY`             | **NEW**      | Admin endpoints, e.g. `/v1/audit` (API worker)                            |
-| `FEE_WALLET_ADDRESS`        | **NEW**      | Fee collection wallet, Solana address (API worker)                        |
+| `FEE_WALLET_ADDRESS`        | Legacy       | No longer bound/used by the API worker (#896/#892); workflow validation may still carry it until deploy config is retired |
 
-The five marked **NEW** must be added by the operator: their values cannot be extracted from the old wrangler secrets, so re-supply them. CI passes each one into the deploy environment, where `Config.redacted` resolves and uploads it as `secret_text`.
+The secrets marked **NEW** must be added by the operator. Optional watchdog destinations are env-only secrets uploaded only when supplied at deploy time: `WATCHDOG_TELEGRAM_CHAT_ID` (with `TELEGRAM_BOT_TOKEN`), `WATCHDOG_DISCORD_WEBHOOK_URL`, and `WATCHDOG_WEBHOOK_URL`.
 
 ## Troubleshooting
 
@@ -370,8 +423,11 @@ Declared as literal strings in each worker's `env: {}` block in `alchemy.run.ts`
 | -------------- | ---------------------------------------- | ----------- |
 | `ENVIRONMENT`  | `production`                             | Environment name (API worker) |
 | `API_BASE_URL` | `https://prism-api.irfndi.workers.dev`   | API URL (used by Telegram bot) |
+| `WATCHDOG_STALE_MS` | `900000` (15m) | Dead-man's-switch stale threshold (API worker) |
+| `WATCHDOG_COALESCE_MS` | `3600000` (1h) | Per-instance alert coalescing window |
+| `WATCHDOG_MAX_ALERTS_PER_RUN` | `25` | Per-Cron-run alert cap |
 
-Secrets (`TELEGRAM_BOT_TOKEN` on the bot worker only, `TELEGRAM_WEBHOOK_SECRET`, `BOT_API_SECRET` on both workers, `ADMIN_API_KEY`, and `FEE_WALLET_ADDRESS`) are declared with `Config.Redacted` and resolved from the deploy environment — never literal values in the composition root.
+Secrets (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `BOT_API_SECRET` on both workers, `ADMIN_API_KEY`, plus optional `WATCHDOG_TELEGRAM_CHAT_ID`, `WATCHDOG_DISCORD_WEBHOOK_URL`, `WATCHDOG_WEBHOOK_URL`) are declared with `Config.Redacted` and resolved from the deploy environment — never literal values in the composition root. `FEE_WALLET_ADDRESS` is no longer bound after the billing cleanup.
 
 ## Related Documentation
 

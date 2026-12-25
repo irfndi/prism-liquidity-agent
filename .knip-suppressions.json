@@ -470,10 +470,7 @@
         "FLEET_TELEMETRY_MASTER_ENV": {},
         "FLEET_TELEMETRY_SCHEMA_VERSION": {},
         "FLEET_TELEMETRY_SPOOL_FILE": {},
-        "getTelemetryConsent": {},
-        "isFleetTelemetryEnabledForCategory": {},
-        "isFleetTelemetryMasterEnabled": {},
-        "setTelemetryCategoryConsent": {}
+        "isFleetTelemetryMasterEnabled": {}
       },
       "types": {
         "FleetTelemetryConsentCategories": {},
