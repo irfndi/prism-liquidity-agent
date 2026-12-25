@@ -7,6 +7,30 @@ lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
 
+## Rust host freeze and continuous-upgrade policy (#890)
+
+**`native/rust/` is frozen to bugfix/parity-only maintenance.** The Rust host
+(`native/rust/`, including the 574 KB single-file `native/rust/src/main.rs`) is a
+shadow oracle kept only for parity checks and bug fixes; it receives **zero new
+TypeScript feature mirrors** going forward. Blood (`native/blood/`) is the
+long-term native lane and the Stage 5 retirement target for `native/rust/`
+(`prismd`). New integer kernels go TS → Lean → Blood only.
+
+**Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
+back-compat before 1.0. Until Blood reaches `1.0` stable, always track and
+upgrade to the latest `anomalyco/blood` release: update the verified `BLOOD_PIN`
+and SHA-256 pins across `.github/workflows/blood-parity.yml`,
+`.github/workflows/release.yml` and local toolchains in the same commit, and fix
+any pre-alpha breaking syntax, stdlib or lint change immediately so version debt
+never accumulates. `bun run blood:check-latest` (read-only, implemented in
+`scripts/blood/check-latest.ts`) parses `BLOOD_PIN` from
+`.github/workflows/blood-parity.yml`, queries
+`https://api.github.com/repos/anomalyco/blood/releases/latest` (honoring
+`GITHUB_TOKEN`/`GH_TOKEN` when present, then falling back to `gh auth token`),
+and reports whether the pin is up to date or behind with the new tag and asset
+SHA-256s. Add `--check` to exit 1 when behind, or `--json` for machine-readable
+output.
+
 ## What Blood is, in its own terms
 
 A self-hosting systems language that compiles to native code and WebAssembly: memory safety
@@ -157,11 +181,12 @@ Each stage is independently revertible and does not start until the previous gat
    twins in `native/lean/PrismFormal/Kernels.lean`, one at a time, each with the same
    fixture + parity treatment. Still nothing runs in production; this measures how much of
    the kernel surface Blood holds without friction.
-3. **Stage 2 — Rust host (`native/rust/`).** The host is a single binary with profiles and no
-   crypto of its own, so it is the first real replacement target. Prerequisites: stage 1
-   parity green for the kernels the host calls, an entry-point shim so both hosts can run
-   against the same config, and a measured comparison on CPU/RSS per deploy (the repo already
-   requires that after every deploy).
+3. **Stage 2 — Rust host (`native/rust/`) → Blood shadow host.** The Rust host is frozen
+   to bugfix/parity-only (#890); the replacement target is a Blood shadow host consuming the
+   pure kernel ABI with an entry-point parity harness, negative controls and RSS/CPU
+   measurements against `prismd`. Prerequisites: stage 1 parity green for the kernels the host
+   calls, an entry-point shim so both hosts can run against the same config, and a measured
+   comparison on CPU/RSS per deploy (the repo already requires that after every deploy).
 4. **Stage 3 — terminal UI (`cli/tui.ts`, `cli/tui-command.ts`).** A pure presentation
    surface reading the same state; a rendering diff plus a keyboard-interaction test is the
    gate. It has no money paths, which is why it comes before tooling that touches the ledger.
@@ -170,7 +195,9 @@ Each stage is independently revertible and does not start until the previous gat
    and `blood test` skip advantage pay off most.
 6. **Stage 5 — evidence-based retirement.** A module's old implementation is deleted only
    after the parity gate has held through a full release cycle, and only when the Blood leg
-   is the one actually shipping. Until then both lanes exist.
+   is the one actually shipping. `native/rust/` (`prismd`) is deleted once the Blood host
+   parity gate holds through a full release cycle and ships in release artifacts. Until then
+   both lanes exist.
 
 Lean and TLA+ stay. They are the proof lanes, not migration targets: a Blood port is
 another implementation to check against the proved model, never a replacement for the proof.
@@ -208,9 +235,10 @@ true:
   numbers production computes. Keep it in TS.
 - **Parity needs a shim that changes the contract.** If making Blood agree requires the
   incumbent to be redefined, the port is not a port.
-- **Compiler churn costs more than the port buys.** If a Blood release breaks the leg between
-  our own releases, and the time to re-green exceeds the value of the second oracle, freeze
-  the lane and record the version it last worked at.
+- **Compiler churn costs more than the port buys.** Under the continuous-upgrade policy
+  above, a Blood release that breaks the leg is fixed immediately rather than deferred; only
+  an explicit, recorded decision that the time to re-green exceeds the value of the second
+  oracle may freeze the lane, recording the version it last worked at.
 - **Toolchain friction blocks a machine class.** A leg that cannot be built on a standard CI
   runner, or that needs more memory than the smallest supported box has (as the compiler
   self-build does above), is not a lane we can maintain.
@@ -1025,7 +1053,9 @@ blocking gate. Local instructions and the expected table: [tla-blood-canary.md](
 Picking the next slice means picking between the two candidates in the staged order, and both
 hit a real, nameable gap rather than a preference.
 
-**Rust host (`native/rust/`) — blocked by three capabilities, two of them policy.**
+**Rust host (`native/rust/`) — frozen (#890) and blocked by three capabilities, two of them
+policy.** While frozen, `native/rust/` receives only bugfix/parity fixes; the Stage 2
+replacement is the Blood shadow host.
 1. *RPC credentials.* The host reads the RPC URL (with its API key) from config, so a Blood host
    would hold a credential. `pkg/http/tls` is unaudited and the ownership checker has known
    gaps: this is the same disqualification that keeps keys, signing and RPC auth in TS/Rust.

@@ -38,7 +38,9 @@ operations); Telegram remains optional.
 
 Direction of record: this section, plus the Lean kernels/laws in `native/lean/PrismFormal/` and the TLA+ specs under `native/tla/`.
 
-- **Rust host + Lean kernels + temporary TS engine** — TS (`engine/`, `cli/`, `bench/`) stays source of truth until parity is green. **No Cloudflare** compute; local-first product path.
+- **TS engine + Lean kernels + frozen Rust host + Blood native lane** — TS (`engine/`, `cli/`, `bench/`) stays source of truth until parity is green; `native/rust/` is frozen to bugfix/parity-only maintenance (#890) and Blood is the long-term native lane. **No Cloudflare** compute; local-first product path.
+- **`native/rust/` freeze (#890)**: `native/rust/` (including `native/rust/src/main.rs`) is frozen to **bugfix/parity-only** maintenance — zero new TS feature mirrors into Rust going forward. Blood (`native/blood/`) is the long-term native lane and the Stage 5 retirement target for `native/rust/` (`prismd`). New integer kernels go TS → Lean → Blood only. Roadmap, parity gate and stop conditions: `docs/blood-migration.md`.
+- **Blood pre-alpha continuous-upgrade policy**: Blood is pre-alpha with no back-compat before `1.0`, so always track and upgrade to the latest `anomalyco/blood` release until `1.0` stable — update verified SHA-256 pins across `.github/workflows/blood-parity.yml`, `.github/workflows/release.yml`, and local toolchains, and fix any pre-alpha breaking syntax/stdlib/lint changes immediately so version debt never accumulates. `bun run blood:check-latest` reports whether `BLOOD_PIN` is behind (read-only; `--check` exits 1 when behind, `--json` for machine output).
 - **Local-first setup**: no register/cloud account required; Helius key (+ optional System One / Cloudflare credentials) in `.env`.
 - **Lean workflow**: encode invariants as theorems in `native/lean/PrismFormal/Laws.lean` over kernels in `native/lean/PrismFormal/Kernels.lean`, and run `bun run verify:lean` before commit (drives `lake build` in `native/lean`; zero `sorry`); the compiled `prism-kernels` exe is the probe surface prismd + parity tests shell. TLA+ verification is pure Everystate with ZERO Java (`bun run verify:tla`; no JDK, no mutable jar download). Maintain the pstack `.opencode/skills/verify-*` skills alongside any guarded change (see Testing).
 - **System One (Clef-2) is soft-only**: calibrated probabilistic judgments via the Cloudflare Workers AI REST endpoint called directly from the local process (no Worker deployment); shadow-only by default, deepen only on measured expectancy lift — vendor benchmarks are not proof; never drives ENTER/EXIT and never overrides hard EXITs/LAWS (the one paper-only soft gate is the stress halve, see System One below).
@@ -64,6 +66,7 @@ bun run knip          # dead-code audit (knip; shrink-only .knip-suppressions.js
 bun run verify:lean   # Lean 4 kernels + proofs (lake build)
 bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)
 bun run verify:blood  # TS <-> Blood kernel parity (optional lane; skips without a Blood toolchain)
+bun run blood:check-latest # read-only check vs latest anomalyco/blood release (--check exits 1 when behind)
 bun run verify        # full gate: toolchain, boundaries, lint/format/docs, Lean, tests, Rust, TLA+
 ```
 
