@@ -31,6 +31,52 @@ and reports whether the pin is up to date or behind with the new tag and asset
 SHA-256s. Add `--check` to exit 1 when behind, or `--json` for machine-readable
 output.
 
+### Optional porting/verification aid: blood-anything (#890 follow-up)
+
+[`blood-anything`](https://github.com/vincentkoc/blood-anything) (MIT; npm
+`@vincentkoc/blood-anything`, Node.js 24+) is an optional, local
+function-by-function TypeScript→Blood porting helper: `plan` (read-only
+classification), `bridge`/`convert` (draft `.blood` + reviewable workspace),
+`record`/`props` (record original behavior + frozen scalar properties) and
+`gate`/`diff` (differential verification + `blood check`/`lint`/`build`/`test`).
+It is not a repo dependency and is not wired into CI or the parity gate.
+
+**Evaluated on Prism (2026-12-25, v0.1.3, Node v26.13.1).** `plan` runs
+read-only on Prism's TypeScript, but its scalar contract is narrow (signed
+32-bit integer/bool/string scalars; no interfaces/type aliases, `bigint`,
+`number | null | undefined`, `Number.*` or object parameters), so
+`engine/entry-range-guard.ts`, `engine/pool-score.ts` and `engine/fixed-usd.ts`
+classify as `manual`/`outside_contract` with no automatic drafts. Prism's
+integer kernels use wide `i64`/`u64`/BigInt domains (micro-USD, 1e-12 USD,
+ppm/ppb), so the Blood port remains hand-written even when this workflow harness
+is used.
+
+**Hard boundaries.**
+
+- Generated drafts are drafts only. They NEVER bypass Prism's fixture parity,
+  negative control, law checks in Blood, `bun run verify:blood`, Lean/TLA+
+  proofs, or the `native/rust/` freeze; the parity gate above stays the sole
+  switch authority.
+- `plan` is read-only; `record`/`convert`/`gate` execute the original and the
+  port without a sandbox. Only run trusted code, never untrusted input or
+  secrets, and keep workspaces private.
+- Verification is sampled, not proof: a pass covers recorded + fresh + nearby
+  inputs and frozen scalar properties, not all inputs. Lean/TLA+ remain the
+  proof lanes.
+- **Pin compatibility caveat.** The tool targets Blood **0.0.19** (`doctor`
+  asks for 0.0.19; README and install docs reference v0.0.19), while Prism pins
+  Blood **0.0.23**. Re-verify compatibility on every pre-alpha Blood bump,
+  alongside `bun run blood:check-latest`; when the tool lags, adapt/fork it or
+  write the port manually under the same fixture + negative-control + law-check
+  gate.
+- **Similar tools (evaluated, not adopted).** `QromaDigital/blood-anything` is
+  an MIT Rust CLI fork of `rust-anything` targeting Blood 0.0.19+ with broader
+  language coverage and a bridge/record/gate workflow;
+  `cmdr-chara/blood-anything` is an agent skill/CLI/MCP focused on Rust→Blood
+  FFI and benchmarks (no license file). Other `blood-anything` repositories are
+  early forks/experiments with no evidence beyond the above; none replaces the
+  parity gate.
+
 ## What Blood is, in its own terms
 
 A self-hosting systems language that compiles to native code and WebAssembly: memory safety
