@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase, hasVecMemoryTable } from "../engine/db.js";
 import { createPositionStore } from "../engine/db/positions.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 
 let tmpDir: string;
 let dbPath: string;
@@ -160,7 +161,7 @@ describe("positions closed-ledger indexes", () => {
       seed.exec("DROP INDEX IF EXISTS idx_positions_pool_closed_expr");
       seed.exec("DROP INDEX IF EXISTS idx_positions_closed_realized_usd");
       seed.exec("DROP INDEX IF EXISTS idx_positions_closed_realized_sol");
-      seed.run("DELETE FROM _migrations WHERE version = 56");
+      seed.run("DELETE FROM _migrations WHERE version >= 56");
       seed.exec("PRAGMA user_version = 55");
     } finally {
       seed.close();
@@ -174,9 +175,11 @@ describe("positions closed-ledger indexes", () => {
       const migrated = createDatabase(dbPath);
       try {
         expect(migrated.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
-          v: 56,
+          v: MAX_SUPPORTED_DB_MIGRATION_VERSION,
         });
-        expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 56 });
+        expect(migrated.query("PRAGMA user_version").get()).toEqual({
+          user_version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+        });
         // SAFETY: sqlite_master index rows have a string `name` column.
         const indexes = (
           migrated
