@@ -46,6 +46,7 @@
     "format:check": "oxfmt --check engine ops bench cli scripts evals",
     "check:toolchain": "bun run scripts/check-toolchain.ts",
     "check:boundaries": "bun run scripts/check-import-boundaries.ts",
+    "check:bundle-imports": "bun run scripts/check-bundle-imports.ts",
     "check:file-size": "bun run scripts/check-file-size.ts",
     "check:unused-exports": "bun run scripts/check-unused-exports.ts",
     "check:migrations": "bun run scripts/check-migrations.ts",

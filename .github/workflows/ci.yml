@@ -258,6 +258,14 @@ jobs:
       - name: Build engine bundle
         run: bun run build
 
+      # Release bundles run without node_modules, so every non-builtin import
+      # must resolve to an emitted chunk. PR CI used to compile only; an
+      # unresolved bare import (#1009 @meteora-ag/dlmm-pro-sdk, #1017 effect/*
+      # subpaths) therefore passed PR CI and failed days later in the canary
+      # bundle step. Run the release guard on the bundle that was just built.
+      - name: Check bundle self-containment
+        run: bun run check:bundle-imports
+
       # Smoke-test the shell wrapper (the package `bin` and primary user entry
       # point). `bash -n` catches quoting/unbound-variable regressions and the
       # version invocation proves it resolves bun and launches the CLI — the

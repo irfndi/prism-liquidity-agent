@@ -4,7 +4,7 @@ import path from "path";
 import { createHash } from "crypto";
 import { execSync, execFileSync } from "child_process";
 import { fileURLToPath } from "url";
-import { unresolvedBundleImports } from "./bundle-import-guard.js";
+import { assertSelfContainedBundles } from "./bundle-import-guard.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,19 +45,6 @@ function sha256(file: string): string {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-function assertSelfContainedBundles(): void {
-  const unresolved = unresolvedBundleImports(path.join(repoRoot, "dist")).map(
-    (entry) => `dist/${entry}`,
-  );
-  if (unresolved.length === 0) return;
-  console.error("✖ Release bundle contains unresolved bare imports:");
-  for (const entry of unresolved.slice(0, 30)) console.error(`  ${entry}`);
-  console.error(
-    "Add missing runtime dependencies (including subpath patterns) to `deps.alwaysBundle` in tsdown.config.ts / tsdown.cli.config.ts.",
-  );
-  process.exit(1);
-}
-
 const pkgPath = path.join(repoRoot, "package.json");
 // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
 const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as { version: string };
@@ -95,7 +82,7 @@ run(`bun run scripts/generate-vec-embed.ts ${platform} ${arch}`);
 // Build the engine and CLI bundles.
 run("bun run build");
 run("bunx --bun tsdown --config tsdown.cli.config.ts");
-assertSelfContainedBundles();
+assertSelfContainedBundles(path.join(repoRoot, "dist"));
 
 // Stage the distribution layout.
 const stageDir = path.join(repoRoot, ".prism-bundle-stage");

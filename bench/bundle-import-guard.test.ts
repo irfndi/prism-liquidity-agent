@@ -1,11 +1,27 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { UserConfig } from "tsdown";
 import { describe, expect, it } from "vitest";
 import { unresolvedBundleImports } from "../scripts/bundle-import-guard.js";
 import cliBundleConfig from "../tsdown.cli.config.js";
 import engineBundleConfig from "../tsdown.config.js";
+
+const ciWorkflow = readFileSync(
+  fileURLToPath(new URL("../.github/workflows/ci.yml", import.meta.url)),
+  "utf8",
+);
+
+/** Extract the YAML block for one top-level job (two-space indentation). */
+function ciJobBlock(name: string): string {
+  const marker = `\n  ${name}:\n`;
+  const start = ciWorkflow.indexOf(marker);
+  if (start === -1) throw new Error(`missing ci.yml job ${name}`);
+  const rest = ciWorkflow.slice(start + marker.length);
+  const next = rest.search(/\n {2}[A-Za-z0-9_-]+:\n/);
+  return next === -1 ? rest : rest.slice(0, next);
+}
 
 /** Both release configs use the array form; other forms are out of scope here. */
 function alwaysBundlePatterns(config: UserConfig): ReadonlyArray<string | RegExp> {
@@ -32,6 +48,25 @@ describe("release bundle import guard", () => {
         ).toBe(true);
       }
     }
+  });
+
+  it("runs the bundle self-containment check in CI's build job right after the build", () => {
+    const build = ciJobBlock("build");
+    const buildStep = build.indexOf("- name: Build engine bundle");
+    const guardStep = build.indexOf("- name: Check bundle self-containment");
+    expect(buildStep).toBeGreaterThan(-1);
+    expect(guardStep).toBeGreaterThan(buildStep);
+    expect(build.slice(guardStep)).toContain("run: bun run check:bundle-imports");
+    // The guard must be the very next step after the bundle is emitted, so the
+    // check always scans fresh output; it runs only in the build job because
+    // that is the job every PR executes.
+    const afterBuild = build.slice(buildStep + 1);
+    const nextStep = afterBuild.search(/\n {6}- name:/);
+    expect(nextStep).toBeGreaterThan(-1);
+    expect(afterBuild.slice(nextStep + 1).split("\n")[0]).toBe(
+      "      - name: Check bundle self-containment",
+    );
+    expect(ciWorkflow.match(/run: bun run check:bundle-imports/g)).toHaveLength(1);
   });
 
   it("flags unresolved bare imports including subpaths while allowing builtins and chunks", () => {
