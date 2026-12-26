@@ -3,6 +3,23 @@ import type { HarnessPositionSnapshot } from "../db/position-types.js";
 import type { PnlAudit } from "../pnl-audit.js";
 import type { JsonValue } from "../types.js";
 
+/** One position-lifecycle event row (`position_events`). */
+interface PositionEventRow {
+  readonly id: string;
+  readonly poolAddress: string;
+  readonly positionPubKey: string | null;
+  readonly positionId: string | null;
+  readonly event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
+  readonly valueUsd: number | null;
+  readonly feesUsd: number | null;
+  readonly valueSol?: number | null | undefined;
+  readonly feesSol?: number | null | undefined;
+  readonly solPriceUsd?: number | null | undefined;
+  readonly price: number | null;
+  readonly metadata: string | null;
+  readonly createdAt: number;
+}
+
 /** Position ledger CRUD, per-cycle state, realized-PnL reads, and events. */
 export interface DbPositionsApi {
   /**
@@ -522,24 +539,15 @@ export interface DbPositionsApi {
 
   /** Events for ONE position (position_id index), oldest first — the
    *  per-position projection of `getPositionEvents`. */
-  readonly getPositionEventsByPosition: (positionId: string) => Effect.Effect<
-    ReadonlyArray<{
-      id: string;
-      poolAddress: string;
-      positionPubKey: string | null;
-      positionId: string | null;
-      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
-      valueUsd: number | null;
-      feesUsd: number | null;
-      valueSol?: number | null | undefined;
-      feesSol?: number | null | undefined;
-      solPriceUsd?: number | null | undefined;
-      price: number | null;
-      metadata: string | null;
-      createdAt: number;
-    }>,
-    Error
-  >;
+  readonly getPositionEventsByPosition: (
+    positionId: string,
+  ) => Effect.Effect<ReadonlyArray<PositionEventRow>, Error>;
+
+  /** Events for every closed position (closed_at / paper_exited_at set),
+   *  oldest first within each position — the batched projection of
+   *  `getPositionEventsByPosition` for ledger-wide reports. Optional so
+   *  legacy mocks fall back to the per-position reads. */
+  readonly getClosedPositionEvents?: () => Effect.Effect<ReadonlyArray<PositionEventRow>, Error>;
 
   /** Narrow per-cycle position update (mark + accrued fees + OOR counters):
    *  writes only the columns `refreshPositionValue`/`trackPositionRange`

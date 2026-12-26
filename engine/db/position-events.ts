@@ -5,7 +5,10 @@ import { DbRow, queryAll, runOne, serializeJson, tryDb } from "./context.js";
 
 type PositionEventStore = Pick<
   DbPositionsApi,
-  "savePositionEvent" | "getPositionEvents" | "getPositionEventsByPosition"
+  | "savePositionEvent"
+  | "getPositionEvents"
+  | "getPositionEventsByPosition"
+  | "getClosedPositionEvents"
 >;
 
 export function createPositionEventStore(db: Database): PositionEventStore {
@@ -59,6 +62,24 @@ export function createPositionEventStore(db: Database): PositionEventStore {
                WHERE position_id = ?
                ORDER BY created_at ASC, rowid ASC`,
           positionId,
+        );
+        return rows.map(rowToPositionEvent);
+      }),
+
+    // Batched closed-ledger projection: every event belonging to a closed
+    // position in one query (the positions→events join replaces N per-position
+    // reads in ledger-wide reports). Same oldest-first ordering per position.
+    getClosedPositionEvents: () =>
+      tryDb(() => {
+        const rows = queryAll<DbRow>(
+          db,
+          `SELECT e.* FROM position_events e
+               WHERE e.position_id IN (
+                 SELECT position_id FROM positions
+                  WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+                    AND position_id IS NOT NULL
+               )
+               ORDER BY e.created_at ASC, e.rowid ASC`,
         );
         return rows.map(rowToPositionEvent);
       }),
