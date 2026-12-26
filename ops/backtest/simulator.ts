@@ -979,6 +979,7 @@ export function runBacktestFromTicks(
       const driftExitRealizedUsd = driftExitNotionalUsd + positionFeesUsd - exit.total;
       totalIl += driftIlUsd;
       value += driftExitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
+      cooldowns.arm("drift", tick.pool.timestamp, driftExitRealizedUsd - entryDepositedUsd);
       recordExit("drift", tickIndex, driftExitRealizedUsd);
       hasPosition = false;
       positionSizeUsd = 0;

@@ -45,8 +45,8 @@ export function logReplayLimitations(): void {
   log.warn("    allocation, and trailing-stop EXIT decisions.");
   log.warn("    Live-only effects remain unavailable: memory retrieval/persistence,");
   log.warn("    agent proposals, gas/recovery gates, and on-chain execution.");
-  log.warn("  • Each pool runs independently with $10K. Total PnL is the");
-  log.warn("    sum of 6 independent portfolios ($60K deployed, not $10K).");
+  log.warn("  • Each pool runs independently with $10K. Total PnL sums the");
+  log.warn("    per-pool portfolios for the selected --pools list.");
   log.warn("  • Rotation exits are NOT modeled (AX-P): live rotation compares");
   log.warn("    NET APR across held positions portfolio-wide and frees a slot");
   log.warn("    for another pool — no cross-pool state exists in this per-pool");

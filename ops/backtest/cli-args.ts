@@ -108,33 +108,40 @@ interface ArgHandlerTable {
   [flag: string]: ArgHandler;
 }
 
+function requireValue(next: string | undefined, flag: string, expectation: string): string {
+  if (!next || next.startsWith("--")) {
+    throw new Error(`Invalid ${flag} value: expected ${expectation}.`);
+  }
+  return next;
+}
+
 const ARG_HANDLERS: ArgHandlerTable = {
   "--days": (out, next) => {
-    if (!next) return 0;
-    out.days = parseDays(next);
+    out.days = parseDays(requireValue(next, "--days", "a finite number between 1 and 3650"));
     return 1;
   },
   "--pools": (out, next) => {
-    if (!next) return 0;
-    out.pools = splitPoolList(next);
+    out.pools = splitPoolList(requireValue(next, "--pools", "a comma-separated pool list"));
     return 1;
   },
   "--source": (out, next) => {
-    if (next !== "synthetic" && next !== "replay") return 0;
-    out.source = next;
+    const value = requireValue(next, "--source", "synthetic or replay");
+    if (value !== "synthetic" && value !== "replay") {
+      throw new Error(`Invalid --source value: ${value}. Expected synthetic or replay.`);
+    }
+    out.source = value;
     return 1;
   },
   "--db": (out, next) => {
-    if (!next) return 0;
-    out.dbPath = next;
+    out.dbPath = requireValue(next, "--db", "a database path");
     return 1;
   },
   "--seed": (out, next) => {
-    if (!next) return 0;
+    const value = requireValue(next, "--seed", "an unsigned 32-bit integer");
     if (out.seeds !== undefined) {
       throw new Error("The --seed and --seeds options are mutually exclusive.");
     }
-    out.seed = parseUnsignedSeed(next, "--seed");
+    out.seed = parseUnsignedSeed(value, "--seed");
     return 1;
   },
   "--seeds": (out, next) => {
