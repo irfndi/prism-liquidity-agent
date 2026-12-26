@@ -1350,6 +1350,14 @@ describe("net expected swap output + v2 vs v1 route comparison", () => {
     expect(rawWins.decision).toBe("v2");
     expect(rawWins.v2NetOutAtomic).toBe(6_666_661_667n);
 
+    const feeBearingV2 = { ...v2, feeBps: 100 };
+    const feeBearingCompare = compareV2AgainstV1Route(
+      feeBearingV2,
+      v1Quote(6_600_000_000n),
+      options,
+    );
+    expect(feeBearingCompare.v1NetOutAtomic).toBe(6_534_000_000n);
+
     const rawWithoutFee = fixtureRecord("metis-order.json");
     delete rawWithoutFee.feeBps;
     const feeUnknown = compareV2AgainstV1Route(rawWithoutFee, v1Quote(6_600_000_000n), options);

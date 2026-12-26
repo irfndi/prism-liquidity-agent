@@ -605,6 +605,7 @@ export function compareV2AgainstV1Route(
       outAmount: normalizedV1.outAmount,
       outputMint: v2Quote.outputMint,
       prioritizationFeeLamports: v1PriorityFeeLamports,
+      feeBps: v2Quote.feeBps,
     },
     {
       priorityFeeLamports: v1PriorityFeeLamports,

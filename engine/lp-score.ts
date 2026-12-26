@@ -1143,7 +1143,7 @@ export function buildReportLpScore(
     openPositions,
     currency: "sol",
     fromMs,
-    toMs: nowMs,
+    toMs: now,
     includeOpenPositions,
   });
   const usd = computeLpScore({
@@ -1151,7 +1151,7 @@ export function buildReportLpScore(
     openPositions,
     currency: "usd",
     fromMs,
-    toMs: nowMs,
+    toMs: now,
     includeOpenPositions,
   });
   return {
