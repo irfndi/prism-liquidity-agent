@@ -41,10 +41,10 @@ EXPECTED=(
   "fail|Cooldown.tla|CooldownOorEscalationBuggy.cfg|OorEscalationEscalates|11"
   "fail|Cooldown.tla|CooldownLowYieldResetBuggy.cfg|LowYieldPreservesOorCount|12"
   "fail|Cooldown.tla|CooldownDensityBandBuggy.cfg|FeeDensityBandMonotone|3"
-  "fail|Cooldown.tla|CooldownHorizonBuggy.cfg|HorizonMergeIsMax|395"
+  "fail|Cooldown.tla|CooldownHorizonBuggy.cfg|HorizonMergeIsMax|416"
   "fail|Cooldown.tla|CooldownExitHorizonBuggy.cfg|HorizonMergeIsMax|12"
   "fail|Cooldown.tla|CooldownEnterBuggy.cfg|CooldownBlocksEnter|18"
-  "fail|Cooldown.tla|CooldownExitBuggy.cfg|CooldownNeverBlocksExit|256"
+  "fail|Cooldown.tla|CooldownExitBuggy.cfg|CooldownNeverBlocksExit|264"
   "fail|Cooldown.tla|CooldownLedgerBuggy.cfg|UnreadableLedgerBlocksEnter|9"
   "fail|Cooldown.tla|CooldownReadFailBuggy.cfg|ArmNeverShrinksOnReadError|61"
 )
