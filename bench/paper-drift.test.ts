@@ -1,93 +1,151 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
 import { createDatabase } from "../engine/db.js";
+import type { JsonValue } from "../engine/types.js";
 import {
   buildPaperDriftReport,
+  DAY_MS,
   type PaperDriftPositionRow,
   type PaperDriftSideInput,
 } from "../engine/paper-drift-aggregate.js";
 import { readPaperDriftReport, renderPaperDriftReport } from "../engine/paper-drift.js";
 
 const CLI_PATH = join(process.cwd(), "cli", "index.ts");
-const DAY_MS = 24 * 60 * 60 * 1000;
-const NOW = Date.now();
-const POOL_A = "DriftPoolA111111111111111111111111111111111";
-const POOL_B = "DriftPoolB111111111111111111111111111111111";
-const POOL_C = "DriftPoolC111111111111111111111111111111111";
-const POOL_D = "DriftPoolD111111111111111111111111111111111";
+const NOW = Date.parse("2026-12-27T12:00:00.000Z");
+const POOLS = Array.from(
+  { length: 5 },
+  (_, index) => `DriftPool${index + 1}11111111111111111111111111111`,
+);
+const TEMP_DIRS: string[] = [];
 
-let tempDir: string | null = null;
+afterEach(() => {
+  for (const dir of TEMP_DIRS.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
-function makeDb(): string {
-  tempDir = mkdtempSync(join(tmpdir(), "prism-paper-drift-"));
-  const dbPath = join(tempDir, "prism.db");
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "prism-paper-drift-"));
+  TEMP_DIRS.push(dir);
+  return dir;
+}
+
+function makeDb(name: string): string {
+  const dbPath = join(tempDir(), name);
   const db = createDatabase(dbPath);
   db.close();
   return dbPath;
 }
 
+/** Legacy/minimal schema: no audit, events, settlement_jobs or DLMM Pro tables. */
+function makeMinimalDb(name: string): string {
+  const dbPath = join(tempDir(), name);
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE positions (
+      position_id TEXT PRIMARY KEY,
+      pool_address TEXT NOT NULL,
+      position_pubkey TEXT,
+      deposited_usd REAL,
+      closed_at INTEGER,
+      realized_pnl_usd REAL
+    );
+  `);
+  db.close();
+  return dbPath;
+}
+
+function insertMinimalPosition(
+  dbPath: string,
+  row: {
+    readonly id: string;
+    readonly pool: string;
+    readonly pubkey: string | null;
+    readonly realized: number;
+  },
+): void {
+  const db = new Database(dbPath);
+  db.query(
+    "INSERT INTO positions (position_id, pool_address, position_pubkey, deposited_usd, closed_at, realized_pnl_usd) VALUES (?, ?, ?, 100, ?, ?)",
+  ).run(row.id, row.pool, row.pubkey, NOW - DAY_MS, row.realized);
+  db.close();
+}
+
+interface PositionSeed {
+  readonly id: string;
+  readonly pool: string;
+  readonly pubkey: string | null;
+  readonly closedAt: number;
+  readonly openedAt?: number;
+  readonly deposited?: number;
+  readonly realized: number | null;
+  readonly fees?: number;
+  readonly sol?: number | null;
+  readonly overhead?: number | null;
+  readonly symbols?: readonly [string, string];
+}
+
+// oxlint-disable-next-line complexity -- deterministic fixture defaults for nullable columns.
+function insertPosition(dbPath: string, row: PositionSeed): void {
+  const db = new Database(dbPath);
+  db.query(
+    `INSERT INTO positions (position_id, pool_address, position_pubkey,
+       token_x_symbol, token_y_symbol, deposited_usd, current_value_usd, timestamp,
+       cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd, closed_at,
+       realized_pnl_usd, realized_pnl_sol, entry_overhead_usd, entry_sol_price_usd,
+       paper_exited_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 150, NULL)`,
+  ).run(
+    row.id,
+    row.pool,
+    row.pubkey,
+    row.symbols?.[0] ?? "SOL",
+    row.symbols?.[1] ?? "TOKEN",
+    row.deposited ?? 100,
+    row.deposited ?? 100,
+    row.openedAt ?? row.closedAt - 2 * 3_600_000,
+    row.fees ?? 0,
+    row.closedAt,
+    row.realized,
+    row.sol === undefined ? 0.01 : row.sol,
+    row.overhead ?? null,
+  );
+  db.close();
+}
+
 function insertAudit(
   dbPath: string,
-  row: { id: string; pool: string; executed: number; timestamp: number; paperTrading: number },
+  row: {
+    readonly id: string;
+    readonly pool: string;
+    readonly executed: number;
+    readonly ts: number;
+  },
 ): void {
   const db = new Database(dbPath);
   db.query(
     `INSERT INTO audit (id, timestamp, cycle_id, pool_address, action, confidence, reasoning,
        metrics_json, risk_result_json, executed, paper_trading, tx_signature, error,
        rule_ids_json, policy_version, position_id)
-     VALUES (?, ?, 'cycle-1', ?, 'ENTER', 0.8, 'test enter', NULL, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL)`,
-  ).run(row.id, row.timestamp, row.pool, row.executed, row.paperTrading);
-  db.close();
-}
-
-function insertPosition(
-  dbPath: string,
-  row: {
-    id: string;
-    pool: string;
-    pubkey: string | null;
-    closedAt: number;
-    fees: number;
-    sol: number | null;
-    realizedUsd?: number | null;
-  },
-): void {
-  const db = new Database(dbPath);
-  db.query(
-    `INSERT INTO positions (position_id, pool_address, position_pubkey, deposited_usd,
-       current_value_usd, token_x_symbol, token_y_symbol, timestamp, cumulative_fees_claimed_usd,
-       cumulative_rewards_claimed_usd, closed_at, realized_pnl_usd, realized_pnl_sol,
-       entry_overhead_usd, entry_sol_price_usd, paper_exited_at)
-     VALUES (?, ?, ?, 20, 20, 'SOL', 'TOKEN', ?, ?, 0, ?, ?, ?, 2.96, 150, ?)`,
-  ).run(
-    row.id,
-    row.pool,
-    row.pubkey,
-    row.closedAt - 60_000,
-    row.fees,
-    row.closedAt,
-    row.realizedUsd ?? 0,
-    row.sol,
-    row.pubkey === null ? row.closedAt : null,
-  );
+     VALUES (?, ?, 'cycle-1', ?, 'ENTER', 0.8, 'test enter', NULL, NULL, ?, 0, NULL, NULL,
+       NULL, NULL, NULL)`,
+  ).run(row.id, row.ts, row.pool, row.executed);
   db.close();
 }
 
 function insertEvent(
   dbPath: string,
   row: {
-    id: string;
-    pool: string;
-    positionId: string;
-    positionPubkey: string | null;
-    event: "ENTER" | "EXIT";
-    metadata: string;
-    createdAt: number;
+    readonly id: string;
+    readonly pool: string;
+    readonly positionId: string;
+    readonly positionPubkey: string | null;
+    readonly event: "ENTER" | "EXIT";
+    readonly metadata: Record<string, JsonValue>;
+    readonly createdAt: number;
   },
 ): void {
   const db = new Database(dbPath);
@@ -101,7 +159,7 @@ function insertEvent(
     row.positionPubkey,
     row.positionId,
     row.event,
-    row.metadata,
+    JSON.stringify(row.metadata),
     row.createdAt,
   );
   db.close();
@@ -110,12 +168,12 @@ function insertEvent(
 function insertSettlementJob(
   dbPath: string,
   row: {
-    id: string;
-    pool: string;
-    positionId: string;
-    status: string;
-    executionCostUsd: number | null;
-    createdAt: number;
+    readonly id: string;
+    readonly pool: string;
+    readonly positionId: string;
+    readonly status: string;
+    readonly executionCostUsd: number | null;
+    readonly createdAt: number;
   },
 ): void {
   const db = new Database(dbPath);
@@ -139,274 +197,180 @@ function insertSettlementJob(
   db.close();
 }
 
-function seedPaperDb(dbPath: string): void {
-  // Pool A: 5 ENTER attempts, 4 executed → 0.8 fill.
-  for (let i = 0; i < 4; i += 1) {
-    insertAudit(dbPath, {
-      id: `pa-exec-${i}`,
-      pool: POOL_A,
-      executed: 1,
-      timestamp: NOW - 2 * DAY_MS + i,
-      paperTrading: 1,
-    });
-  }
-  insertAudit(dbPath, {
-    id: "pa-rej-0",
-    pool: POOL_A,
-    executed: 0,
-    timestamp: NOW - 2 * DAY_MS + 5,
-    paperTrading: 1,
-  });
-  // Pool B: 4 ENTER attempts, 3 executed → 0.75 fill.
-  for (let i = 0; i < 3; i += 1) {
-    insertAudit(dbPath, {
-      id: `pb-exec-${i}`,
-      pool: POOL_B,
-      executed: 1,
-      timestamp: NOW - 2 * DAY_MS + 10 + i,
-      paperTrading: 1,
-    });
-  }
-  insertAudit(dbPath, {
-    id: "pb-rej-0",
-    pool: POOL_B,
-    executed: 0,
-    timestamp: NOW - 2 * DAY_MS + 15,
-    paperTrading: 1,
-  });
-  insertAudit(dbPath, {
-    id: "pc-exec-0",
-    pool: POOL_C,
-    executed: 1,
-    timestamp: NOW - DAY_MS,
-    paperTrading: 1,
-  });
-
-  // Pool A paper closes: fees 2.0, SOL 0.03, slippage/shortfall 0.40, priority 0.004.
-  insertPosition(dbPath, {
-    id: "paper-a-1",
-    pool: POOL_A,
-    pubkey: null,
-    closedAt: NOW - DAY_MS,
-    fees: 1.5,
-    sol: 0.02,
-  });
-  insertPosition(dbPath, {
-    id: "paper-a-2",
-    pool: POOL_A,
-    pubkey: null,
-    closedAt: NOW - DAY_MS + 1_000,
-    fees: 0.5,
-    sol: 0.01,
-  });
-  insertEvent(dbPath, {
-    id: "paper-a-1-enter",
-    pool: POOL_A,
-    positionId: "paper-a-1",
-    positionPubkey: null,
-    event: "ENTER",
-    metadata: JSON.stringify({ entryPriorityFeeUsd: 0.002 }),
-    createdAt: NOW - 2 * DAY_MS,
-  });
-  insertEvent(dbPath, {
-    id: "paper-a-1-exit",
-    pool: POOL_A,
-    positionId: "paper-a-1",
-    positionPubkey: null,
-    event: "EXIT",
-    metadata: JSON.stringify({
-      exitShortfallUsd: 0.1,
-      exitSlippageUsd: 0.15,
-      entryPriorityFeeUsd: 0.002,
-    }),
-    createdAt: NOW - DAY_MS,
-  });
-  insertEvent(dbPath, {
-    id: "paper-a-2-enter",
-    pool: POOL_A,
-    positionId: "paper-a-2",
-    positionPubkey: null,
-    event: "ENTER",
-    metadata: JSON.stringify({ entryPriorityFeeUsd: 0.002 }),
-    createdAt: NOW - 2 * DAY_MS + 1_000,
-  });
-  insertEvent(dbPath, {
-    id: "paper-a-2-exit",
-    pool: POOL_A,
-    positionId: "paper-a-2",
-    positionPubkey: null,
-    event: "EXIT",
-    metadata: JSON.stringify({
-      exitShortfallUsd: 0.05,
-      exitSlippageUsd: 0.1,
-      entryPriorityFeeUsd: 0.002,
-    }),
-    createdAt: NOW - DAY_MS + 1_000,
-  });
-
-  // Pool B paper close: fees 1.0, SOL 0.01, slippage 0.15, priority 0.001.
-  insertPosition(dbPath, {
-    id: "paper-b-1",
-    pool: POOL_B,
-    pubkey: null,
-    closedAt: NOW - DAY_MS,
-    fees: 1,
-    sol: 0.01,
-  });
-  insertEvent(dbPath, {
-    id: "paper-b-1-enter",
-    pool: POOL_B,
-    positionId: "paper-b-1",
-    positionPubkey: null,
-    event: "ENTER",
-    metadata: JSON.stringify({ entryPriorityFeeUsd: 0.001 }),
-    createdAt: NOW - 2 * DAY_MS,
-  });
-  insertEvent(dbPath, {
-    id: "paper-b-1-exit",
-    pool: POOL_B,
-    positionId: "paper-b-1",
-    positionPubkey: null,
-    event: "EXIT",
-    metadata: JSON.stringify({
-      exitShortfallUsd: 0.1,
-      exitSlippageUsd: 0.05,
-      entryPriorityFeeUsd: 0.001,
-    }),
-    createdAt: NOW - DAY_MS,
-  });
-
-  // Pool C unmatched paper-only pool.
-  insertPosition(dbPath, {
-    id: "paper-c-1",
-    pool: POOL_C,
-    pubkey: null,
-    closedAt: NOW - DAY_MS,
-    fees: 9,
-    sol: 9,
-  });
+function insertDlmmPro(
+  dbPath: string,
+  row: {
+    readonly id: string;
+    readonly pool: string;
+    readonly closedAt: number;
+    readonly realized: number | null;
+    readonly entryTvlUsd: number | null;
+  },
+): void {
+  const db = new Database(dbPath);
+  db.query(
+    `INSERT INTO dlmm_pro_paper_positions (position_id, pool_address, venue, pair_name,
+       token_x_mint, token_x_symbol, token_x_decimals, token_y_mint, token_y_symbol,
+       token_y_decimals, entry_price_native, entry_quote_price_usd, entry_tick, lower_tick,
+       upper_tick, tick_spacing, lower_price, upper_price, deposited_usd, current_value_usd,
+       cumulative_fees_usd, entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate_ppm,
+       entry_pool_age_hours, opened_at, last_accrued_at, closed_at, close_reason,
+       realized_pnl_usd)
+     VALUES (?, ?, 'meteora-dlmm-pro', 'SOL/TOKEN', 'xMint', 'SOL', 9, 'yMint', 'TOKEN', 6,
+       1.2, 1.2, 0, -10, 10, 1, 1, 2, 100, 100, 1, 50, ?, 3000, 5, ?, ?, ?, 'test', ?)`,
+  ).run(
+    row.id,
+    row.pool,
+    row.entryTvlUsd,
+    row.closedAt - 2 * 3_600_000,
+    row.closedAt,
+    row.closedAt,
+    row.realized,
+  );
+  db.close();
 }
 
-function seedLiveDb(dbPath: string): void {
-  // Pool A: 4 ENTER attempts, 2 executed → 0.5 fill.
-  for (let i = 0; i < 2; i += 1) {
-    insertAudit(dbPath, {
-      id: `la-exec-${i}`,
-      pool: POOL_A,
-      executed: 1,
-      timestamp: NOW - 2 * DAY_MS + i,
-      paperTrading: 0,
-    });
-  }
-  for (let i = 0; i < 2; i += 1) {
-    insertAudit(dbPath, {
-      id: `la-rej-${i}`,
-      pool: POOL_A,
-      executed: 0,
-      timestamp: NOW - 2 * DAY_MS + 5 + i,
-      paperTrading: 0,
-    });
-  }
-  // Pool B: 2 ENTER attempts, 2 executed → 1.0 fill.
-  for (let i = 0; i < 2; i += 1) {
-    insertAudit(dbPath, {
-      id: `lb-exec-${i}`,
-      pool: POOL_B,
-      executed: 1,
-      timestamp: NOW - 2 * DAY_MS + 10 + i,
-      paperTrading: 0,
-    });
-  }
-  insertAudit(dbPath, {
-    id: "ld-exec-0",
-    pool: POOL_D,
-    executed: 1,
-    timestamp: NOW - DAY_MS,
-    paperTrading: 0,
-  });
+/**
+ * Five matched pools × two closes per side. Live carries real execution
+ * overhead and lower fills; paper is optimistic on return, fees and costs.
+ */
+function seedOptimisticFixture(paperDb: string, liveDb: string): void {
+  for (let i = 0; i < POOLS.length; i += 1) {
+    const pool = POOLS[i]!;
+    for (let j = 0; j < 2; j += 1) {
+      const closeAt = NOW - DAY_MS + i * 1_000 + j;
+      const paperId = `paper-${i}-${j}`;
+      insertPosition(paperDb, {
+        id: paperId,
+        pool,
+        pubkey: null,
+        closedAt: closeAt,
+        realized: 6,
+        fees: 3,
+        sol: 0.01,
+        symbols: ["SOL", `TOK${i}`],
+      });
+      insertEvent(paperDb, {
+        id: `${paperId}-enter`,
+        pool,
+        positionId: paperId,
+        positionPubkey: null,
+        event: "ENTER",
+        metadata: { entryOverheadUsd: 0.01, entryPriorityFeeUsd: 0.002 },
+        createdAt: closeAt - 2 * 3_600_000,
+      });
+      insertEvent(paperDb, {
+        id: `${paperId}-exit`,
+        pool,
+        positionId: paperId,
+        positionPubkey: null,
+        event: "EXIT",
+        metadata: {
+          modeledCostsUsd: 0.2,
+          exitShortfallUsd: 0.05,
+          exitSlippageUsd: 0.05,
+          entryPriorityFeeUsd: 0.002,
+        },
+        createdAt: closeAt,
+      });
+      insertAudit(paperDb, {
+        id: `${paperId}-audit`,
+        pool,
+        executed: 1,
+        ts: closeAt - 2 * 3_600_000,
+      });
 
-  // Pool A live closes: fees 1.6, SOL 0.02, settlement slippage 0.20, prep fees 0.008.
-  insertPosition(dbPath, {
-    id: "live-a-1",
-    pool: POOL_A,
-    pubkey: "LiveA1",
-    closedAt: NOW - DAY_MS,
-    fees: 0.9,
-    sol: 0.01,
-  });
-  insertPosition(dbPath, {
-    id: "live-a-2",
-    pool: POOL_A,
-    pubkey: "LiveA2",
-    closedAt: NOW - DAY_MS + 1_000,
-    fees: 0.7,
-    sol: 0.01,
-  });
-  insertEvent(dbPath, {
-    id: "live-a-1-enter",
-    pool: POOL_A,
-    positionId: "live-a-1",
-    positionPubkey: "LiveA1",
-    event: "ENTER",
-    metadata: JSON.stringify({ prepReceipts: [{ feeUsd: 0.003 }, { feeUsd: 0.002 }] }),
-    createdAt: NOW - 2 * DAY_MS,
-  });
-  insertEvent(dbPath, {
-    id: "live-a-2-enter",
-    pool: POOL_A,
-    positionId: "live-a-2",
-    positionPubkey: "LiveA2",
-    event: "ENTER",
-    metadata: JSON.stringify({ prepReceipts: [{ feeUsd: 0.002 }, { feeUsd: 0.001 }] }),
-    createdAt: NOW - 2 * DAY_MS + 1_000,
-  });
-  insertSettlementJob(dbPath, {
-    id: "job-live-a-1",
-    pool: POOL_A,
-    positionId: "live-a-1",
-    status: "confirmed",
-    executionCostUsd: 0.12,
-    createdAt: NOW - DAY_MS,
-  });
-  insertSettlementJob(dbPath, {
-    id: "job-live-a-2",
-    pool: POOL_A,
-    positionId: "live-a-2",
-    status: "confirmed",
-    executionCostUsd: 0.08,
-    createdAt: NOW - DAY_MS + 1_000,
-  });
-
-  // Pool B live close: fees 1.0, SOL 0.01, settlement slippage 0.15, prep fee 0.001.
-  insertPosition(dbPath, {
-    id: "live-b-1",
-    pool: POOL_B,
-    pubkey: "LiveB1",
-    closedAt: NOW - DAY_MS,
-    fees: 1,
-    sol: 0.01,
-  });
-  insertEvent(dbPath, {
-    id: "live-b-1-enter",
-    pool: POOL_B,
-    positionId: "live-b-1",
-    positionPubkey: "LiveB1",
-    event: "ENTER",
-    metadata: JSON.stringify({ prepReceipts: [{ feeUsd: 0.001 }] }),
-    createdAt: NOW - 2 * DAY_MS,
-  });
-  insertSettlementJob(dbPath, {
-    id: "job-live-b-1",
-    pool: POOL_B,
-    positionId: "live-b-1",
-    status: "confirmed",
-    executionCostUsd: 0.15,
-    createdAt: NOW - DAY_MS,
-  });
+      const liveId = `live-${i}-${j}`;
+      insertPosition(liveDb, {
+        id: liveId,
+        pool,
+        pubkey: `Live${i}${j}`,
+        closedAt: closeAt,
+        realized: j === 0 ? -1 : 2,
+        fees: 1.5,
+        sol: 0.005,
+        overhead: 1.2,
+        symbols: ["SOL", `TOK${i}`],
+      });
+      insertEvent(liveDb, {
+        id: `${liveId}-enter`,
+        pool,
+        positionId: liveId,
+        positionPubkey: `Live${i}${j}`,
+        event: "ENTER",
+        metadata: { prepReceipts: [{ feeUsd: 0.005 }] },
+        createdAt: closeAt - 2 * 3_600_000,
+      });
+      insertEvent(liveDb, {
+        id: `${liveId}-exit`,
+        pool,
+        positionId: liveId,
+        positionPubkey: `Live${i}${j}`,
+        event: "EXIT",
+        metadata: { modeledCostsUsd: 1.4 },
+        createdAt: closeAt,
+      });
+      insertSettlementJob(liveDb, {
+        id: `${liveId}-job`,
+        pool,
+        positionId: liveId,
+        status: "confirmed",
+        executionCostUsd: 0.3,
+        createdAt: closeAt,
+      });
+      insertAudit(liveDb, {
+        id: `${liveId}-audit`,
+        pool,
+        executed: 1,
+        ts: closeAt - 2 * 3_600_000,
+      });
+    }
+    // Paper: 2 rejected attempts total. Live: 2 rejected attempts per pool.
+    if (i === 0) {
+      insertAudit(paperDb, { id: "paper-reject-0", pool, executed: 0, ts: NOW - DAY_MS });
+      insertAudit(paperDb, { id: "paper-reject-1", pool, executed: 0, ts: NOW - DAY_MS });
+    }
+    insertAudit(liveDb, { id: `live-reject-${i}-0`, pool, executed: 0, ts: NOW - DAY_MS });
+    insertAudit(liveDb, { id: `live-reject-${i}-1`, pool, executed: 0, ts: NOW - DAY_MS });
+  }
 }
 
-function isolatedCliEnv(extra: Record<string, string>) {
-  const home = mkdtempSync(join(tmpdir(), "prism-paper-drift-cli-"));
+function seedBasicCloses(
+  paperDb: string,
+  liveDb: string,
+  options: {
+    readonly pools: number;
+    readonly closesPerSide: number;
+    readonly paperRealized: number;
+    readonly liveRealized: number;
+  },
+): void {
+  for (let i = 0; i < options.pools; i += 1) {
+    const pool = POOLS[i]!;
+    for (let j = 0; j < options.closesPerSide; j += 1) {
+      const closeAt = NOW - DAY_MS + i * 1_000 + j;
+      insertPosition(paperDb, {
+        id: `paper-${i}-${j}`,
+        pool,
+        pubkey: null,
+        closedAt: closeAt,
+        realized: options.paperRealized,
+        sol: null,
+      });
+      insertPosition(liveDb, {
+        id: `live-${i}-${j}`,
+        pool,
+        pubkey: `Live${i}${j}`,
+        closedAt: closeAt,
+        realized: options.liveRealized,
+        sol: null,
+      });
+    }
+  }
+}
+
+function isolatedCliEnv() {
+  const home = tempDir();
   const install = join(home, "install");
   mkdirSync(install, { recursive: true });
   const env: Record<string, string> = {};
@@ -421,29 +385,24 @@ function isolatedCliEnv(extra: Record<string, string>) {
     PRISM_CONFIG_DIR: join(home, ".config", "prism"),
     PRISM_DATA_DIR: join(home, ".local", "share", "prism"),
     PRISM_LOGS_DIR: join(home, "logs"),
-    ...extra,
   });
-  return {
-    env,
-    cleanup: () => rmSync(home, { recursive: true, force: true }),
-  };
+  return env;
 }
 
-afterEach(() => {
-  if (tempDir !== null) {
-    rmSync(tempDir, { recursive: true, force: true });
-    tempDir = null;
-  }
-});
+function runCli(args: readonly string[]) {
+  return spawnSync(process.execPath, [CLI_PATH, ...args], {
+    cwd: process.cwd(),
+    env: isolatedCliEnv(),
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+}
 
-describe("paper-vs-live realism drift (readPaperDriftReport)", () => {
-  it("computes exact per-pool and aggregate drift identities on matched pools", () => {
-    const paperDb = makeDb();
-    const liveDb = join(tempDir!, "live.db");
-    const liveInit = createDatabase(liveDb);
-    liveInit.close();
-    seedPaperDb(paperDb);
-    seedLiveDb(liveDb);
+describe("paper-vs-live realism drift calibration", () => {
+  it("computes exact matched-pool drift and flags paper optimism", () => {
+    const paperDb = makeDb("paper.db");
+    const liveDb = makeDb("live.db");
+    seedOptimisticFixture(paperDb, liveDb);
 
     const report = readPaperDriftReport({
       paperDbPath: paperDb,
@@ -451,433 +410,763 @@ describe("paper-vs-live realism drift (readPaperDriftReport)", () => {
       now: NOW,
       windowDays: 30,
     });
+
+    expect(report.schemaVersion).toBe(1);
     expect(report.kind).toBe("paper-live-realism-drift");
-    expect(report.status).toBe("ok");
-    expect(report.reason).toBeNull();
-    expect(report.matchedPoolCount).toBe(2);
-    expect(report.paperOnlyPoolCount).toBe(1);
-    expect(report.liveOnlyPoolCount).toBe(1);
-    expect(report.paperOnlyPools).toEqual([POOL_C]);
-    expect(report.liveOnlyPools).toEqual([POOL_D]);
-    expect(report.pools.map((row) => row.poolAddress)).toEqual([POOL_A, POOL_B]);
+    expect(report.windowDays).toBe(30);
+    expect(report.matchedPoolCount).toBe(5);
+    expect(report.paperOnlyPoolCount).toBe(0);
+    expect(report.liveOnlyPoolCount).toBe(0);
 
-    const a = report.pools[0]!;
-    expect(a.paperEnterAttempts).toBe(5);
-    expect(a.paperEnterExecuted).toBe(4);
-    expect(a.liveEnterAttempts).toBe(4);
-    expect(a.liveEnterExecuted).toBe(2);
-    expect(a.paperFillRate).toBeCloseTo(0.8, 12);
-    expect(a.liveFillRate).toBeCloseTo(0.5, 12);
-    expect(a.fillRateDriftPctPoints).toBeCloseTo(-30, 12);
-    expect(a.paperFeesUsd).toBeCloseTo(2, 12);
-    expect(a.liveFeesUsd).toBeCloseTo(1.6, 12);
-    expect(a.feeAccrualErrorUsd).toBeCloseTo(0.4, 12);
-    expect(a.feeAccrualErrorPct).toBeCloseTo(25, 12);
-    expect(a.paperSlippageShortfallUsd).toBeCloseTo(0.4, 12);
-    expect(a.liveSettlementSlippageShortfallUsd).toBeCloseTo(0.2, 12);
-    expect(a.slippageShortfallDriftUsd).toBeCloseTo(0.2, 12);
-    expect(a.paperPriorityFeeUsd).toBeCloseTo(0.004, 12);
-    expect(a.livePriorityFeeUsd).toBeCloseTo(0.008, 12);
-    expect(a.priorityFeeDragDriftUsd).toBeCloseTo(-0.004, 12);
-    expect(a.paperNetPnlSol).toBeCloseTo(0.03, 12);
-    expect(a.liveNetPnlSol).toBeCloseTo(0.02, 12);
-    expect(a.netPnlSolDrift).toBeCloseTo(0.01, 12);
+    expect(report.matched.paper.closes).toBe(10);
+    expect(report.matched.live.closes).toBe(10);
+    expect(report.matched.paper.pricedCloses).toBe(10);
+    expect(report.matched.live.pricedCloses).toBe(10);
+    expect(report.matched.paper.unpricedCount).toBe(0);
+    expect(report.matched.live.unpricedCount).toBe(0);
 
-    const b = report.pools[1]!;
-    expect(b.paperFillRate).toBeCloseTo(0.75, 12);
-    expect(b.liveFillRate).toBeCloseTo(1, 12);
-    expect(b.fillRateDriftPctPoints).toBeCloseTo(25, 12);
-    expect(b.feeAccrualErrorUsd).toBeCloseTo(0, 12);
-    expect(b.slippageShortfallDriftUsd).toBeCloseTo(0, 12);
-    expect(b.priorityFeeDragDriftUsd).toBeCloseTo(0, 12);
-    expect(b.netPnlSolDrift).toBeCloseTo(0, 12);
+    expect(report.matched.paper.winRate).toBeCloseTo(1, 12);
+    expect(report.matched.live.winRate).toBeCloseTo(0.5, 12);
+    expect(report.matched.drift.winRateDeltaPp).toBeCloseTo(50, 12);
 
-    const totals = report.totals;
-    // Fill: paper 7/9, live 4/6; drift = (4/6 - 7/9)*100 = -11.111... pp.
-    expect(totals.paperEnterAttempts).toBe(9);
-    expect(totals.paperEnterExecuted).toBe(7);
-    expect(totals.liveEnterAttempts).toBe(6);
-    expect(totals.liveEnterExecuted).toBe(4);
-    expect(totals.paperFillRate).toBeCloseTo(7 / 9, 12);
-    expect(totals.liveFillRate).toBeCloseTo(4 / 6, 12);
-    expect(totals.fillRateDriftPctPoints).toBeCloseTo((4 / 6 - 7 / 9) * 100, 10);
-    expect(totals.paperFeesUsd).toBeCloseTo(3, 12);
-    expect(totals.liveFeesUsd).toBeCloseTo(2.6, 12);
-    expect(totals.feeAccrualErrorUsd).toBeCloseTo(0.4, 12);
-    expect(totals.feeAccrualErrorPct).toBeCloseTo((0.4 / 2.6) * 100, 10);
-    expect(totals.paperSlippageShortfallUsd).toBeCloseTo(0.55, 12);
-    expect(totals.liveSettlementSlippageShortfallUsd).toBeCloseTo(0.35, 12);
-    expect(totals.slippageShortfallDriftUsd).toBeCloseTo(0.2, 12);
-    expect(totals.paperPriorityFeeUsd).toBeCloseTo(0.005, 12);
-    expect(totals.livePriorityFeeUsd).toBeCloseTo(0.009, 12);
-    expect(totals.priorityFeeDragDriftUsd).toBeCloseTo(-0.004, 12);
-    expect(totals.paperNetPnlSol).toBeCloseTo(0.04, 12);
-    expect(totals.liveNetPnlSol).toBeCloseTo(0.03, 12);
-    expect(totals.netPnlSolDrift).toBeCloseTo(0.01, 12);
-    expect(totals.coverage).toEqual({
-      fillRatePools: 2,
-      feePools: 2,
-      slippagePools: 2,
-      priorityFeePools: 2,
-      netSolPools: 2,
+    expect(report.matched.paper.realizedPnlUsd).toBeCloseTo(60, 12);
+    expect(report.matched.live.realizedPnlUsd).toBeCloseTo(5, 12);
+    expect(report.matched.paper.realizedPnlSol).toBeCloseTo(0.1, 12);
+    expect(report.matched.live.realizedPnlSol).toBeCloseTo(0.05, 12);
+    expect(report.matched.drift.netPnlSolDelta).toBeCloseTo(0.05, 12);
+
+    expect(report.matched.paper.avgPnlUsd).toBeCloseTo(6, 12);
+    expect(report.matched.live.avgPnlUsd).toBeCloseTo(0.5, 12);
+    expect(report.matched.paper.avgPnlPct).toBeCloseTo(6, 12);
+    expect(report.matched.live.avgPnlPct).toBeCloseTo(0.5, 12);
+    expect(report.matched.drift.avgPnlPctDeltaPp).toBeCloseTo(5.5, 12);
+    expect(report.winRateDeltaPp).toBeCloseTo(50, 12);
+    expect(report.avgPnlPctDeltaPp).toBeCloseTo(5.5, 12);
+    expect(report.feeYieldBiasRatio).toBeCloseTo(2, 12);
+    expect(report.overheadDragUsdPerTrade).toBeCloseTo(-1.3, 12);
+    expect(report.matched.paper.returnOnCapitalPct).toBeCloseTo(6, 12);
+    expect(report.matched.live.returnOnCapitalPct).toBeCloseTo(0.5, 12);
+    expect(report.matched.paper.avgHoldHours).toBeCloseTo(2, 12);
+    expect(report.matched.live.avgHoldHours).toBeCloseTo(2, 12);
+
+    expect(report.matched.paper.feesUsd).toBeCloseTo(30, 12);
+    expect(report.matched.live.feesUsd).toBeCloseTo(15, 12);
+    expect(report.matched.paper.feeYieldPct).toBeCloseTo(3, 12);
+    expect(report.matched.live.feeYieldPct).toBeCloseTo(1.5, 12);
+    expect(report.matched.drift.feeYieldBiasRatio).toBeCloseTo(2, 12);
+    expect(report.matched.drift.feeAccrualErrorUsd).toBeCloseTo(15, 12);
+    expect(report.matched.drift.feeAccrualErrorPct).toBeCloseTo(100, 12);
+
+    expect(report.matched.paper.overheadUsd).toBeCloseTo(2, 12);
+    expect(report.matched.live.overheadUsd).toBeCloseTo(15, 12);
+    expect(report.matched.paper.overheadPerTradeUsd).toBeCloseTo(0.2, 12);
+    expect(report.matched.live.overheadPerTradeUsd).toBeCloseTo(1.5, 12);
+    expect(report.matched.drift.overheadDragUsdPerTrade).toBeCloseTo(-1.3, 12);
+    expect(report.matched.drift.overheadGapBps).toBeCloseTo(130, 12);
+    expect(report.matched.paper.overheadPercentOfCapital).toBeCloseTo(0.2, 12);
+    expect(report.matched.live.overheadPercentOfCapital).toBeCloseTo(1.5, 12);
+    expect(report.matched.paper.nullOverheadCount).toBe(0);
+    expect(report.matched.live.nullOverheadCount).toBe(0);
+    expect(report.matched.live.settlementExecutionCostUsd).toBeCloseTo(3, 12);
+    expect(report.matched.paper.slippageShortfallUsd).toBeCloseTo(1, 12);
+    expect(report.matched.drift.slippageShortfallDriftUsd).toBeCloseTo(-2, 12);
+    expect(report.matched.drift.priorityFeeDragUsd).toBeCloseTo(-0.03, 12);
+
+    expect(report.matched.paper.fillRate).toBeCloseTo(10 / 12, 12);
+    expect(report.matched.live.fillRate).toBeCloseTo(0.5, 12);
+    expect(report.matched.drift.fillRateDeltaPp).toBeCloseTo((10 / 12 - 0.5) * 100, 12);
+
+    expect(report.verdict.status).toBe("paper_optimistic");
+    expect(report.verdict.returnGapBps).toBeCloseTo(550, 12);
+    expect(report.verdict.overheadGapBps).toBeCloseTo(130, 12);
+    expect(report.verdict.recommendedBufferBps).toBe(550);
+    expect(report.verdict.thresholds.minMatchedPools).toBe(5);
+    expect(report.verdict.thresholds.minClosesPerSide).toBe(10);
+    expect(report.verdict.reason).toContain("5.50pp");
+
+    expect(report.pools).toHaveLength(5);
+    const first = report.pools[0]!;
+    expect(first.poolAddress).toBe(POOLS[0]);
+    expect(first.pair).toBe("SOL/TOK0");
+    expect(first.paperTrades).toBe(2);
+    expect(first.liveTrades).toBe(2);
+    expect(first.paperWinRate).toBeCloseTo(1, 12);
+    expect(first.liveWinRate).toBeCloseTo(0.5, 12);
+    expect(first.paperAvgPnlPct).toBeCloseTo(6, 12);
+    expect(first.liveAvgPnlPct).toBeCloseTo(0.5, 12);
+    expect(first.avgPnlPctDeltaPp).toBeCloseTo(5.5, 12);
+    expect(first.paperFeeYieldPct).toBeCloseTo(3, 12);
+    expect(first.liveFeeYieldPct).toBeCloseTo(1.5, 12);
+    expect(first.feeYieldBiasRatio).toBeCloseTo(2, 12);
+
+    expect(report.dlmmPro).not.toBeNull();
+    expect(report.dlmmPro?.sampleSize).toBe(0);
+    expect(report.dlmmPro?.winRate).toBeNull();
+
+    const text = renderPaperDriftReport(report, { paper: paperDb, live: liveDb });
+    expect(text).toContain("Paper-vs-live realism drift");
+    expect(text).toContain(`paper: ${paperDb} · live: ${liveDb}`);
+    expect(text).toContain("matched pools: 5");
+    expect(text).toContain("verdict: paper_optimistic");
+    expect(text).toContain("recommended slippage/overhead buffer: 550 bps");
+    expect(text).toContain("MATCHED POOLS");
+    expect(text).toContain("P-RET");
+    expect(text).toContain("$15.00");
+    expect(text).toContain("never mutates config");
+  });
+
+  it("guards both verdict sample floors and never overclaims", () => {
+    const paperA = makeDb("paper-a.db");
+    const liveA = makeDb("live-a.db");
+    // Five matched pools but only five closes per side: closes floor fails.
+    seedBasicCloses(paperA, liveA, {
+      pools: 5,
+      closesPerSide: 1,
+      paperRealized: 50,
+      liveRealized: 0,
     });
+    const tooFewCloses = readPaperDriftReport({
+      paperDbPath: paperA,
+      liveDbPath: liveA,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(tooFewCloses.matchedPoolCount).toBe(5);
+    expect(tooFewCloses.matched.paper.closes).toBe(5);
+    expect(tooFewCloses.verdict.status).toBe("insufficient_sample");
+    expect(tooFewCloses.verdict.recommendedBufferBps).toBeNull();
+    expect(tooFewCloses.verdict.reason).toContain("at least 10");
+
+    const paperB = makeDb("paper-b.db");
+    const liveB = makeDb("live-b.db");
+    // Twelve closes per side but only three matched pools: pool floor fails.
+    seedBasicCloses(paperB, liveB, {
+      pools: 3,
+      closesPerSide: 4,
+      paperRealized: 50,
+      liveRealized: 0,
+    });
+    const tooFewPools = readPaperDriftReport({
+      paperDbPath: paperB,
+      liveDbPath: liveB,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(tooFewPools.matchedPoolCount).toBe(3);
+    expect(tooFewPools.matched.paper.closes).toBe(12);
+    expect(tooFewPools.verdict.status).toBe("insufficient_sample");
+    expect(tooFewPools.verdict.recommendedBufferBps).toBeNull();
+    expect(tooFewPools.verdict.reason).toContain("at least 5 pools");
+    expect(renderPaperDriftReport(tooFewPools)).toContain("verdict: insufficient_sample");
+  });
+
+  // oxlint-disable-next-line complexity -- three legacy-shape fixtures with exact metric assertions.
+  it("reports DLMM Pro realism limits and tolerates a missing/legacy table", () => {
+    const paperDb = makeDb("paper.db");
+    const liveDb = makeDb("live.db");
+    seedBasicCloses(paperDb, liveDb, {
+      pools: 5,
+      closesPerSide: 2,
+      paperRealized: 1,
+      liveRealized: 1,
+    });
+    insertDlmmPro(paperDb, {
+      id: "dp-1",
+      pool: POOLS[0]!,
+      closedAt: NOW - DAY_MS,
+      realized: 10,
+      entryTvlUsd: 10_000,
+    });
+    insertDlmmPro(paperDb, {
+      id: "dp-2",
+      pool: POOLS[1]!,
+      closedAt: NOW - DAY_MS,
+      realized: -5,
+      entryTvlUsd: 15_000,
+    });
+    insertDlmmPro(paperDb, {
+      id: "dp-3",
+      pool: POOLS[2]!,
+      closedAt: NOW - DAY_MS,
+      realized: 2,
+      entryTvlUsd: 30_000,
+    });
+    insertDlmmPro(paperDb, {
+      id: "dp-4",
+      pool: POOLS[3]!,
+      closedAt: NOW - DAY_MS,
+      realized: null,
+      entryTvlUsd: 25_000,
+    });
+
+    const report = readPaperDriftReport({
+      paperDbPath: paperDb,
+      liveDbPath: liveDb,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(report.dlmmPro).not.toBeNull();
+    expect(report.dlmmPro?.sampleSize).toBe(4);
+    expect(report.dlmmPro?.pricedCloses).toBe(3);
+    expect(report.dlmmPro?.unpricedCount).toBe(1);
+    expect(report.dlmmPro?.wins).toBe(2);
+    expect(report.dlmmPro?.winRate).toBeCloseTo(2 / 3, 12);
+    expect(report.dlmmPro?.realizedPnlUsd).toBeCloseTo(7, 12);
+    expect(report.dlmmPro?.avgEntryTvlUsd).toBeCloseTo(20_000, 12);
+    expect(report.dlmmPro?.entryTvlSampleSize).toBe(4);
+    expect(report.dlmmPro?.lowTvlCloses).toBe(2);
+    expect(report.dlmmPro?.lowTvlSharePct).toBeCloseTo(50, 12);
+    expect(report.dlmmPro?.lowTvlThresholdUsd).toBe(20_000);
+    expect(renderPaperDriftReport(report)).toContain("low-TVL realism warning: 2/4");
+    expect(renderPaperDriftReport(report)).toContain("below $20,000 entry TVL");
+
+    // Missing table: the block is null, the rest of the report still works.
+    const legacyPaper = makeDb("legacy-paper.db");
+    const legacyLive = makeDb("legacy-live.db");
+    const paperHandle = new Database(legacyPaper);
+    paperHandle.exec("DROP TABLE dlmm_pro_paper_positions");
+    paperHandle.close();
+    seedBasicCloses(legacyPaper, legacyLive, {
+      pools: 5,
+      closesPerSide: 2,
+      paperRealized: 1,
+      liveRealized: 1,
+    });
+    const missing = readPaperDriftReport({
+      paperDbPath: legacyPaper,
+      liveDbPath: legacyLive,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(missing.dlmmPro).toBeNull();
+    expect(renderPaperDriftReport(missing)).toContain("no dlmm_pro_paper_positions table");
+
+    // Legacy table without the newer TVL/pair columns still reads honestly.
+    const partialPaper = makeDb("partial-paper.db");
+    const partialLive = makeDb("partial-live.db");
+    const partialHandle = new Database(partialPaper);
+    partialHandle.exec("DROP TABLE dlmm_pro_paper_positions");
+    partialHandle.exec(
+      "CREATE TABLE dlmm_pro_paper_positions (position_id TEXT PRIMARY KEY, closed_at INTEGER, realized_pnl_usd REAL)",
+    );
+    partialHandle
+      .query(
+        "INSERT INTO dlmm_pro_paper_positions (position_id, closed_at, realized_pnl_usd) VALUES (?, ?, ?)",
+      )
+      .run("legacy-dp", NOW - DAY_MS, 4);
+    partialHandle.close();
+    seedBasicCloses(partialPaper, partialLive, {
+      pools: 5,
+      closesPerSide: 2,
+      paperRealized: 1,
+      liveRealized: 1,
+    });
+    const partial = readPaperDriftReport({
+      paperDbPath: partialPaper,
+      liveDbPath: partialLive,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(partial.dlmmPro?.sampleSize).toBe(1);
+    expect(partial.dlmmPro?.realizedPnlUsd).toBeCloseTo(4, 12);
+    expect(partial.dlmmPro?.avgEntryTvlUsd).toBeNull();
+    expect(partial.dlmmPro?.lowTvlSharePct).toBeNull();
+  });
+
+  it("excludes and counts unpriced PnL and null overhead instead of booking zero", () => {
+    const paperDb = makeDb("paper.db");
+    const liveDb = makeDb("live.db");
+    seedOptimisticFixture(paperDb, liveDb);
+
+    // Two paper rows with NULL realized PnL and no EXIT metadata (overhead unknown).
+    insertPosition(paperDb, {
+      id: "paper-unpriced-1",
+      pool: POOLS[0]!,
+      pubkey: null,
+      closedAt: NOW - DAY_MS,
+      realized: null,
+      fees: 0,
+      sol: null,
+    });
+    insertPosition(paperDb, {
+      id: "paper-unpriced-2",
+      pool: POOLS[1]!,
+      pubkey: null,
+      closedAt: NOW - DAY_MS,
+      realized: null,
+      fees: 0,
+      sol: null,
+    });
+    // One live unpriced row (entry overhead 0 = legacy unmeasured) and one
+    // priced row whose stored 0 overhead is also unmeasured.
+    insertPosition(liveDb, {
+      id: "live-unpriced-1",
+      pool: POOLS[0]!,
+      pubkey: "LiveUnpriced",
+      closedAt: NOW - DAY_MS,
+      realized: null,
+      fees: 0,
+      sol: null,
+      overhead: 0,
+    });
+    insertPosition(liveDb, {
+      id: "live-legacy-overhead",
+      pool: POOLS[1]!,
+      pubkey: "LiveLegacy",
+      closedAt: NOW - DAY_MS,
+      realized: 0.5,
+      fees: 0,
+      sol: null,
+      overhead: 0,
+    });
+    // Role filtering: a paper row in the live DB and a live row in the paper
+    // DB must never leak into the other cohort.
+    insertPosition(liveDb, {
+      id: "paper-shadow-in-live",
+      pool: POOLS[2]!,
+      pubkey: null,
+      closedAt: NOW - DAY_MS,
+      realized: 999,
+    });
+    insertPosition(paperDb, {
+      id: "live-row-in-paper",
+      pool: POOLS[2]!,
+      pubkey: "LiveRowInPaper",
+      closedAt: NOW - DAY_MS,
+      realized: 999,
+    });
+
+    const report = readPaperDriftReport({
+      paperDbPath: paperDb,
+      liveDbPath: liveDb,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(report.matched.paper.closes).toBe(12);
+    expect(report.matched.paper.pricedCloses).toBe(10);
+    expect(report.matched.paper.unpricedCount).toBe(2);
+    expect(report.matched.paper.realizedPnlUsd).toBeCloseTo(60, 12);
+    expect(report.matched.paper.avgPnlUsd).toBeCloseTo(6, 12);
+    expect(report.matched.paper.avgPnlPct).toBeCloseTo(6, 12);
+    expect(report.matched.paper.winRate).toBeCloseTo(1, 12);
+    expect(report.matched.paper.nullOverheadCount).toBe(2);
+    expect(report.matched.paper.overheadSampleCloses).toBe(10);
+    expect(report.matched.paper.unpricedSolCount).toBe(2);
+
+    expect(report.matched.live.closes).toBe(12);
+    expect(report.matched.live.pricedCloses).toBe(11);
+    expect(report.matched.live.unpricedCount).toBe(1);
+    expect(report.matched.live.realizedPnlUsd).toBeCloseTo(5.5, 12);
+    expect(report.matched.live.avgPnlUsd).toBeCloseTo(0.5, 12);
+    expect(report.matched.live.nullOverheadCount).toBe(2);
+    expect(report.matched.live.overheadSampleCloses).toBe(10);
+    expect(report.matched.live.overheadUsd).toBeCloseTo(15, 12);
+    expect(report.matched.live.entryOverheadCloses).toBe(10);
+    expect(report.matched.live.unpricedSolCount).toBe(2);
 
     const text = renderPaperDriftReport(report);
-    expect(text).toContain("matched pools: 2 (paper-only: 1, live-only: 1)");
-    expect(text).toContain("fee accrual: paper +$3.00");
-    expect(text).toContain("net SOL PnL: paper +0.040000 SOL");
-    expect(text).not.toContain("unknown");
+    expect(text).toContain("unpriced closes");
+    expect(text).toContain("never booked as 0");
   });
 
-  it("fails closed to unknown on empty or mismatched pools (never fabricated zero)", () => {
-    const paperDb = makeDb();
-    const liveDb = join(tempDir!, "live.db");
-    const liveInit = createDatabase(liveDb);
-    liveInit.close();
-
-    const empty = readPaperDriftReport({ paperDbPath: paperDb, liveDbPath: liveDb, now: NOW });
-    expect(empty.status).toBe("no-matched-pools");
-    expect(empty.matchedPoolCount).toBe(0);
-    expect(empty.totals.paperFillRate).toBeNull();
-    expect(empty.totals.liveFillRate).toBeNull();
-    expect(empty.totals.fillRateDriftPctPoints).toBeNull();
-    expect(empty.totals.paperFeesUsd).toBeNull();
-    expect(empty.totals.feeAccrualErrorUsd).toBeNull();
-    expect(empty.totals.slippageShortfallDriftUsd).toBeNull();
-    expect(empty.totals.priorityFeeDragDriftUsd).toBeNull();
-    expect(empty.totals.netPnlSolDrift).toBeNull();
-    expect(empty.totals.coverage.fillRatePools).toBe(0);
-    expect(renderPaperDriftReport(empty)).toContain("status: unknown");
-
-    // Paper has pool A; live has only pool B → mismatched, all metrics unknown.
+  it("defaults to a 7-day window, resolves data directories and never mutates a DB", () => {
+    const paperDb = makeDb("paper.db");
+    const liveDb = makeDb("live.db");
+    seedBasicCloses(paperDb, liveDb, {
+      pools: 5,
+      closesPerSide: 2,
+      paperRealized: 1,
+      liveRealized: 1,
+    });
     insertPosition(paperDb, {
-      id: "paper-only",
-      pool: POOL_A,
+      id: "paper-old",
+      pool: POOLS[0]!,
       pubkey: null,
-      closedAt: NOW - DAY_MS,
-      fees: 1,
-      sol: 0.01,
+      closedAt: NOW - 10 * DAY_MS,
+      realized: 999,
     });
     insertPosition(liveDb, {
-      id: "live-only",
-      pool: POOL_B,
-      pubkey: "LiveOnly",
-      closedAt: NOW - DAY_MS,
-      fees: 1,
-      sol: 0.01,
+      id: "live-old",
+      pool: POOLS[0]!,
+      pubkey: "LiveOld",
+      closedAt: NOW - 10 * DAY_MS,
+      realized: 999,
     });
-    const mismatched = readPaperDriftReport({
+
+    const before = readFileSync(paperDb);
+    const report = readPaperDriftReport({
       paperDbPath: paperDb,
       liveDbPath: liveDb,
       now: NOW,
     });
-    expect(mismatched.status).toBe("no-matched-pools");
-    expect(mismatched.paperOnlyPools).toEqual([POOL_A]);
-    expect(mismatched.liveOnlyPools).toEqual([POOL_B]);
-    expect(mismatched.totals.paperFeesUsd).toBeNull();
-    expect(mismatched.totals.netPnlSolDrift).toBeNull();
-  });
+    const after = readFileSync(paperDb);
+    expect(before.equals(after)).toBe(true);
+    // Default window is 7 days: the 10-day-old close is excluded.
+    expect(report.windowDays).toBe(7);
+    expect(report.matched.paper.closes).toBe(10);
+    expect(report.matched.live.closes).toBe(10);
+    expect(report.matched.paper.realizedPnlUsd).toBeCloseTo(10, 12);
 
-  it("keeps unmeasured fields unknown and excludes out-of-window activity", () => {
-    const paperDb = makeDb();
-    const liveDb = join(tempDir!, "live.db");
-    const liveInit = createDatabase(liveDb);
-    liveInit.close();
-
-    insertAudit(paperDb, {
-      id: "pa",
-      pool: POOL_A,
-      executed: 1,
-      timestamp: NOW - DAY_MS,
-      paperTrading: 1,
-    });
-    insertAudit(liveDb, {
-      id: "la",
-      pool: POOL_A,
-      executed: 1,
-      timestamp: NOW - DAY_MS,
-      paperTrading: 0,
-    });
-    // Closed positions without EXIT cost metadata / prep receipts / SOL figure.
-    insertPosition(paperDb, {
-      id: "paper-no-meta",
-      pool: POOL_A,
-      pubkey: null,
-      closedAt: NOW - DAY_MS,
-      fees: 1,
-      sol: null,
-    });
-    insertPosition(liveDb, {
-      id: "live-no-meta",
-      pool: POOL_A,
-      pubkey: "LiveNoMeta",
-      closedAt: NOW - DAY_MS,
-      fees: 1,
-      sol: null,
-    });
-    insertEvent(paperDb, {
-      id: "paper-no-meta-enter",
-      pool: POOL_A,
-      positionId: "paper-no-meta",
-      positionPubkey: null,
-      event: "ENTER",
-      metadata: JSON.stringify({}),
-      createdAt: NOW - 2 * DAY_MS,
-    });
-    insertEvent(liveDb, {
-      id: "live-no-meta-enter",
-      pool: POOL_A,
-      positionId: "live-no-meta",
-      positionPubkey: "LiveNoMeta",
-      event: "ENTER",
-      metadata: JSON.stringify({}),
-      createdAt: NOW - 2 * DAY_MS,
-    });
-    // Pending settlement job (not confirmed) leaves live slippage unknown.
-    insertSettlementJob(liveDb, {
-      id: "pending-job",
-      pool: POOL_A,
-      positionId: "live-no-meta",
-      status: "pending",
-      executionCostUsd: 0.5,
-      createdAt: NOW - DAY_MS,
-    });
-    // Old activity outside the 30d window must not enter metrics.
-    insertAudit(paperDb, {
-      id: "old-pa",
-      pool: POOL_A,
-      executed: 0,
-      timestamp: NOW - 90 * DAY_MS,
-      paperTrading: 1,
-    });
-    insertPosition(paperDb, {
-      id: "old-paper-close",
-      pool: POOL_A,
-      pubkey: null,
-      closedAt: NOW - 90 * DAY_MS,
-      fees: 100,
-      sol: 100,
-    });
-
-    const report = readPaperDriftReport({
+    const wide = readPaperDriftReport({
       paperDbPath: paperDb,
       liveDbPath: liveDb,
       now: NOW,
       windowDays: 30,
     });
-    expect(report.status).toBe("ok");
-    const row = report.pools[0]!;
-    expect(row.paperFillRate).toBe(1);
-    expect(row.liveFillRate).toBe(1);
-    expect(row.fillRateDriftPctPoints).toBe(0);
-    expect(row.paperFeesUsd).toBe(1);
-    expect(row.liveFeesUsd).toBe(1);
-    expect(row.feeAccrualErrorUsd).toBe(0);
-    expect(row.paperSlippageShortfallUsd).toBeNull();
-    expect(row.liveSettlementSlippageShortfallUsd).toBeNull();
-    expect(row.slippageShortfallDriftUsd).toBeNull();
-    expect(row.paperPriorityFeeUsd).toBeNull();
-    expect(row.livePriorityFeeUsd).toBeNull();
-    expect(row.priorityFeeDragDriftUsd).toBeNull();
-    expect(row.paperNetPnlSol).toBeNull();
-    expect(row.liveNetPnlSol).toBeNull();
-    expect(row.netPnlSolDrift).toBeNull();
-    expect(report.totals.feeAccrualErrorUsd).toBe(0);
-    expect(report.totals.slippageShortfallDriftUsd).toBeNull();
-    expect(report.totals.priorityFeeDragDriftUsd).toBeNull();
-    expect(report.totals.netPnlSolDrift).toBeNull();
-    expect(report.totals.coverage).toEqual({
-      fillRatePools: 1,
-      feePools: 1,
-      slippagePools: 0,
-      priorityFeePools: 0,
-      netSolPools: 0,
+    expect(wide.matched.paper.closes).toBe(11);
+    expect(wide.matched.paper.realizedPnlUsd).toBeCloseTo(1009, 12);
+
+    // A Prism data directory resolves to its prism.db.
+    const profileDir = tempDir();
+    const dirPaper = join(profileDir, "paper-profile");
+    const dirLive = join(profileDir, "live-profile");
+    mkdirSync(dirPaper, { recursive: true });
+    mkdirSync(dirLive, { recursive: true });
+    const dirPaperDb = join(dirPaper, "prism.db");
+    const dirLiveDb = join(dirLive, "prism.db");
+    const paperInit = createDatabase(dirPaperDb);
+    paperInit.close();
+    const liveInit = createDatabase(dirLiveDb);
+    liveInit.close();
+    seedBasicCloses(dirPaperDb, dirLiveDb, {
+      pools: 5,
+      closesPerSide: 2,
+      paperRealized: 1,
+      liveRealized: 1,
     });
+    const fromDirs = readPaperDriftReport({
+      paperDbPath: dirPaper,
+      liveDbPath: dirLive,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(fromDirs.matchedPoolCount).toBe(5);
 
     expect(() =>
       readPaperDriftReport({
-        paperDbPath: join(tempDir!, "missing.db"),
+        paperDbPath: join(profileDir, "missing.db"),
         liveDbPath: liveDb,
         now: NOW,
       }),
-    ).toThrow("Database not found");
-  });
-});
-
-describe("paper-drift aggregation properties", () => {
-  const positionArb = fc.record({
-    fees: fc.double({ min: 0, max: 50, noNaN: true }),
-    sol: fc.double({ min: -5, max: 5, noNaN: true }),
-    shortfall: fc.double({ min: 0, max: 2, noNaN: true }),
-    slippage: fc.double({ min: 0, max: 2, noNaN: true }),
-    priority: fc.double({ min: 0, max: 0.5, noNaN: true }),
-    livePrep: fc.double({ min: 0, max: 0.5, noNaN: true }),
-    liveCost: fc.double({ min: 0, max: 2, noNaN: true }),
+    ).toThrow("Paper database not found");
+    expect(() =>
+      readPaperDriftReport({
+        paperDbPath: profileDir,
+        liveDbPath: liveDb,
+        now: NOW,
+      }),
+    ).toThrow("No prism.db in paper data directory");
   });
 
-  it("drift fields are exactly paper − live and fill drift is (live − paper) * 100", async () => {
-    await fc.assert(
+  it("reads a legacy minimal schema without optional tables or columns", () => {
+    const paperDb = makeMinimalDb("minimal-paper.db");
+    const liveDb = makeMinimalDb("minimal-live.db");
+    for (let i = 0; i < POOLS.length; i += 1) {
+      const pool = POOLS[i]!;
+      for (let j = 0; j < 2; j += 1) {
+        insertMinimalPosition(paperDb, {
+          id: `paper-${i}-${j}`,
+          pool,
+          pubkey: null,
+          realized: 6,
+        });
+        insertMinimalPosition(liveDb, {
+          id: `live-${i}-${j}`,
+          pool,
+          pubkey: `Live${i}${j}`,
+          realized: 0.5,
+        });
+      }
+    }
+    const report = readPaperDriftReport({
+      paperDbPath: paperDb,
+      liveDbPath: liveDb,
+      now: NOW,
+      windowDays: 30,
+    });
+    expect(report.matchedPoolCount).toBe(5);
+    expect(report.matched.paper.closes).toBe(10);
+    expect(report.matched.live.closes).toBe(10);
+    expect(report.matched.paper.realizedPnlUsd).toBeCloseTo(60, 12);
+    expect(report.matched.live.realizedPnlUsd).toBeCloseTo(5, 12);
+    expect(report.matched.paper.realizedPnlSol).toBeNull();
+    expect(report.matched.paper.feesUsd).toBeNull();
+    expect(report.matched.paper.feeYieldPct).toBeNull();
+    expect(report.matched.paper.avgHoldHours).toBeNull();
+    expect(report.matched.paper.overheadUsd).toBeNull();
+    expect(report.matched.paper.nullOverheadCount).toBe(10);
+    expect(report.matched.paper.fillRate).toBeNull();
+    expect(report.dlmmPro).toBeNull();
+    expect(report.verdict.status).toBe("paper_optimistic");
+    expect(report.verdict.recommendedBufferBps).toBe(550);
+  });
+
+  it("emits schemaVersion 1 JSON and plain text through the real CLI", () => {
+    const paperDb = makeDb("paper.db");
+    const liveDb = makeDb("live.db");
+    seedOptimisticFixture(paperDb, liveDb);
+
+    const jsonRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--window",
+      "30",
+      "--json",
+    ]);
+    expect(jsonRun.status, jsonRun.stderr).toBe(0);
+    // SAFETY: the CLI emits the PaperDriftReport JSON document.
+    const parsed = JSON.parse(jsonRun.stdout) as {
+      readonly schemaVersion?: number;
+      readonly kind?: string;
+      readonly matchedPoolCount?: number;
+      readonly matched?: { readonly drift?: { readonly avgPnlPctDeltaPp?: number | null } };
+      readonly verdict?: {
+        readonly status?: string;
+        readonly recommendedBufferBps?: number | null;
+      };
+    };
+    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.kind).toBe("paper-live-realism-drift");
+    expect(parsed.matchedPoolCount).toBe(5);
+    expect(parsed.matched?.drift?.avgPnlPctDeltaPp).toBeCloseTo(5.5, 8);
+    expect(parsed.verdict?.status).toBe("paper_optimistic");
+    expect(parsed.verdict?.recommendedBufferBps).toBe(550);
+
+    const paperDir = join(tempDir(), "paper-profile");
+    mkdirSync(paperDir, { recursive: true });
+    const movedDb = join(paperDir, "prism.db");
+    const copy = readFileSync(paperDb);
+    writeFileSync(movedDb, copy);
+    const dirRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDir,
+      "--db",
+      liveDb,
+      "--window",
+      "30",
+      "--json",
+    ]);
+    expect(dirRun.status, dirRun.stderr).toBe(0);
+    // SAFETY: the CLI emits the PaperDriftReport JSON document.
+    const dirParsed = JSON.parse(dirRun.stdout) as { readonly matchedPoolCount?: number };
+    expect(dirParsed.matchedPoolCount).toBe(5);
+
+    const textRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--window",
+      "30",
+    ]);
+    expect(textRun.status, textRun.stderr).toBe(0);
+    expect(textRun.stdout).toContain("Paper-vs-live realism drift");
+    expect(textRun.stdout).toContain("verdict: paper_optimistic");
+    expect(textRun.stdout).toContain("recommended slippage/overhead buffer: 550 bps");
+    expect(textRun.stdout).toContain("MATCHED POOLS");
+    expect(textRun.stdout).toContain("DLMM PRO PAPER BOOK");
+
+    const defaultPaper = makeDb("default-paper.db");
+    const defaultLive = makeDb("default-live.db");
+    seedBasicCloses(defaultPaper, defaultLive, {
+      pools: 5,
+      closesPerSide: 2,
+      paperRealized: 1,
+      liveRealized: 1,
+    });
+    insertPosition(defaultPaper, {
+      id: "paper-old",
+      pool: POOLS[0]!,
+      pubkey: null,
+      closedAt: NOW - 10 * DAY_MS,
+      realized: 999,
+    });
+    insertPosition(defaultLive, {
+      id: "live-old",
+      pool: POOLS[0]!,
+      pubkey: "LiveOld",
+      closedAt: NOW - 10 * DAY_MS,
+      realized: 999,
+    });
+    const defaultRun = runCli([
+      "forensics",
+      "--paper-drift",
+      defaultPaper,
+      "--live-db",
+      defaultLive,
+      "--json",
+    ]);
+    expect(defaultRun.status, defaultRun.stderr).toBe(0);
+    // SAFETY: the CLI emits the PaperDriftReport JSON document.
+    const defaultParsed = JSON.parse(defaultRun.stdout) as {
+      readonly windowDays?: number;
+      readonly matched?: {
+        readonly paper?: { readonly closes?: number; readonly realizedPnlUsd?: number | null };
+      };
+    };
+    expect(defaultParsed.windowDays).toBe(7);
+    expect(defaultParsed.matched?.paper?.closes).toBe(10);
+    expect(defaultParsed.matched?.paper?.realizedPnlUsd).toBeCloseTo(10, 8);
+
+    const missingRun = runCli([
+      "forensics",
+      "--paper-drift",
+      join(tempDir(), "missing.db"),
+      "--live-db",
+      liveDb,
+    ]);
+    expect(missingRun.status).toBe(1);
+    expect(missingRun.stderr).toContain("Paper database not found");
+  }, 60_000);
+
+  it("keeps the v0.26.0 --paper-drift --paper-db alias and rejects ambiguous paths", () => {
+    const paperDb = makeDb("paper.db");
+    const liveDb = makeDb("live.db");
+    seedOptimisticFixture(paperDb, liveDb);
+
+    const aliasRun = runCli([
+      "forensics",
+      "--paper-drift",
+      "--paper-db",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(aliasRun.status, aliasRun.stderr).toBe(0);
+    // SAFETY: the CLI emits the PaperDriftReport JSON document.
+    const aliasParsed = JSON.parse(aliasRun.stdout) as {
+      readonly kind?: string;
+      readonly matchedPoolCount?: number;
+    };
+    expect(aliasParsed.kind).toBe("paper-live-realism-drift");
+    expect(aliasParsed.matchedPoolCount).toBe(5);
+
+    const inlineRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(inlineRun.status, inlineRun.stderr).toBe(0);
+    // SAFETY: the CLI emits the PaperDriftReport JSON document.
+    const inlineParsed = JSON.parse(inlineRun.stdout) as { readonly matchedPoolCount?: number };
+    expect(inlineParsed.matchedPoolCount).toBe(5);
+
+    // The same path through both spellings stays unambiguous.
+    const sameRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--paper-db",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(sameRun.status, sameRun.stderr).toBe(0);
+
+    // Differing paths are refused instead of silently picking one.
+    const otherPaperDb = makeDb("other-paper.db");
+    const conflictRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--paper-db",
+      otherPaperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(conflictRun.status).toBe(1);
+    expect(conflictRun.stderr).toContain("Conflicting paper DB paths");
+    expect(conflictRun.stderr).toContain("--paper-db");
+
+    // A bare --paper-drift with no path names both supported forms.
+    const bareRun = runCli(["forensics", "--paper-drift", "--json"]);
+    expect(bareRun.status).toBe(1);
+    expect(bareRun.stderr).toContain("--paper-drift requires a paper DB path");
+    expect(bareRun.stderr).toContain("--paper-drift <paperDbPath>");
+    expect(bareRun.stderr).toContain("--paper-db <path>");
+  }, 90_000);
+
+  it("keeps the pure aggregation identities exact under arbitrary finite rows", () => {
+    const rowArbitrary = fc.record({
+      realized: fc.double({ min: -100, max: 100, noNaN: true }),
+      deposited: fc.double({ min: 1, max: 1_000, noNaN: true }),
+      fees: fc.double({ min: 0, max: 50, noNaN: true }),
+      overhead: fc.double({ min: 0, max: 2, noNaN: true }),
+      sol: fc.double({ min: -1, max: 1, noNaN: true }),
+    });
+    return fc.assert(
       fc.property(
-        fc.array(positionArb, { minLength: 1, maxLength: 8 }),
-        fc.integer({ min: 1, max: 20 }),
-        fc.integer({ min: 0, max: 20 }),
-        fc.integer({ min: 1, max: 20 }),
-        fc.integer({ min: 0, max: 20 }),
-        (items, paperAttempts, paperExecRaw, liveAttempts, liveExecRaw) => {
-          const paperExec = Math.min(paperExecRaw, paperAttempts);
-          const liveExec = Math.min(liveExecRaw, liveAttempts);
-          const paperPositions: PaperDriftPositionRow[] = items.map((item, index) => ({
-            positionId: `p-${index}`,
-            poolAddress: POOL_A,
-            realizedPnlUsd: null,
+        fc.array(rowArbitrary, { minLength: 1, maxLength: 12 }),
+        fc.array(rowArbitrary, { minLength: 1, maxLength: 12 }),
+        (paperItems, liveItems) => {
+          const toRow = (
+            item: (typeof paperItems)[number],
+            index: number,
+            prefix: string,
+          ): PaperDriftPositionRow => ({
+            positionId: `${prefix}-${index}`,
+            poolAddress: POOLS[0]!,
+            tokenXSymbol: "SOL",
+            tokenYSymbol: "TOKEN",
+            openedAtMs: NOW - 2 * 3_600_000,
+            closedAtMs: NOW - 1_000,
+            depositedUsd: item.deposited,
+            realizedPnlUsd: item.realized,
             realizedPnlSol: item.sol,
             cumulativeFeesClaimedUsd: item.fees,
-            exitShortfallUsd: item.shortfall,
-            exitSlippageUsd: item.slippage,
-            entryPriorityFeeUsd: item.priority,
-            livePrepFeeUsd: null,
-          }));
-          const livePositions: PaperDriftPositionRow[] = items.map((item, index) => ({
-            positionId: `l-${index}`,
-            poolAddress: POOL_A,
-            realizedPnlUsd: null,
-            realizedPnlSol: item.sol / 2,
-            cumulativeFeesClaimedUsd: item.fees / 2,
-            exitShortfallUsd: null,
-            exitSlippageUsd: null,
-            entryPriorityFeeUsd: null,
-            livePrepFeeUsd: item.livePrep,
-          }));
+            overheadUsd: item.overhead,
+            entryOverheadUsd: item.overhead,
+            settlementExecutionCostUsd: item.overhead,
+            modeledCostsUsd: item.overhead,
+            priorityFeeUsd: 0,
+            slippageShortfallUsd: 0,
+            quarantineReason: null,
+          });
           const paper: PaperDriftSideInput = {
-            enterDecisions: Array.from({ length: paperAttempts }, (_, i) => ({
-              poolAddress: POOL_A,
-              executed: i < paperExec,
-            })),
-            positions: paperPositions,
-            settlementJobs: [],
+            enterDecisions: [{ poolAddress: POOLS[0]!, executed: true }],
+            positions: paperItems.map((item, index) => toRow(item, index, "p")),
           };
           const live: PaperDriftSideInput = {
-            enterDecisions: Array.from({ length: liveAttempts }, (_, i) => ({
-              poolAddress: POOL_A,
-              executed: i < liveExec,
-            })),
-            positions: livePositions,
-            settlementJobs: items.map((item, index) => ({
-              poolAddress: POOL_A,
-              positionId: `l-${index}`,
-              confirmed: true,
-              executionCostUsd: item.liveCost,
-            })),
+            enterDecisions: [{ poolAddress: POOLS[0]!, executed: true }],
+            positions: liveItems.map((item, index) => toRow(item, index, "l")),
           };
           const report = buildPaperDriftReport({
             paper,
             live,
-            window: { windowMs: 30 * DAY_MS, cutoff: NOW - 30 * DAY_MS, now: NOW },
+            window: { windowMs: 7 * DAY_MS, cutoff: NOW - 7 * DAY_MS, now: NOW },
           });
-          const row = report.pools[0]!;
-          const paperFees = items.reduce((sum, item) => sum + item.fees, 0);
-          const liveFees = items.reduce((sum, item) => sum + item.fees / 2, 0);
-          const paperSlippage = items.reduce(
-            (sum, item) => sum + item.shortfall + item.slippage,
-            0,
-          );
-          const liveSlippage = items.reduce((sum, item) => sum + item.liveCost, 0);
-          const paperPriority = items.reduce((sum, item) => sum + item.priority, 0);
-          const livePriority = items.reduce((sum, item) => sum + item.livePrep, 0);
-          const paperSol = items.reduce((sum, item) => sum + item.sol, 0);
-          const liveSol = items.reduce((sum, item) => sum + item.sol / 2, 0);
-          expect(row.paperFillRate).toBeCloseTo(paperExec / paperAttempts, 10);
-          expect(row.liveFillRate).toBeCloseTo(liveExec / liveAttempts, 10);
-          expect(row.fillRateDriftPctPoints).toBeCloseTo(
-            (liveExec / liveAttempts - paperExec / paperAttempts) * 100,
+          const sum = (values: readonly number[]) => values.reduce((a, b) => a + b, 0);
+          const paperPnl = sum(paperItems.map((item) => item.realized));
+          const livePnl = sum(liveItems.map((item) => item.realized));
+          const paperPct =
+            sum(paperItems.map((item) => (item.realized / item.deposited) * 100)) /
+            paperItems.length;
+          const livePct =
+            sum(liveItems.map((item) => (item.realized / item.deposited) * 100)) / liveItems.length;
+          expect(report.matched.paper.realizedPnlUsd).toBeCloseTo(paperPnl, 8);
+          expect(report.matched.live.realizedPnlUsd).toBeCloseTo(livePnl, 8);
+          expect(report.matched.drift.avgPnlPctDeltaPp).toBeCloseTo(paperPct - livePct, 8);
+          expect(report.matched.drift.overheadDragUsdPerTrade).toBeCloseTo(
+            sum(paperItems.map((item) => item.overhead)) / paperItems.length -
+              sum(liveItems.map((item) => item.overhead)) / liveItems.length,
             8,
           );
-          expect(row.feeAccrualErrorUsd).toBeCloseTo(paperFees - liveFees, 8);
-          expect(row.slippageShortfallDriftUsd).toBeCloseTo(paperSlippage - liveSlippage, 8);
-          expect(row.priorityFeeDragDriftUsd).toBeCloseTo(paperPriority - livePriority, 8);
-          expect(row.netPnlSolDrift).toBeCloseTo(paperSol - liveSol, 8);
-          expect(report.totals.feeAccrualErrorUsd).toBeCloseTo(paperFees - liveFees, 8);
-          expect(report.totals.slippageShortfallDriftUsd).toBeCloseTo(
-            paperSlippage - liveSlippage,
-            8,
-          );
-          expect(report.totals.netPnlSolDrift).toBeCloseTo(paperSol - liveSol, 8);
+          expect(report.verdict.status).toBe("insufficient_sample");
+          expect(report.verdict.recommendedBufferBps).toBeNull();
         },
       ),
-      { numRuns: 100 },
+      { numRuns: 60 },
     );
   });
-});
-
-describe("prism forensics --paper-drift CLI", () => {
-  it("emits JSON and concise text, and refuses a missing --paper-db", () => {
-    const paperDb = makeDb();
-    const liveDb = join(tempDir!, "live.db");
-    const liveInit = createDatabase(liveDb);
-    liveInit.close();
-    seedPaperDb(paperDb);
-    seedLiveDb(liveDb);
-
-    const jsonRun = isolatedCliEnv({});
-    try {
-      const result = spawnSync(
-        process.execPath,
-        [
-          CLI_PATH,
-          "forensics",
-          "--paper-drift",
-          "--paper-db",
-          paperDb,
-          "--live-db",
-          liveDb,
-          "--window",
-          "30",
-          "--json",
-        ],
-        { cwd: process.cwd(), env: jsonRun.env, encoding: "utf8", timeout: 30_000 },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      // SAFETY: the CLI emits the PaperDriftReport JSON document.
-      const parsed = JSON.parse(result.stdout) as {
-        readonly kind?: string;
-        readonly status?: string;
-        readonly matchedPoolCount?: number;
-        readonly totals?: { readonly feeAccrualErrorUsd?: number | null };
-      };
-      expect(parsed.kind).toBe("paper-live-realism-drift");
-      expect(parsed.status).toBe("ok");
-      expect(parsed.matchedPoolCount).toBe(2);
-      expect(parsed.totals?.feeAccrualErrorUsd).toBeCloseTo(0.4, 8);
-    } finally {
-      jsonRun.cleanup();
-    }
-
-    const textRun = isolatedCliEnv({});
-    try {
-      const result = spawnSync(
-        process.execPath,
-        [CLI_PATH, "forensics", "--paper-drift", "--paper-db", paperDb, "--live-db", liveDb],
-        { cwd: process.cwd(), env: textRun.env, encoding: "utf8", timeout: 30_000 },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Paper-vs-live realism drift");
-      expect(result.stdout).toContain("matched pools: 2");
-      expect(result.stdout).toContain("priority-fee drag:");
-    } finally {
-      textRun.cleanup();
-    }
-
-    const missingRun = isolatedCliEnv({});
-    try {
-      const result = spawnSync(
-        process.execPath,
-        [CLI_PATH, "forensics", "--paper-drift", "--live-db", liveDb],
-        { cwd: process.cwd(), env: missingRun.env, encoding: "utf8", timeout: 30_000 },
-      );
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("--paper-db <path> is required");
-    } finally {
-      missingRun.cleanup();
-    }
-  }, 60_000);
 });
