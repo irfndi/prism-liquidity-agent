@@ -13,6 +13,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { cacheTempPath } from "./cache-temp-path.js";
 import { getPrismDataDir } from "./paths.js";
 import type { FetchLike } from "./token-risk-service.js";
 import type { JsonValue } from "./types.js";
@@ -869,7 +870,7 @@ function cacheToCatalog(cache: ModelsDevCacheFile): ModelsDevCatalog {
 function writeCacheFile(cachePath: string, cache: ModelsDevCacheFile): void {
   try {
     mkdirSync(dirname(cachePath), { recursive: true, mode: 0o700 });
-    const tempPath = `${cachePath}.tmp`;
+    const tempPath = cacheTempPath(cachePath);
     const payload: JsonValue = {
       fetchedAt: cache.fetchedAt,
       models: cache.models.map((model) => ({ ...toJsonValue(model), key: model.key })),

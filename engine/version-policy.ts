@@ -194,11 +194,15 @@ function isValidPublishedAt(raw: string): boolean {
   if (!Number.isFinite(ms)) return false;
   const match = ISO_DATE_PREFIX.exec(raw.trim());
   if (match === null) return false;
-  const parsed = new Date(ms);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
   return (
-    parsed.getUTCFullYear() === Number(match[1]) &&
-    parsed.getUTCMonth() + 1 === Number(match[2]) &&
-    parsed.getUTCDate() === Number(match[3])
+    calendar.getUTCFullYear() === year &&
+    calendar.getUTCMonth() + 1 === month &&
+    calendar.getUTCDate() === day
   );
 }
 

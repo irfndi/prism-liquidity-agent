@@ -1054,6 +1054,13 @@ describe("lp-score exact SOL metrics and report CLI (#595)", () => {
     expect(block.note).toContain("event-time per-flow SOL");
   });
 
+  it("uses the sanitized clock for the month-to-date score windows", () => {
+    const block = buildReportLpScore([], Number.NaN);
+    expect(block.sol.toMs).toBe(block.period.toMs);
+    expect(block.usd.toMs).toBe(block.period.toMs);
+    expect(Number.isFinite(block.sol.toMs ?? Number.NaN)).toBe(true);
+  });
+
   // oxlint-disable-next-line complexity -- subprocess CLI setup + exact SOL metric assertions.
   it("prism report --json lpScore.sol fee metrics are exact for a new exact row", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-per-flow-sol-cli-"));

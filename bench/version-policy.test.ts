@@ -232,6 +232,13 @@ describe("version policy pure evaluation + signature security", () => {
     expect(leap.status).toBe("grace");
     expect(leap.blocksEnter).toBe(false);
 
+    const offsetRaw = policyJson({ publishedAt: "2024-02-29T00:00:00+07:00" });
+    const offset = evaluateVersionPolicy(
+      baseInput({ raw: offsetRaw, signature: signPayload(offsetRaw) }),
+    );
+    expect(offset.status).toBe("grace");
+    expect(offset.blocksEnter).toBe(false);
+
     const impossibleRaw = policyJson({ publishedAt: "2026-02-30T00:00:00.000Z" });
     const impossible = evaluateVersionPolicy(
       baseInput({ raw: impossibleRaw, signature: signPayload(impossibleRaw) }),
