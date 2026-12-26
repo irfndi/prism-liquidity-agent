@@ -68,6 +68,14 @@ export function defaultOhlcvLimitForTimeframe(timeframe: OhlcvTimeframe): number
  */
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const INTRADAY_CACHE_TTL_MS = 5 * 60 * 1000;
+/**
+ * Deterministic per-key TTL spread in [0.75, 1.25] of the base TTL: pools
+ * fetched in one burst would otherwise expire together in the same later
+ * cycle and re-burst the whole set through the 2.1 s pacer. Hashing the cache
+ * key spreads expiries across the TTL window while keeping the mean unchanged.
+ */
+const TTL_JITTER_MIN = 0.75;
+const TTL_JITTER_SPAN = 0.5;
 /** Exponential backoff for failing pools: base 5 min, cap 1 h. */
 const BACKOFF_BASE_MS = 5 * 60 * 1000;
 const BACKOFF_MAX_MS = 60 * 60 * 1000;
@@ -480,11 +488,18 @@ const lastGoodCache = new Map<
 >();
 /** Exponential backoff per failing pool so a dead endpoint is not re-hit every cycle. */
 const backoff = new Map<string, { readonly nextAttemptAt: number; readonly failures: number }>();
+/**
+ * Single-flight per cache key: concurrent requests for the same pool + series
+ * share one pacer slot and one fetch instead of queueing a duplicate request
+ * behind the pacer (two slots = 2.1 s of extra cycle wait).
+ */
+const inFlightFetches = new Map<string, Promise<GeckoOhlcvSignals | null>>();
 
 /** Clear the in-process OHLCV cache + backoff state (test helper). */
 export function resetGeckoOhlcvCache(): void {
   lastGoodCache.clear();
   backoff.clear();
+  inFlightFetches.clear();
   geckoRateLimitCooldownUntilMs = 0;
 }
 
@@ -648,6 +663,21 @@ function normalizeOhlcvAggregate(aggregate: number | undefined): number | undefi
   return aggregate;
 }
 
+function ohlcvCacheKeyHash(cacheKey: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < cacheKey.length; i++) {
+    hash ^= cacheKey.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+function jitteredOhlcvTtlMs(cacheKey: string, baseTtlMs: number): number {
+  if (baseTtlMs <= 0) return baseTtlMs;
+  const fraction = ohlcvCacheKeyHash(cacheKey) / 0x1_0000_0000;
+  return Math.round(baseTtlMs * (TTL_JITTER_MIN + fraction * TTL_JITTER_SPAN));
+}
+
 function resolveOhlcvRequest(
   poolAddress: string,
   options: OhlcvRequestOptions,
@@ -659,12 +689,15 @@ function resolveOhlcvRequest(
   const aggregate = normalizeOhlcvAggregate(options.aggregate);
   const aggregateParam = aggregate === undefined ? "" : `aggregate=${aggregate}&`;
   const currencyParam = currency === "token" ? "&currency=token" : "";
+  const cacheKey = ohlcvCacheKey(poolAddress, timeframe, currency, aggregate, effectiveBase);
+  const baseTtlMs =
+    options.cacheTtlMs ?? (timeframe === "day" ? CACHE_TTL_MS : INTRADAY_CACHE_TTL_MS);
   return {
     fetchImpl: options.fetchImpl ?? fetch,
     timeoutMs: options.timeoutMs ?? REQUEST_TIMEOUT_MS,
     url: `${effectiveBase}/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?${aggregateParam}limit=${limit}${currencyParam}`,
-    cacheKey: ohlcvCacheKey(poolAddress, timeframe, currency, aggregate, effectiveBase),
-    ttlMs: options.cacheTtlMs ?? (timeframe === "day" ? CACHE_TTL_MS : INTRADAY_CACHE_TTL_MS),
+    cacheKey,
+    ttlMs: jitteredOhlcvTtlMs(cacheKey, baseTtlMs),
   };
 }
 
@@ -681,10 +714,29 @@ export async function getGeckoPoolOhlcv(
   if (isOhlcvBackedOff(request.cacheKey, nowMs)) return readOhlcvFallback(request.cacheKey);
   if (nowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(request.cacheKey);
 
+  const inFlight = inFlightFetches.get(request.cacheKey);
+  if (inFlight !== undefined) return inFlight;
+  const pending = fetchAndCacheOhlcv(request, poolAddress);
+  inFlightFetches.set(request.cacheKey, pending);
+  try {
+    return await pending;
+  } finally {
+    if (inFlightFetches.get(request.cacheKey) === pending) {
+      inFlightFetches.delete(request.cacheKey);
+    }
+  }
+}
+
+async function fetchAndCacheOhlcv(
+  request: ResolvedOhlcvRequest,
+  poolAddress: string,
+): Promise<GeckoOhlcvSignals | null> {
   await waitForGeckoRequestSlot();
-  // Re-check after the pacing wait: a concurrent request may have hit 429 (or
-  // entered backoff) while this caller was waiting for its slot.
+  // Re-check after the pacing wait: a concurrent request may have populated
+  // the cache, hit 429, or entered backoff while this caller waited for a slot.
   const dispatchNowMs = Date.now();
+  const freshAfterWait = readFreshOhlcvCache(request.cacheKey, request.ttlMs, dispatchNowMs);
+  if (freshAfterWait !== null) return freshAfterWait;
   if (dispatchNowMs < geckoRateLimitCooldownUntilMs) return readOhlcvFallback(request.cacheKey);
   if (isOhlcvBackedOff(request.cacheKey, dispatchNowMs)) {
     return readOhlcvFallback(request.cacheKey);
