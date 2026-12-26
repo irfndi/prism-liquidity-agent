@@ -7,11 +7,16 @@ const workflow = readFileSync(
   "utf8",
 );
 
-function jobBlock(name: string): string {
+const releaseWorkflow = readFileSync(
+  fileURLToPath(new URL("../.github/workflows/release.yml", import.meta.url)),
+  "utf8",
+);
+
+function jobBlock(name: string, source = workflow): string {
   const marker = `\n  ${name}:\n`;
-  const start = workflow.indexOf(marker);
+  const start = source.indexOf(marker);
   if (start === -1) throw new Error(`missing workflow job ${name}`);
-  const rest = workflow.slice(start + marker.length);
+  const rest = source.slice(start + marker.length);
   const next = rest.search(/\n {2}[a-zA-Z0-9_-]+:\n/);
   return next === -1 ? rest : rest.slice(0, next);
 }
@@ -41,6 +46,45 @@ describe("canary workflow triggers", () => {
     expect(build).toMatch(/- os: macos-latest\n {12}platform-key: darwin-arm64/);
     expect(build).toContain("glibc 2.39");
     expect(build).toContain("lib/prism-blood-kernels");
+  });
+
+  it("builds and bundles the Blood renderer with release.yml's pinned toolchain", () => {
+    const build = jobBlock("canary-build");
+    const release = jobBlock("build-bundles", releaseWorkflow);
+
+    const releasePin = /BLOOD_PIN: (\S+)/.exec(release)?.[1];
+    const releaseInstallSha = /BLOOD_INSTALL_SHA256: (\S+)/.exec(release)?.[1];
+    expect(releasePin).toBeDefined();
+    expect(releaseInstallSha).toBeDefined();
+
+    expect(build).toContain(`BLOOD_PIN: ${releasePin}`);
+    expect(build).toContain(`BLOOD_INSTALL_SHA256: ${releaseInstallSha}`);
+    for (const archive of [
+      "blood-0.0.23-linux-x86_64.tar.gz",
+      "blood-0.0.23-linux-arm64.tar.gz",
+      "blood-0.0.23-macos-arm64.tar.gz",
+    ]) {
+      expect(release).toContain(archive);
+      expect(build).toContain(archive);
+    }
+    // The three native targets carry the same artifact digests release.yml
+    // verifies; darwin-x64 has no upstream Blood archive and stays unbundled.
+    const bloodDigests = [...release.matchAll(/blood_sha256: ([a-f0-9]{64})/g)].map((m) => m[1]);
+    expect(bloodDigests).toHaveLength(3);
+    for (const digest of bloodDigests) expect(build).toContain(digest);
+    expect(build).toMatch(
+      /platform-key: darwin-x64\n\s+bundle_platform: darwin\n\s+bundle_arch: x64\n\s+blood_archive: ""\n\s+blood_sha256: ""/,
+    );
+
+    // The binary must be built before build-bundle and handed to it exactly as
+    // release.yml does, so lib/prism-blood-kernels lands inside each tarball.
+    const bloodStepIndex = build.indexOf("Build Blood renderer binary");
+    const bundleIndex = build.indexOf("run: bun run scripts/build-bundle.ts");
+    expect(bloodStepIndex).toBeGreaterThan(-1);
+    expect(bundleIndex).toBeGreaterThan(bloodStepIndex);
+    expect(build).toContain(
+      "PRISM_BLOOD_BIN: ${{ matrix.blood_archive != '' && format('prism-blood-kernels-{0}', matrix.platform-key) || '' }}",
+    );
   });
 });
 
@@ -99,6 +143,22 @@ describe("canary workflow publishing safeguards", () => {
     expect(publish).toContain("gh release delete-asset canary");
     expect(publish).toContain('"${asset}" = "manifest.json"');
     expect(publish).toContain("gh release edit canary");
+  });
+
+  it("forces the rolling canary pointer out of draft on the manifest flip", () => {
+    const publish = jobBlock("canary-publish");
+    const editIndex = publish.indexOf("gh release edit canary");
+    expect(editIndex).toBeGreaterThan(-1);
+    const stepStart = publish.lastIndexOf("\n      - name:", editIndex);
+    const stepEnd = publish.indexOf("\n      - name:", editIndex);
+    const editStep = publish.slice(stepStart, stepEnd === -1 ? undefined : stepEnd);
+    const editCommand = editStep.slice(editStep.indexOf("gh release edit canary"));
+    // A draft rolling release 404s releases/download/canary/manifest.json for
+    // every installer; the flip must force it public and prerelease.
+    expect(editCommand).toContain("--draft=false");
+    expect(editCommand).toContain("--prerelease");
+    expect(editCommand.indexOf("--draft=false")).toBeLessThan(editCommand.indexOf("--title"));
+    expect(editCommand.indexOf("--prerelease")).toBeLessThan(editCommand.indexOf("--title"));
   });
 
   it("prunes old immutable canary prereleases but keeps the newest five", () => {
