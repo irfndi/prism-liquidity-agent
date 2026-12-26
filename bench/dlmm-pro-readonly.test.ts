@@ -534,10 +534,11 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
     );
   });
 
-  it("treats an absent activation timestamp as non-blocking for an active pool, and fails closed out of range", async () => {
-    // The live payload has no activation timestamp; `is_activated` governs.
+  it("anchors an activated pool without an explicit activation timestamp at created_at, and fails closed out of range", async () => {
+    // The live payload has no activation timestamp; `is_activated` + `created_at` anchor it.
     const noActivation = await snapshotFor({ activationTime: undefined });
-    expect(noActivation.dlmmPro?.activationTimeMs).toBeNull();
+    expect(noActivation.dlmmPro?.activationTimeMs).toBe(OBSERVED_AT - 96 * 3_600_000);
+    expect(noActivation.dlmmPro?.activationTimeMs).toBe(noActivation.dlmmPro?.poolCreatedAtMs);
     expect(noActivation.dlmmPro?.poolEnterEligibility.eligible).toBe(true);
     expect(
       buildVenueTriageReport(noActivation).warnings.some((warning) =>
@@ -549,7 +550,8 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
       activationTimeMs: 1e20,
       activationTime: undefined,
     });
-    expect(invalidActivation.dlmmPro?.activationTimeMs).toBeNull();
+    // An invalid explicit value is treated as absent and falls back to created_at.
+    expect(invalidActivation.dlmmPro?.activationTimeMs).toBe(OBSERVED_AT - 96 * 3_600_000);
     expect(invalidActivation.dlmmPro?.poolEnterEligibility.eligible).toBe(true);
     // Defense in depth: a manually-built snapshot carrying the invalid value
     // must not crash buildVenueTriageReport via Date#toISOString.
@@ -643,6 +645,8 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
     );
     const decayingUnknownActivation = await snapshotFor({
       activationTime: undefined,
+      createdAt: undefined,
+      created_at: undefined,
       feeSchedule: {
         mode: "time_linear",
         cliffFeePct: 10,
@@ -725,7 +729,8 @@ describe("dlmm-pro live payload contract (captured 2026-12-26)", () => {
       hasWarning: null,
     });
     expect(snapshot.dlmmPro?.isActive).toBe(true);
-    expect(snapshot.dlmmPro?.activationTimeMs).toBeNull();
+    // No explicit activation timestamp: the activated pool is anchored at created_at.
+    expect(snapshot.dlmmPro?.activationTimeMs).toBe(1_796_530_120_000);
     expect(snapshot.dlmmPro?.circuitBreakerTripped).toBe(false);
     expect(snapshot.dlmmPro?.actionsDisabled).toBe(false);
     expect(snapshot.dlmmPro?.poolEnterEligibility).toEqual({ eligible: true, reasons: [] });

@@ -68,8 +68,13 @@ keeps `feeSchedule: null` — the client never fabricates a decay curve from
 - **Access.** ENTER requires `pool_config.is_activated === true`, all three
   action switches `true`, and confirmed withdrawals (`remove_liquidity_enabled`)
   so capital can always exit. Missing switches or a disabled swap/remove switch
-  fail closed. An explicit activation timestamp is enforced when present; the
-  live payload has none, so `is_activated` governs.
+  fail closed. The live payload has neither an activation timestamp nor a
+  breaker field: an activated pool with no explicit timestamp is anchored at
+  its `created_at`, and the breaker/action-disabled state is cleared only by an
+  explicit `is_activated === true` + `add_liquidity_enabled === true` +
+  `swap_enabled === true` trio. Anything absent or unknown stays unknown and
+  fails closed (the Lean `dlmm_pro_breaker_clear`/`dlmm_pro_activation_ready`
+  kernels are the invariant of record).
 - **Schedules.** A flat schedule is synthesized from `base_fee_pct` only for
   `has_fee_scheduler === false`. Scheduler pools without parameters remain
   unknown and are excluded from scheduled-fee admission/accrual.
@@ -114,7 +119,8 @@ gated on all of the following:
    exit-impact probe on the non-major leg.
 5. **Canary sizing + rollback:** dedicated tiny caps, paper-first soak on the
    live profile shape, clean `prism audit-pnl` closes, and a single
-   `DLMM_PRO_LIVE_ENABLED`-style kill switch (does not exist yet).
+   default-off live opt-in kill switch (planned for Slice 2; it does not
+   exist yet).
 6. **Formal re-run:** `bun run verify` green including the new Lean/TLA
    controls and negative controls after wiring.
 

@@ -72,7 +72,11 @@ import {
  *     `pool_config.is_activated` (`isActive`), `circuitBreakerTripped`,
  *     `actionsDisabled`, and the live access flags `add_liquidity_enabled`,
  *     `remove_liquidity_enabled`, `swap_enabled`. `created_at` is already
- *     unix MILLISECONDS (values below 1e12 are treated as seconds).
+ *     unix MILLISECONDS (values below 1e12 are treated as seconds). An
+ *     activated pool with no explicit activation timestamp is anchored at
+ *     `created_at`; the breaker is cleared only by an explicit `is_activated`
+ *     + `add_liquidity_enabled` + `swap_enabled` all `true`, and any
+ *     absent/unknown switch stays null (fail-closed).
  *   - `is_blacklisted` maps to `safety.blacklisted` and is ALWAYS
  *     fail-closed: a blacklisted pool can never be enter-eligible.
  *   - `fees24hUsd` is the raw reported print (never synthesized); the
@@ -565,11 +569,24 @@ function timestampMs(value: number | null): number | null {
   return representableTimestampMs(value >= 1e12 ? value : value * 1000);
 }
 
-function readActivationTimeMs(row: RawDlmmProPool): number | null {
+function readExplicitActivationTimeMs(row: RawDlmmProPool): number | null {
   return (
     representableTimestampMs(firstNonNegative([row.activationTimeMs, row.activation_time_ms])) ??
     timestampMs(firstNonNegative([row.activationTime, row.activation_time]))
   );
+}
+
+/**
+ * The live payload exposes `pool_config.is_activated` + millisecond
+ * `created_at` instead of an activation timestamp. An explicitly activated
+ * pool is therefore anchored at its creation time so the fail-closed
+ * activation readiness gate (`dlmm_pro_activation_ready`) has a known,
+ * non-future-by-construction timestamp; unknown activation stays null.
+ */
+function readActivationTimeMs(row: RawDlmmProPool, isActive: boolean | null): number | null {
+  const explicit = readExplicitActivationTimeMs(row);
+  if (explicit !== null) return explicit;
+  return isActive === true ? readPoolCreatedAtMs(row) : null;
 }
 
 function readPoolCreatedAtMs(row: RawDlmmProPool): number | null {
@@ -751,14 +768,18 @@ function readAccessFlags(row: RawDlmmProPool): ParsedAccessFlags {
   const swapEnabled = firstBoolean([row.swapEnabled, row.swap_enabled]);
   const explicitBreaker = firstBoolean([row.circuitBreakerTripped, row.circuit_breaker_tripped]);
   const explicitActions = firstBoolean([row.actionsDisabled, row.actions_disabled]);
+  // The live payload has no breaker field: an explicit activation + deposit +
+  // swap switch triple is the real open-state signal. Only an explicit `true`
+  // triple clears the breaker; any absent/unknown/disabled switch stays null so
+  // every consumer fails closed (matches `dlmm_pro_breaker_clear`).
+  const derivedBreaker =
+    isActive === true && addLiquidityEnabled === true && swapEnabled === true ? false : null;
   return {
     isActive,
     addLiquidityEnabled,
     removeLiquidityEnabled,
     swapEnabled,
-    // The live payload has no breaker field; a disabled swap switch is the
-    // closest real kill-switch signal (unknown stays unknown).
-    circuitBreakerTripped: explicitBreaker ?? (swapEnabled === null ? null : !swapEnabled),
+    circuitBreakerTripped: explicitBreaker ?? derivedBreaker,
     actionsDisabled:
       explicitActions ?? flagsDisabled(addLiquidityEnabled, removeLiquidityEnabled, swapEnabled),
   };
@@ -809,8 +830,8 @@ function readAccessState(
   safety: VenuePoolSafety,
   nowMs: number,
 ): ParsedAccessState {
-  const activationTimeMs = readActivationTimeMs(row);
   const flags = readAccessFlags(row);
+  const activationTimeMs = readActivationTimeMs(row, flags.isActive);
   return {
     activationTimeMs,
     isActive: flags.isActive,
