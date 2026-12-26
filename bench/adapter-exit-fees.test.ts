@@ -460,6 +460,10 @@ describe("AdapterService.exitPosition accounting", () => {
       }),
     });
     mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockResolvedValue({
+      context: { slot: 1 },
+      value: [],
+    });
     const restore = mockPrices({
       [TOKEN_X.toBase58()]: 150,
       [TOKEN_Y.toBase58()]: 1,
@@ -487,6 +491,10 @@ describe("AdapterService.exitPosition accounting", () => {
       }),
     });
     mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockResolvedValue({
+      context: { slot: 1 },
+      value: [],
+    });
     // No prices for the exotic mints → unresolved → fail closed.
     const restore = mockPrices({});
     try {
@@ -519,6 +527,10 @@ describe("AdapterService.exitPosition accounting", () => {
       positionData: makePositionData(), // 2 SOL (2e9 atomic) + 300 USDC (3e8), fees 0
     });
     mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockResolvedValue({
+      context: { slot: 1 },
+      value: [],
+    });
     const restore = mockPrices({}); // providers return nothing → fallback-only resolution
     try {
       const result = await runWithAdapter(
