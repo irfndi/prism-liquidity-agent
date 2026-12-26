@@ -12,9 +12,37 @@ function jobBlock(name: string): string {
   const start = workflow.indexOf(marker);
   if (start === -1) throw new Error(`missing workflow job ${name}`);
   const rest = workflow.slice(start + marker.length);
-  const next = rest.search(/\n  [a-zA-Z0-9_-]+:\n/);
+  const next = rest.search(/\n {2}[a-zA-Z0-9_-]+:\n/);
   return next === -1 ? rest : rest.slice(0, next);
 }
+
+describe("canary workflow triggers", () => {
+  it("runs nightly and on demand instead of once per main push", () => {
+    expect(workflow).toMatch(
+      /^on:\n {2}schedule:\n {4}- cron: "0 3 \* \* \*"\n {2}workflow_dispatch: \{\}\n/m,
+    );
+    expect(workflow).not.toContain("workflow_run");
+  });
+
+  it("checks out main in every job so a manual dispatch always builds main HEAD", () => {
+    for (const job of ["canary-prepare", "canary-build", "canary-publish"]) {
+      const block = jobBlock(job);
+      expect(block).toContain("ref: main");
+      expect(block).not.toContain("github.event.workflow_run");
+    }
+  });
+
+  it("pins the linux-x64 builder to ubuntu-24.04 (glibc 2.39)", () => {
+    const build = jobBlock("canary-build");
+    expect(build).toMatch(/- os: ubuntu-24\.04\n {12}platform-key: linux-x64/);
+    expect(build).not.toMatch(/- os: ubuntu-latest\n {12}platform-key: linux-x64/);
+    expect(build).toMatch(/- os: ubuntu-24\.04-arm\n {12}platform-key: linux-arm64/);
+    expect(build).toMatch(/- os: ubuntu-latest\n {12}platform-key: darwin-x64/);
+    expect(build).toMatch(/- os: macos-latest\n {12}platform-key: darwin-arm64/);
+    expect(build).toContain("glibc 2.39");
+    expect(build).toContain("lib/prism-blood-kernels");
+  });
+});
 
 describe("canary workflow publishing safeguards", () => {
   it("serializes publish runs without cancelling an in-flight canary release", () => {
@@ -25,22 +53,64 @@ describe("canary workflow publishing safeguards", () => {
     );
   });
 
-  it("rejects stale candidates before deleting the published canary release", () => {
+  it("rejects stale candidates before publishing anything", () => {
     const publish = jobBlock("canary-publish");
     const freshnessIndex = publish.indexOf("id: freshness");
-    const deleteIndex = publish.indexOf("gh release delete canary");
+    const immutableIndex = publish.indexOf('gh release create "v${VERSION}"');
     expect(freshnessIndex).toBeGreaterThan(-1);
-    expect(deleteIndex).toBeGreaterThan(freshnessIndex);
+    expect(immutableIndex).toBeGreaterThan(freshnessIndex);
     expect(publish).toContain("commits/main");
-    expect(publish).toContain("CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}");
+    expect(publish).toContain("CANDIDATE_SHA: ${{ needs.canary-prepare.outputs.full_sha }}");
+    expect(publish).not.toContain("github.event.workflow_run");
     const freshnessStep = publish.slice(
       publish.lastIndexOf("- name:", freshnessIndex),
-      deleteIndex,
+      immutableIndex,
     );
     expect(freshnessStep).toMatch(/CANDIDATE_SHA.*!=\s*.*MAIN_SHA|MAIN_SHA.*!=\s*.*CANDIDATE_SHA/);
     expect(freshnessStep).toContain('echo "current=false"');
     expect(freshnessStep).toContain('echo "current=true"');
     const guarded = publish.match(/if: steps\.freshness\.outputs\.current == 'true'/g) ?? [];
-    expect(guarded.length).toBeGreaterThanOrEqual(3);
+    expect(guarded.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("publishes and validates an immutable versioned prerelease before flipping the pointer", () => {
+    const publish = jobBlock("canary-publish");
+    const immutableIndex = publish.indexOf('gh release create "v${VERSION}"');
+    const validateIndex = publish.indexOf("Validate immutable canary assets are reachable");
+    const pointerIndex = publish.indexOf("gh release upload canary canary-assets/manifest.json");
+    expect(immutableIndex).toBeGreaterThan(-1);
+    expect(validateIndex).toBeGreaterThan(immutableIndex);
+    expect(pointerIndex).toBeGreaterThan(validateIndex);
+    expect(publish).toContain(
+      "RELEASE_KEY_PREFIX: v${{ needs.canary-prepare.outputs.canary_version }}",
+    );
+    expect(publish).toContain('--target "${FULL_SHA}"');
+    expect(publish).toContain("--prerelease");
+    expect(publish).toContain(
+      "curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors --max-time 60",
+    );
+    expect(publish).toContain("REQUIRE_ALL_BUNDLES=true");
+  });
+
+  it("keeps the rolling canary release as a manifest-only pointer and never deletes it", () => {
+    const publish = jobBlock("canary-publish");
+    expect(publish).not.toContain("gh release delete canary");
+    expect(publish).toContain("gh release upload canary canary-assets/manifest.json --clobber");
+    expect(publish).toContain("gh release delete-asset canary");
+    expect(publish).toContain('"${asset}" = "manifest.json"');
+    expect(publish).toContain("gh release edit canary");
+  });
+
+  it("prunes old immutable canary prereleases but keeps the newest five", () => {
+    const publish = jobBlock("canary-publish");
+    const pruneIndex = publish.indexOf("Prune old immutable canary prereleases");
+    expect(pruneIndex).toBeGreaterThan(-1);
+    const pruneStep = publish.slice(publish.lastIndexOf("- name:", pruneIndex));
+    expect(pruneStep).toContain("continue-on-error: true");
+    expect(pruneStep).toContain("gh release list");
+    expect(pruneStep).toContain("-canary\\\\.");
+    expect(pruneStep).toContain("select(.tagName != $current)");
+    expect(pruneStep).toContain(".[5:]");
+    expect(pruneStep).toContain('gh release delete "${stale}" --cleanup-tag --yes');
   });
 });

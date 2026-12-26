@@ -1,14 +1,23 @@
 name: Canary
 
-# Rolling canary builds live in their own workflow triggered by a successful
-# main CI run (workflow_run). Isolating them from ci.yml means superseded
-# canary jobs are cancelled within the canary workflow instead of marking the
-# main CI run cancelled; publishing still requires the full CI pipeline to pass.
+# Nightly (and manually dispatchable) canary channel.
+#
+# Every run builds main HEAD into an IMMUTABLE prerelease tagged v${VERSION},
+# validates every asset URL in that release's manifest.json, and only then
+# atomically points the rolling `canary` release at the build by replacing its
+# manifest.json asset. The `canary` release is a tiny pointer: only
+# manifest.json, never tarballs. `prism update --canary` fetches
+# releases/download/canary/manifest.json and downloads the HTTPS URLs listed
+# inside it, so immutable versioned bundles behind a rolling pointer manifest
+# are fully backward compatible with every installed binary.
+#
+# Scheduled instead of publishing on every completed main CI run: that produced
+# hundreds of runs (and mostly-cancelled job minutes) per week. A nightly build
+# is enough for the canary channel; workflow_dispatch triggers one on demand.
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
-    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -17,15 +26,7 @@ env:
   BUN_VERSION: 1.5.0
 
 jobs:
-  # Canary release channel: build + publish a per-merge canary bundle as the
-  # rolling GitHub prerelease `canary` whenever CI passes on main. Mirrors
-  # release.yml's bundle/manifest patterns; assets publish first and the
-  # manifest.json upload lands last — that upload is the pointer flip. No GPG.
   canary-prepare:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'
-    # Canary publishes only what the whole pipeline passed: this workflow is
-    # triggered by workflow_run only after the full CI run succeeds, so a red
-    # suite, broken proof, or failed host build blocks the publish.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Role-scoped group: prepare and publish must not share a group, or an
@@ -42,7 +43,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha }}
+          # Always build main HEAD: schedule runs only exist on the default
+          # branch, and a manual dispatch from another branch must still
+          # publish main, never the dispatch branch.
+          ref: main
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -56,13 +60,12 @@ jobs:
           TS=$(date -u +%Y%m%dT%H%M%S)
           SHA8=$(git rev-parse --short=8 HEAD)
           FULL_SHA=$(git rev-parse HEAD)
-          # Embed the short SHA in the version so two pushes within the same
+          # Embed the short SHA in the version so two builds within the same
           # second cannot collide on one canary version string.
           echo "canary_version=${NEXT}-canary.${TS}-${SHA8}" >> "$GITHUB_OUTPUT"
           echo "full_sha=${FULL_SHA}" >> "$GITHUB_OUTPUT"
 
   canary-build:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'
     needs: [canary-prepare]
     # Per-platform group: a shared group with cancel-in-progress would make
     # matrix siblings cancel each other, so no run would produce all 4 bundles.
@@ -75,7 +78,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pin the Linux x64 builder to ubuntu-24.04 (glibc 2.39), NOT
+          # ubuntu-latest: latest rolled over to ubuntu-26.04 (glibc 2.42) and
+          # a bundle built there dies on Ubuntu 24.04 LTS hosts (the prism-new
+          # deploy target) with "GLIBC_2.42 not found" once it links the host
+          # libc. Same pin as release.yml: the bundled lib/prism-blood-kernels
+          # must stay loadable on Ubuntu 24.04, and a 24.04 build links at most
+          # glibc 2.39.
+          - os: ubuntu-24.04
             platform-key: linux-x64
           - os: ubuntu-24.04-arm
             platform-key: linux-arm64
@@ -95,7 +105,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: main
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -164,16 +174,16 @@ jobs:
           retention-days: 1
 
   canary-publish:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'
     needs: [canary-prepare, canary-build]
     runs-on: ubuntu-latest
-    # Rolling-canary publish writes the `canary` prerelease (gh release
-    # delete/create/upload) — the only write this workflow performs now that
-    # Cloudflare R2 is deprecated for distribution (account billing).
+    # Publishing writes the immutable v${VERSION} prerelease and the rolling
+    # `canary` pointer release (manifest.json only) — the only writes this
+    # workflow performs now that Cloudflare R2 is deprecated for distribution
+    # (account billing).
     permissions:
       contents: write
     # Serialize publishes without cancelling an in-flight release: the
-    # freshness step below skips stale candidates before deleting `canary`.
+    # freshness step below skips stale candidates before anything publishes.
     concurrency:
       group: canary-publish
       cancel-in-progress: false
@@ -182,7 +192,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: main
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -245,12 +255,12 @@ jobs:
           mv "${TARBALL_NAME}" "${TARBALL_NAME}.sha256" canary-assets/
           ls -lh canary-assets/
 
-      - name: Generate canary manifest (GitHub asset URLs)
+      - name: Generate canary manifest (immutable release asset URLs)
         env:
           VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
           FULL_SHA: ${{ needs.canary-prepare.outputs.full_sha }}
           RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/download
-          RELEASE_KEY_PREFIX: canary
+          RELEASE_KEY_PREFIX: v${{ needs.canary-prepare.outputs.canary_version }}
         run: |
           cd canary-assets
           VERSION="${VERSION}" CHANNEL=canary COMMIT="${FULL_SHA}" RELEASE_BASE_URL="${RELEASE_BASE_URL}" RELEASE_KEY_PREFIX="${RELEASE_KEY_PREFIX}" REQUIRE_ALL_BUNDLES=true bun run ../scripts/generate-release-manifest.ts
@@ -268,12 +278,12 @@ jobs:
         id: freshness
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+          CANDIDATE_SHA: ${{ needs.canary-prepare.outputs.full_sha }}
         run: |
           # The publish concurrency group serializes runs but does not order
-          # commits: an older CI run can complete after a newer commit has
-          # already published. Reject that stale candidate before deleting the
-          # working canary release.
+          # builds: a nightly run can race a newer commit. Reject that stale
+          # candidate before creating the immutable release or touching the
+          # working canary pointer.
           MAIN_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)
           if [ "${CANDIDATE_SHA}" != "${MAIN_SHA}" ]; then
             echo "Skipping stale canary publish: candidate ${CANDIDATE_SHA} is not main HEAD ${MAIN_SHA}"
@@ -282,36 +292,37 @@ jobs:
             echo "current=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Stage candidate canary assets for validation
+      - name: Publish immutable canary prerelease (v${VERSION})
         if: steps.freshness.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
           FULL_SHA: ${{ needs.canary-prepare.outputs.full_sha }}
         run: |
-          # Upload candidate assets to the existing rolling release under their
-          # new versioned names WITHOUT touching its manifest.json: the working
-          # canary keeps serving its old manifest/old assets while the new
-          # candidate URLs become reachable for validation below. If the rolling
-          # release does not exist yet, create it empty-manifest now.
-          if ! gh release view canary >/dev/null 2>&1; then
-            gh release create canary \
+          # Every asset — platform bundles, their .sha256 files, the source
+          # tarball and manifest.json — belongs to this immutable version tag.
+          # The rolling `canary` release only ever points here. A workflow
+          # re-run reuses an already published version instead of rewriting
+          # it, and validation below still proves every asset is reachable.
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "→ Immutable release v${VERSION} already exists; reusing it"
+          else
+            cd canary-assets
+            gh release create "v${VERSION}" \
               --target "${FULL_SHA}" \
               --prerelease \
               --title "canary ${VERSION}" \
-              --notes "Rolling main-branch canary build ${VERSION} (commit ${FULL_SHA}). manifest.json is uploaded last; its appearance is the publish flip."
+              --notes "Immutable main-branch canary build ${VERSION} (commit ${FULL_SHA}). The rolling canary release's manifest.json points at these assets." \
+              *
+            cd ..
           fi
-          cd canary-assets
-          assets=$(ls | grep -v '^manifest\.json$')
-          gh release upload canary ${assets} --clobber
-          cd ..
 
-      - name: Validate candidate assets are reachable (follow redirects)
+      - name: Validate immutable canary assets are reachable (follow redirects)
         if: steps.freshness.outputs.current == 'true'
-        # Must run BEFORE deleting/replacing the canary release: a dead upload
-        # must never wipe the working canary. `-L` follows GitHub's redirect to
-        # the asset CDN; the old `curl -fsSI` stopped at the 302 and never
-        # checked the real target.
+        # Must run BEFORE the pointer flip: a dead upload must never replace
+        # the working canary manifest. `-L` follows GitHub's redirect to the
+        # asset CDN; the old `curl -fsSI` stopped at the 302 and never checked
+        # the real target.
         run: |
           if ! count=$(jq -e '.bundles | length' canary-assets/manifest.json 2>/dev/null); then
             echo "::error::could not read bundle count from canary manifest"
@@ -328,35 +339,71 @@ jobs:
           done < <(jq -r '[.tarball_url, .sha256_url, (.bundles[] | .url, .sha256_url)] | .[]' canary-assets/manifest.json)
           echo "→ OK: all candidate assets for ${count} bundles reachable"
 
-      - name: Publish rolling canary GitHub prerelease (assets first)
+      - name: Flip rolling canary manifest pointer
         if: steps.freshness.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
           FULL_SHA: ${{ needs.canary-prepare.outputs.full_sha }}
         run: |
-          # Recreate the rolling tag from THIS commit so it can never point at
-          # a stale SHA. Validation above already proved the candidate assets
-          # are downloadable; recreation keeps assets WITHOUT manifest.json:
-          # a client may see bundles before the manifest, never a manifest
-          # before its bundles — the manifest upload below is the pointer flip.
-          gh release delete canary --cleanup-tag --yes || true
-          cd canary-assets
-          assets=$(ls | grep -v '^manifest\.json$')
-          gh release create canary \
-            --target "${FULL_SHA}" \
-            --prerelease \
+          # The rolling tag/release is never deleted: clients resolve
+          # releases/download/canary/manifest.json against this release. Only
+          # its manifest.json is replaced; the bundles live on the immutable
+          # v${VERSION} release validated above, so a client can never see a
+          # manifest before its assets exist.
+          if ! gh release view canary >/dev/null 2>&1; then
+            gh release create canary \
+              --target "${FULL_SHA}" \
+              --prerelease \
+              --title "canary ${VERSION}" \
+              --notes "Rolling canary pointer. manifest.json points at the immutable v${VERSION} prerelease."
+          fi
+          gh release upload canary canary-assets/manifest.json --clobber
+          # The pointer release stays tiny: drop legacy tarballs/sha256 assets
+          # left behind by the old mutable-canary workflow. Never fail the
+          # flip on a cleanup error; the next run retries.
+          while IFS= read -r asset; do
+            [ -z "${asset}" ] && continue
+            [ "${asset}" = "manifest.json" ] && continue
+            echo "→ Removing legacy canary asset ${asset}"
+            gh release delete-asset canary "${asset}" --yes || echo "::warning::failed to remove legacy canary asset ${asset}"
+          done < <(gh release view canary --json assets --jq '.assets[].name')
+          gh release edit canary \
             --title "canary ${VERSION}" \
-            --notes "Rolling main-branch canary build ${VERSION} (commit ${FULL_SHA}). manifest.json is uploaded last; its appearance is the publish flip." \
-            ${assets}
-          cd ..
+            --notes "Rolling canary pointer. manifest.json points at the immutable v${VERSION} prerelease (commit ${FULL_SHA})."
 
-      - name: Publish canary manifest (pointer flip)
+      - name: Prune old immutable canary prereleases (keep newest 5)
         if: steps.freshness.outputs.current == 'true'
+        # Housekeeping only: a transient API error must never fail the publish
+        # (the next run retries). Never prune the just-published v${VERSION}
+        # release or the rolling `canary` pointer.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.canary-prepare.outputs.canary_version }}
         run: |
-          gh release upload canary canary-assets/manifest.json --clobber
+          gh release list --limit 200 --json tagName,isPrerelease,createdAt \
+            | jq -r --arg current "v${VERSION}" '
+                [ .[]
+                  | select(.isPrerelease)
+                  | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-canary\\."))
+                  | select(.tagName != $current)
+                  | select(.tagName != "canary")
+                ]
+                | sort_by(.createdAt)
+                | reverse
+                | .[5:]
+                | .[].tagName' \
+            > /tmp/canary-prune.txt
+          if [ ! -s /tmp/canary-prune.txt ]; then
+            echo "→ Nothing to prune (≤5 immutable canary releases)"
+            exit 0
+          fi
+          while IFS= read -r stale; do
+            [ -z "${stale}" ] && continue
+            echo "→ Pruning stale immutable canary release ${stale}"
+            gh release delete "${stale}" --cleanup-tag --yes || echo "::warning::failed to prune ${stale}"
+          done < /tmp/canary-prune.txt
 
       - name: Canary summary
         env:
@@ -369,5 +416,5 @@ jobs:
             exit 0
           fi
           echo "Canary published: ${CANARY_VERSION} (commit ${FULL_SHA})"
+          echo "Immutable release: v${CANARY_VERSION}"
           echo "Users can install with: prism update --canary"
-
