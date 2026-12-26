@@ -64,6 +64,7 @@ import {
   isPositionLossCapBreached,
   positionLossCapReasoning,
   positionLossFraction,
+  resolveEffectiveMaxPositionLossPct,
 } from "../position-loss-cap.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import {
@@ -167,7 +168,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       entryVolumeAuthMin: rt.config.entryVolumeAuthMin,
       trailingStopPct: rt.config.trailingStopPct,
       trailingStopConfirmCycles: rt.config.trailingStopConfirmCycles,
-      maxPositionLossPct: rt.config.maxPositionLossPct,
+      maxPositionLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
       closeCosts: closeCostKnobsFromConfig(rt.config),
       minYieldExitAgeMs: rt.config.minYieldExitAgeMs,
       yieldRegressionPct: rt.config.yieldRegressionExitPct,
@@ -921,7 +922,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       currentValueUsd: pos.currentValueUsd,
       cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
       cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-      maxLossPct: rt.config.maxPositionLossPct ?? 0.35,
+      maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
     };
     if (!isPositionLossCapBreached(lossInput)) return null;
     return frame.conf1PositionExit(pos, positionLossCapReasoning(lossInput));

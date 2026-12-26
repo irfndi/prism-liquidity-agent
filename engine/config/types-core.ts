@@ -429,6 +429,15 @@ export interface AppConfigCore {
    */
   readonly maxPositionLossPct?: number;
   /**
+   * Opt-in loss cap for positions entered SINGLE-SIDED (e.g. a wide
+   * single-sided SOL bid): EXIT when mark PnL ≤ -(deposited × this). Default 0
+   * = inherit `maxPositionLossPct` (zero behavior change). Only reached when
+   * > 0; a two-sided entry always keeps `maxPositionLossPct`. Classification
+   * reads entry state only (entry leg USD values, else the entry/rebalance
+   * anchor vs the funded range), never the live drifting active bin.
+   */
+  readonly singleSidedMaxPositionLossPct?: number;
+  /**
    * Stale-read guard (2026-12-14): ms of consecutive failed live
    * position-value reads before the mark counts as stale — mark-projection
    * EXITs (TA-exhaustion, trailing stop, loss-cap) are suppressed, adds on

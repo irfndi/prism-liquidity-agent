@@ -53,7 +53,10 @@ import {
   solBidObservationIsFilled,
 } from "../sol-bid-research.js";
 import { staleReadHoldReasoning } from "../stale-position-read.js";
-import { capExitBeforeVolatility } from "../position-loss-cap.js";
+import {
+  capExitBeforeVolatility,
+  resolveEffectiveMaxPositionLossPct,
+} from "../position-loss-cap.js";
 import {
   estimateRecoveryProbability,
   laneConfidenceFromMetrics,
@@ -558,7 +561,7 @@ export function makerUnwindFactsForPosition(
     currentValueUsd: pos.currentValueUsd,
     cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
     cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-    maxPositionLossPct: rt.config.maxPositionLossPct ?? 0.35,
+    maxPositionLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
     netDriftBins: frame.netDriftBins,
     takerImpactBps: makerUnwindTakerImpactBps(rt.config),
     baseFeeRateBps: makerUnwindBaseFeeRateBps(frame),
@@ -765,7 +768,7 @@ export function installRebalanceEvaluationHelpers(
           currentValueUsd: pos.currentValueUsd,
           cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
           cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-          maxLossPct: rt.config.maxPositionLossPct ?? 0.35,
+          maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
           markUsable:
             !frame.isStaleRead(pos) && (frame.poolStateFresh || pos.valueMarkKnown === true),
         });

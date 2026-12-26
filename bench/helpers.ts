@@ -362,6 +362,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     feeStarvationAgeMs: 259_200_000,
     feeStarvationMinFeesUsd: 1,
     maxPositionLossPct: 0.35,
+    singleSidedMaxPositionLossPct: 0,
     positionRiskPollMs: 30_000,
     // Pinned 0 (production default 2) so existing program suites keep their
     // pre-tremor-exit decisions byte-identical; tremor tests opt in explicitly.
