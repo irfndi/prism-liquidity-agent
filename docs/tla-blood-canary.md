@@ -50,10 +50,10 @@ Exit code `0` with `"status":"ok"` is a pass; exit code `12` with
 | Cooldown | `CooldownOorEscalationBuggy.cfg` | `OorEscalationEscalates`, 11 |
 | Cooldown | `CooldownLowYieldResetBuggy.cfg` | `LowYieldPreservesOorCount`, 12 |
 | Cooldown | `CooldownDensityBandBuggy.cfg` | `FeeDensityBandMonotone`, 3 |
-| Cooldown | `CooldownHorizonBuggy.cfg` | `HorizonMergeIsMax`, 395 |
+| Cooldown | `CooldownHorizonBuggy.cfg` | `HorizonMergeIsMax`, 416 |
 | Cooldown | `CooldownExitHorizonBuggy.cfg` | `HorizonMergeIsMax`, 12 |
 | Cooldown | `CooldownEnterBuggy.cfg` | `CooldownBlocksEnter`, 18 |
-| Cooldown | `CooldownExitBuggy.cfg` | `CooldownNeverBlocksExit`, 256 |
+| Cooldown | `CooldownExitBuggy.cfg` | `CooldownNeverBlocksExit`, 264 |
 | Cooldown | `CooldownLedgerBuggy.cfg` | `UnreadableLedgerBlocksEnter`, 9 |
 | Cooldown | `CooldownReadFailBuggy.cfg` | `ArmNeverShrinksOnReadError`, 61 |
 
