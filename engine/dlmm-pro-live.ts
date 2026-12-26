@@ -1,0 +1,938 @@
+/**
+ * Opt-in Meteora DLMM Pro live-execution adapter (P2 of issue #521).
+ *
+ * DEFAULT OFF: `DLMM_PRO_LIVE_ENABLED=false`. Every action is refused by
+ * `evaluateVenueLiveGate` until an operator explicitly enables the flag with
+ * `PAPER_TRADING=false`, a wallet key, and an injected SDK-backed port.
+ * Nothing in the scan loop or venue registry consumes this adapter yet
+ * (`meteora-dlmm-pro` stays `paper-only` in `engine/venues/registry.ts`).
+ *
+ * Safety contract:
+ * - Every built transaction passes through `PolicyGuardedSigner`; the DLMM
+ *   Pro program + access registry are allowlisted ONLY when the operator
+ *   gate is on (`allowDlmmProPrograms`).
+ * - ENTER preflight fails closed on unreadable pool state, unknown/zero tick
+ *   spacing, inactive deposits, a disabled AddLiquidity circuit-breaker
+ *   group, an unresolved activation whitelist, or a missing required token
+ *   badge.
+ * - EXIT sovereignty: `decreasePosition`, `claimFees` and `closePosition`
+ *   never consult `addLiquidityEnabled`; they only require their own action
+ *   group so capital can leave even when deposits are paused.
+ * - Withdrawal atomics are measured from the wallet delta around the exit,
+ *   and realized PnL follows the shared both-legs-or-NULL booking rules in
+ *   `engine/venue-execution.ts`.
+ */
+import { Effect } from "effect";
+import type { Keypair } from "@solana/web3.js";
+import type { AppConfig } from "./config/types.js";
+import { createLogger } from "./logger.js";
+import { PolicyGuardedSigner, type Signer } from "./signer-policy.js";
+import type { VenueId } from "./venue.js";
+import { venueById } from "./venue.js";
+import type {
+  VenueLiquidityState,
+  VenuePoolSafety,
+  VenuePoolSnapshot,
+  VenuePositionRead,
+  VenuePositionRef,
+} from "./venue-model.js";
+import { parseAtomicOrNull } from "./venue-model.js";
+import { validatePositionRef, validateVenueRange } from "./venue-guards.js";
+import { isTickInRange } from "./venue-math.js";
+import {
+  cappedOtherAmountMaxAtomic,
+  composeDirectLegProceedsUsd,
+  computeVenueRealizedUsd,
+  evaluateVenueLiveGate,
+  measureEntryOverheadUsd,
+  netWithdrawnAfterOverheadUsd,
+  priceAtomicLegUsd,
+  priceWithdrawnUsd,
+  requireAtomicString,
+  type VenueClaimResult,
+  type VenueClaimedReward,
+  type VenueDecreaseRequest,
+  type VenueEnterRequest,
+  type VenueEnterResult,
+  type VenueExecutionAdapter,
+  type VenueExitRequest,
+  type VenueExitResult,
+  type VenueIncreaseRequest,
+  type VenueLiveGateInput,
+  type VenueLiveGateResult,
+  type VenueSideEffectResult,
+} from "./venue-execution.js";
+import {
+  createLiveDlmmProSdkPort,
+  createUnavailableDlmmProSdkPort,
+  type DlmmProBuiltTransaction,
+  type DlmmProPoolRead,
+  type DlmmProPositionRead,
+  type DlmmProSdkPort,
+} from "./venues/dlmm-pro-sdk-port.js";
+
+const logger = createLogger("venues/dlmm-pro-live");
+const DLMM_PRO_VENUE_ID: VenueId = "meteora-dlmm-pro";
+const UNKNOWN_SAFETY: VenuePoolSafety = {
+  blacklisted: null,
+  verifiedX: null,
+  verifiedY: null,
+  freezeDisabledX: null,
+  freezeDisabledY: null,
+  hasWarning: null,
+};
+
+export interface DlmmProLiveDeps {
+  readonly port: DlmmProSdkPort;
+  /** Gate input evaluated on every action; never cached as a bare boolean. */
+  readonly gate: VenueLiveGateInput;
+  /** Wallet signer; wrapped in `PolicyGuardedSigner` by the adapter. */
+  readonly signer: Signer;
+  readonly ownerAddress: string;
+  /** Injected USD pricer; null = unpriceable (fail-closed pricing). */
+  readonly priceUsd: (mint: string) => Promise<number | null>;
+  readonly solPriceUsd: () => Promise<number | null>;
+  /** Allowlisted stablecoin mints whose withdrawn legs are direct proceeds. */
+  readonly stablecoinMints: ReadonlySet<string>;
+}
+
+export interface DlmmProLiveAdapter extends VenueExecutionAdapter {
+  readonly venue: "meteora-dlmm-pro";
+}
+
+interface WalletSnapshot {
+  readonly solLamports: bigint;
+  readonly tokenXAtomic: bigint;
+  readonly tokenYAtomic: bigint;
+}
+
+interface CloseAmounts {
+  readonly tokenXMint: string | null;
+  readonly tokenYMint: string | null;
+  readonly withdrawnXAtomic: string | null;
+  readonly withdrawnYAtomic: string | null;
+  readonly grossWithdrawnUsd: number | null;
+  readonly withdrawnUsd: number | null;
+  readonly directLegProceedsUsd: number | null;
+  readonly pendingFeeUsd: number | null;
+  readonly realizedPnlUsd: number | null;
+}
+
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: catch bindings are unknown by construction and narrowed only for logging.
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function formatAtomic(value: bigint): string {
+  return value.toString(10);
+}
+
+function usablePrice(price: number | null): number | null {
+  return price !== null && Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
+  const { port } = deps;
+  const guardedSigner = new PolicyGuardedSigner(deps.signer, {
+    // The DLMM Pro programs are allowlisted only while the operator gate is
+    // explicitly on; a disabled adapter cannot sign a DLMM Pro transaction.
+    allowDlmmProPrograms: deps.gate.enabled === true,
+  });
+
+  function assertActionAllowed(action: string): void {
+    const result = evaluateVenueLiveGate(DLMM_PRO_VENUE_ID, deps.gate);
+    if (!result.allowed) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: ${result.reasons.join("; ")}`);
+    }
+  }
+
+  function assertRef(reference: VenuePositionRef): void {
+    const guard = validatePositionRef(DLMM_PRO_VENUE_ID, reference);
+    if (!guard.allowed) throw new Error(`[dlmm-pro-live] ${guard.reason}`);
+    if (reference.kind !== "position-nft") {
+      throw new Error("[dlmm-pro-live] Meteora DLMM Pro positions are position NFTs");
+    }
+    if (reference.nftMint === null) {
+      throw new Error("[dlmm-pro-live] position reference is missing its NFT mint");
+    }
+  }
+
+  async function priceUsdOrNull(mint: string): Promise<number | null> {
+    try {
+      return usablePrice(await deps.priceUsd(mint));
+    } catch {
+      return null;
+    }
+  }
+
+  async function solPriceUsdOrNull(): Promise<number | null> {
+    try {
+      return usablePrice(await deps.solPriceUsd());
+    } catch {
+      return null;
+    }
+  }
+
+  async function readPoolOrThrow(poolAddress: string, action: string): Promise<DlmmProPoolRead> {
+    try {
+      return await port.readPool(poolAddress);
+    } catch (error) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} refused: pool state unreadable (${formatError(error)})`,
+      );
+    }
+  }
+
+  async function readPositionOrThrow(
+    reference: VenuePositionRef,
+    action: string,
+  ): Promise<DlmmProPositionRead> {
+    assertRef(reference);
+    if (reference.kind !== "position-nft" || reference.nftMint === null) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: position NFT mint is missing`);
+    }
+    const position = await port.readPosition({
+      poolAddress: reference.poolAddress,
+      nftMint: reference.nftMint,
+      ownerAddress: deps.ownerAddress,
+    });
+    if (position === null) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: position not found on-chain`);
+    }
+    if (position.positionAddress !== reference.positionPubKey) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} refused: position reference does not match the on-chain position`,
+      );
+    }
+    const reportedTotal = parseAtomicOrNull(position.liquidityAtomic);
+    if (reportedTotal !== null) {
+      let slotTotal = 0n;
+      for (const slot of position.slots) {
+        const slotLiquidity = parseAtomicOrNull(slot.liquidityAtomic);
+        if (slotLiquidity === null) {
+          throw new Error(`[dlmm-pro-live] ${action} refused: position liquidity is unreadable`);
+        }
+        slotTotal += slotLiquidity;
+      }
+      if (slotTotal !== reportedTotal) {
+        throw new Error(
+          `[dlmm-pro-live] ${action} refused: position liquidity slots do not match the reported total`,
+        );
+      }
+    }
+    return position;
+  }
+
+  function assertTickSpacing(pool: DlmmProPoolRead, action: string): number {
+    if (
+      pool.tickSpacing === null ||
+      !Number.isSafeInteger(pool.tickSpacing) ||
+      pool.tickSpacing <= 0
+    ) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: tickSpacing is unknown or non-positive`);
+    }
+    return pool.tickSpacing;
+  }
+
+  function assertEnterPreflight(pool: DlmmProPoolRead, action: string): void {
+    assertTickSpacing(pool, action);
+    if (pool.isActivated !== true) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: pool deposits are not activated`);
+    }
+    if (pool.addLiquidityEnabled !== true) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: add-liquidity is disabled`);
+    }
+    if (pool.activationWhitelist.required && pool.activationWhitelist.addLiquidity === null) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: activation whitelist is unresolved`);
+    }
+    for (const mint of pool.tokenBadges.requiredMints) {
+      if (!pool.tokenBadges.presentMints.includes(mint)) {
+        throw new Error(
+          `[dlmm-pro-live] ${action} refused: required token badge is missing for ${mint}`,
+        );
+      }
+    }
+  }
+
+  function assertExitPreflight(
+    pool: DlmmProPoolRead,
+    action: "decreasePosition" | "claimFees" | "closePosition",
+  ): void {
+    assertTickSpacing(pool, action);
+    if (action === "decreasePosition" && pool.removeLiquidityEnabled !== true) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: remove-liquidity is disabled`);
+    }
+    if (action === "claimFees" && pool.claimFeesEnabled !== true) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: fee claims are disabled`);
+    }
+    if (action === "closePosition" && pool.closePositionEnabled !== true) {
+      throw new Error(`[dlmm-pro-live] ${action} refused: position management is disabled`);
+    }
+  }
+
+  async function snapshotWallet(pool: DlmmProPoolRead): Promise<WalletSnapshot> {
+    const [solLamports, tokenXAtomic, tokenYAtomic] = await Promise.all([
+      port.getNativeSolLamports(),
+      port.getTokenAtomic(pool.tokenX.mint),
+      port.getTokenAtomic(pool.tokenY.mint),
+    ]);
+    return { solLamports, tokenXAtomic, tokenYAtomic };
+  }
+
+  async function snapshotWalletOrNull(pool: DlmmProPoolRead): Promise<WalletSnapshot | null> {
+    try {
+      return await snapshotWallet(pool);
+    } catch {
+      return null;
+    }
+  }
+
+  async function sendBuilt(built: DlmmProBuiltTransaction, extraSigner?: Keypair): Promise<string> {
+    const { PublicKey, Transaction } = await import("@solana/web3.js");
+    const transaction = new Transaction({
+      feePayer: new PublicKey(built.feePayer),
+      recentBlockhash: await port.getLatestBlockhash(),
+    });
+    transaction.add(...built.instructions);
+    if (extraSigner !== undefined) {
+      transaction.partialSign(extraSigner);
+    }
+    const signed = await Effect.runPromise(guardedSigner.signTransaction(transaction));
+    return port.sendAndConfirmTransaction(signed);
+  }
+
+  async function pricePoolLegs(
+    pool: DlmmProPoolRead,
+    amountXAtomic: string | null,
+    amountYAtomic: string | null,
+  ): Promise<number | null> {
+    if (amountXAtomic === null || amountYAtomic === null) return null;
+    const priceX = await priceUsdOrNull(pool.tokenX.mint);
+    const priceY = await priceUsdOrNull(pool.tokenY.mint);
+    return priceWithdrawnUsd({
+      amountXAtomic,
+      amountYAtomic,
+      decimalsX: pool.tokenX.decimals,
+      decimalsY: pool.tokenY.decimals,
+      priceXUsd: priceX,
+      priceYUsd: priceY,
+    });
+  }
+
+  async function priceRewards(
+    rewards: DlmmProPositionRead["rewards"],
+  ): Promise<ReadonlyArray<VenueClaimedReward>> {
+    const priced: VenueClaimedReward[] = [];
+    for (const reward of rewards) {
+      const atomic = parseAtomicOrNull(reward.amountAtomic);
+      if (atomic === null) {
+        priced.push({ mint: reward.mint, amountAtomic: reward.amountAtomic, amountUsd: null });
+        continue;
+      }
+      if (atomic === 0n) {
+        priced.push({ mint: reward.mint, amountAtomic: reward.amountAtomic, amountUsd: 0 });
+        continue;
+      }
+      const amountUsd =
+        reward.decimals === null
+          ? null
+          : priceAtomicLegUsd(
+              reward.amountAtomic,
+              reward.decimals,
+              await priceUsdOrNull(reward.mint),
+            );
+      priced.push({ mint: reward.mint, amountAtomic: reward.amountAtomic, amountUsd });
+    }
+    return priced;
+  }
+
+  async function pendingRewardsUsd(
+    rewards: DlmmProPositionRead["rewards"],
+  ): Promise<number | null> {
+    const priced = await priceRewards(rewards);
+    let total = 0;
+    for (const reward of priced) {
+      if (reward.amountUsd === null) return null;
+      total += reward.amountUsd;
+    }
+    return Number.isFinite(total) ? total : null;
+  }
+
+  function poolSnapshotFromRead(pool: DlmmProPoolRead): VenuePoolSnapshot {
+    const liquidity: VenueLiquidityState =
+      pool.tickSpacing === null || pool.tickCurrentId === null
+        ? { kind: "unknown", reason: "dlmm-pro on-chain pool state is unreadable" }
+        : {
+            kind: "ticks",
+            currentTick: pool.tickCurrentId,
+            tickSpacing: pool.tickSpacing,
+            sqrtPriceX64: pool.sqrtPriceAtomic,
+            activeLiquidity: pool.liquidityAtomic,
+            feeTierPpm: null,
+            adaptiveFee: null,
+          };
+    return {
+      venue: DLMM_PRO_VENUE_ID,
+      poolAddress: pool.poolAddress,
+      programId: venueById(DLMM_PRO_VENUE_ID).programId,
+      tokenX: {
+        mint: pool.tokenX.mint,
+        symbol: null,
+        decimals: pool.tokenX.decimals,
+        priceUsd: null,
+      },
+      tokenY: {
+        mint: pool.tokenY.mint,
+        symbol: null,
+        decimals: pool.tokenY.decimals,
+        priceUsd: null,
+      },
+      tvlUsd: null,
+      volume24hUsd: null,
+      fees24hUsd: null,
+      aprPct: null,
+      feeRatePpm: null,
+      statsSource: "unknown",
+      safety: UNKNOWN_SAFETY,
+      liquidity,
+      warnings: [],
+      observedAt: Date.now(),
+      source: "dlmm-pro-onchain-read",
+    };
+  }
+
+  async function measureOpenOverhead(
+    pool: DlmmProPoolRead,
+    depositXAtomic: string,
+    depositYAtomic: string,
+    before: WalletSnapshot,
+  ): Promise<number | null> {
+    try {
+      const after = await snapshotWallet(pool);
+      return measureEntryOverheadUsd({
+        solSpentLamports: before.solLamports - after.solLamports,
+        tokenXSpentAtomic: before.tokenXAtomic - after.tokenXAtomic,
+        tokenYSpentAtomic: before.tokenYAtomic - after.tokenYAtomic,
+        depositXAtomic,
+        depositYAtomic,
+        decimalsX: pool.tokenX.decimals,
+        decimalsY: pool.tokenY.decimals,
+        priceXUsd: await priceUsdOrNull(pool.tokenX.mint),
+        priceYUsd: await priceUsdOrNull(pool.tokenY.mint),
+        solPriceUsd: await solPriceUsdOrNull(),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function stableLegsUsd(
+    pool: DlmmProPoolRead,
+    withdrawnXAtomic: string | null,
+    withdrawnYAtomic: string | null,
+    priceX: number | null,
+    priceY: number | null,
+  ): ReadonlyArray<number | null> {
+    const legs: Array<number | null> = [];
+    const candidates: ReadonlyArray<{
+      readonly mint: string;
+      readonly atomic: string | null;
+      readonly decimals: number;
+      readonly price: number | null;
+    }> = [
+      {
+        mint: pool.tokenX.mint,
+        atomic: withdrawnXAtomic,
+        decimals: pool.tokenX.decimals,
+        price: priceX,
+      },
+      {
+        mint: pool.tokenY.mint,
+        atomic: withdrawnYAtomic,
+        decimals: pool.tokenY.decimals,
+        price: priceY,
+      },
+    ];
+    for (const leg of candidates) {
+      if (!deps.stablecoinMints.has(leg.mint)) continue;
+      legs.push(
+        leg.atomic === null ? null : priceAtomicLegUsd(leg.atomic, leg.decimals, leg.price),
+      );
+    }
+    return legs;
+  }
+
+  // oxlint-disable-next-line complexity -- both-legs-or-NULL close composition with optional wallet deltas.
+  async function resolveCloseAmounts(
+    request: VenueExitRequest,
+    pool: DlmmProPoolRead,
+    position: DlmmProPositionRead,
+    before: WalletSnapshot | null,
+  ): Promise<CloseAmounts> {
+    const after = await snapshotWalletOrNull(pool);
+    const delta = (beforeValue: bigint | null, afterValue: bigint | null): bigint | null => {
+      if (beforeValue === null || afterValue === null) return null;
+      const value = afterValue - beforeValue;
+      return value >= 0n ? value : null;
+    };
+    const withdrawnX = delta(before?.tokenXAtomic ?? null, after?.tokenXAtomic ?? null);
+    const withdrawnY = delta(before?.tokenYAtomic ?? null, after?.tokenYAtomic ?? null);
+    const withdrawnXAtomic = withdrawnX === null ? null : formatAtomic(withdrawnX);
+    const withdrawnYAtomic = withdrawnY === null ? null : formatAtomic(withdrawnY);
+    const priceX = await priceUsdOrNull(pool.tokenX.mint);
+    const priceY = await priceUsdOrNull(pool.tokenY.mint);
+    const grossWithdrawnUsd = await pricePoolLegs(pool, withdrawnXAtomic, withdrawnYAtomic);
+    const withdrawnUsd = netWithdrawnAfterOverheadUsd(grossWithdrawnUsd, request.entryOverheadUsd);
+    const solDelta = delta(before?.solLamports ?? null, after?.solLamports ?? null);
+    const solPrice = await solPriceUsdOrNull();
+    const solDeltaUsd =
+      solDelta === null || solPrice === null ? null : (Number(solDelta) / 1e9) * solPrice;
+    const pendingFeeUsd =
+      parseAtomicOrNull(position.feeXAtomic) === 0n && parseAtomicOrNull(position.feeYAtomic) === 0n
+        ? 0
+        : await pricePoolLegs(pool, position.feeXAtomic, position.feeYAtomic);
+    return {
+      tokenXMint: pool.tokenX.mint,
+      tokenYMint: pool.tokenY.mint,
+      withdrawnXAtomic,
+      withdrawnYAtomic,
+      grossWithdrawnUsd,
+      withdrawnUsd,
+      directLegProceedsUsd: composeDirectLegProceedsUsd(
+        solDeltaUsd !== null && Number.isFinite(solDeltaUsd) ? solDeltaUsd : null,
+        stableLegsUsd(pool, withdrawnXAtomic, withdrawnYAtomic, priceX, priceY),
+      ),
+      pendingFeeUsd,
+      realizedPnlUsd: computeVenueRealizedUsd({
+        withdrawnNetUsd: withdrawnUsd,
+        priorFeesUsd: request.priorFeesUsd,
+        priorRewardsUsd: request.priorRewardsUsd ?? 0,
+        depositedUsd: request.depositedUsd,
+        closeCostsUsd: request.closeCostsUsd ?? 0,
+      }),
+    };
+  }
+
+  const adapter: DlmmProLiveAdapter = {
+    venue: "meteora-dlmm-pro",
+
+    async getPool(poolAddress: string): Promise<VenuePoolSnapshot | null> {
+      try {
+        return poolSnapshotFromRead(await port.readPool(poolAddress));
+      } catch (error) {
+        logger.warn("DLMM Pro pool read failed", {
+          pool: poolAddress,
+          error: formatError(error),
+        });
+        return null;
+      }
+    },
+
+    async listWalletPositions(): Promise<ReadonlyArray<VenuePositionRef>> {
+      throw new Error(
+        "[dlmm-pro-live] wallet position discovery is unavailable in this slice; pass an explicit position reference",
+      );
+    },
+
+    async readPosition(reference: VenuePositionRef): Promise<VenuePositionRead | null> {
+      assertRef(reference);
+      if (reference.kind !== "position-nft" || reference.nftMint === null) return null;
+      const position = await port.readPosition({
+        poolAddress: reference.poolAddress,
+        nftMint: reference.nftMint,
+        ownerAddress: deps.ownerAddress,
+      });
+      if (position === null) return null;
+      const pool = await port.readPool(position.poolAddress);
+      const inRange =
+        pool.tickCurrentId === null
+          ? null
+          : isTickInRange(pool.tickCurrentId, position.tickLowerId, position.tickUpperId);
+      const permanentLocked = parseAtomicOrNull(position.permanentLockedAtomic) ?? 0n;
+      const vestingLocked = parseAtomicOrNull(position.vestingLockedAtomic) ?? 0n;
+      const exitBlocked = permanentLocked > 0n || vestingLocked > 0n;
+      return {
+        venue: DLMM_PRO_VENUE_ID,
+        poolAddress: position.poolAddress,
+        reference,
+        range: {
+          kind: "ticks",
+          lowerTick: position.tickLowerId,
+          upperTick: position.tickUpperId,
+        },
+        inRange,
+        amountXAtomic: position.principalXAtomic,
+        amountYAtomic: position.principalYAtomic,
+        pendingFeeXAtomic: position.feeXAtomic,
+        pendingFeeYAtomic: position.feeYAtomic,
+        pendingRewardsUsd: await pendingRewardsUsd(position.rewards),
+        exitBlocked,
+        exitBlockReason: exitBlocked
+          ? "DLMM Pro position has permanent/vesting locked liquidity"
+          : null,
+      };
+    },
+
+    async getPositionValueUsd(reference: VenuePositionRef): Promise<number | null> {
+      assertRef(reference);
+      if (reference.kind !== "position-nft" || reference.nftMint === null) return null;
+      const position = await port.readPosition({
+        poolAddress: reference.poolAddress,
+        nftMint: reference.nftMint,
+        ownerAddress: deps.ownerAddress,
+      });
+      if (position === null) return null;
+      const pool = await port.readPool(position.poolAddress);
+      return pricePoolLegs(pool, position.principalXAtomic, position.principalYAtomic);
+    },
+
+    async getClaimableFeesUsd(reference: VenuePositionRef): Promise<number | null> {
+      assertRef(reference);
+      if (reference.kind !== "position-nft" || reference.nftMint === null) return null;
+      const position = await port.readPosition({
+        poolAddress: reference.poolAddress,
+        nftMint: reference.nftMint,
+        ownerAddress: deps.ownerAddress,
+      });
+      if (position === null) return null;
+      const feeX = parseAtomicOrNull(position.feeXAtomic);
+      const feeY = parseAtomicOrNull(position.feeYAtomic);
+      if (feeX === null || feeY === null) return null;
+      if (feeX === 0n && feeY === 0n) return 0;
+      const pool = await port.readPool(position.poolAddress);
+      return pricePoolLegs(pool, position.feeXAtomic, position.feeYAtomic);
+    },
+
+    // oxlint-disable-next-line complexity -- fail-closed enter preflight (pool, range, amounts, slippage).
+    async openPosition(request: VenueEnterRequest): Promise<VenueEnterResult> {
+      assertActionAllowed("openPosition");
+      if (!Number.isFinite(request.sizeUsd) || request.sizeUsd <= 0) {
+        throw new Error("[dlmm-pro-live] openPosition requires a positive sizeUsd");
+      }
+      if (request.range.kind !== "ticks") {
+        throw new Error("[dlmm-pro-live] openPosition requires a tick range");
+      }
+      const pool = await readPoolOrThrow(request.poolAddress, "openPosition");
+      const tickSpacing = assertTickSpacing(pool, "openPosition");
+      const rangeGuard = validateVenueRange(DLMM_PRO_VENUE_ID, request.range, tickSpacing);
+      if (!rangeGuard.allowed) {
+        throw new Error(`[dlmm-pro-live] openPosition refused: ${rangeGuard.reason}`);
+      }
+      assertEnterPreflight(pool, "openPosition");
+      const baseAmount = requireAtomicString(
+        request.base === "x" ? request.amountXAtomic : request.amountYAtomic,
+        "baseAmountAtomic",
+      );
+      if (baseAmount <= 0n) {
+        throw new Error("[dlmm-pro-live] openPosition base leg amount must be positive");
+      }
+      const otherAmount = request.base === "x" ? request.amountYAtomic : request.amountXAtomic;
+      requireAtomicString(otherAmount, "otherAmountAtomic");
+      const otherMax = cappedOtherAmountMaxAtomic(otherAmount, request.slippageBps);
+      const amountXAtomic = request.base === "x" ? baseAmount.toString(10) : otherMax;
+      const amountYAtomic = request.base === "y" ? baseAmount.toString(10) : otherMax;
+      const { Keypair } = await import("@solana/web3.js");
+      const nft = Keypair.generate();
+      // A pre-entry snapshot failure aborts BEFORE any transaction, so an
+      // unmeasurable entry never lands with a fabricated overhead.
+      const before = await snapshotWallet(pool);
+      let plan: Awaited<ReturnType<DlmmProSdkPort["buildOpenPosition"]>>;
+      try {
+        plan = await port.buildOpenPosition({
+          poolAddress: request.poolAddress,
+          ownerAddress: deps.ownerAddress,
+          payerAddress: deps.ownerAddress,
+          nftMint: nft.publicKey.toBase58(),
+          tickLowerId: request.range.lowerTick,
+          tickUpperId: request.range.upperTick,
+          amountXAtomic,
+          amountYAtomic,
+          slippageBps: request.slippageBps,
+        });
+      } catch (error) {
+        throw new Error(`[dlmm-pro-live] openPosition failed: ${formatError(error)}`);
+      }
+      let openSignature: string;
+      try {
+        openSignature = await sendBuilt(plan.open, nft);
+      } catch (error) {
+        throw new Error(
+          `[dlmm-pro-live] openPosition failed before liquidity was added: ${formatError(error)}`,
+        );
+      }
+      let addSignature: string;
+      try {
+        addSignature = await sendBuilt(plan.add);
+      } catch (error) {
+        throw new Error(
+          `[dlmm-pro-live] openPosition created position ${plan.positionAddress} (tx ${openSignature}) ` +
+            `but addLiquidity failed; the position has zero liquidity and must be closed/reconciled (${formatError(error)})`,
+        );
+      }
+      // Prefer the executed position principal over the requested maximums: a
+      // spot deposit can leave part of the non-base budget unused, and the
+      // entry cost basis must reflect what actually landed.
+      let executedXAtomic = amountXAtomic;
+      let executedYAtomic = amountYAtomic;
+      try {
+        const opened = await port.readPosition({
+          poolAddress: request.poolAddress,
+          nftMint: nft.publicKey.toBase58(),
+          ownerAddress: deps.ownerAddress,
+        });
+        if (
+          opened !== null &&
+          opened.principalXAtomic !== null &&
+          opened.principalYAtomic !== null
+        ) {
+          executedXAtomic = opened.principalXAtomic;
+          executedYAtomic = opened.principalYAtomic;
+        }
+      } catch {
+        // Read failure keeps the requested maximums; the overhead measurement
+        // below still fails closed to NULL when the wallet delta is unusable.
+      }
+      const entryOverheadUsd = await measureOpenOverhead(
+        pool,
+        executedXAtomic,
+        executedYAtomic,
+        before,
+      );
+      return {
+        reference: {
+          kind: "position-nft",
+          venue: DLMM_PRO_VENUE_ID,
+          poolAddress: request.poolAddress,
+          positionPubKey: plan.positionAddress,
+          nftMint: nft.publicKey.toBase58(),
+          nftTokenAccount: plan.nftAccount,
+        },
+        txSignatures: [openSignature, addSignature],
+        amountXAtomic: executedXAtomic,
+        amountYAtomic: executedYAtomic,
+        entryOverheadUsd,
+      };
+    },
+
+    async increasePosition(request: VenueIncreaseRequest): Promise<VenueSideEffectResult> {
+      assertActionAllowed("increasePosition");
+      const position = await readPositionOrThrow(request.reference, "increasePosition");
+      const pool = await readPoolOrThrow(position.poolAddress, "increasePosition");
+      assertEnterPreflight(pool, "increasePosition");
+      const baseAmount = requireAtomicString(
+        request.base === "x" ? request.amountXAtomic : request.amountYAtomic,
+        "baseAmountAtomic",
+      );
+      if (baseAmount <= 0n) {
+        throw new Error("[dlmm-pro-live] increasePosition base leg amount must be positive");
+      }
+      const otherAmount = request.base === "x" ? request.amountYAtomic : request.amountXAtomic;
+      requireAtomicString(otherAmount, "otherAmountAtomic");
+      const otherMax = cappedOtherAmountMaxAtomic(otherAmount, request.slippageBps);
+      const amountXAtomic = request.base === "x" ? baseAmount.toString(10) : otherMax;
+      const amountYAtomic = request.base === "y" ? baseAmount.toString(10) : otherMax;
+      const built = await port.buildIncreasePosition({
+        position,
+        amountXAtomic,
+        amountYAtomic,
+      });
+      const signature = await sendBuilt(built);
+      return { txSignatures: [signature] };
+    },
+
+    async decreasePosition(request: VenueDecreaseRequest): Promise<VenueSideEffectResult> {
+      assertActionAllowed("decreasePosition");
+      const position = await readPositionOrThrow(request.reference, "decreasePosition");
+      const pool = await readPoolOrThrow(position.poolAddress, "decreasePosition");
+      // EXIT sovereignty: never consult addLiquidityEnabled here.
+      assertExitPreflight(pool, "decreasePosition");
+      const liquidity = requireAtomicString(request.liquidityAtomic, "liquidityAtomic");
+      requireAtomicString(request.amountMinXAtomic, "amountMinXAtomic");
+      requireAtomicString(request.amountMinYAtomic, "amountMinYAtomic");
+      if (liquidity <= 0n) {
+        throw new Error(
+          "[dlmm-pro-live] decreasePosition requires liquidity > 0 (use claimFees to collect at zero)",
+        );
+      }
+      const available = parseAtomicOrNull(position.liquidityAtomic);
+      if (available === null || liquidity > available) {
+        throw new Error("[dlmm-pro-live] decreasePosition refused: liquidity exceeds position");
+      }
+      const built = await port.buildDecreasePosition({
+        position,
+        liquidityAtomic: liquidity.toString(10),
+        amountMinXAtomic: request.amountMinXAtomic,
+        amountMinYAtomic: request.amountMinYAtomic,
+      });
+      const signature = await sendBuilt(built);
+      return { txSignatures: [signature] };
+    },
+
+    // oxlint-disable-next-line complexity -- idempotent zero-fee no-op plus fee/reward pricing branches.
+    async claimFees(reference: VenuePositionRef): Promise<VenueClaimResult> {
+      assertActionAllowed("claimFees");
+      const position = await readPositionOrThrow(reference, "claimFees");
+      const pool = await readPoolOrThrow(position.poolAddress, "claimFees");
+      // EXIT sovereignty: a paused deposit side must never block a claim.
+      assertExitPreflight(pool, "claimFees");
+      const feeX = parseAtomicOrNull(position.feeXAtomic);
+      const feeY = parseAtomicOrNull(position.feeYAtomic);
+      if (feeX === null || feeY === null) {
+        throw new Error("[dlmm-pro-live] claimFees refused: owed balances are unreadable");
+      }
+      let rewardTotal = 0n;
+      for (const reward of position.rewards) {
+        const amount = parseAtomicOrNull(reward.amountAtomic);
+        if (amount === null) {
+          throw new Error("[dlmm-pro-live] claimFees refused: owed balances are unreadable");
+        }
+        rewardTotal += amount;
+      }
+      if (feeX === 0n && feeY === 0n && rewardTotal === 0n) {
+        return { txSignatures: [], feeXAtomic: "0", feeYAtomic: "0", feesUsd: 0, rewards: [] };
+      }
+      const plan = await port.buildClaimFees({ position });
+      const txSignatures: string[] = [];
+      for (const built of plan.transactions) {
+        txSignatures.push(await sendBuilt(built));
+      }
+      const feesUsd =
+        feeX === 0n && feeY === 0n
+          ? 0
+          : await pricePoolLegs(pool, position.feeXAtomic, position.feeYAtomic);
+      return {
+        txSignatures,
+        feeXAtomic: position.feeXAtomic,
+        feeYAtomic: position.feeYAtomic,
+        feesUsd,
+        rewards: await priceRewards(position.rewards),
+      };
+    },
+
+    // oxlint-disable-next-line complexity -- capital-protection close path (best-effort claims, remove, close, measured booking).
+    async closePosition(request: VenueExitRequest): Promise<VenueExitResult> {
+      assertActionAllowed("closePosition");
+      const position = await readPositionOrThrow(request.reference, "closePosition");
+      const pool = await readPoolOrThrow(position.poolAddress, "closePosition");
+      // EXIT sovereignty: close never consults addLiquidityEnabled.
+      assertExitPreflight(pool, "closePosition");
+      const liquidity = parseAtomicOrNull(position.liquidityAtomic);
+      if (liquidity === null) {
+        // Never treat an unreadable liquidity counter as zero: that would skip
+        // the full removal and burn a live position with liquidity inside.
+        throw new Error("[dlmm-pro-live] closePosition refused: position liquidity is unreadable");
+      }
+      if (liquidity > 0n && pool.removeLiquidityEnabled !== true) {
+        throw new Error("[dlmm-pro-live] closePosition refused: remove-liquidity is disabled");
+      }
+      const before = await snapshotWalletOrNull(pool);
+      const txSignatures: string[] = [];
+      const feeX = parseAtomicOrNull(position.feeXAtomic);
+      const feeY = parseAtomicOrNull(position.feeYAtomic);
+      const hasRewards = position.rewards.some(
+        (reward) => (parseAtomicOrNull(reward.amountAtomic) ?? 0n) > 0n,
+      );
+      const hasFees = (feeX ?? 0n) > 0n || (feeY ?? 0n) > 0n;
+      let claimSucceeded = true;
+      if (hasFees || hasRewards) {
+        if (pool.claimFeesEnabled !== true) {
+          claimSucceeded = false;
+          logger.warn("DLMM Pro close skipped pending claims: claims are disabled", {
+            pool: position.poolAddress,
+          });
+        } else {
+          try {
+            const claimPlan = await port.buildClaimFees({ position });
+            for (const built of claimPlan.transactions) {
+              txSignatures.push(await sendBuilt(built));
+            }
+          } catch (error) {
+            // Capital protection outranks pending rewards/fees: a claim
+            // failure must not block the close. The loss is logged.
+            claimSucceeded = false;
+            logger.warn("DLMM Pro close claim failed; continuing to exit", {
+              pool: position.poolAddress,
+              error: formatError(error),
+            });
+          }
+        }
+      }
+      let plan: Awaited<ReturnType<DlmmProSdkPort["buildClosePosition"]>>;
+      try {
+        plan = await port.buildClosePosition({
+          position,
+          amountMinXAtomic: request.amountMinXAtomic ?? "0",
+          amountMinYAtomic: request.amountMinYAtomic ?? "0",
+        });
+      } catch (error) {
+        throw new Error(`[dlmm-pro-live] closePosition failed to build: ${formatError(error)}`);
+      }
+      if (plan.remove !== null) {
+        try {
+          txSignatures.push(await sendBuilt(plan.remove));
+        } catch (error) {
+          throw new Error(
+            `[dlmm-pro-live] closePosition failed while removing liquidity: ${formatError(error)}`,
+          );
+        }
+      }
+      try {
+        txSignatures.push(await sendBuilt(plan.close));
+      } catch (error) {
+        const removeNote =
+          plan.remove === null
+            ? ""
+            : " liquidity was already removed; the position remains open with zero liquidity — reconcile resolves it from chain";
+        throw new Error(
+          `[dlmm-pro-live] closePosition failed:${removeNote} (${formatError(error)})`,
+        );
+      }
+      const amounts = await resolveCloseAmounts(request, pool, position, before);
+      return {
+        txSignatures,
+        tokenXMint: amounts.tokenXMint,
+        tokenYMint: amounts.tokenYMint,
+        withdrawnXAtomic: amounts.withdrawnXAtomic,
+        withdrawnYAtomic: amounts.withdrawnYAtomic,
+        pendingFeeXAtomic: position.feeXAtomic,
+        pendingFeeYAtomic: position.feeYAtomic,
+        pendingFeeUsd: amounts.pendingFeeUsd,
+        sweptRewards: claimSucceeded ? await priceRewards(position.rewards) : [],
+        grossWithdrawnUsd: amounts.grossWithdrawnUsd,
+        withdrawnUsd: amounts.withdrawnUsd,
+        directLegProceedsUsd: amounts.directLegProceedsUsd,
+        realizedPnlUsd: amounts.realizedPnlUsd,
+      };
+    },
+  };
+
+  return adapter;
+}
+
+/**
+ * Public surface. Kept as one exported value so the config loader can consume
+ * the gate without importing the SDK/Anchor graph (the live port loads the
+ * SDK lazily on first use).
+ */
+export const dlmmProLive = {
+  /** Explicit operator flag: default false, no registry veto (registry stays paper-only). */
+  resolveEnabled(requested: boolean): boolean {
+    return requested === true;
+  },
+  gateFromConfig(
+    config: Pick<AppConfig, "dlmmProLiveEnabled" | "paperTrading" | "walletPrivateKey">,
+    executionPortAvailable: boolean,
+  ): VenueLiveGateResult {
+    return evaluateVenueLiveGate(DLMM_PRO_VENUE_ID, {
+      enabled: config.dlmmProLiveEnabled === true,
+      paperTrading: config.paperTrading === true,
+      hasWallet: config.walletPrivateKey.trim().length > 0,
+      executionPortAvailable,
+    });
+  },
+  createAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
+    return buildAdapter(deps);
+  },
+  createSdkPort: createLiveDlmmProSdkPort,
+  createUnavailableSdkPort: createUnavailableDlmmProSdkPort,
+} as const;

@@ -1,5 +1,6 @@
 import { Config, Effect } from "effect";
 import { DYNAMIC_FEE_REGIME_MAX_HISTORY } from "../../cycle/dynamic-fee-regime.js";
+import { dlmmProLive } from "../../dlmm-pro-live.js";
 import { resolveRaydiumLiveEnabled } from "../warnings.js";
 import { parseLaneList } from "../parse.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
@@ -91,8 +92,17 @@ export function loadLaunchVenuesSection(
     const raydiumRadar = yield* parseRaydiumRadarConfig(helpers);
     const raydiumPaper = yield* parseVenuePaperBookConfig(helpers, "RAYDIUM");
     const orcaPaper = yield* parseVenuePaperBookConfig(helpers, "ORCA");
-    const dlmmProApiUrl = yield* Config.String("DLMM_PRO_API_URL").pipe(
+    const dlmmProApiUrlConfigured = yield* Config.String("DLMM_PRO_API_URL").pipe(
       Effect.orElseSucceed(() => ""),
+    );
+    // The keyless DLMM Pro API moved; an empty override must resolve to the
+    // live datapi host instead of the retired `dlmm-pro-api.meteora.ag` one.
+    const dlmmProApiUrl =
+      dlmmProApiUrlConfigured.trim().length > 0
+        ? dlmmProApiUrlConfigured.trim()
+        : "https://dlmm-pro.datapi.meteora.ag";
+    const dlmmProLiveEnabled = dlmmProLive.resolveEnabled(
+      yield* validatedBoolean("DLMM_PRO_LIVE_ENABLED", false),
     );
     const dlmmProPaper = yield* parseVenuePaperBookConfig(helpers, "DLMM_PRO");
     const raydiumLiveEnabled = resolveRaydiumLiveEnabled(
@@ -343,6 +353,7 @@ export function loadLaunchVenuesSection(
         orcaPaperStopLossPct: orcaPaper.stopLossPct,
         orcaPaperMaxHoldHours: orcaPaper.maxHoldHours,
         dlmmProApiUrl,
+        dlmmProLiveEnabled,
         dlmmProPaperEnabled: dlmmProPaper.enabled,
         dlmmProPaperPortfolioUsd: dlmmProPaper.portfolioUsd,
         dlmmProPaperEntrySizeUsd: dlmmProPaper.entrySizeUsd,

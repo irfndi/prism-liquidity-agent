@@ -1319,6 +1319,28 @@ describe("ConfigService paper-only venue lane guard", () => {
   });
 });
 
+describe("ConfigService DLMM Pro live seam (default OFF) and API default", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults DLMM_PRO_LIVE_ENABLED to false and honors an explicit opt-in", async () => {
+    vi.stubEnv("DLMM_PRO_LIVE_ENABLED", undefined);
+    expect((await loadConfig()).dlmmProLiveEnabled).toBe(false);
+    vi.stubEnv("DLMM_PRO_LIVE_ENABLED", "true");
+    expect((await loadConfig()).dlmmProLiveEnabled).toBe(true);
+  });
+
+  it("resolves an empty DLMM Pro API URL to the live datapi host", async () => {
+    vi.stubEnv("DLMM_PRO_API_URL", undefined);
+    expect((await loadConfig()).dlmmProApiUrl).toBe("https://dlmm-pro.datapi.meteora.ag");
+    vi.stubEnv("DLMM_PRO_API_URL", "");
+    expect((await loadConfig()).dlmmProApiUrl).toBe("https://dlmm-pro.datapi.meteora.ag");
+    vi.stubEnv("DLMM_PRO_API_URL", "https://example.test/dlmm-pro");
+    expect((await loadConfig()).dlmmProApiUrl).toBe("https://example.test/dlmm-pro");
+  });
+});
+
 describe("ConfigService maker-unwind knobs (MAKER_UNWIND_*, default OFF)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

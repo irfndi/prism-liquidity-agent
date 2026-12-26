@@ -1,0 +1,902 @@
+/**
+ * Meteora DLMM Pro SDK boundary (P2 of issue #521).
+ *
+ * The pinned SDK (`@meteora-ag/dlmm-pro-sdk@0.2.0`) is built against
+ * `@coral-xyz/anchor@^0.32.1` while the engine pins Anchor 0.31.0 for the
+ * Meteora DLMM adapter. Anchor's `Program`/`BN`/IDL objects must NEVER cross
+ * this seam: every method below takes and returns plain TypeScript values,
+ * decimal atomic strings, and `@solana/web3.js` `Transaction`/
+ * `TransactionInstruction`/`PublicKey` only. The SDK is also loaded lazily so
+ * cold CLI commands (`prism config …`) never pay the Anchor graph.
+ *
+ * The production port is fail-closed by construction: `createUnavailable…`
+ * throws on every call, and the live port is only built with an explicit
+ * `Connection`. Live actions additionally require the adapter's
+ * `DLMM_PRO_LIVE_ENABLED` gate and `PolicyGuardedSigner` allowlist.
+ */
+import type { BN } from "@coral-xyz/anchor";
+import type { Commitment, Connection, Transaction, TransactionInstruction } from "@solana/web3.js";
+
+// ─── Plain boundary types ────────────────────────────────────────────────────
+
+type DlmmProAction =
+  | "open-position"
+  | "add-liquidity"
+  | "remove-liquidity"
+  | "claim-fee"
+  | "claim-reward"
+  | "close-position";
+
+export interface DlmmProBuiltTransaction {
+  readonly action: DlmmProAction;
+  readonly instructions: ReadonlyArray<TransactionInstruction>;
+  readonly feePayer: string;
+}
+
+interface DlmmProPoolTokenRead {
+  readonly mint: string;
+  readonly decimals: number;
+  readonly tokenProgram: string;
+}
+
+interface DlmmProCircuitBreakerRead {
+  /** False when the pool authority holds no breaker (all actions enabled). */
+  readonly initialized: boolean;
+  readonly disabledActionsMask: string;
+}
+
+export interface DlmmProPoolRead {
+  readonly poolAddress: string;
+  readonly tokenX: DlmmProPoolTokenRead;
+  readonly tokenY: DlmmProPoolTokenRead;
+  readonly tickSpacing: number | null;
+  readonly tickCurrentId: number | null;
+  /** Q64.64 sqrt price as a decimal string. */
+  readonly sqrtPriceAtomic: string | null;
+  readonly liquidityAtomic: string | null;
+  /** Activation/status layer only: deposits are open at the current point. */
+  readonly isActivated: boolean | null;
+  /** Status + activation + circuit-breaker AddLiquidity group. */
+  readonly addLiquidityEnabled: boolean | null;
+  /** Activation + circuit-breaker RemoveLiquidity group (never status-gated). */
+  readonly removeLiquidityEnabled: boolean | null;
+  /** Circuit-breaker ClaimFee group. */
+  readonly claimFeesEnabled: boolean | null;
+  /** Circuit-breaker PositionManagement group. */
+  readonly closePositionEnabled: boolean | null;
+  readonly activationWhitelist: {
+    readonly required: boolean;
+    readonly addLiquidity: string | null;
+    readonly removeLiquidity: string | null;
+  };
+  readonly circuitBreaker: DlmmProCircuitBreakerRead;
+  readonly tokenBadges: {
+    /** Mints the program requires a badge for before adding liquidity. */
+    readonly requiredMints: ReadonlyArray<string>;
+    readonly presentMints: ReadonlyArray<string>;
+  };
+  readonly rewardMints: ReadonlyArray<string>;
+  readonly hasLiquidityMining: boolean;
+}
+
+interface DlmmProPositionSlotRead {
+  readonly index: number;
+  readonly tickLowerId: number;
+  readonly tickUpperId: number;
+  readonly liquidityAtomic: string;
+  readonly feeXAtomic: string;
+  readonly feeYAtomic: string;
+}
+
+interface DlmmProPositionRewardRead {
+  readonly index: number;
+  readonly mint: string;
+  readonly amountAtomic: string;
+  readonly decimals: number | null;
+}
+
+export interface DlmmProPositionRead {
+  readonly nftMint: string;
+  readonly positionAddress: string;
+  readonly nftAccount: string;
+  readonly poolAddress: string;
+  readonly ownerAddress: string;
+  readonly layoutVersion: number;
+  readonly tickLowerId: number;
+  readonly tickUpperId: number;
+  readonly slots: ReadonlyArray<DlmmProPositionSlotRead>;
+  readonly liquidityAtomic: string;
+  readonly feeXAtomic: string;
+  readonly feeYAtomic: string;
+  readonly principalXAtomic: string | null;
+  readonly principalYAtomic: string | null;
+  readonly rewards: ReadonlyArray<DlmmProPositionRewardRead>;
+  readonly permanentLockedAtomic: string;
+  readonly vestingLockedAtomic: string;
+}
+
+interface DlmmProOpenPlan {
+  readonly open: DlmmProBuiltTransaction;
+  readonly add: DlmmProBuiltTransaction;
+  readonly positionAddress: string;
+  readonly nftAccount: string;
+}
+
+interface DlmmProClaimPlan {
+  readonly transactions: ReadonlyArray<DlmmProBuiltTransaction>;
+}
+
+interface DlmmProClosePlan {
+  readonly remove: DlmmProBuiltTransaction | null;
+  readonly close: DlmmProBuiltTransaction;
+}
+
+interface DlmmProOpenRequest {
+  readonly poolAddress: string;
+  readonly ownerAddress: string;
+  readonly payerAddress: string;
+  readonly nftMint: string;
+  readonly tickLowerId: number;
+  readonly tickUpperId: number;
+  readonly amountXAtomic: string;
+  readonly amountYAtomic: string;
+  readonly slippageBps: number;
+}
+
+export interface DlmmProSdkPort {
+  readPool: (poolAddress: string) => Promise<DlmmProPoolRead>;
+  readPosition: (input: {
+    readonly poolAddress: string;
+    readonly nftMint: string;
+    readonly ownerAddress: string;
+  }) => Promise<DlmmProPositionRead | null>;
+  getLatestBlockhash: () => Promise<string>;
+  sendAndConfirmTransaction: (transaction: Transaction) => Promise<string>;
+  getNativeSolLamports: () => Promise<bigint>;
+  getTokenAtomic: (mint: string) => Promise<bigint>;
+  buildOpenPosition: (input: DlmmProOpenRequest) => Promise<DlmmProOpenPlan>;
+  buildIncreasePosition: (input: {
+    readonly position: DlmmProPositionRead;
+    readonly amountXAtomic: string;
+    readonly amountYAtomic: string;
+  }) => Promise<DlmmProBuiltTransaction>;
+  buildDecreasePosition: (input: {
+    readonly position: DlmmProPositionRead;
+    readonly liquidityAtomic: string;
+    readonly amountMinXAtomic: string;
+    readonly amountMinYAtomic: string;
+  }) => Promise<DlmmProBuiltTransaction>;
+  buildClaimFees: (input: { readonly position: DlmmProPositionRead }) => Promise<DlmmProClaimPlan>;
+  buildClosePosition: (input: {
+    readonly position: DlmmProPositionRead;
+    readonly amountMinXAtomic: string;
+    readonly amountMinYAtomic: string;
+  }) => Promise<DlmmProClosePlan>;
+}
+
+// ─── Fail-closed default port ────────────────────────────────────────────────
+
+const UNAVAILABLE_REASON =
+  "Meteora DLMM Pro SDK port unavailable: @meteora-ag/dlmm-pro-sdk@0.2.0 is not wired " +
+  "in this build; construct createLiveDlmmProSdkPort({ connection }) and enable " +
+  "DLMM_PRO_LIVE_ENABLED before any live action";
+
+function unavailable(): never {
+  throw new Error(`[dlmm-pro-live] ${UNAVAILABLE_REASON}`);
+}
+
+/** Production default: every call refuses. Replaced only by an explicit live port. */
+export function createUnavailableDlmmProSdkPort(): DlmmProSdkPort {
+  return {
+    readPool: async () => unavailable(),
+    readPosition: async () => unavailable(),
+    getLatestBlockhash: async () => unavailable(),
+    sendAndConfirmTransaction: async () => unavailable(),
+    getNativeSolLamports: async () => unavailable(),
+    getTokenAtomic: async () => unavailable(),
+    buildOpenPosition: async () => unavailable(),
+    buildIncreasePosition: async () => unavailable(),
+    buildDecreasePosition: async () => unavailable(),
+    buildClaimFees: async () => unavailable(),
+    buildClosePosition: async () => unavailable(),
+  };
+}
+
+// ─── Live port (lazy SDK) ────────────────────────────────────────────────────
+
+type DlmmProSdkModule = typeof import("@meteora-ag/dlmm-pro-sdk");
+type DlmmProClientLike = InstanceType<DlmmProSdkModule["DlmmProClient"]>;
+type DlmmProDecodedPosition =
+  | import("@meteora-ag/dlmm-pro-sdk").DecodedPosition
+  | import("@meteora-ag/dlmm-pro-sdk").DecodedPositionWithReward;
+
+const DEFAULT_COMMITMENT: Commitment = "confirmed";
+
+let sdkPromise: Promise<DlmmProSdkModule> | null = null;
+
+function loadSdk(): Promise<DlmmProSdkModule> {
+  sdkPromise ??= import("@meteora-ag/dlmm-pro-sdk");
+  return sdkPromise;
+}
+
+// Anchor's BN constructor is loaded WITH the SDK graph, never at module load:
+// cold CLI paths (config show, doctor) must not pay for Anchor. bn.js is an
+// existing transitive dependency of `@coral-xyz/anchor`, so constructing BN
+// values from it avoids a direct bn.js dependency (and its ambient types,
+// which re-types the SDK's own BN parameters).
+type BnConstructor = typeof import("@coral-xyz/anchor").BN;
+
+let bnPromise: Promise<BnConstructor> | null = null;
+
+function loadBn(): Promise<BnConstructor> {
+  bnPromise ??= import("@coral-xyz/anchor").then((anchor) => anchor.BN);
+  return bnPromise;
+}
+
+function readZ40(data: ReadonlyArray<number>, offset: number): number {
+  // 5-byte little-endian (40-bit) activation point, matching the SDK codec.
+  let value = 0;
+  for (let index = 4; index >= 0; index -= 1) {
+    value = value * 256 + (data[offset + index] ?? 0);
+  }
+  return value;
+}
+
+/** Activation mode data read from the pool extension; unknown shapes fail closed. */
+interface DlmmProActivationInfo {
+  readonly activationMode: number;
+  readonly data: ReadonlyArray<number>;
+}
+
+/** Fail-closed activation check: unknown modes/trailing data disable the action. */
+function activationAllows(
+  info: DlmmProActivationInfo,
+  currentPoint: number,
+  action: "add" | "remove",
+): boolean {
+  if (info.activationMode === 0) return true; // Open
+  if (info.activationMode === 1) return (info.data[0] ?? 0) === 1; // bonding curve reached
+  if (info.activationMode === 2) {
+    // TimeBased: swapPoint @0, addLiquidityPoint @5, removeLiquidityPoint @10.
+    return currentPoint >= readZ40(info.data, action === "add" ? 5 : 10);
+  }
+  return false;
+}
+
+function breakerMask(breaker: { readonly disabledActions: BN } | null): DlmmProCircuitBreakerRead {
+  if (breaker === null) {
+    return { initialized: false, disabledActionsMask: "0" };
+  }
+  return {
+    initialized: true,
+    disabledActionsMask: BigInt(breaker.disabledActions.toString(10)).toString(10),
+  };
+}
+
+function actionEnabled(mask: bigint, group: number): boolean {
+  return (mask & (1n << BigInt(group))) === 0n;
+}
+
+function requireSafeInteger(value: number, label: string): number {
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`[dlmm-pro-live] ${label} must be a safe integer`);
+  }
+  return value;
+}
+
+function requireAtomicBigInt(value: string, label: string): bigint {
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`[dlmm-pro-live] ${label} must be a non-negative decimal atomic string`);
+  }
+  return BigInt(value);
+}
+
+interface LivePortOptions {
+  readonly connection: Connection;
+  readonly ownerAddress: string;
+  readonly commitment?: Commitment | undefined;
+}
+
+/**
+ * Build the real SDK-backed port. Construction is lazy: the Anchor/SDK graph
+ * is not imported until the first method call, so importing this module (from
+ * the config loader's gate helper) stays cold-start safe.
+ */
+export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPort {
+  const { connection, ownerAddress } = options;
+  const commitment = options.commitment ?? DEFAULT_COMMITMENT;
+  let clientPromise: Promise<DlmmProClientLike> | null = null;
+
+  async function client(): Promise<DlmmProClientLike> {
+    clientPromise ??= loadSdk().then((sdk) => new sdk.DlmmProClient(connection, commitment));
+    return clientPromise;
+  }
+
+  async function publicKey(address: string) {
+    const { PublicKey } = await import("@solana/web3.js");
+    return new PublicKey(address);
+  }
+
+  async function mintDecimals(mint: string, tokenProgram: string): Promise<number> {
+    const { getMint } = await import("@solana/spl-token");
+    const mintInfo = await getMint(
+      connection,
+      await publicKey(mint),
+      commitment,
+      await publicKey(tokenProgram),
+    );
+    return mintInfo.decimals;
+  }
+
+  async function tokenProgramForMint(mint: string): Promise<string> {
+    const account = await connection.getAccountInfo(await publicKey(mint), commitment);
+    if (account === null) {
+      throw new Error(`[dlmm-pro-live] mint account is unreadable: ${mint}`);
+    }
+    return account.owner.toBase58();
+  }
+
+  function builtTransaction(
+    _sdk: DlmmProSdkModule,
+    action: DlmmProAction,
+    transaction: Transaction,
+  ): DlmmProBuiltTransaction {
+    return {
+      action,
+      instructions: transaction.instructions,
+      feePayer: transaction.feePayer?.toBase58() ?? ownerAddress,
+    };
+  }
+
+  async function claimTransactions(
+    sdk: DlmmProSdkModule,
+    position: DlmmProPositionRead,
+  ): Promise<DlmmProClaimPlan> {
+    const sdkClient = await client();
+    const pool = await publicKey(position.poolAddress);
+    const nftMint = await publicKey(position.nftMint);
+    const owner = await publicKey(position.ownerAddress);
+    const transactions: DlmmProBuiltTransaction[] = [];
+    const claimable = await sdkClient.position.getClaimableFees({ pool, nftMint });
+    if (!claimable.feeX.isZero() || !claimable.feeY.isZero()) {
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const claim = await sdkClient.position.claimFee({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: poolState.tokenXMint,
+        tokenYMint: poolState.tokenYMint,
+        bitmap: claimable.bitmap,
+        tickRanges: claimable.tickRanges,
+      });
+      transactions.push(builtTransaction(sdk, "claim-fee", claim.tx));
+    }
+    for (const reward of position.rewards) {
+      const amount = requireAtomicBigInt(reward.amountAtomic, "reward.amountAtomic");
+      if (amount === 0n) continue;
+      const rewardClaim = await sdkClient.reward.claimReward({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        rewardMint: await publicKey(reward.mint),
+        rewardIndex: reward.index,
+        bitmap: claimable.bitmap,
+        tickRanges: claimable.tickRanges,
+      });
+      transactions.push(builtTransaction(sdk, "claim-reward", rewardClaim.tx));
+    }
+    return { transactions };
+  }
+
+  const port: DlmmProSdkPort = {
+    // oxlint-disable-next-line complexity -- one fail-closed projection over pool status, activation, breaker and badge reads.
+    async readPool(poolAddress: string): Promise<DlmmProPoolRead> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const poolKey = await publicKey(poolAddress);
+      const { pool, extensions } = await sdkClient.state.fetchPoolWithExtensions(poolKey);
+      if (pool.activationType !== 0 && pool.activationType !== 1) {
+        throw new Error("[dlmm-pro-live] pool activation type is unknown");
+      }
+      const clock = await sdk.readClock(connection, commitment);
+      const currentPoint =
+        pool.activationType === 0 ? clock.slot.toNumber() : clock.timestamp.toNumber();
+      const breaker = await sdkClient.state.fetchCircuitBreaker();
+      const breakerRead = breakerMask(breaker);
+      const mask = BigInt(breakerRead.disabledActionsMask);
+      const status = Number(pool.poolStatus);
+      const addStatusEnabled = (status & (1 << sdk.PoolStatus.AddLiquidity)) === 0;
+      const activationRequired = sdk.isSupportExtension(
+        pool.extensions,
+        sdk.PoolExtension.ActivationAccess,
+      );
+      const activation = extensions.activation ?? null;
+      if (activationRequired && activation === null) {
+        throw new Error("[dlmm-pro-live] pool activation extension is unreadable");
+      }
+      const canAddActivation =
+        activation === null
+          ? true
+          : activation.activations.every((info: DlmmProActivationInfo) =>
+              activationAllows(info, currentPoint, "add"),
+            );
+      const canRemoveActivation =
+        activation === null
+          ? true
+          : activation.activations.every((info: DlmmProActivationInfo) =>
+              activationAllows(info, currentPoint, "remove"),
+            );
+      const systemDefaultKey = (await import("@solana/web3.js")).PublicKey.default.toBase58();
+      const whitelistAdd =
+        activation === null || activation.whitelistedAddLiquidity.toBase58() === systemDefaultKey
+          ? null
+          : activation.whitelistedAddLiquidity.toBase58();
+      const whitelistRemove =
+        activation === null || activation.whitelistedRemoveLiquidity.toBase58() === systemDefaultKey
+          ? null
+          : activation.whitelistedRemoveLiquidity.toBase58();
+      const tokenXProgram = sdk.getTokenProgram(Number(pool.tokenXFlag)).toBase58();
+      const tokenYProgram = sdk.getTokenProgram(Number(pool.tokenYFlag)).toBase58();
+      const [tokenXDecimals, tokenYDecimals] = await Promise.all([
+        mintDecimals(pool.tokenXMint.toBase58(), tokenXProgram),
+        mintDecimals(pool.tokenYMint.toBase58(), tokenYProgram),
+      ]);
+      const collectFeeMode = Number(pool.collectFeeMode);
+      if (
+        collectFeeMode !== sdk.CollectFeeMode.OutputToken &&
+        collectFeeMode !== sdk.CollectFeeMode.OnlyY
+      ) {
+        throw new Error("[dlmm-pro-live] pool collect-fee mode is unknown");
+      }
+      const requiresBadgeY =
+        collectFeeMode === sdk.CollectFeeMode.OnlyY &&
+        !sdk.WHITELISTED_QUOTE_MINTS.some((mint) => mint.equals(pool.tokenYMint));
+      const badgeFor = async (mint: string): Promise<string | null> => {
+        try {
+          await sdkClient.state.fetchTokenBadge(sdk.deriveTokenBadge(await publicKey(mint)));
+          return mint;
+        } catch {
+          return null;
+        }
+      };
+      const [badgeX, badgeY] = await Promise.all([
+        badgeFor(pool.tokenXMint.toBase58()),
+        badgeFor(pool.tokenYMint.toBase58()),
+      ]);
+      const isActivated = addStatusEnabled && canAddActivation;
+      return {
+        poolAddress,
+        tokenX: {
+          mint: pool.tokenXMint.toBase58(),
+          decimals: tokenXDecimals,
+          tokenProgram: tokenXProgram,
+        },
+        tokenY: {
+          mint: pool.tokenYMint.toBase58(),
+          decimals: tokenYDecimals,
+          tokenProgram: tokenYProgram,
+        },
+        tickSpacing: pool.tickSpacing > 0 ? pool.tickSpacing : null,
+        tickCurrentId: pool.tickCurrentId,
+        sqrtPriceAtomic: pool.sqrtPrice.toString(10),
+        liquidityAtomic: pool.liquidity.toString(10),
+        isActivated,
+        addLiquidityEnabled: isActivated && actionEnabled(mask, sdk.ActionGroup.AddLiquidity),
+        removeLiquidityEnabled:
+          canRemoveActivation && actionEnabled(mask, sdk.ActionGroup.RemoveLiquidity),
+        claimFeesEnabled: actionEnabled(mask, sdk.ActionGroup.ClaimFee),
+        closePositionEnabled: actionEnabled(mask, sdk.ActionGroup.PositionManagement),
+        activationWhitelist: {
+          required: activationRequired,
+          addLiquidity: whitelistAdd,
+          removeLiquidity: whitelistRemove,
+        },
+        circuitBreaker: breakerRead,
+        tokenBadges: {
+          requiredMints: requiresBadgeY ? [pool.tokenYMint.toBase58()] : [],
+          presentMints: [badgeX, badgeY].filter((mint): mint is string => mint !== null),
+        },
+        rewardMints: (extensions.rewards ?? []).map((reward) => reward.mint.toBase58()),
+        hasLiquidityMining: sdk.isSupportExtension(
+          pool.extensions,
+          sdk.PoolExtension.LiquidityMining,
+        ),
+      };
+    },
+
+    // oxlint-disable-next-line complexity -- one projection over the decoded position slots, fees, rewards and lock state.
+    async readPosition(input): Promise<DlmmProPositionRead | null> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      const pool = await publicKey(input.poolAddress);
+      const nftMint = await publicKey(input.nftMint);
+      const owner = await publicKey(input.ownerAddress);
+      const positionAddress = sdk.derivePosition(nftMint, sdk.DLMM_PRO_PROGRAM_ID);
+      const poolRead = await port.readPool(input.poolAddress);
+      const positionRead = await sdkClient.state.fetchPositionArrayWithPositions(positionAddress, {
+        withReward: poolRead.hasLiquidityMining,
+      });
+      // SAFETY: fetchPositionArrayWithPositions returns the two decoded
+      // position shapes in its union; the subsequent loop narrows each entry
+      // through the `rewards` capability check below.
+      const positions = positionRead.positions as ReadonlyArray<DlmmProDecodedPosition>;
+      if (positions.length === 0) return null;
+      const claimable = await sdkClient.position.getClaimableFees({
+        pool,
+        nftMint,
+      });
+      const slots: DlmmProPositionSlotRead[] = [];
+      let liquidity = 0n;
+      let principalX: bigint | null = 0n;
+      let principalY: bigint | null = 0n;
+      let permanentLocked = 0n;
+      let vestingLocked = 0n;
+      let feeX = 0n;
+      let feeY = 0n;
+      const market = await sdkClient.state.fetchPool(pool);
+      for (let index = 0; index < positions.length; index += 1) {
+        const position = positions[index];
+        if (position === undefined) continue;
+        const slotLiquidity = BigInt(sdk.positionTotalLiquidity(position).toString(10));
+        liquidity += slotLiquidity;
+        permanentLocked += BigInt(position.permanentLockedLiquidity.toString(10));
+        vestingLocked += BigInt(position.vestingLiquidity.toString(10));
+        const claimSlot = claimable.slots[index];
+        const slotFeeX = claimSlot === undefined ? 0n : BigInt(claimSlot.feeX.toString(10));
+        const slotFeeY = claimSlot === undefined ? 0n : BigInt(claimSlot.feeY.toString(10));
+        feeX += slotFeeX;
+        feeY += slotFeeY;
+        slots.push({
+          index,
+          tickLowerId: position.tickLowerId,
+          tickUpperId: position.tickUpperId,
+          liquidityAtomic: slotLiquidity.toString(10),
+          feeXAtomic: slotFeeX.toString(10),
+          feeYAtomic: slotFeeY.toString(10),
+        });
+        if (slotLiquidity > 0n && principalX !== null && principalY !== null) {
+          try {
+            const amounts = sdk.getAmountsFromLiquidity({
+              tickCurrentId: market.tickCurrentId,
+              tickLowerId: position.tickLowerId,
+              tickUpperId: position.tickUpperId,
+              currentSqrtPrice: market.sqrtPrice,
+              liquidity: new BN(slotLiquidity.toString(10)),
+            });
+            principalX += BigInt(amounts.amountX.toString(10));
+            principalY += BigInt(amounts.amountY.toString(10));
+          } catch {
+            principalX = null;
+            principalY = null;
+          }
+        }
+      }
+      const rewardTotals = new Map<number, bigint>();
+      for (const position of positions) {
+        if (!("rewards" in position)) continue;
+        for (let index = 0; index < position.rewards.length; index += 1) {
+          const reward = position.rewards[index];
+          if (reward === undefined) continue;
+          rewardTotals.set(
+            index,
+            (rewardTotals.get(index) ?? 0n) + BigInt(reward.pendingAmount.toString(10)),
+          );
+        }
+      }
+      const rewards: DlmmProPositionRewardRead[] = [];
+      for (const [index, amount] of rewardTotals) {
+        const mint = poolRead.rewardMints[index];
+        if (mint === undefined || amount === 0n) continue;
+        let decimals: number | null = null;
+        try {
+          decimals = await mintDecimals(mint, await tokenProgramForMint(mint));
+        } catch {
+          decimals = null;
+        }
+        rewards.push({
+          index,
+          mint,
+          amountAtomic: amount.toString(10),
+          decimals,
+        });
+      }
+      const tickLowerId = Math.min(...positions.map((position) => position.tickLowerId));
+      const tickUpperId = Math.max(...positions.map((position) => position.tickUpperId));
+      return {
+        nftMint: input.nftMint,
+        positionAddress: positionAddress.toBase58(),
+        nftAccount: sdk.findNftAccount(nftMint, owner).toBase58(),
+        poolAddress: input.poolAddress,
+        ownerAddress: input.ownerAddress,
+        layoutVersion: positionRead.positionArray.layoutVersion,
+        tickLowerId,
+        tickUpperId,
+        slots,
+        liquidityAtomic: liquidity.toString(10),
+        feeXAtomic: feeX.toString(10),
+        feeYAtomic: feeY.toString(10),
+        principalXAtomic: principalX === null ? null : principalX.toString(10),
+        principalYAtomic: principalY === null ? null : principalY.toString(10),
+        rewards,
+        permanentLockedAtomic: permanentLocked.toString(10),
+        vestingLockedAtomic: vestingLocked.toString(10),
+      };
+    },
+
+    async getLatestBlockhash(): Promise<string> {
+      const { blockhash } = await connection.getLatestBlockhash(commitment);
+      return blockhash;
+    },
+
+    async sendAndConfirmTransaction(transaction: Transaction): Promise<string> {
+      const signature = await connection.sendRawTransaction(transaction.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: commitment,
+      });
+      await connection.confirmTransaction(signature, commitment);
+      return signature;
+    },
+
+    async getNativeSolLamports(): Promise<bigint> {
+      const { PublicKey } = await import("@solana/web3.js");
+      return BigInt(await connection.getBalance(new PublicKey(ownerAddress), commitment));
+    },
+
+    async getTokenAtomic(mint: string): Promise<bigint> {
+      const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+      const { PublicKey } = await import("@solana/web3.js");
+      const tokenProgram = await publicKey(await tokenProgramForMint(mint));
+      const account = getAssociatedTokenAddressSync(
+        new PublicKey(mint),
+        new PublicKey(ownerAddress),
+        false,
+        tokenProgram,
+      );
+      try {
+        const balance = await connection.getTokenAccountBalance(account, commitment);
+        return BigInt(balance.value.amount);
+      } catch (error) {
+        // A missing associated token account is a genuine zero balance (the
+        // deposit prep creates it); a transport failure is not.
+        const accountInfo = await connection.getAccountInfo(account, commitment);
+        if (accountInfo === null) return 0n;
+        throw error;
+      }
+    },
+
+    async buildOpenPosition(input): Promise<DlmmProOpenPlan> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      const pool = await publicKey(input.poolAddress);
+      const owner = await publicKey(input.ownerAddress);
+      const payer = await publicKey(input.payerAddress);
+      const nftMint = await publicKey(input.nftMint);
+      const tickLowerId = requireSafeInteger(input.tickLowerId, "tickLowerId");
+      const tickUpperId = requireSafeInteger(input.tickUpperId, "tickUpperId");
+      const amountX = new BN(
+        requireAtomicBigInt(input.amountXAtomic, "amountXAtomic").toString(10),
+      );
+      const amountY = new BN(
+        requireAtomicBigInt(input.amountYAtomic, "amountYAtomic").toString(10),
+      );
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const opened = await sdkClient.position.openPosition({
+        pool,
+        owner,
+        payer,
+        nftMint,
+        tickRanges: [{ tickLowerId, tickUpperId }],
+      });
+      const liquidity = sdk.getLiquidityFromAmounts({
+        maxTokenX: amountX,
+        maxTokenY: amountY,
+        tickLowerId,
+        tickUpperId,
+        tickCurrentId: poolState.tickCurrentId,
+        currentSqrtPrice: poolState.sqrtPrice,
+      });
+      if (liquidity.isZero()) {
+        throw new Error("[dlmm-pro-live] openPosition refused: deposit produces zero liquidity");
+      }
+      const added = await sdkClient.position.addLiquidity({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: poolState.tokenXMint,
+        tokenYMint: poolState.tokenYMint,
+        tickRanges: [{ tickLowerId, tickUpperId }],
+        parameters: {
+          maxAmountX: amountX,
+          maxAmountY: amountY,
+          expectedLayoutVersion: null,
+          bitmap: sdk.liquidityBitmap([0]),
+          liquidities: [liquidity],
+        },
+      });
+      return {
+        open: builtTransaction(sdk, "open-position", opened.tx),
+        add: builtTransaction(sdk, "add-liquidity", added.tx),
+        positionAddress: opened.position.toBase58(),
+        nftAccount: opened.nftAccount.toBase58(),
+      };
+    },
+
+    async buildIncreasePosition(input): Promise<DlmmProBuiltTransaction> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      const position = input.position;
+      const fundedSlots = position.slots.filter((slot) => BigInt(slot.liquidityAtomic) > 0n);
+      if (fundedSlots.length !== 1) {
+        throw new Error("[dlmm-pro-live] increasePosition supports single-range positions only");
+      }
+      const slot = fundedSlots[0];
+      if (slot === undefined) {
+        throw new Error("[dlmm-pro-live] increasePosition refused: position has no ranges");
+      }
+      const pool = await publicKey(position.poolAddress);
+      const nftMint = await publicKey(position.nftMint);
+      const owner = await publicKey(position.ownerAddress);
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const amountX = new BN(
+        requireAtomicBigInt(input.amountXAtomic, "amountXAtomic").toString(10),
+      );
+      const amountY = new BN(
+        requireAtomicBigInt(input.amountYAtomic, "amountYAtomic").toString(10),
+      );
+      const liquidity = sdk.getLiquidityFromAmounts({
+        maxTokenX: amountX,
+        maxTokenY: amountY,
+        tickLowerId: slot.tickLowerId,
+        tickUpperId: slot.tickUpperId,
+        tickCurrentId: poolState.tickCurrentId,
+        currentSqrtPrice: poolState.sqrtPrice,
+      });
+      if (liquidity.isZero()) {
+        throw new Error(
+          "[dlmm-pro-live] increasePosition refused: deposit produces zero liquidity",
+        );
+      }
+      const added = await sdkClient.position.addLiquidity({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: poolState.tokenXMint,
+        tokenYMint: poolState.tokenYMint,
+        tickRanges: [{ tickLowerId: slot.tickLowerId, tickUpperId: slot.tickUpperId }],
+        parameters: {
+          maxAmountX: amountX,
+          maxAmountY: amountY,
+          expectedLayoutVersion: position.layoutVersion,
+          bitmap: sdk.liquidityBitmap([slot.index]),
+          liquidities: [liquidity],
+        },
+      });
+      return builtTransaction(sdk, "add-liquidity", added.tx);
+    },
+
+    async buildDecreasePosition(input): Promise<DlmmProBuiltTransaction> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      const position = input.position;
+      const liquidity = requireAtomicBigInt(input.liquidityAtomic, "liquidityAtomic");
+      if (liquidity <= 0n) {
+        throw new Error("[dlmm-pro-live] decreasePosition requires liquidity > 0");
+      }
+      const total = requireAtomicBigInt(position.liquidityAtomic, "position.liquidityAtomic");
+      if (liquidity > total) {
+        throw new Error("[dlmm-pro-live] decreasePosition refused: liquidity exceeds position");
+      }
+      const full = liquidity === total;
+      const fundedSlots = position.slots.filter((slot) => BigInt(slot.liquidityAtomic) > 0n);
+      if (!full && fundedSlots.length !== 1) {
+        throw new Error(
+          "[dlmm-pro-live] decreasePosition supports partial withdrawals on single-range positions only",
+        );
+      }
+      const pool = await publicKey(position.poolAddress);
+      const nftMint = await publicKey(position.nftMint);
+      const owner = await publicKey(position.ownerAddress);
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const selected = full ? fundedSlots : fundedSlots.slice(0, 1);
+      if (selected.length === 0) {
+        throw new Error("[dlmm-pro-live] decreasePosition refused: position has no liquidity");
+      }
+      const liquidities = selected.map((slot) => {
+        if (full) return new BN(slot.liquidityAtomic);
+        return new BN(liquidity.toString(10));
+      });
+      const removed = await sdkClient.position.removeLiquidity({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: poolState.tokenXMint,
+        tokenYMint: poolState.tokenYMint,
+        tickRanges: selected.map((slot) => ({
+          tickLowerId: slot.tickLowerId,
+          tickUpperId: slot.tickUpperId,
+        })),
+        parameters: {
+          minAmountX: new BN(
+            requireAtomicBigInt(input.amountMinXAtomic, "amountMinXAtomic").toString(10),
+          ),
+          minAmountY: new BN(
+            requireAtomicBigInt(input.amountMinYAtomic, "amountMinYAtomic").toString(10),
+          ),
+          expectedLayoutVersion: position.layoutVersion,
+          bitmap: sdk.liquidityBitmap(selected.map((slot) => slot.index)),
+          liquidities,
+        },
+      });
+      return builtTransaction(sdk, "remove-liquidity", removed.tx);
+    },
+
+    async buildClaimFees(input): Promise<DlmmProClaimPlan> {
+      return claimTransactions(await loadSdk(), input.position);
+    },
+
+    async buildClosePosition(input): Promise<DlmmProClosePlan> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      const position = input.position;
+      const total = requireAtomicBigInt(position.liquidityAtomic, "position.liquidityAtomic");
+      const pool = await publicKey(position.poolAddress);
+      const nftMint = await publicKey(position.nftMint);
+      const owner = await publicKey(position.ownerAddress);
+      let remove: DlmmProBuiltTransaction | null = null;
+      const fundedSlots = position.slots.filter((slot) => BigInt(slot.liquidityAtomic) > 0n);
+      if (total > 0n && fundedSlots.length > 0) {
+        const poolState = await sdkClient.state.fetchPool(pool);
+        const removed = await sdkClient.position.removeLiquidity({
+          pool,
+          nftMint,
+          owner,
+          signer: owner,
+          tokenXMint: poolState.tokenXMint,
+          tokenYMint: poolState.tokenYMint,
+          tickRanges: fundedSlots.map((slot) => ({
+            tickLowerId: slot.tickLowerId,
+            tickUpperId: slot.tickUpperId,
+          })),
+          parameters: {
+            minAmountX: new BN(
+              requireAtomicBigInt(input.amountMinXAtomic, "amountMinXAtomic").toString(10),
+            ),
+            minAmountY: new BN(
+              requireAtomicBigInt(input.amountMinYAtomic, "amountMinYAtomic").toString(10),
+            ),
+            expectedLayoutVersion: position.layoutVersion,
+            bitmap: sdk.liquidityBitmap(fundedSlots.map((slot) => slot.index)),
+            liquidities: fundedSlots.map((slot) => new BN(slot.liquidityAtomic)),
+          },
+        });
+        remove = builtTransaction(sdk, "remove-liquidity", removed.tx);
+      }
+      const closed = await sdkClient.position.closePosition({
+        pool,
+        owner,
+        nftMint,
+        rentReceiver: owner,
+        tickRanges: fundedSlots.map((slot) => ({
+          tickLowerId: slot.tickLowerId,
+          tickUpperId: slot.tickUpperId,
+        })),
+      });
+      return {
+        remove,
+        close: builtTransaction(sdk, "close-position", closed.tx),
+      };
+    },
+  };
+
+  return port;
+}

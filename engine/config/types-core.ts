@@ -645,4 +645,11 @@ export interface AppConfigCore {
   readonly dlmmProPaperPools?: ReadonlyArray<string>;
   /** Optional base-URL override for the keyless DLMM Pro read-only API. */
   readonly dlmmProApiUrl?: string;
+  /**
+   * Opt-in Meteora DLMM Pro live-execution seam (default false). The venue
+   * stays `paper-only` in `engine/venues/registry.ts`; enabling this flag only
+   * arms `engine/dlmm-pro-live.ts` (paper mode, missing wallet, or no SDK port
+   * still refuses every action).
+   */
+  readonly dlmmProLiveEnabled?: boolean;
 }

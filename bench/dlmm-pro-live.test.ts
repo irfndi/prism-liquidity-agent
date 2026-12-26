@@ -1,0 +1,832 @@
+import { describe, expect, it } from "vitest";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { dlmmProLive, type DlmmProLiveDeps } from "../engine/dlmm-pro-live.js";
+import { LocalKeypairSigner } from "../engine/signer-service.js";
+import type { VenueEnterRequest, VenueLiveGateInput } from "../engine/venue-execution.js";
+import { venueById } from "../engine/venue.js";
+import type {
+  DlmmProBuiltTransaction,
+  DlmmProPoolRead,
+  DlmmProPositionRead,
+  DlmmProSdkPort,
+} from "../engine/venues/dlmm-pro-sdk-port.js";
+
+const DPRO_PROGRAM_ID = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
+const DPRO_REG_PROG_ID = "regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr";
+const FAKE_POOL = "FakeDlmmProPool1111111111111111111111111111";
+const FAKE_MINT_X = "FakeMintX1111111111111111111111111111111111";
+const FAKE_MINT_Y = "FakeMintY1111111111111111111111111111111111";
+const FAKE_REWARD_MINT = "FakeReward1111111111111111111111111111111";
+const OWNER_KEYPAIR = Keypair.generate();
+const FAKE_OWNER = OWNER_KEYPAIR.publicKey.toBase58();
+const FAKE_POSITION = "FakePosition111111111111111111111111111111";
+const FAKE_NFT = "FakeNft1111111111111111111111111111111111";
+const FAKE_NFT_ACCOUNT = "FakeNftAccount111111111111111111111111111";
+
+const LIVE_GATE: VenueLiveGateInput = {
+  enabled: true,
+  paperTrading: false,
+  hasWallet: true,
+  executionPortAvailable: true,
+};
+
+const REF = {
+  kind: "position-nft",
+  venue: "meteora-dlmm-pro",
+  poolAddress: FAKE_POOL,
+  positionPubKey: FAKE_POSITION,
+  nftMint: FAKE_NFT,
+  nftTokenAccount: FAKE_NFT_ACCOUNT,
+} as const;
+
+const ENTER_REQUEST = {
+  poolAddress: FAKE_POOL,
+  range: { kind: "ticks", lowerTick: -1000, upperTick: 1000 },
+  sizeUsd: 150,
+  amountXAtomic: "1000000000",
+  amountYAtomic: "50000000",
+  base: "x",
+  slippageBps: 100,
+} as const;
+
+function poolRead(overrides: Partial<DlmmProPoolRead> = {}): DlmmProPoolRead {
+  return {
+    poolAddress: FAKE_POOL,
+    tokenX: {
+      mint: FAKE_MINT_X,
+      decimals: 9,
+      tokenProgram: TOKEN_PROGRAM_ID.toBase58(),
+    },
+    tokenY: {
+      mint: FAKE_MINT_Y,
+      decimals: 6,
+      tokenProgram: TOKEN_PROGRAM_ID.toBase58(),
+    },
+    tickSpacing: 10,
+    tickCurrentId: 0,
+    sqrtPriceAtomic: "18446744073709551616",
+    liquidityAtomic: "5000000",
+    isActivated: true,
+    addLiquidityEnabled: true,
+    removeLiquidityEnabled: true,
+    claimFeesEnabled: true,
+    closePositionEnabled: true,
+    activationWhitelist: { required: false, addLiquidity: null, removeLiquidity: null },
+    circuitBreaker: { initialized: false, disabledActionsMask: "0" },
+    tokenBadges: { requiredMints: [], presentMints: [] },
+    rewardMints: [FAKE_REWARD_MINT],
+    hasLiquidityMining: true,
+    ...overrides,
+  };
+}
+
+function positionRead(overrides: Partial<DlmmProPositionRead> = {}): DlmmProPositionRead {
+  return {
+    nftMint: FAKE_NFT,
+    positionAddress: FAKE_POSITION,
+    nftAccount: FAKE_NFT_ACCOUNT,
+    poolAddress: FAKE_POOL,
+    ownerAddress: FAKE_OWNER,
+    layoutVersion: 1,
+    tickLowerId: -1000,
+    tickUpperId: 1000,
+    slots: [
+      {
+        index: 0,
+        tickLowerId: -1000,
+        tickUpperId: 1000,
+        liquidityAtomic: "1000000",
+        feeXAtomic: "1000",
+        feeYAtomic: "2000",
+      },
+    ],
+    liquidityAtomic: "1000000",
+    feeXAtomic: "1000",
+    feeYAtomic: "2000",
+    principalXAtomic: "1000000000",
+    principalYAtomic: "50000000",
+    rewards: [{ index: 0, mint: FAKE_REWARD_MINT, amountAtomic: "500000", decimals: 6 }],
+    permanentLockedAtomic: "0",
+    vestingLockedAtomic: "0",
+    ...overrides,
+  };
+}
+
+interface FakePortOptions {
+  readonly pool?: DlmmProPoolRead;
+  readonly position?: DlmmProPositionRead | null;
+  readonly failPoolRead?: boolean;
+  readonly failOpenBuild?: boolean;
+  readonly failCloseBuild?: boolean;
+  readonly failCloseSend?: boolean;
+  readonly zeroLiquidity?: boolean;
+  readonly openSolFeeLamports?: bigint;
+  readonly addXAtomic?: bigint;
+  readonly addYAtomic?: bigint;
+  readonly removeXAtomic?: bigint;
+  readonly removeYAtomic?: bigint;
+  readonly claimFeeXAtomic?: bigint;
+  readonly claimFeeYAtomic?: bigint;
+  readonly claimRewardAtomic?: bigint;
+  readonly closeRentLamports?: bigint;
+}
+
+interface FakeDlmmProPort {
+  port: DlmmProSdkPort;
+  readonly calls: Array<{ method: string; input: unknown }>;
+  readonly sent: Transaction[];
+  readonly solLamports: { current: bigint };
+  tokenAtomic: Map<string, bigint>;
+  pool: DlmmProPoolRead;
+  position: DlmmProPositionRead | null;
+  callsTo: (method: string) => Array<{ method: string; input: unknown }>;
+}
+
+const ACTION_CODE = {
+  "open-position": 1,
+  "add-liquidity": 2,
+  "remove-liquidity": 3,
+  "claim-fee": 4,
+  "claim-reward": 5,
+  "close-position": 6,
+} as const;
+
+// oxlint-disable-next-line complexity -- deterministic fake port: one branch per SDK method/action.
+function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
+  const wallet = OWNER_KEYPAIR;
+  const calls: Array<{ method: string; input: unknown }> = [];
+  const sent: Transaction[] = [];
+  const solLamports = { current: 10_000_000_000n };
+  const tokenAtomic = new Map<string, bigint>([
+    [FAKE_MINT_X, 100_000_000_000n],
+    [FAKE_MINT_Y, 100_000_000_000n],
+    [FAKE_REWARD_MINT, 0n],
+  ]);
+  const openSolFee = options.openSolFeeLamports ?? 5_000_000n;
+  const addX = options.addXAtomic ?? 1_000_000_000n;
+  const addY = options.addYAtomic ?? 50_500_000n;
+  const removeX = options.removeXAtomic ?? 1_000_000_000n;
+  const removeY = options.removeYAtomic ?? 50_000_000n;
+  const claimFeeX = options.claimFeeXAtomic ?? 1_000n;
+  const claimFeeY = options.claimFeeYAtomic ?? 2_000n;
+  const claimReward = options.claimRewardAtomic ?? 500_000n;
+  const closeRent = options.closeRentLamports ?? 3_000_000n;
+  let txCounter = 0;
+  const state: FakeDlmmProPort = {
+    port: dlmmProLive.createUnavailableSdkPort(),
+    calls,
+    sent,
+    solLamports,
+    tokenAtomic,
+    pool: options.pool ?? poolRead(),
+    position: options.position === undefined ? positionRead() : options.position,
+    callsTo: (method) => calls.filter((call) => call.method === method),
+  };
+
+  function built(
+    action: keyof typeof ACTION_CODE,
+    extraSigners: ReadonlyArray<PublicKey> = [],
+  ): DlmmProBuiltTransaction {
+    const code = ACTION_CODE[action];
+    const keys = [
+      { pubkey: wallet.publicKey, isSigner: true, isWritable: true },
+      ...extraSigners.map((pubkey) => ({ pubkey, isSigner: true, isWritable: true })),
+    ];
+    return {
+      action,
+      feePayer: wallet.publicKey.toBase58(),
+      instructions: [
+        new TransactionInstruction({
+          keys,
+          programId: new PublicKey(DPRO_PROGRAM_ID),
+          data: Buffer.from([code]),
+        }),
+        new TransactionInstruction({
+          keys: [],
+          programId: new PublicKey(DPRO_REG_PROG_ID),
+          data: Buffer.from([code]),
+        }),
+      ],
+    };
+  }
+
+  // oxlint-disable-next-line complexity -- one wallet-balance effect per fake action code.
+  function recordSend(transaction: Transaction): string {
+    sent.push(transaction);
+    const code = transaction.instructions[0]?.data[0] ?? 0;
+    if (code === 1) solLamports.current -= openSolFee;
+    if (code === 2) {
+      tokenAtomic.set(FAKE_MINT_X, (tokenAtomic.get(FAKE_MINT_X) ?? 0n) - addX);
+      tokenAtomic.set(FAKE_MINT_Y, (tokenAtomic.get(FAKE_MINT_Y) ?? 0n) - addY);
+    }
+    if (code === 3) {
+      tokenAtomic.set(FAKE_MINT_X, (tokenAtomic.get(FAKE_MINT_X) ?? 0n) + removeX);
+      tokenAtomic.set(FAKE_MINT_Y, (tokenAtomic.get(FAKE_MINT_Y) ?? 0n) + removeY);
+    }
+    if (code === 4) {
+      tokenAtomic.set(FAKE_MINT_X, (tokenAtomic.get(FAKE_MINT_X) ?? 0n) + claimFeeX);
+      tokenAtomic.set(FAKE_MINT_Y, (tokenAtomic.get(FAKE_MINT_Y) ?? 0n) + claimFeeY);
+    }
+    if (code === 5) {
+      tokenAtomic.set(FAKE_REWARD_MINT, (tokenAtomic.get(FAKE_REWARD_MINT) ?? 0n) + claimReward);
+    }
+    if (code === 6) {
+      if (options.failCloseSend === true) throw new Error("fake port: close send failed");
+      solLamports.current += closeRent;
+    }
+    txCounter += 1;
+    return `fake-tx-${txCounter}`;
+  }
+
+  const port: DlmmProSdkPort = {
+    async readPool(poolAddress) {
+      calls.push({ method: "readPool", input: poolAddress });
+      if (options.failPoolRead === true) throw new Error("fake port: pool unreadable");
+      return state.pool;
+    },
+    async readPosition(input) {
+      calls.push({ method: "readPosition", input });
+      return state.position;
+    },
+    async getLatestBlockhash() {
+      return "11111111111111111111111111111111";
+    },
+    async sendAndConfirmTransaction(transaction) {
+      calls.push({ method: "sendAndConfirmTransaction", input: transaction });
+      return recordSend(transaction);
+    },
+    async getNativeSolLamports() {
+      return solLamports.current;
+    },
+    async getTokenAtomic(mint) {
+      return tokenAtomic.get(mint) ?? 0n;
+    },
+    async buildOpenPosition(input) {
+      calls.push({ method: "buildOpenPosition", input });
+      if (options.failOpenBuild === true) throw new Error("fake port: open build failed");
+      if (options.zeroLiquidity === true)
+        throw new Error("fake port: deposit produces zero liquidity");
+      const open = built("open-position", [new PublicKey(input.nftMint)]);
+      const add = built("add-liquidity");
+      return {
+        open,
+        add,
+        positionAddress: FAKE_POSITION,
+        nftAccount: FAKE_NFT_ACCOUNT,
+      };
+    },
+    async buildIncreasePosition(input) {
+      calls.push({ method: "buildIncreasePosition", input });
+      if (input.position.slots.length !== 1) {
+        throw new Error("fake port: increasePosition supports single-range positions only");
+      }
+      return built("add-liquidity");
+    },
+    async buildDecreasePosition(input) {
+      calls.push({ method: "buildDecreasePosition", input });
+      return built("remove-liquidity");
+    },
+    async buildClaimFees(input) {
+      calls.push({ method: "buildClaimFees", input });
+      const transactions: DlmmProBuiltTransaction[] = [];
+      if (BigInt(input.position.feeXAtomic) > 0n || BigInt(input.position.feeYAtomic) > 0n) {
+        transactions.push(built("claim-fee"));
+      }
+      for (const reward of input.position.rewards) {
+        if (BigInt(reward.amountAtomic) > 0n) transactions.push(built("claim-reward"));
+      }
+      return { transactions };
+    },
+    async buildClosePosition(input) {
+      calls.push({ method: "buildClosePosition", input });
+      if (options.failCloseBuild === true) {
+        throw new Error("fake port: close build failed");
+      }
+      return {
+        remove: BigInt(input.position.liquidityAtomic) > 0n ? built("remove-liquidity") : null,
+        close: built("close-position"),
+      };
+    },
+  };
+  state.port = port;
+  return state;
+}
+
+function makeAdapter(
+  fake: FakeDlmmProPort,
+  gate: Partial<VenueLiveGateInput> = {},
+  depsOverrides: Partial<DlmmProLiveDeps> = {},
+) {
+  return dlmmProLive.createAdapter({
+    port: fake.port,
+    gate: { ...LIVE_GATE, ...gate },
+    signer: LocalKeypairSigner.fromKeypair(OWNER_KEYPAIR),
+    ownerAddress: FAKE_OWNER,
+    priceUsd: async (mint: string) =>
+      mint === FAKE_MINT_X ? 100 : mint === FAKE_MINT_Y ? 1 : mint === FAKE_REWARD_MINT ? 2 : null,
+    solPriceUsd: async () => 100,
+    stablecoinMints: new Set([FAKE_MINT_Y]),
+    ...depsOverrides,
+  });
+}
+
+describe("DLMM Pro live gate (default OFF, fail closed)", () => {
+  it("resolves the operator flag explicitly and evaluates every gate precondition", () => {
+    expect(dlmmProLive.resolveEnabled(false)).toBe(false);
+    expect(dlmmProLive.resolveEnabled(true)).toBe(true);
+    const config = {
+      dlmmProLiveEnabled: true,
+      paperTrading: false,
+      walletPrivateKey: "secret",
+    };
+    expect(dlmmProLive.gateFromConfig(config, true)).toEqual({ allowed: true, reasons: [] });
+    const cases: Array<[typeof config, string]> = [
+      [{ ...config, dlmmProLiveEnabled: false }, "disabled"],
+      [{ ...config, paperTrading: true }, "paper mode"],
+      [{ ...config, walletPrivateKey: "" }, "without a wallet"],
+    ];
+    for (const [candidate, fragment] of cases) {
+      const result = dlmmProLive.gateFromConfig(candidate, true);
+      expect(result.allowed).toBe(false);
+      expect(result.reasons.join(" ")).toContain(fragment);
+    }
+    const noPort = dlmmProLive.gateFromConfig(config, false);
+    expect(noPort.allowed).toBe(false);
+    expect(noPort.reasons.join(" ")).toContain("no execution port");
+  });
+
+  it("refuses every action before any port call when the flag is off", async () => {
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(fake, { enabled: false });
+    await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(/disabled/);
+    await expect(
+      adapter.increasePosition({
+        reference: REF,
+        amountXAtomic: "1",
+        amountYAtomic: "1",
+        base: "x",
+        slippageBps: 10,
+      }),
+    ).rejects.toThrow(/disabled/);
+    await expect(
+      adapter.decreasePosition({
+        reference: REF,
+        liquidityAtomic: "1",
+        amountMinXAtomic: "0",
+        amountMinYAtomic: "0",
+      }),
+    ).rejects.toThrow(/disabled/);
+    await expect(adapter.claimFees(REF)).rejects.toThrow(/disabled/);
+    await expect(
+      adapter.closePosition({ reference: REF, depositedUsd: 150, priorFeesUsd: 0 }),
+    ).rejects.toThrow(/disabled/);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("refuses paper mode, no wallet, and no port", async () => {
+    for (const gate of [
+      { paperTrading: true },
+      { hasWallet: false },
+      { executionPortAvailable: false },
+    ] as const) {
+      const fake = createFakeDlmmProPort();
+      const adapter = makeAdapter(fake, gate);
+      await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(/refused/);
+      expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    }
+  });
+
+  it("unavailable production port fails closed on every call", async () => {
+    const port = dlmmProLive.createUnavailableSdkPort();
+    await expect(port.readPool(FAKE_POOL)).rejects.toThrow(/SDK port unavailable/);
+    await expect(port.getLatestBlockhash()).rejects.toThrow(/SDK port unavailable/);
+    await expect(port.getNativeSolLamports()).rejects.toThrow(/SDK port unavailable/);
+    await expect(port.getTokenAtomic(FAKE_MINT_X)).rejects.toThrow(/SDK port unavailable/);
+  });
+});
+
+describe("DLMM Pro live adapter reads", () => {
+  it("getPool maps on-chain tick liquidity without bin fields", async () => {
+    const adapter = makeAdapter(createFakeDlmmProPort());
+    const pool = await adapter.getPool(FAKE_POOL);
+    expect(pool?.venue).toBe("meteora-dlmm-pro");
+    expect(pool?.programId).toBe(venueById("meteora-dlmm-pro").programId);
+    expect(pool?.liquidity).toMatchObject({ kind: "ticks", tickSpacing: 10, currentTick: 0 });
+    expect(JSON.stringify(pool)).not.toContain("binStep");
+  });
+
+  it("getPool returns null when the pool is unreadable", async () => {
+    const adapter = makeAdapter(createFakeDlmmProPort({ failPoolRead: true }));
+    expect(await adapter.getPool(FAKE_POOL)).toBeNull();
+  });
+
+  it("readPosition maps principal, fees, rewards, range and lock state", async () => {
+    const adapter = makeAdapter(createFakeDlmmProPort());
+    const read = await adapter.readPosition(REF);
+    expect(read?.range).toEqual({ kind: "ticks", lowerTick: -1000, upperTick: 1000 });
+    expect(read?.amountXAtomic).toBe("1000000000");
+    expect(read?.amountYAtomic).toBe("50000000");
+    expect(read?.pendingFeeXAtomic).toBe("1000");
+    expect(read?.pendingFeeYAtomic).toBe("2000");
+    expect(read?.pendingRewardsUsd).toBeCloseTo(1); // 0.5 reward * $2
+    expect(read?.inRange).toBe(true);
+    expect(read?.exitBlocked).toBe(false);
+    await expect(adapter.readPosition({ ...REF, venue: "raydium-clmm" })).rejects.toThrow(
+      /does not match/,
+    );
+  });
+
+  it("readPosition reports locked liquidity as exit-blocked", async () => {
+    const adapter = makeAdapter(
+      createFakeDlmmProPort({
+        position: positionRead({ permanentLockedAtomic: "25" }),
+      }),
+    );
+    const read = await adapter.readPosition(REF);
+    expect(read?.exitBlocked).toBe(true);
+    expect(read?.exitBlockReason).toContain("locked");
+  });
+
+  it("getPositionValueUsd prices principal only; unpriced is null", async () => {
+    const adapter = makeAdapter(createFakeDlmmProPort());
+    expect(await adapter.getPositionValueUsd(REF)).toBeCloseTo(150);
+    const unpriced = makeAdapter(createFakeDlmmProPort(), {}, { priceUsd: async () => null });
+    expect(await unpriced.getPositionValueUsd(REF)).toBeNull();
+  });
+
+  it("getClaimableFeesUsd is 0 for zero owed, priced otherwise, null unreadable", async () => {
+    const zero = createFakeDlmmProPort({
+      position: positionRead({ feeXAtomic: "0", feeYAtomic: "0", rewards: [] }),
+    });
+    expect(await makeAdapter(zero).getClaimableFeesUsd(REF)).toBe(0);
+    expect(await makeAdapter(createFakeDlmmProPort()).getClaimableFeesUsd(REF)).toBeCloseTo(
+      (1000 / 1e9) * 100 + (2000 / 1e6) * 1,
+    );
+    const unpriced = makeAdapter(createFakeDlmmProPort(), {}, { priceUsd: async () => null });
+    expect(await unpriced.getClaimableFeesUsd(REF)).toBeNull();
+  });
+
+  it("listWalletPositions fails closed instead of returning an empty book", async () => {
+    const adapter = makeAdapter(createFakeDlmmProPort());
+    await expect(adapter.listWalletPositions()).rejects.toThrow(/discovery is unavailable/);
+  });
+});
+
+describe("DLMM Pro live adapter open", () => {
+  it("opens via openPosition + addLiquidity and measures entry overhead", async () => {
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(fake);
+    const result = await adapter.openPosition(ENTER_REQUEST);
+    expect(fake.callsTo("buildOpenPosition")[0]?.input).toMatchObject({
+      poolAddress: FAKE_POOL,
+      tickLowerId: -1000,
+      tickUpperId: 1000,
+      amountXAtomic: "1000000000",
+      amountYAtomic: "50500000",
+    });
+    expect(fake.sent).toHaveLength(2);
+    expect(result.reference).toMatchObject({
+      kind: "position-nft",
+      venue: "meteora-dlmm-pro",
+      positionPubKey: FAKE_POSITION,
+    });
+    expect(result.txSignatures).toHaveLength(2);
+    // Entry overhead: 0.005 SOL ($0.50) + 0.5 token-Y fill beyond the deposit ($0.50).
+    expect(result.entryOverheadUsd).toBeCloseTo(1);
+  });
+
+  it("refuses an unknown/zero tick spacing before any build", async () => {
+    for (const tickSpacing of [null, 0, -1]) {
+      const fake = createFakeDlmmProPort({ pool: poolRead({ tickSpacing }) });
+      await expect(makeAdapter(fake).openPosition(ENTER_REQUEST)).rejects.toThrow(/tickSpacing/);
+      expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    }
+  });
+
+  it("refuses an inactive or paused deposit side", async () => {
+    const cases: Array<Partial<DlmmProPoolRead>> = [
+      { isActivated: false },
+      { addLiquidityEnabled: false },
+      { isActivated: null },
+      { addLiquidityEnabled: null },
+    ];
+    for (const pool of cases) {
+      const fake = createFakeDlmmProPort({ pool: poolRead(pool) });
+      await expect(makeAdapter(fake).openPosition(ENTER_REQUEST)).rejects.toThrow(/refused/);
+      expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    }
+  });
+
+  it("refuses an unresolved activation whitelist and a missing required badge", async () => {
+    const whitelist = createFakeDlmmProPort({
+      pool: poolRead({
+        activationWhitelist: { required: true, addLiquidity: null, removeLiquidity: null },
+      }),
+    });
+    await expect(makeAdapter(whitelist).openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /whitelist is unresolved/,
+    );
+    expect(whitelist.callsTo("buildOpenPosition")).toHaveLength(0);
+
+    const badge = createFakeDlmmProPort({
+      pool: poolRead({
+        tokenBadges: { requiredMints: [FAKE_MINT_Y], presentMints: [] },
+      }),
+    });
+    await expect(makeAdapter(badge).openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /required token badge is missing/,
+    );
+    expect(badge.callsTo("buildOpenPosition")).toHaveLength(0);
+  });
+
+  it("refuses bin ranges, misaligned ticks, zero base and bad slippage before any build", async () => {
+    const cases: ReadonlyArray<VenueEnterRequest> = [
+      { ...ENTER_REQUEST, range: { kind: "bins", lowerBinId: 0, upperBinId: 10 } },
+      { ...ENTER_REQUEST, range: { kind: "none" } },
+      { ...ENTER_REQUEST, range: { kind: "ticks", lowerTick: -1005, upperTick: 1000 } },
+      { ...ENTER_REQUEST, range: { kind: "ticks", lowerTick: 1000, upperTick: -1000 } },
+      { ...ENTER_REQUEST, amountXAtomic: "0" },
+      { ...ENTER_REQUEST, amountXAtomic: "-5" },
+      { ...ENTER_REQUEST, slippageBps: 0 },
+      { ...ENTER_REQUEST, slippageBps: 1001 },
+      { ...ENTER_REQUEST, sizeUsd: 0 },
+    ];
+    for (const request of cases) {
+      const fake = createFakeDlmmProPort();
+      await expect(makeAdapter(fake).openPosition(request)).rejects.toThrow();
+      expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    }
+  });
+
+  it("surfaces a partial open when addLiquidity fails after the NFT landed", async () => {
+    const fake = createFakeDlmmProPort({ zeroLiquidity: true });
+    await expect(makeAdapter(fake).openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /failed.*zero liquidity|failed before liquidity|deposit produces zero liquidity/s,
+    );
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("surfaces a partial open when the add transaction fails after open landed", async () => {
+    const fake = createFakeDlmmProPort();
+    let sends = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends === 2) throw new Error("add send failed");
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    const adapter = makeAdapter({ ...fake, port });
+    await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /created position .* addLiquidity failed/,
+    );
+  });
+});
+
+describe("DLMM Pro live adapter increase / decrease / claim", () => {
+  it("increasePosition adds to a single-range position with capped other leg", async () => {
+    const fake = createFakeDlmmProPort();
+    const result = await makeAdapter(fake).increasePosition({
+      reference: REF,
+      amountXAtomic: "100000000",
+      amountYAtomic: "5000000",
+      base: "y",
+      slippageBps: 50,
+    });
+    expect(fake.callsTo("buildIncreasePosition")[0]?.input).toMatchObject({
+      amountXAtomic: "100500000",
+      amountYAtomic: "5000000",
+    });
+    expect(result.txSignatures).toHaveLength(1);
+  });
+
+  it("increasePosition refuses when deposits are paused and on a missing position", async () => {
+    const paused = createFakeDlmmProPort({ pool: poolRead({ addLiquidityEnabled: false }) });
+    await expect(
+      makeAdapter(paused).increasePosition({
+        reference: REF,
+        amountXAtomic: "1",
+        amountYAtomic: "1",
+        base: "x",
+        slippageBps: 10,
+      }),
+    ).rejects.toThrow(/add-liquidity is disabled/);
+    expect(paused.callsTo("buildIncreasePosition")).toHaveLength(0);
+
+    const missing = createFakeDlmmProPort({ position: null });
+    await expect(
+      makeAdapter(missing).increasePosition({
+        reference: REF,
+        amountXAtomic: "1",
+        amountYAtomic: "1",
+        base: "x",
+        slippageBps: 10,
+      }),
+    ).rejects.toThrow(/not found on-chain/);
+  });
+
+  it("decreasePosition preserves exit sovereignty when add-liquidity is disabled", async () => {
+    const fake = createFakeDlmmProPort({ pool: poolRead({ addLiquidityEnabled: false }) });
+    const result = await makeAdapter(fake).decreasePosition({
+      reference: REF,
+      liquidityAtomic: "500000",
+      amountMinXAtomic: "0",
+      amountMinYAtomic: "0",
+    });
+    expect(result.txSignatures).toHaveLength(1);
+    expect(fake.callsTo("buildDecreasePosition")).toHaveLength(1);
+  });
+
+  it("decreasePosition enforces 0 < liquidity <= position and its own action gate", async () => {
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(fake);
+    await expect(
+      adapter.decreasePosition({
+        reference: REF,
+        liquidityAtomic: "999999999",
+        amountMinXAtomic: "0",
+        amountMinYAtomic: "0",
+      }),
+    ).rejects.toThrow(/exceeds position/);
+    await expect(
+      adapter.decreasePosition({
+        reference: REF,
+        liquidityAtomic: "0",
+        amountMinXAtomic: "0",
+        amountMinYAtomic: "0",
+      }),
+    ).rejects.toThrow(/liquidity > 0/);
+    const blocked = makeAdapter(
+      createFakeDlmmProPort({ pool: poolRead({ removeLiquidityEnabled: false }) }),
+    );
+    await expect(
+      blocked.decreasePosition({
+        reference: REF,
+        liquidityAtomic: "1",
+        amountMinXAtomic: "0",
+        amountMinYAtomic: "0",
+      }),
+    ).rejects.toThrow(/remove-liquidity is disabled/);
+  });
+
+  it("claimFees claims fees and rewards, prices both, and leaves principal untouched", async () => {
+    const fake = createFakeDlmmProPort();
+    const result = await makeAdapter(fake).claimFees(REF);
+    expect(fake.callsTo("buildClaimFees")).toHaveLength(1);
+    expect(fake.sent).toHaveLength(2);
+    expect(result.feeXAtomic).toBe("1000");
+    expect(result.feeYAtomic).toBe("2000");
+    expect(result.feesUsd).toBeCloseTo(0.0001 + 0.002);
+    expect(result.rewards).toHaveLength(1);
+    expect(result.rewards[0]?.amountUsd).toBeCloseTo(1);
+    expect(fake.position?.liquidityAtomic).toBe("1000000");
+  });
+
+  it("claimFees is an idempotent no-op when nothing is owed", async () => {
+    const fake = createFakeDlmmProPort({
+      position: positionRead({ feeXAtomic: "0", feeYAtomic: "0", rewards: [] }),
+    });
+    const result = await makeAdapter(fake).claimFees(REF);
+    expect(result).toMatchObject({
+      txSignatures: [],
+      feeXAtomic: "0",
+      feeYAtomic: "0",
+      feesUsd: 0,
+    });
+    expect(fake.callsTo("buildClaimFees")).toHaveLength(0);
+  });
+
+  it("claimFees refuses unreadable owed balances and skips when claims are disabled", async () => {
+    for (const position of [
+      positionRead({ feeXAtomic: "bad" }),
+      positionRead({
+        rewards: [{ index: 0, mint: FAKE_REWARD_MINT, amountAtomic: "bad", decimals: 6 }],
+      }),
+    ]) {
+      const fake = createFakeDlmmProPort({ position });
+      await expect(makeAdapter(fake).claimFees(REF)).rejects.toThrow(
+        /owed balances are unreadable/,
+      );
+      expect(fake.callsTo("buildClaimFees")).toHaveLength(0);
+    }
+    const disabled = createFakeDlmmProPort({ pool: poolRead({ claimFeesEnabled: false }) });
+    await expect(makeAdapter(disabled).claimFees(REF)).rejects.toThrow(/fee claims are disabled/);
+  });
+
+  it("claimFees prices unpriceable rewards as null but still claims", async () => {
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(fake, {}, { priceUsd: async () => null });
+    const result = await adapter.claimFees(REF);
+    expect(result.feesUsd).toBeNull();
+    expect(result.rewards[0]?.amountUsd).toBeNull();
+    expect(result.txSignatures).toHaveLength(2);
+  });
+});
+
+describe("DLMM Pro live adapter close", () => {
+  const CLOSE_REQUEST = {
+    reference: REF,
+    depositedUsd: 150,
+    priorFeesUsd: 5,
+    priorRewardsUsd: 0,
+    closeCostsUsd: 2,
+    entryOverheadUsd: 12,
+  } as const;
+
+  it("claims, decreases fully, closes, and books wallet-delta withdrawals once", async () => {
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(fake);
+    const result = await adapter.closePosition(CLOSE_REQUEST);
+    const methods = fake.calls.map((call) => call.method);
+    expect(methods.indexOf("buildClaimFees")).toBeLessThan(methods.indexOf("buildClosePosition"));
+    expect(fake.callsTo("buildClosePosition")[0]?.input).toMatchObject({
+      amountMinXAtomic: "0",
+      amountMinYAtomic: "0",
+    });
+    // Claim fee + claim reward + remove liquidity + close.
+    expect(result.txSignatures).toHaveLength(4);
+    // Withdrawn X = principal 1 + claimed fee 0.000001; Y = 50 + 0.002.
+    expect(result.withdrawnXAtomic).toBe("1000001000");
+    expect(result.withdrawnYAtomic).toBe("50002000");
+    expect(result.tokenXMint).toBe(FAKE_MINT_X);
+    expect(result.tokenYMint).toBe(FAKE_MINT_Y);
+    expect(result.grossWithdrawnUsd).toBeCloseTo(100.0001 + 50.002);
+    expect(result.withdrawnUsd).toBeCloseTo(150.0021 - 12);
+    expect(result.realizedPnlUsd).toBeCloseTo(150.0021 - 12 + 5 - 150 - 2);
+    expect(result.pendingFeeUsd).toBeCloseTo(0.0021);
+    expect(result.sweptRewards).toHaveLength(1);
+    expect(result.sweptRewards[0]?.amountUsd).toBeCloseTo(1);
+    // Direct leg: SOL rent delta 0.003 SOL ($0.30) + stable Y leg $50.002.
+    expect(result.directLegProceedsUsd).toBeCloseTo(50.302);
+  });
+
+  it("keeps EXIT working when add-liquidity is paused", async () => {
+    const fake = createFakeDlmmProPort({ pool: poolRead({ addLiquidityEnabled: false }) });
+    const result = await makeAdapter(fake).closePosition(CLOSE_REQUEST);
+    expect(result.txSignatures.length).toBeGreaterThanOrEqual(2);
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(1);
+  });
+
+  it("blocks close on its own PositionManagement group only", async () => {
+    const fake = createFakeDlmmProPort({ pool: poolRead({ closePositionEnabled: false }) });
+    await expect(makeAdapter(fake).closePosition(CLOSE_REQUEST)).rejects.toThrow(
+      /position management is disabled/,
+    );
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(0);
+  });
+
+  it("refuses an unreadable liquidity counter instead of burning a funded position", async () => {
+    const fake = createFakeDlmmProPort({
+      position: positionRead({ liquidityAtomic: "bad" }),
+    });
+    await expect(makeAdapter(fake).closePosition(CLOSE_REQUEST)).rejects.toThrow(
+      /position liquidity is unreadable/,
+    );
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(0);
+  });
+
+  it("surfaces a partial close when the NFT close fails after liquidity was removed", async () => {
+    const fake = createFakeDlmmProPort({ failCloseSend: true });
+    await expect(makeAdapter(fake).closePosition(CLOSE_REQUEST)).rejects.toThrow(
+      /liquidity was already removed.*zero liquidity/s,
+    );
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(1);
+  });
+
+  it("never blocks the close on pricing, but books USD fields null unpriced", async () => {
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(
+      fake,
+      {},
+      { priceUsd: async () => null, solPriceUsd: async () => null },
+    );
+    const result = await adapter.closePosition(CLOSE_REQUEST);
+    expect(result.txSignatures).toHaveLength(4);
+    expect(result.withdrawnXAtomic).toBe("1000001000");
+    expect(result.grossWithdrawnUsd).toBeNull();
+    expect(result.withdrawnUsd).toBeNull();
+    expect(result.realizedPnlUsd).toBeNull();
+    expect(result.directLegProceedsUsd).toBeNull();
+  });
+
+  it("skips pending claims when the claim group is disabled but still exits", async () => {
+    const fake = createFakeDlmmProPort({ pool: poolRead({ claimFeesEnabled: false }) });
+    const result = await makeAdapter(fake).closePosition(CLOSE_REQUEST);
+    // remove + close only; the claim plan was skipped.
+    expect(fake.callsTo("buildClaimFees")).toHaveLength(0);
+    expect(result.txSignatures).toHaveLength(2);
+    expect(result.sweptRewards).toEqual([]);
+  });
+});
+
+describe("DLMM Pro live adapter signer integration", () => {
+  it("the enabled guard accepts DPRO + access registry instructions", async () => {
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(fake);
+    const result = await adapter.openPosition(ENTER_REQUEST);
+    expect(result.txSignatures).toHaveLength(2);
+    expect(fake.sent).toHaveLength(2);
+  });
+});
