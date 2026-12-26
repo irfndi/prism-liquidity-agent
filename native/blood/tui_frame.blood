@@ -163,8 +163,8 @@ fn emit_decision(mut out: str, d: WatchDecision) {
     // the dashboard abbreviates pool names longer than 12 characters: first 6 + … + last 4
     let short = d.pool
     if d.pool.len() > 12 {
-        let head = d.pool[0..6]
-        let tail = d.pool[d.pool.len() - 4..d.pool.len()]
+        let head = d.pool[0..d.pool.floor_char_boundary(6)]
+        let tail = d.pool[d.pool.floor_char_boundary(d.pool.len() - 4)..d.pool.len()]
         short = "${head}…${tail}"
     }
     let row = "  "
@@ -282,9 +282,17 @@ pub fn render(s: WatchStatus) -> str {
     emit_blank(mut out)
     emit(mut out, "r refresh · q quit")
 
-    // pad to the fixed viewport with empty rows (the dashboard's box fills the screen)
+    // trim overflow rows, then pad to the fixed viewport with empty rows
     let frame_text = out
     let lines = count_lines_of(frame_text)
+    if lines > ROWS {
+        let parts = frame_text.split("\n")
+        let kept = parts.slice(0, ROWS)
+        let trimmed = std.text.join(kept, "\n")
+        trimmed.push("\n")
+        frame_text = trimmed
+        lines = ROWS
+    }
     while lines < ROWS {
         frame_text.push("\n")
         lines = lines + 1

@@ -128,9 +128,9 @@ pub struct CaseFile {
 fn emit_row(c: EpochCase, mut out: std.bytes.Bytes) {
     let has_end = c.ended_at_ms.is_some()
     let ended = c.ended_at_ms ?? 0
-    out.push_str("{\"name\":\"")
-    out.push_str(c.name)
-    out.push_str("\",\"contains\":")
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"contains\":")
     if epoch_window_contains(c.closed_at_ms, c.started_at_ms, has_end, ended) {
         out.push_str("true")
     } else {

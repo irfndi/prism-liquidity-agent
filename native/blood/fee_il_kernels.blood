@@ -277,9 +277,9 @@ fn flags_of(c: FeeIlCase) -> FeeIlFlags {
 fn emit_row(c: FeeIlCase, mut out: std.bytes.Bytes) {
     let m = model_of(c)
     let f = flags_of(c)
-    out.push_str("{\"name\":\"")
-    out.push_str(c.name)
-    out.push_str("\",\"exitFires\":")
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"exitFires\":")
     if exit_fires(m, f) {
         out.push_str("true")
     } else {
