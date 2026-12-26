@@ -20,9 +20,9 @@ function isAllowedRuntimeSpecifier(specifier: string): boolean {
 }
 
 /**
- * Release bundles execute without node_modules, so every non-builtin import
- * must resolve to another emitted chunk. Returns `file: specifier` entries for
- * bare imports that would crash at runtime in a clean install.
+ * Release bundles execute without node_modules, so every unrecognized bare
+ * import must resolve to another emitted chunk. Returns `file: specifier`
+ * entries for bare imports that would crash at runtime in a clean install.
  */
 export function unresolvedBundleImports(distRoot: string): string[] {
   const unresolved: string[] = [];
@@ -48,4 +48,21 @@ export function unresolvedBundleImports(distRoot: string): string[] {
   };
   walk(distRoot);
   return unresolved;
+}
+
+/**
+ * Exit the current process when the emitted bundle would crash in a clean
+ * install. Shared by scripts/build-bundle.ts (the release/canary tarball step)
+ * and scripts/check-bundle-imports.ts (PR CI), so the PR gate and the release
+ * step can never drift.
+ */
+export function assertSelfContainedBundles(distRoot: string): void {
+  const unresolved = unresolvedBundleImports(distRoot);
+  if (unresolved.length === 0) return;
+  console.error("✖ Release bundle contains unresolved bare imports:");
+  for (const entry of unresolved.slice(0, 30)) console.error(`  ${path.join(distRoot, entry)}`);
+  console.error(
+    "Add missing runtime dependencies (including subpath patterns) to `deps.alwaysBundle` in tsdown.config.ts / tsdown.cli.config.ts.",
+  );
+  process.exit(1);
 }
