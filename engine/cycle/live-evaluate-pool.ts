@@ -427,6 +427,10 @@ function runEvaluatePool(
     // Pool-level degradation (TVL drop, fake volume, low fee/IL) exits
     // every position on the pool; the trailing stop is per position.
     frame.rawDecisions = [...(frame.hotLane ?? [])];
+    // Below-market SOL bids are still capital-protection territory even though
+    // the hot lane owns their lifecycle: re-arm depeg/drain, IL dominance and
+    // the position loss cap (symmetric hot positions are untouched).
+    if (frame.hotLane !== null) yield* frame.pushHotBidSovereignExits();
     frame.advisory.sizingVerdictIdForEnter = null;
     frame.poolExitFired = frame.rawDecisions.some((decision) => decision.action === "EXIT");
     yield* frame.alertW15Signals();

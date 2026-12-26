@@ -12,7 +12,7 @@ import type { PositionRecord } from "../db-service.js";
 import type { AdapterApi, MeteoraPoolStats } from "../services.js";
 import type { SystemOneJudgments } from "../systemone-contract.js";
 import type { TaSignal } from "../ta-signals.js";
-import type { PoolState } from "../types.js";
+import type { AgentDecision, PoolState } from "../types.js";
 import type * as Effect from "effect/Effect";
 
 export interface LaneThresholdsRecord {
@@ -103,6 +103,12 @@ export interface HotWindowCycleConfig {
         readonly minVolume5mUsd: number;
       }
     | undefined;
+}
+
+/** Hot-window ENTER admission outcome: the decision, or the skip reason. */
+export interface HotWindowEnterOutcome {
+  readonly hotEnter: AgentDecision | null;
+  readonly hotSkipReason: string;
 }
 
 export interface PoolDriftMetrics {

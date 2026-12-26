@@ -31,6 +31,7 @@ import {
   usdMicroLessThan,
   usdToMicroUsd,
 } from "./fixed-usd.js";
+import { hotWindowSolBidOorExit, type HotWindowSolBidExitFacts } from "./hot-window-sol-bid.js";
 
 export interface HotWindowConfig {
   enabled: boolean;
@@ -495,6 +496,14 @@ interface HotWindowExitInput {
   outOfRangeSince: number | null;
   /** Set when the lane is halted by a daily loss — force an exit. */
   halted: boolean;
+  /**
+   * Opt-in below-market single-sided-SOL bid facts (absent for the lane's
+   * default symmetric two-sided entry). A bid OPENS out of range (its band
+   * sits below the active bin), so its OOR verdict is geometric: unfilled
+   * above the band waits, a lower-edge breach or a filled-and-recovered bag
+   * exits. Halt and timebox apply exactly as for a symmetric position.
+   */
+  belowMarketBid?: HotWindowSolBidExitFacts | undefined;
 }
 
 interface HotWindowExitResult {
@@ -503,17 +512,32 @@ interface HotWindowExitResult {
 }
 
 /**
+ * OOR verdict: the lane's default symmetric position exits on ANY out-of-range
+ * reading (fees stopped, IL bleeding — never twiddle a hot position OOR). A
+ * below-market SOL bid defers to its geometric verdict instead (an unfilled
+ * bid is out of range by construction and must keep resting).
+ */
+function hotWindowOorExit(input: HotWindowExitInput): boolean {
+  if (input.belowMarketBid !== undefined) return hotWindowSolBidOorExit(input.belowMarketBid);
+  return input.outOfRangeSince !== null;
+}
+
+/**
  * A held hot position exits when: it is out of range (fees stopped and IL is
  * bleeding — exit immediately, never twiddle a hot position OOR), or it has
  * been held past the short timebox (a hot window does not last), or the daily
  * loss halt is armed. Fail-closed: an unknown age (non-finite) exits.
+ *
+ * The daily-loss halt and the timebox stay sovereign for every hot entry —
+ * including a below-market SOL bid, whose only difference is the OOR verdict
+ * (see `hotWindowOorExit`).
  */
 export function evaluateHotWindowExit(input: HotWindowExitInput): HotWindowExitResult {
   const c = input.config;
   if (input.halted) {
     return { exit: true, reason: "halt" };
   }
-  if (input.outOfRangeSince !== null) {
+  if (hotWindowOorExit(input)) {
     return { exit: true, reason: "oor" };
   }
   if (!Number.isFinite(input.ageMs) || input.ageMs >= c.holdMaxMs) {

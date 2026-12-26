@@ -413,6 +413,11 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     exitImpactNormalLaneEnabled: false,
     exitImpactMaxPct: 0.05,
     dustExitUsd: 5,
+    // Hot-window single-sided SOL bid: pinned OFF (production default false) so
+    // existing program suites keep the lane's symmetric two-sided entry;
+    // feature tests opt in explicitly.
+    hotWindowSingleSidedSolEnabled: false,
+    hotWindowSolBidDepthPct: 0.35,
     // Pinned false (production default is true) so the token-risk overlay never
     // fires for the existing ~80 test files; feature tests enable it explicitly.
     jupiterTokenRiskEnabled: false,

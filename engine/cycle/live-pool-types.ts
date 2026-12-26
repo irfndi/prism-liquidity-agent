@@ -821,6 +821,13 @@ export interface LivePoolFrame {
   ) => Effect.Effect<LifecycleExit | null, never>;
   resolvePoolStateExitContext: (pos: PositionRecord) => Effect.Effect<PoolStateExitContext, Error>;
   runPhase1ExitEvaluation: () => Effect.Effect<void, Error>;
+  /**
+   * Below-market single-sided-SOL hot bid: re-arm the generic chain's
+   * capital-protection exits (W15 depeg/drain, IL dominance, position loss
+   * cap) that hot-lane pool ownership skips. No-op for symmetric hot
+   * positions, which keep the lane's halt/OOR/timebox semantics unchanged.
+   */
+  pushHotBidSovereignExits: () => Effect.Effect<void, never>;
   runPhase2Evaluation: () => Effect.Effect<void, Error>;
   pushDefaultHold: (enterGateRejected: boolean) => Effect.Effect<
     {

@@ -295,7 +295,20 @@ A check you have never seen fail proves nothing.
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood side-orientation twin: `entry_range_compatible` vs `resolveEntryRangeSupport` orientation (260 generous-margin rows in the `policy-guards` family) + Lean `entry_range_*` law replay; margin stays in `entry_band_kernels.blood` |
 | `bench/entry-range-guard.test.ts`, `bench/funded-bounds-oor-side.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, funded bounds/OOR-side oracle tests, and the planner-exercising tear model that is the real planner-mutation control |
 | `engine/normal-bidask-entry.ts`, `bench/normal-bidask-entry.test.ts` | normal-lane below-spot one-sided BidAsk planner (`resolveNormalBelowSpotBidAskPlan`): forced-Y margin placement, decoupled band width, guard/funded-bounds compatibility, and paper/live explicit-band wiring |
+| `engine/hot-window-sol-bid.ts`, `bench/hot-window-single-sided-sol.test.ts` | hot-window single-sided SOL bid (`resolveHotWindowSolBidBand` / `buildHotWindowSolBidPlan`): `upper = active - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN`, ceilinged depth→offset so the covered drop never under-shoots the request, a hard 70-bin `MAX_SINGLE_POSITION_WIDTH_BINS` refusal (never a silent shrink), a grid sweep asserting every feasible band passes `resolveEntryRangeSupport` with `forcedSide: "y"`, and the exit verdict built on `classifyOorSide` (unfilled-above holds, lower breach stops out, filled-above exits) |
 | `native/blood/normal_bidask_kernels.blood`, `scripts/blood/gen-normal-bidask-fixtures.ts`, `native/blood/fixtures/normal-bidask-cases.json`, `scripts/blood/parity-normal-bidask.ts` | Blood twin (W13): `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`, `normal_bidask_lower_bin` vs `resolveNormalBelowSpotBidAskPlan` (3,145 rows: Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep) + Lean law replays |
+
+Hot-window SOL bid recheck (2026-12-26): the new `engine/hot-window-sol-bid.ts`
+planner places every band with the guard's empty-bin margin
+(`upper = active - 1 - margin`), refusal-not-shrink on the 70-bin cap, and its
+exit verdict reuses `classifyOorSide`; `bench/hot-window-single-sided-sol.test.ts`
+sweeps binStep × depth and asserts every feasible band is accepted by
+`resolveEntryRangeSupport` with `forcedSide: "y"` (the live refusal path), and
+`bench/entry-range-guard.test.ts` / `bench/funded-bounds-oor-side.test.ts` stay
+green. `entryDepositModeFromLegs` is now exported (leg-implied deposit mode the
+bid classifier reads) with no behavior change. Lean/Blood re-run requires the
+`prism-kernels` binary + Blood toolchain (not built in this local checkout;
+`bun run verify:lean` / `verify:blood` are the CI-side re-proof).
 
 Last confirmed in sync: 2026-12-25 (Blood W10 funded single-sided bounds +
 OOR-side extension of the `entry-band` family plus W8/W9 additions;

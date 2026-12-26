@@ -663,8 +663,9 @@ export function strategyIdOf(pos: PositionRecord): string {
 
 /**
  * Paper entry reality (W3-FIDELITY): deterministic swap cost + tx gas +
- * priority fee + refundable rent lock. `solBidResearch` entries are single-
- * sided quote-funded (no entry swap) so only gas/priority/rent apply.
+ * priority fee + refundable rent lock. `solBidResearch` entries and FORCED
+ * single-sided deposits are funded from a leg already in the wallet, so the
+ * entry needs no swap on the deposited leg — only gas/priority/rent apply.
  */
 interface PaperEntryRealityDeps {
   readonly runnerSwapCostPct: number;
@@ -679,6 +680,13 @@ interface PaperEntryRealityDeps {
 export function resolvePaperEntryReality(
   deps: PaperEntryRealityDeps,
   positionSizeUsd: number,
+  /**
+   * The entry is a forced single-sided deposit (`onlySide`): the whole
+   * position is funded from one held leg, so no entry swap happens and a
+   * round-trip swap charge on the full size would be phantom cost (a $30
+   * hot-window SOL bid charged ~50% of its size before earning anything).
+   */
+  singleSidedDeposit = false,
 ): EntryOverhead {
   return modelEntryOverhead({
     positionSizeUsd,
@@ -687,7 +695,10 @@ export function resolvePaperEntryReality(
     priorityFeeUsd: deps.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
     rentLockLamports: deps.paperRentLockLamports ?? DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
     solPriceUsd: deps.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
-    swapRequired: deps.solBidResearch !== true && deps.solBidResearchExitSwapCostPct === undefined,
+    swapRequired:
+      !singleSidedDeposit &&
+      deps.solBidResearch !== true &&
+      deps.solBidResearchExitSwapCostPct === undefined,
   });
 }
 
@@ -739,7 +750,11 @@ export function savePaperLadderLeg(
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
-    const entryReality = resolvePaperEntryReality(deps, halfSize);
+    const entryReality = resolvePaperEntryReality(
+      deps,
+      halfSize,
+      deps.entrySingleSidedSide !== undefined,
+    );
     deps.debitPaperCash?.(halfSize + entryReality.totalCashOutUsd);
     deps.lockPaperRent?.(entryReality.rentLockUsd);
     if (pos.positionMode !== "launch") {

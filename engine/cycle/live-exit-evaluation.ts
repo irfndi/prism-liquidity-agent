@@ -59,6 +59,7 @@ import {
   type PaperPositionEvent,
 } from "../paper-ledger.js";
 import { computeHodlValueUsd, hasMeasuredEntryOverhead } from "../pnl.js";
+import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
 import {
   isPositionLossCapBreached,
   positionLossCapReasoning,
@@ -1688,6 +1689,54 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       frame.poolExitFired = true;
     }
   }
+  /**
+   * Below-market single-sided-SOL hot bid: re-arm the generic chain's
+   * CAPITAL-PROTECTION exits that the hot lane's pool ownership otherwise
+   * skips (Phase 1/2 `continue` on hot positions, and the lane itself owns
+   * only halt → OOR → timebox). Scoped to bid positions ONLY, so the lane's
+   * existing symmetric two-sided behaviour stays byte-identical.
+   *
+   * Order mirrors the generic chain: W15 depeg/drain → IL dominance → position
+   * loss cap. A position already exiting this cycle (hot lane or a W15/stale
+   * arm) is never double-exited, and a blind/stale mark never votes.
+   */
+  function hotBidSovereignExit(pos: PositionRecord): AgentDecision | null {
+    const w15 = frame.w15Signals;
+    if (w15.depeg !== null || w15.liquidityDrain !== null) {
+      return frame.conf1PositionExit(pos, buildW15ExitReasoning(w15.depeg, w15.liquidityDrain));
+    }
+    const ilDominance = frame.computeIlDominance(pos);
+    if (ilDominance !== null) {
+      return frame.conf1PositionExit(
+        pos,
+        taggedExitReason(
+          "il-dominance",
+          `$${ilDominance.ilUsd.toFixed(2)} IL exceeds ${rt.config.ilDominanceExitFactor ?? 2}× cumulative fees ($${ilDominance.feesClaimedUsd.toFixed(2)}) while out of range`,
+        ),
+      );
+    }
+    // The loss cap reads the mark: a stale read or a cached pool with an
+    // unverified mark cannot prove a breach.
+    if (frame.isStaleRead(pos)) return null;
+    if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
+    return frame.maybePositionLossCapExit(pos);
+  }
+  function pushHotBidSovereignExits(): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      const exiting = new Set(
+        frame.rawDecisions
+          .filter((decision) => decision.action === "EXIT")
+          .map((decision) => decision.positionId),
+      );
+      for (const pos of frame.poolPositions) {
+        if (!isHotWindowSolBidPosition(pos) || exiting.has(pos.positionId)) continue;
+        const exit = hotBidSovereignExit(pos);
+        if (exit === null) continue;
+        frame.rawDecisions.push(exit);
+        exiting.add(pos.positionId);
+      }
+    });
+  }
   // Phase 1: per-position EXIT evaluation.
   function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
@@ -1758,4 +1807,5 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   frame.evaluateLaunchLifecycleForPosition = evaluateLaunchLifecycleForPosition;
   frame.resolvePoolStateExitContext = resolvePoolStateExitContext;
   frame.runPhase1ExitEvaluation = runPhase1ExitEvaluation;
+  frame.pushHotBidSovereignExits = pushHotBidSovereignExits;
 }

@@ -756,14 +756,21 @@ export interface RebalanceParams {
 export type EntrySingleSidedSide = "x" | "y";
 
 /**
- * Opt-in normal-lane below-spot one-sided BidAsk entry plan
- * (`NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED=true`). Decouples band width from
- * dip depth: the band sits wholly below the active bin with the entry-range
- * guard's empty-bin margin, funded single-sided in the quote leg (Y), and
- * deposited with the Meteora BidAsk distribution.
+ * Explicit below-spot one-sided entry plan: the band sits wholly below the
+ * active bin, is funded single-sided in the quote leg (Y), and carries its
+ * exact bin bounds so the ENTER gates, the dispatcher (live and paper) and the
+ * recorded position all fund the same band. Producers:
+ *  - the normal lane's opt-in below-spot BidAsk entry
+ *    (`NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED=true`, `strategySpec: "bidask"`,
+ *    band width decoupled from dip depth, `engine/normal-bidask-entry.ts`);
+ *  - the hot-window lane's opt-in single-sided SOL bid
+ *    (`HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED=true`, the lane's configured
+ *    `HOT_WINDOW_ENTRY_STRATEGY_TYPE`, upper edge one empty bin under market
+ *    and lower edge at the configured depth,
+ *    `engine/hot-window-sol-bid.ts`).
  */
-export interface NormalBelowSpotBidAskPlan {
-  readonly strategySpec: "bidask";
+export interface BelowSpotBidAskPlan {
+  readonly strategySpec: EntryStrategySpec;
   readonly forceSingleSided: "y";
   readonly lowerBinId: number;
   readonly upperBinId: number;
@@ -804,9 +811,10 @@ export interface AgentDecision {
   /** Force the below-market range single-sided in the quote leg (tokenY);
    *  a two-sided support shift leaves this unset. */
   entrySingleSidedSide?: EntrySingleSidedSide | undefined;
-  /** Opt-in normal-lane below-spot one-sided BidAsk plan (explicit bounds,
-   *  forced quote leg Y, BidAsk distribution). */
-  entryBelowSpotBidAsk?: NormalBelowSpotBidAskPlan | undefined;
+  /** Opt-in below-spot one-sided plan with explicit bin bounds and a forced
+   *  quote leg Y (normal-lane BidAsk or the hot-window single-sided SOL bid).
+   *  Execution prefers its bounds/side over the dispatcher defaults. */
+  entryBelowSpotBidAsk?: BelowSpotBidAskPlan | undefined;
   /** Serialized TP-ladder JSON (see engine/tp-ladder.ts) for FA positions. */
   tpLadderJson?: string | undefined;
   /** Invalidation stop price for FA positions. */

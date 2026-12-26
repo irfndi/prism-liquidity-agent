@@ -19,7 +19,7 @@ import {
 import { executeLive } from "../engine/program.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { RevenueConfigApi, StrategyApi } from "../engine/services.js";
-import type { AgentDecision, NormalBelowSpotBidAskPlan } from "../engine/types.js";
+import type { AgentDecision, BelowSpotBidAskPlan } from "../engine/types.js";
 import { TEST_HARVEST_GATE, makeAdapter } from "./helpers.js";
 
 const ACTIVE = 5_000;
@@ -35,7 +35,7 @@ function plan(
     readonly isMajor?: boolean;
     readonly enabled?: boolean;
   } = {},
-): NormalBelowSpotBidAskPlan {
+): BelowSpotBidAskPlan {
   const resolved = resolveNormalBelowSpotBidAskPlan({
     activeBinId: overrides.activeBinId ?? ACTIVE,
     binStep: overrides.binStep ?? 100,

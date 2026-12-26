@@ -280,7 +280,7 @@ function knownFiniteLegAmount(value: number | null | undefined): value is number
 }
 
 /** Infer a deposit mode from the recorded entry leg values (null = unknown). */
-function entryDepositModeFromLegs(
+export function entryDepositModeFromLegs(
   entryAmountXUsd: number | null | undefined,
   entryAmountYUsd: number | null | undefined,
 ): EntryDepositMode {

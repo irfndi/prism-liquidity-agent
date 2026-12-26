@@ -19,7 +19,8 @@ export interface UnmodeledReplayLane {
     | "bonusStageEnabled"
     | "tpRearmEnabled"
     | "marketScanRotationEnabled"
-    | "normalLaneRotationEnabled";
+    | "normalLaneRotationEnabled"
+    | "hotWindowSingleSidedSolEnabled";
   readonly label: string;
 }
 
@@ -28,6 +29,11 @@ export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
   { envVar: "FALLEN_ANGEL_ENABLED", field: "fallenAngelEnabled", label: "fallen-angel" },
   { envVar: "SUPPORT_RANGE_ENABLED", field: "supportRangeEnabled", label: "support-range" },
   { envVar: "SOL_BID_RESEARCH_ENABLED", field: "solBidResearchEnabled", label: "sol-bid" },
+  {
+    envVar: "HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED",
+    field: "hotWindowSingleSidedSolEnabled",
+    label: "hot-window-sol-bid",
+  },
   { envVar: "BIDASK_FLIP_ENABLED", field: "bidaskFlipEnabled", label: "bidask-flip" },
   { envVar: "BONUS_STAGE_ENABLED", field: "bonusStageEnabled", label: "bonus-stage" },
   { envVar: "TP_REARM_ENABLED", field: "tpRearmEnabled", label: "tp-rearm" },

@@ -59,7 +59,7 @@ import {
   type TokenRiskSignal,
 } from "../token-risk-service.js";
 import { planTpRearm } from "../tp-rearm.js";
-import { AgentDecision, hasMeasuredFees, type NormalBelowSpotBidAskPlan } from "../types.js";
+import { AgentDecision, hasMeasuredFees, type BelowSpotBidAskPlan } from "../types.js";
 import { logger, numberOrDefault } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
@@ -765,9 +765,9 @@ export function runEnterSlotPhase(
         // silent so the isolated research book never mixes strategies.
         if (frame.solBidResearch) return Effect.succeed(true);
         let tpRearmPlan: ReturnType<typeof planTpRearm> = null;
-        let belowSpotBidAskPlan: NormalBelowSpotBidAskPlan | null = null;
+        let belowSpotBidAskPlan: BelowSpotBidAskPlan | null = null;
 
-        function resolveBelowSpotBidAskPlan(): NormalBelowSpotBidAskPlan | null {
+        function resolveBelowSpotBidAskPlan(): BelowSpotBidAskPlan | null {
           return resolveNormalBelowSpotBidAskPlan({
             activeBinId: frame.pool.activeBinId,
             binStep: frame.pool.binStep,

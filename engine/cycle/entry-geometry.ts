@@ -10,8 +10,21 @@ import {
   solBidResearchActive,
   type SolBidBandOk,
 } from "../sol-bid-research.js";
+import {
+  HOT_WINDOW_SOL_BID_DEFAULT_DEPTH_PCT,
+  buildHotWindowSolBidPlan,
+  isHotWindowSolBidQuote,
+  resolveHotWindowSolBidBand,
+} from "../hot-window-sol-bid.js";
+import { MAX_SINGLE_POSITION_WIDTH_BINS } from "../strategy-service.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
-import type { AgentDecision, EntrySingleSidedSide, PoolState } from "../types.js";
+import type {
+  AgentDecision,
+  BelowSpotBidAskPlan,
+  EntrySingleSidedSide,
+  EntryStrategySpec,
+  PoolState,
+} from "../types.js";
 import { MIN_ENTRY_EMPTY_BIN_MARGIN, fitsBelowMarketBand } from "../entry-range-guard.js";
 import type { StrategyApi } from "../services.js";
 
@@ -66,6 +79,108 @@ export type RunnerBandConfig = Pick<
   | "launchRunnerHalfWidthBins"
   | "maxRebalanceRangeBins"
 >;
+
+/** Hot-window single-sided SOL bid knobs (OFF by default). */
+export type HotWindowSolBidConfig = Pick<
+  AppConfig,
+  "hotWindowSingleSidedSolEnabled" | "hotWindowSolBidDepthPct"
+>;
+
+export type HotWindowSolBidPlanResult =
+  | { readonly ok: true; readonly plan: BelowSpotBidAskPlan }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Plan the hot-window single-sided SOL below-market bid for a pool: the exact
+ * explicit band a dispatcher will fund. The lane attaches the plan to the
+ * ENTER decision, so the ENTER quality gates, the live/paper executors and the
+ * recorded position all read ONE band.
+ *
+ * Fail-closed and explicit: a non-SOL quote leg or a depth wider than one
+ * Meteora position can hold yields a `[hot-window-sol-bid]` reason the caller
+ * skips on — never a silently narrowed or re-quoted band.
+ */
+export function planHotWindowSolBid(input: {
+  readonly pool: Pick<PoolState, "binStep" | "activeBinId"> & {
+    readonly tokenY?: string | null | undefined;
+  };
+  readonly config: HotWindowSolBidConfig;
+  readonly strategySpec: EntryStrategySpec;
+}): HotWindowSolBidPlanResult {
+  if (!isHotWindowSolBidQuote(input.pool.tokenY)) {
+    return {
+      ok: false,
+      reason:
+        `[hot-window-sol-bid] pool quote leg ${String(input.pool.tokenY)} is not SOL — ` +
+        `a single-sided SOL bid requires token Y = SOL (refusing to deploy the wrong quote token)`,
+    };
+  }
+  const band = resolveHotWindowSolBidBand({
+    binStep: input.pool.binStep,
+    activeBinId: input.pool.activeBinId,
+    depthPct: input.config.hotWindowSolBidDepthPct ?? HOT_WINDOW_SOL_BID_DEFAULT_DEPTH_PCT,
+  });
+  if (!band.ok) return { ok: false, reason: band.reason };
+  return {
+    ok: true,
+    plan: buildHotWindowSolBidPlan(band.band, input.strategySpec),
+  };
+}
+
+type HotWindowSolBidGateResult =
+  | { readonly ok: true; readonly lowerBinId: number; readonly upperBinId: number }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Validate a decision's carried below-spot plan as a hot-window SOL bid
+ * (`null` when the decision is not one). Defense-in-depth at the ENTER gates:
+ * the lane's planner is the single source of a bid band, and this guard makes
+ * a stale or malformed plan un-fundable instead of screening bounds the
+ * adapter would reject on-chain (non-SOL quote, forced-X side, a band not
+ * strictly below market, or more bins than one position can hold).
+ */
+function hotWindowSolBidPlanViolation(
+  plan: BelowSpotBidAskPlan,
+  tokenY: string | null | undefined,
+  activeBinId: number,
+): string | null {
+  if (!isHotWindowSolBidQuote(tokenY)) {
+    return `pool quote leg ${String(tokenY)} is not SOL — refusing to deploy the wrong quote token`;
+  }
+  if (plan.forceSingleSided !== "y") {
+    return "plan is not a forced quote-leg deposit; the SOL bid funds the quote leg only";
+  }
+  if (!Number.isInteger(plan.lowerBinId) || !Number.isInteger(plan.upperBinId)) {
+    return `non-integer plan bounds ${plan.lowerBinId}..${plan.upperBinId}`;
+  }
+  if (plan.lowerBinId > plan.upperBinId) {
+    return `inverted plan bounds ${plan.lowerBinId}..${plan.upperBinId}`;
+  }
+  if (!(plan.upperBinId < activeBinId)) {
+    return `plan band ${plan.lowerBinId}..${plan.upperBinId} is not strictly below active bin ${activeBinId}`;
+  }
+  const bins = plan.upperBinId - plan.lowerBinId + 1;
+  if (bins > MAX_SINGLE_POSITION_WIDTH_BINS) {
+    return `plan band spans ${bins} bins > cap ${MAX_SINGLE_POSITION_WIDTH_BINS} — refusing to fund a range one position cannot hold`;
+  }
+  return null;
+}
+
+function resolveHotWindowSolBidEntryGeometry(input: {
+  readonly decision: Pick<AgentDecision, "positionMode" | "entryBelowSpotBidAsk">;
+  readonly pool: Pick<PoolState, "binStep" | "activeBinId"> & {
+    readonly tokenY?: string | null | undefined;
+  };
+  readonly config: HotWindowSolBidConfig;
+}): HotWindowSolBidGateResult | null {
+  if (input.config.hotWindowSingleSidedSolEnabled !== true) return null;
+  if (input.decision.positionMode !== "hot-window") return null;
+  const plan = input.decision.entryBelowSpotBidAsk;
+  if (plan === undefined) return null;
+  const violation = hotWindowSolBidPlanViolation(plan, input.pool.tokenY, input.pool.activeBinId);
+  if (violation !== null) return { ok: false, reason: `[hot-window-sol-bid] ${violation}` };
+  return { ok: true, lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId };
+}
 
 export type RunnerBandGeometryResult =
   | {
@@ -193,12 +308,18 @@ export type GateEntryPlanResult =
 type EntryGatePlanInput = {
   readonly decision: Pick<
     AgentDecision,
-    "entrySupportRange" | "entryDipOffsetBins" | "entryBelowSpotBidAsk"
+    | "entrySupportRange"
+    | "entryDipOffsetBins"
+    | "entryBelowSpotBidAsk"
+    | "positionMode"
+    | "entrySingleSidedSide"
   >;
-  readonly pool: Pick<PoolState, "activeBinId" | "binStep">;
+  readonly pool: Pick<PoolState, "activeBinId" | "binStep"> & {
+    readonly tokenY?: string | null | undefined;
+  };
   readonly rangeHalfWidth: number;
   readonly runnerEntry: boolean;
-  readonly config: RunnerSellLadderConfig & RunnerBandConfig;
+  readonly config: RunnerSellLadderConfig & RunnerBandConfig & HotWindowSolBidConfig;
   readonly strategy: Pick<StrategyApi, "recommendBinRange">;
 };
 
@@ -263,6 +384,27 @@ function runnerGatePlan(
 }
 
 export function resolveEntryGatePlan(input: EntryGatePlanInput): GateEntryPlanResult {
+  // Hot-window single-sided SOL bid (opt-in): the lane stamps the forced quote
+  // leg; one shared resolver feeds the gates and dispatch, so the screened and
+  // funded bands cannot drift. An infeasible band fails the gate plan closed.
+  const hotBid = resolveHotWindowSolBidEntryGeometry({
+    decision: input.decision,
+    pool: input.pool,
+    config: input.config,
+  });
+  if (hotBid !== null) {
+    if (!hotBid.ok) return { ok: false, reason: hotBid.reason };
+    return {
+      ok: true,
+      plan: {
+        lowerBinId: hotBid.lowerBinId,
+        upperBinId: hotBid.upperBinId,
+        dipOffsetBins: 0,
+        halfWidthBins: hotBid.upperBinId - hotBid.lowerBinId + 1,
+        explicitBounds: true,
+      },
+    };
+  }
   const bidAsk = input.decision.entryBelowSpotBidAsk;
   if (bidAsk !== undefined) {
     return {

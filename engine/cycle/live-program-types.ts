@@ -912,11 +912,12 @@ export interface LiveProgramRuntime {
   >;
   hotWindowEffectiveTvlUsd: (pool: PoolState, datapiStats: MeteoraPoolStats | null) => number;
   evaluateHotWindowExits: (
+    pool: PoolState,
     hotPositions: PositionRecord[],
     hotCfg: HotWindowCycleConfig,
     nowMs: number,
     halted: boolean,
-  ) => AgentDecision[];
+  ) => Effect.Effect<AgentDecision[], never>;
   qualifyHotWindowEnter: (
     poolAddress: string,
     pool: PoolState,
@@ -924,13 +925,7 @@ export interface LiveProgramRuntime {
     hotCfg: HotWindowCycleConfig,
     nowMs: number,
     tripsToday: number,
-  ) => Effect.Effect<
-    {
-      readonly hotEnter: AgentDecision | null;
-      readonly hotSkipReason: string;
-    },
-    never
-  >;
+  ) => Effect.Effect<import("./live-program-model.js").HotWindowEnterOutcome, never>;
   buildHotWindowShortWindowVolume: () =>
     | {
         readonly minVolume1mUsd: number;

@@ -21,7 +21,7 @@
  */
 import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "./entry-range-guard.js";
 import { dipOffsetBinsForPct } from "./strategy-service.js";
-import type { NormalBelowSpotBidAskPlan } from "./types.js";
+import type { BelowSpotBidAskPlan } from "./types.js";
 
 const NORMAL_BELOW_SPOT_BIDASK_ENV = "NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED";
 const MIN_BAND_BINS = 1;
@@ -81,7 +81,7 @@ function validPlanInput(input: NormalBelowSpotBidAskInput): boolean {
  */
 export function resolveNormalBelowSpotBidAskPlan(
   input: NormalBelowSpotBidAskInput,
-): NormalBelowSpotBidAskPlan | null {
+): BelowSpotBidAskPlan | null {
   if (!validPlanInput(input)) return null;
   const halfWidthBins = Math.floor(input.halfWidthBins);
   if (halfWidthBins < MIN_BAND_BINS) return null;
@@ -105,6 +105,6 @@ export function resolveNormalBelowSpotBidAskPlan(
 }
 
 /** Audit/reasoning suffix naming the deliberate below-spot BidAsk band. */
-export function normalBelowSpotBidAskReasonSuffix(plan: NormalBelowSpotBidAskPlan): string {
+export function normalBelowSpotBidAskReasonSuffix(plan: BelowSpotBidAskPlan): string {
   return ` [below-spot-bidask:y lower=${plan.lowerBinId} upper=${plan.upperBinId} band=${plan.bandBins}bins dip=${plan.dipOffsetBins}bins]`;
 }
