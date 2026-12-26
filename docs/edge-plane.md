@@ -81,8 +81,8 @@ now:
    re-reads D1 for recipient/content, delivers via Telegram, marks
    `delivered_at`, and retries failed sends with bounded attempts (dead-letter
    queue `prism-alert-dlq` after consumer retries).
-3. `/internal/deliver-alert` and `/internal/flush-alerts` remain internal,
-   fail-closed (`X-Bot-Api-Secret`) manual/recovery endpoints; the webhook
+3. `/internal/flush-alerts` remains an internal, fail-closed
+   (`X-Bot-Api-Secret`) manual/recovery endpoint; the webhook
    `X-Telegram-Bot-Api-Secret-Token` fail-closed check is unchanged.
 
 ## Phase 1 — opt-in telemetry, public stats, fleet upload, watchdog

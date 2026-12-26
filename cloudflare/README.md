@@ -225,9 +225,8 @@ Telegram bot worker consumes `prism-alert-queue`, re-reads D1, and pushes the
 formatted message when the user has a linked `telegram_id` and `alerts_enabled = 1`.
 Failed deliveries retry with bounded attempts and dead-letter to `prism-alert-dlq`;
 the old 5-minute GitHub Actions `alert-flush.yml` cron is retired. Users toggle
-delivery with `/alerts on|off` in the bot. `/internal/deliver-alert` and
-`/internal/flush-alerts` stay as fail-closed (`X-Bot-Api-Secret`) internal
-recovery endpoints.
+delivery with `/alerts on|off` in the bot. `/internal/flush-alerts` stays as a
+fail-closed (`X-Bot-Api-Secret`) internal recovery endpoint.
 
 ### Dead-man's-switch watchdog
 

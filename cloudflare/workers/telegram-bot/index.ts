@@ -23,7 +23,6 @@ export interface Env {
 }
 
 const MAX_WEBHOOK_BODY_BYTES = 256 * 1024;
-const MAX_ALERT_DELIVERY_BODY_BYTES = 64 * 1024;
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -586,27 +585,13 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   il_dominance: "IL Dominance",
 };
 
-const ALERT_DELIVER_SEVERITIES = new Set(["info", "warning", "critical"]);
-const MAX_DELIVER_MESSAGE_LENGTH = 1000;
-
-interface DeliverAlertBody {
-  alert_id?: unknown;
-  telegram_id?: unknown;
-  type?: unknown;
-  severity?: unknown;
-  message?: unknown;
-  pool_address?: unknown;
-  data?: unknown;
-}
-
 function shortenAddress(address: string): string {
   return address.length > 12 ? `${address.slice(0, 4)}…${address.slice(-4)}` : address;
 }
 
-// Shared alert formatting for BOTH the push endpoint (/internal/deliver-alert)
-// and the poll endpoint (/internal/flush-alerts): severity emoji + bold type
-// label + optional shortened pool address + message, all escapeHtml'd before
-// being interpolated into a parse_mode: HTML message.
+// Alert formatting for the poll endpoint (/internal/flush-alerts): severity
+// emoji + bold type label + optional shortened pool address + message, all
+// escapeHtml'd before being interpolated into a parse_mode: HTML message.
 function formatAlertLines(
   type: unknown,
   severity: string,
@@ -670,53 +655,13 @@ function deliverTelegramMessage(
   );
 }
 
-app.post("/internal/deliver-alert", async (c) => {
-  // Fail closed, mirroring the webhook secret check: unset secret rejects all.
-  const botSecret = c.env.BOT_API_SECRET;
-  const headerSecret = c.req.header("X-Bot-Api-Secret");
-  if (!botSecret || !headerSecret || !(await timingSafeEqual(headerSecret, botSecret))) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-
-  const parsedBody = await readJsonObjectBody(c.req.raw, MAX_ALERT_DELIVERY_BODY_BYTES);
-  if (!parsedBody.ok) {
-    return c.json({ error: parsedBody.error }, parsedBody.status);
-  }
-  const body: DeliverAlertBody = parsedBody.body;
-
-  if (typeof body.telegram_id !== "string" || !/^\d+$/.test(body.telegram_id)) {
-    return c.json({ error: "telegram_id required (numeric string)" }, 400);
-  }
-  if (typeof body.severity !== "string" || !ALERT_DELIVER_SEVERITIES.has(body.severity)) {
-    return c.json({ error: "severity must be one of: info, warning, critical" }, 400);
-  }
-  if (typeof body.message !== "string" || body.message.length === 0) {
-    return c.json({ error: "message is required" }, 400);
-  }
-  if (body.message.length > MAX_DELIVER_MESSAGE_LENGTH) {
-    return c.json({ error: `message exceeds ${MAX_DELIVER_MESSAGE_LENGTH} characters` }, 400);
-  }
-  const poolAddress =
-    typeof body.pool_address === "string" && body.pool_address.length > 0
-      ? body.pool_address.slice(0, 64)
-      : null;
-  const lines = formatAlertLines(body.type, body.severity, body.message, poolAddress);
-
-  const delivered = await Effect.runPromise(
-    deliverTelegramMessage(c.env.TELEGRAM_BOT_TOKEN, Number(body.telegram_id), lines.join("\n")),
-  );
-  return delivered
-    ? c.json({ ok: true, delivered: true })
-    : c.json({ error: "Telegram delivery failed" }, 502);
-});
-
 // ── Internal alert delivery poll (D1 → bot → Telegram) ──────────────────────
 // Legacy manual/recovery path: primary delivery is now the ALERT_QUEUE
 // consumer above (the 5-minute GitHub Actions cron was retired in #896
-// Phase 0). Same BOT_API_SECRET gate as /internal/deliver-alert (fail
-// closed). A row at FLUSH_ABANDON_ATTEMPTS is dropped from future flushes so a
-// permanently undeliverable alert is never retried forever. One bad row must
-// not abort the batch: every row runs under Effect.catch and is counted.
+// Phase 0). Fail-closed on the BOT_API_SECRET shared secret. A row at
+// FLUSH_ABANDON_ATTEMPTS is dropped from future flushes so a permanently
+// undeliverable alert is never retried forever. One bad row must not abort
+// the batch: every row runs under Effect.catch and is counted.
 
 const FLUSH_BATCH_LIMIT = 10;
 const FLUSH_ABANDON_ATTEMPTS = 5;
