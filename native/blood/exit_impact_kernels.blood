@@ -46,9 +46,9 @@ pub struct CaseFile {
 }
 
 fn emit_row(c: ExitImpactCase, mut out: std.bytes.Bytes) {
-    out.push_str("{\"name\":\"")
-    out.push_str(c.name)
-    out.push_str("\",\"blocked\":")
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"blocked\":")
     if exit_impact_blocks(c.spot_fixed, c.quoted_fixed, c.max_bps) {
         out.push_str("true")
     } else {
