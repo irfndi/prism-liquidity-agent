@@ -7,7 +7,7 @@
  * lanes (timebox, volume decay, support-range timebox) must keep running
  * during the same degraded cycle.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
@@ -116,6 +116,74 @@ function runScenario(options: ScenarioOptions): Promise<MarkProvenanceResult> {
   return Effect.runPromise(
     asOwner<Effect.Effect<MarkProvenanceResult, Error, never>>(Effect.provide(test, layer)),
   );
+}
+
+interface SingleProgramScenarioOptions {
+  readonly position: PositionRecord;
+  readonly config: Partial<AppConfig>;
+  /** Mark returned per `getPositionValueUsd` read; the last value repeats. */
+  readonly marks: ReadonlyArray<number>;
+  /** Virtual wall clock per read epoch; the last value repeats. */
+  readonly clockMs: ReadonlyArray<number>;
+  readonly poolPrice: number;
+  readonly cycles: number;
+}
+
+/**
+ * Run ONE program (one runtime) for several scan cycles with a virtual clock,
+ * so in-process state (the time-separated peak corroborator) survives across
+ * cycles. The cycle-level `runScenario` above boots a fresh program per cycle,
+ * which would reset that state.
+ */
+async function runSingleProgramScenario(
+  options: SingleProgramScenarioOptions,
+): Promise<MarkProvenanceResult> {
+  const baseNow = Date.now();
+  let readIndex = 0;
+  const adapter = makeAdapter(
+    {},
+    {
+      getPoolState: () => Effect.succeed(basePool(options.poolPrice)),
+      getPositionValueUsd: () => {
+        const mark =
+          options.marks[Math.min(readIndex, options.marks.length - 1)] ?? options.marks[0] ?? 0;
+        readIndex += 1;
+        return Effect.succeed(mark);
+      },
+    },
+  );
+  const layer = makeTestLayer({ adapter, configOverrides: options.config });
+  const clockAt = () => {
+    const epoch = Math.min(Math.max(readIndex - 1, 0), options.clockMs.length - 1);
+    return options.clockMs[epoch] ?? baseNow;
+  };
+  const nowSpy = vi.spyOn(Date, "now").mockImplementation(clockAt);
+  try {
+    return await Effect.runPromise(
+      asOwner<Effect.Effect<MarkProvenanceResult, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.savePosition(options.position);
+            yield* runProgramCycle(program, {
+              cycles: options.cycles,
+              fallbackMs: 15_000,
+              settleMs: 0,
+            });
+            const audit = yield* AuditService;
+            return {
+              decisions: asOwner<ReadonlyArray<DecisionRow>>(yield* audit.getRecentDecisions(200)),
+              position: yield* db.getPosition(options.position.positionId),
+              events: yield* db.getPositionEvents(options.position.poolAddress, 200),
+            };
+          }),
+          layer,
+        ),
+      ),
+    );
+  } finally {
+    nowSpy.mockRestore();
+  }
 }
 
 function eventKinds(events: ReadonlyArray<{ metadata: string | null }>): string[] {
@@ -264,6 +332,90 @@ describe("trailing peak provenance", () => {
     ).toBe(false);
     // The glitch never entered the peak; the next verified mark did.
     expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(53.5, 6);
+  });
+
+  it("keeps an uncorroborated spike out of currentValueUsd, the peak, and every mark gate", async () => {
+    const now = Date.now();
+    const position = makePosition({
+      poolAddress: POOL,
+      positionId: "live-peak-spike-state",
+      positionPubKey: "LivePeakSpikeState111111111111111111111111",
+      depositedUsd: 52.87,
+      currentValueUsd: 52.87,
+      highestValueUsd: 52.87,
+      entryPriceUsd: ENTRY_PRICE,
+      entryAmountXUsd: 26.435,
+      entryAmountYUsd: 26.435,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      timestamp: now - 600_000,
+    });
+    const out = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 1,
+      poolStateAt: () => basePool(ENTRY_PRICE),
+      markAt: () => 78_750.28,
+      config: baseConfig({ paperTrading: false, trailingStopPct: 0.1 }),
+    });
+    // The glitch never becomes the mark: the prior accepted $52.87 is kept
+    // (compounding reads currentValueUsd) and the peak is unchanged.
+    expect(out.position?.currentValueUsd).toBeCloseTo(52.87, 6);
+    expect(out.position?.highestValueUsd).toBeCloseTo(52.87, 6);
+    expect(
+      out.decisions.some((decision) => decision.action === "EXIT"),
+      JSON.stringify(out.decisions),
+    ).toBe(false);
+  });
+
+  it("corroborates legitimate >5× overnight appreciation with a second fresh read, then trips the trailing stop", async () => {
+    // $100 → $600 while the process was stopped is a real >5× step that the
+    // single-read guard alone would freeze at $100 forever. A cached repeat
+    // 5s later must NOT confirm it; the read at +66s (past the 60s adapter
+    // cache) does. A later $530 print (−11.7%) must then trip the stop.
+    const now = Date.now();
+    const position = makePosition({
+      poolAddress: POOL,
+      positionId: "live-overnight-appreciation",
+      positionPubKey: "LiveOvernightAppreciation111111111111111111",
+      depositedUsd: 100,
+      currentValueUsd: 100,
+      highestValueUsd: 100,
+      entryPriceUsd: ENTRY_PRICE,
+      entryAmountXUsd: 50,
+      entryAmountYUsd: 50,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      timestamp: now - 86_400_000,
+    });
+    const out = await runSingleProgramScenario({
+      position,
+      config: baseConfig({
+        // Shadow profile: the protective EXIT is decided and audited but never
+        // submitted (a live close would need a funded wallet).
+        paperTrading: false,
+        autonomousTokenMode: "shadow",
+        trailingStopPct: 0.05,
+        trailingStopConfirmCycles: 1,
+        positionRiskPollMs: 0,
+        scanIntervalMs: 120,
+      }),
+      poolPrice: ENTRY_PRICE,
+      marks: [600, 600, 600, 530],
+      clockMs: [now, now + 5_000, now + 66_000, now + 67_000],
+      cycles: 4,
+    });
+    // The $600 only becomes the peak after the third, genuinely fresh read.
+    expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(600, 6);
+    const trailing = out.decisions.filter(
+      (decision) => decision.action === "EXIT" && decision.reasoning.includes("[trailing-stop]"),
+    );
+    expect(trailing).toHaveLength(1);
+    expect(trailing[0]?.reasoning).toContain("peak $600.00");
+    expect(trailing[0]?.reasoning).toContain("11.7%");
+    // The drawdown breach is what triggers protection; execution is the
+    // unchanged downstream path (shadow here).
+    expect(trailing[0]?.action).toBe("EXIT");
   });
 });
 

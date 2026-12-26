@@ -45,7 +45,8 @@ import { paperMarkTotalUsd } from "../paper-execution.js";
 import {
   advanceEquityPeak,
   computeHodlValueUsd,
-  equityPeakSpike,
+  type EquityPeakSpikeCorroboration,
+  equityPeakCorroboratorFor,
   paperClmmMarkDetailsUsd,
 } from "../pnl.js";
 import {
@@ -108,17 +109,99 @@ function computePositionHodlUsd(pos: PositionRecord, pool: PoolState): number | 
   return hodlLegacyUsd === null ? null : quoteAdjustedHodlUsd(pos, pool, hodlLegacyUsd);
 }
 
+/** Structured fields for one watchdog rejection of an implausible mark. */
+function watchdogSpikeLogFields(
+  pos: PositionRecord,
+  pool: PoolState,
+  equityValueUsd: number,
+  corroboration: EquityPeakSpikeCorroboration,
+) {
+  const spike = corroboration.spike;
+  const candidate = corroboration.candidate;
+  return {
+    pool: pool.address,
+    position: pos.positionId,
+    depositedUsd: pos.depositedUsd,
+    priorPeak: spike === null ? null : spike.priorPeakUsd,
+    observedEquityUsd: spike === null ? equityValueUsd : spike.observedEquityUsd,
+    ceilingUsd: spike === null ? null : spike.ceilingUsd,
+    candidateAgeMs: candidate === null ? null : Date.now() - candidate.firstSeenAtMs,
+  };
+}
+
+/**
+ * Commit one watchdog mark through the same plausibility guard +
+ * time-separated corroboration as the cycle valuation: a single-step >5× mark
+ * is a data glitch until a genuinely fresh read (>= 61 s, past the adapter's
+ * 60 s mark cache) agrees. Returns `false` for a rejected observation, whose
+ * value must stay out of `currentValueUsd`/`highestValueUsd` and out of every
+ * protective gate — a $78,750 mark on a $52.87 position otherwise reads as a
+ * violent bounce on an armed tremor and satisfies take-profit instantly.
+ */
+function applyWatchdogMarkObservation(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+  estimatedValue: number,
+  markKnown: boolean,
+  equityValueUsd: number,
+): boolean {
+  const corroboration = equityPeakCorroboratorFor(rt).observe(
+    pos.positionId,
+    {
+      highestValueUsd: pos.highestValueUsd ?? null,
+      depositedUsd: pos.depositedUsd,
+      equityValueUsd,
+      valueMarkKnown: markKnown,
+    },
+    Date.now(),
+  );
+  if (corroboration.verdict === "pending") {
+    logger.warn(
+      "[risk-watchdog] implausible mark rejected — protective gates skipped this tick",
+      watchdogSpikeLogFields(pos, pool, equityValueUsd, corroboration),
+    );
+    // Keep the prior accepted mark and peak; mark provenance unknown so a
+    // concurrent scan-cycle consumer cannot vote on the rejected value.
+    pos.valueMarkKnown = false;
+    return false;
+  }
+  if (corroboration.verdict === "corroborated") {
+    logger.info("[risk-watchdog] implausible mark corroborated by a second fresh read", {
+      pool: pool.address,
+      position: pos.positionId,
+      equityValueUsd,
+      priorPeak: corroboration.spike === null ? null : corroboration.spike.priorPeakUsd,
+    });
+  }
+  pos.currentValueUsd = estimatedValue;
+  pos.valueMarkKnown = markKnown;
+  pos.highestValueUsd = advanceEquityPeak({
+    highestValueUsd: pos.highestValueUsd ?? null,
+    depositedUsd: pos.depositedUsd,
+    equityValueUsd,
+    valueMarkKnown: pos.valueMarkKnown === true,
+    allowSpike: corroboration.verdict === "corroborated",
+  });
+  return true;
+}
+
 /**
  * Refresh one held position's mark from fresh pool state (and, for live rows,
  * one `getPositionValueUsd` read). Mirrors `refreshPositionValue`'s mark math
  * WITHOUT paper fee accrual, compounding, hedge updates, OOR tracking or
  * `pool_snapshots` writes.
+ *
+ * Returns `false` when the observation was rejected by the equity-peak spike
+ * guard (an uncorroborated >5× mark): the rejected mark is neither persisted
+ * nor allowed to drive tremor / take-profit / loss-cap evaluation, exactly
+ * like an unreadable mark. `true` means the tick may evaluate protective gates.
  */
 function refreshWatchdogMark(
   rt: LiveProgramRuntime,
   pos: PositionRecord,
   pool: PoolState,
-): Effect.Effect<void, never> {
+): Effect.Effect<boolean, never> {
   return Effect.gen(function* () {
     const bounds = effectiveBounds(pos);
     const realMark =
@@ -153,10 +236,9 @@ function refreshWatchdogMark(
     const paperMark = paperMarkTotalUsd(paperMarkDetails);
     const fallbackMark = paperMark ?? estimatePositionValue(pos, pool);
     const estimatedValue = realMark !== null ? realMark : fallbackMark;
-    pos.currentValueUsd = estimatedValue;
     // Fresh pool state backs the paper mark; a live fallback HODL/deposit mark
     // is NOT a valuation of what a close would withdraw.
-    pos.valueMarkKnown = realMark !== null || pos.positionPubKey == null;
+    const markKnown = realMark !== null || pos.positionPubKey == null;
     const equityValueUsd = trailingEquityUsd({
       currentValueUsd: estimatedValue,
       cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
@@ -165,31 +247,15 @@ function refreshWatchdogMark(
       entryAmountXUsd: pos.entryAmountXUsd,
       entryAmountYUsd: pos.entryAmountYUsd,
     });
-    // Same plausibility ceiling as the cycle valuation: a single-step spike
-    // is a data glitch, never value — keep it off the trailing peak and make
-    // the rejection visible (see `equityPeakSpike`).
-    const peakSpike = equityPeakSpike({
-      highestValueUsd: pos.highestValueUsd ?? null,
-      depositedUsd: pos.depositedUsd,
+    const accepted = applyWatchdogMarkObservation(
+      rt,
+      pos,
+      pool,
+      estimatedValue,
+      markKnown,
       equityValueUsd,
-      valueMarkKnown: pos.valueMarkKnown === true,
-    });
-    if (peakSpike !== null) {
-      logger.warn("Implausible equity peak advance rejected — mark kept off the peak", {
-        pool: pool.address,
-        position: pos.positionId,
-        depositedUsd: pos.depositedUsd,
-        priorPeak: peakSpike.priorPeakUsd,
-        observedEquityUsd: peakSpike.observedEquityUsd,
-        ceilingUsd: peakSpike.ceilingUsd,
-      });
-    }
-    pos.highestValueUsd = advanceEquityPeak({
-      highestValueUsd: pos.highestValueUsd ?? null,
-      depositedUsd: pos.depositedUsd,
-      equityValueUsd,
-      valueMarkKnown: pos.valueMarkKnown === true,
-    });
+    );
+    if (!accepted) return false;
     // Persist the mark only; OOR fields are passed through UNCHANGED so the
     // cycle-counted range windows are never mutated by a watchdog tick.
     yield* rt.db
@@ -210,6 +276,7 @@ function refreshWatchdogMark(
           }),
         ),
       );
+    return true;
   });
 }
 
@@ -803,6 +870,7 @@ function executeWatchdogExit(
       yield* sendWatchdogExitAlert(rt, pool, pos, decision);
       rt.trackedPositions.delete(pos.positionId);
       rt.tremorTracker.clear(pos.positionId);
+      rt.equityPeakSpikeCorroborator?.clear(pos.positionId);
       logger.info("[risk-watchdog] protective EXIT executed", {
         pool: decision.poolAddress,
         position: pos.positionId,
@@ -853,6 +921,34 @@ function evaluateTremorVerdict(
   });
 }
 
+function pruneEquityPeakSpikeCandidates(
+  rt: LiveProgramRuntime,
+  activeIds: ReadonlySet<string>,
+): void {
+  rt.equityPeakSpikeCorroborator?.prune(activeIds);
+}
+
+function refreshWatchdogMarkSafely(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+): Effect.Effect<boolean, never> {
+  return refreshWatchdogMark(rt, pos, pool).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        logger.warn("[risk-watchdog] position mark refresh failed (fail-open)", {
+          pool: pool.address,
+          position: pos.positionId,
+          error: String(cause),
+        });
+        // A failed refresh keeps the legacy fail-open behavior (evaluate on
+        // the prior in-memory mark); only an explicit spike rejection skips.
+        return true;
+      }),
+    ),
+  );
+}
+
 function pollHeldPosition(
   rt: LiveProgramRuntime,
   entryPrep: EntryPrepApi,
@@ -860,17 +956,9 @@ function pollHeldPosition(
   pos: PositionRecord,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
-    yield* refreshWatchdogMark(rt, pos, pool).pipe(
-      Effect.catchCause((cause) =>
-        Effect.sync(() => {
-          logger.warn("[risk-watchdog] position mark refresh failed (fail-open)", {
-            pool: pool.address,
-            position: pos.positionId,
-            error: String(cause),
-          });
-        }),
-      ),
-    );
+    const markAccepted = yield* refreshWatchdogMarkSafely(rt, pos, pool);
+    // Rejected spike: no gate may vote on an implausible observation.
+    if (!markAccepted) return;
     const tremorVerdict = evaluateTremorVerdict(rt, pos);
     const decision = yield* evaluateProtectiveExit(rt, pos, pool, tremorVerdict);
     if (decision === null) return;
@@ -921,6 +1009,7 @@ function runHeldPositionRiskPoll(
       else list.push(pos);
     }
     rt.tremorTracker.prune(activeIds);
+    pruneEquityPeakSpikeCandidates(rt, activeIds);
     if (positionsByPool.size === 0) return;
     const heldPools = [...positionsByPool.keys()];
     const prefetchActiveSlices = rt.adapter.prefetchActiveSlices;

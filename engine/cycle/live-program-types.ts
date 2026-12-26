@@ -28,6 +28,7 @@ import type { DexscreenerPoolStats } from "../dexscreener-service.js";
 import type { DiscoveredStatsCache } from "../discovered-stats-cache.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";
 import type { FallingKnifeHysteresisTracker } from "../falling-knife.js";
+import type { EquityPeakSpikeCorroborator } from "../pnl.js";
 import type { TremorTracker } from "../tremor-exit.js";
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
@@ -215,6 +216,12 @@ export interface LiveProgramRuntime {
   fallingKnifeHysteresis: FallingKnifeHysteresisTracker;
   /** In-process repeated-tremor memory for `[tremor-exit]` bounce/rebreak exits. */
   tremorTracker: TremorTracker;
+  /**
+   * In-process time-separated corroboration for implausible (>5×) equity peak
+   * marks shared by the scan cycle and the risk watchdog. Lazily created when
+   * a harness omits it (see `equityPeakCorroboratorFor`).
+   */
+  equityPeakSpikeCorroborator?: EquityPeakSpikeCorroborator | undefined;
   /**
    * In-process normal-lane maker-unwind window starts (ms) keyed by
    * positionId (`MAKER_UNWIND_ENABLED`, default OFF). Absent means no window

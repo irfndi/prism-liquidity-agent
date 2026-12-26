@@ -9,7 +9,12 @@
  * appreciation (including repeated 5× steps) still ratchets.
  */
 import { describe, expect, it } from "vitest";
-import { advanceEquityPeak, equityPeakSpike } from "../engine/pnl.js";
+import {
+  advanceEquityPeak,
+  applyCompoundToCostBasis,
+  EquityPeakSpikeCorroborator,
+  equityPeakSpike,
+} from "../engine/pnl.js";
 
 const DEPOSIT_USD = 52.87;
 const LIVE_SPIKE_USD = 78_750.28;
@@ -101,5 +106,126 @@ describe("advanceEquityPeak plausibility guard", () => {
         valueMarkKnown: true,
       }),
     ).toBeNull();
+  });
+});
+
+describe("EquityPeakSpikeCorroborator time-separated confirmation", () => {
+  const BASE = 1_700_000_000_000;
+  const observation = (equityValueUsd: number) => ({
+    highestValueUsd: DEPOSIT_USD,
+    depositedUsd: DEPOSIT_USD,
+    equityValueUsd,
+    valueMarkKnown: true,
+  });
+
+  it("refuses cached repeats inside the 60s mark cache and confirms only a fresh read", () => {
+    const corroborator = new EquityPeakSpikeCorroborator();
+    expect(corroborator.observe("p1", observation(600), BASE).verdict).toBe("pending");
+    // The adapter serves the SAME cached mark for 60s; a replay cannot
+    // corroborate itself.
+    expect(corroborator.observe("p1", observation(600), BASE + 5_000).verdict).toBe("pending");
+    expect(corroborator.observe("p1", observation(600), BASE + 60_000).verdict).toBe("pending");
+    // 61s after first sight the read bypassed the cache — corroborated.
+    const confirmed = corroborator.observe("p1", observation(600), BASE + 61_000);
+    expect(confirmed.verdict).toBe("corroborated");
+    expect(confirmed.spike?.observedEquityUsd).toBe(600);
+    // A confirmed spike may advance the peak through the allowSpike seam.
+    expect(
+      advanceEquityPeak({
+        highestValueUsd: 100,
+        depositedUsd: 100,
+        equityValueUsd: 600,
+        valueMarkKnown: true,
+        allowSpike: true,
+      }),
+    ).toBe(600);
+    // The default seam still rejects it.
+    expect(
+      advanceEquityPeak({
+        highestValueUsd: 100,
+        depositedUsd: 100,
+        equityValueUsd: 600,
+        valueMarkKnown: true,
+      }),
+    ).toBe(100);
+  });
+
+  it("clears the candidate when the next read is normal, so an isolated glitch can never linger", () => {
+    const corroborator = new EquityPeakSpikeCorroborator();
+    expect(
+      corroborator.observe(
+        "p2",
+        {
+          highestValueUsd: DEPOSIT_USD,
+          depositedUsd: DEPOSIT_USD,
+          equityValueUsd: LIVE_SPIKE_USD,
+          valueMarkKnown: true,
+        },
+        BASE,
+      ).verdict,
+    ).toBe("pending");
+    // A normal read five minutes later ends the episode.
+    expect(corroborator.observe("p2", observation(52.45), BASE + 300_000).verdict).toBe("none");
+    // A fresh glitch starts a NEW candidate; the long-cleared one cannot
+    // corroborate it, even though the old timestamp is >61s in the past.
+    expect(
+      corroborator.observe(
+        "p2",
+        {
+          highestValueUsd: DEPOSIT_USD,
+          depositedUsd: DEPOSIT_USD,
+          equityValueUsd: LIVE_SPIKE_USD,
+          valueMarkKnown: true,
+        },
+        BASE + 300_001,
+      ).verdict,
+    ).toBe("pending");
+  });
+
+  it("never lets a wildly divergent fresh read corroborate the candidate", () => {
+    const corroborator = new EquityPeakSpikeCorroborator();
+    expect(corroborator.observe("p3", observation(600), BASE).verdict).toBe("pending");
+    // 50× the candidate: a different (still implausible) episode — replaced.
+    expect(corroborator.observe("p3", observation(30_000), BASE + 62_000).verdict).toBe("pending");
+    // The replacement is not confirmed by a read one second later.
+    expect(corroborator.observe("p3", observation(30_000), BASE + 63_000).verdict).toBe("pending");
+    expect(corroborator.observe("p3", observation(30_000), BASE + 124_000).verdict).toBe(
+      "corroborated",
+    );
+  });
+
+  it("bounds the pending-candidate map (oldest evicted, newest retained)", () => {
+    const corroborator = new EquityPeakSpikeCorroborator();
+    for (let i = 0; i < 800; i += 1) {
+      corroborator.observe(`bulk-${i}`, observation(600), BASE);
+    }
+    // The oldest candidate was evicted: its +62s read starts a new candidate.
+    expect(corroborator.observe("bulk-0", observation(600), BASE + 62_000).verdict).toBe("pending");
+    // The newest survives and corroborates.
+    expect(corroborator.observe("bulk-799", observation(600), BASE + 62_000).verdict).toBe(
+      "corroborated",
+    );
+    // Prune/clear are safe no-ops for unknown ids.
+    corroborator.prune(new Set());
+    corroborator.clear("bulk-0");
+    expect(corroborator.observe("bulk-0", observation(600), BASE + 124_000).verdict).toBe(
+      "pending",
+    );
+  });
+
+  it("does not let compounding re-latch a rejected spike", () => {
+    // A rejected observation leaves currentValueUsd at the prior accepted
+    // value and the peak unchanged; both compounding call sites read those
+    // fields via applyCompoundToCostBasis, so they cannot re-poison the peak
+    // with the $78,750.28 glitch.
+    const compounded = applyCompoundToCostBasis({
+      depositedUsd: DEPOSIT_USD,
+      currentValueUsd: DEPOSIT_USD,
+      highestValueUsd: DEPOSIT_USD,
+      compoundedFeesUsd: 1.25,
+    });
+    expect(compounded.currentValueUsd).toBeCloseTo(54.12, 6);
+    expect(compounded.highestValueUsd).toBeCloseTo(54.12, 6);
+    expect(compounded.highestValueUsd).toBeLessThan(LIVE_SPIKE_USD / 1_000);
   });
 });

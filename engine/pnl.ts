@@ -1,3 +1,4 @@
+import { setBoundedMap } from "./bounded-collections.js";
 import { positivePriceOrNull } from "./types.js";
 import { liveCloseCostsUsd, paperCloseCostsUsd } from "./fee-capture.js";
 
@@ -491,13 +492,16 @@ export function equityPeakSpike(input: {
  * later fresh marks look like drawdown breaches. A verified mark still must
  * clear the single-step plausibility ceiling (see `equityPeakSpike`): one
  * glitched reserve snapshot can no longer poison `highestValueUsd` forever.
- * Non-finite/non-positive observations never advance the peak.
+ * `allowSpike` is reserved for an observation a time-separated fresh read has
+ * already corroborated (`EquityPeakSpikeCorroborator`); every other caller
+ * keeps the guard. Non-finite/non-positive observations never advance the peak.
  */
 export function advanceEquityPeak(input: {
   readonly highestValueUsd: number | null;
   readonly depositedUsd: number;
   readonly equityValueUsd: number;
   readonly valueMarkKnown: boolean;
+  readonly allowSpike?: boolean | undefined;
 }): number | null {
   if (!input.valueMarkKnown) return input.highestValueUsd;
   const observed = input.equityValueUsd;
@@ -508,7 +512,146 @@ export function advanceEquityPeak(input: {
   const storedBaseline = input.highestValueUsd ?? depositBaseline;
   const highest = Number.isFinite(storedBaseline) ? storedBaseline : depositBaseline;
   if (!(observed > highest)) return input.highestValueUsd;
+  if (input.allowSpike === true) return observed;
   return equityPeakSpike(input) === null ? observed : input.highestValueUsd;
+}
+
+/**
+ * Minimum wall-clock gap between an implausible (>5×) peak observation and
+ * the read that may corroborate it. The adapter caches `getPositionValueUsd`
+ * for 60 s (`POSITION_VALUE_CACHE_TTL_MS` in
+ * `engine/adapter/live/wallet-and-positions.ts`), so a shorter gap could
+ * "confirm" a glitch with a replay of the same cached mark. A confirming read
+ * at or beyond this gap is guaranteed to have bypassed that cache.
+ */
+const EQUITY_PEAK_MIN_CORROBORATION_GAP_MS = 61_000;
+/** Bound for the in-process pending-spike candidate map (closed rows prune). */
+const MAX_PENDING_EQUITY_PEAK_SPIKES = 500;
+/** Two independent observations must agree within this ratio band. */
+const EQUITY_PEAK_CORROBORATION_MIN_RATIO = 0.5;
+const EQUITY_PEAK_CORROBORATION_MAX_RATIO = 2;
+
+/** First observation of an implausible peak, awaiting a fresh confirmation. */
+export interface EquityPeakSpikeCandidate {
+  readonly equityValueUsd: number;
+  readonly firstSeenAtMs: number;
+}
+
+export interface EquityPeakSpikeObservation {
+  readonly highestValueUsd: number | null;
+  readonly depositedUsd: number;
+  readonly equityValueUsd: number;
+  readonly valueMarkKnown: boolean;
+}
+
+/**
+ * - `none`: the observation is not a spike (nothing to corroborate).
+ * - `pending`: the observation is a spike that is not yet corroborated; the
+ *   caller must reject it (keep the prior accepted mark and peak).
+ * - `corroborated`: the spike persisted across a genuinely fresh read; the
+ *   caller may accept it.
+ */
+type EquityPeakSpikeVerdict = "none" | "pending" | "corroborated";
+
+export interface EquityPeakSpikeCorroboration {
+  readonly verdict: EquityPeakSpikeVerdict;
+  readonly spike: EquityPeakSpike | null;
+  readonly candidate: EquityPeakSpikeCandidate | null;
+}
+
+/**
+ * Time-separated corroboration for implausible equity peaks.
+ *
+ * Field basis (2026-12-26 HELP/SOL): one glitched mark ($52.87 → $78,750.28)
+ * poisoned the trailing peak and exited on the next verified mark. The
+ * plausibility ceiling (`equityPeakSpike`) alone cannot distinguish that from
+ * legitimate appreciation while the process was stopped overnight, so a
+ * spike is admitted only after a SECOND, genuinely fresh read (>= 61 s,
+ * beyond the adapter's 60 s mark cache) agrees with the first within 0.5×–2×.
+ * A cached repeat inside that window can never corroborate itself; a normal
+ * read clears the candidate immediately, so an isolated glitch followed by a
+ * normal tick poisons nothing.
+ */
+export class EquityPeakSpikeCorroborator {
+  private readonly pending = new Map<string, EquityPeakSpikeCandidate>();
+
+  observe(
+    positionId: string,
+    observation: EquityPeakSpikeObservation,
+    nowMs: number,
+    minGapMs: number = EQUITY_PEAK_MIN_CORROBORATION_GAP_MS,
+  ): EquityPeakSpikeCorroboration {
+    const spike = equityPeakSpike(observation);
+    if (spike === null) {
+      // A verified non-spike read ends any pending episode. A failed/unknown
+      // read is no evidence either way, so it keeps the candidate pending.
+      if (observation.valueMarkKnown) this.pending.delete(positionId);
+      return { verdict: "none", spike: null, candidate: null };
+    }
+    const candidate = this.pending.get(positionId);
+    if (candidate === undefined) {
+      return {
+        verdict: "pending",
+        spike,
+        candidate: this.remember(positionId, spike.observedEquityUsd, nowMs),
+      };
+    }
+    const gapMs = nowMs - candidate.firstSeenAtMs;
+    if (!Number.isFinite(gapMs) || gapMs < minGapMs) {
+      // Inside the mark-cache window (or a clock anomaly): a repeated read may
+      // replay the SAME cached value, so it cannot corroborate itself. Keep
+      // the ORIGINAL first-seen anchor so its age keeps growing.
+      return { verdict: "pending", spike, candidate };
+    }
+    const ratio = spike.observedEquityUsd / candidate.equityValueUsd;
+    if (
+      !Number.isFinite(ratio) ||
+      ratio < EQUITY_PEAK_CORROBORATION_MIN_RATIO ||
+      ratio > EQUITY_PEAK_CORROBORATION_MAX_RATIO
+    ) {
+      // A genuinely fresh read that disagrees wildly is a different episode:
+      // replace the candidate so the old anchor can never admit this value.
+      return {
+        verdict: "pending",
+        spike,
+        candidate: this.remember(positionId, spike.observedEquityUsd, nowMs),
+      };
+    }
+    this.pending.delete(positionId);
+    return { verdict: "corroborated", spike, candidate };
+  }
+
+  clear(positionId: string): void {
+    this.pending.delete(positionId);
+  }
+
+  /** Drop candidates for positions no longer tracked (closed positions). */
+  prune(activePositionIds: ReadonlySet<string>): void {
+    for (const positionId of this.pending.keys()) {
+      if (!activePositionIds.has(positionId)) this.pending.delete(positionId);
+    }
+  }
+
+  private remember(
+    positionId: string,
+    equityValueUsd: number,
+    nowMs: number,
+  ): EquityPeakSpikeCandidate {
+    const candidate: EquityPeakSpikeCandidate = { equityValueUsd, firstSeenAtMs: nowMs };
+    setBoundedMap(this.pending, positionId, candidate, MAX_PENDING_EQUITY_PEAK_SPIKES);
+    return candidate;
+  }
+}
+
+/**
+ * Lazily attach the corroborator to a runtime-shaped holder. Production boots
+ * it in `startupLiveRuntime`; harnesses that omit the field get one on first
+ * use so no mark path can crash on an incomplete fixture.
+ */
+export function equityPeakCorroboratorFor(holder: {
+  equityPeakSpikeCorroborator?: EquityPeakSpikeCorroborator | undefined;
+}): EquityPeakSpikeCorroborator {
+  return (holder.equityPeakSpikeCorroborator ??= new EquityPeakSpikeCorroborator());
 }
 
 // ─── Portfolio equity (issue #149) ───────────────────────────────────────────
