@@ -441,6 +441,15 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     );
     // Left-tail hard stop: mark PnL ≤ -(deposited × pct) → EXIT. Default 35%.
     const maxPositionLossPct = yield* validatedNumber("MAX_POSITION_LOSS_PCT", 0, 0.35, 1);
+    // Opt-in dedicated loss floor for SINGLE-SIDED entries (e.g. a wide
+    // single-sided SOL bid): widens only those positions' mark-to-market
+    // stop, never the symmetric two-sided cap. 0 inherits MAX_POSITION_LOSS_PCT.
+    const singleSidedMaxPositionLossPct = yield* validatedNumber(
+      "SINGLE_SIDED_MAX_POSITION_LOSS_PCT",
+      0,
+      0,
+      1,
+    );
     // Stale-read guard (2026-12-14): a blind fallback mark must never vote on
     // mark-projection exits. 5 min stale / 30 min forced exit; 0 disables.
     const positionStaleReadMs = yield* validatedNumber(
@@ -723,6 +732,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       feeStarvationAgeMs,
       feeStarvationMinFeesUsd,
       maxPositionLossPct,
+      singleSidedMaxPositionLossPct,
       positionStaleReadMs,
       positionStaleExitMs,
       marketScanMaxNegativeDriftBins,

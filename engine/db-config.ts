@@ -753,6 +753,13 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 1,
   },
   {
+    envKey: "SINGLE_SIDED_MAX_POSITION_LOSS_PCT",
+    kind: "number",
+    field: "singleSidedMaxPositionLossPct",
+    min: 0,
+    max: 1,
+  },
+  {
     envKey: "POSITION_RISK_POLL_MS",
     kind: "number",
     field: "positionRiskPollMs",

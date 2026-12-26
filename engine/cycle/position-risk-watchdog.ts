@@ -47,6 +47,7 @@ import {
   isPositionLossCapBreached,
   positionLossCapReasoning,
   positionLossFraction,
+  resolveEffectiveMaxPositionLossPct,
 } from "../position-loss-cap.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { EntryPrepService, type EntryPrepApi } from "../services.js";
@@ -306,7 +307,7 @@ function evaluateProtectiveExit(
       currentValueUsd: pos.currentValueUsd,
       cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
       cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-      maxLossPct: rt.config.maxPositionLossPct ?? 0.35,
+      maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
     };
     if (isPositionLossCapBreached(lossInput)) {
       return watchdogExitDecision(
