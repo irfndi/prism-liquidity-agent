@@ -50,7 +50,10 @@ export default defineConfig({
       "@solana/spl-token",
       "@meteora-ag/dlmm",
       "@meteora-ag/dlmm-pro-sdk",
-      "effect",
+      // Effect is imported through its subpaths (`effect/Effect`, `effect/Layer`,
+      // `effect/Schema`, …) for colder starts; a bare "effect" pattern matches
+      // only the barrel and leaves those subpaths external (unresolved at runtime).
+      /^effect(?:\/|$)/,
       /^zod(?:\/|$)/,
     ],
   },
