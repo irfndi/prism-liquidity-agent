@@ -118,11 +118,6 @@ function buildImportKeypair(secretKey: number[]): Keypair {
   }
 }
 
-// Effective-wallet resolution, mirroring the engine (engine/config-service.ts):
-// WALLET_PRIVATE_KEY (base58, decoded exactly like engine/adapter-service.ts) takes
-// precedence, then the local keystore written by `prism wallet generate|import` — the
-// engine loads the same keystore as its fallback, so a generated/imported wallet IS the
-// engine's signing wallet. If the env key is present but invalid, returns an error rather
 /** Resolves the effective wallet identity without hiding malformed configured keys. */
 export function resolveEffectivePubkey(): {
   pubkey: string;

@@ -174,5 +174,3 @@ export function readPositionsWithPending(db: DbApi): Effect.Effect<PositionRecor
     return yield* hydratePositionRangeStats(db, enriched);
   });
 }
-
-/** Optional per-position shadow-hedge summary surfaced in JSON output. */
