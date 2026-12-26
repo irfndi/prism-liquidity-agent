@@ -288,12 +288,12 @@ jobs:
   # `exports is not defined` in the AOT path). Reporting a red check for a
   # known upstream bug trains people to ignore red, so this job separates the
   # two: the known signature is a notice, anything else still fails.
-  # Because it gates nothing on PRs (and the supported artifact is the
-  # un-compiled bundle), it runs on main pushes and manual dispatch only — not
-  # on every pull_request, where it burned a full install + build + two
-  # compiles for a notice.
+  # Because it gates nothing (and the supported artifact is the un-compiled
+  # bundle), it runs on manual dispatch only: on every main push it burned a
+  # full install + build + two compiles (~30-60 s per push, ~60 pushes a day)
+  # for a notice that is already known to hit oven-sh/bun#42664.
   compiled-binaries:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
