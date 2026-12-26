@@ -286,6 +286,9 @@ interface CandidateOpsStore {
     Error
   >;
   readonly getMetadata: (key: string) => Effect.Effect<string | null, Error>;
+  readonly getMetadataMany: (
+    keys: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, string>, Error>;
   readonly getMetadataByPrefix: (
     prefix: string,
   ) => Effect.Effect<ReadonlyMap<string, string>, Error>;
@@ -473,6 +476,23 @@ export function createCandidateOpsStore(
           key,
         );
         return row?.value ?? null;
+      }),
+
+    getMetadataMany: (keys) =>
+      tryDb(() => {
+        const result = new Map<string, string>();
+        for (let i = 0; i < keys.length; i += 100) {
+          const chunk = keys.slice(i, i + 100);
+          if (chunk.length === 0) continue;
+          const placeholders = chunk.map(() => "?").join(",");
+          const rows = queryAll<{ key: string; value: string }>(
+            db,
+            `SELECT key, value FROM metadata WHERE key IN (${placeholders})`,
+            ...chunk,
+          );
+          for (const row of rows) result.set(row.key, row.value);
+        }
+        return result;
       }),
 
     getMetadataByPrefix: (prefix) =>

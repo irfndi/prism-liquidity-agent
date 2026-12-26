@@ -560,16 +560,35 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   }): Effect.Effect<{ mint: string; kind: "execution-failure" | "rug" } | null, never> =>
     Effect.gen(function* () {
       const now = Date.now();
+      // One point-read query serves both legs' block + rug keys (same keys,
+      // same freshness); legacy mocks fall back to per-key reads.
+      const keys = [
+        `token_block:${pool.tokenX}`,
+        `token_rug_block:${pool.tokenX}`,
+        `token_block:${pool.tokenY}`,
+        `token_rug_block:${pool.tokenY}`,
+      ];
+      const many = rt.db.getMetadataMany;
+      const batch =
+        many === undefined
+          ? null
+          : yield* many.call(rt.db, keys).pipe(Effect.catch(() => Effect.succeed(null)));
       for (const mint of [pool.tokenX, pool.tokenY]) {
-        const failureRaw = yield* rt.db
-          .getMetadata(`token_block:${mint}`)
-          .pipe(Effect.catch(() => Effect.succeed(null)));
+        const failureRaw =
+          batch !== null
+            ? (batch.get(`token_block:${mint}`) ?? null)
+            : yield* rt.db
+                .getMetadata(`token_block:${mint}`)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
         if (tokenBlockRowBlocksEnter(mint, failureRaw, now, rt.config.stablecoinMints)) {
           return { mint, kind: "execution-failure" };
         }
-        const rugRaw = yield* rt.db
-          .getMetadata(`token_rug_block:${mint}`)
-          .pipe(Effect.catch(() => Effect.succeed(null)));
+        const rugRaw =
+          batch !== null
+            ? (batch.get(`token_rug_block:${mint}`) ?? null)
+            : yield* rt.db
+                .getMetadata(`token_rug_block:${mint}`)
+                .pipe(Effect.catch(() => Effect.succeed(null)));
         if (tokenBlockRowBlocksEnter(mint, rugRaw, now, rt.config.stablecoinMints)) {
           return { mint, kind: "rug" };
         }

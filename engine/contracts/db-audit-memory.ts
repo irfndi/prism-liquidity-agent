@@ -202,6 +202,12 @@ export interface DbAuditMemoryApi {
 
   readonly getMetadata: (key: string) => Effect.Effect<string | null, Error>;
 
+  /** Point-read several metadata keys in one query (chunked under SQLite's
+   *  bound-parameter limit). Optional so legacy mocks fall back per key. */
+  readonly getMetadataMany?: (
+    keys: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, string>, Error>;
+
   /** Batch metadata lookup by key prefix (single query, e.g. `config.%`). */
   readonly getMetadataByPrefix: (
     prefix: string,
