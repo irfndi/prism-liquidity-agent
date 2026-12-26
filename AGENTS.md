@@ -63,6 +63,14 @@ bun run test:tear     # deterministic @anomaly/tear simulations
 bun run test:mutation # curated mutation smoke gate (weekly + on-demand)
 bun run test:lint-rules # anti-slop Oxlint rule tests (REQUIRES Node >= 22 — RuleTester refuses Bun; CI lint job pins Node)
 bun run docs:audit    # agent-facing doc claims vs repo truth
+bun run format:check  # oxfmt --check (CI formatting gate)
+bun run test:evals    # offline agent evals (docs contract + agent surface)
+bun run evals         # same offline agent evals runner
+bun run check:pr      # local pre-push gate mirroring the fast CI checks
+bun run check:file-size      # 2,000-line file-size ratchet
+bun run check:unused-exports # unused-export audit (production importers only)
+bun run check:migrations     # DB migration-version guard
+bun run check:changeset      # changeset gate (PRs that change shipped code)
 bun run knip          # dead-code audit (knip; shrink-only .knip-suppressions.json)
 bun run verify:lean   # Lean 4 kernels + proofs (lake build)
 bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)
@@ -77,6 +85,26 @@ Running `engine/index.ts` directly is guarded: use `prism dev`
 Cloudflare is a separate Bun subproject with its own `package.json`;
 `cloudflare/README.md` covers it. The harness MCP server ships in-tree as
 `prism mcp` (`cli/mcp.ts`) — there is no standalone MCP subproject.
+
+### Before you push (local gate)
+
+Run `bun run check:pr` before every push; it mirrors the fast CI checks
+(toolchain, import boundaries, file-size ratchet, unused-export audit,
+migration-version guard, lint + knip, format:check, docs:audit, anti-slop
+rule tests, agent evals, changeset gate). A red `check:pr` is a red PR.
+
+- **File-size ratchet:** a new production module is capped at 2,000 lines
+  (`bun run check:file-size`); `engine/db.ts` is already at the cap, so split
+  focused modules instead of growing it.
+- **Unused-export audit:** every new exported symbol needs a production
+  importer — tests do not count as production importers
+  (`bun run check:unused-exports`).
+- **Migrations:** DB migration versions are a single global sequence.
+  Merge/fetch origin/main first, run `bun run check:migrations`, and renumber
+  a new migration whose version is already taken on origin/main (PRIS-44: PRs
+  #915 and #921 both claimed v56).
+- **Changesets:** a PR that changes shipped code needs a changeset
+  (`bun run check:changeset` checks it locally; `bun run changeset` creates it).
 
 ### Versioning (Changesets)
 
@@ -442,7 +470,7 @@ isolated, read-only data path and are never added to `marketScanPools`,
 - **Risk gates.** Add new checks as numbered blocks in `engine/risk-service.ts` `evaluateRisk()` and return early on the first rejection. Do not accumulate flags.
 - **Paper trading first.** Any new execution path must work in paper mode before being wired to live on-chain code.
 - **BigInt JSON.** Use `stringifySafe` from `engine/bigint-json.ts` whenever serializing values that may contain SDK-originated `bigint`s.
-- **Formatting.** Run `bun run format` before finishing. CI enforces `oxfmt --check`.
+- **Formatting.** Run `bun run format` before finishing. CI enforces `oxfmt --check`; `bun run format:check` is part of `bun run check:pr`.
 
 ## Testing
 
@@ -454,6 +482,9 @@ isolated, read-only data path and are never added to `marketScanPools`,
   symbols, run `bun run knip:prune` to shrink the ledger. `bigint-buffer`
   (tsdown alias target) and `everystate` (TLA+ shell runner) are ignored in
   `knip.json`.
+- **Rust host gate.** `bun run verify:rust` runs `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, and `cargo test` — the same
+  clippy gate CI enforces.
 - **The gate is `bun run verify`** (`scripts/verify.sh`): the toolchain matrix
   (`check:toolchain`) + import boundaries (`check:boundaries` — engine never
   imports cli/ops/bench, only `run-engine.ts` imports `program.ts`), typecheck

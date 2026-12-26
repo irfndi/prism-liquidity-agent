@@ -25,6 +25,10 @@ bun run setup          # interactive .env wizard
 | `bun run format` | oxfmt --write (engine ops bench cli) |
 | `bun run build` | tsdown -> dist/index.mjs |
 | `bun run check:toolchain` | verify coupled pins (effect/tsgo, oxlint band, dlmm SDK, anti-slop bundles) |
+| `bun run check:pr` | local pre-push gate: runs the fast CI checks (toolchain, boundaries, file-size, unused exports, migrations, lint, format, docs audit, rule tests, evals, changeset) |
+| `bun run check:changeset` | changeset gate for the current branch against origin/main |
+| `bun run check:migrations` | DB migration-version guard (single global sequence) |
+| `bun run test:evals` | offline agent contract evals |
 | `bun run verify` | the full gate: toolchain + boundaries + lint + format + docs audit + Lean + tests + Rust host + TLA+ (pure Everystate, no Java) |
 
 ## Project Constraints
