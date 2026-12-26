@@ -18,15 +18,7 @@ import { rpcCreditWeight } from "./rpc-credit-weight.js";
  *   known (`Content-Length` on a compressed response). Identity responses use
  *   the decoded length (a misleading `Content-Length` is ignored). A
  *   compressed response without `Content-Length` falls back to the decoded
- *   length — conservative (claims no compression savings). For exact true
- *   wire bytes when HTTP/2 omits `Content-Length`, callers can opt into raw
- *   capture (`setWireMeterRawCaptureEnabled(true)`): fetch runs with
- *   `decompress: false`, raw chunks are counted as wire bytes as they arrive,
- *   and the body is decompressed incrementally (gzip/deflate/br/zstd) through
- *   a streaming body whose status/headers match normal fetch — callers receive
- *   the Response before end-of-stream and can read or cancel it normally.
- *   The mode is sampled once per request so toggling it mid-flight never
- *   changes how an in-flight response is handled.
+ *   length — conservative (claims no compression savings).
  * - Request bytes track both `requestBodyBytes` (encoded body) and
  *   `requestWireBytes` (body + explicit headers + URL/method + realistic
  *   request-line + Bun default header overhead). Stream bodies are not
@@ -160,7 +152,6 @@ const hostCounters = new Map<string, MutableWireStats>();
 const rpcMethodCounters = new Map<string, MutableWireStats>();
 
 let meterEnabled = true;
-let rawCaptureEnabled = false;
 let installedOriginal: typeof fetch | null = null;
 let installed = false;
 
@@ -739,171 +730,6 @@ function trackResponseBody(meta: RequestMeta, response: Response): void {
   trackPendingMeasurement((signal) => countResponseStream(meta, response, signal));
 }
 
-function encodingsFor(header: string | null): ReadonlyArray<string> | null {
-  if (header === null) return [];
-  const encodings = header
-    .split(",")
-    .map((part) => part.trim().toLowerCase())
-    .filter((part) => part !== "" && part !== "identity");
-  if (encodings.length === 0) return [];
-  const supported = new Set(["gzip", "x-gzip", "br", "deflate", "zstd"]);
-  return encodings.every((encoding) => supported.has(encoding)) ? encodings : null;
-}
-
-type DecompressionFormat = "gzip" | "brotli" | "deflate" | "zstd";
-
-function decompressionFormat(encoding: string): DecompressionFormat | null {
-  switch (encoding) {
-    case "gzip":
-    case "x-gzip":
-      return "gzip";
-    case "br":
-      return "brotli";
-    case "deflate":
-      return "deflate";
-    case "zstd":
-      return "zstd";
-    default:
-      return null;
-  }
-}
-
-function createDecompressionStream(
-  format: DecompressionFormat,
-): ReadableWritablePair<Uint8Array, Uint8Array> {
-  // SAFETY: Bun and Node accept "brotli"/"zstd" at runtime; the DOM type only
-  // enumerates the standard gzip/deflate formats.
-  const streamFormat = format as CompressionFormat;
-  // SAFETY: DecompressionStream accepts these formats and yields Uint8Array
-  // chunks; its DOM type models BufferSource writable chunks.
-  return new DecompressionStream(streamFormat) as ReadableWritablePair<Uint8Array, Uint8Array>;
-}
-
-function rawCountingStream(
-  meta: RequestMeta,
-  body: ReadableStream<Uint8Array>,
-): ReadableStream<Uint8Array> {
-  const reader = body.getReader();
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const next = await reader.read();
-        if (next.done) {
-          controller.close();
-          return;
-        }
-        recordResponse(meta, next.value.byteLength, 0);
-        controller.enqueue(next.value);
-      } catch (error) {
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      await reader.cancel(reason);
-    },
-  });
-}
-
-function decodedCountingStream(meta: RequestMeta): TransformStream<Uint8Array, Uint8Array> {
-  return new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      recordResponse(meta, 0, chunk.byteLength);
-      controller.enqueue(chunk);
-    },
-  });
-}
-
-function trackStreamCompletion(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  const reader = stream.getReader();
-  let markDone: (() => void) | undefined;
-  const measurement = new Promise<void>((resolve) => {
-    markDone = resolve;
-  });
-  trackPendingMeasurement((signal) =>
-    Promise.race([
-      measurement,
-      new Promise<void>((resolve) => {
-        signal.addEventListener("abort", () => resolve(), { once: true });
-      }),
-    ]),
-  );
-  const done = (): void => {
-    markDone?.();
-    markDone = undefined;
-  };
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const next = await reader.read();
-        if (next.done) {
-          done();
-          controller.close();
-          return;
-        }
-        controller.enqueue(next.value);
-      } catch (error) {
-        done();
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      done();
-      await reader.cancel(reason);
-    },
-  });
-}
-
-function rebuildResponse(body: BodyInit, original: Response): Response {
-  const rebuilt = new Response(body, {
-    status: original.status,
-    statusText: original.statusText,
-    headers: original.headers,
-  });
-  try {
-    Object.defineProperty(rebuilt, "url", { value: original.url, configurable: true });
-    Object.defineProperty(rebuilt, "redirected", {
-      value: original.redirected,
-      configurable: true,
-    });
-  } catch {
-    // Best-effort metadata preservation; body/status/headers already match.
-  }
-  return rebuilt;
-}
-
-function canCaptureRaw(response: Response, method: string): boolean {
-  if (method.toUpperCase() === "HEAD") return false;
-  if (response.status === 204 || response.status === 304 || response.body === null) return false;
-  const encodings = encodingsFor(response.headers.get("content-encoding"));
-  return encodings !== null && encodings.length > 0;
-}
-
-function captureRawResponse(
-  meta: RequestMeta,
-  body: ReadableStream<Uint8Array>,
-  response: Response,
-): Response {
-  const encodings = encodingsFor(response.headers.get("content-encoding")) ?? [];
-  let stream = rawCountingStream(meta, body);
-  for (let index = encodings.length - 1; index >= 0; index -= 1) {
-    const encoding = encodings[index];
-    if (encoding === undefined) continue;
-    const format = decompressionFormat(encoding);
-    if (format === null) continue;
-    stream = stream.pipeThrough(createDecompressionStream(format));
-  }
-  stream = stream.pipeThrough(decodedCountingStream(meta));
-  return rebuildResponse(trackStreamCompletion(stream), response);
-}
-
-type BunFetchInit = RequestInit & { readonly decompress?: boolean };
-
-function rawCaptureInit(init: RequestInit | undefined): RequestInit {
-  const base: BunFetchInit = init === undefined ? {} : init;
-  const withOption: BunFetchInit = { ...base, decompress: false };
-  return withOption;
-}
-
 async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const fetchImpl = underlyingFetch();
   if (!meterEnabled) {
@@ -916,13 +742,7 @@ async function meteredFetchImpl(input: RequestInfo | URL, init?: RequestInit): P
     return fetchImpl(input, init);
   }
   recordRequest(meta);
-  // Sample raw capture once per request: fetch options and response handling
-  // must agree even if the setting is toggled while the request is in flight.
-  const rawCapture = rawCaptureEnabled;
-  const response = await fetchImpl(input, rawCapture ? rawCaptureInit(init) : init);
-  if (rawCapture && canCaptureRaw(response, meta.method) && response.body !== null) {
-    return captureRawResponse(meta, response.body, response);
-  }
+  const response = await fetchImpl(input, init);
   trackResponseBody(meta, response);
   return response;
 }
@@ -991,16 +811,6 @@ export function meteredFetchWithSignal(signal: AbortSignal): typeof fetch {
 /** Enable/disable counting (adapter injection checks this via meteredFetch). */
 export function setWireMeterEnabled(enabled: boolean): void {
   meterEnabled = enabled;
-}
-
-/**
- * Opt-in raw response capture for true wire bytes when providers omit
- * `Content-Length` (HTTP/2). Runs fetch with `decompress: false`, counts raw
- * bytes as wire bytes, decompresses locally, and returns an equivalent
- * decoded Response to callers.
- */
-export function setWireMeterRawCaptureEnabled(enabled: boolean): void {
-  rawCaptureEnabled = enabled;
 }
 
 /** Record cached responses that avoided an HTTP call (per host / RPC method). */

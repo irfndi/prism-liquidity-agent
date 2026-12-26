@@ -283,8 +283,7 @@
     "engine/wire-meter.ts::DEFAULT_HTTP_REQUEST_OVERHEAD_BYTES",
     "engine/wire-meter.ts::pendingResponseMeasurementCount",
     "engine/wire-meter.ts::recordWebSocketBytes",
-    "engine/wire-meter.ts::recordWireCacheHit",
-    "engine/wire-meter.ts::setWireMeterRawCaptureEnabled"
+    "engine/wire-meter.ts::recordWireCacheHit"
   ],
   "types": [
     "engine/adapter-retry.ts::CircuitBreakerState",
