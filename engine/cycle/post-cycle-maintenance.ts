@@ -22,6 +22,7 @@ import {
 import { diagnoseEntryCapConflicts } from "../config-conflicts.js";
 import { EPOCH_REGRESSION_CHECK_CYCLES, watchCurrentEpochRegression } from "../epoch-regression.js";
 import { openExposureUsd } from "../capital-policy.js";
+import { dlmmProLiveCycleHookInput, runDlmmProLiveCycleHook } from "./dlmm-pro-live-cycle-hook.js";
 import { recordConfigHistory } from "../config-history.js";
 import { reloadConfigAtCycleBoundary } from "../config/hot-reload.js";
 import { SOL_MINT } from "../constants.js";
@@ -1771,6 +1772,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* reloadConfigAtCycleBoundary(rt.config);
       yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
       rt.refreshThresholdsAfterReload();
+      // Slice 4: EXIT-sovereign DLMM Pro reconcile/monitor runs FIRST; a default-off empty book is a no-op.
+      yield* runDlmmProLiveCycleHook(dlmmProLiveCycleHookInput(rt));
       yield* rt.refreshDerivedMoney(); // AX-DERIVE (re-run below once the SOL price lands)
       rt.coreDataFailuresThisCycle = 0;
       rt.cycleAppliedProposalIds = new Set<string>();

@@ -237,6 +237,19 @@ export interface LiveProgramRuntime {
    */
   safetyRejectedAtByPool: Map<string, number>;
   /**
+   * Open live DLMM Pro position leg mints, refreshed by the live cycle hook
+   * every cycle. `null` = UNKNOWN: not hydrated yet, or the persisted book read
+   * has not succeeded this process (never a verified-empty book). READ-ONLY
+   * cross-lane exposure for the classic `MAX_POSITIONS_PER_TOKEN` cap (the
+   * DLMM Pro rows live in metadata, never in `trackedPositions`, so the classic
+   * lane's own book cannot see them); while null and the lane is enabled the
+   * cap-controlled classic ENTER fails closed, EXIT stays free.
+   */
+  dlmmProLiveOpenLegs: ReadonlyArray<{
+    readonly tokenXMint: string;
+    readonly tokenYMint: string;
+  }> | null;
+  /**
    * Persisted deterministic safety exclusions (issue #591), keyed by pool
    * address and mirrored from the metadata table. Consulted to keep
    * positionless rejected pools out of the universe gate, scan set and

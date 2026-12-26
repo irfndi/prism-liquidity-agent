@@ -414,6 +414,98 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(result.reason).toContain("(1/1 open)");
   });
 
+  it("counts open live DLMM Pro legs as cross-lane exposure under the same cap", () => {
+    // A live DLMM Pro position on TOKEN/SOL must block a classic TOKEN/USDC
+    // entry: the DLMM Pro book lives in metadata and is exposed read-only.
+    const blocked = evaluateRisk(
+      riskConfigFor(1),
+      makeEnter("pool-2"),
+      makeCtx({
+        poolAddress: "pool-2",
+        externalTokenExposure: [{ tokenXMint: TOKEN_A, tokenYMint: SOL_MINT }],
+      }),
+    );
+    expect(blocked.approved).toBe(false);
+    expect(blocked.reason).toContain("[token-position-cap]");
+    expect(blocked.reason).toContain(TOKEN_A);
+    expect(blocked.reason).toContain("(1/1 open)");
+
+    // Caps-only: exposure on another token never blocks this candidate, and
+    // majors (SOL/stablecoins) on the external row never count.
+    const allowed = evaluateRisk(
+      riskConfigFor(1),
+      makeEnter("pool-3"),
+      makeCtx({
+        poolAddress: "pool-3",
+        candidateTokenMints: [TOKEN_B, SOL_MINT],
+        externalTokenExposure: [{ tokenXMint: TOKEN_A, tokenYMint: SOL_MINT }],
+      }),
+    );
+    expect(allowed.approved).toBe(true);
+  });
+
+  it("fails cap-controlled ENTERs closed while the enabled lane's exposure is unreadable", () => {
+    // UNKNOWN (null) external exposure is not a verified-empty book: with the
+    // live lane enabled and the cap armed, the gate cannot prove the cap, so
+    // ENTER is refused fail-closed (the startup/hydration state after a failed
+    // persisted-book read is exactly this null).
+    const blocked = evaluateRisk(
+      riskConfigFor(1),
+      makeEnter("pool-2"),
+      makeCtx({
+        poolAddress: "pool-2",
+        candidateTokenMints: [TOKEN_A, SOL_MINT],
+        externalTokenExposure: null,
+        externalTokenExposureRequired: true,
+      }),
+    );
+    expect(blocked.approved).toBe(false);
+    expect(blocked.reason).toContain("[token-position-cap]");
+    expect(blocked.reason).toContain("unreadable or not yet hydrated");
+
+    // A verified-EMPTY external book is a known state and admits normally.
+    const verifiedEmpty = evaluateRisk(
+      riskConfigFor(1),
+      makeEnter("pool-2"),
+      makeCtx({
+        poolAddress: "pool-2",
+        candidateTokenMints: [TOKEN_A, SOL_MINT],
+        externalTokenExposure: [],
+        externalTokenExposureRequired: true,
+      }),
+    );
+    expect(verifiedEmpty.approved).toBe(true);
+  });
+
+  it("keeps a disabled live lane zero-impact on unknown exposure and on EXIT", () => {
+    // DLMM_PRO_LIVE_ENABLED=false: an un-hydrated snapshot (null) must not block
+    // classic entries at all.
+    const disabledLane = evaluateRisk(
+      riskConfigFor(1),
+      makeEnter("pool-2"),
+      makeCtx({
+        poolAddress: "pool-2",
+        candidateTokenMints: [TOKEN_A, SOL_MINT],
+        externalTokenExposure: null,
+        externalTokenExposureRequired: false,
+      }),
+    );
+    expect(disabledLane.approved).toBe(true);
+
+    // EXIT never reaches the per-token cap gate even with unknown exposure.
+    const exit = evaluateRisk(
+      riskConfigFor(1),
+      { ...makeEnter("pool-2"), action: "EXIT" },
+      makeCtx({
+        poolAddress: "pool-2",
+        candidateTokenMints: [TOKEN_A, SOL_MINT],
+        externalTokenExposure: null,
+        externalTokenExposureRequired: true,
+      }),
+    );
+    expect(exit.approved).toBe(true);
+  });
+
   it("cap 2 allows the second pool of a token and blocks the third", () => {
     const accepted = evaluateRisk(
       riskConfigFor(2),

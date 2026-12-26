@@ -8,6 +8,7 @@ import { SignerPolicyViolationError } from "../engine/signer-policy.js";
 import type { VenueEnterRequest, VenueLiveGateInput } from "../engine/venue-execution.js";
 import { venueById } from "../engine/venue.js";
 import {
+  isDlmmProMissingAccountError,
   validateDlmmProRanges,
   type DlmmProBuiltTransaction,
   type DlmmProLimitOrderRead,
@@ -157,6 +158,7 @@ interface FakePortOptions {
   readonly position?: DlmmProPositionRead | null;
   readonly limitOrder?: DlmmProLimitOrderRead | null;
   readonly failPoolRead?: boolean;
+  readonly positionReadError?: Error;
   readonly failOpenBuild?: boolean;
   readonly failCloseBuild?: boolean;
   readonly failCloseSend?: boolean;
@@ -298,6 +300,7 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
     },
     async readPosition(input) {
       calls.push({ method: "readPosition", input });
+      if (options.positionReadError !== undefined) throw options.positionReadError;
       return state.position;
     },
     async getLatestBlockhash() {
@@ -451,7 +454,7 @@ describe("DLMM Pro live gate (default OFF, fail closed)", () => {
     expect(noPort.reasons.join(" ")).toContain("no execution port");
   });
 
-  it("refuses every action before any port call when the flag is off", async () => {
+  it("refuses ENTER-side actions before any port call when the flag is off", async () => {
     const fake = createFakeDlmmProPort();
     const adapter = makeAdapter(fake, { enabled: false });
     await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(/disabled/);
@@ -465,18 +468,45 @@ describe("DLMM Pro live gate (default OFF, fail closed)", () => {
       }),
     ).rejects.toThrow(/disabled/);
     await expect(
-      adapter.decreasePosition({
+      adapter.openMultiRangePosition({
+        poolAddress: FAKE_POOL,
+        ranges: TWO_RANGES,
+        sizeUsd: 150,
+        amountXAtomic: "1000000000",
+        amountYAtomic: "50000000",
+        base: "x",
+        slippageBps: 100,
+      }),
+    ).rejects.toThrow(/disabled/);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("keeps EXIT sovereign when the flag is off (a disabled flag can never strand a position)", async () => {
+    const decreaseFake = createFakeDlmmProPort();
+    await expect(
+      makeAdapter(decreaseFake, { enabled: false }).decreasePosition({
         reference: REF,
         liquidityAtomic: "1",
         amountMinXAtomic: "0",
         amountMinYAtomic: "0",
       }),
-    ).rejects.toThrow(/disabled/);
-    await expect(adapter.claimFees(REF)).rejects.toThrow(/disabled/);
-    await expect(
-      adapter.closePosition({ reference: REF, depositedUsd: 150, priorFeesUsd: 0 }),
-    ).rejects.toThrow(/disabled/);
-    expect(fake.calls).toHaveLength(0);
+    ).resolves.toMatchObject({ txSignatures: ["fake-tx-1"] });
+    expect(decreaseFake.callsTo("buildDecreasePosition")).toHaveLength(1);
+
+    const claimFake = createFakeDlmmProPort();
+    const claim = await makeAdapter(claimFake, { enabled: false }).claimFees(REF);
+    expect(claimFake.callsTo("buildClaimFees")).toHaveLength(1);
+    expect(claim.feesUsd).not.toBeNull();
+
+    const closeFake = createFakeDlmmProPort();
+    const close = await makeAdapter(closeFake, { enabled: false }).closePosition({
+      reference: REF,
+      entryOverheadUsd: 1,
+      depositedUsd: 150,
+      priorFeesUsd: 0,
+    });
+    expect(close.txSignatures.length).toBeGreaterThan(0);
+    expect(closeFake.callsTo("buildClosePosition")).toHaveLength(1);
   });
 
   it("refuses paper mode, no wallet, and no port", async () => {
@@ -565,6 +595,27 @@ describe("DLMM Pro live adapter reads", () => {
   it("listWalletPositions fails closed instead of returning an empty book", async () => {
     const adapter = makeAdapter(createFakeDlmmProPort());
     await expect(adapter.listWalletPositions()).rejects.toThrow(/discovery is unavailable/);
+  });
+
+  it("classifies the pinned SDK's missing-account throw as absent, other failures as unreadable", async () => {
+    expect(isDlmmProMissingAccountError(new Error(`Account not found: ${FAKE_POSITION}`))).toBe(
+      true,
+    );
+    expect(isDlmmProMissingAccountError(new Error("502 Bad Gateway"))).toBe(false);
+    expect(isDlmmProMissingAccountError("Account not found")).toBe(true);
+
+    const missing = makeAdapter(
+      createFakeDlmmProPort({
+        positionReadError: new Error(`Account not found: ${FAKE_POSITION}`),
+      }),
+    );
+    await expect(missing.reconcilePosition(REF)).resolves.toEqual({ status: "absent" });
+
+    const transport = makeAdapter(
+      createFakeDlmmProPort({ positionReadError: new Error("502 Bad Gateway") }),
+    );
+    const verdict = await transport.reconcilePosition(REF);
+    expect(verdict.status).toBe("unreadable");
   });
 });
 

@@ -171,6 +171,30 @@ export interface RiskContext {
    * (legacy callers) leaves the gate off.
    */
   readonly candidateTokenMints?: ReadonlyArray<string | null | undefined> | undefined;
+  /**
+   * Read-only cross-lane token exposure (open live DLMM Pro position legs).
+   * Counted by the same `MAX_POSITIONS_PER_TOKEN` cap as classic positions so
+   * two lanes can never double-allocate one meme token; never inserted into
+   * the classic position book, sizing or exposure math.
+   *
+   * `null` = the live book is unhydrated/unreadable (UNKNOWN, not a
+   * verified-empty book). While `externalTokenExposureRequired` is true the
+   * per-token cap cannot be evaluated, so ENTER is refused fail-closed; EXIT
+   * and REBALANCE never reach this gate.
+   */
+  readonly externalTokenExposure?:
+    | ReadonlyArray<{
+        readonly tokenXMint?: string | null | undefined;
+        readonly tokenYMint?: string | null | undefined;
+      }>
+    | null
+    | undefined;
+  /**
+   * True when the external lane is enabled (`DLMM_PRO_LIVE_ENABLED`). A
+   * disabled lane leaves an unknown external book zero-impact; an enabled lane
+   * fails cap-controlled ENTERs closed until a trustworthy snapshot exists.
+   */
+  readonly externalTokenExposureRequired?: boolean | undefined;
 }
 
 export interface RiskResult {

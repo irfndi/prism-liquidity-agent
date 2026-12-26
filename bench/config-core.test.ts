@@ -633,6 +633,24 @@ describe("KNOWN_CONFIG_KEYS registry", () => {
       expect(KNOWN_CONFIG_KEYS).toContain(spec.envKey);
     }
   });
+
+  it("keeps the DLMM Pro canary caps non-secret, sorted and config.toml-admissible", async () => {
+    for (const key of ["DLMM_PRO_LIVE_MAX_SIZE_USD", "DLMM_PRO_LIVE_MAX_OPEN_POSITIONS"]) {
+      expect(KNOWN_CONFIG_KEYS).toContain(key);
+      expect(isSecretConfigKey(key)).toBe(false);
+    }
+    const enabledIndex = KNOWN_CONFIG_KEYS.indexOf("DLMM_PRO_LIVE_ENABLED");
+    expect(KNOWN_CONFIG_KEYS[enabledIndex + 1]).toBe("DLMM_PRO_LIVE_MAX_OPEN_POSITIONS");
+    expect(KNOWN_CONFIG_KEYS[enabledIndex + 2]).toBe("DLMM_PRO_LIVE_MAX_SIZE_USD");
+    const defaults = await loadConfig();
+    expect(defaults.dlmmProLiveMaxSizeUsd).toBe(25);
+    expect(defaults.dlmmProLiveMaxOpenPositions).toBe(1);
+    vi.stubEnv("DLMM_PRO_LIVE_MAX_SIZE_USD", "900");
+    vi.stubEnv("DLMM_PRO_LIVE_MAX_OPEN_POSITIONS", "9");
+    const clamped = await loadConfig();
+    expect(clamped.dlmmProLiveMaxSizeUsd).toBe(500);
+    expect(clamped.dlmmProLiveMaxOpenPositions).toBe(5);
+  });
 });
 
 describe("migration classification + defaults", () => {

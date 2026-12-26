@@ -481,6 +481,23 @@ export interface DlmmProSdkPort {
   buildCloseLimitOrder: (input: DlmmProCloseLimitOrderRequest) => Promise<DlmmProBuiltTransaction>;
 }
 
+// ─── SDK error classification ────────────────────────────────────────────────
+
+/**
+ * The pinned DLMM Pro SDK (0.2.0) reaches position accounts through
+ * `fetchPositionArrayWithPositions` → Anchor's `getAccountData`, whose
+ * `ownedData` helper throws `Account not found: <pubkey>` when RPC confirms the
+ * account does not exist. That is a CONFIRMED absence (an externally
+ * closed/closed-by-another-process position), not a transport failure: the
+ * EXIT-sovereign reconcile path may close the row on it, while every other
+ * throw (timeouts, decode errors, RPC faults) stays `unreadable` so a row is
+ * never silently soft-closed on an infrastructure failure.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: catch bindings are unknown by construction and narrowed only for classification.
+export function isDlmmProMissingAccountError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /account not found/i.test(message);
+}
 // ─── Fail-closed default port ────────────────────────────────────────────────
 
 const UNAVAILABLE_REASON =
@@ -958,9 +975,18 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
       const owner = await publicKey(input.ownerAddress);
       const positionAddress = sdk.derivePosition(nftMint, sdk.DLMM_PRO_PROGRAM_ID);
       const poolRead = await port.readPool(input.poolAddress);
-      const positionRead = await sdkClient.state.fetchPositionArrayWithPositions(positionAddress, {
-        withReward: poolRead.hasLiquidityMining,
-      });
+      // A confirmed missing account is `null` (absent); anything else throws and
+      // the adapter classifies it `unreadable` — a transport/decode failure must
+      // never soft-close a live position.
+      const positionRead = await sdkClient.state
+        .fetchPositionArrayWithPositions(positionAddress, {
+          withReward: poolRead.hasLiquidityMining,
+        })
+        .catch((error) => {
+          if (isDlmmProMissingAccountError(error)) return null;
+          throw error;
+        });
+      if (positionRead === null) return null;
       // SAFETY: fetchPositionArrayWithPositions returns the two decoded
       // position shapes in its union; the subsequent loop narrows each entry
       // through the `rewards` capability check below.
