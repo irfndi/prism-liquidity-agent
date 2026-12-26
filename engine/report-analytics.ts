@@ -694,7 +694,7 @@ function readOpenPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecor
  * receives the unfiltered ledger so its coverage block still counts those
  * exclusions honestly.
  */
-function isReportPerformanceCohortPosition(
+export function isReportPerformanceCohortPosition(
   position: PositionRecord,
   classification?: LedgerClassification,
 ): boolean {
