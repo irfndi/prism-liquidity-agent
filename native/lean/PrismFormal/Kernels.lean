@@ -2724,3 +2724,174 @@ def tremor_step
       state.hasRecoveredSinceArm drop_bps bounce_exit_bps rebreak_bps
     { exit := reason != 0, reason := reason, tremorCount := tremor_count,
       armed := armed, state := state }
+
+/-! ## Maker-unwind normal-lane policy (W15 maker-unwind family)
+
+Ported from `engine/maker-unwind.ts` (`evaluateMakerUnwind` and the
+`makerUnwindGasCostBps` conservative ceiling). Basis points are integers
+(10_000 = 100%), bin ids and timestamps are integers. The host projects USD
+into micro-USD first — `usdToMicroUsdScaledFloor(positionSizeUsd, 1)` for the
+position notional and `usdToMicroUsdScaledCeil(relistGasCostUsd, 1)` for the
+relist gas — exactly the quantization the TS kernel itself performs, so the
+compared numbers are the production numbers. Non-finite / non-integer inputs
+(NaN, Infinity, fractional bin ids) cannot occur in this integer domain; the
+TS path rejects them with `invalid-input` before the same comparisons.
+
+Action codes: 0 = force-taker-exit, 1 = place-maker-unwind, 2 = hold.
+Force reason codes: 0 = none, 1 = loss-cap, 2 = timeout, 3 = downtrend-break,
+4 = quote-leg-x, 5 = no-token-x, 6 = not-oor-below, 7 = unprofitable-vs-gas,
+8 = disabled, 9 = invalid-input. `oorCode`: 0 = below (the only side a maker
+unwind may address), 1 = above, 2 = in range, 3 = unknown. -/
+
+def maker_unwind_force : Nat := 0
+def maker_unwind_place : Nat := 1
+def maker_unwind_hold : Nat := 2
+
+def maker_unwind_reason_none : Nat := 0
+def maker_unwind_reason_loss_cap : Nat := 1
+def maker_unwind_reason_timeout : Nat := 2
+def maker_unwind_reason_downtrend_break : Nat := 3
+def maker_unwind_reason_quote_leg_x : Nat := 4
+def maker_unwind_reason_no_token_x : Nat := 5
+def maker_unwind_reason_not_oor_below : Nat := 6
+def maker_unwind_reason_unprofitable_vs_gas : Nat := 7
+def maker_unwind_reason_disabled : Nat := 8
+def maker_unwind_reason_invalid_input : Nat := 9
+
+structure MakerUnwindConfig where
+  enabled : Bool
+  widthBins : Nat
+  minOffsetBins : Nat
+  maxTimeoutMs : Nat
+  maxLossBps : Int
+  minExpectedSaveBps : Int
+  maxDowntrendBps : Int
+  deriving DecidableEq, Repr
+
+structure MakerUnwindInput where
+  oorCode : Nat
+  activeBinId : Int
+  binStep : Nat
+  hasTokenX : Bool
+  isQuoteStableOrSolX : Bool
+  positionSizeMicro : Nat
+  unrealizedPnlBps : Int
+  recentDriftBps : Int
+  estimatedTakerImpactBps : Int
+  baseFeeRateBps : Int
+  relistGasCostMicro : Nat
+  unwindStartedAtMs : Option Int
+  nowMs : Int
+  lossCapBreached : Bool
+  deriving DecidableEq, Repr
+
+structure MakerUnwindVerdict where
+  action : Nat
+  reason : Nat
+  lowerBinId : Int
+  upperBinId : Int
+  expectedEdgeBps : Int
+  timeoutAtMs : Int
+  remainingMs : Int
+  deriving DecidableEq, Repr
+
+def maker_unwind_force_verdict (reason : Nat) : MakerUnwindVerdict :=
+  { action := maker_unwind_force, reason := reason, lowerBinId := 0, upperBinId := 0,
+    expectedEdgeBps := 0, timeoutAtMs := 0, remainingMs := 0 }
+
+/-- Conservative relist gas in bps of the position notional, rounded UP: the
+ceiling of `gasMicro * 10_000 / sizeMicro`; a non-positive notional is unknown
+(`none`), a zero gas cost is exactly 0 bps. -/
+def maker_unwind_gas_bps (position_size_micro relist_gas_micro : Nat) : Option Nat :=
+  if position_size_micro = 0 then none
+  else if relist_gas_micro = 0 then some 0
+  else some ((relist_gas_micro * 10_000 + position_size_micro - 1) / position_size_micro)
+
+/-- Malformed config (width/offset/timeout below 1, negative min-save) fails
+closed. `minExpectedSaveBps` is signed so a negative floor is representable and
+rejected, matching the TS `isIntegerAtLeast(..., 0)` check. -/
+def maker_unwind_config_valid (c : MakerUnwindConfig) : Bool :=
+  decide (1 ≤ c.widthBins) && decide (1 ≤ c.minOffsetBins) &&
+    decide (1 ≤ c.maxTimeoutMs) && decide (0 ≤ c.minExpectedSaveBps)
+
+def maker_unwind_input_valid (i : MakerUnwindInput) : Bool :=
+  decide (i.oorCode ≤ 3) && decide (1 ≤ i.binStep) &&
+    decide (1 ≤ i.positionSizeMicro) &&
+    match i.unwindStartedAtMs with
+    | none => true
+    | some started => decide (started ≤ i.nowMs)
+
+/-- EXIT sovereignty: an explicit loss-cap flag or PnL at/below the hard floor. -/
+def maker_unwind_loss_cap_triggered (i : MakerUnwindInput) (c : MakerUnwindConfig) : Bool :=
+  i.lossCapBreached || decide (i.unrealizedPnlBps ≤ c.maxLossBps)
+
+def maker_unwind_elapsed_ms (i : MakerUnwindInput) : Option Int :=
+  match i.unwindStartedAtMs with
+  | none => none
+  | some started => some (i.nowMs - started)
+
+/-- Safety checks that do not need the clock. A disabled policy reports
+`disabled` even when a window is somehow active (the timeout check runs first). -/
+def maker_unwind_safety_rest (i : MakerUnwindInput) (c : MakerUnwindConfig) : Option Nat :=
+  if !c.enabled then some maker_unwind_reason_disabled
+  else if i.isQuoteStableOrSolX then some maker_unwind_reason_quote_leg_x
+  else if !i.hasTokenX then some maker_unwind_reason_no_token_x
+  else if decide (i.recentDriftBps ≤ c.maxDowntrendBps) then
+    some maker_unwind_reason_downtrend_break
+  else none
+
+/-- Timeout supremacy: an elapsed window at/over the cap forces the taker exit
+before any other safety reason is consulted. -/
+def maker_unwind_safety_reason
+    (i : MakerUnwindInput) (c : MakerUnwindConfig) (elapsed : Option Int) : Option Nat :=
+  match elapsed with
+  | none => maker_unwind_safety_rest i c
+  | some e =>
+    if decide ((c.maxTimeoutMs : Int) ≤ e) then some maker_unwind_reason_timeout
+    else maker_unwind_safety_rest i c
+
+/-- Placement: strictly-above-active Ask geometry, non-negative net edge above
+the configured floor, and conservative gas accounting. Every failing check
+reports its own force reason in the same order the TS kernel checks them. -/
+def maker_unwind_placement (i : MakerUnwindInput) (c : MakerUnwindConfig) : MakerUnwindVerdict :=
+  if i.oorCode ≠ 0 then maker_unwind_force_verdict maker_unwind_reason_not_oor_below
+  else
+    match maker_unwind_gas_bps i.positionSizeMicro i.relistGasCostMicro with
+    | none => maker_unwind_force_verdict maker_unwind_reason_invalid_input
+    | some gasCostBps =>
+      let edge : Int := i.estimatedTakerImpactBps + i.baseFeeRateBps - (gasCostBps : Int)
+      if decide (edge < 0) || decide (edge < c.minExpectedSaveBps) then
+        maker_unwind_force_verdict maker_unwind_reason_unprofitable_vs_gas
+      else
+        let lower : Int := i.activeBinId + (c.minOffsetBins : Int)
+        let upper : Int := lower + (c.widthBins : Int) - 1
+        let timeoutAt : Int := i.nowMs + (c.maxTimeoutMs : Int)
+        if decide (lower ≤ i.activeBinId) then
+          maker_unwind_force_verdict maker_unwind_reason_invalid_input
+        else if decide (upper < lower) then
+          maker_unwind_force_verdict maker_unwind_reason_invalid_input
+        else
+          { action := maker_unwind_place, reason := maker_unwind_reason_none,
+            lowerBinId := lower, upperBinId := upper, expectedEdgeBps := edge,
+            timeoutAtMs := timeoutAt, remainingMs := 0 }
+
+/-- The maker-unwind decision kernel: loss cap, then config/input validity,
+then timeout/safety, then hold-or-place. -/
+def evaluate_maker_unwind
+    (i : MakerUnwindInput) (c : MakerUnwindConfig) : MakerUnwindVerdict :=
+  if maker_unwind_loss_cap_triggered i c then
+    maker_unwind_force_verdict maker_unwind_reason_loss_cap
+  else if !maker_unwind_config_valid c then
+    maker_unwind_force_verdict maker_unwind_reason_invalid_input
+  else if !maker_unwind_input_valid i then
+    maker_unwind_force_verdict maker_unwind_reason_invalid_input
+  else
+    match maker_unwind_safety_reason i c (maker_unwind_elapsed_ms i) with
+    | some reason => maker_unwind_force_verdict reason
+    | none =>
+      match maker_unwind_elapsed_ms i with
+      | some e =>
+        { action := maker_unwind_hold, reason := maker_unwind_reason_none,
+          lowerBinId := 0, upperBinId := 0, expectedEdgeBps := 0, timeoutAtMs := 0,
+          remainingMs := (c.maxTimeoutMs : Int) - e }
+      | none => maker_unwind_placement i c

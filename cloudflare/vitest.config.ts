@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: "./wrangler.telegram.test.toml" },
+      wrangler: { configPath: "./wrangler.relay.test.toml" },
     }),
   ],
   test: {

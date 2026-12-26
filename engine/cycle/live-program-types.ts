@@ -245,6 +245,13 @@ export interface LiveProgramRuntime {
   /** In-process repeated-tremor memory for `[tremor-exit]` bounce/rebreak exits. */
   tremorTracker: TremorTracker;
   /**
+   * In-process normal-lane maker-unwind window starts (ms) keyed by
+   * positionId (`MAKER_UNWIND_ENABLED`, default OFF). Absent means no window
+   * is tracked; startup seeds it in production and the wiring lazily creates
+   * it for fixtures. Cleared on close and on recovery in/above range.
+   */
+  makerUnwindStartedAtMs?: Map<string, number> | undefined;
+  /**
    * Per-token quote-failure backoff: a SWAP_QUOTE_FAILED for one pool leg
    * suppresses sibling pools sharing that non-major mint for the same
    * exponential window, instead of only backing off the pool address.

@@ -6185,3 +6185,551 @@ theorem tremor_step_window_prune_pins :
       { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).state.severeHitAt = none ∧
     (tremor_step true 2 (-200) 1002700001 2700000 (-500) (-750) (-350) (-250) (-600)
       { timestamps := [1000000000], inDip := true, severeHitAt := some 1000000000, hasRecoveredSinceArm := false }).tremorCount = 0 := by decide
+
+/-! ## W15 maker-unwind policy (loss-cap sovereignty, timeout, Ask geometry) -/
+
+/-- EXIT sovereignty: a breached loss cap (explicit flag OR PnL at/below the
+hard floor) always forces the taker exit with reason `loss-cap`, even inside an
+active unwind window or with a malformed config/input. -/
+theorem maker_unwind_loss_cap_forced (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : maker_unwind_loss_cap_triggered i c = true) :
+    (evaluate_maker_unwind i c).action = maker_unwind_force ∧
+      (evaluate_maker_unwind i c).reason = maker_unwind_reason_loss_cap := by
+  simp [evaluate_maker_unwind, h, maker_unwind_force_verdict]
+
+/-- A `none` safety verdict can only happen with the unwind enabled, a
+non-quote X leg, a held Token X, and drift above the downtrend floor. -/
+theorem maker_unwind_safety_none_implies (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (e : Option Int) (h : maker_unwind_safety_reason i c e = none) :
+    c.enabled = true ∧ i.isQuoteStableOrSolX = false ∧ i.hasTokenX = true := by
+  unfold maker_unwind_safety_reason at h
+  split at h
+  · unfold maker_unwind_safety_rest at h
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · split at h
+        · simp at h
+        · split at h
+          · simp at h
+          · simp_all
+  · unfold maker_unwind_safety_rest at h
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · split at h
+        · simp at h
+        · split at h
+          · simp at h
+          · simp_all
+
+/-- Any place verdict requires the unwind enabled and a non-quote, non-empty
+Token X leg. -/
+theorem maker_unwind_place_requires_enabled (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : (evaluate_maker_unwind i c).action = maker_unwind_place) :
+    c.enabled = true ∧ i.isQuoteStableOrSolX = false ∧ i.hasTokenX = true := by
+  unfold evaluate_maker_unwind at h
+  split at h
+  · simp [maker_unwind_force_verdict] at h
+    exact absurd h (by decide)
+  · split at h
+    · simp [maker_unwind_force_verdict] at h
+      exact absurd h (by decide)
+    · split at h
+      · simp [maker_unwind_force_verdict] at h
+        exact absurd h (by decide)
+      · split at h
+        · simp [maker_unwind_force_verdict] at h
+          exact absurd h (by decide)
+        · split at h
+          · simp at h
+            exact absurd h (by decide)
+          · exact maker_unwind_safety_none_implies i c _ (by assumption)
+
+/-- A disabled policy never places a maker unwind. -/
+theorem maker_unwind_disabled_never_places (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : c.enabled = false) :
+    (evaluate_maker_unwind i c).action ≠ maker_unwind_place := by
+  intro hp
+  have hreq := (maker_unwind_place_requires_enabled i c hp).1
+  rw [h] at hreq
+  exact absurd hreq (by decide)
+
+/-- A quote/stable-or-SOL X leg never places a maker unwind. -/
+theorem maker_unwind_quote_leg_never_places (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : i.isQuoteStableOrSolX = true) :
+    (evaluate_maker_unwind i c).action ≠ maker_unwind_place := by
+  intro hp
+  have hreq := (maker_unwind_place_requires_enabled i c hp).2.1
+  rw [h] at hreq
+  exact absurd hreq (by decide)
+
+/-- An empty Token X leg never places a maker unwind. -/
+theorem maker_unwind_empty_x_never_places (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : i.hasTokenX = false) :
+    (evaluate_maker_unwind i c).action ≠ maker_unwind_place := by
+  intro hp
+  have hreq := (maker_unwind_place_requires_enabled i c hp).2.2
+  rw [h] at hreq
+  exact absurd hreq (by decide)
+
+/-- Timeout supremacy: an active window at/over `maxTimeoutMs` always forces the
+taker exit with reason `timeout` (the loss cap still wins when both fire). -/
+theorem maker_unwind_timeout_forced (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (started : Int) (hstarted : i.unwindStartedAtMs = some started)
+    (hconfig : maker_unwind_config_valid c = true)
+    (hinput : maker_unwind_input_valid i = true)
+    (hloss : maker_unwind_loss_cap_triggered i c = false)
+    (htimeout : (c.maxTimeoutMs : Int) ≤ i.nowMs - started) :
+    (evaluate_maker_unwind i c).action = maker_unwind_force ∧
+      (evaluate_maker_unwind i c).reason = maker_unwind_reason_timeout := by
+  have helapsed : maker_unwind_elapsed_ms i = some (i.nowMs - started) := by
+    simp [maker_unwind_elapsed_ms, hstarted]
+  have hsafety : maker_unwind_safety_reason i c (maker_unwind_elapsed_ms i) =
+      some maker_unwind_reason_timeout := by
+    unfold maker_unwind_safety_reason
+    rw [helapsed]
+    simp [decide_eq_true htimeout]
+  simp [evaluate_maker_unwind, hloss, hconfig, hinput, hsafety, maker_unwind_force_verdict]
+
+-- ─── payload / geometry ────────────────────────────────────────────────────
+
+/-- Placed Ask geometry is strictly above the active bin and never inverted. -/
+theorem maker_unwind_placement_geometry (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : (maker_unwind_placement i c).action = maker_unwind_place) :
+    i.activeBinId < (maker_unwind_placement i c).lowerBinId ∧
+      (maker_unwind_placement i c).lowerBinId ≤ (maker_unwind_placement i c).upperBinId := by
+  revert h
+  unfold maker_unwind_placement
+  split
+  · intro hc
+    simp [maker_unwind_force_verdict] at hc
+    exact absurd hc (by decide)
+  · split
+    · intro hc
+      simp [maker_unwind_force_verdict] at hc
+      exact absurd hc (by decide)
+    · try dsimp only
+      split
+      · intro hc
+        simp [maker_unwind_force_verdict] at hc
+        exact absurd hc (by decide)
+      · try dsimp only
+        split
+        · intro hc
+          simp [maker_unwind_force_verdict] at hc
+          exact absurd hc (by decide)
+        · try dsimp only
+          split
+          · intro hc
+            simp [maker_unwind_force_verdict] at hc
+            exact absurd hc (by decide)
+          · try dsimp only
+            intro _
+            simp only [decide_eq_true_eq] at *
+            omega
+
+/-- Evaluate-level geometry law: a place verdict is strictly above the active
+bin with `upperBinId >= lowerBinId`. -/
+theorem maker_unwind_place_payload (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : (evaluate_maker_unwind i c).action = maker_unwind_place) :
+    (evaluate_maker_unwind i c).action = maker_unwind_place ∧
+      i.activeBinId < (evaluate_maker_unwind i c).lowerBinId ∧
+      (evaluate_maker_unwind i c).lowerBinId ≤ (evaluate_maker_unwind i c).upperBinId := by
+  revert h
+  unfold evaluate_maker_unwind
+  split
+  · intro hc
+    simp [maker_unwind_force_verdict] at hc
+    exact absurd hc (by decide)
+  · split
+    · intro hc
+      simp [maker_unwind_force_verdict] at hc
+      exact absurd hc (by decide)
+    · split
+      · intro hc
+        simp [maker_unwind_force_verdict] at hc
+        exact absurd hc (by decide)
+      · split
+        · intro hc
+          simp [maker_unwind_force_verdict] at hc
+          exact absurd hc (by decide)
+        · split
+          · intro hc
+            simp [maker_unwind_hold] at hc
+            exact absurd hc (by decide)
+          · intro hp
+            exact ⟨hp, maker_unwind_placement_geometry i c hp⟩
+
+/-- A non-positive notional has no gas-bps bound. -/
+theorem maker_unwind_gas_zero_size (gas : Nat) :
+    maker_unwind_gas_bps 0 gas = none := by simp [maker_unwind_gas_bps]
+
+/-- A zero gas cost is exactly 0 bps of notional. -/
+theorem maker_unwind_gas_zero_cost (size : Nat) (h : size ≠ 0) :
+    maker_unwind_gas_bps size 0 = some 0 := by simp [maker_unwind_gas_bps, h]
+
+/-- Conservative ceiling: the kernel gps never understates the exact
+`gas * 10_000 / size` charge. -/
+theorem maker_unwind_gas_never_understates (size gas : Nat) (hsize : 0 < size) :
+    gas * 10_000 ≤ (maker_unwind_gas_bps size gas).getD 0 * size := by
+  have hne : size ≠ 0 := by omega
+  by_cases hgas : gas = 0
+  · subst hgas; simp [maker_unwind_gas_bps, hne]
+  · simp [maker_unwind_gas_bps, hne, hgas]
+    have hpos : 0 < gas * 10_000 := by
+      have : 0 < gas := by omega
+      omega
+    have hle : (gas * 10_000 + size - 1) / size ≤ (gas * 10_000 + size - 1) / size :=
+      Nat.le_refl _
+    have h := (Nat.div_le_iff_le_mul (k := size) (x := gas * 10_000 + size - 1)
+      (y := (gas * 10_000 + size - 1) / size) hsize).mp hle
+    omega
+
+/-- ... and it is minimal: any integer `j` clearing the exact charge is at
+least the kernel's ceiling. -/
+theorem maker_unwind_gas_minimal (size gas j : Nat) (hsize : 0 < size)
+    (hj : gas * 10_000 ≤ j * size) :
+    (gas * 10_000 + size - 1) / size ≤ j := by
+  have hlt : gas * 10_000 + size - 1 < (j + 1) * size := by
+    rw [Nat.succ_mul]
+    omega
+  have h := (Nat.div_lt_iff_lt_mul (k := size) (x := gas * 10_000 + size - 1)
+    (y := j + 1) hsize).mpr hlt
+  omega
+
+theorem maker_unwind_safety_none_elapsed_lt (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (e : Int) (hsafety : maker_unwind_safety_reason i c (some e) = none) :
+    e < (c.maxTimeoutMs : Int) := by
+  unfold maker_unwind_safety_reason at hsafety
+  simp only at hsafety
+  by_cases hge : (c.maxTimeoutMs : Int) ≤ e
+  · rw [decide_eq_true hge] at hsafety
+    simp at hsafety
+  · omega
+
+/-- Placed payload pins: the band, the timeout horizon and the non-negative
+edge above the configured minimum save. -/
+theorem maker_unwind_placement_payload (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : (maker_unwind_placement i c).action = maker_unwind_place) :
+    (maker_unwind_placement i c).lowerBinId = i.activeBinId + (c.minOffsetBins : Int) ∧
+      (maker_unwind_placement i c).upperBinId =
+        i.activeBinId + (c.minOffsetBins : Int) + (c.widthBins : Int) - 1 ∧
+      (maker_unwind_placement i c).timeoutAtMs = i.nowMs + (c.maxTimeoutMs : Int) ∧
+      0 ≤ (maker_unwind_placement i c).expectedEdgeBps ∧
+      (c.minExpectedSaveBps : Int) ≤ (maker_unwind_placement i c).expectedEdgeBps := by
+  revert h
+  unfold maker_unwind_placement
+  split
+  · intro hc
+    simp [maker_unwind_force_verdict] at hc
+    exact absurd hc (by decide)
+  · split
+    · intro hc
+      simp [maker_unwind_force_verdict] at hc
+      exact absurd hc (by decide)
+    · try dsimp only
+      split
+      · intro hc
+        simp [maker_unwind_force_verdict] at hc
+        exact absurd hc (by decide)
+      · try dsimp only
+        split
+        · intro hc
+          simp [maker_unwind_force_verdict] at hc
+          exact absurd hc (by decide)
+        · try dsimp only
+          split
+          · intro hc
+            simp [maker_unwind_force_verdict] at hc
+            exact absurd hc (by decide)
+          · intro _
+            simp only [decide_eq_true_eq, Bool.or_eq_true, not_or, true_and] at *
+            constructor <;> omega
+
+/-- Economic-edge honesty: a negative expected edge never places. -/
+theorem maker_unwind_placement_negative_edge_never_places (i : MakerUnwindInput)
+    (c : MakerUnwindConfig) (h : (maker_unwind_placement i c).expectedEdgeBps < 0) :
+    (maker_unwind_placement i c).action ≠ maker_unwind_place := by
+  intro hp
+  have hedge := (maker_unwind_placement_payload i c hp).2.2.2.1
+  omega
+
+/-- Evaluate-level economics law: a place verdict clears both the zero floor
+and `minExpectedSaveBps`, and stamps `nowMs + maxTimeoutMs` as its deadline. -/
+theorem maker_unwind_place_economics (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : (evaluate_maker_unwind i c).action = maker_unwind_place) :
+    (evaluate_maker_unwind i c).timeoutAtMs = i.nowMs + (c.maxTimeoutMs : Int) ∧
+      0 ≤ (evaluate_maker_unwind i c).expectedEdgeBps ∧
+      (c.minExpectedSaveBps : Int) ≤ (evaluate_maker_unwind i c).expectedEdgeBps := by
+  revert h
+  unfold evaluate_maker_unwind
+  split
+  · intro hc
+    simp [maker_unwind_force_verdict] at hc
+    exact absurd hc (by decide)
+  · split
+    · intro hc
+      simp [maker_unwind_force_verdict] at hc
+      exact absurd hc (by decide)
+    · split
+      · intro hc
+        simp [maker_unwind_force_verdict] at hc
+        exact absurd hc (by decide)
+      · split
+        · intro hc
+          simp [maker_unwind_force_verdict] at hc
+          exact absurd hc (by decide)
+        · split
+          · intro hc
+            simp [maker_unwind_hold] at hc
+            exact absurd hc (by decide)
+          · intro hp
+            have := maker_unwind_placement_payload i c hp
+            exact ⟨this.2.2.1, this.2.2.2.1, this.2.2.2.2⟩
+
+theorem maker_unwind_placement_not_hold (i : MakerUnwindInput) (c : MakerUnwindConfig) :
+    (maker_unwind_placement i c).action ≠ maker_unwind_hold := by
+  unfold maker_unwind_placement
+  split
+  · try dsimp only
+    decide
+  · split
+    · try dsimp only
+      decide
+    · try dsimp only
+      split
+      · try dsimp only
+        decide
+      · try dsimp only
+        split
+        · try dsimp only
+          decide
+        · try dsimp only
+          split
+          · try dsimp only
+            decide
+          · try dsimp only
+            decide
+
+theorem maker_unwind_placement_remaining_zero (i : MakerUnwindInput) (c : MakerUnwindConfig) :
+    (maker_unwind_placement i c).remainingMs = 0 := by
+  unfold maker_unwind_placement
+  split
+  · rfl
+  · split
+    · rfl
+    · try dsimp only
+      split
+      · rfl
+      · try dsimp only
+        split
+        · rfl
+        · try dsimp only
+          split
+          · rfl
+          · rfl
+
+/-- A held window always has positive remaining time (the timeout check would
+have fired otherwise). -/
+theorem maker_unwind_hold_positive_remaining (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : (evaluate_maker_unwind i c).action = maker_unwind_hold) :
+    0 < (evaluate_maker_unwind i c).remainingMs := by
+  revert h
+  unfold evaluate_maker_unwind
+  split
+  · intro hc
+    simp [maker_unwind_force_verdict] at hc
+    exact absurd hc (by decide)
+  · split
+    · intro hc
+      simp [maker_unwind_force_verdict] at hc
+      exact absurd hc (by decide)
+    · split
+      · intro hc
+        simp [maker_unwind_force_verdict] at hc
+        exact absurd hc (by decide)
+      · split
+        · intro hc
+          simp [maker_unwind_force_verdict] at hc
+          exact absurd hc (by decide)
+        · split
+          · rename_i e he
+            intro _
+            have hs : maker_unwind_safety_reason i c (some e) = none := by
+              rw [← he]
+              assumption
+            have hlt := maker_unwind_safety_none_elapsed_lt i c e hs
+            try dsimp only
+            omega
+          · intro hp
+            exact absurd hp (maker_unwind_placement_not_hold i c)
+
+/-- A negative `minExpectedSaveBps` is malformed config and forces
+`invalid-input` (the signed floor is representable so it can be rejected). -/
+theorem maker_unwind_negative_min_save_invalid (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (h : c.minExpectedSaveBps < 0) (hloss : maker_unwind_loss_cap_triggered i c = false) :
+    (evaluate_maker_unwind i c).action = maker_unwind_force ∧
+      (evaluate_maker_unwind i c).reason = maker_unwind_reason_invalid_input := by
+  have hcfg : maker_unwind_config_valid c = false := by
+    unfold maker_unwind_config_valid
+    have hmin : decide (0 ≤ c.minExpectedSaveBps) = false := by
+      apply decide_eq_false
+      omega
+    simp [hmin]
+  simp [evaluate_maker_unwind, hloss, hcfg, maker_unwind_force_verdict]
+
+theorem maker_unwind_zero_width_invalid (i : MakerUnwindInput)
+    (c : MakerUnwindConfig) (h : c.widthBins = 0)
+    (hloss : maker_unwind_loss_cap_triggered i c = false) :
+    (evaluate_maker_unwind i c).action = maker_unwind_force ∧
+      (evaluate_maker_unwind i c).reason = maker_unwind_reason_invalid_input := by
+  have hcfg : maker_unwind_config_valid c = false := by
+    unfold maker_unwind_config_valid
+    simp [h]
+  simp [evaluate_maker_unwind, hloss, hcfg, maker_unwind_force_verdict]
+
+theorem maker_unwind_zero_offset_invalid (i : MakerUnwindInput)
+    (c : MakerUnwindConfig) (h : c.minOffsetBins = 0)
+    (hloss : maker_unwind_loss_cap_triggered i c = false) :
+    (evaluate_maker_unwind i c).action = maker_unwind_force ∧
+      (evaluate_maker_unwind i c).reason = maker_unwind_reason_invalid_input := by
+  have hcfg : maker_unwind_config_valid c = false := by
+    unfold maker_unwind_config_valid
+    simp [h]
+  simp [evaluate_maker_unwind, hloss, hcfg, maker_unwind_force_verdict]
+
+theorem maker_unwind_zero_timeout_invalid (i : MakerUnwindInput)
+    (c : MakerUnwindConfig) (h : c.maxTimeoutMs = 0)
+    (hloss : maker_unwind_loss_cap_triggered i c = false) :
+    (evaluate_maker_unwind i c).action = maker_unwind_force ∧
+      (evaluate_maker_unwind i c).reason = maker_unwind_reason_invalid_input := by
+  have hcfg : maker_unwind_config_valid c = false := by
+    unfold maker_unwind_config_valid
+    simp [h]
+  simp [evaluate_maker_unwind, hloss, hcfg, maker_unwind_force_verdict]
+
+theorem maker_unwind_inverted_clock_invalid (i : MakerUnwindInput) (c : MakerUnwindConfig)
+    (started : Int) (hstarted : i.unwindStartedAtMs = some started)
+    (hinv : i.nowMs < started) (hloss : maker_unwind_loss_cap_triggered i c = false) :
+    (evaluate_maker_unwind i c).action = maker_unwind_force ∧
+      (evaluate_maker_unwind i c).reason = maker_unwind_reason_invalid_input := by
+  have hinput : maker_unwind_input_valid i = false := by
+    unfold maker_unwind_input_valid
+    have hclock : decide (started ≤ i.nowMs) = false := by
+      rw [decide_eq_false_iff_not]
+      omega
+    simp [hstarted, hclock]
+  have hcfg : maker_unwind_config_valid c = true ∨ maker_unwind_config_valid c = false := by
+    cases maker_unwind_config_valid c <;> simp
+  rcases hcfg with hc | hc
+  · simp [evaluate_maker_unwind, hloss, hc, hinput, maker_unwind_force_verdict]
+  · simp [evaluate_maker_unwind, hloss, hc, maker_unwind_force_verdict]
+
+private def pinConfig : MakerUnwindConfig :=
+  { enabled := true, widthBins := 6, minOffsetBins := 1, maxTimeoutMs := 1_800_000,
+    maxLossBps := -500, minExpectedSaveBps := 30, maxDowntrendBps := -300 }
+
+private def pinInput : MakerUnwindInput :=
+  { oorCode := 0, activeBinId := 5_000, binStep := 100, hasTokenX := true,
+    isQuoteStableOrSolX := false, positionSizeMicro := 20_000_000,
+    unrealizedPnlBps := -100, recentDriftBps := -20, estimatedTakerImpactBps := 150,
+    baseFeeRateBps := 100, relistGasCostMicro := 30_000, unwindStartedAtMs := none,
+    nowMs := 1_000_000, lossCapBreached := false }
+
+private def pinInputWindow : MakerUnwindInput :=
+  { pinInput with unwindStartedAtMs := some 100_000 }
+
+private def pinInputLossCap : MakerUnwindInput :=
+  { pinInput with unrealizedPnlBps := -500, unwindStartedAtMs := some 100_000 }
+
+private def pinInputTimeoutLossCap : MakerUnwindInput :=
+  { pinInput with unrealizedPnlBps := -900, unwindStartedAtMs := some 100_000 }
+
+private def pinConfigTimeout900 : MakerUnwindConfig := { pinConfig with maxTimeoutMs := 900_000 }
+private def pinConfigTimeout901 : MakerUnwindConfig := { pinConfig with maxTimeoutMs := 900_001 }
+private def pinConfigTimeout600 : MakerUnwindConfig := { pinConfig with maxTimeoutMs := 600_000 }
+
+theorem maker_unwind_pins_place :
+    (evaluate_maker_unwind pinInput pinConfig).action = maker_unwind_place ∧
+      (evaluate_maker_unwind pinInput pinConfig).lowerBinId = 5_001 ∧
+      (evaluate_maker_unwind pinInput pinConfig).upperBinId = 5_006 ∧
+      (evaluate_maker_unwind pinInput pinConfig).expectedEdgeBps = 235 ∧
+      (evaluate_maker_unwind pinInput pinConfig).timeoutAtMs = 2_800_000 ∧
+      (evaluate_maker_unwind pinInput pinConfig).reason = maker_unwind_reason_none := by
+  decide
+
+theorem maker_unwind_pins_loss_cap_inside_window :
+    (evaluate_maker_unwind pinInputLossCap pinConfig).reason = maker_unwind_reason_loss_cap := by
+  decide
+
+theorem maker_unwind_pins_loss_cap_precedes_timeout :
+    (evaluate_maker_unwind pinInputTimeoutLossCap pinConfigTimeout600).reason =
+      maker_unwind_reason_loss_cap := by
+  decide
+
+theorem maker_unwind_pins_timeout_at_threshold :
+    (evaluate_maker_unwind pinInputWindow pinConfigTimeout900).reason =
+      maker_unwind_reason_timeout := by
+  decide
+
+theorem maker_unwind_pins_timeout_one_ms_earlier_holds :
+    (evaluate_maker_unwind pinInputWindow pinConfigTimeout901).action = maker_unwind_hold ∧
+      (evaluate_maker_unwind pinInputWindow pinConfigTimeout901).remainingMs = 1 := by
+  decide
+
+theorem maker_unwind_pins_quote_leg :
+    (evaluate_maker_unwind ({ pinInput with isQuoteStableOrSolX := true }) pinConfig).reason =
+      maker_unwind_reason_quote_leg_x := by
+  decide
+
+theorem maker_unwind_pins_no_token_x :
+    (evaluate_maker_unwind ({ pinInput with hasTokenX := false }) pinConfig).reason =
+      maker_unwind_reason_no_token_x := by
+  decide
+
+theorem maker_unwind_pins_downtrend_break :
+    (evaluate_maker_unwind ({ pinInput with recentDriftBps := -300 }) pinConfig).reason =
+      maker_unwind_reason_downtrend_break := by
+  decide
+
+theorem maker_unwind_pins_oor_not_below :
+    (evaluate_maker_unwind ({ pinInput with oorCode := 1 }) pinConfig).reason =
+      maker_unwind_reason_not_oor_below := by
+  decide
+
+theorem maker_unwind_pins_edge_below_floor :
+    (evaluate_maker_unwind pinInput ({ pinConfig with minExpectedSaveBps := 300 })).reason =
+      maker_unwind_reason_unprofitable_vs_gas := by
+  decide
+
+theorem maker_unwind_pins_disabled :
+    (evaluate_maker_unwind pinInput ({ pinConfig with enabled := false })).reason =
+      maker_unwind_reason_disabled := by
+  decide
+
+theorem maker_unwind_pins_zero_size_invalid :
+    (evaluate_maker_unwind ({ pinInput with positionSizeMicro := 0 }) pinConfig).reason =
+      maker_unwind_reason_invalid_input := by
+  decide
+
+theorem maker_unwind_pins_inverted_clock_invalid :
+    (evaluate_maker_unwind ({ pinInput with unwindStartedAtMs := some 1_100_000 }) pinConfig).reason =
+      maker_unwind_reason_invalid_input := by
+  decide
+
+theorem maker_unwind_pins_negative_min_save_invalid :
+    (evaluate_maker_unwind pinInput ({ pinConfig with minExpectedSaveBps := -1 })).reason =
+      maker_unwind_reason_invalid_input := by
+  decide
+
+theorem maker_unwind_gas_pins :
+    maker_unwind_gas_bps 0 5_000 = none ∧
+      maker_unwind_gas_bps 1_000_000 0 = some 0 ∧
+      maker_unwind_gas_bps 20_000_000 30_000 = some 15 ∧
+      maker_unwind_gas_bps 10_000 1 = some 1 ∧
+      maker_unwind_gas_bps 3 1 = some 3_334 ∧
+      maker_unwind_gas_bps 3 2 = some 6_667 := by
+  decide

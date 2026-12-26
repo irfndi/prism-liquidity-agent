@@ -119,6 +119,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./auth.js")).authCommand]),
   },
   {
+    tokens: ["relay"],
+    stubs: [
+      {
+        name: "relay",
+        options: true,
+        description: "Pair and manage the opt-in E2EE agent relay",
+      },
+    ],
+    load: exported(async () => [(await import("./relay.js")).relayCommand]),
+  },
+  {
     tokens: ["whoami"],
     stubs: [{ name: "whoami", description: "Show current user info" }],
     load: exported(async () => [(await import("./whoami.js")).whoamiCommand]),

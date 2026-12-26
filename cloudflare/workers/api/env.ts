@@ -6,6 +6,8 @@ export interface AlertQueueMessage {
 export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
+  /** Durable Object namespace for the opt-in E2EE relay (absent = 503). */
+  AGENT_RELAY?: DurableObjectNamespace;
   TELEMETRY_ARCHIVE?: R2Bucket;
   TELEMETRY_ANALYTICS?: AnalyticsEngineDataset;
   ALERT_QUEUE?: Queue<AlertQueueMessage>;

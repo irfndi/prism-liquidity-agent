@@ -127,6 +127,20 @@ export interface AppConfigCore {
   readonly tremorExitDropPct?: number;
   /** Armed bounce-exit recovery ceiling as a fraction (default 0.025 = −2.5%). */
   readonly tremorExitBouncePct?: number;
+  /**
+   * Normal-lane maker-unwind master switch (default OFF). When on, a
+   * non-launch normal-lane position that filled out-of-range BELOW its band
+   * (100% Token X) is relisted as a single-sided Ask BidAsk band above the
+   * active bin instead of being closed through a taker swap; the policy's
+   * own timeout/loss-floor/downtrend stops still force a taker exit.
+   */
+  readonly makerUnwindEnabled?: boolean;
+  /** Maker-unwind Ask band width in bins (default 6, clamped 2–70). */
+  readonly makerUnwindWidthBins?: number;
+  /** Hard maker-unwind window ceiling in ms (default 1_800_000 = 30 min). */
+  readonly makerUnwindTimeoutMs?: number;
+  /** Maker-unwind loss floor as a fraction of cost basis (default 0.05 = −5%). */
+  readonly makerUnwindMaxLossPct?: number;
   /** Per-cycle wall-clock budget (ms) for NEW-pool evaluations; held pools
    * always scan. 0/unset = disabled (unbounded candidate tail, pre-AX-X
    * behaviour). Optional so standalone fixtures that omit it keep compiling. */

@@ -321,6 +321,27 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     );
     const tremorExitDropPct = yield* validatedNumber("TREMOR_EXIT_DROP_PCT", 0.01, 0.05, 0.25);
     const tremorExitBouncePct = yield* validatedNumber("TREMOR_EXIT_BOUNCE_PCT", 0, 0.025, 0.15);
+    // Normal-lane maker-unwind (opt-in, default OFF): an OOR-below position
+    // that filled into Token X can be relisted as a single-sided Ask BidAsk
+    // band above the active bin instead of closed through a taker swap. The
+    // width/timeout/loss knobs feed `engine/maker-unwind.ts`; the policy's own
+    // stops (timeout, loss floor, downtrend break) keep hard exit sovereignty.
+    const makerUnwindEnabled = yield* validatedBoolean("MAKER_UNWIND_ENABLED", false);
+    const makerUnwindWidthBins = Math.floor(
+      yield* validatedNumber("MAKER_UNWIND_WIDTH_BINS", 2, 6, 70),
+    );
+    const makerUnwindTimeoutMs = yield* validatedNumber(
+      "MAKER_UNWIND_TIMEOUT_MS",
+      60_000,
+      1_800_000,
+      86_400_000,
+    );
+    const makerUnwindMaxLossPct = yield* validatedNumber(
+      "MAKER_UNWIND_MAX_LOSS_PCT",
+      0.001,
+      0.05,
+      1,
+    );
     const minPoolTvlUsd = yield* validatedNumber("MIN_POOL_TVL_USD", 0, 50_000);
     const minFeeIlRatio = yield* validatedNumber("MIN_FEE_IL_RATIO", 0, 1.2, 10);
     // Fee-vs-realised-volatility ENTER screen: ships DISABLED because no
@@ -496,6 +517,10 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         tremorExitMinDrops,
         tremorExitDropPct,
         tremorExitBouncePct,
+        makerUnwindEnabled,
+        makerUnwindWidthBins,
+        makerUnwindTimeoutMs,
+        makerUnwindMaxLossPct,
         minPoolTvlUsd,
         minFeeIlRatio,
         feeVolatilityGateEnabled,

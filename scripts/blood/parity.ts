@@ -75,6 +75,7 @@ import { normalBidAsk } from "./parity-normal-bidask.js";
 import { taProfitFloor } from "./parity-ta-profit-floor.js";
 import { downtrendGuard } from "./parity-downtrend-guard.js";
 import { tremorExit } from "./parity-tremor-exit.js";
+import { makerUnwind } from "./parity-maker-unwind.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1874,6 +1875,7 @@ const FAMILIES = [
   taProfitFloor,
   downtrendGuard,
   tremorExit,
+  makerUnwind,
 ];
 
 function hasBlood(): boolean {

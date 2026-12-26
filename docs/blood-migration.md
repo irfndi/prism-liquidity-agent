@@ -125,9 +125,9 @@ no back-compat, so a compiler bump is a deliberate commit that re-verifies the l
 breaking list (workspace cache moved out of `.blood/`, minimum checkout pin raised to
 0.0.23, relative rpaths refused, external namespace declarations confined, non-zero trace
 IDs, cache vintage 34 → 36) does not touch this single-package kernel tree — and parity
-stayed at 100%: all 30 kernel families (33,026 fixture rows) plus all seven frame renderers
+stayed at 100%: all 31 kernel families (33,802 fixture rows) plus all seven frame renderers
 (TUI, scan-diag, backtest-summary, forensics, audit-replay, venue-paper and report) agree,
-and `blood check`, `blood test` (236 tests) and `blood lint` (0 findings) are clean on
+and `blood check`, `blood test` (244 tests) and `blood lint` (0 findings) are clean on
 0.0.23.
 
 The pin carries two digests, bumped in the same commit as BLOOD_PIN:
@@ -1137,6 +1137,58 @@ kernel families** (28,160 + 1,266 + 3,600) plus the seven frame families;
 `blood test` 236 tests pass, `blood lint` 0 findings, and `blood check` is
 clean.
 
+### W15 — maker-unwind normal-lane policy
+
+The normal-lane maker unwind (`engine/maker-unwind.ts`) relists a filled-out-of-range
+position's Token X as a single-sided Ask just above the active bin instead of eating taker
+impact, while keeping hard exit sovereignty. The port pins the integer-bps/bin/ms policy
+1:1:
+
+- **`maker-unwind`** (`native/blood/maker_unwind_kernels.blood`) —
+  `maker_unwind_gas_bps` (the conservative relist-gas ceiling:
+  `ceil(gasMicro × 10_000 / sizeMicro)` over floor-quantized notional and
+  ceil-quantized gas) and `evaluate_maker_unwind` against `makerUnwindGasCostBps` /
+  `evaluateMakerUnwind` in `engine/maker-unwind.ts`. The host projects USD with the same
+  quantizers production uses (`usdToMicroUsdScaledFloor(size, 1)` /
+  `usdToMicroUsdScaledCeil(gas, 1)`), so the compared operands are the production
+  operands; NaN/Infinity/fractional inputs cannot occur in the integer domain and stay
+  TS-side `invalid-input` rejections. Action codes 0 = force-taker-exit, 1 = place,
+  2 = hold; force reasons 1..9 are loss-cap, timeout, downtrend-break, quote-leg-x,
+  no-token-x, not-oor-below, unprofitable-vs-gas, disabled and invalid-input.
+- **Lean twins** in `native/lean/PrismFormal/Kernels.lean` / `Laws.lean`
+  (`maker_unwind_gas_bps`, `evaluate_maker_unwind` + helpers) with the five contract
+  laws the TS comment enumerates: (1) **EXIT sovereignty** — a breached loss cap
+  (explicit flag OR PnL at/below the floor) always forces `force-taker-exit`
+  (`loss-cap`), even inside an active window or with a malformed config; (2) **timeout
+  supremacy** — an active window at/over `maxTimeoutMs` always forces `timeout` unless
+  the loss cap fired first; (3) **strictly-above-active Ask geometry** — a place always
+  has `lowerBinId > activeBinId` and `upperBinId >= lowerBinId` and stamps
+  `nowMs + maxTimeoutMs` as its deadline; (4) **non-negative economic edge** — a
+  negative `minExpectedSaveBps` is rejected as `invalid-input`, a negative expected edge
+  never places, and a place clears both `0` and the configured floor; (5) **non-quote,
+  non-empty X guard** — a quote/stable/SOL X leg or an empty Token X never places. Plus
+  the gas ceiling laws (never understates, minimal integer bound) and a held window
+  always having positive remaining time. `Main.lean` probes:
+  `maker_unwind_gas_bps <sizeMicro> <gasMicro>` and the 22-arg
+  `evaluate_maker_unwind`.
+- **Fixtures** `native/blood/fixtures/maker-unwind-cases.json` (776 rows: 89 gas +
+  687 verdict rows — Lean concrete pins, a gas ceiling grid, the OOR-side/enabled/band/
+  window/edge/config-invalid axis sweeps and a seeded sweep) via
+  `scripts/blood/gen-maker-unwind-fixtures.ts`; parity in
+  `scripts/blood/parity-maker-unwind.ts`; 8 Blood law-replay/property/malformed tests.
+- `native/blood/prism_kernels.blood` gained `maker-unwind` (38 subcommands: 31 integer
+  kernel families plus 7 frames); `native/blood/kernel_tests.blood` gained 8
+  law-replay/property/malformed tests (244 total).
+- Negative controls (reverted to green): relaxing the loss-cap comparison to a strict
+  one (`unrealized_pnl_bps <= max_loss_bps` → `<`) turned `verify:blood` red on 75
+  maker-unwind rows; shifting the Ask upper edge from `lower + width − 1` to
+  `lower + width` turned it red on 30 rows; flooring the gas ceiling instead of
+  ceiling it turned it red on 33 rows.
+
+After the W15 addition (2026-12-26): **33,802 fixture rows across thirty-one
+kernel families** (33,026 + 776) plus the seven frame families; `blood test`
+244 tests pass, `blood lint` 0 findings, and `blood check` is clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
@@ -1146,10 +1198,10 @@ clean.
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
   `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
-  `tremor-exit`, `tui`, `scan-diag`,
+  `tremor-exit`, `maker-unwind`, `tui`, `scan-diag`,
   `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`, `report`), each a
   pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 236 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 244 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -1169,6 +1221,8 @@ clean.
   upper edge off-by-one) and 338 (ta-profit-floor floor-vs-nearest rounding) mismatches.
   W14 controls add 218 (tremor bounce boundary `>=` → `>`), 35 (mcap floor inclusive
   boundary) and 2,550 (tremor in-dip double-count guard removed) mismatches.
+  W15 controls add 75 (loss-cap comparison relaxed to strict), 30 (Ask upper edge
+  off-by-one) and 33 (gas ceiling floored instead of ceilinged) mismatches.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.

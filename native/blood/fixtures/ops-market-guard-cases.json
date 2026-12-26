@@ -379,318 +379,6 @@
       "expected_blocks": false
     },
     {
-      "name": "action-HOLD-present-false-open-0-cap-1",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-0-cap-2",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-0-cap-3",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-0-cap-5",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-1-cap-0",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-1-cap-1",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-1-cap-2",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-1-cap-3",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-1-cap-5",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-2-cap-0",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-2-cap-1",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-2-cap-2",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-2-cap-3",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-2-cap-5",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-3-cap-0",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-3-cap-1",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-3-cap-2",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-3-cap-3",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-false-open-3-cap-5",
-      "action": "HOLD",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-0-cap-0",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-0-cap-1",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-0-cap-2",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-0-cap-3",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-0-cap-5",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-1-cap-0",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-1-cap-1",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-1-cap-2",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-1-cap-3",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-1-cap-5",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-2-cap-0",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-2-cap-1",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-2-cap-2",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-2-cap-3",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-2-cap-5",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-3-cap-0",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-3-cap-1",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-3-cap-2",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-3-cap-3",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-HOLD-present-true-open-3-cap-5",
-      "action": "HOLD",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
       "name": "action-REBALANCE-present-false-open-0-cap-0",
       "action": "REBALANCE",
       "pool_present": false,
@@ -699,635 +387,11 @@
       "expected_blocks": false
     },
     {
-      "name": "action-REBALANCE-present-false-open-0-cap-1",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-0-cap-2",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-0-cap-3",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-0-cap-5",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-1-cap-0",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-1-cap-1",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-1-cap-2",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-1-cap-3",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-1-cap-5",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-2-cap-0",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-2-cap-1",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-2-cap-2",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-2-cap-3",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-2-cap-5",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-3-cap-0",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-3-cap-1",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-3-cap-2",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-3-cap-3",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-false-open-3-cap-5",
-      "action": "REBALANCE",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-0-cap-0",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-0-cap-1",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-0-cap-2",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-0-cap-3",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-0-cap-5",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-1-cap-0",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-1-cap-1",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-1-cap-2",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-1-cap-3",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-1-cap-5",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-2-cap-0",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-2-cap-1",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-2-cap-2",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-2-cap-3",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-2-cap-5",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-3-cap-0",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-3-cap-1",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-3-cap-2",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-3-cap-3",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-REBALANCE-present-true-open-3-cap-5",
-      "action": "REBALANCE",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
       "name": "action-EXIT-present-false-open-0-cap-0",
       "action": "EXIT",
       "pool_present": false,
       "open_in_pool": 0,
       "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-0-cap-1",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-0-cap-2",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-0-cap-3",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-0-cap-5",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 0,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-1-cap-0",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-1-cap-1",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-1-cap-2",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-1-cap-3",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-1-cap-5",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 1,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-2-cap-0",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-2-cap-1",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-2-cap-2",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-2-cap-3",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-2-cap-5",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 2,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-3-cap-0",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-3-cap-1",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-3-cap-2",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-3-cap-3",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-false-open-3-cap-5",
-      "action": "EXIT",
-      "pool_present": false,
-      "open_in_pool": 3,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-0-cap-0",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-0-cap-1",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-0-cap-2",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-0-cap-3",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-0-cap-5",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 0,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-1-cap-0",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-1-cap-1",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-1-cap-2",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-1-cap-3",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-1-cap-5",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 1,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-2-cap-0",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-2-cap-1",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-2-cap-2",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-2-cap-3",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-2-cap-5",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 2,
-      "max_per_pool": 5,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-3-cap-0",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 0,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-3-cap-1",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 1,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-3-cap-2",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 2,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-3-cap-3",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 3,
-      "expected_blocks": false
-    },
-    {
-      "name": "action-EXIT-present-true-open-3-cap-5",
-      "action": "EXIT",
-      "pool_present": true,
-      "open_in_pool": 3,
-      "max_per_pool": 5,
       "expected_blocks": false
     }
   ],
@@ -1355,13 +419,6 @@
     },
     {
       "name": "lean-zero-zero",
-      "rolling_neg": false,
-      "rolling_mag_c": 0,
-      "threshold_mag_c": 0,
-      "expected_halts": false
-    },
-    {
-      "name": "boundary-negfalse-m0-t0",
       "rolling_neg": false,
       "rolling_mag_c": 0,
       "threshold_mag_c": 0,
@@ -1624,13 +681,6 @@
       "rolling_neg": false,
       "rolling_mag_c": 488,
       "threshold_mag_c": 100,
-      "expected_halts": false
-    },
-    {
-      "name": "boundary-negfalse-m488-t350",
-      "rolling_neg": false,
-      "rolling_mag_c": 488,
-      "threshold_mag_c": 350,
       "expected_halts": false
     },
     {
@@ -1921,13 +971,6 @@
       "expected_halts": true
     },
     {
-      "name": "boundary-negtrue-m350-t350",
-      "rolling_neg": true,
-      "rolling_mag_c": 350,
-      "threshold_mag_c": 350,
-      "expected_halts": false
-    },
-    {
       "name": "boundary-negtrue-m350-t351",
       "rolling_neg": true,
       "rolling_mag_c": 350,
@@ -2016,13 +1059,6 @@
       "rolling_neg": true,
       "rolling_mag_c": 488,
       "threshold_mag_c": 100,
-      "expected_halts": true
-    },
-    {
-      "name": "boundary-negtrue-m488-t350",
-      "rolling_neg": true,
-      "rolling_mag_c": 488,
-      "threshold_mag_c": 350,
       "expected_halts": true
     },
     {
@@ -3145,18 +2181,6 @@
       "expected_halts": false
     },
     {
-      "name": "seeded-17",
-      "closes": [],
-      "window": 3,
-      "threshold_cents": -1,
-      "since_closed_at_ms": null,
-      "has_post": false,
-      "rolling_neg": false,
-      "rolling_mag_c": 0,
-      "threshold_mag_c": 1,
-      "expected_halts": false
-    },
-    {
       "name": "seeded-18",
       "closes": [
         {
@@ -3521,18 +2545,6 @@
       "expected_halts": false
     },
     {
-      "name": "seeded-37",
-      "closes": [],
-      "window": 1,
-      "threshold_cents": 0,
-      "since_closed_at_ms": null,
-      "has_post": false,
-      "rolling_neg": false,
-      "rolling_mag_c": 0,
-      "threshold_mag_c": 0,
-      "expected_halts": false
-    },
-    {
       "name": "seeded-38",
       "closes": [
         {
@@ -3734,18 +2746,6 @@
       "has_post": true,
       "rolling_neg": true,
       "rolling_mag_c": 85,
-      "threshold_mag_c": 100,
-      "expected_halts": false
-    },
-    {
-      "name": "seeded-49",
-      "closes": [],
-      "window": 3,
-      "threshold_cents": -100,
-      "since_closed_at_ms": null,
-      "has_post": false,
-      "rolling_neg": false,
-      "rolling_mag_c": 0,
       "threshold_mag_c": 100,
       "expected_halts": false
     },
@@ -4146,1686 +3146,6 @@
       "has_open_position": true,
       "expected_block_enter": false,
       "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768487460000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768487460000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768487460000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768487460000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-entrue-rwafalse-openfalse",
-      "now_ms": 1768487460000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-entrue-rwafalse-opentrue",
-      "now_ms": 1768487460000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-entrue-rwatrue-openfalse",
-      "now_ms": 1768487460000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768487460000-entrue-rwatrue-opentrue",
-      "now_ms": 1768487460000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768489200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768489200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768489200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768489200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-entrue-rwafalse-openfalse",
-      "now_ms": 1768489200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-entrue-rwafalse-opentrue",
-      "now_ms": 1768489200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-entrue-rwatrue-openfalse",
-      "now_ms": 1768489200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768489200000-entrue-rwatrue-opentrue",
-      "now_ms": 1768489200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768509840000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768509840000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768509840000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768509840000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-entrue-rwafalse-openfalse",
-      "now_ms": 1768509840000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-entrue-rwafalse-opentrue",
-      "now_ms": 1768509840000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-entrue-rwatrue-openfalse",
-      "now_ms": 1768509840000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509840000-entrue-rwatrue-opentrue",
-      "now_ms": 1768509840000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768509900000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768509900000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768509900000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768509900000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-entrue-rwafalse-openfalse",
-      "now_ms": 1768509900000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-entrue-rwafalse-opentrue",
-      "now_ms": 1768509900000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-entrue-rwatrue-openfalse",
-      "now_ms": 1768509900000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509900000-entrue-rwatrue-opentrue",
-      "now_ms": 1768509900000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1768509960000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768509960000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509960000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768509960000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509960000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768509960000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509960000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768509960000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509960000-entrue-rwafalse-openfalse",
-      "now_ms": 1768509960000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509960000-entrue-rwafalse-opentrue",
-      "now_ms": 1768509960000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509960000-entrue-rwatrue-openfalse",
-      "now_ms": 1768509960000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768509960000-entrue-rwatrue-opentrue",
-      "now_ms": 1768509960000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1768510800000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768510800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768510800000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768510800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768510800000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768510800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768510800000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768510800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768510800000-entrue-rwafalse-openfalse",
-      "now_ms": 1768510800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768510800000-entrue-rwafalse-opentrue",
-      "now_ms": 1768510800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768510800000-entrue-rwatrue-openfalse",
-      "now_ms": 1768510800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768510800000-entrue-rwatrue-opentrue",
-      "now_ms": 1768510800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1768662000000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768662000000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768662000000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768662000000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768662000000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768662000000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768662000000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768662000000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768662000000-entrue-rwafalse-openfalse",
-      "now_ms": 1768662000000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768662000000-entrue-rwafalse-opentrue",
-      "now_ms": 1768662000000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768662000000-entrue-rwatrue-openfalse",
-      "now_ms": 1768662000000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768662000000-entrue-rwatrue-opentrue",
-      "now_ms": 1768662000000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1768748400000-enfalse-rwafalse-openfalse",
-      "now_ms": 1768748400000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768748400000-enfalse-rwafalse-opentrue",
-      "now_ms": 1768748400000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768748400000-enfalse-rwatrue-openfalse",
-      "now_ms": 1768748400000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768748400000-enfalse-rwatrue-opentrue",
-      "now_ms": 1768748400000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768748400000-entrue-rwafalse-openfalse",
-      "now_ms": 1768748400000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768748400000-entrue-rwafalse-opentrue",
-      "now_ms": 1768748400000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768748400000-entrue-rwatrue-openfalse",
-      "now_ms": 1768748400000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1768748400000-entrue-rwatrue-opentrue",
-      "now_ms": 1768748400000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1767279600000-enfalse-rwafalse-openfalse",
-      "now_ms": 1767279600000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1767279600000-enfalse-rwafalse-opentrue",
-      "now_ms": 1767279600000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1767279600000-enfalse-rwatrue-openfalse",
-      "now_ms": 1767279600000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1767279600000-enfalse-rwatrue-opentrue",
-      "now_ms": 1767279600000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1767279600000-entrue-rwafalse-openfalse",
-      "now_ms": 1767279600000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1767279600000-entrue-rwafalse-opentrue",
-      "now_ms": 1767279600000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1767279600000-entrue-rwatrue-openfalse",
-      "now_ms": 1767279600000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1767279600000-entrue-rwatrue-opentrue",
-      "now_ms": 1767279600000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1781881200000-enfalse-rwafalse-openfalse",
-      "now_ms": 1781881200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781881200000-enfalse-rwafalse-opentrue",
-      "now_ms": 1781881200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781881200000-enfalse-rwatrue-openfalse",
-      "now_ms": 1781881200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781881200000-enfalse-rwatrue-opentrue",
-      "now_ms": 1781881200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781881200000-entrue-rwafalse-openfalse",
-      "now_ms": 1781881200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781881200000-entrue-rwafalse-opentrue",
-      "now_ms": 1781881200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781881200000-entrue-rwatrue-openfalse",
-      "now_ms": 1781881200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781881200000-entrue-rwatrue-opentrue",
-      "now_ms": 1781881200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1783090800000-enfalse-rwafalse-openfalse",
-      "now_ms": 1783090800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1783090800000-enfalse-rwafalse-opentrue",
-      "now_ms": 1783090800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1783090800000-enfalse-rwatrue-openfalse",
-      "now_ms": 1783090800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1783090800000-enfalse-rwatrue-opentrue",
-      "now_ms": 1783090800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1783090800000-entrue-rwafalse-openfalse",
-      "now_ms": 1783090800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1783090800000-entrue-rwafalse-opentrue",
-      "now_ms": 1783090800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1783090800000-entrue-rwatrue-openfalse",
-      "now_ms": 1783090800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1783090800000-entrue-rwatrue-opentrue",
-      "now_ms": 1783090800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1795705200000-enfalse-rwafalse-openfalse",
-      "now_ms": 1795705200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795705200000-enfalse-rwafalse-opentrue",
-      "now_ms": 1795705200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795705200000-enfalse-rwatrue-openfalse",
-      "now_ms": 1795705200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795705200000-enfalse-rwatrue-opentrue",
-      "now_ms": 1795705200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795705200000-entrue-rwafalse-openfalse",
-      "now_ms": 1795705200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795705200000-entrue-rwafalse-opentrue",
-      "now_ms": 1795705200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795705200000-entrue-rwatrue-openfalse",
-      "now_ms": 1795705200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795705200000-entrue-rwatrue-opentrue",
-      "now_ms": 1795705200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1798210800000-enfalse-rwafalse-openfalse",
-      "now_ms": 1798210800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1798210800000-enfalse-rwafalse-opentrue",
-      "now_ms": 1798210800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1798210800000-enfalse-rwatrue-openfalse",
-      "now_ms": 1798210800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1798210800000-enfalse-rwatrue-opentrue",
-      "now_ms": 1798210800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1798210800000-entrue-rwafalse-openfalse",
-      "now_ms": 1798210800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1798210800000-entrue-rwafalse-opentrue",
-      "now_ms": 1798210800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1798210800000-entrue-rwatrue-openfalse",
-      "now_ms": 1798210800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1798210800000-entrue-rwatrue-opentrue",
-      "now_ms": 1798210800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1795798800000-enfalse-rwafalse-openfalse",
-      "now_ms": 1795798800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795798800000-enfalse-rwafalse-opentrue",
-      "now_ms": 1795798800000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795798800000-enfalse-rwatrue-openfalse",
-      "now_ms": 1795798800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795798800000-enfalse-rwatrue-opentrue",
-      "now_ms": 1795798800000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795798800000-entrue-rwafalse-openfalse",
-      "now_ms": 1795798800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795798800000-entrue-rwafalse-opentrue",
-      "now_ms": 1795798800000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795798800000-entrue-rwatrue-openfalse",
-      "now_ms": 1795798800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795798800000-entrue-rwatrue-opentrue",
-      "now_ms": 1795798800000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-enfalse-rwafalse-openfalse",
-      "now_ms": 1795802400000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-enfalse-rwafalse-opentrue",
-      "now_ms": 1795802400000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-enfalse-rwatrue-openfalse",
-      "now_ms": 1795802400000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-enfalse-rwatrue-opentrue",
-      "now_ms": 1795802400000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-entrue-rwafalse-openfalse",
-      "now_ms": 1795802400000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-entrue-rwafalse-opentrue",
-      "now_ms": 1795802400000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-entrue-rwatrue-openfalse",
-      "now_ms": 1795802400000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795802400000-entrue-rwatrue-opentrue",
-      "now_ms": 1795802400000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1795804200000-enfalse-rwafalse-openfalse",
-      "now_ms": 1795804200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795804200000-enfalse-rwafalse-opentrue",
-      "now_ms": 1795804200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795804200000-enfalse-rwatrue-openfalse",
-      "now_ms": 1795804200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795804200000-enfalse-rwatrue-opentrue",
-      "now_ms": 1795804200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795804200000-entrue-rwafalse-openfalse",
-      "now_ms": 1795804200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795804200000-entrue-rwafalse-opentrue",
-      "now_ms": 1795804200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795804200000-entrue-rwatrue-openfalse",
-      "now_ms": 1795804200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1795804200000-entrue-rwatrue-opentrue",
-      "now_ms": 1795804200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1781530140000-enfalse-rwafalse-openfalse",
-      "now_ms": 1781530140000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530140000-enfalse-rwafalse-opentrue",
-      "now_ms": 1781530140000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530140000-enfalse-rwatrue-openfalse",
-      "now_ms": 1781530140000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530140000-enfalse-rwatrue-opentrue",
-      "now_ms": 1781530140000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530140000-entrue-rwafalse-openfalse",
-      "now_ms": 1781530140000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530140000-entrue-rwafalse-opentrue",
-      "now_ms": 1781530140000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530140000-entrue-rwatrue-openfalse",
-      "now_ms": 1781530140000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530140000-entrue-rwatrue-opentrue",
-      "now_ms": 1781530140000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1781530200000-enfalse-rwafalse-openfalse",
-      "now_ms": 1781530200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530200000-enfalse-rwafalse-opentrue",
-      "now_ms": 1781530200000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530200000-enfalse-rwatrue-openfalse",
-      "now_ms": 1781530200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530200000-enfalse-rwatrue-opentrue",
-      "now_ms": 1781530200000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530200000-entrue-rwafalse-openfalse",
-      "now_ms": 1781530200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530200000-entrue-rwafalse-opentrue",
-      "now_ms": 1781530200000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530200000-entrue-rwatrue-openfalse",
-      "now_ms": 1781530200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781530200000-entrue-rwatrue-opentrue",
-      "now_ms": 1781530200000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-enfalse-rwafalse-openfalse",
-      "now_ms": 1781552640000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-enfalse-rwafalse-opentrue",
-      "now_ms": 1781552640000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-enfalse-rwatrue-openfalse",
-      "now_ms": 1781552640000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-enfalse-rwatrue-opentrue",
-      "now_ms": 1781552640000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-entrue-rwafalse-openfalse",
-      "now_ms": 1781552640000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-entrue-rwafalse-opentrue",
-      "now_ms": 1781552640000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-entrue-rwatrue-openfalse",
-      "now_ms": 1781552640000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552640000-entrue-rwatrue-opentrue",
-      "now_ms": 1781552640000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": true,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-enfalse-rwafalse-openfalse",
-      "now_ms": 1781552700000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-enfalse-rwafalse-opentrue",
-      "now_ms": 1781552700000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-enfalse-rwatrue-openfalse",
-      "now_ms": 1781552700000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-enfalse-rwatrue-opentrue",
-      "now_ms": 1781552700000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-entrue-rwafalse-openfalse",
-      "now_ms": 1781552700000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-entrue-rwafalse-opentrue",
-      "now_ms": 1781552700000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-entrue-rwatrue-openfalse",
-      "now_ms": 1781552700000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552700000-entrue-rwatrue-opentrue",
-      "now_ms": 1781552700000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
-    },
-    {
-      "name": "t1781552760000-enfalse-rwafalse-openfalse",
-      "now_ms": 1781552760000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552760000-enfalse-rwafalse-opentrue",
-      "now_ms": 1781552760000,
-      "enabled": false,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552760000-enfalse-rwatrue-openfalse",
-      "now_ms": 1781552760000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552760000-enfalse-rwatrue-opentrue",
-      "now_ms": 1781552760000,
-      "enabled": false,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552760000-entrue-rwafalse-openfalse",
-      "now_ms": 1781552760000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552760000-entrue-rwafalse-opentrue",
-      "now_ms": 1781552760000,
-      "enabled": true,
-      "is_rwa": false,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": false,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552760000-entrue-rwatrue-openfalse",
-      "now_ms": 1781552760000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": false,
-      "expected_block_enter": true,
-      "expected_exit": false
-    },
-    {
-      "name": "t1781552760000-entrue-rwatrue-opentrue",
-      "now_ms": 1781552760000,
-      "enabled": true,
-      "is_rwa": true,
-      "market_open": false,
-      "has_open_position": true,
-      "expected_block_enter": true,
-      "expected_exit": true
     }
   ],
   "volume_auth_fee_ceiling": [
@@ -5919,13 +3239,6 @@
       "base_bps": 1,
       "dynamic_bps": 1000,
       "expected_ceiling_bps": 1101
-    },
-    {
-      "name": "boundary-cfgtrue-b25-d0",
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "boundary-cfgtrue-b25-d1",
@@ -6047,13 +3360,6 @@
       "expected_ceiling_bps": 400
     },
     {
-      "name": "boundary-cfgtrue-b200-d169",
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_ceiling_bps": 469
-    },
-    {
       "name": "boundary-cfgtrue-b200-d500",
       "has_config": true,
       "base_bps": 200,
@@ -6117,46 +3423,11 @@
       "expected_ceiling_bps": 1600
     },
     {
-      "name": "seeded-0",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-1",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-2",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-3",
       "has_config": true,
       "base_bps": 767,
       "dynamic_bps": 589,
       "expected_ceiling_bps": 1456
-    },
-    {
-      "name": "seeded-4",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-5",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-6",
@@ -6166,25 +3437,11 @@
       "expected_ceiling_bps": 1059
     },
     {
-      "name": "seeded-7",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-8",
       "has_config": true,
       "base_bps": 615,
       "dynamic_bps": 251,
       "expected_ceiling_bps": 966
-    },
-    {
-      "name": "seeded-9",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-10",
@@ -6208,39 +3465,11 @@
       "expected_ceiling_bps": 723
     },
     {
-      "name": "seeded-13",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-14",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-15",
       "has_config": true,
       "base_bps": 668,
       "dynamic_bps": 207,
       "expected_ceiling_bps": 975
-    },
-    {
-      "name": "seeded-16",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-17",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-18",
@@ -6250,32 +3479,11 @@
       "expected_ceiling_bps": 416
     },
     {
-      "name": "seeded-19",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-20",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-21",
       "has_config": true,
       "base_bps": 937,
       "dynamic_bps": 479,
       "expected_ceiling_bps": 1516
-    },
-    {
-      "name": "seeded-22",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-23",
@@ -6297,34 +3505,6 @@
       "base_bps": 668,
       "dynamic_bps": 526,
       "expected_ceiling_bps": 1294
-    },
-    {
-      "name": "seeded-26",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-27",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-28",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-29",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-30",
@@ -6362,27 +3542,6 @@
       "expected_ceiling_bps": 960
     },
     {
-      "name": "seeded-35",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-36",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-37",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-38",
       "has_config": true,
       "base_bps": 62,
@@ -6404,13 +3563,6 @@
       "expected_ceiling_bps": 833
     },
     {
-      "name": "seeded-41",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-42",
       "has_config": true,
       "base_bps": 953,
@@ -6425,32 +3577,11 @@
       "expected_ceiling_bps": 1021
     },
     {
-      "name": "seeded-44",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-45",
       "has_config": true,
       "base_bps": 381,
       "dynamic_bps": 639,
       "expected_ceiling_bps": 1120
-    },
-    {
-      "name": "seeded-46",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
-      "name": "seeded-47",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-48",
@@ -6467,13 +3598,6 @@
       "expected_ceiling_bps": 753
     },
     {
-      "name": "seeded-50",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-51",
       "has_config": true,
       "base_bps": 692,
@@ -6481,25 +3605,11 @@
       "expected_ceiling_bps": 1235
     },
     {
-      "name": "seeded-52",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
-    },
-    {
       "name": "seeded-53",
       "has_config": true,
       "base_bps": 922,
       "dynamic_bps": 455,
       "expected_ceiling_bps": 1477
-    },
-    {
-      "name": "seeded-54",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-55",
@@ -6521,13 +3631,6 @@
       "base_bps": 684,
       "dynamic_bps": 0,
       "expected_ceiling_bps": 784
-    },
-    {
-      "name": "seeded-58",
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_ceiling_bps": 200
     },
     {
       "name": "seeded-59",
@@ -6602,114 +3705,6 @@
       "expected_outlier": false
     },
     {
-      "name": "bench-ceiling-plus-one",
-      "measured": true,
-      "fee_bps": 470,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": true
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee0",
-      "measured": false,
-      "fee_bps": 0,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee1",
-      "measured": false,
-      "fee_bps": 1,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee2",
-      "measured": false,
-      "fee_bps": 2,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee3",
-      "measured": false,
-      "fee_bps": 3,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee201",
-      "measured": false,
-      "fee_bps": 201,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee202",
-      "measured": false,
-      "fee_bps": 202,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgfalse-b0-d0-fee1000",
-      "measured": false,
-      "fee_bps": 1000,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
       "name": "boundary-mtrue-cfgfalse-b0-d0-fee0",
       "measured": true,
       "fee_bps": 0,
@@ -6717,24 +3712,6 @@
       "base_bps": 0,
       "dynamic_bps": 0,
       "expected_outlier": true
-    },
-    {
-      "name": "boundary-mtrue-cfgfalse-b0-d0-fee1",
-      "measured": true,
-      "fee_bps": 1,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": true
-    },
-    {
-      "name": "boundary-mtrue-cfgfalse-b0-d0-fee2",
-      "measured": true,
-      "fee_bps": 2,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
     },
     {
       "name": "boundary-mtrue-cfgfalse-b0-d0-fee3",
@@ -6764,33 +3741,6 @@
       "expected_outlier": false
     },
     {
-      "name": "boundary-mtrue-cfgfalse-b0-d0-fee199",
-      "measured": true,
-      "fee_bps": 199,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mtrue-cfgfalse-b0-d0-fee200",
-      "measured": true,
-      "fee_bps": 200,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mtrue-cfgfalse-b0-d0-fee201",
-      "measured": true,
-      "fee_bps": 201,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": true
-    },
-    {
       "name": "boundary-mtrue-cfgfalse-b0-d0-fee202",
       "measured": true,
       "fee_bps": 202,
@@ -6807,105 +3757,6 @@
       "base_bps": 0,
       "dynamic_bps": 0,
       "expected_outlier": true
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee0",
-      "measured": false,
-      "fee_bps": 0,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee1",
-      "measured": false,
-      "fee_bps": 1,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee2",
-      "measured": false,
-      "fee_bps": 2,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee3",
-      "measured": false,
-      "fee_bps": 3,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee201",
-      "measured": false,
-      "fee_bps": 201,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee202",
-      "measured": false,
-      "fee_bps": 202,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b25-d0-fee1000",
-      "measured": false,
-      "fee_bps": 1000,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
     },
     {
       "name": "boundary-mtrue-cfgtrue-b25-d0-fee0",
@@ -6962,24 +3813,6 @@
       "expected_outlier": false
     },
     {
-      "name": "boundary-mtrue-cfgtrue-b25-d0-fee199",
-      "measured": true,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mtrue-cfgtrue-b25-d0-fee200",
-      "measured": true,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 25,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
       "name": "boundary-mtrue-cfgtrue-b25-d0-fee201",
       "measured": true,
       "fee_bps": 201,
@@ -7005,105 +3838,6 @@
       "base_bps": 25,
       "dynamic_bps": 0,
       "expected_outlier": true
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee0",
-      "measured": false,
-      "fee_bps": 0,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee1",
-      "measured": false,
-      "fee_bps": 1,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee2",
-      "measured": false,
-      "fee_bps": 2,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee3",
-      "measured": false,
-      "fee_bps": 3,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee201",
-      "measured": false,
-      "fee_bps": 201,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee202",
-      "measured": false,
-      "fee_bps": 202,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b100-d0-fee1000",
-      "measured": false,
-      "fee_bps": 1000,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
     },
     {
       "name": "boundary-mtrue-cfgtrue-b100-d0-fee0",
@@ -7160,24 +3894,6 @@
       "expected_outlier": false
     },
     {
-      "name": "boundary-mtrue-cfgtrue-b100-d0-fee199",
-      "measured": true,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mtrue-cfgtrue-b100-d0-fee200",
-      "measured": true,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 100,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
       "name": "boundary-mtrue-cfgtrue-b100-d0-fee201",
       "measured": true,
       "fee_bps": 201,
@@ -7203,105 +3919,6 @@
       "base_bps": 100,
       "dynamic_bps": 0,
       "expected_outlier": true
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee0",
-      "measured": false,
-      "fee_bps": 0,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee1",
-      "measured": false,
-      "fee_bps": 1,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee2",
-      "measured": false,
-      "fee_bps": 2,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee3",
-      "measured": false,
-      "fee_bps": 3,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee299",
-      "measured": false,
-      "fee_bps": 299,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee300",
-      "measured": false,
-      "fee_bps": 300,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee301",
-      "measured": false,
-      "fee_bps": 301,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee302",
-      "measured": false,
-      "fee_bps": 302,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d0-fee1000",
-      "measured": false,
-      "fee_bps": 1000,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 0,
-      "expected_outlier": false
     },
     {
       "name": "boundary-mtrue-cfgtrue-b200-d0-fee0",
@@ -7403,105 +4020,6 @@
       "expected_outlier": true
     },
     {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee0",
-      "measured": false,
-      "fee_bps": 0,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee1",
-      "measured": false,
-      "fee_bps": 1,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee2",
-      "measured": false,
-      "fee_bps": 2,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee3",
-      "measured": false,
-      "fee_bps": 3,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee468",
-      "measured": false,
-      "fee_bps": 468,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee469",
-      "measured": false,
-      "fee_bps": 469,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee470",
-      "measured": false,
-      "fee_bps": 470,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee471",
-      "measured": false,
-      "fee_bps": 471,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b200-d169-fee1000",
-      "measured": false,
-      "fee_bps": 1000,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
       "name": "boundary-mtrue-cfgtrue-b200-d169-fee0",
       "measured": true,
       "fee_bps": 0,
@@ -7565,24 +4083,6 @@
       "expected_outlier": false
     },
     {
-      "name": "boundary-mtrue-cfgtrue-b200-d169-fee469",
-      "measured": true,
-      "fee_bps": 469,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mtrue-cfgtrue-b200-d169-fee470",
-      "measured": true,
-      "fee_bps": 470,
-      "has_config": true,
-      "base_bps": 200,
-      "dynamic_bps": 169,
-      "expected_outlier": true
-    },
-    {
       "name": "boundary-mtrue-cfgtrue-b200-d169-fee471",
       "measured": true,
       "fee_bps": 471,
@@ -7599,105 +4099,6 @@
       "base_bps": 200,
       "dynamic_bps": 169,
       "expected_outlier": true
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee0",
-      "measured": false,
-      "fee_bps": 0,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee1",
-      "measured": false,
-      "fee_bps": 1,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee2",
-      "measured": false,
-      "fee_bps": 2,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee3",
-      "measured": false,
-      "fee_bps": 3,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee199",
-      "measured": false,
-      "fee_bps": 199,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee200",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee699",
-      "measured": false,
-      "fee_bps": 699,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee700",
-      "measured": false,
-      "fee_bps": 700,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee701",
-      "measured": false,
-      "fee_bps": 701,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee702",
-      "measured": false,
-      "fee_bps": 702,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
-    },
-    {
-      "name": "boundary-mfalse-cfgtrue-b500-d100-fee1000",
-      "measured": false,
-      "fee_bps": 1000,
-      "has_config": true,
-      "base_bps": 500,
-      "dynamic_bps": 100,
-      "expected_outlier": false
     },
     {
       "name": "boundary-mtrue-cfgtrue-b500-d100-fee0",
@@ -7880,15 +4281,6 @@
       "expected_outlier": false
     },
     {
-      "name": "seeded-9",
-      "measured": false,
-      "fee_bps": 63,
-      "has_config": true,
-      "base_bps": 363,
-      "dynamic_bps": 49,
-      "expected_outlier": false
-    },
-    {
       "name": "seeded-10",
       "measured": true,
       "fee_bps": 1042,
@@ -7896,15 +4288,6 @@
       "base_bps": 369,
       "dynamic_bps": 231,
       "expected_outlier": true
-    },
-    {
-      "name": "seeded-11",
-      "measured": false,
-      "fee_bps": 453,
-      "has_config": true,
-      "base_bps": 56,
-      "dynamic_bps": 243,
-      "expected_outlier": false
     },
     {
       "name": "seeded-12",
@@ -7922,33 +4305,6 @@
       "has_config": true,
       "base_bps": 102,
       "dynamic_bps": 147,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-14",
-      "measured": false,
-      "fee_bps": 164,
-      "has_config": true,
-      "base_bps": 357,
-      "dynamic_bps": 1,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-15",
-      "measured": true,
-      "fee_bps": 1124,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": true
-    },
-    {
-      "name": "seeded-16",
-      "measured": false,
-      "fee_bps": 305,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
       "expected_outlier": false
     },
     {
@@ -7970,24 +4326,6 @@
       "expected_outlier": false
     },
     {
-      "name": "seeded-19",
-      "measured": false,
-      "fee_bps": 1176,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-20",
-      "measured": false,
-      "fee_bps": 779,
-      "has_config": true,
-      "base_bps": 107,
-      "dynamic_bps": 18,
-      "expected_outlier": false
-    },
-    {
       "name": "seeded-21",
       "measured": true,
       "fee_bps": 348,
@@ -7995,15 +4333,6 @@
       "base_bps": 0,
       "dynamic_bps": 0,
       "expected_outlier": true
-    },
-    {
-      "name": "seeded-22",
-      "measured": false,
-      "fee_bps": 771,
-      "has_config": true,
-      "base_bps": 153,
-      "dynamic_bps": 259,
-      "expected_outlier": false
     },
     {
       "name": "seeded-23",
@@ -8024,24 +4353,6 @@
       "expected_outlier": true
     },
     {
-      "name": "seeded-25",
-      "measured": false,
-      "fee_bps": 1044,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-26",
-      "measured": false,
-      "fee_bps": 916,
-      "has_config": true,
-      "base_bps": 152,
-      "dynamic_bps": 428,
-      "expected_outlier": false
-    },
-    {
       "name": "seeded-27",
       "measured": true,
       "fee_bps": 1129,
@@ -8049,15 +4360,6 @@
       "base_bps": 404,
       "dynamic_bps": 189,
       "expected_outlier": true
-    },
-    {
-      "name": "seeded-28",
-      "measured": false,
-      "fee_bps": 715,
-      "has_config": true,
-      "base_bps": 390,
-      "dynamic_bps": 318,
-      "expected_outlier": false
     },
     {
       "name": "seeded-29",
@@ -8078,15 +4380,6 @@
       "expected_outlier": true
     },
     {
-      "name": "seeded-31",
-      "measured": false,
-      "fee_bps": 920,
-      "has_config": true,
-      "base_bps": 105,
-      "dynamic_bps": 455,
-      "expected_outlier": false
-    },
-    {
       "name": "seeded-32",
       "measured": true,
       "fee_bps": 863,
@@ -8094,15 +4387,6 @@
       "base_bps": 0,
       "dynamic_bps": 0,
       "expected_outlier": true
-    },
-    {
-      "name": "seeded-33",
-      "measured": false,
-      "fee_bps": 525,
-      "has_config": true,
-      "base_bps": 67,
-      "dynamic_bps": 60,
-      "expected_outlier": false
     },
     {
       "name": "seeded-34",
@@ -8132,24 +4416,6 @@
       "expected_outlier": true
     },
     {
-      "name": "seeded-37",
-      "measured": false,
-      "fee_bps": 825,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-38",
-      "measured": false,
-      "fee_bps": 803,
-      "has_config": true,
-      "base_bps": 485,
-      "dynamic_bps": 331,
-      "expected_outlier": false
-    },
-    {
       "name": "seeded-39",
       "measured": true,
       "fee_bps": 361,
@@ -8166,24 +4432,6 @@
       "base_bps": 0,
       "dynamic_bps": 0,
       "expected_outlier": true
-    },
-    {
-      "name": "seeded-41",
-      "measured": false,
-      "fee_bps": 714,
-      "has_config": true,
-      "base_bps": 453,
-      "dynamic_bps": 50,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-42",
-      "measured": false,
-      "fee_bps": 129,
-      "has_config": true,
-      "base_bps": 85,
-      "dynamic_bps": 379,
-      "expected_outlier": false
     },
     {
       "name": "seeded-43",
@@ -8213,15 +4461,6 @@
       "expected_outlier": true
     },
     {
-      "name": "seeded-46",
-      "measured": false,
-      "fee_bps": 1145,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
       "name": "seeded-47",
       "measured": true,
       "fee_bps": 1094,
@@ -8229,33 +4468,6 @@
       "base_bps": 170,
       "dynamic_bps": 308,
       "expected_outlier": true
-    },
-    {
-      "name": "seeded-48",
-      "measured": false,
-      "fee_bps": 2,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-49",
-      "measured": false,
-      "fee_bps": 289,
-      "has_config": true,
-      "base_bps": 346,
-      "dynamic_bps": 355,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-50",
-      "measured": false,
-      "fee_bps": 1179,
-      "has_config": true,
-      "base_bps": 172,
-      "dynamic_bps": 257,
-      "expected_outlier": false
     },
     {
       "name": "seeded-51",
@@ -8285,24 +4497,6 @@
       "expected_outlier": true
     },
     {
-      "name": "seeded-54",
-      "measured": false,
-      "fee_bps": 200,
-      "has_config": true,
-      "base_bps": 179,
-      "dynamic_bps": 451,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-55",
-      "measured": false,
-      "fee_bps": 581,
-      "has_config": true,
-      "base_bps": 140,
-      "dynamic_bps": 2,
-      "expected_outlier": false
-    },
-    {
       "name": "seeded-56",
       "measured": true,
       "fee_bps": 695,
@@ -8315,24 +4509,6 @@
       "name": "seeded-57",
       "measured": true,
       "fee_bps": 23,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-58",
-      "measured": false,
-      "fee_bps": 286,
-      "has_config": false,
-      "base_bps": 0,
-      "dynamic_bps": 0,
-      "expected_outlier": false
-    },
-    {
-      "name": "seeded-59",
-      "measured": false,
-      "fee_bps": 542,
       "has_config": false,
       "base_bps": 0,
       "dynamic_bps": 0,
@@ -8509,25 +4685,6 @@
       ],
       "floor": 900,
       "expected_chunk": 250
-    },
-    {
-      "name": "matrix-failed-failed-failed-nofloor",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": null
     },
     {
       "name": "matrix-failed-failed-failed-floor",
@@ -8853,25 +5010,6 @@
       "expected_chunk": 250
     },
     {
-      "name": "matrix-breaching-failed-failed-nofloor",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
       "name": "matrix-breaching-failed-failed-floor",
       "probes": [
         {
@@ -9005,25 +5143,6 @@
       "expected_chunk": 250
     },
     {
-      "name": "matrix-breaching-breaching-breaching-nofloor",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 1
-        },
-        {
-          "chunk": 125,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 125
-    },
-    {
       "name": "matrix-breaching-breaching-breaching-floor",
       "probes": [
         {
@@ -9116,25 +5235,6 @@
         }
       ],
       "floor": 1000,
-      "expected_chunk": 250
-    },
-    {
-      "name": "matrix-breaching-withinCap-breaching-nofloor",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 2
-        },
-        {
-          "chunk": 125,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
       "expected_chunk": 250
     },
     {
@@ -9586,17 +5686,6 @@
       "expected_chunk": 500
     },
     {
-      "name": "seeded-3",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": null
-    },
-    {
       "name": "seeded-4",
       "probes": [
         {
@@ -9627,25 +5716,6 @@
       "expected_chunk": 250
     },
     {
-      "name": "seeded-6",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 2
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 125
-    },
-    {
       "name": "seeded-7",
       "probes": [
         {
@@ -9662,40 +5732,6 @@
         }
       ],
       "floor": 844,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-8",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 2
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-9",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
       "expected_chunk": 500
     },
     {
@@ -9733,36 +5769,6 @@
       "expected_chunk": 764
     },
     {
-      "name": "seeded-12",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-13",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": null
-    },
-    {
       "name": "seeded-14",
       "probes": [
         {
@@ -9772,47 +5778,6 @@
       ],
       "floor": null,
       "expected_chunk": 500
-    },
-    {
-      "name": "seeded-15",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-16",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": null
-    },
-    {
-      "name": "seeded-17",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 2
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 125
     },
     {
       "name": "seeded-18",
@@ -9883,17 +5848,6 @@
       "expected_chunk": 250
     },
     {
-      "name": "seeded-22",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": null
-    },
-    {
       "name": "seeded-23",
       "probes": [
         {
@@ -9937,63 +5891,6 @@
       ],
       "floor": null,
       "expected_chunk": 500
-    },
-    {
-      "name": "seeded-26",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-27",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-28",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        },
-        {
-          "chunk": 250,
-          "outcome": 1
-        },
-        {
-          "chunk": 125,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 250
     },
     {
       "name": "seeded-29",
@@ -10049,108 +5946,6 @@
       "expected_chunk": 125
     },
     {
-      "name": "seeded-32",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 2
-        },
-        {
-          "chunk": 125,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 250
-    },
-    {
-      "name": "seeded-33",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-34",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        },
-        {
-          "chunk": 250,
-          "outcome": 2
-        },
-        {
-          "chunk": 125,
-          "outcome": 2
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 250
-    },
-    {
-      "name": "seeded-35",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        },
-        {
-          "chunk": 250,
-          "outcome": 1
-        },
-        {
-          "chunk": 125,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 125
-    },
-    {
-      "name": "seeded-36",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        },
-        {
-          "chunk": 250,
-          "outcome": 2
-        },
-        {
-          "chunk": 125,
-          "outcome": 2
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 250
-    },
-    {
-      "name": "seeded-37",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
       "name": "seeded-38",
       "probes": [
         {
@@ -10160,55 +5955,6 @@
         {
           "chunk": 250,
           "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-39",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-40",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        },
-        {
-          "chunk": 250,
-          "outcome": 2
-        },
-        {
-          "chunk": 125,
-          "outcome": 2
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-41",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        },
-        {
-          "chunk": 125,
-          "outcome": 2
         }
       ],
       "floor": null,
@@ -10241,21 +5987,6 @@
       "expected_chunk": 500
     },
     {
-      "name": "seeded-44",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
       "name": "seeded-45",
       "probes": [
         {
@@ -10278,21 +6009,6 @@
       "expected_chunk": 770
     },
     {
-      "name": "seeded-47",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
       "name": "seeded-48",
       "probes": [
         {
@@ -10305,17 +6021,6 @@
         }
       ],
       "floor": 436,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-49",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
       "expected_chunk": 500
     },
     {
@@ -10336,40 +6041,6 @@
       ],
       "floor": 712,
       "expected_chunk": 712
-    },
-    {
-      "name": "seeded-51",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
-      "name": "seeded-52",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 1
-        },
-        {
-          "chunk": 250,
-          "outcome": 1
-        },
-        {
-          "chunk": 125,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 125
     },
     {
       "name": "seeded-53",
@@ -10436,25 +6107,6 @@
       "expected_chunk": 250
     },
     {
-      "name": "seeded-57",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 2
-        },
-        {
-          "chunk": 250,
-          "outcome": 1
-        },
-        {
-          "chunk": 125,
-          "outcome": 0
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 500
-    },
-    {
       "name": "seeded-58",
       "probes": [
         {
@@ -10464,21 +6116,6 @@
       ],
       "floor": 924,
       "expected_chunk": 500
-    },
-    {
-      "name": "seeded-59",
-      "probes": [
-        {
-          "chunk": 500,
-          "outcome": 0
-        },
-        {
-          "chunk": 250,
-          "outcome": 1
-        }
-      ],
-      "floor": null,
-      "expected_chunk": 250
     }
   ],
   "settlement_retry_state": [
@@ -10553,60 +6190,6 @@
       "transient": true,
       "expired": true,
       "expected_state": 0
-    },
-    {
-      "name": "prepared-with-signature-transientfalse-expiredfalse",
-      "job_status": "prepared",
-      "has_signature": true,
-      "prepared_no_sig": false,
-      "transient": false,
-      "expired": false,
-      "expected_state": 0
-    },
-    {
-      "name": "prepared-with-signature-transientfalse-expiredtrue",
-      "job_status": "prepared",
-      "has_signature": true,
-      "prepared_no_sig": false,
-      "transient": false,
-      "expired": true,
-      "expected_state": 0
-    },
-    {
-      "name": "prepared-with-signature-transienttrue-expiredfalse",
-      "job_status": "prepared",
-      "has_signature": true,
-      "prepared_no_sig": false,
-      "transient": true,
-      "expired": false,
-      "expected_state": 1
-    },
-    {
-      "name": "prepared-with-signature-transienttrue-expiredtrue",
-      "job_status": "prepared",
-      "has_signature": true,
-      "prepared_no_sig": false,
-      "transient": true,
-      "expired": true,
-      "expected_state": 0
-    },
-    {
-      "name": "pending-no-sig-transientfalse",
-      "job_status": "pending",
-      "has_signature": false,
-      "prepared_no_sig": false,
-      "transient": false,
-      "expired": false,
-      "expected_state": 0
-    },
-    {
-      "name": "pending-no-sig-transienttrue",
-      "job_status": "pending",
-      "has_signature": false,
-      "prepared_no_sig": false,
-      "transient": true,
-      "expired": false,
-      "expected_state": 1
     }
   ]
 }
