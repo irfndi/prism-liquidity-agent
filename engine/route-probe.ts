@@ -4,7 +4,7 @@ const ROUTE_PROBE_NOTIONAL_USD = 1;
 
 /** Floor/cap for caching negative route-probe results (`available: false`). */
 const ROUTE_PROBE_NEGATIVE_TTL_FLOOR_MS = 5 * 60_000;
-const ROUTE_PROBE_NEGATIVE_TTL_CAP_MS = 10 * 60_000;
+const ROUTE_PROBE_NEGATIVE_TTL_CAP_MS = 30 * 60_000;
 /** Floor/cap for caching positive route-probe results (`available: true`). */
 const ROUTE_PROBE_POSITIVE_TTL_FLOOR_MS = 30 * 60_000;
 const ROUTE_PROBE_POSITIVE_TTL_CAP_MS = 60 * 60_000;
@@ -61,7 +61,7 @@ export function isDefinitiveUnroutableQuoteError(error: Error): boolean {
 
 /**
  * Bounded TTL for a negative route-probe cache entry: at least ~5 scan
- * intervals (never under 5 minutes) and always capped at 10 minutes. Only
+ * intervals (never under 5 minutes) and always capped at 30 minutes. Only
  * definitive unroutable verdicts are cached for this window; transient
  * provider failures are not cached at all and retry on the next cycle.
  */
