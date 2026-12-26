@@ -88,6 +88,20 @@ export interface AppConfigRuntime {
   /** Absolute 5m traded-volume floor for the short-window hot trigger (USD;
    *  0 disables). */
   readonly hotWindowMinVolume5mUsd?: number;
+  /** Opt-in single-sided SOL below-market bid for hot-window entries. OFF by
+   *  default keeps the lane's symmetric two-sided 50/50 entry. ON places a
+   *  flat SOL (quote Y) ladder wholly below the active bin, so the deposit is
+   *  100% SOL and the volatile token is only acquired when price falls into
+   *  the bid. Requires the pool's quote leg to be SOL; the bid band's upper
+   *  edge keeps one empty bin below the active bin and the depth must fit one
+   *  Meteora position (70 bins) or the ENTER is skipped. */
+  readonly hotWindowSingleSidedSolEnabled?: boolean;
+  /** Lower-edge price drop from the active bin for the hot-window SOL bid,
+   *  as a FRACTION of the active-bin price (0.49 == -49%; bounded 0.05-0.80;
+   *  default 0.35). Deeper bids need more bins: at binStep 100 a -49% bid
+   *  needs 68 bin offsets (fits the 70-bin cap), at binStep 50 it needs 135
+   *  and the ENTER is refused. */
+  readonly hotWindowSolBidDepthPct?: number;
   /** Bid-ask flip-up lane: on an OOR-below bid-ask position, withdraw the token
    *  bag and re-list bid-ask asks above market. Default false. */
   readonly bidaskFlipEnabled?: boolean;

@@ -17,10 +17,18 @@ import {
 } from "../hot-window.js";
 import { DecisionExecPool } from "../paper-ledger.js";
 import { usdToMicroUsdField } from "../fixed-usd.js";
+import { isHotWindowSolBidPosition, type HotWindowSolBidExitFacts } from "../hot-window-sol-bid.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { computeBinVolatilityStddev, recommendStrategy } from "../strategy-service.js";
-import { AgentDecision, EntryStrategySpec, EntryStrategyType, PoolState } from "../types.js";
+import {
+  AgentDecision,
+  BelowSpotBidAskPlan,
+  EntryStrategySpec,
+  EntryStrategyType,
+  PoolState,
+} from "../types.js";
 import { logger, numberOrDefault } from "./cycle-support.js";
+import { planHotWindowSolBid, type HotWindowSolBidPlanResult } from "./entry-geometry.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import {
   buildHotEnterReasoning,
@@ -32,7 +40,12 @@ import * as Effect from "effect/Effect";
 import type { VolumeSpikeResult } from "../hot-window.js";
 import type { MeteoraPoolStats, RiskResult } from "../services.js";
 import type { TaSignal } from "../ta-signals.js";
-import type { HotWindowCycleConfig, PoolDriftMetrics, TailPosition } from "./live-program-model.js";
+import type {
+  HotWindowCycleConfig,
+  HotWindowEnterOutcome,
+  PoolDriftMetrics,
+  TailPosition,
+} from "./live-program-model.js";
 import { persistSystemOneVerdict } from "./systemone-runtime.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
@@ -74,32 +87,172 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     }
     return pool.tvlUsdMicro ?? usdToMicroUsdField(effectiveTvlUsd);
   }
+  /**
+   * Fill evidence for a below-market single-sided-SOL hot bid. The band opens
+   * wholly below market, so a booked fee or a persisted snapshot whose active
+   * bin sat inside `[lower, upper]` since entry proves price reached the bid
+   * (a gap-down that recovers above the band before the next scan still
+   * counts). Both facts survive restarts. Fail-open to `false`: an unreadable
+   * history leaves the bid unfilled — the timebox still bounds the position,
+   * so unknown never fabricates an OOR exit.
+   */
+  function hotBidFilled(pos: PositionRecord, nowMs: number): Effect.Effect<boolean, never> {
+    if (pos.cumulativeFeesClaimedUsd > 0) return Effect.succeed(true);
+    const since = Math.max(pos.timestamp, pos.lastRebalanceAt > 0 ? pos.lastRebalanceAt + 1 : 0);
+    if (!Number.isFinite(since) || since > nowMs) return Effect.succeed(false);
+    return rt.db
+      .existsSnapshotInBinRange(pos.poolAddress, since, nowMs, pos.lowerBinId, pos.upperBinId)
+      .pipe(Effect.catch(() => Effect.succeed(false)));
+  }
+  /** Exit decision for one held hot position (null = keep holding). */
+  function hotWindowPositionExit(input: {
+    readonly pos: PositionRecord;
+    readonly pool: PoolState;
+    readonly hotCfg: HotWindowCycleConfig;
+    readonly nowMs: number;
+    readonly halted: boolean;
+    readonly belowMarketBid: HotWindowSolBidExitFacts | undefined;
+  }): AgentDecision | null {
+    const { pos, pool, hotCfg, nowMs, halted, belowMarketBid } = input;
+    const exitEval = evaluateHotWindowExit({
+      config: hotCfg,
+      ageMs: nowMs - pos.timestamp,
+      outOfRangeSince: pos.outOfRangeSince,
+      halted,
+      ...(belowMarketBid !== undefined ? { belowMarketBid } : undefined),
+    });
+    if (!exitEval.exit) return null;
+    // The bid tag makes an unfilled-above read ("still resting") auditable
+    // against a filled-and-recovered one when the lane does exit.
+    const bidTag =
+      belowMarketBid === undefined
+        ? ""
+        : `, sol-bid ${pos.lowerBinId}..${pos.upperBinId} active ${pool.activeBinId} filled=${belowMarketBid.filled}`;
+    return {
+      action: "EXIT",
+      poolAddress: pos.poolAddress,
+      positionId: pos.positionId,
+      confidence: 1,
+      reasoning: `[hot-window:${exitEval.reason}] ${pos.positionId} (halted=${halted}, age ${((nowMs - pos.timestamp) / 60_000).toFixed(0)}m, hold ${hotCfg.holdMaxMs / 60_000}m${bidTag})`,
+    };
+  }
   /** Exit lifecycle for held hot positions. */
   function evaluateHotWindowExits(
+    pool: PoolState,
     hotPositions: PositionRecord[],
     hotCfg: HotWindowCycleConfig,
     nowMs: number,
     halted: boolean,
-  ): AgentDecision[] {
-    const hotDecisions: Array<AgentDecision> = [];
-    for (const p of hotPositions) {
-      const exitEval = evaluateHotWindowExit({
-        config: hotCfg,
-        ageMs: nowMs - p.timestamp,
-        outOfRangeSince: p.outOfRangeSince,
-        halted,
-      });
-      if (exitEval.exit) {
-        hotDecisions.push({
-          action: "EXIT",
-          poolAddress: p.poolAddress,
-          positionId: p.positionId,
-          confidence: 1,
-          reasoning: `[hot-window:${exitEval.reason}] ${p.positionId} (halted=${halted}, age ${((nowMs - p.timestamp) / 60_000).toFixed(0)}m, hold ${hotCfg.holdMaxMs / 60_000}m)`,
+  ): Effect.Effect<AgentDecision[], never> {
+    return Effect.gen(function* () {
+      const hotDecisions: Array<AgentDecision> = [];
+      for (const pos of hotPositions) {
+        // A below-market SOL bid opens OUT of range by construction: its exit
+        // verdict is geometric (see evaluateHotWindowExit), and the fill
+        // evidence decides whether an above-band reading is "still resting"
+        // or "filled and recovered".
+        const belowMarketBid = isHotWindowSolBidPosition(pos)
+          ? {
+              activeBinId: pool.activeBinId,
+              lowerBinId: pos.lowerBinId,
+              upperBinId: pos.upperBinId,
+              filled: yield* hotBidFilled(pos, nowMs),
+            }
+          : undefined;
+        const exit = hotWindowPositionExit({
+          pos,
+          pool,
+          hotCfg,
+          nowMs,
+          halted,
+          belowMarketBid,
         });
+        if (exit !== null) hotDecisions.push(exit);
       }
-    }
-    return hotDecisions;
+      return hotDecisions;
+    });
+  }
+  /**
+   * Build the qualifying hot-window ENTER. The opt-in single-sided SOL bid is
+   * resolved here: OFF (default) keeps the lane's symmetric two-sided entry
+   * byte-identical; ON requires a SOL quote leg and a bid that fits one
+   * Meteora position (70 bins), else the ENTER is skipped with the tagged
+   * `[hot-window-sol-bid]` reason — never a silently narrowed or wrong-token
+   * shape. The resolved plan is attached so the gates, both executors and the
+   * recorded position fund exactly this band.
+   */
+  /** Explicit below-spot plan fields for a hot-window ENTER decision. */
+  function hotBidDecisionFields(plan: BelowSpotBidAskPlan | undefined): Partial<AgentDecision> {
+    if (plan === undefined) return {};
+    return {
+      entrySingleSidedSide: plan.forceSingleSided,
+      entryDipOffsetBins: -plan.dipOffsetBins,
+      entryBelowSpotBidAsk: plan,
+    };
+  }
+  /** Audit suffix naming the bid band (empty for the symmetric entry). */
+  function hotBidReasonSuffix(plan: BelowSpotBidAskPlan | undefined): string {
+    if (plan === undefined) return "";
+    return `, sol-bid ${plan.lowerBinId}..${plan.upperBinId} (${(plan.dipOffsetPct * 100).toFixed(1)}% depth, ${plan.bandBins} bins)`;
+  }
+  /** Deposit distribution for a hot ENTER (the bid plan wins over the knob). */
+  function hotWindowEntryStrategySpec(plan: BelowSpotBidAskPlan | undefined): EntryStrategySpec {
+    if (plan !== undefined) return plan.strategySpec;
+    return rt.config.hotWindowEntryStrategyType ?? "spot";
+  }
+  function hotWindowEnterDecision(input: {
+    readonly poolAddress: string;
+    readonly sizeUsd: number;
+    readonly reasoning: string;
+    readonly plan: BelowSpotBidAskPlan | undefined;
+  }): AgentDecision {
+    return {
+      action: "ENTER",
+      poolAddress: input.poolAddress,
+      confidence: 0.7,
+      reasoning: input.reasoning,
+      positionSizeUsd: input.sizeUsd,
+      positionMode: "hot-window",
+      entryStrategySpec: hotWindowEntryStrategySpec(input.plan),
+      ...hotBidDecisionFields(input.plan),
+    };
+  }
+  function resolveHotWindowBidEnter(input: {
+    readonly poolAddress: string;
+    readonly pool: PoolState;
+    readonly hotCfg: HotWindowCycleConfig;
+    readonly sizeUsd: number;
+    readonly feeTvlRatio1h: number | null;
+    readonly volumeSpikeVerdict: VolumeSpikeResult | null;
+    readonly tripsToday: number;
+  }): HotWindowEnterOutcome {
+    const bid = resolveHotWindowSolBidForPool(input.pool);
+    if (bid !== null && !bid.ok) return { hotEnter: null, hotSkipReason: bid.reason };
+    const plan = bid === null ? undefined : bid.plan;
+    const burstEntry = isHotBurstEntry(
+      input.volumeSpikeVerdict,
+      input.feeTvlRatio1h ?? undefined,
+      input.hotCfg.printingRatio1h,
+    );
+    const reasoning =
+      buildHotEnterReasoning(
+        burstEntry,
+        input.volumeSpikeVerdict?.ratio ?? null,
+        input.feeTvlRatio1h ?? undefined,
+        input.pool.tvlUsd,
+        input.sizeUsd,
+        input.tripsToday,
+        input.hotCfg.maxTripsPerDay,
+      ) + hotBidReasonSuffix(plan);
+    return {
+      hotEnter: hotWindowEnterDecision({
+        poolAddress: input.poolAddress,
+        sizeUsd: input.sizeUsd,
+        reasoning,
+        plan,
+      }),
+      hotSkipReason: "",
+    };
   }
   /** ENTER a currently-printing, correctly-sized pool (no hot held, no non-hot held). */
   function qualifyHotWindowEnter(
@@ -109,10 +262,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     hotCfg: HotWindowCycleConfig,
     nowMs: number,
     tripsToday: number,
-  ): Effect.Effect<
-    { readonly hotEnter: AgentDecision | null; readonly hotSkipReason: string },
-    never
-  > {
+  ): Effect.Effect<HotWindowEnterOutcome, never> {
     return Effect.gen(function* () {
       // Flash trigger B (volume burst): fees lag volume, so a measured
       // burst against the pool's OWN trailing snapshot baseline is the
@@ -199,31 +349,15 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
         volume5mUsd: shortVolumes.volume5mUsd,
       });
       if (enterEval.qualify) {
-        const burstEntry = isHotBurstEntry(
+        return resolveHotWindowBidEnter({
+          poolAddress,
+          pool,
+          hotCfg,
+          sizeUsd: enterEval.sizeUsd,
+          feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
           volumeSpikeVerdict,
-          datapiStats?.feeTvlRatio1h,
-          hotCfg.printingRatio1h,
-        );
-        return {
-          hotEnter: {
-            action: "ENTER",
-            poolAddress,
-            confidence: 0.7,
-            reasoning: buildHotEnterReasoning(
-              burstEntry,
-              volumeSpikeVerdict?.ratio ?? null,
-              datapiStats?.feeTvlRatio1h,
-              pool.tvlUsd,
-              enterEval.sizeUsd,
-              tripsToday,
-              hotCfg.maxTripsPerDay,
-            ),
-            positionSizeUsd: enterEval.sizeUsd,
-            positionMode: "hot-window",
-            entryStrategySpec: rt.config.hotWindowEntryStrategyType ?? "spot",
-          } as const,
-          hotSkipReason: "",
-        };
+          tripsToday,
+        });
       }
       return { hotEnter: null, hotSkipReason: enterEval.rejectReason ?? "rejected" };
     });
@@ -241,6 +375,15 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     const minVolume5mUsd = numberOrDefault(rt.config.hotWindowMinVolume5mUsd, 0);
     if (!(minVolume1mUsd > 0 && minVolume5mUsd > 0)) return undefined;
     return { minVolume1mUsd, minVolume5mUsd };
+  }
+  /** Opt-in single-sided SOL bid plan for this pool (null when the knob is off). */
+  function resolveHotWindowSolBidForPool(pool: PoolState): HotWindowSolBidPlanResult | null {
+    if (rt.config.hotWindowSingleSidedSolEnabled !== true) return null;
+    return planHotWindowSolBid({
+      pool,
+      config: rt.config,
+      strategySpec: rt.config.hotWindowEntryStrategyType ?? "spot",
+    });
   }
   /** Build the hot-window config bundle from operator config (pure). */
   function buildHotWindowConfig(): HotWindowCycleConfig {
@@ -284,7 +427,13 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
       const hotCfg = rt.buildHotWindowConfig();
       const dayState = yield* rt.readHotWindowDayState(nowMs, hotCfg.dailyLossHaltUsd);
       // Exit lifecycle for held hot positions.
-      const hotDecisions = rt.evaluateHotWindowExits(hotPositions, hotCfg, nowMs, dayState.halted);
+      const hotDecisions = yield* rt.evaluateHotWindowExits(
+        pool,
+        hotPositions,
+        hotCfg,
+        nowMs,
+        dayState.halted,
+      );
       /** Refresh stale reused universe stats before a hot-window ENTER (fail closed on failure). */
       function resolveFreshCandidateStats(): Effect.Effect<
         { readonly stats: MeteoraPoolStats | null; readonly skipReason: string | null },

@@ -19,6 +19,7 @@ function allLaneFlags(value: boolean) {
     fallenAngelEnabled: value,
     supportRangeEnabled: value,
     solBidResearchEnabled: value,
+    hotWindowSingleSidedSolEnabled: value,
     bidaskFlipEnabled: value,
     bonusStageEnabled: value,
     tpRearmEnabled: value,

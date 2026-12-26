@@ -200,7 +200,11 @@ function finalizePaperEnterPosition(
       );
     }
     yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
-    const entryReality = resolvePaperEntryReality(deps, args.positionSizeUsd);
+    const entryReality = resolvePaperEntryReality(
+      deps,
+      args.positionSizeUsd,
+      deps.entrySingleSidedSide !== undefined,
+    );
     deps.debitPaperCash?.(args.positionSizeUsd + entryReality.totalCashOutUsd);
     deps.lockPaperRent?.(entryReality.rentLockUsd);
     if (pos.positionMode !== "launch") {

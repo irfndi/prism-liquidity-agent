@@ -2,6 +2,11 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { getPrismDbPath } from "../../paths.js";
 import { createLogger } from "../../logger.js";
+import {
+  HOT_WINDOW_SOL_BID_DEFAULT_DEPTH_PCT,
+  HOT_WINDOW_SOL_BID_MAX_DEPTH_PCT,
+  HOT_WINDOW_SOL_BID_MIN_DEPTH_PCT,
+} from "../../hot-window-sol-bid.js";
 import { rwaMarketHoursGuardInertWarning } from "../../market-hours.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 import { recordConfigWarning } from "../warnings.js";
@@ -192,6 +197,21 @@ export function loadStorageAndLanesSection(
       0,
       100_000_000,
     );
+    // Opt-in single-sided SOL below-market bid for the hot lane. OFF keeps the
+    // lane's symmetric two-sided entry; ON places a flat SOL ladder wholly
+    // below the active bin (depth = drop from the active bin to the lower
+    // edge, as a fraction — 0.49 == -49%; wider-than-one-position depths are
+    // refused at entry, never silently shrunk).
+    const hotWindowSingleSidedSolEnabled = yield* validatedBoolean(
+      "HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED",
+      false,
+    );
+    const hotWindowSolBidDepthPct = yield* validatedNumber(
+      "HOT_WINDOW_SOL_BID_DEPTH_PCT",
+      HOT_WINDOW_SOL_BID_MIN_DEPTH_PCT,
+      HOT_WINDOW_SOL_BID_DEFAULT_DEPTH_PCT,
+      HOT_WINDOW_SOL_BID_MAX_DEPTH_PCT,
+    );
 
     // ── Bid-ask flip-up / bonus-stage / TP re-arm lanes ─────────────────────
     const bidaskFlipEnabled = yield* validatedBoolean("BIDASK_FLIP_ENABLED", false);
@@ -262,6 +282,8 @@ export function loadStorageAndLanesSection(
         hotWindowEntryStrategyType,
         hotWindowMinVolume1mUsd,
         hotWindowMinVolume5mUsd,
+        hotWindowSingleSidedSolEnabled,
+        hotWindowSolBidDepthPct,
         bidaskFlipEnabled,
         bidaskFlipHalfWidthBins,
         bidaskFlipGapBins,

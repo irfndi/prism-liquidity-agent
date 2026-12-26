@@ -622,6 +622,19 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
     default: 3_600_000,
   },
+  {
+    envKey: "HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED",
+    kind: "boolean",
+    field: "hotWindowSingleSidedSolEnabled",
+  },
+  {
+    envKey: "HOT_WINDOW_SOL_BID_DEPTH_PCT",
+    kind: "number",
+    field: "hotWindowSolBidDepthPct",
+    min: 0.05,
+    max: 0.8,
+    default: 0.35,
+  },
   { envKey: "MARKET_SCAN_RUNNER_ENABLED", kind: "boolean", field: "marketScanRunnerEnabled" },
   {
     envKey: "MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER",

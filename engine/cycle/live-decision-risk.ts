@@ -1395,22 +1395,23 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       }
 
       /**
-       * Infeasible approved runner band (paper SOL deep-bid research):
-       * capacity-style skip BEFORE any range-screening gate, so no gate ever
-       * screens — and no dispatcher ever funds — the normal range this entry
-       * would otherwise fall back to. Unconditional (not tied to the crowding
-       * toggle): an entry whose band cannot cover the requested depth within
-       * the width cap is never approved, whatever else is enabled.
+       * Infeasible explicit below-market band (paper SOL deep-bid research or
+       * the hot-window single-sided SOL bid): capacity-style skip BEFORE any
+       * range-screening gate, so no gate ever screens — and no dispatcher ever
+       * funds — the normal range this entry would otherwise fall back to.
+       * Unconditional (not tied to the crowding toggle): an entry whose band
+       * cannot cover the requested depth within the width cap is never
+       * approved, whatever else is enabled.
        */
       function checkSolBidBandEnter(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const planResult = resolveGateEntryPlanForPool();
           if (planResult.ok) return null;
-          const reason = `${planResult.reason} — ENTER skipped (requested SOL-bid research band is infeasible; refusing to fund the normal entry range)`;
+          const reason = `${planResult.reason} — ENTER skipped (requested below-market bid band is infeasible; refusing to fund the normal entry range)`;
           return yield* skipForQualityGate(
             reason,
-            `Entry skipped for ${frame.poolAddress}: ${reason} — the approved research band cannot be funded as specified.`,
+            `Entry skipped for ${frame.poolAddress}: ${reason} — the approved bid band cannot be funded as specified.`,
           );
         });
       }

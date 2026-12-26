@@ -98,7 +98,14 @@ function resolvePaperExitSettlement(
     context === undefined
       ? null
       : parsePaperEnterRealityMeta(context.positionEvents, pos.positionId);
-  const fallbackEntry = resolvePaperEntryReality(deps, pos.depositedUsd);
+  const fallbackEntry = resolvePaperEntryReality(
+    deps,
+    pos.depositedUsd,
+    // A stored zero entry leg proves the entry was single-sided: legacy rows
+    // without ENTER metadata must not be charged a phantom entry swap either.
+    (pos.entryAmountXUsd === 0 && (pos.entryAmountYUsd ?? 0) > 0) ||
+      (pos.entryAmountYUsd === 0 && (pos.entryAmountXUsd ?? 0) > 0),
+  );
   // New entries recorded the exact non-refundable overhead + rent lock on the
   // ENTER event (and debited paper cash). Legacy rows have no ENTER metadata:
   // model the overhead at close (still deducted from the cash credit).

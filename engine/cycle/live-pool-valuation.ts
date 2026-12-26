@@ -21,6 +21,7 @@ import {
   stableDailyFeesUsd,
   valueBinsUsd,
 } from "../fee-capture.js";
+import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
 import { isMarketRunnerAprQualified, isMarketRunnerPool } from "../market-runner.js";
 import { usdBelowUsdThreshold, usdToMicroUsdField } from "../fixed-usd.js";
 import { paperMarkTotalUsd } from "../paper-execution.js";
@@ -76,6 +77,16 @@ import type { MeteoraPoolStats } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import type { CompoundYieldGate } from "../compound-yield-gate.js";
+
+/**
+ * The paper SOL deep-bid research lane and the hot-window single-sided SOL bid
+ * both open OUTSIDE their own range: the paper mark must normalize the anchor
+ * to the funded leg instead of falling back to a flat HODL (which would hide a
+ * filled bid's real IL once price falls through it).
+ */
+function paperMarkAllowsOutsideAnchor(solBidResearch: boolean, pos: PositionRecord): boolean {
+  return solBidResearch || isHotWindowSolBidPosition(pos);
+}
 
 export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
   /**
@@ -401,7 +412,10 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
               valuationAnchorValueUsd: pos.valuationAnchorValueUsd,
               valuationAnchorQuotePriceUsd: pos.valuationAnchorQuotePriceUsd,
               currentQuotePriceUsd: poolQuotePriceUsd(pool),
-              allowSingleSidedOutsideAnchor: frame.solBidResearch,
+              allowSingleSidedOutsideAnchor: paperMarkAllowsOutsideAnchor(
+                frame.solBidResearch,
+                pos,
+              ),
             })
           : null;
       const paperMark = paperMarkTotalUsd(paperMarkDetails);
