@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   findAddedVersionCollisions,
@@ -46,5 +49,57 @@ describe("live repository migrations", () => {
     expect(validateMigrationVersions(versions)).toEqual([]);
     const highest = Math.max(...versions);
     expect(parseMaxSupportedDbMigrationVersion()).toBe(highest);
+  });
+
+  it("parses a single-line inline migration object between imported migrations", () => {
+    const root = mkdtempSync(join(tmpdir(), "prism-mig-"));
+    try {
+      mkdirSync(join(root, "engine", "db"), { recursive: true });
+      writeFileSync(
+        join(root, "engine", "db.ts"),
+        `import { firstMigration } from "./db/first.js";
+const MIGRATIONS: ReadonlyArray<Migration> = [
+  firstMigration,
+  { version: 2, name: "inline_one_line", up: inlineUp },
+  {
+    version: 3,
+    name: "multiline",
+    up: multiUp,
+  },
+];
+`,
+      );
+      writeFileSync(
+        join(root, "engine", "db", "first.ts"),
+        `export const firstMigration = { version: 1, name: "first", up: firstUp };\n`,
+      );
+      expect(parseCurrentMigrationVersions(root)).toEqual([1, 2, 3]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores version-like text in comments and string literals", () => {
+    const root = mkdtempSync(join(tmpdir(), "prism-mig-comment-"));
+    try {
+      mkdirSync(join(root, "engine"), { recursive: true });
+      writeFileSync(
+        join(root, "engine", "db.ts"),
+        `const MIGRATIONS: ReadonlyArray<Migration> = [
+  {
+    version: 1,
+    name: "initial",
+    // previous version: 1
+    up(db) {
+      db.exec("SELECT 'version: 99'");
+    },
+  },
+];
+`,
+      );
+      expect(parseCurrentMigrationVersions(root)).toEqual([1]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

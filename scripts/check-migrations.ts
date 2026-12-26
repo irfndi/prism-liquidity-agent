@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { codeOnly } from "./check-unused-exports.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS_ARRAY_START = /const\s+MIGRATIONS\s*:\s*ReadonlyArray<Migration>\s*=\s*\[/;
@@ -28,7 +29,7 @@ const MAX_SUPPORTED_VERSION = /export\s+const\s+MAX_SUPPORTED_DB_MIGRATION_VERSI
 const VERSION_FIELD = /\bversion:\s*(\d+)/;
 const IMPORT_FROM_DB = /import\s+(type\s+)?\{([^}]*)\}\s+from\s+["'](\.\/db\/[^"']+)["']/g;
 const STANDALONE_IDENTIFIER = /^\s*([A-Za-z_$][\w$]*)\s*,?\s*$/;
-const INLINE_VERSION = /^\s*version:\s*(\d+)\s*,?\s*$/;
+const INLINE_VERSION = /\bversion:\s*(\d+)/g;
 const ADDED_VERSION_LINE = /^\+\s*version:\s*(\d+)/;
 
 /** Human-readable validation errors for a migration version list. */
@@ -109,7 +110,7 @@ function importedMigrationVersion(
   const declaration = new RegExp(
     `export\\s+const\\s+${escaped}\\b[\\s\\S]*?${VERSION_FIELD.source}`,
   );
-  const version = declaration.exec(source);
+  const version = declaration.exec(codeOnly(source));
   const rawVersion = version?.[1];
   if (rawVersion === undefined) {
     throw new Error(`could not find version for ${identifier} in ${modulePath}`);
@@ -121,7 +122,7 @@ function importedMigrationVersion(
 export function parseCurrentMigrationVersions(repoRoot: string = REPO_ROOT): number[] {
   const source = readFileSync(join(repoRoot, "engine", "db.ts"), "utf8");
   const imports = parseDbImports(source);
-  const body = extractMigrationsArray(source);
+  const body = codeOnly(extractMigrationsArray(source));
   const versions: number[] = [];
   for (const line of body.split("\n")) {
     const standalone = STANDALONE_IDENTIFIER.exec(line);
@@ -133,9 +134,13 @@ export function parseCurrentMigrationVersions(repoRoot: string = REPO_ROOT): num
         continue;
       }
     }
-    const inline = INLINE_VERSION.exec(line);
-    const rawVersion = inline?.[1];
-    if (rawVersion !== undefined) versions.push(Number(rawVersion));
+    // One-line migration objects ({ version: 57, name: "...", up: fn }) and
+    // multi-line `version: N` entries both live in this array; collect every
+    // version field on the line so neither shape is skipped.
+    for (const match of line.matchAll(INLINE_VERSION)) {
+      const rawVersion = match[1];
+      if (rawVersion !== undefined) versions.push(Number(rawVersion));
+    }
   }
   return versions;
 }
