@@ -1,0 +1,157 @@
+// Companion chat command-guard integer kernels (W16 companion-guard family).
+//
+// Three oracles must agree:
+// - TS oracle: `evaluateCompanionCommandGuard` in `engine/companion-guard.ts`
+// - Lean twin in `native/lean/PrismFormal/Kernels.lean`: `companion_cmd_guard`
+//   (laws in `Laws.lean`)
+// - this file
+//
+// Chat is untrusted input: a companion bot authorizes every command here BEFORE
+// it reads, proposes, writes config or starts a confirmation flow. Command and
+// verdict codes are a frozen integer contract shared with the Lean kernel:
+//
+// Command codes: 1 open, 2 scan, 3 status, 4 pnl, 5 audit, 6 config-show,
+// 7 proposals, 8 issue (reads); 9 propose, 10 approve, 11 reject, 12 close,
+// 13 pause, 14 resume, 15 config-set (mutations).
+//
+// Verdict codes: 0 allowed-read, 1 allowed-mutation, 2 confirmation-required,
+// 3 unallowlisted-chat, 4 mutations-disabled, 5 sensitive-key-blocked,
+// 6 confirmation-expired, 7 unknown-command.
+namespace companion_guard_kernels
+
+pub const ALLOWED_READ: u64 = 0
+pub const ALLOWED_MUTATION: u64 = 1
+pub const CONFIRMATION_REQUIRED: u64 = 2
+pub const UNALLOWLISTED_CHAT: u64 = 3
+pub const MUTATIONS_DISABLED: u64 = 4
+pub const SENSITIVE_KEY_BLOCKED: u64 = 5
+pub const CONFIRMATION_EXPIRED: u64 = 6
+pub const UNKNOWN_COMMAND: u64 = 7
+
+/// Frozen command-code ranges: 1..8 reads, 9..15 mutations, anything else unknown.
+pub fn is_read_command(code: u64) -> bool {
+    code >= 1 && code <= 8
+}
+
+pub fn is_mutation_command(code: u64) -> bool {
+    code >= 9 && code <= 15
+}
+
+/// Approval commands need an explicit, fresh confirmation.
+pub fn is_approval_command(code: u64) -> bool {
+    code == 10 || code == 11 || code == 12
+}
+
+pub fn is_config_set(code: u64) -> bool {
+    code == 15
+}
+
+/// Expiry is a hard deny: non-positive TTL or a passed deadline.
+pub fn confirmation_expired(now_ms: i64, expires_at_ms: i64, ttl_ms: i64) -> bool {
+    ttl_ms <= 0 || now_ms > expires_at_ms
+}
+
+/// Kernel input (named flags keep call sites legible and lint-clean).
+@derive(Copy)
+pub struct GuardInput {
+    pub chat_allowlisted: bool,
+    pub command_code: u64,
+    pub mutations_enabled: bool,
+    pub sensitive_key: bool,
+    pub confirmed: bool,
+    pub now_ms: i64,
+    pub expires_at_ms: i64,
+    pub ttl_ms: i64,
+}
+
+/// The companion command guard (Lean `companion_cmd_guard`): chat allowlist,
+/// then the command class, then the mutation opt-in, then the sensitive-key
+/// block, then approval expiry/confirmation.
+pub fn evaluate(i: GuardInput) -> u64 {
+    if !i.chat_allowlisted {
+        return UNALLOWLISTED_CHAT
+    }
+    if is_read_command(i.command_code) {
+        return ALLOWED_READ
+    }
+    if !is_mutation_command(i.command_code) {
+        return UNKNOWN_COMMAND
+    }
+    if !i.mutations_enabled {
+        return MUTATIONS_DISABLED
+    }
+    if is_config_set(i.command_code) && i.sensitive_key {
+        return SENSITIVE_KEY_BLOCKED
+    }
+    if is_approval_command(i.command_code) {
+        if confirmation_expired(i.now_ms, i.expires_at_ms, i.ttl_ms) {
+            return CONFIRMATION_EXPIRED
+        }
+        if !i.confirmed {
+            return CONFIRMATION_REQUIRED
+        }
+    }
+    ALLOWED_MUTATION
+}
+
+
+@derive(std.Json)
+pub struct GuardCase {
+    pub name: str,
+    pub chat_allowlisted: bool,
+    pub command_code: u64,
+    pub mutations_enabled: bool,
+    pub sensitive_key: bool,
+    pub confirmed: bool,
+    pub now_ms: i64,
+    pub expires_at_ms: i64,
+    pub ttl_ms: i64,
+    pub expected_code: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<GuardCase>,
+}
+
+fn input_of(c: GuardCase) -> GuardInput {
+    GuardInput {
+        chat_allowlisted: c.chat_allowlisted,
+        command_code: c.command_code,
+        mutations_enabled: c.mutations_enabled,
+        sensitive_key: c.sensitive_key,
+        confirmed: c.confirmed,
+        now_ms: c.now_ms,
+        expires_at_ms: c.expires_at_ms,
+        ttl_ms: c.ttl_ms,
+    }
+}
+
+fn emit_row(c: GuardCase, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    let verdict = evaluate(input_of(c))
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"verdict\":")
+    out.push_u64(verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.cases.len() {
+        emit_row(file.cases[i], first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

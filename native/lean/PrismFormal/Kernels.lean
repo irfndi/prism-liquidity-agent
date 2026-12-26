@@ -2883,3 +2883,72 @@ def evaluate_maker_unwind
           lowerBinId := 0, upperBinId := 0, expectedEdgeBps := 0, timeoutAtMs := 0,
           remainingMs := (c.maxTimeoutMs : Int) - e }
       | none => maker_unwind_placement i c
+
+/-! ## Companion chat command guard (W16 companion-guard family)
+
+Ported from `engine/companion-guard.ts` (`evaluateCompanionCommandGuard`).
+Chat is untrusted input: a companion bot authorizes every command here BEFORE
+it reads, proposes, writes config or starts a confirmation flow. The command
+and verdict codes are a frozen integer contract shared with the Blood port
+(`native/blood/companion_guard_kernels.blood`) and the TypeScript oracle.
+
+Command codes: 1 open, 2 scan, 3 status, 4 pnl, 5 audit, 6 config-show,
+7 proposals, 8 issue (reads); 9 propose, 10 approve, 11 reject, 12 close,
+13 pause, 14 resume, 15 config-set (mutations). Verdict codes: 0 allowed-read,
+1 allowed-mutation, 2 confirmation-required, 3 unallowlisted-chat,
+4 mutations-disabled, 5 sensitive-key-blocked, 6 confirmation-expired,
+7 unknown-command. -/
+
+def companion_guard_allowed_read : Nat := 0
+def companion_guard_allowed_mutation : Nat := 1
+def companion_guard_confirmation_required : Nat := 2
+def companion_guard_unallowlisted_chat : Nat := 3
+def companion_guard_mutations_disabled : Nat := 4
+def companion_guard_sensitive_key_blocked : Nat := 5
+def companion_guard_confirmation_expired : Nat := 6
+def companion_guard_unknown_command : Nat := 7
+
+def companion_is_read_command (code : Nat) : Bool :=
+  decide (1 ≤ code ∧ code ≤ 8)
+
+def companion_is_mutation_command (code : Nat) : Bool :=
+  decide (9 ≤ code ∧ code ≤ 15)
+
+def companion_is_approval_command (code : Nat) : Bool :=
+  code = 10 || code = 11 || code = 12
+
+def companion_is_config_set (code : Nat) : Bool :=
+  code = 15
+
+/-- A non-positive TTL or a passed deadline means the confirmation can no
+longer be proven fresh; expiry is a hard deny, never a prompt loop. -/
+def companion_confirmation_expired (now_ms expires_at_ms ttl_ms : Int) : Bool :=
+  decide (ttl_ms ≤ 0) || decide (now_ms > expires_at_ms)
+
+/-- The companion command guard (TS `evaluateCompanionCommandGuard`): chat
+allowlist, then the command class, then the mutation opt-in, then the sensitive
+key block, then approval expiry/confirmation. -/
+def companion_cmd_guard
+    (chat_allowlisted : Bool) (command_code : Nat) (mutations_enabled : Bool)
+    (sensitive_key : Bool) (confirmed : Bool)
+    (now_ms expires_at_ms ttl_ms : Int) : Nat :=
+  if !chat_allowlisted then
+    companion_guard_unallowlisted_chat
+  else if companion_is_read_command command_code then
+    companion_guard_allowed_read
+  else if companion_is_mutation_command command_code then
+    if !mutations_enabled then
+      companion_guard_mutations_disabled
+    else if companion_is_config_set command_code && sensitive_key then
+      companion_guard_sensitive_key_blocked
+    else if companion_is_approval_command command_code then
+      if companion_confirmation_expired now_ms expires_at_ms ttl_ms then
+        companion_guard_confirmation_expired
+      else if !confirmed then
+        companion_guard_confirmation_required
+      else
+        companion_guard_allowed_mutation
+    else
+      companion_guard_allowed_mutation
+  else
+    companion_guard_unknown_command

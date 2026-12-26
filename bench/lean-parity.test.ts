@@ -318,6 +318,11 @@ import {
   type MakerUnwindCaseRow,
 } from "../scripts/blood/maker-unwind-projection.js";
 import {
+  companionGuardExpectation,
+  projectCompanionGuardRow,
+  type CompanionGuardCaseInput,
+} from "../scripts/blood/companion-guard-projection.js";
+import {
   resolveSolBidBand,
   solBidObservationIsFilled,
   solBidPaperCloseCostsUsd,
@@ -10495,6 +10500,217 @@ describeIf("lean parity W15 maker-unwind policy", () => {
         ).trim();
         expect(lean, `gas s${String(sizeUsd)}-c${String(costUsd)}`).toBe(expected);
       }
+    }
+  });
+});
+
+// ── W16 companion command guard (chat allowlist, read-only default, key class, expiry) ──
+describeIf("lean parity W16 companion command guard", () => {
+  const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
+  const NOW = 1_760_000_000_000;
+  const TTL = 60_000;
+
+  function row(overrides: Partial<CompanionGuardCaseInput>): CompanionGuardCaseInput {
+    return {
+      name: "parity",
+      chat_id: "424242",
+      allowlisted_chat_ids: ["424242", "1001"],
+      command: "status",
+      command_code_override: null,
+      mutations_enabled: false,
+      config_key: null,
+      confirmed: false,
+      now_ms: NOW,
+      expires_at_ms: NOW + TTL,
+      ttl_ms: TTL,
+      ...overrides,
+    };
+  }
+
+  function leanCall(candidate: CompanionGuardCaseInput): string {
+    const projection = projectCompanionGuardRow(candidate);
+    return [
+      `K.companion_cmd_guard(${boolLit(projection.chatAllowlisted)}, ${projection.commandCode}n,`,
+      `${boolLit(candidate.mutations_enabled)}, ${boolLit(projection.sensitiveKey)},`,
+      `${boolLit(candidate.confirmed)}, ${candidate.now_ms}, ${candidate.expires_at_ms},`,
+      `${candidate.ttl_ms})`,
+    ].join(" ");
+  }
+
+  function checkRow(label: string, candidate: CompanionGuardCaseInput): void {
+    const expected = companionGuardExpectation(candidate);
+    const lean = Number(runLeanText(leanCall(candidate)));
+    expect(lean, label).toBe(expected.code);
+  }
+
+  const COMMANDS = [
+    "open",
+    "scan",
+    "status",
+    "pnl",
+    "audit",
+    "config-show",
+    "proposals",
+    "issue",
+    "propose",
+    "approve",
+    "reject",
+    "close",
+    "pause",
+    "resume",
+    "config-set",
+  ] as const;
+
+  it("matches the TS oracle across every command, allowlist and mutation axis", () => {
+    for (const command of COMMANDS) {
+      for (const allowed of [true, false]) {
+        for (const mutations of [true, false]) {
+          checkRow(
+            `${command}-chat${allowed ? 1 : 0}-mut${mutations ? 1 : 0}`,
+            row({
+              command,
+              chat_id: allowed ? "424242" : "999999",
+              mutations_enabled: mutations,
+              confirmed: true,
+            }),
+          );
+        }
+      }
+    }
+    checkRow("empty-chat", row({ chat_id: "" }));
+    checkRow("empty-allowlist", row({ allowlisted_chat_ids: [] }));
+    checkRow("second-allowlisted", row({ chat_id: "1001", command: "pnl" }));
+  });
+
+  it("matches the TS oracle on approval confirmation and expiry boundaries", () => {
+    for (const command of ["approve", "reject", "close"] as const) {
+      for (const confirmed of [true, false]) {
+        checkRow(
+          `${command}-confirmed${confirmed ? 1 : 0}-deadline-equal`,
+          row({
+            command,
+            mutations_enabled: true,
+            confirmed,
+            now_ms: NOW + TTL,
+            expires_at_ms: NOW + TTL,
+            ttl_ms: TTL,
+          }),
+        );
+        checkRow(
+          `${command}-confirmed${confirmed ? 1 : 0}-ttl-one`,
+          row({
+            command,
+            mutations_enabled: true,
+            confirmed,
+            now_ms: NOW,
+            expires_at_ms: NOW + 1,
+            ttl_ms: 1,
+          }),
+        );
+        checkRow(
+          `${command}-confirmed${confirmed ? 1 : 0}-past-deadline`,
+          row({
+            command,
+            mutations_enabled: true,
+            confirmed,
+            now_ms: NOW + TTL + 1,
+            expires_at_ms: NOW + TTL,
+            ttl_ms: TTL,
+          }),
+        );
+        checkRow(
+          `${command}-confirmed${confirmed ? 1 : 0}-zero-ttl`,
+          row({ command, mutations_enabled: true, confirmed, ttl_ms: 0 }),
+        );
+        checkRow(
+          `${command}-confirmed${confirmed ? 1 : 0}-negative-ttl`,
+          row({ command, mutations_enabled: true, confirmed, ttl_ms: -1 }),
+        );
+      }
+    }
+  });
+
+  it("matches the TS oracle on the sensitive config-key classes", () => {
+    for (const key of [
+      "MAX_OPEN_POSITIONS",
+      "WALLET_PRIVATE_KEY",
+      "SOLANA_RPC_URL",
+      "PAPER_TRADING",
+      "DLMM_PRO_LIVE_ENABLED",
+      "TELEGRAM_BOT_TOKEN",
+      "JUPITER_API_KEY",
+      "TOTALLY_UNKNOWN_KEY",
+      "",
+      "max_open_positions",
+    ]) {
+      for (const mutations of [true, false]) {
+        checkRow(
+          `config-${key.length === 0 ? "empty" : key}-mut${mutations ? 1 : 0}`,
+          row({ command: "config-set", config_key: key, mutations_enabled: mutations }),
+        );
+      }
+    }
+  });
+
+  it("matches the TS oracle on unknown command codes", () => {
+    for (const code of [0, 16, 99]) {
+      checkRow(
+        `unknown-${code}`,
+        row({ command: null, command_code_override: code, mutations_enabled: true }),
+      );
+    }
+  });
+
+  it("replays the Lean fail-closed laws", () => {
+    // Unallowlisted chat denies every command, even reads with mutations enabled.
+    for (const command of COMMANDS) {
+      checkRow(
+        `law-unallowlisted-${command}`,
+        row({ command, chat_id: "999999", mutations_enabled: true, confirmed: true }),
+      );
+    }
+    // The read-only default denies every mutation.
+    for (const command of [
+      "propose",
+      "approve",
+      "reject",
+      "close",
+      "pause",
+      "resume",
+      "config-set",
+    ] as const) {
+      checkRow(
+        `law-mutations-disabled-${command}`,
+        row({ command, mutations_enabled: false, confirmed: true }),
+      );
+    }
+    // A sensitive key is blocked even with mutations enabled.
+    checkRow(
+      "law-sensitive-blocked",
+      row({
+        command: "config-set",
+        config_key: "WALLET_PRIVATE_KEY",
+        mutations_enabled: true,
+        confirmed: true,
+      }),
+    );
+    // An expired confirmation is denied even when confirmed.
+    checkRow(
+      "law-expired-confirmed",
+      row({
+        command: "approve",
+        mutations_enabled: true,
+        confirmed: true,
+        now_ms: NOW + TTL + 1,
+        expires_at_ms: NOW + TTL,
+      }),
+    );
+    // An unconfirmed approval is never allowed-mutation.
+    for (const command of ["approve", "reject", "close"] as const) {
+      checkRow(
+        `law-unconfirmed-${command}`,
+        row({ command, mutations_enabled: true, confirmed: false }),
+      );
     }
   });
 });

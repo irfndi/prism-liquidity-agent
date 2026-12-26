@@ -76,6 +76,8 @@ import { taProfitFloor } from "./parity-ta-profit-floor.js";
 import { downtrendGuard } from "./parity-downtrend-guard.js";
 import { tremorExit } from "./parity-tremor-exit.js";
 import { makerUnwind } from "./parity-maker-unwind.js";
+import { companionGuard } from "./parity-companion-guard.js";
+import { companionCardFrameDiffs, companionCardGoldenDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1876,6 +1878,7 @@ const FAMILIES = [
   downtrendGuard,
   tremorExit,
   makerUnwind,
+  companionGuard,
 ];
 
 function hasBlood(): boolean {
@@ -1917,7 +1920,8 @@ const selected = FAMILIES.filter((f) => requested.length === 0 || requested.incl
 const selectedFrames = FRAME_FAMILIES.filter(
   (f) => requested.length === 0 || requested.includes(f.id),
 );
-if (selected.length === 0 && selectedFrames.length === 0) {
+const companionCardSelected = requested.length === 0 || requested.includes("companion-card");
+if (selected.length === 0 && selectedFrames.length === 0 && !companionCardSelected) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
 }
@@ -1931,6 +1935,9 @@ for (const family of selected) {
   ok =
     report(`${family.id} fixture staleness`, family.checkFixture(fixtures.get(family.id) ?? "")) &&
     ok;
+}
+if (companionCardSelected) {
+  ok = report("companion-card golden staleness", companionCardGoldenDiffs()) && ok;
 }
 
 const bin = resolveBinary(process.argv.includes("--build"));
@@ -1954,9 +1961,16 @@ for (const family of selected) {
 }
 for (const family of selectedFrames)
   ok = report(`${family.id} golden frames`, frameDiffs(bin, family)) && ok;
+if (companionCardSelected) {
+  ok = report("companion-card golden frames", companionCardFrameDiffs(bin)) && ok;
+}
 
 if (ok) {
-  const ids = [...selected.map((f) => f.id), ...selectedFrames.map((f) => f.id)];
+  const ids = [
+    ...selected.map((f) => f.id),
+    ...selectedFrames.map((f) => f.id),
+    ...(companionCardSelected ? ["companion-card"] : []),
+  ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);
 }

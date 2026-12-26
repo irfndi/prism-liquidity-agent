@@ -6729,3 +6729,129 @@ theorem maker_unwind_gas_pins :
       maker_unwind_gas_bps 3 1 = some 3_334 ∧
       maker_unwind_gas_bps 3 2 = some 6_667 := by
   decide
+
+/-! ## W16 companion command guard (fail-closed chat authorization) -/
+
+/-- An unallowlisted chat is denied every command, including reads, whatever
+the mutation opt-in, key class, confirmation or clock says. -/
+theorem companion_guard_unallowlisted_always_denied
+    (command_code : Nat) (mutations_enabled sensitive_key confirmed : Bool)
+    (now_ms expires_at_ms ttl_ms : Int) :
+    companion_cmd_guard false command_code mutations_enabled sensitive_key confirmed
+      now_ms expires_at_ms ttl_ms = companion_guard_unallowlisted_chat := by
+  simp [companion_cmd_guard]
+
+/-- An allowlisted read command is always allowed, whatever the mutation
+opt-in, key class, confirmation or clock says. -/
+theorem companion_guard_read_always_allowed
+    (command_code : Nat) (hread : companion_is_read_command command_code = true)
+    (mutations_enabled sensitive_key confirmed : Bool)
+    (now_ms expires_at_ms ttl_ms : Int) :
+    companion_cmd_guard true command_code mutations_enabled sensitive_key confirmed
+      now_ms expires_at_ms ttl_ms = companion_guard_allowed_read := by
+  simp [companion_cmd_guard, hread]
+
+/-- The read-only default denies every mutation command, sensitive or not,
+confirmed or not. -/
+theorem companion_guard_mutations_disabled_denies_all_mutations
+    (command_code : Nat) (hread : companion_is_read_command command_code = false)
+    (hmutation : companion_is_mutation_command command_code = true)
+    (sensitive_key confirmed : Bool) (now_ms expires_at_ms ttl_ms : Int) :
+    companion_cmd_guard true command_code false sensitive_key confirmed
+      now_ms expires_at_ms ttl_ms = companion_guard_mutations_disabled := by
+  simp [companion_cmd_guard, hread, hmutation]
+
+/-- A blocked/sensitive `config-set` key is denied even when the chat is
+allowlisted and mutations are enabled (with any confirmation or clock). -/
+theorem companion_guard_sensitive_key_always_blocked
+    (mutations_enabled : Bool) (hm : mutations_enabled = true)
+    (confirmed : Bool) (now_ms expires_at_ms ttl_ms : Int) :
+    companion_cmd_guard true 15 mutations_enabled true confirmed now_ms expires_at_ms ttl_ms =
+      companion_guard_sensitive_key_blocked := by
+  simp [companion_cmd_guard, companion_is_read_command, companion_is_mutation_command,
+    companion_is_config_set, hm]
+
+/-- An unconfirmed `config-set` on a safe key is allowed once mutations are
+enabled (the key-class block is the only extra gate for non-approval mutations). -/
+theorem companion_guard_safe_config_set_allowed
+    (now_ms expires_at_ms ttl_ms : Int) :
+    companion_cmd_guard true 15 true false false now_ms expires_at_ms ttl_ms =
+      companion_guard_allowed_mutation := by
+  simp [companion_cmd_guard, companion_is_read_command, companion_is_mutation_command,
+    companion_is_config_set, companion_is_approval_command]
+
+/-- An expired confirmation is a hard deny for approve/reject/close, even when
+the operator marked the attempt confirmed. -/
+theorem companion_guard_expired_approval_denied
+    (command_code : Nat) (happroval : companion_is_approval_command command_code = true)
+    (mutations_enabled : Bool) (hm : mutations_enabled = true)
+    (sensitive_key confirmed : Bool) (now_ms expires_at_ms ttl_ms : Int)
+    (hexpired : companion_confirmation_expired now_ms expires_at_ms ttl_ms = true) :
+    companion_cmd_guard true command_code mutations_enabled sensitive_key confirmed
+      now_ms expires_at_ms ttl_ms = companion_guard_confirmation_expired := by
+  simp [companion_is_approval_command] at happroval
+  rcases happroval with (rfl | rfl) | rfl <;>
+    simp [companion_cmd_guard, companion_is_read_command, companion_is_mutation_command,
+      companion_is_config_set, companion_is_approval_command, hm, hexpired]
+
+/-- An unconfirmed approve/reject/close NEVER returns `allowed-mutation`: the
+answer is either a confirmation prompt or an expiry deny. -/
+theorem companion_guard_unconfirmed_approval_never_allowed_mutation
+    (command_code : Nat) (happroval : companion_is_approval_command command_code = true)
+    (mutations_enabled sensitive_key : Bool) (hm : mutations_enabled = true)
+    (now_ms expires_at_ms ttl_ms : Int) :
+    companion_cmd_guard true command_code mutations_enabled sensitive_key false
+      now_ms expires_at_ms ttl_ms ≠ companion_guard_allowed_mutation := by
+  simp [companion_is_approval_command] at happroval
+  rcases happroval with (rfl | rfl) | rfl <;>
+    unfold companion_cmd_guard <;>
+    simp [companion_is_read_command, companion_is_mutation_command,
+      companion_is_config_set, companion_is_approval_command, hm] <;>
+    split <;> decide
+
+/-- A confirmed, fresh approval command IS allowed once mutations are enabled
+and the key gate does not apply. -/
+theorem companion_guard_confirmed_fresh_approval_allowed
+    (command_code : Nat) (happroval : companion_is_approval_command command_code = true)
+    (mutations_enabled : Bool) (hm : mutations_enabled = true)
+    (now_ms expires_at_ms ttl_ms : Int)
+    (hfresh : companion_confirmation_expired now_ms expires_at_ms ttl_ms = false) :
+    companion_cmd_guard true command_code mutations_enabled false true
+      now_ms expires_at_ms ttl_ms = companion_guard_allowed_mutation := by
+  simp [companion_is_approval_command] at happroval
+  rcases happroval with (rfl | rfl) | rfl <;>
+    simp [companion_cmd_guard, companion_is_read_command, companion_is_mutation_command,
+      companion_is_config_set, companion_is_approval_command, hm, hfresh]
+
+/-- Concrete pins: every verdict code, unallowlisted precedence over an unknown
+command, read precedence over the mutation opt-in, and the expiry boundaries
+(`now == deadline` still fresh, one millisecond past expired, `ttl <= 0` expired). -/
+theorem companion_guard_pins :
+    companion_cmd_guard true 1 false false false 0 0 0 = companion_guard_allowed_read ∧
+    companion_cmd_guard true 9 true false false 0 0 0 = companion_guard_allowed_mutation ∧
+    companion_cmd_guard true 10 true false false 1_000 1_100 100 =
+      companion_guard_confirmation_required ∧
+    companion_cmd_guard false 1 false false false 0 0 0 =
+      companion_guard_unallowlisted_chat ∧
+    companion_cmd_guard true 9 false false false 0 0 0 =
+      companion_guard_mutations_disabled ∧
+    companion_cmd_guard true 15 true true true 0 0 0 =
+      companion_guard_sensitive_key_blocked ∧
+    companion_cmd_guard true 12 true false true 1_101 1_100 100 =
+      companion_guard_confirmation_expired ∧
+    companion_cmd_guard true 0 false false false 0 0 0 = companion_guard_unknown_command ∧
+    companion_cmd_guard false 0 false false false 0 0 0 =
+      companion_guard_unallowlisted_chat ∧
+    companion_cmd_guard true 3 false false false 0 0 0 = companion_guard_allowed_read ∧
+    companion_cmd_guard true 10 true false true 1_100 1_100 100 =
+      companion_guard_allowed_mutation ∧
+    companion_cmd_guard true 10 true false true 1_101 1_100 100 =
+      companion_guard_confirmation_expired ∧
+    companion_cmd_guard true 10 true false true 1_000 1_100 0 =
+      companion_guard_confirmation_expired ∧
+    companion_cmd_guard true 11 true false true 1_000 1_100 1 =
+      companion_guard_allowed_mutation ∧
+    companion_cmd_guard true 12 true false false 1_000 1_100 100 =
+      companion_guard_confirmation_required ∧
+    companion_cmd_guard true 15 true false false 0 0 0 = companion_guard_allowed_mutation := by
+  decide

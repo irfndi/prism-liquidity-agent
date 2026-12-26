@@ -1189,6 +1189,89 @@ After the W15 addition (2026-12-26): **33,802 fixture rows across thirty-one
 kernel families** (33,026 + 776) plus the seven frame families; `blood test`
 244 tests pass, `blood lint` 0 findings, and `blood check` is clean.
 
+### W16 — companion command guard + deterministic chat cards
+
+Issue #1027 Slice 2 carries the companion surface's PURE parts into the dual
+lane: chat command authorization and the deterministic chat cards. Keys, TLS,
+bot tokens, SQLite and signing stay in TS/Rust; the policy kernel and the card
+renderer are the parts with an integer contract, so they gate here.
+
+- **`companion-guard`** (`native/blood/companion_guard_kernels.blood`) —
+  `evaluate` against `evaluateCompanionCommandGuard` in
+  `engine/companion-guard.ts`. Chat is untrusted input, so the order is the
+  contract: (1) an unallowlisted chat is DENIED every command, including reads
+  (a leaked loopback URL must not become an unauthenticated read API); (2) an
+  allowlisted read command (`open`, `scan`, `status`, `pnl`, `audit`,
+  `config-show`, `proposals`, `issue`) is ALWAYS allowed; (3) every mutation
+  (`propose`, `approve`, `reject`, `close`, `pause`, `resume`, `config-set`)
+  is DENIED while mutations are disabled (the default); (4) a `config-set`
+  aimed at a blocked/sensitive key is DENIED even with mutations enabled and
+  an allowlisted chat — the chat-writable class is the DB-sidecar allowlist
+  minus every env-only/secret key, with `WALLET_PRIVATE_KEY`,
+  `SOLANA_RPC_URL`, `PAPER_TRADING`, `DLMM_PRO_LIVE_ENABLED`,
+  `RAYDIUM_LIVE_ENABLED`, `PRISM_CREDENTIALS_FILE`/`PRISM_CONFIG_DIR` and auth
+  tokens hard-blocked by name; (5) `approve`/`reject`/`close` REQUIRE a
+  confirmation, and a non-positive TTL or a passed deadline is a hard
+  confirmation-expired DENY, never a prompt loop; (6) a valid allowlisted
+  mutation is allowed. Unknown command codes are DENIED, and non-integer /
+  non-finite clock or TTL input on an approval command fails closed as
+  expired. Verdict codes: 0 allowed-read, 1 allowed-mutation,
+  2 confirmation-required, 3 unallowlisted-chat, 4 mutations-disabled,
+  5 sensitive-key-blocked, 6 confirmation-expired, 7 unknown-command.
+- **Lean twins** in `native/lean/PrismFormal/Kernels.lean` / `Laws.lean`
+  (`companion_cmd_guard` + helpers) with the fail-closed laws: an
+  unallowlisted chat is denied every command (even reads, even with mutations
+  enabled); the read-only default denies every mutation; a sensitive
+  `config-set` key is denied even with mutations enabled; an expired approval
+  is denied even when confirmed; an unconfirmed approval never returns
+  allowed-mutation; an allowlisted read is always allowed; and a concrete pin
+  block covers every verdict code plus the expiry boundaries (`now == deadline`
+  fresh, one millisecond past expired, `ttl <= 0` expired). `Main.lean` adds
+  the 8-arg `companion_cmd_guard` probe.
+- **`companion-card`** (`native/blood/companion_card_frame.blood`) — the
+  deterministic `/open` position card and shareable `/pnl` card renderer,
+  mirroring `renderCompanionCard` in `engine/companion-cards.ts` line for line.
+  Every USD figure arrives as integer cents and every percentage as integer
+  basis points, so the frame has no float formatting, locale grouping or
+  clock. The `/pnl` card supports `percent` privacy mode (hides every USD
+  figure — the frame then contains no `$`), an optional voluntary tip hint
+  (`hide_tip_hint`; the tip destination is deliberately not part of the card),
+  and both cards end with `Powered by Prism`. `open`/`pnl` card kinds are
+  dispatched on the document; unknown card kinds, lanes, range statuses,
+  periods or a win rate above 100% fail closed (`none`).
+- **Fixtures** `native/blood/fixtures/companion-guard-cases.json` (782 rows:
+  every command × chat allowlist × mutation opt-in, the approval
+  confirmation/expiry grid, the sensitive/safe key classes, unknown codes 0/16/99,
+  chat edge cases and a 600-row seeded sweep) via
+  `scripts/blood/gen-companion-guard-fixtures.ts` (shared projection in
+  `scripts/blood/companion-guard-projection.ts`; the bot-facing
+  `authorizeCompanionCommand` is re-checked beside the kernel projection on
+  every gate run); parity in `scripts/blood/parity-companion-guard.ts`. The
+  card inputs and goldens live beside it
+  (`native/blood/fixtures/companion-card-<case>.json` +
+  `companion-card-<case>.golden.txt`, 9 cases: open full/empty/unknown-range/
+  single and pnl full/percent/no-tip/empty/zero-sign) via
+  `scripts/blood/gen-companion-card-fixtures.ts`, with
+  `scripts/blood/parity-companion-card.ts` checking both legs: the TS
+  reference renderer against the committed goldens (stale goldens fail even
+  without a toolchain) and the Blood binary against the same goldens and the
+  TS output.
+- `native/blood/prism_kernels.blood` gained `companion-guard` and
+  `companion-card` (40 subcommands: 32 integer kernel families plus 8 frames);
+  `native/blood/kernel_tests.blood` gained 12 law-replay/property/malformed
+  tests (256 total).
+- Negative controls (reverted to green): relaxing the approval TTL boundary
+  (`ttl_ms <= 0` → `< 0`) turned `verify:blood` red on 8 companion-guard rows;
+  dropping the sensitive-key gate on `config-set` turned it red on 11 rows;
+  loosening the win-rate half-up boundary (`bps + 5` → `bps + 4`) turned the
+  companion-card leg red on 2 diffs (the pnl-no-tip golden line and its
+  TS-vs-Blood twin); renaming the card footer turned it red on 18 diffs
+  (9 cases × golden + TS-vs-Blood legs).
+
+After the W16 addition (2026-12-26): **34,584 fixture rows across thirty-two
+kernel families** (33,802 + 782) plus the eight frame families; `blood test`
+256 tests pass, `blood lint` 0 findings, and `blood check` is clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
@@ -1198,10 +1281,10 @@ kernel families** (33,026 + 776) plus the seven frame families; `blood test`
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
   `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
-  `tremor-exit`, `maker-unwind`, `tui`, `scan-diag`,
-  `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`, `report`), each a
-  pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 244 named tests: the Lean laws for every ported kernel
+  `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `tui`,
+  `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
+  `report`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 256 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -1223,6 +1306,9 @@ kernel families** (33,026 + 776) plus the seven frame families; `blood test`
   boundary) and 2,550 (tremor in-dip double-count guard removed) mismatches.
   W15 controls add 75 (loss-cap comparison relaxed to strict), 30 (Ask upper edge
   off-by-one) and 33 (gas ceiling floored instead of ceilinged) mismatches.
+  W16 controls add 8 (approval TTL boundary `<=` → `<`), 11 (sensitive-key gate
+  dropped from `config-set`), 2 (win-rate half-up boundary) and 18 (card footer
+  renamed) mismatches.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.

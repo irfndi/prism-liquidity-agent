@@ -1,0 +1,367 @@
+// Deterministic companion chat cards, rendered by Blood (W16 companion-card frame).
+//
+// The input document is a pure function input — no clock, no RPC, no wallet:
+//
+//   {
+//     "card": "open" | "pnl",
+//     "period": "all-time" | "7d" | "30d" | "90d",
+//     "privacy": "usd" | "percent",
+//     "hide_tip_hint": false,
+//     "positions": [ { pair, lane, status, entry_cents, current_cents, fees_cents,
+//                      unrealized_pnl_cents, unrealized_pnl_bps, age_minutes } ],
+//     "totals": { entry_cents, current_cents, fees_cents,
+//                 unrealized_pnl_cents, unrealized_pnl_bps },
+//     "closed_positions": 42, "win_rate_bps": 6190,
+//     "realized_pnl_cents": 12345, "realized_pnl_bps": 1235,
+//     "capital_cents": 100000, "fees_earned_cents": 8765,
+//     "best_trade_cents": 4210, "worst_trade_cents": -1820
+//   }
+//
+// The TypeScript reference renderer is `engine/companion-cards.ts`
+// (`renderCompanionCard`); the committed goldens under
+// `native/blood/fixtures/companion-card-*.golden.txt` are rendered from it.
+// USD is integer cents and percentages are integer basis points, so the two
+// lanes are byte-comparable. `percent` privacy mode hides every USD figure
+// (the frame then contains no `$`); `hide_tip_hint` removes the voluntary tip
+// line. The tip destination is deliberately NOT part of the card.
+namespace companion_card
+
+const SEPARATOR: str = "----------------------------------------"
+const FOOTER: str = "Powered by Prism"
+const TIP_HINT: str = "tips: optional · ask the operator for the address"
+
+@derive(std.Json)
+pub struct CardPosition {
+    pub pair: str,
+    pub lane: str,
+    pub rangeStatus: str,
+    pub entryUsdCents: u64,
+    pub currentUsdCents: u64,
+    pub feesUsdCents: u64,
+    pub unrealizedPnlUsdCents: i64,
+    pub unrealizedPnlBps: i64,
+    pub ageMinutes: u64,
+}
+
+@derive(std.Json, Copy)
+pub struct CardTotals {
+    pub entryUsdCents: u64,
+    pub currentUsdCents: u64,
+    pub feesUsdCents: u64,
+    pub unrealizedPnlUsdCents: i64,
+    pub unrealizedPnlBps: i64,
+}
+
+@derive(std.Json)
+pub struct CardDocument {
+    pub card: str,
+    pub period: str,
+    pub privacy: str,
+    pub hide_tip_hint: bool,
+    pub positions: Vec<CardPosition>,
+    pub totals: CardTotals,
+    pub closed_positions: u64,
+    pub win_rate_bps: u64,
+    pub realized_pnl_cents: i64,
+    pub realized_pnl_bps: i64,
+    pub capital_cents: u64,
+    pub fees_earned_cents: u64,
+    pub best_trade_cents: i64,
+    pub worst_trade_cents: i64,
+}
+
+/// `$123.45` / `$0.07` / `$1000.00` — magnitude only, no grouping, no locale.
+fn usd_magnitude(cents: i64) -> str {
+    let abs = if cents < 0 { 0 - cents } else { cents }
+    let whole = abs / 100
+    let frac = abs % 100
+    let out = "$"
+    std.text.push_u64(mut out, whole.to_u64())
+    out.push(".")
+    if frac < 10 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, frac.to_u64())
+    out
+}
+
+/// `+$1.23`, `-$4.56`, `$0.00` (zero carries no sign).
+fn signed_usd(cents: i64) -> str {
+    let out = if cents < 0 { "-" } else if cents > 0 { "+" } else { "" }
+    out.push(usd_magnitude(cents))
+    out
+}
+
+/// `+12.35%`, `-4.00%`, `0.00%` (zero carries no sign).
+fn signed_pct(bps: i64) -> str {
+    let abs = if bps < 0 { 0 - bps } else { bps }
+    let whole = abs / 100
+    let frac = abs % 100
+    let out = if bps < 0 { "-" } else if bps > 0 { "+" } else { "" }
+    std.text.push_u64(mut out, whole.to_u64())
+    out.push(".")
+    if frac < 10 {
+        out.push("0")
+    }
+    std.text.push_u64(mut out, frac.to_u64())
+    out.push("%")
+    out
+}
+
+/// Win rate at one decimal, half-up over integer basis points.
+fn win_rate(bps: u64) -> str {
+    let tenths = (bps + 5) / 10
+    let out = ""
+    std.text.push_u64(mut out, tenths / 10)
+    out.push(".")
+    std.text.push_u64(mut out, tenths % 10)
+    out.push("%")
+    out
+}
+
+/// Compact age: `12m`, `3h`, `3h 12m`, `2d`, `2d 4h`.
+fn age_text(minutes: u64) -> str {
+    let out = ""
+    if minutes < 60 {
+        std.text.push_u64(mut out, minutes)
+        out.push("m")
+        return out
+    }
+    if minutes < 1440 {
+        std.text.push_u64(mut out, minutes / 60)
+        out.push("h")
+        let rest = minutes % 60
+        if rest > 0 {
+            out.push(" ")
+            std.text.push_u64(mut out, rest)
+            out.push("m")
+        }
+        return out
+    }
+    std.text.push_u64(mut out, minutes / 1440)
+    out.push("d")
+    let hours = (minutes % 1440) / 60
+    if hours > 0 {
+        out.push(" ")
+        std.text.push_u64(mut out, hours)
+        out.push("h")
+    }
+    out
+}
+
+fn valid_lane(lane: str) -> bool {
+    lane == "normal" || lane == "hot-window" || lane == "launch" || lane == "fallen-angel"
+}
+
+fn lane_label(lane: str) -> str {
+    if lane == "normal" {
+        "NORMAL"
+    } else if lane == "hot-window" {
+        "HOT-WINDOW"
+    } else if lane == "launch" {
+        "LAUNCH"
+    } else if lane == "fallen-angel" {
+        "FALLEN-ANGEL"
+    } else {
+        "UNKNOWN"
+    }
+}
+
+fn valid_status(status: str) -> bool {
+    status == "in-range" || status == "below-range" || status == "above-range" ||
+        status == "unknown"
+}
+
+fn status_label(status: str) -> str {
+    if status == "in-range" {
+        "IN RANGE"
+    } else if status == "below-range" {
+        "BELOW RANGE"
+    } else if status == "above-range" {
+        "ABOVE RANGE"
+    } else {
+        "RANGE UNKNOWN"
+    }
+}
+
+fn valid_period(period: str) -> bool {
+    period == "all-time" || period == "7d" || period == "30d" || period == "90d"
+}
+
+fn period_label(period: str) -> str {
+    if period == "all-time" {
+        "ALL TIME"
+    } else if period == "7d" {
+        "7D"
+    } else if period == "30d" {
+        "30D"
+    } else if period == "90d" {
+        "90D"
+    } else {
+        "UNKNOWN"
+    }
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+/// The last `push_line` already carries a newline; the binary appends final one.
+fn without_trailing_newline(out: str) -> str {
+    if out.len() == 0 {
+        return ""
+    }
+    let text = ""
+    text.push(out[0..out.len() - 1])
+    text
+}
+
+fn positions_valid(positions: Vec<CardPosition>) -> bool {
+    let ok = true
+    for i in 0..positions.len() {
+        let p = positions[i]
+        if !valid_lane(p.lane) || !valid_status(p.rangeStatus) || p.pair.len() == 0 ||
+            p.pair.len() > 32 {
+            ok = false
+        }
+    }
+    ok
+}
+
+fn render_open(doc: CardDocument) -> str {
+    let out = ""
+    push_line(mut out, "PRISM · OPEN POSITIONS")
+    if doc.positions.len() == 0 {
+        push_line(mut out, "no open positions")
+        push_line(mut out, FOOTER)
+        return without_trailing_newline(out)
+    }
+    let head = ""
+    std.text.push_u64(mut head, doc.positions.len())
+    head.push(" open · uPnL ")
+    head.push(signed_usd(doc.totals.unrealizedPnlUsdCents))
+    head.push(" (")
+    head.push(signed_pct(doc.totals.unrealizedPnlBps))
+    head.push(")")
+    push_line(mut out, head)
+    for i in 0..doc.positions.len() {
+        let p = doc.positions[i]
+        push_line(mut out, SEPARATOR)
+        let title = p.pair.clone()
+        title.push(" · ")
+        title.push(lane_label(p.lane))
+        title.push(" · ")
+        title.push(status_label(p.rangeStatus))
+        push_line(mut out, title)
+
+        let price = "entry "
+        price.push(usd_magnitude(p.entryUsdCents.to_i64()))
+        price.push(" -> now ")
+        price.push(usd_magnitude(p.currentUsdCents.to_i64()))
+        price.push(" (")
+        price.push(signed_pct(p.unrealizedPnlBps))
+        price.push(")")
+        push_line(mut out, price)
+
+        let details = "fees "
+        details.push(usd_magnitude(p.feesUsdCents.to_i64()))
+        details.push(" · uPnL ")
+        details.push(signed_usd(p.unrealizedPnlUsdCents))
+        details.push(" (")
+        details.push(signed_pct(p.unrealizedPnlBps))
+        details.push(") · ")
+        details.push(age_text(p.ageMinutes))
+        push_line(mut out, details)
+    }
+    push_line(mut out, SEPARATOR)
+    let total = "TOTAL entry "
+    total.push(usd_magnitude(doc.totals.entryUsdCents.to_i64()))
+    total.push(" -> now ")
+    total.push(usd_magnitude(doc.totals.currentUsdCents.to_i64()))
+    push_line(mut out, total)
+    let total_details = "fees "
+    total_details.push(usd_magnitude(doc.totals.feesUsdCents.to_i64()))
+    total_details.push(" · uPnL ")
+    total_details.push(signed_usd(doc.totals.unrealizedPnlUsdCents))
+    total_details.push(" (")
+    total_details.push(signed_pct(doc.totals.unrealizedPnlBps))
+    total_details.push(")")
+    push_line(mut out, total_details)
+    push_line(mut out, FOOTER)
+    without_trailing_newline(out)
+}
+
+fn render_pnl(doc: CardDocument) -> str {
+    let out = ""
+    let head = "PRISM · PNL CARD · "
+    head.push(period_label(doc.period))
+    push_line(mut out, head)
+    if doc.closed_positions == 0 {
+        push_line(mut out, "no closed trades yet")
+        push_line(mut out, FOOTER)
+        return without_trailing_newline(out)
+    }
+    let stats = "closed "
+    std.text.push_u64(mut stats, doc.closed_positions)
+    stats.push(" · win rate ")
+    stats.push(win_rate(doc.win_rate_bps))
+    push_line(mut out, stats)
+    if doc.privacy == "percent" {
+        let realized = "realized "
+        realized.push(signed_pct(doc.realized_pnl_bps))
+        push_line(mut out, realized)
+        push_line(mut out, "fees -- · best -- · worst --")
+    } else {
+        let realized = "realized "
+        realized.push(signed_usd(doc.realized_pnl_cents))
+        realized.push(" (")
+        realized.push(signed_pct(doc.realized_pnl_bps))
+        realized.push(")")
+        push_line(mut out, realized)
+
+        let capital = "capital "
+        capital.push(usd_magnitude(doc.capital_cents.to_i64()))
+        capital.push(" · fees ")
+        capital.push(usd_magnitude(doc.fees_earned_cents.to_i64()))
+        push_line(mut out, capital)
+
+        let trades = "best "
+        trades.push(signed_usd(doc.best_trade_cents))
+        trades.push(" · worst ")
+        trades.push(signed_usd(doc.worst_trade_cents))
+        push_line(mut out, trades)
+    }
+    push_line(mut out, SEPARATOR)
+    if !doc.hide_tip_hint {
+        push_line(mut out, TIP_HINT)
+    }
+    push_line(mut out, FOOTER)
+    without_trailing_newline(out)
+}
+
+pub fn render(doc: CardDocument) -> Option<str> {
+    if doc.card == "open" {
+        if !positions_valid(doc.positions) {
+            return .None
+        }
+        .Some(render_open(doc))
+    } else if doc.card == "pnl" {
+        if !valid_period(doc.period) || doc.win_rate_bps > 10_000 {
+            return .None
+        }
+        if doc.privacy != "usd" && doc.privacy != "percent" {
+            return .None
+        }
+        .Some(render_pnl(doc))
+    } else {
+        .None
+    }
+}
+
+pub fn run(text: str) -> Option<str> {
+    let doc = try {
+        std.json.decode<CardDocument>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    render(doc)
+}
