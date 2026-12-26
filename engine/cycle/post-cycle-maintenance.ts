@@ -5,6 +5,7 @@
 
 import { getUnpricedWalletMintCount } from "../adapter-service.js";
 import { emitCycleCompleteFrom } from "./cycle-signal.js";
+import { emitProposalCreatedEvents, emitSafetyPauseTransition } from "../companion-events.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
@@ -197,6 +198,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       const queuedProposals = yield* rt.db
         .listProposals({ statuses: ["pending", "approved"] })
         .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
+      emitProposalCreatedEvents(queuedProposals);
       const lastProposalAt =
         queuedProposals.length > 0
           ? Math.max(...queuedProposals.map((p) => p.proposedAt))
@@ -1626,6 +1628,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // completed scan count (the first scan used to store 0).
       yield* rt.persistCycleHealth(cycle);
       yield* rt.refreshAgentState();
+      emitSafetyPauseTransition(rt.activeSafetyPause);
     });
   }
   // Token-risk prefetch: warm the overlay cache for the active scan set in
@@ -1866,6 +1869,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         yield* rt.scheduleDlmmProPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         yield* rt.persistCycleHealth(cycle);
+        emitSafetyPauseTransition(rt.activeSafetyPause);
         cycleCompleted = true;
         return;
       }

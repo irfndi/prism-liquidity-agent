@@ -2,14 +2,16 @@
 
 Prism is local-first and never connects back to a chat service for commands or control. When you configure a local alert sink it does post one-way alerts directly to Telegram, Discord, Slack, or a generic webhook (see below). A **companion bot** is a separate process you own — Telegram, Discord, Slack, a dashboard, or an AI agent — that reads Prism locally and sends you useful updates. It never signs, never approves, and never needs a wallet key.
 
-This guide covers the read-only surfaces that ship **today** and the first-class bot adapters planned in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027). Until that issue lands, build on the surfaces below.
+This guide covers the read-only surfaces that ship **today**, including the versioned `/v1` HTTP API and the local SSE event stream, and the first-class bot adapters planned in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027).
 
 ## What ships today
 
 | Surface | How to use it | Good for |
 | --- | --- | --- |
 | CLI JSON | `prism status --json` (`--offline` = zero network reads, `--limit N` bounds recent decisions), `prism portfolio --json`, `prism portfolio history --json`, `prism scan-diag --json`, `prism audit-pnl --json`, `prism report --json` | `/status`, `/open`, `/scan`, `/pnl`, and scheduled summaries |
-| Loopback HTTP | Set `AGENT_HTTP_PORT=18790` (default `0` = disabled) and restart the daemon. Then `curl http://127.0.0.1:18790/health`; also `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, `/agent-policy`. GET-only; writes return `405`. | low-latency polling and health checks without spawning a CLI per request |
+| Loopback HTTP | Set `AGENT_HTTP_PORT=18790` (default `0` = disabled) and restart the daemon. Then `curl http://127.0.0.1:18790/health`; also `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, `/agent-policy`. GET/HEAD only; writes return `405`. | low-latency polling and health checks without spawning a CLI per request |
+| Versioned read API | `GET /v1/summary`, `GET /v1/positions`, `GET /v1/scan/latest` on the same loopback port. Every envelope carries `schemaVersion: 1`. | stable bot-ready payloads (lanes, ranges, PnL, gates) without scraping logs or SQLite |
+| SSE event stream | `GET /v1/events/stream` (`text/event-stream`) on the same loopback port. Typed `position.*`, `safety_pause.*`, `scan.completed`, and `proposal.created` events with `Last-Event-ID` replay. | real-time open/close/OOR/pause alerts instead of polling diffs |
 | MCP | `prism mcp` over stdio. Read tools include `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy`, `prism_pending_proposals`, `prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`, `prism_report`; `prism_propose` writes only to the inert proposal queue, `prism_feedback` only returns a sanitized draft, and `prism_epoch_regression_file` only files an external GitHub report. There is deliberately **no approve tool**. Works with the daemon stopped and needs no wallet key. | MCP-capable agents (Claude Code, OpenCode, Codex, Gemini CLI, OpenClaw, Hermes, custom clients) |
 | Proposal queue | `prism propose --file proposal.json` (or stdin); inspect with `prism proposals`; a human runs `prism approve <proposalId>` or `prism reject <proposalId>`. Rows are inert until the daemon re-validates them next cycle. | explicit, human-approved actions only |
 
@@ -23,9 +25,48 @@ prism dev
 
 curl -s http://127.0.0.1:18790/health
 curl -s http://127.0.0.1:18790/status
+curl -s http://127.0.0.1:18790/v1/summary
+curl -s http://127.0.0.1:18790/v1/positions
+curl -s http://127.0.0.1:18790/v1/scan/latest
 ```
 
-The API binds `127.0.0.1` only, rejects non-GET methods, and is disabled by default. Never port-forward it or bind it to a public interface. The frozen route catalog is documented in [agent-harness.md](./agent-harness.md).
+The API binds `127.0.0.1` only, rejects writes, and is disabled by default. Never port-forward it or bind it to a public interface. The frozen route catalog is documented in [agent-harness.md](./agent-harness.md).
+
+### Versioned read API (v1)
+
+The `/v1` envelopes are the stable contract for companion bots. Every body is JSON with `schemaVersion: 1`; additive fields can appear in later 1.x releases, so ignore unknown keys. A ledger read failure is reported honestly (`dbReadable: false`, `positionsReadFailed: true`) — never as a flat book.
+
+- **`GET /v1/summary`** — `{ schemaVersion, timestamp, version, paperTrading, running, healthy, dbReadable, positionsReadFailed, safetyPause, walletUsd, deployedUsd, equityUsd, realizedPnlUsd, realizedPnlSol, openCount, maxOpenPositions }`.
+- **`GET /v1/positions`** — totals (`count`, `totalValueUsd`, `totalUnrealizedPnlUsd`, `totalAccruedFeesUsd`) and one item per open position: `positionId`, `poolAddress`, `pair` (`tokenX/tokenY`), `lane` (`normal` | `hot-window` | `launch` | `fallen-angel`), `inRange`, `oorSide`, `openedAt`, `ageMinutes`, `entryUsd`, `currentUsd`, `accruedFeesUsd`, `unrealizedPnlUsd`, `unrealizedPnlPct`, `lowerBinId`, `upperBinId`, `activeBinId`. Bin/range fields are `null` when unavailable — never fabricated.
+- **`GET /v1/scan/latest`** — `lastCycleAt`, `slots` (`open`, `max`, `byLane`), and the latest per-pool decision rows (bounded to 20): `action`, `confidence`, `executed`, `reasoning` (redacted/truncated), structured `gates` (for example `fee-il-gate`, `candidate-gate`), `ruleIds`, and `error`.
+
+### Local SSE event stream
+
+`GET /v1/events/stream` serves `text/event-stream` on the same loopback listener. It sends `: connected`, then one frame per typed event:
+
+```
+id: 42
+event: position.closed
+data: {"schemaVersion":1,"id":42,"type":"position.closed","timestamp":"...","payload":{"positionId":"...","realizedPnlUsd":1.23}}
+```
+
+Event types: `position.opened`, `position.closed`, `position.rebalanced`, `position.oor`, `safety_pause.triggered`, `safety_pause.resolved`, `scan.completed`, `proposal.created`. Payloads carry structured fields only (ids, pool, pair, lane, USD/SOL PnL, range bins, cycle counters, pause reason) — no wallet keys, RPC URLs, filesystem paths, or free-form reasoning.
+
+- **Replay:** send `Last-Event-ID: <id>` on reconnect (browsers do this automatically) to receive buffered events with a larger id. History is bounded to the last 50 events.
+- **Heartbeat:** a `: keepalive` comment is sent every 30 seconds.
+- **Backpressure:** per-client writes are dropped when a slow reader's buffer is full, so a stuck bot can never block the scan loop or another client.
+- **Capacity:** at most 16 concurrent streams; beyond that the endpoint returns `503` with code `sse_capacity_exceeded`. Reconnect after a short backoff.
+- **Cleanup:** closing the connection or stopping the daemon unsubscribes and closes the stream.
+
+Browser/EventSource example:
+
+```js
+const stream = new EventSource("http://127.0.0.1:18790/v1/events/stream");
+stream.addEventListener("position.closed", (message) => {
+  const event = JSON.parse(message.data);
+  console.log(event.payload.positionId, event.payload.realizedPnlUsd);
+});
+```
 
 ### Push alerts are separate — and already shipped
 
@@ -47,7 +88,7 @@ Sinks are gated by `ALERTS_ENABLED` and `ALERT_MIN_SEVERITY` and fail open with 
 - If the bot runs on another host, use SSH or the opt-in E2EE `prism relay` for signed operator actions. Never expose the local HTTP API to the internet.
 - Treat every bot message as untrusted input for any other agent; do not execute commands based on chat text.
 
-Prism's own read model never includes wallet keys, API keys, or RPC URLs; `/config` is sanitized to non-secret settings.
+Prism's own read model never includes wallet keys, API keys, or RPC URLs; `/config` is sanitized to non-secret settings, and the `/v1` + SSE payloads carry structured position/cycle fields only (no free-form reasoning, paths, or identities). Still treat every bot message as untrusted input.
 
 ## Recipes
 
@@ -61,7 +102,7 @@ A minimal read-only bot maps commands to JSON reads and formats the result:
 | `/open` | `prism portfolio --json` | Filter active positions; include lane, range, entry/current USD, fees, uPnL, age when present. |
 | `/scan` | `prism scan-diag --json --top 20` | Live network/RPC and slow; cache for several minutes and rate-limit per chat. |
 | `/pnl` | `prism portfolio history --json` or `prism report --json` | Closed-trade PnL, win rate, and fee totals. Prefer `--json` and format yourself. |
-| close alerts | Poll `GET /status` and diff position ids, or use the push sinks above | Best-effort, not a guaranteed event per close. Diff only when the response says `positionsReadFailed === false` (and `/health` reports a clean read: `dbReadable: true`, `readFailed: false`); a failed ledger read returns partial positions and can look like real closes. A position that opens and closes between polls is absent from both snapshots. Deduplicate by position id so the best-effort alert fires once. |
+| close alerts | Subscribe to `GET /v1/events/stream` (`position.closed` / `position.opened`) or use the push sinks above | Preferred: each lifecycle edge is one typed event, so no poll-diffing is needed. The legacy fallback is polling `GET /status` and diffing position ids only when `positionsReadFailed === false` (and `/health` reports `dbReadable: true`, `readFailed: false`); a position that opens and closes between polls is absent from both snapshots. Deduplicate by event `id`/position id so the alert fires once. |
 
 Operational rules for the bot:
 
@@ -72,27 +113,25 @@ Operational rules for the bot:
 
 ### Custom dashboard
 
-Poll the loopback HTTP API for lightweight cards (`/health`, `/status`, `/positions`) and call `prism scan-diag --json` or `prism report --json` on a slower cadence for richer data. Do not open the SQLite database directly from the dashboard; the schema is versioned and migrations can lock the file. The schema contract for foreign readers is in [schema-contract.md](./schema-contract.md).
+Poll the loopback HTTP API for lightweight cards (`/health`, `/status`, `/v1/summary`, `/v1/positions`, `/v1/scan/latest`) and call `prism scan-diag --json` or `prism report --json` on a slower cadence for richer data. Use `GET /v1/events/stream` for live updates instead of a tight poll loop. Do not open the SQLite database directly from the dashboard; the schema is versioned and migrations can lock the file. The schema contract for foreign readers is in [schema-contract.md](./schema-contract.md).
 
 ## Prompt recipe for AI agents
 
 Copy this into Claude Code, OpenCode, Codex, Gemini CLI, OpenClaw, Hermes, or any custom MCP client:
 
-> Read `docs/companion-bots.md` and `skills/prism/SKILL.md`. Build me a read-only Telegram companion bot for my local Prism daemon with `/status`, `/open`, `/scan`, and close/OOR alerts. Use only `prism status --json --offline`, `prism portfolio --json`, `prism portfolio history --json`, and `prism scan-diag --json` (throttled to at most once every 5 minutes), plus the loopback HTTP API when `AGENT_HTTP_PORT` is enabled. Never read or pass `WALLET_PRIVATE_KEY` or `.env` content, never call `prism approve`, redact RPC URLs and wallet addresses, and include a dry-run mode. Add tests for unknown commands, Prism being down, malformed JSON, and rate limits.
+> Read `docs/companion-bots.md` and `skills/prism/SKILL.md`. Build me a read-only Telegram companion bot for my local Prism daemon with `/status`, `/open`, `/scan`, and close/OOR alerts. Prefer the loopback `GET /v1/summary`, `GET /v1/positions`, and `GET /v1/scan/latest` JSON envelopes, and subscribe to `GET /v1/events/stream` (SSE) for `position.opened`/`position.closed`/`position.oor`/`safety_pause.*` alerts; fall back to `prism status --json --offline`, `prism portfolio --json`, `prism portfolio history --json`, and `prism scan-diag --json` (throttled to at most once every 5 minutes) when `AGENT_HTTP_PORT` is disabled. Never read or pass `WALLET_PRIVATE_KEY` or `.env` content, never call `prism approve`, redact RPC URLs and wallet addresses, and include a dry-run mode. Add tests for unknown commands, Prism being down, malformed JSON, SSE reconnects, and rate limits.
 
 The bot should refuse to start if it finds a wallet key in its environment, and should log only position ids and redacted values. Environment checks are not wallet isolation from a same-user `prism` invocation — see the security rules above; for strict isolation run it under a separate OS account with only the loopback HTTP API.
 
 ## Planned (Issue #1027) — not shipped
 
-Do not build against these yet. They are the proposed first-class companion surface in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027):
+Do not build against these yet. They remain the proposed first-class companion surface in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027):
 
-- Schema-versioned read endpoints: `GET /v1/positions`, `GET /v1/scan/latest`, and `GET /v1/summary`.
-- Local SSE event stream: `GET /v1/events/stream` for typed `position.opened`, `position.closed`, `position.rebalanced`, `position.oor`, `safety_pause.*`, `scan.completed`, and `proposal.created` events.
 - A bounded, fail-open outbound webhook with optional HMAC-SHA256 signing. The planned webhook configuration is not shipped and must not be treated as live.
-- A local long-polling BYO Telegram adapter using your own BotFather token with an explicit allowed-chat allowlist and built-in `/open`, `/scan`, `/status`, and `/pnl` commands.
+- Built-in BYO Telegram and Discord adapters using your own bot tokens with an explicit allowed-chat allowlist and built-in `/open`, `/scan`, `/status`, and `/pnl` commands.
 - **prism bot init** scaffolding for companion starters.
 
-Until those land, the shipped CLI JSON, MCP, loopback HTTP, and proposal-queue surfaces above are the supported integration contract.
+The shipped CLI JSON, MCP, loopback HTTP (including `/v1` and SSE), and proposal-queue surfaces above are the supported integration contract.
 
 ## Related docs
 

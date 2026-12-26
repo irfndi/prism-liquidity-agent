@@ -6,6 +6,7 @@
 
 import { addBoundedSet } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
+import { emitPositionClosedEvent } from "../companion-events.js";
 import { persist, positionsForPool, resolveTargetPosition } from "../execution-helpers.js";
 import {
   forgetUnpersistedPendingEnter,
@@ -200,10 +201,19 @@ export function closeExternallyAbsent(
       // pass probes again instead of clearing the marker without evidence.
       if (!tombstoned) return false;
     }
-    return yield* db.closePosition(pos.positionId, null).pipe(
+    const closed = yield* db.closePosition(pos.positionId, null).pipe(
       Effect.as(true),
       Effect.catch(() => Effect.succeed(false)),
     );
+    if (closed) {
+      emitPositionClosedEvent(pos, {
+        mode: pos.positionPubKey === null ? "paper" : "live",
+        realizedPnlUsd: null,
+        realizedPnlSol: null,
+        reason: "chain_absent",
+      });
+    }
+    return closed;
   });
 }
 

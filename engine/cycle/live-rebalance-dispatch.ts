@@ -7,6 +7,7 @@
  */
 
 import { PositionRecord } from "../db-service.js";
+import { emitPositionRebalancedEvent } from "../companion-events.js";
 import {
   isExitRotationBlocked,
   persist,
@@ -811,6 +812,7 @@ function executeLiveRebalance(
           createdAt: Date.now(),
         })
         .pipe(Effect.catch(() => Effect.void));
+      emitPositionRebalancedEvent(updated, "live");
       return { executed: true, error: undefined };
     }
     // Atomic failure leaves the on-chain position untouched — unless the

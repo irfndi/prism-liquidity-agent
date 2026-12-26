@@ -51,6 +51,7 @@ import { inspectConfigVersion, type ConfigVersionStatus } from "./config/version
 import { readConfigHistory } from "./config-history.js";
 import { readCurrentEpochRegressionStatus } from "./epoch-regression.js";
 import type { CurrentEpochRegression } from "./deploy-epochs.js";
+import { companionLaneFor, type CompanionLane } from "./companion-events.js";
 
 const logger = createLogger("harness-read-model");
 
@@ -173,6 +174,10 @@ interface HarnessPortfolioSummary {
 interface HarnessPositionJson {
   readonly poolAddress: string;
   readonly poolName: string;
+  readonly tokenXSymbol: string;
+  readonly tokenYSymbol: string;
+  /** Lane that opened the position (normal when no lane mode is stamped). */
+  readonly lane: CompanionLane;
   readonly positionId: string;
   readonly positionPubKey: string | null;
   readonly closePendingVerificationAt: number | null;
@@ -731,6 +736,9 @@ function projectPositions(
     const base: HarnessPositionJson = {
       poolAddress: pos.poolAddress,
       poolName: `${pos.tokenXSymbol}/${pos.tokenYSymbol}`,
+      tokenXSymbol: pos.tokenXSymbol,
+      tokenYSymbol: pos.tokenYSymbol,
+      lane: companionLaneFor(pos.positionMode),
       positionId: pos.positionId,
       positionPubKey: pos.positionPubKey,
       closePendingVerificationAt: pos.closePendingVerificationAt ?? null,

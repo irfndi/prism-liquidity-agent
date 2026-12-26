@@ -1610,7 +1610,13 @@ export const HTTP_STATUS_ENDPOINTS = [
   "/proposals",
   "/diagnostics",
   "/settlements",
+  "/v1/summary",
+  "/v1/positions",
+  "/v1/scan/latest",
 ] as const;
+
+/** The one streaming (SSE) route; not part of the JSON envelope catalog. */
+export const HTTP_STATUS_STREAM_ENDPOINT = "/v1/events/stream";
 
 export type HttpStatusEndpoint = (typeof HTTP_STATUS_ENDPOINTS)[number];
 
@@ -1657,6 +1663,38 @@ const agentPolicyFields = {
     minProposalConfidence: num(),
     proposalStaleMs: num(),
   }),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const companionPositionFields = {
+  positionId: str(),
+  poolAddress: str(),
+  pair: str(),
+  lane: str({ enum: ["normal", "hot-window", "launch", "fallen-angel"] }),
+  inRange: nullable(bool()),
+  oorSide: nullable(str({ enum: ["above", "below"] })),
+  openedAt: nullable(str()),
+  ageMinutes: nullable(num()),
+  entryUsd: num(),
+  currentUsd: num(),
+  accruedFeesUsd: num(),
+  unrealizedPnlUsd: num(),
+  unrealizedPnlPct: num(),
+  lowerBinId: nullable(num()),
+  upperBinId: nullable(num()),
+  activeBinId: nullable(num()),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
+const companionScanPoolFields = {
+  poolAddress: str(),
+  action: str(),
+  confidence: num(),
+  executed: bool(),
+  cycleId: str(),
+  timestamp: str(),
+  reasoning: str(),
+  gates: arr(),
+  ruleIds: arr(),
+  error: nullable(str()),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
 export const HTTP_ENVELOPE_CONTRACTS: Readonly<
@@ -1770,6 +1808,63 @@ export const HTTP_ENVELOPE_CONTRACTS: Readonly<
       paperTrading: bool(),
       summary: obj(settlementsSummaryFields),
       settlements: arr(),
+    },
+  },
+  "/v1/summary": {
+    name: "GET /v1/summary",
+    schemaVersion: 1,
+    fields: {
+      schemaVersion: num(),
+      timestamp: str(),
+      version: str(),
+      paperTrading: bool(),
+      running: bool(),
+      healthy: bool(),
+      dbReadable: bool(),
+      positionsReadFailed: bool(),
+      safetyPause: nullable(obj(safetyPauseFields)),
+      walletUsd: nullable(num()),
+      deployedUsd: num(),
+      equityUsd: num(),
+      realizedPnlUsd: num(),
+      realizedPnlSol: nullable(num()),
+      openCount: num(),
+      maxOpenPositions: num(),
+    },
+  },
+  "/v1/positions": {
+    name: "GET /v1/positions",
+    schemaVersion: 1,
+    fields: {
+      schemaVersion: num(),
+      timestamp: str(),
+      dbReadable: bool(),
+      positionsReadFailed: bool(),
+      count: num(),
+      totalValueUsd: num(),
+      totalUnrealizedPnlUsd: num(),
+      totalAccruedFeesUsd: num(),
+      positions: arr({ items: obj(companionPositionFields) }),
+    },
+  },
+  "/v1/scan/latest": {
+    name: "GET /v1/scan/latest",
+    schemaVersion: 1,
+    fields: {
+      schemaVersion: num(),
+      timestamp: str(),
+      lastCycleAt: nullable(str()),
+      slots: obj({
+        open: num(),
+        max: num(),
+        byLane: obj({
+          normal: num(),
+          "hot-window": num(),
+          launch: num(),
+          "fallen-angel": num(),
+        }),
+      }),
+      pools: arr({ items: obj(companionScanPoolFields) }),
     },
   },
 };

@@ -19,15 +19,184 @@ import { getCurrentVersion } from "./version.js";
 import { getPrismDbPath } from "./paths.js";
 import { computeCapitalEfficiency } from "./capital-efficiency.js";
 import { capitalDeploymentPlanFromConfig } from "./capital-deployment.js";
+import { HTTP_STATUS_STREAM_ENDPOINT } from "./harness-contracts.js";
+import {
+  COMPANION_EVENT_MAX_CLIENTS,
+  COMPANION_EVENT_SCHEMA_VERSION,
+  companionEventsAfter,
+  formatSseEvent,
+  subscribeCompanionEvents,
+  type CompanionEvent,
+  type CompanionLane,
+} from "./companion-events.js";
 
 /**
  * Read-only loopback status API (GET /health, /status, /positions,
- * /decisions, /proposals, /diagnostics, /settlements, /config, /agent-policy).
+ * /decisions, /proposals, /diagnostics, /settlements, /config, /agent-policy)
+ * plus the versioned companion surface (GET /v1/summary, /v1/positions,
+ * /v1/scan/latest, and the SSE stream GET /v1/events/stream).
  * Writes moved to the DB-backed proposal queue: `prism propose|approve` (CLI)
  * and `prism mcp` — this server never mutates. Binds 127.0.0.1 only; reads
  * rely on loopback trust.
  */
 const logger = createLogger("HttpStatusServer");
+
+const SSE_HEARTBEAT_MS = 30_000;
+const SSE_QUEUE_HIGH_WATER_MARK = 64;
+const SCAN_LATEST_POOL_LIMIT = 20;
+const SCAN_TEXT_MAX_CHARS = 400;
+const MAX_GATE_TAGS = 8;
+
+const SSE_HEADERS = {
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-cache",
+  Connection: "keep-alive",
+  "X-Accel-Buffering": "no",
+} satisfies Record<string, string>;
+
+/** Parse a `Last-Event-ID` header; null when absent/malformed. */
+function parseLastEventId(raw: string | null): number | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function finiteOrNull(value: number): number | null {
+  return Number.isFinite(value) ? value : null;
+}
+
+function finiteOrZero(value: number): number {
+  return Number.isFinite(value) ? value : 0;
+}
+
+function isoOrNull(value: number): string | null {
+  return Number.isFinite(value) ? new Date(value).toISOString() : null;
+}
+
+function truncateText(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : text.slice(0, maxChars);
+}
+
+/** Structured `[gate-name]` tags embedded in an audit reasoning string. */
+function gateTags(reasoning: string): string[] {
+  const tags: string[] = [];
+  for (const match of reasoning.matchAll(/\[([a-z][a-z0-9_-]*)\]/gi)) {
+    const tag = match[1];
+    if (tag === undefined) continue;
+    const normalized = tag.toLowerCase();
+    if (!tags.includes(normalized)) tags.push(normalized);
+    if (tags.length >= MAX_GATE_TAGS) break;
+  }
+  return tags;
+}
+
+function countByLane(
+  positions: ReadonlyArray<{ readonly lane: CompanionLane }>,
+): Record<CompanionLane, number> {
+  const counts: Record<CompanionLane, number> = {
+    normal: 0,
+    "hot-window": 0,
+    launch: 0,
+    "fallen-angel": 0,
+  };
+  for (const position of positions) counts[position.lane] += 1;
+  return counts;
+}
+
+/** HEAD mirrors the GET status/headers without a body. */
+function headOnlyResponse(response: Response): Response {
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+interface V1PositionItem {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly pair: string;
+  readonly lane: CompanionLane;
+  readonly inRange: boolean | null;
+  readonly oorSide: "above" | "below" | null;
+  readonly openedAt: string | null;
+  readonly ageMinutes: number | null;
+  readonly entryUsd: number;
+  readonly currentUsd: number;
+  readonly accruedFeesUsd: number;
+  readonly unrealizedPnlUsd: number;
+  readonly unrealizedPnlPct: number;
+  readonly lowerBinId: number | null;
+  readonly upperBinId: number | null;
+  readonly activeBinId: number | null;
+}
+
+interface V1ScanPoolItem {
+  readonly poolAddress: string;
+  readonly action: string;
+  readonly confidence: number;
+  readonly executed: boolean;
+  readonly cycleId: string;
+  readonly timestamp: string;
+  readonly reasoning: string;
+  readonly gates: ReadonlyArray<string>;
+  readonly ruleIds: ReadonlyArray<string>;
+  readonly error: string | null;
+}
+
+interface V1RangeProjection {
+  readonly activeBinId: number | null;
+  readonly lowerBinId: number | null;
+  readonly upperBinId: number | null;
+  readonly inRange: boolean | null;
+  readonly oorSide: "above" | "below" | null;
+}
+
+function projectV1Range(position: HarnessReadModel["positions"][number]): V1RangeProjection {
+  const activeBinId = finiteOrNull(position.activeBinId);
+  const lowerBinId = finiteOrNull(position.lowerBinId);
+  const upperBinId = finiteOrNull(position.upperBinId);
+  if (activeBinId === null || lowerBinId === null || upperBinId === null) {
+    return { activeBinId, lowerBinId, upperBinId, inRange: null, oorSide: null };
+  }
+  const inRange = activeBinId >= lowerBinId && activeBinId <= upperBinId;
+  return {
+    activeBinId,
+    lowerBinId,
+    upperBinId,
+    inRange,
+    oorSide: inRange ? null : activeBinId < lowerBinId ? "below" : "above",
+  };
+}
+
+function projectV1Position(
+  position: HarnessReadModel["positions"][number],
+  now: number,
+): V1PositionItem {
+  const range = projectV1Range(position);
+  const openedAt = isoOrNull(position.timestamp);
+  return {
+    positionId: position.positionId,
+    poolAddress: position.poolAddress,
+    pair: `${position.tokenXSymbol}/${position.tokenYSymbol}`,
+    lane: position.lane,
+    inRange: range.inRange,
+    oorSide: range.oorSide,
+    openedAt,
+    ageMinutes:
+      openedAt === null ? null : Math.max(0, Math.round((now - position.timestamp) / 60_000)),
+    entryUsd: finiteOrZero(position.depositedUsd),
+    currentUsd: finiteOrZero(position.currentValueUsd),
+    accruedFeesUsd: finiteOrZero(position.feesClaimedUsd),
+    unrealizedPnlUsd: finiteOrZero(position.unrealizedPnlUsd),
+    unrealizedPnlPct: finiteOrZero(position.unrealizedPnlPct),
+    lowerBinId: range.lowerBinId,
+    upperBinId: range.upperBinId,
+    activeBinId: range.activeBinId,
+  };
+}
 
 function sanitizeConfig(cfg: AppConfig): JsonValue {
   return {
@@ -148,6 +317,8 @@ const EMPTY_FALLBACK_PORTFOLIO = {
 export class HttpStatusServer {
   private server: ReturnType<typeof Bun.serve> | null = null;
   private readonly readModel: ReadModelProvider | undefined;
+  /** Teardown hooks for open SSE streams (server shutdown closes them all). */
+  private readonly sseClients = new Set<() => void>();
 
   constructor(
     private readonly config: AppConfig,
@@ -318,6 +489,188 @@ export class HttpStatusServer {
     const provider = this.readModelEffect(options);
     if (provider === null) return this.fallbackModel(snapshot);
     return Effect.runPromise(provider);
+  }
+
+  /**
+   * Versioned endpoints require the DB-backed read model; without one they
+   * answer 503 `read_model_unavailable` instead of a snapshot-shaped guess.
+   */
+  private async requireModel(
+    snapshot: PrismStateSnapshot,
+    options?: { readonly decisionLimit?: number },
+  ): Promise<HarnessReadModel> {
+    if (this.readModel === undefined) throw new Error("read model unavailable");
+    return this.resolveModel(snapshot, options);
+  }
+
+  /** GET /v1/summary — compact bot-ready health/portfolio envelope. */
+  private async v1SummaryResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.requireModel(snapshot, { decisionLimit: 1 });
+    const readFailed =
+      model.positionsReadFailed || model.safetyPauseReadFailed || model.settlements.readFailed;
+    const healthy = model.lastCycle.timestampMs !== null && !model.lastCycle.stale && !readFailed;
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      timestamp: new Date().toISOString(),
+      version: getCurrentVersion(),
+      paperTrading: model.paperTrading,
+      running: model.running,
+      healthy,
+      dbReadable: !model.positionsReadFailed,
+      positionsReadFailed: model.positionsReadFailed,
+      safetyPause: model.safetyPause,
+      walletUsd: model.portfolio.walletBalanceUsd,
+      deployedUsd: model.portfolio.totalCurrentValueUsd,
+      equityUsd: model.portfolio.totalEquityUsd,
+      realizedPnlUsd: model.realizedPnlUsd,
+      realizedPnlSol: model.portfolio.totalRealizedPnlSol ?? null,
+      openCount: model.positions.length,
+      maxOpenPositions: this.config.maxOpenPositions,
+    });
+  }
+
+  /** GET /v1/positions — bot-ready projection of the open position ledger. */
+  private async v1PositionsResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.requireModel(snapshot, { decisionLimit: 1 });
+    const now = Date.now();
+    const positions = model.positions.map((position) => projectV1Position(position, now));
+    const sum = (pick: (position: V1PositionItem) => number): number =>
+      positions.reduce((total, position) => total + pick(position), 0);
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      timestamp: new Date().toISOString(),
+      dbReadable: !model.positionsReadFailed,
+      positionsReadFailed: model.positionsReadFailed,
+      count: positions.length,
+      totalValueUsd: sum((position) => position.currentUsd),
+      totalUnrealizedPnlUsd: sum((position) => position.unrealizedPnlUsd),
+      totalAccruedFeesUsd: sum((position) => position.accruedFeesUsd),
+      positions,
+    });
+  }
+
+  /** GET /v1/scan/latest — latest per-pool decision/gate summaries (bounded). */
+  private async v1ScanLatestResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.requireModel(snapshot, { decisionLimit: 100 });
+    const pools: V1ScanPoolItem[] = [];
+    const seen = new Set<string>();
+    for (const decision of model.recentDecisions) {
+      if (seen.has(decision.poolAddress)) continue;
+      seen.add(decision.poolAddress);
+      pools.push({
+        poolAddress: decision.poolAddress,
+        action: decision.action,
+        confidence: finiteOrZero(decision.confidence),
+        executed: decision.executed,
+        cycleId: decision.cycleId,
+        timestamp: decision.timestamp,
+        reasoning: truncateText(redactSecrets(decision.reasoning), SCAN_TEXT_MAX_CHARS),
+        gates: gateTags(decision.reasoning),
+        ruleIds: decision.ruleIds,
+        error:
+          decision.error === null
+            ? null
+            : truncateText(redactSecrets(decision.error), SCAN_TEXT_MAX_CHARS),
+      });
+      if (pools.length >= SCAN_LATEST_POOL_LIMIT) break;
+    }
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      timestamp: new Date().toISOString(),
+      lastCycleAt: model.lastCycle.timestamp,
+      slots: {
+        open: model.positions.length,
+        max: this.config.maxOpenPositions,
+        byLane: countByLane(model.positions),
+      },
+      pools,
+    });
+  }
+
+  /**
+   * GET /v1/events/stream — read-only SSE.
+   *
+   * Bounded and non-blocking: the bus subscription is synchronous, per-client
+   * writes are dropped when that client's stream buffer is full (a slow/stuck
+   * reader can never block the emitter or grow memory), heartbeats keep idle
+   * proxies honest, and disconnect/shutdown tear the subscription down.
+   */
+  private eventStreamResponse(request: Request): Response {
+    let closed = false;
+    let unsubscribe: (() => void) | null = null;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+    const teardown = (): void => {
+      if (closed) return;
+      closed = true;
+      if (heartbeat !== null) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      if (unsubscribe !== null) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      this.sseClients.delete(teardown);
+      try {
+        streamController?.close();
+      } catch {
+        // Already closed/cancelled (or the socket vanished) — nothing to do.
+      }
+    };
+
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start: (controller) => {
+          streamController = controller;
+          const encoder = new TextEncoder();
+          const write = (text: string): void => {
+            if (closed) return;
+            const desiredSize = controller.desiredSize;
+            // Full buffer = slow/dead client: drop this frame rather than
+            // buffering unboundedly or blocking the emitter.
+            if (desiredSize !== null && desiredSize <= 0) return;
+            try {
+              controller.enqueue(encoder.encode(text));
+            } catch {
+              teardown();
+            }
+          };
+          write(": connected\n\n");
+          const lastEventId = parseLastEventId(request.headers.get("last-event-id"));
+          if (lastEventId !== null) {
+            for (const event of companionEventsAfter(lastEventId)) write(formatSseEvent(event));
+          }
+          unsubscribe = subscribeCompanionEvents((event: CompanionEvent) => {
+            write(formatSseEvent(event));
+          });
+          if (unsubscribe === null) return;
+          this.sseClients.add(teardown);
+          heartbeat = setInterval(() => write(": keepalive\n\n"), SSE_HEARTBEAT_MS);
+          if (request.signal.aborted) {
+            teardown();
+            return;
+          }
+          request.signal.addEventListener("abort", teardown, { once: true });
+        },
+        cancel: () => teardown(),
+      },
+      { highWaterMark: SSE_QUEUE_HIGH_WATER_MARK },
+    );
+
+    if (unsubscribe === null) {
+      // Stream start runs synchronously; a null subscription means the bus is
+      // full. Close the unused stream (no reader will consume it) and answer
+      // with a clean 503.
+      teardown();
+      return jsonErrorResponse(
+        503,
+        "sse_capacity_exceeded",
+        `SSE client limit reached (${COMPANION_EVENT_MAX_CLIENTS})`,
+      );
+    }
+    return new Response(stream, { headers: SSE_HEADERS });
   }
 
   private async healthResponse(snapshot: PrismStateSnapshot): Promise<Response> {
@@ -499,6 +852,9 @@ export class HttpStatusServer {
     if (url.pathname === "/proposals") return this.proposalsResponse(snapshot);
     if (url.pathname === "/diagnostics") return this.diagnosticsResponse(snapshot);
     if (url.pathname === "/settlements") return this.settlementsResponse(snapshot);
+    if (url.pathname === "/v1/summary") return this.v1SummaryResponse(snapshot);
+    if (url.pathname === "/v1/positions") return this.v1PositionsResponse(snapshot);
+    if (url.pathname === "/v1/scan/latest") return this.v1ScanLatestResponse(snapshot);
     return null;
   }
 
@@ -521,8 +877,17 @@ export class HttpStatusServer {
 
   // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private routeFetch(request: Request, url: URL): Effect.Effect<Response, never> {
-    if (request.method !== "GET") {
+    const isHead = request.method === "HEAD";
+    if (request.method !== "GET" && !isHead) {
       return Effect.succeed(jsonErrorResponse(405, "method_not_allowed", "Method not allowed"));
+    }
+    // The SSE stream is GET-only and snapshot-free: never open a stream for
+    // HEAD or touch engine state before the method check above.
+    if (url.pathname === HTTP_STATUS_STREAM_ENDPOINT) {
+      if (isHead) {
+        return Effect.succeed(jsonErrorResponse(405, "method_not_allowed", "Method not allowed"));
+      }
+      return Effect.succeed(this.eventStreamResponse(request));
     }
     // Snapshot loads lazily: 400/404/405 paths never touch engine state.
     return this.state.getSnapshot().pipe(
@@ -583,10 +948,13 @@ export class HttpStatusServer {
           };
           try {
             // Defects from state.getSnapshot() reject the promise; convert them
-            // to HTTP 500 instead of leaving an unhandled rejection.
-            return Effect.runPromise(this.routeFetch(request, url)).catch(
-              (reason: Error | string) => failInternal(reason),
-            );
+            // to HTTP 500 instead of leaving an unhandled rejection. HEAD keeps
+            // the GET status/headers but never a body.
+            return Effect.runPromise(this.routeFetch(request, url))
+              .then((response) =>
+                request.method === "HEAD" ? headOnlyResponse(response) : response,
+              )
+              .catch((reason: Error | string) => failInternal(reason));
           } catch (err) {
             return failInternal(err instanceof Error ? err : String(err));
           }
@@ -603,6 +971,11 @@ export class HttpStatusServer {
 
   stop(): Effect.Effect<void, Error> {
     return Effect.sync(() => {
+      // Close SSE streams and release their bus subscriptions BEFORE stopping
+      // the listener so no subscriber leaks past shutdown. Each teardown
+      // deletes itself from the set; Set iteration tolerates that.
+      for (const closeClient of this.sseClients) closeClient();
+      this.sseClients.clear();
       if (this.server) {
         // closeActiveConnections avoids TIME_WAIT races when tests rebind ports.
         void this.server.stop(true);

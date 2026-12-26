@@ -13,6 +13,7 @@ import type { AgentCycle } from "../types.js";
 import type { snapshotAndResetWireBytes } from "../wire-meter.js";
 import { takeRpcDegradation } from "../cycle-health.js";
 import type { RpcDegradationSnapshot } from "../cycle-health.js";
+import { emitCompanionEvent } from "../companion-events.js";
 import { avgTrackedPositionAgeMin } from "./position-reconcile.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
@@ -100,5 +101,18 @@ export function logCycleComplete(
     dailyDrawdownPctSol: rt.dailyDrawdownPctSol,
     solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),
     dailyBaselineEquitySol: rt.dailyBaselineEquitySol,
+  });
+  // Companion bots get the completed-cycle edge as a typed event. Structured
+  // counters only (no wallet/agent identity, no reasoning text).
+  emitCompanionEvent("scan.completed", {
+    cycleId: cycle.cycleId,
+    startedAt: new Date(cycle.startedAt).toISOString(),
+    completedAt: new Date(completedAt).toISOString(),
+    durationMs: Math.max(0, completedAt - cycle.startedAt),
+    scanned: cycle.poolsScanned,
+    decided: cycle.poolsDecided,
+    executed: cycle.poolsExecuted,
+    failed: cycle.poolsFailed,
+    budgetSkipped: cycle.poolsBudgetSkipped ?? 0,
   });
 }

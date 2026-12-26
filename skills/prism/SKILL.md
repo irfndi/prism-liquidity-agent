@@ -207,8 +207,10 @@ Read-only MCP tools never mutate SQLite (expired rows filtered in SELECT,
 never pruned during reads); errors return `isError: true` with
 `{ ok: false, code, error, remediation, instanceId, paperTrading }`. There is
 **no approve tool** by design. The read-only HTTP API (`AGENT_HTTP_PORT`,
-GET-only `/health` `/status` `/positions` `/decisions` `/proposals`
-`/diagnostics` `/settlements` `/config` `/agent-policy`) mirrors the same
+GET/HEAD-only `/health` `/status` `/positions` `/decisions` `/proposals`
+`/diagnostics` `/settlements` `/config` `/agent-policy`, plus the versioned
+companion surface `/v1/summary` `/v1/positions` `/v1/scan/latest` and the
+`/v1/events/stream` SSE stream) mirrors the same
 read model for harnesses without MCP; `/health` reports heartbeat freshness
 and DB readability, `/status` carries real SQLite `realizedPnlUsd`.
 
