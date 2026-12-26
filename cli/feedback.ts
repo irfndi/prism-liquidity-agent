@@ -342,17 +342,25 @@ feedbackCommand
       return prev ? [...prev, value] : [value];
     },
   )
-  .action(async (summary: string, opts: SubmitOptions) => {
-    if (opts.cloud === true) {
-      const result = await runSubmit(buildFeedback({ ...opts, summary }));
-      if (opts.json === true) {
-        await runCloudFeedbackJson(result);
-      } else {
-        printResult(result);
-      }
+  .action(async (summary: string, opts: SubmitOptions, command: Command) => {
+    // `feedback` and its `submit` subcommand both declare --cloud/--json, and
+    // Commander parses parent options across the whole argv, so after the
+    // `submit` token those flags land on the PARENT. Merge the global view so
+    // `prism feedback submit ...` behaves exactly like the bare command.
+    const globalOpts = command.optsWithGlobals();
+    const effective: SubmitOptions = {
+      ...opts,
+      cloud: opts.cloud === true || globalOpts.cloud === true,
+      json: opts.json === true || globalOpts.json === true,
+    };
+    if (effective.cloud === true) {
+      // Same endpoint gate as the bare `prism feedback --cloud` action: refuse
+      // a missing/insecure PRISM_API_URL BEFORE runSubmit so a rejected
+      // submission exits 1 and never stores a local row.
+      await runCloudFeedbackCommand(summary, effective);
       return;
     }
-    await runGithubFeedbackCommand(summary, opts);
+    await runGithubFeedbackCommand(summary, effective);
   });
 
 feedbackCommand

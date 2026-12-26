@@ -368,6 +368,60 @@ describe("CLI defaults to GitHub issue reporting", () => {
     expect(result.stderr).not.toContain("workers.dev");
   });
 
+  it("prism feedback submit --cloud refuses a missing/insecure endpoint BEFORE submitting and stores no local row", () => {
+    const cases: ReadonlyArray<{
+      readonly slug: string;
+      readonly apiUrl: string;
+      readonly code: "cloud_not_configured" | "insecure_api_url";
+      readonly error: RegExp;
+    }> = [
+      {
+        slug: "unset",
+        apiUrl: "",
+        code: "cloud_not_configured",
+        error: /PRISM_API_URL is not configured/,
+      },
+      {
+        slug: "insecure",
+        apiUrl: "http://example.com",
+        code: "insecure_api_url",
+        error: /must be an https URL/,
+      },
+    ];
+    for (const testCase of cases) {
+      const home = newHome(`prism-feedback-submit-cloud-${testCase.slug}-`);
+      const credentials = path.join(home, "credentials.json");
+      fs.writeFileSync(
+        credentials,
+        JSON.stringify({
+          apiKey: "test-key",
+          userId: "test-user",
+          createdAt: "2024-01-01T00:00:00Z",
+        }),
+      );
+      const env = isolatedEnv(home, {
+        PRISM_API_URL: testCase.apiUrl,
+        PRISM_CREDENTIALS_FILE: credentials,
+        PRISM_FEEDBACK_OPT_OUT: "false",
+      });
+      const result = runCli(env, ["feedback", "submit", "No cloud endpoint", "--cloud", "--json"]);
+
+      expect(result.exitCode, testCase.code).toBe(1);
+      const payload = parseJsonObject(result.stdout);
+      expect(payload["ok"]).toBe(false);
+      expect(payload["code"]).toBe(testCase.code);
+      expect(stringOf(payload["error"])).toMatch(testCase.error);
+      expect(stringOf(payload["remediation"])).toMatch(/prism feedback/);
+      expect(result.stdout).not.toContain("workers.dev");
+      expect(result.stderr).not.toContain("workers.dev");
+
+      // The refused submission ran before runSubmit: the local store stays empty.
+      const status = runCli(env, ["feedback", "status"]);
+      expect(status.exitCode).toBe(0);
+      expect(status.stdout).toContain("Total reports: 0");
+    }
+  });
+
   it("prism support points at GitHub Issues and the GitHub-default commands", () => {
     const home = newHome("prism-support-");
     const result = runCli(isolatedEnv(home), ["support"]);
