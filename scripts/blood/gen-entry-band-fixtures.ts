@@ -301,10 +301,23 @@ fundedSeededRows(fundedBounds);
 const oorSide: OorSideRow[] = [];
 oorRows(oorSide);
 
-writeFileSync(
-  FIXTURE_PATH,
-  `${JSON.stringify({ cases: rows, funded_bounds: fundedBounds, oor_side: oorSide }, null, 2)}\n`,
+function dedupeByInput<T>(rows: readonly T[], signature: (row: T) => string): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = signature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const cases = dedupeByInput(rows, (r) => JSON.stringify([r.dip_offset, r.half_width]));
+const funded_bounds = dedupeByInput(fundedBounds, (r) =>
+  JSON.stringify([r.mode, r.forced, r.lower, r.upper, r.active]),
 );
+const oor_side = dedupeByInput(oorSide, (r) => JSON.stringify([r.lower, r.upper, r.active]));
+
+writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases, funded_bounds, oor_side }, null, 2)}\n`);
 process.stdout.write(
-  `entry-band fixture: ${rows.length} band + ${fundedBounds.length} funded_bounds + ${oorSide.length} oor_side rows\n`,
+  `entry-band fixture: ${cases.length} band + ${funded_bounds.length} funded_bounds + ${oor_side.length} oor_side rows\n`,
 );
