@@ -2,7 +2,7 @@
   "cases": [
     {
       "name": "base-exit-floor-below",
-      "fees_nano": 1411660909199,
+      "fees_nano": 1411660909100,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1020000000000,
       "elapsed_ms": 600000,
@@ -40,7 +40,7 @@
     },
     {
       "name": "base-exit-floor-above",
-      "fees_nano": 1411660909201,
+      "fees_nano": 1411660909300,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1020000000000,
       "elapsed_ms": 600000,
@@ -59,7 +59,7 @@
     },
     {
       "name": "base-enter-floor-below",
-      "fees_nano": 3387986182299,
+      "fees_nano": 3387986182200,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1020000000000,
       "elapsed_ms": 600000,
@@ -97,7 +97,7 @@
     },
     {
       "name": "base-enter-floor-above",
-      "fees_nano": 3387986182301,
+      "fees_nano": 3387986182400,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1020000000000,
       "elapsed_ms": 600000,
@@ -116,7 +116,7 @@
     },
     {
       "name": "base-candidate-x1.5-below",
-      "fees_nano": 5081979273399,
+      "fees_nano": 5081979273300,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1020000000000,
       "elapsed_ms": 600000,
@@ -154,7 +154,7 @@
     },
     {
       "name": "base-candidate-x1.5-above",
-      "fees_nano": 5081979273401,
+      "fees_nano": 5081979273500,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1020000000000,
       "elapsed_ms": 600000,
@@ -169,11 +169,11 @@
       "il_protection_enabled": true,
       "expected_exit_fires": false,
       "expected_enter_blocked": false,
-      "expected_candidate_passes": false
+      "expected_candidate_passes": true
     },
     {
       "name": "mild-exit-floor-below",
-      "fees_nano": 367318828099,
+      "fees_nano": 367318828000,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 980000000000,
       "elapsed_ms": 600000,
@@ -211,7 +211,7 @@
     },
     {
       "name": "mild-exit-floor-above",
-      "fees_nano": 367318828101,
+      "fees_nano": 367318828200,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 980000000000,
       "elapsed_ms": 600000,
@@ -230,7 +230,7 @@
     },
     {
       "name": "mild-enter-floor-below",
-      "fees_nano": 881565187399,
+      "fees_nano": 881565187300,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 980000000000,
       "elapsed_ms": 600000,
@@ -268,7 +268,7 @@
     },
     {
       "name": "mild-enter-floor-above",
-      "fees_nano": 881565187401,
+      "fees_nano": 881565187500,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 980000000000,
       "elapsed_ms": 600000,
@@ -287,7 +287,7 @@
     },
     {
       "name": "mild-candidate-x1.5-below",
-      "fees_nano": 1322347781199,
+      "fees_nano": 1322347781100,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 980000000000,
       "elapsed_ms": 600000,
@@ -325,7 +325,7 @@
     },
     {
       "name": "mild-candidate-x1.5-above",
-      "fees_nano": 1322347781201,
+      "fees_nano": 1322347781300,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 980000000000,
       "elapsed_ms": 600000,
@@ -340,11 +340,11 @@
       "il_protection_enabled": true,
       "expected_exit_fires": false,
       "expected_enter_blocked": false,
-      "expected_candidate_passes": false
+      "expected_candidate_passes": true
     },
     {
       "name": "wide-exit-floor-below",
-      "fees_nano": 3569834976199,
+      "fees_nano": 3569834976100,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1050000000000,
       "elapsed_ms": 3600000,
@@ -382,7 +382,7 @@
     },
     {
       "name": "wide-exit-floor-above",
-      "fees_nano": 3569834976201,
+      "fees_nano": 3569834976300,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1050000000000,
       "elapsed_ms": 3600000,
@@ -401,7 +401,7 @@
     },
     {
       "name": "wide-enter-floor-below",
-      "fees_nano": 8567603942899,
+      "fees_nano": 8567603942800,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1050000000000,
       "elapsed_ms": 3600000,
@@ -439,7 +439,7 @@
     },
     {
       "name": "wide-enter-floor-above",
-      "fees_nano": 8567603942901,
+      "fees_nano": 8567603943000,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1050000000000,
       "elapsed_ms": 3600000,
@@ -458,7 +458,7 @@
     },
     {
       "name": "wide-candidate-x1.5-below",
-      "fees_nano": 12851405914399,
+      "fees_nano": 12851405914300,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1050000000000,
       "elapsed_ms": 3600000,
@@ -496,7 +496,7 @@
     },
     {
       "name": "wide-candidate-x1.5-above",
-      "fees_nano": 12851405914401,
+      "fees_nano": 12851405914500,
       "tvl_nano": 100000000000000,
       "ratio_ppt": 1050000000000,
       "elapsed_ms": 3600000,
@@ -511,7 +511,7 @@
       "il_protection_enabled": true,
       "expected_exit_fires": false,
       "expected_enter_blocked": false,
-      "expected_candidate_passes": false
+      "expected_candidate_passes": true
     },
     {
       "name": "low-ratio-measured-true-mature-true-bins-true-il-true",

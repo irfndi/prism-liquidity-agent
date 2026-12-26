@@ -340,6 +340,27 @@ function lamportRows(rows: Row[]): void {
   }
 }
 
+function nextDownPositive(x: number): number {
+  const buf = new DataView(new ArrayBuffer(8));
+  buf.setFloat64(0, x);
+  const hi = buf.getUint32(0);
+  const lo = buf.getUint32(4);
+  if (lo === 0) {
+    buf.setUint32(0, hi - 1);
+    buf.setUint32(4, 0xffffffff);
+  } else {
+    buf.setUint32(4, lo - 1);
+  }
+  return buf.getFloat64(0);
+}
+
+function largestNumberBelow(value: bigint): number {
+  if (value <= 0n) return 0;
+  let candidate = Number(value - 1n);
+  while (candidate > 0 && BigInt(candidate) >= value) candidate = nextDownPositive(candidate);
+  return candidate;
+}
+
 /** SOL entry estimate + [wallet-reserve] fit boundaries. */
 function entryBudgetRows(rows: Row[]): void {
   const sizes = [0, 1, 10, 27, 500, 100_000];
@@ -380,7 +401,7 @@ function entryBudgetRows(rows: Row[]): void {
           overrides({
             ...base,
             name: `${base.name}-short`,
-            freeSolLamports: needed > 0n ? Number(needed - 1n) : 0,
+            freeSolLamports: needed > 0n ? largestNumberBelow(needed) : 0,
           }),
         );
       }
