@@ -269,6 +269,7 @@ function jsonErrorResponse(status: number, error: string, message: string): Resp
 
 type ReadModelProvider = (options?: {
   readonly decisionLimit?: number;
+  readonly includeClosedPerformance?: boolean;
 }) => Effect.Effect<HarnessReadModel, Error>;
 
 interface HttpStatusServerDeps {
@@ -304,10 +305,20 @@ function readModelInput(
   config: AppConfig,
   db: DbApi,
   dbPath: string,
-  decisionLimit?: number,
+  options?: {
+    readonly decisionLimit?: number;
+    readonly includeClosedPerformance?: boolean;
+  },
 ): Parameters<typeof readHarnessReadModel>[0] {
   const base = { db, config, dbPath };
-  return decisionLimit !== undefined ? { ...base, decisionLimit } : base;
+  const decisionLimit = options?.decisionLimit;
+  const includeClosedPerformance = options?.includeClosedPerformance;
+  if (decisionLimit === undefined && includeClosedPerformance === undefined) return base;
+  if (decisionLimit !== undefined && includeClosedPerformance !== undefined) {
+    return { ...base, decisionLimit, includeClosedPerformance };
+  }
+  if (decisionLimit !== undefined) return { ...base, decisionLimit };
+  return { ...base, includeClosedPerformance: includeClosedPerformance === true };
 }
 
 const EMPTY_FALLBACK_PORTFOLIO = {
@@ -340,7 +351,7 @@ export class HttpStatusServer {
           ? this.config.sqliteDbPath
           : (process.env.SQLITE_DB_PATH ?? getPrismDbPath());
       this.readModel = (options) =>
-        readHarnessReadModel(readModelInput(this.config, db, dbPath, options?.decisionLimit));
+        readHarnessReadModel(readModelInput(this.config, db, dbPath, options));
       return;
     }
     this.readModel = undefined;
@@ -348,6 +359,7 @@ export class HttpStatusServer {
 
   private readModelEffect(options?: {
     readonly decisionLimit?: number;
+    readonly includeClosedPerformance?: boolean;
   }): Effect.Effect<HarnessReadModel, Error> | null {
     if (this.readModel === undefined) return null;
     return this.readModel(options);
@@ -501,19 +513,33 @@ export class HttpStatusServer {
    */
   private async requireModel(
     snapshot: PrismStateSnapshot,
-    options?: { readonly decisionLimit?: number },
+    options?: {
+      readonly decisionLimit?: number;
+      readonly includeClosedPerformance?: boolean;
+    },
   ): Promise<HarnessReadModel> {
     if (this.readModel === undefined) throw new Error("read model unavailable");
     return this.resolveModel(snapshot, options);
   }
 
-  /** GET /v1/summary — compact bot-ready health/portfolio envelope. */
-  private async v1SummaryResponse(snapshot: PrismStateSnapshot): Promise<Response> {
-    const model = await this.requireModel(snapshot, { decisionLimit: 1 });
+  /**
+   * GET /v1/summary — compact bot-ready health/portfolio envelope.
+   *
+   * `?include=pnl` additively includes closed-trade performance for companion
+   * `/pnl` cards; that read is opt-in because it scans the closed ledger.
+   */
+  private async v1SummaryResponse(
+    snapshot: PrismStateSnapshot,
+    includePnl: boolean,
+  ): Promise<Response> {
+    const model = await this.requireModel(snapshot, {
+      decisionLimit: 1,
+      includeClosedPerformance: includePnl,
+    });
     const readFailed =
       model.positionsReadFailed || model.safetyPauseReadFailed || model.settlements.readFailed;
     const healthy = model.lastCycle.timestampMs !== null && !model.lastCycle.stale && !readFailed;
-    return Response.json({
+    const body = {
       schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
       timestamp: new Date().toISOString(),
       version: getCurrentVersion(),
@@ -530,7 +556,9 @@ export class HttpStatusServer {
       realizedPnlSol: model.portfolio.totalRealizedPnlSol ?? null,
       openCount: model.positions.length,
       maxOpenPositions: this.config.maxOpenPositions,
-    });
+    };
+    if (model.closedPerformance === undefined) return Response.json(body);
+    return Response.json({ ...body, pnl: model.closedPerformance });
   }
 
   /** GET /v1/positions — bot-ready projection of the open position ledger. */
@@ -856,7 +884,9 @@ export class HttpStatusServer {
     if (url.pathname === "/proposals") return this.proposalsResponse(snapshot);
     if (url.pathname === "/diagnostics") return this.diagnosticsResponse(snapshot);
     if (url.pathname === "/settlements") return this.settlementsResponse(snapshot);
-    if (url.pathname === "/v1/summary") return this.v1SummaryResponse(snapshot);
+    if (url.pathname === "/v1/summary") {
+      return this.v1SummaryResponse(snapshot, url.searchParams.get("include") === "pnl");
+    }
     if (url.pathname === "/v1/positions") return this.v1PositionsResponse(snapshot);
     if (url.pathname === "/v1/scan/latest") return this.v1ScanLatestResponse(snapshot);
     return null;
@@ -1008,7 +1038,7 @@ export function HttpStatusServerLive(
           ? config.sqliteDbPath
           : (process.env.SQLITE_DB_PATH ?? getPrismDbPath());
       const readModel: ReadModelProvider = (options) =>
-        readHarnessReadModel(readModelInput(config, db, dbPath, options?.decisionLimit));
+        readHarnessReadModel(readModelInput(config, db, dbPath, options));
       const server = new HttpStatusServer(config, state, { readModel });
       return {
         start: () =>

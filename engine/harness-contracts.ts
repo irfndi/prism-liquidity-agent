@@ -1684,6 +1684,17 @@ const companionPositionFields = {
   activeBinId: nullable(num()),
 } satisfies Readonly<Record<string, EnvelopeFieldContract>>;
 
+const companionPnlPeriodFields = {
+  closedPositions: num({ minimum: 0, integer: true }),
+  winRatePct: num({ minimum: 0, maximum: 100 }),
+  realizedPnlUsd: num(),
+  realizedPnlPct: num(),
+  capitalDeployedUsd: num({ minimum: 0 }),
+  feesEarnedUsd: num({ minimum: 0 }),
+  bestTradeUsd: num(),
+  worstTradeUsd: num(),
+} satisfies Readonly<Record<string, EnvelopeFieldContract>>;
+
 const companionScanPoolFields = {
   poolAddress: str(),
   action: str(),
@@ -1830,6 +1841,18 @@ export const HTTP_ENVELOPE_CONTRACTS: Readonly<
       realizedPnlSol: nullable(num()),
       openCount: num(),
       maxOpenPositions: num(),
+      // Additive in schema v1: closed-trade performance for companion PnL cards.
+      // Only present when the caller asks for it (`?include=pnl`).
+      pnl: optional(
+        obj({
+          periods: obj({
+            "all-time": obj(companionPnlPeriodFields),
+            "7d": obj(companionPnlPeriodFields),
+            "30d": obj(companionPnlPeriodFields),
+            "90d": obj(companionPnlPeriodFields),
+          }),
+        }),
+      ),
     },
   },
   "/v1/positions": {

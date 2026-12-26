@@ -281,10 +281,20 @@ held pools scan first) on each scan cycle:
 
 ## Messaging apps and companion bots (Telegram, Discord, Slack, WhatsApp)
 
-Prism does not run a chat bot or push summaries by itself, and its harness
-contract is one-way. You own the messaging channel. Two supported patterns:
+Prism ships a **local-first BYO Telegram companion bot** and a read-only
+companion surface; its harness contract stays one-way. Three supported
+patterns:
 
-- **Read-only companion bot:** read `prism status --json` (pure JSON),
+- **Shipped Telegram bot:** `prism bot init` prints a placeholder `.env` and
+  systemd snippet and probes the loopback `/health`; `prism bot run` long-polls
+  Telegram with your own BotFather token from `TELEGRAM_BOT_TOKEN` and an
+  explicit `TELEGRAM_ALLOWED_CHAT_IDS` allowlist. It is read-only (`/open`,
+  `/scan`, `/status`, `/pnl`, `/help`), refuses non-loopback `--api-url`
+  values, and broadcasts SSE lifecycle alerts. `prism bot card open|pnl`
+  renders the same deterministic cards locally for any chat app. No
+  Cloudflare Worker, Prism account, or wallet key is involved. Token and
+  allowlist are env-only (never argv), and errors/logs scrub the token.
+- **Custom read-only companion bot:** read `prism status --json` (pure JSON),
   `prism portfolio --json`, `prism scan-diag --json`, and the optional
   loopback HTTP API (`AGENT_HTTP_PORT`), or use the `prism mcp` read tools.
   Never pass `WALLET_PRIVATE_KEY` or `.env` content to a bot. Copy-paste
@@ -295,8 +305,9 @@ contract is one-way. You own the messaging channel. Two supported patterns:
   with `prism alert test`. This is push-only, not a command channel.
 
 Use `prism status --message` for a chat-ready markdown summary and forward it
-yourself (cron/heartbeat). Planned first-class adapters (SSE events, signed
-webhooks, local Telegram) are tracked in Issue #1027 and are not shipped.
+yourself (cron/heartbeat). Discord bot runtime, outbound HMAC webhooks,
+chat-driven mutations, and localized templates remain planned in Issue #1027;
+the shipped bot is deliberately read-only.
 
 ## Files
 

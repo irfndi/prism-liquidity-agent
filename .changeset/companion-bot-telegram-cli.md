@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": minor
+---
+
+Add the local-first companion bot surface. `engine/companion-bot-router.ts` is a channel-agnostic command router that runs every chat command through the fail-closed companion guard before any HTTP read, is read-only by default, validates the loopback `/v1` API, refuses to render cards when `positionsReadFailed` is set, and formats structured SSE lifecycle alerts. `engine/companion-telegram.ts` runs a BYO BotFather bot directly against the Telegram API (no Cloudflare Worker) with env-only `TELEGRAM_BOT_TOKEN`, a mandatory integer `TELEGRAM_ALLOWED_CHAT_IDS` allowlist, loopback-only Prism URLs, token-scrubbed errors/logs, injectable fetch/signals for tests, and an SSE subscriber with reconnect backoff and `Last-Event-ID` replay. `prism bot init` prints placeholder setup instructions plus a systemd snippet and probes `/health`; `prism bot run` starts the read-only Telegram bot; `prism bot card open|pnl` renders deterministic cards from the loopback API. `GET /v1/summary?include=pnl` additively exposes closed-trade performance by period (`all-time`/`7d`/`30d`/`90d`) so `/pnl` cards never fabricate zeros.

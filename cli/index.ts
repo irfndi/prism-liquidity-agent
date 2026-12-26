@@ -335,6 +335,16 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./alert.js")).alertCommand]),
   },
   {
+    tokens: ["bot"],
+    stubs: [
+      {
+        name: "bot",
+        description: "Local-first companion bot setup, runner, and share cards",
+      },
+    ],
+    load: exported(async () => [(await import("./bot.js")).botCommand]),
+  },
+  {
     tokens: ["resume"],
     stubs: [
       {

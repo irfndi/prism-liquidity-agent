@@ -2,7 +2,7 @@
 
 Prism is local-first and never connects back to a chat service for commands or control. When you configure a local alert sink it does post one-way alerts directly to Telegram, Discord, Slack, or a generic webhook (see below). A **companion bot** is a separate process you own — Telegram, Discord, Slack, a dashboard, or an AI agent — that reads Prism locally and sends you useful updates. It never signs, never approves, and never needs a wallet key.
 
-This guide covers the read-only surfaces that ship **today**, including the versioned `/v1` HTTP API and the local SSE event stream, and the first-class bot adapters planned in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027).
+This guide covers the read-only surfaces that ship **today**, including the versioned `/v1` HTTP API, the local SSE event stream, and the local-first BYO Telegram bot (`prism bot init|run|card`). Discord bot runtime, outbound HMAC webhooks, and chat-driven mutations remain planned in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027).
 
 ## What ships today
 
@@ -14,6 +14,7 @@ This guide covers the read-only surfaces that ship **today**, including the vers
 | SSE event stream | `GET /v1/events/stream` (`text/event-stream`) on the same loopback port. Typed `position.*`, `safety_pause.*`, `scan.completed`, and `proposal.created` events with `Last-Event-ID` replay. | real-time open/close/OOR/pause alerts instead of polling diffs |
 | MCP | `prism mcp` over stdio. Read tools include `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy`, `prism_pending_proposals`, `prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`, `prism_report`; `prism_propose` writes only to the inert proposal queue, `prism_feedback` only returns a sanitized draft, and `prism_epoch_regression_file` only files an external GitHub report. There is deliberately **no approve tool**. Works with the daemon stopped and needs no wallet key. | MCP-capable agents (Claude Code, OpenCode, Codex, Gemini CLI, OpenClaw, Hermes, custom clients) |
 | Proposal queue | `prism propose --file proposal.json` (or stdin); inspect with `prism proposals`; a human runs `prism approve <proposalId>` or `prism reject <proposalId>`. Rows are inert until the daemon re-validates them next cycle. | explicit, human-approved actions only |
+| Local-first BYO Telegram | `prism bot init` prints a placeholder `.env` + systemd snippet and probes `/health`; `prism bot run` long-polls Telegram with your own BotFather token and an explicit `TELEGRAM_ALLOWED_CHAT_IDS` allowlist; `prism bot card open\|pnl` renders deterministic cards from the loopback `/v1` API. | `/open`, `/scan`, `/status`, `/pnl`, `/help` plus SSE lifecycle alerts, with no Cloudflare Worker and no wallet key |
 
 `prism status --json` stdout is pure JSON (logs and banners go to stderr). Parse the JSON, never the human output. `prism scan-diag --json` runs a live market-gate scan against the live universe (network + RPC), so throttle and cache it — one `/scan` request per few minutes is plenty.
 
@@ -68,6 +69,36 @@ stream.addEventListener("position.closed", (message) => {
 });
 ```
 
+### Local-first BYO Telegram bot
+
+`prism bot` runs your own BotFather bot directly from the Prism box. It needs **no Cloudflare Worker, no Prism account, and no wallet key**. It is read-only and every incoming chat command still passes the fail-closed companion guard before the bot touches a read or a formatter.
+
+```bash
+# 1) Enable the loopback /v1 API on the daemon, then restart it.
+export AGENT_HTTP_PORT=18790
+
+# 2) Put the token + allowlist in ~/.config/prism/.env (mode 0600).
+#    TELEGRAM_BOT_TOKEN=<BotFather token>
+#    TELEGRAM_ALLOWED_CHAT_IDS=123456789,-1001234567890
+
+# 3) Scaffold + verify (prints placeholders only, probes /health non-fatally).
+prism bot init --port 18790
+
+# 4) Run it.
+prism bot run --api-url http://127.0.0.1:18790
+
+# 5) Render a card locally without a chat (paste it into any app).
+prism bot card open --api-url http://127.0.0.1:18790
+prism bot card pnl --period 30d --percent --hide-tip --api-url http://127.0.0.1:18790
+```
+
+- **Credentials are env-only.** `TELEGRAM_BOT_TOKEN` is read from the environment / `.env`, never from argv. Startup errors, transport errors, and logs scrub the token and any Telegram URL.
+- **Allowlist is mandatory.** `TELEGRAM_ALLOWED_CHAT_IDS` must be a comma-separated list of integer chat ids. The bot refuses to start with an empty or invalid list, and unallowlisted chats are dropped silently before any Prism read.
+- **Loopback is enforced.** `--api-url` must resolve to `127.0.0.1`, `localhost`, or `[::1]`; a non-loopback URL is refused unless a caller explicitly opts in through the library's `allowRemoteApi` escape hatch.
+- **Read-only by default.** `/open`, `/scan`, `/status`, `/pnl`, and `/help` are the shipped commands. Mutations (`/close`, `/approve`, `/pause`, config writes) are denied; there is no chat-driven execution path.
+- **SSE alerts.** With the stream enabled (default), the bot subscribes to `GET /v1/events/stream`, reconnects with bounded backoff, forwards `Last-Event-ID`, and broadcasts `position.*`, `safety_pause.*`, and `proposal.created` alerts to the allowlisted chats. Delivery failures are logged (redacted) and never crash the poll loop.
+- **`/pnl` data.** The `/pnl` card reads the additive `GET /v1/summary?include=pnl` settled (priced, economic) closed-trade block (per-period closed count, win rate, realized USD/%, capital, fees, best/worst). A daemon that does not return that block produces an explicit "unavailable" message — never a fabricated zero card. `%` (or `percent`) hides every USD figure; `no-tip` hides the voluntary tip hint.
+
 ### Push alerts are separate — and already shipped
 
 For one-way close, out-of-range, and safety-pause notifications, Prism's local alert sinks can push directly to Telegram, Discord, Slack, or a generic JSON webhook/ntfy without a Prism account. Configure the sink in the environment and verify delivery with `prism alert test --severity warning` (or the matching level for your `ALERT_MIN_SEVERITY`) and confirm the message arrives. `prism alert test` defaults to `info`; sinks silently skip severities below `ALERT_MIN_SEVERITY` while the command still prints `PASS`, and `--dry-run` only validates configuration without sending a request:
@@ -92,9 +123,9 @@ Prism's own read model never includes wallet keys, API keys, or RPC URLs, and `/
 
 ## Recipes
 
-### Telegram or Discord command bot
+### Custom command bot (CLI-backed)
 
-A minimal read-only bot maps commands to JSON reads and formats the result:
+The shipped Telegram bot above is the zero-code path. Build your own only when you need a different transport or formatting: a minimal read-only bot maps commands to JSON reads and formats the result.
 
 | Command | Backing read | Notes |
 | --- | --- | --- |
@@ -128,10 +159,11 @@ The bot should refuse to start if it finds a wallet key in its environment, and 
 Do not build against these yet. They remain the proposed first-class companion surface in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027):
 
 - A bounded, fail-open outbound webhook with optional HMAC-SHA256 signing. The planned webhook configuration is not shipped and must not be treated as live.
-- Built-in BYO Telegram and Discord adapters using your own bot tokens with an explicit allowed-chat allowlist and built-in `/open`, `/scan`, `/status`, and `/pnl` commands.
-- **prism bot init** scaffolding for companion starters.
+- A Discord bot runtime (slash commands + rich embeds). Discord **push alerts** via `ALERT_DISCORD_WEBHOOK_URL` ship today.
+- Chat-driven mutations (approve/reject/close/pause/config-set with confirmations). The shipped bot is read-only by design.
+- Localization templates (e.g. `en`/`id`) and a scheduled daily PnL digest.
 
-The shipped CLI JSON, MCP, loopback HTTP (including `/v1` and SSE), and proposal-queue surfaces above are the supported integration contract.
+The shipped CLI JSON, MCP, loopback HTTP (including `/v1` and SSE), proposal-queue surface, and `prism bot init|run|card` are the supported integration contract.
 
 ## Related docs
 

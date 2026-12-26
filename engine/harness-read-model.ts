@@ -44,7 +44,13 @@ import {
   type CapitalEfficiencyInput,
 } from "./capital-efficiency.js";
 import { capitalDeploymentPlanFromConfig } from "./capital-deployment.js";
-import { buildReportAnalytics, type ReportAnalytics } from "./report-analytics.js";
+import {
+  buildReportAnalytics,
+  isReportPerformanceCohortPosition,
+  type ReportAnalytics,
+} from "./report-analytics.js";
+import { classifyLedgerRow } from "./ledger-classification.js";
+import type { CompanionCardPeriod } from "./companion-cards.js";
 import { isPaperParityProfile } from "./execution-reality.js";
 import { activeDaemonLock } from "./lock-record.js";
 import { inspectConfigVersion, type ConfigVersionStatus } from "./config/version-status.js";
@@ -84,6 +90,28 @@ interface HarnessReadModelInput {
    * caller asks for it (no live Data API fetch in this path).
    */
   readonly includeAnalytics?: boolean | undefined;
+  /**
+   * Include closed-trade performance for companion PnL cards. Opt-in because
+   * it reads the full closed ledger, which polling chats should not pay for.
+   */
+  readonly includeClosedPerformance?: boolean | undefined;
+}
+
+/** One companion-card period of settled (priced, economic) closed trades. */
+interface CompanionClosedPerformancePeriod {
+  readonly closedPositions: number;
+  readonly winRatePct: number;
+  readonly realizedPnlUsd: number;
+  readonly realizedPnlPct: number;
+  readonly capitalDeployedUsd: number;
+  readonly feesEarnedUsd: number;
+  readonly bestTradeUsd: number;
+  readonly worstTradeUsd: number;
+}
+
+/** Closed-trade performance keyed by the companion-card periods. */
+interface CompanionClosedPerformance {
+  readonly periods: Readonly<Record<CompanionCardPeriod, CompanionClosedPerformancePeriod>>;
 }
 
 export interface HarnessSafetyPauseView {
@@ -335,6 +363,8 @@ export interface HarnessReadModel {
   readonly currentEpochRegression: CurrentEpochRegression;
   /** Profitability analytics (only when `includeAnalytics` was requested). */
   readonly analytics?: ReportAnalytics | undefined;
+  /** Companion PnL-card performance (only when `includeClosedPerformance` was requested). */
+  readonly closedPerformance?: CompanionClosedPerformance | undefined;
 }
 
 /** Build the profile+mode+DB fingerprint used by every harness surface. */
@@ -1352,6 +1382,97 @@ function readSolEquityView(
   });
 }
 
+const CLOSED_PERFORMANCE_DAY_MS = 24 * 60 * 60 * 1000;
+
+function isPricedEconomicClose(position: PositionRecord, cutoff: number | null): boolean {
+  const closedAt = position.closedAt ?? position.paperExitedAt;
+  if (closedAt === null) return false;
+  if (cutoff !== null && closedAt < cutoff) return false;
+  const realized = position.realizedPnlUsd;
+  if (realized === null || !Number.isFinite(realized)) return false;
+  const classification = classifyLedgerRow({
+    depositedUsd: position.depositedUsd,
+    realizedPnlUsd: realized,
+  });
+  return isReportPerformanceCohortPosition(position, classification);
+}
+
+function positiveFinite(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function ratioPct(part: number, whole: number): number {
+  return whole === 0 ? 0 : (part / whole) * 100;
+}
+
+function winRatePct(wins: number, losses: number): number {
+  const decided = wins + losses;
+  return decided === 0 ? 0 : (wins / decided) * 100;
+}
+
+function closedPerformancePeriod(
+  rows: ReadonlyArray<PositionRecord>,
+  lookbackMs: number | null,
+  now: number,
+): CompanionClosedPerformancePeriod {
+  const cutoff = lookbackMs === null ? null : now - lookbackMs;
+  let closedPositions = 0;
+  let wins = 0;
+  let losses = 0;
+  let realizedPnlUsd = 0;
+  let capitalDeployedUsd = 0;
+  let feesEarnedUsd = 0;
+  let bestTradeUsd = Number.NEGATIVE_INFINITY;
+  let worstTradeUsd = Number.POSITIVE_INFINITY;
+  for (const position of rows) {
+    if (!isPricedEconomicClose(position, cutoff)) continue;
+    const realized = position.realizedPnlUsd ?? 0;
+    closedPositions += 1;
+    realizedPnlUsd += realized;
+    capitalDeployedUsd += position.depositedUsd;
+    feesEarnedUsd += positiveFinite(position.cumulativeFeesClaimedUsd);
+    if (realized > 0) wins += 1;
+    if (realized < 0) losses += 1;
+    bestTradeUsd = Math.max(bestTradeUsd, realized);
+    worstTradeUsd = Math.min(worstTradeUsd, realized);
+  }
+  return {
+    closedPositions,
+    winRatePct: winRatePct(wins, losses),
+    realizedPnlUsd,
+    realizedPnlPct: ratioPct(realizedPnlUsd, capitalDeployedUsd),
+    capitalDeployedUsd,
+    feesEarnedUsd,
+    bestTradeUsd: closedPositions === 0 ? 0 : bestTradeUsd,
+    worstTradeUsd: closedPositions === 0 ? 0 : worstTradeUsd,
+  };
+}
+
+function buildClosedPerformance(
+  rows: ReadonlyArray<PositionRecord>,
+  now: number,
+): CompanionClosedPerformance {
+  return {
+    periods: {
+      "all-time": closedPerformancePeriod(rows, null, now),
+      "7d": closedPerformancePeriod(rows, 7 * CLOSED_PERFORMANCE_DAY_MS, now),
+      "30d": closedPerformancePeriod(rows, 30 * CLOSED_PERFORMANCE_DAY_MS, now),
+      "90d": closedPerformancePeriod(rows, 90 * CLOSED_PERFORMANCE_DAY_MS, now),
+    },
+  };
+}
+
+/** Closed-ledger read for companion cards; a failed read stays absent (never zero-filled). */
+function readClosedPerformance(
+  db: DbApi,
+  now: number,
+): Effect.Effect<CompanionClosedPerformance | undefined, never> {
+  return db.getClosedPositions().pipe(
+    Effect.map((rows) => buildClosedPerformance(rows, now)),
+    Effect.catch(() => Effect.succeed(undefined)),
+  );
+}
+
 function capitalEfficiencyWithPlan(args: {
   readonly config: AppConfig;
   readonly positions: CapitalEfficiencyInput["positions"];
@@ -1500,6 +1621,8 @@ export function readHarnessReadModel(
             agentInstanceId: config.agentInstanceId,
           })
         : undefined;
+    const closedPerformance =
+      input.includeClosedPerformance === true ? yield* readClosedPerformance(db, now) : undefined;
 
     return {
       ok: true as const,
@@ -1550,6 +1673,7 @@ export function readHarnessReadModel(
       currentEpochRegression,
       netIfClosedUsd: summary.netIfClosedUsd,
       analytics,
+      closedPerformance,
     };
   });
 }
