@@ -26,6 +26,7 @@ import {
   binUtilizationBelowBps,
   binUtilizationThresholdBps,
 } from "./bin-utilization.js";
+import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./entry-range-guard.js";
 import { usdAboveScaledThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 import { isHighVolatilityForPool } from "./volatility-units.js";
@@ -742,23 +743,11 @@ export const ADAPTIVE_RANGE_MAX_MULTIPLIER = 2;
 export const MIN_ADAPTIVE_HALF_WIDTH_BINS = 5;
 /**
  * Hard ceiling on total position width (bins), independent of every other
- * clamp in resolveRangeHalfWidth. The Meteora DLMM program sizes a position
- * account for its own DEFAULT_BIN_PER_POSITION (70 bins) at
- * InitializePosition; a wider request forces the program to grow the account
- * further within that SAME instruction, and that growth is bounded by
- * Solana's per-instruction account-realloc limit.
- *
- * Live incident 2026-09-14: a resolved half-width of 75 (width 151, binStep
- * 200, measured volatility pushing the adaptive multiplier to its ceiling)
- * failed on-chain — "Account data size realloc limited to 10240 in inner
- * instructions" during InitializePosition. Every position this engine has
- * ever successfully opened live tops out at width 69, one bin under this
- * ceiling; nothing wider has ever landed. The engine does not implement the
- * SDK's extended/multi-account position path
- * (chunkBinRangeIntoExtendedPositions et al.), so this is a hard cap, not a
- * tunable — reaching wider ranges needs that separate capability.
+ * clamp in resolveRangeHalfWidth. Canonical definition lives in
+ * `entry-range-guard.ts` because the funded single-sided band clamp enforces
+ * the same cap; re-exported here for the range planners and entry lanes.
  */
-export const MAX_SINGLE_POSITION_WIDTH_BINS = 70;
+export { MAX_SINGLE_POSITION_WIDTH_BINS };
 
 /**
  * Static baseline range half-width (bins each side) by bin step. Coarser pools

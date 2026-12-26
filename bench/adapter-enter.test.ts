@@ -476,14 +476,16 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       expect(result.amountYUsd).toBe(0);
       expect(result.activeBinId).toBe(ACTIVE_BIN_ID);
       // Single-sided-X funds only bins at/above the active bin: the lower
-      // edge clamps to 5000 instead of renting empty below-active bins.
+      // edge starts at 5000 and the requested width moves above market
+      // instead of being thrown away.
       expect(result.lowerBinId).toBe(ACTIVE_BIN_ID);
-      expect(result.upperBinId).toBe(UPPER_BIN_ID);
+      expect(result.upperBinId).toBe(ACTIVE_BIN_ID + (UPPER_BIN_ID - LOWER_BIN_ID));
+      expect(result.upperBinId! - result.lowerBinId! + 1).toBe(UPPER_BIN_ID - LOWER_BIN_ID + 1);
 
       const params = capturedStrategy();
       expect(params.strategy.singleSidedX).toBe(true);
       expect(params.strategy.minBinId).toBe(ACTIVE_BIN_ID);
-      expect(params.strategy.maxBinId).toBe(UPPER_BIN_ID);
+      expect(params.strategy.maxBinId).toBe(ACTIVE_BIN_ID + (UPPER_BIN_ID - LOWER_BIN_ID));
       // Full position size goes into the held leg; the missing leg is zero.
       expect(params.totalXAmount.toString()).toBe(FULL_X_ATOMIC);
       expect(params.totalYAmount.toString()).toBe("0");
@@ -512,13 +514,15 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
       expect(result.amountYUsd).toBe(150);
       expect(result.activeBinId).toBe(ACTIVE_BIN_ID);
       // Single-sided-Y funds only bins at/below the active bin: the upper
-      // edge clamps to 5000 instead of renting empty above-active bins.
-      expect(result.lowerBinId).toBe(LOWER_BIN_ID);
+      // edge stops at 5000 and the requested width moves below market instead
+      // of being thrown away.
+      expect(result.lowerBinId).toBe(ACTIVE_BIN_ID - (UPPER_BIN_ID - LOWER_BIN_ID));
       expect(result.upperBinId).toBe(ACTIVE_BIN_ID);
+      expect(result.upperBinId! - result.lowerBinId! + 1).toBe(UPPER_BIN_ID - LOWER_BIN_ID + 1);
 
       const params = capturedStrategy();
       expect(params.strategy.singleSidedX).toBe(false);
-      expect(params.strategy.minBinId).toBe(LOWER_BIN_ID);
+      expect(params.strategy.minBinId).toBe(ACTIVE_BIN_ID - (UPPER_BIN_ID - LOWER_BIN_ID));
       expect(params.strategy.maxBinId).toBe(ACTIVE_BIN_ID);
       expect(params.totalXAmount.toString()).toBe("0");
       expect(params.totalYAmount.toString()).toBe(FULL_Y_ATOMIC);
