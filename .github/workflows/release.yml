@@ -217,8 +217,15 @@ jobs:
             platform-key: linux-arm64
             blood_archive: blood-0.0.23-linux-arm64.tar.gz
             blood_sha256: d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
-          - os: macos-15-intel
+          # darwin-x64 has no pinned Blood prebuilt archive, so its bundle is
+          # pure JS + the lockfile's sqlite-vec-darwin-x64 binary and is
+          # cross-built on ubuntu-latest (PRISM_BUNDLE_PLATFORM/ARCH). The
+          # macos-15-intel runner was the release critical path: 6-8 min of
+          # work plus up to 10 min waiting for the scarce Intel pool.
+          - os: ubuntu-latest
             platform-key: darwin-x64
+            bundle_platform: darwin
+            bundle_arch: x64
             blood_archive: ""
             blood_sha256: ""
           - os: macos-latest
@@ -244,9 +251,33 @@ jobs:
         # Same reason as the canary job: the isolated linker + global store do
         # not guarantee the matching platform optional dependency is present,
         # and build-bundle.ts now fails closed without lib/vec0.<ext>.
+        # A cross-built row (bundle_platform set) fetches only the target's
+        # sqlite-vec package: `bun add --os/--cpu` would swap the whole
+        # optional-dependency set and drop the host's native build tools.
         run: |
           PLATFORM_KEY="${{ matrix.platform-key }}"
-          bun add --no-save "sqlite-vec-${PLATFORM_KEY%%-*}-${PLATFORM_KEY##*-}@0.1.9"
+          if [ -n "${{ matrix.bundle_platform }}" ]; then
+            PKG="sqlite-vec-${PLATFORM_KEY}"
+            TARBALL="/tmp/${PKG}-0.1.9.tgz"
+            # Verify the downloaded tarball against the integrity hash pinned in
+            # bun.lock (the single source of truth) before extracting it.
+            EXPECTED="$(grep -E "^    \"${PKG}\": " bun.lock | grep -oE 'sha512-[A-Za-z0-9+/=]+' | tail -1)"
+            if [ -z "${EXPECTED}" ]; then
+              echo "::error::no lockfile integrity entry for ${PKG} in bun.lock"
+              exit 1
+            fi
+            curl -fsSL -o "${TARBALL}" "https://registry.npmjs.org/${PKG}/-/${PKG}-0.1.9.tgz"
+            ACTUAL="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | openssl base64 -A)"
+            if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+              echo "::error::${PKG} tarball integrity mismatch (expected ${EXPECTED}, got ${ACTUAL})"
+              exit 1
+            fi
+            mkdir -p "node_modules/${PKG}"
+            tar -xzf "${TARBALL}" --strip-components=1 -C "node_modules/${PKG}"
+            rm -f "${TARBALL}"
+          else
+            bun add --no-save "sqlite-vec-${PLATFORM_KEY}@0.1.9"
+          fi
 
       # Blood renderer binary: pinned toolchain (0.0.23), sha256-checked, built
       # before the bundle so lib/prism-blood-kernels ships inside the platform
@@ -315,6 +346,8 @@ jobs:
       - name: Build bundle
         env:
           PRISM_BLOOD_BIN: ${{ matrix.blood_archive != '' && format('prism-blood-kernels-{0}', matrix.platform-key) || '' }}
+          PRISM_BUNDLE_PLATFORM: ${{ matrix.bundle_platform }}
+          PRISM_BUNDLE_ARCH: ${{ matrix.bundle_arch }}
         run: bun run scripts/build-bundle.ts
 
       - name: Upload bundle artifact

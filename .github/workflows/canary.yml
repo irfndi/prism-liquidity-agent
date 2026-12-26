@@ -79,8 +79,13 @@ jobs:
             platform-key: linux-x64
           - os: ubuntu-24.04-arm
             platform-key: linux-arm64
-          - os: macos-15-intel
+          # darwin-x64 bundles are pure JS + the lockfile's sqlite-vec-darwin-x64
+          # binary (no Blood prebuilt exists for it), so they cross-build on
+          # ubuntu-latest instead of waiting on the scarce macos-15-intel pool.
+          - os: ubuntu-latest
             platform-key: darwin-x64
+            bundle_platform: darwin
+            bundle_arch: x64
           - os: macos-latest
             platform-key: darwin-arm64
     runs-on: ${{ matrix.os }}
@@ -106,9 +111,32 @@ jobs:
         # node_modules can end up with another platform's variant (or none).
         # build-bundle.ts fails closed when lib/vec0.<ext> is absent, which is
         # exactly what caught the canary shipping an empty lib/.
+        # A cross-built row (bundle_platform set) fetches only the target's
+        # sqlite-vec package so the host's native build tools stay intact.
         run: |
           PLATFORM_KEY="${{ matrix.platform-key }}"
-          bun add --no-save "sqlite-vec-${PLATFORM_KEY%%-*}-${PLATFORM_KEY##*-}@0.1.9"
+          if [ -n "${{ matrix.bundle_platform }}" ]; then
+            PKG="sqlite-vec-${PLATFORM_KEY}"
+            TARBALL="/tmp/${PKG}-0.1.9.tgz"
+            # Verify the downloaded tarball against the integrity hash pinned in
+            # bun.lock (the single source of truth) before extracting it.
+            EXPECTED="$(grep -E "^    \"${PKG}\": " bun.lock | grep -oE 'sha512-[A-Za-z0-9+/=]+' | tail -1)"
+            if [ -z "${EXPECTED}" ]; then
+              echo "::error::no lockfile integrity entry for ${PKG} in bun.lock"
+              exit 1
+            fi
+            curl -fsSL -o "${TARBALL}" "https://registry.npmjs.org/${PKG}/-/${PKG}-0.1.9.tgz"
+            ACTUAL="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | openssl base64 -A)"
+            if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+              echo "::error::${PKG} tarball integrity mismatch (expected ${EXPECTED}, got ${ACTUAL})"
+              exit 1
+            fi
+            mkdir -p "node_modules/${PKG}"
+            tar -xzf "${TARBALL}" --strip-components=1 -C "node_modules/${PKG}"
+            rm -f "${TARBALL}"
+          else
+            bun add --no-save "sqlite-vec-${PLATFORM_KEY}@0.1.9"
+          fi
 
       - name: Stamp package.json canary version
         run: |
@@ -120,6 +148,9 @@ jobs:
           bun run scripts/generate-vec-embed.ts "${PLATFORM_KEY%%-*}" "${PLATFORM_KEY##*-}"
 
       - name: Build bundle
+        env:
+          PRISM_BUNDLE_PLATFORM: ${{ matrix.bundle_platform }}
+          PRISM_BUNDLE_ARCH: ${{ matrix.bundle_arch }}
         run: bun run scripts/build-bundle.ts
 
       - name: Upload bundle artifact

@@ -10,18 +10,31 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "..");
 
-const platform = process.platform;
-const arch = process.arch;
+// A bundle is JS plus the target platform's sqlite-vec binary, so the target
+// can differ from the host: PRISM_BUNDLE_PLATFORM/PRISM_BUNDLE_ARCH cross-build
+// a bundle (for example darwin-x64 on ubuntu-latest) from the lockfile's
+// optional sqlite-vec package instead of needing that target's runner.
+const platform = (process.env.PRISM_BUNDLE_PLATFORM ?? "").trim() || process.platform;
+const arch = (process.env.PRISM_BUNDLE_ARCH ?? "").trim() || process.arch;
 
 const extensionSuffix = platform === "win32" ? "dll" : platform === "darwin" ? "dylib" : "so";
 const platformPackageName = `sqlite-vec-${platform === "win32" ? "windows" : platform}-${arch}`;
-const vec0Path = path.join(
-  repoRoot,
-  "node_modules",
-  platformPackageName,
-  `vec0.${extensionSuffix}`,
-);
+const vec0FileName = `vec0.${extensionSuffix}`;
 const platformKey = `${platform === "win32" ? "windows" : platform}-${arch}`;
+
+function findVec0(): string | null {
+  const hoisted = path.join(repoRoot, "node_modules", platformPackageName, vec0FileName);
+  if (fs.existsSync(hoisted)) return hoisted;
+  // Bun isolated linker nests dependencies under node_modules/.bun/<pkg>@<ver>/.
+  const storeDir = path.join(repoRoot, "node_modules", ".bun");
+  if (!fs.existsSync(storeDir)) return null;
+  for (const entry of fs.readdirSync(storeDir)) {
+    if (!entry.startsWith(`${platformPackageName}@`)) continue;
+    const candidate = path.join(storeDir, entry, "node_modules", platformPackageName, vec0FileName);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
 
 function run(cmd: string): void {
   console.log(`→ ${cmd}`);
@@ -68,9 +81,10 @@ if (!/^[0-9A-Za-z][0-9A-Za-z._+-]*$/.test(version)) {
 // vector-memory state: lib/vec0.<ext> is absent, PRISM_VEC0_PATH points at a
 // missing file, and `prism doctor` fails its memory check (exit 1). That is a
 // shipping defect, not a warning — fail the build and fix the dependency.
-if (!fs.existsSync(vec0Path)) {
+const vec0Path = findVec0();
+if (vec0Path === null) {
   console.error(
-    `✖ sqlite-vec extension not found for ${platformKey} (expected ${vec0Path}).\n` +
+    `✖ sqlite-vec extension not found for ${platformKey} (expected ${platformPackageName}/${vec0FileName}).\n` +
       `  Install ${platformPackageName} before building — a release bundle without\n` +
       `  lib/vec0.${extensionSuffix} cannot load vector memory on install.`,
   );
