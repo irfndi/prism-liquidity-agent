@@ -830,6 +830,10 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // Repeated-tremor bounce-exit memory (in-process only, bounded): shared by
     // the full scan cycle and the fast held-position risk watchdog.
     rt.tremorTracker = new TremorTracker();
+    // Normal-lane maker-unwind windows (opt-in, default OFF): in-process only;
+    // the policy timeout/time-box owns a restart (a lost window simply
+    // re-qualifies the position's placement path on the next cycle).
+    rt.makerUnwindStartedAtMs = new Map<string, number>();
     // Stale-read guard (2026-12-14): last successful live position-value read
     // per position, in-memory only. `refreshPositionValue` records every live
     // chain read; evaluatePool derives the per-cycle stale set from it.

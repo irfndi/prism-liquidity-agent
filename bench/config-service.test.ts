@@ -1319,6 +1319,81 @@ describe("ConfigService paper-only venue lane guard", () => {
   });
 });
 
+describe("ConfigService maker-unwind knobs (MAKER_UNWIND_*, default OFF)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults OFF with the 6-bin / 30m / 5% policy", async () => {
+    vi.stubEnv("MAKER_UNWIND_ENABLED", undefined);
+    vi.stubEnv("MAKER_UNWIND_WIDTH_BINS", undefined);
+    vi.stubEnv("MAKER_UNWIND_TIMEOUT_MS", undefined);
+    vi.stubEnv("MAKER_UNWIND_MAX_LOSS_PCT", undefined);
+    const cfg = await loadConfig();
+    expect(cfg.makerUnwindEnabled).toBe(false);
+    expect(cfg.makerUnwindWidthBins).toBe(6);
+    expect(cfg.makerUnwindTimeoutMs).toBe(1_800_000);
+    expect(cfg.makerUnwindMaxLossPct).toBe(0.05);
+  });
+
+  it("carries explicit values and clamps out-of-range knobs", async () => {
+    vi.stubEnv("MAKER_UNWIND_ENABLED", "true");
+    vi.stubEnv("MAKER_UNWIND_WIDTH_BINS", "4");
+    vi.stubEnv("MAKER_UNWIND_TIMEOUT_MS", "600000");
+    vi.stubEnv("MAKER_UNWIND_MAX_LOSS_PCT", "0.12");
+    const explicit = await loadConfig();
+    expect(explicit.makerUnwindEnabled).toBe(true);
+    expect(explicit.makerUnwindWidthBins).toBe(4);
+    expect(explicit.makerUnwindTimeoutMs).toBe(600_000);
+    expect(explicit.makerUnwindMaxLossPct).toBe(0.12);
+
+    vi.stubEnv("MAKER_UNWIND_WIDTH_BINS", "1");
+    vi.stubEnv("MAKER_UNWIND_TIMEOUT_MS", "1");
+    vi.stubEnv("MAKER_UNWIND_MAX_LOSS_PCT", "0");
+    const low = await loadConfig();
+    expect(low.makerUnwindWidthBins).toBe(2);
+    expect(low.makerUnwindTimeoutMs).toBe(60_000);
+    expect(low.makerUnwindMaxLossPct).toBe(0.001);
+
+    vi.stubEnv("MAKER_UNWIND_WIDTH_BINS", "999");
+    vi.stubEnv("MAKER_UNWIND_TIMEOUT_MS", "999999999");
+    vi.stubEnv("MAKER_UNWIND_MAX_LOSS_PCT", "5");
+    const high = await loadConfig();
+    expect(high.makerUnwindWidthBins).toBe(70);
+    expect(high.makerUnwindTimeoutMs).toBe(86_400_000);
+    expect(high.makerUnwindMaxLossPct).toBe(1);
+  });
+});
+
+describe("ConfigService MARKET_SCAN_MIN_TOKEN_MCAP_USD alias", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults the effective floor to 0 with neither key set", async () => {
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", undefined);
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", undefined);
+    expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(0);
+  });
+
+  it("carries the canonical floor when only it is set", async () => {
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", undefined);
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", "750000");
+    expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(750_000);
+  });
+
+  it("lets a POSITIVE alias win over the canonical floor", async () => {
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", "750000");
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", "250000");
+    expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(250_000);
+  });
+
+  it("keeps the canonical floor when the alias is 0 (off fallback)", async () => {
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", "750000");
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", "0");
+    expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(750_000);
+  });
+});
 describe("ConfigService POSITION_RISK_POLL_MS and TREMOR_EXIT_* knobs", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

@@ -741,6 +741,28 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
     max: 0.15,
   },
+  { envKey: "MAKER_UNWIND_ENABLED", kind: "boolean", field: "makerUnwindEnabled" },
+  {
+    envKey: "MAKER_UNWIND_WIDTH_BINS",
+    kind: "number",
+    field: "makerUnwindWidthBins",
+    min: 2,
+    max: 70,
+  },
+  {
+    envKey: "MAKER_UNWIND_TIMEOUT_MS",
+    kind: "number",
+    field: "makerUnwindTimeoutMs",
+    min: 60_000,
+    max: 86_400_000,
+  },
+  {
+    envKey: "MAKER_UNWIND_MAX_LOSS_PCT",
+    kind: "number",
+    field: "makerUnwindMaxLossPct",
+    min: 0.001,
+    max: 1,
+  },
   {
     envKey: "POSITION_STALE_READ_MS",
     kind: "number",
