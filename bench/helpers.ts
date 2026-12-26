@@ -224,6 +224,18 @@ function positionSettlementDefaults(overrides: Partial<PositionRecord>) {
   };
 }
 
+function positionIdentityDefaults(overrides: Partial<PositionRecord>) {
+  return {
+    tokenXSymbol: overrides.tokenXSymbol ?? "SOL",
+    tokenYSymbol: overrides.tokenYSymbol ?? "USDC",
+    activeBinId: overrides.activeBinId ?? 5000,
+    lowerBinId: overrides.lowerBinId ?? 4980,
+    upperBinId: overrides.upperBinId ?? 5020,
+    outOfRangeSince: overrides.outOfRangeSince ?? null,
+    oorCycleCount: overrides.oorCycleCount ?? 0,
+  };
+}
+
 export function makePosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
   const poolAddress = overrides.poolAddress ?? "Pool111111111111111111111111111111111111111";
   const positionPubKey = overrides.positionPubKey ?? null;
@@ -232,13 +244,7 @@ export function makePosition(overrides: Partial<PositionRecord> = {}): PositionR
     poolAddress,
     positionPubKey,
     ...positionValueDefaults(overrides),
-    tokenXSymbol: "SOL",
-    tokenYSymbol: "USDC",
-    activeBinId: 5000,
-    lowerBinId: 4980,
-    upperBinId: 5020,
-    outOfRangeSince: null,
-    oorCycleCount: 0,
+    ...positionIdentityDefaults(overrides),
     ...positionExitDefaults(overrides),
   };
 }

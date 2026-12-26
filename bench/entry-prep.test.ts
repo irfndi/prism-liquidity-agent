@@ -19,7 +19,7 @@ import {
   type JsonValue,
 } from "../engine/services.js";
 import { ConfigService } from "../engine/config-service.js";
-import { defaultAppConfig, asOwner } from "./helpers.js";
+import { defaultAppConfig, asOwner, makePool } from "./helpers.js";
 type TokenBalanceMap = Record<string, bigint>;
 
 import { SOL_MINT, USDC_MINT, SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../engine/constants.js";
@@ -40,21 +40,16 @@ function makeAdapter(mock: Partial<AdapterApi> = {}): AdapterApi {
       Effect.succeed(new Map<string, { amountAtomic: bigint; decimals: number }>()),
     getNativeSolBalance: () => Effect.succeed(1_000_000_000n),
     getPoolState: () =>
-      Effect.succeed({
-        address: POOL_ADDRESS,
-        tokenX: TOKEN_X,
-        tokenY: TOKEN_Y,
-        tokenXSymbol: "SOL",
-        tokenYSymbol: "FAKE",
-        tvlUsd: 100_000,
-        volume24hUsd: 30_000,
-        fees24hUsd: 300,
-        apr: 60,
-        activeBinId: 5000,
-        binStep: 10,
-        currentPrice: 150,
-        timestamp: Date.now(),
-      }),
+      Effect.succeed(
+        makePool({
+          address: POOL_ADDRESS,
+          tokenX: TOKEN_X,
+          tokenY: TOKEN_Y,
+          tokenXSymbol: "SOL",
+          tokenYSymbol: "FAKE",
+          currentPrice: 150,
+        }),
+      ),
     getBinArray: () => Effect.fail(new Error("not used")),
     getPositions: () => Effect.succeed([]),
     getAllWalletPositions: () => Effect.succeed([]),
@@ -244,21 +239,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: otherToken,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: otherToken,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: (mint: string) => Effect.succeed(balances[mint] ?? 0n),
         getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 150, [TOKEN_Y]: 1, [otherToken]: 1 }),
@@ -292,21 +282,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: otherToken,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: otherToken,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: (mint: string) => Effect.succeed(balances[mint] ?? 0n),
         getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 150, [TOKEN_Y]: 1, [otherToken]: 1 }),
@@ -362,21 +347,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: claudia,
-            tokenY: USDC_MINT,
-            tokenXSymbol: "CLAUDIA",
-            tokenYSymbol: "USDC",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: claudia,
+              tokenY: USDC_MINT,
+              tokenXSymbol: "CLAUDIA",
+              tokenYSymbol: "USDC",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: (mint: string) => Effect.succeed(balances.get(mint) ?? 0n),
         getTokenPrices: () =>
@@ -438,21 +418,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: otherToken,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: otherToken,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: (mint: string) =>
           Effect.succeed(mint === USDC_MINT ? 10_000_000_000n : (balances[mint] ?? 0n)),
@@ -502,21 +477,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: otherToken,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: otherToken,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: () => Effect.succeed(0n),
         getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 150, [TOKEN_Y]: 1, [otherToken]: 1 }),
@@ -554,21 +524,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: otherToken,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: otherToken,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: (mint: string) => Effect.succeed(balances[mint] ?? 0n),
         getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 150, [TOKEN_Y]: 1, [otherToken]: 1 }),
@@ -711,21 +676,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_X,
-            tokenY: USDC_MINT,
-            tokenXSymbol: "SOL",
-            tokenYSymbol: "USDC",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_X,
+              tokenY: USDC_MINT,
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: () => Effect.succeed(0n),
         getTokenPrices: () => Effect.succeed({ [TOKEN_X]: 150, [USDC_MINT]: 1 }),
@@ -918,21 +878,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: OTHER_TOKEN,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: OTHER_TOKEN,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(200_000_000n),
         getTokenBalance: (mint: string) =>
           Effect.succeed(mint === USDC_MINT ? 1_015_000_000n : (tokenBalances[mint] ?? 0n)),
@@ -1136,21 +1091,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_X,
-            tokenY: USDC_MINT,
-            tokenXSymbol: "SOL",
-            tokenYSymbol: "USDC",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_X,
+              tokenY: USDC_MINT,
+              tokenXSymbol: "SOL",
+              tokenYSymbol: "USDC",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(4_000_000_000n),
         getTokenBalance: (mint: string) => Effect.succeed(mint === USDC_MINT ? 100n : 0n),
         getTokenPrices: () => Effect.succeed({ [TOKEN_X]: 150, [USDC_MINT]: 1 }),
@@ -1180,21 +1130,16 @@ describe("EntryPrepService", () => {
     // $24.35 in wallet).
     const baseAdapter = {
       getPoolState: () =>
-        Effect.succeed({
-          address: POOL_ADDRESS,
-          tokenX: TOKEN_Y,
-          tokenY: USDC_MINT,
-          tokenXSymbol: "FAKE",
-          tokenYSymbol: "USDC",
-          tvlUsd: 100_000,
-          volume24hUsd: 30_000,
-          fees24hUsd: 300,
-          apr: 60,
-          activeBinId: 5000,
-          binStep: 10,
-          currentPrice: 1,
-          timestamp: Date.now(),
-        }),
+        Effect.succeed(
+          makePool({
+            address: POOL_ADDRESS,
+            tokenX: TOKEN_Y,
+            tokenY: USDC_MINT,
+            tokenXSymbol: "FAKE",
+            tokenYSymbol: "USDC",
+            currentPrice: 1,
+          }),
+        ),
       getNativeSolBalance: () => Effect.succeed(1_000_000_000n),
       getTokenBalance: (mint: string) =>
         Effect.succeed(mint === USDC_MINT ? 600_000_000n : mint === TOKEN_Y ? 600_000_000n : 0n),
@@ -1254,21 +1199,16 @@ describe("EntryPrepService", () => {
     });
     const poolAdapter = {
       getPoolState: () =>
-        Effect.succeed({
-          address: POOL_ADDRESS,
-          tokenX: TOKEN_Y,
-          tokenY: TOKEN_Z,
-          tokenXSymbol: "FAKE1",
-          tokenYSymbol: "FAKE2",
-          tvlUsd: 100_000,
-          volume24hUsd: 30_000,
-          fees24hUsd: 300,
-          apr: 60,
-          activeBinId: 5000,
-          binStep: 10,
-          currentPrice: 1,
-          timestamp: Date.now(),
-        }),
+        Effect.succeed(
+          makePool({
+            address: POOL_ADDRESS,
+            tokenX: TOKEN_Y,
+            tokenY: TOKEN_Z,
+            tokenXSymbol: "FAKE1",
+            tokenYSymbol: "FAKE2",
+            currentPrice: 1,
+          }),
+        ),
       getNativeSolBalance: () => Effect.succeed(1_000_000_000n),
       getTokenBalance: (mint: string) =>
         Effect.succeed(mint === USDC_MINT ? 800_000_000n : (tokenBalances[mint] ?? 0n)),
@@ -1351,21 +1291,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: USDC_MINT,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "USDC",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: USDC_MINT,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "USDC",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(0n),
         getTokenBalance: (mint: string) => Effect.succeed(mint === USDC_MINT ? 600_000_000n : 0n),
         getTokenPrices: () => Effect.succeed({ [TOKEN_Y]: 1, [USDC_MINT]: 1 }),
@@ -1469,21 +1404,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: OTHER_TOKEN,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: OTHER_TOKEN,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(100_000_000n),
         getTokenBalance: (mint: string) =>
           Effect.succeed(mint === TOKEN_Y || mint === OTHER_TOKEN ? 10_000_000_000n : 0n),
@@ -1676,21 +1606,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y, // the brand-new memecoin
-            tokenY: SOL_MINT,
-            tokenXSymbol: "NEWCOIN",
-            tokenYSymbol: "SOL",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 0.000_042_9,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: SOL_MINT,
+              tokenXSymbol: "NEWCOIN",
+              tokenYSymbol: "SOL",
+              currentPrice: 0.000_042_9,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n), // 10 SOL, plenty
         // Wallet has never held the new token until the swap lands.
         getTokenBalance: (mint: string) => Effect.succeed(tokenBalances[mint] ?? 0n),
@@ -1746,21 +1671,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y, // memecoin, must NOT be touched
-            tokenY: USDC_LOCAL,
-            tokenXSymbol: "NEWCOIN",
-            tokenYSymbol: "USDC",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: USDC_LOCAL,
+              tokenXSymbol: "NEWCOIN",
+              tokenYSymbol: "USDC",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
         getTokenBalance: (mint: string) => Effect.succeed(tokenBalances[mint] ?? 0n),
         getTokenPrices: () => Effect.succeed({ [TOKEN_Y]: 1, [USDC_LOCAL]: 1, [SOL_MINT]: 150 }),
@@ -1795,21 +1715,16 @@ describe("EntryPrepService", () => {
     const layer = buildLayer(
       {
         getPoolState: () =>
-          Effect.succeed({
-            address: POOL_ADDRESS,
-            tokenX: TOKEN_Y,
-            tokenY: OTHER_TOKEN,
-            tokenXSymbol: "FAKE",
-            tokenYSymbol: "OTHER",
-            tvlUsd: 100_000,
-            volume24hUsd: 30_000,
-            fees24hUsd: 300,
-            apr: 60,
-            activeBinId: 5000,
-            binStep: 10,
-            currentPrice: 1,
-            timestamp: Date.now(),
-          }),
+          Effect.succeed(
+            makePool({
+              address: POOL_ADDRESS,
+              tokenX: TOKEN_Y,
+              tokenY: OTHER_TOKEN,
+              tokenXSymbol: "FAKE",
+              tokenYSymbol: "OTHER",
+              currentPrice: 1,
+            }),
+          ),
         getNativeSolBalance: () => Effect.succeed(0n),
         getTokenBalance: (mint: string) =>
           Effect.succeed(mint === USDC_MINT ? 10_000_000_000n : 0n),
