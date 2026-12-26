@@ -8,10 +8,17 @@
  * - the REST fallback is not used when `gh` is unavailable but a token is set;
  * - with no auth the command exits silently instead of printing the pre-filled
  *   GitHub issue URL;
- * - `prism support` points users at a cloud API instead of GitHub Issues.
+ * - `prism support` points users at a cloud API instead of GitHub Issues;
+ * - `feedback submit` drops parent-scoped options (--category/--severity/
+ *   --details/--dry-run/...) that Commander parsed on the `feedback` command;
+ * - `--dry-run` submits for real because the subcommand never saw the flag;
+ * - `feedback submit --cloud --dry-run` POSTs/stores feedback instead of
+ *   previewing without an endpoint write.
  *
- * No live network: REST calls use a mocked fetch, and the CLI subprocesses use
- * a fake `gh` executable with no network access.
+ * No live network: REST calls use a mocked fetch, the CLI subprocesses use a
+ * fake `gh` executable with no network access, and the cloud dry-run test
+ * counts requests on a loopback server (a control submission proves the
+ * counter observes a real POST).
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 import fs from "node:fs";
@@ -73,6 +80,21 @@ function runCli(env: Record<string, string>, args: ReadonlyArray<string>) {
   };
 }
 
+/** Async variant for tests that must serve a loopback endpoint while the CLI runs. */
+async function runCliAsync(env: Record<string, string>, args: ReadonlyArray<string>) {
+  const proc = Bun.spawn([process.execPath, CLI, ...args], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
 interface FakeGh {
   readonly dir: string;
   readonly marker: string;
@@ -130,6 +152,11 @@ function parseJsonObject(text: string): JsonRecord {
   const parsed = JSON.parse(text) as JsonValue;
   if (!isJsonRecord(parsed)) throw new Error("expected a JSON object");
   return parsed;
+}
+
+function objectOf(value: JsonValue | undefined): JsonRecord {
+  if (value === undefined || !isJsonRecord(value)) throw new Error("expected a JSON object");
+  return value;
 }
 
 function ghEnv(home: string, fake: FakeGh): Record<string, string> {
@@ -308,6 +335,75 @@ describe("CLI defaults to GitHub issue reporting", () => {
     expect(fs.existsSync(fake.marker)).toBe(false);
   });
 
+  it("prism feedback submit --dry-run keeps parent options and previews without a GitHub write", () => {
+    const home = newHome("prism-feedback-submit-dry-");
+    const fake = authenticatedFakeGh(home, path.join(home, "gh-called"));
+    const env = ghEnv(home, fake);
+
+    // Flag after the subcommand: Commander parses it on the parent command.
+    const afterToken = runCli(env, [
+      "feedback",
+      "submit",
+      "Add --yes to setup",
+      "--dry-run",
+      "--category",
+      "improvement",
+      "--details",
+      "Steps to reproduce",
+      "--json",
+    ]);
+    expect(afterToken.exitCode).toBe(0);
+    const afterPayload = parseJsonObject(afterToken.stdout);
+    expect(afterPayload).toMatchObject({
+      ok: true,
+      submitted: false,
+      mode: "draft",
+      issueUrl: null,
+      category: "improvement",
+      title: "Add --yes to setup",
+      body: "Steps to reproduce",
+    });
+
+    // Flag between the subcommand and the summary: the same parent parse.
+    const betweenToken = runCli(env, [
+      "feedback",
+      "submit",
+      "--dry-run",
+      "Add --yes to setup",
+      "--category",
+      "improvement",
+      "--json",
+    ]);
+    expect(betweenToken.exitCode).toBe(0);
+    expect(parseJsonObject(betweenToken.stdout)).toMatchObject({
+      ok: true,
+      submitted: false,
+      mode: "draft",
+      category: "improvement",
+    });
+
+    // Flag before the subcommand must behave identically.
+    const beforeToken = runCli(env, [
+      "feedback",
+      "--dry-run",
+      "submit",
+      "Add --yes to setup",
+      "--category",
+      "improvement",
+      "--json",
+    ]);
+    expect(beforeToken.exitCode).toBe(0);
+    expect(parseJsonObject(beforeToken.stdout)).toMatchObject({
+      ok: true,
+      submitted: false,
+      mode: "draft",
+      category: "improvement",
+    });
+
+    // No invocation may reach the authenticated fake `gh`.
+    expect(fs.existsSync(fake.marker)).toBe(false);
+  });
+
   it("prism issue files a GitHub issue by default through authenticated gh", () => {
     const home = newHome("prism-issue-default-");
     const fake = authenticatedFakeGh(home, path.join(home, "gh-called"));
@@ -329,7 +425,10 @@ describe("CLI defaults to GitHub issue reporting", () => {
   it("prism feedback --cloud keeps the legacy cloud path (actionable registration error)", () => {
     const home = newHome("prism-feedback-cloud-");
     const result = runCli(
-      isolatedEnv(home, { PRISM_CREDENTIALS_FILE: path.join(home, "none.json") }),
+      isolatedEnv(home, {
+        PRISM_API_URL: "https://feedback.test.local",
+        PRISM_CREDENTIALS_FILE: path.join(home, "none.json"),
+      }),
       ["feedback", "--cloud", "Needs registration", "--json"],
     );
 
@@ -338,6 +437,203 @@ describe("CLI defaults to GitHub issue reporting", () => {
     expect(payload["code"]).toBe("feedback_error");
     expect(stringOf(payload["error"])).toMatch(/prism register/);
   });
+
+  it("prism feedback --cloud fails actionably without PRISM_API_URL and calls no workers.dev host", () => {
+    const home = newHome("prism-feedback-cloud-unset-");
+    const credentials = path.join(home, "credentials.json");
+    fs.writeFileSync(
+      credentials,
+      JSON.stringify({
+        apiKey: "test-key",
+        userId: "test-user",
+        createdAt: "2024-01-01T00:00:00Z",
+      }),
+    );
+    const result = runCli(
+      isolatedEnv(home, { PRISM_API_URL: "", PRISM_CREDENTIALS_FILE: credentials }),
+      ["feedback", "--cloud", "No cloud endpoint", "--json"],
+    );
+
+    expect(result.exitCode).toBe(1);
+    const payload = parseJsonObject(result.stdout);
+    expect(payload["code"]).toBe("cloud_not_configured");
+    expect(stringOf(payload["error"])).toMatch(/PRISM_API_URL is not configured/);
+    expect(stringOf(payload["remediation"])).toMatch(/prism feedback/);
+    expect(stringOf(payload["remediation"])).toMatch(/prism issue/);
+    expect(result.stdout).not.toContain("workers.dev");
+    expect(result.stderr).not.toContain("workers.dev");
+  });
+
+  it("prism feedback submit --cloud refuses a missing/insecure endpoint BEFORE submitting and stores no local row", () => {
+    const cases: ReadonlyArray<{
+      readonly slug: string;
+      readonly apiUrl: string;
+      readonly code: "cloud_not_configured" | "insecure_api_url";
+      readonly error: RegExp;
+    }> = [
+      {
+        slug: "unset",
+        apiUrl: "",
+        code: "cloud_not_configured",
+        error: /PRISM_API_URL is not configured/,
+      },
+      {
+        slug: "insecure",
+        apiUrl: "http://example.com",
+        code: "insecure_api_url",
+        error: /must be an https URL/,
+      },
+    ];
+    for (const testCase of cases) {
+      const home = newHome(`prism-feedback-submit-cloud-${testCase.slug}-`);
+      const credentials = path.join(home, "credentials.json");
+      fs.writeFileSync(
+        credentials,
+        JSON.stringify({
+          apiKey: "test-key",
+          userId: "test-user",
+          createdAt: "2024-01-01T00:00:00Z",
+        }),
+      );
+      const env = isolatedEnv(home, {
+        PRISM_API_URL: testCase.apiUrl,
+        PRISM_CREDENTIALS_FILE: credentials,
+        PRISM_FEEDBACK_OPT_OUT: "false",
+      });
+      const result = runCli(env, ["feedback", "submit", "No cloud endpoint", "--cloud", "--json"]);
+
+      expect(result.exitCode, testCase.code).toBe(1);
+      const payload = parseJsonObject(result.stdout);
+      expect(payload["ok"]).toBe(false);
+      expect(payload["code"]).toBe(testCase.code);
+      expect(stringOf(payload["error"])).toMatch(testCase.error);
+      expect(stringOf(payload["remediation"])).toMatch(/prism feedback/);
+      expect(result.stdout).not.toContain("workers.dev");
+      expect(result.stderr).not.toContain("workers.dev");
+
+      // The refused submission ran before runSubmit: the local store stays empty.
+      const status = runCli(env, ["feedback", "status"]);
+      expect(status.exitCode).toBe(0);
+      expect(status.stdout).toContain("Total reports: 0");
+    }
+  });
+
+  it("prism feedback submit --cloud --dry-run preserves parent options and writes nothing", () => {
+    const home = newHome("prism-feedback-cloud-dry-");
+    // No PRISM_API_URL: a real --cloud submit would refuse, but a preview has
+    // nothing to submit to and must still work.
+    const env = isolatedEnv(home, { PRISM_API_URL: "", PRISM_FEEDBACK_OPT_OUT: "false" });
+    const result = runCli(env, [
+      "feedback",
+      "submit",
+      "Example",
+      "--cloud",
+      "--dry-run",
+      "--category",
+      "suggestion",
+      "--severity",
+      "high",
+      "--details",
+      "Steps",
+      "--json",
+    ]);
+
+    expect(result.exitCode).toBe(0);
+    const payload = parseJsonObject(result.stdout);
+    expect(payload).toMatchObject({
+      ok: true,
+      dryRun: true,
+      endpointConfigured: false,
+      endpointProblem: "cloud_not_configured",
+    });
+    expect(objectOf(payload["feedback"])).toMatchObject({
+      category: "suggestion",
+      severity: "high",
+      summary: "Example",
+      details: "Steps",
+    });
+    // A dry-run must not create a local feedback row.
+    const status = runCli(env, ["feedback", "status"]);
+    expect(status.exitCode).toBe(0);
+    expect(status.stdout).toContain("Total reports: 0");
+  });
+
+  it("prism feedback submit --cloud --dry-run never POSTs to the configured endpoint", async () => {
+    const posted: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        posted.push(`${request.method} ${new URL(request.url).pathname}`);
+        return Response.json({ id: "cloud-request-reached", duplicate: false });
+      },
+    });
+    const port = server.port;
+    if (port === undefined) throw new Error("ephemeral cloud endpoint port unavailable");
+    const home = newHome("prism-feedback-cloud-dry-network-");
+    const credentials = path.join(home, "credentials.json");
+    fs.writeFileSync(
+      credentials,
+      JSON.stringify({
+        apiKey: "test-key",
+        userId: "test-user",
+        createdAt: "2024-01-01T00:00:00Z",
+      }),
+      { mode: 0o600 },
+    );
+    const env = isolatedEnv(home, {
+      // Loopback http is allowed by the endpoint guard; the server proves
+      // whether a submission actually happens.
+      PRISM_API_URL: `http://127.0.0.1:${port}`,
+      PRISM_CREDENTIALS_FILE: credentials,
+      PRISM_FEEDBACK_OPT_OUT: "false",
+    });
+
+    try {
+      const dry = await runCliAsync(env, [
+        "feedback",
+        "submit",
+        "Example",
+        "--cloud",
+        "--dry-run",
+        "--category",
+        "suggestion",
+        "--severity",
+        "high",
+        "--details",
+        "Steps",
+        "--json",
+      ]);
+      expect(dry.exitCode, dry.stderr).toBe(0);
+      const payload = parseJsonObject(dry.stdout);
+      expect(payload).toMatchObject({
+        ok: true,
+        dryRun: true,
+        endpointConfigured: true,
+        endpointProblem: null,
+      });
+      expect(posted).toEqual([]);
+
+      const statusAfterDry = await runCliAsync(env, ["feedback", "status"]);
+      expect(statusAfterDry.stdout).toContain("Total reports: 0");
+
+      // Control: the same endpoint DOES receive a real (non-dry-run) submission,
+      // so the zero-request assertion above can actually observe a regression.
+      const live = await runCliAsync(env, [
+        "feedback",
+        "submit",
+        "Live example",
+        "--cloud",
+        "--json",
+      ]);
+      expect(live.exitCode, live.stderr).toBe(0);
+      expect(posted).toEqual(["POST /v1/feedback"]);
+      const livePayload = parseJsonObject(live.stdout);
+      expect(objectOf(livePayload["result"])).toMatchObject({ kind: "cloud" });
+    } finally {
+      await server.stop(true);
+    }
+  }, 60_000);
 
   it("prism support points at GitHub Issues and the GitHub-default commands", () => {
     const home = newHome("prism-support-");
