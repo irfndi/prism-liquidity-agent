@@ -300,5 +300,36 @@ for (let i = 0; i < 160; i += 1) {
   });
 }
 
-writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases: rows }, null, 2)}\n`, "utf8");
-process.stderr.write(`falling-knife fixture: ${rows.length} rows\n`);
+function behaviorSignature(r: FallingKnifeRow): string {
+  const recoveryFloor = Math.max(r.drop_floor_bps - r.hysteresis_bps, 0);
+  const freshTrip =
+    !r.drift_known && r.has_non_major && r.change_known && r.change_bps < -r.drop_floor_bps;
+  const changeRecovered = r.change_known && r.change_bps > -recoveryFloor;
+  const activeWindow =
+    r.has_last_trip &&
+    (r.now_ms < r.last_trip_at_ms || r.now_ms - r.last_trip_at_ms < r.cooldown_ms);
+  return JSON.stringify([
+    r.has_non_major,
+    r.drift_known,
+    r.change_known,
+    r.has_last_trip,
+    activeWindow,
+    freshTrip,
+    changeRecovered,
+    r.expected_blocked,
+    r.expected_mode,
+    r.expected_tripped_at_ms,
+    r.expected_recovered,
+  ]);
+}
+
+const seen = new Set<string>();
+const cases = rows.filter((row) => {
+  const signature = behaviorSignature(row);
+  if (seen.has(signature)) return false;
+  seen.add(signature);
+  return true;
+});
+
+writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases }, null, 2)}\n`, "utf8");
+process.stderr.write(`falling-knife fixture: ${cases.length} rows\n`);
