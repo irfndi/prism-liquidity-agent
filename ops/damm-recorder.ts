@@ -677,10 +677,12 @@ export function pruneOldRecorderRows(
   const cutoffMs = nowMs - retentionDays * 86_400_000;
   const cutoffSec = Math.floor(cutoffMs / 1_000);
   const prunedBars = deleteChunked(db, "bars", "ts_sec < ?", [cutoffSec]);
-  const prunedPools = deleteChunked(db, "pools", "created_at_ms < ? AND last_seen_ms < ?", [
-    cutoffMs,
-    cutoffMs,
-  ]);
+  const prunedPools = deleteChunked(
+    db,
+    "pools",
+    "COALESCE(created_at_ms, first_seen_ms) < ? AND last_seen_ms < ?",
+    [cutoffMs, cutoffMs],
+  );
   return { prunedBars, prunedPools };
 }
 
@@ -813,10 +815,10 @@ function eligiblePools(db: Database, nowMs: number): PoolSweepRow[] {
   const cutoffMs = nowMs - MAX_AGE_MS;
   return db
     .query<PoolSweepRow, [number]>(`
-    SELECT address, created_at_ms
+    SELECT address, COALESCE(created_at_ms, first_seen_ms) AS created_at_ms
     FROM pools
-    WHERE created_at_ms >= ?
-    ORDER BY created_at_ms DESC
+    WHERE COALESCE(created_at_ms, first_seen_ms) >= ?
+    ORDER BY COALESCE(created_at_ms, first_seen_ms) DESC
     LIMIT ${MAX_TRACKED_POOLS}
   `)
     .all(cutoffMs);
