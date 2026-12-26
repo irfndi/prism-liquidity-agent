@@ -385,4 +385,23 @@ describe("pool dedupe and SQLite upsert", () => {
       db.close();
     }
   });
+
+  it("prunes old pools whose created_at_ms is NULL instead of keeping them forever", () => {
+    const db = new Database(":memory:");
+    try {
+      initializeDatabase(db);
+      const nowMs = Date.parse("2026-12-21T00:00:00Z");
+      const oldMs = nowMs - 100 * 86_400_000;
+      db.query(
+        "INSERT INTO pools (address, name, created_at_ms, first_seen_ms, last_seen_ms) VALUES ('NullPool', 'NULL / SOL', NULL, ?, ?)",
+      ).run(oldMs, oldMs);
+      expect(pruneOldRecorderRows(db, nowMs, 90)).toEqual({ prunedBars: 0, prunedPools: 1 });
+      const remaining = db
+        .query<{ count: number }, []>("SELECT COUNT(*) AS count FROM pools")
+        .get();
+      expect(remaining?.count).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 });
