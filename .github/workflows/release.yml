@@ -209,7 +209,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pin Linux native/Blood builders to ubuntu-24.04 (glibc 2.39), NOT
+          # ubuntu-latest: latest rolled over to ubuntu-26.04 (glibc 2.42) and
+          # binaries built there die on Ubuntu 24.04 LTS hosts with
+          # "GLIBC_2.42 not found" (the prism-new deploy target). The pinned
+          # Blood 0.0.23 toolchain itself only needs GLIBC_2.27, so it runs on
+          # 24.04, and a 24.04 build links at most glibc 2.39.
+          - os: ubuntu-24.04
             platform-key: linux-x64
             blood_archive: blood-0.0.23-linux-x86_64.tar.gz
             blood_sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
@@ -222,6 +228,8 @@ jobs:
           # cross-built on ubuntu-latest (PRISM_BUNDLE_PLATFORM/ARCH). The
           # macos-15-intel runner was the release critical path: 6-8 min of
           # work plus up to 10 min waiting for the scarce Intel pool.
+          # This row links no Linux native binary, so it stays on
+          # ubuntu-latest; only the Linux builders are glibc-pinned above.
           - os: ubuntu-latest
             platform-key: darwin-x64
             bundle_platform: darwin
@@ -369,7 +377,11 @@ jobs:
   # unchanged.
   native-extras:
     needs: version-guard
-    runs-on: ubuntu-latest
+    # Same glibc pin as the linux-x64 bundle row: prismd and prism-kernels link
+    # the host libc, so building them on ubuntu-latest (26.04, glibc 2.42)
+    # would ship deploy binaries that fail with "GLIBC_2.42 not found" on
+    # Ubuntu 24.04 LTS. ubuntu-24.04 links at most glibc 2.39.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
