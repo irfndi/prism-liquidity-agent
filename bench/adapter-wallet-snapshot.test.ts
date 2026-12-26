@@ -149,9 +149,6 @@ type RpcResponse =
   | RpcErrorResult;
 
 const rpcCalls: RpcCall[] = [];
-// web3 serializes `{mint, programId}` with only the mint filter; the adapter's
-// legacy loop still expects legacy then Token-2022 results for the two calls.
-let mintFilterProgramCursor = 0;
 
 function makeFakeDlmm(): MeteoraDlmmClient {
   return {
@@ -263,34 +260,42 @@ function parsedResponseBody(
   } satisfies RpcSuccess<TokenAccountsResult>);
 }
 
-interface SelectedMintAccounts {
+interface SelectedMintAccount {
   readonly programId: string;
-  readonly accounts: ReadonlyArray<StubTokenAccount>;
+  readonly account: StubTokenAccount;
+}
+
+interface SelectedMintAccounts {
+  readonly accounts: ReadonlyArray<SelectedMintAccount>;
 }
 
 function selectMintAccounts(
   filter: TokenAccountsFilter,
   fixture: WalletRpcFixture,
 ): SelectedMintAccounts {
-  let programId = filter.programId ?? TOKEN_LEGACY;
-  if (filter.mint !== undefined && filter.programId === undefined) {
-    programId = mintFilterProgramCursor % 2 === 1 ? TOKEN_2022 : TOKEN_LEGACY;
-    mintFilterProgramCursor += 1;
+  const legacy = fixture.legacy.map((account) => ({ programId: TOKEN_LEGACY, account }));
+  const token2022 = fixture.token2022.map((account) => ({ programId: TOKEN_2022, account }));
+  if (filter.programId !== undefined) {
+    const source = filter.programId === TOKEN_2022 ? token2022 : legacy;
+    return {
+      accounts: source.filter(
+        ({ account }) => filter.mint === undefined || account.mint.toBase58() === filter.mint,
+      ),
+    };
   }
-  const source = programId === TOKEN_2022 ? fixture.token2022 : fixture.legacy;
+  // A mint filter resolves the mint's owning program on the node: return
+  // matching accounts from both token programs in one response.
+  const source = filter.mint === undefined ? legacy : [...legacy, ...token2022];
   return {
-    programId,
-    accounts:
-      filter.mint === undefined
-        ? source
-        : source.filter((account) => account.mint.toBase58() === filter.mint),
+    accounts: source.filter(
+      ({ account }) => filter.mint === undefined || account.mint.toBase58() === filter.mint,
+    ),
   };
 }
 
 function base64TokenAccountsResponse(
   id: number,
-  programId: string,
-  accounts: ReadonlyArray<StubTokenAccount>,
+  accounts: ReadonlyArray<SelectedMintAccount>,
   dataSlice?: { readonly offset: number; readonly length: number },
 ): RpcSuccess<TokenAccountsResult> {
   return {
@@ -298,7 +303,7 @@ function base64TokenAccountsResponse(
     id,
     result: {
       context: { slot: 1 },
-      value: accounts.map((account) => {
+      value: accounts.map(({ account, programId }) => {
         const full = tokenAccountData(account);
         const data =
           dataSlice === undefined
@@ -316,8 +321,7 @@ function base64TokenAccountsResponse(
 
 function parsedTokenAccountsResponse(
   id: number,
-  programId: string,
-  accounts: ReadonlyArray<StubTokenAccount>,
+  accounts: ReadonlyArray<SelectedMintAccount>,
   fixture: WalletRpcFixture,
 ): RpcSuccess<TokenAccountsResult> | RpcErrorResult {
   if (fixture.parsedFallback === "error") {
@@ -332,7 +336,7 @@ function parsedTokenAccountsResponse(
     id,
     result: {
       context: { slot: 1 },
-      value: accounts.map((account) =>
+      value: accounts.map(({ account, programId }) =>
         parsedAccountInfo(
           account,
           programId,
@@ -348,14 +352,9 @@ function handleTokenAccountsByOwner(req: ParsedRpcRequest, fixture: WalletRpcFix
   const params = req.params as TokenAccountsParams;
   const selected = selectMintAccounts(params[1], fixture);
   if (params[2]?.encoding === "jsonParsed") {
-    return parsedTokenAccountsResponse(req.id, selected.programId, selected.accounts, fixture);
+    return parsedTokenAccountsResponse(req.id, selected.accounts, fixture);
   }
-  return base64TokenAccountsResponse(
-    req.id,
-    selected.programId,
-    selected.accounts,
-    params[2]?.dataSlice,
-  );
+  return base64TokenAccountsResponse(req.id, selected.accounts, params[2]?.dataSlice);
 }
 
 function handleMultipleAccounts(req: ParsedRpcRequest, fixture: WalletRpcFixture): RpcResponse {
@@ -468,7 +467,6 @@ function tokenAccountCalls(): RpcCall[] {
 
 beforeEach(() => {
   rpcCalls.length = 0;
-  mintFilterProgramCursor = 0;
   setWireMeterEnabled(true);
   snapshotAndResetWireBytes();
 });
@@ -577,14 +575,11 @@ describe("BR17 wallet snapshot", () => {
             fakeNow += 30_001;
             fixture.legacy[0]!.amount = 5_000_000n;
             expect(yield* adapter.getTokenBalance(USDC_MINT)).toBe(6_000_000n);
-            const programFiltered = tokenAccountCalls();
-            expect(programFiltered).toHaveLength(2);
-            const requestedPrograms = programFiltered.map((call) => {
-              // SAFETY: params captured from this test's own JSON-RPC request.
-              const params = call.params as [string, { readonly programId?: string }];
-              return params[1].programId;
-            });
-            expect(new Set(requestedPrograms)).toEqual(new Set([TOKEN_LEGACY, TOKEN_2022]));
+            const mintFiltered = tokenAccountCalls();
+            expect(mintFiltered).toHaveLength(1);
+            // SAFETY: params captured from this test's own JSON-RPC request.
+            const params = mintFiltered[0]!.params as [string, { readonly mint?: string }];
+            expect(params[1].mint).toBe(USDC_MINT);
           }),
           makeAdapterLayer(),
         ),
@@ -632,7 +627,7 @@ describe("BR17 wallet snapshot", () => {
             );
             expect(exit._tag).toBe("Failure");
             expect(yield* adapter.getTokenBalance(USDC_MINT)).toBe(6_000_000n);
-            expect(tokenAccountCalls()).toHaveLength(2);
+            expect(tokenAccountCalls()).toHaveLength(1);
           }),
           makeAdapterLayer(),
         ),
@@ -703,9 +698,9 @@ describe("BR17 wallet snapshot", () => {
       expect(Exit.isFailure(result.balanceExit)).toBe(true);
       expect(Exit.isFailure(result.holdingsExit)).toBe(true);
       // No partial SOL-only snapshot may be cached; readTokenBalance performs
-      // its own both-program chain read (malformed accounts skipped).
+      // its own mint-filtered chain read (malformed accounts skipped).
       expect(result.tokenBalance).toBe(0n);
-      expect(tokenAccountCalls()).toHaveLength(2);
+      expect(tokenAccountCalls()).toHaveLength(1);
     } finally {
       restore();
     }

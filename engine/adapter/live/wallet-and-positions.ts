@@ -565,6 +565,7 @@ export function createWalletAndPositions(
       mint: PublicKey,
       deltaRetry = false,
     ): Effect.Effect<bigint, Error> {
+      // oxlint-disable-next-line complexity -- mint-filtered fast path + per-program fallback.
       return Effect.gen(function* () {
         const activeWallet = wallet;
         if (!activeWallet) return 0n;
@@ -573,12 +574,39 @@ export function createWalletAndPositions(
           : undefined;
         // BR5: unparsed read + local unpack (165 B/account on the wire vs
         // ~0.5 KB parsed JSON). Amount-only consumer — no decimals needed.
-        // Query each token program by `{ programId }` and filter the mint
-        // locally: web3.js serializes a filter containing `mint` as
-        // `{ mint }` only (dropping programId), so passing `{ mint, programId }`
-        // in the loop fetched the SAME accounts twice and double-counted the
-        // balance (legacy-only or Token-2022-only both read 2x). Accounts
-        // partition by owner program, so summing both reads counts each once.
+        // One mint-filtered read resolves the mint's owning program on the
+        // node and returns only that mint's accounts (~0.3 KB instead of two
+        // program-wide scans of every wallet ATA). Accounts are deduped by
+        // pubkey and owner-checked so a misbehaving RPC cannot double-count.
+        const single = yield* Effect.result(
+          rpcCall(
+            (conn) =>
+              conn.getTokenAccountsByOwner(
+                activeWallet.publicKey,
+                { mint },
+                TOKEN_ACCOUNT_HEADER_CONFIG,
+              ),
+            rpcOpts,
+          ),
+        );
+        if (single._tag === "Success") {
+          const seen = new Set<string>();
+          let total = 0n;
+          for (const account of single.success.value) {
+            const key = account.pubkey.toBase58();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const owner = account.account.owner;
+            if (!owner.equals(TOKEN_PROGRAM_ID) && !owner.equals(TOKEN_2022_PROGRAM_ID)) {
+              continue;
+            }
+            const decoded = decodeSplTokenAccount(account.pubkey, account.account, owner);
+            if (decoded !== null && decoded.mint.equals(mint)) total += decoded.amount;
+          }
+          return total;
+        }
+        // Fall back to the per-program scans when the filtered read errors
+        // (an RPC that rejects mint filters or reports the mint missing).
         let total = 0n;
         for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
           const accounts = yield* rpcCall(
@@ -591,8 +619,6 @@ export function createWalletAndPositions(
             rpcOpts,
           );
           for (const account of accounts.value) {
-            // Only accept accounts owned by this iteration's program: a
-            // misbehaving RPC that ignores the filter must not double-count.
             if (!account.account.owner.equals(programId)) continue;
             const decoded = decodeSplTokenAccount(
               account.pubkey,

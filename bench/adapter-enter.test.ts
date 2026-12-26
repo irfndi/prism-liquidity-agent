@@ -234,7 +234,7 @@ function mockRpcAndBalances() {
     const owner = isToken2022
       ? TOKEN_2022_PROGRAM_ID
       : new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
-    const toAccount = (mintKey: PublicKey, amount: bigint) => {
+    const toAccount = (mintKey: PublicKey, amount: bigint, accountOwner: PublicKey = owner) => {
       const data = Buffer.alloc(165);
       mintKey.toBuffer().copy(data, 0);
       Keypair.generate().publicKey.toBuffer().copy(data, 32);
@@ -246,7 +246,7 @@ function mockRpcAndBalances() {
           data,
           executable: false,
           lamports: 2_039_280,
-          owner,
+          owner: accountOwner,
           rentEpoch: 0,
         },
       };
@@ -260,9 +260,20 @@ function mockRpcAndBalances() {
         .map(([mintAddress, amount]) => toAccount(new PublicKey(mintAddress), amount));
       return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
     }
-    const source = isToken2022 ? dlmmState.token2022Balances : dlmmState.tokenBalances;
-    const amount = source.get(mint.toBase58()) ?? 0n;
-    const value = amount === 0n ? [] : [toAccount(mint, amount)];
+    // A mint filter resolves the mint's owning program on the node, so both
+    // legacy and Token-2022 balances for the mint come back together; a
+    // program filter reads only that program.
+    const sourcePairs: ReadonlyArray<readonly [Map<string, bigint>, PublicKey]> =
+      programId === undefined
+        ? [
+            [dlmmState.tokenBalances, owner],
+            [dlmmState.token2022Balances, TOKEN_2022_PROGRAM_ID],
+          ]
+        : [[isToken2022 ? dlmmState.token2022Balances : dlmmState.tokenBalances, owner]];
+    const value = sourcePairs.flatMap(([source, accountOwner]) => {
+      const amount = source.get(mint.toBase58()) ?? 0n;
+      return amount > 0n ? [toAccount(mint, amount, accountOwner)] : [];
+    });
     return Promise.resolve(asOwner<never>({ context: { slot: 1 }, value }));
   });
   // NOTE (BR5 review): no getParsedTokenAccountsByOwner stub here on
