@@ -91,6 +91,8 @@ const SKIP_PREFIXES = ["docs/", ".github/", ".changeset/", "bench/"] as const;
 const SKIP_EXACT = new Set([
   "LICENSE",
   ".gitignore",
+  // Machine-readable documentation index; no shipped runtime behavior.
+  "llms.txt",
   "scripts/check-changeset.ts",
   "bench/changeset-gate.test.ts",
 ]);

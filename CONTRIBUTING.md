@@ -31,6 +31,10 @@ bun run setup          # interactive .env wizard
 | `bun run test:evals` | offline agent contract evals |
 | `bun run verify` | the full gate: toolchain + boundaries + lint + format + docs audit + Lean + tests + Rust host + TLA+ (pure Everystate, no Java) |
 
+## Project Docs
+
+[AGENTS.md](AGENTS.md) is the architecture, decision-loop, testing, and configuration-truth reference. The native-lane staging order, parity gate, and stop conditions live in [docs/blood-migration.md](docs/blood-migration.md). `bun run verify` is the full local gate that must pass before a pull request is done. CI also runs the changeset gate (`bun run check:changeset`, its own workflow) and the DB migration/schema guard (`bun run check:migrations`) separately; `bun run check:pr` bundles those fast checks locally.
+
 ## Project Constraints
 
 - **No `any` types** — use `unknown` and narrow properly
