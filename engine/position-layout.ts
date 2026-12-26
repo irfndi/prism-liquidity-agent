@@ -166,11 +166,39 @@ interface PositionBinAmounts {
 }
 
 /**
+ * Per-bin contribution of `share` liquidity, or null when the reserves are
+ * malformed or cannot describe the same chain state as the position: negative
+ * values, a zero supply behind a positive share, or share > supply.
+ */
+function binContribution(
+  share: bigint,
+  bin: PositionBinAmounts,
+): { readonly x: bigint; readonly y: bigint } | null {
+  if (bin.supply < 0n || bin.xAmount < 0n || bin.yAmount < 0n) return null;
+  // A positive position share cannot exist in a zero-supply bin; treating it
+  // as zero silently under-reports the mark.
+  if (bin.supply === 0n) return null;
+  // A single position can never own more than a bin's whole supply.
+  if (share > bin.supply) return null;
+  return { x: (share * bin.xAmount) / bin.supply, y: (share * bin.yAmount) / bin.supply };
+}
+
+/**
  * Exact SDK `DLMM.processPosition` totalXAmount/totalYAmount math:
  * for each bin in [lowerBinId, upperBinId] (index = binId - lower),
- * `positionX = floor(share * bin.xAmount / bin.supply)` (0 when supply or
- * share is zero), summed as integers. Missing bin data returns null so the
- * caller fails closed to the full SDK read instead of under-marking.
+ * `positionX = floor(share * bin.xAmount / bin.supply)` (0 when share is
+ * zero), summed as integers. Missing bin data returns null so the caller
+ * fails closed to the full SDK read instead of under-marking.
+ *
+ * Chain-consistency guards (2026-12-26 HELP/SOL incident): a positive share
+ * in a zero-supply bin, or a share larger than the bin's total supply, is
+ * mathematically impossible for one position and proves the bin reserves
+ * describe a different chain state than the position account (a stale
+ * `binsAroundMemo` window, cross-slot desync). It used to skip the zero-supply
+ * bin (under-marking) and to divide by the smaller stale supply (a live mark
+ * inflated 1,489×). Both now return null so the caller discards the snapshot
+ * and re-reads fresh bins or falls back to the full SDK `getPosition` read.
+ * Negative shares/amounts/supply are rejected for the same reason.
  */
 export function computePositionBinTotals(input: {
   readonly lowerBinId: number;
@@ -185,13 +213,14 @@ export function computePositionBinTotals(input: {
   let totalY = 0n;
   for (let index = 0; index < width; index += 1) {
     const share = input.liquidityShares[index] ?? 0n;
+    if (share < 0n) return null;
     if (share === 0n) continue;
-    const binId = input.lowerBinId + index;
-    const bin = input.bins.get(binId);
+    const bin = input.bins.get(input.lowerBinId + index);
     if (bin === undefined) return null;
-    if (bin.supply === 0n) continue;
-    totalX += (share * bin.xAmount) / bin.supply;
-    totalY += (share * bin.yAmount) / bin.supply;
+    const contribution = binContribution(share, bin);
+    if (contribution === null) return null;
+    totalX += contribution.x;
+    totalY += contribution.y;
   }
   return { totalX, totalY };
 }

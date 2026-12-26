@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": patch
+---
+
+Reject impossible position-share/bin-supply shapes in the sliced position mark: a positive share in a zero-supply bin or a share larger than the bin's total supply now returns null instead of inflating or under-reporting the mark, and a desynced pool's cached ±20 bins-around window is dropped and retried once from fresh bin-array slices before the full SDK fallback. Add a trailing-equity peak plausibility guard (max 5× `max(priorPeak, depositedUsd)` per verified step, non-finite/non-positive observations never advance) so one glitched mark can no longer latch a 1,489× peak and trip the trailing stop on the next real mark; rejections log pool, position, deposit, prior peak and observed equity. A rejected spike is kept out of `currentValueUsd` and marks the mark unknown, so paper/live compounding cannot re-latch it and the risk watchdog skips tremor/take-profit/loss-cap for that tick; legitimate >5× overnight appreciation is admitted only after a second genuinely fresh read (>= 61 s, past the adapter's 60 s mark cache) agrees with the first, so a cached repeat can never corroborate itself.

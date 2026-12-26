@@ -1745,6 +1745,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // (closes happen in the decision tail / watchdog, outside this helper).
       const activePositionIds = new Set(rt.trackedPositions.keys());
       rt.tremorTracker.prune(activePositionIds);
+      rt.equityPeakSpikeCorroborator?.prune(activePositionIds);
       pruneMakerUnwindWindows(rt, activePositionIds);
       // [rwa-market-closed] opt-in RWA guard: while the US equity session is
       // closed, every open position in an RWA pool exits at confidence 1.

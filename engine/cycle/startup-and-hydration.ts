@@ -54,6 +54,7 @@ import {
 import { usdToSol } from "../sol-equity.js";
 import { StalePositionReadTracker } from "../stale-position-read.js";
 import { FallingKnifeHysteresisTracker } from "../falling-knife.js";
+import { EquityPeakSpikeCorroborator } from "../pnl.js";
 import { TremorTracker } from "../tremor-exit.js";
 import { initialAgentPolicyFromConfig } from "../state-service.js";
 import { EVOLVED_LANE_THRESHOLD_PREFIX, THRESHOLD_EVOLUTION_COUNT_KEY } from "../db/signals.js";
@@ -827,6 +828,10 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // Repeated-tremor bounce-exit memory (in-process only, bounded): shared by
     // the full scan cycle and the fast held-position risk watchdog.
     rt.tremorTracker = new TremorTracker();
+    // Implausible-equity-peak corroboration (in-process only, bounded): a
+    // single >5× mark spike must be re-observed by a genuinely fresh read
+    // before it may enter currentValueUsd / highestValueUsd.
+    rt.equityPeakSpikeCorroborator = new EquityPeakSpikeCorroborator();
     // Normal-lane maker-unwind windows (opt-in, default OFF): in-process only;
     // the policy timeout/time-box owns a restart (a lost window simply
     // re-qualifies the position's placement path on the next cycle).

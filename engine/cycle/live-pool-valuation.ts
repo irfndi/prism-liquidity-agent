@@ -27,7 +27,14 @@ import { isMarketRunnerAprQualified, isMarketRunnerPool } from "../market-runner
 import { usdBelowUsdThreshold, usdToMicroUsdField } from "../fixed-usd.js";
 import { paperMarkTotalUsd } from "../paper-execution.js";
 import { updatePaperShadowHedgeForPosition } from "../paper-ledger.js";
-import { advanceEquityPeak, applyCompoundToCostBasis, paperClmmMarkDetailsUsd } from "../pnl.js";
+import {
+  advanceEquityPeak,
+  applyCompoundToCostBasis,
+  type EquityPeakSpikeCorroboration,
+  equityPeakCorroboratorFor,
+  equityPeakSpike,
+  paperClmmMarkDetailsUsd,
+} from "../pnl.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import {
   advancePositionRangeStats,
@@ -370,6 +377,112 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         .pipe(Effect.catch(() => Effect.void));
     });
   }
+  /**
+   * Advance a position's trailing-equity peak through the plausibility guard.
+   * A single-step advance beyond the ceiling is a data glitch (stale bin
+   * reserves vs position shares produced the live 1,489× HELP/SOL mark on
+   * 2026-12-26), never value: refuse the ratchet and log it so operators see
+   * the bad mark immediately. `allowSpike` is only set for a mark a second,
+   * genuinely fresh read has corroborated (see `EquityPeakSpikeCorroborator`).
+   */
+  function advancePositionEquityPeak(
+    pos: PositionRecord,
+    equityValueUsd: number,
+    allowSpike = false,
+  ): number | null {
+    const spike = equityPeakSpike({
+      highestValueUsd: pos.highestValueUsd ?? null,
+      depositedUsd: pos.depositedUsd,
+      equityValueUsd,
+      valueMarkKnown: pos.valueMarkKnown === true,
+    });
+    if (spike !== null && !allowSpike) {
+      logger.warn("Implausible equity peak advance rejected — mark kept off the peak", {
+        pool: frame.poolAddress,
+        position: pos.positionId,
+        depositedUsd: pos.depositedUsd,
+        priorPeak: spike.priorPeakUsd,
+        observedEquityUsd: spike.observedEquityUsd,
+        ceilingUsd: spike.ceilingUsd,
+      });
+    }
+    return advanceEquityPeak({
+      highestValueUsd: pos.highestValueUsd ?? null,
+      depositedUsd: pos.depositedUsd,
+      equityValueUsd,
+      valueMarkKnown: pos.valueMarkKnown === true,
+      allowSpike,
+    });
+  }
+  /** Structured fields for one rejected implausible-mark observation. */
+  function logPositionSpikeRejection(
+    pos: PositionRecord,
+    equityValueUsd: number,
+    corroboration: EquityPeakSpikeCorroboration,
+  ): void {
+    const spike = corroboration.spike;
+    const candidate = corroboration.candidate;
+    logger.warn("Implausible equity mark rejected — prior accepted mark preserved", {
+      pool: frame.poolAddress,
+      position: pos.positionId,
+      depositedUsd: pos.depositedUsd,
+      priorPeak: spike === null ? null : spike.priorPeakUsd,
+      observedEquityUsd: spike === null ? equityValueUsd : spike.observedEquityUsd,
+      ceilingUsd: spike === null ? null : spike.ceilingUsd,
+      candidateAgeMs: candidate === null ? null : Date.now() - candidate.firstSeenAtMs,
+    });
+  }
+
+  /**
+   * Commit one observed mark through the plausibility guard + time-separated
+   * corroboration (2026-12-26 HELP/SOL): a single-step >5× mark is a data
+   * glitch until a second, genuinely fresh read (>= 61 s, past the adapter's
+   * 60 s mark cache) agrees. A rejected observation must NOT become
+   * `currentValueUsd` and must leave the mark unknown, or compounding
+   * (`applyCompoundToCostBasis` re-latches `max(peak, currentValueUsd + fees)`
+   * in both the paper and live claim paths), tremor and take-profit would
+   * consume the glitch.
+   */
+  function applyObservedPositionMark(
+    pos: PositionRecord,
+    estimatedValue: number,
+    markKnown: boolean,
+    equityValueUsd: number,
+  ): void {
+    const corroboration = equityPeakCorroboratorFor(rt).observe(
+      pos.positionId,
+      {
+        highestValueUsd: pos.highestValueUsd ?? null,
+        depositedUsd: pos.depositedUsd,
+        equityValueUsd,
+        valueMarkKnown: markKnown,
+      },
+      Date.now(),
+    );
+    if (corroboration.verdict === "pending") {
+      logPositionSpikeRejection(pos, equityValueUsd, corroboration);
+      // Keep the last accepted mark and peak; make the provenance unknown so
+      // every mark-gated consumer (trailing stop, loss cap, take profit,
+      // compounding) skips instead of voting on the glitch.
+      pos.valueMarkKnown = false;
+      return;
+    }
+    pos.currentValueUsd = estimatedValue;
+    pos.valueMarkKnown = markKnown;
+    if (corroboration.verdict === "corroborated") {
+      logger.info("Implausible equity mark corroborated by a second fresh read", {
+        pool: frame.poolAddress,
+        position: pos.positionId,
+        equityValueUsd,
+        priorPeak: corroboration.spike === null ? null : corroboration.spike.priorPeakUsd,
+      });
+    }
+    pos.highestValueUsd = advancePositionEquityPeak(
+      pos,
+      equityValueUsd,
+      corroboration.verdict === "corroborated",
+    );
+  }
   // Value estimation per position (feeds the trailing stop and the
   // REBALANCE gas gate). PRIMARY mark: the real on-chain position value;
   // FALLBACK: the range-aware CLMM mark for paper positions (or cost basis
@@ -428,7 +541,6 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       const paperMark = paperMarkTotalUsd(paperMarkDetails);
       const fallbackMark = paperMark ?? estimatePositionValue(pos, pool);
       const estimatedValue = realMark !== null ? realMark : fallbackMark;
-      pos.currentValueUsd = estimatedValue;
       // Provenance for P&L-gated exits: a live fallback (HODL/deposit) is
       // NOT a valuation of what a close would withdraw, while paper's
       // fallback is exactly the mark its settlement books. The paper mark
@@ -438,7 +550,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       // trailing stop would otherwise close on an old print after the
       // market recovered). A live mark read fresh from chain stays
       // authoritative either way.
-      pos.valueMarkKnown = realMark !== null || (pos.positionPubKey == null && markInputsFresh);
+      const markKnown = realMark !== null || (pos.positionPubKey == null && markInputsFresh);
       // Peak tracks the trailing-stop EQUITY stock (mark + banked fees
       // net of recompounded), not the fee-blind principal mark — see
       // trailingEquityUsd. Legacy mark-only peaks are ≤ equity peaks, so
@@ -451,12 +563,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         entryAmountXUsd: pos.entryAmountXUsd,
         entryAmountYUsd: pos.entryAmountYUsd,
       });
-      pos.highestValueUsd = advanceEquityPeak({
-        highestValueUsd: pos.highestValueUsd ?? null,
-        depositedUsd: pos.depositedUsd,
-        equityValueUsd,
-        valueMarkKnown: pos.valueMarkKnown === true,
-      });
+      applyObservedPositionMark(pos, estimatedValue, markKnown, equityValueUsd);
       // Paper auto-compound simulation helpers (see accruePaperPositionFees).
       function paperAutoCompoundActive(): boolean {
         return (

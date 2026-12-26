@@ -783,6 +783,103 @@ describe("BR23 sliced position-mark parity (via adapter.getPositionValueUsd)", (
     expect(fallback.getPositionCalls).toBe(1);
   });
 
+  it("drops a stale cached bin window (share > supply), retries fresh slices, and marks exactly", async () => {
+    // Live HELP/SOL desync (2026-12-26): the ±20 bins-around memo was captured
+    // before the deposit (1 unit of supply per bin) while the position account
+    // then carried 1,489 liquidity shares in bin 5000 — share > supply is
+    // impossible on-chain, and dividing by the stale supply inflated the mark
+    // 1,489×. The slice path must reject the snapshot, drop the poisoned memo
+    // and mark from fresh bin slices.
+    const staleWindow: MarkScenario = {
+      name: "stale cached supply",
+      lowerBinId: 4995,
+      upperBinId: 5005,
+      shareForBin: (binId) => (binId === 5000 ? 1_489n : 0n),
+      bins: () => ({ xAmount: 1_000_000_000n, yAmount: 1_000_000_000n, supply: 1n }),
+    };
+    const freshWindow: MarkScenario = {
+      name: "fresh supply",
+      lowerBinId: 4995,
+      upperBinId: 5005,
+      shareForBin: (binId) => (binId === 5000 ? 1_489n : 0n),
+      // The position holds exactly 100% of bin 5000's real supply.
+      bins: () => ({ xAmount: 1_489_000_000n, yAmount: 1_489_000_000n, supply: 1_489n }),
+    };
+    const fake = makeFakeDlmm({
+      positionData: makePositionData({ totalXAmount: "1", totalYAmount: "1" }),
+    });
+    dlmmState.current = fake;
+    const restoreStale = mockMarkFetch(staleWindow, { serveSlices: true });
+    try {
+      const out = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          // Warm the long-TTL ±20 bins-around memo with the stale reserves.
+          const warm = yield* adapter.getBinArray(POOL_ADDRESS);
+          // Swap the RPC fixture: the chain now reports the real bin supply.
+          restoreStale();
+          const restoreFresh = mockMarkFetch(freshWindow, { serveSlices: true });
+          try {
+            const mark = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+            // The poisoned memo was dropped: the next bin read re-fetches and
+            // serves the fresh supply instead of the stale window.
+            const after = yield* adapter.getBinArray(POOL_ADDRESS);
+            return {
+              warmSupply: warm.bins.find((bin) => bin.binId === 5000)?.liquiditySupply ?? null,
+              mark,
+              afterSupply: after.bins.find((bin) => bin.binId === 5000)?.liquiditySupply ?? null,
+            };
+          } finally {
+            restoreFresh();
+          }
+        }),
+      );
+      expect(out.warmSupply).toBe(1n);
+      expect(out.mark).toBeCloseTo(expectedMarkUsd(freshWindow), 6);
+      expect(out.afterSupply).toBe(1_489n);
+      expect(
+        fake.getPosition,
+        "the fresh-slice retry must recover without the SDK read",
+      ).not.toHaveBeenCalled();
+    } finally {
+      restoreStale();
+    }
+  });
+
+  it("falls back to the full SDK read when fresh bin slices still disagree with the position", async () => {
+    // A persistent desync (both the cached window and the fresh slices show a
+    // supply smaller than the position share) must return null from the slice
+    // path so getPositionValueUsd takes the full SDK read — never the inflated
+    // share/supply quotient.
+    const desync: MarkScenario = {
+      name: "persistent desync",
+      lowerBinId: 4995,
+      upperBinId: 5005,
+      shareForBin: (binId) => (binId === 5000 ? 1_489n : 0n),
+      bins: () => ({ xAmount: 1_000_000_000n, yAmount: 1_000_000_000n, supply: 1n }),
+    };
+    const fake = makeFakeDlmm({ positionData: makePositionData() }); // 2 SOL + 300 USDC → $700
+    dlmmState.current = fake;
+    const calls: RpcRequestRecord[] = [];
+    const restore = mockMarkFetch(desync, { serveSlices: true, record: calls });
+    try {
+      const mark = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          yield* adapter.getBinArray(POOL_ADDRESS);
+          calls.length = 0;
+          return yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+        }),
+      );
+      expect(mark).toBeCloseTo(700, 5);
+      expect(fake.getPosition).toHaveBeenCalledTimes(1);
+      // The slice path retried once with fresh bin-array slices before giving up.
+      expect(calls.some((call) => call.pubkey !== POSITION_ADDRESS)).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
   it("measures the RPC wire drop: two-slice batch vs the old 7920 B full-slice read", async () => {
     const scenario = MARK_SCENARIOS[0]!;
     const metered = meteredFetchWithSignal(new AbortController().signal);

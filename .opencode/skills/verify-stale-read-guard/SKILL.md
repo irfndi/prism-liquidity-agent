@@ -81,7 +81,22 @@ an unblocked add puts fresh capital on a blind mark.
 - `engine/cycle/live-claim-fees.ts`: the live auto-compound pre-check skips
   the claim while `valueMarkKnown === false` (modeled accrual boundary).
 - `engine/pnl.ts`: `advanceEquityPeak` — `highestValueUsd` is returned
-  unchanged for an unknown mark and seeded from `depositedUsd` otherwise.
+  unchanged for an unknown mark and seeded from `depositedUsd` otherwise. A
+  verified mark also cannot raise the peak by more than 5×
+  `max(priorPeak, depositedUsd)` in one step (`equityPeakSpike`; the live
+  valuation and risk-watchdog callers log the rejection), so one
+  glitched/reserve-desynced mark cannot poison the trailing peak (2026-12-26
+  HELP/SOL 1,489× incident). A rejected spike is kept OUT of
+  `currentValueUsd` (the prior accepted mark is preserved) and leaves
+  `valueMarkKnown` false, so paper/live compounding — both read that field —
+  cannot re-latch it into `highestValueUsd`; the risk watchdog additionally
+  skips tremor / take-profit / loss-cap for that tick.
+  `EquityPeakSpikeCorroborator` admits a legitimate >5× overnight step only
+  after a second genuinely fresh read (>= 61 s, past the adapter's 60 s mark
+  cache) agrees within 0.5×–2×; a cached repeat inside that window cannot
+  confirm itself, and a normal read clears any pending candidate. The TLA
+  model tracks the `valueMarkKnown` provenance dimension only; the multiplier
+  and its corroboration are separate numeric guards.
 - `engine/config/sections/market-scan.ts` (+ `engine/config/types-core.ts`,
   `engine/db-config.ts`): `positionStaleReadMs` (`POSITION_STALE_READ_MS`,
   default 300000, 0 disables) and `positionStaleExitMs`
@@ -268,7 +283,7 @@ exactly their named invariant violated.
 | `engine/cycle/live-entry-gates.ts` | `checkEnterPoolEligibility` stale-read ENTER block |
 | `engine/cycle/live-claim-fees.ts` | compound pre-check `valueMarkKnown === false` skip (modeled accrual boundary) |
 | `engine/risk-service.ts` | `evaluateRisk` gate 1 (EXIT always approved before ENTER-only gates) |
-| `engine/pnl.ts` | `advanceEquityPeak` |
+| `engine/pnl.ts` | `advanceEquityPeak`, `equityPeakSpike`, `EquityPeakSpikeCorroborator`, `equityPeakCorroboratorFor` |
 | `engine/config/sections/market-scan.ts`, `engine/config/types-core.ts`, `engine/db-config.ts`, `engine/cycle/startup-and-hydration.ts` | `positionStaleReadMs`, `positionStaleExitMs` parsing/wiring and tracker thresholds |
 | `native/tla/StaleRead.tla`, `StaleReadFixed.cfg`, `StaleReadBuggy.cfg`, `StaleReadBootBuggy.cfg`, `StaleReadAddBuggy.cfg`, `StaleReadPeakBuggy.cfg`, `StaleReadAccrualBuggy.cfg`, `StaleReadLaunchTpBuggy.cfg`, `StaleReadLaunchDrawdownBuggy.cfg`, `StaleReadTimeboxBuggy.cfg`, `StaleReadForcedBuggy.cfg` | tracker/threshold/suppression invariants, `markKnown` provenance gates (peak/accrual/launch TP+drawdown), mark-independent timebox, forced-exit liveness PROPERTY, and nine negative controls |
 | `native/tla/W15FastExit.tla`, `W15FastExitFixed.cfg`, `W15FastExitSuppWhileStaleBuggy.cfg`, `W15FastExitGateBlockBuggy.cfg` | mark-independent depeg/drain/session/timebox/fee-IL exits never suppressed by stale/unknown marks, cooldowns, or ENTER-only gates; liveness PROPERTY; two negative controls |
@@ -278,9 +293,10 @@ exactly their named invariant violated.
 | `bench/support-range-program.test.ts` | support-range timebox during a pool-read outage settles at cost basis (`price: null`, `markInvalid`, no cached-mark PnL) |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
-Last confirmed in sync at commit: `98f74ce` (rebased recheck pending: targeted
-StaleRead + W15FastExit everystate configs, stale-read vitest suites, docs
-audit, and trace-conformance test).
+Last confirmed in sync at commit: `4f1d7be4` (rechecked the full
+`bun run verify:tla` registry — 176 configs, 0 Java, all fixed models pass and
+all buggy controls fail — plus the stale-read/mark-provenance/support-range
+vitest suites, docs audit, and the trace-conformance test).
 
 Move that commit forward only after re-running the check **and** reading
 `engine/stale-position-read.ts` plus the `isStaleRead`/`valueMarkKnown` guards

@@ -177,6 +177,15 @@ describe("PositionV2 mark slices + totals math (BR23/BR29)", () => {
     // Bin 5000: 3*100/10=30, 3*200/10=60. Bin 5002: floor(2*50/7)=14,
     // floor(2*51/7)=14. Zero supply bin contributes 0.
     expect(totals).toEqual({ totalX: 44n, totalY: 74n });
+    // A bin holding the position's FULL supply is exact (100% is valid).
+    expect(
+      computePositionBinTotals({
+        lowerBinId: 5000,
+        upperBinId: 5000,
+        liquidityShares: [10n],
+        bins: new Map([[5000, { xAmount: 100n, yAmount: 200n, supply: 10n }]]),
+      }),
+    ).toEqual({ totalX: 100n, totalY: 200n });
 
     expect(
       computePositionBinTotals({
@@ -195,5 +204,53 @@ describe("PositionV2 mark slices + totals math (BR23/BR29)", () => {
         bins: new Map([[5000, { xAmount: 100n, yAmount: 200n, supply: 10n }]]),
       }),
     ).toEqual({ totalX: 30n, totalY: 60n });
+  });
+
+  it("rejects impossible share/supply shapes instead of inflating or under-reporting the mark", () => {
+    // The live HELP/SOL desync (2026-12-26): a stale cached bin supply of 1
+    // behind a position share of 1,489 — one position cannot own more than a
+    // bin's whole supply, so this must fail closed (the old math divided by
+    // the stale supply and inflated the mark 1,489×).
+    expect(
+      computePositionBinTotals({
+        lowerBinId: 5000,
+        upperBinId: 5000,
+        liquidityShares: [1_489n],
+        bins: new Map([[5000, { xAmount: 1_000_000_000n, yAmount: 1_000_000_000n, supply: 1n }]]),
+      }),
+    ).toBeNull();
+    // A positive share in a zero-supply bin previously contributed 0
+    // (silently under-reporting); it is the same impossible desync.
+    expect(
+      computePositionBinTotals({
+        lowerBinId: 5000,
+        upperBinId: 5000,
+        liquidityShares: [3n],
+        bins: new Map([[5000, { xAmount: 100n, yAmount: 200n, supply: 0n }]]),
+      }),
+    ).toBeNull();
+    // Malformed negative values are never valid reserves/shares.
+    expect(
+      computePositionBinTotals({
+        lowerBinId: 5000,
+        upperBinId: 5000,
+        liquidityShares: [-1n],
+        bins: new Map([[5000, { xAmount: 100n, yAmount: 200n, supply: 10n }]]),
+      }),
+    ).toBeNull();
+    for (const bin of [
+      { xAmount: -1n, yAmount: 200n, supply: 10n },
+      { xAmount: 100n, yAmount: -1n, supply: 10n },
+      { xAmount: 100n, yAmount: 200n, supply: -10n },
+    ]) {
+      expect(
+        computePositionBinTotals({
+          lowerBinId: 5000,
+          upperBinId: 5000,
+          liquidityShares: [3n],
+          bins: new Map([[5000, bin]]),
+        }),
+      ).toBeNull();
+    }
   });
 });

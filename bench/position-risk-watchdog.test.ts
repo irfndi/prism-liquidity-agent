@@ -506,6 +506,120 @@ describe("position risk watchdog — protective exits on held paper positions", 
   });
 });
 
+describe("position risk watchdog — implausible mark spike guard", () => {
+  const SPIKE = 78_750.28;
+
+  function spikePosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
+    return paperPosition({
+      positionPubKey: "live-spike-watchdog-pubkey",
+      depositedUsd: 52.87,
+      currentValueUsd: 52.87,
+      highestValueUsd: 52.87,
+      entryPriceUsd: 100,
+      entryAmountXUsd: 26.435,
+      entryAmountYUsd: 26.435,
+      valueMarkKnown: true,
+      ...overrides,
+    });
+  }
+
+  function armTremor(h: WatchdogHarness): void {
+    const now = Date.now();
+    const tremorConfig = { minDrops: 2, dropPct: 0.05, bouncePct: 0.025 };
+    h.rt.tremorTracker.evaluate(POSITION_ID, -0.06, now - 3, tremorConfig);
+    h.rt.tremorTracker.evaluate(POSITION_ID, -0.02, now - 2, tremorConfig);
+    h.rt.tremorTracker.evaluate(POSITION_ID, -0.06, now - 1, tremorConfig);
+    expect(h.rt.tremorTracker.get(POSITION_ID)?.tremorTimestampsMs).toHaveLength(2);
+  }
+
+  it("skips tremor, take-profit and loss-cap on a rejected 1,489× mark spike", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 200 }); // above the TP target
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: {
+        takeProfitEnabled: true,
+        takeProfitPct: 0.1,
+        tremorExitMinDrops: 2,
+        maxPositionLossPct: 0.35,
+      },
+      adapterOverrides: { getPositionValueUsd: () => Effect.succeed(SPIKE) },
+    });
+    const pos = spikePosition();
+    await seedPosition(h, pos);
+    // Two flash-dump tremors armed: the spike would read as a violent bounce.
+    armTremor(h);
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(0);
+    expect(h.alerts).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+    expect(pos.currentValueUsd).toBeCloseTo(52.87, 6);
+    expect(pos.highestValueUsd).toBeCloseTo(52.87, 6);
+    // The rejected observation leaves the mark unverified for concurrent
+    // consumers, exactly like a failed read.
+    expect(pos.valueMarkKnown).toBe(false);
+    // The rejected mark was not persisted.
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row?.currentValueUsd).toBeCloseTo(52.87, 6);
+    expect(row?.highestValueUsd).toBeCloseTo(52.87, 6);
+
+    // Control: the same tremors + a plausible mark DO fire the bounce exit
+    // (the guard suppresses the glitch, not the rule).
+    const control = await makeHarness({
+      pools: { [POOL]: pool },
+      config: {
+        takeProfitEnabled: true,
+        takeProfitPct: 0.1,
+        tremorExitMinDrops: 2,
+        maxPositionLossPct: 0.35,
+      },
+      adapterOverrides: { getPositionValueUsd: () => Effect.succeed(78.75) },
+    });
+    await seedPosition(control, spikePosition());
+    armTremor(control);
+    await poll(control);
+    expect(control.decisions).toHaveLength(1);
+    expect(control.decisions[0]?.reasoning).toContain("[tremor-exit]");
+  });
+
+  it("skips take-profit alone when the mark is a rejected spike", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 200 });
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: {
+        takeProfitEnabled: true,
+        takeProfitPct: 0.1,
+        tremorExitMinDrops: 0,
+        maxPositionLossPct: 0,
+      },
+      adapterOverrides: { getPositionValueUsd: () => Effect.succeed(SPIKE) },
+    });
+    const pos = spikePosition({ positionId: "live-spike-tp-only" });
+    await seedPosition(h, pos);
+
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+
+    // Control: a plausible mark on the same configuration fires [tp-target].
+    const control = await makeHarness({
+      pools: { [POOL]: pool },
+      config: {
+        takeProfitEnabled: true,
+        takeProfitPct: 0.1,
+        tremorExitMinDrops: 0,
+        maxPositionLossPct: 0,
+      },
+      adapterOverrides: { getPositionValueUsd: () => Effect.succeed(120) },
+    });
+    await seedPosition(control, spikePosition({ positionId: "live-tp-control" }));
+    await poll(control);
+    expect(control.decisions).toHaveLength(1);
+    expect(control.decisions[0]?.reasoning).toContain("[tp-target]");
+  });
+});
+
 describe("position risk watchdog — normal scan-cycle [tremor-exit] (paper mode)", () => {
   it("fires [tremor-exit] in a full scan cycle after a severe dip and bounce", async () => {
     const prices = [132, 145];
