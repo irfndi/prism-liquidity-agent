@@ -107,7 +107,7 @@ function headerPairs(headers: Headers): string[][] {
   return pairs;
 }
 
-const BINARY_CONTENT_TYPE = /binary|octet-stream|zstd|gzip/;
+const BINARY_CONTENT_TYPE = /binary|octet-stream|zstd|gzip/i;
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
 function isBinaryContentType(contentType: string | null | undefined): boolean {

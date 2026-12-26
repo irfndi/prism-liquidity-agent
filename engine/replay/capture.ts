@@ -7,7 +7,7 @@
  * reproduces exactly.
  */
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AppConfig } from "../config-service.js";
 import { recordingBoundary, type BoundarySink } from "./boundary.js";
@@ -25,6 +25,7 @@ import { rpcUrlFilter } from "./network.js";
 import { rpcHosts, withTimeout } from "./replay.js";
 import { BOUNDARY_SERVICE_NAMES, type BoundaryServices } from "./layer.js";
 import { dumpSeed } from "./seed.js";
+import { removeDatabaseFiles, SQLITE_SIDECARS } from "./sqlite-sidecars.js";
 
 export interface CaptureArgs {
   readonly config: AppConfig;
@@ -80,9 +81,6 @@ const EXECUTION_METHODS: ReadonlyArray<string> = [
   "swapUSDCForToken",
   "swapUSDCForSOL",
 ];
-
-/** Sidecar files SQLite may keep next to a database path. */
-const SQLITE_SIDECARS: ReadonlyArray<string> = ["", "-wal", "-shm", "-journal"];
 
 /**
  * The path a candidate file will really occupy, resolving symlinks on whatever
@@ -154,7 +152,7 @@ export async function captureCycle(args: CaptureArgs): Promise<CaptureResult> {
   // Before anything is deleted: the scratch database must not be the profile.
   assertNoSourceCollision(args.sourceDbPath, cycleDbPath, "scratch database");
   if (!existsSync(args.workDir)) mkdirSync(args.workDir, { recursive: true });
-  for (const suffix of SQLITE_SIDECARS) rmSync(`${cycleDbPath}${suffix}`, { force: true });
+  removeDatabaseFiles(cycleDbPath);
   if (existsSync(args.sourceDbPath)) snapshotDatabase(args.sourceDbPath, cycleDbPath);
 
   const seed = dumpSeed(cycleDbPath);
