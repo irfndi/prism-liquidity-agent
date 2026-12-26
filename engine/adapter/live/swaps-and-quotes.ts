@@ -115,6 +115,48 @@ export function createSwaps(
   const quotedByRawPayload = new WeakMap<object, SwapQuote>();
   const preparedTransactions = new Map<string, number>();
   const simulatedTransactions = new Map<string, number>();
+  // Address lookup tables are append-only and shared by Jupiter's swaps; the
+  // prepare decode and the simulate key expansion otherwise fetch the same
+  // table twice per swap. Validated successes are cached for a short window.
+  const ALT_ADDRESS_CACHE_TTL_MS = 60_000;
+  const altAddressCache = new Map<
+    string,
+    { readonly addresses: ReadonlyArray<PublicKey>; readonly fetchedAt: number }
+  >();
+
+  type LookupTableResolution =
+    | { readonly ok: true; readonly addresses: ReadonlyArray<PublicKey> }
+    | { readonly ok: false; readonly kind: "unresolved" | "decode"; readonly cause?: unknown };
+
+  function resolveAddressLookupTable(tableKey: PublicKey): Effect.Effect<LookupTableResolution> {
+    return Effect.gen(function* () {
+      const cacheKey = tableKey.toBase58();
+      const now = Date.now();
+      const cached = altAddressCache.get(cacheKey);
+      if (cached !== undefined && now - cached.fetchedAt <= ALT_ADDRESS_CACHE_TTL_MS) {
+        return { ok: true, addresses: cached.addresses };
+      }
+      const infoResult = yield* Effect.result(rpcCall((conn) => conn.getAccountInfo(tableKey)));
+      if (infoResult._tag === "Failure") {
+        return { ok: false, kind: "unresolved", cause: infoResult.failure };
+      }
+      const info = infoResult.success;
+      if (info === null || !info.owner.equals(AddressLookupTableProgram.programId)) {
+        return { ok: false, kind: "unresolved" };
+      }
+      let addresses: ReadonlyArray<PublicKey>;
+      try {
+        addresses = AddressLookupTableAccount.deserialize(info.data).addresses;
+      } catch (cause) {
+        return { ok: false, kind: "decode", cause };
+      }
+      altAddressCache.set(cacheKey, { addresses, fetchedAt: now });
+      for (const [key, entry] of altAddressCache) {
+        if (now - entry.fetchedAt > ALT_ADDRESS_CACHE_TTL_MS) altAddressCache.delete(key);
+      }
+      return { ok: true, addresses };
+    });
+  }
   // Single-flight cap for detached shadow /order probes: quote bursts drop
   // overlapping probes instead of queueing unbounded work behind the 2.5s gate.
   let shadowProbeInFlight = false;
@@ -601,43 +643,23 @@ export function createSwaps(
       if (versioned.message.version === 0) {
         for (const lookup of versioned.message.addressTableLookups) {
           const tableKey = lookup.accountKey;
-          const infoResult = yield* Effect.result(rpcCall((conn) => conn.getAccountInfo(tableKey)));
-          if (infoResult._tag === "Failure") {
+          const resolution = yield* resolveAddressLookupTable(tableKey);
+          if (!resolution.ok) {
             return yield* Effect.fail(
               swapValidationError(
                 "prepare",
                 "malformed_payload",
-                `Jupiter swap address lookup table ${tableKey.toBase58()} could not be resolved`,
-                infoResult.failure,
+                resolution.kind === "decode"
+                  ? `Jupiter swap address lookup table ${tableKey.toBase58()} could not be decoded`
+                  : `Jupiter swap address lookup table ${tableKey.toBase58()} could not be resolved`,
+                resolution.cause,
               ),
             );
           }
-          const info = infoResult.success;
-          if (info === null || !info.owner.equals(AddressLookupTableProgram.programId)) {
-            return yield* Effect.fail(
-              swapValidationError(
-                "prepare",
-                "malformed_payload",
-                `Jupiter swap address lookup table ${tableKey.toBase58()} could not be resolved`,
-              ),
-            );
-          }
-          let addresses: ReadonlyArray<string>;
-          try {
-            addresses = AddressLookupTableAccount.deserialize(info.data).addresses.map((address) =>
-              address.toBase58(),
-            );
-          } catch (cause) {
-            return yield* Effect.fail(
-              swapValidationError(
-                "prepare",
-                "malformed_payload",
-                `Jupiter swap address lookup table ${tableKey.toBase58()} could not be decoded`,
-                cause,
-              ),
-            );
-          }
-          lookupTables.set(tableKey.toBase58(), addresses);
+          lookupTables.set(
+            tableKey.toBase58(),
+            resolution.addresses.map((address) => address.toBase58()),
+          );
         }
       }
       const verification = verifyRemoteSwapTransaction(versioned, activeWallet.publicKey, {
@@ -780,16 +802,9 @@ export function createSwaps(
       const writable: string[] = [];
       const readonly: string[] = [];
       for (const lookup of message.addressTableLookups) {
-        const infoResult = yield* Effect.result(
-          rpcCall((conn) => conn.getAccountInfo(lookup.accountKey)),
-        );
-        if (infoResult._tag === "Failure" || infoResult.success === null) return keys;
-        let addresses: ReadonlyArray<PublicKey>;
-        try {
-          addresses = AddressLookupTableAccount.deserialize(infoResult.success.data).addresses;
-        } catch {
-          return keys;
-        }
+        const resolution = yield* resolveAddressLookupTable(lookup.accountKey);
+        if (!resolution.ok) return keys;
+        const addresses = resolution.addresses;
         for (const index of lookup.writableIndexes) {
           const address = addresses[index];
           if (address !== undefined) writable.push(address.toBase58());
