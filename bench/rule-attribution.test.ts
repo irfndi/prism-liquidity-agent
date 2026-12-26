@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildRuleAttribution,
   extractRuleTags,
+  parseRuleIdsJson,
   type AttributionDecision,
   type AttributionPosition,
 } from "../engine/rule-attribution.js";
@@ -52,6 +53,26 @@ describe("extractRuleTags", () => {
     expect(extractRuleTags("Fee/IL ratio 0.4")).toEqual([]);
     expect(extractRuleTags(null)).toEqual([]);
     expect(extractRuleTags("")).toEqual([]);
+  });
+});
+
+describe("parseRuleIdsJson", () => {
+  it("parses a JSON array of strings", () => {
+    expect(parseRuleIdsJson('["rule-a","rule-b"]')).toEqual(["rule-a", "rule-b"]);
+    expect(parseRuleIdsJson("[]")).toEqual([]);
+  });
+
+  it("returns null for null, malformed or non-array JSON", () => {
+    expect(parseRuleIdsJson(null)).toBeNull();
+    expect(parseRuleIdsJson("not-json")).toBeNull();
+    expect(parseRuleIdsJson('{"ruleId":"rule-a"}')).toBeNull();
+    expect(parseRuleIdsJson('"rule-a"')).toBeNull();
+  });
+
+  it("returns null when any array element is not a string", () => {
+    expect(parseRuleIdsJson('["rule-a",1]')).toBeNull();
+    expect(parseRuleIdsJson("[null]")).toBeNull();
+    expect(parseRuleIdsJson('[["rule-a"]]')).toBeNull();
   });
 });
 

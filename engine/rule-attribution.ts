@@ -22,7 +22,6 @@
  *   toward PnL.
  */
 
-import { Schema } from "effect";
 import {
   classifyLedgerRow,
   emptyQuarantineByReason,
@@ -34,12 +33,15 @@ export const DEFAULT_ENTER_LOOKBACK_MS = 6 * 60 * 60 * 1000;
 
 export const LEGACY_DECISION_POLICY_VERSION = "legacy-decision-chain-v1";
 
-const RuleIdsJsonSchema = Schema.fromJsonString(Schema.Array(Schema.String));
-
 export function parseRuleIdsJson(json: string | null): readonly string[] | null {
   if (json === null) return null;
   try {
-    return Schema.decodeUnknownSync(RuleIdsJsonSchema)(json);
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return null;
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- DB-sourced rule_ids_json boundary: JSON primitives only.
+    if (!parsed.every((ruleId) => typeof ruleId === "string")) return null;
+    // SAFETY: Array.isArray plus the string-element guard above establish string[].
+    return parsed as string[];
   } catch {
     return null;
   }
