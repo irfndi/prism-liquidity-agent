@@ -21,6 +21,7 @@ export const SIWS_ALLOWED_SCOPES = [
   "telemetry:write",
   "alerts:write",
   "relay:agent",
+  "relay:client",
   "signals:publish",
   "signals:subscribe",
 ] as const;

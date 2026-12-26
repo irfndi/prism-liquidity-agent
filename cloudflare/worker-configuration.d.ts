@@ -5,6 +5,7 @@ declare namespace Cloudflare {
   interface Env {
     DB: D1Database;
     CACHE: KVNamespace;
+    AGENT_RELAY?: DurableObjectNamespace;
     TELEMETRY_ARCHIVE: R2Bucket;
     TELEMETRY_ANALYTICS?: AnalyticsEngineDataset;
     ALERT_QUEUE?: Queue<{ alertId: string; userId: string }>;

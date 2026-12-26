@@ -1,9 +1,16 @@
 import { Effect } from "effect";
 import { Hono, type Context } from "hono";
 import { isRecord, readJsonObjectBody, type JsonObject } from "../../shared/http";
-import { timingSafeEqual } from "../../shared/security";
 import type { ApiHonoEnv, Env } from "../env";
 import { rateLimitHit } from "../lib/core";
+import {
+  authenticateBearerSession,
+  mapSessionRow,
+  parseSessionScopes,
+  SESSION_COLUMNS,
+  type AuthSessionRow,
+  type SessionAuthResult,
+} from "../lib/session";
 import {
   SIWS_CLOCK_SKEW_MS,
   SIWS_DEVICE_INTERVAL_SECONDS,
@@ -15,7 +22,6 @@ import {
   generateSessionId,
   generateSessionToken,
   generateUserCode,
-  isAllowedScope,
   isValidSiwsDomain,
   isValidSolanaAddress,
   parseIsoTimestamp,
@@ -279,76 +285,6 @@ async function verifySiwsProof(
 
 // ─── Sessions ────────────────────────────────────────────────────────────────
 
-interface AuthSessionRow {
-  readonly id?: unknown;
-  readonly subject_pubkey?: unknown;
-  readonly label?: unknown;
-  readonly token_hash?: unknown;
-  readonly scopes_json?: unknown;
-  readonly created_at?: unknown;
-  readonly expires_at?: unknown;
-  readonly last_used_at?: unknown;
-  readonly revoked_at?: unknown;
-}
-
-interface ActiveSession {
-  readonly sessionId: string;
-  readonly subjectPubkey: string;
-  readonly label: string | null;
-  readonly scopes: ReadonlyArray<SiwsScope>;
-  readonly createdAt: string;
-  readonly expiresAt: string;
-  readonly lastUsedAt: string | null;
-  readonly revokedAt: string | null;
-}
-
-function parseSessionScopes(scopesJson: unknown): SiwsScope[] | null {
-  if (typeof scopesJson !== "string") return null;
-  try {
-    const parsed: unknown = JSON.parse(scopesJson);
-    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > 16) return null;
-    const scopes: SiwsScope[] = [];
-    for (const item of parsed) {
-      if (!isAllowedScope(item)) return null;
-      scopes.push(item);
-    }
-    return scopes;
-  } catch {
-    return null;
-  }
-}
-
-function mapSessionRow(row: AuthSessionRow): ActiveSession | null {
-  if (
-    typeof row.id !== "string" ||
-    typeof row.subject_pubkey !== "string" ||
-    typeof row.token_hash !== "string" ||
-    typeof row.created_at !== "string" ||
-    typeof row.expires_at !== "string"
-  ) {
-    return null;
-  }
-  const scopes = parseSessionScopes(row.scopes_json);
-  if (scopes === null) return null;
-  return {
-    sessionId: row.id,
-    subjectPubkey: row.subject_pubkey,
-    label: typeof row.label === "string" ? row.label : null,
-    scopes,
-    createdAt: row.created_at,
-    expiresAt: row.expires_at,
-    lastUsedAt: typeof row.last_used_at === "string" ? row.last_used_at : null,
-    revokedAt: typeof row.revoked_at === "string" ? row.revoked_at : null,
-  };
-}
-
-const SESSION_COLUMNS =
-  "id, subject_pubkey, label, token_hash, scopes_json, created_at, expires_at, last_used_at, revoked_at";
-
-type SessionAuthResult =
-  | { readonly ok: true; readonly session: ActiveSession }
-  | { readonly ok: false; readonly status: 401; readonly error: string };
-
 async function authenticateSession(
   c: Context<ApiHonoEnv>,
   nowMs: number,
@@ -357,52 +293,7 @@ async function authenticateSession(
   const match = /^Bearer\s+(.+)$/.exec(authHeader);
   const token = match?.[1]?.trim();
   if (!token) return { ok: false, status: 401, error: "Unauthorized" };
-  const tokenHash = await sha256Hex(token);
-  try {
-    let row: AuthSessionRow | null = null;
-    const dotIndex = token.indexOf(".");
-    if (dotIndex > 0) {
-      const sessionId = token.slice(0, dotIndex);
-      const candidate = await c.env.DB.prepare(
-        `SELECT ${SESSION_COLUMNS} FROM auth_sessions WHERE id = ?`,
-      )
-        .bind(sessionId)
-        .first<AuthSessionRow>();
-      if (candidate !== null && typeof candidate.token_hash === "string") {
-        if (await timingSafeEqual(candidate.token_hash, tokenHash)) row = candidate;
-      }
-    }
-    if (row === null) {
-      const candidate = await c.env.DB.prepare(
-        `SELECT ${SESSION_COLUMNS} FROM auth_sessions WHERE token_hash = ?`,
-      )
-        .bind(tokenHash)
-        .first<AuthSessionRow>();
-      if (candidate !== null && typeof candidate.token_hash === "string") {
-        if (await timingSafeEqual(candidate.token_hash, tokenHash)) row = candidate;
-      }
-    }
-    if (row === null) return { ok: false, status: 401, error: "Unauthorized" };
-    const session = mapSessionRow(row);
-    if (session === null) return { ok: false, status: 401, error: "Unauthorized" };
-    if (session.revokedAt !== null) return { ok: false, status: 401, error: "Session revoked" };
-    const expiresMs = parseIsoTimestamp(session.expiresAt);
-    if (expiresMs === null || expiresMs <= nowMs) {
-      return { ok: false, status: 401, error: "Session expired" };
-    }
-    const nowIso = new Date(nowMs).toISOString();
-    try {
-      await c.env.DB.prepare("UPDATE auth_sessions SET last_used_at = ? WHERE id = ?")
-        .bind(nowIso, session.sessionId)
-        .run();
-    } catch {
-      // last_used_at is observability only.
-    }
-    return { ok: true, session: { ...session, lastUsedAt: nowIso } };
-  } catch (cause) {
-    logRouteError("Failed to authenticate auth session", cause);
-    return { ok: false, status: 401, error: "Unauthorized" };
-  }
+  return authenticateBearerSession(c.env.DB, token, nowMs);
 }
 
 async function createSessionRow(
