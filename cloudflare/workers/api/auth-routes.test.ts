@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { env, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "./index";
-import { buildRequest, clearRegisterRateLimit, setupCommonSchema } from "./test-utils";
+import { buildRequest, setupCommonSchema } from "./test-utils";
 
 const testEnv = env as unknown as Env;
 let apiKey = "";
@@ -10,7 +10,6 @@ let userId = "";
 describe("Auth routes (login / whoami)", () => {
   beforeAll(async () => {
     await setupCommonSchema(env.DB);
-    await clearRegisterRateLimit(env.CACHE);
 
     const response = await worker.fetch(
       buildRequest("POST", "/v1/register", {}),

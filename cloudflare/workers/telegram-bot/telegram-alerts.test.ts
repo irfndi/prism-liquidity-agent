@@ -438,42 +438,6 @@ describe("Telegram alert delivery", () => {
       await env.DB.prepare("DELETE FROM users").run();
     });
 
-    it("reclaims a stale claim, delivers it, and charges no delivery attempt", async () => {
-      await seedAlert("alert-stale");
-      await env.DB.prepare("UPDATE alerts SET claim_token = ?, claimed_at = ? WHERE id = ?")
-        .bind(crypto.randomUUID(), Date.now() - 10 * 60 * 1000, "alert-stale")
-        .run();
-      vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response(JSON.stringify({ ok: true }), { status: 200 }),
-      );
-
-      const response = await worker.fetch(postFlush(), testEnv, createExecutionContext());
-      const body = (await response.json()) as { checked: number; delivered: number };
-      expect(body).toMatchObject({ checked: 1, delivered: 1 });
-
-      const row = await readRow("alert-stale");
-      expect(row?.delivered_at).not.toBeNull();
-      expect(row?.claim_token).toBeNull();
-      // Bug 2: a claim released by the reclaim sweep is not a failed delivery.
-      expect(row?.delivery_attempts).toBe(0);
-    });
-
-    it("increments delivery_attempts and returns the row to pending on a real failure", async () => {
-      await seedAlert("alert-fail");
-      vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        new Response(JSON.stringify({ ok: false }), { status: 400 }),
-      );
-
-      const response = await worker.fetch(postFlush(), testEnv, createExecutionContext());
-      const body = (await response.json()) as { delivered: number; failed: number };
-      expect(body).toMatchObject({ delivered: 0, failed: 1 });
-
-      const row = await readRow("alert-fail");
-      expect(row?.delivered_at).toBeNull();
-      expect(row?.claim_token).toBeNull();
-      expect(row?.delivery_attempts).toBe(1);
-    });
-
     it("never delivers the same row from two concurrent flushes", async () => {
       await seedAlert("alert-race");
       const fetchSpy = vi

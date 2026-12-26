@@ -134,9 +134,6 @@ describe("Telegram linking security", () => {
     await env.DB.prepare("DELETE FROM api_keys").run();
     await env.DB.prepare("DELETE FROM users").run();
     await env.DB.prepare("DELETE FROM rate_limits").run();
-    await env.CACHE.delete("rate_limit:link_confirm:unknown");
-    await env.CACHE.delete("rate_limit:register:unknown");
-    await env.CACHE.delete("rate_limit:register_telegram:unknown");
   });
 
   describe("POST /v1/link-telegram/confirm", () => {
