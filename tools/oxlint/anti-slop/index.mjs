@@ -1,4 +1,4 @@
-// ../../home/user/.bun/install/cache/links/@oxlint+plugins@1.99.0-e4ca216a0fd72780/node_modules/@oxlint/plugins/index.js
+// ../../../../.bun/install/cache/links/@oxlint+plugins@1.99.0-e4ca216a0fd72780/node_modules/@oxlint/plugins/index.js
 function defineRule(rule) {
   return rule;
 }
@@ -277,8 +277,22 @@ var noConsoleRule = defineRule({
     const report = (node) => {
       context.report({ node, messageId: "noConsole" });
     };
-    const isConsoleMember = (node) => node.type === "MemberExpression" && node.object.type === "Identifier" && node.object.name === "console";
-    const isConsoleArgument = (node) => node.type === "Identifier" && node.name === "console";
+    const isGlobalConsole = (identifier) => {
+      if (identifier.name !== "console")
+        return false;
+      if (context.sourceCode.isGlobalReference(identifier))
+        return true;
+      let scope = context.sourceCode.getScope(identifier);
+      while (scope !== null) {
+        const variable = scope.set.get(identifier.name);
+        if (variable !== undefined)
+          return variable.defs.length === 0;
+        scope = scope.upper;
+      }
+      return true;
+    };
+    const isConsoleMember = (node) => node.type === "MemberExpression" && node.object.type === "Identifier" && isGlobalConsole(node.object);
+    const isConsoleArgument = (node) => node.type === "Identifier" && isGlobalConsole(node);
     return {
       MemberExpression(node) {
         if (isConsoleMember(node))
@@ -697,8 +711,9 @@ function classifyWideningTarget(type, environment) {
   if (unwrapped.type === "TSTypeLiteral") {
     return unwrapped.members.some((member) => member.type === "TSIndexSignature") ? { kind: "open dictionary" } : unwrapped.members.length > 0 ? { kind: "anonymous object" } : null;
   }
-  if (unwrapped.type === "TSMappedType")
-    return { kind: "open dictionary" };
+  if (unwrapped.type === "TSMappedType") {
+    return isBroadMappedKey(unwrapped.constraint, environment, new Map) ? { kind: "open dictionary" } : null;
+  }
   if (unwrapped.type !== "TSTypeReference")
     return null;
   const name = typeReferenceName2(unwrapped);
@@ -2032,7 +2047,7 @@ var antiSlopPlugin = eslintCompatPlugin({
     "require-safety-comment-for-type-assertion": requireSafetyCommentForTypeAssertionRule
   }
 });
-var anti_slop_default = antiSlopPlugin;
+var index_default = antiSlopPlugin;
 export {
-  anti_slop_default as default
+  index_default as default
 };
