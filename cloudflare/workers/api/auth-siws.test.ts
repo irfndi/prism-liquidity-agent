@@ -455,6 +455,7 @@ describe("SIWS / CAIP-122 auth + RFC 8628 device flow", () => {
       "telemetry:write",
       "alerts:write",
       "relay:agent",
+      "relay:client",
       "signals:publish",
       "signals:subscribe",
     ];
