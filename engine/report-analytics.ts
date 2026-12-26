@@ -1355,10 +1355,31 @@ function readExitLedgerMetadata(
       LedgerMetadataView & { readonly classification: LedgerClassification }
     >();
     const eventsByPosition = new Map<string, ReadonlyArray<FeeDispositionEvent>>();
+    const batchRead = db.getClosedPositionEvents;
+    const batchedEvents =
+      batchRead === undefined || closed.length === 0
+        ? null
+        : yield* batchRead.call(db).pipe(Effect.catch(() => Effect.succeed(null)));
+    const groupedEvents =
+      batchedEvents === null
+        ? null
+        : (() => {
+            const grouped = new Map<string, Array<(typeof batchedEvents)[number]>>();
+            for (const event of batchedEvents) {
+              if (event.positionId === null) continue;
+              const list = grouped.get(event.positionId);
+              if (list === undefined) grouped.set(event.positionId, [event]);
+              else list.push(event);
+            }
+            return grouped;
+          })();
     for (const position of closed) {
-      const events = yield* db
-        .getPositionEventsByPosition(position.positionId)
-        .pipe(Effect.catch(() => Effect.succeed([])));
+      const events =
+        groupedEvents !== null
+          ? (groupedEvents.get(position.positionId) ?? [])
+          : yield* db
+              .getPositionEventsByPosition(position.positionId)
+              .pipe(Effect.catch(() => Effect.succeed([])));
       const view = ledgerMetadataFromEvents(events);
       byPosition.set(position.positionId, {
         ...view,
