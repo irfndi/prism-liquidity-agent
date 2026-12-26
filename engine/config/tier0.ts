@@ -359,9 +359,12 @@ function isForbiddenKeyName(name: string): string | null {
   ) {
     return "secret/env-only/path keys are forbidden in prism.toml (keep secrets in .env)";
   }
-  if (/(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i.test(name)) {
-    return "secret/env-only keys are forbidden in prism.toml (keep secrets in .env)";
-  }
+  // Secret/env-only suffix classification is centralized in fields.ts
+  // (`isEnvOnlyConfigKey` above); do not duplicate the credential-suffix
+  // regex here, or an allowlisted non-credential key such as
+  // MAX_POSITIONS_PER_TOKEN would be rejected by a second, divergent screen.
+  // Embedded credential shapes are still forbidden even when they are not a
+  // name suffix.
   if (/api[-_]?key/i.test(name)) {
     return "secret/env-only keys are forbidden in prism.toml (keep secrets in .env)";
   }

@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import {
+  classifyConfigKeyForMigration,
   clearConfigWarnings,
   configDefaultFor,
   configWarnings,
@@ -8,6 +13,13 @@ import {
   ConfigService,
   KNOWN_CONFIG_KEYS,
 } from "../engine/config-service.js";
+import { isEnvOnlyConfigKey, isSecretConfigKey } from "../engine/config/fields.js";
+import {
+  admitConfigTomlValues,
+  applyConfigTomlLayer,
+  parseConfigTomlText,
+  redactConfigValue,
+} from "../engine/config-toml.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { EURC_MINT } from "../engine/depeg-liquidity-detector.js";
 import { checkPerTokenPositionCap } from "../engine/per-token-position-cap.js";
@@ -15,6 +27,8 @@ import { evaluateRisk, riskConfigFromAppConfig, type RiskConfig } from "../engin
 import type { RiskContext } from "../engine/services.js";
 import type { AgentDecision, Position } from "../engine/types.js";
 import { defaultAppConfig } from "./helpers.js";
+
+const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "cli", "index.ts");
 
 // Real allowlisted stable mints (the production STABLECOIN_MINTS default).
 const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
@@ -119,6 +133,113 @@ describe("MAX_POSITIONS_PER_TOKEN config registration", () => {
 
     vi.stubEnv("MAX_POSITIONS_PER_TOKEN", "500");
     expect((await loadConfig()).maxPositionsPerToken).toBe(50);
+  });
+});
+
+describe("MAX_POSITIONS_PER_TOKEN is a tuning knob, never a credential", () => {
+  it("classifies the per-token cap as non-secret and config.toml/DB-admissible", () => {
+    // Regression: `SECRET_KEY_RE` anchors `TOKEN` as a credential suffix, so
+    // the Solana per-token risk cap was rejected as env-only in config.toml
+    // and redacted as `***` by `prism config show`.
+    expect(isSecretConfigKey("MAX_POSITIONS_PER_TOKEN")).toBe(false);
+    expect(isSecretConfigKey("max_positions_per_token")).toBe(false);
+    expect(isEnvOnlyConfigKey("MAX_POSITIONS_PER_TOKEN")).toBe(false);
+    expect(redactConfigValue("MAX_POSITIONS_PER_TOKEN", "1")).toBe("1");
+    expect(classifyConfigKeyForMigration("MAX_POSITIONS_PER_TOKEN")).toBe("db-settable");
+  });
+
+  it("parses and admits MAX_POSITIONS_PER_TOKEN = 1 from config.toml through the boot layer", async () => {
+    const parsed = parseConfigTomlText("MAX_POSITIONS_PER_TOKEN = 1\n");
+    expect(parsed.warnings).toEqual([]);
+    const admitted = admitConfigTomlValues(parsed.values);
+    // No "env-only — ignored in config.toml" refusal and no dropped key.
+    expect(admitted.warnings).toEqual([]);
+    expect(admitted.values.get("MAX_POSITIONS_PER_TOKEN")).toBe("1");
+
+    const previous = process.env.MAX_POSITIONS_PER_TOKEN;
+    try {
+      delete process.env.MAX_POSITIONS_PER_TOKEN;
+      expect(applyConfigTomlLayer(admitted.values, process.env)).toEqual([
+        "MAX_POSITIONS_PER_TOKEN",
+      ]);
+      expect(process.env.MAX_POSITIONS_PER_TOKEN).toBe("1");
+      // The loaded AppConfig proves the value survived, not just the map.
+      expect((await loadConfig()).maxPositionsPerToken).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.MAX_POSITIONS_PER_TOKEN;
+      else process.env.MAX_POSITIONS_PER_TOKEN = previous;
+    }
+  });
+
+  it("keeps every shipped credential-shaped _TOKEN key secret/env-only", () => {
+    const tokenKeys = KNOWN_CONFIG_KEYS.filter((key) => key.endsWith("_TOKEN"));
+    expect(tokenKeys).toContain("MAX_POSITIONS_PER_TOKEN");
+    for (const key of tokenKeys) {
+      if (key === "MAX_POSITIONS_PER_TOKEN") continue;
+      expect(isSecretConfigKey(key)).toBe(true);
+      expect(isEnvOnlyConfigKey(key)).toBe(true);
+    }
+  });
+
+  it.each([
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "API_TOKEN",
+    "WALLET_PRIVATE_KEY",
+    "COPY_SIGNALS_TOKEN",
+    "CLOUDFLARE_API_TOKEN",
+    "BOT_API_SECRET",
+  ])("keeps real credential %s secret, env-only and redacted", (key) => {
+    expect(isSecretConfigKey(key)).toBe(true);
+    expect(isEnvOnlyConfigKey(key)).toBe(true);
+    expect(redactConfigValue(key, "super-secret-value")).toBe("***");
+    const admitted = admitConfigTomlValues(new Map([[key, "super-secret-value"]]));
+    expect(admitted.values.has(key)).toBe(false);
+    expect(admitted.warnings).toHaveLength(1);
+    expect(admitted.warnings[0]).toContain(`${key} is env-only`);
+    if (KNOWN_CONFIG_KEYS.includes(key)) {
+      expect(classifyConfigKeyForMigration(key)).toBe("secret-env");
+    }
+  });
+
+  it("shows the config.toml value in `prism config show`, not `***`", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-per-token-show-"));
+    const configDir = path.join(home, ".config", "prism");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(path.join(configDir, "config.toml"), "MAX_POSITIONS_PER_TOKEN = 1\n", "utf8");
+    const childEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && key !== "MAX_POSITIONS_PER_TOKEN") childEnv[key] = value;
+    }
+    Object.assign(childEnv, {
+      NO_COLOR: "1",
+      HOME: home,
+      PRISM_INSTALL_DIR: path.join(home, "install"),
+      PRISM_CONFIG_DIR: configDir,
+      PRISM_DATA_DIR: path.join(home, ".local", "share", "prism"),
+      SQLITE_DB_PATH: path.join(home, "prism.db"),
+    });
+    try {
+      const result = Bun.spawnSync(
+        [process.execPath, CLI, "config", "show", "--json", "--key", "MAX_POSITIONS_PER_TOKEN"],
+        { env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 },
+      );
+      const stdout = new TextDecoder().decode(result.stdout);
+      const stderr = new TextDecoder().decode(result.stderr);
+      expect(result.exitCode, `config show failed:\n${stdout}\n${stderr}`).toBe(0);
+      // SAFETY: `config show --json` emits one JSON object on stdout keyed by
+      // ENV key; the rendered row shape is asserted here.
+      const parsed = JSON.parse(stdout.slice(stdout.indexOf("{"))) as Record<
+        string,
+        { value?: string | null; provenance?: { resolved?: string } } | undefined
+      >;
+      expect(parsed.MAX_POSITIONS_PER_TOKEN?.value).toBe("1");
+      expect(parsed.MAX_POSITIONS_PER_TOKEN?.provenance?.resolved).toBe("config.toml");
+      expect(stdout).not.toContain("***");
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

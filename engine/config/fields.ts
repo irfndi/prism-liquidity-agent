@@ -588,6 +588,15 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
  * whose query string may carry a key.
  */
 const SECRET_KEY_RE = /(?:^|_)(?:API|KEY|SECRET|TOKEN|PRIVATE|PASSWORD)$/i;
+/**
+ * A `_TOKEN` suffix is a credential suffix, but in these keys it names a
+ * Solana token/mint (a DOMAIN noun), not an auth token: `MAX_POSITIONS_PER_TOKEN`
+ * caps open positions per non-major token and is an ordinary risk tuning knob
+ * that belongs in config.toml/the DB like `MAX_POSITIONS_PER_POOL`.
+ * Keep this list tiny and exact: real credentials (`GITHUB_TOKEN`,
+ * `TELEGRAM_BOT_TOKEN`, `COPY_SIGNALS_TOKEN`, ...) must stay env-only.
+ */
+const NON_SECRET_CONFIG_KEYS: ReadonlySet<string> = new Set(["MAX_POSITIONS_PER_TOKEN"]);
 const SECRET_URL_KEY_RE = /_URLS?$/i;
 const SECRET_URL_KEYS: ReadonlySet<string> = new Set([
   "SOLANA_SEND_TX_RPC_URL",
@@ -603,6 +612,7 @@ const TRUST_ANCHOR_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export function isSecretConfigKey(key: string): boolean {
+  if (NON_SECRET_CONFIG_KEYS.has(key.toUpperCase())) return false;
   return SECRET_KEY_RE.test(key) || SECRET_URL_KEYS.has(key) || TRUST_ANCHOR_KEYS.has(key);
 }
 
