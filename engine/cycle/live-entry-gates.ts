@@ -28,6 +28,7 @@ import {
 import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   computeConcentrationMultiplier,
+  laneCapAllows,
 } from "../strategy-service.js";
 import {
   driftEnterGateRejected,
@@ -779,15 +780,31 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       // floors bind). Fail-open on cold/junk history. On pass with
       // support proximity, stash the dip plan (support-spot shift or
       // low-volume limit proxy) for the ENTER push below.
+      // Cap-full normal entries are alloc-dead: the allocation gate later
+      // rejects them regardless (global MAX_OPEN_POSITIONS or the normal-lane
+      // sub-cap, both snapshot mirrors of the lanes below), so the Gecko OHLCV
+      // fetch that only feeds the normal lane is skipped. Rotation-enabled
+      // configs keep the signal because the rotation path reuses the
+      // normal-lane vetting.
+      function normalEntryCapBlocked(): boolean {
+        if (frame.openPositions.length >= rt.effectiveMaxOpenPositions()) return true;
+        const normalLaneCap = rt.config.normalLaneMaxOpenPositions ?? 0;
+        if (normalLaneCap <= 0) return false;
+        const openNormal = Array.from(rt.trackedPositions.values()).filter(
+          (position) => !position.positionMode,
+        ).length;
+        return !laneCapAllows(openNormal, normalLaneCap);
+      }
+      function skipTaSignalFetch(): boolean {
+        if (frame.isMarketRunner(frame.poolAddress) || rt.launchScanPools.has(frame.poolAddress)) {
+          return true;
+        }
+        return rt.config.normalLaneRotationEnabled !== true && normalEntryCapBlocked();
+      }
       function checkTaEnterGate(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
           if (rt.config.taGateEnabled === false) return false;
-          if (
-            frame.isMarketRunner(frame.poolAddress) ||
-            rt.launchScanPools.has(frame.poolAddress)
-          ) {
-            return false;
-          }
+          if (skipTaSignalFetch()) return false;
           frame.poolTaSignal = yield* frame.loadTaSignal();
           if (isTaEnterBlocked(true, frame.poolTaSignal)) {
             const s = frame.poolTaSignal!;
