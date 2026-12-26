@@ -42,24 +42,6 @@ export function resolveReplayHotWindowConfig(cfg: BacktestConfig): HotWindowConf
 }
 
 /**
- * Fill unset cfg threshold fields from evolved values (AX-P): explicit cfg
- * wins (the sweep/CLI passthrough pattern), evolved fills the rest, absent
- * evolved leaves the static defaults to apply downstream. Pure.
- */
-export function applyEvolvedThresholds(
-  cfg: BacktestConfig,
-  evolved: EvolvableThresholds | null,
-): BacktestConfig {
-  if (evolved === null) return cfg;
-  return {
-    ...cfg,
-    minFeeIlRatio: cfg.minFeeIlRatio ?? evolved.minFeeIlRatio,
-    volumeAuthThreshold: cfg.volumeAuthThreshold ?? evolved.volumeAuthThreshold,
-    minBinUtilization: cfg.minBinUtilization ?? evolved.minBinUtilization,
-  };
-}
-
-/**
  * Load evolved thresholds from a replay DB's metadata (AX-P), clamped into
  * the live evolution bands exactly like live loadEvolvedThresholds (a
  * pre-band row — auth 1.01 / fee-IL 5.21 observed live — must not wedge
