@@ -80,16 +80,34 @@ Source checkout (development only): `bun install`, then `bun cli/index.ts setup 
 | `prism doctor` | Config/RPC/wallet/SQLite/lock/permissions/tx-history health checks (exit 1 on FAIL; `--fix` honest) |
 | `prism forensics --json` | Read-only rule/pool attribution + hold buckets |
 | `prism audit-ledger --json` | Read-only ledger audit (identity drift + attribution, exit 1 on drift) |
-| `prism feedback --github ...` | Sanitized GitHub issue report/draft (redacts secrets/addresses/balances/paths) |
+| `prism issue "..."` / `prism feedback "..."` | File a sanitized GitHub issue (bug, feature request, regression); `gh`/`GITHUB_TOKEN` submission, pre-filled URL fallback |
 | `prism update --check-only --json` | Machine-readable update check |
 | `prism whoami` | Show account info |
 
 Post-update regression triage for agents: check `prism status --json`
 diagnostics (`config-version-drift`, `config-change-pending-restart`), inspect
 `prism config history --json`, and compare per-epoch performance in
-`prism report --json` (`strategyTimeline`) before blaming code; draft a
-sanitized issue with `prism_feedback` (human submits with
-`prism feedback --github`).
+`prism report --json` (`strategyTimeline`) before blaming code; file a
+sanitized bug/feature request with `prism issue "..."` (or preview with
+`prism feedback "..." --dry-run`). Both submit through `gh` or `GITHUB_TOKEN`
+and print a pre-filled issue URL when authenticated access is unavailable.
+
+## Feedback, bugs, and feature requests (GitHub)
+
+`prism issue "..."` and `prism feedback "..."` file a sanitized GitHub issue
+in `irfndi/prism-liquidity-agent` by default — no account or cloud API needed.
+They redact API keys, wallet addresses, exact USD balances, and local paths,
+then submit through the authenticated `gh` CLI or `GITHUB_TOKEN` (or
+`GH_TOKEN`). With neither, they print a pre-filled GitHub issue URL so the
+report can still be filed manually.
+
+- `prism issue "Status JSON drops diagnostics"` — bug report or feature request.
+- `prism feedback "Add --yes to setup" --category improvement` — same path with
+  local diagnostics; `--dry-run` previews, `--json` emits a machine-readable
+  envelope, `--title`/`--body` control the issue text.
+- `prism support` — GitHub Issues link plus issue/feedback commands.
+- `prism feedback --cloud` keeps the legacy Prism Cloud feedback store
+  (registered accounts only).
 
 ## Harness workflow: propose → approve → gated execute
 
@@ -181,7 +199,7 @@ material):
 | `prism_settlements` | read-only | Settlement jobs + pending count/notional summary |
 | `prism_managed_pools` | read-only | Managed pools with sources + lane flags |
 | `prism_report` | read-only | Profitability report: markout cohorts (with snapshot pool-coverage reporting), capital-time, ASCII charts, strategy/config change timeline with per-epoch performance, optional Data API GROSS history (never net realized PnL) |
-| `prism_feedback` | read-only | Sanitized GitHub issue report draft (includes config-health version/unknown-key block; never submits externally — human runs `prism feedback --github`) |
+| `prism_feedback` | read-only | Sanitized GitHub issue report draft (includes config-health version/unknown-key block; never submits externally — a human runs `prism issue` or `prism feedback`) |
 | `prism_epoch_regression` | read-only | Current deploy/config epoch regression verdict, numbers, thresholds and bounded close evidence |
 | `prism_epoch_regression_file` | external report (idempotent per epoch) | File the redacted regression report to GitHub as an issue / one evidence comment; uses `gh` auth or `GITHUB_TOKEN`, fails actionably unauthenticated, never opens PRs or closes issues |
 

@@ -336,7 +336,7 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `GECKO_TERMINAL_API_URL` | `(layered)` | string | 3 (engine/cycle/live-pool-signals.ts, engine/cycle/scan-universe.ts) | operator decision |
 | `GECKO_TERMINAL_ENABLED` | `true` | boolean | 1 (engine/cycle/live-pool-screening.ts) | operator decision |
 | `GEMINI_API_KEY` | `""` | string | 2 (engine/systemone-service.ts, cli/lib/doctor-systemone.ts) | operator decision |
-| `GITHUB_TOKEN` | `""` | string | 2 (engine/harness-contracts.ts, engine/update-check.ts) | operator decision |
+| `GITHUB_TOKEN` | `""` | string | 3 (engine/github-feedback.ts, engine/harness-contracts.ts, engine/update-check.ts) | operator decision |
 | `GOPLUS_API_KEY` | `""` | string | 3 (engine/cycle/program-policy.ts, engine/goplus-token-security.ts) | operator decision |
 | `GOPLUS_API_SECRET` | `""` | string | 3 (engine/cycle/program-policy.ts, engine/goplus-token-security.ts) | operator decision |
 | `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | `30` | number | 2 (engine/goplus-token-security.ts, engine/token-risk-service.ts) | DERIVABLE |

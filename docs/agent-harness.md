@@ -133,10 +133,14 @@ without external writes. Every report carries a sanitized config-health block
 (detected vs expected config version, migration status, legacy `config.yaml`
 presence, and unknown `config.toml` key names — never values), so a maintainer
 can spot post-update config drift or retired strategy knobs; `--include-config`
-adds the non-secret strategy thresholds summary. `prism feedback --github`
-(human CLI) submits only when explicitly requested with an authenticated `gh`
-CLI. Agent flow: call `prism_feedback` (or `prism feedback --github --dry-run
---json`), show the draft/pre-filled URL to the human, and let the human submit.
+adds the non-secret strategy thresholds summary. `prism issue` and
+`prism feedback` (human CLI) file a sanitized GitHub issue by default, using
+the authenticated `gh` CLI first and `GITHUB_TOKEN`/`GH_TOKEN` through the
+GitHub REST API when `gh` is unavailable; with neither, they print a
+pre-filled GitHub issue URL instead of failing silently. Agent flow: call
+`prism_feedback` (draft-only) or `prism issue --dry-run --json`, show the
+draft/pre-filled URL to the human, and then let the human (or an authenticated
+harness) submit with `prism issue` / `prism feedback`.
 
 Modes (`AGENT_PROPOSAL_MODE`, default `autonomous`. Legacy `veto`/`suggest`/`full`
 fail config load with a `ConfigError` — run `prism config migrate` to rewrite

@@ -519,6 +519,6 @@ Secrets (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `BOT_API_SECRET` on bo
 
 ## Support
 
-- Feedback and issues: `prism feedback "..."` or `prism issue "..."` (stored in D1)
+- Feedback and issues: `prism issue "..."` or `prism feedback "..."` (files a sanitized GitHub issue by default; `--cloud` stores in D1 when the cloud API is configured)
 - Telegram Bot: @prism_agent_bot
 - Docs: https://github.com/irfndi/prism-liquidity-agent/tree/main/docs

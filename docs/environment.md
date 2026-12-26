@@ -613,7 +613,7 @@ One row per remaining config-service key; defaults are the code defaults in `eng
 | `VERSION_POLICY_OVERRIDE` | `false` | Air-gapped operator override: disables version/force-update enter-only halts completely (fail-open). |
 | `VERSION_POLICY_REQUIRE_SIGNATURE` | `true` | Require a valid Ed25519 signature from the embedded `VERSION_POLICY_PUBKEY_PEM`; invalid/missing signature or unembedded key fails open. `false` explicitly accepts unsigned policies. |
 | `GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD` | `3` | See engine/config-service.ts for semantics; default from code. |
-| `GITHUB_TOKEN` | `` | Update-check tuning. |
+| `GITHUB_TOKEN` | `` | GitHub issue filing for `prism issue`/`prism feedback` when `gh` is unavailable (update-check tuning also reads it). |
 | `GOPLUS_API_KEY` | `` | See engine/config-service.ts for semantics; default from code. |
 | `GOPLUS_API_SECRET` | `` | See engine/config-service.ts for semantics; default from code. |
 | `GOPLUS_TOKEN_RISK_CACHE_TTL_MIN` | follows `JUPITER_TOKEN_RISK_CACHE_TTL_MIN` (both `30`) | **Deprecated explicit override.** The token-risk overlay has ONE cache freshness: Jupiter and GoPlus verdict caches answer the same question about a mint, so the GoPlus TTL is derived from `JUPITER_TOKEN_RISK_CACHE_TTL_MIN`. Setting this variable still works for this release, is reported as an override by `prism config show`/the config warnings, and is removed in the next release. Values below 1 or non-integers warn and fall back to the derived value. |
@@ -841,7 +841,8 @@ prism report                    # includes performance by applied config epoch
   `PRISM_BUNDLE_SHA`/`BUNDLE_SHA`; a deploy of an unchanged version should
   stamp one of them, because an install with no git metadata and no stamp
   records `null` and its epochs fall back to the version.
-- GitHub feedback (`prism feedback --github` / MCP `prism_feedback` draft)
-  includes a sanitized `configHealth` block (detected vs expected version,
+- GitHub feedback (`prism issue`/`prism feedback`, GitHub by default; MCP
+  `prism_feedback` remains a draft) includes a sanitized `configHealth` block
+  (detected vs expected version,
   migration/legacy state, unknown `config.toml` key NAMES — never values) so
   maintainers can separate a code regression from config drift after an update.

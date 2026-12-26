@@ -155,9 +155,10 @@ const GROUPS: readonly CommandGroup[] = [
       {
         name: "issue",
         args: "<text>",
-        description: "Submit an issue to the Prism Cloud feedback store",
+        options: true,
+        description: "File a sanitized GitHub issue (bug report or feature request)",
       },
-      { name: "support", description: "Get support contact info" },
+      { name: "support", description: "Get support and issue-reporting links" },
     ],
     load: exported(async () => {
       const m = await import("./support.js");
@@ -208,8 +209,7 @@ const GROUPS: readonly CommandGroup[] = [
         name: "feedback",
         args: "[summary]",
         options: true,
-        description:
-          "Submit or manage agent feedback (friction, suggestions, observations, praise)",
+        description: "Submit or manage feedback (files a sanitized GitHub issue by default)",
       },
     ],
     load: exported(async () => [(await import("./feedback.js")).feedbackCommand]),

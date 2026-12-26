@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
+import { Schema } from "effect";
 import type { AppConfig } from "./config-service.js";
 import type { HarnessReadModel } from "./harness-read-model.js";
 import { getCurrentVersion } from "./version.js";
@@ -18,7 +19,17 @@ import { getPrismConfigDir } from "./paths.js";
  * arrays only — never shell string interpolation).
  */
 
+/** Public repository that receives sanitized feedback issues. */
 const GITHUB_FEEDBACK_REPO = "irfndi/prism-liquidity-agent";
+
+/** Human-facing GitHub Issues page shown by `prism support`. */
+export const GITHUB_FEEDBACK_ISSUES_URL = `https://github.com/${GITHUB_FEEDBACK_REPO}/issues`;
+
+const GITHUB_FEEDBACK_ISSUES_API_URL = `https://api.github.com/repos/${GITHUB_FEEDBACK_REPO}/issues`;
+
+const GithubCreatedIssueResponse = Schema.fromJsonString(
+  Schema.Struct({ html_url: Schema.optional(Schema.String) }),
+);
 
 export const GITHUB_FEEDBACK_CATEGORIES = [
   "bug",
@@ -112,11 +123,16 @@ interface SanitizedGithubFeedbackReport {
   readonly redacted: true;
 }
 
-interface GithubIssueSubmission {
+export interface GithubIssueSubmission {
   readonly submitted: boolean;
   readonly mode: "submitted" | "draft" | "gh_unavailable";
   readonly issueUrl: string | null;
   readonly reason?: string;
+}
+
+interface GithubIssueReport {
+  readonly title: string;
+  readonly markdown: string;
 }
 
 const GENERIC_USERNAMES = new Set(["root", "admin", "user", "runner", "ubuntu", "node", "test"]);
@@ -515,8 +531,8 @@ function defaultGhRunner(args: ReadonlyArray<string>): GhRunnerResult {
  * installed and authenticated; otherwise return a draft cleanly. Arguments
  * are passed as an argv array through execFileSync (never a shell string).
  */
-export function submitGithubIssue(
-  input: { readonly title: string; readonly markdown: string },
+function submitGithubIssue(
+  input: GithubIssueReport,
   runner: GhRunner = defaultGhRunner,
 ): GithubIssueSubmission {
   const auth = runner(["auth", "status"]);
@@ -555,5 +571,109 @@ export function submitGithubIssue(
     submitted: true,
     mode: "submitted",
     issueUrl: url ?? null,
+  };
+}
+
+/** Remove the exact token from any diagnostic text, even short ones. */
+function redactExactToken(text: string, token: string): string {
+  if (token.length === 0) return text;
+  return text.split(token).join("[REDACTED]");
+}
+
+async function createdIssueUrl(response: Response): Promise<string | null> {
+  try {
+    const body = Schema.decodeUnknownSync(GithubCreatedIssueResponse)(await response.text());
+    const url = body.html_url;
+    return url !== undefined && url.startsWith("https://github.com/") ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Submit the sanitized issue with a GitHub token via the REST API. Tokens are
+ * sent only in the Authorization header and never echoed in the result; a
+ * transport failure is sanitized with the token as an explicit secret.
+ */
+async function submitGithubIssueWithToken(
+  input: GithubIssueReport,
+  token: string,
+  fetcher: typeof fetch = fetch,
+): Promise<GithubIssueSubmission> {
+  try {
+    const response = await fetcher(GITHUB_FEEDBACK_ISSUES_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "prism-feedback",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      body: JSON.stringify({ title: input.title, body: input.markdown }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      return {
+        submitted: false,
+        mode: "draft",
+        issueUrl: null,
+        reason: `GitHub REST issue create failed with HTTP ${response.status}`,
+      };
+    }
+    return {
+      submitted: true,
+      mode: "submitted",
+      issueUrl: await createdIssueUrl(response),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const sanitized = redactExactToken(
+      sanitizeFeedbackText(`GitHub REST request failed: ${message}`, {
+        extraSecrets: [token],
+      }),
+      token,
+    );
+    return { submitted: false, mode: "draft", issueUrl: null, reason: sanitized };
+  }
+}
+
+/** First non-empty GitHub token from the operator environment (env only, never config). */
+function githubTokenFromEnv(env: Readonly<Record<string, string | undefined>>): string | null {
+  for (const candidate of [env.GITHUB_TOKEN, env.GH_TOKEN]) {
+    const token = candidate?.trim() ?? "";
+    if (token.length > 0) return token;
+  }
+  return null;
+}
+
+interface GithubIssueAuthOptions {
+  readonly runner?: GhRunner | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly fetcher?: typeof fetch | undefined;
+}
+
+/**
+ * File the sanitized issue through the operator's authenticated `gh` CLI,
+ * falling back to the GitHub REST API when `GITHUB_TOKEN` / `GH_TOKEN` is set.
+ * With neither, returns an actionable draft result (the caller prints the
+ * pre-filled issue URL) instead of a silent no-op.
+ */
+export async function submitGithubIssueWithFallback(
+  input: GithubIssueReport,
+  options: GithubIssueAuthOptions = {},
+): Promise<GithubIssueSubmission> {
+  const gh = submitGithubIssue(input, options.runner ?? defaultGhRunner);
+  if (gh.mode !== "gh_unavailable") return gh;
+  const token = githubTokenFromEnv(options.env ?? process.env);
+  if (token !== null) {
+    return submitGithubIssueWithToken(input, token, options.fetcher ?? fetch);
+  }
+  return {
+    submitted: false,
+    mode: "gh_unavailable",
+    issueUrl: null,
+    reason:
+      "No GitHub authentication found: install and sign in with the `gh` CLI (`gh auth login`) or export GITHUB_TOKEN (or GH_TOKEN) with issues:write",
   };
 }

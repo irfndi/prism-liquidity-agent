@@ -16,9 +16,10 @@ import {
   collectFeedbackDiagnostics,
   isGithubFeedbackCategory,
   sanitizeFeedbackText,
-  submitGithubIssue,
+  submitGithubIssueWithFallback,
   type FeedbackDiagnosticsBundle,
   type GithubFeedbackCategory,
+  type GithubIssueSubmission,
 } from "../engine/github-feedback.js";
 import { readHarnessReadModel } from "../engine/harness-read-model.js";
 import {
@@ -93,13 +94,14 @@ function printResult(result: FeedbackResult): void {
   if (result.kind === "error") process.exitCode = 1;
 }
 
-interface SubmitOptions {
+export interface SubmitOptions {
   summary?: string | undefined;
   category?: string | undefined;
   severity?: string | undefined;
   details?: string | undefined;
   file?: string | string[] | undefined;
   github?: boolean | undefined;
+  cloud?: boolean | undefined;
   title?: string | undefined;
   body?: string | undefined;
   dryRun?: boolean | undefined;
@@ -177,18 +179,10 @@ function githubRequestFields(opts: SubmitOptions): GithubRequestFields {
   return { title, body: opts.body ?? opts.details ?? opts.summary ?? "" };
 }
 
-function submissionFor(
-  opts: SubmitOptions,
-  report: { readonly title: string; readonly markdown: string },
-): ReturnType<typeof submitGithubIssue> | null {
-  if (opts.github !== true || opts.dryRun === true) return null;
-  return submitGithubIssue({ title: report.title, markdown: report.markdown });
-}
-
 function buildGithubEnvelope(
   model: { readonly instanceId: string; readonly paperTrading: boolean },
   report: ReturnType<typeof buildGithubFeedbackReport>,
-  submission: ReturnType<typeof submitGithubIssue> | null,
+  submission: GithubIssueSubmission | null,
 ): GithubFeedbackEnvelope {
   const base = {
     ok: true as const,
@@ -216,7 +210,7 @@ async function runGithubFeedback(opts: SubmitOptions): Promise<GithubFeedbackEnv
   const { title, body } = githubRequestFields(opts);
   const dbPath = resolveCliDbPath();
   const layer = buildCliDbConfigLayer(dbPath);
-  return Effect.runPromise(
+  const prepared = await Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* DbService;
       const config = yield* ConfigService;
@@ -227,47 +221,63 @@ async function runGithubFeedback(opts: SubmitOptions): Promise<GithubFeedbackEnv
         includeConfig: opts.includeConfig === true,
       });
       const report = buildGithubFeedbackReport({ category, title, body, diagnostics });
-      const submission = submissionFor(opts, report);
-      return buildGithubEnvelope(model, report, submission);
+      return { model, report };
     }).pipe(Effect.provide(layer)),
   );
+  const submission =
+    opts.dryRun === true
+      ? null
+      : await submitGithubIssueWithFallback({
+          title: prepared.report.title,
+          markdown: prepared.report.markdown,
+        });
+  return buildGithubEnvelope(prepared.model, prepared.report, submission);
 }
 
 function printGithubFeedback(envelope: GithubFeedbackEnvelope): void {
   console.log(envelope.markdown);
   console.log("");
   console.log(`Pre-filled GitHub issue URL: ${envelope.url}`);
-  if (envelope.submitted && envelope.issueUrl !== null) {
-    console.log(`Created issue: ${envelope.issueUrl}`);
+  if (envelope.submitted) {
+    console.log(
+      envelope.issueUrl !== null
+        ? `Created GitHub issue: ${envelope.issueUrl}`
+        : "Submitted GitHub issue.",
+    );
     return;
   }
   if (envelope.mode === "gh_unavailable") {
+    console.log(`Not submitted: ${envelope.reason ?? "GitHub authentication unavailable"}.`);
     console.log(
-      `Not submitted: ${envelope.reason ?? "gh CLI unavailable or unauthenticated"} (draft shown above).`,
+      "Authenticate once with `gh auth login` or export GITHUB_TOKEN (issues:write), then retry — or open the pre-filled URL above.",
     );
     return;
   }
   if (envelope.reason !== undefined) {
     console.log(`Not submitted: ${envelope.reason} (draft shown above).`);
+    console.log(
+      "Fix the GitHub authentication or API error, then retry — or open the pre-filled URL above.",
+    );
     return;
   }
-  console.log("Preview only — pass --github to submit when the gh CLI is authenticated.");
+  console.log("Draft preview only — remove --dry-run to submit via gh or GITHUB_TOKEN.");
 }
 
 export const feedbackCommand = new Command("feedback")
-  .description("Submit or manage agent feedback (friction, suggestions, observations, praise)")
+  .description("Submit or manage feedback (files a sanitized GitHub issue by default)")
   .argument("[summary]", "One-line summary when no subcommand is used")
+  .option("--github", "GitHub issue reporting (the default; kept for existing scripts)")
   .option(
-    "--github",
-    "Build a sanitized GitHub issue report; submit via gh when installed + authenticated",
+    "--cloud",
+    "Submit to the Prism Cloud feedback store instead (requires a registered account)",
   )
   .option(
     "-c, --category <category>",
-    "Cloud: friction|suggestion|observation|praise · --github: bug|improvement|profitability|ux|ax",
+    "GitHub: bug|improvement|profitability|ux|ax · --cloud: friction|suggestion|observation|praise",
   )
   .option("--title <title>", "GitHub issue title (defaults to summary / first body line)")
   .option("--body <body>", "GitHub issue description")
-  .option("--dry-run", "Preview only — never submit even when --github is passed")
+  .option("--dry-run", "Preview only — never submit")
   .option("--json", "Emit the sanitized report as JSON")
   .option("--include-config", "Include a sanitized non-secret config summary")
   .option("-s, --severity <severity>", "low | medium | high (cloud feedback)", "medium")
@@ -275,10 +285,9 @@ export const feedbackCommand = new Command("feedback")
   .addHelpText(
     "after",
     `\nExamples:
-  $ prism feedback "The install process requires manual Bun install" --category friction
-  $ prism feedback "Add --yes flag to skip setup prompts" --category suggestion
-  $ prism feedback --github --category bug --title "Status JSON leaks logs" --body "..." --dry-run --json
-  $ prism feedback --github --category improvement --title "..." --body "..."  # submits when gh is authenticated
+  $ prism feedback "Add --yes flag to skip setup prompts" --category improvement
+  $ prism feedback "Status JSON leaks logs" --category bug --dry-run --json
+  $ prism feedback --cloud "Install friction" --category friction --details "..."
   $ prism feedback status
   $ prism feedback list
   $ prism feedback disable
@@ -286,6 +295,10 @@ export const feedbackCommand = new Command("feedback")
 GitHub issues are sanitized first: API keys, URLs with query tokens/userinfo,
 wallet private keys/pubkeys/addresses, exact USD balances, and local
 usernames/home paths (~) are redacted before preview or submission.
+
+Submission uses the authenticated \`gh\` CLI first, then GITHUB_TOKEN (or
+GH_TOKEN) through the GitHub REST API. With neither, the command prints a
+pre-filled GitHub new-issue URL so the report can always be filed manually.
 
 Every GitHub report includes a sanitized config-health block (detected vs
 expected config version, migration status, legacy config.yaml presence, and
@@ -295,33 +308,49 @@ install method, runtime, cycle/safety status, and diagnostic codes. Pass
 
 MCP \`prism_feedback\` is draft-only: an agent gets sanitized markdown + a
 pre-filled issue URL and cannot submit; a human reviews and submits with
-\`prism feedback --github\` (or the URL).
+\`prism issue\` or \`prism feedback\` (or the URL).
 
 Environment:
-  PRISM_API_URL             Cloud feedback endpoint override
-  PRISM_FEEDBACK_OPT_OUT    Set to 'true' to disable automatic feedback
-
-Cloud feedback requires a registered Prism account. GitHub issue reporting
-works locally with no account; submission uses the authenticated gh CLI.`,
+  GITHUB_TOKEN / GH_TOKEN   GitHub issue filing fallback (issues:write)
+  PRISM_API_URL             Cloud feedback endpoint override (--cloud)
+  PRISM_FEEDBACK_OPT_OUT    Set to 'true' to disable automatic feedback`,
   );
 
 feedbackCommand
   .command("submit")
   .description("Submit a piece of feedback (default action if no subcommand given)")
   .argument("<summary>", "One-line summary of the feedback")
-  .option("-c, --category <category>", "friction | suggestion | observation | praise", "friction")
-  .option("-s, --severity <severity>", "low | medium | high", "medium")
+  .option("--github", "GitHub issue reporting (the default)")
+  .option("--cloud", "Submit to the Prism Cloud feedback store instead")
+  .option(
+    "-c, --category <category>",
+    "GitHub: bug|improvement|profitability|ux|ax · --cloud: friction|suggestion|observation|praise",
+  )
+  .option("-s, --severity <severity>", "low | medium | high (cloud feedback)")
   .option("-d, --details <details>", "Full description of the feedback")
+  .option("--title <title>", "GitHub issue title (defaults to summary / first body line)")
+  .option("--body <body>", "GitHub issue description")
+  .option("--dry-run", "Preview only — never submit")
+  .option("--json", "Emit the sanitized report as JSON")
+  .option("--include-config", "Include a sanitized non-secret config summary")
   .option(
     "-f, --file <file>",
-    "Related file path (can be repeated)",
+    "Related file path for cloud feedback (can be repeated)",
     (value: string, prev: string[]) => {
       return prev ? [...prev, value] : [value];
     },
   )
   .action(async (summary: string, opts: SubmitOptions) => {
-    const result = await runSubmit(buildFeedback({ ...opts, summary }));
-    printResult(result);
+    if (opts.cloud === true) {
+      const result = await runSubmit(buildFeedback({ ...opts, summary }));
+      if (opts.json === true) {
+        await runCloudFeedbackJson(result);
+      } else {
+        printResult(result);
+      }
+      return;
+    }
+    await runGithubFeedbackCommand(summary, opts);
   });
 
 feedbackCommand
@@ -399,18 +428,6 @@ feedbackCommand
     );
   });
 
-function isGithubFeedbackInvocation(opts: SubmitOptions): boolean {
-  const category = opts.category?.trim().toLowerCase();
-  return (
-    opts.github === true ||
-    opts.dryRun === true ||
-    opts.title !== undefined ||
-    opts.body !== undefined ||
-    opts.includeConfig === true ||
-    (category !== undefined && isGithubFeedbackCategory(category))
-  );
-}
-
 function errorMessage(error: Error | string): string {
   return error instanceof Error ? error.message : error;
 }
@@ -440,7 +457,7 @@ async function failGithubFeedback(opts: SubmitOptions, error: Error | string): P
   process.exitCode = 1;
 }
 
-async function runGithubFeedbackCommand(
+export async function runGithubFeedbackCommand(
   summary: string | undefined,
   opts: SubmitOptions,
 ): Promise<void> {
@@ -502,12 +519,18 @@ async function runCloudFeedbackCommand(
   }
 }
 
-// Default action: if `prism feedback "summary"` is run, behave like `submit`;
-// with --github build/submit the sanitized GitHub issue report.
+// Default action: bare `prism feedback "summary"` files a sanitized GitHub
+// issue. `--cloud` preserves the legacy Prism Cloud feedback store path.
 feedbackCommand.action(async (summary: string | undefined, opts: SubmitOptions) => {
-  if (isGithubFeedbackInvocation(opts)) {
-    await runGithubFeedbackCommand(summary, opts);
+  if (opts.cloud === true) {
+    await runCloudFeedbackCommand(summary, opts);
     return;
   }
-  await runCloudFeedbackCommand(summary, opts);
+  const hasContent = summary !== undefined || opts.title !== undefined || opts.body !== undefined;
+  if (!hasContent) {
+    feedbackCommand.help();
+    process.exitCode = 1;
+    return;
+  }
+  await runGithubFeedbackCommand(summary, opts);
 });

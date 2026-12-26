@@ -691,12 +691,22 @@ Key env vars (set via `prism setup` or `.env`):
 | `SQLITE_DB_PATH` | NO | data dir | SQLite database file (default resolves under the Prism data dir) |
 
 `prism setup` and `prism dev` are local-first: no registered account is required
-(registration only owns opt-in cloud features). `prism feedback`/`prism issue`
-submit to Prism Cloud when registered and fall back to local records otherwise.
-`prism feedback --github --category bug|improvement|profitability|ux|ax --title ... --body ...`
-builds a sanitized GitHub issue report, returns the markdown + pre-filled
-GitHub URL (`--dry-run --json` for previews), and submits via `gh issue create`
-only when `--github` is explicit and the `gh` CLI is authenticated.
+(registration only owns opt-in cloud features). `prism issue` and
+`prism feedback` file a sanitized GitHub issue by default:
+
+```bash
+prism issue "Status JSON drops diagnostics" --json
+prism feedback "Add --yes to setup" --category improvement --dry-run --json
+prism support
+```
+
+The report returns sanitized markdown plus a pre-filled GitHub URL and submits
+through the authenticated `gh` CLI first, then `GITHUB_TOKEN` (or `GH_TOKEN`)
+via the GitHub REST API when `gh` is unavailable. With neither, it prints the
+pre-filled issue URL with an actionable auth hint. `--dry-run` previews
+without submitting; `--github` is retained as an explicit alias for the same
+default. `prism feedback --cloud` keeps the legacy Prism Cloud feedback store
+(registered accounts only).
 
 Redaction is **best-effort, not a guarantee**. Handled formats: configured
 secret env values (API keys, wallet key, RPC/send-tx/history endpoint strings),
