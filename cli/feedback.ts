@@ -22,6 +22,8 @@ import {
   type GithubIssueSubmission,
 } from "../engine/github-feedback.js";
 import { readHarnessReadModel } from "../engine/harness-read-model.js";
+import { isSecureEndpointUrl } from "../engine/endpoint-url.js";
+import { resolvePrismApiBaseUrl } from "../engine/paths.js";
 import {
   buildCliDbConfigLayer,
   buildCliFeedbackLayer,
@@ -502,6 +504,57 @@ async function runCloudFeedbackJson(result: FeedbackResult): Promise<void> {
   console.log(JSON.stringify(base, null, 2));
 }
 
+type CloudEndpointProblem = "cloud_not_configured" | "insecure_api_url";
+
+/**
+ * `--cloud` explicitly asks for the Prism Cloud store. With no explicit
+ * PRISM_API_URL there is no endpoint to talk to (local-first), so refuse with
+ * an actionable error instead of silently downgrading to a local row — the
+ * default GitHub reporting path always works.
+ */
+function detectCloudEndpointProblem(): CloudEndpointProblem | null {
+  const baseUrl = resolvePrismApiBaseUrl();
+  if (baseUrl.length === 0) return "cloud_not_configured";
+  return isSecureEndpointUrl(baseUrl) ? null : "insecure_api_url";
+}
+
+const CLOUD_ENDPOINT_REMEDIATION =
+  'Set an https PRISM_API_URL, or use the GitHub default: prism feedback "<summary>" or prism issue "<summary>".';
+
+function cloudEndpointError(problem: CloudEndpointProblem): string {
+  return problem === "cloud_not_configured"
+    ? "PRISM_API_URL is not configured, so `prism feedback --cloud` has no cloud endpoint."
+    : "PRISM_API_URL must be an https URL (http is allowed only for loopback), so `prism feedback --cloud` will not use it.";
+}
+
+async function refuseCloudEndpoint(
+  problem: CloudEndpointProblem,
+  opts: SubmitOptions,
+): Promise<void> {
+  process.exitCode = 1;
+  const error = cloudEndpointError(problem);
+  if (opts.json === true) {
+    const meta = await loadCliMetaSafe();
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          instanceId: sanitizeFeedbackText(meta.instanceId),
+          paperTrading: meta.paperTrading,
+          code: problem,
+          error,
+          remediation: CLOUD_ENDPOINT_REMEDIATION,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  console.error(`✗ ${error}`);
+  console.error(`  ${CLOUD_ENDPOINT_REMEDIATION}`);
+}
+
 async function runCloudFeedbackCommand(
   summary: string | undefined,
   opts: SubmitOptions,
@@ -509,6 +562,11 @@ async function runCloudFeedbackCommand(
   if (summary === undefined) {
     feedbackCommand.help();
     process.exitCode = 1;
+    return;
+  }
+  const endpointProblem = detectCloudEndpointProblem();
+  if (endpointProblem !== null) {
+    await refuseCloudEndpoint(endpointProblem, opts);
     return;
   }
   const result = await runSubmit(buildFeedback({ ...opts, summary }));

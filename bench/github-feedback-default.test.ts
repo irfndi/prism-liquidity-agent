@@ -329,7 +329,10 @@ describe("CLI defaults to GitHub issue reporting", () => {
   it("prism feedback --cloud keeps the legacy cloud path (actionable registration error)", () => {
     const home = newHome("prism-feedback-cloud-");
     const result = runCli(
-      isolatedEnv(home, { PRISM_CREDENTIALS_FILE: path.join(home, "none.json") }),
+      isolatedEnv(home, {
+        PRISM_API_URL: "https://feedback.test.local",
+        PRISM_CREDENTIALS_FILE: path.join(home, "none.json"),
+      }),
       ["feedback", "--cloud", "Needs registration", "--json"],
     );
 
@@ -337,6 +340,32 @@ describe("CLI defaults to GitHub issue reporting", () => {
     const payload = parseJsonObject(result.stdout);
     expect(payload["code"]).toBe("feedback_error");
     expect(stringOf(payload["error"])).toMatch(/prism register/);
+  });
+
+  it("prism feedback --cloud fails actionably without PRISM_API_URL and calls no workers.dev host", () => {
+    const home = newHome("prism-feedback-cloud-unset-");
+    const credentials = path.join(home, "credentials.json");
+    fs.writeFileSync(
+      credentials,
+      JSON.stringify({
+        apiKey: "test-key",
+        userId: "test-user",
+        createdAt: "2024-01-01T00:00:00Z",
+      }),
+    );
+    const result = runCli(
+      isolatedEnv(home, { PRISM_API_URL: "", PRISM_CREDENTIALS_FILE: credentials }),
+      ["feedback", "--cloud", "No cloud endpoint", "--json"],
+    );
+
+    expect(result.exitCode).toBe(1);
+    const payload = parseJsonObject(result.stdout);
+    expect(payload["code"]).toBe("cloud_not_configured");
+    expect(stringOf(payload["error"])).toMatch(/PRISM_API_URL is not configured/);
+    expect(stringOf(payload["remediation"])).toMatch(/prism feedback/);
+    expect(stringOf(payload["remediation"])).toMatch(/prism issue/);
+    expect(result.stdout).not.toContain("workers.dev");
+    expect(result.stderr).not.toContain("workers.dev");
   });
 
   it("prism support points at GitHub Issues and the GitHub-default commands", () => {
