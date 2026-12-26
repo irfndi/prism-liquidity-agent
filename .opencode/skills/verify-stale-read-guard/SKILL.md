@@ -81,7 +81,13 @@ an unblocked add puts fresh capital on a blind mark.
 - `engine/cycle/live-claim-fees.ts`: the live auto-compound pre-check skips
   the claim while `valueMarkKnown === false` (modeled accrual boundary).
 - `engine/pnl.ts`: `advanceEquityPeak` — `highestValueUsd` is returned
-  unchanged for an unknown mark and seeded from `depositedUsd` otherwise.
+  unchanged for an unknown mark and seeded from `depositedUsd` otherwise. A
+  verified mark also cannot raise the peak by more than 5×
+  `max(priorPeak, depositedUsd)` in one step (`equityPeakSpike`; the live
+  valuation and risk-watchdog callers log the rejection), so one
+  glitched/reserve-desynced mark cannot poison the trailing peak (2026-12-26
+  HELP/SOL 1,489× incident). The TLA model tracks the `valueMarkKnown`
+  provenance dimension only; the multiplier is a separate numeric guard.
 - `engine/config/sections/market-scan.ts` (+ `engine/config/types-core.ts`,
   `engine/db-config.ts`): `positionStaleReadMs` (`POSITION_STALE_READ_MS`,
   default 300000, 0 disables) and `positionStaleExitMs`

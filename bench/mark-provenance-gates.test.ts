@@ -227,6 +227,44 @@ describe("trailing peak provenance", () => {
     // The verified mark — not the blind fallback — becomes the peak.
     expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(1_080, 6);
   });
+
+  it("never latches a single-step 1,489× mark spike into the trailing peak", async () => {
+    // Live HELP/SOL (2026-12-26): a $52.87 position saw a glitched
+    // $78,750.28 mark, latched it as the peak, and exited on the next
+    // verified mark via "[trailing-stop] value dropped 99.9%". The peak
+    // guard must refuse that ratchet; the following verified mark still
+    // advances normally.
+    const now = Date.now();
+    const position = makePosition({
+      poolAddress: POOL,
+      positionId: "live-peak-spike",
+      positionPubKey: "LivePeakSpike11111111111111111111111111111",
+      depositedUsd: 52.87,
+      currentValueUsd: 52.87,
+      entryPriceUsd: ENTRY_PRICE,
+      entryAmountXUsd: 26.435,
+      entryAmountYUsd: 26.435,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      timestamp: now - 600_000,
+    });
+    const out = await runScenario({
+      pool: POOL,
+      position,
+      cycles: 2,
+      poolStateAt: () => basePool(ENTRY_PRICE),
+      markAt: (cycle) => (cycle === 0 ? 78_750.28 : 53.5),
+      config: baseConfig({ paperTrading: false, trailingStopPct: 0.1 }),
+    });
+    expect(
+      out.decisions.some(
+        (decision) => decision.action === "EXIT" && decision.reasoning.includes("[trailing-stop]"),
+      ),
+      JSON.stringify(out.decisions),
+    ).toBe(false);
+    // The glitch never entered the peak; the next verified mark did.
+    expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(53.5, 6);
+  });
 });
 
 describe("launch lifecycle mark provenance", () => {

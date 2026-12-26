@@ -42,7 +42,12 @@ import { PositionRecord } from "../db-service.js";
 import { resolveLegacyPositionFundedBounds } from "../entry-range-guard.js";
 import { exitReasonTag, taggedExitReason } from "../exit-reason.js";
 import { paperMarkTotalUsd } from "../paper-execution.js";
-import { advanceEquityPeak, computeHodlValueUsd, paperClmmMarkDetailsUsd } from "../pnl.js";
+import {
+  advanceEquityPeak,
+  computeHodlValueUsd,
+  equityPeakSpike,
+  paperClmmMarkDetailsUsd,
+} from "../pnl.js";
 import {
   isPositionLossCapBreached,
   positionLossCapReasoning,
@@ -160,6 +165,25 @@ function refreshWatchdogMark(
       entryAmountXUsd: pos.entryAmountXUsd,
       entryAmountYUsd: pos.entryAmountYUsd,
     });
+    // Same plausibility ceiling as the cycle valuation: a single-step spike
+    // is a data glitch, never value — keep it off the trailing peak and make
+    // the rejection visible (see `equityPeakSpike`).
+    const peakSpike = equityPeakSpike({
+      highestValueUsd: pos.highestValueUsd ?? null,
+      depositedUsd: pos.depositedUsd,
+      equityValueUsd,
+      valueMarkKnown: pos.valueMarkKnown === true,
+    });
+    if (peakSpike !== null) {
+      logger.warn("Implausible equity peak advance rejected — mark kept off the peak", {
+        pool: pool.address,
+        position: pos.positionId,
+        depositedUsd: pos.depositedUsd,
+        priorPeak: peakSpike.priorPeakUsd,
+        observedEquityUsd: peakSpike.observedEquityUsd,
+        ceilingUsd: peakSpike.ceilingUsd,
+      });
+    }
     pos.highestValueUsd = advanceEquityPeak({
       highestValueUsd: pos.highestValueUsd ?? null,
       depositedUsd: pos.depositedUsd,

@@ -1061,11 +1061,127 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     return bins;
   }
 
+  /**
+   * Drop ONE pool's cached bins-around snapshots after a mark read proved the
+   * window disagrees with the position account (a positive position share
+   * cannot exceed a bin's supply). The generation bump keeps an in-flight read
+   * that started before the drop from re-recording the known-stale window.
+   */
+  function invalidateBinsAroundMemoForPool(poolAddress: string): void {
+    const prefix = `${poolAddress}|`;
+    let dropped = false;
+    for (const key of binsAroundMemo.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      binsAroundMemo.delete(key);
+      dropped = true;
+    }
+    if (dropped) binsAroundMemoGeneration += 1;
+  }
+
+  type DecodedMarkSlices = NonNullable<ReturnType<typeof decodePositionMarkSlices>>;
+
+  interface MarkTotalsAttempt {
+    readonly totals: { readonly totalX: bigint; readonly totalY: bigint } | null;
+    /**
+     * True only when the null totals can be retried with fresh bins: the
+     * attempt consumed at least one cached-window bin and failed the
+     * consistency math (rather than an anomalous slice read, where a retry
+     * cannot help).
+     */
+    readonly retryWithFreshBins: boolean;
+  }
+
+  function sharesUseCachedBins(
+    decoded: DecodedMarkSlices,
+    bins: ReadonlyMap<number, MarkBinAmounts>,
+  ): boolean {
+    const width = decoded.upperBinId - decoded.lowerBinId + 1;
+    for (let index = 0; index < width; index += 1) {
+      if ((decoded.liquidityShares[index] ?? 0n) === 0n) continue;
+      if (bins.has(decoded.lowerBinId + index)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * One mark-totals attempt over the given bin snapshot. `useCachedBins`
+   * false starts empty so every positive-share bin comes from fresh slices.
+   */
+  function fetchMarkTotalsAttempt(
+    poolPk: PublicKey,
+    poolAddress: string,
+    decoded: DecodedMarkSlices,
+    useCachedBins: boolean,
+  ): Effect.Effect<MarkTotalsAttempt, Error> {
+    // oxlint-disable-next-line complexity -- slice validation and bin-window coverage loop.
+    return Effect.gen(function* () {
+      const bins: Map<number, MarkBinAmounts> = useCachedBins
+        ? cachedPoolMarkBins(poolAddress)
+        : new Map<number, MarkBinAmounts>();
+      const cachedBinsUsed = sharesUseCachedBins(decoded, bins);
+      const missingByArray = new Map<number, { min: number; max: number }>();
+      const width = decoded.upperBinId - decoded.lowerBinId + 1;
+      for (let index = 0; index < width; index += 1) {
+        const share = decoded.liquidityShares[index] ?? 0n;
+        if (share === 0n) continue;
+        const binId = decoded.lowerBinId + index;
+        if (bins.has(binId)) continue;
+        const arrayIndex = binArrayIndexFor(binId);
+        const existing = missingByArray.get(arrayIndex);
+        if (existing === undefined) {
+          missingByArray.set(arrayIndex, { min: binId, max: binId });
+        } else {
+          existing.min = Math.min(existing.min, binId);
+          existing.max = Math.max(existing.max, binId);
+        }
+      }
+      const orderedArrays = [...missingByArray.entries()].sort((a, b) => a[0] - b[0]);
+      for (const [arrayIndex, range] of orderedArrays) {
+        const window = sliceWindowForArray(range.min, range.max, arrayIndex);
+        if (window === null) return { totals: null, retryWithFreshBins: false };
+        const pda = deriveBinArrayPda(poolPk, arrayIndex);
+        const info = yield* rpcCall((conn) =>
+          conn.getAccountInfo(pda, {
+            dataSlice: { offset: window.offset, length: window.length },
+          }),
+        );
+        if (info === null) return { totals: null, retryWithFreshBins: false };
+        // SAFETY: same base64+sliced runtime shape as headInfo above.
+        const bytes = slicedBytes(info.data as Buffer);
+        if (bytes.length !== window.length) {
+          return { totals: null, retryWithFreshBins: false };
+        }
+        const slots = window.length / BIN_SLOT_SIZE;
+        for (let slotIndex = 0; slotIndex < slots; slotIndex += 1) {
+          const slotBytes = bytes.subarray(
+            slotIndex * BIN_SLOT_SIZE,
+            (slotIndex + 1) * BIN_SLOT_SIZE,
+          );
+          const slot = decodeBinSlot(slotBytes);
+          if (slot === null) return { totals: null, retryWithFreshBins: false };
+          bins.set(window.startBinId + slotIndex, {
+            xAmount: slot.xAmount,
+            yAmount: slot.yAmount,
+            supply: slot.supply,
+          });
+        }
+      }
+
+      const totals = computePositionBinTotals({
+        lowerBinId: decoded.lowerBinId,
+        upperBinId: decoded.upperBinId,
+        liquidityShares: decoded.liquidityShares,
+        bins,
+      });
+      if (totals === null) return { totals: null, retryWithFreshBins: cachedBinsUsed };
+      return { totals, retryWithFreshBins: false };
+    });
+  }
+
   function fetchPositionMarkSlices(
     poolAddress: string,
     positionPubKey: string,
   ): Effect.Effect<{ readonly totalX: bigint; readonly totalY: bigint } | null, Error> {
-    // oxlint-disable-next-line complexity -- slice validation and bin-window coverage loop.
     return Effect.gen(function* () {
       const poolPk = new PublicKey(poolAddress);
       const positionPk = new PublicKey(positionPubKey);
@@ -1102,61 +1218,24 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       const decoded = decodePositionMarkSlices(sharesBytes, tailBytes);
       if (decoded === null || !decoded.lbPair.equals(poolPk)) return null;
 
-      const bins = cachedPoolMarkBins(poolAddress);
-      const missingByArray = new Map<number, { min: number; max: number }>();
-      const width = decoded.upperBinId - decoded.lowerBinId + 1;
-      for (let index = 0; index < width; index += 1) {
-        const share = decoded.liquidityShares[index] ?? 0n;
-        if (share === 0n) continue;
-        const binId = decoded.lowerBinId + index;
-        if (bins.has(binId)) continue;
-        const arrayIndex = binArrayIndexFor(binId);
-        const existing = missingByArray.get(arrayIndex);
-        if (existing === undefined) {
-          missingByArray.set(arrayIndex, { min: binId, max: binId });
-        } else {
-          existing.min = Math.min(existing.min, binId);
-          existing.max = Math.max(existing.max, binId);
-        }
+      const first = yield* fetchMarkTotalsAttempt(poolPk, poolAddress, decoded, true);
+      if (first.totals !== null) {
+        return { totalX: first.totals.totalX, totalY: first.totals.totalY };
       }
-      const orderedArrays = [...missingByArray.entries()].sort((a, b) => a[0] - b[0]);
-      for (const [arrayIndex, range] of orderedArrays) {
-        const window = sliceWindowForArray(range.min, range.max, arrayIndex);
-        if (window === null) return null;
-        const pda = deriveBinArrayPda(poolPk, arrayIndex);
-        const info = yield* rpcCall((conn) =>
-          conn.getAccountInfo(pda, {
-            dataSlice: { offset: window.offset, length: window.length },
-          }),
-        );
-        if (info === null) return null;
-        // SAFETY: same base64+sliced runtime shape as headInfo above.
-        const bytes = slicedBytes(info.data as Buffer);
-        if (bytes.length !== window.length) return null;
-        const slots = window.length / BIN_SLOT_SIZE;
-        for (let slotIndex = 0; slotIndex < slots; slotIndex += 1) {
-          const slotBytes = bytes.subarray(
-            slotIndex * BIN_SLOT_SIZE,
-            (slotIndex + 1) * BIN_SLOT_SIZE,
-          );
-          const slot = decodeBinSlot(slotBytes);
-          if (slot === null) return null;
-          bins.set(window.startBinId + slotIndex, {
-            xAmount: slot.xAmount,
-            yAmount: slot.yAmount,
-            supply: slot.supply,
-          });
-        }
-      }
-
-      const totals = computePositionBinTotals({
-        lowerBinId: decoded.lowerBinId,
-        upperBinId: decoded.upperBinId,
-        liquidityShares: decoded.liquidityShares,
-        bins,
+      if (!first.retryWithFreshBins) return null;
+      // The cached ±20 window cannot describe the same chain state as the
+      // position account (a positive share above the bin supply, or in a
+      // zero-supply bin, is impossible on-chain). Drop it so no later cycle
+      // re-reads the poisoned snapshot, then retry ONCE with fresh bin-array
+      // slices before taking the full SDK fallback.
+      logger.warn("Position mark disagrees with cached bin window — refetching bin slices", {
+        pool: poolAddress,
+        position: positionPubKey,
       });
-      if (totals === null) return null;
-      return { totalX: totals.totalX, totalY: totals.totalY };
+      invalidateBinsAroundMemoForPool(poolAddress);
+      const retry = yield* fetchMarkTotalsAttempt(poolPk, poolAddress, decoded, false);
+      if (retry.totals === null) return null;
+      return { totalX: retry.totals.totalX, totalY: retry.totals.totalY };
     });
   }
 

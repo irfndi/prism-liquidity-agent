@@ -27,7 +27,12 @@ import { isMarketRunnerAprQualified, isMarketRunnerPool } from "../market-runner
 import { usdBelowUsdThreshold, usdToMicroUsdField } from "../fixed-usd.js";
 import { paperMarkTotalUsd } from "../paper-execution.js";
 import { updatePaperShadowHedgeForPosition } from "../paper-ledger.js";
-import { advanceEquityPeak, applyCompoundToCostBasis, paperClmmMarkDetailsUsd } from "../pnl.js";
+import {
+  advanceEquityPeak,
+  applyCompoundToCostBasis,
+  equityPeakSpike,
+  paperClmmMarkDetailsUsd,
+} from "../pnl.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import {
   advancePositionRangeStats,
@@ -370,6 +375,37 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         .pipe(Effect.catch(() => Effect.void));
     });
   }
+  /**
+   * Advance a position's trailing-equity peak through the plausibility guard.
+   * A single-step advance beyond the ceiling is a data glitch (stale bin
+   * reserves vs position shares produced the live 1,489× HELP/SOL mark on
+   * 2026-12-26), never value: refuse the ratchet and log it so operators see
+   * the bad mark immediately.
+   */
+  function advancePositionEquityPeak(pos: PositionRecord, equityValueUsd: number): number | null {
+    const spike = equityPeakSpike({
+      highestValueUsd: pos.highestValueUsd ?? null,
+      depositedUsd: pos.depositedUsd,
+      equityValueUsd,
+      valueMarkKnown: pos.valueMarkKnown === true,
+    });
+    if (spike !== null) {
+      logger.warn("Implausible equity peak advance rejected — mark kept off the peak", {
+        pool: frame.poolAddress,
+        position: pos.positionId,
+        depositedUsd: pos.depositedUsd,
+        priorPeak: spike.priorPeakUsd,
+        observedEquityUsd: spike.observedEquityUsd,
+        ceilingUsd: spike.ceilingUsd,
+      });
+    }
+    return advanceEquityPeak({
+      highestValueUsd: pos.highestValueUsd ?? null,
+      depositedUsd: pos.depositedUsd,
+      equityValueUsd,
+      valueMarkKnown: pos.valueMarkKnown === true,
+    });
+  }
   // Value estimation per position (feeds the trailing stop and the
   // REBALANCE gas gate). PRIMARY mark: the real on-chain position value;
   // FALLBACK: the range-aware CLMM mark for paper positions (or cost basis
@@ -451,12 +487,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         entryAmountXUsd: pos.entryAmountXUsd,
         entryAmountYUsd: pos.entryAmountYUsd,
       });
-      pos.highestValueUsd = advanceEquityPeak({
-        highestValueUsd: pos.highestValueUsd ?? null,
-        depositedUsd: pos.depositedUsd,
-        equityValueUsd,
-        valueMarkKnown: pos.valueMarkKnown === true,
-      });
+      // A single-step peak advance beyond the plausibility ceiling is a data
+      // glitch (stale bin reserves vs position shares produced the live
+      // 1,489× HELP/SOL mark on 2026-12-26), never value: refuse the ratchet
+      // and surface it so operators see the bad mark immediately.
+      pos.highestValueUsd = advancePositionEquityPeak(pos, equityValueUsd);
       // Paper auto-compound simulation helpers (see accruePaperPositionFees).
       function paperAutoCompoundActive(): boolean {
         return (
