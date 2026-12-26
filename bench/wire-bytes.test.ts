@@ -3,7 +3,6 @@
  * fetch. Fixture bodies are frozen strings — totals are asserted exactly so
  * wire reductions in later BR PRs are provable against this golden.
  */
-import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
 import { Connection } from "@solana/web3.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -15,7 +14,6 @@ import {
   recordWireCacheHit,
   settleWireMeterResponses,
   setWireMeterEnabled,
-  setWireMeterRawCaptureEnabled,
   snapshotAndResetWireBytes,
   type WireBytesSnapshot,
   type WireHostStats,
@@ -36,7 +34,6 @@ let uninstall: (() => void) | null = null;
 
 beforeEach(() => {
   setWireMeterEnabled(true);
-  setWireMeterRawCaptureEnabled(false);
   snapshotAndResetWireBytes();
 });
 
@@ -44,7 +41,6 @@ afterEach(() => {
   uninstall?.();
   uninstall = null;
   setWireMeterEnabled(true);
-  setWireMeterRawCaptureEnabled(false);
   snapshotAndResetWireBytes();
 });
 
@@ -645,52 +641,6 @@ describe("wire meter", () => {
     expect(JSON.stringify(snap)).not.toContain("SECRETKEY123");
   });
 
-  it("attributes raw-capture batch response bytes per method", async () => {
-    const batchBody = JSON.stringify([
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getAccountInfo",
-        params: ["11111111111111111111111111111111"],
-      },
-      { jsonrpc: "2.0", id: 2, method: "getBalance", params: ["11111111111111111111111111111111"] },
-    ]);
-    const batchResp = JSON.stringify([
-      { jsonrpc: "2.0", id: 1, result: { value: { data: "x".repeat(400) } } },
-      { jsonrpc: "2.0", id: 2, result: { value: 7 } },
-    ]);
-    const raw = new Uint8Array(gzipSync(encoder.encode(batchResp)));
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(raw, {
-            status: 200,
-            headers: { "content-encoding": "gzip", "content-length": String(raw.byteLength) },
-          }),
-      ),
-    );
-    setWireMeterRawCaptureEnabled(true);
-    const response = await meteredFetch("https://rpc.example.com/", {
-      method: "POST",
-      body: batchBody,
-    });
-    expect(await response.text()).toBe(batchResp);
-
-    const snap = snapshotAndResetWireBytes();
-    const key = "rpc.example.com|POST|rpc:batch(len=2)";
-    expect(snap.byKey[key]?.responseWireBytes).toBe(raw.byteLength);
-    expect(snap.byKey[key]?.decodedResponseBytes).toBe(encoder.encode(batchResp).byteLength);
-    const accountInfo = snap.byRpcMethod["rpc.example.com|getAccountInfo"]!;
-    const balance = snap.byRpcMethod["rpc.example.com|getBalance"]!;
-    expect(accountInfo.calls).toBe(1);
-    expect(balance.calls).toBe(1);
-    expect(accountInfo.responseWireBytes + balance.responseWireBytes).toBe(raw.byteLength);
-    expect(accountInfo.decodedResponseBytes + balance.decodedResponseBytes).toBe(
-      encoder.encode(batchResp).byteLength,
-    );
-  });
-
   it("counts the decoded body and ignores content-length for compressed responses", async () => {
     vi.stubGlobal(
       "fetch",
@@ -798,138 +748,6 @@ describe("wire meter", () => {
       snap.byKey["rpc.example.com|POST|rpc:getAccountInfo"]?.requestWireBytes,
     );
     expect(snap.totals.cacheHits).toBe(2);
-  });
-
-  it("raw capture measures true compressed wire bytes with zero caller-visible change", async () => {
-    const original = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      result: { value: { data: "abcdef0123456789".repeat(120) } },
-    });
-    const originalBytes = encoder.encode(original);
-    const encoders = {
-      gzip: (bytes: Uint8Array) => gzipSync(bytes),
-      br: (bytes: Uint8Array) => brotliCompressSync(bytes),
-      deflate: (bytes: Uint8Array) => deflateSync(bytes),
-      zstd: (bytes: Uint8Array) => zstdCompressSync(bytes),
-    };
-    for (const [encoding, compress] of Object.entries(encoders)) {
-      const raw = new Uint8Array(compress(originalBytes));
-      let seenDecompress: boolean | undefined;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-          const initWithOption: RequestInit & { decompress?: boolean } = init ?? {};
-          seenDecompress = initWithOption.decompress;
-          return new Response(raw, {
-            status: 200,
-            headers: {
-              "content-encoding": encoding,
-              "content-length": String(raw.byteLength),
-              "x-preserved": "yes",
-            },
-          });
-        }),
-      );
-      setWireMeterRawCaptureEnabled(true);
-      const response = await meteredFetch(`https://api.example.com/raw-${encoding}`);
-      expect(seenDecompress).toBe(false);
-      expect(await response.text()).toBe(original);
-      expect(response.status).toBe(200);
-      expect(response.headers.get("x-preserved")).toBe("yes");
-
-      const snap = snapshotAndResetWireBytes();
-      const stats = snap.byKey[`api.example.com|GET|/raw-${encoding}`];
-      expect(stats?.decodedResponseBytes).toBe(originalBytes.byteLength);
-      expect(stats?.responseWireBytes).toBe(raw.byteLength);
-      expect(stats?.responseWireBytes).toBeLessThan(stats?.decodedResponseBytes ?? 0);
-      expect(stats?.wireBytes).toBe((stats?.requestWireBytes ?? 0) + raw.byteLength);
-      setWireMeterRawCaptureEnabled(false);
-    }
-  });
-
-  it("keeps decoding an in-flight raw-capture response after raw mode is disabled", async () => {
-    const original = JSON.stringify({ ok: true, payload: "x".repeat(600) });
-    const originalBytes = encoder.encode(original);
-    const raw = new Uint8Array(gzipSync(originalBytes));
-    let fetchStarted: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => {
-      fetchStarted = resolve;
-    });
-    let releaseFetch: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      releaseFetch = resolve;
-    });
-    let seenDecompress: boolean | undefined;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        const initWithOption: RequestInit & { decompress?: boolean } = init ?? {};
-        seenDecompress = initWithOption.decompress;
-        fetchStarted?.();
-        await gate;
-        return new Response(raw, {
-          status: 200,
-          headers: {
-            "content-encoding": "gzip",
-            "content-length": String(raw.byteLength),
-          },
-        });
-      }),
-    );
-    setWireMeterRawCaptureEnabled(true);
-    const pending = meteredFetch("https://api.example.com/raw-in-flight");
-    await started;
-    expect(seenDecompress).toBe(false);
-    setWireMeterRawCaptureEnabled(false);
-    releaseFetch?.();
-
-    const response = await pending;
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe(original);
-    const stats = snapshotAndResetWireBytes().byKey["api.example.com|GET|/raw-in-flight"];
-    expect(stats?.decodedResponseBytes).toBe(originalBytes.byteLength);
-    expect(stats?.responseWireBytes).toBe(raw.byteLength);
-  });
-
-  it("returns a raw-captured streaming response before its delayed body finishes", async () => {
-    const original = "streamed-raw-capture ".repeat(200);
-    const originalBytes = encoder.encode(original);
-    const raw = new Uint8Array(gzipSync(originalBytes));
-    let releaseChunk: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      releaseChunk = resolve;
-    });
-    const body = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        await gate;
-        controller.enqueue(raw);
-        controller.close();
-      },
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () => new Response(body, { status: 200, headers: { "content-encoding": "gzip" } }),
-      ),
-    );
-    setWireMeterRawCaptureEnabled(true);
-    const pending = meteredFetch("https://api.example.com/raw-streamed");
-    let settled = false;
-    void pending.then(() => {
-      settled = true;
-    });
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const settledBeforeRelease = settled;
-    releaseChunk?.();
-    expect(settledBeforeRelease).toBe(true);
-
-    const response = await pending;
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe(original);
-    const stats = snapshotAndResetWireBytes().byKey["api.example.com|GET|/raw-streamed"];
-    expect(stats?.decodedResponseBytes).toBe(originalBytes.byteLength);
-    expect(stats?.responseWireBytes).toBe(raw.byteLength);
   });
 
   it("meters WebSocket bytes alongside HTTP and excludes loopback", () => {
