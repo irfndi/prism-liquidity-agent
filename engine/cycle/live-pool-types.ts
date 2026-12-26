@@ -39,7 +39,7 @@ import type {
   BinArray,
   EntryStrategySpec,
   PoolMetrics,
-  PoolSnapshot,
+  SnapshotAnchor,
   PoolState,
   Position,
 } from "../types.js";
@@ -145,7 +145,7 @@ export interface LivePoolFrame {
         w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
         mintAuthorityRunnerExempt: boolean;
         known24hPriceChangePct: number | null;
-        previousSnapshot: PoolSnapshot | undefined;
+        previousSnapshot: SnapshotAnchor | undefined;
         rawPoolTvlUsd: number;
       };
   metrics: PoolMetrics;
@@ -319,7 +319,7 @@ export interface LivePoolFrame {
         w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
         mintAuthorityRunnerExempt: boolean;
         known24hPriceChangePct: number | null;
-        previousSnapshot: PoolSnapshot | undefined;
+        previousSnapshot: SnapshotAnchor | undefined;
         rawPoolTvlUsd: number;
       },
     Error,
@@ -810,7 +810,7 @@ export interface LivePoolFrame {
         w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
         mintAuthorityRunnerExempt: boolean;
         known24hPriceChangePct: number | null;
-        previousSnapshot: PoolSnapshot | undefined;
+        previousSnapshot: SnapshotAnchor | undefined;
         rawPoolTvlUsd: number;
       },
     Error,

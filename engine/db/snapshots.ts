@@ -2,7 +2,13 @@ import type { DbSnapshotsApi } from "../contracts/db-snapshots.js";
 import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import type { BinArray, PoolSnapshot, RaydiumPoolSnapshot, StatsProvider } from "../types.js";
+import type {
+  BinArray,
+  PoolSnapshot,
+  RaydiumPoolSnapshot,
+  SnapshotAnchor,
+  StatsProvider,
+} from "../types.js";
 import type { VenueId } from "../venue.js";
 import { bigintReplacer } from "../bigint-json.js";
 import { setupCustomSQLite } from "../db.js";
@@ -225,6 +231,19 @@ export function readLatestRaydiumSnapshotsReadOnly(
       db.close();
     }
   }
+}
+
+/** Narrow anchor row: only the price-drift / ~24h-change / drain fields. */
+function rowToAnchorSnapshot(row: DbRow): SnapshotAnchor {
+  return {
+    poolAddress: String(row.pool_address),
+    timestamp: Number(row.timestamp),
+    tvlUsd: Number(row.tvl_usd),
+    volume24hUsd: Number(row.volume_24h_usd),
+    currentPrice: Number(row.current_price),
+    statsSource: parseStatsSource(String(row.stats_source)),
+    statsProvider: parseStatsProvider(nullableTextColumn(row.stats_provider)),
+  };
 }
 
 function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {
@@ -466,26 +485,16 @@ export function createSnapshotStore(db: Database): SnapshotStore {
           const rows = queryAll<DbRow>(
             db,
             `SELECT * FROM (
-                   SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
-                          fees_24h_usd, apr, current_price, bin_step,
-                          token_x_symbol, token_y_symbol, stats_source, stats_provider,
-                          token_x_mint, token_y_mint, has_farm, farm_apr_pct,
-                          fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
-                          fee_tvl_ratio_12h, fee_tvl_ratio_24h,
-                          base_fee_pct, bin_utilization, reserves_known, venue
+                   SELECT pool_address, timestamp, tvl_usd, volume_24h_usd, current_price,
+                          stats_source, stats_provider
                    FROM pool_snapshots
                    WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
                    ORDER BY timestamp ASC LIMIT 1
                  )
                  UNION ALL
                  SELECT * FROM (
-                   SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
-                          fees_24h_usd, apr, current_price, bin_step,
-                          token_x_symbol, token_y_symbol, stats_source, stats_provider,
-                          token_x_mint, token_y_mint, has_farm, farm_apr_pct,
-                          fee_tvl_ratio_30m, fee_tvl_ratio_1h, fee_tvl_ratio_2h, fee_tvl_ratio_4h,
-                          fee_tvl_ratio_12h, fee_tvl_ratio_24h,
-                          base_fee_pct, bin_utilization, reserves_known, venue
+                   SELECT pool_address, timestamp, tvl_usd, volume_24h_usd, current_price,
+                          stats_source, stats_provider
                    FROM pool_snapshots
                    WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
                    ORDER BY timestamp DESC LIMIT ?
@@ -500,9 +509,9 @@ export function createSnapshotStore(db: Database): SnapshotStore {
             recent,
           );
           // A short history can return the same row from both branches.
-          const byTimestamp = new Map<number, PoolSnapshot>();
+          const byTimestamp = new Map<number, SnapshotAnchor>();
           for (const row of rows) {
-            const snapshot = rowToSnapshot(row, true);
+            const snapshot = rowToAnchorSnapshot(row);
             byTimestamp.set(snapshot.timestamp, snapshot);
           }
           return [...byTimestamp.values()].sort((a, b) => a.timestamp - b.timestamp);
