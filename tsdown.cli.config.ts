@@ -41,7 +41,8 @@ export default defineConfig({
     onlyBundle: false,
     alwaysBundle: [
       "sqlite-vec",
-      "effect",
+      // See tsdown.config.ts: match `effect` subpaths, not just the barrel.
+      /^effect(?:\/|$)/,
       "commander",
       "@clack/prompts",
       /^@coral-xyz\/anchor(?:\/|$)/,
