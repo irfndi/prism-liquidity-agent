@@ -1,0 +1,350 @@
+// Maker-unwind normal-lane policy integer kernels (W15 maker-unwind family).
+//
+// Three oracles must agree:
+// - TS oracle: `evaluateMakerUnwind` and `makerUnwindGasCostBps` in
+//   `engine/maker-unwind.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `evaluate_maker_unwind`, `maker_unwind_gas_bps` and their helpers
+//   (laws in `Laws.lean`)
+// - this file
+//
+// Host projection: USD is quantized into micro-USD exactly the way the TS
+// kernel quantizes it — `usdToMicroUsdScaledFloor(positionSizeUsd, 1)` for the
+// position notional and `usdToMicroUsdScaledCeil(relistGasCostUsd, 1)` for the
+// relist gas — so the compared numbers are the production numbers. Basis
+// points are integers (10_000 = 100%), bin ids and timestamps are integers.
+// `unwind_started_at_ms` arrives with an explicit `started_known` flag (the
+// TS `null` window state). Non-finite / fractional inputs cannot occur in this
+// domain; the TS path rejects them with `invalid-input` before the same
+// comparisons.
+//
+// Action codes: 0 = force-taker-exit, 1 = place-maker-unwind, 2 = hold.
+// Force reason codes: 0 = none, 1 = loss-cap, 2 = timeout, 3 = downtrend-break,
+// 4 = quote-leg-x, 5 = no-token-x, 6 = not-oor-below, 7 = unprofitable-vs-gas,
+// 8 = disabled, 9 = invalid-input. `oor_code`: 0 = below (the only side a maker
+// unwind may address), 1 = above, 2 = in range, 3 = unknown.
+namespace maker_unwind_kernels
+
+pub const ACTION_FORCE: u64 = 0
+pub const ACTION_PLACE: u64 = 1
+pub const ACTION_HOLD: u64 = 2
+
+pub const REASON_NONE: u64 = 0
+pub const REASON_LOSS_CAP: u64 = 1
+pub const REASON_TIMEOUT: u64 = 2
+pub const REASON_DOWNTREND_BREAK: u64 = 3
+pub const REASON_QUOTE_LEG_X: u64 = 4
+pub const REASON_NO_TOKEN_X: u64 = 5
+pub const REASON_NOT_OOR_BELOW: u64 = 6
+pub const REASON_UNPROFITABLE_VS_GAS: u64 = 7
+pub const REASON_DISABLED: u64 = 8
+pub const REASON_INVALID_INPUT: u64 = 9
+
+@derive(Copy)
+pub struct MakerUnwindConfig {
+    pub enabled: bool,
+    pub width_bins: u64,
+    pub min_offset_bins: u64,
+    pub max_timeout_ms: u64,
+    pub max_loss_bps: i64,
+    pub min_expected_save_bps: i64,
+    pub max_downtrend_bps: i64,
+}
+
+pub struct MakerUnwindInput {
+    pub oor_code: u64,
+    pub active_bin_id: i64,
+    pub bin_step: u64,
+    pub has_token_x: bool,
+    pub is_quote_stable_or_sol_x: bool,
+    pub position_size_micro: u64,
+    pub unrealized_pnl_bps: i64,
+    pub recent_drift_bps: i64,
+    pub estimated_taker_impact_bps: i64,
+    pub base_fee_rate_bps: i64,
+    pub relist_gas_cost_micro: u64,
+    pub started_known: bool,
+    pub unwind_started_at_ms: i64,
+    pub now_ms: i64,
+    pub loss_cap_breached: bool,
+}
+
+@derive(Copy)
+pub struct MakerUnwindVerdict {
+    pub action: u64,
+    pub reason: u64,
+    pub lower_bin_id: i64,
+    pub upper_bin_id: i64,
+    pub expected_edge_bps: i64,
+    pub timeout_at_ms: i64,
+    pub remaining_ms: i64,
+}
+
+fn force_verdict(reason: u64) -> MakerUnwindVerdict {
+    MakerUnwindVerdict {
+        action: ACTION_FORCE,
+        reason: reason,
+        lower_bin_id: 0,
+        upper_bin_id: 0,
+        expected_edge_bps: 0,
+        timeout_at_ms: 0,
+        remaining_ms: 0,
+    }
+}
+
+/// Conservative relist gas in bps of the position notional, rounded UP: the
+/// ceiling of `gasMicro * 10_000 / sizeMicro`; a non-positive notional has no
+/// bound, a zero gas cost is exactly 0 bps.
+pub fn gas_bps(position_size_micro: u64, relist_gas_micro: u64) -> Option<u64> {
+    if position_size_micro == 0 {
+        .None
+    } else if relist_gas_micro == 0 {
+        .Some(0)
+    } else {
+        .Some((relist_gas_micro * 10_000 + position_size_micro - 1) / position_size_micro)
+    }
+}
+
+/// Malformed config (width/offset/timeout below 1, negative min-save) fails
+/// closed. The signed min-save floor can be negative, so it is representable
+/// and rejected here, matching the TS `isIntegerAtLeast(..., 0)` check.
+pub fn config_valid(c: MakerUnwindConfig) -> bool {
+    c.width_bins >= 1 && c.min_offset_bins >= 1 && c.max_timeout_ms >= 1 &&
+        c.min_expected_save_bps >= 0
+}
+
+pub fn input_valid(i: MakerUnwindInput) -> bool {
+    i.oor_code <= 3 && i.bin_step >= 1 && i.position_size_micro >= 1 &&
+        (!i.started_known || i.unwind_started_at_ms <= i.now_ms)
+}
+
+/// EXIT sovereignty: an explicit loss-cap flag or PnL at/below the hard floor.
+pub fn loss_cap_triggered(i: MakerUnwindInput, c: MakerUnwindConfig) -> bool {
+    i.loss_cap_breached || i.unrealized_pnl_bps <= c.max_loss_bps
+}
+
+/// Placement: strictly-above-active Ask geometry, non-negative net edge above
+/// the configured floor, conservative gas accounting. Every failing check
+/// reports its own force reason in the same order the TS kernel checks them.
+fn placement(i: MakerUnwindInput, c: MakerUnwindConfig) -> MakerUnwindVerdict {
+    if i.oor_code != 0 {
+        return force_verdict(REASON_NOT_OOR_BELOW)
+    }
+    if i.position_size_micro == 0 {
+        return force_verdict(REASON_INVALID_INPUT)
+    }
+    let gas_cost_bps = if i.relist_gas_cost_micro == 0 {
+        0
+    } else {
+        (i.relist_gas_cost_micro * 10_000 + i.position_size_micro - 1) / i.position_size_micro
+    }
+    let edge = i.estimated_taker_impact_bps + i.base_fee_rate_bps - gas_cost_bps.to_i64()
+    if edge < 0 || edge < c.min_expected_save_bps {
+        return force_verdict(REASON_UNPROFITABLE_VS_GAS)
+    }
+    let lower_bin_id = i.active_bin_id + c.min_offset_bins.to_i64()
+    let upper_bin_id = lower_bin_id + c.width_bins.to_i64() - 1
+    let timeout_at_ms = i.now_ms + c.max_timeout_ms.to_i64()
+    if lower_bin_id <= i.active_bin_id {
+        return force_verdict(REASON_INVALID_INPUT)
+    }
+    if upper_bin_id < lower_bin_id {
+        return force_verdict(REASON_INVALID_INPUT)
+    }
+    MakerUnwindVerdict {
+        action: ACTION_PLACE,
+        reason: REASON_NONE,
+        lower_bin_id: lower_bin_id,
+        upper_bin_id: upper_bin_id,
+        expected_edge_bps: edge,
+        timeout_at_ms: timeout_at_ms,
+        remaining_ms: 0,
+    }
+}
+
+/// The maker-unwind decision kernel (Lean `evaluate_maker_unwind`): loss cap,
+/// then config/input validity, then timeout/safety, then hold-or-place.
+pub fn evaluate_maker_unwind(i: MakerUnwindInput, c: MakerUnwindConfig) -> MakerUnwindVerdict {
+    if loss_cap_triggered(i, c) {
+        return force_verdict(REASON_LOSS_CAP)
+    }
+    if !config_valid(c) {
+        return force_verdict(REASON_INVALID_INPUT)
+    }
+    if !input_valid(i) {
+        return force_verdict(REASON_INVALID_INPUT)
+    }
+    // Timeout supremacy: an elapsed window at/over the cap forces the taker
+    // exit before any other safety reason is consulted.
+    if i.started_known && i.now_ms - i.unwind_started_at_ms >= c.max_timeout_ms.to_i64() {
+        return force_verdict(REASON_TIMEOUT)
+    }
+    if !c.enabled {
+        return force_verdict(REASON_DISABLED)
+    }
+    if i.is_quote_stable_or_sol_x {
+        return force_verdict(REASON_QUOTE_LEG_X)
+    }
+    if !i.has_token_x {
+        return force_verdict(REASON_NO_TOKEN_X)
+    }
+    if i.recent_drift_bps <= c.max_downtrend_bps {
+        return force_verdict(REASON_DOWNTREND_BREAK)
+    }
+    if i.started_known {
+        return MakerUnwindVerdict {
+            action: ACTION_HOLD,
+            reason: REASON_NONE,
+            lower_bin_id: 0,
+            upper_bin_id: 0,
+            expected_edge_bps: 0,
+            timeout_at_ms: 0,
+            remaining_ms: c.max_timeout_ms.to_i64() - (i.now_ms - i.unwind_started_at_ms),
+        }
+    }
+    placement(i, c)
+}
+
+@derive(std.Json)
+pub struct GasCase {
+    pub name: str,
+    pub size_micro: u64,
+    pub gas_micro: u64,
+    pub expected_known: bool,
+    pub expected_gas_bps: u64,
+}
+
+@derive(std.Json)
+pub struct VerdictCase {
+    pub name: str,
+    pub oor_code: u64,
+    pub active_bin_id: i64,
+    pub bin_step: u64,
+    pub has_token_x: bool,
+    pub is_quote_stable_or_sol_x: bool,
+    pub position_size_micro: u64,
+    pub unrealized_pnl_bps: i64,
+    pub recent_drift_bps: i64,
+    pub estimated_taker_impact_bps: i64,
+    pub base_fee_rate_bps: i64,
+    pub relist_gas_cost_micro: u64,
+    pub started_known: bool,
+    pub unwind_started_at_ms: i64,
+    pub now_ms: i64,
+    pub loss_cap_breached: bool,
+    pub enabled: bool,
+    pub width_bins: u64,
+    pub min_offset_bins: u64,
+    pub max_timeout_ms: u64,
+    pub max_loss_bps: i64,
+    pub min_expected_save_bps: i64,
+    pub max_downtrend_bps: i64,
+    pub expected_action: u64,
+    pub expected_reason: u64,
+    pub expected_lower_bin_id: i64,
+    pub expected_upper_bin_id: i64,
+    pub expected_edge_bps: i64,
+    pub expected_timeout_at_ms: i64,
+    pub expected_remaining_ms: i64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub gas: Vec<GasCase>,
+    pub cases: Vec<VerdictCase>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_gas_row(c: GasCase, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"gas\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    let bound = gas_bps(c.size_micro, c.gas_micro)
+    if bound is .Some(value) {
+        out.push_str(",\"known\":true,\"gasBps\":")
+        out.push_u64(value)
+    } else {
+        out.push_str(",\"known\":false,\"gasBps\":0")
+    }
+    out.push_str("}")
+}
+
+fn emit_verdict_row(c: VerdictCase, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    let input = MakerUnwindInput {
+        oor_code: c.oor_code,
+        active_bin_id: c.active_bin_id,
+        bin_step: c.bin_step,
+        has_token_x: c.has_token_x,
+        is_quote_stable_or_sol_x: c.is_quote_stable_or_sol_x,
+        position_size_micro: c.position_size_micro,
+        unrealized_pnl_bps: c.unrealized_pnl_bps,
+        recent_drift_bps: c.recent_drift_bps,
+        estimated_taker_impact_bps: c.estimated_taker_impact_bps,
+        base_fee_rate_bps: c.base_fee_rate_bps,
+        relist_gas_cost_micro: c.relist_gas_cost_micro,
+        started_known: c.started_known,
+        unwind_started_at_ms: c.unwind_started_at_ms,
+        now_ms: c.now_ms,
+        loss_cap_breached: c.loss_cap_breached,
+    }
+    let config = MakerUnwindConfig {
+        enabled: c.enabled,
+        width_bins: c.width_bins,
+        min_offset_bins: c.min_offset_bins,
+        max_timeout_ms: c.max_timeout_ms,
+        max_loss_bps: c.max_loss_bps,
+        min_expected_save_bps: c.min_expected_save_bps,
+        max_downtrend_bps: c.max_downtrend_bps,
+    }
+    let verdict = evaluate_maker_unwind(input, config)
+    out.push_str("{\"family\":\"verdict\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"action\":")
+    out.push_u64(verdict.action)
+    out.push_str(",\"reason\":")
+    out.push_u64(verdict.reason)
+    out.push_str(",\"lowerBinId\":")
+    out.push_i64(verdict.lower_bin_id)
+    out.push_str(",\"upperBinId\":")
+    out.push_i64(verdict.upper_bin_id)
+    out.push_str(",\"edgeBps\":")
+    out.push_i64(verdict.expected_edge_bps)
+    out.push_str(",\"timeoutAtMs\":")
+    out.push_i64(verdict.timeout_at_ms)
+    out.push_str(",\"remainingMs\":")
+    out.push_i64(verdict.remaining_ms)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.gas.len() {
+        emit_gas_row(file.gas[i], first, mut out)
+        first = false
+    }
+    for i in 0..file.cases.len() {
+        emit_verdict_row(file.cases[i], first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
