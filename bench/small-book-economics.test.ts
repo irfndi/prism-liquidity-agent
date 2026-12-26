@@ -67,11 +67,11 @@ describe("small-book economics experiment harness", () => {
     expect(hold4h.tradesOpened).not.toBe(hold1h.tradesOpened);
     expect(hold4h.grossFeesUsd).not.toBe(hold1h.grossFeesUsd);
 
-    // Idle-redeploy arms: USDC-only sees no SOL idle capital; SOL-aware redeploys
-    // queued candidates after slot frees.
+    // Idle-redeploy arms: USDC-only redeploys from the paper cash ledger;
+    // SOL-aware converts that cash into SOL idle capital and redeploys too.
     expect(idleOff.idleRedeploys).toBe(0);
-    expect(idleUsdc.idleRedeploys).toBe(0);
-    expect(idleUsdc.tradesOpened).toBe(idleOff.tradesOpened);
+    expect(idleUsdc.idleRedeploys).toBeGreaterThan(0);
+    expect(idleUsdc.tradesOpened).toBeGreaterThan(idleOff.tradesOpened);
     expect(idleSol.idleRedeploys).toBeGreaterThan(0);
     expect(idleSol.tradesOpened).toBeGreaterThan(idleOff.tradesOpened);
     expect(idleSol.averageDeploymentPct).toBeGreaterThan(idleOff.averageDeploymentPct);

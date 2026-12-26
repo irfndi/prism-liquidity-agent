@@ -317,12 +317,12 @@ function markPositionUsd(position: OpenPosition, arm: ArmConfig, atMs: number): 
 }
 
 function solveIdleCapitalUsd(mode: IdleRedeployMode, cashUsd: number): number {
-  if (mode === "off" || mode === "usdc-only") {
+  if (mode === "off") return 0;
+  if (mode === "usdc-only") {
     return computeIdleCapitalBreakdown({
-      paperTrading: false,
+      paperTrading: true,
       holdings: new Map(),
-      prices: new Map([[SOL_MINT, BOOK.solPriceUsd]]),
-      nativeSolLamports: 0n,
+      paperCashUsd: Math.max(0, cashUsd),
     }).idleCapitalUsd;
   }
   const lamports = BigInt(

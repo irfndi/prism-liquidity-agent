@@ -145,7 +145,7 @@ paper evidence):
 | hold_1h | 207 (138n/69r; 17 min, 0 slots, 0 cash) | $6467.07 | $11.99 | -$64.92 (-1.0%) | 0.2% | 44.2% | 51.0% | 40.0% | 0 | FAIL |
 | hold_4h | 76 (38n/38r; 0 min, 0 slots, 148 cash) | $3179.23 | $26.90 | $5.07 (0.2%) | 0.8% | 59.1% | 0.4% | 33.0% | 0 | PASS |
 | idle_off | 113 (75n/38r; 0 min, 111 slots, 0 cash) | $4040.32 | $25.73 | -$11.56 (-0.3%) | 0.6% | 80.0% | 9.6% | 40.0% | 0 | FAIL |
-| idle_usdc_only | 113 (75n/38r; 0 min, 111 slots, 0 cash) | $4040.32 | $25.73 | -$11.56 (-0.3%) | 0.6% | 80.0% | 9.6% | 40.0% | 0 | FAIL |
+| idle_usdc_only | 224 (149n/75r; 0 min, 206 slots, 0 cash) | $6785.85 | $50.79 | -$43.59 (-0.6%) | 0.7% | 87.3% | 34.6% | 40.0% | 206 | FAIL |
 | idle_sol_aware | 224 (149n/75r; 0 min, 206 slots, 0 cash) | $6722.70 | $50.37 | -$43.22 (-0.6%) | 0.7% | 86.3% | 34.2% | 40.0% | 206 | FAIL |
 
 ## Readout and recommendation
@@ -163,11 +163,10 @@ paper evidence):
   more fee accrual and are the only arm clearing all thresholds on the fixed
   fixture (net +$5.07, drawdown 0.4%, deployment 59.1%). 1h churns 207 trades
   and loses $64.92 with 51% drawdown. This is fixture-model evidence only.
-- **Idle redeploy**: the SOL-aware idle-capital arm redeploys 206 queued
-  candidates and lifts deployment to 86.3%, but also adds churn/losses and
-  raises drawdown to 34.2% (>20% threshold). USDC-only idle capital sees $0 on
-  a SOL-funded wallet (identical to idle-off). Keep idle redeploy removed/off;
-  it is not a free deployment win.
+- **Idle redeploy**: both idle-capital arms redeploy 206 queued candidates
+  and lift deployment to 86-87%, but also add churn/losses and raise drawdown
+  to ~34% (>20% threshold): SOL-aware 34.2%, USDC-only 34.6%. Keep idle
+  redeploy removed/off; it is not a free deployment win.
 - **Dominant drag**: the full-cost model charges round-trip swap/shortfall
   costs that exceed fee accrual on most short holds; ticket size alone does
   not fix small-book profitability.
