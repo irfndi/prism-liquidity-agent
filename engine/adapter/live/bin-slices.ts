@@ -34,6 +34,11 @@ import {
   type MeteoraDlmmClient,
 } from "../types-and-constants.js";
 import type { AdapterRuntimeContext } from "./context.js";
+import {
+  decodeBinsPrefetchCandidates,
+  type BinsPrefetchCandidate,
+  type BinsPrefetchTarget,
+} from "./bin-prefetch-decode.js";
 
 /**
  * Sliced on-chain bin reads (BR4/BR15/BR19/BR23) plus the active-bin,
@@ -1249,18 +1254,6 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     );
   }
 
-  interface BinsPrefetchTarget {
-    readonly poolAddress: string;
-    readonly activeId: number;
-    readonly binStep: number;
-    readonly windows: ReadonlyArray<ArraySliceWindow>;
-  }
-
-  interface BinsPrefetchCandidate {
-    readonly target: BinsPrefetchTarget;
-    readonly bins: MeteoraDlmmBinsAround["bins"];
-  }
-
   function hasFreshBinsAroundMemo(poolAddress: string, now: number): boolean {
     const memo = binsAroundMemo.get(binsAroundMemoKey(poolAddress, PREFETCH_BINS_HALF_RANGE));
     return memo !== undefined && now - memo.fetchedAt < binsAroundMemoTtlMs;
@@ -1294,29 +1287,17 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
     return targets;
   }
 
-  function decodeBinsPrefetchCandidates(
+  function decodeTargets(
     targets: ReadonlyArray<BinsPrefetchTarget>,
     bytesByQuery: ReadonlyArray<Uint8Array | null>,
   ): ReadonlyArray<BinsPrefetchCandidate> {
-    const candidates: BinsPrefetchCandidate[] = [];
-    let queryIndex = 0;
-    for (const target of targets) {
-      const allBins: MeteoraDlmmBinsAround["bins"] = [];
-      let valid = true;
-      for (const window of target.windows) {
-        const bytes = bytesByQuery[queryIndex] ?? null;
-        queryIndex += 1;
-        const bins = decodeSlicedArrayWindowBytes(bytes, window, target.activeId, null, null);
-        if (bins === null) {
-          valid = false;
-          break;
-        }
-        cacheBinPrices(target.poolAddress, bins);
-        allBins.push(...bins);
-      }
-      if (valid) candidates.push({ target, bins: allBins });
-    }
-    return candidates;
+    return decodeBinsPrefetchCandidates(
+      targets,
+      bytesByQuery,
+      (bytes, window, activeId) =>
+        decodeSlicedArrayWindowBytes(bytes, window, activeId, null, null),
+      cacheBinPrices,
+    );
   }
 
   function applyBinsPrefetchVerifyChunk(
@@ -1394,7 +1375,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
         if (!batch.ok) return;
         bytesByQuery.push(...batch.bytes);
       }
-      const candidates = decodeBinsPrefetchCandidates(targets, bytesByQuery);
+      const candidates = decodeTargets(targets, bytesByQuery);
       if (candidates.length === 0) return;
       for (let offset = 0; offset < candidates.length; offset += PREFETCH_ACTIVE_SLICE_CHUNK_SIZE) {
         const chunk = candidates.slice(offset, offset + PREFETCH_ACTIVE_SLICE_CHUNK_SIZE);
