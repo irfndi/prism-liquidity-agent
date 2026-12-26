@@ -1492,55 +1492,123 @@ buildTaVote();
 buildTaMaturity();
 buildTaSignedLossAndGateMin();
 
+/** Drops rows whose behavior signature (or exact row, minus name) repeats. */
+function dedupeRows<T extends { readonly name: string }>(
+  rows: readonly T[],
+  signature: (row: T) => string = (row) => {
+    const { name: _name, ...rest } = row;
+    return JSON.stringify(rest);
+  },
+): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = signature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const exit_orderRows = dedupeRows(exitOrder);
+const capital_exitRows = dedupeRows(capitalExit, (r) =>
+  JSON.stringify([r.danger, r.expected_exit]),
+);
+const loss_magnitudeRows = dedupeRows(lossMagnitude);
+const dust_exitRows = dedupeRows(dustExit);
+const ta_exhaustedRows = dedupeRows(taExhaustedRows);
+const ta_enter_blockedRows = dedupeRows(taEnterBlockedRows);
+const ta_incomeRows = dedupeRows(taIncome);
+const ta_outgoRows = dedupeRows(taOutgo);
+const ta_pnlRows = dedupeRows(taPnl);
+const ta_knownRows = dedupeRows(taKnown);
+const ta_labelRows = dedupeRows(taLabel);
+const ta_nonnegativeRows = dedupeRows(taNonnegative);
+const ta_pnl_gateRows = dedupeRows(taPnlGate);
+const ta_hold_okRows = dedupeRows(taHoldOk);
+const ta_rsi_tripsRows = dedupeRows(taRsiTrips);
+const ta_voteRows = dedupeRows(taVote);
+const ta_maturity_rtRows = dedupeRows(taMaturityRt);
+const ta_maturity_dynamicRows = dedupeRows(taMaturityDynamic);
+const ta_maturity_geRows = dedupeRows(taMaturityGe, (r) =>
+  r.covered
+    ? JSON.stringify([
+        true,
+        r.accrued_c,
+        r.roundtrip_c,
+        r.age_h,
+        r.fallback_h,
+        r.static_h,
+        r.expected_h,
+      ])
+    : JSON.stringify([false, r.static_h, r.fallback_h, r.expected_h]),
+);
+const ta_maturity_hRows = dedupeRows(taMaturityH, (r) => {
+  const covered = r.roundtrip_c <= r.accrued_c;
+  if (!r.floor_on) return JSON.stringify([false, r.static_h, r.expected_h]);
+  if (!covered) return JSON.stringify([true, "uncovered", r.static_h, r.fallback_h, r.expected_h]);
+  return JSON.stringify([
+    true,
+    "covered",
+    r.accrued_c,
+    r.roundtrip_c,
+    r.age_h,
+    r.fallback_h,
+    r.static_h,
+    r.expected_h,
+  ]);
+});
+const ta_signed_lossRows = dedupeRows(taSignedLoss);
+const ta_pnl_gate_minRows = dedupeRows(taPnlGateMin);
+
 const fixture = {
-  exit_order: exitOrder,
-  capital_exit: capitalExit,
-  loss_magnitude: lossMagnitude,
-  dust_exit: dustExit,
-  ta_exhausted: taExhaustedRows,
-  ta_enter_blocked: taEnterBlockedRows,
-  ta_income: taIncome,
-  ta_outgo: taOutgo,
-  ta_pnl: taPnl,
-  ta_known: taKnown,
-  ta_label: taLabel,
-  ta_nonnegative: taNonnegative,
-  ta_pnl_gate: taPnlGate,
-  ta_hold_ok: taHoldOk,
-  ta_rsi_trips: taRsiTrips,
-  ta_vote: taVote,
-  ta_maturity_rt: taMaturityRt,
-  ta_maturity_dynamic: taMaturityDynamic,
-  ta_maturity_ge: taMaturityGe,
-  ta_maturity_h: taMaturityH,
-  ta_signed_loss: taSignedLoss,
-  ta_pnl_gate_min: taPnlGateMin,
+  exit_order: exit_orderRows,
+  capital_exit: capital_exitRows,
+  loss_magnitude: loss_magnitudeRows,
+  dust_exit: dust_exitRows,
+  ta_exhausted: ta_exhaustedRows,
+  ta_enter_blocked: ta_enter_blockedRows,
+  ta_income: ta_incomeRows,
+  ta_outgo: ta_outgoRows,
+  ta_pnl: ta_pnlRows,
+  ta_known: ta_knownRows,
+  ta_label: ta_labelRows,
+  ta_nonnegative: ta_nonnegativeRows,
+  ta_pnl_gate: ta_pnl_gateRows,
+  ta_hold_ok: ta_hold_okRows,
+  ta_rsi_trips: ta_rsi_tripsRows,
+  ta_vote: ta_voteRows,
+  ta_maturity_rt: ta_maturity_rtRows,
+  ta_maturity_dynamic: ta_maturity_dynamicRows,
+  ta_maturity_ge: ta_maturity_geRows,
+  ta_maturity_h: ta_maturity_hRows,
+  ta_signed_loss: ta_signed_lossRows,
+  ta_pnl_gate_min: ta_pnl_gate_minRows,
 };
 
 writeFileSync(FIXTURE_PATH, `${JSON.stringify(fixture, null, 2)}\n`);
 const total =
-  exitOrder.length +
-  capitalExit.length +
-  lossMagnitude.length +
-  dustExit.length +
-  taExhaustedRows.length +
-  taEnterBlockedRows.length +
-  taIncome.length +
-  taOutgo.length +
-  taPnl.length +
-  taKnown.length +
-  taLabel.length +
-  taNonnegative.length +
-  taPnlGate.length +
-  taHoldOk.length +
-  taRsiTrips.length +
-  taVote.length +
-  taMaturityRt.length +
-  taMaturityDynamic.length +
-  taMaturityGe.length +
-  taMaturityH.length +
-  taSignedLoss.length +
-  taPnlGateMin.length;
+  exit_orderRows.length +
+  capital_exitRows.length +
+  loss_magnitudeRows.length +
+  dust_exitRows.length +
+  ta_exhaustedRows.length +
+  ta_enter_blockedRows.length +
+  ta_incomeRows.length +
+  ta_outgoRows.length +
+  ta_pnlRows.length +
+  ta_knownRows.length +
+  ta_labelRows.length +
+  ta_nonnegativeRows.length +
+  ta_pnl_gateRows.length +
+  ta_hold_okRows.length +
+  ta_rsi_tripsRows.length +
+  ta_voteRows.length +
+  ta_maturity_rtRows.length +
+  ta_maturity_dynamicRows.length +
+  ta_maturity_geRows.length +
+  ta_maturity_hRows.length +
+  ta_signed_lossRows.length +
+  ta_pnl_gate_minRows.length;
 process.stdout.write(
-  `exit-ta-guards fixture: ${total} rows (exit-order=${exitOrder.length}, capital=${capitalExit.length}, loss-mag=${lossMagnitude.length}, dust=${dustExit.length}, ta-exhausted=${taExhaustedRows.length}, ta-enter=${taEnterBlockedRows.length}, ta-income=${taIncome.length}, ta-outgo=${taOutgo.length}, ta-pnl=${taPnl.length}, ta-known=${taKnown.length}, ta-label=${taLabel.length}, ta-nonneg=${taNonnegative.length}, ta-pnl-gate=${taPnlGate.length}, ta-hold=${taHoldOk.length}, ta-rsi=${taRsiTrips.length}, ta-vote=${taVote.length}, ta-mat-rt=${taMaturityRt.length}, ta-mat-dyn=${taMaturityDynamic.length}, ta-mat-ge=${taMaturityGe.length}, ta-mat-h=${taMaturityH.length}, ta-signed-loss=${taSignedLoss.length}, ta-pnl-gate-min=${taPnlGateMin.length})\n`,
+  `exit-ta-guards fixture: ${total} rows (exit-order=${exit_orderRows.length}, capital=${capital_exitRows.length}, loss-mag=${loss_magnitudeRows.length}, dust=${dust_exitRows.length}, ta-exhausted=${ta_exhaustedRows.length}, ta-enter=${ta_enter_blockedRows.length}, ta-income=${ta_incomeRows.length}, ta-outgo=${ta_outgoRows.length}, ta-pnl=${ta_pnlRows.length}, ta-known=${ta_knownRows.length}, ta-label=${ta_labelRows.length}, ta-nonneg=${ta_nonnegativeRows.length}, ta-pnl-gate=${ta_pnl_gateRows.length}, ta-hold=${ta_hold_okRows.length}, ta-rsi=${ta_rsi_tripsRows.length}, ta-vote=${ta_voteRows.length}, ta-mat-rt=${ta_maturity_rtRows.length}, ta-mat-dyn=${ta_maturity_dynamicRows.length}, ta-mat-ge=${ta_maturity_geRows.length}, ta-mat-h=${ta_maturity_hRows.length}, ta-signed-loss=${ta_signed_lossRows.length}, ta-pnl-gate-min=${ta_pnl_gate_minRows.length})\n`,
 );
