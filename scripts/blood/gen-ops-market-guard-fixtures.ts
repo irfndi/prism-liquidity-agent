@@ -1025,29 +1025,97 @@ buildFeeOutlier();
 buildProbeAux();
 buildSettlementRetryState();
 
+/** Drops rows whose behavior signature (inputs read on the executed branch plus verdicts) repeats. */
+function dedupeBy<T>(rows: T[], signature: (row: T) => string): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = signature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const halt_blocks_enter = dedupeBy(haltEnter, (r) =>
+  JSON.stringify([r.action, r.halted, r.expected_blocks]),
+);
+const pool_count_blocks_enter = dedupeBy(poolCount, (r) =>
+  r.action === "ENTER"
+    ? JSON.stringify([r.action, r.pool_present, r.open_in_pool, r.max_per_pool, r.expected_blocks])
+    : JSON.stringify([r.action, r.expected_blocks]),
+);
+const halt_armedRows = dedupeBy(haltArmed, (r) =>
+  JSON.stringify([
+    r.rolling_neg,
+    r.rolling_mag_c,
+    r.threshold_mag_c,
+    r.expected_halts,
+  ]),
+);
+const halt_armed_since = dedupeBy(haltArmedSince, (r) =>
+  JSON.stringify([
+    r.closes,
+    r.window,
+    r.threshold_cents,
+    r.since_closed_at_ms,
+    r.expected_halts,
+  ]),
+);
+const rwa_market_hours = dedupeBy(rwaHours, (r) =>
+  JSON.stringify([
+    r.market_open,
+    r.enabled,
+    r.is_rwa,
+    r.has_open_position,
+    r.expected_block_enter,
+    r.expected_exit,
+  ]),
+);
+const volume_auth_fee_ceiling = dedupeBy(feeCeiling, (r) =>
+  JSON.stringify([r.has_config, r.base_bps, r.dynamic_bps, r.expected_ceiling_bps]),
+);
+const volume_auth_fee_outlier = dedupeBy(feeOutlier, (r) =>
+  r.measured
+    ? JSON.stringify([
+        true,
+        r.fee_bps,
+        r.has_config,
+        r.base_bps,
+        r.dynamic_bps,
+        r.expected_outlier,
+      ])
+    : JSON.stringify([false, r.expected_outlier]),
+);
+const resolve_probe_aux = dedupeBy(probeAux, (r) =>
+  JSON.stringify([r.probes, r.floor, r.expected_chunk]),
+);
+const settlement_retry_state = dedupeBy(retryState, (r) =>
+  JSON.stringify([r.prepared_no_sig, r.transient, r.expired, r.expected_state]),
+);
+
 const fixture = {
-  halt_blocks_enter: haltEnter,
-  pool_count_blocks_enter: poolCount,
-  halt_armed: haltArmed,
-  halt_armed_since: haltArmedSince,
-  rwa_market_hours: rwaHours,
-  volume_auth_fee_ceiling: feeCeiling,
-  volume_auth_fee_outlier: feeOutlier,
-  resolve_probe_aux: probeAux,
-  settlement_retry_state: retryState,
+  halt_blocks_enter,
+  pool_count_blocks_enter,
+  halt_armed: halt_armedRows,
+  halt_armed_since,
+  rwa_market_hours,
+  volume_auth_fee_ceiling,
+  volume_auth_fee_outlier,
+  resolve_probe_aux,
+  settlement_retry_state,
 };
 
 writeFileSync(FIXTURE_PATH, `${JSON.stringify(fixture, null, 2)}\n`);
 const total =
-  haltEnter.length +
-  poolCount.length +
-  haltArmed.length +
-  haltArmedSince.length +
-  rwaHours.length +
-  feeCeiling.length +
-  feeOutlier.length +
-  probeAux.length +
-  retryState.length;
+  halt_blocks_enter.length +
+  pool_count_blocks_enter.length +
+  halt_armedRows.length +
+  halt_armed_since.length +
+  rwa_market_hours.length +
+  volume_auth_fee_ceiling.length +
+  volume_auth_fee_outlier.length +
+  resolve_probe_aux.length +
+  settlement_retry_state.length;
 process.stdout.write(
-  `ops-market-guards fixture: ${total} rows (halt-enter=${haltEnter.length}, pool-count=${poolCount.length}, halt-armed=${haltArmed.length}, halt-since=${haltArmedSince.length}, rwa=${rwaHours.length}, fee-ceiling=${feeCeiling.length}, fee-outlier=${feeOutlier.length}, probe-aux=${probeAux.length}, retry-state=${retryState.length})\n`,
+  `ops-market-guards fixture: ${total} rows (halt-enter=${halt_blocks_enter.length}, pool-count=${pool_count_blocks_enter.length}, halt-armed=${halt_armedRows.length}, halt-since=${halt_armed_since.length}, rwa=${rwa_market_hours.length}, fee-ceiling=${volume_auth_fee_ceiling.length}, fee-outlier=${volume_auth_fee_outlier.length}, probe-aux=${resolve_probe_aux.length}, retry-state=${settlement_retry_state.length})\n`,
 );
