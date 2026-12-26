@@ -4,9 +4,13 @@ import path from "path";
 import { createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { format } from "node:util";
-import { stringifySafe } from "./bigint-json.js";
 import { getPrismLogsPath } from "./paths.js";
-import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
+import {
+  RPC_SECRET_ENV_KEYS,
+  configuredSecretValues,
+  redactRpcText,
+  redactWithConfiguredSecrets,
+} from "./rpc-url.js";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -346,21 +350,45 @@ export const SECRET_ENV_KEYS = [
 const URL_SECRET_PARAM_RE =
   /([?&](?:api[-_]?key|apikey|access[-_]?token|token|secret|key)=)[^&\s"'\\]+/gi;
 
-export function redactSecrets(text: string): string {
+function redactSecretsWith(text: string, secrets: ReadonlyArray<string>): string {
   // Fast path for short identifier-shaped text (log keys, enums): every
   // configured secret candidate is >= 8 chars (see buildConfiguredSecretCache)
   // and the URL-credential shapes require `=` or `://`, so a shorter plain
-  // identifier cannot carry either. Skips the env-cache validation + full pass.
+  // identifier cannot carry either. Skips the full pass.
   if (text.length < 8 && text.indexOf("=") === -1 && text.indexOf("://") === -1) return text;
   // Exact configured values first: `redactRpcText` lowercases hostnames, so a
   // configured `https://RPC.example/opaque` would no longer match verbatim.
-  let out = redactConfiguredSecrets(text, SECRET_ENV_KEYS);
+  let out = redactWithConfiguredSecrets(text, secrets);
   // Fast path: URL-credential redaction only applies to text containing a
   // query `=` assignment or an `http(s)://` URL. Most log fields are plain
   // prose/identifiers; skip both regex passes and the follow-up exact pass.
   if (out.indexOf("=") === -1 && out.indexOf("://") === -1) return out;
   out = redactRpcText(out).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
-  return redactConfiguredSecrets(out, SECRET_ENV_KEYS).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
+  return redactWithConfiguredSecrets(out, secrets).replace(URL_SECRET_PARAM_RE, "$1[REDACTED]");
+}
+
+export function redactSecrets(text: string): string {
+  return redactSecretsWith(text, configuredSecretValues(SECRET_ENV_KEYS));
+}
+
+// Output wrappers (console echo in this module, stdout/stderr redirection in
+// run-engine) re-run redaction on every chunk written to the streams. Lines
+// the logger emits are already fully sanitized field by field, so while the
+// echo runs inside this synchronous scope those wrappers skip the redundant
+// second/third scan; any other writer still gets the full redaction pass.
+let sanitizedOutputDepth = 0;
+
+export function isSanitizedOutputWrite(): boolean {
+  return sanitizedOutputDepth > 0;
+}
+
+function withSanitizedOutput<T>(run: () => T): T {
+  sanitizedOutputDepth += 1;
+  try {
+    return run();
+  } finally {
+    sanitizedOutputDepth -= 1;
+  }
 }
 
 function isStringChunk(chunk: string | Uint8Array): chunk is string {
@@ -370,11 +398,12 @@ function isStringChunk(chunk: string | Uint8Array): chunk is string {
 
 function redactOutputChunk(chunk: string | Uint8Array, encoding?: BufferEncoding): string {
   try {
-    if (isStringChunk(chunk)) return redactSecrets(chunk);
+    if (isStringChunk(chunk)) return isSanitizedOutputWrite() ? chunk : redactSecrets(chunk);
     const buffer = Buffer.isBuffer(chunk)
       ? chunk
       : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-    return redactSecrets(buffer.toString(encoding ?? "utf8"));
+    const text = buffer.toString(encoding ?? "utf8");
+    return isSanitizedOutputWrite() ? text : redactSecrets(text);
   } catch {
     return isStringChunk(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
   }
@@ -384,7 +413,8 @@ let outputRedactionInstalled = false;
 
 function formatRedactedConsoleArgs(args: readonly unknown[]): string {
   try {
-    return redactSecrets(format(...args));
+    const formatted = format(...args);
+    return isSanitizedOutputWrite() ? formatted : redactSecrets(formatted);
   } catch {
     return args.map((arg) => redactSecrets(String(arg))).join(" ");
   }
@@ -448,11 +478,11 @@ export function installOutputRedaction(): void {
   installConsoleRedaction();
 }
 
-function sanitizeError(value: Error): LoggableData {
+function sanitizeError(value: Error, secrets: ReadonlyArray<string>): LoggableData {
   return {
     name: value.name,
-    message: redactSecrets(value.message),
-    stack: value.stack === undefined ? undefined : redactSecrets(value.stack),
+    message: redactSecretsWith(value.message, secrets),
+    stack: value.stack === undefined ? undefined : redactSecretsWith(value.stack, secrets),
   };
 }
 
@@ -462,17 +492,23 @@ function sanitizeArray(
   value: readonly LoggableData[],
   seen: WeakSet<object>,
   depth: number,
+  secrets: ReadonlyArray<string>,
 ): LoggableData {
   if (seen.has(value)) return "[circular]";
   seen.add(value);
   try {
-    return value.map((entry) => sanitizeData(entry, seen, depth + 1));
+    return value.map((entry) => sanitizeData(entry, seen, depth + 1, secrets));
   } finally {
     seen.delete(value);
   }
 }
 
-function sanitizeRecord(value: LogRecord, seen: WeakSet<object>, depth: number): LoggableData {
+function sanitizeRecord(
+  value: LogRecord,
+  seen: WeakSet<object>,
+  depth: number,
+  secrets: ReadonlyArray<string>,
+): LoggableData {
   if (seen.has(value)) return "[circular]";
   seen.add(value);
   const out: Record<string, LoggableData | undefined> = {};
@@ -480,7 +516,7 @@ function sanitizeRecord(value: LogRecord, seen: WeakSet<object>, depth: number):
     for (const key of Object.keys(value)) {
       const entry = value[key];
       if (entry !== undefined) {
-        out[redactSecrets(key)] = sanitizeData(entry, seen, depth + 1);
+        out[redactSecretsWith(key, secrets)] = sanitizeData(entry, seen, depth + 1, secrets);
       }
     }
     return out;
@@ -489,14 +525,19 @@ function sanitizeRecord(value: LogRecord, seen: WeakSet<object>, depth: number):
   }
 }
 
-function sanitizeObject(value: LoggableData, seen: WeakSet<object>, depth: number): LoggableData {
+function sanitizeObject(
+  value: LoggableData,
+  seen: WeakSet<object>,
+  depth: number,
+  secrets: ReadonlyArray<string>,
+): LoggableData {
   if (value instanceof Date) return value.toISOString();
-  if (value instanceof Error) return sanitizeError(value);
+  if (value instanceof Error) return sanitizeError(value, secrets);
   if (depth >= 8) return "[depth-limit]";
-  if (Array.isArray(value)) return sanitizeArray(value, seen, depth);
+  if (Array.isArray(value)) return sanitizeArray(value, seen, depth, secrets);
   if (value instanceof Object && !(value instanceof Function)) {
     // SAFETY: the runtime Object/Function guard above establishes a record-like value.
-    return sanitizeRecord(value as LogRecord, seen, depth);
+    return sanitizeRecord(value as LogRecord, seen, depth, secrets);
   }
   return "[unserializable]";
 }
@@ -512,12 +553,13 @@ function sanitizeData(
   value: LoggableData | bigint,
   seen: WeakSet<object>,
   depth: number,
+  secrets: ReadonlyArray<string>,
 ): LoggableData {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- caller-owned log data may hold JS primitives before the object walk.
   const valueType = typeof value;
   if (valueType === "string") {
     // SAFETY: valueType === "string" establishes the string primitive.
-    return redactSecrets(value as string);
+    return redactSecretsWith(value as string, secrets);
   }
   if (valueType === "number" || valueType === "boolean") {
     // SAFETY: valueType establishes the number|boolean primitive.
@@ -530,15 +572,17 @@ function sanitizeData(
   }
   // SAFETY: the typeof branches above handled strings, numbers, booleans,
   // null, and bigints; the remaining values are objects/functions/symbols.
-  return sanitizeObject(value as LoggableData, seen, depth);
+  return sanitizeObject(value as LoggableData, seen, depth, secrets);
 }
 
 function serializeEntry(entry: LogEntry): string {
   try {
-    return stringifySafe(entry);
+    // The entry is already sanitized (no bigints/cycles), so the plain
+    // serializer matches stringifySafe without the per-value replacer cost.
+    return JSON.stringify(entry);
   } catch {
     try {
-      return stringifySafe({
+      return JSON.stringify({
         ts: entry.ts,
         level: entry.level,
         component: entry.component,
@@ -564,26 +608,29 @@ export function setLoggerConsoleTarget(target: "stdout" | "stderr"): void {
 }
 
 function echoConsoleLine(level: LogLevel, line: string, data?: LoggableData): void {
-  if (level === "error") {
-    console.error(line, data ?? "");
-    return;
-  }
-  if (level === "warn") {
-    console.warn(line, data ?? "");
-    return;
-  }
-  if (forceConsoleToStderr) {
-    console.error(line, data ?? "");
-    return;
-  }
-  // Level-faithful echo: a reader (and a test) can tell an info line from a
-  // debug line on stdout, and `console.info` is what every cycle-observing
-  // harness watches for.
-  if (level === "info") {
-    console.info(line, data ?? "");
-    return;
-  }
-  console.debug(line, data ?? "");
+  const echo = (): void => {
+    if (level === "error") {
+      console.error(line, data ?? "");
+      return;
+    }
+    if (level === "warn") {
+      console.warn(line, data ?? "");
+      return;
+    }
+    if (forceConsoleToStderr) {
+      console.error(line, data ?? "");
+      return;
+    }
+    // Level-faithful echo: a reader (and a test) can tell an info line from a
+    // debug line on stdout, and `console.info` is what every cycle-observing
+    // harness watches for.
+    if (level === "info") {
+      console.info(line, data ?? "");
+      return;
+    }
+    console.debug(line, data ?? "");
+  };
+  withSanitizedOutput(echo);
 }
 
 function echoLogLine(level: LogLevel, line: string, data?: LoggableData): void {
@@ -601,10 +648,13 @@ function echoLogLine(level: LogLevel, line: string, data?: LoggableData): void {
   }
 }
 
-function buildSafeData(data: LoggableData | undefined): LoggableData | undefined {
+function buildSafeData(
+  data: LoggableData | undefined,
+  secrets: ReadonlyArray<string>,
+): LoggableData | undefined {
   if (data === undefined) return undefined;
   try {
-    return sanitizeData(data, new WeakSet<object>(), 0);
+    return sanitizeData(data, new WeakSet<object>(), 0, secrets);
   } catch {
     return "[unserializable]";
   }
@@ -646,12 +696,15 @@ function writeAuditLine(entry: LogEntry): void {
 
 function emit(level: LogLevel, safeComponent: string, msg: string, data?: LoggableData): void {
   try {
-    const safeData = buildSafeData(data);
+    // Resolve (and cache-validate) the configured secrets once per emit so
+    // every field in the line reuses the same candidate list.
+    const secrets = configuredSecretValues(SECRET_ENV_KEYS);
+    const safeData = buildSafeData(data, secrets);
     const entry: LogEntry = {
       ts: new Date().toISOString(),
       level,
       component: safeComponent,
-      msg: redactSecrets(msg),
+      msg: redactSecretsWith(msg, secrets),
     };
     if (safeData !== undefined) entry.data = safeData;
 

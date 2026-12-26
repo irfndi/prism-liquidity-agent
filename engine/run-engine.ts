@@ -12,6 +12,7 @@ import {
   AUDIT_TRAIL_MAX_BYTES,
   createLogger,
   installOutputRedaction,
+  isSanitizedOutputWrite,
   redactSecrets,
 } from "./logger.js";
 import { installWireMeter, setWireMeterEnabled } from "./wire-meter.js";
@@ -77,11 +78,12 @@ function isStringStreamChunk(chunk: string | Uint8Array): chunk is string {
 
 function redactStreamChunk(chunk: string | Uint8Array, encoding?: BufferEncoding): string {
   try {
-    if (isStringStreamChunk(chunk)) return redactSecrets(chunk);
+    if (isStringStreamChunk(chunk)) return isSanitizedOutputWrite() ? chunk : redactSecrets(chunk);
     const buffer = Buffer.isBuffer(chunk)
       ? chunk
       : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-    return redactSecrets(buffer.toString(encoding ?? "utf8"));
+    const text = buffer.toString(encoding ?? "utf8");
+    return isSanitizedOutputWrite() ? text : redactSecrets(text);
   } catch {
     return isStringStreamChunk(chunk) ? chunk : Buffer.from(chunk).toString("utf8");
   }
