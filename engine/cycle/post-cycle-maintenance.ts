@@ -5,7 +5,7 @@
 
 import { getUnpricedWalletMintCount } from "../adapter-service.js";
 import { emitCycleCompleteFrom } from "./cycle-signal.js";
-import { emitProposalCreatedEvents, emitSafetyPauseTransition } from "../companion-events.js";
+import { emitSafetyPauseTransition, observeProposalQueue } from "../companion-events.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
@@ -195,10 +195,14 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         .pruneProposals(now, rt.config.agentProposalStaleMs)
         .pipe(Effect.catch(() => Effect.void));
       // SAFETY: the catch fallback is an empty list satisfying ReadonlyArray<AgentProposal>.
-      const queuedProposals = yield* rt.db
+      const queuedProposalsRead: ReadonlyArray<AgentProposal> | null = yield* rt.db
         .listProposals({ statuses: ["pending", "approved"] })
-        .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
-      emitProposalCreatedEvents(queuedProposals);
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      const queuedProposals = queuedProposalsRead ?? [];
+      // A failed queue read is not an empty queue: observing its [] fallback
+      // would seed the creation-edge seen-set and re-emit every existing
+      // proposal once the DB recovers. Only a proven read advances observation.
+      observeProposalQueue(queuedProposalsRead);
       const lastProposalAt =
         queuedProposals.length > 0
           ? Math.max(...queuedProposals.map((p) => p.proposedAt))

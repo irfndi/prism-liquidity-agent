@@ -78,7 +78,8 @@ claude mcp add prism -- prism mcp
 Any other MCP client: launch `prism mcp` as a stdio server with no special
 arguments; it reads the same SQLite DB the daemon uses.
 
-Read-only HTTP fallback (`AGENT_HTTP_PORT`, loopback, GET/HEAD-only):
+Read-only HTTP fallback (`AGENT_HTTP_PORT`, loopback; JSON routes GET/HEAD-only,
+SSE GET-only so `HEAD /v1/events/stream` returns 405):
 `/health` (heartbeat freshness + DB readability), `/status` (realized PnL
 from SQLite), `/positions`, `/decisions`, `/proposals`, `/diagnostics`,
 `/settlements`, `/config`, `/agent-policy`, plus the versioned companion

@@ -193,7 +193,10 @@ interface HarnessPositionJson {
   readonly ilVsHodlUsd: number | null;
   readonly timeInRangePct: number | null;
   readonly feeAprPct: number | null;
+  /** Stored ENTRY bin anchor (valuation uses it); never current range status. */
   readonly activeBinId: number;
+  /** Current active bin from the latest pool snapshot; null when never snapshotted. */
+  readonly currentActiveBinId: number | null;
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly timestamp: number;
@@ -519,27 +522,44 @@ function enrichPositionSymbols(
   });
 }
 
+interface PositionEnrichment {
+  readonly positions: PositionRecord[];
+  /** Latest observed active bin per pool; absent = no snapshot, never a guess. */
+  readonly currentActiveBinIds: ReadonlyMap<string, number>;
+}
+
+/**
+ * One latest-snapshot read per held pool: token metadata for symbol healing
+ * AND the current active bin that range status must project from. The stored
+ * `position.activeBinId` is the entry/valuation anchor and is never refreshed,
+ * so it cannot answer "is this position in range right now?".
+ */
 function enrichPositions(
   db: DbApi,
   positions: ReadonlyArray<PositionRecord>,
-): Effect.Effect<PositionRecord[], never> {
+): Effect.Effect<PositionEnrichment, never> {
   return Effect.gen(function* () {
     const poolMints = new Map<
       string,
       { tokenXMint?: string | undefined; tokenYMint?: string | undefined }
     >();
     const mintSymbols = new Map<string, string>();
+    const currentActiveBinIds = new Map<string, number>();
     const cache = yield* loadPersistedCache(db, TOKEN_META_CACHE_NAMESPACE);
     for (const [mint, entry] of cache) {
       recordRealSymbol(mintSymbols, mint, entry.meta.symbol);
     }
-    const getLatestSnapshot = db.getLatestSnapshot;
+    // Light projection: no bin-array decode for a scalar active bin + mints.
+    const getLatestSnapshot = db.getLatestLightSnapshot ?? db.getLatestSnapshot;
     for (const poolAddress of new Set(positions.map((p) => p.poolAddress))) {
       const snapshot =
         getLatestSnapshot !== undefined
           ? yield* getLatestSnapshot(poolAddress).pipe(Effect.catch(() => Effect.succeed(null)))
           : null;
       if (snapshot === null) continue;
+      if (Number.isFinite(snapshot.activeBinId)) {
+        currentActiveBinIds.set(poolAddress, snapshot.activeBinId);
+      }
       poolMints.set(poolAddress, {
         tokenXMint: snapshot.tokenXMint,
         tokenYMint: snapshot.tokenYMint,
@@ -547,8 +567,15 @@ function enrichPositions(
       recordRealSymbol(mintSymbols, snapshot.tokenXMint, snapshot.tokenXSymbol);
       recordRealSymbol(mintSymbols, snapshot.tokenYMint, snapshot.tokenYSymbol);
     }
-    return enrichPositionSymbols(positions, poolMints, mintSymbols);
-  }).pipe(Effect.catchCause(() => Effect.succeed([...positions])));
+    return {
+      positions: enrichPositionSymbols(positions, poolMints, mintSymbols),
+      currentActiveBinIds,
+    };
+  }).pipe(
+    Effect.catchCause(() =>
+      Effect.succeed({ positions: [...positions], currentActiveBinIds: new Map() }),
+    ),
+  );
 }
 
 /**
@@ -714,6 +741,7 @@ function projectPositions(
   positions: ReadonlyArray<PositionRecord>,
   prices: ReadonlyMap<string, number>,
   shadows: ReadonlyMap<string, HarnessPositionJson["shadowHedge"]>,
+  currentActiveBinIds: ReadonlyMap<string, number>,
   now: number,
 ): HarnessPositionJson[] {
   return positions.map((pos) => {
@@ -755,6 +783,7 @@ function projectPositions(
       timeInRangePct: analytics.timeInRangePct,
       feeAprPct: analytics.feeAprPct,
       activeBinId: pos.activeBinId,
+      currentActiveBinId: currentActiveBinIds.get(pos.poolAddress) ?? null,
       lowerBinId: pos.lowerBinId,
       upperBinId: pos.upperBinId,
       timestamp: pos.timestamp,
@@ -1389,10 +1418,11 @@ export function readHarnessReadModel(
     const autonomousWalletAddress = walletAddress ?? "paper";
 
     const positionSnapshot = yield* readPositionSnapshot(db);
-    const positions = yield* enrichPositions(db, [
+    const enrichment = yield* enrichPositions(db, [
       ...positionSnapshot.activePositions,
       ...positionSnapshot.pendingClosePositions,
     ]);
+    const positions = enrichment.positions;
     const prices = yield* readSnapshotPrices(db, positions);
     const shadows = yield* readShadowHedgeStates(db, positions);
     const realizedPnlUsd = positionSnapshot.closedRealizedPnlUsd;
@@ -1423,7 +1453,13 @@ export function readHarnessReadModel(
       autonomousWalletAddress,
       now,
     );
-    const projectedPositions = projectPositions(positions, prices, shadows, now);
+    const projectedPositions = projectPositions(
+      positions,
+      prices,
+      shadows,
+      enrichment.currentActiveBinIds,
+      now,
+    );
     const candidatesJson = mapCandidates(autonomous.candidates);
     const lastCycle = cycleState.lastCycle;
     // PID liveness alone is not ownership: the OS can recycle a dead

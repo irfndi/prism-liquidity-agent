@@ -155,7 +155,11 @@ interface V1RangeProjection {
 }
 
 function projectV1Range(position: HarnessReadModel["positions"][number]): V1RangeProjection {
-  const activeBinId = finiteOrNull(position.activeBinId);
+  // Current range status comes from the latest OBSERVED pool bin. The stored
+  // position row bin is the entry/valuation anchor and never moves, so using
+  // it would report a position as in-range after the pool walked away.
+  const activeBinId =
+    position.currentActiveBinId === null ? null : finiteOrNull(position.currentActiveBinId);
   const lowerBinId = finiteOrNull(position.lowerBinId);
   const upperBinId = finiteOrNull(position.upperBinId);
   if (activeBinId === null || lowerBinId === null || upperBinId === null) {
@@ -921,7 +925,7 @@ export class HttpStatusServer {
         port,
         hostname: "127.0.0.1",
         // Bun.serve is the runtime boundary: the Effect route handler runs once here.
-        fetch: (request) => {
+        fetch: (request, server) => {
           if (!isAllowedHostHeader(request.headers.get("host"))) {
             return jsonErrorResponse(
               403,
@@ -939,6 +943,11 @@ export class HttpStatusServer {
           const url = parseRequestUrl(request.url);
           if (url === null) {
             return jsonErrorResponse(400, "bad_request", "Bad request");
+          }
+          // Bun's default 10 s idleTimeout closes a quiet SSE stream before the
+          // first 30 s keepalive frame. The stream is the only long-lived route.
+          if (request.method === "GET" && url.pathname === HTTP_STATUS_STREAM_ENDPOINT) {
+            server.timeout(request, 0);
           }
           const failInternal = (err: Error | string): Response => {
             logger.error("HTTP status server request failed", {

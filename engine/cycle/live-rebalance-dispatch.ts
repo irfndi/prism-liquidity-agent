@@ -812,7 +812,7 @@ function executeLiveRebalance(
           createdAt: Date.now(),
         })
         .pipe(Effect.catch(() => Effect.void));
-      emitPositionRebalancedEvent(updated, "live");
+      emitPositionRebalancedEvent(updated, "live", pool.activeBinId);
       return { executed: true, error: undefined };
     }
     // Atomic failure leaves the on-chain position untouched — unless the

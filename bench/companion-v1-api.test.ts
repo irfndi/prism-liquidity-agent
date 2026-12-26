@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
+import * as ManagedRuntime from "effect/ManagedRuntime";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { HttpStatusServer } from "../engine/http-status-server.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
+import { DbLive } from "../engine/db-service.js";
 import type { HarnessReadModel } from "../engine/harness-read-model.js";
 import { NO_EPOCH_REGRESSION } from "../engine/deploy-epochs.js";
 import {
@@ -9,13 +14,16 @@ import {
   COMPANION_EVENT_SCHEMA_VERSION,
   companionEventsAfter,
   emitCompanionEvent,
+  emitPositionRebalancedEvent,
   emitSafetyPauseTransition,
   formatSseEvent,
   subscribeCompanionEvents,
   type CompanionEvent,
 } from "../engine/companion-events.js";
-import type { AgentStateApi } from "../engine/services.js";
+import { DbService, type AgentStateApi } from "../engine/services.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
+import type { PoolSnapshot } from "../engine/types.js";
+import { defaultAppConfig, makeBinArray, makePosition } from "./helpers.js";
 
 /**
  * Versioned companion API + SSE stream.
@@ -280,6 +288,7 @@ function readModel(overrides: Partial<HarnessReadModel> = {}): HarnessReadModel 
         timeInRangePct: 95,
         feeAprPct: 120,
         activeBinId: 100,
+        currentActiveBinId: 100,
         lowerBinId: 90,
         upperBinId: 110,
         timestamp: now - 90 * 60_000,
@@ -308,6 +317,7 @@ function readModel(overrides: Partial<HarnessReadModel> = {}): HarnessReadModel 
         timeInRangePct: 60,
         feeAprPct: 40,
         activeBinId: 50,
+        currentActiveBinId: 50,
         lowerBinId: 60,
         upperBinId: 70,
         timestamp: now - 30 * 60_000,
@@ -578,6 +588,61 @@ function sseDataPayloads(buffer: string): CompanionEvent[] {
     });
 }
 
+/** Minimal Bun server surface the SSE route touches (idle-timeout control). */
+interface FakeTimeoutServer {
+  timeout: (request: Request, seconds: number) => void;
+}
+
+type CapturedFetch = (request: Request, server: FakeTimeoutServer) => Response | Promise<Response>;
+
+interface CapturedServeOptions {
+  fetch: CapturedFetch | null;
+}
+
+const MOVED_POOL = "PoolMoved1111111111111111111111111111111";
+const NO_SNAPSHOT_POOL = "PoolNoSnap111111111111111111111111111111";
+
+function poolSnapshotRow(args: {
+  readonly poolAddress: string;
+  readonly activeBinId: number;
+  readonly timestamp: number;
+}): PoolSnapshot {
+  return {
+    poolAddress: args.poolAddress,
+    timestamp: args.timestamp,
+    activeBinId: args.activeBinId,
+    tvlUsd: 100_000,
+    volume24hUsd: 10_000,
+    fees24hUsd: 100,
+    apr: 36.5,
+    currentPrice: 150,
+    binStep: 10,
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "USDC",
+    binArray: makeBinArray(args.activeBinId, 5),
+    statsSource: "datapi",
+  };
+}
+
+/** Fresh module instance so proposal/observation state starts unseeded. */
+async function freshCompanionEvents(): Promise<typeof import("../engine/companion-events.js")> {
+  vi.resetModules();
+  return import("../engine/companion-events.js");
+}
+
+function proposalInput(proposalId: string, index = 0) {
+  const proposedAt = Date.now() + index;
+  return {
+    proposalId,
+    poolAddress: MOVED_POOL,
+    action: "ENTER",
+    confidence: 0.8,
+    source: "agent",
+    proposedAt,
+    expiresAt: proposedAt + 60_000,
+  };
+}
+
 describe("Companion v1 API and SSE", () => {
   it("serializes SSE frames with the versioned envelope and isolates throwing subscribers", () => {
     const event = emitCompanionEvent("scan.completed", { scanned: 3 });
@@ -692,6 +757,240 @@ describe("Companion v1 API and SSE", () => {
         oorSide: "below",
       });
     });
+  });
+
+  it("derives /v1/positions range status from the latest pool snapshot", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-companion-v1-positions-"));
+    const dbPath = path.join(home, "prism.db");
+    const runtime = ManagedRuntime.make(DbLive(dbPath));
+    try {
+      const db = await runtime.runPromise(
+        Effect.gen(function* () {
+          return yield* DbService;
+        }),
+      );
+      const now = Date.now();
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          // Entry at bin 100 inside [90, 110]; the pool has since moved to 120.
+          yield* db.savePosition(
+            makePosition({
+              positionId: "paper-moved-1",
+              poolAddress: MOVED_POOL,
+              activeBinId: 100,
+              lowerBinId: 90,
+              upperBinId: 110,
+              timestamp: now - 3_600_000,
+            }),
+          );
+          // Entry at bin 50 inside [40, 60]; this pool was never snapshotted.
+          yield* db.savePosition(
+            makePosition({
+              positionId: "paper-no-snapshot-2",
+              poolAddress: NO_SNAPSHOT_POOL,
+              activeBinId: 50,
+              lowerBinId: 40,
+              upperBinId: 60,
+              timestamp: now - 1_800_000,
+            }),
+          );
+          yield* db.saveSnapshot(
+            poolSnapshotRow({ poolAddress: MOVED_POOL, activeBinId: 120, timestamp: now }),
+          );
+        }),
+      );
+      const port = ephemeralPort();
+      const server = new HttpStatusServer(
+        defaultAppConfig({ agentHttpPort: port, paperTrading: true }),
+        mockState(),
+        { db },
+      );
+      await Effect.runPromise(server.start());
+      const base = `http://127.0.0.1:${port}`;
+      try {
+        // SAFETY: the server builds this body from the frozen v1PositionsResponse contract asserted below.
+        const body = (await (await fetchJson(base, "/v1/positions")).json()) as PositionsBody;
+        expect(body.count).toBe(2);
+        const moved = body.positions.find((position) => position.positionId === "paper-moved-1");
+        expect(moved).toBeDefined();
+        expect(moved).toMatchObject({
+          activeBinId: 120,
+          lowerBinId: 90,
+          upperBinId: 110,
+          inRange: false,
+          oorSide: "above",
+        });
+        // Never snapshotted: report unknown honestly, not the stale entry bin.
+        const missing = body.positions.find(
+          (position) => position.positionId === "paper-no-snapshot-2",
+        );
+        expect(missing).toBeDefined();
+        expect(missing).toMatchObject({ activeBinId: null, inRange: null, oorSide: null });
+
+        // The shared read model keeps the stored entry anchor for valuation.
+        // SAFETY: the server builds this body from the frozen /status envelope; only the position fields below are read.
+        const status = (await (await fetchJson(base, "/status")).json()) as {
+          positions: Array<{
+            positionId: string;
+            activeBinId: number;
+            currentActiveBinId: number | null;
+          }>;
+        };
+        const anchor = status.positions.find((position) => position.positionId === "paper-moved-1");
+        expect(anchor).toMatchObject({ activeBinId: 100, currentActiveBinId: 120 });
+      } finally {
+        await Effect.runPromise(server.stop());
+      }
+    } finally {
+      await runtime.dispose();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("carries the caller-supplied current pool bin on position.rebalanced", () => {
+    const received: CompanionEvent[] = [];
+    const unsubscribe = subscribeCompanionEvents((event) => {
+      if (event.type === "position.rebalanced") received.push(event);
+    });
+    if (unsubscribe === null) throw new Error("event bus unexpectedly full");
+    const ref = {
+      positionId: "paper-rebalanced-1",
+      poolAddress: MOVED_POOL,
+      tokenXSymbol: "SOL",
+      tokenYSymbol: "USDC",
+      positionMode: "normal",
+      depositedUsd: 100,
+      lowerBinId: 190,
+      upperBinId: 210,
+      // Stored ENTRY anchor — must never be reported as the current bin.
+      activeBinId: 100,
+    } as const;
+    try {
+      emitPositionRebalancedEvent(ref, "paper", 200);
+      emitPositionRebalancedEvent(ref, "live", null);
+    } finally {
+      unsubscribe();
+    }
+    expect(received).toHaveLength(2);
+    expect(received[0]!.payload).toMatchObject({
+      positionId: "paper-rebalanced-1",
+      mode: "paper",
+      lowerBinId: 190,
+      upperBinId: 210,
+      activeBinId: 200,
+    });
+    expect(received[1]!.payload.activeBinId).toBeNull();
+  });
+
+  it("never re-emits creation edges for an unchanged queue larger than its memory", async () => {
+    const events = await freshCompanionEvents();
+    const seen: CompanionEvent[] = [];
+    const unsubscribe = events.subscribeCompanionEvents((event) => {
+      if (event.type === "proposal.created") seen.push(event);
+    });
+    if (unsubscribe === null) throw new Error("event bus unexpectedly full");
+    try {
+      // Deterministic seed (the first observation only seeds).
+      events.observeProposalQueue([]);
+      const queue = Array.from({ length: 201 }, (_, index) =>
+        proposalInput(`bulk-dedup-${index}`, index),
+      );
+      events.observeProposalQueue(queue);
+      expect(seen).toHaveLength(201);
+      // The queue is unchanged and larger than the 200-id memory bound: a
+      // naive oldest-eviction would re-announce successors every poll.
+      events.observeProposalQueue(queue);
+      expect(seen).toHaveLength(201);
+      // A genuinely new proposal still announces exactly once.
+      events.observeProposalQueue([...queue, proposalInput("bulk-dedup-new", 999)]);
+      expect(seen).toHaveLength(202);
+      expect(seen[201]!.payload.proposalId).toBe("bulk-dedup-new");
+      events.observeProposalQueue([...queue, proposalInput("bulk-dedup-new", 999)]);
+      expect(seen).toHaveLength(202);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("does not seed proposal observation from a failed queue read", async () => {
+    const events = await freshCompanionEvents();
+    const seen: CompanionEvent[] = [];
+    const unsubscribe = events.subscribeCompanionEvents((event) => {
+      if (event.type === "proposal.created") seen.push(event);
+    });
+    if (unsubscribe === null) throw new Error("event bus unexpectedly full");
+    try {
+      // A failed read (null) must not seed the seen-set as an empty queue.
+      events.observeProposalQueue(null);
+      // The first PROVEN read is still the seeding observation.
+      events.observeProposalQueue([proposalInput("recovered-1")]);
+      expect(seen).toHaveLength(0);
+      events.observeProposalQueue([proposalInput("recovered-1")]);
+      expect(seen).toHaveLength(0);
+      events.observeProposalQueue([proposalInput("recovered-1"), proposalInput("recovered-2", 1)]);
+      expect(seen.map((event) => event.payload.proposalId)).toEqual(["recovered-2"]);
+      // A later failed read never forgets the observed set.
+      events.observeProposalQueue(null);
+      events.observeProposalQueue([proposalInput("recovered-1"), proposalInput("recovered-2", 1)]);
+      expect(seen).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("disables Bun's idle timeout for the SSE stream route only", async () => {
+    // Probe the port BEFORE patching Bun.serve so the probe is not captured.
+    const port = ephemeralPort();
+    const captured: CapturedServeOptions = { fetch: null };
+    const originalServe = Bun.serve;
+    // SAFETY: the wrapper preserves Bun.serve's options signature and runtime
+    // behaviour; it only records the options object before delegating.
+    Bun.serve = ((options: Parameters<typeof Bun.serve>[0]) => {
+      // SAFETY: Bun invokes the configured handler as (request, server); the
+      // stub server below exposes only `timeout`, the one member this route uses.
+      captured.fetch = (options.fetch as CapturedFetch | undefined) ?? null;
+      return originalServe(options);
+    }) as typeof Bun.serve;
+    const server = new HttpStatusServer(baseConfig({ agentHttpPort: port }), mockState(), {
+      readModel: () => Effect.succeed(readModel()),
+    });
+    try {
+      await Effect.runPromise(server.start());
+      const handler = captured.fetch;
+      if (handler === null) throw new Error("Bun.serve fetch handler was not captured");
+      const timeouts: Array<{ path: string; seconds: number }> = [];
+      const fakeServer = {
+        timeout: (request: Request, seconds: number) => {
+          timeouts.push({ path: new URL(request.url).pathname, seconds });
+        },
+      };
+      const headers = { host: `127.0.0.1:${port}` };
+
+      const stream = await handler(
+        new Request(`http://127.0.0.1:${port}/v1/events/stream`, { headers }),
+        fakeServer,
+      );
+      expect(stream.status).toBe(200);
+      // 0 = disable the timeout entirely; Bun's 10 s default would kill a quiet
+      // stream before the 30 s keepalive frame.
+      expect(timeouts).toEqual([{ path: "/v1/events/stream", seconds: 0 }]);
+      await stream.body?.cancel();
+
+      const summary = await handler(
+        new Request(`http://127.0.0.1:${port}/v1/summary`, { headers }),
+        fakeServer,
+      );
+      expect(summary.status).toBe(200);
+      const head = await handler(
+        new Request(`http://127.0.0.1:${port}/v1/events/stream`, { method: "HEAD", headers }),
+        fakeServer,
+      );
+      expect(head.status).toBe(405);
+      expect(timeouts).toHaveLength(1);
+    } finally {
+      Bun.serve = originalServe;
+      await Effect.runPromise(server.stop());
+    }
   });
 
   it("summarizes the latest scanned pools with structured gate tags", async () => {

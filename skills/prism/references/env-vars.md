@@ -42,7 +42,7 @@ never connects back. See [agent-harness.md](agent-harness.md).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AGENT_HTTP_PORT` | `0` | Read-only HTTP status API port, GET/HEAD-only; includes `/v1/summary`, `/v1/positions`, `/v1/scan/latest`, and the `/v1/events/stream` SSE stream (`0` disables). |
+| `AGENT_HTTP_PORT` | `0` | Read-only HTTP status API port; JSON routes GET/HEAD-only, and `/v1/summary`, `/v1/positions`, `/v1/scan/latest` plus the GET-only `/v1/events/stream` SSE stream (`0` disables). |
 | `AGENT_PROPOSAL_MODE` | `autonomous` | `autonomous` (stored, never applied) or `supervised` (ENTER/REBALANCE need `prism approve`; EXIT free). |
 | `AGENT_PROPOSAL_MAX_QUEUE_SIZE` | `50` | Max queued proposals retained in the DB. |
 | `AGENT_PROPOSAL_STALE_MS` | `1800000` | Proposal validity window (30 min). |

@@ -136,10 +136,15 @@ export function emitPositionClosedEvent(
   });
 }
 
-/** `position.rebalanced` — the persisted reshaped range. */
+/**
+ * `position.rebalanced` — the persisted reshaped range plus the CURRENT pool
+ * bin observed at the rebalance. The stored `position.activeBinId` is the
+ * ENTRY anchor valuation uses, so it must never be reported as the current bin.
+ */
 export function emitPositionRebalancedEvent(
   position: CompanionPositionRef,
   mode: CompanionTradeMode,
+  activeBinId: number | null,
 ): void {
   emitCompanionEvent("position.rebalanced", {
     positionId: position.positionId,
@@ -149,7 +154,7 @@ export function emitPositionRebalancedEvent(
     mode,
     lowerBinId: position.lowerBinId,
     upperBinId: position.upperBinId,
-    activeBinId: positionActiveBin(position),
+    activeBinId: Number.isFinite(activeBinId) ? activeBinId : null,
   });
 }
 
@@ -336,11 +341,22 @@ interface ProposalCreatedInput {
 const seenProposalIds = new Set<string>();
 let proposalObservationSeeded = false;
 
-function rememberProposalId(proposalId: string): void {
-  seenProposalIds.add(proposalId);
+/**
+ * Bound the seen-set to retired proposal ids only.
+ *
+ * Ids still present in the live queue are always retained: an unchanged queue
+ * larger than the memory limit must never evict its own successors and re-emit
+ * every `proposal.created` on the next poll. Retired ids are evicted oldest
+ * first (insertion order) down to the limit, so memory stays bounded by
+ * `max(queue size, limit)`.
+ */
+function pruneRetiredProposalIds(queuedIds: ReadonlySet<string>): void {
   if (seenProposalIds.size <= COMPANION_PROPOSAL_MEMORY_LIMIT) return;
-  const oldest = seenProposalIds.values().next().value;
-  if (oldest !== undefined) seenProposalIds.delete(oldest);
+  for (const proposalId of seenProposalIds) {
+    if (seenProposalIds.size <= COMPANION_PROPOSAL_MEMORY_LIMIT) return;
+    if (queuedIds.has(proposalId)) continue;
+    seenProposalIds.delete(proposalId);
+  }
 }
 
 /**
@@ -351,15 +367,17 @@ function rememberProposalId(proposalId: string): void {
  * seeds the seen-set: rows that already existed at startup are not reported as
  * newly created.
  */
-export function emitProposalCreatedEvents(proposals: ReadonlyArray<ProposalCreatedInput>): void {
+function emitProposalCreatedEvents(proposals: ReadonlyArray<ProposalCreatedInput>): void {
+  const queuedIds = new Set(proposals.map((proposal) => proposal.proposalId));
+  pruneRetiredProposalIds(queuedIds);
   if (!proposalObservationSeeded) {
     proposalObservationSeeded = true;
-    for (const proposal of proposals) rememberProposalId(proposal.proposalId);
+    for (const proposal of proposals) seenProposalIds.add(proposal.proposalId);
     return;
   }
   for (const proposal of proposals) {
     if (seenProposalIds.has(proposal.proposalId)) continue;
-    rememberProposalId(proposal.proposalId);
+    seenProposalIds.add(proposal.proposalId);
     emitCompanionEvent("proposal.created", {
       proposalId: proposal.proposalId,
       poolAddress: proposal.poolAddress,
@@ -370,4 +388,19 @@ export function emitProposalCreatedEvents(proposals: ReadonlyArray<ProposalCreat
       expiresAt: isoAt(proposal.expiresAt),
     });
   }
+  pruneRetiredProposalIds(queuedIds);
+}
+
+/**
+ * Observe one COMPLETED proposal-queue read.
+ *
+ * `null` means the read failed. A failed read is not an empty queue: passing
+ * its `[]` placeholder here would seed the seen-set (or advance it) and the
+ * next successful read would announce every existing proposal as newly
+ * created. Callers keep the snapshot fallback themselves; this observation
+ * only advances on proven read success.
+ */
+export function observeProposalQueue(proposals: ReadonlyArray<ProposalCreatedInput> | null): void {
+  if (proposals === null) return;
+  emitProposalCreatedEvents(proposals);
 }

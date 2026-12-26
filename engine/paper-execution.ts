@@ -800,7 +800,7 @@ export function executePaperRebalance(
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
-    emitPositionRebalancedEvent(updated, "paper");
+    emitPositionRebalancedEvent(updated, "paper", pool.activeBinId);
     return { executed: true, error: undefined };
   });
 }
