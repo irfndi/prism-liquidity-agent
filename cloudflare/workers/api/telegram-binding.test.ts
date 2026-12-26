@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { env, createExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "./index";
-import { buildRequest, setupCommonSchema } from "./test-utils";
+import { buildRequest, clearRegisterRateLimit, setupCommonSchema } from "./test-utils";
 
 // Shared bot secret for bot-authenticated endpoints (X-Bot-Api-Secret header).
 const BOT_SECRET = "test-bot-api-secret";
@@ -57,6 +57,26 @@ describe("Telegram binding routes", () => {
     await env.DB.prepare("DELETE FROM users").run();
     await env.DB.prepare("DELETE FROM rate_limits").run();
     await env.CACHE.delete("rate_limit:register_telegram:unknown");
+  });
+
+  describe("POST /v1/register with a duplicate telegram_id", () => {
+    it("does not leave an orphan user, API key, or subscription behind", async () => {
+      await insertUser("existing-tg-user", "900700");
+      await clearRegisterRateLimit(env.CACHE);
+      const before = await env.DB.prepare(
+        "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM api_keys) AS keys, (SELECT COUNT(*) FROM subscriptions) AS subs",
+      ).first<{ users: number; keys: number; subs: number }>();
+      const response = await worker.fetch(
+        withBotSecret(buildRequest("POST", "/v1/register", { telegram_id: "900700" }), BOT_SECRET),
+        testEnv,
+        createExecutionContext(),
+      );
+      expect(response.status).toBe(500);
+      const after = await env.DB.prepare(
+        "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM api_keys) AS keys, (SELECT COUNT(*) FROM subscriptions) AS subs",
+      ).first<{ users: number; keys: number; subs: number }>();
+      expect(after).toEqual(before);
+    });
   });
 
   describe("POST /v1/register-telegram", () => {

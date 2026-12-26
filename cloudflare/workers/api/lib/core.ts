@@ -15,7 +15,10 @@ export function causeMessage(cause: unknown): string {
   return String(cause);
 }
 
-export async function isBotAuthorized(env: Env, headerSecret: string | undefined): Promise<boolean> {
+export async function isBotAuthorized(
+  env: Env,
+  headerSecret: string | undefined,
+): Promise<boolean> {
   if (!env.BOT_API_SECRET || !headerSecret) return false;
   return timingSafeEqual(headerSecret, env.BOT_API_SECRET);
 }
@@ -257,24 +260,31 @@ export function createFreeSubscription(db: D1Database, userId: string): Effect.E
   );
 }
 
-export const registerHandler = (db: D1Database) =>
+export const registerHandler = (db: D1Database, telegramId?: string) =>
   Effect.gen(function* () {
     const userId = generateId();
     const apiKey = generateApiKey();
     const keyHash = yield* hashKey(apiKey);
-
+    const subscriptionId = generateId();
+    const periodStart = new Date();
+    const periodEnd = new Date(periodStart.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const userInsert =
+      telegramId === undefined
+        ? db.prepare("INSERT INTO users (id, tier) VALUES (?, ?)").bind(userId, "free")
+        : db
+            .prepare("INSERT INTO users (id, tier, telegram_id) VALUES (?, ?, ?)")
+            .bind(userId, "free", telegramId);
     yield* Effect.tryPromise(() =>
-      db.prepare("INSERT INTO users (id, tier) VALUES (?, ?)").bind(userId, "free").run(),
+      db.batch([
+        userInsert,
+        db.prepare("INSERT INTO api_keys (key_hash, user_id) VALUES (?, ?)").bind(keyHash, userId),
+        db
+          .prepare(
+            "INSERT INTO subscriptions (id, user_id, tier, period_start, period_end) VALUES (?, ?, ?, ?, ?)",
+          )
+          .bind(subscriptionId, userId, "free", periodStart.toISOString(), periodEnd.toISOString()),
+      ]),
     );
-
-    yield* Effect.tryPromise(() =>
-      db
-        .prepare("INSERT INTO api_keys (key_hash, user_id) VALUES (?, ?)")
-        .bind(keyHash, userId)
-        .run(),
-    );
-
-    yield* createFreeSubscription(db, userId);
 
     return { userId, apiKey };
   });
