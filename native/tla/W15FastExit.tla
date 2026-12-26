@@ -136,7 +136,7 @@ EvaluateExit ==
   /\ ~exitAttempted
   /\ ~exitSuppressed
   /\ LET blocked == (SuppressWhileStale /\ stale) \/
-                    (GateBlocksExit /\ enterGateActive /\ cooldownActive)
+                    (GateBlocksExit /\ (enterGateActive \/ cooldownActive))
      IN /\ exitAttempted' = ~blocked
         /\ exitSuppressed' = blocked
   /\ UNCHANGED <<stale, markKnown, depegSignal, drainSignal, sessionExitDue,
