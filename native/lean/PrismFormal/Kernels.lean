@@ -12,15 +12,6 @@ saturates, matching the Bend semantics the laws were proved against — so the
 TS↔kernel parity vectors are unchanged; only the prover changed.
 -/
 
-/-- Absolute evolution bands (strategy-service.ts MIN/MAX_*_EVOLVED_*). -/
-def fee_il_lo : Nat := 30
-def fee_il_hi : Nat := 300
-def auth_lo : Nat := 10
-def auth_hi : Nat := 90
-def util_lo : Nat := 5
-def util_hi : Nat := 80
-def max_fee_il : Nat := 2000
-
 /-- clampThreshold (finite case; callers pass only measured values). -/
 def clamp_thr (x lo hi : Nat) : Nat := min (max x lo) hi
 
@@ -377,9 +368,6 @@ def maturity_gate_s (measured_s fallback_s : Nat) (nonzero : Bool) : Nat :=
   match nonzero with
   | true => measured_s
   | false => fallback_s
-
-/-- An OPTIONAL ceiling for callers that want one. -/
-def maturity_gate_capped_s (measured_s cap_s : Nat) : Nat := min measured_s cap_s
 
 /-! ## Entry momentum (normal / market lane)
 

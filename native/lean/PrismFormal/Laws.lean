@@ -647,10 +647,6 @@ theorem maturity_uses_measured_hold_even_when_long : (maturity_gate_s (264) (12)
 
 theorem maturity_falls_back_when_unknown : (maturity_gate_s (0) (12) (false)) = 12 := by decide
 
-theorem maturity_explicit_cap_applies_only_when_asked : (maturity_gate_capped_s (264) (24)) = 24 := by decide
-
-theorem maturity_explicit_cap_is_a_floor_when_under : (maturity_gate_capped_s (1) (24)) = 1 := by decide
-
 theorem hard_floor_survives_low_evolution : (with_hard_floor (10) (120)) = 120 := by decide
 
 theorem hard_floor_survives_high_evolution : (with_hard_floor (500) (120)) = 500 := by decide

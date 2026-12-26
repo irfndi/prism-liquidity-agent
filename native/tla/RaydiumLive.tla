@@ -37,10 +37,7 @@ CONSTANTS
   CloseBug,           \* defect: NFT close before decrease
   UnpricedBookBug,    \* defect: book realized unpriced/unmeasured
   Priced,             \* withdrawal fully priced (both legs)
-  OverheadMeasured,   \* entry overhead like-measured
-  Deposit,            \* cost basis, cents
-  WithdrawC,          \* gross measured withdrawal, cents
-  OverheadC           \* measured entry overhead, cents
+  OverheadMeasured    \* entry overhead like-measured
 
 VARIABLES
   phase,              \* "idle" | "decreased" | "closed"
