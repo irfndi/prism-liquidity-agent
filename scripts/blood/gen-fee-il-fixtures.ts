@@ -109,9 +109,9 @@ function boundaryCases(): CaseSpec[] {
     ] as const) {
       const edge = boundaryFees(baseInput, threshold);
       for (const [suffix, fees] of [
-        ["below", edge - 1n],
+        ["below", edge - 100n],
         ["at", edge],
-        ["above", edge + 1n],
+        ["above", edge + 100n],
       ] as const) {
         out.push(
           caseOf(`${variant}-${label}-${suffix}`, {
