@@ -1,31 +1,39 @@
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import { readClosedLedgerForCycle } from "../engine/cycle/closed-ledger-read.js";
-import type { PoolPnlObservation } from "../engine/pool-pnl-kill-switch.js";
+import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
+import type { DbApi } from "../engine/contracts/db.js";
+import { makeDb } from "./helpers.js";
 
-function row(id: string, pnl: number | null, closedAt: number): PoolPnlObservation {
+interface LedgerRow {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly realizedPnlUsd: number | null;
+  readonly depositedUsd: number;
+  readonly closedAt: number;
+}
+
+function row(id: string, pnl: number | null, closedAt: number): LedgerRow {
   return { positionId: id, poolAddress: "A", realizedPnlUsd: pnl, depositedUsd: 100, closedAt };
 }
 
-function run(config: Record<string, unknown>, rows: ReadonlyArray<PoolPnlObservation>) {
+function run(config: Partial<LiveProgramRuntime["config"]>, rows: ReadonlyArray<LedgerRow>) {
   const limits: number[] = [];
-  const db = {
-    getClosedPnlObservations: (query: {
-      poolAddresses: ReadonlyArray<string>;
-      perPoolLimit: number;
-    }) => {
-      limits.push(query.perPoolLimit);
+  const db: DbApi = makeDb({
+    getClosedPnlObservations: (query) => {
+      const perPoolLimit = query?.perPoolLimit ?? 0;
+      const poolAddresses = query?.poolAddresses ?? [];
+      limits.push(perPoolLimit);
       return Effect.succeed(
-        rows
-          .filter((r) => query.poolAddresses.includes(r.poolAddress))
-          .slice(0, query.perPoolLimit),
+        rows.filter((r) => poolAddresses.includes(r.poolAddress)).slice(0, perPoolLimit),
       );
     },
-  };
+  });
   return Effect.runPromise(
     readClosedLedgerForCycle({
-      db: db as never,
-      config: config as never,
+      db,
+      // SAFETY: each test supplies the subset of config flags the read plan reads.
+      config: config as LiveProgramRuntime["config"],
       poolsToScan: ["A"],
     }),
   ).then((res) => ({ res, limits }));
