@@ -81,10 +81,6 @@ describe("compute-unit limit scan (conservative max + diagnostic last)", () => {
     // the smaller 350k limit would allow 285_714 and break the lamport ceiling.
     expect(price).toBe(100_000);
     expect((1_000_000 * price) / 1_000_000).toBeLessThanOrEqual(FEE_CEILING_LAMPORTS);
-    // The smallest-limit read priced 350k and allowed 285_714/CU: 2.857× the
-    // correct cap price, i.e. fees up to ~2.857× the configured ceiling.
-    const stalePrice = 285_714;
-    expect(stalePrice / price).toBeCloseTo(2.857, 3);
   });
 
   it("keeps the last scanned limit and the conservative max distinct when reversed", () => {

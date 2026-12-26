@@ -439,7 +439,6 @@ describe("cycle record-and-replay", () => {
           prismVersion: "test",
         }),
       ).rejects.toThrow(/aliases the source database/);
-      expect(assertNoSourceCollision).toBeTypeOf("function");
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

@@ -182,7 +182,6 @@ describe("launchPositionExit — stale out-of-range no-fee", () => {
 
   it("fires at exactly the threshold with fresh measured zero fees", () => {
     expect(launchPositionExit(staleInput())).toEqual({ exit: true, reason: "stale-no-fee" });
-    expect(LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD).toBe(0.01);
   });
 
   it("does not fire just under the out-of-range threshold", () => {

@@ -689,7 +689,7 @@ describe("harness read model ledger truth", () => {
           }),
         );
         // An orphan sweep: pending, nonzero amount, and no positions row. Its
-        // notional is UNKNOWN, not /bin/zsh.00.
+        // notional is UNKNOWN, not $0.00.
         yield* db.saveSettlementJob({
           id: "settle-orphan",
           walletAddress: "paper",

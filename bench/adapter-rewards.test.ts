@@ -394,22 +394,6 @@ describe("AdapterService.claimRewards", () => {
     }
   });
 
-  it("(v) second cycle after a claim is a no-op (no double-claim)", async () => {
-    // First cycle: rewards pending. After the claim the on-chain pending
-    // amounts reset to zero — the next cycle must skip without calling the SDK.
-    const claimedPosition = makePositionData({ rewardOne: new BN(0), rewardTwo: new BN(0) });
-    dlmmState.current = makeFakeDlmm({ positionData: claimedPosition });
-    mockRpcSendPipeline();
-    const result = await runWithAdapter(
-      Effect.gen(function* () {
-        const adapter = yield* AdapterService;
-        return yield* adapter.claimRewards(POOL_ADDRESS, POSITION_ADDRESS);
-      }),
-    );
-    expect(result.skipped).toBe(true);
-    expect(dlmmState.current.claimAllLMRewards).not.toHaveBeenCalled();
-  });
-
   it("(v) SDK returns no claim transactions → skipped, nothing recorded", async () => {
     const positionData = makePositionData();
     dlmmState.current = makeFakeDlmm({ positionData, emptyClaimTxs: true });

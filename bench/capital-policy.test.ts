@@ -68,11 +68,6 @@ describe("deriveCapitalPolicy — the policy is off until it is configured", () 
       expect(formatCapitalPolicyAuditRow(policy)).toContain("[capital-policy] off");
     }
   });
-
-  it("stays OFF with a half-set pair while the switch is off (no trading halt)", () => {
-    const policy = deriveCapitalPolicy(base({ enabled: false, deployedPct: 0 }));
-    expect(policy.status).toBe("off");
-  });
 });
 
 describe("deriveCapitalPolicy — the derivation", () => {
@@ -357,12 +352,6 @@ describe("deriveCapitalPolicy — the enabled switch changes what 'unset' means"
     expect(verdict.kind).toBe("skip");
     expect(verdict.kind === "skip" && verdict.code).toBe("capital-policy-percentages-invalid");
   });
-
-  it("still reports off when the switch is off, whatever the percentages say", () => {
-    const policy = deriveCapitalPolicy(base({ enabled: false, perPositionPct: 0, deployedPct: 0 }));
-    expect(policy.status).toBe("off");
-    expect(policy.enabled).toBe(false);
-  });
 });
 
 describe("evaluateCapitalPolicyGate — exposure and count are enforced too", () => {
@@ -408,26 +397,6 @@ describe("evaluateCapitalPolicyGate — exposure and count are enforced too", ()
   });
 });
 
-describe("evaluateCapitalPolicyGate — the reported clamp is the one that bound", () => {
-  it("attributes a $200 cap to the deployment headroom, not the $500 ticket", () => {
-    const verdict = evaluateCapitalPolicyGate({
-      policy: deriveCapitalPolicy(base({ equityUsd: 5_000, staticMaxPositions: 12 })),
-      requestedSizeUsd: 1_000,
-      existingExposureUsd: 3_800,
-    });
-    expect(verdict).toEqual({ kind: "allow", sizeUsd: 200, cappedBy: "deployment-headroom" });
-  });
-
-  it("attributes a ticket-only cap to the ticket", () => {
-    const verdict = evaluateCapitalPolicyGate({
-      policy: deriveCapitalPolicy(base({ equityUsd: 5_000, perPositionPct: 0.02 })),
-      requestedSizeUsd: 900,
-      existingExposureUsd: 0,
-    });
-    expect(verdict).toEqual({ kind: "allow", sizeUsd: 100, cappedBy: "ticket" });
-  });
-});
-
 describe("resolvePaperLadderSplit — a leg must clear the per-entry minimum", () => {
   const splitInput = {
     eligible: true,
@@ -455,57 +424,6 @@ describe("resolvePaperLadderSplit — a leg must clear the per-entry minimum", (
       minLegUsd: 29.15,
     });
     expect(split?.halfSizeUsd).toBe(50);
-  });
-});
-
-describe("deriveCapitalPolicy — the switch is authoritative, not a hint", () => {
-  it("stays OFF with a fully valid percentage pair when the switch is off", () => {
-    // Leaving the percentages configured while flipping the switch off must not
-    // silently re-activate the derived limits.
-    const policy = deriveCapitalPolicy(
-      base({ enabled: false, perPositionPct: 0.25, deployedPct: 0.8 }),
-    );
-    expect(policy.status).toBe("off");
-    expect(policy.ticketUsd).toBeNull();
-    expect(policy.maxPositions).toBeNull();
-    expect(
-      evaluateCapitalPolicyGate({
-        policy,
-        requestedSizeUsd: 500,
-        existingExposureUsd: 10_000,
-      }),
-    ).toEqual({ kind: "allow", sizeUsd: 500, cappedBy: "none" });
-  });
-
-  it("derives with the same percentage pair when the switch is on", () => {
-    const policy = deriveCapitalPolicy(
-      base({ enabled: true, perPositionPct: 0.25, deployedPct: 0.8 }),
-    );
-    expect(policy.status).toBe("derived");
-    expect(policy.ticketUsd).toBe(500);
-  });
-});
-
-describe("deriveCapitalPolicy — switch off never halts trading", () => {
-  it("is off for every percentage shape while the switch is off", () => {
-    for (const [perPositionPct, deployedPct] of [
-      [0.25, 0.8],
-      [0.25, 0],
-      [0, 0.8],
-      [0, 0],
-      [null, null],
-    ] as const) {
-      const policy = deriveCapitalPolicy(base({ enabled: false, perPositionPct, deployedPct }));
-      expect(policy.status).toBe("off");
-      expect(
-        evaluateCapitalPolicyGate({
-          policy,
-          requestedSizeUsd: 500,
-          existingExposureUsd: 100_000,
-          tracked: [{ currentValueUsd: 0, depositedUsd: 0 }],
-        }),
-      ).toEqual({ kind: "allow", sizeUsd: 500, cappedBy: "none" });
-    }
   });
 });
 

@@ -943,8 +943,5 @@ describe("venue-readonly stats provenance", () => {
     ]);
     const sources = snapshots.map((snapshot) => snapshot?.statsSource);
     expect(sources).toEqual(["raydium-api-v3", "orca-api-v2", "meteora-datapi"]);
-    for (const source of sources) {
-      expect(source).not.toBe("datapi");
-    }
   });
 });

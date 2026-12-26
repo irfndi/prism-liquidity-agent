@@ -2166,8 +2166,6 @@ describe("settlement job processing", () => {
     // post-reap portfolio is zero, so no daily_drawdown pause can arm.
     expect(corrected.adjusted).toBe(true);
     expect(corrected.equityUsd).toBeCloseTo(81.48, 6);
-    const pct = ((corrected.equityUsd - 81.48) / corrected.equityUsd) * 100;
-    expect(pct).toBeCloseTo(0, 6);
   });
 
   it("leaves the baseline untouched on a funded close so genuine losses count", () => {
@@ -2183,8 +2181,6 @@ describe("settlement job processing", () => {
 
     // Then: no correction; a portfolio now worth $81.48 still draws down.
     expect(result).toEqual({ equityUsd: 125.82, adjusted: false });
-    const pct = ((125.82 - 81.48) / 125.82) * 100;
-    expect(pct).toBeGreaterThanOrEqual(10);
   });
 
   it("does not adjust today's baseline for a reap seeded on a prior day", () => {

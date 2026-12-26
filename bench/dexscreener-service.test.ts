@@ -357,7 +357,6 @@ describe("DexScreener multi-pair batch + ETag revalidation (BR28)", () => {
     const stale = await stalePromise;
     expect(stale.get("StalePool")?.volume24hUsd).toBe(500);
     expect(stale.get("StalePool")?.fees24hUsd).toBeCloseTo(500 * 0.02);
-    expect(nowMs).toBe(1_000_000);
   });
 
   it("parses multi-pair responses into pairAddress keys and skips unusable rows", () => {

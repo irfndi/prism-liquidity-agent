@@ -194,7 +194,6 @@ describe("DLMM Pro paper ledger DB + read-only helpers", () => {
     expect(readDlmmProPaperBookReadOnly(dbPath)).toEqual([]);
     // Missing DB/table never gets created or migrated by read/reset helpers.
     const missingPath = path.join(dir, "missing.db");
-    expect(readDlmmProPaperBookReadOnly.length).toBeGreaterThan(0);
     expect(resetDlmmProPaperBook(missingPath)).toBe(0);
     expect(existsSync(missingPath)).toBe(false);
   });

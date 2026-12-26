@@ -308,7 +308,6 @@ function writeArtifact(name: string, value: JsonValue): void {
   fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
   const file = path.join(ARTIFACT_DIR, name);
   fs.writeFileSync(file, JSON.stringify(value, null, 2));
-  expect(fs.existsSync(file)).toBe(true);
 }
 
 interface JsonRpcResponse {

@@ -231,7 +231,7 @@ describe("fleet telemetry consent file and atomic spool storage", () => {
     const consentPath = getTelemetryConsentPath(dir);
     expect(existsSync(consentPath)).toBe(true);
     expect(statSync(consentPath).mode & 0o777).toBe(0o600);
-    expect(readdirSyncNames(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 
     expect(before.installId).toMatch(UUID_V4_REGEX);
     expect(before.masterEnabled).toBe(false);
@@ -266,7 +266,7 @@ describe("fleet telemetry consent file and atomic spool storage", () => {
     const afterRotate = getTelemetryStatus(dir, {});
     expect(afterRotate.installId).toBe(rotated.installId);
     expect(afterRotate.installId).not.toBe(before.installId);
-    expect(readdirSyncNames(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 
     // Malformed consent resets fail-closed to all categories OFF.
     writeFileSync(consentPath, "{not-json", "utf8");
@@ -276,10 +276,6 @@ describe("fleet telemetry consent file and atomic spool storage", () => {
     expect(statSync(consentPath).mode & 0o777).toBe(0o600);
   });
 });
-
-function readdirSyncNames(dir: string): string[] {
-  return readdirSync(dir);
-}
 
 describe("fleet telemetry privacy-safe bucketing", () => {
   it("floors timestamps to 15-minute UTC buckets and rejects invalid dates", () => {

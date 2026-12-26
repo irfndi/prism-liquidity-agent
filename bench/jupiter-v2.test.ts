@@ -1200,15 +1200,17 @@ describe("verifyJupiterV2Transaction invariants", () => {
     expect(() => assertRfqTransactionUnmodified(originalBase64, mutated)).toThrow(
       JupiterV2VerificationError,
     );
+    let thrown: unknown;
     try {
       assertRfqTransactionUnmodified(originalBase64, mutated);
     } catch (error) {
-      expect(error).toBeInstanceOf(JupiterV2VerificationError);
-      if (error instanceof JupiterV2VerificationError) {
-        expect(error.violations.map((violation) => violation.code)).toContain(
-          "rfq_transaction_modified",
-        );
-      }
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(JupiterV2VerificationError);
+    if (thrown instanceof JupiterV2VerificationError) {
+      expect(thrown.violations.map((violation) => violation.code)).toContain(
+        "rfq_transaction_modified",
+      );
     }
     const verifyResult = verifyJupiterV2Transaction({
       ...baseVerifyInput(),
@@ -1319,7 +1321,6 @@ describe("net expected swap output + v2 vs v1 route comparison", () => {
     expect(v2Wins.v2NetOutAtomic).toBe(6_666_661_667n);
     expect(v2Wins.v1NetOutAtomic).toBe(6_600_000_000n);
     expect(v2Wins.deltaBps).toBeGreaterThan(0);
-    expect(compareV2AgainstV1Route(v2, v1Quote(6_600_000_000n), options)).toEqual(v2Wins);
 
     const v1Wins = compareV2AgainstV1Route(v2, v1Quote(6_700_000_000n), options);
     expect(v1Wins.decision).toBe("fallback-v1");

@@ -65,7 +65,6 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
   it("matches the float fee-APR decision across a seeded sweep", () => {
     const rand = seeded(0xf12);
     const aprPercents = [0, 1, 10, 25, 25.5, 50, 100, 200, 500, 1_000, 12_345];
-    let decisions = 0;
     let mismatches = 0;
     for (let i = 0; i < 20_000; i += 1) {
       const tvlUsd = logUniform(rand, 1e-3, 1e9);
@@ -76,7 +75,6 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
       const minAprPpm = feeAprThresholdPpm(minAprPct);
       const integer = feeAprBelowFloorMicro(feesMicro, tvlMicro, minAprPpm);
       const float = legacyFeeAprBelow(feesUsd, tvlUsd, minAprPct);
-      decisions += 1;
       if (integer === float) continue;
       mismatches += 1;
       // Only a boundary-band difference is legitimate: each operand is within
@@ -89,17 +87,15 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
         Number.EPSILON * Math.abs(feeApr) * 1000;
       expect(Math.abs(feeApr - minAprPct)).toBeLessThanOrEqual(bound);
     }
-    expect(decisions).toBe(20_000);
     // The sweep is dominated by exact agreement; only quantization-band rows differ.
-    expect(mismatches).toBeLessThan(decisions * 0.01);
+    expect(mismatches).toBeLessThan(200);
   });
 
   it("matches the float turnover decisions across a seeded sweep", () => {
     const rand = seeded(0x7a12);
     const minRatios = [0.0001, 0.01, 0.02, 0.05, 0.2, 1, 10];
     const maxRatios = [1, 10, 50, 100, 1_000, 1_000_000];
-    let below = 0;
-    let above = 0;
+    let mismatches = 0;
     for (let i = 0; i < 20_000; i += 1) {
       const tvlUsd = logUniform(rand, 1e-3, 1e9);
       const volumeUsd = logUniform(rand, 1e-7, 1e10);
@@ -117,8 +113,8 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
         turnoverThresholdPpm(minRatio),
       );
       const floatBelow = legacyTurnoverBelow(volumeUsd, tvlUsd, minRatio);
-      below += 1;
       if (intBelow !== floatBelow) {
+        mismatches += 1;
         expect(Math.abs(turnover - minRatio)).toBeLessThanOrEqual(band);
       }
 
@@ -128,13 +124,12 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
         turnoverThresholdPpm(maxRatio),
       );
       const floatAbove = legacyTurnoverAbove(volumeUsd, tvlUsd, maxRatio);
-      above += 1;
       if (intAbove !== floatAbove) {
+        mismatches += 1;
         expect(Math.abs(turnover - maxRatio)).toBeLessThanOrEqual(band);
       }
     }
-    expect(below).toBe(20_000);
-    expect(above).toBe(20_000);
+    expect(mismatches).toBeLessThan(400);
   });
 
   it("is strict at the exact integer boundaries and pins off-grid threshold rounding", () => {

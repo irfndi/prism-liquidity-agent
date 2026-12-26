@@ -198,8 +198,7 @@ describe("property: illegal shapes and unusable inputs always fail closed", () =
 
 describe("known bin geometry: the slippage tolerance is capped at distance", () => {
   it("caps at the module maximum for a deep band and shrinks with the margin", () => {
-    const { activeBinId, minBinId, maxBinId, binStep } = KNOWN_BIN_GEOMETRY;
-    expect(binStep).toBeGreaterThan(0);
+    const { activeBinId, minBinId } = KNOWN_BIN_GEOMETRY;
     // A wide dip band inside the known geometry needs a slippage tolerance far
     // beyond the module cap; reporting the raw distance would hand the SDK a
     // slippage that lets the active bin move past the whole band.
@@ -224,6 +223,5 @@ describe("known bin geometry: the slippage tolerance is capped at distance", () 
       forcedSide: "y",
     });
     expect(edge.ok).toBe(false);
-    expect(maxBinId).toBeGreaterThan(activeBinId);
   });
 });

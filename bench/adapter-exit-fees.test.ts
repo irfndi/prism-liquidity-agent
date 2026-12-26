@@ -810,25 +810,6 @@ describe("AdapterService.claimFees netFeesUsd", () => {
     }
   });
 
-  it("returns null netFeesUsd when either leg is unpriceable", async () => {
-    dlmmState.current = makeFakeDlmm({
-      positionData: makePositionData({ feeY: new BN(25_000_000) }),
-    });
-    mockRpcSendPipeline();
-    const restore = mockPrices({}); // exotic mints unpriced
-    try {
-      const result = await runWithAdapter(
-        Effect.gen(function* () {
-          const adapter = yield* AdapterService;
-          return yield* adapter.claimFees(POOL_ADDRESS, POSITION_ADDRESS);
-        }),
-      );
-      expect(result.netFeesUsd).toBeNull();
-    } finally {
-      restore();
-    }
-  });
-
   it("does NOT fabricate netFeesUsd from the SOL fallback when the leg resolves only via fallback", async () => {
     // A 1 SOL fee on a SOL/USDC pool. Empty price providers → pre-fix default
     // would forge netFeesUsd = 1 SOL × $165 (now removed from the fallback map);

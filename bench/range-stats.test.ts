@@ -4,7 +4,6 @@ import { Effect } from "effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import {
-  DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   advancePositionRangeStats,
   computeGeometricHalfWidthPct,
   computeGeometricTotalWidthPct,
@@ -240,7 +239,6 @@ describe("realized lifetime range counters", () => {
 
   it("requires the minimum observation window before trusting realized time-in-range", () => {
     const windowMs = 15 * 60_000;
-    expect(DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS).toBe(windowMs);
     const oneMinuteOor = { inRangeMs: 0, trackedRangeMs: 60_000, lastObservedAtMs: 60_000 };
     // Backwards-compatible default (no minimum) still sees the 60s snapshot.
     expect(timeInRangeFractionFromStats(oneMinuteOor)).toBe(0);

@@ -133,17 +133,13 @@ describe("BR30 batched position-price prefetch", () => {
     const afterJupiter = after.byHost["api.jup.ag"];
     expect(beforeJupiter?.calls).toBe(10);
     expect(afterJupiter?.calls).toBe(1);
-    expect(beforeJupiter).toBeDefined();
-    expect(afterJupiter).toBeDefined();
-    if (beforeJupiter === undefined || afterJupiter === undefined) return;
-    const beforeWire = beforeJupiter.requestWireBytes + beforeJupiter.responseWireBytes;
-    const afterWire = afterJupiter.requestWireBytes + afterJupiter.responseWireBytes;
+    const beforeWire = beforeJupiter!.requestWireBytes + beforeJupiter!.responseWireBytes;
+    const afterWire = afterJupiter!.requestWireBytes + afterJupiter!.responseWireBytes;
     expect(afterWire).toBeLessThan(beforeWire);
-    expect(beforeJupiter.calls).toBeGreaterThan(afterJupiter.calls);
     console.info("BR30 position-price batch wire bytes (10 positions / 20 mints)", {
-      beforeRequests: beforeJupiter.calls,
+      beforeRequests: beforeJupiter!.calls,
       beforeWire,
-      afterRequests: afterJupiter.calls,
+      afterRequests: afterJupiter!.calls,
       afterWire,
       reductionPct: ((1 - afterWire / beforeWire) * 100).toFixed(1),
     });

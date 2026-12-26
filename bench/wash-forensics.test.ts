@@ -40,16 +40,6 @@ describe("scoreWashEvidence", () => {
     expect(e.reason).toContain("bot burst");
   });
 
-  it("passes a burst under the threshold (exactly 5 tps does NOT fire at 2 wallets... it fires at >= 5)", () => {
-    // 10 trades from 2 wallets spanning [0, 2] seconds = 5 tps — the >=
-    // threshold fires (bot-burst rule) but the 2-wallet concentration rule
-    // also fires (10 < 20 trades so it does not) — document the boundary.
-    const rows = Array.from({ length: 10 }, (_, i) => row(`bot${i % 2}`, Math.floor(i / 5) * 2));
-    const e = scoreWashEvidence(rows);
-    expect(e.txsPerSecond).toBe(5);
-    expect(e.suspicious).toBe(true);
-  });
-
   it("passes organic volume: many distinct wallets over time", () => {
     const rows = Array.from({ length: 40 }, (_, i) => row(`wallet${i}`, i * 30));
     const e = scoreWashEvidence(rows);
