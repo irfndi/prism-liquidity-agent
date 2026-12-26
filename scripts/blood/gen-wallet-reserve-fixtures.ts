@@ -178,7 +178,13 @@ function overrides(patch: Partial<RowInput>): RowInput {
   return { ...BASE, ...patch };
 }
 
+const seenInputs = new Set<string>();
+
 function addRow(rows: Row[], input: RowInput): void {
+  const { name: _name, ...inputs } = input;
+  const inputKey = JSON.stringify(inputs);
+  if (seenInputs.has(inputKey)) return;
+  seenInputs.add(inputKey);
   const portfolioUsd = microUsdToUsd(BigInt(input.portfolioMicro));
   const lossUsd = microUsdToUsd(BigInt(input.lossMicro));
   const sizeUsd = microUsdToUsd(BigInt(input.sizeMicro));
