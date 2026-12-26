@@ -14,7 +14,7 @@
  * the in-memory ledger against the rebuild on every quiet point.
  */
 import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { executePaper, loadPaperCashLedger } from "../engine/cycle/paper-execution.js";
 import type { PositionEventRecord, PositionRecord } from "../engine/db-service.js";
 import type { DbApi } from "../engine/services.js";

@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 import type { SettlementJobRecord } from "../types.js";
 
 /** Settlement finalization, settlement jobs, and fee-claim records. */

@@ -1,4 +1,5 @@
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { createDatabase, runDbLifecycleMaintenance } from "./db.js";
 import { DbService, type DbApi } from "./contracts/db.js";
 import { PersistenceContractError } from "./errors.js";

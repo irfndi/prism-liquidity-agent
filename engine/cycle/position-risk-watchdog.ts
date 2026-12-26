@@ -25,7 +25,7 @@
  */
 
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   applyMinReentryFloor,
   computeCooldownForExit,

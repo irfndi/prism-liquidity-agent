@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { asOwner, defaultAppConfig } from "./helpers.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   evaluateAgentProposal,
   evaluateAgentRebalanceCapitalGates,

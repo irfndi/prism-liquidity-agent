@@ -1,5 +1,5 @@
-import { Context } from "effect";
-import type { Effect } from "effect";
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
 import type { AppConfig } from "../config/types.js";
 import type { AgentPolicySnapshot, PrismStateSnapshot } from "../types.js";
 

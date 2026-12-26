@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   fetchGitHubRelease,
   githubReleaseToInfo,

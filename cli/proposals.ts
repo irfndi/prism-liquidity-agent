@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { randomUUID } from "crypto";
 import { readFile } from "fs/promises";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";

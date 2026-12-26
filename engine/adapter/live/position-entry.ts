@@ -1,7 +1,7 @@
 import { Keypair } from "@solana/web3.js";
 import type { StrategyParameters } from "@meteora-ag/dlmm";
 import { BN } from "@coral-xyz/anchor";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createLogger } from "../../logger.js";
 import { AdapterError, PositionEnterError, underlyingErrorMessage } from "../../errors.js";
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";

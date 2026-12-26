@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 import type { AgentProposalMode, AutonomousTokenMode } from "../types.js";
 
 /** Effect shape of config readings: reads the active ConfigProvider, never fails. */

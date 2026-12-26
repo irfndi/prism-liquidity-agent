@@ -1,6 +1,6 @@
 /** `prism config history` and CLI-side config-history recording helpers. */
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   readConfigHistory,
   recordConfigHistory,

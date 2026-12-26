@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

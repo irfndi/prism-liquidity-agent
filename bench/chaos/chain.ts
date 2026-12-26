@@ -8,7 +8,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../../engine/constants.js";
 import { PositionEnterError } from "../../engine/errors.js";
 import type { AdapterApi, SwapQuote } from "../../engine/services.js";

@@ -69,7 +69,7 @@ import {
   type UniverseSafetyExclusion,
 } from "../universe-safety-exclusion.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
 import type { MeteoraPoolStats } from "../services.js";

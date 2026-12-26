@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbService } from "../engine/services.js";
 import { readEpochRegressionDetail } from "../engine/epoch-regression.js";
 import { fileEpochRegressionIssue } from "../engine/epoch-regression-report.js";

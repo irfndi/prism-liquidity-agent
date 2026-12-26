@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type AdapterApi } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";

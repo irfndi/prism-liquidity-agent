@@ -1,5 +1,5 @@
 import type { DbSnapshotsApi } from "../contracts/db-snapshots.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { BinArray, PoolSnapshot, RaydiumPoolSnapshot, StatsProvider } from "../types.js";

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DlmmProMarketLive } from "../engine/dlmm-pro-market-service.js";
 import { DlmmProMarketService } from "../engine/contracts/market-and-external.js";
 import { ConfigService } from "../engine/config-service.js";

@@ -1,7 +1,7 @@
 // oxlint-disable anti-slop/no-shape-in-symbol-names -- contract fixes deposit_shape_clear.
 // oxlint-disable anti-slop/no-known-value-widening -- test fixture JSON answer maps.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

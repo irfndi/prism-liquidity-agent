@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbLive } from "../../engine/db-service.js";
 import { DbService, type DbApi } from "../../engine/services.js";
 import { SOL_MINT } from "../../engine/constants.js";

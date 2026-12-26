@@ -1,5 +1,5 @@
 import { PublicKey, type AccountInfo } from "@solana/web3.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createLogger } from "../../logger.js";
 import { resolveModeledBaseFeeRate } from "../../fee-capture.js";
 import { resolveHeliusEnhancedHost } from "../../helius-host.js";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Fiber } from "effect";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import type { AppConfig } from "../engine/config-service.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import { runLiveProgramLifecycle } from "../engine/cycle/program-lifecycle.js";

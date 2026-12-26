@@ -25,7 +25,8 @@
 import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { Effect, Exit } from "effect";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import { failOpenPromise } from "../engine/promise-seam.js";
 
 const rejectAlways = () => Promise.reject(new Error("transport failure"));
@@ -200,7 +201,7 @@ function namesInImportClause(clause: string): ReadonlyArray<string> {
  */
 function effectBindingNames(strippedSource: string): ReadonlySet<string> {
   const names = new Set<string>();
-  for (const match of strippedSource.matchAll(/\bfrom\s+["']effect["']/g)) {
+  for (const match of strippedSource.matchAll(/\bfrom\s+["']effect(?:\/Effect)?["']/g)) {
     const at = match.index ?? 0;
     // Bound the clause to ONE statement. A lazy group over `import … from` can
     // cross statement boundaries, and in a file whose first import is a braced
@@ -463,6 +464,14 @@ describe("effectPromiseOffenders (scanner, with negative controls)", () => {
     const broken = ['import * as Eff from "effect";', "const a = Eff.promise(() => f());"].join(
       "\n",
     );
+    expect(effectPromiseOffenders(broken)).toEqual([2]);
+  });
+
+  it("resolves a subpath Effect namespace import", () => {
+    const broken = [
+      'import * as Effect from "effect/Effect";',
+      "const a = Effect.promise(() => f());",
+    ].join("\n");
     expect(effectPromiseOffenders(broken)).toEqual([2]);
   });
 

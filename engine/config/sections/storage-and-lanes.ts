@@ -1,4 +1,5 @@
-import { Config, Effect } from "effect";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 import { getPrismDbPath } from "../../paths.js";
 import { createLogger } from "../../logger.js";
 import { rwaMarketHoursGuardInertWarning } from "../../market-hours.js";

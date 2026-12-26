@@ -6,7 +6,7 @@ import {
   VersionedTransaction,
   type TransactionError,
 } from "@solana/web3.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createLogger } from "../../logger.js";
 import { jupiterFetch } from "../../jupiter-client.js";
 import { failOpenPromise } from "../../promise-seam.js";

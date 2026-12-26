@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
 

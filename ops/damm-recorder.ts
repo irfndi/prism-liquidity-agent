@@ -23,7 +23,7 @@
  * and last seen before it, in bounded 2,000-row chunks (default 90 days).
  */
 import { Database } from "bun:sqlite";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 
 const GECKO_BASE = "https://api.geckoterminal.com/api/v2";
 const DEXSCREENER_BASE = "https://api.dexscreener.com/latest/dex/pairs/solana";

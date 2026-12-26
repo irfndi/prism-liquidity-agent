@@ -3,7 +3,8 @@
  * provenance, and display-only config-conflict warnings.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import {
   configTomlPath,
   configValueContainsSecret,

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { TX_HISTORY_LAST_TS_KEY } from "../engine/tx-history-reconcile.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";

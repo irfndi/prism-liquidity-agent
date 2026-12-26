@@ -28,7 +28,7 @@ import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "../hold-policy.js";
 import { positionRangeChangedOrOpenedAt } from "./program-policy.js";
 import { createLogger } from "../logger.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 const logger = createLogger("derived-money");

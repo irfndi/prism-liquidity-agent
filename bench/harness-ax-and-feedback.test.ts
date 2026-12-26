@@ -5,7 +5,8 @@
  * preservation, and expanded doctor checks.
  */
 import { describe, it, expect } from "vitest";
-import { Effect, ManagedRuntime } from "effect";
+import * as Effect from "effect/Effect";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

@@ -2,7 +2,7 @@
  * the position (skip claim), while fees that clear the threshold are claimed
  * and redeposited up to the remaining per-pool allocation headroom. */
 import { describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { compoundAllocationHeadroomUsd, resolveCompoundTargetUsd } from "../engine/fee-capture.js";
 import { program } from "../engine/program.js";
 import {

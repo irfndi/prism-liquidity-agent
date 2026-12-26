@@ -8,7 +8,8 @@
  * must not arm the core_data_unavailable safety pause).
  */
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { Effect, Fiber } from "effect";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { program } from "../engine/program.js";
 import { SOL_MINT } from "../engine/constants.js";
 import {

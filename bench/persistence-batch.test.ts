@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, AuditService } from "../engine/services.js";
 import { AuditLive } from "../engine/audit-service.js";

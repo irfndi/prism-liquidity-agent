@@ -13,7 +13,7 @@
 //     high-impact case must flip to executed when the gate is disabled).
 //  7. Unknown impact (null prices/zero spot) never blocks.
 import { describe, it, expect, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, type SwapQuote, type SwapRequest } from "../engine/services.js";
 import {

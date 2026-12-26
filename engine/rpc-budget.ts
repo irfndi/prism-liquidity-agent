@@ -20,7 +20,7 @@
  * daily request allowance, the derived minimum spacing bounds both the per-minute
  * rate and the daily volume, and no evaluation is ever given up for it.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /**
  * Minimum spacing between RPC dispatches (ms) implied by a daily request

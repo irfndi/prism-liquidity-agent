@@ -1,4 +1,5 @@
-import { Config, Effect } from "effect";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 import type { RebalanceDirection } from "../../rebalance-policy.js";
 import {
   AUTONOMOUS_TOKEN_CONFIG_DEFAULTS,

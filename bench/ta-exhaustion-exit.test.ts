@@ -11,7 +11,7 @@
  * (e) obey the remaining config gates (min hold, enabled, RSI threshold).
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { makeTestLayer, makeAdapter, makePool, makePosition, asOwner } from "./helpers.js";
 import { AuditService, DbService } from "../engine/services.js";

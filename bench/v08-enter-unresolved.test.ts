@@ -12,7 +12,7 @@
  *   existing rollback path — pending verification is only for the ambiguous case.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import {
   DbService,

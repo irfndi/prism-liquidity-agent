@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";

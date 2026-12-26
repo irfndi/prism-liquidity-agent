@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import {
   isPaperParityProfile,

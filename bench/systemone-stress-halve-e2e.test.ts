@@ -9,7 +9,7 @@
  * position's deposited basis.
  */
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import {

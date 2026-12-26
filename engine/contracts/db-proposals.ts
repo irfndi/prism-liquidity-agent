@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 import type { ActionType, AgentProposal } from "../types.js";
 
 /** Structured conflict metadata for a rejected proposal enqueue. */

@@ -65,7 +65,7 @@ import {
   systemOneShadowDisagrees,
   systemOneShadowSkipped,
 } from "./systemone-runtime.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { BonusStageTimeframe, BonusStageVerdict } from "../bonus-stage.js";
 import type {
   GeckoOhlcvBar,

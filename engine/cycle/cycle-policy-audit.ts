@@ -8,7 +8,7 @@
  */
 import { recordCapitalPolicyAuditRow } from "./capital-policy-audit.js";
 import { recordDerivedMoneyAuditRow } from "./derived-money-audit.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 export function recordCyclePolicyAuditRows(

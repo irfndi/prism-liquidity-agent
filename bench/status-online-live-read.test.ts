@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { Effect, ManagedRuntime } from "effect";
+import * as Effect from "effect/Effect";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 import { mkdtempSync, rmSync } from "node:fs";

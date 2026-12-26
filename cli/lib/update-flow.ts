@@ -1,7 +1,8 @@
 /** Update check flow: channel selection, announcements, JSON output, restart notice. */
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import {
   compareVersions,
   isValidVersion,

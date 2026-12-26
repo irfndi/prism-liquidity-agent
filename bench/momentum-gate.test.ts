@@ -4,7 +4,7 @@
  * real upward momentum crosses the 0.65 floor without lowering the threshold
  * for static pools. */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   weightedEntryScore,
   entryMomentumBoost,

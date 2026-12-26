@@ -14,7 +14,8 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { DbApi } from "./contracts/db.js";
 import { DB_CONFIG_PREFIX } from "./db-config.js";
 import {

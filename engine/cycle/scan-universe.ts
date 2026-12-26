@@ -82,7 +82,9 @@ import {
   resolveMarketActiveCount,
   resolveUniversePageRequestCount,
 } from "./program-policy.js";
-import { Cause, Effect, Option } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type { GeckoOhlcvSignals } from "../gecko-ohlcv-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";

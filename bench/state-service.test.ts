@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { AgentStateMutable } from "../engine/state-service.js";
 import { AgentStateService } from "../engine/services.js";
 import type { AgentProposal } from "../engine/types.js";
-import type { Layer } from "effect";
+import type * as Layer from "effect/Layer";
 
 function makeProposal(proposalId: string, poolAddress = "pool1"): AgentProposal {
   return {

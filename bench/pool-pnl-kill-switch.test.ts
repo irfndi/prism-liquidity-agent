@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { armConsecutiveLossCooldowns } from "../engine/cycle/program-policy.js";
 import { poolCooldownWriteFailures } from "../engine/cycle/cycle-support.js";
 import {

@@ -1,6 +1,6 @@
 /** Churn circuit breaker tests: per-pool same-day re-entry cap. */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { countEntriesOnUtcDay, evaluateChurnGuard, utcDayStart } from "../engine/churn-guard.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";

@@ -2,7 +2,7 @@
  * checkDeterministicExits regardless of measured-fee status, exempts
  * launch-mode positions, and stays off a younger position. */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import {
   makeTestLayer,

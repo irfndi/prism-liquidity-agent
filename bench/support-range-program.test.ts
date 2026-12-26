@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type DbApi } from "../engine/services.js";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";

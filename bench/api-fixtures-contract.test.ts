@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { parseMeteoraPoolStats } from "../engine/meteora-datapi-service.js";
 import {
   parseDexscreenerPoolStats,

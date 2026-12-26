@@ -1,5 +1,6 @@
 import fs from "fs";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { BlacklistService, type BlacklistApi } from "./services.js";
 import { BlacklistError } from "./errors.js";
 import defaultDeployerBlacklist from "./data/deployer-blacklist.json" with { type: "json" };

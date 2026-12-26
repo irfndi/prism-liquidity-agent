@@ -15,7 +15,7 @@
  * divergence fails the suite instead of slipping through.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { evaluateReplayPool, type ReplayEvaluationInput } from "../engine/cycle/evaluate-pool.js";
 import { decidePool, evaluateEnterCandidateVerdict } from "../engine/cycle/decide-pool.js";

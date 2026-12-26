@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createPublicKey, verify } from "node:crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import bs58 from "bs58";
 import {
   AddressLookupTableAccount,

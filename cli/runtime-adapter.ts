@@ -1,4 +1,4 @@
-import { Layer } from "effect";
+import * as Layer from "effect/Layer";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
@@ -9,9 +9,9 @@ import { resolveCliDbPath } from "./runtime.js";
 /**
  * Adapter-bearing CLI layer plumbing, deliberately kept OUT of `cli/runtime.ts`.
  *
- * `AdapterLive` statically imports the Solana SDK graph (`@meteora-ag/dlmm`,
- * `@coral-xyz/anchor`, `@solana/web3.js`), which costs ~250 ms and ~45 MB RSS
- * to evaluate. `cli/runtime.ts` is imported by every command group, so keeping
+ * `AdapterLive` statically imports the Solana SDK graph (`@coral-xyz/anchor`,
+ * `@solana/web3.js`), which costs ~250 ms and ~45 MB RSS to evaluate
+ * (`@meteora-ag/dlmm` itself loads on first use via `engine/lazy-dlmm.ts`). `cli/runtime.ts` is imported by every command group, so keeping
  * these builders there charged that graph to commands that never touch a pool
  * (`proposals`, `mcp`, `feedback`, `resume`, `config`, `status --offline`, …).
  *

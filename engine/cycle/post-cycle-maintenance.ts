@@ -88,7 +88,7 @@ import {
   systemOneTargetReady,
 } from "./systemone-runtime.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { PoolPnlObservation } from "../pool-pnl-kill-switch.js";
 import type { ReturnSeries } from "../regime-gate.js";
 import type { SystemOneJudgments } from "../systemone-contract.js";

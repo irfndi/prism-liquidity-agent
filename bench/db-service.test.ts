@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { asOwner } from "./helpers.js";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DbLive, PRICE_SCALE_MIGRATION_KEY, type PositionRecord } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { PoolSnapshot, SettlementJobRecord } from "../engine/types.js";

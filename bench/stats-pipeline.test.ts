@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { hasMeasuredFees, hasMeasuredVolume } from "../engine/types.js";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { StrategyLive } from "../engine/strategy-service.js";
 import { program } from "../engine/program.js";
 import { DbLive } from "../engine/db-service.js";

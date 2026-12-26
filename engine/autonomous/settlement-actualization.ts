@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../constants.js";
 import { liveCloseCostsUsd } from "../fee-capture.js";
 import { createLogger } from "../logger.js";

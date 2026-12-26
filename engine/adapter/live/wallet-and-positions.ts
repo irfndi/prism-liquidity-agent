@@ -6,7 +6,7 @@ import {
   type Connection,
 } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createLogger } from "../../logger.js";
 import {
   effectGetOpenPositions,

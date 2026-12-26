@@ -1,5 +1,5 @@
 /** History evidence loading and latest-snapshot price lookups. */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { DbApi } from "../../engine/services.js";
 import type { PositionRecord } from "../../engine/db-service.js";
 import {

@@ -1,4 +1,5 @@
-import { ConfigProvider, Effect } from "effect";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Effect from "effect/Effect";
 import type { AppConfig } from "../config-service.js";
 import { reloadConfigSnapshotStrict } from "../config-service.js";
 import { createLogger } from "../logger.js";

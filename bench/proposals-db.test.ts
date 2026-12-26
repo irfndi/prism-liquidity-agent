@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type DbApi } from "../engine/services.js";
 import { markProposalConsumed } from "../engine/execution-helpers.js";

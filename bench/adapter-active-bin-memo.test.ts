@@ -7,7 +7,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Keypair, Connection, PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AdapterService } from "../engine/services.js";
 import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";
 import { ConfigService } from "../engine/config-service.js";

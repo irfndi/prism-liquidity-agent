@@ -15,7 +15,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { applyCopySignalV2ToDecision, CopySignalLive } from "../engine/copy-trading-signals.js";
 import {
   COPY_SIGNAL_V2_SCHEMA_VERSION,

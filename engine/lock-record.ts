@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { getPrismConfigDir } from "./paths.js";
 
 /**

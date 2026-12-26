@@ -1,4 +1,5 @@
-import { Effect, Fiber } from "effect";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 /**
  * Bounded drain deadline for graceful shutdown: an in-flight scan cycle /

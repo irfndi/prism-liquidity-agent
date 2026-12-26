@@ -8,7 +8,8 @@
  * - accounting continuity (basis, cumulative fees, conversion shortfall) holds.
  */
 import { describe, expect, it, vi } from "vitest";
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { program } from "../engine/program.js";
 import { summarizeFeeDisposition } from "../engine/fee-disposition.js";
 import {

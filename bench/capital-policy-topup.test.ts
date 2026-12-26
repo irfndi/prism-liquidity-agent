@@ -9,7 +9,7 @@
  * cycle and re-issues an identical rebalance for the execution cost.
  */
 import { describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import type { PositionRecord } from "../engine/db-service.js";

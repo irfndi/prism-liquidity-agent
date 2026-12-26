@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { parseQueuedProposal, ProposalParseError } from "../engine/proposal-schema.js";
 
 const PROPOSAL_ID = "11111111-2222-4333-8444-555555555555";

@@ -8,7 +8,7 @@
 
 // oxlint-disable anti-slop/no-shape-in-symbol-names -- the System One contract fixes the
 // deposit_shape_clear question id and its depositShapeClearNoul projection.
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import type { EntryStrategySpec } from "./types.js";
 import type { JsonValue } from "./types.js";
 

@@ -6,7 +6,7 @@ import type {
   VersionedTransaction,
 } from "@solana/web3.js";
 import bs58 from "bs58";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /**
  * Fail-closed outbound signing policy for the `Signer` boundary (issue #551,

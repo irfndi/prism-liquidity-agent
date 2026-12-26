@@ -5,7 +5,7 @@
  * SQLite databases so retention/VACUUM/reset visibility matches production.
  */
 import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";

@@ -42,7 +42,8 @@ import {
   unpricedPricing,
 } from "./settlement-ledger.js";
 import { randomUUID } from "crypto";
-import { Effect, Option } from "effect";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 const parseBigIntOption = Option.liftThrowable((value: string) => BigInt(value));
 const stringifyJsonOption = Option.liftThrowable((value: DirectLegAtomics) => {

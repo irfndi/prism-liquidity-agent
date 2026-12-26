@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
 import {
   evaluatePerPoolAllocation,

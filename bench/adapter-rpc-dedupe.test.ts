@@ -16,7 +16,8 @@
  * slice's active id, then falls back to the SDK path.
  */
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { AdapterService } from "../engine/services.js";
 import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";

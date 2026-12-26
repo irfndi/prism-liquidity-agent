@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { readFile, writeFile } from "node:fs/promises";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { AdapterService, ConfigService, DbService } from "../engine/services.js";
 import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
 import { formatReportFeeEfficiencyLines } from "../engine/report-book-economics.js";

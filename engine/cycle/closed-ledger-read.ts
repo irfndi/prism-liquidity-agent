@@ -3,7 +3,7 @@
  * One loss-streak input. Extracted from post-cycle-maintenance to keep that
  * module under the file-size ratchet.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { DbApi } from "../contracts/db.js";
 import type { PoolPnlObservation } from "../pool-pnl-kill-switch.js";
 import { systemOneTargetReady } from "./systemone-runtime.js";

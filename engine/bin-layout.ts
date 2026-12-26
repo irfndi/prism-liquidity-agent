@@ -30,7 +30,7 @@
  */
 import { BN } from "@coral-xyz/anchor";
 import { PublicKey } from "@solana/web3.js";
-import { deriveBinArray } from "@meteora-ag/dlmm";
+import { dlmmNamed } from "./lazy-dlmm.js";
 import { DLMM_PROGRAM_ID } from "./position-layout.js";
 
 export const LB_PAIR_ACTIVE_SLICE = { offset: 76, length: 6 } as const;
@@ -105,7 +105,7 @@ export function slotIndexFor(binId: number, arrayIndex: number): number {
 }
 
 export function deriveBinArrayPda(pool: PublicKey, arrayIndex: number): PublicKey {
-  return deriveBinArray(pool, new BN(arrayIndex), DLMM_PROGRAM_ID)[0];
+  return dlmmNamed("deriveBinArray")(pool, new BN(arrayIndex), DLMM_PROGRAM_ID)[0];
 }
 
 export interface ArraySliceWindow {

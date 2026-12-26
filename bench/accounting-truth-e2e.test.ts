@@ -19,7 +19,7 @@
  *     config conflict diagnostic (and rejects the lane explicitly).
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import {
   DbService,

@@ -45,7 +45,7 @@ import {
   siblingGuardGateConfig,
   siblingVampHistoryFor,
 } from "./sibling-guard.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { DailyDrawdownPauseStatus } from "../daily-drawdown-pause.js";
 import { createPoolAdvisoryFrame, type LivePoolFrame } from "./live-pool-types.js";

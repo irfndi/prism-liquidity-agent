@@ -1,5 +1,5 @@
 /** Portfolio state reads: shadow hedges, wallet equity, and summaries. */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { AdapterService, type DbApi } from "../../engine/services.js";
 import type { PositionRecord } from "../../engine/db-service.js";
 import { computePortfolioEquity } from "../../engine/pnl.js";

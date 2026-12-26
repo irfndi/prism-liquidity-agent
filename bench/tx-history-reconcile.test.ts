@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import bs58 from "bs58";
 import { DbService } from "../engine/services.js";
 import {

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { PositionData, RebalanceWithDeposit, RebalanceWithWithdraw } from "@meteora-ag/dlmm";
 import DLMM, { MAX_ACTIVE_BIN_SLIPPAGE } from "@meteora-ag/dlmm";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import {
   Connection,
   Keypair,

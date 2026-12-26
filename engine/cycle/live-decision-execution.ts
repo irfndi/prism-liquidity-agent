@@ -48,7 +48,7 @@ import {
   findEligibleAutonomousCandidateId,
   unconsumedBlockedProposalSet,
 } from "./proposal-dispatch.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { RiskResult } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";

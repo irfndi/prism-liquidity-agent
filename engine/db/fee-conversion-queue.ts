@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { isUsableProbeChunk, settlementProbeChunk } from "../autonomous/settlement-execution.js";
 import type {
   FeeConversionPendingAttemptOutcome,

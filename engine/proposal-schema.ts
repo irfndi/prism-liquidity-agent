@@ -1,4 +1,5 @@
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { ActionType, AgentProposal } from "./types.js";
 
 export class ProposalParseError extends Schema.TaggedError<

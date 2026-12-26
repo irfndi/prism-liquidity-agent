@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   getPrismConfigDir,
   getPrismDataDir,

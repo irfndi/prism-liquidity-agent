@@ -1,5 +1,5 @@
 /** Read-time legacy symbol enrichment and pending-position hydration. */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { DbApi } from "../../engine/services.js";
 import type { AppConfig } from "../../engine/config-service.js";
 import type { PositionRecord } from "../../engine/db-service.js";

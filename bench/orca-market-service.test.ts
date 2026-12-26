@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import bs58 from "bs58";
 import { OrcaMarketLive } from "../engine/orca-market-service.js";
 import { OrcaMarketService } from "../engine/contracts/market-and-external.js";

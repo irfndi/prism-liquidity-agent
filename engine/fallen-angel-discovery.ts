@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 import type { GeckoOhlcvSignals } from "./gecko-ohlcv-service.js";
 import { failOpenPromise } from "./promise-seam.js";
 import type { RugCheckReport } from "./rugcheck-service.js";

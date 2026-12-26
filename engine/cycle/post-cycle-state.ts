@@ -5,7 +5,7 @@
  * the 2,000-line file-size ratchet.
  */
 
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 export function initPostCycleState(rt: LiveProgramRuntime): Effect.Effect<void, never> {

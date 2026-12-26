@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Fiber } from "effect";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import {
   forkOrcaPaperRefreshLoop,
   interruptOrcaPaperRefreshLoop,

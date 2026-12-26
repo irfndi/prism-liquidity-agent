@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { AUTH_QUOTA_QUARANTINE_MS } from "../adapter-retry.js";
 import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "../config-service.js";
 import type { FetchLike } from "../helius-transactions.js";

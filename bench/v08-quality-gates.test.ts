@@ -19,7 +19,7 @@
  *   mapping keeps `unknown` distinct from `expired`.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   evaluateBinCrowdingGate,
   binCrowdingGateConfig,

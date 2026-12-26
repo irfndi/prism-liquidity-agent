@@ -43,7 +43,7 @@ import {
   quantizeMicroUsd,
 } from "./quantized-pool-context.js";
 import { microUsdToUsd } from "../fixed-usd.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { existsSync, readFileSync } from "fs";
 import { isSecureEndpointUrl } from "../endpoint-url.js";
 import { sendHeartbeatPing, type HeartbeatMode } from "../heartbeat.js";

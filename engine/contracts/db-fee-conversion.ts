@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 
 /** Lifecycle of one stranded claimed-fee conversion leg. */
 export type FeeConversionPendingStatus = "pending" | "partial" | "converted" | "terminal";

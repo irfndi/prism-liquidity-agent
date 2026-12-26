@@ -1,4 +1,5 @@
-import { Config, Effect } from "effect";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "../../market-runner.js";
 import {
   DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,

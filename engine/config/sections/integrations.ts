@@ -1,4 +1,5 @@
-import { Config, Effect } from "effect";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 import { recordConfigWarning } from "../warnings.js";
 

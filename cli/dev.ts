@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import fs from "fs";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { requireRegistered, type PrismCredentials } from "./api.js";
 import { acquireLock, releaseLock, LOCKFILE_PATH } from "./lockfile.js";
 import { reportDevStartTelemetry, isTelemetryOptedIn } from "./dev-telemetry.js";

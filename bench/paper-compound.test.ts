@@ -2,7 +2,7 @@
  * cost basis/value on the claim cadence once they clear the same gate and
  * per-pool headroom used by live compounding. */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { executePaper, program } from "../engine/program.js";
 import {
   makePool,

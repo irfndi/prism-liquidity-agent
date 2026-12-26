@@ -3,7 +3,7 @@ type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
 import { TEST_HARVEST_GATE, asOwner, makePosition } from "./helpers.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   buildPositionSnapshots,
   estimatePositionValue,

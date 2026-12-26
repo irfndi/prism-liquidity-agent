@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { AppConfig } from "./config-service.js";
 import type { DbApi } from "./services.js";
 import { fetchLatestRelease, compareVersions, type ReleaseInfo } from "./update-utils.js";

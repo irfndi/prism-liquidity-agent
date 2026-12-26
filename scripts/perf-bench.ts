@@ -7,7 +7,8 @@ process.env.PRISM_DATA_DIR = process.env.PRISM_DATA_DIR ?? "/tmp/prism-perf-benc
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { AuditService, DbService } from "../engine/services.js";

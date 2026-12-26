@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { randomUUID } from "node:crypto";
 import { computeWalletTransactionDelta, type EnhancedTransaction } from "../helius-transactions.js";
 import { createLogger } from "../logger.js";

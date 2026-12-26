@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { CapitalEfficiency } from "../engine/capital-efficiency.js";
 import type { AppConfig } from "../engine/config-service.js";
 import { readHarnessReadModel, type HarnessReadModel } from "../engine/harness-read-model.js";

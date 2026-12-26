@@ -56,7 +56,7 @@ import {
   PoolState,
 } from "../types.js";
 import { logger } from "./cycle-support.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /**
  * Shadow-consult skip predicate: disabled/uncredentialed, pool not

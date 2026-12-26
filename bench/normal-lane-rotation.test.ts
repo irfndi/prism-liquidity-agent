@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { executePaper, program } from "../engine/program.js";
 import { AuditService, DbService, type MeteoraDatapiApi } from "../engine/services.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";

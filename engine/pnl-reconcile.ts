@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import type { Database } from "bun:sqlite";
 import { SOL_MINT } from "./constants.js";
 import {

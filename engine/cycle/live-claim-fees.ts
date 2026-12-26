@@ -35,7 +35,7 @@ import {
   isFeeConversionImpactError,
 } from "../db/fee-conversion-queue.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { FeeConversionPendingRecord } from "../contracts/db-fee-conversion.js";
 import type { CompoundYieldGate } from "../compound-yield-gate.js";
 import type { FeeConversionLegResult } from "../services.js";

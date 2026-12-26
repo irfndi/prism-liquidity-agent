@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DbService } from "../engine/services.js";
 import { DbLive } from "../engine/db-service.js";
 import { reconcilePositions } from "../engine/program.js";

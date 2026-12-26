@@ -11,7 +11,7 @@ import {
   createTransferInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";

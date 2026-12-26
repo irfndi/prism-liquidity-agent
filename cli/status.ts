@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbService, AdapterService, type AdapterApi, type DbApi } from "../engine/services.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import {

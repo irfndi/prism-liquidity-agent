@@ -1,5 +1,5 @@
 import { PublicKey } from "@solana/web3.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   isMintPrefixSymbol,
   loadPersistedCache,
