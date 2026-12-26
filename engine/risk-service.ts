@@ -620,15 +620,23 @@ function topUpEqual(a: RebalanceParams, b: RebalanceParams): boolean {
   );
 }
 
-const rebalanceParamsEqual = (a: RebalanceParams, b: RebalanceParams): boolean =>
-  a.newLowerBinId === b.newLowerBinId &&
-  a.newUpperBinId === b.newUpperBinId &&
-  a.allowOutsideActiveBin === b.allowOutsideActiveBin &&
-  a.topUpUsd === b.topUpUsd &&
-  // Scale-in provenance is risk-relevant on its own: a scale-in whose top-up
-  // the capital policy dropped carries no funding but is NOT a plain rebalance.
-  a.launchScaleIn === b.launchScaleIn &&
-  topUpEqual(a, b);
+export const rebalanceParamsEqual = (
+  a: RebalanceParams | undefined,
+  b: RebalanceParams | undefined,
+): boolean => {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.newLowerBinId === b.newLowerBinId &&
+    a.newUpperBinId === b.newUpperBinId &&
+    a.allowOutsideActiveBin === b.allowOutsideActiveBin &&
+    a.topUpUsd === b.topUpUsd &&
+    // Scale-in provenance is risk-relevant on its own: a scale-in whose top-up
+    // the capital policy dropped carries no funding but is NOT a plain rebalance.
+    a.launchScaleIn === b.launchScaleIn &&
+    topUpEqual(a, b)
+  );
+};
 
 function buildAgentValidatedDecision(
   proposal: AgentProposal,
@@ -636,6 +644,7 @@ function buildAgentValidatedDecision(
   size: number | undefined,
   positionId: string | undefined,
 ): AgentDecision {
+  const originalStrategySpec = ctx.originalDecision?.rebalanceParams?.strategySpec;
   return {
     action: proposal.action,
     poolAddress: proposal.poolAddress,
@@ -649,7 +658,12 @@ function buildAgentValidatedDecision(
         : proposal.confidence,
     reasoning: proposal.reasoning,
     ...(size !== undefined && { positionSizeUsd: size }),
-    ...(proposal.rebalanceParams !== undefined && { rebalanceParams: proposal.rebalanceParams }),
+    ...(proposal.rebalanceParams !== undefined && {
+      rebalanceParams:
+        proposal.rebalanceParams.strategySpec === undefined && originalStrategySpec !== undefined
+          ? { ...proposal.rebalanceParams, strategySpec: originalStrategySpec }
+          : proposal.rebalanceParams,
+    }),
     ...(positionId !== undefined && { positionId }),
   };
 }
