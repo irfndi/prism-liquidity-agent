@@ -69,6 +69,12 @@ const MEMO_V1_PROGRAM_ID = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
 const MEMO_V2_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const METEORA_DLMM_PROGRAM_ID = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
 const JUPITER_V6_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+// Meteora DLMM Pro and its on-chain registry. Deliberately NOT in the default
+// allowlist: DLMM Pro live execution is a separate, explicitly gated seam
+// (`DLMM_PRO_LIVE_ENABLED` / `allowDlmmProPrograms`), so a stray SDK upgrade
+// cannot widen what the cold signing path will sign.
+const METEORA_DPRO_PROG_ID = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
+const METEORA_DPRO_REG_PROG_ID = "regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr";
 
 /** Programs a normal Prism transaction may invoke. Unknown ids fail closed. */
 const DEFAULT_ALLOWED_PROGRAM_IDS: ReadonlySet<string> = new Set([
@@ -150,6 +156,12 @@ type SignerLookupTablesInput =
 export interface SignerPolicyOptions {
   /** Extra program ids appended to the built-in allowlist. */
   readonly extraProgramIds?: ReadonlyArray<string> | undefined;
+  /**
+   * Opt-in DLMM Pro live programs (`DLMM_PRO_LIVE_ENABLED`). Adds the DLMM
+   * Pro program and its access registry to this signer's allowlist. Default
+   * false: both ids fail closed as unknown programs.
+   */
+  readonly allowDlmmProPrograms?: boolean | undefined;
   /** Per-transaction native SOL outflow cap for signer-funded destinations. */
   readonly maxNativeSolOutflowLamports?: number | bigint | undefined;
   /** Account addresses explicitly permitted as SPL Token SetAuthority targets. */
@@ -217,6 +229,10 @@ function resolvePolicy(options: SignerPolicyOptions): ResolvedSignerPolicy {
   const allowedProgramIds = new Set<string>(DEFAULT_ALLOWED_PROGRAM_IDS);
   for (const programId of options.extraProgramIds ?? []) {
     allowedProgramIds.add(canonicalAddress(programId, "extraProgramIds"));
+  }
+  if (options.allowDlmmProPrograms === true) {
+    allowedProgramIds.add(METEORA_DPRO_PROG_ID);
+    allowedProgramIds.add(METEORA_DPRO_REG_PROG_ID);
   }
   const allowedSetAuthorityAccounts = new Set<string>();
   for (const account of options.allowedSetAuthorityAccounts ?? []) {

@@ -34,6 +34,8 @@ import { PolicyGuardedSigner, SignerPolicyViolationError } from "../engine/signe
 
 const RECENT_BLOCKHASH = "11111111111111111111111111111111";
 const DLMM_PROGRAM_ID = new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
+const DLMM_PRO_DPRO_PROGRAM_ID = new PublicKey("dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n");
+const DLMM_PRO_DPRO_REG_PROGRAM_ID = new PublicKey("regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr");
 const JUPITER_V6_PROGRAM_ID = new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
 const MEMO_V1_PROGRAM_ID = new PublicKey("Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo");
 const MEMO_V2_PROGRAM_ID = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
@@ -665,6 +667,76 @@ describe("PolicyGuardedSigner", () => {
     expect(signed).toHaveLength(2);
     expect(accepted.signAllTransactions).toHaveBeenCalledTimes(1);
     expect(accepted.signTransaction).not.toHaveBeenCalled();
+  });
+
+  it("rejects DLMM Pro programs by default", async () => {
+    const wallet = Keypair.generate();
+    for (const programId of [DLMM_PRO_DPRO_PROGRAM_ID, DLMM_PRO_DPRO_REG_PROGRAM_ID]) {
+      const { signer, signTransaction, signAllTransactions } = spySigner(wallet);
+      const guarded = new PolicyGuardedSigner(signer);
+      const transaction = legacyTx(
+        [programInstruction(programId, wallet.publicKey)],
+        wallet.publicKey,
+      );
+      const error = await captureViolation(guarded.signTransaction(transaction));
+      expect(error.code).toBe("program_not_allowed");
+      expect(error.programId).toBe(programId.toBase58());
+      expect(signTransaction).not.toHaveBeenCalled();
+      expect(signAllTransactions).not.toHaveBeenCalled();
+    }
+  });
+
+  it("allows both DLMM Pro programs only when allowDlmmProPrograms opts in", async () => {
+    const wallet = Keypair.generate();
+    const { signer, signTransaction } = spySigner(wallet);
+    const guarded = new PolicyGuardedSigner(signer, { allowDlmmProPrograms: true });
+    for (const programId of [DLMM_PRO_DPRO_PROGRAM_ID, DLMM_PRO_DPRO_REG_PROGRAM_ID]) {
+      const transaction = legacyTx(
+        [programInstruction(programId, wallet.publicKey)],
+        wallet.publicKey,
+      );
+      const signed = await Effect.runPromise(guarded.signTransaction(transaction));
+      expect(signed.verifySignatures()).toBe(true);
+    }
+    expect(signTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("still rejects unknown programs when the DLMM Pro opt-in is on", async () => {
+    const wallet = Keypair.generate();
+    const maliciousProgram = Keypair.generate().publicKey;
+    const { signer, signTransaction } = spySigner(wallet);
+    const guarded = new PolicyGuardedSigner(signer, { allowDlmmProPrograms: true });
+    const error = await captureViolation(
+      guarded.signTransaction(
+        legacyTx([programInstruction(maliciousProgram, wallet.publicKey)], wallet.publicKey),
+      ),
+    );
+    expect(error.code).toBe("program_not_allowed");
+    expect(error.programId).toBe(maliciousProgram.toBase58());
+    expect(signTransaction).not.toHaveBeenCalled();
+  });
+
+  it("keeps the native SOL outflow cap for opted-in DLMM Pro transactions", async () => {
+    const wallet = Keypair.generate();
+    const { signer, signTransaction } = spySigner(wallet);
+    const guarded = new PolicyGuardedSigner(signer, {
+      allowDlmmProPrograms: true,
+      maxNativeSolOutflowLamports: 100,
+    });
+    const transaction = legacyTx(
+      [
+        programInstruction(DLMM_PRO_DPRO_PROGRAM_ID, wallet.publicKey),
+        SystemProgram.transfer({
+          fromPubkey: wallet.publicKey,
+          toPubkey: Keypair.generate().publicKey,
+          lamports: 101,
+        }),
+      ],
+      wallet.publicKey,
+    );
+    const error = await captureViolation(guarded.signTransaction(transaction));
+    expect(error.code).toBe("native_sol_outflow_exceeded");
+    expect(signTransaction).not.toHaveBeenCalled();
   });
 
   it("wraps the SignerService layer with the policy guard", async () => {
