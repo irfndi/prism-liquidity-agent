@@ -29,7 +29,9 @@
 # exit (enabled + OOR duration + fresh measured datapi dust fees + priority),
 # the Jupiter Swap V2 quote→verify→compare→fallback
 # state machine, the marketplace copy-signal v2 + config pack model, the
-# paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, and Venue
+# paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, the
+# DLMM Pro live seam (ENTER gate, EXIT sovereignty, loss-cap/timeout limit
+# cancel, 1..45 multi-range bound), and Venue
 # VersionPolicy (enter-only halt, fail-open, non-ENTER never blocked) and
 # MarketStage (crash blocks ENTER only, thin throttles only, unknown/disabled
 # never block), each with the negative control that proves the model still
@@ -308,6 +310,10 @@ run_must_pass DlmmProPaper.tla DlmmProPaperFixed.cfg "DlmmProPaperFixed (fail-cl
 run_must_fail DlmmProPaper.tla DlmmProPaperAccessBuggy.cfg "buggy dlmm-pro-paper access bypass" NoUnsafeEntry
 run_must_fail DlmmProPaper.tla DlmmProPaperCloseFailBuggy.cfg "buggy dlmm-pro-paper failed-close entry" FailedCloseBlocksEntry
 run_must_fail DlmmProPaper.tla DlmmProPaperResetRaceBuggy.cfg "buggy dlmm-pro-paper reset race resurrection" NoStaleResurrection
+run_must_pass DlmmProLive.tla DlmmProLiveFixed.cfg "DlmmProLiveFixed (ENTER gate, EXIT sovereignty, loss-cap/timeout cancel, 1..45 ranges)"
+run_must_fail DlmmProLive.tla DlmmProLiveEnterBypassBuggy.cfg "buggy dlmm-pro enter gate bypass" LiveGateRequiredForEnter
+run_must_fail DlmmProLive.tla DlmmProLiveExitBlockedBuggy.cfg "buggy dlmm-pro exit blocked by enter gate" ExitSovereignty
+run_must_fail DlmmProLive.tla DlmmProLiveOrphanLimitBuggy.cfg "buggy dlmm-pro orphaned limit order after loss cap" LossCapCancelsLimitOrder
 run_must_pass RaydiumLive.tla RaydiumLiveFixed.cfg "RaydiumLiveFixed (live gate all preconditions, decrease-then-close, priced booking)"
 run_must_pass RaydiumLive.tla RaydiumLiveUnpricedFixed.cfg "RaydiumLiveUnpricedFixed (gate open but unpriced: realized never books)"
 run_must_fail RaydiumLive.tla RaydiumLiveGateBuggy.cfg "buggy raydium-live gate bypass" NoActionWithoutGate
