@@ -505,7 +505,8 @@ function secretValuesForConfiguredLeg(raw: string): ReadonlyArray<string> {
  */
 interface ConfiguredSecretCache {
   readonly keysRef: ReadonlyArray<string>;
-  readonly values: ReadonlyArray<string | undefined>;
+  readonly defined: ReadonlyArray<readonly [string, string]>;
+  readonly envKeyCount: number;
   readonly secrets: ReadonlyArray<string>;
 }
 
@@ -515,17 +516,20 @@ const configuredSecretCache = new WeakMap<object, ConfiguredSecretCache>();
  * Sorted (longest-first) configured secret candidates, cached per environment
  * object and key list. Logger emits call this several times per line; without
  * the cache every emit re-reads/splits/sorts every configured env secret.
- * The cache is validated against the current env values on every call so a
- * changed secret is picked up immediately.
+ * Validation checks the env key count plus every secret key that was defined
+ * when the cache was built: reading process.env is expensive per key, and the
+ * remaining candidate keys are undefined by construction, so a candidate
+ * becoming defined changes the key count (or, for a value change/removal on a
+ * defined key, the stored raw value check).
  */
 function cachedSecretsStillValid(
   cached: ConfiguredSecretCache,
   keys: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
-  if (cached.keysRef !== keys || cached.values.length !== keys.length) return false;
-  for (let index = 0; index < keys.length; index += 1) {
-    if (cached.values[index] !== env[keys[index]!]) return false;
+  if (cached.keysRef !== keys || Object.keys(env).length !== cached.envKeyCount) return false;
+  for (const [key, raw] of cached.defined) {
+    if (env[key] !== raw) return false;
   }
   return true;
 }
@@ -534,23 +538,28 @@ function buildConfiguredSecretCache(
   keys: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>>,
 ): ConfiguredSecretCache {
-  const values: Array<string | undefined> = [];
+  const defined: Array<readonly [string, string]> = [];
   const candidates = new Set<string>();
   for (const key of keys) {
     const raw = env[key];
-    values.push(raw);
     if (raw === undefined) continue;
+    defined.push([key, raw]);
     for (const secret of secretValuesForConfiguredLeg(raw)) {
       if (secret.length < 8) continue;
       candidates.add(secret);
     }
   }
-  return { keysRef: keys, values, secrets: [...candidates].sort((a, b) => b.length - a.length) };
+  return {
+    keysRef: keys,
+    defined,
+    envKeyCount: Object.keys(env).length,
+    secrets: [...candidates].sort((a, b) => b.length - a.length),
+  };
 }
 
-function configuredSecretValues(
+export function configuredSecretValues(
   keys: ReadonlyArray<string>,
-  env: Readonly<Record<string, string | undefined>>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): ReadonlyArray<string> {
   const cached = configuredSecretCache.get(env);
   if (cached !== undefined && cachedSecretsStillValid(cached, keys, env)) return cached.secrets;
@@ -559,16 +568,20 @@ function configuredSecretValues(
   return built.secrets;
 }
 
+export function redactWithConfiguredSecrets(text: string, secrets: ReadonlyArray<string>): string {
+  if (text.length === 0) return text;
+  let out = text;
+  for (const secret of secrets) {
+    if (out.includes(secret)) out = out.replaceAll(secret, "[REDACTED]");
+  }
+  return out;
+}
+
 export function redactConfiguredSecrets(
   text: string,
   keys: ReadonlyArray<string>,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
   if (text.length === 0) return text;
-  const secrets = configuredSecretValues(keys, env);
-  let out = text;
-  for (const secret of secrets) {
-    if (out.includes(secret)) out = out.replaceAll(secret, "[REDACTED]");
-  }
-  return out;
+  return redactWithConfiguredSecrets(text, configuredSecretValues(keys, env));
 }
