@@ -451,5 +451,42 @@ for (let i = 0; i < 300; i += 1) {
   });
 }
 
-writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases: rows }, null, 2)}\n`, "utf8");
-process.stderr.write(`tremor-exit fixture: ${rows.length} rows\n`);
+function behaviorSignature(r: TremorCaseRow): string {
+  const inWindow = r.prior_timestamps_ms.filter(
+    (t) => r.now_ms - t >= 0 && r.now_ms - t < r.window_ms,
+  ).length;
+  return JSON.stringify([
+    r.invalid_input,
+    r.valid,
+    r.min_drops,
+    r.drop_bps,
+    r.severe_drop_bps,
+    r.rearm_bps,
+    r.bounce_exit_bps,
+    r.rebreak_bps,
+    r.prior_in_dip,
+    r.prior_severe_known,
+    r.prior_has_recovered_since_arm,
+    inWindow,
+    r.expected_exit,
+    r.expected_reason,
+    r.expected_tremor_count,
+    r.expected_armed,
+    r.expected_next_timestamps_ms,
+    r.expected_next_in_dip,
+    r.expected_next_severe_known,
+    r.expected_next_severe_hit_at_ms,
+    r.expected_next_has_recovered_since_arm,
+  ]);
+}
+
+const seen = new Set<string>();
+const cases = rows.filter((row) => {
+  const signature = behaviorSignature(row);
+  if (seen.has(signature)) return false;
+  seen.add(signature);
+  return true;
+});
+
+writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases }, null, 2)}\n`, "utf8");
+process.stderr.write(`tremor-exit fixture: ${cases.length} rows\n`);
