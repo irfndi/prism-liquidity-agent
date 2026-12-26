@@ -38,7 +38,7 @@ import {
   buildGithubFeedbackReport,
   collectFeedbackDiagnostics,
   sanitizeFeedbackText,
-  submitGithubIssue,
+  submitGithubIssueWithFallback,
 } from "../engine/github-feedback.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1084,11 +1084,14 @@ describe("feedback sanitization + GitHub reporting", () => {
     expect(parsed.instanceId).not.toContain('abc"def');
   });
 
-  it("submits via gh argv array only when authenticated, otherwise returns draft", () => {
+  it("submits via gh argv array only when authenticated, otherwise returns draft", async () => {
     const calls: string[][] = [];
-    const ok = submitGithubIssue(
+    const ok = await submitGithubIssueWithFallback(
       { title: "t", markdown: "body" },
-      fakeGhRunner({ authOk: true, createOk: true, calls }),
+      {
+        runner: fakeGhRunner({ authOk: true, createOk: true, calls }),
+        env: { GITHUB_TOKEN: "", GH_TOKEN: "" },
+      },
     );
     expect(ok).toMatchObject({
       submitted: true,
@@ -1106,9 +1109,12 @@ describe("feedback sanitization + GitHub reporting", () => {
       "body",
     ]);
     const unauthCalls: string[][] = [];
-    const draft = submitGithubIssue(
+    const draft = await submitGithubIssueWithFallback(
       { title: "t", markdown: "body" },
-      fakeGhRunner({ authOk: false, createOk: false, calls: unauthCalls }),
+      {
+        runner: fakeGhRunner({ authOk: false, createOk: false, calls: unauthCalls }),
+        env: { GITHUB_TOKEN: "", GH_TOKEN: "" },
+      },
     );
     expect(draft).toMatchObject({ submitted: false, mode: "gh_unavailable", issueUrl: null });
     expect(unauthCalls).toHaveLength(1);

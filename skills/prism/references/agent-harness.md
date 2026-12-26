@@ -47,7 +47,8 @@ Read-only: `prism_status`, `prism_positions`, `prism_decisions` (filters:
 `prism_report` (profitability analytics: markout cohorts, capital-time, ASCII
 charts, optional Data API GROSS history — never net realized PnL),
 `prism_feedback` (sanitized GitHub report draft; returns markdown + pre-filled
-issue URL, never submits externally),
+issue URL, never submits externally — a human runs `prism issue` or
+`prism feedback`),
 `prism_epoch_regression` (current deploy/config epoch regression verdict +
 bounded evidence).
 External filing (idempotent per epoch id): `prism_epoch_regression_file`

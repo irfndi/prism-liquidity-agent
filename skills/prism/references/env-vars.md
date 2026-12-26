@@ -65,6 +65,6 @@ never connects back. See [agent-harness.md](agent-harness.md).
 | `ENABLE_SNAPSHOT_CAPTURE` | `false` | Dump pool snapshots to DB (paper only). |
 | `AUTO_COMPOUND_FEES` | `false` | Reinvest accrued fees. |
 | `AUTO_UPDATE` | `true` | Check for updates automatically. |
-| `GITHUB_TOKEN` | — | For filing feedback issues. |
+| `GITHUB_TOKEN` / `GH_TOKEN` | — | GitHub issue filing for `prism issue`/`prism feedback` when `gh` is unavailable. |
 
 See `docs/environment.md` for the full reference and `engine/config-service.ts` for canonical defaults/validation; profiles under `profiles/` show complete lane selections.
