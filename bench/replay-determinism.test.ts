@@ -38,6 +38,7 @@ import {
 } from "../engine/replay/boundary.js";
 import { captureErrorFields } from "../engine/replay/errors.js";
 import { installNetworkSeam } from "../engine/replay/network.js";
+import { removeDatabaseFiles } from "../engine/replay/sqlite-sidecars.js";
 import { runOneCycle } from "../engine/replay/cycle-run.js";
 import { dumpSeed, resetMetadataCache, seedMetadataCache } from "../engine/replay/seed.js";
 import {
@@ -55,6 +56,30 @@ import { replayCycle } from "../engine/replay/replay.js";
 
 const POOL = "PoolReplay11111111111111111111111111111111111";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
+
+function recordingWithBinaryBody(body: string): NetworkRecording {
+  return {
+    key: [
+      {
+        argsKey: "key",
+        args: "[]",
+        outcome: {
+          kind: "ok",
+          value: {
+            status: 200,
+            statusText: "OK",
+            headers: [["content-type", "application/octet-stream"]],
+            body,
+          },
+        },
+      },
+    ],
+  };
+}
+
+function binaryBody(text: string): string {
+  return Buffer.from(text, "utf8").toString("base64");
+}
 
 function makePoolState(binStep = 100) {
   return {
@@ -422,6 +447,19 @@ describe("cycle record-and-replay", () => {
     }
   }, 120_000);
 
+  it("removes every scratch SQLite sidecar including -journal", () => {
+    const work = mkdtempSync(join(tmpdir(), "prism-replay-"));
+    try {
+      const dbPath = join(work, "capture.db");
+      const files = ["", "-wal", "-shm", "-journal"].map((suffix) => `${dbPath}${suffix}`);
+      for (const file of files) writeFileSync(file, "stale", "utf8");
+      removeDatabaseFiles(dbPath);
+      for (const file of files) expect(existsSync(file)).toBe(false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a scratch directory that would overwrite the source database", async () => {
     const work = mkdtempSync(join(tmpdir(), "prism-replay-"));
     try {
@@ -737,6 +775,110 @@ describe("replay seams", () => {
       rmSync(work, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it("round-trips a binary response body byte for byte", async () => {
+    const realFetch = globalThis.fetch;
+    const recording: NetworkRecording = {};
+    const payload = new Uint8Array([0, 1, 2, 255, 128, 64]);
+    try {
+      // SAFETY: the seam is the only consumer of the global fetch here.
+      globalThis.fetch = (async () =>
+        new Response(payload, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        })) as unknown as typeof fetch;
+      const record = installNetworkSeam({ mode: "record", recording });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/binary");
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload);
+      } finally {
+        record.restore();
+      }
+
+      const misses: Array<{ key: string; method: string; url: string }> = [];
+      const replay = installNetworkSeam({ mode: "replay", recording, misses });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/binary");
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload);
+      } finally {
+        replay.restore();
+      }
+      expect(misses).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("treats media types case-insensitively when capturing binary bodies", async () => {
+    const realFetch = globalThis.fetch;
+    const recording: NetworkRecording = {};
+    const payload = new Uint8Array([0, 255, 128, 1]);
+    try {
+      // SAFETY: the seam is the only consumer of the global fetch here.
+      globalThis.fetch = (async () =>
+        new Response(payload, {
+          status: 200,
+          headers: { "content-type": "Application/Octet-Stream" },
+        })) as unknown as typeof fetch;
+      const record = installNetworkSeam({ mode: "record", recording });
+      try {
+        await globalThis.fetch("https://api.invalid/mixed-case");
+      } finally {
+        record.restore();
+      }
+      const misses: Array<{ key: string; method: string; url: string }> = [];
+      const replay = installNetworkSeam({ mode: "replay", recording, misses });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/mixed-case");
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload);
+      } finally {
+        replay.restore();
+      }
+      expect(misses).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("scans decoded binary bodies for credentials without flagging base64 runs", () => {
+    const fixtureWith = (body: string): CycleFixture =>
+      // SAFETY: findCredentialText only reads fixture.network for the binary-body scan.
+      ({ network: recordingWithBinaryBody(body) }) as unknown as CycleFixture;
+    expect(
+      findCredentialText(fixtureWith(binaryBody("Bearer supersecrettoken1234567890"))),
+    ).toContain("bearer-token");
+    expect(findCredentialText(fixtureWith(Buffer.alloc(64).toString("base64")))).toEqual([]);
+  });
+
+  it("replays a recorded null-body status without constructing an illegal body", async () => {
+    const realFetch = globalThis.fetch;
+    const recording: NetworkRecording = {};
+    try {
+      // SAFETY: the seam is the only consumer of the global fetch here.
+      globalThis.fetch = (async () =>
+        new Response(null, { status: 204 })) as unknown as typeof fetch;
+      const record = installNetworkSeam({ mode: "record", recording });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/empty");
+        expect(response.status).toBe(204);
+      } finally {
+        record.restore();
+      }
+
+      const misses: Array<{ key: string; method: string; url: string }> = [];
+      const replay = installNetworkSeam({ mode: "replay", recording, misses });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/empty");
+        expect(response.status).toBe(204);
+        expect(await response.text()).toBe("");
+      } finally {
+        replay.restore();
+      }
+      expect(misses).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 
   it("matches a token request across redacted credentials", async () => {
     const realFetch = globalThis.fetch;

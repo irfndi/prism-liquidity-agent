@@ -309,9 +309,50 @@ export function redactConfig(config: AppConfig): {
  * This is the check behind the redaction claim: the capture path runs it before
  * writing, and bench/replay-determinism.test.ts pins it.
  */
+function binaryBodyHeaderValue(headers: Captured | undefined): string | null {
+  if (!Array.isArray(headers)) return null;
+  for (const pair of headers) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const [key, value] = pair;
+    if (
+      typeof key === "string" &&
+      typeof value === "string" &&
+      key.toLowerCase() === "content-type"
+    ) {
+      return value;
+    }
+  }
+  return null;
+}
+
+/** Replace every recorded binary body's base64 with its decoded text so the
+ *  credential scan sees what the response actually carried (and never matches
+ *  base64 runs). */
+function decodedBinaryBody(call: RecordedCall): { encoded: string; decoded: string } | null {
+  if (call.outcome.kind !== "ok") return null;
+  const value = call.outcome.value;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const contentType = binaryBodyHeaderValue(value["headers"]);
+  if (contentType === null || !/binary|octet-stream|zstd|gzip/i.test(contentType)) return null;
+  const body = value["body"];
+  if (typeof body !== "string" || body.length === 0) return null;
+  return { encoded: body, decoded: Buffer.from(body, "base64").toString("utf8") };
+}
+
+function scanTextWithDecodedBinaryBodies(fixture: CycleFixture): string {
+  let text = canonicalJson(encodeCaptured(fixture));
+  for (const calls of Object.values(fixture.network)) {
+    for (const call of calls) {
+      const body = decodedBinaryBody(call);
+      if (body !== null) text = text.split(body.encoded).join(body.decoded);
+    }
+  }
+  return text;
+}
+
 export function findCredentialText(fixture: CycleFixture): string[] {
   const hits: string[] = [];
-  const text = canonicalJson(encodeCaptured(fixture));
+  const text = scanTextWithDecodedBinaryBodies(fixture);
   const patterns: ReadonlyArray<readonly [string, RegExp]> = [
     ["rpc-api-key-query", /api-key=(?!\[redacted\])/i],
     ["long-base58-run", /(?<![A-Za-z0-9])[1-9A-HJ-NP-Za-km-z]{80,}(?![A-Za-z0-9])/],

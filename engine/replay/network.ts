@@ -107,12 +107,27 @@ function headerPairs(headers: Headers): string[][] {
   return pairs;
 }
 
-function decodeBody(encoded: string, contentType: string | undefined): string | ArrayBuffer {
-  if (contentType !== undefined && /binary|octet-stream|zstd|gzip/.test(contentType)) {
+const BINARY_CONTENT_TYPE = /binary|octet-stream|zstd|gzip/i;
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
+
+function isBinaryContentType(contentType: string | null | undefined): boolean {
+  return contentType !== null && contentType !== undefined && BINARY_CONTENT_TYPE.test(contentType);
+}
+
+function decodeBody(encoded: string, contentType: string | null | undefined): string | ArrayBuffer {
+  if (isBinaryContentType(contentType)) {
     const bytes = Buffer.from(encoded, "base64");
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   }
   return encoded;
+}
+
+async function encodeResponseBody(response: Response): Promise<string> {
+  const contentType = response.headers.get("content-type");
+  if (isBinaryContentType(contentType)) {
+    return Buffer.from(await response.clone().arrayBuffer()).toString("base64");
+  }
+  return response.clone().text();
 }
 
 /**
@@ -149,7 +164,7 @@ export function installNetworkSeam(policy: RunnerPolicy): NetworkSeam {
       // network call.
       try {
         const response = await realFetch(input as string, init as RequestInit);
-        const text = await response.clone().text();
+        const text = await encodeResponseBody(response);
         (recorded[key] ??= []).push({
           argsKey: key,
           args: JSON.stringify(encodeCaptured([digestUrl(url), method, body])),
@@ -207,8 +222,12 @@ export function installNetworkSeam(policy: RunnerPolicy): NetworkSeam {
       const [name, value] = pair;
       if (name !== undefined && value !== undefined) headers.append(name, value);
     }
-    return new Response(decodeBody(payload.body ?? "", headers.get("content-type") ?? undefined), {
-      status: payload.status ?? 200,
+    const status = payload.status ?? 200;
+    const replayBody = NULL_BODY_STATUSES.has(status)
+      ? null
+      : decodeBody(payload.body ?? "", headers.get("content-type"));
+    return new Response(replayBody, {
+      status,
       statusText: payload.statusText ?? "",
       headers,
     });
