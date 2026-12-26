@@ -17,7 +17,7 @@
  * chain RPC endpoint, so the suite runs offline; the boundary it exercises is
  * the same one `prism capture-cycle` records from a live adapter.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -422,6 +422,27 @@ describe("cycle record-and-replay", () => {
     }
   }, 120_000);
 
+  it("removes a stale capture.db-journal sidecar before capturing", async () => {
+    const work = mkdtempSync(join(tmpdir(), "prism-replay-"));
+    try {
+      const captureWork = join(work, "capture");
+      mkdirSync(captureWork, { recursive: true });
+      const journal = join(captureWork, "capture.db-journal");
+      writeFileSync(journal, "stale journal", "utf8");
+      await captureCycle({
+        config: await baseConfig(),
+        sourceDbPath: join(work, "no-source.db"),
+        workDir: captureWork,
+        boundary: makeSyntheticBoundary(),
+        prismVersion: "test",
+        frozenAtMs: 1_767_225_600_000,
+      });
+      expect(existsSync(journal)).toBe(false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("refuses a scratch directory that would overwrite the source database", async () => {
     const work = mkdtempSync(join(tmpdir(), "prism-replay-"));
     try {
@@ -738,6 +759,69 @@ describe("replay seams", () => {
       rmSync(work, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it("round-trips a binary response body byte for byte", async () => {
+    const realFetch = globalThis.fetch;
+    const recording: NetworkRecording = {};
+    const payload = new Uint8Array([0, 1, 2, 255, 128, 64]);
+    try {
+      // SAFETY: the seam is the only consumer of the global fetch here.
+      globalThis.fetch = (async () =>
+        new Response(payload, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        })) as unknown as typeof fetch;
+      const record = installNetworkSeam({ mode: "record", recording });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/binary");
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload);
+      } finally {
+        record.restore();
+      }
+
+      const misses: Array<{ key: string; method: string; url: string }> = [];
+      const replay = installNetworkSeam({ mode: "replay", recording, misses });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/binary");
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload);
+      } finally {
+        replay.restore();
+      }
+      expect(misses).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("replays a recorded null-body status without constructing an illegal body", async () => {
+    const realFetch = globalThis.fetch;
+    const recording: NetworkRecording = {};
+    try {
+      // SAFETY: the seam is the only consumer of the global fetch here.
+      globalThis.fetch = (async () =>
+        new Response(null, { status: 204 })) as unknown as typeof fetch;
+      const record = installNetworkSeam({ mode: "record", recording });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/empty");
+        expect(response.status).toBe(204);
+      } finally {
+        record.restore();
+      }
+
+      const misses: Array<{ key: string; method: string; url: string }> = [];
+      const replay = installNetworkSeam({ mode: "replay", recording, misses });
+      try {
+        const response = await globalThis.fetch("https://api.invalid/empty");
+        expect(response.status).toBe(204);
+        expect(await response.text()).toBe("");
+      } finally {
+        replay.restore();
+      }
+      expect(misses).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 
   it("matches a token request across redacted credentials", async () => {
     const realFetch = globalThis.fetch;

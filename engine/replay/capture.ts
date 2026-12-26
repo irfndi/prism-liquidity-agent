@@ -154,7 +154,7 @@ export async function captureCycle(args: CaptureArgs): Promise<CaptureResult> {
   // Before anything is deleted: the scratch database must not be the profile.
   assertNoSourceCollision(args.sourceDbPath, cycleDbPath, "scratch database");
   if (!existsSync(args.workDir)) mkdirSync(args.workDir, { recursive: true });
-  for (const suffix of ["", "-wal", "-shm"]) rmSync(`${cycleDbPath}${suffix}`, { force: true });
+  for (const suffix of SQLITE_SIDECARS) rmSync(`${cycleDbPath}${suffix}`, { force: true });
   if (existsSync(args.sourceDbPath)) snapshotDatabase(args.sourceDbPath, cycleDbPath);
 
   const seed = dumpSeed(cycleDbPath);
