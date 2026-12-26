@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   findAddedVersionCollisions,
+  parseAddedMigrationVersions,
   parseCurrentMigrationVersions,
   parseMaxSupportedDbMigrationVersion,
   validateMigrationVersions,
@@ -39,6 +40,18 @@ describe("migration version collisions", () => {
 
   it("accepts a version above the base max", () => {
     expect(findAddedVersionCollisions(56, [57])).toEqual([]);
+  });
+
+  it("parses added multiline and inline-object versions, ignoring comments and strings", () => {
+    const diff = [
+      "--- a/engine/db.ts",
+      "+++ b/engine/db.ts",
+      "+    version: 58,",
+      '+  { version: 59, name: "inline", up: inlineUp },',
+      "+    // version: 99",
+      '+    name: "version: 100",',
+    ].join("\n");
+    expect(parseAddedMigrationVersions(diff)).toEqual([58, 59]);
   });
 });
 

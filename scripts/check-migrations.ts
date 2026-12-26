@@ -30,7 +30,6 @@ const VERSION_FIELD = /\bversion:\s*(\d+)/;
 const IMPORT_FROM_DB = /import\s+(type\s+)?\{([^}]*)\}\s+from\s+["'](\.\/db\/[^"']+)["']/g;
 const STANDALONE_IDENTIFIER = /^\s*([A-Za-z_$][\w$]*)\s*,?\s*$/;
 const INLINE_VERSION = /\bversion:\s*(\d+)/g;
-const ADDED_VERSION_LINE = /^\+\s*version:\s*(\d+)/;
 
 /** Human-readable validation errors for a migration version list. */
 export function validateMigrationVersions(versions: readonly number[]): string[] {
@@ -169,6 +168,20 @@ function gitOutput(repoRoot: string, args: readonly string[]): string | undefine
   }
 }
 
+/** Migration versions added on the `+` side of a unified diff, code only. */
+export function parseAddedMigrationVersions(diff: string): number[] {
+  const added: number[] = [];
+  for (const line of diff.split("\n")) {
+    if (!line.startsWith("+") || line.startsWith("+++")) continue;
+    const code = codeOnly(line.slice(1));
+    for (const match of code.matchAll(INLINE_VERSION)) {
+      const rawVersion = match[1];
+      if (rawVersion !== undefined) added.push(Number(rawVersion));
+    }
+  }
+  return added;
+}
+
 function baseVersionErrors(repoRoot: string): string[] {
   const baseRef = gitOutput(repoRoot, ["rev-parse", "--verify", "--quiet", "origin/main"]);
   if (baseRef === undefined) {
@@ -196,11 +209,7 @@ function baseVersionErrors(repoRoot: string): string[] {
   if (diff === undefined) {
     return ["could not diff migration files against origin/main"];
   }
-  const added: number[] = [];
-  for (const line of diff.split("\n")) {
-    const rawVersion = ADDED_VERSION_LINE.exec(line)?.[1];
-    if (rawVersion !== undefined) added.push(Number(rawVersion));
-  }
+  const added = parseAddedMigrationVersions(diff);
   const maxVersion = Number(baseMax);
   return findAddedVersionCollisions(maxVersion, added).map(
     (version) =>

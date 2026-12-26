@@ -45,26 +45,45 @@ function packageScripts(): Record<string, string> {
   return manifest.scripts ?? {};
 }
 
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+}
+
 /**
- * Source text of the local pre-push gate: the package script plus any
- * scripts/ file it delegates to, so either implementation shape passes.
+ * Scheduled step names of the local pre-push gate: the package script plus
+ * any scripts/ file it delegates to. A delegated script that exports
+ * GATE_STEP_NAMES is read through that export, so the check asserts the
+ * scheduled steps rather than text that may only appear in a comment.
  */
-function gateSource(): string {
+async function gateStepsSource(): Promise<string> {
   const entry = packageScripts()["check:pr"];
   assert(
     entry !== undefined,
     "package.json must define a local pre-push gate (`check:pr`) that mirrors the fast CI checks",
   );
-  const parts = [entry];
+  const parts = [stripComments(entry)];
   for (const match of entry.matchAll(/scripts\/[\w./-]+\.(?:ts|js|sh)/g)) {
     const path = match[0];
-    if (existsSync(join(ROOT, path))) parts.push(read(path));
+    if (!existsSync(join(ROOT, path))) continue;
+    if (!/\.(?:ts|js)$/.test(path)) {
+      parts.push(stripComments(read(path)));
+      continue;
+    }
+    // SAFETY: the delegated module's exported step list is checked before use.
+    const mod = (await import(new URL(`../${path}`, import.meta.url).href)) as {
+      GATE_STEP_NAMES?: readonly string[];
+    };
+    parts.push(
+      mod.GATE_STEP_NAMES !== undefined
+        ? mod.GATE_STEP_NAMES.join("\n")
+        : stripComments(read(path)),
+    );
   }
   return parts.join("\n");
 }
 
-function assertGateRuns(pattern: RegExp, label: string): void {
-  assertMatch(gateSource(), pattern, `local pre-push gate must run ${label}`);
+async function assertGateRuns(pattern: RegExp, label: string): Promise<void> {
+  assertMatch(await gateStepsSource(), pattern, `local pre-push gate must run ${label}`);
 }
 
 const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly incident: string }> = [
@@ -72,8 +91,8 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
     incident: "CI 51818672246 (PR #922), CI 51814942409 (PR #916)",
     check: {
       name: "pre-push gate: check:pr runs the format check (CI #922/#916)",
-      run() {
-        assertGateRuns(/format:check/, "format:check");
+      async run() {
+        await assertGateRuns(/format:check/, "format:check");
       },
     },
   },
@@ -81,8 +100,8 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
     incident: "CI 51814532499 (PR #915): engine/db.ts 2042 > 2000 lines",
     check: {
       name: "pre-push gate: check:pr runs the file-size ratchet (CI #915)",
-      run() {
-        assertGateRuns(/check:file-size/, "check:file-size");
+      async run() {
+        await assertGateRuns(/check:file-size/, "check:file-size");
       },
     },
   },
@@ -90,8 +109,8 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
     incident: "CI 51817871698 (PR #921), 51728803470; knip in 51818949226 (PR #927)",
     check: {
       name: "pre-push gate: check:pr runs the unused-export audit (CI #921/#927)",
-      run() {
-        assertGateRuns(/check:unused-exports/, "check:unused-exports");
+      async run() {
+        await assertGateRuns(/check:unused-exports/, "check:unused-exports");
       },
     },
   },
@@ -99,8 +118,8 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
     incident: "CI 51642610239 (PR #863), CI 51640913938 (PR #862)",
     check: {
       name: "pre-push gate: check:pr runs the changeset gate (CI #863/#862)",
-      run() {
-        assertGateRuns(/check:changeset|check-changeset\.ts/, "check:changeset");
+      async run() {
+        await assertGateRuns(/check:changeset|check-changeset\.ts/, "check:changeset");
       },
     },
   },
@@ -109,8 +128,8 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
       "stale docs / agent-contract drift class guarded by the docs:audit and agent-evals CI steps",
     check: {
       name: "pre-push gate: check:pr runs docs:audit and the agent evals",
-      run() {
-        const source = gateSource();
+      async run() {
+        const source = await gateStepsSource();
         assertMatch(source, /docs:audit/, "local pre-push gate must run docs:audit");
         assertMatch(
           source,
@@ -225,15 +244,27 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
       name: "agent evals bootstrap the embedded sqlite-vec module on a fresh worktree",
       run() {
         const scripts = packageScripts();
-        const sources = [
-          scripts["test:evals"] ?? "",
-          scripts.evals ?? "",
-          existsSync(join(ROOT, "evals/runner.ts")) ? read("evals/runner.ts") : "",
-        ].join("\n");
         assertMatch(
-          sources,
-          /generate-vec-embed/,
-          "test:evals / evals runner must generate the sqlite-vec embed when it is missing",
+          scripts["test:evals"] ?? "",
+          /evals\/runner\.ts/,
+          "test:evals must run evals/runner.ts",
+        );
+        assertMatch(scripts.evals ?? "", /evals\/runner\.ts/, "evals must run evals/runner.ts");
+        const runner = stripComments(read("evals/runner.ts"));
+        assertMatch(
+          runner,
+          /function ensureVecEmbed\(/,
+          "runner must define ensureVecEmbed for a fresh worktree",
+        );
+        assertMatch(
+          runner,
+          /if \(!ensureVecEmbed\(\)\)/,
+          "runner must call ensureVecEmbed() before loading suites",
+        );
+        assertMatch(
+          runner,
+          /spawnSync\([^;]*scripts\/generate-vec-embed\.ts/,
+          "ensureVecEmbed must spawn scripts/generate-vec-embed.ts",
         );
       },
     },

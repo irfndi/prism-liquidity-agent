@@ -113,6 +113,9 @@ const STEPS: readonly GateStep[] = [
   changesetStep(),
 ];
 
+/** Scheduled step names, in execution order (asserted by the fleet-failure evals). */
+export const GATE_STEP_NAMES: readonly string[] = STEPS.map((step) => step.name);
+
 function report(outcome: StepOutcome): void {
   if (outcome.outcome === "SKIP") {
     console.log(`SKIP ${outcome.name} (${outcome.detail ?? "skipped"})`);
