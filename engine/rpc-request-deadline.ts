@@ -35,8 +35,13 @@ export function rpcFetchWithDeadline(
   }
   const bounded: RpcFetch = (input, init) => {
     const deadline = AbortSignal.timeout(timeoutMs);
-    const callerSignal = init?.signal ?? null;
-    const signal = callerSignal === null ? deadline : combineAbortSignals([callerSignal, deadline]);
+    // A `Request` input carries its own signal, and passing ANY signal through
+    // `init` replaces it at the fetch boundary. Resolve the effective caller
+    // signal from BOTH the request and the init options before combining it
+    // with the deadline (same contract as `meteredFetchWithSignal`), so
+    // `controller.abort()` still cancels a Request-shaped call.
+    const requestSignal = input instanceof Request ? input.signal : undefined;
+    const signal = combineAbortSignals([requestSignal, init?.signal, deadline]);
     return innerFetch(input, { ...init, signal });
   };
   // SAFETY: web3.js types `ConnectionConfig.fetch` as `typeof fetch`, which in

@@ -58,6 +58,7 @@ import type {
 import { alignedTickRangeForPriceBand, priceBandAround } from "./venues/clmm-paper-kernel.js";
 import {
   priceAtomicLegUsd,
+  type VenueClaimedReward,
   type VenueEnterResult,
   type VenueExitResult,
   type VenueLiveGateInput,
@@ -70,6 +71,14 @@ import { parseAtomicOrNull } from "./venue-model.js";
 const DLMM_PRO_LIVE_POSITION_KEY_PREFIX = "dlmm-pro-live-position:";
 /** Metadata key prefix: one row per recoverable pre-submit entry intent. */
 const DLMM_PRO_LIVE_ENTRY_INTENT_KEY_PREFIX = "dlmm-pro-live-entry-intent:";
+/**
+ * Conservative wall-clock validity window for a submitted open transaction
+ * (a Solana blockhash expires after ~150 slots — well under two minutes on
+ * mainnet). An `absent` read inside this window is NOT proof that the
+ * submitted transaction never landed, so the unfinished intent is kept (and
+ * ENTER stays blocked) until the window expires.
+ */
+const DLMM_PRO_ENTRY_INTENT_VALIDITY_MS = 150_000;
 
 interface DlmmProLiveLimitOrderState {
   readonly startedAtMs: number;
@@ -121,8 +130,10 @@ export interface DlmmProLivePositionRecord {
    */
   readonly pendingLimitOrderCleanup: DlmmProLiveLimitOrderCleanup | null;
   /**
-   * True when a close claimed fees/rewards that could not be priced (or a
-   * claim attempt was ambiguous). The eventual realized PnL is recorded NULL
+   * True when a close could not fully price what already left the position:
+   * a claim was unpriceable/ambiguous, or a confirmed liquidity removal moved
+   * the principal into the wallet before a later close phase failed (the retry
+   * baseline no longer sees it). The eventual realized PnL is recorded NULL
    * rather than understating the proceeds.
    */
   readonly priorClaimUnpriced: boolean;
@@ -265,6 +276,16 @@ export interface DlmmProLiveCycleOutcome {
   readonly enters: ReadonlyArray<DlmmProLiveEnterOutcome>;
   readonly refusedEnters: ReadonlyArray<{ readonly poolAddress: string; readonly reason: string }>;
   readonly warnings: ReadonlyArray<string>;
+  /**
+   * FINAL open live book leg mints after this cycle's cleanup/closes/opens.
+   * Published by the hook as the classic lane's cross-lane
+   * `MAX_POSITIONS_PER_TOKEN` exposure once the coordinator has run, so a
+   * same-cycle ENTER/EXIT is visible to classic decisions in the same pass.
+   */
+  readonly openPositions: ReadonlyArray<{
+    readonly tokenXMint: string;
+    readonly tokenYMint: string;
+  }>;
 }
 
 type DlmmProLiveExitReason =
@@ -345,7 +366,12 @@ export function createMetadataDlmmProLivePositionStore(
         for (const [key, raw] of rows) {
           const record = parseDlmmProLivePositionRecord(raw);
           if (record === null) {
-            throw new Error(`[dlmm-pro-live-cycle] persisted row is unreadable: ${key}`);
+            // Typed failure (never a generator `throw`, which Effect would
+            // surface as a DEFECT): the hook's Effect.catch must see it so the
+            // book read stays retryable instead of crashing the whole lane.
+            return yield* Effect.fail(
+              new Error(`[dlmm-pro-live-cycle] persisted row is unreadable: ${key}`),
+            );
           }
           records.push(record);
         }
@@ -388,6 +414,22 @@ function parseDlmmProLiveEntryIntent(raw: string): DlmmProLiveEntryIntent | null
   if (typeof parsed["recordedAtMs"] !== "number" || !Number.isFinite(parsed["recordedAtMs"])) {
     return null;
   }
+  const recentBlockhash = parsed["recentBlockhash"];
+  if (
+    recentBlockhash !== undefined &&
+    recentBlockhash !== null &&
+    typeof recentBlockhash !== "string"
+  ) {
+    return null;
+  }
+  const submittedAtMs = parsed["submittedAtMs"];
+  if (
+    submittedAtMs !== undefined &&
+    submittedAtMs !== null &&
+    (typeof submittedAtMs !== "number" || !Number.isFinite(submittedAtMs))
+  ) {
+    return null;
+  }
   // SAFETY: the field-by-field checks above prove every read field is present.
   return parsed as unknown as DlmmProLiveEntryIntent;
 }
@@ -404,7 +446,12 @@ export function createMetadataDlmmProLiveEntryIntentStore(
         for (const [key, raw] of rows) {
           const intent = parseDlmmProLiveEntryIntent(raw);
           if (intent === null) {
-            throw new Error(`[dlmm-pro-live-cycle] persisted entry intent is unreadable: ${key}`);
+            // Typed failure, not `throw`: the hook and the cycle's
+            // recoverEntryIntents catch it, block ENTER and keep reconciling
+            // exits. A defect would skip the whole live cycle.
+            return yield* Effect.fail(
+              new Error(`[dlmm-pro-live-cycle] persisted entry intent is unreadable: ${key}`),
+            );
           }
           intents.push(intent);
         }
@@ -614,6 +661,32 @@ type ExitExecution =
     }
   | { readonly kind: "failed"; readonly error: Error; readonly record: DlmmProLivePositionRecord };
 
+/**
+ * Rewards the adapter's realized value does NOT measure. The close's wallet
+ * baseline is taken before the claim and covers only the pool legs plus native
+ * SOL; a reward mint outside those mints is omitted from `realizedPnlUsd` even
+ * though it left the position. Add every such swept reward exactly once, and
+ * make the value unknown (NULL) when any of them is unpriceable.
+ */
+function outsideSweptRewardsUsd(
+  record: DlmmProLivePositionRecord,
+  swept: ReadonlyArray<VenueClaimedReward>,
+) {
+  const measuredMints = new Set([record.tokenXMint, record.tokenYMint, SOL_MINT]);
+  let extraUsd = 0;
+  let unpriced = false;
+  for (const reward of swept) {
+    // Already inside the measured pool-leg / SOL wallet deltas.
+    if (measuredMints.has(reward.mint)) continue;
+    if (reward.amountUsd === null || !Number.isFinite(reward.amountUsd)) {
+      unpriced = true;
+      continue;
+    }
+    extraUsd += reward.amountUsd;
+  }
+  return { extraUsd, unpriced };
+}
+
 function closedRecord(input: {
   readonly record: DlmmProLivePositionRecord;
   readonly reason: string;
@@ -629,8 +702,15 @@ function closedRecord(input: {
 }): DlmmProLivePositionRecord {
   // An unpriceable/ambiguous completed claim makes the booked proceeds
   // incomplete: record realized NULL (both-legs-or-NULL), never an understated
-  // figure that would suppress or inflate later accounting.
-  const realized = input.record.priorClaimUnpriced ? null : input.exit.realizedPnlUsd;
+  // figure that would suppress or inflate later accounting. The same rule
+  // covers outside-mint rewards: include the priced ones exactly once, and
+  // NULL the whole value when one cannot be priced.
+  const outsideRewards = outsideSweptRewardsUsd(input.record, input.exit.sweptRewards);
+  const measuredRealized = input.exit.realizedPnlUsd;
+  const realized =
+    input.record.priorClaimUnpriced || outsideRewards.unpriced || measuredRealized === null
+      ? null
+      : measuredRealized + outsideRewards.extraUsd;
   const proceedsUsd = realized === null ? null : realized + input.record.depositedUsd;
   const realizedPnlSol = computeRealizedPnlSol({
     proceedsUsd,
@@ -1182,15 +1262,37 @@ function enterGateRefusal(deps: DlmmProLiveCycleDeps): string | null {
   return null;
 }
 
+type EntryIntentCleanup =
+  /** Nothing is on-chain (or the cleanup close confirmed): drop the intent. */
+  | { readonly kind: "cleared" }
+  /**
+   * The intent's open transaction was submitted inside its blockhash validity
+   * window: an `absent` read is not yet proof of non-execution. Keep the intent
+   * (and block ENTER) and retry until the window expires.
+   */
+  | { readonly kind: "awaiting-validity" }
+  /** Present/unreadable/close-failed: keep the intent and block ENTER. */
+  | { readonly kind: "unresolved" };
+
+/** True while a submitted open transaction could still land on-chain. */
+function submissionMayStillLand(intent: DlmmProLiveEntryIntent, nowMs: number): boolean {
+  const submittedAtMs = intent.submittedAtMs;
+  if (submittedAtMs === null || submittedAtMs === undefined) return false;
+  if (!Number.isFinite(submittedAtMs)) return false;
+  return nowMs < submittedAtMs + DLMM_PRO_ENTRY_INTENT_VALIDITY_MS;
+}
+
 /**
  * Close a partial entry left by a crash/failure between the on-chain open and
- * the position-record write. `absent` means nothing landed; `unreadable` keeps
- * the intent (a transport failure is not proof the position is gone).
+ * the position-record write. `absent` means nothing landed ONCE the intent's
+ * submission window has passed; inside that window a submitted transaction can
+ * still land, so the intent is kept. `unreadable` also keeps the intent (a
+ * transport failure is not proof the position is gone).
  */
 function cleanupEntryIntent(
   deps: DlmmProLiveCycleDeps,
   intent: DlmmProLiveEntryIntent,
-): Effect.Effect<boolean, never> {
+): Effect.Effect<EntryIntentCleanup, never> {
   const reference: VenuePositionRef = {
     kind: "position-nft",
     venue: "meteora-dlmm-pro",
@@ -1203,9 +1305,14 @@ function cleanupEntryIntent(
     const reconcile = yield* attempt(() => deps.adapter.reconcilePosition(reference)).pipe(
       Effect.catch(() => Effect.succeed(null)),
     );
-    if (reconcile === null) return false;
-    if (reconcile.status === "absent") return true;
-    if (reconcile.status === "unreadable") return false;
+    if (reconcile === null) return { kind: "unresolved" } as const;
+    if (reconcile.status === "unreadable") return { kind: "unresolved" } as const;
+    if (reconcile.status === "absent") {
+      if (submissionMayStillLand(intent, deps.nowMs)) {
+        return { kind: "awaiting-validity" } as const;
+      }
+      return { kind: "cleared" } as const;
+    }
     const closed = yield* attempt(() =>
       deps.adapter.closePosition({
         reference,
@@ -1218,7 +1325,7 @@ function cleanupEntryIntent(
         amountMinYAtomic: "0",
       }),
     ).pipe(Effect.catch(() => Effect.succeed(null)));
-    return closed !== null;
+    return closed !== null ? ({ kind: "cleared" } as const) : ({ kind: "unresolved" } as const);
   });
 }
 
@@ -1247,12 +1354,26 @@ function recoverEntryIntents(
           .pipe(Effect.catch(() => Effect.void));
         continue;
       }
-      const cleaned = yield* cleanupEntryIntent(deps, intent);
-      if (cleaned) {
+      const cleanup = yield* cleanupEntryIntent(deps, intent);
+      if (cleanup.kind === "cleared") {
         yield* deps.entryIntents
           .remove(intent.positionAddress)
           .pipe(Effect.catch(() => Effect.void));
         acc.warnings.push(`[entry-intent] recovered unfinished entry ${intent.positionAddress}`);
+        continue;
+      }
+      if (cleanup.kind === "awaiting-validity") {
+        // The open transaction was submitted and its blockhash can still land:
+        // clearing on an immediate `absent` read could orphan the position and
+        // its rent once it executes.
+        blocked =
+          `[entry-intent] unfinished entry ${intent.positionAddress} on pool ${intent.poolAddress} ` +
+          `was submitted inside its blockhash validity window — awaiting non-execution, ENTER blocked`;
+        acc.warnings.push(blocked);
+        deps.onWarning("DLMM Pro entry intent awaits submitted-tx validity; ENTER blocked", {
+          position: intent.positionAddress,
+          pool: intent.poolAddress,
+        });
         continue;
       }
       blocked = `[entry-intent] unfinished entry ${intent.positionAddress} on pool ${intent.poolAddress} is not reconcilable — ENTER blocked`;
@@ -1536,6 +1657,10 @@ export function runDlmmProLiveCycle(
         enters: acc.enters,
         refusedEnters: acc.refusedEnters,
         warnings: acc.warnings,
+        openPositions: open.map((record) => ({
+          tokenXMint: record.tokenXMint,
+          tokenYMint: record.tokenYMint,
+        })),
       };
     }
     const ticketUsd = Math.min(deps.requestedSizeUsd, deps.config.maxSizeUsd);
@@ -1583,6 +1708,10 @@ export function runDlmmProLiveCycle(
       enters: acc.enters,
       refusedEnters: acc.refusedEnters,
       warnings: acc.warnings,
+      openPositions: open.map((record) => ({
+        tokenXMint: record.tokenXMint,
+        tokenYMint: record.tokenYMint,
+      })),
     };
   });
 }
@@ -1597,5 +1726,6 @@ export function skippedDlmmProLiveCycle(reason: string): DlmmProLiveCycleOutcome
     enters: [],
     refusedEnters: [],
     warnings: [],
+    openPositions: [],
   };
 }

@@ -31,6 +31,7 @@ import {
   skippedDlmmProLiveCycle,
   type DlmmProLiveCycleOutcome,
   type DlmmProLiveEntryCandidate,
+  type DlmmProLivePositionRecord,
 } from "../dlmm-pro-live-cycle.js";
 import { dlmmProLive } from "../dlmm-pro-live.js";
 import { liveCloseCostsUsd } from "../fee-capture.js";
@@ -38,6 +39,7 @@ import { createLogger } from "../logger.js";
 import { rpcFetchWithDeadline } from "../rpc-request-deadline.js";
 import { LocalKeypairSigner } from "../signer-service.js";
 import type { VenuePoolSafety } from "../venue-model.js";
+import type { DlmmProSdkPort } from "../venues/dlmm-pro-sdk-port.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 const logger = createLogger("dlmm-pro-live-cycle");
@@ -70,7 +72,16 @@ export interface DlmmProLiveCycleHookInput {
    * ENTER only: an open book still reconciles, cleans up and exits.
    */
   readonly enterPauseReason: string | null;
-  /** Read-only cross-lane exposure for the classic `MAX_POSITIONS_PER_TOKEN` cap. */
+  /**
+   * Optional SDK port override (tests inject a deterministic fake). Production
+   * builds the live port from a Connection only after the book/gate check.
+   */
+  readonly sdkPort?: DlmmProSdkPort | null | undefined;
+  /**
+   * Publish a VERIFIED open book (empty = verified empty). An unreadable book
+   * read publishes nothing so the previous snapshot (or `null` at startup)
+   * stays in place rather than masquerading as an empty book.
+   */
   readonly onOpenExposure: (legs: ReadonlyArray<DlmmProLiveExposureLegs>) => void;
 }
 
@@ -158,6 +169,22 @@ function modelCloseCosts(config: AppConfig, positionSizeUsd: number, ageDays: nu
 export function runDlmmProLiveCycleHook(
   input: DlmmProLiveCycleHookInput,
 ): Effect.Effect<DlmmProLiveCycleOutcome | null, never> {
+  const store = createMetadataDlmmProLivePositionStore(input.db);
+  const intentStore = createMetadataDlmmProLiveEntryIntentStore(input.db);
+  const publishOpenBook = (records: ReadonlyArray<DlmmProLivePositionRecord>): void => {
+    input.onOpenExposure(
+      records
+        .filter((record) => record.closedAtMs === null)
+        .map((record) => ({ tokenXMint: record.tokenXMint, tokenYMint: record.tokenYMint })),
+    );
+  };
+  // Partial progress (a failed/mid-cycle coordinator error) may have changed
+  // the book: republish the persisted rows. A failed re-read keeps the previous
+  // snapshot instead of replacing it with an empty list.
+  const refreshExposureFromStore: Effect.Effect<void, never> = Effect.gen(function* () {
+    const rows = yield* store.list().pipe(Effect.catch(() => Effect.succeed(null)));
+    if (rows !== null) publishOpenBook(rows);
+  });
   // oxlint-disable-next-line complexity -- one hook wiring book/gate/prices/adapter.
   return Effect.gen(function* () {
     const config = input.config;
@@ -166,8 +193,6 @@ export function runDlmmProLiveCycleHook(
       input.onOpenExposure([]);
       return null;
     }
-    const store = createMetadataDlmmProLivePositionStore(input.db);
-    const intentStore = createMetadataDlmmProLiveEntryIntentStore(input.db);
     const persisted = yield* store.list().pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -191,19 +216,31 @@ export function runDlmmProLiveCycleHook(
         }),
       ),
     );
+    // An UNREADABLE persisted book is NOT a verified-empty book: publish
+    // nothing so the previous snapshot (or `null` at startup) stays, and the
+    // classic per-token cap keeps failing closed while the lane is enabled.
     if (persisted === null) return null;
     const open = persisted.filter((record) => record.closedAtMs === null);
-    // Cross-lane exposure: the classic lane's MAX_POSITIONS_PER_TOKEN reads
-    // these legs (read-only; the rows never enter `trackedPositions`).
-    input.onOpenExposure(
-      open.map((record) => ({ tokenXMint: record.tokenXMint, tokenYMint: record.tokenYMint })),
-    );
-    // Paper mode can never ENTER; with an empty book AND no unfinished entry
-    // intent the whole hook stays a no-op (no signer, no SDK port, no RPC).
-    // An open book or a recoverable intent still reconciles and exits
-    // (capital protection), even with the entry flag off.
-    const noPendingIntents = persistedIntents === null || persistedIntents.length === 0;
-    if ((!liveEnabled || config.paperTrading === true) && open.length === 0 && noPendingIntents) {
+    // Cross-lane exposure from the pre-operation snapshot: a coordinator that
+    // fails before returning still leaves a coherent (conservative) snapshot.
+    // The FINAL book is republished below once the coordinator has run.
+    publishOpenBook(persisted);
+    // Paper mode can never ENTER; with an empty book, a SUCCESSFULLY read
+    // empty intent list AND no native-order cleanup owed the whole hook stays a
+    // no-op (no signer, no SDK port, no RPC). An open book, a recoverable
+    // intent, an UNREADABLE intent list (may hide a funded partial entry) or a
+    // cleanup obligation still runs the coordinator (capital protection and
+    // chain cleanup), even with the entry flag off. Only a successful empty
+    // read may cache the empty book — caching on a failed one would stop the
+    // retry the recovery depends on.
+    const intentsVerifiedEmpty = persistedIntents !== null && persistedIntents.length === 0;
+    const cleanupOwed = persisted.some((record) => record.pendingLimitOrderCleanup !== null);
+    if (
+      (!liveEnabled || config.paperTrading === true) &&
+      open.length === 0 &&
+      intentsVerifiedEmpty &&
+      !cleanupOwed
+    ) {
       emptyBookCache.set(config, true);
       return null;
     }
@@ -276,19 +313,26 @@ export function runDlmmProLiveCycleHook(
     }
     const solPriceUsd = pricesUsd.get(SOL_MINT) ?? null;
 
-    const { Connection } = yield* Effect.tryPromise({
-      try: () => import("@solana/web3.js"),
-      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-    });
-    const port = dlmmProLive.createSdkPort({
-      connection: new Connection(config.solanaRpcUrl, {
-        commitment: "confirmed",
-        // Explicit application-level deadline (matches the adapter RPC pool's
-        // RPC_REQUEST_TIMEOUT_MS): a stalled RPC never hangs runScanCycle.
-        fetch: rpcFetchWithDeadline(RPC_REQUEST_TIMEOUT_MS),
-      }),
-      ownerAddress,
-    });
+    const injectedPort = input.sdkPort ?? null;
+    const port =
+      injectedPort !== null
+        ? injectedPort
+        : yield* Effect.tryPromise({
+            try: async () => {
+              const { Connection } = await import("@solana/web3.js");
+              return dlmmProLive.createSdkPort({
+                connection: new Connection(config.solanaRpcUrl, {
+                  commitment: "confirmed",
+                  // Explicit application-level deadline (matches the adapter RPC
+                  // pool's RPC_REQUEST_TIMEOUT_MS): a stalled RPC never hangs
+                  // runScanCycle.
+                  fetch: rpcFetchWithDeadline(RPC_REQUEST_TIMEOUT_MS),
+                }),
+                ownerAddress,
+              });
+            },
+            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          });
     const adapter = dlmmProLive.createAdapter({
       port,
       gate,
@@ -353,6 +397,11 @@ export function runDlmmProLiveCycleHook(
       },
     });
 
+    // Publish the FINAL book now that the coordinator has opened/closed/
+    // reconciled: a same-cycle DLMM Pro ENTER must be immediately visible to
+    // the classic MAX_POSITIONS_PER_TOKEN gate later in this cycle, and a
+    // closed position must drop out of the snapshot.
+    input.onOpenExposure(outcome.openPositions);
     const activity = outcome.exits.length + outcome.enters.length;
     if (activity > 0 || outcome.warnings.length > 0) {
       logger.info("DLMM Pro live cycle", {
@@ -374,7 +423,12 @@ export function runDlmmProLiveCycleHook(
     return outcome;
   }).pipe(
     Effect.catchCause((cause) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        // A failed cycle may still have opened/closed positions before it
+        // failed: republish the persisted book so classic decisions never
+        // under-count unresolved exposure. A failed re-read keeps the last
+        // snapshot.
+        yield* refreshExposureFromStore;
         logger.warn("DLMM Pro live cycle failed; the scan cycle continues", {
           error: String(cause),
         });

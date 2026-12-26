@@ -383,6 +383,26 @@ function checkPerPoolPositionCapGate(
 // evaluation, so no lane can bypass it; EXIT and REBALANCE never reach the
 // gate (ENTER-only), keeping capital protection and position management free.
 // SOL and the configured STABLECOIN_MINTS are majors and are never counted.
+// Unknown external exposure (unhydrated after restart or an unreadable
+// persisted book) cannot prove the cap is respected: refuse ENTER fail-closed
+// while the external lane is enabled. A disabled lane
+// (`externalTokenExposureRequired !== true`) is zero-impact; EXIT never reaches
+// this gate (ENTER-only).
+function checkExternalTokenExposureKnownGate(ctx: RiskContext): RiskResult | null {
+  if (ctx.externalTokenExposureRequired !== true) {
+    return null;
+  }
+  if (ctx.externalTokenExposure !== null && ctx.externalTokenExposure !== undefined) {
+    return null;
+  }
+  return {
+    approved: false,
+    reason:
+      "[token-position-cap] live DLMM Pro exposure is unreadable or not yet hydrated — " +
+      "refusing ENTER while the per-token cap cannot be verified",
+  };
+}
+
 function checkPerTokenPositionCapGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
@@ -394,6 +414,10 @@ function checkPerTokenPositionCapGate(
   const maxPositionsPerToken = riskConfig.maxPositionsPerToken ?? 0;
   if (!Number.isFinite(maxPositionsPerToken) || maxPositionsPerToken <= 0) {
     return null;
+  }
+  const exposureKnownRejection = checkExternalTokenExposureKnownGate(ctx);
+  if (exposureKnownRejection !== null) {
+    return exposureKnownRejection;
   }
   const verdict = checkPerTokenPositionCap({
     candidateTokenMints: ctx.candidateTokenMints ?? [],

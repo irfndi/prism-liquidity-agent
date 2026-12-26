@@ -259,15 +259,31 @@ construction or venue action.
   (`daily_drawdown`, `execution_failures`, `core_data_unavailable`,
   `settlement_overdue`) refuses live DLMM Pro ENTERs with a `[safety-pause]`
   reason; reconcile, native-order cleanup and exits stay fully available.
+- **Cross-lane per-token exposure is hydrated, never assumed.** The hook
+  publishes the open live book as read-only input to the classic lane's
+  `MAX_POSITIONS_PER_TOKEN` cap. The runtime value starts `null` (UNKNOWN, not
+  an empty book); an unreadable persisted-book read publishes nothing and keeps
+  the previous snapshot, and only a successful read may publish `[]`. While
+  `null` and `DLMM_PRO_LIVE_ENABLED=true`, cap-controlled classic ENTERs are
+  refused fail-closed (EXIT is free); a disabled lane stays zero-impact. The
+  FINAL snapshot is republished after the coordinator runs, so a same-cycle
+  ENTER/EXIT is visible to classic decisions in the same pass.
 - **Recoverable entry intents.** The adapter persists the derived position
-  identity (`poolAddress`/`nftMint`/`positionAddress`) BEFORE submitting the
-  open transaction. A crash or a liquidity-add failure therefore leaves an
-  intent the next cycle reconciles and closes, and an unresolved intent blocks
-  new ENTERs (an untracked funded position must never exist). The executed
+  identity (`poolAddress`/`nftMint`/`positionAddress`) plus the signing blockhash
+  and submission timestamp BEFORE submitting the open transaction. A crash or
+  a liquidity-add failure therefore leaves an intent the next cycle reconciles
+  and closes, and an unresolved intent blocks new ENTERs (an untracked funded
+  position must never exist). An `absent` read inside the submitted blockhash's
+  conservative validity window is NOT treated as proof of non-execution: the
+  intent is kept and re-reconciled until the window expires. The executed
   principal amounts — priced at entry — are the recorded deposit basis, not
   the requested ticket. A close that completed its fee claim before a later
   phase failed persists the claimed fees/rewards on the row so a retried close
-  never loses (or double-counts) them.
+  never loses (or double-counts) them; the same applies once liquidity removal
+  confirmed (the retry's wallet baseline no longer sees the principal), which
+  books realized `null` rather than an understated figure. Rewards swept in
+  mints outside the measured pool-leg/SOL wallet deltas are added to realized
+  exactly once — and make it `null` when unpriceable.
 - **Unknown is not zero.** An unreadable/unpriceable pending-fee read makes
   mark equity unknown: mark-based economic exits (stop-loss/trailing/
   take-profit) are skipped for that cycle while the timebox still fires.

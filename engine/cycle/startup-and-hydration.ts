@@ -843,7 +843,12 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // fails. Bounded like other pool-keyed maps.
     rt.lastKnownPoolStates = new Map<string, PoolState>();
     rt.safetyRejectedAtByPool = new Map<string, number>();
-    rt.dlmmProLiveOpenLegs = [];
+    // Cross-lane DLMM Pro exposure starts UNKNOWN (null), not empty: the
+    // persisted book has not been read yet. The live-cycle hook publishes a
+    // verified snapshot (an unreadable read publishes nothing, keeping the
+    // previous value); until one exists, the classic MAX_POSITIONS_PER_TOKEN
+    // gate refuses ENTER fail-closed while DLMM_PRO_LIVE_ENABLED is on.
+    rt.dlmmProLiveOpenLegs = null;
     rt.staleReadThresholds = {
       staleMs: rt.config.positionStaleReadMs ?? 300_000,
       staleExitMs: rt.config.positionStaleExitMs ?? 1_800_000,

@@ -100,7 +100,16 @@ export interface DlmmProLiveEntryIntent {
   readonly nftMint: string;
   readonly positionAddress: string;
   readonly nftAccount: string;
+  /** Epoch ms the intent was persisted (before the open transaction was sent). */
   readonly recordedAtMs: number;
+  /**
+   * Blockhash the open transaction was signed with (submission-validity
+   * evidence). A missing-account read before this blockhash can no longer land
+   * is NOT proof that the transaction never executed.
+   */
+  readonly recentBlockhash?: string | null;
+  /** Epoch ms the open transaction was handed to the sender (submission start). */
+  readonly submittedAtMs?: number | null;
 }
 
 /**
@@ -148,6 +157,12 @@ export interface DlmmProLiveDeps {
    * unrecorded funded position must never exist.
    */
   readonly onEntryIntent?: ((intent: DlmmProLiveEntryIntent) => Promise<void>) | undefined;
+  /**
+   * Injectable clock for intent timestamps (default `Date.now`). The live cycle
+   * compares the persisted submission window against its own injected `nowMs`,
+   * so tests drive both sides from one clock.
+   */
+  readonly now?: (() => number) | undefined;
 }
 
 interface DlmmProMultiRangeEnterRequest {
@@ -238,6 +253,7 @@ function usablePrice(price: number | null): number | null {
 
 function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
   const { port } = deps;
+  const clock = (): number => (deps.now === undefined ? Date.now() : deps.now());
   const guardedSigner = new PolicyGuardedSigner(deps.signer, {
     // The DLMM Pro programs are allowlisted only while the operator gate is
     // explicitly on; a disabled adapter cannot sign a DLMM Pro transaction.
@@ -309,15 +325,35 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
   }
 
   async function persistEntryIntent(
-    intent: Omit<DlmmProLiveEntryIntent, "recordedAtMs">,
+    intent: Omit<DlmmProLiveEntryIntent, "recordedAtMs" | "submittedAtMs">,
+    submittedAtMs: number,
   ): Promise<void> {
     const sink = deps.onEntryIntent;
     if (sink === undefined) return;
     try {
-      await sink({ ...intent, recordedAtMs: Date.now() });
+      await sink({ ...intent, recordedAtMs: submittedAtMs, submittedAtMs });
     } catch (error) {
       throw new Error(
         `[dlmm-pro-live] openPosition refused: entry intent could not be persisted before submission (${formatError(error)})`,
+      );
+    }
+  }
+
+  /**
+   * Fetch the blockhash that will sign the open transaction BEFORE persisting
+   * the intent. The persisted hash (and time) is the evidence used to decide
+   * that an `absent` read before the blockhash expires is not yet proof of
+   * non-execution: a sent transaction can still land.
+   */
+  async function entrySubmissionWindow(): Promise<{
+    readonly blockhash: string;
+    readonly nowMs: number;
+  }> {
+    try {
+      return { blockhash: await port.getLatestBlockhash(), nowMs: clock() };
+    } catch (error) {
+      throw new Error(
+        `[dlmm-pro-live] openPosition failed before submission: ${formatError(error)}`,
       );
     }
   }
@@ -465,12 +501,12 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
   async function sendBuilt(
     built: DlmmProBuiltTransaction,
     extraSigner?: Keypair,
-    options?: { readonly sovereignExit?: boolean },
+    options?: { readonly sovereignExit?: boolean; readonly recentBlockhash?: string | undefined },
   ): Promise<string> {
     const { PublicKey, Transaction } = await import("@solana/web3.js");
     const transaction = new Transaction({
       feePayer: new PublicKey(built.feePayer),
-      recentBlockhash: await port.getLatestBlockhash(),
+      recentBlockhash: options?.recentBlockhash ?? (await port.getLatestBlockhash()),
     });
     transaction.add(...built.instructions);
     if (extraSigner !== undefined) {
@@ -852,15 +888,22 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       } catch (error) {
         throw new Error(`[dlmm-pro-live] openPosition failed: ${formatError(error)}`);
       }
-      await persistEntryIntent({
-        poolAddress: request.poolAddress,
-        nftMint: nft.publicKey.toBase58(),
-        positionAddress: plan.positionAddress,
-        nftAccount: plan.nftAccount,
-      });
+      const submission = await entrySubmissionWindow();
+      await persistEntryIntent(
+        {
+          poolAddress: request.poolAddress,
+          nftMint: nft.publicKey.toBase58(),
+          positionAddress: plan.positionAddress,
+          nftAccount: plan.nftAccount,
+          recentBlockhash: submission.blockhash,
+        },
+        submission.nowMs,
+      );
       let openSignature: string;
       try {
-        openSignature = await sendBuilt(plan.open, nft);
+        openSignature = await sendBuilt(plan.open, nft, {
+          recentBlockhash: submission.blockhash,
+        });
       } catch (error) {
         throw new Error(
           `[dlmm-pro-live] openPosition failed before liquidity was added: ${formatError(error)}`,
@@ -961,15 +1004,22 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       } catch (error) {
         throw new Error(`[dlmm-pro-live] openMultiRangePosition failed: ${formatError(error)}`);
       }
-      await persistEntryIntent({
-        poolAddress: request.poolAddress,
-        nftMint: nft.publicKey.toBase58(),
-        positionAddress: plan.positionAddress,
-        nftAccount: plan.nftAccount,
-      });
+      const submission = await entrySubmissionWindow();
+      await persistEntryIntent(
+        {
+          poolAddress: request.poolAddress,
+          nftMint: nft.publicKey.toBase58(),
+          positionAddress: plan.positionAddress,
+          nftAccount: plan.nftAccount,
+          recentBlockhash: submission.blockhash,
+        },
+        submission.nowMs,
+      );
       let openSignature: string;
       try {
-        openSignature = await sendBuilt(plan.open, nft);
+        openSignature = await sendBuilt(plan.open, nft, {
+          recentBlockhash: submission.blockhash,
+        });
       } catch (error) {
         throw new Error(
           `[dlmm-pro-live] openMultiRangePosition failed before liquidity was added: ${formatError(error)}`,
@@ -1211,6 +1261,11 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       }
       const before = await snapshotWalletOrNull(pool);
       const txSignatures: string[] = [];
+      // A confirmed liquidity removal moves the principal into the wallet
+      // BEFORE the close transaction. A retried close baseline is taken after
+      // that removal, so its withdrawal delta omits the principal: the retry
+      // must book unknown (NULL) rather than a realized value missing it.
+      let removeConfirmed = false;
       const feeX = parseAtomicOrNull(position.feeXAtomic);
       const feeY = parseAtomicOrNull(position.feeYAtomic);
       const hasRewards = position.rewards.some(
@@ -1271,8 +1326,10 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
         claimedRewardsUsd: claimCompleted ? claimedRewardsUsd : null,
         // A claim that was attempted but not confirmed may have landed; a
         // retried close could then silently drop it from the withdrawal delta.
-        // Fail the eventual realized value closed (NULL) instead.
-        unpricedClaims: claimUnpriced || (claimAttempted && !claimCompleted),
+        // The same applies once liquidity removal confirmed: the retry baseline
+        // no longer sees the withdrawn principal. Fail the eventual realized
+        // value closed (NULL) instead of understating the proceeds.
+        unpricedClaims: claimUnpriced || (claimAttempted && !claimCompleted) || removeConfirmed,
         txSignatures,
       });
       let plan: Awaited<ReturnType<DlmmProSdkPort["buildClosePosition"]>>;
@@ -1291,6 +1348,7 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       if (plan.remove !== null) {
         try {
           txSignatures.push(await sendBuilt(plan.remove, undefined, { sovereignExit: true }));
+          removeConfirmed = true;
         } catch (error) {
           throw new DlmmProCloseProgressError(
             `[dlmm-pro-live] closePosition failed while removing liquidity: ${formatError(error)}`,
