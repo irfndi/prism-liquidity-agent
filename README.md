@@ -18,7 +18,7 @@ Live execution supports Meteora DLMM. An opt-in Meteora DLMM Pro paper book simu
 
 ## Quick start
 
-Paper trading is the default. Prism runs on a keyless public Solana RPC out of the box; a Helius key or a custom `SOLANA_RPC_URL` raises rate limits for heavier or live use.
+Paper trading is the default. Prism runs on a keyless public Solana RPC out of the box; a Helius key or a custom `SOLANA_RPC_URL` raises rate limits for heavier or live use. Supply it through `.env`, an already-exported variable, or the interactive `prism setup` prompt — never type a keyed URL inline in a command, where your shell history keeps it:
 
 ```bash
 git clone https://github.com/irfndi/prism-liquidity-agent.git
@@ -26,9 +26,10 @@ cd prism-liquidity-agent
 bun install
 bun link                                            # expose the prism wrapper on PATH
 
-prism setup --non-interactive                       # keyless public RPC
-# HELIUS_API_KEY=... prism setup --non-interactive  # or a Helius key
-# SOLANA_RPC_URL=... prism setup --non-interactive  # or a custom RPC
+prism setup --non-interactive                       # keyless public RPC (default)
+# For a Helius key or keyed RPC: run `prism setup` interactively, or export it
+# without echoing (`read -rsp 'SOLANA_RPC_URL: ' SOLANA_RPC_URL; export SOLANA_RPC_URL`)
+# and rerun the non-interactive setup.
 
 prism dev                                           # paper trading (default)
 ```
@@ -43,7 +44,7 @@ prism portfolio history --charts
 prism audit-pnl --json          # exits 1 on ledger drift
 ```
 
-Secrets are accepted only through environment variables (`SOLANA_RPC_URL`, `HELIUS_API_KEY`, `JUPITER_API_KEY`, `WALLET_PRIVATE_KEY`); secret argv flags are rejected so keys never appear in shell history or process arguments. Maintenance commands `prism backup`, `prism restore`, and `prism db compact` cover host moves and offline database upkeep; local state, logs, and backups are mode `0600` with bounded retention. Prebuilt release bundles are in [docs/install.md](docs/install.md).
+Secrets are accepted only through environment variables (`SOLANA_RPC_URL`, `HELIUS_API_KEY`, `JUPITER_API_KEY`, `WALLET_PRIVATE_KEY`); Prism has no secret argv flags (`prism setup` rejects credential-bearing RPC URLs passed via `--rpc-url`), so secrets never appear in process arguments. An inline `KEY=value` command still lands in interactive shell history, so use `.env`, an already-exported variable, or a masked prompt (`read -rsp`). Maintenance commands `prism backup`, `prism restore`, and `prism db compact` cover host moves and offline database upkeep; local state, logs, and backups are mode `0600` with bounded retention. Prebuilt release bundles are in [docs/install.md](docs/install.md).
 
 ## What you get
 
@@ -53,7 +54,7 @@ Secrets are accepted only through environment variables (`SOLANA_RPC_URL`, `HELI
 - **Audit-grade accounting and tax export.** Realized PnL comes from the actual withdrawal, measured on both legs and tracked in USD and SOL; unpriced values stay NULL, never zero. `prism audit-pnl` and `prism audit-ledger` exit 1 on drift. `prism export --tax` writes a CSV or JSON ledger with FIFO/LIFO/HIFO cost basis, Koinly/CoinTracker presets, an optional date window, and an optional SHA-256 manifest.
 - **Opt-in E2EE relay.** `prism relay pair` gives an operator a signed remote channel for `approve`, `reject`, `close`, `pause-enter`, and `resume`, with a short expiry and replay protection. Local trading works identically when unpaired.
 - **GitHub-default issue reporting.** `prism issue` and `prism feedback` file a sanitized GitHub issue through `gh`/`GITHUB_TOKEN` or a pre-filled issue URL. Keys, wallet addresses, exact balances, RPC tokens, and local paths are redacted, and `--dry-run` previews without submitting.
-- **Agent and companion surfaces.** `prism mcp`, the SQLite proposal queue, `prism status --json`, and an opt-in loopback HTTP API let AI agents, bots, and dashboards observe Prism without wallet keys; state-changing actions stay human-approved.
+- **Agent and companion surfaces.** `prism mcp`, the SQLite proposal queue, `prism status --json`, and an opt-in loopback HTTP API let AI agents, bots, and dashboards observe Prism without wallet keys. Trading writes stay human-approved. The MCP server's only external write is `prism_epoch_regression_file` (a GitHub issue or evidence comment via your `gh` auth or `GITHUB_TOKEN`); `prism_feedback` only returns a sanitized draft.
 
 ## Safety by design
 
@@ -70,19 +71,21 @@ Prism ships an operating contract for MCP-capable harnesses — Claude Code, Ope
 ```bash
 prism setup --non-interactive
 prism doctor --json
-prism mcp                                 # stdio: read tools plus propose, no approve tool
+prism mcp                                 # stdio: read + propose + diagnostic reports, no approve tool
 ```
 
-`prism mcp` works with the daemon stopped and needs no wallet key; configure the harness environment without `WALLET_PRIVATE_KEY`. Writes land as inert rows in the SQLite proposal queue: `prism propose --file proposal.json` (or stdin), then a human runs `prism approve <proposalId>` or `prism reject <proposalId>`. The daemon re-validates every proposal and runs the unchanged risk gates, so a stored approval grants nothing by itself. Deterministic EXITs never need approval.
+`prism mcp` works with the daemon stopped and needs no wallet key. Trading writes land as inert rows in the SQLite proposal queue: `prism propose --file proposal.json` (or stdin), then a human runs `prism approve <proposalId>` or `prism reject <proposalId>`. The daemon re-validates every proposal and runs the unchanged risk gates, so a stored approval grants nothing by itself. Deterministic EXITs never need approval. Two MCP tools sit outside the queue: `prism_feedback` only returns a sanitized draft/pre-filled URL, while `prism_epoch_regression_file` files a GitHub issue or evidence comment through your `gh` login or `GITHUB_TOKEN` — an external GitHub write with its own auth boundary, never a trading action and never gated by `prism approve`.
+
+Removing `WALLET_PRIVATE_KEY` from a consumer's environment is **not wallet-key isolation**: the `prism` CLI and `prism mcp` load the active `.env` from the Prism config dir and can fall back to the local keystore, so a consumer running as the same OS user can still reach wallet material. For strict isolation, run the consumer under a separate OS account that cannot read Prism's `.env`, keystore, credentials, or database, and give it only the loopback read-only HTTP API (`AGENT_HTTP_PORT`).
 
 ## Connect your own bot (Telegram, Discord, custom dashboards)
 
-Prism never connects back to a chat service, and you do not need a Worker, cloud account, or wallet key to observe it. A companion bot is a separate process you own; it reads Prism locally and sends messages. Copy-paste recipes, security rules, and an AI build prompt are in [docs/companion-bots.md](docs/companion-bots.md).
+Prism never connects back to a chat service for commands or control. When you configure a local alert sink it does post one-way alerts directly to Telegram, Discord, Slack, or a generic webhook — a connection you opt into. You do not need a Worker, cloud account, or wallet key to observe Prism. A companion bot is a separate process you own; it reads Prism locally and sends messages. Copy-paste recipes, security rules, and an AI build prompt are in [docs/companion-bots.md](docs/companion-bots.md).
 
 - **Read-only today:** `prism status --json`, `prism scan-diag --json`, `prism audit-pnl --json`, `prism report --json`, `prism portfolio --json`, and the `prism mcp` read tools.
 - **Opt-in loopback HTTP API:** set `AGENT_HTTP_PORT=18790` (default `0` = disabled) and restart the daemon; `GET http://127.0.0.1:18790/health` is then a heartbeat and DB-readability probe, with `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, and `/agent-policy` alongside it. It binds `127.0.0.1` only and rejects writes with `405`.
-- **Push alerts:** `prism alert test` validates a Telegram, Discord, Slack, or generic webhook sink configured in the environment. Alerts are one-way and fail open without blocking the scan loop.
-- **Human-gated writes only:** `prism propose`, then a person runs `prism approve`. Never give a bot `WALLET_PRIVATE_KEY`, `.env`, or approval authority.
+- **Push alerts:** `prism alert test --severity warning` (or the level matching `ALERT_MIN_SEVERITY`) sends one test alert to a configured Telegram, Discord, Slack, or generic webhook sink; the default `info` test is filtered out when `ALERT_MIN_SEVERITY` is higher, and `--dry-run` validates configuration only. Alerts are one-way and fail open with a bounded five-second per-sink timeout — a slow sink can delay the alerting caller by at most that bound, never fail the scan loop.
+- **Human-gated writes only:** `prism propose`, then a person runs `prism approve`. Never give a bot `WALLET_PRIVATE_KEY`, `.env`, or approval authority; for strict key isolation use the loopback read API from a separate OS account (see above).
 
 First-class bot support (SSE events, signed webhooks, built-in Telegram/Discord adapters, and **prism bot init**) is planned in Issue [#1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027) and **not shipped yet**. Until that lands, build on the read-only surfaces above.
 
