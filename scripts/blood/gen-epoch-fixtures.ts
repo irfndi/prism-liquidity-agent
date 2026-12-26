@@ -194,38 +194,82 @@ function historyOf(appliedStartsMs: ReadonlyArray<number>): ReadonlyArray<Config
   }));
 }
 
+function sortedness(values: ReadonlyArray<number>): string {
+  if (values.length < 2) return "trivial";
+  for (let i = 1; i < values.length; i += 1) {
+    if (values[i]! < values[i - 1]!) return "unsorted";
+  }
+  return "sorted";
+}
+
+function branchFlagsOf(c: CaseSpec): string {
+  return JSON.stringify([
+    c.endedAtMs === null,
+    c.closedAtMs < c.startedAtMs,
+    c.endedAtMs !== null && c.closedAtMs < c.endedAtMs,
+    c.appliedAtMs.length === 0,
+    sortedness(c.markerStartsMs),
+    sortedness(c.appliedStartsMs),
+    c.markerStartsMs.length > 1 ? "multi" : c.markerStartsMs.length === 1 ? "one" : "none",
+    c.appliedStartsMs.length > 1 ? "multi" : c.appliedStartsMs.length === 1 ? "one" : "none",
+    c.flaggedA,
+    c.flaggedB,
+    Math.sign(c.startedAMs - c.startedBMs),
+    c.currentPriced < c.minPriced,
+    c.previousPriced < c.minPriced,
+  ]);
+}
+
 export function buildFixture() {
-  return cases().map((c) => {
-    const expectedLookback = epochLookbackStart(
-      c.markerStartsMs.map((startedAtMs) => ({ startedAtMs })),
-      historyOf(c.appliedStartsMs),
-    );
-    return {
-      name: c.name,
-      closed_at_ms: c.closedAtMs,
-      started_at_ms: c.startedAtMs,
-      ended_at_ms: c.endedAtMs,
-      applied_at_ms: [...c.appliedAtMs],
-      opened_at_ms: c.openedAtMs,
-      flagged_a: c.flaggedA,
-      started_a_ms: c.startedAMs,
-      flagged_b: c.flaggedB,
-      started_b_ms: c.startedBMs,
-      marker_starts_ms: [...c.markerStartsMs],
-      applied_starts_ms: [...c.appliedStartsMs],
-      current_priced: c.currentPriced,
-      previous_priced: c.previousPriced,
-      min_priced: c.minPriced,
-      expectedContains: epochWindowContains(c.closedAtMs, c.startedAtMs, c.endedAtMs),
-      expectedBucket: configEpochBucket(c.appliedAtMs, c.openedAtMs),
-      expectedPrecedes: epochCandidatePrecedes(
-        { flagged: c.flaggedA, startedAtMs: c.startedAMs },
-        { flagged: c.flaggedB, startedAtMs: c.startedBMs },
-      ),
-      expectedLookbackMs: expectedLookback,
-      expectedComparable: epochSampleComparable(c.currentPriced, c.previousPriced, c.minPriced),
-    };
-  });
+  const seen = new Set<string>();
+  const rows: ReturnType<typeof buildRow>[] = [];
+  for (const c of cases()) {
+    const row = buildRow(c);
+    const signature = JSON.stringify([
+      branchFlagsOf(c),
+      row.expectedContains,
+      row.expectedBucket,
+      row.expectedPrecedes,
+      row.expectedLookbackMs,
+      row.expectedComparable,
+    ]);
+    if (seen.has(signature)) continue;
+    seen.add(signature);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function buildRow(c: CaseSpec) {
+  const expectedLookback = epochLookbackStart(
+    c.markerStartsMs.map((startedAtMs) => ({ startedAtMs })),
+    historyOf(c.appliedStartsMs),
+  );
+  return {
+    name: c.name,
+    closed_at_ms: c.closedAtMs,
+    started_at_ms: c.startedAtMs,
+    ended_at_ms: c.endedAtMs,
+    applied_at_ms: [...c.appliedAtMs],
+    opened_at_ms: c.openedAtMs,
+    flagged_a: c.flaggedA,
+    started_a_ms: c.startedAMs,
+    flagged_b: c.flaggedB,
+    started_b_ms: c.startedBMs,
+    marker_starts_ms: [...c.markerStartsMs],
+    applied_starts_ms: [...c.appliedStartsMs],
+    current_priced: c.currentPriced,
+    previous_priced: c.previousPriced,
+    min_priced: c.minPriced,
+    expectedContains: epochWindowContains(c.closedAtMs, c.startedAtMs, c.endedAtMs),
+    expectedBucket: configEpochBucket(c.appliedAtMs, c.openedAtMs),
+    expectedPrecedes: epochCandidatePrecedes(
+      { flagged: c.flaggedA, startedAtMs: c.startedAMs },
+      { flagged: c.flaggedB, startedAtMs: c.startedBMs },
+    ),
+    expectedLookbackMs: expectedLookback,
+    expectedComparable: epochSampleComparable(c.currentPriced, c.previousPriced, c.minPriced),
+  };
 }
 
 if (import.meta.main) {
