@@ -136,7 +136,6 @@ describe("cooldown duration math", () => {
           feeDensityPpmPerDay: null,
         }),
       ).toBe(DEFAULT_LOSS_CAP_COOLDOWN_MS);
-      expect(DEFAULT_LOSS_CAP_COOLDOWN_MS).toBe(12 * HOUR);
     });
 
     it("returns 0 when disabled so the generic re-entry buffer governs", () => {

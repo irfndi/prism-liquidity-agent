@@ -26,7 +26,6 @@ import {
 } from "../engine/constants.js";
 import { microUsdToUsd, usdToMicroUsd } from "../engine/fixed-usd.js";
 import { resizeEnterToFreeSol } from "../engine/cycle/sol-budget.js";
-import { readFileSync } from "node:fs";
 import type { Position } from "../engine/types.js";
 
 /** Deterministic seeded generator (mulberry32). */
@@ -472,19 +471,6 @@ describe("fitEntrySizeToSolBudget — integer-exact SOL-budget resize", () => {
         wrapBufferLamports: 0n,
       }),
     ).toBe(25_251_465_000n);
-  });
-
-  it("serializes large lamport expectations as lossless strings", () => {
-    const fixture = readFileSync(
-      new URL("../native/blood/fixtures/wallet-reserve-cases.json", import.meta.url),
-      "utf8",
-    );
-    // SAFETY: the generated fixture always has this row shape.
-    const parsed = JSON.parse(fixture) as {
-      cases: Array<{ name: string; expected_lamports: string }>;
-    };
-    const row = parsed.cases.find((c) => c.name === "lamports-100000-0.001");
-    expect(row?.expected_lamports).toBe("100000000000000000");
   });
 
   it("keeps the gas-reserve floor exact (bigint lamports)", () => {

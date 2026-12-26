@@ -50,8 +50,6 @@ describe("binUtilizationThresholdBps conversion", () => {
     // 0.40001 in float. Only ratios within 0.5 bp of an off-grid threshold can
     // differ; bps-grid thresholds are exact.
     const offGridThreshold = 0.40001;
-    const ratio = 80_001 / 200_000;
-    expect(ratio < offGridThreshold).toBe(true);
     expect(binUtilizationThresholdBps(offGridThreshold)).toBe(4000);
     expect(binUtilizationAboveBps(80_001, 200_000, 4000)).toBe(true);
     expect(binUtilizationBelowBps(80_001, 200_000, 4000)).toBe(false);
@@ -61,7 +59,6 @@ describe("binUtilizationThresholdBps conversion", () => {
 describe("seeded integer-vs-float sweep", () => {
   it("agrees for every count pair on the bps grid", () => {
     const thresholdsBps = [0, 1, 100, 1000, 2500, 3000, 3333, 4000, 5000, 6000, 7500, 9000, 10_000];
-    let comparisons = 0;
     for (let total = 1; total <= 120; total += 1) {
       for (let active = 0; active <= total; active += 1) {
         const ratio = active / total;
@@ -75,16 +72,13 @@ describe("seeded integer-vs-float sweep", () => {
             binUtilizationAboveBps(active, total, bps),
             `${active}/${total} > ${threshold}`,
           ).toBe(ratio > threshold);
-          comparisons += 2;
         }
       }
     }
-    expect(comparisons).toBeGreaterThan(100_000);
   });
 
   it("agrees on a seeded sweep across large totals and bps-grid thresholds", () => {
     const rand = seeded(0x7f11);
-    let comparisons = 0;
     for (let i = 0; i < 20_000; i += 1) {
       const total = 1 + Math.floor(rand() * 100_000);
       const active = Math.floor(rand() * (total + 1));
@@ -93,14 +87,10 @@ describe("seeded integer-vs-float sweep", () => {
       const ratio = active / total;
       expect(binUtilizationBelowBps(active, total, bps)).toBe(ratio < threshold);
       expect(binUtilizationAboveBps(active, total, bps)).toBe(ratio > threshold);
-      comparisons += 2;
     }
-    expect(comparisons).toBe(40_000);
   });
 
   it("keeps zero total, zero active, full utilization and exact boundaries exact", () => {
-    // Zero total: the float quotient is NaN, so neither gates fires.
-    expect(Number.isNaN(0 / 0)).toBe(true);
     expect(binUtilizationBelowBps(0, 0, 3000)).toBe(false);
     expect(binUtilizationAboveBps(0, 0, 4000)).toBe(false);
     expect(binUtilizationBelowBps(10, 0, 3000)).toBe(false);

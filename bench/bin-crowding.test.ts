@@ -7,7 +7,6 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  BIN_CROWDING_SHARE_THRESHOLD,
   binCrowdingVerdict,
   computeBinCrowding,
   type BinCrowdingMetrics,
@@ -182,8 +181,6 @@ describe("binCrowdingVerdict (ENTER-only, opt-in)", () => {
       maxContestedBinCount: 5,
     });
     expect(count.blockers.join(" ")).toContain("6 contested bins");
-
-    expect(BIN_CROWDING_SHARE_THRESHOLD).toBe(0.5);
   });
 
   it("allows a calm pool and fails open on unknown metrics", () => {

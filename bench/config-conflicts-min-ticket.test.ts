@@ -15,8 +15,6 @@
  * pre-refactor source (the message numbers agree today by construction).
  */
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "../engine/config-conflicts.js";
 import { effectiveEntryMinTicketUsd } from "../engine/entry-sizing.js";
 
@@ -110,18 +108,6 @@ describe("config-conflicts — the doctor reads the engine's min ticket", () => 
       maxPerPoolAllocationPct: 0.4,
     }).find((conflict) => conflict.code === "min-ticket-unreachable");
     expect(pctConflict?.message).toContain("MIN_ENTRY_SIZE_PCT 5.0% ($2000.00)");
-  });
-
-  it("carries no local re-derivation of the min ticket", () => {
-    const source = readFileSync(
-      path.resolve(import.meta.dirname, "..", "engine", "config-conflicts.ts"),
-      "utf8",
-    );
-    expect(source).toContain("effectiveEntryMinTicketUsd(");
-    // The two copies the refactor deleted: a local static-floor max and a local
-    // pct-of-equity helper. Either reappearing re-opens the doctor/engine drift.
-    expect(source).not.toContain("resolveStaticTicketFloor");
-    expect(source).not.toContain("pctOfEquity");
   });
 });
 

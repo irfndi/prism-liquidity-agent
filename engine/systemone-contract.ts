@@ -63,7 +63,7 @@ interface SystemOneQuestionSpec {
   readonly criteria?: Readonly<Record<string, string>>;
 }
 
-export const SYSTEMONE_QUESTIONS: Readonly<Record<SystemOneQuestionId, SystemOneQuestionSpec>> = {
+const SYSTEMONE_QUESTIONS: Readonly<Record<SystemOneQuestionId, SystemOneQuestionSpec>> = {
   deposit_pick: {
     id: "deposit_pick",
     type: "choice",

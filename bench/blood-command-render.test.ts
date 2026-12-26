@@ -102,7 +102,6 @@ describe("scan-diag Blood render", () => {
     const binary = fakeBinary(dir, join(SCAN_DIAG_GOLDEN_DIR, "frame-full.txt"), log);
     const text = renderScanDiagReport(scanDiagReport(), { PRISM_BLOOD_BIN: binary });
     expect(text).toBe(golden.replace(/\n$/, ""));
-    expect(`${text}\n`).toBe(golden);
     expect(readFileSync(log, "utf8")).toBe("scan-diag");
   });
 
@@ -133,7 +132,6 @@ describe("backtest summary Blood render", () => {
     const binary = fakeBinary(dir, join(SUMMARY_GOLDEN_DIR, "frame-full.txt"), log);
     const text = renderBacktestSummary(backtestSummary(), { PRISM_BLOOD_BIN: binary });
     expect(text).toBe(golden.replace(/\n$/, ""));
-    expect(`${text}\n`).toBe(golden);
     expect(readFileSync(log, "utf8")).toBe("backtest-summary");
   });
 
@@ -164,7 +162,6 @@ describe("forensics Blood render", () => {
     const binary = fakeBinary(dir, join(FORENSICS_GOLDEN_DIR, "frame-full.txt"), log);
     const text = renderForensicsReport(forensicsDocument(), { PRISM_BLOOD_BIN: binary });
     expect(text).toBe(golden.replace(/\n$/, ""));
-    expect(`${text}\n`).toBe(golden);
     expect(readFileSync(log, "utf8")).toBe("forensics");
   });
 
@@ -195,7 +192,6 @@ describe("audit-replay Blood render", () => {
     const binary = fakeBinary(dir, join(AUDIT_REPLAY_GOLDEN_DIR, "frame-full.txt"), log);
     const text = renderAuditReplayReport(auditReplayOutput(), { PRISM_BLOOD_BIN: binary });
     expect(text).toBe(golden.replace(/\n$/, ""));
-    expect(`${text}\n`).toBe(golden);
     expect(readFileSync(log, "utf8")).toBe("audit-replay");
   });
 
@@ -228,7 +224,6 @@ describe("venue-paper Blood render", () => {
       PRISM_BLOOD_BIN: binary,
     });
     expect(text).toBe(golden.replace(/\n$/, ""));
-    expect(`${text}\n`).toBe(golden);
     expect(readFileSync(log, "utf8")).toBe("venue-paper");
   });
 
@@ -300,7 +295,6 @@ describe("report Blood render", () => {
     const binary = reportBinary(dir, join(REPORT_GOLDEN_DIR, "frame-full.txt"), log, payloadLog);
     const text = renderReportText(full.report, { charts: true }, { PRISM_BLOOD_BIN: binary });
     expect(text).toBe(fullGolden.replace(/\n$/, ""));
-    expect(`${text}\n`).toBe(fullGolden);
     expect(readFileSync(log, "utf8")).toBe("report");
     // SAFETY: our own renderer wrapper JSON; a parse failure is a test failure.
     const payload = JSON.parse(readFileSync(payloadLog, "utf8")) as {

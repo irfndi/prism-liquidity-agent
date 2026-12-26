@@ -187,7 +187,6 @@ describe("adapter v1 transaction meta reads", () => {
     // forces the authoritative getTransaction probe.
     const confirmation = await Effect.runPromise(ctx.confirmSignatureHttp(signature, 50));
     expect(confirmation.value.err).toBeNull();
-    expect(MAX_SUPPORTED_TRANSACTION_VERSION).toBe(1);
     expect(getTransactionOptions).toHaveLength(1);
     expect(getTransactionOptions[0]).toMatchObject({
       commitment: "confirmed",

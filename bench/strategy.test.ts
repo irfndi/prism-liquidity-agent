@@ -285,7 +285,6 @@ describe("DLMMStrategy", () => {
       const result = DLMMStrategy.checkVolumeAuthenticity(geckoHighBinStep, false);
       expect(result.score).toBe(1);
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(false);
-      expect(result.score).toBeGreaterThan(0.8);
     });
 
     it("(b) keeps the fee-rate penalty active for measured (datapi) fees at the same rate", () => {
@@ -310,7 +309,6 @@ describe("DLMMStrategy", () => {
       expect(hasMeasuredVolume(metrics)).toBe(true);
       // The modeled artifact (0.8) is gone: an evolved EXIT threshold above 0.8
       // can no longer fire, and the strict > 0.8 ENTER gate passes.
-      expect(metrics.volumeAuthenticity).toBeGreaterThan(0.8);
     });
 
     it("(d) datapi computeMetrics with the same measured rate still penalizes to 0.8", () => {

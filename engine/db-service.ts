@@ -5,7 +5,6 @@ import { PersistenceContractError } from "./errors.js";
 import {
   PRICE_SCALE_MIGRATION_KEY,
   RETENTION_PRUNE_ROW_BUDGET,
-  VEC_MEMORY_MAX_AGE_MS,
   VEC_MEMORY_MAX_ROWS,
   assertCompatibleDatabaseSchema,
   tryDb,
@@ -27,12 +26,7 @@ import { createCandidateOpsStore } from "./db/candidates-and-ops.js";
 import { createFeeConversionQueueStore } from "./db/fee-conversion-queue.js";
 import { createPaperStore } from "./db/paper.js";
 
-export {
-  PRICE_SCALE_MIGRATION_KEY,
-  RETENTION_PRUNE_ROW_BUDGET,
-  VEC_MEMORY_MAX_AGE_MS,
-  VEC_MEMORY_MAX_ROWS,
-};
+export { PRICE_SCALE_MIGRATION_KEY, RETENTION_PRUNE_ROW_BUDGET, VEC_MEMORY_MAX_ROWS };
 export { readLatestRaydiumSnapshotsReadOnly } from "./db/snapshots.js";
 export {
   readDlmmProPaperBookReadOnly,
