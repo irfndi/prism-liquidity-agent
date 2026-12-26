@@ -34,6 +34,7 @@ import {
   type HedgeShadowState,
 } from "./hedge-model.js";
 import { isLaunchRunnerPosition } from "./launch-position.js";
+import { emitPositionOpenedEvent } from "./companion-events.js";
 import { createLogger } from "./logger.js";
 import { solPriceOrNull } from "./pnl.js";
 import type { PnlDecomposition } from "./execution-reality.js";
@@ -750,6 +751,7 @@ export function savePaperLadderLeg(
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    emitPositionOpenedEvent(pos, "paper");
     const entryReality = resolvePaperEntryReality(
       deps,
       halfSize,

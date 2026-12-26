@@ -13,6 +13,7 @@ import {
 } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { chaosDrillPoint } from "../chaos-drill.js";
+import { emitPositionOpenedEvent } from "../companion-events.js";
 import { EntryPrepError, positionEnterErrorFrom } from "../errors.js";
 import {
   entryDepositModeForSingleSidedSide,
@@ -933,6 +934,7 @@ function finalizeLiveEnterPosition(
       yield* warnFillUnverified(deps, decision, pos, result.txSignature);
     }
     yield* confirmEnterOperation(deps.db, entryOperation, pos.positionId, result.txSignature);
+    emitPositionOpenedEvent(pos, "live");
     return { executed: true, error: undefined, positionIds: [pos.positionId] };
   });
 }

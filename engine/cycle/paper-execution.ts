@@ -37,6 +37,7 @@ import {
   type SupportRangeMetadataWriteOutcome,
 } from "../paper-ledger.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
+import { emitPositionOpenedEvent } from "../companion-events.js";
 import { solPriceOrNull } from "../pnl.js";
 import { type DbApi } from "../services.js";
 import { AgentDecision, EntryStrategySpec } from "../types.js";
@@ -186,6 +187,7 @@ function finalizePaperEnterPosition(
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    emitPositionOpenedEvent(pos, "paper");
     // A reused live identity keeps the SAME row, and savePosition's COALESCE
     // never lets a NULL stamp overwrite it — so an entry without a validated
     // cycle price would leave the previous entry's stamp (or a config fixture

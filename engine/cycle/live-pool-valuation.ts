@@ -5,6 +5,7 @@
 
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
+import { emitPositionOorEvent } from "../companion-events.js";
 import {
   classifyOorSide,
   resolveLegacyPositionFundedBounds,
@@ -187,6 +188,12 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       if (!inRange) {
         if (pos.outOfRangeSince === null) {
           pos.outOfRangeSince = nowMs;
+          emitPositionOorEvent(pos, {
+            side: oorSide,
+            activeBinId: pool.activeBinId,
+            lowerBinId: bounds.lowerBinId,
+            upperBinId: bounds.upperBinId,
+          });
           yield* rt.alertSvc.sendAlert({
             type: "position_out_of_range",
             severity: "critical",

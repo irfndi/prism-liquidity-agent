@@ -58,6 +58,7 @@ import {
   type PaperPositionEvent,
   type ShadowHedgeExecConfig,
 } from "./paper-ledger.js";
+import { emitPositionClosedEvent, emitPositionRebalancedEvent } from "./companion-events.js";
 import { positionRangeStatsMetadataKey, resetPositionRangeStats } from "./range-stats.js";
 import type { DbApi } from "./services.js";
 import { clearSolBidFillMarkerIfResearch } from "./paper-ledger.js";
@@ -604,6 +605,7 @@ export function executePaperExit(
     // already booked it).
     pos.realizedPnlUsd = realizedPnlUsd;
     deps.trackedPositions.delete(pos.positionId);
+    emitPositionClosedEvent(pos, { mode: "paper", realizedPnlUsd, realizedPnlSol });
     deps.releasePaperRent?.(settlement.rentLockRefundUsd);
     deps.creditPaperCash?.(
       settlementPos.currentValueUsd +
@@ -798,6 +800,7 @@ export function executePaperRebalance(
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
+    emitPositionRebalancedEvent(updated, "paper", pool.activeBinId);
     return { executed: true, error: undefined };
   });
 }

@@ -12,6 +12,7 @@ import { PositionCloseError } from "../errors.js";
 import { exitReasonTag } from "../exit-reason.js";
 import { exitQuoteVsMark } from "../exit-quote-mark.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
+import { emitPositionClosedEvent } from "../companion-events.js";
 import { persist, persistExitRugBlocks, recordSignalOutcomeIfKnown } from "../execution-helpers.js";
 import { chaosDrillPoint } from "../chaos-drill.js";
 import {
@@ -918,6 +919,11 @@ export function settleLiveExitAttribution(
     // realized net PnL computed above.
     pos.realizedPnlUsd = realizedPnlUsd;
     deps.trackedPositions.delete(pos.positionId);
+    emitPositionClosedEvent(pos, {
+      mode: "live",
+      realizedPnlUsd,
+      realizedPnlSol: computed.realizedPnlSol,
+    });
     const exitSolPrices = liveExitSolPrices(deps, pos);
     const withdrawnUsd = exitResultData.withdrawnUsd ?? null;
     yield* deps.db
@@ -1116,5 +1122,10 @@ export function finalizeLiveExitLedger(
     // realized net PnL computed above.
     pos.realizedPnlUsd = realizedPnlUsd;
     deps.trackedPositions.delete(pos.positionId);
+    emitPositionClosedEvent(pos, {
+      mode: "live",
+      realizedPnlUsd,
+      realizedPnlSol: realizedPnlSol ?? null,
+    });
   });
 }
