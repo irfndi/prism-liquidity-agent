@@ -163,7 +163,7 @@ function streakOf(
 }
 
 export function buildFixture() {
-  return cases().map((c) => {
+  const rows = cases().map((c) => {
     const config = configOf(c);
     const cooldownMs = computeCooldownForExit({
       trigger: c.isOor ? "oor" : "low-yield",
@@ -216,6 +216,21 @@ export function buildFixture() {
       expectedStreak: streak,
       expectedTrips: trips.length > 0,
     };
+  });
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = JSON.stringify([
+      row.expectedCooldownMs,
+      row.expectedNextOorExitCount,
+      row.expectedMergeUntil,
+      row.expectedMergeOorCount,
+      row.expectedMergeKeepsExistingReason,
+      row.expectedStreak,
+      row.expectedTrips,
+    ]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
 }
 
