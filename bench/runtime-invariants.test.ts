@@ -342,8 +342,8 @@ describe("assertValidPositionRecord", () => {
     }
   });
 
-  it("skips bin ordering when either bound is non-finite", () => {
-    expect(() =>
+  it("rejects non-finite bin bounds instead of skipping validation", () => {
+    expectViolation(() =>
       assertValidPositionRecord({
         id: "pos",
         poolAddress: "pool",
@@ -351,8 +351,8 @@ describe("assertValidPositionRecord", () => {
         lowerBinId: Number.NaN,
         upperBinId: 10,
       }),
-    ).not.toThrow();
-    expect(() =>
+    );
+    expectViolation(() =>
       assertValidPositionRecord({
         id: "pos",
         poolAddress: "pool",
@@ -360,7 +360,7 @@ describe("assertValidPositionRecord", () => {
         lowerBinId: 20,
         upperBinId: Number.POSITIVE_INFINITY,
       }),
-    ).not.toThrow();
+    );
   });
 
   it("property: generated valid records pass and inverted finite ranges fail", async () => {

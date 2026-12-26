@@ -12,7 +12,7 @@ row = db.execute("""
 SELECT
   COUNT(*) n,
   ROUND(SUM(realized_pnl_usd),2) sum_realized,
-  ROUND(SUM(COALESCE(current_value_usd,0) + cumulative_fees_claimed_usd + cumulative_rewards_claimed_usd - COALESCE(deposited_usd,0)),2) sum_implied,
+  ROUND(SUM(COALESCE(current_value_usd,0) + COALESCE(cumulative_fees_claimed_usd,0) + COALESCE(cumulative_rewards_claimed_usd,0) - COALESCE(deposited_usd,0)),2) sum_implied,
   SUM(CASE WHEN realized_pnl_usd IS NULL THEN 1 ELSE 0 END) null_pnl,
   SUM(CASE WHEN deposited_usd IS NULL OR deposited_usd<=0 THEN 1 ELSE 0 END) bad_deposit,
   ROUND(AVG(COALESCE(deposited_usd,0)),2) avg_dep,

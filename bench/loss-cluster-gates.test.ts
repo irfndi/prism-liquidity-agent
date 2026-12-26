@@ -4,7 +4,7 @@
  *  2. POOL_LOSS_MEMORY_GATE_ENABLED — refuse ENTER after any PRICED losing close.
  *  3. EXIT_LOSS_CAP_ORDER_GUARD_ENABLED — loss cap preempts drift-volatility.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import {
   formatUtcClock,
@@ -255,6 +255,15 @@ function currentUtcHour(): number {
 }
 
 describe("UTC session gate (E2E)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 24, 12, 0, 0));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("is off by default — no [utc-session-gate] row", async () => {
     const decisions = await runOneCycle({});
     expect(decisions.some((d) => d.reasoning.includes("[utc-session-gate]"))).toBe(false);
