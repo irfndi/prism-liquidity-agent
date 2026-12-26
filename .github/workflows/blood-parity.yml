@@ -25,6 +25,8 @@ on:
       - "engine/capital-exit-guards.ts"
       - "engine/config-history.ts"
       - "engine/config/cycle-units.ts"
+      - "engine/companion-cards.ts"
+      - "engine/companion-guard.ts"
       - "engine/cooldown.ts"
       - "engine/cycle/entry-geometry.ts"
       - "engine/cycle/launch-helpers.ts"
@@ -168,6 +170,8 @@ jobs:
           bun run scripts/blood/gen-downtrend-guard-fixtures.ts
           bun run scripts/blood/gen-tremor-exit-fixtures.ts
           bun run scripts/blood/gen-maker-unwind-fixtures.ts
+          bun run scripts/blood/gen-companion-guard-fixtures.ts
+          bun run scripts/blood/gen-companion-card-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

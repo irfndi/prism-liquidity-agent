@@ -1851,6 +1851,19 @@ private def runKernel : String → List String → Option String
           minExpectedSaveBps := minExpectedSaveBps, maxDowntrendBps := maxDowntrendBps }
       let verdict := evaluate_maker_unwind input config
       return s!"{verdict.action}|{verdict.reason}|{verdict.lowerBinId}|{verdict.upperBinId}|{verdict.expectedEdgeBps}|{verdict.timeoutAtMs}|{verdict.remainingMs}"
+  -- W16 companion command guard kernel.
+  | "companion_cmd_guard", [a, b, c, d, e, f, g, h] => do
+      let chatAllowlisted ← parseBool a
+      let commandCode ← parseNat b
+      let mutationsEnabled ← parseBool c
+      let sensitiveKey ← parseBool d
+      let confirmed ← parseBool e
+      let nowMs ← parseSigned f
+      let expiresAtMs ← parseSigned g
+      let ttlMs ← parseSigned h
+      return toString
+        (companion_cmd_guard chatAllowlisted commandCode mutationsEnabled sensitiveKey confirmed
+          nowMs expiresAtMs ttlMs)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

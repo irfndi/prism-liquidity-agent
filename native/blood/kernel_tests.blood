@@ -4343,3 +4343,145 @@ test "W15 maker-unwind malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// ─── W16 companion command guard ────────────────────────────────────────────
+
+priv fn companion_guard_input(chat: bool, code: u64, mutations: bool, sensitive: bool,
+    confirmed: bool, now_ms: i64, expires_at_ms: i64, ttl_ms: i64)
+    -> companion_guard_kernels.GuardInput {
+    companion_guard_kernels.GuardInput {
+        chat_allowlisted: chat,
+        command_code: code,
+        mutations_enabled: mutations,
+        sensitive_key: sensitive,
+        confirmed: confirmed,
+        now_ms: now_ms,
+        expires_at_ms: expires_at_ms,
+        ttl_ms: ttl_ms,
+    }
+}
+
+test "W16 an unallowlisted chat is denied every command" {
+    let code: u64 = 0
+    while code <= 15 {
+        assert companion_guard_kernels.evaluate(companion_guard_input(false, code, true, false, true,
+            0, 0, 100)) == companion_guard_kernels.UNALLOWLISTED_CHAT
+        code = code + 1
+    }
+}
+
+test "W16 allowlisted reads are always allowed" {
+    let code: u64 = 1
+    while code <= 8 {
+        assert companion_guard_kernels.evaluate(companion_guard_input(true, code, false, true,
+            false, 0, 0, 0)) == companion_guard_kernels.ALLOWED_READ
+        code = code + 1
+    }
+}
+
+test "W16 mutations disabled denies every mutation" {
+    let code: u64 = 9
+    while code <= 15 {
+        assert companion_guard_kernels.evaluate(companion_guard_input(true, code, false, false,
+            true, 0, 0, 100)) == companion_guard_kernels.MUTATIONS_DISABLED
+        code = code + 1
+    }
+}
+
+test "W16 a sensitive config-set key is blocked even with mutations enabled" {
+    assert companion_guard_kernels.evaluate(companion_guard_input(true, 15, true, true, true,
+        0, 0, 100)) == companion_guard_kernels.SENSITIVE_KEY_BLOCKED
+    assert companion_guard_kernels.evaluate(companion_guard_input(true, 15, true, false, false,
+        0, 0, 100)) == companion_guard_kernels.ALLOWED_MUTATION
+}
+
+test "W16 an expired approval confirmation is denied" {
+    assert companion_guard_kernels.evaluate(companion_guard_input(true, 10, true, false, true,
+        1_101, 1_100, 100)) == companion_guard_kernels.CONFIRMATION_EXPIRED
+    assert companion_guard_kernels.evaluate(companion_guard_input(true, 11, true, false, true,
+        1_000, 1_100, 0)) == companion_guard_kernels.CONFIRMATION_EXPIRED
+    assert companion_guard_kernels.evaluate(companion_guard_input(true, 12, true, false, true,
+        1_100, 1_100, 100)) == companion_guard_kernels.ALLOWED_MUTATION
+}
+
+test "W16 an unconfirmed approval never returns allowed-mutation" {
+    let code: u64 = 10
+    while code <= 12 {
+        let verdict = companion_guard_kernels.evaluate(companion_guard_input(true, code, true,
+            false, false, 1_000, 1_100, 100))
+        assert verdict == companion_guard_kernels.CONFIRMATION_REQUIRED
+        code = code + 1
+    }
+}
+
+test "W16 unknown command codes are denied, reads never fall through" {
+    assert companion_guard_kernels.evaluate(companion_guard_input(true, 0, true, false, true,
+        0, 0, 100)) == companion_guard_kernels.UNKNOWN_COMMAND
+    assert companion_guard_kernels.evaluate(companion_guard_input(true, 16, true, false, true,
+        0, 0, 100)) == companion_guard_kernels.UNKNOWN_COMMAND
+}
+
+test "W16 unallowlisted wins over every other axis" (seed: u64, mut random: std.Tape) {
+    let code = random.pick(16)
+    let mutations = random.pick(2) == 0
+    let sensitive = random.pick(2) == 0
+    let confirmed = random.pick(2) == 0
+    let verdict = companion_guard_kernels.evaluate(companion_guard_input(false, code, mutations,
+        sensitive, confirmed, 1_000, 1_100, 100))
+    assert verdict == companion_guard_kernels.UNALLOWLISTED_CHAT
+}
+
+test "W16 the read-only default never lets a mutation through" (seed: u64, mut random: std.Tape) {
+    let code = 9 + random.pick(7)
+    let sensitive = random.pick(2) == 0
+    let confirmed = random.pick(2) == 0
+    let verdict = companion_guard_kernels.evaluate(companion_guard_input(true, code, false,
+        sensitive, confirmed, 1_000, 1_100, 100))
+    assert verdict == companion_guard_kernels.MUTATIONS_DISABLED
+}
+
+test "W16 companion-guard malformed payload decodes to none" {
+    match companion_guard_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
+
+test "W16 companion-card malformed payload decodes to none" {
+    match companion_card.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
+test "W16 a percent-privacy pnl card carries no USD marker" (seed: u64, mut random: std.Tape) {
+    let doc = companion_card.CardDocument {
+        card: "pnl",
+        period: "all-time",
+        privacy: "percent",
+        hide_tip_hint: random.pick(2) == 0,
+        positions: [],
+        totals: companion_card.CardTotals {
+            entryUsdCents: 0,
+            currentUsdCents: 0,
+            feesUsdCents: 0,
+            unrealizedPnlUsdCents: 0,
+            unrealizedPnlBps: 0,
+        },
+        closed_positions: 1 + random.pick(500),
+        win_rate_bps: random.pick(10_001),
+        realized_pnl_cents: random.pick(1_000_000).to_i64() - 500_000,
+        realized_pnl_bps: random.pick(20_000).to_i64() - 10_000,
+        capital_cents: random.pick(1_000_000),
+        fees_earned_cents: random.pick(100_000),
+        best_trade_cents: random.pick(100_000).to_i64(),
+        worst_trade_cents: 0 - random.pick(100_000).to_i64(),
+    }
+    if companion_card.render(doc) is .Some(frame) {
+        assert !has_text(frame, "$")
+        assert has_text(frame, "Powered by Prism")
+    } else {
+        assert false
+    }
+}

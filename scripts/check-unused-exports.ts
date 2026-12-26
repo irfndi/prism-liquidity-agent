@@ -109,6 +109,14 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "pure integer-exact normal-lane maker-unwind policy kernel awaiting live wiring (Lean/Blood parity surface)",
   ],
   [
+    "engine/companion-guard.ts",
+    "pure fail-closed companion chat command-guard kernel (Lean/Blood parity surface)",
+  ],
+  [
+    "engine/companion-cards.ts",
+    "pure integer-cents companion chat card reference renderer (Blood frame parity surface)",
+  ],
+  [
     "engine/venues/dlmm-pro-limit-orders.ts",
     "opt-in DLMM Pro native limit-order unwind planner/executor awaiting scan-loop wiring (TLA+ surface)",
   ],

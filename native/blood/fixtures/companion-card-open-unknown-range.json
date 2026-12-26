@@ -1,0 +1,34 @@
+{
+  "card": "open",
+  "period": "all-time",
+  "privacy": "usd",
+  "hide_tip_hint": false,
+  "positions": [
+    {
+      "pair": "BONK/SOL",
+      "lane": "fallen-angel",
+      "rangeStatus": "unknown",
+      "entryUsdCents": 1250,
+      "currentUsdCents": 1250,
+      "feesUsdCents": 1,
+      "unrealizedPnlUsdCents": 0,
+      "unrealizedPnlBps": 0,
+      "ageMinutes": 0
+    }
+  ],
+  "totals": {
+    "entryUsdCents": 1250,
+    "currentUsdCents": 1250,
+    "feesUsdCents": 1,
+    "unrealizedPnlUsdCents": 0,
+    "unrealizedPnlBps": 0
+  },
+  "closed_positions": 0,
+  "win_rate_bps": 0,
+  "realized_pnl_cents": 0,
+  "realized_pnl_bps": 0,
+  "capital_cents": 0,
+  "fees_earned_cents": 0,
+  "best_trade_cents": 0,
+  "worst_trade_cents": 0
+}

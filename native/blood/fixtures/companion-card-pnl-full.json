@@ -1,0 +1,22 @@
+{
+  "card": "pnl",
+  "period": "all-time",
+  "privacy": "usd",
+  "hide_tip_hint": false,
+  "positions": [],
+  "totals": {
+    "entryUsdCents": 0,
+    "currentUsdCents": 0,
+    "feesUsdCents": 0,
+    "unrealizedPnlUsdCents": 0,
+    "unrealizedPnlBps": 0
+  },
+  "closed_positions": 42,
+  "win_rate_bps": 6190,
+  "realized_pnl_cents": 12345,
+  "realized_pnl_bps": 1235,
+  "capital_cents": 100000,
+  "fees_earned_cents": 8765,
+  "best_trade_cents": 4210,
+  "worst_trade_cents": -1820
+}

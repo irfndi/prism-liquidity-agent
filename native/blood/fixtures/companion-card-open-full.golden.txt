@@ -1,0 +1,18 @@
+PRISM · OPEN POSITIONS
+3 open · uPnL -$0.13 (-0.12%)
+----------------------------------------
+SOL/USDC · NORMAL · IN RANGE
+entry $50.00 -> now $52.34 (+5.52%)
+fees $0.42 · uPnL +$2.76 (+5.52%) · 3h 12m
+----------------------------------------
+JUP/SOL · HOT-WINDOW · BELOW RANGE
+entry $25.00 -> now $22.10 (-11.60%)
+fees $0.75 · uPnL -$2.90 (-11.60%) · 45m
+----------------------------------------
+USDC/SOL · LAUNCH · ABOVE RANGE
+entry $30.01 -> now $30.01 (+0.02%)
+fees $0.00 · uPnL +$0.01 (+0.02%) · 1d 1h
+----------------------------------------
+TOTAL entry $105.01 -> now $104.45
+fees $1.17 · uPnL -$0.13 (-0.12%)
+Powered by Prism
