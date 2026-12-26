@@ -1,9 +1,0 @@
----
-"prism-liquidity-agent": minor
----
-
-Implement Issue #888 Phase 2 (Unit fixes): scale-invariant volatility units and wall-clock cycle windows.
-
-- **Volatility price-bps normalization:** new `engine/volatility-units.ts` kernel (`stddev_bins × binStep` in price bps, integer milli-unit parity) replaces the raw-bin `VOLATILITY_EXIT_STDDEV` comparison. New canonical `VOLATILITY_EXIT_PRICE_BPS` (default `500` bps = 5%, clamped 0–10000) drives the live high-volatility gate and `recommendStrategy`; unknown/invalid inputs fail closed. Explicit legacy `VOLATILITY_EXIT_STDDEV` remains a verbatim raw-bin override and wins when set. Lean kernels/laws (`volatility_price_bps_milli`, `is_high_volatility_price_bps`) + Blood `config-units` fixture parity (881 rows) + regression tests cover binStep=1 vs 100 equivalence and boundaries.
-- **Wall-clock cycle windows:** `OOR_GRACE_PERIOD_MS`, `OOR_RECOVERY_LOOKBACK_MS`, `TRAILING_STOP_CONFIRM_MS`, and `MARKET_SCAN_RUNNER_CONFIRM_MS` replace cadence-coupled cycle counts. Effective cycles derive from `SCAN_INTERVAL_MS` via `durationMs == 0 ? 0 : max(2, ceil(durationMs / effectiveCycleMs))` (defaults preserve legacy 3/10/2/2 cycles at the default 10-minute cadence); explicit legacy `*_CYCLES` overrides are preserved verbatim and canonical `*_MS` keys win when both are set. The runner confirmation ring grows with the derived count; live vol/trailing audit rows include normalized/window provenance.
-- **Provenance + docs:** `prism config show` reports derived cycle windows as `derived` with rule/formula/inputs (`fallback: true` when the default duration supplied the value); explicit layers outrank derivation. Updated `docs/environment.md`, `.env.example`, `docs/config-layers.md` §2.2/§11, and verify skill coverage records (`verify-config-units`, cooldown-breaker, launch-runner).
