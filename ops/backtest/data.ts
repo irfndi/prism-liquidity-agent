@@ -32,8 +32,8 @@ export function createSeededRandom(seed: number): () => number {
  * - Every bin's liquiditySupply is random BigInt (all >0), so binUtil is always
  *   1.0; the binUtil pre-filter can never reject synthetic ticks. Together these
  *   make reported win rates / Sharpe a lower-bound stress-test only.
- * - Randomness is intentionally unseeded, so repeated synthetic runs are not
- *   reproducible. Use replay for repeatable analysis of captured snapshots.
+ * - Callers pass a seed to `createSeededRandom`, so repeated synthetic runs
+ *   with the same seed are reproducible.
  */
 export function generateMockHistory(
   poolAddress: string,

@@ -78,7 +78,6 @@ interface DexPool {
 
 interface LlamaPool {
   readonly apy: number | null;
-  readonly apyBase: number | null;
   readonly tvl: number | null;
   readonly poolMeta: string | null;
   readonly mints: readonly string[];
@@ -118,7 +117,6 @@ interface DexPayload {
 
 interface LlamaRow {
   readonly apy?: number | string | undefined;
-  readonly apyBase?: number | string | undefined;
   readonly tvlUsd?: number | string | undefined;
   readonly poolMeta?: string | undefined;
   readonly underlyingTokens?: readonly string[] | undefined;
@@ -203,7 +201,6 @@ function decodeLlama(raw: LlamaPayload): LlamaPool[] {
     .filter((row) => Array.isArray(row.underlyingTokens) && row.underlyingTokens.length === 2)
     .map((row) => ({
       apy: amountOrNull(row.apy),
-      apyBase: amountOrNull(row.apyBase),
       tvl: amountOrNull(row.tvlUsd),
       poolMeta: row.poolMeta ?? null,
       mints: row.underlyingTokens ?? [],

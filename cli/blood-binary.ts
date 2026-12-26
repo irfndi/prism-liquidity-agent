@@ -23,10 +23,6 @@ const BLOOD_BINARY_NAME = "prism-blood-kernels";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
-function isFile(path: string): boolean {
-  return existsSync(path);
-}
-
 function bundledCandidates(env: Readonly<Record<string, string | undefined>>): string[] {
   const candidates: string[] = [];
   const installDir = env["PRISM_INSTALL_DIR"];
@@ -43,7 +39,7 @@ function onPath(env: Readonly<Record<string, string | undefined>>): string | nul
   for (const dir of pathEnv.split(delimiter)) {
     if (dir.length === 0) continue;
     const candidate = join(dir, BLOOD_BINARY_NAME);
-    if (isFile(candidate)) return candidate;
+    if (existsSync(candidate)) return candidate;
   }
   return null;
 }
@@ -52,14 +48,14 @@ function bloodBinaryPath(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string | null {
   const explicit = env["PRISM_BLOOD_BIN"];
-  if (explicit !== undefined && explicit.length > 0) return isFile(explicit) ? explicit : null;
+  if (explicit !== undefined && explicit.length > 0) return existsSync(explicit) ? explicit : null;
   for (const candidate of bundledCandidates(env)) {
-    if (isFile(candidate)) return candidate;
+    if (existsSync(candidate)) return candidate;
   }
   const fromPath = onPath(env);
   if (fromPath !== null) return fromPath;
   const built = join(MODULE_DIR, "..", "native/blood/.out", BLOOD_BINARY_NAME);
-  return isFile(built) ? built : null;
+  return existsSync(built) ? built : null;
 }
 
 /**

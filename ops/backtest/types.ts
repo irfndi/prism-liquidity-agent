@@ -73,8 +73,7 @@ export interface BacktestConfig {
   maxPositionLossPct?: number | undefined;
   /**
    * Volume-authenticity threshold (BR11 EXIT + AX-P pre-filter ENTER): absent
-   * = static default 0.7. The replay `--source replay` path fills this (and
-   * minFeeIlRatio/minBinUtilization) from DB evolved metadata when present.
+   * = static default 0.7.
    */
   volumeAuthThreshold?: number | undefined;
   /**
@@ -152,9 +151,8 @@ export interface BacktestConfig {
    * ENTER-chain knobs mirroring live config defaults (all optional; absent =
    * live defaults — minFeeIlRatio 1.2, score threshold 1.8, confidence 0.65,
    * maxEntrySize $500, entry floor $10, drift floor −8, min TVL $50k,
-   * momentum ref 20 / boost 0.05). Evolved thresholds join via these same
-   * fields (AX-P: DB metadata on the replay-source path, clamped like live);
-   * evolved signal WEIGHTS are still not replayed — documented divergence.
+   * momentum ref 20 / boost 0.05). Evolved signal WEIGHTS are not replayed —
+   * documented divergence.
    */
   minFeeIlRatio?: number | undefined;
   weightedEntryScoreThreshold?: number | undefined;

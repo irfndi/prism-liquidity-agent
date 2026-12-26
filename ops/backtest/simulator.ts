@@ -974,7 +974,7 @@ export function runBacktestFromTicks(
         binStep: tick.pool.binStep,
       });
       const driftIlUsd = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
-      const driftExitNotionalUsd = hasPosition ? markPositionValue(tick) : positionSizeUsd;
+      const driftExitNotionalUsd = hasPosition ? val.lpValueUsd : positionSizeUsd;
       const { exit, rentRefundUsd } = bookExitAccounting(tick, driftExitNotionalUsd);
       const driftExitRealizedUsd = driftExitNotionalUsd + positionFeesUsd - exit.total;
       totalIl += driftIlUsd;

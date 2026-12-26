@@ -200,5 +200,3 @@ export const restoreCommand = new Command("restore")
       }
     },
   );
-
-/** Shared by the CLI description string so the config dir shows up in help. */

@@ -990,7 +990,6 @@ function restoreEnv(key: string, value: string | undefined): void {
 async function defaultStablecoinMints(): Promise<ReadonlySet<string>> {
   const previous = {
     nodeEnv: process.env.NODE_ENV,
-    vitest: process.env.VITEST,
     stablecoinMints: process.env.STABLECOIN_MINTS,
   };
   process.env.NODE_ENV = "test";
@@ -1008,7 +1007,6 @@ async function defaultStablecoinMints(): Promise<ReadonlySet<string>> {
     return config.stablecoinMints ?? new Set<string>();
   } finally {
     restoreEnv("NODE_ENV", previous.nodeEnv);
-    restoreEnv("VITEST", previous.vitest);
     restoreEnv("STABLECOIN_MINTS", previous.stablecoinMints);
   }
 }
