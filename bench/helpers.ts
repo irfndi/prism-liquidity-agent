@@ -1026,4 +1026,6 @@ export type DecisionRow = {
   reasoning: string;
   executed: boolean;
   riskResult: { approved: boolean; reason: string };
+  positionId?: string | null | undefined;
+  confidence?: number | undefined;
 };

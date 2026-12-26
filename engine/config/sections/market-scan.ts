@@ -578,6 +578,22 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       1_000_000_000_000,
     );
+    // Chart-proven micro-cap floor alias (`MARKET_SCAN_MIN_TOKEN_MCAP_USD`).
+    // Registered as a KNOWN key + read here so config.toml / `prism config
+    // show` recognize it without an unknown-key advisory; a POSITIVE alias
+    // wins over the canonical value and a 0 alias keeps the canonical field
+    // (the same precedence `resolveMinTokenMarketCapUsd` in
+    // engine/market-gate.ts applies to the raw env read).
+    const marketScanMinTokenMcapUsdAlias = yield* validatedNumber(
+      "MARKET_SCAN_MIN_TOKEN_MCAP_USD",
+      0,
+      0,
+      1_000_000_000_000,
+    );
+    const marketScanMinTokenMarketCapUsdEffective =
+      marketScanMinTokenMcapUsdAlias > 0
+        ? marketScanMinTokenMcapUsdAlias
+        : marketScanMinTokenMarketCapUsd;
     const marketScanRequireRenouncedMint = yield* validatedBoolean(
       "MARKET_SCAN_REQUIRE_RENOUNCED_MINT",
       true,
@@ -736,7 +752,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       marketScanMaxPoolsPerPair,
       marketScanExcludeStablePairs,
       marketScanMinHolders,
-      marketScanMinTokenMarketCapUsd,
+      marketScanMinTokenMarketCapUsd: marketScanMinTokenMarketCapUsdEffective,
       marketScanRequireRenouncedMint,
       marketScanVerifiedExemptMinTvlUsd,
       marketScanAllowMintAuthorityRunner,
