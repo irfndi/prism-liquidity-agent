@@ -160,6 +160,15 @@ export interface AppConfigStrategy {
    * behavior.
    */
   readonly maxPositionsPerPool: number;
+  /**
+   * Opt-in per-token open-position cap across DIFFERENT pools
+   * (`MAX_POSITIONS_PER_TOKEN`). The same non-major token may back at most
+   * this many open positions, so one token's failure mode cannot occupy
+   * several slots through TOKEN/SOL bin-step variants or TOKEN/USDC.
+   * 0 (default) disables the gate; SOL and `stablecoinMints` are exempt.
+   * Never blocks EXIT or REBALANCE.
+   */
+  readonly maxPositionsPerToken?: number | undefined;
   /** Hard USD ceiling per conservative entry (default 500; see MAX_ENTRY_SIZE_USD). */
   readonly maxEntrySizeUsd: number;
   /** Fraction of wallet balance used by the conservative entry size (default

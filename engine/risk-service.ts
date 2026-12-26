@@ -14,6 +14,7 @@ import { stopLossBreached } from "./capital-exit-guards.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
+import { checkPerTokenPositionCap } from "./per-token-position-cap.js";
 import {
   compareUsdMicroTimes,
   microUsdToUsd,
@@ -210,6 +211,14 @@ export interface RiskConfig {
   readonly stopLossPct: number;
   readonly maxPerPoolAllocationPct: number;
   readonly maxPositionsPerPool: number;
+  /**
+   * Opt-in per-token open-position cap across DIFFERENT pools
+   * (`MAX_POSITIONS_PER_TOKEN`). 0/unset disables the gate; only non-major
+   * legs (SOL and `stablecoinMints` are exempt) are counted.
+   */
+  readonly maxPositionsPerToken?: number | undefined;
+  /** `STABLECOIN_MINTS` allowlist; never counted toward the per-token cap. */
+  readonly stablecoinMints?: ReadonlySet<string> | undefined;
   /** Entry-size dust floor in USD; absent = ENTRY_SIZE_FLOOR_USD ($10). */
   readonly entrySizeFloorUsd?: number | undefined;
 }
@@ -236,6 +245,9 @@ export function evaluateRisk(
 
   const poolCapRejection = checkPerPoolPositionCapGate(riskConfig, decision, ctx);
   if (poolCapRejection !== null) return poolCapRejection;
+
+  const tokenCapRejection = checkPerTokenPositionCapGate(riskConfig, decision, ctx);
+  if (tokenCapRejection !== null) return tokenCapRejection;
 
   const drawdownRejection = checkDrawdownGate(decision, ctx);
   if (drawdownRejection !== null) return drawdownRejection;
@@ -266,7 +278,7 @@ function assertApprovedEnterSize(decision: AgentDecision, result: RiskResult): R
 
 // ─── Numbered risk gates (evaluateRisk) ─────────────────────────────────────
 // Each helper returns the gate's rejection, or null when the gate passes.
-// Rejection order in evaluateRisk must stay: 2 → 2a → 3a → 4 → 5 → 6 → 7.
+// Rejection order in evaluateRisk must stay: 2 → 2a → 3a → 3b → 4 → 5 → 6 → 7.
 
 // 2. Confidence gate — a non-finite confidence (NaN/Infinity) must not pass
 // the comparison (NaN < x is false), so reject it explicitly first.
@@ -362,6 +374,34 @@ function checkPerPoolPositionCapGate(
     };
   }
   return null;
+}
+
+// 3b. Per-token position cap (opt-in MAX_POSITIONS_PER_TOKEN): a non-major
+// base/meme token may back at most N open positions, so the same token cannot
+// be stacked through different pools (TOKEN/SOL at another bin step, or
+// TOKEN/USDC beside TOKEN/SOL). Every ENTER lane funnels through this risk
+// evaluation, so no lane can bypass it; EXIT and REBALANCE never reach the
+// gate (ENTER-only), keeping capital protection and position management free.
+// SOL and the configured STABLECOIN_MINTS are majors and are never counted.
+function checkPerTokenPositionCapGate(
+  riskConfig: RiskConfig,
+  decision: AgentDecision,
+  ctx: RiskContext,
+): RiskResult | null {
+  if (decision.action !== "ENTER") {
+    return null;
+  }
+  const maxPositionsPerToken = riskConfig.maxPositionsPerToken ?? 0;
+  if (!Number.isFinite(maxPositionsPerToken) || maxPositionsPerToken <= 0) {
+    return null;
+  }
+  const verdict = checkPerTokenPositionCap({
+    candidateTokenMints: ctx.candidateTokenMints ?? [],
+    openPositions: ctx.openPositions,
+    maxPositionsPerToken,
+    stablecoinMints: riskConfig.stablecoinMints,
+  });
+  return verdict.allowed ? null : { approved: false, reason: verdict.reason };
 }
 
 // 4. Drawdown check
@@ -981,6 +1021,8 @@ export function riskConfigFromAppConfig(config: AppConfig): RiskConfig {
     stopLossPct: config.stopLossPct,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
     maxPositionsPerPool: config.maxPositionsPerPool,
+    maxPositionsPerToken: config.maxPositionsPerToken,
+    stablecoinMints: config.stablecoinMints,
     entrySizeFloorUsd: config.entrySizeFloorUsd,
   };
 }

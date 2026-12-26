@@ -97,6 +97,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "MAX_OPEN_POSITIONS", kind: "number", field: "maxOpenPositions", min: 1 },
   { envKey: "MAX_POSITIONS_PER_POOL", kind: "number", field: "maxPositionsPerPool", min: 1 },
   {
+    envKey: "MAX_POSITIONS_PER_TOKEN",
+    kind: "number",
+    field: "maxPositionsPerToken",
+    min: 0,
+    max: 50,
+    default: 0,
+  },
+  {
     envKey: "MAX_ENTRY_SIZE_PCT",
     kind: "number",
     field: "maxEntrySizePct",
