@@ -70,7 +70,7 @@ import type {
   EntryStrategyType,
   OrcaPaperPositionRecord,
   PoolMetrics,
-  PoolSnapshot,
+  SnapshotAnchor,
   PoolState,
   RaydiumPaperPositionRecord,
   SignalWeights,
@@ -810,8 +810,8 @@ export interface LiveProgramRuntime {
     binArray: Effect.Success<ReturnType<(poolAddress: string) => Effect.Effect<BinArray, Error>>>,
   ) => Effect.Effect<
     {
-      previousSnapshot: PoolSnapshot | undefined;
-      previousSnapshots: readonly PoolSnapshot[];
+      previousSnapshot: SnapshotAnchor | undefined;
+      previousSnapshots: readonly SnapshotAnchor[];
       w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
     },
     never,

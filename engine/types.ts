@@ -439,6 +439,19 @@ export interface PoolSnapshot {
   reservesKnown?: boolean | null | undefined;
 }
 
+/** Narrow projection of `PoolSnapshot` read by the price-drift / ~24h-change /
+ *  liquidity-drain anchor query (`getSnapshotPriceAnchors`). */
+export type SnapshotAnchor = Pick<
+  PoolSnapshot,
+  | "poolAddress"
+  | "timestamp"
+  | "tvlUsd"
+  | "volume24hUsd"
+  | "currentPrice"
+  | "statsSource"
+  | "statsProvider"
+>;
+
 // ─── Read-only Raydium market observations ───────────────────────────────────
 // Raydium pools are OBSERVABILITY ONLY in Prism: they are never added to the
 // Meteora DLMM scan set, risk gates, execution paths, or `pool_snapshots`

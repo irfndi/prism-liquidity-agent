@@ -1,4 +1,4 @@
-import type { PoolSnapshot, PoolState } from "./types.js";
+import type { PoolState, SnapshotAnchor } from "./types.js";
 import { hasCompatibleMeasuredStatsSource } from "./types.js";
 
 /** Solana Circle EURC mint (EUR-pegged fiat stablecoin, NOT $1.00 USD). */
@@ -159,9 +159,9 @@ function findDepegSignal(
 }
 
 function referenceAt(
-  history: ReadonlyArray<PoolSnapshot>,
+  history: ReadonlyArray<SnapshotAnchor>,
   lookback: number,
-): PoolSnapshot | undefined {
+): SnapshotAnchor | undefined {
   if (history.length < lookback) return undefined;
   return history[history.length - lookback];
 }
@@ -189,7 +189,7 @@ const finitePositive = (value: number): boolean => Number.isFinite(value) && val
 
 export function detectDepegAndLiquidityDrain(
   pool: PoolState,
-  history: ReadonlyArray<PoolSnapshot>,
+  history: ReadonlyArray<SnapshotAnchor>,
   config: DepegLiquidityConfig,
 ): DepegLiquiditySignals {
   const legs = stablePairLegs(pool.tokenX, pool.tokenY, config.stablecoinMints);
