@@ -72,14 +72,13 @@ VARIABLES
   closeFailed,         \* last close persistence failed and is unresolved
   enteredAfterCloseFail, \* ghost: an entry was persisted while closeFailed
   generation,          \* persisted reset generation
-  rowExists,           \* paper book currently has the seeded position row
   refreshInFlight,     \* a paper refresh is awaiting observations / writing
   refreshStartGen,     \* generation captured before awaiting observations
   stalePersist,        \* ghost: a pre-reset refresh persisted after reset
   steps                \* bounded step counter
 
 vars == <<access, enteredUnsafe, openRow, closeFailed, enteredAfterCloseFail,
-          generation, rowExists, refreshInFlight, refreshStartGen,
+          generation, refreshInFlight, refreshStartGen,
           stalePersist, steps>>
 
 Init ==
@@ -89,7 +88,6 @@ Init ==
   /\ closeFailed = FALSE
   /\ enteredAfterCloseFail = FALSE
   /\ generation = 0
-  /\ rowExists = TRUE
   /\ refreshInFlight = FALSE
   /\ refreshStartGen = 0
   /\ stalePersist = FALSE
@@ -102,7 +100,7 @@ SetAccess(a) ==
   /\ access' = a
   /\ steps' = steps + 1
   /\ UNCHANGED <<enteredUnsafe, openRow, closeFailed, enteredAfterCloseFail,
-                 generation, rowExists, refreshInFlight, refreshStartGen,
+                 generation, refreshInFlight, refreshStartGen,
                  stalePersist>>
 
 \* Close persisted successfully: the old row disappears and clears the failure.
@@ -113,7 +111,7 @@ CloseSucceed ==
   /\ closeFailed' = FALSE
   /\ steps' = steps + 1
   /\ UNCHANGED <<access, enteredUnsafe, enteredAfterCloseFail, generation,
-                 rowExists, refreshInFlight, refreshStartGen, stalePersist>>
+                refreshInFlight, refreshStartGen, stalePersist>>
 
 \* Close persistence FAILED: the old open row stays persisted.
 CloseFail ==
@@ -123,7 +121,7 @@ CloseFail ==
   /\ closeFailed' = TRUE
   /\ steps' = steps + 1
   /\ UNCHANGED <<access, enteredUnsafe, openRow, enteredAfterCloseFail,
-                 generation, rowExists, refreshInFlight, refreshStartGen,
+                 generation, refreshInFlight, refreshStartGen,
                  stalePersist>>
 
 \* New paper entry. Fixed build requires an open pool slot AND no unresolved
@@ -138,7 +136,7 @@ Enter ==
   /\ enteredUnsafe' = (enteredUnsafe \/ (~AccessOpen(access)))
   /\ enteredAfterCloseFail' = (enteredAfterCloseFail \/ closeFailed)
   /\ steps' = steps + 1
-  /\ UNCHANGED <<access, closeFailed, generation, rowExists,
+  /\ UNCHANGED <<access, closeFailed, generation,
                  refreshInFlight, refreshStartGen, stalePersist>>
 
 \* Refresh starts and captures the persisted reset generation BEFORE awaiting
@@ -150,7 +148,7 @@ StartRefresh ==
   /\ refreshStartGen' = generation
   /\ steps' = steps + 1
   /\ UNCHANGED <<access, enteredUnsafe, openRow, closeFailed,
-                 enteredAfterCloseFail, generation, rowExists, stalePersist>>
+                 enteredAfterCloseFail, generation, stalePersist>>
 
 \* `prism dlmm-pro-paper reset`: atomic delete + generation bump, can land
 \* while a refresh is in flight.
@@ -158,7 +156,6 @@ ResetBook ==
   /\ steps < MaxSteps
   /\ generation < MaxResets
   /\ generation' = generation + 1
-  /\ rowExists' = FALSE
   /\ steps' = steps + 1
   /\ UNCHANGED <<access, enteredUnsafe, openRow, closeFailed,
                  enteredAfterCloseFail, refreshInFlight, refreshStartGen,
@@ -171,7 +168,6 @@ PersistRefresh ==
   /\ steps < MaxSteps
   /\ refreshInFlight
   /\ (ResetRaceBug \/ generation = refreshStartGen)
-  /\ rowExists' = TRUE
   /\ stalePersist' = (stalePersist \/ (generation /= refreshStartGen))
   /\ refreshInFlight' = FALSE
   /\ steps' = steps + 1
@@ -186,7 +182,7 @@ AbortRefresh ==
   /\ refreshInFlight' = FALSE
   /\ steps' = steps + 1
   /\ UNCHANGED <<access, enteredUnsafe, openRow, closeFailed,
-                 enteredAfterCloseFail, generation, rowExists,
+                 enteredAfterCloseFail, generation,
                  refreshStartGen, stalePersist>>
 
 Stutter == UNCHANGED vars
@@ -211,7 +207,6 @@ TypeInvariant ==
   /\ closeFailed \in BOOLEAN
   /\ enteredAfterCloseFail \in BOOLEAN
   /\ generation \in Nat
-  /\ rowExists \in BOOLEAN
   /\ refreshInFlight \in BOOLEAN
   /\ refreshStartGen \in Nat
   /\ stalePersist \in BOOLEAN

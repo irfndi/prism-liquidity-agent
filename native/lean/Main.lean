@@ -147,14 +147,7 @@ private def runB2N1 (f : Bool → Bool → Nat → Bool) : List String → Optio
   | _ => none
 
 private def runKernel : String → List String → Option String
-  -- Zero-arg band constants + the 300 pin.
-  | "fee_il_lo", [] => some (toString fee_il_lo)
-  | "fee_il_hi", [] => some (toString fee_il_hi)
-  | "auth_lo", [] => some (toString auth_lo)
-  | "auth_hi", [] => some (toString auth_hi)
-  | "util_lo", [] => some (toString util_lo)
-  | "util_hi", [] => some (toString util_hi)
-  | "max_fee_il", [] => some (toString max_fee_il)
+  -- The 300 pin.
   | "conf_ceiling_fee_milli", [] => some (toString conf_ceiling_fee_milli)
   | "main", [] => some (toString main_pin)
   -- Pure-Nat kernels.
@@ -186,7 +179,6 @@ private def runKernel : String → List String → Option String
       return toString (budget_skips budget elapsed held)
   | "break_even_days", args => runN2 break_even_days args
   | "break_even_hold_h", args => runN3 break_even_hold_h args
-  | "maturity_gate_capped_s", args => runN2 maturity_gate_capped_s args
   | "round_div", args => runN2 round_div args
   | "conf_flat", args => runN1 conf_flat args
   | "with_hard_floor", args => runN2 with_hard_floor args
