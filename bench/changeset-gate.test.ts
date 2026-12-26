@@ -96,6 +96,7 @@ describe("evaluateChangesetGate", () => {
   it("skips documentation/CI/test-only changes", () => {
     for (const files of [
       [file("README.md")],
+      [file("llms.txt")],
       [file("docs/versioning.md"), file("docs/environment.md")],
       [file(".github/workflows/ci.yml")],
       [file("bench/program.test.ts")],
@@ -192,6 +193,8 @@ describe("isChangesetFile / isSkipPath", () => {
   it("classifies skip paths narrowly", () => {
     expect(isSkipPath("docs/environment.md")).toBe(true);
     expect(isSkipPath("CHANGELOG.md")).toBe(true);
+    expect(isSkipPath("llms.txt")).toBe(true);
+    expect(isSkipPath("notes.txt")).toBe(false);
     expect(isSkipPath(".github/workflows/version.yml")).toBe(true);
     expect(isSkipPath("bench/helpers.ts")).toBe(true);
     expect(isSkipPath("engine/program.ts")).toBe(false);

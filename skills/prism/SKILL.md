@@ -277,16 +277,24 @@ held pools scan first) on each scan cycle:
   threshold; trailing stop `TRAILING_STOP_PCT` (default 10%) from the equity
   peak (`TRAILING_STOP_CONFIRM_CYCLES`; launch-mode exempt).
 
-## Messaging apps (Telegram, WhatsApp, Discord, Slack)
+## Messaging apps and companion bots (Telegram, Discord, Slack, WhatsApp)
 
-Prism does not push summaries to messaging apps. Your harness owns the
-messaging channel and forwards them: use `prism status --message` to get a
-short markdown summary formatted for messaging apps, and schedule it yourself
-(cron/heartbeat). Prism has no external message scheduler and no check-in
-transport — its only scheduler is the built-in trading scan loop
-(`SCAN_INTERVAL_MS`). Optional proactive Telegram alerts are a separate
-opt-in cloud feature gated by `ALERTS_ENABLED`; they are not a chat summary
-channel.
+Prism does not run a chat bot or push summaries by itself, and its harness
+contract is one-way. You own the messaging channel. Two supported patterns:
+
+- **Read-only companion bot:** read `prism status --json` (pure JSON),
+  `prism portfolio --json`, `prism scan-diag --json`, and the optional
+  loopback HTTP API (`AGENT_HTTP_PORT`), or use the `prism mcp` read tools.
+  Never pass `WALLET_PRIVATE_KEY` or `.env` content to a bot. Copy-paste
+  recipes, security rules, and an AI build prompt:
+  [docs/companion-bots.md](../../docs/companion-bots.md).
+- **One-way alerts:** Prism's local-first alert sinks push Telegram,
+  Discord, Slack, or webhook notifications gated by `ALERTS_ENABLED`; verify
+  with `prism alert test`. This is push-only, not a command channel.
+
+Use `prism status --message` for a chat-ready markdown summary and forward it
+yourself (cron/heartbeat). Planned first-class adapters (SSE events, signed
+webhooks, local Telegram) are tracked in Issue #1027 and are not shipped.
 
 ## Files
 
