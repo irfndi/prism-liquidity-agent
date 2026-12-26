@@ -132,14 +132,9 @@ export function assertValidPositionRecord(
 }
 
 function assertOrderedBinRange(record: PositionInvariantRecord, context?: InvariantContext): void {
-  if (
-    record.lowerBinId === undefined ||
-    record.upperBinId === undefined ||
-    !Number.isFinite(record.lowerBinId) ||
-    !Number.isFinite(record.upperBinId)
-  ) {
-    return;
-  }
+  if (record.lowerBinId === undefined || record.upperBinId === undefined) return;
+  assertFiniteNumber(record.lowerBinId, "position.lowerBinId", context);
+  assertFiniteNumber(record.upperBinId, "position.upperBinId", context);
   if (record.lowerBinId > record.upperBinId) {
     fail(
       "valid_position_record",

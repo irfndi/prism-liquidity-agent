@@ -8,6 +8,7 @@
  * could not be resolved" and "inner SPL token instruction could not be decoded"
  * because the numeric shape was read as if its indexes were keys.
  */
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 import {
@@ -19,7 +20,7 @@ const WALLET = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
 const NEW_ATA = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU";
 const HOLDER = "3xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
-const TOKEN_PROGRAM = "So11111111111111111111111111111111111111112";
+const TOKEN_PROGRAM = TOKEN_PROGRAM_ID.toBase58();
 
 // Runtime order: static keys, then lookup-table writable, then readonly.
 const ACCOUNT_KEYS = [SYSTEM_PROGRAM, TOKEN_PROGRAM, WALLET, NEW_ATA, HOLDER];

@@ -292,12 +292,12 @@ function readTsSide(twin: string, ticks: number): TsSide {
 /** Read the TS side or exit with the same `PARITY: FAIL (...)` shape used
  *  for every other hook failure. A ledger copy that cannot be read is a
  *  broken compare, never an empty TS side. */
-function readTsSideOrFail(twin: string, ticks: number): TsSide {
+function readTsSideOrFail(twin: string, ticks: number): TsSide | undefined {
   try {
     return readTsSide(twin, ticks);
   } catch (e) {
     console.error(`PARITY: FAIL (${e instanceof Error ? e.message : String(e)})`);
-    process.exit(1);
+    return undefined;
   }
 }
 
@@ -325,6 +325,7 @@ function main(): void {
   // block (measured: 60s+ hang with it, 13s without).
   const dir = mkdtempSync(join(tmpdir(), "prismd-parity-"));
   const twin = join(dir, "twin.db");
+  let exitCode = 0;
   try {
     cpSync(dbPath, twin);
     if (existsSync(dbPath + "-wal")) cpSync(dbPath + "-wal", twin + "-wal");
@@ -350,15 +351,22 @@ function main(): void {
       if (run.stdout) console.error(run.stdout);
       if (run.stderr) console.error(run.stderr);
       console.error("PARITY: FAIL (prismd errored — see output above)");
-      process.exit(1);
+      exitCode = 1;
+      return;
     }
 
-    const v = verdict(run.stdout, readTsSideOrFail(twin, ticks));
+    const tsSide = readTsSideOrFail(twin, ticks);
+    if (tsSide === undefined) {
+      exitCode = 1;
+      return;
+    }
+    const v = verdict(run.stdout, tsSide);
     printVerdict(v, bin, lean, interval, ticks, dbPath);
-    process.exit(v.pass ? 0 : 1);
+    exitCode = v.pass ? 0 : 1;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+  process.exit(exitCode);
 }
 
 /** prismd: release build preferred, debug build otherwise, else skip. */

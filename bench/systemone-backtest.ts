@@ -167,6 +167,7 @@ function loadCohortRows(opts: Pick<CliOptions, "cohort" | "split" | "max">): Coh
   for (const n of names) rows.push(...parseTsv(`/tmp/systemOne_cohort_${n}.tsv`));
   rows = rows.filter((r) => Number.isFinite(r.pnl) && r.src === "datapi");
   rows.sort((a, b) => a.entryTs - b.entryTs);
+  if (rows.length === 0) return [];
   const med = rows[Math.floor(rows.length / 2)]!.entryTs;
   const kept =
     opts.split === "A"
