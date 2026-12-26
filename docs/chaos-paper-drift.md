@@ -75,51 +75,103 @@ timeout 240 bun run test -- bench/chaos-drills.test.ts
 
 ## Paper-vs-live realism drift (`prism forensics --paper-drift`)
 
-`prism forensics --paper-drift --paper-db <paper.db> --live-db <live.db>` reads
-both profile SQLite databases read-only and compares pools that have activity
-on both sides in the same window. `--live-db` defaults to `--db` when omitted;
-`--window <days>` (default 30) or `--all` selects the window; `--json` emits the
-machine-readable report and `--top <n>` bounds the per-pool rows (max 50).
+`prism forensics --paper-drift <paper.db|data-dir> --live-db <live.db>` opens
+both profile SQLite databases strictly read-only and compares their closed
+positions over the same window. `--live-db` defaults to `--db`; `--window <days>`
+defaults to **7** for this mode (`--all` scans all history); `--json` emits the
+`schemaVersion: 1` document and `--top <n>` bounds the per-pool rows (max 50).
 `--paper-drift` cannot be combined with `--reconcile`.
 
-The `--paper-drift` human output is plain text and does **not** require the
-Blood renderer; the regular forensics text report is unchanged.
+The paper argument accepts either a direct SQLite `.db` file or a Prism data
+directory containing `prism.db`. A missing file, a directory without
+`prism.db`, or an unreadable database fails with an actionable non-zero exit;
+neither DB is created, migrated or mutated.
+
+The human output is plain text and does **not** require the Blood renderer;
+the regular forensics text report is unchanged.
+
+### Matching and cohorts
+
+- A pool is **matched** when both sides have at least one economic closed
+  position on that pool in the window. The report carries an `overall` cohort
+  (every economic close) and a `matched` cohort (only matched-pool closes), so
+  an operator can separate selection effects from realism drift.
+- Non-economic closes are quarantined by the shared ledger classifier
+  (`tx_history_backfill`, empty reaps, unverified zero fills, zero-deposit
+  rows) and excluded from every cohort; `quarantinedCloses` reports the count.
+- Live rows ignore `paper-*` / pubkey-less / paper-exited rows; paper rows
+  ignore live pubkeys. Synthetic `rollback:` / `orphan:` settlement jobs are
+  excluded.
 
 ### Metric definitions (all drifts are `paper - live`)
 
 | Metric | Paper source | Live source | Drift field |
 | --- | --- | --- | --- |
-| Fill rate | `audit` ENTER rows (`executed = 1 / all ENTER`) | Same in live DB | `fillRateDriftPctPoints = (liveFillRate - paperFillRate) * 100` |
-| Fee accrual error | Sum of `positions.cumulative_fees_claimed_usd` on closed positions | Same in live DB | `feeAccrualErrorUsd = paper - live`; `feeAccrualErrorPct = (paper - live) / live * 100` |
-| Swap / settlement slippage shortfall | Sum of EXIT metadata `exitShortfallUsd + exitSlippageUsd` | Sum of confirmed `settlement_jobs.execution_cost_usd` | `slippageShortfallDriftUsd = paper - live` |
-| Priority-fee drag | Sum of ENTER/EXIT metadata `entryPriorityFeeUsd` | Sum of ENTER metadata `prepReceipts[].feeUsd` (measured on-chain prep tx fee incl. priority fee) | `priorityFeeDragDriftUsd = paper - live` |
-| Net SOL PnL | Sum of stored event-time `positions.realized_pnl_sol` | Same in live DB | `netPnlSolDrift = paper - live` |
+| Closes / priced / unpriced | `positions` economic closes in the window | Same in live DB | Counts; `unpricedCount` = NULL `realized_pnl_usd` |
+| Win rate | `realized_pnl_usd > 0` / priced closes | Same | `winRateDeltaPp = (paper - live) * 100` |
+| Realized USD / SOL | Sum over priced closes; stored event-time `realized_pnl_sol` | Same | `netPnlSolDelta = paper - live` |
+| Avg PnL/trade | Realized USD / priced closes | Same | — |
+| Avg return % | Mean `realized_pnl_usd / deposited_usd` per priced close | Same | `avgPnlPctDeltaPp` |
+| Return on capital % | Priced realized USD / same-cohort deposited USD | Same | — |
+| Avg hold | `closed_at - timestamp` over valid closes | Same | — |
+| Fee yield % | `cumulative_fees_claimed_usd / deposited_usd` | Same | `feeYieldBiasRatio = paper / live` when live > 0 |
+| Fee accrual error | — | — | `feeAccrualErrorUsd = paper - live`; `feeAccrualErrorPct` |
+| Execution overhead | EXIT metadata `modeledCostsUsd` | Measured `entry_overhead_usd` (positive only) + confirmed `settlement_jobs.execution_cost_usd` | `overheadDragUsdPerTrade`; `overheadGapBps` |
+| Swap / settlement slippage | EXIT metadata `exitShortfallUsd + exitSlippageUsd` | Confirmed settlement `execution_cost_usd` | `slippageShortfallDriftUsd` |
+| Priority-fee drag | ENTER/EXIT metadata `entryPriorityFeeUsd` | ENTER metadata `prepReceipts[].feeUsd` | `priorityFeeDragUsd` |
+| Fill rate | `audit` ENTER rows (`executed = 1 / all ENTER`) | Same | `fillRateDeltaPp = (paper - live) * 100` |
 
-Positive cost drifts mean paper modeled more cost than live observed; negative
-cost drifts mean paper was optimistic. For net SOL PnL, positive drift means
-paper out-earned live.
+`overheadPerTradeUsd` is the mean measured overhead per economic close;
+`overheadPercentOfCapital` is overhead over deposited capital for that cohort.
+A stored live `entry_overhead_usd = 0` is legacy/unmeasured (never a measured
+free entry), and `nullOverheadCount` reports every close whose overhead could
+not be measured; those rows are excluded from overhead averages, never booked
+as zero. Likewise `unpricedCount` / `unpricedSolCount` count realized values
+that stay NULL and are excluded from PnL and win-rate averages.
+
+### Verdict and advisory buffer
+
+The calibration verdict is sample-gated first:
+
+- `insufficient_sample` when fewer than **5** matched pools, fewer than
+  **10** economic closed trades per side, fewer than **10** priced closes per
+  side, or no comparable priced PnL exists. It never recommends a buffer.
+- Otherwise, a matched average-return gap above **+1pp** is
+  `paper_optimistic`; below **-1pp** is `paper_pessimistic`; within the band
+  the verdict falls back to the win-rate (5pp), overhead (25bps of capital) and
+  fill-rate (5pp) tolerances before reporting `calibrated`.
+
+For `paper_optimistic`, `verdict.recommendedBufferBps` is the ceiling of the
+larger of the return gap (`avgPnlPctDeltaPp * 100`) and the measured
+live-over-paper overhead gap in basis points of capital. It is **advisory
+only**: the report never mutates config, sizing or execution policy.
+
+### DLMM Pro paper book
+
+When the paper DB has `dlmm_pro_paper_positions`, an additive block reports the
+closed sample size, priced wins/win rate, realized PnL, average `entry_tvl_usd`,
+and the share of closes below the **$20,000** low-TVL realism threshold
+(`lowTvlCloses` / `lowTvlSharePct`). A missing table yields `dlmmPro: null`; a
+legacy table without `entry_tvl_usd` or `pair_name` still reads its priced rows
+and leaves those TVL fields NULL.
 
 ### Fail-closed / unknown rules
 
-- A missing database file throws an error (CLI exits 1).
-- Empty DBs or no pools with activity on both sides return
-  `status: "no-matched-pools"` with `null` metrics and a `reason`; nothing is
-  fabricated as zero.
-- A pool is matched only when it appears in both sides' activity sets in the
-  selected window. Unmatched pools are reported separately (`paperOnlyPools`,
-  `liveOnlyPools`, counts) and never enter totals.
-- Each metric is computed only for matched pools where **both** sides are
-  measured: missing EXIT cost metadata, missing `prepReceipts`, unconfirmed
-  settlement jobs, or closes without a stored SOL figure leave that metric
-  `null` for the pool and exclude it from the aggregate (`totals.coverage`
-  reports the contributing pool count per metric).
-- Closed positions are selected by `COALESCE(closed_at, paper_exited_at)`
-  inside the window; ENTER audit decisions and settlement jobs use their
-  window timestamps. Live rows ignore `paper-*` / pubkey-less rows; synthetic
-  `rollback:` / `orphan:` settlement jobs are excluded.
+- Missing DBs, missing `prism.db` in a directory, and unreadable files throw an
+  actionable error (CLI exits 1).
+- Reads are SQLite `readonly`; optional tables (`audit`, `position_events`,
+  `settlement_jobs`, `dlmm_pro_paper_positions`) and older columns are handled
+  with NULL projections instead of failing the read.
+- Every unknown metric stays `null`; nothing is fabricated as zero. Empty or
+  unmatched ledgers report `matchedPoolCount: 0` and `insufficient_sample`.
+- Unmatched pools are reported separately (`paperOnlyPools`, `liveOnlyPools`,
+  counts) and never enter the matched cohort.
 
 ### Tests
 
-`bench/paper-drift.test.ts` covers exact identities on synthetic fixture DBs,
-unknown/empty/mismatched/missing-file handling, window filtering, a `fast-check`
-property over aggregation arithmetic, and real CLI `--json` + text invocations.
+`bench/paper-drift.test.ts` covers exact matched-pool identities, the
+optimistic verdict and buffer math, both insufficient-sample floors, DLMM Pro
+present/missing/legacy tables, unpriced PnL and null-overhead exclusion, the
+7-day default, data-directory resolution, read-only byte stability, a
+`fast-check` property over aggregation identities, and real CLI `--json` +
+plain-text invocations with missing-path failures.

@@ -371,15 +371,14 @@ export interface ForensicsReconcileDeps {
 
 interface ForensicsCommandOptions {
   readonly db?: string;
-  readonly window: string;
+  readonly window?: string;
   readonly all?: boolean;
   readonly top: string;
   readonly json?: boolean;
   readonly reconcile?: boolean;
   readonly out?: string;
   readonly wallet?: string;
-  readonly paperDrift?: boolean;
-  readonly paperDb?: string;
+  readonly paperDrift?: string;
   readonly liveDb?: string;
 }
 
@@ -542,26 +541,28 @@ async function runPaperDriftCommand(
   if (opts.reconcile === true) {
     throw new Error("--paper-drift cannot be combined with --reconcile");
   }
-  if (opts.paperDb === undefined || opts.paperDb.length === 0) {
-    throw new Error("--paper-db <path> is required with --paper-drift");
+  if (opts.paperDrift === undefined || opts.paperDrift.length === 0) {
+    throw new Error("--paper-drift <paperDbPath> is required");
   }
   const liveDbPath = opts.liveDb !== undefined && opts.liveDb.length > 0 ? opts.liveDb : dbPath;
   const report = readPaperDriftReport({
-    paperDbPath: opts.paperDb,
+    paperDbPath: opts.paperDrift,
     liveDbPath,
     all: opts.all === true,
-    windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
+    ...(Number.isFinite(parsedWindow) ? { windowDays: parsedWindow } : undefined),
     top,
   });
   console.log(
-    opts.json === true ? JSON.stringify(report, null, 2) : renderPaperDriftReport(report),
+    opts.json === true
+      ? JSON.stringify(report, null, 2)
+      : renderPaperDriftReport(report, { paper: opts.paperDrift, live: liveDbPath }),
   );
 }
 
 export const forensicsCommand = new Command("forensics")
   .description("Per-rule and per-pool PnL attribution from the local ledger (read-only)")
   .option("-d, --db <path>", "SQLite database path")
-  .option("-w, --window <days>", "Trailing window in days", "30")
+  .option("-w, --window <days>", "Trailing window in days (default 30; 7 with --paper-drift)")
   .option("-a, --all", "Scan all history")
   .option("-n, --top <n>", "Rows per table", "15")
   .option("-j, --json", "Emit the full report as JSON")
@@ -569,18 +570,18 @@ export const forensicsCommand = new Command("forensics")
   .option("--out <path>", "Also write the reconciliation artifact to a file")
   .option("--wallet <pubkey>", "Wallet to reconcile (defaults to the configured wallet)")
   .option(
-    "--paper-drift",
-    "Compare a paper/shadow profile DB against a live profile DB (realism drift)",
+    "--paper-drift <paperDbPath>",
+    "Compare a paper/shadow profile DB (file or data directory) against a live profile DB",
   )
-  .option("--paper-db <path>", "Paper/shadow SQLite database path (required with --paper-drift)")
   .option("--live-db <path>", "Live SQLite database path (defaults to --db with --paper-drift)")
+  // oxlint-disable-next-line complexity -- subcommand dispatch across four output modes.
   .action(async (opts: ForensicsCommandOptions) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
-    const parsedWindow = Number(opts.window);
+    const parsedWindow = opts.window === undefined ? Number.NaN : Number(opts.window);
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
-      if (opts.paperDrift === true) {
+      if (opts.paperDrift !== undefined) {
         await runPaperDriftCommand(opts, dbPath, parsedWindow, top);
         return;
       }

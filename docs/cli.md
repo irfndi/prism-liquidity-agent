@@ -372,18 +372,21 @@ from the report document; `--json` emits the document unchanged and needs no
 Blood binary. With no binary, or one that cannot render, the text mode exits 1
 with an actionable message pointing at `--json`.
 
-`--paper-drift --paper-db <path> --live-db <path>` instead compares a
+`--paper-drift <paperDbOrDir> --live-db <path>` instead compares a
 paper/shadow profile ledger against a live profile ledger on matched pools
-(see `docs/chaos-paper-drift.md` for metric definitions and fail-closed rules).
-Its human output is plain text and needs no Blood binary. `--live-db` defaults
-to `--db`; `--paper-drift` cannot be combined with `--reconcile`.
+(see `docs/chaos-paper-drift.md` for metric definitions, verdict thresholds and
+fail-closed rules). The paper argument accepts either a SQLite `.db` file or a
+Prism data directory containing `prism.db`; `--live-db` defaults to `--db`.
+`--window` defaults to 7 days for this mode (30 for the attribution report),
+and `--paper-drift` cannot be combined with `--reconcile`. Its human output is
+plain text and needs no Blood binary.
 
 ```bash
 prism forensics                     # trailing 30 days
 prism forensics --all --top 30
 prism forensics --json
-prism forensics --paper-drift --paper-db ./paper.db --live-db ./live.db
-prism forensics --paper-drift --paper-db ./paper.db --live-db ./live.db --json
+prism forensics --paper-drift ./paper.db --live-db ./live.db
+prism forensics --paper-drift ~/.config/prism-canary-paper --db ./live.db --json
 ```
 
 ### `prism audit-replay`
