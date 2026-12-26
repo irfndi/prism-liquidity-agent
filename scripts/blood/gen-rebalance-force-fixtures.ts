@@ -53,7 +53,6 @@ interface ForceOkRow {
   readonly net_benefit_cents: number;
   readonly recovery_prob: number;
   readonly force_threshold: number;
-  readonly effective_min_benefit_cents: number;
   readonly force_eligible: boolean;
   readonly expected_force: boolean;
 }
@@ -108,16 +107,11 @@ function benefitOkExpect(
   return adjusted - min > 1e-7;
 }
 
-function forceExpect(
-  netBenefitCents: number,
-  recoveryProb: number,
-  forceThreshold: number,
-  effectiveMinBenefitCents: number,
-) {
+function forceExpect(netBenefitCents: number, recoveryProb: number, forceThreshold: number) {
   const forceEligible = recoveryProb <= forceThreshold;
   const verdict = phase2RebalanceVerdict({
     adjustedNetBenefitUsd: netBenefitCents / 100,
-    effectiveMinNetBenefitUsd: effectiveMinBenefitCents / 100,
+    effectiveMinNetBenefitUsd: 0,
     recoveryProb,
     forceThreshold,
   });
@@ -187,14 +181,8 @@ function addForce(
   netBenefitCents: number,
   recoveryProb: number,
   forceThreshold: number,
-  effectiveMinBenefitCents: number,
 ): void {
-  const expected = forceExpect(
-    netBenefitCents,
-    recoveryProb,
-    forceThreshold,
-    effectiveMinBenefitCents,
-  );
+  const expected = forceExpect(netBenefitCents, recoveryProb, forceThreshold);
   const exact = expected.forceEligible && 0 < netBenefitCents;
   if (expected.expectedForce !== exact) {
     throw new Error(
@@ -206,7 +194,6 @@ function addForce(
     net_benefit_cents: netBenefitCents,
     recovery_prob: recoveryProb,
     force_threshold: forceThreshold,
-    effective_min_benefit_cents: effectiveMinBenefitCents,
     force_eligible: expected.forceEligible,
     expected_force: expected.expectedForce,
   });
@@ -348,18 +335,18 @@ function benefitRows(): BenefitOkRow[] {
 function forceRows(): ForceOkRow[] {
   const rows: ForceOkRow[] = [];
   // Lean concrete pins (`rebalance_force_cases` and zero-carry/ineligible laws).
-  addForce(rows, "lean-zero-carry-eligible", 0, 0.2, 0.3, 0);
-  addForce(rows, "lean-positive-carry-eligible", 1, 0.2, 0.3, 0);
-  addForce(rows, "lean-positive-carry-ineligible", 100, 0.5, 0.3, 0);
-  addForce(rows, "lean-negative-carry-eligible", -5, 0.2, 0.3, 0);
-  addForce(rows, "lean-negative-carry-ineligible", -5, 0.5, 0.3, 0);
-  addForce(rows, "force-bypasses-min-benefit-floor", 1, 0.2, 0.3, 100_000);
-  addForce(rows, "eligible-at-equal-threshold", 1, 0.3, 0.3, 0);
-  addForce(rows, "eligible-at-zero-thresholds", 1, 0, 0, 0);
-  addForce(rows, "ineligible-just-above-threshold", 1, 0.300001, 0.3, 0);
-  addForce(rows, "large-positive-carry-eligible", 1_000_000_000, 0.2, 0.3, 1_000_000);
-  addForce(rows, "large-positive-carry-ineligible", 1_000_000_000, 0.5, 0.3, 0);
-  addForce(rows, "large-negative-carry-eligible", -1_000_000_000, 0.2, 0.3, 0);
+  addForce(rows, "lean-zero-carry-eligible", 0, 0.2, 0.3);
+  addForce(rows, "lean-positive-carry-eligible", 1, 0.2, 0.3);
+  addForce(rows, "lean-positive-carry-ineligible", 100, 0.5, 0.3);
+  addForce(rows, "lean-negative-carry-eligible", -5, 0.2, 0.3);
+  addForce(rows, "lean-negative-carry-ineligible", -5, 0.5, 0.3);
+  addForce(rows, "force-bypasses-min-benefit-floor", 1, 0.2, 0.3);
+  addForce(rows, "eligible-at-equal-threshold", 1, 0.3, 0.3);
+  addForce(rows, "eligible-at-zero-thresholds", 1, 0, 0);
+  addForce(rows, "ineligible-just-above-threshold", 1, 0.300001, 0.3);
+  addForce(rows, "large-positive-carry-eligible", 1_000_000_000, 0.2, 0.3);
+  addForce(rows, "large-positive-carry-ineligible", 1_000_000_000, 0.5, 0.3);
+  addForce(rows, "large-negative-carry-eligible", -1_000_000_000, 0.2, 0.3);
 
   const netGrid = [-100_000, -100, -1, 0, 1, 2, 100, 100_000, 1_000_000_000];
   const eligiblePairs: ReadonlyArray<readonly [number, number]> = [
@@ -378,19 +365,14 @@ function forceRows(): ForceOkRow[] {
     [1, 0],
     [1, 0.99],
   ];
-  const effectiveMins = [0, 1_000, 100_000];
-  let minIndex = 0;
   for (const net of netGrid) {
     for (const [recoveryProb, forceThreshold] of [...eligiblePairs, ...ineligiblePairs]) {
-      const effectiveMin = effectiveMins[minIndex % effectiveMins.length] ?? 0;
-      minIndex += 1;
       addForce(
         rows,
-        `matrix-net${net}-p${recoveryProb}-t${forceThreshold}-m${effectiveMin}`,
+        `matrix-net${net}-p${recoveryProb}-t${forceThreshold}`,
         net,
         recoveryProb,
         forceThreshold,
-        effectiveMin,
       );
     }
   }
@@ -402,8 +384,7 @@ function forceRows(): ForceOkRow[] {
     const threshold = Math.round(rand() * 10_000) / 10_000;
     const offset = (Math.floor(rand() * 21) - 10) / 10_000;
     const recovery = Math.round(Math.min(1, Math.max(0, threshold + offset)) * 10_000) / 10_000;
-    const effectiveMin = Math.floor(rand() * 200_000);
-    addForce(rows, `seeded-${i}`, net, recovery, threshold, effectiveMin);
+    addForce(rows, `seeded-${i}`, net, recovery, threshold);
   }
   return rows;
 }
@@ -427,12 +408,7 @@ export function buildFixture() {
       JSON.stringify([r.net_cents, r.factor_bps, r.crystallized_cents, r.min_benefit_cents]),
     ),
     force_ok: dedupeByInput(forceRows(), (r) =>
-      JSON.stringify([
-        r.net_benefit_cents,
-        r.recovery_prob,
-        r.force_threshold,
-        r.effective_min_benefit_cents,
-      ]),
+      JSON.stringify([r.net_benefit_cents, r.recovery_prob, r.force_threshold]),
     ),
   };
 }
