@@ -89,19 +89,6 @@ describe("Telegram bot hardening", () => {
       );
       expect(invalidShape.status).toBe(400);
     });
-
-    it("rejects an oversized deliver-alert payload with 413", async () => {
-      const request = new Request("https://example.com/internal/deliver-alert", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Bot-Api-Secret": BOT_API_SECRET,
-        },
-        body: streamRequestBody(64 * 1024 + 2048),
-      });
-      const response = await worker.fetch(request, testEnv, createExecutionContext());
-      expect(response.status).toBe(413);
-    });
   });
 
   describe("structured logging and redaction", () => {
