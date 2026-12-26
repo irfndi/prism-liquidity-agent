@@ -1,5 +1,172 @@
 # Changelog
 
+## 0.27.0
+
+### Minor Changes
+
+- b3d1dc7: Add the W16 companion command-guard policy and deterministic chat-card renderers to the Blood + Lean parity lane. `engine/companion-guard.ts` is a pure, fail-closed authorization kernel for chat-driven companion bots (unallowlisted chats denied even for reads, reads always allowed for allowlisted chats, the read-only default denies every mutation, `config-set` on a blocked/sensitive key denied even with mutations enabled, and approve/reject/close requires a fresh confirmation with an expiry hard-deny). `engine/companion-cards.ts` is a pure integer-cents reference renderer for `/open` and shareable `/pnl` cards, including a `%`-only privacy mode that hides every USD figure, an optional tip hint, and a `Powered by Prism` footer. The Lean 4 `companion_cmd_guard` kernel ships with fail-closed laws and concrete verdict pins, and Blood gains the `companion-guard` kernel family (782 fixture rows) plus the `companion-card` frame (9 goldens), wired into `bun run verify:blood` and the non-blocking Blood parity workflow.
+- 99e5773: `prism feedback`, `prism issue`, and `prism support` now work locally-first with GitHub issues by default
+
+  Bare `prism feedback "..."` and `prism issue "..."` no longer require a registered Prism account or the undeployed Prism Cloud API: they build the sanitized diagnostic report and file it on GitHub, using the authenticated `gh` CLI first and a `GITHUB_TOKEN`/`GH_TOKEN` REST fallback (`POST https://api.github.com/repos/irfndi/prism-liquidity-agent/issues`) when `gh` is unavailable. When neither is configured, the command prints the pre-filled GitHub new-issue URL with an actionable auth hint. Tokens are never printed or echoed in results. `--github` remains an explicit alias for the default, `--cloud` preserves the legacy cloud feedback store, `prism support` now points at GitHub Issues and the issue/feedback commands, and `skills/prism/SKILL.md` documents the GitHub-default flow.
+
+- 2867520: Add the local-first companion bot surface. `engine/companion-bot-router.ts` is a channel-agnostic command router that runs every chat command through the fail-closed companion guard before any HTTP read, is read-only by default, validates the loopback `/v1` API, refuses to render cards when `positionsReadFailed` is set, and formats structured SSE lifecycle alerts. `engine/companion-telegram.ts` runs a BYO BotFather bot directly against the Telegram API (no Cloudflare Worker) with env-only `TELEGRAM_BOT_TOKEN`, a mandatory integer `TELEGRAM_ALLOWED_CHAT_IDS` allowlist, loopback-only Prism URLs, token-scrubbed errors/logs, injectable fetch/signals for tests, and an SSE subscriber with reconnect backoff and `Last-Event-ID` replay. `prism bot init` prints placeholder setup instructions plus a systemd snippet and probes `/health`; `prism bot run` starts the read-only Telegram bot; `prism bot card open|pnl` renders deterministic cards from the loopback API. `GET /v1/summary?include=pnl` additively exposes closed-trade performance by period (`all-time`/`7d`/`30d`/`90d`) so `/pnl` cards never fabricate zeros.
+- 7434bb1: Add the first-class read-only companion surface on the opt-in loopback `AGENT_HTTP_PORT`: versioned `GET /v1/summary`, `GET /v1/positions`, and `GET /v1/scan/latest` JSON envelopes (`schemaVersion: 1`) plus a local SSE event stream at `GET /v1/events/stream` for typed `position.opened`/`closed`/`rebalanced`/`oor`, `safety_pause.*`, `scan.completed`, and `proposal.created` events. The stream replays buffered events through `Last-Event-ID`, heartbeats every 30 s, caps concurrent clients (503 past the cap), and drops frames for slow readers so it can never block the scan loop. The existing status routes keep their behavior; the new surface is loopback-only and read-only.
+- 8b1934c: Pin `@meteora-ag/dlmm-pro-sdk@0.2.0` and add an opt-in Meteora DLMM Pro live-execution seam (`DLMM_PRO_LIVE_ENABLED=false`): a plain-TypeScript SDK port, `PolicyGuardedSigner` DLMM Pro program allowlisting, and a fail-closed `DlmmProLiveAdapter` (the venue stays paper-only in the registry and is not wired into the scan loop).
+- eefc016: Add Meteora DLMM Pro Slice 4: the opt-in live cycle coordinator
+  (`engine/dlmm-pro-live-cycle.ts`) with exit-sovereign reconcile/stale-read
+  handling, both-legs-or-NULL USD/SOL settlement, native limit-order unwind with
+  mandatory market fallback, gated ENTER behind `DLMM_PRO_LIVE_ENABLED`, and the
+  tiny canary caps `DLMM_PRO_LIVE_MAX_SIZE_USD` (default 25) and
+  `DLMM_PRO_LIVE_MAX_OPEN_POSITIONS` (default 1). The live adapter's
+  decrease/claim/close paths are now truly EXIT-sovereign: they stay signable
+  and executable after the entry flag is turned back off. `DLMM_PRO_LIVE_ENABLED`
+  stays default-off and the venue registry stays `paper-only`.
+- a1c4783: Add Meteora DLMM Pro Slice 3: validated 1–45 tick-range positions
+  (`validateDlmmProRanges`, multi-range open/add/remove on the opt-in live
+  adapter), native limit-order unwind over `evaluateMakerUnwind`
+  (`engine/venues/dlmm-pro-limit-orders.ts`, EXIT-sovereign cancel/close), and
+  the `native/tla/DlmmProLive.tla` formal model with three negative controls.
+  `DLMM_PRO_LIVE_ENABLED` stays default-off and the venue registry stays
+  `paper-only`.
+- 160ddad: Fix the DLMM Pro read-only provider against the real live API: default host
+  `https://dlmm-pro.datapi.meteora.ag`, `page`/`page_size` pagination (the API
+  ignores `limit`), live field mapping (`pool_config.tick_spacing`,
+  `tick_current_id`, `current_price`, millisecond `created_at`,
+  `add_liquidity_enabled`/`remove_liquidity_enabled`/`swap_enabled`,
+  `pool_config.is_activated`), base-fee-derived `feePctNow` with a flat schedule
+  only when `has_fee_scheduler === false`, real token safety fields, and
+  fail-closed `is_blacklisted` rejection. Adds real captured API fixtures,
+  updates the paper-lane admission to the live access model, and records the API
+  contract plus the ADR live-promotion gate in `docs/dlmm-pro-live.md`.
+- da5d8ed: Add the opt-in E2EE agent relay (#896 Phase 2B): X25519 + HKDF-SHA256 + AES-256-GCM envelopes, an Ed25519 operator command signer with a strict 5-minute expiry and nonce replay guard, `prism relay pair|status|unpair`, and a Cloudflare `AgentRelayDO` that forwards only opaque authenticated ciphertext over hibernating WebSockets. Local trading is unchanged and the relay is never required.
+- b44cbaa: `prism forensics --paper-drift <paper.db|data-dir>` now reports a full paper-vs-live realism calibration: matched closed-position win rate, average return, fee yield and execution-overhead drift, explicit unpriced and null-overhead counts (never fabricated zeros), a sample-gated verdict with an advisory slippage/overhead buffer, and an optional DLMM Pro low-TVL block. The paper argument accepts a Prism data directory, the mode defaults to a 7-day window, and both databases are opened strictly read-only. The v0.26.0 spelling `--paper-drift --paper-db <path>` remains supported as a compatible alias (a bare `--paper-drift` with no path, or two differing paths, is rejected).
+- 3cf67ae: feat(hot-window): opt-in single-sided SOL below-market bid (`HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED`)
+
+  The hot-window lane's default entry is a symmetric 2-sided 50/50 deposit that an upside wick moves out of range immediately. This adds an opt-in entry shape that places a flat SOL (quote Y) ladder wholly BELOW the active bin, so the deposit is 100% SOL and the volatile token is only acquired when price actually falls into the bid.
+
+  **Knobs (OFF by default — the symmetric lane is byte-identical when disabled):**
+
+  - `HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED` (boolean, default `false`).
+  - `HOT_WINDOW_SOL_BID_DEPTH_PCT` (number, default `0.35`, bounded `0.05`–`0.80`): lower-edge price drop from the active bin as a FRACTION (`0.49` == −49%), matching the `SOL_BID_RESEARCH_DEPTH_PCT` convention.
+
+  **Geometry (`engine/hot-window-sol-bid.ts`, pure):**
+
+  - The band's upper edge is `activeBinId − 2`: strictly below market (`−1`) plus the `entry-range-guard` empty-bin margin a forced single-sided band must keep (a flush `−1` band is refused by the adapter, so a live-capable bid cannot end at `−1`).
+  - The lower edge is `activeBinId − ceil(ln(1/(1−depth))/ln(1+binStep/10⁴))`; the price drop at bin offset `−k` is `1 − (1 + binStep/10_000)^−k`.
+  - **70-bin cap:** one Meteora position holds at most `MAX_SINGLE_POSITION_WIDTH_BINS` (70) bins. A −49% bid needs 68 bin offsets at `binStep=100` (fits) but 135 at `binStep=50` — a wider-than-feasible request is REFUSED with an audited `[hot-window-sol-bid]` reason naming the required offsets, the cap and the max achievable depth at that bin step (≈30% at `binStep=50`), never silently shrunk. The ENTER is skipped capacity-style at the ENTER quality gates and at dispatch.
+  - A pool whose quote leg is not SOL is refused before any decision (`[hot-window-sol-bid] … requires token Y = SOL`), never funded single-sided in the wrong token.
+  - The deposit uses the lane's `HOT_WINDOW_ENTRY_STRATEGY_TYPE` shape (default `spot`, matching the flat deep-bid research lane).
+
+  **Exit lifecycle fix (`engine/hot-window.ts`):** a below-market bid opens ABOVE its own range, so the old "any out-of-range reading ⇒ exit" rule would have closed it on the very next cycle. For bid positions the OOR verdict is now geometric (`classifyOorSide`): an unfilled bid above the band keeps resting, a lower-edge breach stops out (the bid was blown through), a filled-and-recovered bag exits, and an in-range bid accrues fees until the timebox. Fill evidence is restart-safe: a booked fee or a persisted pool snapshot whose active bin sat inside the band since entry (`existsSnapshotInBinRange`). Classification reads persisted columns only (`position_mode = 'hot-window'` + the leg-implied deposit mode `entry_amount_x_usd = 0` + positive `entry_amount_y_usd`, via the shared `entryDepositModeFromLegs`). The daily-loss halt, the timebox, and — newly re-armed for bids — `[position-loss-cap]`, `[il-dominance]` and `[depeg]`/`[liquidity-drain]` still fire (the hot lane owns the pool, so those generic-exit arms are re-applied in a bid-scoped sovereign overlay). Symmetric hot positions keep their exact prior behavior.
+
+  **Paper + live plumbing:** the lane attaches the shared explicit `BelowSpotBidAskPlan` (renamed/widened from `NormalBelowSpotBidAskPlan`, `strategySpec` now the lane's `HOT_WINDOW_ENTRY_STRATEGY_TYPE`) carrying the exact `lowerBinId`/`upperBinId` and `forceSingleSided: "y"`; the ENTER quality gates validate it (`[hot-window-sol-bid]` refusal for a non-SOL quote, a forced-X side, a band not strictly below market, or more than 70 bins) and both executors already prefer its bounds/side, so the screened range, the funded range and the recorded range cannot drift. Entry-prep receives `onlySide: "y"` and the adapter `forceSingleSided: "y"` through that same plan (and `entrySingleSidedSide`). Paper entry costs no longer charge a phantom entry swap for a forced single-sided deposit (the deposit leg is already in the wallet), and paper marks use the outside-anchor CLMM path so a filled bid's real IL is visible instead of hidden behind a flat HODL.
+
+  `SOL_BID_RESEARCH_ENABLED` stays fully isolated: the research lane's config load gate, its band math, its cost model and its hot-lane suppression are untouched, and replay now refuses (`--source replay`) when the new bid lane is enabled because the replay driver does not model the bid geometry.
+
+- 7116a65: Wire the opt-in normal-lane maker-unwind (`MAKER_UNWIND_ENABLED`, default `false`) into live and paper: a non-launch normal-lane position that filled out-of-range BELOW its band relists its acquired Token X as a single-sided Ask BidAsk range above the active bin (`MAKER_UNWIND_WIDTH_BINS`, default 6), holds an active window without thrashing, and forces a taker exit on timeout (`[maker-unwind-timeout]`) or the loss floor / downtrend break (`[maker-unwind-stop]`). `[position-loss-cap]`, `[tremor-exit]`, `[il-dominance]` and `[depeg]`/`[liquidity-drain]` always run before and override an active window; disabling the switch leaves behavior unchanged. Also registers `MARKET_SCAN_MIN_TOKEN_MCAP_USD` as a known config key (a positive alias wins over `MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`) so `config.toml` and `prism config show` no longer warn on it.
+- 1c3f262: Add the opt-in per-token open-position cap `MAX_POSITIONS_PER_TOKEN` (default `0` = off). When enabled, a non-major base/meme token may back at most that many open positions across DIFFERENT pools, so `TOKEN/SOL` bin-step variants or `TOKEN/USDC` can no longer stack one token's failure mode into several slots. SOL and `STABLECOIN_MINTS` are exempt; the gate is ENTER-only (EXIT and REBALANCE are never blocked) and rejections carry a `[token-position-cap]` audit row naming the blocked mint and `openCount/cap`.
+- 28da199: Add opt-in `SINGLE_SIDED_MAX_POSITION_LOSS_PCT` (default `0` = inherit `MAX_POSITION_LOSS_PCT`) so wide single-sided entries — e.g. a 70-bin single-sided SOL bid on a high-fee choppy pool — can use a dedicated wider mark-to-market loss floor without weakening the tighter base cap on symmetric two-sided entries. Classification reads ENTRY state only (recorded entry leg USD values, else the entry/rebalance anchor vs the funded range), never the live drifting active bin, so a two-sided position that moved out of range keeps the base cap. Wired into the scan-loop `[position-loss-cap]` exit (policy + direct check), the rebalance loss-cap ordering guard, maker-unwind status, and the `[risk-watchdog]` poll. A dedicated cap `> 0` still applies when `MAX_POSITION_LOSS_PCT=0`.
+
+### Patch Changes
+
+- 4ffcb13: Fix two anti-slop Oxlint false positives: exact mapped types are no longer classified as open dictionaries, and a locally bound `console` identifier is no longer reported as the global console.
+- 098be12: Backtest CLI now rejects missing or invalid `--source`/`--days`/`--pools`/`--db`/`--seed` values instead of silently ignoring them, the replay drift-exit path arms the pool cooldown, and the replay-limitations banner no longer claims six portfolios/$60K.
+- d0bab7c: Fix benchmark/test tooling defects: IL-dominance negative tests filter the real tag, UTC session-gate tests freeze the clock, the prismd parity compare cleans its temp DB on every exit path, position invariants reject non-finite bin bounds, the SystemOne backtest handles an empty cohort, the swap-inner-decode fixture uses the SPL Token program id, and the audit-ledger query coalesces NULL fee/reward columns.
+- 1ad2f9e: Fix batched bin prefetch decoding so a target whose window fails to decode still consumes all of its query slots, keeping the next pool's windows aligned with its own bytes.
+- 6024ea0: Regenerate Blood boundary fixtures: fee-IL above/below probes cross the 100-nano quantization bucket (so strict transitions are exercised), and wallet-reserve short rows use the largest representable float below the exact lamport requirement instead of collapsing to the exact value.
+- a513a53: Trim the generated Blood cooldown-win parity fixture to distinct (exit reason, eligibility, duration) verdict classes (547 -> 94 rows, no hand-edited JSON).
+- 879c317: Trim the generated Blood cooldown parity fixture to distinct output tuples (103 -> 23 rows, no hand-edited JSON).
+- 24dfcbe: Trim the generated Blood entry-band parity fixture to distinct input tuples (1,680 -> 1,525 rows, no hand-edited JSON).
+- 7cfd4f9: Trim the generated Blood exit/TA-guard parity fixture to distinct behavior signatures (1,970 -> 1,385 rows, no hand-edited JSON).
+- 0af3c41: Trim the generated Blood market-stage parity fixture to the distinct stage/enabled/verdict signatures (1,748 -> 62 rows, no hand-edited JSON).
+- 91d1d41: Trim the generated Blood ops/market-guard parity fixture to distinct behavior signatures (1,042 -> 577 rows, no hand-edited JSON).
+- ad8ab69: Trim the generated Blood rebalance-force parity fixture to distinct input tuples (2,328 -> 2,302 rows, no hand-edited JSON).
+- f2c284e: Trim the generated Blood ticket-sizing parity fixture to distinct input tuples (879 -> 817 rows, no hand-edited JSON).
+- 1f295f1: Trim the generated Blood tvl-threshold parity fixture to distinct input tuples (368 -> 348 rows, no hand-edited JSON).
+- b366be2: Trim the generated Blood wallet-reserve parity fixture to distinct input tuples (1,237 -> 1,031 rows, no hand-edited JSON).
+- 4d95852: Fix Blood text renderers: TUI frames now truncate to the 30-row contract, scan-diag/TUI slicing respects UTF-8 boundaries, and four kernel families JSON-encode case names.
+- 576e31c: Port the W15 normal-lane maker-unwind policy (`engine/maker-unwind.ts`) to Lean 4 and the Blood `0.0.23` kernel lane: the conservative relist-gas bps ceiling (`maker_unwind_gas_bps`) and the full `evaluate_maker_unwind` decision kernel (loss-cap EXIT sovereignty, timeout supremacy, strictly-above-active Ask geometry, non-negative economic edge, non-quote/non-empty X guard) land in `native/lean/PrismFormal/Kernels.lean` + `Laws.lean` with zero `sorry`, `Main.lean` probes, `native/blood/maker_unwind_kernels.blood`, a 776-row fixture table (`scripts/blood/gen-maker-unwind-fixtures.ts`) and a new `maker-unwind` parity family. The Blood binary now exposes 38 subcommands (31 integer kernel families + 7 frames); `blood test` runs 244 tests and `blood lint` reports 0 findings.
+- ac4902b: fix(bundle): bundle `@meteora-ag/dlmm-pro-sdk` into the release artifacts
+
+  The release bundle verifier (`scripts/build-bundle.ts`) rejected both bundles
+  with unresolved bare imports (`dist/index.mjs` and
+  `dist/cli/config-service-*.mjs`: `@meteora-ag/dlmm-pro-sdk`), because the
+  DLMM Pro SDK's dynamic import stayed external. A clean install without
+  `node_modules` would crash on the first DLMM Pro SDK access. `deps.alwaysBundle`
+  in `tsdown.config.ts` and `tsdown.cli.config.ts` now includes the pinned
+  `@meteora-ag/dlmm-pro-sdk@0.2.0`, keeping the engine and CLI bundles
+  self-contained.
+
+- 8d3106c: Bundle `effect/*` subpath imports into both release bundles. PR #1017 switched the engine and CLI to Effect subpaths (`effect/Effect`, `effect/Layer`, `effect/Schema`, …), but the bare `effect` entry in `deps.alwaysBundle` only matched the barrel, so the canary release build failed `assertSelfContainedBundles()` with 114 unresolved bare imports. Both tsdown configs now match `/^effect(?:\/|$)/`.
+- f605735: ci(canary): bundle the Blood renderer and force the rolling `canary` release out of draft
+
+  Canary platform tarballs now ship `lib/prism-blood-kernels` on linux-x64,
+  linux-arm64 and darwin-arm64, built with the same pinned, SHA-256-verified
+  Blood 0.0.23 toolchain as `release.yml`; the cross-built darwin-x64 bundle
+  stays unbundled. The manifest pointer flip also passes `--draft=false
+  --prerelease` to `gh release edit canary`, so a rolling release left in draft
+  state can never 404 `releases/download/canary/manifest.json` for installers.
+
+- fdd034a: ci(canary): publish immutable canary prereleases and roll a manifest-only `canary` pointer
+
+  Canary builds now run nightly (plus `workflow_dispatch`) instead of once per
+  main CI run. Each build publishes an immutable `v<version>` prerelease, and
+  only after every asset URL validates does the workflow flip the rolling
+  `canary` release's `manifest.json` pointer (without deleting the `canary` tag
+  or recreating the release). The `canary` release stays tiny — only
+  `manifest.json` — while published tarballs are never rewritten in place, and
+  legacy assets are cleaned up. Old immutable canary prereleases are pruned to
+  the newest five. The linux-x64 builder is pinned to `ubuntu-24.04` (glibc
+  2.39), matching `release.yml`, so bundled native artifacts such as
+  `lib/prism-blood-kernels` keep working on Ubuntu 24.04 hosts.
+
+- 560fdf9: Remove the legacy `delivered_at LIKE 'claim:%'` straggler UPDATE from the Telegram bot worker's `/internal/flush-alerts` endpoint; migration 0017 moved every legacy claim into `claim_token`/`claimed_at`, so the unindexed scan matched no row.
+- d4136d9: ci: fail PR CI on unresolved bare release-bundle imports
+
+  PR CI's `build` job compiled the engine bundle but never inspected it, so
+  unresolved bare imports (`@meteora-ag/dlmm-pro-sdk` in #1009, `effect/*`
+  subpaths in #1017) passed PR CI and only failed later in the canary
+  `scripts/build-bundle.ts` step. `scripts/build-bundle.ts` now shares its
+  `assertSelfContainedBundles` guard through `scripts/bundle-import-guard.ts`,
+  and the new `bun run check:bundle-imports` runs that same guard right after
+  `bun run build` in the PR `build` job. A failure names the
+  `deps.alwaysBundle` entries in `tsdown.config.ts` / `tsdown.cli.config.ts`
+  that must cover the unresolved specifier.
+
+- b2f1cfd: Cross-build the `darwin-x64` release and canary bundle on `ubuntu-latest` instead of the scarce `macos-15-intel` runner: `scripts/build-bundle.ts` honours `PRISM_BUNDLE_PLATFORM`/`PRISM_BUNDLE_ARCH` so the tarball is JS + the lockfile's `sqlite-vec-darwin-x64` binary (no Blood prebuilt exists for darwin-x64), and the workflows fetch only that vec0 package for cross-built rows.
+- 7363264: Local-first cloud cleanup: `prism feedback --cloud` now fails with an actionable error when `PRISM_API_URL` is unset or insecure, pointing at the GitHub-default `prism feedback` / `prism issue` instead of silently storing a local row. Confirms the shipped zero-fee revenue default (no 10% fail-closed platform fee) and the explicit-only workers.dev removal across revenue, error-reporting, feedback and alert paths.
+- 5b24aaa: Cut engine and CLI cold start by importing Effect modules through their subpaths (`effect/Effect`, `effect/Layer`, etc.) instead of the barrel and loading `@meteora-ag/dlmm` lazily on first adapter use.
+- df4e7cd: DAMM recorder eligibility and pruning now fall back to `first_seen_ms` when `created_at_ms` is NULL, so pools missing a Gecko creation date are still bar-recorded and eventually pruned.
+- 2516132: Fix four engine config edge cases: config history `limit: 0` returns an empty list, `resolveConfigKeySource` reports a shadowed preset when prism.toml also sets the key, a blank `AUTONOMOUS_TOKEN_MODE` falls back to `off`, and `resolvePrimaryRpcUrl` reads the layered RPC value instead of `process.env`.
+- 412767f: Fix four engine diagnostics/policy edge cases: LP score month-to-date windows use the sanitized clock, the v2-vs-v1 route comparison charges the platform fee on both sides, the models.dev cache writes through a unique temp file, and version-policy accepts valid ISO timestamps with non-UTC offsets.
+- d0a27be: Fix replay network fidelity: binary response bodies are captured base64 and decoded to bytes, null-body statuses (204/205/304) replay with a null body, and capture cleanup removes the SQLite `-journal` sidecar.
+
+  Also scan decoded binary response bodies for credentials during capture, match binary media types case-insensitively, and extract the scratch-database sidecar cleanup helper.
+
+- dabcd0e: Fix `MAX_POSITIONS_PER_TOKEN` being misclassified as a credential. The `_TOKEN` suffix in its name is a Solana token/mint (a risk-tuning noun), not an auth token, so the key is now accepted from `config.toml` instead of being ignored as env-only, and `prism config show` displays its value instead of redacting it as `***`. Real credential keys (`GITHUB_TOKEN`, `GH_TOKEN`, `TELEGRAM_BOT_TOKEN`, `API_TOKEN`, `WALLET_PRIVATE_KEY`, ...) stay strictly env-only and redacted.
+- f40a7f7: Pin the Linux release builders in `release.yml` to `ubuntu-24.04` (glibc 2.39) instead of `ubuntu-latest`, which rolled over to `ubuntu-26.04` (glibc 2.42): the linux-x64 bundle row's `prism-blood-kernels` and the `native-extras` job's `prismd` + `prism-kernels` linked against the newer libc, so released binaries failed on Ubuntu 24.04 LTS deploy hosts with `GLIBC_2.42 not found`. The pinned Blood 0.0.23 toolchain only requires `GLIBC_2.27`, so it runs on 24.04.
+- aae558d: Add the fleet-failure eval suite (14 offline guardrail checks built from real CI/PR incidents) and per-suite score output in the evals runner.
+- d3227d8: Spread GeckoTerminal OHLCV cache expiry across each series' TTL window (deterministic per-pool jitter) and coalesce concurrent same-key OHLCV requests into a single fetch, so warm TA caches no longer re-burst every pool through the shared 2.1 s pacer in one cycle.
+- 9cadea5: Fix the small-book economics experiment's `usdc-only` idle-redeploy arm so it uses the paper cash ledger as idle USDC capital instead of always computing zero.
+- 924dbbe: Logger emits validate the configured-secret env cache once per line, skip re-redacting already-sanitized echo/stdout chunks inside the emit scope, and serialize the sanitized audit entry without the bigint replacer, cutting the redaction hot path roughly 4x without changing log output or redaction guarantees.
+- 3342504: Make `/v1/register` create the user, API key, and free subscription in one transactional D1 batch with the telegram binding, so a duplicate telegram_id cannot leave orphan rows behind.
+- 475e96e: Speed up `parseRuleIdsJson` by replacing the per-call Effect Schema decoder with a validated `JSON.parse` (array of strings), cutting per-row parse overhead in `getRecentDecisions` while preserving invalid-input `null` handling.
+- a40b3c1: Preserve the full requested position width when a normal symmetric entry executes as a balance-driven single-sided Y (SOL) or X deposit. A symmetric 69-bin range now becomes `[active - 68, active]` (Y) or `[active, active + 68]` (X) instead of being clipped to 35 bins, capped at the 70-bin Meteora position account. Explicit forced single-sided bands (runner, hot-window SOL bid, sol-bid research, maker unwind) and already one-sided bands keep their exact bounds.
+- d15bf6c: Remove the orphan synthetic wire benchmark test and its now-unused `WireMethodStats` export.
+- 2eaf007: Remove dead Cloudflare worker code and duplicate/stale worker tests (slop-audit cleanup).
+- 381aa88: Remove dead code, unreachable branches and stale comments across `engine/` (low-risk slop-audit cleanup).
+- bc2cc33: Deduplicate engine DB store and contract type declarations (low-risk slop-audit cleanup).
+- 4dd3e48: Reuse risk-service's rebalance-param equivalence helper in proposal dispatch instead of keeping a second copy of the comparison, and preserve the trusted original's `strategySpec` when an echoed proposal omits it.
+- aa2d0ba: Remove the test-only `applyEvolvedThresholds` helper from the backtest replay config (it had no production caller; replay too deliberately withholds evolved thresholds from out-of-sample evaluation).
+- 5936fea: Remove the retired `/internal/deliver-alert` push endpoint from the Telegram bot worker; alerts are delivered through the `ALERT_QUEUE` consumer with `/internal/flush-alerts` as the fail-closed recovery path.
+- aa3c888: Remove the unused raw-response-capture pipeline from the wire-byte meter (no production caller ever enabled it).
+- d39a650: Remove unused constants/probes from the Lean kernels and unused TLA+ constants/variables (low-risk slop-audit cleanup).
+- 14418ba: Remove stale comments, dead CLI wrappers and an orphan diagnostics script in ops/cli/scripts (low-risk slop-audit cleanup).
+- 8535425: Skip the GeckoTerminal daily OHLCV fetch when the open-position cap leaves no room for a normal-lane entry and normal-lane rotation is disabled; the pool still records its normal-lane rejection, and rotation-enabled configs keep the TA signal.
+- 3b95492: Strengthen the W15 fast-exit TLA+ model: the `GateBlocksExit` defect now suppresses an EXIT when either the ENTER gate or the cooldown is active, so regressions where one alone blocks an EXIT are detected.
+
+  Also refresh the tla-blood canary's expected distinct-state counts for the two Cooldown negative controls after the Cooldown spec changes on main.
+
 ## 0.26.0
 
 ### Minor Changes

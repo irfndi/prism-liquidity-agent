@@ -1,5 +1,0 @@
----
-"prism-liquidity-agent": minor
----
-
-Add the W16 companion command-guard policy and deterministic chat-card renderers to the Blood + Lean parity lane. `engine/companion-guard.ts` is a pure, fail-closed authorization kernel for chat-driven companion bots (unallowlisted chats denied even for reads, reads always allowed for allowlisted chats, the read-only default denies every mutation, `config-set` on a blocked/sensitive key denied even with mutations enabled, and approve/reject/close requires a fresh confirmation with an expiry hard-deny). `engine/companion-cards.ts` is a pure integer-cents reference renderer for `/open` and shareable `/pnl` cards, including a `%`-only privacy mode that hides every USD figure, an optional tip hint, and a `Powered by Prism` footer. The Lean 4 `companion_cmd_guard` kernel ships with fail-closed laws and concrete verdict pins, and Blood gains the `companion-guard` kernel family (782 fixture rows) plus the `companion-card` frame (9 goldens), wired into `bun run verify:blood` and the non-blocking Blood parity workflow.
