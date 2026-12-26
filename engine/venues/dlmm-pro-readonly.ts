@@ -788,6 +788,9 @@ function readAccessFlags(row: RawDlmmProPool): ParsedAccessFlags {
 interface ParsedAccessState {
   readonly activationTimeMs: number | null;
   readonly isActive: boolean | null;
+  readonly addLiquidityEnabled: boolean | null;
+  readonly removeLiquidityEnabled: boolean | null;
+  readonly swapEnabled: boolean | null;
   readonly circuitBreakerTripped: boolean | null;
   readonly actionsDisabled: boolean | null;
   readonly poolEnterEligibility: EnterEligibility;
@@ -835,6 +838,9 @@ function readAccessState(
   return {
     activationTimeMs,
     isActive: flags.isActive,
+    addLiquidityEnabled: flags.addLiquidityEnabled,
+    removeLiquidityEnabled: flags.removeLiquidityEnabled,
+    swapEnabled: flags.swapEnabled,
     circuitBreakerTripped: flags.circuitBreakerTripped,
     actionsDisabled: flags.actionsDisabled,
     poolEnterEligibility: readEnterEligibility(flags, activationTimeMs, nowMs, safety.blacklisted),
@@ -936,6 +942,9 @@ function parseDlmmProPool<T>(
     holdHorizonMs,
     activationTimeMs: access.activationTimeMs,
     isActive: access.isActive,
+    addLiquidityEnabled: access.addLiquidityEnabled,
+    removeLiquidityEnabled: access.removeLiquidityEnabled,
+    swapEnabled: access.swapEnabled,
     circuitBreakerTripped: access.circuitBreakerTripped,
     actionsDisabled: access.actionsDisabled,
     poolEnterEligibility: access.poolEnterEligibility,

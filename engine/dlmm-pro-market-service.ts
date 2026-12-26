@@ -64,6 +64,7 @@ function poolAgeHoursAt(createdAtMs: number | null, observedAt: number): number 
   return Number.isFinite(age) ? age : null;
 }
 
+// oxlint-disable-next-line complexity -- projection from the read-only snapshot; one branch per optional field.
 function observationFromSnapshot(
   snapshot: VenuePoolSnapshot,
   observedAtMs: number = snapshot.observedAt,
@@ -97,6 +98,18 @@ function observationFromSnapshot(
     feeSchedule: details.feeSchedule,
     activationTimeMs: details.activationTimeMs,
     isActive: details.isActive,
+    actionFlags: {
+      addLiquidity: details.addLiquidityEnabled ?? null,
+      removeLiquidity: details.removeLiquidityEnabled ?? null,
+      swap: details.swapEnabled ?? null,
+    },
+    safety: {
+      blacklisted: snapshot.safety.blacklisted,
+      verifiedX: snapshot.safety.verifiedX,
+      verifiedY: snapshot.safety.verifiedY,
+      freezeDisabledX: snapshot.safety.freezeDisabledX,
+      freezeDisabledY: snapshot.safety.freezeDisabledY,
+    },
     circuitBreakerTripped: details.circuitBreakerTripped,
     actionsDisabled: details.actionsDisabled,
     poolEnterEligibility: details.poolEnterEligibility,

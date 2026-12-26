@@ -96,6 +96,10 @@ const VENUE_REGISTRY_RECORD: Readonly<Record<VenueId, VenueCapabilitySpec>> = {
     displayName: "Meteora DLMM Pro",
     programId: "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
     liquidityModel: "clmm-ticks",
+    // Deliberately paper-only. The opt-in live canary lane
+    // (`DLMM_PRO_LIVE_ENABLED=true && !PAPER_TRADING`, Slice 4) bypasses this
+    // registry by design and is never enabled here; promotion to a
+    // live-and-paper registry entry is approval-gated (docs/dlmm-pro-live.md).
     executionMode: "paper-only",
     supportsLiveExecution: false,
     supportsPaperExecution: true,

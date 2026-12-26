@@ -95,6 +95,10 @@ export interface DlmmProPoolDetails {
   readonly holdHorizonMs: number;
   readonly activationTimeMs: number | null;
   readonly isActive: boolean | null;
+  /** Per-action access switches (all three required before any ENTER). */
+  readonly addLiquidityEnabled?: boolean | null | undefined;
+  readonly removeLiquidityEnabled?: boolean | null | undefined;
+  readonly swapEnabled?: boolean | null | undefined;
   readonly circuitBreakerTripped: boolean | null;
   readonly actionsDisabled: boolean | null;
   readonly poolEnterEligibility: EnterEligibility;

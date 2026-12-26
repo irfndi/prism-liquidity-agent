@@ -451,7 +451,7 @@ describe("DLMM Pro live gate (default OFF, fail closed)", () => {
     expect(noPort.reasons.join(" ")).toContain("no execution port");
   });
 
-  it("refuses every action before any port call when the flag is off", async () => {
+  it("refuses ENTER-side actions before any port call when the flag is off", async () => {
     const fake = createFakeDlmmProPort();
     const adapter = makeAdapter(fake, { enabled: false });
     await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(/disabled/);
@@ -465,18 +465,45 @@ describe("DLMM Pro live gate (default OFF, fail closed)", () => {
       }),
     ).rejects.toThrow(/disabled/);
     await expect(
-      adapter.decreasePosition({
+      adapter.openMultiRangePosition({
+        poolAddress: FAKE_POOL,
+        ranges: TWO_RANGES,
+        sizeUsd: 150,
+        amountXAtomic: "1000000000",
+        amountYAtomic: "50000000",
+        base: "x",
+        slippageBps: 100,
+      }),
+    ).rejects.toThrow(/disabled/);
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("keeps EXIT sovereign when the flag is off (a disabled flag can never strand a position)", async () => {
+    const decreaseFake = createFakeDlmmProPort();
+    await expect(
+      makeAdapter(decreaseFake, { enabled: false }).decreasePosition({
         reference: REF,
         liquidityAtomic: "1",
         amountMinXAtomic: "0",
         amountMinYAtomic: "0",
       }),
-    ).rejects.toThrow(/disabled/);
-    await expect(adapter.claimFees(REF)).rejects.toThrow(/disabled/);
-    await expect(
-      adapter.closePosition({ reference: REF, depositedUsd: 150, priorFeesUsd: 0 }),
-    ).rejects.toThrow(/disabled/);
-    expect(fake.calls).toHaveLength(0);
+    ).resolves.toMatchObject({ txSignatures: ["fake-tx-1"] });
+    expect(decreaseFake.callsTo("buildDecreasePosition")).toHaveLength(1);
+
+    const claimFake = createFakeDlmmProPort();
+    const claim = await makeAdapter(claimFake, { enabled: false }).claimFees(REF);
+    expect(claimFake.callsTo("buildClaimFees")).toHaveLength(1);
+    expect(claim.feesUsd).not.toBeNull();
+
+    const closeFake = createFakeDlmmProPort();
+    const close = await makeAdapter(closeFake, { enabled: false }).closePosition({
+      reference: REF,
+      entryOverheadUsd: 1,
+      depositedUsd: 150,
+      priorFeesUsd: 0,
+    });
+    expect(close.txSignatures.length).toBeGreaterThan(0);
+    expect(closeFake.callsTo("buildClosePosition")).toHaveLength(1);
   });
 
   it("refuses paper mode, no wallet, and no port", async () => {

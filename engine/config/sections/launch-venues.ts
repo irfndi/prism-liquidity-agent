@@ -105,6 +105,13 @@ export function loadLaunchVenuesSection(
     const dlmmProLiveEnabled = dlmmProLive.resolveEnabled(
       yield* validatedBoolean("DLMM_PRO_LIVE_ENABLED", false),
     );
+    // Slice 4 canary caps: tiny, non-secret live-sizing bounds. The ticket cap
+    // is an absolute clamp no caller request can cross; the open-position cap
+    // bounds the live book independently of the global MAX_OPEN_POSITIONS.
+    const dlmmProLiveMaxSizeUsd = yield* validatedNumber("DLMM_PRO_LIVE_MAX_SIZE_USD", 5, 25, 500);
+    const dlmmProLiveMaxOpenPositions = Math.floor(
+      yield* validatedNumber("DLMM_PRO_LIVE_MAX_OPEN_POSITIONS", 1, 1, 5),
+    );
     const dlmmProPaper = yield* parseVenuePaperBookConfig(helpers, "DLMM_PRO");
     const raydiumLiveEnabled = resolveRaydiumLiveEnabled(
       yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false),
@@ -355,6 +362,8 @@ export function loadLaunchVenuesSection(
         orcaPaperMaxHoldHours: orcaPaper.maxHoldHours,
         dlmmProApiUrl,
         dlmmProLiveEnabled,
+        dlmmProLiveMaxSizeUsd,
+        dlmmProLiveMaxOpenPositions,
         dlmmProPaperEnabled: dlmmProPaper.enabled,
         dlmmProPaperPortfolioUsd: dlmmProPaper.portfolioUsd,
         dlmmProPaperEntrySizeUsd: dlmmProPaper.entrySizeUsd,

@@ -614,6 +614,22 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "LAUNCH_RUNNER_MODE_ENABLED", kind: "boolean", field: "launchRunnerModeEnabled" },
   // Meteora DLMM Pro live seam (venue stays paper-only in the registry).
   { envKey: "DLMM_PRO_LIVE_ENABLED", kind: "boolean", field: "dlmmProLiveEnabled" },
+  {
+    envKey: "DLMM_PRO_LIVE_MAX_SIZE_USD",
+    kind: "number",
+    field: "dlmmProLiveMaxSizeUsd",
+    min: 5,
+    max: 500,
+    default: 25,
+  },
+  {
+    envKey: "DLMM_PRO_LIVE_MAX_OPEN_POSITIONS",
+    kind: "number",
+    field: "dlmmProLiveMaxOpenPositions",
+    min: 1,
+    max: 5,
+    default: 1,
+  },
   { envKey: "HOT_WINDOW_ENABLED", kind: "boolean", field: "hotWindowEnabled" },
   {
     envKey: "HOT_WINDOW_REENTRY_BLOCK_MS",

@@ -1,21 +1,23 @@
-# Meteora DLMM Pro live lane (Issue #521, Slices 1–3)
+# Meteora DLMM Pro live lane (Issue #521, Slices 1–4)
 
 Status: **live API + opt-in SDK adapter + multi-range + native limit-order
-unwind, default OFF.** The read-only client
+unwind + opt-in live cycle/reconcile, default OFF.** The read-only client
 (`engine/venues/dlmm-pro-readonly.ts`), the market provider
 (`engine/dlmm-pro-market-service.ts`) and the isolated paper lane
 (`engine/dlmm-pro-paper-service.ts`) speak the REAL live DLMM Pro API. The
 pinned `@meteora-ag/dlmm-pro-sdk@0.2.0` boundary
 (`engine/venues/dlmm-pro-sdk-port.ts`) and the opt-in adapter
-(`engine/dlmm-pro-live.ts`) can also build real transactions, but every live
-action is refused until an operator sets `DLMM_PRO_LIVE_ENABLED=true` with
-`PAPER_TRADING=false`, a wallet key and an injected SDK port. The venue stays
-`paper-only` in `engine/venues/registry.ts`; nothing in the scan loop or
-venue registry consumes the live adapter, and no Cloudflare compute is
-involved.
+(`engine/dlmm-pro-live.ts`) can also build real transactions, but every ENTER
+is refused until an operator sets `DLMM_PRO_LIVE_ENABLED=true` with
+`PAPER_TRADING=false`, a wallet key and an injected SDK port. The live cycle
+hook (`engine/cycle/dlmm-pro-live-cycle-hook.ts`) consumes the adapter for
+reconcile/monitor/EXIT and gated ENTER; EXITs keep running even when the flag
+is turned back off. The venue registry stays `paper-only`; no Cloudflare
+compute is involved.
 
 This document records the API contract, the fail-closed mapping, the verified
-program IDs, the Slice 2/3 SDK surface, and the ADR promotion gate.
+program IDs, the Slice 2/3 SDK surface, the Slice 4 canary cycle, and the ADR
+promotion gate.
 
 ## API host & endpoints
 
@@ -192,6 +194,67 @@ The formal model `native/tla/DlmmProLive.tla` proves `LiveGateRequiredForEnter`,
 three negative controls (`DlmmProLiveEnterBypassBuggy.cfg`,
 `DlmmProLiveExitBlockedBuggy.cfg`, `DlmmProLiveOrphanLimitBuggy.cfg`).
 
+## Opt-in live cycle, reconcile & canary caps (Slice 4)
+
+`engine/dlmm-pro-live-cycle.ts` is the cycle coordinator over
+`DlmmProLiveAdapter`; `engine/cycle/dlmm-pro-live-cycle-hook.ts` wires it into
+the scan loop behind `DLMM_PRO_LIVE_ENABLED`. The live book persists one
+metadata row per position (`dlmm-pro-live-position:<positionId>`), so a
+restart re-reads the book before any venue call. With the flag off and an
+empty book the hook is a strict no-op: no SDK import, RPC call, signer
+construction or venue action.
+
+- **Canary caps.** `DLMM_PRO_LIVE_MAX_SIZE_USD` (default `25`, bounds `5..500`)
+  is an absolute ticket clamp: a requested size is clamped DOWN and never
+  raised. `DLMM_PRO_LIVE_MAX_OPEN_POSITIONS` (default `1`, bounds `1..5`)
+  bounds the live book independently of `MAX_OPEN_POSITIONS`. `ENTER` is
+  additionally gated on `PAPER_TRADING=false`, a wallet key, a built SDK port,
+  pool activation, all three action switches (`add_liquidity_enabled &&
+  remove_liquidity_enabled && swap_enabled`), the blacklist, unverified
+  freeze-enabled legs, the paper lane's market floors (`DLMM_PRO_PAPER_MIN_TVL_USD`,
+  `_MIN_FEE_APR_PCT`, `_MIN_POOL_AGE_HOURS`), and `MAX_POSITIONS_PER_TOKEN`
+  across the whole live book. One live position per pool; no same-cycle
+  re-entry after an exit.
+- **Reconcile & stale-read guard.** Every cycle reconciles the persisted open
+  book FIRST against `reconcilePosition` (`present` / `absent` / `unreadable`).
+  A confirmed missing position account closes the row with NULL realized — the
+  only body that may close from reconcile. An unreadable read marks the row
+  `lastReadFailedAtMs`/`consecutiveReadFailures` and SKIPS stop-loss,
+  trailing, take-profit and timebox exits that cycle; it never soft-closes an
+  open position on an RPC error. A verified read resumes evaluation and resets
+  the failure counters.
+- **Deterministic exits.** Stop-loss (capital protection), equity trailing
+  stop (`TRAILING_STOP_PCT`, 0 = off), take-profit and the hold-cap timebox
+  reuse the DLMM Pro paper lane's thresholds
+  (`DLMM_PRO_PAPER_TAKE_PROFIT_PCT` / `_STOP_LOSS_PCT` / `_MAX_HOLD_HOURS`) so
+  live canary behavior is directly comparable to the paper soak.
+- **EXIT sovereignty.** Open live positions are reconciled, monitored and
+  closable even after `DLMM_PRO_LIVE_ENABLED` is flipped back to `false` or the
+  profile flips to paper. `decreasePosition`, `claimFees` and `closePosition`
+  require only a wallet and an execution port; their transactions sign through
+  the isolated `PolicyGuardedSigner` DLMM Pro allowlist. `ENTER`-side actions
+  remain fully gated.
+- **Both-legs-or-NULL settlement.** Realized USD comes from the adapter's
+  measured wallet-delta withdrawal minus measured entry overhead, prior
+  fees/rewards and modeled close costs. Realized SOL is derived from the SAME
+  identity at the entry and exit SOL prices. An unpriceable withdrawn leg,
+  unknown entry overhead, or missing SOL price records `null` — never `$0`,
+  never the last mark.
+- **Native limit-order unwind, optional.** An existing native Ask (created by
+  an operator/plugin path) is held while inside its window; a loss cap, a
+  timeout, a disabled policy, a failed cancel/close or an unreadable order
+  ALWAYS cancels + closes the order and exits the LP to market. A
+  capital-protection exit with an existing order cancels + closes the order
+  first, so no order is stranded. New placement is deliberately NOT wired into
+  the canary cycle: it requires the LP withdrawn and staged first, and the
+  cycle does not carry that staging ledger. The standalone placement path in
+  `engine/venues/dlmm-pro-limit-orders.ts` remains available to an operator
+  integration and is covered by its own tests.
+
+Both canary caps are non-secret `config.toml`-admissible keys with `.env`
+support; `isSecretConfigKey` returns `false` for both and
+`KNOWN_CONFIG_KEYS` stays sorted (enforced by `bench/config-core.test.ts`).
+
 ## ADR promotion gate (live enable is approval-required)
 
 The ADR guardrails for live venues (recorded for the venue-agnostic live seam
@@ -213,15 +276,17 @@ registry-level live venue is gated on all of the following:
    tick math, collect/close semantics, reconcile, stale-read handling, and
    both-legs-or-NULL settlement wired through the venue-agnostic contract
    (`engine/venue-execution.ts`). The position-NFT identity, multi-range
-   slots, close path and both-legs-or-NULL booking are wired; reconcile and
-   stale-read handling for the live lane remain promotion work.
+   slots, close path, both-legs-or-NULL booking, reconcile, stale-read guard
+   and the opt-in live cycle are wired (Slice 4).
 4. **Gate parity:** token-risk/blacklist/freeze screening, fee/IL and
    volume-authenticity semantics for tick venues, min-ticket/percentage caps,
    exit-impact probe on the non-major leg.
 5. **Canary sizing + rollback:** dedicated tiny caps, paper-first soak on the
    live profile shape, clean `prism audit-pnl` closes, and a single
-   default-off live opt-in kill switch (`DLMM_PRO_LIVE_ENABLED`, done; the
-   scan loop does not consume it yet).
+   default-off live opt-in kill switch (`DLMM_PRO_LIVE_ENABLED`). The canary
+   caps (`DLMM_PRO_LIVE_MAX_SIZE_USD`, `DLMM_PRO_LIVE_MAX_OPEN_POSITIONS`) and
+   the exit-sovereign cycle are wired; the live soak still awaits operator
+   review of the paper cohort.
 6. **Formal re-run:** `bun run verify` green including the Lean/TLA controls
    and negative controls after wiring (`DlmmProLive.tla` is wired into
    `bun run verify:tla`).
@@ -250,5 +315,11 @@ guard documented in `docs/dlmm-pro-paper-lane.md`.
   cancel-and-market-exit, fill detection + close, live-gate refusal on
   placement, EXIT sovereignty on cancel/close, and `PolicyGuardedSigner`
   program-ID enforcement.
+- `bench/dlmm-pro-live-cycle.test.ts` — default-off zero-ENTER/no-SDK no-op,
+  paper-mode ENTER refusal, canary ticket/book caps, per-token cap, blacklist
+  and freeze screening, disabled-flag EXIT sovereignty, stale-read refusal to
+  soft-close, absent-position NULL booking, unpriced-leg NULL realized, signer
+  allowlist enforcement on ENTER/EXIT, limit-order timeout cancel + market
+  fallback, and metadata-row persistence.
 - `native/tla/DlmmProLive.tla` + fixed/buggy configs — registered in
   `scripts/tla-verify.sh` and executed by `bun run verify:tla`.

@@ -652,4 +652,14 @@ export interface AppConfigCore {
    * still refuses every action).
    */
   readonly dlmmProLiveEnabled?: boolean;
+  /**
+   * Hard canary ticket cap for live DLMM Pro ENTERs (default 25; 5..500).
+   * A caller-requested size is clamped down to this value, never raised.
+   */
+  readonly dlmmProLiveMaxSizeUsd?: number;
+  /**
+   * Hard live DLMM Pro open-position cap (default 1; 1..5). Independent of
+   * `MAX_OPEN_POSITIONS`; ENTER is refused at the cap, EXIT is never capped.
+   */
+  readonly dlmmProLiveMaxOpenPositions?: number;
 }

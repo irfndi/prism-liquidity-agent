@@ -223,6 +223,24 @@ export interface DlmmProPoolObservation {
   readonly feeSchedule: FeeSchedule | null;
   readonly activationTimeMs: number | null;
   readonly isActive: boolean | null;
+  /** Per-action access switches when the source carries them (all required). */
+  readonly actionFlags?:
+    | {
+        readonly addLiquidity: boolean | null;
+        readonly removeLiquidity: boolean | null;
+        readonly swap: boolean | null;
+      }
+    | undefined;
+  /** Token-safety projection from the read-only API; absent = unknown. */
+  readonly safety?:
+    | {
+        readonly blacklisted: boolean | null;
+        readonly verifiedX: boolean | null;
+        readonly verifiedY: boolean | null;
+        readonly freezeDisabledX: boolean | null;
+        readonly freezeDisabledY: boolean | null;
+      }
+    | undefined;
   readonly circuitBreakerTripped: boolean | null;
   readonly actionsDisabled: boolean | null;
   readonly poolEnterEligibility: EnterEligibility;
