@@ -15,7 +15,26 @@
  * `DLMM_PRO_LIVE_ENABLED` gate and `PolicyGuardedSigner` allowlist.
  */
 import type { BN } from "@coral-xyz/anchor";
-import type { Commitment, Connection, Transaction, TransactionInstruction } from "@solana/web3.js";
+import type {
+  Commitment,
+  Connection,
+  PublicKey,
+  Transaction,
+  TransactionInstruction,
+} from "@solana/web3.js";
+
+// ─── SDK-verified constants ──────────────────────────────────────────────────
+
+/**
+ * `@meteora-ag/dlmm-pro-sdk@0.2.0` `POSITION_MAX_RANGE`: a position holds up to
+ * 45 tick-range slots, so a multi-range position admits 1..45 ranges.
+ */
+const DLMM_PRO_POSITION_MAX_RANGE = 45;
+/** `LIMIT_ORDER_MAX_TICK`: a limit order places 1..25 tick entries. */
+export const DLMM_PRO_LIMIT_ORDER_MAX_TICKS = 25;
+/** Program tick bounds (`MIN_TICK_ID` / `MAX_TICK_ID`). */
+const DLMM_PRO_MIN_TICK_ID = -443_636;
+const DLMM_PRO_MAX_TICK_ID = 443_636;
 
 // ─── Plain boundary types ────────────────────────────────────────────────────
 
@@ -25,7 +44,180 @@ type DlmmProAction =
   | "remove-liquidity"
   | "claim-fee"
   | "claim-reward"
-  | "close-position";
+  | "close-position"
+  | "open-multi-range-position"
+  | "add-multi-range-liquidity"
+  | "remove-multi-range-liquidity"
+  | "open-limit-order"
+  | "cancel-limit-order"
+  | "close-limit-order";
+
+/** A plain tick range; lower/upper are inclusive tick ids. */
+export interface DlmmProTickRange {
+  readonly tickLowerId: number;
+  readonly tickUpperId: number;
+}
+
+export type DlmmProRangeRefusalCode =
+  | "no-ranges"
+  | "too-many-ranges"
+  | "invalid-tick-spacing"
+  | "non-integer-tick"
+  | "tick-out-of-bounds"
+  | "inverted-range"
+  | "unaligned-tick"
+  | "ranges-not-ascending"
+  | "ranges-overlap";
+
+export type DlmmProRangeValidation =
+  | { readonly ok: true; readonly ranges: ReadonlyArray<DlmmProTickRange> }
+  | {
+      readonly ok: false;
+      readonly code: DlmmProRangeRefusalCode;
+      readonly reason: string;
+    };
+
+/** Structured, fail-closed refusal for an invalid multi-range input. */
+export class DlmmProRangeValidationError extends Error {
+  readonly code: DlmmProRangeRefusalCode;
+
+  constructor(validation: Extract<DlmmProRangeValidation, { ok: false }>, context: string) {
+    super(`[dlmm-pro-live] ${context}: ${validation.code} (${validation.reason})`);
+    this.name = "DlmmProRangeValidationError";
+    this.code = validation.code;
+  }
+}
+
+function rangeRefusal(
+  code: DlmmProRangeRefusalCode,
+  reason: string,
+): Extract<DlmmProRangeValidation, { ok: false }> {
+  return { ok: false, code, reason };
+}
+
+type ValidatedRange =
+  | { readonly ok: true; readonly range: DlmmProTickRange }
+  | Extract<DlmmProRangeValidation, { ok: false }>;
+
+function validateRangeTicks(
+  range: DlmmProTickRange | undefined,
+  index: number,
+  tickSpacing: number,
+): ValidatedRange {
+  if (range === undefined) {
+    return rangeRefusal("non-integer-tick", `range ${index} is missing`);
+  }
+  const { tickLowerId, tickUpperId } = range;
+  if (!Number.isSafeInteger(tickLowerId) || !Number.isSafeInteger(tickUpperId)) {
+    return rangeRefusal(
+      "non-integer-tick",
+      `range ${index} ticks must be safe integers (${String(tickLowerId)}..${String(tickUpperId)})`,
+    );
+  }
+  if (tickLowerId < DLMM_PRO_MIN_TICK_ID || tickUpperId > DLMM_PRO_MAX_TICK_ID) {
+    return rangeRefusal(
+      "tick-out-of-bounds",
+      `range ${index} lies outside ${DLMM_PRO_MIN_TICK_ID}..${DLMM_PRO_MAX_TICK_ID}`,
+    );
+  }
+  if (tickLowerId >= tickUpperId) {
+    return rangeRefusal(
+      "inverted-range",
+      `range ${index} requires lower < upper (got ${tickLowerId}..${tickUpperId})`,
+    );
+  }
+  if (tickLowerId % tickSpacing !== 0 || tickUpperId % tickSpacing !== 0) {
+    return rangeRefusal(
+      "unaligned-tick",
+      `range ${index} ticks must be multiples of tickSpacing ${tickSpacing}`,
+    );
+  }
+  return { ok: true, range: { tickLowerId, tickUpperId } };
+}
+
+function rangeCountRefusal(count: number): Extract<DlmmProRangeValidation, { ok: false }> | null {
+  if (count === 0) return rangeRefusal("no-ranges", "at least one tick range is required");
+  if (count > DLMM_PRO_POSITION_MAX_RANGE) {
+    return rangeRefusal(
+      "too-many-ranges",
+      `${count} ranges exceed the program maximum of ${DLMM_PRO_POSITION_MAX_RANGE}`,
+    );
+  }
+  return null;
+}
+
+function rangeOrderRefusal(
+  previousLower: number | null,
+  previousUpper: number | null,
+  tickLowerId: number,
+  index: number,
+): Extract<DlmmProRangeValidation, { ok: false }> | null {
+  if (previousLower !== null && tickLowerId <= previousLower) {
+    return rangeRefusal(
+      "ranges-not-ascending",
+      `range ${index} lower tick ${tickLowerId} must be greater than the previous ${previousLower}`,
+    );
+  }
+  if (previousUpper !== null && tickLowerId < previousUpper) {
+    return rangeRefusal(
+      "ranges-overlap",
+      `range ${index} lower tick ${tickLowerId} overlaps the previous upper ${previousUpper}`,
+    );
+  }
+  return null;
+}
+
+/**
+ * Pure multi-range validator matching the real SDK/program contract:
+ *
+ * - 1..`POSITION_MAX_RANGE` (45) ranges, no more and never zero;
+ * - `tickSpacing` is a positive safe integer;
+ * - both tick ids are safe integers inside `MIN_TICK_ID..MAX_TICK_ID`, are
+ *   multiples of `tickSpacing`, and satisfy `lower < upper`;
+ * - ranges are strictly ascending by lower tick and non-overlapping
+ *   (`prev.upper <= next.lower`, so touching edges are allowed).
+ *
+ * It never mutates its input and performs no I/O: every refusal is returned
+ * (or thrown by `requireDlmmProRanges`) before the SDK is called.
+ */
+export function validateDlmmProRanges(
+  ranges: ReadonlyArray<DlmmProTickRange>,
+  tickSpacing: number,
+): DlmmProRangeValidation {
+  if (!Number.isSafeInteger(tickSpacing) || tickSpacing <= 0) {
+    return rangeRefusal(
+      "invalid-tick-spacing",
+      `tickSpacing must be a positive integer, got ${String(tickSpacing)}`,
+    );
+  }
+  const countRefusal = rangeCountRefusal(ranges.length);
+  if (countRefusal !== null) return countRefusal;
+  const normalized: Array<DlmmProTickRange> = [];
+  let previousLower: number | null = null;
+  let previousUpper: number | null = null;
+  for (let index = 0; index < ranges.length; index += 1) {
+    const checked = validateRangeTicks(ranges[index], index, tickSpacing);
+    if (!checked.ok) return checked;
+    const { tickLowerId, tickUpperId } = checked.range;
+    const orderRefusal = rangeOrderRefusal(previousLower, previousUpper, tickLowerId, index);
+    if (orderRefusal !== null) return orderRefusal;
+    normalized.push(checked.range);
+    previousLower = tickLowerId;
+    previousUpper = tickUpperId;
+  }
+  return { ok: true, ranges: normalized };
+}
+
+/** Fail-closed variant: throws a structured error instead of returning a refusal. */
+function requireDlmmProRanges(
+  ranges: ReadonlyArray<DlmmProTickRange>,
+  tickSpacing: number,
+  context = "invalid tick ranges",
+): ReadonlyArray<DlmmProTickRange> {
+  const validation = validateDlmmProRanges(ranges, tickSpacing);
+  if (!validation.ok) throw new DlmmProRangeValidationError(validation, context);
+  return validation.ranges;
+}
 
 export interface DlmmProBuiltTransaction {
   readonly action: DlmmProAction;
@@ -143,6 +335,104 @@ interface DlmmProOpenRequest {
   readonly slippageBps: number;
 }
 
+interface DlmmProOpenMultiRangeRequest {
+  readonly poolAddress: string;
+  readonly ownerAddress: string;
+  readonly payerAddress: string;
+  readonly nftMint: string;
+  readonly ranges: ReadonlyArray<DlmmProTickRange>;
+  readonly amountXAtomic: string;
+  readonly amountYAtomic: string;
+}
+
+interface DlmmProAddMultiRangeRequest {
+  readonly position: DlmmProPositionRead;
+  readonly ranges: ReadonlyArray<DlmmProTickRange>;
+  readonly amountXAtomic: string;
+  readonly amountYAtomic: string;
+}
+
+interface DlmmProRemoveMultiRangeRequest {
+  readonly position: DlmmProPositionRead;
+  readonly ranges: ReadonlyArray<DlmmProTickRange>;
+  readonly liquidityAtomic: string;
+  readonly amountMinXAtomic: string;
+  readonly amountMinYAtomic: string;
+}
+
+export interface DlmmProLimitOrderTickRequest {
+  readonly tickId: number;
+  readonly amountAtomic: string;
+}
+
+interface DlmmProLimitOrderTickRead {
+  readonly tickId: number;
+  readonly depositedAtomic: string;
+  readonly remainingAtomic: string;
+  readonly filledAtomic: string;
+  readonly isAsk: boolean;
+}
+
+/**
+ * Plain limit-order read. `depositedAtomic`/`remainingAtomic`/`filledAtomic`
+ * are denominated in the order's deposited token (X for an ask, Y for a bid).
+ * `filled` is true only when every active order tick has no remaining
+ * open/processing amount and the tick arrays report a positive filled amount;
+ * `cancelled` is true when no entry remains active on the order account.
+ */
+export interface DlmmProLimitOrderRead {
+  readonly poolAddress: string;
+  readonly limitOrderAddress: string;
+  readonly nftMint: string;
+  readonly nftAccount: string;
+  readonly ownerAddress: string;
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly isAskSide: boolean | null;
+  readonly lowerTickId: number | null;
+  readonly upperTickId: number | null;
+  readonly depositedAtomic: string;
+  readonly remainingAtomic: string;
+  readonly filledAtomic: string;
+  readonly filled: boolean;
+  readonly cancelled: boolean;
+  readonly activeTickCount: number;
+  readonly ticks: ReadonlyArray<DlmmProLimitOrderTickRead>;
+}
+
+interface DlmmProOpenLimitOrderRequest {
+  readonly poolAddress: string;
+  readonly ownerAddress: string;
+  readonly payerAddress: string;
+  readonly nftMint: string;
+  readonly tokenMint: string;
+  readonly isAskSide: boolean;
+  readonly maxAmountAtomic: string;
+  readonly ticks: ReadonlyArray<DlmmProLimitOrderTickRequest>;
+  readonly relativeTick?:
+    | {
+        readonly spacingAlignedMinTickId: number;
+        readonly spacingAlignedMaxTickId: number;
+      }
+    | null
+    | undefined;
+}
+
+interface DlmmProLimitOrderPlan extends DlmmProBuiltTransaction {
+  readonly limitOrderAddress: string;
+  readonly nftAccount: string;
+}
+
+interface DlmmProCancelLimitOrderRequest {
+  readonly order: DlmmProLimitOrderRead;
+  readonly minAmountXAtomic: string;
+  readonly minAmountYAtomic: string;
+}
+
+interface DlmmProCloseLimitOrderRequest {
+  readonly order: DlmmProLimitOrderRead;
+}
+
 export interface DlmmProSdkPort {
   readPool: (poolAddress: string) => Promise<DlmmProPoolRead>;
   readPosition: (input: {
@@ -155,23 +445,40 @@ export interface DlmmProSdkPort {
   getNativeSolLamports: () => Promise<bigint>;
   getTokenAtomic: (mint: string) => Promise<bigint>;
   buildOpenPosition: (input: DlmmProOpenRequest) => Promise<DlmmProOpenPlan>;
+  buildOpenMultiRangePosition: (input: DlmmProOpenMultiRangeRequest) => Promise<DlmmProOpenPlan>;
   buildIncreasePosition: (input: {
     readonly position: DlmmProPositionRead;
     readonly amountXAtomic: string;
     readonly amountYAtomic: string;
   }) => Promise<DlmmProBuiltTransaction>;
+  buildAddMultiRangeLiquidity: (
+    input: DlmmProAddMultiRangeRequest,
+  ) => Promise<DlmmProBuiltTransaction>;
   buildDecreasePosition: (input: {
     readonly position: DlmmProPositionRead;
     readonly liquidityAtomic: string;
     readonly amountMinXAtomic: string;
     readonly amountMinYAtomic: string;
   }) => Promise<DlmmProBuiltTransaction>;
+  buildRemoveMultiRangeLiquidity: (
+    input: DlmmProRemoveMultiRangeRequest,
+  ) => Promise<DlmmProBuiltTransaction>;
   buildClaimFees: (input: { readonly position: DlmmProPositionRead }) => Promise<DlmmProClaimPlan>;
   buildClosePosition: (input: {
     readonly position: DlmmProPositionRead;
     readonly amountMinXAtomic: string;
     readonly amountMinYAtomic: string;
   }) => Promise<DlmmProClosePlan>;
+  readLimitOrder: (input: {
+    readonly poolAddress: string;
+    readonly nftMint: string;
+    readonly ownerAddress: string;
+  }) => Promise<DlmmProLimitOrderRead | null>;
+  buildOpenLimitOrder: (input: DlmmProOpenLimitOrderRequest) => Promise<DlmmProLimitOrderPlan>;
+  buildCancelLimitOrder: (
+    input: DlmmProCancelLimitOrderRequest,
+  ) => Promise<DlmmProBuiltTransaction>;
+  buildCloseLimitOrder: (input: DlmmProCloseLimitOrderRequest) => Promise<DlmmProBuiltTransaction>;
 }
 
 // ─── Fail-closed default port ────────────────────────────────────────────────
@@ -195,10 +502,17 @@ export function createUnavailableDlmmProSdkPort(): DlmmProSdkPort {
     getNativeSolLamports: async () => unavailable(),
     getTokenAtomic: async () => unavailable(),
     buildOpenPosition: async () => unavailable(),
+    buildOpenMultiRangePosition: async () => unavailable(),
     buildIncreasePosition: async () => unavailable(),
+    buildAddMultiRangeLiquidity: async () => unavailable(),
     buildDecreasePosition: async () => unavailable(),
+    buildRemoveMultiRangeLiquidity: async () => unavailable(),
     buildClaimFees: async () => unavailable(),
     buildClosePosition: async () => unavailable(),
+    readLimitOrder: async () => unavailable(),
+    buildOpenLimitOrder: async () => unavailable(),
+    buildCancelLimitOrder: async () => unavailable(),
+    buildCloseLimitOrder: async () => unavailable(),
   };
 }
 
@@ -209,6 +523,7 @@ type DlmmProClientLike = InstanceType<DlmmProSdkModule["DlmmProClient"]>;
 type DlmmProDecodedPosition =
   | import("@meteora-ag/dlmm-pro-sdk").DecodedPosition
   | import("@meteora-ag/dlmm-pro-sdk").DecodedPositionWithReward;
+type DlmmProDecodedTick = import("@meteora-ag/dlmm-pro-sdk").DecodedTick;
 
 const DEFAULT_COMMITMENT: Commitment = "confirmed";
 
@@ -289,6 +604,83 @@ function requireAtomicBigInt(value: string, label: string): bigint {
     throw new Error(`[dlmm-pro-live] ${label} must be a non-negative decimal atomic string`);
   }
   return BigInt(value);
+}
+
+function requirePositiveAtomic(value: string, label: string): bigint {
+  const parsed = requireAtomicBigInt(value, label);
+  if (parsed <= 0n) {
+    throw new Error(`[dlmm-pro-live] ${label} must be positive`);
+  }
+  return parsed;
+}
+
+function requireNonNegativeAtomic(value: string, label: string): bigint {
+  return requireAtomicBigInt(value, label);
+}
+
+function validateLimitOrderTicks(ticks: ReadonlyArray<DlmmProLimitOrderTickRequest>): void {
+  if (ticks.length === 0 || ticks.length > DLMM_PRO_LIMIT_ORDER_MAX_TICKS) {
+    throw new Error(
+      `[dlmm-pro-live] limit order requires 1..${DLMM_PRO_LIMIT_ORDER_MAX_TICKS} ticks`,
+    );
+  }
+  for (let index = 0; index < ticks.length; index += 1) {
+    const tick = ticks[index];
+    if (tick === undefined || !Number.isSafeInteger(tick.tickId)) {
+      throw new Error("[dlmm-pro-live] limit order ticks must be safe integers");
+    }
+    if (index > 0) {
+      const previous = ticks[index - 1];
+      if (previous !== undefined && previous.tickId >= tick.tickId) {
+        throw new Error("[dlmm-pro-live] limit order ticks must be strictly ascending");
+      }
+    }
+    requirePositiveAtomic(tick.amountAtomic, "limitOrder.ticks.amountAtomic");
+  }
+}
+
+function validateRelativeTick(
+  relativeTick: DlmmProOpenLimitOrderRequest["relativeTick"],
+  tickSpacing: number,
+): void {
+  if (relativeTick === null || relativeTick === undefined) return;
+  if (
+    !Number.isSafeInteger(relativeTick.spacingAlignedMinTickId) ||
+    !Number.isSafeInteger(relativeTick.spacingAlignedMaxTickId) ||
+    relativeTick.spacingAlignedMinTickId > relativeTick.spacingAlignedMaxTickId ||
+    relativeTick.spacingAlignedMinTickId % tickSpacing !== 0 ||
+    relativeTick.spacingAlignedMaxTickId % tickSpacing !== 0
+  ) {
+    throw new Error(
+      "[dlmm-pro-live] limit order relative tick must be spacing-aligned and ordered",
+    );
+  }
+}
+
+function assertPositionRanges(
+  position: DlmmProPositionRead,
+  ranges: ReadonlyArray<DlmmProTickRange>,
+  action: string,
+): void {
+  if (position.slots.length !== ranges.length) {
+    throw new Error(
+      `[dlmm-pro-live] ${action} refused: ${ranges.length} ranges do not match the position's ${position.slots.length} slots`,
+    );
+  }
+  for (let index = 0; index < ranges.length; index += 1) {
+    const slot = position.slots[index];
+    const range = ranges[index];
+    if (
+      slot === undefined ||
+      range === undefined ||
+      slot.tickLowerId !== range.tickLowerId ||
+      slot.tickUpperId !== range.tickUpperId
+    ) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} refused: range ${index} does not match the on-chain position slot`,
+      );
+    }
+  }
 }
 
 interface LivePortOptions {
@@ -388,6 +780,56 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
       transactions.push(builtTransaction(sdk, "claim-reward", rewardClaim.tx));
     }
     return { transactions };
+  }
+
+  async function weightedAddParameters(input: {
+    readonly sdk: DlmmProSdkModule;
+    readonly poolState: Awaited<ReturnType<DlmmProClientLike["state"]["fetchPool"]>>;
+    readonly ranges: ReadonlyArray<DlmmProTickRange>;
+    readonly amountXAtomic: bigint;
+    readonly amountYAtomic: bigint;
+    readonly positionIndexes: ReadonlyArray<number>;
+    readonly expectedLayoutVersion: number | null;
+  }): Promise<ReturnType<DlmmProSdkModule["encodeAddLiquidityByWeight"]>> {
+    const BN = await loadBn();
+    const maxAmountX = new BN(input.amountXAtomic.toString(10));
+    const maxAmountY = new BN(input.amountYAtomic.toString(10));
+    // Equal weight per range; the SDK derives the liquidity multiplier that
+    // fits both budgets and returns the exact per-slot weighted parameters.
+    const weightedRanges = input.ranges.map((range) => ({
+      tickLowerId: range.tickLowerId,
+      tickUpperId: range.tickUpperId,
+      weight: 1,
+    }));
+    const multiplier = input.sdk.multiplierFromAmounts({
+      ranges: weightedRanges,
+      tickSpacing: input.poolState.tickSpacing,
+      currentTickId: input.poolState.tickCurrentId,
+      currentSqrtPrice: input.poolState.sqrtPrice,
+      amountX: maxAmountX,
+      amountY: maxAmountY,
+      mintX: null,
+      mintY: null,
+      epoch: 0n,
+    });
+    if (multiplier.isZero()) {
+      throw new Error(
+        "[dlmm-pro-live] multi-range liquidity refused: deposit produces zero liquidity",
+      );
+    }
+    const base = {
+      ranges: weightedRanges,
+      positionIndexes: [...input.positionIndexes],
+      maxAmountX,
+      maxAmountY,
+      multiplier,
+    };
+    return input.expectedLayoutVersion === null
+      ? input.sdk.encodeAddLiquidityByWeight(base)
+      : input.sdk.encodeAddLiquidityByWeight({
+          ...base,
+          expectedLayoutVersion: input.expectedLayoutVersion,
+        });
   }
 
   const port: DlmmProSdkPort = {
@@ -726,6 +1168,58 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
       };
     },
 
+    async buildOpenMultiRangePosition(input): Promise<DlmmProOpenPlan> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const pool = await publicKey(input.poolAddress);
+      const owner = await publicKey(input.ownerAddress);
+      const payer = await publicKey(input.payerAddress);
+      const nftMint = await publicKey(input.nftMint);
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const ranges = requireDlmmProRanges(
+        input.ranges,
+        poolState.tickSpacing,
+        "buildOpenMultiRangePosition",
+      );
+      const amountX = requireNonNegativeAtomic(input.amountXAtomic, "amountXAtomic");
+      const amountY = requireNonNegativeAtomic(input.amountYAtomic, "amountYAtomic");
+      if (amountX === 0n && amountY === 0n) {
+        throw new Error("[dlmm-pro-live] buildOpenMultiRangePosition requires a positive deposit");
+      }
+      const parameters = await weightedAddParameters({
+        sdk,
+        poolState,
+        ranges,
+        amountXAtomic: amountX,
+        amountYAtomic: amountY,
+        positionIndexes: ranges.map((_, index) => index),
+        expectedLayoutVersion: null,
+      });
+      const opened = await sdkClient.position.openPosition({
+        pool,
+        owner,
+        payer,
+        nftMint,
+        tickRanges: [...ranges],
+      });
+      const added = await sdkClient.position.addLiquidityByWeight({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: poolState.tokenXMint,
+        tokenYMint: poolState.tokenYMint,
+        tickRanges: [...ranges],
+        parameters,
+      });
+      return {
+        open: builtTransaction(sdk, "open-multi-range-position", opened.tx),
+        add: builtTransaction(sdk, "add-multi-range-liquidity", added.tx),
+        positionAddress: opened.position.toBase58(),
+        nftAccount: opened.nftAccount.toBase58(),
+      };
+    },
+
     async buildIncreasePosition(input): Promise<DlmmProBuiltTransaction> {
       const sdk = await loadSdk();
       const sdkClient = await client();
@@ -779,6 +1273,47 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
         },
       });
       return builtTransaction(sdk, "add-liquidity", added.tx);
+    },
+
+    async buildAddMultiRangeLiquidity(input): Promise<DlmmProBuiltTransaction> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const position = input.position;
+      const pool = await publicKey(position.poolAddress);
+      const nftMint = await publicKey(position.nftMint);
+      const owner = await publicKey(position.ownerAddress);
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const ranges = requireDlmmProRanges(
+        input.ranges,
+        poolState.tickSpacing,
+        "buildAddMultiRangeLiquidity",
+      );
+      assertPositionRanges(position, ranges, "buildAddMultiRangeLiquidity");
+      const amountX = requireNonNegativeAtomic(input.amountXAtomic, "amountXAtomic");
+      const amountY = requireNonNegativeAtomic(input.amountYAtomic, "amountYAtomic");
+      if (amountX === 0n && amountY === 0n) {
+        throw new Error("[dlmm-pro-live] buildAddMultiRangeLiquidity requires a positive deposit");
+      }
+      const parameters = await weightedAddParameters({
+        sdk,
+        poolState,
+        ranges,
+        amountXAtomic: amountX,
+        amountYAtomic: amountY,
+        positionIndexes: position.slots.map((slot) => slot.index),
+        expectedLayoutVersion: position.layoutVersion,
+      });
+      const added = await sdkClient.position.addLiquidityByWeight({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: poolState.tokenXMint,
+        tokenYMint: poolState.tokenYMint,
+        tickRanges: [...ranges],
+        parameters,
+      });
+      return builtTransaction(sdk, "add-multi-range-liquidity", added.tx);
     },
 
     async buildDecreasePosition(input): Promise<DlmmProBuiltTransaction> {
@@ -839,6 +1374,72 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
       return builtTransaction(sdk, "remove-liquidity", removed.tx);
     },
 
+    async buildRemoveMultiRangeLiquidity(input): Promise<DlmmProBuiltTransaction> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      const position = input.position;
+      const pool = await publicKey(position.poolAddress);
+      const nftMint = await publicKey(position.nftMint);
+      const owner = await publicKey(position.ownerAddress);
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const ranges = requireDlmmProRanges(
+        input.ranges,
+        poolState.tickSpacing,
+        "buildRemoveMultiRangeLiquidity",
+      );
+      assertPositionRanges(position, ranges, "buildRemoveMultiRangeLiquidity");
+      const liquidity = requirePositiveAtomic(input.liquidityAtomic, "liquidityAtomic");
+      const total = requireAtomicBigInt(position.liquidityAtomic, "position.liquidityAtomic");
+      if (liquidity > total) {
+        throw new Error(
+          "[dlmm-pro-live] buildRemoveMultiRangeLiquidity refused: liquidity exceeds position",
+        );
+      }
+      const selected: Array<{
+        readonly slot: DlmmProPositionSlotRead;
+        readonly amount: bigint;
+      }> = [];
+      let remaining = liquidity;
+      for (const slot of position.slots) {
+        if (remaining === 0n) break;
+        const slotLiquidity = requireAtomicBigInt(slot.liquidityAtomic, "slot.liquidityAtomic");
+        if (slotLiquidity === 0n) continue;
+        const take = slotLiquidity < remaining ? slotLiquidity : remaining;
+        selected.push({ slot, amount: take });
+        remaining -= take;
+      }
+      if (remaining !== 0n) {
+        throw new Error(
+          "[dlmm-pro-live] buildRemoveMultiRangeLiquidity refused: requested liquidity is not held by the selected ranges",
+        );
+      }
+      const removed = await sdkClient.position.removeLiquidity({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: poolState.tokenXMint,
+        tokenYMint: poolState.tokenYMint,
+        tickRanges: selected.map(({ slot }) => ({
+          tickLowerId: slot.tickLowerId,
+          tickUpperId: slot.tickUpperId,
+        })),
+        parameters: {
+          minAmountX: new BN(
+            requireNonNegativeAtomic(input.amountMinXAtomic, "amountMinXAtomic").toString(10),
+          ),
+          minAmountY: new BN(
+            requireNonNegativeAtomic(input.amountMinYAtomic, "amountMinYAtomic").toString(10),
+          ),
+          expectedLayoutVersion: position.layoutVersion,
+          bitmap: sdk.liquidityBitmap(selected.map(({ slot }) => slot.index)),
+          liquidities: selected.map(({ amount }) => new BN(amount.toString(10))),
+        },
+      });
+      return builtTransaction(sdk, "remove-multi-range-liquidity", removed.tx);
+    },
+
     async buildClaimFees(input): Promise<DlmmProClaimPlan> {
       return claimTransactions(await loadSdk(), input.position);
     },
@@ -895,6 +1496,201 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
         remove,
         close: builtTransaction(sdk, "close-position", closed.tx),
       };
+    },
+
+    // oxlint-disable-next-line complexity -- one fail-closed decode over the order entries + their tick arrays.
+    async readLimitOrder(input): Promise<DlmmProLimitOrderRead | null> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const pool = await publicKey(input.poolAddress);
+      const nftMint = await publicKey(input.nftMint);
+      const owner = await publicKey(input.ownerAddress);
+      const limitOrderAddress = sdk.deriveLimitOrder(nftMint, sdk.DLMM_PRO_PROGRAM_ID);
+      const account = await connection.getAccountInfo(limitOrderAddress, commitment);
+      if (account === null) return null;
+      if (!account.owner.equals(sdk.DLMM_PRO_PROGRAM_ID)) {
+        throw new Error("[dlmm-pro-live] limit order account is owned by a foreign program");
+      }
+      const entries = sdk.decodeLimitOrderDataFromData(account.data);
+      const active = entries.filter((entry) => !entry.amount.isZero() || !entry.age.isZero());
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const tokenXMint = poolState.tokenXMint.toBase58();
+      const tokenYMint = poolState.tokenYMint.toBase58();
+      const nftAccount = sdk.findNftAccount(nftMint, owner).toBase58();
+      if (active.length === 0) {
+        return {
+          poolAddress: input.poolAddress,
+          limitOrderAddress: limitOrderAddress.toBase58(),
+          nftMint: input.nftMint,
+          nftAccount,
+          ownerAddress: input.ownerAddress,
+          tokenXMint,
+          tokenYMint,
+          isAskSide: null,
+          lowerTickId: null,
+          upperTickId: null,
+          depositedAtomic: "0",
+          remainingAtomic: "0",
+          filledAtomic: "0",
+          filled: false,
+          cancelled: true,
+          activeTickCount: 0,
+          ticks: [],
+        };
+      }
+      const firstAsk = active[0]?.isAsk === 1;
+      for (const entry of active) {
+        if ((entry.isAsk === 1) !== firstAsk) {
+          throw new Error("[dlmm-pro-live] limit order mixes ask and bid ticks");
+        }
+      }
+      const tickArrays = new Map<string, PublicKey>();
+      for (const entry of active) {
+        const tickIndex = sdk.tickIndexFromId(entry.tickId, poolState.tickSpacing);
+        const address = sdk.deriveTickArray(pool, tickIndex, sdk.DLMM_PRO_PROGRAM_ID);
+        tickArrays.set(address.toBase58(), address);
+      }
+      const decodedArrays = await sdkClient.state.fetchTickArraysWithTicks(
+        [...tickArrays.values()],
+        { withReward: false },
+      );
+      const ticksById = new Map<number, DlmmProDecodedTick>();
+      for (const decoded of decodedArrays) {
+        for (const tick of decoded.ticks) ticksById.set(tick.tickId, tick);
+      }
+      const tickReads: DlmmProLimitOrderTickRead[] = [];
+      let deposited = 0n;
+      let remaining = 0n;
+      let filled = 0n;
+      let lowerTickId: number | null = null;
+      let upperTickId: number | null = null;
+      for (const entry of active) {
+        const tick = ticksById.get(entry.tickId);
+        if (tick === undefined) {
+          throw new Error(`[dlmm-pro-live] limit order tick ${entry.tickId} is unreadable`);
+        }
+        const isAsk = entry.isAsk === 1;
+        const tickRemaining = BigInt(
+          tick.openOrderAmount.add(tick.processedOrderRemainingAmount).toString(10),
+        );
+        const tickFilled = BigInt(
+          (isAsk ? tick.fulfilledOrderAmountX : tick.fulfilledOrderAmountY).toString(10),
+        );
+        const entryAmount = BigInt(entry.amount.toString(10));
+        deposited += entryAmount;
+        remaining += tickRemaining;
+        filled += tickFilled;
+        lowerTickId = lowerTickId === null ? entry.tickId : Math.min(lowerTickId, entry.tickId);
+        upperTickId = upperTickId === null ? entry.tickId : Math.max(upperTickId, entry.tickId);
+        tickReads.push({
+          tickId: entry.tickId,
+          depositedAtomic: entryAmount.toString(10),
+          remainingAtomic: tickRemaining.toString(10),
+          filledAtomic: tickFilled.toString(10),
+          isAsk,
+        });
+      }
+      return {
+        poolAddress: input.poolAddress,
+        limitOrderAddress: limitOrderAddress.toBase58(),
+        nftMint: input.nftMint,
+        nftAccount,
+        ownerAddress: input.ownerAddress,
+        tokenXMint,
+        tokenYMint,
+        isAskSide: firstAsk,
+        lowerTickId,
+        upperTickId,
+        depositedAtomic: deposited.toString(10),
+        remainingAtomic: remaining.toString(10),
+        filledAtomic: filled.toString(10),
+        filled: active.length > 0 && remaining === 0n && filled > 0n,
+        cancelled: false,
+        activeTickCount: active.length,
+        ticks: tickReads,
+      };
+    },
+
+    async buildOpenLimitOrder(input): Promise<DlmmProLimitOrderPlan> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      validateLimitOrderTicks(input.ticks);
+      const maxAmount = requirePositiveAtomic(input.maxAmountAtomic, "maxAmountAtomic");
+      const pool = await publicKey(input.poolAddress);
+      const owner = await publicKey(input.ownerAddress);
+      const payer = await publicKey(input.payerAddress);
+      const nftMint = await publicKey(input.nftMint);
+      const poolState = await sdkClient.state.fetchPool(pool);
+      const expectedMint = input.isAskSide ? poolState.tokenXMint : poolState.tokenYMint;
+      if (!(await publicKey(input.tokenMint)).equals(expectedMint)) {
+        throw new Error(
+          `[dlmm-pro-live] limit order ${input.isAskSide ? "ask" : "bid"} must deposit ${input.isAskSide ? "token X" : "token Y"}`,
+        );
+      }
+      validateRelativeTick(input.relativeTick, poolState.tickSpacing);
+      const built = await sdkClient.limitOrder.openLimitOrder({
+        pool,
+        nftMint,
+        owner,
+        payer,
+        tokenMint: await publicKey(input.tokenMint),
+        parameters: {
+          isAskSide: input.isAskSide,
+          maxAmount: new BN(maxAmount.toString(10)),
+          relativeTick: input.relativeTick ?? null,
+          ticks: input.ticks.map((tick) => ({
+            id: tick.tickId,
+            amount: new BN(tick.amountAtomic),
+          })),
+        },
+      });
+      return {
+        ...builtTransaction(sdk, "open-limit-order", built.tx),
+        limitOrderAddress: built.limitOrder.toBase58(),
+        nftAccount: built.nftAccount.toBase58(),
+      };
+    },
+
+    async buildCancelLimitOrder(input): Promise<DlmmProBuiltTransaction> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const BN = await loadBn();
+      const order = input.order;
+      if (order.activeTickCount === 0) {
+        throw new Error("[dlmm-pro-live] cancelLimitOrder refused: order has no active ticks");
+      }
+      const pool = await publicKey(order.poolAddress);
+      const nftMint = await publicKey(order.nftMint);
+      const owner = await publicKey(order.ownerAddress);
+      const cancelled = await sdkClient.limitOrder.cancelLimitOrder({
+        pool,
+        nftMint,
+        owner,
+        signer: owner,
+        tokenXMint: await publicKey(order.tokenXMint),
+        tokenYMint: await publicKey(order.tokenYMint),
+        tickIds: order.ticks.map((tick) => tick.tickId).sort((a, b) => a - b),
+        minAmountX: new BN(input.minAmountXAtomic),
+        minAmountY: new BN(input.minAmountYAtomic),
+      });
+      return builtTransaction(sdk, "cancel-limit-order", cancelled.tx);
+    },
+
+    async buildCloseLimitOrder(input): Promise<DlmmProBuiltTransaction> {
+      const sdk = await loadSdk();
+      const sdkClient = await client();
+      const order = input.order;
+      const pool = await publicKey(order.poolAddress);
+      const nftMint = await publicKey(order.nftMint);
+      const owner = await publicKey(order.ownerAddress);
+      const closed = await sdkClient.limitOrder.closeLimitOrder({
+        pool,
+        nftMint,
+        owner,
+        rentReceiver: owner,
+      });
+      return builtTransaction(sdk, "close-limit-order", closed.tx);
     },
   };
 

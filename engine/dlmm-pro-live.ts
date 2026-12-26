@@ -65,10 +65,13 @@ import {
 import {
   createLiveDlmmProSdkPort,
   createUnavailableDlmmProSdkPort,
+  DlmmProRangeValidationError,
+  validateDlmmProRanges,
   type DlmmProBuiltTransaction,
   type DlmmProPoolRead,
   type DlmmProPositionRead,
   type DlmmProSdkPort,
+  type DlmmProTickRange,
 } from "./venues/dlmm-pro-sdk-port.js";
 
 const logger = createLogger("venues/dlmm-pro-live");
@@ -96,8 +99,47 @@ export interface DlmmProLiveDeps {
   readonly stablecoinMints: ReadonlySet<string>;
 }
 
+interface DlmmProMultiRangeEnterRequest {
+  readonly poolAddress: string;
+  readonly ranges: ReadonlyArray<DlmmProTickRange>;
+  readonly sizeUsd: number;
+  readonly amountXAtomic: string;
+  readonly amountYAtomic: string;
+  readonly base: "x" | "y";
+  readonly slippageBps: number;
+}
+
+interface DlmmProMultiRangeAddRequest {
+  readonly reference: VenuePositionRef;
+  readonly ranges: ReadonlyArray<DlmmProTickRange>;
+  readonly amountXAtomic: string;
+  readonly amountYAtomic: string;
+  readonly base: "x" | "y";
+  readonly slippageBps: number;
+}
+
+interface DlmmProMultiRangeRemoveRequest {
+  readonly reference: VenuePositionRef;
+  readonly ranges: ReadonlyArray<DlmmProTickRange>;
+  readonly liquidityAtomic: string;
+  readonly amountMinXAtomic: string;
+  readonly amountMinYAtomic: string;
+}
+
 export interface DlmmProLiveAdapter extends VenueExecutionAdapter {
   readonly venue: "meteora-dlmm-pro";
+  /** Open a 1..45 range position (ENTER gate + `addLiquidityEnabled`). */
+  readonly openMultiRangePosition: (
+    request: DlmmProMultiRangeEnterRequest,
+  ) => Promise<VenueEnterResult>;
+  /** Add liquidity across an existing multi-range position's slots (ENTER gate). */
+  readonly addMultiRangeLiquidity: (
+    request: DlmmProMultiRangeAddRequest,
+  ) => Promise<VenueSideEffectResult>;
+  /** Remove liquidity from an existing multi-range position (EXIT sovereign). */
+  readonly removeMultiRangeLiquidity: (
+    request: DlmmProMultiRangeRemoveRequest,
+  ) => Promise<VenueSideEffectResult>;
 }
 
 interface WalletSnapshot {
@@ -137,6 +179,11 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     // The DLMM Pro programs are allowlisted only while the operator gate is
     // explicitly on; a disabled adapter cannot sign a DLMM Pro transaction.
     allowDlmmProPrograms: deps.gate.enabled === true,
+  });
+  // EXIT sovereignty: withdrawals/cancels/closes stay signable even when the
+  // operator entry flag is off. Only local removal builders use this signer.
+  const guardedExitSigner = new PolicyGuardedSigner(deps.signer, {
+    allowDlmmProPrograms: true,
   });
 
   function assertActionAllowed(action: string): void {
@@ -234,6 +281,16 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     return pool.tickSpacing;
   }
 
+  function requireRanges(
+    ranges: ReadonlyArray<DlmmProTickRange>,
+    tickSpacing: number,
+    action: string,
+  ): ReadonlyArray<DlmmProTickRange> {
+    const validation = validateDlmmProRanges(ranges, tickSpacing);
+    if (!validation.ok) throw new DlmmProRangeValidationError(validation, action);
+    return validation.ranges;
+  }
+
   function assertEnterPreflight(pool: DlmmProPoolRead, action: string): void {
     assertTickSpacing(pool, action);
     if (pool.isActivated !== true) {
@@ -270,6 +327,32 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     }
   }
 
+  function assertRangesMatchPosition(
+    position: DlmmProPositionRead,
+    ranges: ReadonlyArray<DlmmProTickRange>,
+    action: string,
+  ): void {
+    if (position.slots.length !== ranges.length) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} refused: ${ranges.length} ranges do not match the position's ${position.slots.length} slots`,
+      );
+    }
+    for (let index = 0; index < ranges.length; index += 1) {
+      const slot = position.slots[index];
+      const range = ranges[index];
+      if (
+        slot === undefined ||
+        range === undefined ||
+        slot.tickLowerId !== range.tickLowerId ||
+        slot.tickUpperId !== range.tickUpperId
+      ) {
+        throw new Error(
+          `[dlmm-pro-live] ${action} refused: range ${index} does not match the on-chain position slot`,
+        );
+      }
+    }
+  }
+
   async function snapshotWallet(pool: DlmmProPoolRead): Promise<WalletSnapshot> {
     const [solLamports, tokenXAtomic, tokenYAtomic] = await Promise.all([
       port.getNativeSolLamports(),
@@ -287,7 +370,11 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     }
   }
 
-  async function sendBuilt(built: DlmmProBuiltTransaction, extraSigner?: Keypair): Promise<string> {
+  async function sendBuilt(
+    built: DlmmProBuiltTransaction,
+    extraSigner?: Keypair,
+    options?: { readonly sovereignExit?: boolean },
+  ): Promise<string> {
     const { PublicKey, Transaction } = await import("@solana/web3.js");
     const transaction = new Transaction({
       feePayer: new PublicKey(built.feePayer),
@@ -297,7 +384,8 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     if (extraSigner !== undefined) {
       transaction.partialSign(extraSigner);
     }
-    const signed = await Effect.runPromise(guardedSigner.signTransaction(transaction));
+    const signer = options?.sovereignExit === true ? guardedExitSigner : guardedSigner;
+    const signed = await Effect.runPromise(signer.signTransaction(transaction));
     return port.sendAndConfirmTransaction(signed);
   }
 
@@ -714,6 +802,105 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       };
     },
 
+    // oxlint-disable-next-line complexity -- ENTER preflight + multi-range validation mirror openPosition.
+    async openMultiRangePosition(
+      request: DlmmProMultiRangeEnterRequest,
+    ): Promise<VenueEnterResult> {
+      assertActionAllowed("openMultiRangePosition");
+      if (!Number.isFinite(request.sizeUsd) || request.sizeUsd <= 0) {
+        throw new Error("[dlmm-pro-live] openMultiRangePosition requires a positive sizeUsd");
+      }
+      const pool = await readPoolOrThrow(request.poolAddress, "openMultiRangePosition");
+      const tickSpacing = assertTickSpacing(pool, "openMultiRangePosition");
+      const ranges = requireRanges(request.ranges, tickSpacing, "openMultiRangePosition");
+      assertEnterPreflight(pool, "openMultiRangePosition");
+      const baseAmount = requireAtomicString(
+        request.base === "x" ? request.amountXAtomic : request.amountYAtomic,
+        "baseAmountAtomic",
+      );
+      if (baseAmount <= 0n) {
+        throw new Error("[dlmm-pro-live] openMultiRangePosition base leg amount must be positive");
+      }
+      const otherAmount = request.base === "x" ? request.amountYAtomic : request.amountXAtomic;
+      requireAtomicString(otherAmount, "otherAmountAtomic");
+      const otherMax = cappedOtherAmountMaxAtomic(otherAmount, request.slippageBps);
+      const amountXAtomic = request.base === "x" ? baseAmount.toString(10) : otherMax;
+      const amountYAtomic = request.base === "y" ? baseAmount.toString(10) : otherMax;
+      const { Keypair } = await import("@solana/web3.js");
+      const nft = Keypair.generate();
+      const before = await snapshotWallet(pool);
+      let plan: Awaited<ReturnType<DlmmProSdkPort["buildOpenMultiRangePosition"]>>;
+      try {
+        plan = await port.buildOpenMultiRangePosition({
+          poolAddress: request.poolAddress,
+          ownerAddress: deps.ownerAddress,
+          payerAddress: deps.ownerAddress,
+          nftMint: nft.publicKey.toBase58(),
+          ranges,
+          amountXAtomic,
+          amountYAtomic,
+        });
+      } catch (error) {
+        throw new Error(`[dlmm-pro-live] openMultiRangePosition failed: ${formatError(error)}`);
+      }
+      let openSignature: string;
+      try {
+        openSignature = await sendBuilt(plan.open, nft);
+      } catch (error) {
+        throw new Error(
+          `[dlmm-pro-live] openMultiRangePosition failed before liquidity was added: ${formatError(error)}`,
+        );
+      }
+      let addSignature: string;
+      try {
+        addSignature = await sendBuilt(plan.add);
+      } catch (error) {
+        throw new Error(
+          `[dlmm-pro-live] openMultiRangePosition created position ${plan.positionAddress} (tx ${openSignature}) ` +
+            `but addLiquidity failed; the position has zero liquidity and must be closed/reconciled (${formatError(error)})`,
+        );
+      }
+      let executedXAtomic = amountXAtomic;
+      let executedYAtomic = amountYAtomic;
+      try {
+        const opened = await port.readPosition({
+          poolAddress: request.poolAddress,
+          nftMint: nft.publicKey.toBase58(),
+          ownerAddress: deps.ownerAddress,
+        });
+        if (
+          opened !== null &&
+          opened.principalXAtomic !== null &&
+          opened.principalYAtomic !== null
+        ) {
+          executedXAtomic = opened.principalXAtomic;
+          executedYAtomic = opened.principalYAtomic;
+        }
+      } catch {
+        // Keep the requested maximums; overhead still fails closed to NULL.
+      }
+      const entryOverheadUsd = await measureOpenOverhead(
+        pool,
+        executedXAtomic,
+        executedYAtomic,
+        before,
+      );
+      return {
+        reference: {
+          kind: "position-nft",
+          venue: DLMM_PRO_VENUE_ID,
+          poolAddress: request.poolAddress,
+          positionPubKey: plan.positionAddress,
+          nftMint: nft.publicKey.toBase58(),
+          nftTokenAccount: plan.nftAccount,
+        },
+        txSignatures: [openSignature, addSignature],
+        amountXAtomic: executedXAtomic,
+        amountYAtomic: executedYAtomic,
+        entryOverheadUsd,
+      };
+    },
+
     async increasePosition(request: VenueIncreaseRequest): Promise<VenueSideEffectResult> {
       assertActionAllowed("increasePosition");
       const position = await readPositionOrThrow(request.reference, "increasePosition");
@@ -733,6 +920,39 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       const amountYAtomic = request.base === "y" ? baseAmount.toString(10) : otherMax;
       const built = await port.buildIncreasePosition({
         position,
+        amountXAtomic,
+        amountYAtomic,
+      });
+      const signature = await sendBuilt(built);
+      return { txSignatures: [signature] };
+    },
+
+    // oxlint-disable-next-line complexity -- ENTER gate + range/position matching mirror increasePosition.
+    async addMultiRangeLiquidity(
+      request: DlmmProMultiRangeAddRequest,
+    ): Promise<VenueSideEffectResult> {
+      assertActionAllowed("addMultiRangeLiquidity");
+      const position = await readPositionOrThrow(request.reference, "addMultiRangeLiquidity");
+      const pool = await readPoolOrThrow(position.poolAddress, "addMultiRangeLiquidity");
+      const tickSpacing = assertTickSpacing(pool, "addMultiRangeLiquidity");
+      assertEnterPreflight(pool, "addMultiRangeLiquidity");
+      const ranges = requireRanges(request.ranges, tickSpacing, "addMultiRangeLiquidity");
+      assertRangesMatchPosition(position, ranges, "addMultiRangeLiquidity");
+      const baseAmount = requireAtomicString(
+        request.base === "x" ? request.amountXAtomic : request.amountYAtomic,
+        "baseAmountAtomic",
+      );
+      if (baseAmount <= 0n) {
+        throw new Error("[dlmm-pro-live] addMultiRangeLiquidity base leg amount must be positive");
+      }
+      const otherAmount = request.base === "x" ? request.amountYAtomic : request.amountXAtomic;
+      requireAtomicString(otherAmount, "otherAmountAtomic");
+      const otherMax = cappedOtherAmountMaxAtomic(otherAmount, request.slippageBps);
+      const amountXAtomic = request.base === "x" ? baseAmount.toString(10) : otherMax;
+      const amountYAtomic = request.base === "y" ? baseAmount.toString(10) : otherMax;
+      const built = await port.buildAddMultiRangeLiquidity({
+        position,
+        ranges,
         amountXAtomic,
         amountYAtomic,
       });
@@ -765,6 +985,45 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
         amountMinYAtomic: request.amountMinYAtomic,
       });
       const signature = await sendBuilt(built);
+      return { txSignatures: [signature] };
+    },
+
+    // oxlint-disable-next-line complexity -- EXIT-sovereign multi-range withdrawal preflight.
+    async removeMultiRangeLiquidity(
+      request: DlmmProMultiRangeRemoveRequest,
+    ): Promise<VenueSideEffectResult> {
+      // EXIT sovereignty: deliberately no `assertActionAllowed` and no
+      // add-liquidity preflight; only the on-chain remove group can block.
+      const position = await readPositionOrThrow(request.reference, "removeMultiRangeLiquidity");
+      const pool = await readPoolOrThrow(position.poolAddress, "removeMultiRangeLiquidity");
+      const tickSpacing = assertTickSpacing(pool, "removeMultiRangeLiquidity");
+      if (pool.removeLiquidityEnabled !== true) {
+        throw new Error(
+          "[dlmm-pro-live] removeMultiRangeLiquidity refused: remove-liquidity is disabled",
+        );
+      }
+      const ranges = requireRanges(request.ranges, tickSpacing, "removeMultiRangeLiquidity");
+      assertRangesMatchPosition(position, ranges, "removeMultiRangeLiquidity");
+      const liquidity = requireAtomicString(request.liquidityAtomic, "liquidityAtomic");
+      if (liquidity <= 0n) {
+        throw new Error("[dlmm-pro-live] removeMultiRangeLiquidity requires liquidity > 0");
+      }
+      const available = parseAtomicOrNull(position.liquidityAtomic);
+      if (available === null || liquidity > available) {
+        throw new Error(
+          "[dlmm-pro-live] removeMultiRangeLiquidity refused: liquidity exceeds position",
+        );
+      }
+      requireAtomicString(request.amountMinXAtomic, "amountMinXAtomic");
+      requireAtomicString(request.amountMinYAtomic, "amountMinYAtomic");
+      const built = await port.buildRemoveMultiRangeLiquidity({
+        position,
+        ranges,
+        liquidityAtomic: liquidity.toString(10),
+        amountMinXAtomic: request.amountMinXAtomic,
+        amountMinYAtomic: request.amountMinYAtomic,
+      });
+      const signature = await sendBuilt(built, undefined, { sovereignExit: true });
       return { txSignatures: [signature] };
     },
 

@@ -1,16 +1,21 @@
-# Meteora DLMM Pro live API contract & readiness (Issue #521, P1)
+# Meteora DLMM Pro live lane (Issue #521, Slices 1–3)
 
-Status: **paper-only lane, live-probed.** The read-only client
+Status: **live API + opt-in SDK adapter + multi-range + native limit-order
+unwind, default OFF.** The read-only client
 (`engine/venues/dlmm-pro-readonly.ts`), the market provider
 (`engine/dlmm-pro-market-service.ts`) and the isolated paper lane
-(`engine/dlmm-pro-paper-service.ts`) now speak the REAL live DLMM Pro API.
-Nothing here can sign, swap, or open a live position; the lane is registered
-`paper-only` in `engine/venues/registry.ts` and every row persists only to the
-isolated `dlmm_pro_paper_positions` table.
+(`engine/dlmm-pro-paper-service.ts`) speak the REAL live DLMM Pro API. The
+pinned `@meteora-ag/dlmm-pro-sdk@0.2.0` boundary
+(`engine/venues/dlmm-pro-sdk-port.ts`) and the opt-in adapter
+(`engine/dlmm-pro-live.ts`) can also build real transactions, but every live
+action is refused until an operator sets `DLMM_PRO_LIVE_ENABLED=true` with
+`PAPER_TRADING=false`, a wallet key and an injected SDK port. The venue stays
+`paper-only` in `engine/venues/registry.ts`; nothing in the scan loop or
+venue registry consumes the live adapter, and no Cloudflare compute is
+involved.
 
 This document records the API contract, the fail-closed mapping, the verified
-program IDs, and the ADR promotion gate that must clear before any live DLMM
-Pro executable is wired.
+program IDs, the Slice 2/3 SDK surface, and the ADR promotion gate.
 
 ## API host & endpoints
 
@@ -50,7 +55,7 @@ default list; `/pools/<address>` returns 200 for live DLMM Pro pools.
 | `pool_config.is_activated` | `dlmmPro.isActive` + ENTER activation gate |
 | `add_liquidity_enabled` / `remove_liquidity_enabled` / `swap_enabled` | deposits / withdrawals / remove-liquidity gates + `actionsDisabled` |
 | `is_blacklisted` | `safety.blacklisted` (fail-closed) |
-| `token_x`/`token_y` `.is_verified` / `.freeze_authority_disabled` | `safety.verifiedX|Y` / `safety.freezeDisabledX|Y` |
+| `token_x`/`token_y` `.is_verified` / `freeze_authority_disabled` | `safety.verifiedX|Y` / `safety.freezeDisabledX|Y` |
 | `created_at` | `dlmmPro.poolCreatedAtMs` (already **milliseconds**; values `< 1e12` are treated as seconds) |
 
 `fee_tvl_ratio["24h"]` and the API's `apr` field are the DAILY fee/TVL ratio
@@ -94,12 +99,105 @@ The venue registry (`engine/venue.ts`) remains the single source of
 program→venue truth; an optional payload `programId` that disagrees with the
 DLMM Pro ID still rejects the snapshot.
 
+## SDK pin & live adapter (Slice 2)
+
+`@meteora-ag/dlmm-pro-sdk@0.2.0` is exact-pinned. Its Anchor build graph is
+kept behind `engine/venues/dlmm-pro-sdk-port.ts`: no Anchor `Program`, `BN` or
+IDL object crosses that seam (the port loads the SDK and Anchor's `BN`
+lazily), and `bn.js`/`@types/bn.js` are not direct dependencies. The port
+exposes plain TypeScript values, decimal atomic strings and
+`@solana/web3.js` `Transaction`/`TransactionInstruction`/`PublicKey` only.
+
+`engine/dlmm-pro-live.ts` builds the opt-in `DlmmProLiveAdapter`:
+
+- Every action passes `evaluateVenueLiveGate` (`DLMM_PRO_LIVE_ENABLED=true`,
+  `PAPER_TRADING=false`, wallet key, injected execution port) and then
+  `PolicyGuardedSigner` with `allowDlmmProPrograms: true`; without the opt-in
+  the signer allowlist omits the DLMM Pro program + access registry.
+- ENTER preflight fails closed on unreadable pool state, unknown/zero tick
+  spacing, inactive deposits, a disabled AddLiquidity circuit-breaker group,
+  an unresolved activation whitelist, or a missing required token badge.
+- EXIT sovereignty: `decreasePosition`, `claimFees`, `closePosition` and
+  `removeMultiRangeLiquidity` never consult `addLiquidityEnabled`; they only
+  require their own action group.
+- Withdrawal atomics are measured from the wallet delta around the exit, and
+  realized PnL follows the shared both-legs-or-NULL booking rules in
+  `engine/venue-execution.ts`.
+
+The SDK methods actually wired from `0.2.0` are: `position.openPosition`,
+`position.addLiquidity`, `position.addLiquidityByWeight`,
+`position.removeLiquidity`, `position.claimFee`, `position.closePosition`,
+`position.getClaimableFees`, `reward.claimReward`, `state.fetchPool`,
+`state.fetchPoolWithExtensions`, `state.fetchCircuitBreaker`,
+`state.fetchTokenBadge`, `state.fetchPositionArrayWithPositions`,
+`state.fetchTickArraysWithTicks`, `decodeLimitOrderDataFromData`,
+`limitOrder.openLimitOrder`, `limitOrder.cancelLimitOrder` and
+`limitOrder.closeLimitOrder`.
+
+## Multi-range positions (Slice 3)
+
+DLMM Pro positions are position NFTs with up to `POSITION_MAX_RANGE = 45`
+tick-range slots. The real SDK exposes multi-range in `0.2.0` as
+`tickRanges: TickRange[]` on `position.openPosition`, not a
+`buildAddMultiRangeLiquidity` helper; liquidity is added with
+`addLiquidityByWeight` (weighted multiplier over the same slots) and removed
+with `removeLiquidity` (`bitmap` + per-slot `liquidities`).
+
+`validateDlmmProRanges(ranges, tickSpacing)` is a pure, fail-closed validator:
+
+- `1 <= ranges.length <= 45` (never zero, never above the SDK maximum);
+- both ticks are safe integers inside the program tick bounds, are multiples
+  of a positive `tickSpacing`, and satisfy `lower < upper`;
+- ranges are strictly ascending by lower tick and non-overlapping
+  (`prev.upper <= next.lower`, so touching edges are allowed).
+
+`DlmmProSdkPort` adds `buildOpenMultiRangePosition`,
+`buildAddMultiRangeLiquidity` and `buildRemoveMultiRangeLiquidity`;
+`DlmmProLiveAdapter` adds `openMultiRangePosition`,
+`addMultiRangeLiquidity` and `removeMultiRangeLiquidity`. Opening/adding
+requires the full live gate + `addLiquidityEnabled` + the same whitelist/badge
+preflight as `openPosition`; removing is EXIT-sovereign (allowed with
+`DLMM_PRO_LIVE_ENABLED=false` or `addLiquidityEnabled=false`, blocked only by
+the on-chain RemoveLiquidity group).
+
+## Native limit-order unwind (Slice 3)
+
+`engine/venues/dlmm-pro-limit-orders.ts` maps the classic-DLMM maker-unwind
+policy (`engine/maker-unwind.ts`) onto DLMM Pro's native limit orders with zero
+duplicated policy math:
+
+- `planDlmmProLimitUnwind(policyInput, poolRead, options)` calls
+  `evaluateMakerUnwind` and returns `place-limit-order`,
+  `hold-limit-order`, `cancel-and-market-exit` or `fallback-market-exit`.
+  Placement is a Token-X ask (`isAskSide: true`) strictly above the active
+  tick (`lowerTickId > tickCurrentId`), spacing-aligned, `lower < upper`, and
+  bounded to `1..LIMIT_ORDER_MAX_TICK (25)` tick entries. Loss cap, timeout,
+  downside break, quote/stable X leg, missing Token X, malformed input or an
+  uneconomic ticket always falls back to a taker exit; an existing open order
+  is cancelled first.
+- `readLimitOrder` projects the order account (`decodeLimitOrderDataFromData`)
+  plus the order ticks' `openOrderAmount` + `processedOrderRemainingAmount` and
+  `fulfilledOrderAmountX/Y` into deposited/remaining/filled amounts, ask side,
+  lower/upper tick and a `filled` boolean.
+- `executeDlmmProLimitUnwind` signs every transaction through
+  `PolicyGuardedSigner` with `allowDlmmProPrograms: true`. Placement requires
+  the full live gate, `addLiquidityEnabled` and the OpenLimitOrder group; a
+  rejected placement falls back to the supplied market exit. Hold re-reads the
+  order; a completed fill cancels + closes it and exits to market. Cancel/close
+  are EXIT-sovereign: they never check `DLMM_PRO_LIVE_ENABLED` or
+  `addLiquidityEnabled`, only the on-chain CloseLimitOrder group.
+
+The formal model `native/tla/DlmmProLive.tla` proves `LiveGateRequiredForEnter`,
+`ExitSovereignty`, `LossCapCancelsLimitOrder` and `MultiRangeBounded`, with
+three negative controls (`DlmmProLiveEnterBypassBuggy.cfg`,
+`DlmmProLiveExitBlockedBuggy.cfg`, `DlmmProLiveOrphanLimitBuggy.cfg`).
+
 ## ADR promotion gate (live enable is approval-required)
 
 The ADR guardrails for live venues (recorded for the venue-agnostic live seam
-in `docs/raydium-live-clmm.md`) apply unchanged. **This slice only repairs the
-read-only/paper data path; no live DLMM Pro executable exists.** Promotion is
-gated on all of the following:
+in `docs/raydium-live-clmm.md`) apply unchanged. **The venue registry stays
+`paper-only`; the live adapter is opt-in and default-off.** Promotion to a
+registry-level live venue is gated on all of the following:
 
 1. **Paper evidence review:** a DLMM Pro paper cohort (closes, profit factor,
    drawdown, fee realization) reviewed by the operator, with promotion
@@ -107,22 +205,26 @@ gated on all of the following:
    only 4 of the first 200 pools clear `$20k` TVL; default paper floors
    currently admit none of them), so floors must be calibrated to real data
    before drawing conclusions.
-2. **SDK pin + read fixtures:** exact-pin the official DLMM Pro SDK (or
-   documented CPI surface), commit mainnet read fixtures, assert program-ID
-   ownership on every instruction.
+2. **SDK pin + read fixtures:** exact-pin the official DLMM Pro SDK (done:
+   `@meteora-ag/dlmm-pro-sdk@0.2.0`), commit mainnet read fixtures, assert
+   program-ID ownership on every instruction (the SDK port + signer allowlist
+   are done).
 3. **Position identity & lifecycle:** position-NFT/account identity, exact
    tick math, collect/close semantics, reconcile, stale-read handling, and
    both-legs-or-NULL settlement wired through the venue-agnostic contract
-   (`engine/venue-execution.ts`).
+   (`engine/venue-execution.ts`). The position-NFT identity, multi-range
+   slots, close path and both-legs-or-NULL booking are wired; reconcile and
+   stale-read handling for the live lane remain promotion work.
 4. **Gate parity:** token-risk/blacklist/freeze screening, fee/IL and
    volume-authenticity semantics for tick venues, min-ticket/percentage caps,
    exit-impact probe on the non-major leg.
 5. **Canary sizing + rollback:** dedicated tiny caps, paper-first soak on the
    live profile shape, clean `prism audit-pnl` closes, and a single
-   default-off live opt-in kill switch (planned for Slice 2; it does not
-   exist yet).
-6. **Formal re-run:** `bun run verify` green including the new Lean/TLA
-   controls and negative controls after wiring.
+   default-off live opt-in kill switch (`DLMM_PRO_LIVE_ENABLED`, done; the
+   scan loop does not consume it yet).
+6. **Formal re-run:** `bun run verify` green including the Lean/TLA controls
+   and negative controls after wiring (`DlmmProLive.tla` is wired into
+   `bun run verify:tla`).
 
 Until then the lane stays opt-in paper only (`DLMM_PRO_PAPER_ENABLED=true`
 **and** `PAPER_TRADING=true`), with the isolated ledger and reset-generation
@@ -139,3 +241,14 @@ guard documented in `docs/dlmm-pro-paper-lane.md`.
   fixed-fee/base-fee contract and the access-state matrix.
 - `bench/dlmm-pro-paper-e2e.test.ts` — full cycle through the live market
   layer over the captured payload to a persisted paper row.
+- `bench/dlmm-pro-live.test.ts` — gate/preflight, entry-overhead and
+  both-legs-or-NULL close composition, `validateDlmmProRanges` (0/1/45/46
+  ranges, overlap, alignment) and the multi-range open/add/remove paths
+  (ENTER gate vs EXIT sovereignty).
+- `bench/dlmm-pro-limit-orders.test.ts` — ask-side above-active alignment,
+  the 1–25 tick cap, `evaluateMakerUnwind` loss-cap/timeout/downtrend
+  cancel-and-market-exit, fill detection + close, live-gate refusal on
+  placement, EXIT sovereignty on cancel/close, and `PolicyGuardedSigner`
+  program-ID enforcement.
+- `native/tla/DlmmProLive.tla` + fixed/buggy configs — registered in
+  `scripts/tla-verify.sh` and executed by `bun run verify:tla`.

@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { LIMIT_ORDER_MAX_TICK, POSITION_MAX_RANGE } from "@meteora-ag/dlmm-pro-sdk";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { dlmmProLive, type DlmmProLiveDeps } from "../engine/dlmm-pro-live.js";
 import { LocalKeypairSigner } from "../engine/signer-service.js";
+import { SignerPolicyViolationError } from "../engine/signer-policy.js";
 import type { VenueEnterRequest, VenueLiveGateInput } from "../engine/venue-execution.js";
 import { venueById } from "../engine/venue.js";
-import type {
-  DlmmProBuiltTransaction,
-  DlmmProPoolRead,
-  DlmmProPositionRead,
-  DlmmProSdkPort,
+import {
+  validateDlmmProRanges,
+  type DlmmProBuiltTransaction,
+  type DlmmProLimitOrderRead,
+  type DlmmProPoolRead,
+  type DlmmProPositionRead,
+  type DlmmProSdkPort,
+  type DlmmProTickRange,
 } from "../engine/venues/dlmm-pro-sdk-port.js";
 
 const DPRO_PROGRAM_ID = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
@@ -23,6 +28,40 @@ const FAKE_OWNER = OWNER_KEYPAIR.publicKey.toBase58();
 const FAKE_POSITION = "FakePosition111111111111111111111111111111";
 const FAKE_NFT = "FakeNft1111111111111111111111111111111111";
 const FAKE_NFT_ACCOUNT = "FakeNftAccount111111111111111111111111111";
+const FAKE_LIMIT_ORDER = "FakeLimitOrder1111111111111111111111111111";
+const UNKNOWN_PROGRAM_ID = Keypair.generate().publicKey.toBase58();
+
+const TWO_RANGES: ReadonlyArray<DlmmProTickRange> = [
+  { tickLowerId: -2000, tickUpperId: -1000 },
+  { tickLowerId: -1000, tickUpperId: 0 },
+];
+
+function multiRangePositionRead(overrides: Partial<DlmmProPositionRead> = {}): DlmmProPositionRead {
+  return positionRead({
+    tickLowerId: -2000,
+    tickUpperId: 0,
+    slots: [
+      {
+        index: 0,
+        tickLowerId: -2000,
+        tickUpperId: -1000,
+        liquidityAtomic: "1000000",
+        feeXAtomic: "0",
+        feeYAtomic: "0",
+      },
+      {
+        index: 1,
+        tickLowerId: -1000,
+        tickUpperId: 0,
+        liquidityAtomic: "2000000",
+        feeXAtomic: "0",
+        feeYAtomic: "0",
+      },
+    ],
+    liquidityAtomic: "3000000",
+    ...overrides,
+  });
+}
 
 const LIVE_GATE: VenueLiveGateInput = {
   enabled: true,
@@ -116,11 +155,13 @@ function positionRead(overrides: Partial<DlmmProPositionRead> = {}): DlmmProPosi
 interface FakePortOptions {
   readonly pool?: DlmmProPoolRead;
   readonly position?: DlmmProPositionRead | null;
+  readonly limitOrder?: DlmmProLimitOrderRead | null;
   readonly failPoolRead?: boolean;
   readonly failOpenBuild?: boolean;
   readonly failCloseBuild?: boolean;
   readonly failCloseSend?: boolean;
   readonly zeroLiquidity?: boolean;
+  readonly unknownProgramOnRemove?: boolean;
   readonly openSolFeeLamports?: bigint;
   readonly addXAtomic?: bigint;
   readonly addYAtomic?: bigint;
@@ -140,6 +181,7 @@ interface FakeDlmmProPort {
   tokenAtomic: Map<string, bigint>;
   pool: DlmmProPoolRead;
   position: DlmmProPositionRead | null;
+  limitOrder: DlmmProLimitOrderRead | null;
   callsTo: (method: string) => Array<{ method: string; input: unknown }>;
 }
 
@@ -150,6 +192,12 @@ const ACTION_CODE = {
   "claim-fee": 4,
   "claim-reward": 5,
   "close-position": 6,
+  "open-multi-range-position": 7,
+  "add-multi-range-liquidity": 8,
+  "remove-multi-range-liquidity": 9,
+  "open-limit-order": 10,
+  "cancel-limit-order": 11,
+  "close-limit-order": 12,
 } as const;
 
 // oxlint-disable-next-line complexity -- deterministic fake port: one branch per SDK method/action.
@@ -181,12 +229,14 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
     tokenAtomic,
     pool: options.pool ?? poolRead(),
     position: options.position === undefined ? positionRead() : options.position,
+    limitOrder: options.limitOrder ?? null,
     callsTo: (method) => calls.filter((call) => call.method === method),
   };
 
   function built(
     action: keyof typeof ACTION_CODE,
     extraSigners: ReadonlyArray<PublicKey> = [],
+    programId: string = DPRO_PROGRAM_ID,
   ): DlmmProBuiltTransaction {
     const code = ACTION_CODE[action];
     const keys = [
@@ -199,7 +249,7 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
       instructions: [
         new TransactionInstruction({
           keys,
-          programId: new PublicKey(DPRO_PROGRAM_ID),
+          programId: new PublicKey(programId),
           data: Buffer.from([code]),
         }),
         new TransactionInstruction({
@@ -215,12 +265,12 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
   function recordSend(transaction: Transaction): string {
     sent.push(transaction);
     const code = transaction.instructions[0]?.data[0] ?? 0;
-    if (code === 1) solLamports.current -= openSolFee;
-    if (code === 2) {
+    if (code === 1 || code === 7) solLamports.current -= openSolFee;
+    if (code === 2 || code === 8) {
       tokenAtomic.set(FAKE_MINT_X, (tokenAtomic.get(FAKE_MINT_X) ?? 0n) - addX);
       tokenAtomic.set(FAKE_MINT_Y, (tokenAtomic.get(FAKE_MINT_Y) ?? 0n) - addY);
     }
-    if (code === 3) {
+    if (code === 3 || code === 9) {
       tokenAtomic.set(FAKE_MINT_X, (tokenAtomic.get(FAKE_MINT_X) ?? 0n) + removeX);
       tokenAtomic.set(FAKE_MINT_Y, (tokenAtomic.get(FAKE_MINT_Y) ?? 0n) + removeY);
     }
@@ -235,6 +285,7 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
       if (options.failCloseSend === true) throw new Error("fake port: close send failed");
       solLamports.current += closeRent;
     }
+    if (code === 12) solLamports.current += closeRent;
     txCounter += 1;
     return `fake-tx-${txCounter}`;
   }
@@ -307,6 +358,50 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
         remove: BigInt(input.position.liquidityAtomic) > 0n ? built("remove-liquidity") : null,
         close: built("close-position"),
       };
+    },
+    async buildOpenMultiRangePosition(input) {
+      calls.push({ method: "buildOpenMultiRangePosition", input });
+      if (options.failOpenBuild === true) {
+        throw new Error("fake port: open multi-range build failed");
+      }
+      return {
+        open: built("open-multi-range-position", [new PublicKey(input.nftMint)]),
+        add: built("add-multi-range-liquidity"),
+        positionAddress: FAKE_POSITION,
+        nftAccount: FAKE_NFT_ACCOUNT,
+      };
+    },
+    async buildAddMultiRangeLiquidity(input) {
+      calls.push({ method: "buildAddMultiRangeLiquidity", input });
+      return built("add-multi-range-liquidity");
+    },
+    async buildRemoveMultiRangeLiquidity(input) {
+      calls.push({ method: "buildRemoveMultiRangeLiquidity", input });
+      return built(
+        "remove-multi-range-liquidity",
+        [],
+        options.unknownProgramOnRemove === true ? UNKNOWN_PROGRAM_ID : DPRO_PROGRAM_ID,
+      );
+    },
+    async readLimitOrder(input) {
+      calls.push({ method: "readLimitOrder", input });
+      return state.limitOrder;
+    },
+    async buildOpenLimitOrder(input) {
+      calls.push({ method: "buildOpenLimitOrder", input });
+      return {
+        ...built("open-limit-order", [new PublicKey(input.nftMint)]),
+        limitOrderAddress: FAKE_LIMIT_ORDER,
+        nftAccount: FAKE_NFT_ACCOUNT,
+      };
+    },
+    async buildCancelLimitOrder(input) {
+      calls.push({ method: "buildCancelLimitOrder", input });
+      return built("cancel-limit-order");
+    },
+    async buildCloseLimitOrder(input) {
+      calls.push({ method: "buildCloseLimitOrder", input });
+      return built("close-limit-order");
     },
   };
   state.port = port;
@@ -828,5 +923,186 @@ describe("DLMM Pro live adapter signer integration", () => {
     const result = await adapter.openPosition(ENTER_REQUEST);
     expect(result.txSignatures).toHaveLength(2);
     expect(fake.sent).toHaveLength(2);
+  });
+});
+
+describe("DLMM Pro multi-range validation", () => {
+  it("pins the SDK-verified limits", () => {
+    expect(POSITION_MAX_RANGE).toBe(45);
+    expect(LIMIT_ORDER_MAX_TICK).toBe(25);
+    const fortyFive = Array.from({ length: 45 }, (_, index) => ({
+      tickLowerId: index * 20,
+      tickUpperId: index * 20 + 10,
+    }));
+    expect(validateDlmmProRanges(fortyFive, 10).ok).toBe(true);
+    const fortySix = [...fortyFive, { tickLowerId: 900, tickUpperId: 910 }];
+    expect(validateDlmmProRanges(fortySix, 10)).toMatchObject({
+      ok: false,
+      code: "too-many-ranges",
+    });
+  });
+
+  it("admits one range and rejects zero, inverted, unaligned, unsorted, overlapping and bad spacing", () => {
+    expect(validateDlmmProRanges([{ tickLowerId: -10, tickUpperId: 10 }], 10)).toEqual({
+      ok: true,
+      ranges: [{ tickLowerId: -10, tickUpperId: 10 }],
+    });
+    const cases: Array<[ReadonlyArray<DlmmProTickRange>, number, string]> = [
+      [[], 10, "no-ranges"],
+      [[{ tickLowerId: 10, tickUpperId: 10 }], 10, "inverted-range"],
+      [[{ tickLowerId: -10, tickUpperId: 15 }], 10, "unaligned-tick"],
+      [
+        [
+          { tickLowerId: 10, tickUpperId: 20 },
+          { tickLowerId: 0, tickUpperId: 10 },
+        ],
+        10,
+        "ranges-not-ascending",
+      ],
+      [
+        [
+          { tickLowerId: 0, tickUpperId: 20 },
+          { tickLowerId: 10, tickUpperId: 30 },
+        ],
+        10,
+        "ranges-overlap",
+      ],
+      [[{ tickLowerId: -10, tickUpperId: 10 }], 0, "invalid-tick-spacing"],
+      [[{ tickLowerId: -443_640, tickUpperId: 10 }], 10, "tick-out-of-bounds"],
+    ];
+    for (const [ranges, spacing, code] of cases) {
+      expect(validateDlmmProRanges(ranges, spacing)).toMatchObject({ ok: false, code });
+    }
+  });
+});
+
+describe("DLMM Pro live adapter multi-range", () => {
+  const MULTI_ENTER = {
+    poolAddress: FAKE_POOL,
+    ranges: TWO_RANGES,
+    sizeUsd: 150,
+    amountXAtomic: "1000000000",
+    amountYAtomic: "50000000",
+    base: "x",
+    slippageBps: 100,
+  } as const;
+
+  it("openMultiRangePosition requires the live gate and a valid 1..45 range set", async () => {
+    const disabled = makeAdapter(createFakeDlmmProPort(), { enabled: false });
+    await expect(disabled.openMultiRangePosition(MULTI_ENTER)).rejects.toThrow(/disabled/);
+
+    const fake = createFakeDlmmProPort();
+    const adapter = makeAdapter(fake);
+    await expect(adapter.openMultiRangePosition({ ...MULTI_ENTER, ranges: [] })).rejects.toThrow(
+      /no-ranges/,
+    );
+    await expect(
+      adapter.openMultiRangePosition({
+        ...MULTI_ENTER,
+        ranges: [
+          { tickLowerId: 0, tickUpperId: 20 },
+          { tickLowerId: 10, tickUpperId: 30 },
+        ],
+      }),
+    ).rejects.toThrow(/ranges-overlap/);
+    expect(fake.callsTo("buildOpenMultiRangePosition")).toHaveLength(0);
+  });
+
+  it("openMultiRangePosition opens and adds 1..45 ranges, measuring overhead", async () => {
+    const fake = createFakeDlmmProPort();
+    const result = await makeAdapter(fake).openMultiRangePosition(MULTI_ENTER);
+    expect(fake.callsTo("buildOpenMultiRangePosition")[0]?.input).toMatchObject({
+      poolAddress: FAKE_POOL,
+      ranges: TWO_RANGES,
+      amountXAtomic: "1000000000",
+      amountYAtomic: "50500000",
+    });
+    expect(fake.sent).toHaveLength(2);
+    expect(result.txSignatures).toHaveLength(2);
+    expect(result.entryOverheadUsd).toBeCloseTo(1);
+  });
+
+  it("addMultiRangeLiquidity requires the live gate, add-liquidity and matching slots", async () => {
+    const request = {
+      reference: REF,
+      ranges: TWO_RANGES,
+      amountXAtomic: "100000000",
+      amountYAtomic: "5000000",
+      base: "x",
+      slippageBps: 100,
+    } as const;
+    const position = multiRangePositionRead();
+    const disabled = makeAdapter(createFakeDlmmProPort({ position }), { enabled: false });
+    await expect(disabled.addMultiRangeLiquidity(request)).rejects.toThrow(/disabled/);
+
+    const paused = createFakeDlmmProPort({
+      position,
+      pool: poolRead({ addLiquidityEnabled: false }),
+    });
+    await expect(makeAdapter(paused).addMultiRangeLiquidity(request)).rejects.toThrow(
+      /add-liquidity is disabled/,
+    );
+
+    const mismatch = createFakeDlmmProPort({ position });
+    await expect(
+      makeAdapter(mismatch).addMultiRangeLiquidity({
+        ...request,
+        ranges: [
+          { tickLowerId: 0, tickUpperId: 10 },
+          { tickLowerId: 10, tickUpperId: 20 },
+        ],
+      }),
+    ).rejects.toThrow(/does not match the on-chain position slot/);
+    expect(mismatch.callsTo("buildAddMultiRangeLiquidity")).toHaveLength(0);
+
+    const fake = createFakeDlmmProPort({ position });
+    const result = await makeAdapter(fake).addMultiRangeLiquidity(request);
+    expect(fake.callsTo("buildAddMultiRangeLiquidity")).toHaveLength(1);
+    expect(result.txSignatures).toHaveLength(1);
+  });
+
+  it("removeMultiRangeLiquidity is EXIT-sovereign and only needs its on-chain group", async () => {
+    const position = multiRangePositionRead();
+    const request = {
+      reference: REF,
+      ranges: TWO_RANGES,
+      liquidityAtomic: "1500000",
+      amountMinXAtomic: "0",
+      amountMinYAtomic: "0",
+    } as const;
+
+    // Live flag off and add-liquidity paused must not block the exit.
+    const exitSovereign = createFakeDlmmProPort({
+      position,
+      pool: poolRead({ addLiquidityEnabled: false }),
+    });
+    const result = await makeAdapter(exitSovereign, { enabled: false }).removeMultiRangeLiquidity(
+      request,
+    );
+    expect(result.txSignatures).toHaveLength(1);
+    expect(exitSovereign.callsTo("buildRemoveMultiRangeLiquidity")).toHaveLength(1);
+
+    const blocked = createFakeDlmmProPort({
+      position,
+      pool: poolRead({ removeLiquidityEnabled: false }),
+    });
+    await expect(
+      makeAdapter(blocked, { enabled: false }).removeMultiRangeLiquidity(request),
+    ).rejects.toThrow(/remove-liquidity is disabled/);
+
+    const mismatch = createFakeDlmmProPort({ position });
+    await expect(
+      makeAdapter(mismatch, { enabled: false }).removeMultiRangeLiquidity({
+        ...request,
+        ranges: TWO_RANGES.slice(0, 1),
+      }),
+    ).rejects.toThrow(/do not match/);
+    expect(mismatch.callsTo("buildRemoveMultiRangeLiquidity")).toHaveLength(0);
+
+    const foreign = createFakeDlmmProPort({ position, unknownProgramOnRemove: true });
+    await expect(
+      makeAdapter(foreign, { enabled: false }).removeMultiRangeLiquidity(request),
+    ).rejects.toBeInstanceOf(SignerPolicyViolationError);
+    expect(foreign.sent).toHaveLength(0);
   });
 });
