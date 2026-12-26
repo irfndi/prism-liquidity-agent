@@ -97,7 +97,12 @@ function overrides(patch: Partial<CaseInput>): CaseInput {
   return { ...BASE, ...patch };
 }
 
+const seenInputs = new Set<string>();
+
 function addRow(rows: Row[], name: string, input: CaseInput): void {
+  const inputKey = JSON.stringify(input);
+  if (seenInputs.has(inputKey)) return;
+  seenInputs.add(inputKey);
   const sizeUsd = input.sizeMicro / 1_000_000;
   const floorUsd = input.floorMicro / 1_000_000;
   const staticMinUsd = input.staticMinMicro / 1_000_000;
