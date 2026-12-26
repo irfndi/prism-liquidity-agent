@@ -165,7 +165,7 @@ describe("read-only venue inspector", () => {
 
   it("finds a Meteora DLMM Pro pool when requested and reports ticks/scheduled fee/limit orders", async () => {
     const fetchImpl: FetchLike = async (input) => {
-      expect(requestUrl(input)).toBe(`https://dlmm-pro-api.meteora.ag/pools/${POOL}`);
+      expect(requestUrl(input)).toBe(`https://dlmm-pro.datapi.meteora.ag/pools/${POOL}`);
       return jsonResponse(
         JSON.stringify({
           address: POOL,

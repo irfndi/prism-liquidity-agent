@@ -36,39 +36,59 @@ import {
 /**
  * Read-only Meteora DLMM Pro pool client (P1 of Roadmap Issue #521).
  *
- * Fail-closed contract for the DLMM Pro indexer/API payload (override the
- * base URL with `DLMM_PRO_API_URL`, default `https://dlmm-pro-api.meteora.ag`):
- *   - GET /pools/<poolAddress> returns one pool object directly;
- *     GET /pools?limit=<n> returns `{ data: [pool, ...] }`.
- *   - `programId` when present must equal the DLMM Pro program id
- *     (`dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), else null.
- *   - Tokens: `tokenX`/`token_x` and `tokenY`/`token_y` object (mint or
- *     address, symbol, decimals, priceUsd/price) or bare mint string.
- *   - `price`/`priceNative` human tokenY-per-tokenX; when absent it is
- *     derived exactly from `currentTick` + decimals (never guessed).
- *   - `tickSpacing`/`tick_spacing` (ticks), `currentTick`/`current_tick`
- *     (also `activeTick`), optional `sqrtPrice` and `liquidity` atomics.
- *   - `tvl`/`tvlUsd`, `volume24hUsd` or `volume["24h"]`, `fees24hUsd` or
- *     `fees["24h"]` are USD; missing/unparseable fields stay null.
- *   - `feeSchedule`/`fee_schedule`: `{ mode: "fixed"|"time_linear"|
- *     "time_exponential", cliffFeePct|baseFeePct, floorFeePct,
- *     periodSeconds, decayPerPeriodPct|decayFractionPerPeriod }`; scheduled
- *     modes require floor/period/decay or the schedule is unknown (null).
- *   - `activationTime` (unix seconds; or explicit `activationTimeMs`),
- *     `isActive`, `circuitBreakerTripped`, `actionsDisabled`, `createdAt`
- *     (unix seconds; or explicit `createdAtMs`).
+ * Fail-closed contract for the live DLMM Pro indexer payload (override the
+ * base URL with `DLMM_PRO_API_URL`, default
+ * `https://dlmm-pro.datapi.meteora.ag`; live-probed 2026-12-26):
+ *   - GET /pools/<poolAddress> returns one pool object directly.
+ *   - GET /pools returns `{ total, pages, current_page, page_size, data }`
+ *     with a server-fixed `page_size` (10 unless `page_size` is sent). The
+ *     `limit` query parameter is ignored, so a requested limit is satisfied
+ *     by walking `page=1..` (`page_size` capped at 100).
+ *   - Optional `programId`/`program_id` must equal the DLMM Pro program id
+ *     (`dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`) when present.
+ *   - Tokens: `token_x`/`tokenX` and `token_y`/`tokenY` object (mint or
+ *     address, symbol, decimals, priceUsd/price) or bare mint string; the
+ *     live payload also carries `is_verified` and
+ *     `freeze_authority_disabled` which map onto `snapshot.safety`.
+ *   - `current_price`/`price` human tokenY-per-tokenX; when absent it is
+ *     derived exactly from the current tick + decimals (never guessed).
+ *   - `tick_current_id` (also `current_tick`/`currentTick`/`activeTick`),
+ *     `pool_config.tick_spacing` (also top-level `tick_spacing`), optional
+ *     `sqrtPrice` and `liquidity` atomics.
+ *   - `tvl`, `volume["24h"]`, `fees["24h"]` (falling back to
+ *     `limit_order_fees["24h"]`) are USD; missing/unparseable fields stay
+ *     null.
+ *   - `feeSchedule`/`fee_schedule` (explicit multi-mode contract): `{ mode:
+ *     "fixed"|"time_linear"|"time_exponential", cliffFeePct|baseFeePct,
+ *     floorFeePct, periodSeconds, decayPerPeriodPct|
+ *     decayFractionPerPeriod }`; scheduled modes require floor/period/decay
+ *     or the schedule is unknown (null). When no explicit schedule exists,
+ *     `pool_config.base_fee_pct` becomes a FLAT schedule ONLY when
+ *     `pool_config.has_fee_scheduler === false`; a scheduler-enabled pool
+ *     with no schedule parameters stays unknown (a fake decay curve is never
+ *     synthesized). `feePctNow` falls back to `base_fee_pct` when the
+ *     schedule is absent.
+ *   - `activationTime` (unix seconds or ms; or explicit `activationTimeMs`),
+ *     `pool_config.is_activated` (`isActive`), `circuitBreakerTripped`,
+ *     `actionsDisabled`, and the live access flags `add_liquidity_enabled`,
+ *     `remove_liquidity_enabled`, `swap_enabled`. `created_at` is already
+ *     unix MILLISECONDS (values below 1e12 are treated as seconds).
+ *   - `is_blacklisted` maps to `safety.blacklisted` and is ALWAYS
+ *     fail-closed: a blacklisted pool can never be enter-eligible.
  *   - `fees24hUsd` is the raw reported print (never synthesized); the
  *     scheduled expected fee metrics live under `snapshot.dlmmPro` and use
  *     the time-weighted `expectedAverageFeePct` over the hold horizon.
  *
  * Access/ENTER eligibility is computed through `poolEnterEligibility`:
- * unknown or closed activation, unknown or tripped circuit breaker, and
- * unknown action-disabled state all fail closed. No wallet, DB, or tx.
+ * unknown or closed activation, missing access flags, and unknown
+ * action-disabled state all fail closed. No wallet, DB, or tx.
  */
 
 const logger = createLogger("venues/dlmm-pro-readonly");
-const DEFAULT_BASE_URL = "https://dlmm-pro-api.meteora.ag";
+const DEFAULT_BASE_URL = "https://dlmm-pro.datapi.meteora.ag";
 const DEFAULT_HOLD_HORIZON_MS = 12 * 3_600_000;
+const LIST_PAGE_SIZE_MAX = 100;
+const LIST_MAX_PAGES = 100;
 const DLMM_PRO_PROGRAM_ID = venueById("meteora-dlmm-pro").programId;
 
 export interface DlmmProRequestOptions extends ReadonlyRequestOptions {
@@ -90,6 +110,21 @@ interface RawDlmmProToken {
   readonly price?: unknown;
   readonly priceUsd?: unknown;
   readonly price_usd?: unknown;
+  readonly isVerified?: unknown;
+  readonly is_verified?: unknown;
+  readonly freezeAuthorityDisabled?: unknown;
+  readonly freeze_authority_disabled?: unknown;
+}
+
+interface RawDlmmProPoolConfig {
+  readonly tickSpacing?: unknown;
+  readonly tick_spacing?: unknown;
+  readonly baseFeePct?: unknown;
+  readonly base_fee_pct?: unknown;
+  readonly hasFeeScheduler?: unknown;
+  readonly has_fee_scheduler?: unknown;
+  readonly isActivated?: unknown;
+  readonly is_activated?: unknown;
 }
 
 interface RawDlmmProFeeSchedule {
@@ -114,6 +149,9 @@ interface RawDlmmProWindow {
 
 interface RawDlmmProListEnvelope {
   readonly data?: unknown;
+  readonly pages?: unknown;
+  readonly total?: unknown;
+  readonly page_size?: unknown;
 }
 
 interface RawDlmmProPool {
@@ -122,6 +160,8 @@ interface RawDlmmProPool {
   readonly pool_address?: unknown;
   readonly programId?: unknown;
   readonly program_id?: unknown;
+  readonly poolConfig?: unknown;
+  readonly pool_config?: unknown;
   readonly tokenX?: unknown;
   readonly token_x?: unknown;
   readonly tokenY?: unknown;
@@ -129,8 +169,12 @@ interface RawDlmmProPool {
   readonly price?: unknown;
   readonly priceNative?: unknown;
   readonly price_native?: unknown;
+  readonly currentPrice?: unknown;
+  readonly current_price?: unknown;
   readonly currentTick?: unknown;
   readonly current_tick?: unknown;
+  readonly tickCurrentId?: unknown;
+  readonly tick_current_id?: unknown;
   readonly activeTick?: unknown;
   readonly active_tick?: unknown;
   readonly tickSpacing?: unknown;
@@ -150,12 +194,16 @@ interface RawDlmmProPool {
   readonly volume24h?: unknown;
   readonly volume_24h?: unknown;
   readonly fees?: unknown;
+  readonly limitOrderFees?: unknown;
+  readonly limit_order_fees?: unknown;
   readonly fees24hUsd?: unknown;
   readonly fees_24h_usd?: unknown;
   readonly fees24h?: unknown;
   readonly fees_24h?: unknown;
   readonly feeSchedule?: unknown;
   readonly fee_schedule?: unknown;
+  readonly baseFeePct?: unknown;
+  readonly base_fee_pct?: unknown;
   readonly activationTimeMs?: unknown;
   readonly activation_time_ms?: unknown;
   readonly activationTime?: unknown;
@@ -166,6 +214,16 @@ interface RawDlmmProPool {
   readonly circuit_breaker_tripped?: unknown;
   readonly actionsDisabled?: unknown;
   readonly actions_disabled?: unknown;
+  readonly addLiquidityEnabled?: unknown;
+  readonly add_liquidity_enabled?: unknown;
+  readonly removeLiquidityEnabled?: unknown;
+  readonly remove_liquidity_enabled?: unknown;
+  readonly swapEnabled?: unknown;
+  readonly swap_enabled?: unknown;
+  readonly isBlacklisted?: unknown;
+  readonly is_blacklisted?: unknown;
+  readonly hasWarning?: unknown;
+  readonly has_warning?: unknown;
   readonly createdAtMs?: unknown;
   readonly created_at_ms?: unknown;
   readonly poolCreatedAtMs?: unknown;
@@ -175,15 +233,6 @@ interface RawDlmmProPool {
   readonly poolCreatedAt?: unknown;
   readonly pool_created_at?: unknown;
 }
-
-const UNKNOWN_SAFETY: VenuePoolSafety = {
-  blacklisted: null,
-  verifiedX: null,
-  verifiedY: null,
-  freezeDisabledX: null,
-  freezeDisabledY: null,
-  hasWarning: null,
-};
 
 function readToken<T>(raw: T): VenuePoolToken | null {
   if (Object.prototype.toString.call(raw) === "[object String]") {
@@ -230,6 +279,62 @@ function readTokens(
   const tokenY = readToken(row.tokenY ?? row.token_y);
   if (tokenX === null || tokenY === null) return null;
   return { tokenX, tokenY };
+}
+
+function readPoolConfig(row: RawDlmmProPool): RawDlmmProPoolConfig | null {
+  const raw = row.poolConfig ?? row.pool_config;
+  if (!isNonNullObject(raw)) return null;
+  // SAFETY: The object guard above establishes the pool-config shape before field reads.
+  return raw as RawDlmmProPoolConfig;
+}
+
+function readFeePct<T>(value: T): number | null {
+  const parsed = readNonNegativeNumber(value);
+  return parsed !== null && parsed <= 99 ? parsed : null;
+}
+
+function readBaseFeePct(row: RawDlmmProPool): number | null {
+  const config = readPoolConfig(row);
+  return (
+    readFeePct(config?.baseFeePct) ??
+    readFeePct(config?.base_fee_pct) ??
+    readFeePct(row.baseFeePct) ??
+    readFeePct(row.base_fee_pct)
+  );
+}
+
+function readHasFeeScheduler(row: RawDlmmProPool): boolean | null {
+  const config = readPoolConfig(row);
+  return readBoolean(config?.hasFeeScheduler) ?? readBoolean(config?.has_fee_scheduler);
+}
+
+interface TokenSafety {
+  readonly verified: boolean | null;
+  readonly freezeDisabled: boolean | null;
+}
+
+function readTokenSafety<T>(raw: T): TokenSafety {
+  if (!isNonNullObject(raw)) return { verified: null, freezeDisabled: null };
+  // SAFETY: The object guard above establishes the token shape before field reads.
+  const token = raw as RawDlmmProToken;
+  return {
+    verified: readBoolean(token.isVerified) ?? readBoolean(token.is_verified),
+    freezeDisabled:
+      readBoolean(token.freezeAuthorityDisabled) ?? readBoolean(token.freeze_authority_disabled),
+  };
+}
+
+function readSafety(row: RawDlmmProPool): VenuePoolSafety {
+  const tokenX = readTokenSafety(row.tokenX ?? row.token_x);
+  const tokenY = readTokenSafety(row.tokenY ?? row.token_y);
+  return {
+    blacklisted: readBoolean(row.isBlacklisted) ?? readBoolean(row.is_blacklisted),
+    verifiedX: tokenX.verified,
+    verifiedY: tokenY.verified,
+    freezeDisabledX: tokenX.freezeDisabled,
+    freezeDisabledY: tokenY.freezeDisabled,
+    hasWarning: readBoolean(row.hasWarning) ?? readBoolean(row.has_warning),
+  };
 }
 
 function readScheduleFees(
@@ -297,6 +402,19 @@ function readFeeSchedule<T>(raw: T): FeeSchedule | null {
   if (modeText === "time_linear") return readLinearSchedule(row);
   if (modeText === "time_exponential") return readExponentialSchedule(row);
   return null;
+}
+
+/**
+ * Explicit schedule when the payload carries one. Otherwise a FLAT schedule
+ * from `pool_config.base_fee_pct` is accepted ONLY for a pool that declares
+ * no fee scheduler — a scheduler-enabled pool whose schedule parameters are
+ * absent stays unknown rather than receiving a synthesized decay curve.
+ */
+function readPoolFeeSchedule(row: RawDlmmProPool, baseFeePct: number | null): FeeSchedule | null {
+  const explicit = readFeeSchedule(row.feeSchedule ?? row.fee_schedule);
+  if (explicit !== null) return explicit;
+  if (readHasFeeScheduler(row) !== false || baseFeePct === null) return null;
+  return validSchedule({ mode: "fixed", cliffFeePct: baseFeePct, floorFeePct: baseFeePct });
 }
 
 /** Scheduled fee percent at `nowMs`; fixed schedules are activation-independent. */
@@ -383,7 +501,10 @@ function activationGate(
 ): boolean | null {
   if (isActive === null) return null;
   if (!isActive) return false;
-  if (activationTimeMs === null) return null;
+  // The live payload exposes only `pool_config.is_activated`, so an absent
+  // activation timestamp no longer blocks entry on its own; a timestamp that
+  // IS present is still enforced.
+  if (activationTimeMs === null) return true;
   return nowMs >= activationTimeMs;
 }
 
@@ -402,22 +523,6 @@ function andGate(left: boolean | null, right: boolean | null): boolean | null {
   return null;
 }
 
-function readEnterEligibility(
-  isActive: boolean | null,
-  activationTimeMs: number | null,
-  circuitBreakerTripped: boolean | null,
-  actionsDisabled: boolean | null,
-  nowMs: number,
-): EnterEligibility {
-  const breakersClear = breakerGate(circuitBreakerTripped, actionsDisabled);
-  const depositsOpen = andGate(activationGate(isActive, activationTimeMs, nowMs), breakersClear);
-  return poolEnterEligibility("dlmm_pro", {
-    depositsOpen,
-    withdrawalsOpen: depositsOpen,
-    removeLiquidityEnabled: breakersClear,
-  });
-}
-
 function firstNonNegative<T>(values: ReadonlyArray<T>): number | null {
   for (const value of values) {
     const parsed = readNonNegativeNumber(value);
@@ -426,10 +531,20 @@ function firstNonNegative<T>(values: ReadonlyArray<T>): number | null {
   return null;
 }
 
-function secondsToMs(seconds: number | null): number | null {
-  if (seconds === null) return null;
-  const ms = seconds * 1000;
-  return Number.isFinite(ms) ? ms : null;
+function firstInteger<T>(values: ReadonlyArray<T>): number | null {
+  for (const value of values) {
+    const parsed = readInteger(value);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
+function firstBoolean<T>(values: ReadonlyArray<T>): boolean | null {
+  for (const value of values) {
+    const parsed = readBoolean(value);
+    if (parsed !== null) return parsed;
+  }
+  return null;
 }
 
 function representableTimestampMs(ms: number | null): number | null {
@@ -438,24 +553,38 @@ function representableTimestampMs(ms: number | null): number | null {
   return Number.isNaN(new Date(ms).getTime()) ? null : ms;
 }
 
+/**
+ * Timestamps on the live DLMM Pro payload are unix MILLISECONDS (e.g.
+ * `created_at: 1796530120000`). Values below 1e12 are unix seconds and are
+ * scaled; values at/above 1e12 are already milliseconds and pass through —
+ * the old unconditional ×1000 pushed a millisecond `created_at` ~57,000 years
+ * into the future.
+ */
+function timestampMs(value: number | null): number | null {
+  if (value === null) return null;
+  return representableTimestampMs(value >= 1e12 ? value : value * 1000);
+}
+
 function readActivationTimeMs(row: RawDlmmProPool): number | null {
-  return representableTimestampMs(
-    firstNonNegative([row.activationTimeMs, row.activation_time_ms]) ??
-      secondsToMs(firstNonNegative([row.activationTime, row.activation_time])),
+  return (
+    representableTimestampMs(firstNonNegative([row.activationTimeMs, row.activation_time_ms])) ??
+    timestampMs(firstNonNegative([row.activationTime, row.activation_time]))
   );
 }
 
 function readPoolCreatedAtMs(row: RawDlmmProPool): number | null {
-  return representableTimestampMs(
-    firstNonNegative([
-      row.createdAtMs,
-      row.created_at_ms,
-      row.poolCreatedAtMs,
-      row.pool_created_at_ms,
-    ]) ??
-      secondsToMs(
-        firstNonNegative([row.createdAt, row.created_at, row.poolCreatedAt, row.pool_created_at]),
-      ),
+  return (
+    representableTimestampMs(
+      firstNonNegative([
+        row.createdAtMs,
+        row.created_at_ms,
+        row.poolCreatedAtMs,
+        row.pool_created_at_ms,
+      ]),
+    ) ??
+    timestampMs(
+      firstNonNegative([row.createdAt, row.created_at, row.poolCreatedAt, row.pool_created_at]),
+    )
   );
 }
 
@@ -484,12 +613,21 @@ interface ParsedTickData {
 }
 
 function readTickData(row: RawDlmmProPool): ParsedTickData {
-  const currentTick =
-    readInteger(row.currentTick) ??
-    readInteger(row.current_tick) ??
-    readInteger(row.activeTick) ??
-    readInteger(row.active_tick);
-  const spacingRaw = readInteger(row.tickSpacing) ?? readInteger(row.tick_spacing);
+  const config = readPoolConfig(row);
+  const currentTick = firstInteger([
+    row.tickCurrentId,
+    row.tick_current_id,
+    row.currentTick,
+    row.current_tick,
+    row.activeTick,
+    row.active_tick,
+  ]);
+  const spacingRaw = firstInteger([
+    config?.tickSpacing,
+    config?.tick_spacing,
+    row.tickSpacing,
+    row.tick_spacing,
+  ]);
   const tickSpacing = spacingRaw !== null && spacingRaw > 0 ? spacingRaw : null;
   return {
     currentTick,
@@ -505,6 +643,8 @@ function readPriceNative(
   decimalsY: number | null,
 ): number | null {
   const explicit =
+    readPositiveNumber(row.currentPrice) ??
+    readPositiveNumber(row.current_price) ??
     readPositiveNumber(row.price) ??
     readPositiveNumber(row.priceNative) ??
     readPositiveNumber(row.price_native);
@@ -535,7 +675,9 @@ function readFees24hUsd(row: RawDlmmProPool): number | null {
     readNonNegativeNumber(row.fees_24h_usd) ??
     readNonNegativeNumber(row.fees24h) ??
     readNonNegativeNumber(row.fees_24h) ??
-    readWindowField(row.fees, "24h")
+    readWindowField(row.fees, "24h") ??
+    readWindowField(row.limitOrderFees, "24h") ??
+    readWindowField(row.limit_order_fees, "24h")
   );
 }
 
@@ -570,6 +712,58 @@ function readLiquidityState(
   };
 }
 
+interface ParsedAccessFlags {
+  readonly isActive: boolean | null;
+  readonly addLiquidityEnabled: boolean | null;
+  readonly removeLiquidityEnabled: boolean | null;
+  readonly swapEnabled: boolean | null;
+  readonly circuitBreakerTripped: boolean | null;
+  readonly actionsDisabled: boolean | null;
+}
+
+function flagsDisabled(
+  addLiquidityEnabled: boolean | null,
+  removeLiquidityEnabled: boolean | null,
+  swapEnabled: boolean | null,
+): boolean | null {
+  if (addLiquidityEnabled === false || removeLiquidityEnabled === false || swapEnabled === false) {
+    return true;
+  }
+  if (addLiquidityEnabled === true && removeLiquidityEnabled === true && swapEnabled === true) {
+    return false;
+  }
+  return null;
+}
+
+function readAccessFlags(row: RawDlmmProPool): ParsedAccessFlags {
+  const config = readPoolConfig(row);
+  const isActive = firstBoolean([
+    config?.isActivated,
+    config?.is_activated,
+    row.isActive,
+    row.is_active,
+  ]);
+  const addLiquidityEnabled = firstBoolean([row.addLiquidityEnabled, row.add_liquidity_enabled]);
+  const removeLiquidityEnabled = firstBoolean([
+    row.removeLiquidityEnabled,
+    row.remove_liquidity_enabled,
+  ]);
+  const swapEnabled = firstBoolean([row.swapEnabled, row.swap_enabled]);
+  const explicitBreaker = firstBoolean([row.circuitBreakerTripped, row.circuit_breaker_tripped]);
+  const explicitActions = firstBoolean([row.actionsDisabled, row.actions_disabled]);
+  return {
+    isActive,
+    addLiquidityEnabled,
+    removeLiquidityEnabled,
+    swapEnabled,
+    // The live payload has no breaker field; a disabled swap switch is the
+    // closest real kill-switch signal (unknown stays unknown).
+    circuitBreakerTripped: explicitBreaker ?? (swapEnabled === null ? null : !swapEnabled),
+    actionsDisabled:
+      explicitActions ?? flagsDisabled(addLiquidityEnabled, removeLiquidityEnabled, swapEnabled),
+  };
+}
+
 interface ParsedAccessState {
   readonly activationTimeMs: number | null;
   readonly isActive: boolean | null;
@@ -578,24 +772,51 @@ interface ParsedAccessState {
   readonly poolEnterEligibility: EnterEligibility;
 }
 
-function readAccessState(row: RawDlmmProPool, nowMs: number): ParsedAccessState {
+function readEnterEligibility(
+  flags: ParsedAccessFlags,
+  activationTimeMs: number | null,
+  nowMs: number,
+  blacklisted: boolean | null,
+): EnterEligibility {
+  const activated = activationGate(flags.isActive, activationTimeMs, nowMs);
+  const actionFlagsPresent =
+    flags.addLiquidityEnabled !== null ||
+    flags.removeLiquidityEnabled !== null ||
+    flags.swapEnabled !== null;
+  const base = actionFlagsPresent
+    ? poolEnterEligibility("dlmm_pro", {
+        // Entering needs deposits + swaps open; withdrawals only need the
+        // remove-liquidity switch so capital is never trapped.
+        depositsOpen: andGate(activated, andGate(flags.addLiquidityEnabled, flags.swapEnabled)),
+        withdrawalsOpen: andGate(activated, flags.removeLiquidityEnabled),
+        removeLiquidityEnabled: andGate(activated, flags.removeLiquidityEnabled),
+      })
+    : (() => {
+        const breakersClear = breakerGate(flags.circuitBreakerTripped, flags.actionsDisabled);
+        const depositsOpen = andGate(activated, breakersClear);
+        return poolEnterEligibility("dlmm_pro", {
+          depositsOpen,
+          withdrawalsOpen: depositsOpen,
+          removeLiquidityEnabled: breakersClear,
+        });
+      })();
+  if (blacklisted !== true) return base;
+  return { eligible: false, reasons: [...base.reasons, "pool is blacklisted"] };
+}
+
+function readAccessState(
+  row: RawDlmmProPool,
+  safety: VenuePoolSafety,
+  nowMs: number,
+): ParsedAccessState {
   const activationTimeMs = readActivationTimeMs(row);
-  const isActive = readBoolean(row.isActive) ?? readBoolean(row.is_active);
-  const circuitBreakerTripped =
-    readBoolean(row.circuitBreakerTripped) ?? readBoolean(row.circuit_breaker_tripped);
-  const actionsDisabled = readBoolean(row.actionsDisabled) ?? readBoolean(row.actions_disabled);
+  const flags = readAccessFlags(row);
   return {
     activationTimeMs,
-    isActive,
-    circuitBreakerTripped,
-    actionsDisabled,
-    poolEnterEligibility: readEnterEligibility(
-      isActive,
-      activationTimeMs,
-      circuitBreakerTripped,
-      actionsDisabled,
-      nowMs,
-    ),
+    isActive: flags.isActive,
+    circuitBreakerTripped: flags.circuitBreakerTripped,
+    actionsDisabled: flags.actionsDisabled,
+    poolEnterEligibility: readEnterEligibility(flags, activationTimeMs, nowMs, safety.blacklisted),
   };
 }
 
@@ -629,8 +850,13 @@ function readFeeMetrics(
   nowMs: number,
   holdHorizonMs: number,
 ): ParsedFeeMetrics {
-  const feeSchedule = readFeeSchedule(row.feeSchedule ?? row.fee_schedule);
-  const feePctNow = feePctAtTime(feeSchedule, activationTimeMs, nowMs);
+  const baseFeePct = readBaseFeePct(row);
+  const feeSchedule = readPoolFeeSchedule(row, baseFeePct);
+  // An explicit/synthesized schedule owns the current fee. Without one the
+  // payload's base fee is still the honest current LP fee (e.g. a
+  // scheduler-enabled pool whose schedule parameters are absent).
+  const feePctNow =
+    feeSchedule === null ? baseFeePct : feePctAtTime(feeSchedule, activationTimeMs, nowMs);
   const expectedAverageFeePct =
     feeSchedule === null
       ? null
@@ -669,7 +895,8 @@ function parseDlmmProPool<T>(
   const tvlUsd = readTvlUsd(row);
   const volume24hUsd = readVolume24hUsd(row);
   const fees24hUsd = readFees24hUsd(row);
-  const access = readAccessState(row, nowMs);
+  const safety = readSafety(row);
+  const access = readAccessState(row, safety, nowMs);
   const fees = readFeeMetrics(
     row,
     volume24hUsd,
@@ -708,9 +935,9 @@ function parseDlmmProPool<T>(
     aprPct: feeAprPctFrom24h(fees24hUsd, tvlUsd),
     feeRatePpm: fees.feeRatePpm,
     statsSource: "dlmm-pro-api",
-    safety: UNKNOWN_SAFETY,
+    safety,
     liquidity: readLiquidityState(tickData.currentTick, tickData.tickSpacing, fees.feeRatePpm, row),
-    warnings: [],
+    warnings: safety.blacklisted === true ? ["pool is blacklisted"] : [],
     observedAt: nowMs,
     source,
     dlmmPro,
@@ -776,7 +1003,12 @@ function boundedListLimit(limit: number): number | null {
   return Math.min(Math.max(Math.trunc(limit), 1), 1_000);
 }
 
-function readListRows<T>(body: T, url: string): ReadonlyArray<unknown> | null {
+interface ParsedListPage {
+  readonly rows: ReadonlyArray<unknown>;
+  readonly pages: number | null;
+}
+
+function readListPage<T>(body: T, url: string): ParsedListPage | null {
   if (!isNonNullObject(body)) {
     logger.warn("DLMM Pro API returned a malformed list envelope", { url });
     return null;
@@ -787,7 +1019,15 @@ function readListRows<T>(body: T, url: string): ReadonlyArray<unknown> | null {
     logger.warn("DLMM Pro API returned a malformed list data array", { url });
     return null;
   }
-  return envelope.data;
+  const pagesRaw = readInteger(envelope.pages);
+  const total = readInteger(envelope.total);
+  const serverPageSize = readInteger(envelope.page_size);
+  const derivedPages =
+    total !== null && total > 0 && serverPageSize !== null && serverPageSize > 0
+      ? Math.ceil(total / serverPageSize)
+      : null;
+  const pages = pagesRaw !== null && pagesRaw >= 1 ? pagesRaw : derivedPages;
+  return { rows: envelope.data, pages };
 }
 
 function parsePoolListRows(
@@ -816,9 +1056,54 @@ function parsePoolListRows(
   return pools;
 }
 
+interface ListWalkState {
+  readonly snapshots: VenuePoolSnapshot[];
+  readonly seen: Set<string>;
+  pagesHint: number | null;
+  paginationKnown: boolean;
+  page: number;
+}
+
+function listWalkDone(state: ListWalkState, bounded: number): boolean {
+  if (state.snapshots.length >= bounded) return true;
+  if (state.page > LIST_MAX_PAGES) return true;
+  // A response with no pagination metadata cannot prove more pages exist.
+  if (!state.paginationKnown && state.page > 1) return true;
+  return state.pagesHint !== null && state.page > state.pagesHint;
+}
+
+function absorbListPage<T>(
+  state: ListWalkState,
+  body: T,
+  url: string,
+  bounded: number,
+  nowMs: number,
+  holdHorizonMs: number,
+): boolean {
+  const listPage = readListPage(body, url);
+  if (listPage === null) return false;
+  if (listPage.pages !== null) {
+    state.pagesHint = listPage.pages;
+    state.paginationKnown = true;
+  }
+  if (listPage.rows.length === 0) return false;
+  for (const snapshot of parsePoolListRows(listPage.rows, nowMs, holdHorizonMs, url)) {
+    if (state.snapshots.length >= bounded) break;
+    if (state.seen.has(snapshot.poolAddress)) continue;
+    state.seen.add(snapshot.poolAddress);
+    state.snapshots.push(snapshot);
+  }
+  state.page += 1;
+  return true;
+}
+
 /**
- * Fetch up to `limit` pools from the DLMM Pro list endpoint. Fail-open to []
- * on any transport/envelope error; individual malformed rows are skipped.
+ * Fetch up to `limit` pools from the DLMM Pro list endpoint. The live API
+ * ignores `limit` and serves a fixed `page_size` (10 unless `page_size` is
+ * sent), so this walks `page=1..` (respecting the envelope's `pages`) until
+ * the requested count is satisfied, deduping by pool address. Fail-open: a
+ * first-page transport/envelope error yields [], a later-page error returns
+ * the pages already collected; individual malformed rows are skipped.
  */
 export async function fetchDlmmProPoolsReadOnly(
   limit: number,
@@ -830,27 +1115,36 @@ export async function fetchDlmmProPoolsReadOnly(
     return [];
   }
   const baseUrl = resolveBaseUrl(options.baseUrl, DEFAULT_BASE_URL);
-  let url = baseUrl;
+  const nowMs = resolveNowMs(options.nowMs);
+  const holdHorizonMs = resolveHoldHorizonMs(options.holdHorizonMs);
+  const pageSize = Math.min(bounded, LIST_PAGE_SIZE_MAX);
+  const state: ListWalkState = {
+    snapshots: [],
+    seen: new Set<string>(),
+    pagesHint: null,
+    paginationKnown: false,
+    page: 1,
+  };
   try {
-    url = `${baseUrl}/pools?limit=${String(bounded)}`;
-    const result = await fetchReadonlyJson(url, options);
-    if (!result.ok) {
-      logger.warn("DLMM Pro pool list request failed", { url, error: result.error });
-      return [];
+    while (!listWalkDone(state, bounded)) {
+      const url = `${baseUrl}/pools?page=${String(state.page)}&page_size=${String(pageSize)}`;
+      const result = await fetchReadonlyJson(url, options);
+      if (!result.ok) {
+        logger.warn("DLMM Pro pool list request failed", {
+          url,
+          page: state.page,
+          error: result.error,
+        });
+        break;
+      }
+      if (!absorbListPage(state, result.body, url, bounded, nowMs, holdHorizonMs)) break;
     }
-    const rows = readListRows(result.body, url);
-    if (rows === null) return [];
-    return parsePoolListRows(
-      rows,
-      resolveNowMs(options.nowMs),
-      resolveHoldHorizonMs(options.holdHorizonMs),
-      url,
-    );
+    return state.snapshots;
   } catch (error) {
     logger.warn("DLMM Pro pool list fetch failed", {
-      url,
+      page: state.page,
       error: error instanceof Error ? error.message : String(error),
     });
-    return [];
+    return state.snapshots;
   }
 }

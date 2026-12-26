@@ -206,6 +206,10 @@ function activationWarnings(
   }
   const activationTimeMs = details.activationTimeMs;
   if (activationTimeMs === null) {
+    // The live DLMM Pro payload exposes only `pool_config.is_activated` (no
+    // activation timestamp). An already-active, enter-eligible pool is not
+    // blocked by the absent timestamp, so it is not warned about.
+    if (details.isActive === true && details.poolEnterEligibility.eligible) return [];
     return ["DLMM Pro activation time unknown — deposits fail closed"];
   }
   if (
