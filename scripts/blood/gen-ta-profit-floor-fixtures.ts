@@ -207,5 +207,46 @@ for (let i = 0; i < 120; i += 1) {
   );
 }
 
-writeFileSync(FIXTURE_PATH, `${JSON.stringify({ floor, gate }, null, 2)}\n`, "utf8");
-process.stderr.write(`ta-profit-floor fixture: ${floor.length + gate.length} rows\n`);
+function floorSignature(r: TaFloorRow): string {
+  const pctFloor = Math.floor((r.deployed_cents * r.min_net_bps + 5_000) / 10_000);
+  return JSON.stringify([
+    r.min_net_usd_cents > pctFloor,
+    r.deployed_cents === 0,
+    r.min_net_bps === 0,
+    r.min_net_usd_cents === 0,
+    r.expected_min_net_pct_cents,
+    r.expected_effective_min_net_cents,
+  ]);
+}
+
+function gateSignature(r: TaGateRow): string {
+  const signedLoss = r.net_neg && r.net_mag_cents > 0;
+  return JSON.stringify([
+    r.known,
+    signedLoss,
+    r.net_mag_cents === 0,
+    r.min_net_usd_cents <= r.net_mag_cents,
+    r.deployed_cents * r.min_net_bps <= r.net_mag_cents * 10_000,
+    r.expected_passes,
+  ]);
+}
+
+function dedupeBySignature<T>(rows: readonly T[], signature: (row: T) => string): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = signature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const floorRows = dedupeBySignature(floor, floorSignature);
+const gateRows = dedupeBySignature(gate, gateSignature);
+
+writeFileSync(
+  FIXTURE_PATH,
+  `${JSON.stringify({ floor: floorRows, gate: gateRows }, null, 2)}\n`,
+  "utf8",
+);
+process.stderr.write(`ta-profit-floor fixture: ${floorRows.length + gateRows.length} rows\n`);
