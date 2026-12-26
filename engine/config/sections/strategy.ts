@@ -267,6 +267,10 @@ export function loadStrategySection(
     // positions on held pools (3 distinct pools at cap 3, 4 at cap 10) with collapsing
     // marginal fee capture. Raise to 2 for the ladder tight+wide legs.
     const maxPositionsPerPool = yield* validatedNumber("MAX_POSITIONS_PER_POOL", 1, 1);
+    // Opt-in per-token cap across DIFFERENT pools: 0 (default) disables it, so
+    // existing profiles are unchanged. Bounded to 50 — beyond that the global
+    // MAX_OPEN_POSITIONS cap governs anyway. SOL and STABLECOIN_MINTS are exempt.
+    const maxPositionsPerToken = yield* validatedNumber("MAX_POSITIONS_PER_TOKEN", 0, 0, 50);
     // AX-CAP stage 2: the configured ticket ceiling is a FRACTION OF EQUITY
     // (MAX_ENTRY_SIZE_PCT); this dollar value is the absolute clamp no
     // percentage can cross, so it only has to be a pathological-input bound
@@ -837,6 +841,7 @@ export function loadStrategySection(
       maxOpenPositions,
       normalLaneMaxOpenPositions,
       maxPositionsPerPool,
+      maxPositionsPerToken,
       maxEntrySizeUsd,
       maxEntrySizePct,
       capitalPolicyEnabled,

@@ -165,6 +165,12 @@ export interface RiskContext {
    * legacy/backtest callers fail open to NOT halted.
    */
   readonly rollingRealizedPnlHalted?: boolean | undefined;
+  /**
+   * Candidate pool's leg mints (`PoolState.tokenX` / `tokenY`). Read by the
+   * opt-in per-token cap (`MAX_POSITIONS_PER_TOKEN`) on ENTER; absent context
+   * (legacy callers) leaves the gate off.
+   */
+  readonly candidateTokenMints?: ReadonlyArray<string | null | undefined> | undefined;
 }
 
 export interface RiskResult {

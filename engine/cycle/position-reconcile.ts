@@ -48,6 +48,8 @@ export function toRiskPosition(pos: PositionRecord): Position {
     unrealizedPnlUsd: pos.currentValueUsd - pos.depositedUsd,
     feesEarnedUsd: 0,
     openedAt: pos.timestamp,
+    tokenXMint: pos.tokenXMint ?? null,
+    tokenYMint: pos.tokenYMint ?? null,
   };
 }
 

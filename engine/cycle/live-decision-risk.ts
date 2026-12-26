@@ -273,6 +273,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           poolAddress: frame.poolAddress,
           originalDecision: decision,
           activeBinId: frame.pool.activeBinId,
+          candidateTokenMints: [frame.pool.tokenX, frame.pool.tokenY],
         },
         rt.config,
       );
@@ -478,6 +479,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         activeBinId: frame.pool.activeBinId,
         positionId: decision.positionId,
         rollingRealizedPnlHalted: frame.cycle.rollingRealizedPnlHalted,
+        candidateTokenMints: [frame.pool.tokenX, frame.pool.tokenY],
       };
       // Issue #148: the wallet safety pause is informational in shadow mode
       // (no-send by design) — it must never block a decision there.

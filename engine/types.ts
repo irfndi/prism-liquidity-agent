@@ -690,6 +690,9 @@ export interface Position {
   unrealizedPnlUsd: number;
   feesEarnedUsd: number;
   openedAt: number;
+  /** Pool leg mints when persisted (per-token cap); absent/unknown on legacy rows. */
+  tokenXMint?: string | null | undefined;
+  tokenYMint?: string | null | undefined;
 }
 
 // ─── Agent Decision ───────────────────────────────────────────────────────────
