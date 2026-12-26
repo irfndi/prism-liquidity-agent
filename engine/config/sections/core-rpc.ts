@@ -17,6 +17,15 @@ import { recordConfigWarning } from "../warnings.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 import { EURC_MINT } from "../../depeg-liquidity-detector.js";
 
+function solanaRpcUrlFromLayer(configured: string, isTest: boolean): string {
+  if (configured !== "") return configured;
+  return isTest ? "https://example.com" : "https://api.mainnet-beta.solana.com";
+}
+
+function autonomousTokenModeFromLayer(raw: string): string {
+  return raw.trim() || AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.autonomousTokenMode;
+}
+
 export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) {
   const {
     validatedNumber,
@@ -34,11 +43,10 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       Effect.orElseSucceed(() => (isTest ? "test-helius-key" : "")),
     );
     const heliusDasDisabled = yield* validatedBoolean("HELIUS_DAS_DISABLED", false);
-    const solanaRpcUrlRaw = yield* Config.String("SOLANA_RPC_URL").pipe(
-      Effect.orElseSucceed(() =>
-        isTest ? "https://example.com" : "https://api.mainnet-beta.solana.com",
-      ),
+    const solanaRpcUrlConfigured = yield* Config.String("SOLANA_RPC_URL").pipe(
+      Effect.orElseSucceed(() => ""),
     );
+    const solanaRpcUrlRaw = solanaRpcUrlFromLayer(solanaRpcUrlConfigured, isTest);
     const solanaRpcFallbackUrlRaw = yield* Config.String("SOLANA_RPC_FALLBACK_URL").pipe(
       Effect.orElseSucceed(() => ""),
     );
@@ -46,7 +54,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     // If no SOLANA_RPC_URL is configured but a Helius key is present, prefer
     // Helius over the public Solana RPC for reliability.
     const solanaRpcUrl = normalizeHeliusUrlList(
-      resolvePrimaryRpcUrl(solanaRpcUrlRaw, isTest, heliusApiKey),
+      resolvePrimaryRpcUrl(solanaRpcUrlRaw, isTest, heliusApiKey, solanaRpcUrlConfigured),
       heliusApiKey,
     );
     // An explicit keyless public SOLANA_RPC_URL shadows HELIUS_API_KEY in
@@ -203,7 +211,9 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const autonomousTokenModeRaw = yield* Config.String("AUTONOMOUS_TOKEN_MODE").pipe(
       Effect.orElseSucceed(() => AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.autonomousTokenMode),
     );
-    const autonomousTokenMode = yield* parseAutonomousTokenMode(autonomousTokenModeRaw);
+    const autonomousTokenMode = yield* parseAutonomousTokenMode(
+      autonomousTokenModeFromLayer(autonomousTokenModeRaw),
+    );
     const candidateMinHealthyScans = Math.floor(
       yield* validatedNumber(
         "CANDIDATE_MIN_HEALTHY_SCANS",

@@ -522,8 +522,9 @@ export function resolvePrimaryRpcUrl(
   rawUrl: string,
   isTest: boolean,
   heliusApiKey: string,
+  configuredRpcUrl: string | undefined = process.env.SOLANA_RPC_URL,
 ): string {
-  if (!isTest && !process.env.SOLANA_RPC_URL && heliusApiKey.length > 0) {
+  if (!isTest && !configuredRpcUrl && heliusApiKey.length > 0) {
     return `https://mainnet.helius-rpc.com/?api-key=${heliusApiKey}`;
   }
   return rawUrl;

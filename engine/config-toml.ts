@@ -486,7 +486,7 @@ export function resolveConfigKeySource(key: string, layers: ConfigLayerMaps) {
   const prism = layers.prismToml?.get(key);
   if (isSet(prism)) present.push({ source: "toml", value: prism });
   const preset = layers.preset?.get(key);
-  if (isSet(preset) && !isSet(prism)) present.push({ source: "preset", value: preset });
+  if (isSet(preset)) present.push({ source: "preset", value: preset });
   const raw = layers.rawEnv?.[key];
   if (isSet(raw)) present.push({ source: "env", value: raw });
   const dotEnv = layers.dotEnv?.get(key);

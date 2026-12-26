@@ -522,7 +522,7 @@ describe("shadow warnings + config show provenance", () => {
     );
     expect(human.output).toContain("MAX_OPEN_POSITIONS = 7  (from toml)");
     expect(human.output).toContain("[prism.toml: risk.max_open_positions]");
-    expect(human.output).toContain("[shadows: .env]");
+    expect(human.output).toContain("[shadows: preset, .env]");
     expect(human.output).toContain("MIN_ENTRY_SIZE_USD = 10  (from preset)");
     expect(human.output).toContain("[preset: balanced]");
     expect(human.output).toContain("shadowed by prism.toml");
@@ -559,7 +559,7 @@ describe("shadow warnings + config show provenance", () => {
     expect(parsed._meta.warnings.join("\n")).toContain("shadowed by prism.toml");
     expect(parsed.MAX_OPEN_POSITIONS.value).toBe("7");
     expect(parsed.MAX_OPEN_POSITIONS.source).toBe("toml");
-    expect(parsed.MAX_OPEN_POSITIONS.shadowed).toContain(".env");
+    expect(parsed.MAX_OPEN_POSITIONS.shadowed).toEqual(["preset", ".env"]);
     expect(parsed.MAX_OPEN_POSITIONS.provenance).toMatchObject({
       resolved: "toml",
       prismToml: "7",

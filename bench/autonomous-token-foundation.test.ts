@@ -89,6 +89,17 @@ describe("autonomous token configuration", () => {
     },
   );
 
+  it("defaults a blank AUTONOMOUS_TOKEN_MODE to off", async () => {
+    // Given
+    vi.stubEnv("AUTONOMOUS_TOKEN_MODE", "");
+
+    // When
+    const config = await loadConfig();
+
+    // Then
+    expect(config.autonomousTokenMode).toBe("off");
+  });
+
   it("rejects an unknown autonomous mode at the config boundary", async () => {
     // Given
     vi.stubEnv("AUTONOMOUS_TOKEN_MODE", "enabled");
