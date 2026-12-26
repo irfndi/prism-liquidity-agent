@@ -84,7 +84,12 @@ function ppm(share: number): number {
   return Math.round(share * 1_000_000);
 }
 
+const seenInputs = new Set<string>();
+
 function addRow(rows: Row[], name: string, input: CaseInput): void {
+  const inputKey = JSON.stringify(input);
+  if (seenInputs.has(inputKey)) return;
+  seenInputs.add(inputKey);
   const tvlMicro = micro(input.tvlUsd);
   const floorMicro = micro(input.floorUsd);
   const floor2Micro = usdToMicroUsdScaled(input.floorUsd, 2) ?? 0n;
