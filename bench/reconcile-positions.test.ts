@@ -9,6 +9,7 @@ import {
   forgetUnpersistedPendingEnter,
   rememberUnpersistedPendingEnter,
 } from "../engine/pending-enter-context.js";
+import { USDC_MINT } from "../engine/constants.js";
 import { makePool } from "./helpers.js";
 
 function run<T, E, R>(effect: Effect.Effect<T, E, R>, layer: Layer.Layer<R, never, never>): T {
@@ -449,21 +450,15 @@ describe("reconcilePositions — integration", () => {
               },
             ]),
           getPoolState: () =>
-            Effect.succeed({
-              address: "pool1",
-              tokenX: "SOL",
-              tokenY: "USDC",
-              tokenXSymbol: "SOL",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "pool1",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         const memory = makeMockMemory();
         const trackedPositions = new Map<string, PositionRecord>();
@@ -504,21 +499,15 @@ describe("reconcilePositions — integration", () => {
               },
             ]),
           getPoolState: () =>
-            Effect.succeed({
-              address: "external-pool",
-              tokenX: "SOL",
-              tokenY: "USDC",
-              tokenXSymbol: "SOL",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "external-pool",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         const memory = makeMockMemory();
         const trackedPositions = new Map<string, PositionRecord>();
@@ -561,21 +550,15 @@ describe("reconcilePositions — integration", () => {
                 },
               ]),
             getPoolState: () =>
-              Effect.succeed({
-                address: "unwatched-pool",
-                tokenX: "SOL",
-                tokenY: "USDC",
-                tokenXSymbol: "SOL",
-                tokenYSymbol: "USDC",
-                tvlUsd: 100_000,
-                volume24hUsd: 30_000,
-                fees24hUsd: 300,
-                apr: 60,
-                activeBinId: 5000,
-                binStep: 10,
-                currentPrice: 150,
-                timestamp: Date.now(),
-              }),
+              Effect.succeed(
+                makePool({
+                  address: "unwatched-pool",
+                  tokenX: "SOL",
+                  tokenY: "USDC",
+                  tokenXSymbol: "SOL",
+                  tokenYSymbol: "USDC",
+                }),
+              ),
           });
           const memory = makeMockMemory();
           const trackedPositions = new Map<string, PositionRecord>();
@@ -656,21 +639,15 @@ describe("reconcilePositions — integration", () => {
               },
             ]),
           getPoolState: () =>
-            Effect.succeed({
-              address: "external-pool",
-              tokenX: "SOL",
-              tokenY: "USDC",
-              tokenXSymbol: "SOL",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "external-pool",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         // EXPIRED tombstone: a later legitimate refill must be re-admitted.
         yield* db.setMetadata("reaped_empty:refilled-pubkey", String(Date.now() - 1));
@@ -1391,21 +1368,15 @@ describe("reconcilePositions — integration", () => {
               },
             ]),
           getPoolState: () =>
-            Effect.succeed({
-              address: "external-pool",
-              tokenX: "SOL",
-              tokenY: "USDC",
-              tokenXSymbol: "SOL",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "external-pool",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         const memory = makeMockMemory();
         const trackedPositions = new Map<string, PositionRecord>();
@@ -1500,21 +1471,15 @@ describe("reconcilePositions — integration", () => {
             ]),
           getPositionAccountExists: () => Effect.succeed(false),
           getPoolState: () =>
-            Effect.succeed({
-              address: "pool1",
-              tokenX: "SOL",
-              tokenY: "USDC",
-              tokenXSymbol: "SOL",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "pool1",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         const memory = makeMockMemory();
         const trackedPositions = new Map<string, PositionRecord>([["stale-pubkey", stale]]);
@@ -1562,21 +1527,15 @@ describe("reconcilePositions — integration", () => {
             ]),
           getPositionAccountExists: () => Effect.succeed(true),
           getPoolState: () =>
-            Effect.succeed({
-              address: "pool1",
-              tokenX: "SOL",
-              tokenY: "USDC",
-              tokenXSymbol: "SOL",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "pool1",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         const readmitted = yield* reconcilePositions(chainPresent, db, memory, trackedPositions, [
           "pool1",
@@ -1748,21 +1707,15 @@ describe("reconcilePositions — integration", () => {
               },
             ]),
           getPoolState: () =>
-            Effect.succeed({
-              address: "external-pool",
-              tokenX: "SOL",
-              tokenY: "USDC",
-              tokenXSymbol: "SOL",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "external-pool",
+                tokenX: "SOL",
+                tokenY: "USDC",
+                tokenXSymbol: "SOL",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         const memory = makeMockMemory();
         const trackedPositions = new Map<string, PositionRecord>();
@@ -1804,21 +1757,15 @@ describe("reconcilePositions — integration", () => {
               },
             ]),
           getPoolState: () =>
-            Effect.succeed({
-              address: "pool1",
-              tokenX: mintX,
-              tokenY: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-              tokenXSymbol: "STONK",
-              tokenYSymbol: "USDC",
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 300,
-              apr: 60,
-              activeBinId: 5000,
-              binStep: 10,
-              currentPrice: 150,
-              timestamp: Date.now(),
-            }),
+            Effect.succeed(
+              makePool({
+                address: "pool1",
+                tokenX: mintX,
+                tokenY: USDC_MINT,
+                tokenXSymbol: "STONK",
+                tokenYSymbol: "USDC",
+              }),
+            ),
         });
         const memory = makeMockMemory();
         const trackedPositions = new Map<string, PositionRecord>([[stored.positionId, stored]]);

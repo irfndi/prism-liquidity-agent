@@ -1,30 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import { DbLive } from "../engine/db-service.js";
-import { StrategyLive } from "../engine/strategy-service.js";
-import { MemoryLive } from "../engine/memory-service.js";
-import { RiskLive } from "../engine/risk-service.js";
-import { AuditLive } from "../engine/audit-service.js";
-import { AgentStateMutable } from "../engine/state-service.js";
-import { ConfigService, type AppConfig } from "../engine/config-service.js";
+import type { AppConfig } from "../engine/config-service.js";
+import { DbService, type AdapterApi } from "../engine/services.js";
 import {
-  AdapterService,
-  BlacklistService,
-  ScreenerService,
-  DbService,
-  RevenueConfigService,
-  HttpStatusServerService,
-  EntryPrepService,
-  MeteoraDatapiService,
-  GeckoTerminalService,
-  AlertService,
-  type AdapterApi,
-} from "../engine/services.js";
-import {
-  defaultAppConfig,
+  makeAdapter,
+  makeTestLayer,
   makePool,
-  makeBinArray,
   makePosition,
   asOwner,
   runProgramCycle,
@@ -40,74 +22,54 @@ const FARM_POOL = "PoolFarmRewards11111111111111111111111111";
 const FARM_POS = "pos-farm-1";
 const REWARD_MINT = "RewardMint111111111111111111111111111111111";
 
-const NO_AUTHORITIES = { mintAuthority: null, freezeAuthority: null };
-
 function makeLoopAdapter(
   claimRewards: AdapterApi["claimRewards"],
   pendingRewardsUsd?: number | null,
 ): AdapterApi {
-  // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-  const adapter = {
-    hasWallet: () => true,
-    getWalletAddress: () => "Wallet111",
-    getWalletBalanceUsd: () => Effect.succeed(10_000),
-    getWalletHoldings: () =>
-      Effect.succeed(new Map<string, { amountAtomic: bigint; decimals: number }>()),
-    getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
-    getPoolState: (addr: string) =>
-      addr === FARM_POOL
-        ? Effect.succeed(makePool({ address: FARM_POOL, activeBinId: 5000, fees24hUsd: 3_000 }))
-        : Effect.fail(new Error(`unknown pool ${addr}`)),
-    getBinArray: () => Effect.succeed(makeBinArray()),
-    getPositions: (poolAddress: string) =>
-      Effect.succeed(
-        poolAddress === FARM_POOL
-          ? [
-              {
-                id: FARM_POS,
-                poolAddress: FARM_POOL,
-                poolName: "SOL/USDC",
-                lowerBinId: 4980,
-                upperBinId: 5020,
-                liquidityShares: 0n,
-                depositedUsd: 1_000,
-                currentValueUsd: 1_000,
-                unrealizedPnlUsd: 0,
-                feesEarnedUsd: 0,
-                openedAt: Date.now(),
-              },
-            ]
-          : [],
-      ),
-    getAllWalletPositions: () =>
-      Effect.succeed([
-        { poolAddress: FARM_POOL, positionPubKey: FARM_POS, lowerBinId: 4980, upperBinId: 5020 },
-      ]),
-    simulateRebalance: () => Effect.fail(new Error("not used")),
-    enterPosition: () => Effect.fail(new Error("not used")),
-    exitPosition: () => Effect.fail(new Error("not used")),
-    rebalancePosition: () => Effect.fail(new Error("not used")),
-    claimFees: () =>
-      Effect.succeed({
-        txSignature: "",
-        feeX: 0,
-        feeY: 0,
-        platformFeeX: 0,
-        platformFeeY: 0,
-        netFeeX: 0,
-        netFeeY: 0,
-      }),
-    claimRewards,
-    discoverPools: () => Effect.succeed([]),
-    reportFeeCollection: () => Effect.void,
-    swapUSDCForSOL: () => Effect.void,
-    getTokenBalance: () => Effect.succeed(0n),
-    getTokenPrices: () => Effect.succeed({}),
-    getTokenDecimals: () => Effect.succeed(9),
-    quoteSwapUSDCForToken: () => Effect.succeed({}),
-    swapUSDCForToken: () => Effect.succeed("mock-swap-tx"),
-    getMintAuthorities: () => Effect.succeed(NO_AUTHORITIES),
-  } as AdapterApi;
+  const adapter = makeAdapter(
+    { [FARM_POOL]: makePool({ address: FARM_POOL, activeBinId: 5000, fees24hUsd: 3_000 }) },
+    {
+      hasWallet: () => true,
+      getWalletAddress: () => "Wallet111",
+      getWalletHoldings: () => Effect.succeed(new Map()),
+      getNativeSolBalance: () => Effect.succeed(10_000_000_000n),
+      getPositions: (poolAddress: string) =>
+        Effect.succeed(
+          poolAddress === FARM_POOL
+            ? [
+                {
+                  id: FARM_POS,
+                  poolAddress: FARM_POOL,
+                  poolName: "SOL/USDC",
+                  lowerBinId: 4980,
+                  upperBinId: 5020,
+                  liquidityShares: 0n,
+                  depositedUsd: 1_000,
+                  currentValueUsd: 1_000,
+                  unrealizedPnlUsd: 0,
+                  feesEarnedUsd: 0,
+                  openedAt: Date.now(),
+                },
+              ]
+            : [],
+        ),
+      getAllWalletPositions: () =>
+        Effect.succeed([
+          { poolAddress: FARM_POOL, positionPubKey: FARM_POS, lowerBinId: 4980, upperBinId: 5020 },
+        ]),
+      claimFees: () =>
+        Effect.succeed({
+          txSignature: "",
+          feeX: 0,
+          feeY: 0,
+          platformFeeX: 0,
+          platformFeeY: 0,
+          netFeeX: 0,
+          netFeeY: 0,
+        }),
+      claimRewards,
+    },
+  );
   if (pendingRewardsUsd !== undefined) {
     return Object.assign(adapter, {
       getClaimableRewardsUsd: () => Effect.succeed(pendingRewardsUsd),
@@ -117,64 +79,18 @@ function makeLoopAdapter(
 }
 
 function makeLoopLayer(opts: { adapter: AdapterApi; configOverrides?: Partial<AppConfig> }) {
-  const config = defaultAppConfig({
-    watchlistPools: [FARM_POOL],
-    paperTrading: false,
-    scanIntervalMs: 100,
-    feeClaimIntervalMs: 0,
-    autoUpdate: false,
-    agentHttpPort: 0,
-    ...opts.configOverrides,
+  return makeTestLayer({
+    adapter: opts.adapter,
+    configOverrides: {
+      watchlistPools: [FARM_POOL],
+      paperTrading: false,
+      scanIntervalMs: 100,
+      feeClaimIntervalMs: 0,
+      autoUpdate: false,
+      agentHttpPort: 0,
+      ...opts.configOverrides,
+    },
   });
-  const dbLayer = DbLive(":memory:");
-  return Layer.mergeAll(
-    Layer.succeed(ConfigService, config),
-    Layer.succeed(AdapterService, opts.adapter),
-    StrategyLive,
-    Layer.provide(MemoryLive, dbLayer),
-    RiskLive({
-      confidenceThreshold: 0.65,
-      maxRebalanceRangeBins: 50,
-      stopLossPct: 0.6,
-      maxPerPoolAllocationPct: 0.4,
-      maxPositionsPerPool: 2,
-    }),
-    Layer.succeed(BlacklistService, {
-      isDeployerBlacklisted: () => false,
-      isTokenBlacklisted: () => false,
-      checkPool: () => Effect.void,
-    }),
-    Layer.provide(AuditLive, dbLayer),
-    Layer.succeed(ScreenerService, { screenPools: () => Effect.succeed([]) }),
-    dbLayer,
-    Layer.succeed(RevenueConfigService, {
-      getConfig: () =>
-        Effect.succeed({
-          tier: "free",
-          platformFeeRate: 0,
-          revenueShareEnabled: false,
-          revenueShareOperatorPct: 0,
-          feeWalletAddress: "",
-        }),
-      refreshConfig: () =>
-        Effect.succeed({
-          tier: "free",
-          platformFeeRate: 0,
-          revenueShareEnabled: false,
-          revenueShareOperatorPct: 0,
-          feeWalletAddress: "",
-        }),
-    }),
-    AgentStateMutable().layer,
-    Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
-    Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
-    Layer.succeed(MeteoraDatapiService, { getPoolData: () => Effect.succeed(null) }),
-    Layer.succeed(GeckoTerminalService, { getPoolStats: () => Effect.succeed(null) }),
-    Layer.succeed(AlertService, {
-      sendAlert: () => Effect.void,
-      recordFeeClaim: () => Effect.void,
-    }),
-  );
 }
 
 describe("periodic reward claim cycle", () => {
