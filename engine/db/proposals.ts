@@ -1,3 +1,4 @@
+import type { DbProposalsApi } from "../contracts/db-proposals.js";
 import { Effect } from "effect";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { ActionType, AgentProposal } from "../types.js";
@@ -297,34 +298,17 @@ type EnqueueProposalResult =
       readonly conflict?: ProposalConflict;
     };
 
-interface ProposalStore {
-  readonly insertProposal: (
-    proposal: AgentProposal,
-    maxQueueSize: number,
-    staleMs?: number,
-  ) => Effect.Effect<EnqueueProposalResult, Error>;
-  readonly listProposals: (filter?: {
-    readonly poolAddress?: string;
-    readonly statuses?: ReadonlyArray<AgentProposal["status"]>;
-    readonly activeOnly?: { readonly now: number; readonly staleMs: number };
-  }) => Effect.Effect<ReadonlyArray<AgentProposal>, Error>;
-  readonly getProposal: (proposalId: string) => Effect.Effect<AgentProposal | null, Error>;
-  readonly setProposalStatus: (
-    proposalId: string,
-    status: "approved" | "rejected",
-    fromStatuses?: ReadonlyArray<AgentProposal["status"]>,
-  ) => Effect.Effect<boolean, Error>;
-  readonly approveProposalIfFresh: (
-    proposal: Pick<AgentProposal, "proposalId" | "proposedAt" | "expiresAt">,
-    staleMs: number,
-    now?: () => number,
-  ) => Effect.Effect<boolean, Error>;
-  readonly rejectProposalIfReviewed: (
-    proposal: Pick<AgentProposal, "proposalId" | "proposedAt" | "expiresAt">,
-  ) => Effect.Effect<boolean, Error>;
-  readonly deleteProposal: (proposalId: string) => Effect.Effect<void, Error>;
-  readonly pruneProposals: (now: number, staleMs: number) => Effect.Effect<void, Error>;
-}
+type ProposalStore = Pick<
+  DbProposalsApi,
+  | "insertProposal"
+  | "listProposals"
+  | "getProposal"
+  | "setProposalStatus"
+  | "approveProposalIfFresh"
+  | "rejectProposalIfReviewed"
+  | "deleteProposal"
+  | "pruneProposals"
+>;
 
 export function createProposalStore(db: Database): ProposalStore {
   return {

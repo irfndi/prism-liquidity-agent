@@ -65,13 +65,7 @@ export class GeckoTerminalService extends Context.Service<GeckoTerminalService, 
  *  gecko service (`GeckoPoolStats`) so the resolver and enricher treat both
  *  secondary sources uniformly. `tvlUsd` is null when the pool has no usable
  *  liquidity — the caller treats that as "unavailable" and falls through. */
-export interface DexscreenerPoolStats {
-  readonly tvlUsd: number | null;
-  readonly volume24hUsd: number;
-  readonly fees24hUsd: number;
-  readonly basePriceUsd: number | null;
-  readonly quotePriceUsd: number | null;
-}
+export type DexscreenerPoolStats = GeckoPoolStats;
 
 export interface DexScreenerApi {
   /**
@@ -209,11 +203,7 @@ export class OrcaMarketService extends Context.Service<OrcaMarketService, OrcaMa
 
 // ─── Meteora DLMM Pro Market Service (read-only) ────────────────────────────
 
-export interface DlmmProPoolTokenInfo {
-  readonly mint: string;
-  readonly symbol: string | null;
-  readonly decimals: number | null;
-}
+export type DlmmProPoolTokenInfo = OrcaPoolTokenInfo;
 
 export interface DlmmProPoolObservation {
   readonly protocol: "dlmm-pro";

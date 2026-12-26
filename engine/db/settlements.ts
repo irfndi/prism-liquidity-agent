@@ -1,3 +1,4 @@
+import type { DbSettlementsApi } from "../contracts/db-settlements.js";
 import { Effect } from "effect";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
@@ -272,43 +273,15 @@ function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): Se
   };
 }
 
-interface SettlementStore {
-  readonly finalizeSettlementGroup: (input: {
-    readonly positionId: string;
-    readonly realizedPnlUsd: number | null;
-    readonly realizedPnlSol?: number | null;
-    readonly jobIds: ReadonlyArray<string>;
-    readonly finalizedAt: number;
-    readonly signalSnapshotId: number | null;
-    readonly settlementDirectLegProceedsUsd?: number | null | undefined;
-    readonly settlementActualization?:
-      | {
-          readonly fromUsd: number;
-          readonly toUsd: number;
-          readonly fromSol: number | null;
-          readonly toSol: number | null;
-          readonly residualModeledCostsUsd: number;
-          readonly negativeResidual: boolean;
-        }
-      | undefined;
-  }) => Effect.Effect<void, Error>;
-  readonly claimSettlementJob: (input: {
-    readonly id: string;
-    readonly owner: string;
-    readonly now: number;
-    readonly leaseExpiresAt: number;
-  }) => Effect.Effect<boolean, Error>;
-  readonly releaseSettlementJobClaim: (input: {
-    readonly id: string;
-    readonly owner: string;
-  }) => Effect.Effect<void, Error>;
-  readonly saveSettlementJob: (job: SettlementJobRecord) => Effect.Effect<void, Error>;
-  readonly getSettlementJob: (id: string) => Effect.Effect<SettlementJobRecord | null, Error>;
-  readonly listSettlementJobs: (
-    walletAddress: string,
-    agentInstanceId: string,
-  ) => Effect.Effect<ReadonlyArray<SettlementJobRecord>, Error>;
-}
+type SettlementStore = Pick<
+  DbSettlementsApi,
+  | "finalizeSettlementGroup"
+  | "claimSettlementJob"
+  | "releaseSettlementJobClaim"
+  | "saveSettlementJob"
+  | "getSettlementJob"
+  | "listSettlementJobs"
+>;
 
 export function createSettlementStore(
   db: Database,

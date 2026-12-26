@@ -1,3 +1,4 @@
+import type { DbPaperApi } from "../contracts/db-paper.js";
 import { existsSync } from "node:fs";
 import { Effect } from "effect";
 import { Database } from "bun:sqlite";
@@ -527,63 +528,22 @@ function upsertDlmmProPaperPosition(db: Database, position: DlmmProPaperPosition
   );
 }
 
-interface PaperStore {
-  readonly saveRaydiumPaperPosition: (
-    position: RaydiumPaperPositionRecord,
-  ) => Effect.Effect<void, Error>;
-  /**
-   * Upsert only when the persisted reset generation still equals
-   * `expectedGeneration` (checked inside the write transaction). Returns false
-   * when a reset intervened so the caller aborts its stale refresh batch.
-   */
-  readonly saveRaydiumPaperPositionIfResetGeneration: (
-    position: RaydiumPaperPositionRecord,
-    expectedGeneration: number,
-  ) => Effect.Effect<boolean, Error>;
-  readonly getRaydiumPaperResetGeneration: () => Effect.Effect<number, Error>;
-  readonly getRaydiumPaperPositions: () => Effect.Effect<
-    ReadonlyArray<RaydiumPaperPositionRecord>,
-    Error
-  >;
-  readonly saveOrcaPaperPosition: (position: OrcaPaperPositionRecord) => Effect.Effect<void, Error>;
-  /**
-   * Upsert only when the persisted reset generation still equals
-   * `expectedGeneration` (checked inside the write transaction). Returns false
-   * when a reset intervened so the caller aborts its stale refresh batch.
-   */
-  readonly saveOrcaPaperPositionIfResetGeneration: (
-    position: OrcaPaperPositionRecord,
-    expectedGeneration: number,
-  ) => Effect.Effect<boolean, Error>;
-  readonly getOrcaPaperResetGeneration: () => Effect.Effect<number, Error>;
-  readonly getOrcaPaperPositions: () => Effect.Effect<
-    ReadonlyArray<OrcaPaperPositionRecord>,
-    Error
-  >;
-  readonly saveDlmmProPaperPosition: (
-    position: DlmmProPaperPositionRecord,
-  ) => Effect.Effect<void, Error>;
-  /**
-   * Upsert only when the persisted reset generation still equals
-   * `expectedGeneration` (checked inside the write transaction). Returns false
-   * when a reset intervened so the caller aborts its stale refresh batch.
-   */
-  readonly saveDlmmProPaperPositionIfResetGeneration: (
-    position: DlmmProPaperPositionRecord,
-    expectedGeneration: number,
-  ) => Effect.Effect<boolean, Error>;
-  readonly getDlmmProPaperResetGeneration: () => Effect.Effect<number, Error>;
-  readonly getDlmmProPaperPositions: () => Effect.Effect<
-    ReadonlyArray<DlmmProPaperPositionRecord>,
-    Error
-  >;
-  /**
-   * Delete closed rows older than `olderThanMs` from all three isolated venue
-   * paper books in bounded chunks. Open rows (`closed_at IS NULL`) are never
-   * touched.
-   */
-  readonly pruneClosedPaperPositions: (olderThanMs: number) => Effect.Effect<number, Error>;
-}
+type PaperStore = Pick<
+  DbPaperApi,
+  | "saveRaydiumPaperPosition"
+  | "saveRaydiumPaperPositionIfResetGeneration"
+  | "getRaydiumPaperResetGeneration"
+  | "getRaydiumPaperPositions"
+  | "saveOrcaPaperPosition"
+  | "saveOrcaPaperPositionIfResetGeneration"
+  | "getOrcaPaperResetGeneration"
+  | "getOrcaPaperPositions"
+  | "saveDlmmProPaperPosition"
+  | "saveDlmmProPaperPositionIfResetGeneration"
+  | "getDlmmProPaperResetGeneration"
+  | "getDlmmProPaperPositions"
+  | "pruneClosedPaperPositions"
+>;
 
 export function createPaperStore(db: Database): PaperStore {
   return {

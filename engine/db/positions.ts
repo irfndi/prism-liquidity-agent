@@ -1,14 +1,14 @@
 import { Effect, Schema } from "effect";
 import type { Database } from "bun:sqlite";
 import { auditRows, readClosedPositionsSince } from "../pnl-audit.js";
-import type { PnlAudit } from "../pnl-audit.js";
+import type { DbPositionsApi } from "../contracts/db-positions.js";
 import {
   assertFiniteNonNegative,
   assertFiniteNumber,
   assertNonEmptyString,
   assertValidPositionRecord,
 } from "../invariants.js";
-import type { HarnessPositionSnapshot, PositionRecord } from "./position-types.js";
+import type { PositionRecord } from "./position-types.js";
 import { rowToPosition } from "./position-types.js";
 import {
   DbRow,
@@ -82,437 +82,38 @@ function readPrepReceiptFees(metadata: string): number[] {
   return fees;
 }
 
-interface ClosedPnlObservationQuery {
-  /** Restrict to these pools (per-pool index seeks, newest-first per pool). */
-  readonly poolAddresses?: ReadonlyArray<string> | undefined;
-  /** Newest closed rows fetched per pool when poolAddresses is supplied. */
-  readonly perPoolLimit?: number | undefined;
-}
-
-interface PositionStore {
-  readonly savePosition: (pos: {
-    positionId: string;
-    poolAddress: string;
-    positionPubKey: string | null;
-    depositedUsd: number;
-    currentValueUsd: number;
-    tokenXSymbol: string;
-    tokenYSymbol: string;
-    tokenXMint?: string | null | undefined;
-    tokenYMint?: string | null | undefined;
-    activeBinId: number;
-    lowerBinId: number;
-    upperBinId: number;
-    timestamp: number;
-    outOfRangeSince: number | null;
-    oorCycleCount: number;
-    lastFeeClaimAt: number;
-    trailingStopThreshold: number | null;
-    highestValueUsd: number | null;
-    lastRebalanceAt: number;
-    paperExitedAt: number | null;
-    entrySignalTimestamp: number | null;
-    entrySignalSnapshotId: number | null;
-    entryPriceUsd: number | null;
-    entryAmountXUsd: number | null;
-    entryAmountYUsd: number | null;
-    cumulativeFeesClaimedUsd: number;
-    cumulativeRewardsClaimedUsd: number;
-    cumulativeFeesClaimedSol?: number | null | undefined;
-    cumulativeRewardsClaimedSol?: number | null | undefined;
-    closedAt: number | null;
-    realizedPnlUsd: number | null;
-    entrySolPriceUsd?: number | null;
-    realizedPnlSol?: number | null;
-    positionMode?: string | null;
-    tpLadderJson?: string | null;
-    invalidationStopPrice?: number | null;
-    launchRunner?: boolean | null;
-    launchRunnerSteps?: number | null;
-    launchRunnerAnchorPrice?: number | null;
-    valuationAnchorPriceUsd?: number | null;
-    valuationAnchorBinId?: number | null;
-    valuationAnchorValueUsd?: number | null;
-    valuationAnchorQuotePriceUsd?: number | null;
-    entryOverheadUsd?: number | null | undefined;
-    settlementCloseSolProceedsUsd?: number | null | undefined;
-    settlementDirectLegProceedsUsd?: number | null | undefined;
-    settlementDirectLegAtomicsJson?: string | null | undefined;
-    entryDistribution?: string | null | undefined;
-    redistributionAnchorBinId?: number | null | undefined;
-  }) => Effect.Effect<void, Error>;
-  readonly getPosition: (positionId: string) => Effect.Effect<
-    {
-      positionId: string;
-      poolAddress: string;
-      positionPubKey: string | null;
-      depositedUsd: number;
-      currentValueUsd: number;
-      tokenXSymbol: string;
-      tokenYSymbol: string;
-      tokenXMint?: string | null | undefined;
-      tokenYMint?: string | null | undefined;
-      activeBinId: number;
-      lowerBinId: number;
-      upperBinId: number;
-      timestamp: number;
-      outOfRangeSince: number | null;
-      oorCycleCount: number;
-      lastFeeClaimAt: number;
-      trailingStopThreshold: number | null;
-      highestValueUsd: number | null;
-      lastRebalanceAt: number;
-      paperExitedAt: number | null;
-      entrySignalTimestamp: number | null;
-      entrySignalSnapshotId: number | null;
-      entryPriceUsd: number | null;
-      entryAmountXUsd: number | null;
-      entryAmountYUsd: number | null;
-      cumulativeFeesClaimedUsd: number;
-      cumulativeRewardsClaimedUsd: number;
-      cumulativeFeesClaimedSol?: number | null | undefined;
-      cumulativeRewardsClaimedSol?: number | null | undefined;
-      closedAt: number | null;
-      realizedPnlUsd: number | null;
-      entrySolPriceUsd?: number | null;
-      realizedPnlSol?: number | null;
-      positionMode?: string | null;
-      tpLadderJson?: string | null;
-      invalidationStopPrice?: number | null;
-      launchRunner?: boolean | null;
-      launchRunnerSteps?: number | null;
-      launchRunnerAnchorPrice?: number | null;
-      valuationAnchorPriceUsd?: number | null;
-      valuationAnchorBinId?: number | null;
-      valuationAnchorValueUsd?: number | null;
-      valuationAnchorQuotePriceUsd?: number | null;
-      entryOverheadUsd?: number | null | undefined;
-      settlementCloseSolProceedsUsd?: number | null | undefined;
-      settlementDirectLegProceedsUsd?: number | null | undefined;
-      settlementDirectLegAtomicsJson?: string | null | undefined;
-      closePendingVerificationAt?: number | null | undefined;
-      entryDistribution?: string | null | undefined;
-      redistributionAnchorBinId?: number | null | undefined;
-    } | null,
-    Error
-  >;
-  readonly getAllPositions: () => Effect.Effect<
-    ReadonlyArray<{
-      positionId: string;
-      poolAddress: string;
-      positionPubKey: string | null;
-      depositedUsd: number;
-      currentValueUsd: number;
-      tokenXSymbol: string;
-      tokenYSymbol: string;
-      tokenXMint?: string | null | undefined;
-      tokenYMint?: string | null | undefined;
-      activeBinId: number;
-      lowerBinId: number;
-      upperBinId: number;
-      timestamp: number;
-      outOfRangeSince: number | null;
-      oorCycleCount: number;
-      lastFeeClaimAt: number;
-      trailingStopThreshold: number | null;
-      highestValueUsd: number | null;
-      lastRebalanceAt: number;
-      paperExitedAt: number | null;
-      entrySignalTimestamp: number | null;
-      entrySignalSnapshotId: number | null;
-      entryPriceUsd: number | null;
-      entryAmountXUsd: number | null;
-      entryAmountYUsd: number | null;
-      cumulativeFeesClaimedUsd: number;
-      cumulativeRewardsClaimedUsd: number;
-      cumulativeFeesClaimedSol?: number | null | undefined;
-      cumulativeRewardsClaimedSol?: number | null | undefined;
-      closedAt: number | null;
-      realizedPnlUsd: number | null;
-      entrySolPriceUsd?: number | null;
-      realizedPnlSol?: number | null;
-      positionMode?: string | null;
-      tpLadderJson?: string | null;
-      invalidationStopPrice?: number | null;
-      launchRunner?: boolean | null;
-      launchRunnerSteps?: number | null;
-      launchRunnerAnchorPrice?: number | null;
-      valuationAnchorPriceUsd?: number | null;
-      valuationAnchorBinId?: number | null;
-      valuationAnchorValueUsd?: number | null;
-      valuationAnchorQuotePriceUsd?: number | null;
-      entryOverheadUsd?: number | null | undefined;
-      settlementCloseSolProceedsUsd?: number | null | undefined;
-      settlementDirectLegProceedsUsd?: number | null | undefined;
-      settlementDirectLegAtomicsJson?: string | null | undefined;
-      closePendingVerificationAt?: number | null | undefined;
-    }>,
-    Error
-  >;
-  readonly getPaperExitedPositions: () => Effect.Effect<
-    ReadonlyArray<{
-      positionId: string;
-      poolAddress: string;
-      positionPubKey: string | null;
-      depositedUsd: number;
-      currentValueUsd: number;
-      tokenXSymbol: string;
-      tokenYSymbol: string;
-      tokenXMint?: string | null | undefined;
-      tokenYMint?: string | null | undefined;
-      activeBinId: number;
-      lowerBinId: number;
-      upperBinId: number;
-      timestamp: number;
-      outOfRangeSince: number | null;
-      oorCycleCount: number;
-      lastFeeClaimAt: number;
-      trailingStopThreshold: number | null;
-      highestValueUsd: number | null;
-      lastRebalanceAt: number;
-      paperExitedAt: number | null;
-      entrySignalTimestamp: number | null;
-      entrySignalSnapshotId: number | null;
-      entryPriceUsd: number | null;
-      entryAmountXUsd: number | null;
-      entryAmountYUsd: number | null;
-      cumulativeFeesClaimedUsd: number;
-      cumulativeRewardsClaimedUsd: number;
-      cumulativeFeesClaimedSol?: number | null | undefined;
-      cumulativeRewardsClaimedSol?: number | null | undefined;
-      closedAt: number | null;
-      realizedPnlUsd: number | null;
-      entrySolPriceUsd?: number | null;
-      realizedPnlSol?: number | null;
-      positionMode?: string | null;
-      tpLadderJson?: string | null;
-      invalidationStopPrice?: number | null;
-      launchRunner?: boolean | null;
-      launchRunnerSteps?: number | null;
-      launchRunnerAnchorPrice?: number | null;
-      valuationAnchorPriceUsd?: number | null;
-      valuationAnchorBinId?: number | null;
-      valuationAnchorValueUsd?: number | null;
-      valuationAnchorQuotePriceUsd?: number | null;
-      entryOverheadUsd?: number | null | undefined;
-      settlementCloseSolProceedsUsd?: number | null | undefined;
-      settlementDirectLegProceedsUsd?: number | null | undefined;
-      settlementDirectLegAtomicsJson?: string | null | undefined;
-      closePendingVerificationAt?: number | null | undefined;
-    }>,
-    Error
-  >;
-  readonly getClosedPnlObservations?: (query?: ClosedPnlObservationQuery) => Effect.Effect<
-    ReadonlyArray<{
-      readonly positionId: string;
-      readonly poolAddress: string;
-      readonly realizedPnlUsd: number | null;
-      readonly depositedUsd?: number | null;
-      readonly closedAt?: number | null;
-    }>,
-    Error
-  >;
-  readonly getClosedPositions: () => Effect.Effect<
-    ReadonlyArray<{
-      positionId: string;
-      poolAddress: string;
-      positionPubKey: string | null;
-      depositedUsd: number;
-      currentValueUsd: number;
-      tokenXSymbol: string;
-      tokenYSymbol: string;
-      tokenXMint?: string | null | undefined;
-      tokenYMint?: string | null | undefined;
-      activeBinId: number;
-      lowerBinId: number;
-      upperBinId: number;
-      timestamp: number;
-      outOfRangeSince: number | null;
-      oorCycleCount: number;
-      lastFeeClaimAt: number;
-      trailingStopThreshold: number | null;
-      highestValueUsd: number | null;
-      lastRebalanceAt: number;
-      paperExitedAt: number | null;
-      entrySignalTimestamp: number | null;
-      entrySignalSnapshotId: number | null;
-      entryPriceUsd: number | null;
-      entryAmountXUsd: number | null;
-      entryAmountYUsd: number | null;
-      cumulativeFeesClaimedUsd: number;
-      cumulativeRewardsClaimedUsd: number;
-      cumulativeFeesClaimedSol?: number | null | undefined;
-      cumulativeRewardsClaimedSol?: number | null | undefined;
-      closedAt: number | null;
-      realizedPnlUsd: number | null;
-      entrySolPriceUsd?: number | null;
-      realizedPnlSol?: number | null;
-      positionMode?: string | null;
-      tpLadderJson?: string | null;
-      invalidationStopPrice?: number | null;
-      launchRunner?: boolean | null;
-      launchRunnerSteps?: number | null;
-      launchRunnerAnchorPrice?: number | null;
-      valuationAnchorPriceUsd?: number | null;
-      valuationAnchorBinId?: number | null;
-      valuationAnchorValueUsd?: number | null;
-      valuationAnchorQuotePriceUsd?: number | null;
-      entryOverheadUsd?: number | null | undefined;
-      settlementCloseSolProceedsUsd?: number | null | undefined;
-      settlementDirectLegProceedsUsd?: number | null | undefined;
-      settlementDirectLegAtomicsJson?: string | null | undefined;
-      closePendingVerificationAt?: number | null | undefined;
-    }>,
-    Error
-  >;
-
-  readonly getClosedPositionsSince?:
-    | ((sinceMs: number) => Effect.Effect<
-        ReadonlyArray<{
-          positionId: string;
-          poolAddress: string;
-          positionPubKey: string | null;
-          depositedUsd: number;
-          currentValueUsd: number;
-          tokenXSymbol: string;
-          tokenYSymbol: string;
-          tokenXMint?: string | null | undefined;
-          tokenYMint?: string | null | undefined;
-          activeBinId: number;
-          lowerBinId: number;
-          upperBinId: number;
-          timestamp: number;
-          outOfRangeSince: number | null;
-          oorCycleCount: number;
-          lastFeeClaimAt: number;
-          trailingStopThreshold: number | null;
-          highestValueUsd: number | null;
-          lastRebalanceAt: number;
-          paperExitedAt: number | null;
-          entrySignalTimestamp: number | null;
-          entrySignalSnapshotId: number | null;
-          entryPriceUsd: number | null;
-          entryAmountXUsd: number | null;
-          entryAmountYUsd: number | null;
-          cumulativeFeesClaimedUsd: number;
-          cumulativeRewardsClaimedUsd: number;
-          cumulativeFeesClaimedSol?: number | null | undefined;
-          cumulativeRewardsClaimedSol?: number | null | undefined;
-          closedAt: number | null;
-          realizedPnlUsd: number | null;
-          entrySolPriceUsd?: number | null;
-          realizedPnlSol?: number | null;
-          positionMode?: string | null;
-          tpLadderJson?: string | null;
-          invalidationStopPrice?: number | null;
-          launchRunner?: boolean | null;
-          launchRunnerSteps?: number | null;
-          launchRunnerAnchorPrice?: number | null;
-          valuationAnchorPriceUsd?: number | null;
-          valuationAnchorBinId?: number | null;
-          valuationAnchorValueUsd?: number | null;
-          valuationAnchorQuotePriceUsd?: number | null;
-          entryOverheadUsd?: number | null | undefined;
-          settlementCloseSolProceedsUsd?: number | null | undefined;
-          settlementDirectLegProceedsUsd?: number | null | undefined;
-          settlementDirectLegAtomicsJson?: string | null | undefined;
-          closePendingVerificationAt?: number | null | undefined;
-        }>,
-        Error
-      >)
-    | undefined;
-  readonly getRecentClosedRealizations: (input: {
-    readonly limit: number;
-    readonly useSol: boolean;
-    readonly sinceClosedAtMs?: number | undefined;
-  }) => Effect.Effect<
-    ReadonlyArray<{
-      readonly realizedPnlUsd: number | null;
-      readonly realizedPnlSol: number | null;
-      readonly closedAt: number | null;
-    }>,
-    Error
-  >;
-  readonly getDailyRealizedPnlSum: (dayStartMs: number) => Effect.Effect<number, Error>;
-  readonly getRealizedPnlTotal?: () => Effect.Effect<number, Error>;
-  readonly getClosedRealizedTotals?: () => Effect.Effect<
-    {
-      readonly realizedPnlUsd: number;
-      readonly realizedPnlSol: number | null;
-    },
-    Error
-  >;
-  readonly readHarnessPositionSnapshot?: () => Effect.Effect<HarnessPositionSnapshot, Error>;
-  readonly getDailyRealizedPnlSumSol?:
-    | ((dayStartMs: number) => Effect.Effect<number, Error>)
-    | undefined;
-  readonly getHotWindowRealizedSumSince: (dayStartMs: number) => Effect.Effect<number, Error>;
-  readonly getLatestHotWindowLossCloseAt?: (
-    poolAddress: string,
-    sinceMs: number,
-  ) => Effect.Effect<number | null, Error>;
-  /**
-   * AX-DERIVE measurement seam for the SOL lamport reserves: the measured cost
-   * of transactions the engine actually submitted. `entryOverheadsUsd` is the
-   * on-chain entry overhead recorded per position; `prepTxFeesUsd` is the
-   * confirmed fee of individual prep-swap transactions (rent excluded, which is
-   * what lets the gas reserve stay fee-only). Absent on older stores, in which
-   * case the reserve derivation falls back to its static floor.
-   */
-  readonly getMeasuredSolCostSamples?: (limit: number) => Effect.Effect<
-    {
-      readonly entryOverheadsLamports: readonly number[];
-      readonly prepTxFeesLamports: readonly number[];
-      readonly unpricedEntryOverheads: number;
-      readonly unpricedPrepFees: number;
-    },
-    Error
-  >;
-  readonly getLatestPoolLosingClose?: (poolAddress: string) => Effect.Effect<
-    {
-      readonly positionId: string;
-      readonly realizedPnlUsd: number;
-      readonly closedAt: number;
-    } | null,
-    Error
-  >;
-  readonly countPoolClosedEntriesOpenedOnDay: (
-    poolAddress: string,
-    dayStartMs: number,
-  ) => Effect.Effect<number, Error>;
-  readonly getPaperClosedRealizedSum: () => Effect.Effect<number, Error>;
-  readonly auditRecentCloses?: (sinceMs: number) => Effect.Effect<PnlAudit | null, Error>;
-  readonly deletePosition: (positionId: string) => Effect.Effect<void, Error>;
-  readonly clearPositionEntrySolPrice: (positionId: string) => Effect.Effect<void, Error>;
-  readonly markPaperExited: (positionId: string) => Effect.Effect<void, Error>;
-  readonly closePosition: (
-    positionId: string,
-    realizedPnlUsd: number | null,
-    realizedPnlSol?: number | null,
-    currentValueUsd?: number | null,
-  ) => Effect.Effect<void, Error>;
-  readonly markClosePendingVerification: (
-    positionId: string,
-    at: number,
-  ) => Effect.Effect<void, Error>;
-  readonly clearClosePendingVerification: (positionId: string) => Effect.Effect<void, Error>;
-  readonly getPendingCloseVerificationPositions: () => Effect.Effect<ReadonlyArray<string>, Error>;
-  readonly updatePositionValue: (
-    positionId: string,
-    currentValueUsd: number,
-    highestValueUsd?: number,
-  ) => Effect.Effect<void, Error>;
-  readonly updatePositionCycleState: (
-    positionId: string,
-    state: {
-      readonly currentValueUsd: number;
-      readonly highestValueUsd: number | null;
-      readonly cumulativeFeesClaimedUsd: number;
-      readonly outOfRangeSince: number | null;
-      readonly oorCycleCount: number;
-    },
-  ) => Effect.Effect<void, Error>;
-}
+type PositionStore = Pick<
+  DbPositionsApi,
+  | "savePosition"
+  | "getPosition"
+  | "getAllPositions"
+  | "getPaperExitedPositions"
+  | "getClosedPnlObservations"
+  | "getClosedPositions"
+  | "getClosedPositionsSince"
+  | "getRecentClosedRealizations"
+  | "getDailyRealizedPnlSum"
+  | "getRealizedPnlTotal"
+  | "getClosedRealizedTotals"
+  | "readHarnessPositionSnapshot"
+  | "getDailyRealizedPnlSumSol"
+  | "getHotWindowRealizedSumSince"
+  | "getLatestHotWindowLossCloseAt"
+  | "getMeasuredSolCostSamples"
+  | "getLatestPoolLosingClose"
+  | "countPoolClosedEntriesOpenedOnDay"
+  | "getPaperClosedRealizedSum"
+  | "auditRecentCloses"
+  | "deletePosition"
+  | "clearPositionEntrySolPrice"
+  | "markPaperExited"
+  | "closePosition"
+  | "markClosePendingVerification"
+  | "clearClosePendingVerification"
+  | "getPendingCloseVerificationPositions"
+  | "updatePositionValue"
+  | "updatePositionCycleState"
+>;
 
 export function createPositionStore(db: Database): PositionStore {
   return {
