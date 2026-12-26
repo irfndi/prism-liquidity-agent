@@ -28,7 +28,7 @@ const MAX_SUPPORTED_VERSION = /export\s+const\s+MAX_SUPPORTED_DB_MIGRATION_VERSI
 const VERSION_FIELD = /\bversion:\s*(\d+)/;
 const IMPORT_FROM_DB = /import\s+(type\s+)?\{([^}]*)\}\s+from\s+["'](\.\/db\/[^"']+)["']/g;
 const STANDALONE_IDENTIFIER = /^\s*([A-Za-z_$][\w$]*)\s*,?\s*$/;
-const INLINE_VERSION = /^\s*version:\s*(\d+)\s*,?\s*$/;
+const INLINE_VERSION = /\bversion:\s*(\d+)/g;
 const ADDED_VERSION_LINE = /^\+\s*version:\s*(\d+)/;
 
 /** Human-readable validation errors for a migration version list. */
@@ -133,9 +133,13 @@ export function parseCurrentMigrationVersions(repoRoot: string = REPO_ROOT): num
         continue;
       }
     }
-    const inline = INLINE_VERSION.exec(line);
-    const rawVersion = inline?.[1];
-    if (rawVersion !== undefined) versions.push(Number(rawVersion));
+    // One-line migration objects ({ version: 57, name: "...", up: fn }) and
+    // multi-line `version: N` entries both live in this array; collect every
+    // version field on the line so neither shape is skipped.
+    for (const match of line.matchAll(INLINE_VERSION)) {
+      const rawVersion = match[1];
+      if (rawVersion !== undefined) versions.push(Number(rawVersion));
+    }
   }
   return versions;
 }
