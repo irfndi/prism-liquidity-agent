@@ -78,4 +78,28 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("ignores version-like text in comments and string literals", () => {
+    const root = mkdtempSync(join(tmpdir(), "prism-mig-comment-"));
+    try {
+      mkdirSync(join(root, "engine"), { recursive: true });
+      writeFileSync(
+        join(root, "engine", "db.ts"),
+        `const MIGRATIONS: ReadonlyArray<Migration> = [
+  {
+    version: 1,
+    name: "initial",
+    // previous version: 1
+    up(db) {
+      db.exec("SELECT 'version: 99'");
+    },
+  },
+];
+`,
+      );
+      expect(parseCurrentMigrationVersions(root)).toEqual([1]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

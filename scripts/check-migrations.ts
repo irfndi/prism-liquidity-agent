@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { codeOnly } from "./check-unused-exports.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS_ARRAY_START = /const\s+MIGRATIONS\s*:\s*ReadonlyArray<Migration>\s*=\s*\[/;
@@ -109,7 +110,7 @@ function importedMigrationVersion(
   const declaration = new RegExp(
     `export\\s+const\\s+${escaped}\\b[\\s\\S]*?${VERSION_FIELD.source}`,
   );
-  const version = declaration.exec(source);
+  const version = declaration.exec(codeOnly(source));
   const rawVersion = version?.[1];
   if (rawVersion === undefined) {
     throw new Error(`could not find version for ${identifier} in ${modulePath}`);
@@ -121,7 +122,7 @@ function importedMigrationVersion(
 export function parseCurrentMigrationVersions(repoRoot: string = REPO_ROOT): number[] {
   const source = readFileSync(join(repoRoot, "engine", "db.ts"), "utf8");
   const imports = parseDbImports(source);
-  const body = extractMigrationsArray(source);
+  const body = codeOnly(extractMigrationsArray(source));
   const versions: number[] = [];
   for (const line of body.split("\n")) {
     const standalone = STANDALONE_IDENTIFIER.exec(line);
