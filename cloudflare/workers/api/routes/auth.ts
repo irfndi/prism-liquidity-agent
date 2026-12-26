@@ -49,14 +49,7 @@ export function registerAuthRoutes(app: Hono<ApiHonoEnv>): void {
     }
 
     const registration = Effect.gen(function* () {
-      const result = yield* registerHandler(DB);
-      if (telegramId !== undefined) {
-        yield* Effect.tryPromise(() =>
-          DB.prepare("UPDATE users SET telegram_id = ? WHERE id = ?")
-            .bind(telegramId, result.userId)
-            .run(),
-        );
-      }
+      const result = yield* registerHandler(DB, telegramId);
       yield* logAudit(DB, result.userId, "register", { tier: "free" });
       return c.json({ user_id: result.userId, api_key: result.apiKey, tier: "free" });
     });
