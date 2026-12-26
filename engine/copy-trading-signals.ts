@@ -433,11 +433,6 @@ function creatorWalletOf<T>(value: T): string | null {
   return readString((value as { readonly creatorWallet?: unknown }).creatorWallet);
 }
 
-/**
- * One-time startup diagnostics. Every condition that would silently disable
- * signals (missing token, half-pinned v2 trust, pinned v2 trust with an
- * empty wallet allowlist) warns loudly exactly once here.
- */
 /** Project the Blizz overlay fields from the (hot-reloadable) app config with defaults. */
 function projectBlizzSettings(source: {
   readonly blizzApiKey?: string | undefined;
@@ -456,6 +451,11 @@ function projectBlizzSettings(source: {
   };
 }
 
+/**
+ * One-time startup diagnostics. Every condition that would silently disable
+ * signals (missing token, half-pinned v2 trust, pinned v2 trust with an
+ * empty wallet allowlist) warns loudly exactly once here.
+ */
 function warnCopySignalStartup(settings: CopySignalConfig): void {
   const live = settings.enabled && settings.endpoint.length > 0;
   if (live && settings.token.length === 0) {

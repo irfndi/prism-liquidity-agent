@@ -1117,5 +1117,3 @@ export function finalizeLiveExitLedger(
     deps.trackedPositions.delete(pos.positionId);
   });
 }
-
-/** Harvest-gate cost overrides forwarded from the executor deps (all optional). */

@@ -1226,10 +1226,6 @@ function writeDbConfigValue(
     // SAFETY: parseDbConfigValue's kind dispatch establishes the primitive type.
     return { ...next, [spec.field]: value as string | number | boolean };
   }
-  if (Object.prototype.toString.call(value) === "[object String]") {
-    // SAFETY: parseDbConfigValue only returns a string for kind "enum" after the allowed-values check, so the write lands on the enum-typed field.
-    return { ...next, [spec.field]: value as string };
-  }
   return next;
 }
 

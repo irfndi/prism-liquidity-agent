@@ -564,7 +564,6 @@ export function persistSystemOneGateState(
       .pipe(Effect.catch(() => Effect.void));
     // Persist local-skip counters accumulated since the last flush so the
     // refusals are visible to `prism status` across process restarts.
-    if (db.setMetadata == null) return;
     for (const entry of drainSystemOneLocalSkipPersistEntries()) {
       yield* db.setMetadata(entry.key, entry.value).pipe(Effect.catch(() => Effect.void));
     }

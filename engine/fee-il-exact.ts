@@ -40,7 +40,6 @@ const PPM = 1_000_000n;
 const PPB = 1_000_000_000n;
 const PPT = 1_000_000_000_000n;
 const FEMTO = 1_000_000_000_000_000n;
-const RATIO_SCALE = 1_000_000_000_000n;
 const DAILY_IL_CAP_FEMTO = 1_000_000_000_000_000_000n;
 const MAX_FEE_IL_RATIO_PPB = 20n * PPB;
 const FINE_T_LIMIT_PPT = 1_000_000_000n;
@@ -169,7 +168,7 @@ export function feeIlExactCompare(input: FeeIlExactInput, thresholdPpb: bigint):
     const ratioPpb = input.feesNano > 0n ? MAX_FEE_IL_RATIO_PPB : 0n;
     return sign(ratioPpb - thresholdPpb);
   }
-  const feeTvlScaled = mulDivFloor(input.feesNano, RATIO_SCALE, input.tvlNano);
+  const feeTvlScaled = mulDivFloor(input.feesNano, PPT, input.tvlNano);
   const thresholdScaled = mulDivFloor(thresholdPpb, dailyIlFemto, PPT);
   if (thresholdPpb < MAX_FEE_IL_RATIO_PPB) {
     return sign(feeTvlScaled - thresholdScaled);

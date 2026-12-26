@@ -401,11 +401,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       defaultFloorMs: DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
       overrideMs: rt.config.minYieldExitAgeMs,
     });
-    const fraction = timeInRangeFractionFromStats(
-      rt.positionRangeStatsCache.get(positionId),
-      minTrackedMs,
-    );
-    return fraction === null ? null : fraction;
+    return timeInRangeFractionFromStats(rt.positionRangeStatsCache.get(positionId), minTrackedMs);
   };
   /** Retry the latest absolute baseline snapshot until metadata persistence succeeds. */
   function flushPendingDailyBaselineWrite(): Effect.Effect<void, never> {
@@ -1252,7 +1248,6 @@ function startupReconcileAndExpose(rt: LiveProgramRuntime): Effect.Effect<boolea
     // down. Mirrors the post-initial-scan guard below.
     if (rt.shuttingDown) return false;
     rt.refreshPoolsToScan(rt.initialReconcileResult);
-    // Seed the agent state snapshot with current positions before exposing the
     // Seed the HTTP read snapshot so held pools are visible immediately after
     // startup (not just after the first scan cycle).
     yield* rt.agentState

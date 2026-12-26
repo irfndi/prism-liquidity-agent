@@ -129,7 +129,6 @@ interface GitHubRelease {
   }>;
 }
 
-/** Outbound request headers (valid HeadersInit value form). */
 /** GitHub API headers: identity + version accept always sent; Bearer auth only when a token is configured. */
 type FetchHeaders = {
   "User-Agent": string;

@@ -426,18 +426,7 @@ function pendingResult(
   pending: PendingStreak | null,
   confirmationTicks: number,
 ): SiblingVampResult {
-  if (pending === null) {
-    // Unreachable: a non-empty candidate list always yields a pending entry
-    // when nothing confirmed. Fail closed anyway.
-    return {
-      detected: false,
-      sibling: null,
-      tvlShare: 0,
-      volumeShare: 0,
-      consecutiveTicks: 0,
-      reason: "no confirmed sibling",
-    };
-  }
+  if (pending === null) return noCandidateResult();
   return {
     detected: false,
     sibling: null,

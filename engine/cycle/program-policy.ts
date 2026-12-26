@@ -1131,5 +1131,3 @@ export function isCapacityExecutionFailure(
 ): boolean {
   return action === "ENTER" && solFunded && isEntryFundingConditionError(executionError);
 }
-
-/** True when a fee claim carries a platform/operator split worth reporting. */

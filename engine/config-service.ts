@@ -118,12 +118,6 @@ const ConfigEffectiveEnv = Context.Reference<Readonly<Record<string, string | un
 // mechanically extracted from the Config.*/validated* call sites below
 // (sorted, deduped) — regenerate it from those call sites, never by hand.
 
-/** Old key → canonical key for keys renamed by the v0.4.0 System One
- *  redesign (Jev → System One/Clef-2, computed from the loader call-site
- *  diff). Deleted keys (JEV_BASE_URL, JEV_MODEL, the TYPESAFE keys, and the
- *  AGENT transport keys) have no successor: they are absent from
- *  KNOWN_CONFIG_KEYS, so migration quarantines them instead of carrying them. */
-
 type ConfigKeyMigrationClass =
   | "secret-env"
   | "tuning-toml"
@@ -172,8 +166,6 @@ export function configDefaultFor(name: string): string | undefined {
 }
 
 // ─── Versioned config migration ─────────────────────────────────────────────
-
-/** Config-file layout version written by setup/postinstall/migrate. */
 
 /** Fallbacks registered by validated* helpers as loadConfig runs — backs
  *  configDefaultFor() for keys without a DB_CONFIG_KEYS spec default. */

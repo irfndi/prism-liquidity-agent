@@ -508,5 +508,3 @@ export function directLegMetadataField(exitResultData: LiveExitResultData | null
   }
   return {};
 }
-
-/** EXIT event metadata: full forensics when pricing is unresolved, PnL alone otherwise. */

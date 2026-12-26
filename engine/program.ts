@@ -10,8 +10,6 @@ export { snapshotPriceDrift } from "./scan-set.js";
 
 export { resolvePaperLadderSplit, type PaperLadderSplit } from "./paper-ledger.js";
 
-/** Eligible autonomous candidate id for a pool (entered or eligible). */
-
 export { isProposalStale };
 
 // ─── Extracted cycle modules ────────────────────────────────────────────────

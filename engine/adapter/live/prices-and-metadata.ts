@@ -353,7 +353,7 @@ function bookNegativeCachePrice(
   // No static fallback price exists (stables included): an unresolved mint
   // resolves to 0 so money-critical callers fail closed.
   prices[mint] = 0;
-  if (provenanceOut === undefined || useFallback || prices[mint] !== 0) return;
+  if (provenanceOut === undefined || useFallback) return;
   provenanceOut.set(mint, "negative-cache");
 }
 

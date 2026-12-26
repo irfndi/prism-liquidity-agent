@@ -574,8 +574,3 @@ export const recordAppliedProposalRiskDenial = (
 // sub-1% price moves and fired the trailing stop every cycle. A fallback
 // that cannot price simply returns the cost basis — a flat mark never
 // invents a loss.
-
-/**
- * True when the position carries finite entry legs against a positive live
- * price, so the HODL benchmark is computable (pre-v16 rows fail open to cost).
- */

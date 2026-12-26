@@ -50,10 +50,6 @@ export type TokenPriceMap = Record<string, number>;
  * yields `undefined`, which `prices[mint] != null` checks treat as unknown). */
 export const EMPTY_TOKEN_PRICES: TokenPriceMap = Object.create(null);
 
-/**
- * True when the position carries finite entry legs against a positive live
- * price, so the HODL benchmark is computable (pre-v16 rows fail open to cost).
- */
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Bound on the TA-exhaustion pending-income reads: a stalled RPC must never

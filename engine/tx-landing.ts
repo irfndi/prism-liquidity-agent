@@ -70,8 +70,6 @@ export const DEFAULT_REBROADCAST_INTERVAL_MS = 2_000;
 const DEFAULT_LANDING_POLL_INTERVAL_MS = 2_000;
 /** Wall-clock ceiling when block height is unavailable/unbounded (ms). */
 const DEFAULT_LANDING_MAX_WAIT_MS = 120_000;
-/**
-
 /** One signature status as the helper consumes it. `err` is a JSON-safe error. */
 export interface TxSignatureStatus {
   readonly slot: number;
@@ -215,8 +213,6 @@ export function landingErrorText(error: JsonValue): string | null {
     const text = error as string;
     return text.length > 0 ? text : null;
   }
-  if (Object.prototype.toString.call(error) === "[object Object]")
-    return JSON.stringify(error) ?? null;
   return JSON.stringify(error) ?? null;
 }
 

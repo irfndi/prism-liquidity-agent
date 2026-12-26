@@ -525,17 +525,6 @@ export function retryPendingChunkRemainder(
         updatedAt: input.now,
       };
     }
-    if (input.now >= job.expiresAt) {
-      return {
-        ...job,
-        status: "terminal" as const,
-        attempts: job.attempts + 1,
-        nextRetryAt: null,
-        chunkRemainderAtomic: null,
-        error: `Chunk remainder unqueued at expiry (${remainderAtomic} atomic) — requires operator reconciliation`,
-        updatedAt: input.now,
-      };
-    }
     const remainder = buildSettlementRemainderJob(job, remainderAtomic, input.now);
     const queued = yield* input.db.saveSettlementJob(remainder).pipe(
       Effect.as(true),

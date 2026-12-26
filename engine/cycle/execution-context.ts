@@ -303,5 +303,3 @@ export function liveAttributionInputs(
   }
   return { autonomous, pos, exitResultData, tokenX, tokenY };
 }
-
-/** Fire the empty-reap baseline correction hook when a close proved empty. */

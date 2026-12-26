@@ -49,22 +49,6 @@ interface FallenAngelDiscoveryResult {
 }
 
 /**
- * Evaluate discovered pools against the fallen-angel gate.
- *
- * `fetchSignals(pool)` returns the OHLCV + RugCheck report for a pool (or
- * nulls when unavailable). It is called ONCE per pool that clears the TVL
- * floor, so the caller can cache per-mint RugCheck reports and pace requests.
- */
-/**
- * `evaluateFallenAngelDiscovery` behind the fail-open seam the scan cycle needs.
- *
- * The pass runs inside `refreshFallenAngelCandidates`, a per-cycle seam: a
- * rejection there used to be a DEFECT (`Effect.promise` types its error
- * `never`), which no `Effect.catch` can see and which ends the engine process
- * instead of skipping one candidate refresh. The pass is a discovery aid, so a
- * rejection degrades to "no candidates this cycle" — never to a dead daemon.
- */
-/**
  * `evaluateFallenAngelDiscovery` behind the fail-open seam the scan cycle needs.
  *
  * The pass runs inside `refreshFallenAngelCandidates`, a per-cycle seam: a

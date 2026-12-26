@@ -1972,8 +1972,6 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
       string,
       { feeAprPct: number; tvlUsd: number; measured: boolean; scanCount: number }
     >();
-    // blacklist/freeze/token-risk, metrics, pre-filter, risk tail — plus the
-    // launch-specific ENTER criteria.
     rt.launchScanPools = new Set<string>();
     rt.runnerSlotClaims = new Map<string, RunnerSlotClaim>(); // rebuilt each rebuildPoolsToScan
     // Wash forensics: per-pool evidence fetched during the radar refresh
