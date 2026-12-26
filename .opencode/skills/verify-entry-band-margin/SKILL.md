@@ -28,6 +28,16 @@ bearing:
   bin (`upper = active - 1 - margin` for Y, `lower = active + 1 + margin` for
   X), while bands already strictly below/above stay untouched; `classifyOorSide`
   reports which side of the range the active bin sits on.
+- **Funded width preservation (2026-12-27)**: a NORMAL (balance-driven,
+  `forcedSide === undefined`) straddling/symmetric request that executes
+  single-sided keeps its requested total width on the funded side, capped at
+  `MAX_SINGLE_POSITION_WIDTH_BINS` (70). A symmetric 69-bin
+  `[active - 34, active + 34]` request becomes `[active - 68, active]` (Y) or
+  `[active, active + 68]` (X) instead of collapsing to 35 bins and doubling
+  downside concentration; a 100-bin straddle caps at 70 bins. Explicit forced
+  bands and already one-sided bands are byte-identical. The clamp-only core
+  (the Lean/Blood twin and legacy-position reconciliation) lives in
+  `resolveFundedBinBoundsClamped`.
 
 ## The harm if it breaks
 
@@ -51,8 +61,11 @@ Two directions, both observed in production:
   `forcedYSupport` / `singleSidedYSupport` → `supported` (the
   `active - upper - 1 >= 1` budget and the `MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS`
   cap), `entrySlippagePercentForBins`, plus P0-1 `resolveFundedBinBounds`
-  (`fundedBoundsForMode` clamping for two-sided / single-sided-Y /
-  single-sided-X and forced single-sided margin rules) and `classifyOorSide`.
+  (`fundedBoundsForMode` width-preserving clamp for balance-driven
+  single-sided-Y / single-sided-X, the forced single-sided margin rules, and
+  `MAX_SINGLE_POSITION_WIDTH_BINS`), its clamp-only core
+  `resolveFundedBinBoundsClamped` (also used by legacy reconciliation), and
+  `classifyOorSide`.
 - Planners that clamp: `engine/tp-rearm.ts` `planTpRearm`,
   `engine/ta-signals.ts` `limitProxyDip` (both
   `Math.min(rawDropBins, minDipOffsetBins(halfWidth))`),
@@ -64,8 +77,10 @@ Two directions, both observed in production:
 - `native/lean/PrismFormal/Kernels.lean` — `entry_empty_bin_margin`,
   `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`,
   `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, plus P0-1
-  `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`,
-  `classify_oor_side`; probe dispatch in `native/lean/Main.lean`
+  `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid` (the
+  `resolveFundedBinBoundsClamped` core; the width-preserving entry wrapper is
+  not yet mirrored), `classify_oor_side`; probe dispatch in
+  `native/lean/Main.lean`
   (`min_dip_offset_bins`, `fits_below_market_band`,
   `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`,
   `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`,
@@ -105,13 +120,15 @@ Two directions, both observed in production:
   clamp against the kernels over half widths 0..100 and offsets
   `floor - 4 .. 2`, and asserts at least one shallower offset is actually
   rejected (the margin cannot be decorative). "lean parity funded single-sided
-  bounds + oor side" checks `resolveFundedBinBounds` (ok + clamped lower/upper,
-  two-sided / single-sided-Y / single-sided-X / forced overhang and already
-  strict bands / no-room, unfunded-side and inverted failures, forced results
-  re-checked through `resolveEntryRangeSupport`) and `classifyOorSide`
-  (above/below/in-range, boundaries, Pilly and inverted branch order). Parity
-  detects TS↔kernel DRIFT only — it computes its own clamp, so it cannot see a
-  planner mutation.
+  bounds + oor side" checks `resolveFundedBinBoundsClamped` (ok + clamped
+  lower/upper, two-sided / single-sided-Y / single-sided-X / forced overhang
+  and already strict bands / no-room, unfunded-side and inverted failures,
+  forced results re-checked through `resolveEntryRangeSupport`) and
+  `classifyOorSide` (above/below/in-range, boundaries, Pilly and inverted
+  branch order). The width-preserving `resolveFundedBinBounds` wrapper is
+  covered by `bench/funded-bounds-oor-side.test.ts`; the kernels do not model
+  that policy yet. Parity detects TS↔kernel DRIFT only — it computes its own
+  clamp, so it cannot see a planner mutation.
 - Blood leg (three-way parity): `native/blood/entry_band_kernels.blood` —
   `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`,
   `guard_below_market_bins`, `guard_accepts_below_market_band`,
@@ -287,9 +304,9 @@ A check you have never seen fail proves nothing.
 | --- | --- |
 | `native/lean/PrismFormal/Kernels.lean`, `native/lean/Main.lean` | `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side` + probe dispatch (`min_dip_offset_bins`, `fits_below_market_band`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side`) |
 | `native/lean/PrismFormal/Laws.lean` | `guard_budget_iff_fits`, `guard_budget_eq_active_minus_upper`, `guard_agrees_with_fits`, `fits_monotone`, `floor_dip_offset_fits`, `clamp_never_shallower_than_floor`, `clamp_passthrough_when_already_deep`, `clamped_planner_never_rejected`, `clamped_planner_never_rejected_by_guard`, `unmargined_floor_rejected`, `band_flush_below_active_rejected`, `guard_rejects_band_flush_below_active`, `guard_accepts_one_bin_deeper`, `min_dip_offset_two_bin_band`, `min_dip_offset_zero_width`; P0-1 `funded_two_sided_lower_unchanged`, `funded_two_sided_upper_unchanged`, `funded_two_sided_valid`, `single_sided_y_upper_clamps_at_active`, `single_sided_x_lower_clamps_at_active`, `forced_y_overhang_clamps_with_margin`, `forced_y_already_below_unchanged`, `forced_y_strictly_below_active`, `forced_x_overhang_clamps_with_margin`, `forced_x_already_above_unchanged`, `forced_x_strictly_above_active`, `inverted_range_invalid`, concrete funded/edge/margin pins, `classify_oor_side_above_iff`, `classify_oor_side_below_iff`, `classify_oor_side_in_range_iff`, `classify_oor_side_pilly_pins`, `classify_oor_side_boundary_pins` |
-| `engine/entry-range-guard.ts` | reviewed target: `MIN_ENTRY_EMPTY_BIN_MARGIN`, `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` / `forcedYSupport` / `singleSidedYSupport` / `supported`, `resolveFundedBinBounds` / `fundedBoundsForMode`, `classifyOorSide` |
+| `engine/entry-range-guard.ts` | reviewed target: `MAX_SINGLE_POSITION_WIDTH_BINS`, `MIN_ENTRY_EMPTY_BIN_MARGIN`, `minDipOffsetBins`, `fitsBelowMarketBand`, `resolveEntryRangeSupport` / `forcedYSupport` / `singleSidedYSupport` / `supported`, `resolveFundedBinBounds` (width-preserving entry policy) / `resolveFundedBinBoundsClamped` (kernels + legacy) / `fundedBoundsForMode` / `fundedSingleSidedYBounds` / `fundedSingleSidedXBounds`, `classifyOorSide` |
 | `engine/tp-rearm.ts`, `engine/ta-signals.ts`, `engine/cycle/entry-geometry.ts` | reviewed target: `planTpRearm`, `limitProxyDip`, `resolveRunnerBandGeometry` (the three clamps) |
-| `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) + "lean parity funded single-sided bounds + oor side" vectors (ok/clamped bounds, forced overhang/already-strict/no-room, unfunded-side/inverted failures, guard re-check, OOR side above/below/in-range) |
+| `bench/lean-parity.test.ts` | "lean parity entry-band margin contract" vectors (floor, fits, guard agreement, clamp totality, at-least-one-rejection) + "lean parity funded single-sided bounds + oor side" vectors against `resolveFundedBinBoundsClamped` (ok/clamped bounds, forced overhang/already-strict/no-room, unfunded-side/inverted failures, guard re-check, OOR side above/below/in-range); the width-preserving `resolveFundedBinBounds` wrapper is covered by `bench/funded-bounds-oor-side.test.ts` |
 | `native/blood/entry_band_kernels.blood`, `native/blood/kernel_tests.blood` | Blood twin: `entry_empty_bin_margin`, `min_dip_offset_bins`, `fits_below_market_band`, `guard_below_market_bins`, `guard_accepts_below_market_band`, `clamp_dip_offset_to_guard`, `funded_lower_bin`, `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side` + 12 Blood law tests replaying the Lean contract (8 margin + 4 funded/OOR) |
 | `scripts/blood/gen-entry-band-fixtures.ts`, `native/blood/fixtures/entry-band-cases.json`, `scripts/blood/parity-entry-band.ts` | 1,680 generated rows from the TS guard oracle (1,275 band: Lean vectors, half widths 0..120 × offsets floor−4..floor+4, seeded sweep; 274 funded_bounds: vectors, boundary grid, seeded sweep; 131 oor_side: vectors, boundaries, Pilly, seeded sweep); `entry-band` parity family registered in `scripts/blood/parity.ts` |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood side-orientation twin: `entry_range_compatible` vs `resolveEntryRangeSupport` orientation (260 generous-margin rows in the `policy-guards` family) + Lean `entry_range_*` law replay; margin stays in `entry_band_kernels.blood` |
@@ -320,6 +337,20 @@ other families/frames (13,388 rows across 22 families), 195 Blood tests,
 `blood check`/`blood lint` clean, `scripts/blood/parity.ts` 1,945 lines; the
 existing margin laws and `scripts/tla-verify.sh` are unchanged, and P0-1 adds
 the funded/OOR kernels + laws).
+
+Width-preservation recheck (2026-12-27): `resolveFundedBinBounds` now keeps a
+normal (unforced) straddling single-sided request's total width on the funded
+side (`[active - 34, active + 34]` → `[active - 68, active]` / `[active,
+active + 68]`, capped at 70), while explicit forced and already one-sided bands
+are byte-identical. `resolveFundedBinBoundsClamped` preserves the P0-1 clamp
+the Lean/Blood kernels and legacy-position reconciliation consume, so the
+native twins and their fixtures are unchanged (the parity oracles now import
+the clamped function). `bench/funded-bounds-oor-side.test.ts` covers the
+wrapper (69-bin Y/X, 100-bin cap at 70, forced and already-one-sided
+byte-identical, live adapter wrapper); `bench/adapter-enter.test.ts` covers a
+balance-driven adapter entry end to end. `bun run lint`, `bun run format:check`,
+`bun run check:unused-exports` and `bun run docs:audit` are green; Lean/Blood
+re-runs need the native toolchains (CI).
 
 Blood W13 recheck (2026-12-26): the `normal-bidask` family ports the
 below-spot quote-only BidAsk eligibility and bin-bounds kernel

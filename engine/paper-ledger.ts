@@ -300,11 +300,12 @@ export type PaperEntryFundingResult =
   | { readonly ok: false; readonly reason: string };
 
 /**
- * Paper entry geometry with live-mode parity: the same funded-bounds clamp
- * (single-sided-Y stops at the active bin, single-sided-X starts at it) and
- * the same single-sided leg split the live adapter resolves, so paper rows
- * never book a 50/50 two-sided shape or an unfunded band the live entry would
- * clamp or reject.
+ * Paper entry geometry with live-mode parity: the same funded-bounds rule
+ * (single-sided-Y stops at the active bin, single-sided-X starts at it, and a
+ * balance-driven straddling single-sided request keeps its requested total
+ * width on the funded side) and the same single-sided leg split the live
+ * adapter resolves, so paper rows never book a 50/50 two-sided shape or an
+ * unfunded band the live entry would clamp or reject.
  */
 export function resolvePaperEntryFundingGeometry(input: {
   readonly lowerBinId: number;

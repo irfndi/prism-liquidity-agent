@@ -15,6 +15,29 @@
  */
 import type { EntryDepositMode, EntrySingleSidedSide } from "./types.js";
 
+/**
+ * Hard ceiling on total position width (bins), independent of every other
+ * range clamp. The Meteora DLMM program sizes a position account for its own
+ * DEFAULT_BIN_PER_POSITION (70 bins) at InitializePosition; a wider request
+ * forces the program to grow the account further within that SAME instruction,
+ * and that growth is bounded by Solana's per-instruction account-realloc
+ * limit.
+ *
+ * Live incident 2026-09-14: a resolved half-width of 75 (width 151, binStep
+ * 200, measured volatility pushing the adaptive multiplier to its ceiling)
+ * failed on-chain — "Account data size realloc limited to 10240 in inner
+ * instructions" during InitializePosition. Every position this engine has
+ * ever successfully opened live tops out at width 69, one bin under this
+ * ceiling; nothing wider has ever landed. The engine does not implement the
+ * SDK's extended/multi-account position path
+ * (chunkBinRangeIntoExtendedPositions et al.), so this is a hard cap, not a
+ * tunable — reaching wider ranges needs that separate capability.
+ *
+ * Canonical definition: the range planners, the funded single-sided band
+ * clamp below, and every entry lane must agree on this one cap.
+ */
+export const MAX_SINGLE_POSITION_WIDTH_BINS = 70;
+
 export interface EntryRangeSupportInput {
   readonly activeBinId: number;
   readonly lowerBinId: number;
@@ -184,28 +207,107 @@ interface FundedBinRange {
   readonly upperBinId: number;
 }
 
+/** Total requested width (bins), capped at one Meteora position account. */
+function requestedWidthBins(lowerBinId: number, upperBinId: number): number {
+  return Math.min(upperBinId - lowerBinId + 1, MAX_SINGLE_POSITION_WIDTH_BINS);
+}
+
+/** Funded-side clamp for a single-sided-Y deposit. */
+function fundedSingleSidedYBounds(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  forcedSide: EntrySingleSidedSide | undefined,
+  preserveRequestedWidth: boolean,
+): FundedBinRange {
+  if (forcedSide === "y") {
+    return upperBinId >= activeBinId
+      ? { lowerBinId, upperBinId: activeBinId - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN }
+      : { lowerBinId, upperBinId };
+  }
+  // Explicit bands and already-funded-side bands are deliberate: never
+  // stretch them. A wholly-above band has no funded bin and stays a
+  // fail-closed clamp.
+  if (
+    forcedSide !== undefined ||
+    !preserveRequestedWidth ||
+    upperBinId <= activeBinId ||
+    lowerBinId > activeBinId
+  ) {
+    return { lowerBinId, upperBinId: Math.min(upperBinId, activeBinId) };
+  }
+  // Balance-driven straddling request: fund the requested total width on the
+  // Y side. A symmetric [active - 34, active + 34] request becomes
+  // [active - 68, active] (69 bins) instead of [active - 34, active].
+  return {
+    lowerBinId: activeBinId - (requestedWidthBins(lowerBinId, upperBinId) - 1),
+    upperBinId: activeBinId,
+  };
+}
+
+/** Funded-side clamp for a single-sided-X deposit (mirror of the Y clamp). */
+function fundedSingleSidedXBounds(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  forcedSide: EntrySingleSidedSide | undefined,
+  preserveRequestedWidth: boolean,
+): FundedBinRange {
+  if (forcedSide === "x") {
+    return lowerBinId <= activeBinId
+      ? { lowerBinId: activeBinId + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN, upperBinId }
+      : { lowerBinId, upperBinId };
+  }
+  if (
+    forcedSide !== undefined ||
+    !preserveRequestedWidth ||
+    lowerBinId >= activeBinId ||
+    upperBinId < activeBinId
+  ) {
+    return { lowerBinId: Math.max(lowerBinId, activeBinId), upperBinId };
+  }
+  return {
+    lowerBinId: activeBinId,
+    upperBinId: activeBinId + (requestedWidthBins(lowerBinId, upperBinId) - 1),
+  };
+}
+
+/**
+ * Funded bounds for a deposit mode (see `resolveFundedBinBounds`).
+ *
+ * `preserveRequestedWidth` is the normal-entry behaviour: a balance-driven
+ * single-sided deposit that collapses a symmetric request onto ONE side keeps
+ * the requested total width (capped at one position account) instead of
+ * throwing half of the paid-for range away. Legacy-position reconciliation
+ * passes `false` to keep the original funded clamp: its recorded symmetric
+ * band predates funded bounds, so the position never owned bins beyond the
+ * recorded lower edge and stretching them would invent liquidity.
+ */
 function fundedBoundsForMode(
   lowerBinId: number,
   upperBinId: number,
   activeBinId: number,
   depositMode: EntryDepositMode,
-  forcedSide?: EntrySingleSidedSide,
+  forcedSide: EntrySingleSidedSide | undefined,
+  preserveRequestedWidth: boolean,
 ): FundedBinRange {
   if (depositMode === "single-sided-y") {
-    if (forcedSide === "y") {
-      return upperBinId >= activeBinId
-        ? { lowerBinId, upperBinId: activeBinId - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN }
-        : { lowerBinId, upperBinId };
-    }
-    return { lowerBinId, upperBinId: Math.min(upperBinId, activeBinId) };
+    return fundedSingleSidedYBounds(
+      lowerBinId,
+      upperBinId,
+      activeBinId,
+      forcedSide,
+      preserveRequestedWidth,
+    );
   }
   if (depositMode === "single-sided-x") {
-    if (forcedSide === "x") {
-      return lowerBinId <= activeBinId
-        ? { lowerBinId: activeBinId + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN, upperBinId }
-        : { lowerBinId, upperBinId };
-    }
-    return { lowerBinId: Math.max(lowerBinId, activeBinId), upperBinId };
+    return fundedSingleSidedXBounds(
+      lowerBinId,
+      upperBinId,
+      activeBinId,
+      forcedSide,
+      preserveRequestedWidth,
+    );
   }
   return { lowerBinId, upperBinId };
 }
@@ -221,13 +323,24 @@ function fundedBoundsForMode(
  * Fails closed when clamping leaves no fundable bin (e.g. a single-sided-Y
  * band wholly above the active bin).
  *
+ * A NORMAL straddling/symmetric request that executes single-sided (the
+ * wallet could only fund one leg) preserves its requested total width on the
+ * funded side, capped at `MAX_SINGLE_POSITION_WIDTH_BINS`: the Meteora
+ * position account already pays for 70 bins, so collapsing a 69-bin request
+ * to 35 bins doubled downside concentration and mark-to-market IL for no
+ * saving. A symmetric 69-bin `[active - 34, active + 34]` request becomes
+ * `[active - 68, active]` (Y) or `[active, active + 68]` (X); a 100-bin
+ * straddle caps at 70 bins.
+ *
  * A FORCED single-sided deposit (`forcedSide`, matching `forcedYSupport` /
  * `forcedXSupport`) that overhangs the active bin clamps with one empty bin of
  * margin instead of the active bin, so the clamp keeps the same boundary the
  * range guard requires instead of emitting a band `requireEntryRangeSlippage`
- * rejects. Bands already strictly below/above the active bin (e.g. the
- * paper SOL deep-bid band ending at `active - 1`) are deliberate and stay
- * untouched. Held-leg native single-sided deposits clamp at the active bin
+ * rejects. Explicit fixed-width bands (runner, hot-window SOL bid, sol-bid
+ * research, maker unwind, normal below-spot BidAsk) and bands already
+ * strictly below/above the active bin (e.g. the paper SOL deep-bid band
+ * ending at `active - 1`) are deliberate and stay byte-identical. Held-leg
+ * native single-sided deposits keep the funded side's active-bin edge
  * (`singleSidedYSupport` / `singleSidedXSupport`).
  */
 export function resolveFundedBinBounds(
@@ -237,13 +350,51 @@ export function resolveFundedBinBounds(
   depositMode: EntryDepositMode,
   forcedSide?: EntrySingleSidedSide,
 ): FundedBinBoundsResult {
+  return resolveFundedBounds(lowerBinId, upperBinId, activeBinId, depositMode, forcedSide, true);
+}
+
+/**
+ * Funded-side clamp WITHOUT width preservation — the original P0-1 contract
+ * mirrored by the Lean `funded_lower_bin` / `funded_upper_bin` /
+ * `funded_bounds_valid` kernels and the Blood `funded_bounds` family.
+ *
+ * `resolveFundedBinBounds` is this clamp plus the normal-entry width policy.
+ * Legacy-position reconciliation uses this clamp because a pre-funding-bounds
+ * row never owned the bins a stretch would invent. Native parity oracles keep
+ * tracking this function until the kernels model the width policy.
+ */
+export function resolveFundedBinBoundsClamped(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  depositMode: EntryDepositMode,
+  forcedSide?: EntrySingleSidedSide,
+): FundedBinBoundsResult {
+  return resolveFundedBounds(lowerBinId, upperBinId, activeBinId, depositMode, forcedSide, false);
+}
+
+function resolveFundedBounds(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  depositMode: EntryDepositMode,
+  forcedSide: EntrySingleSidedSide | undefined,
+  preserveRequestedWidth: boolean,
+): FundedBinBoundsResult {
   if (!finiteInt(lowerBinId) || !finiteInt(upperBinId) || !finiteInt(activeBinId)) {
     return { ok: false, reason: "non-integer bin ids" };
   }
   if (lowerBinId > upperBinId) {
     return { ok: false, reason: `inverted range ${lowerBinId}..${upperBinId}` };
   }
-  const funded = fundedBoundsForMode(lowerBinId, upperBinId, activeBinId, depositMode, forcedSide);
+  const funded = fundedBoundsForMode(
+    lowerBinId,
+    upperBinId,
+    activeBinId,
+    depositMode,
+    forcedSide,
+    preserveRequestedWidth,
+  );
   if (funded.lowerBinId > funded.upperBinId) {
     return {
       ok: false,
@@ -321,5 +472,13 @@ export function resolveLegacyPositionFundedBounds(
   if (depositMode === "two-sided") return unchanged;
   const entryActiveBinId = input.entryActiveBinId;
   if (entryActiveBinId == null || !finiteInt(entryActiveBinId)) return unchanged;
-  return resolveFundedBinBounds(input.lowerBinId, input.upperBinId, entryActiveBinId, depositMode);
+  // Clamp-only path: a legacy row's recorded symmetric band predates funded
+  // bounds, so its position never owned the bins a width-preserving stretch
+  // would invent. New entries persist their funded bounds already.
+  return resolveFundedBinBoundsClamped(
+    input.lowerBinId,
+    input.upperBinId,
+    entryActiveBinId,
+    depositMode,
+  );
 }

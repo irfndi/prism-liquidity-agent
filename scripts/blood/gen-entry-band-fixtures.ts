@@ -5,9 +5,10 @@
 // `fitsBelowMarketBand`, the forced-Y `resolveEntryRangeSupport` verdict at
 // active bin 5000 with `depositXAtomic=0n`, `depositYAtomic=1n`,
 // `forcedSide: "y"`), the shared planner clamp
-// `Math.min(raw, minDipOffsetBins(halfWidth))`, `resolveFundedBinBounds` and
-// `classifyOorSide`. Expected values are the TS oracle's verdicts, so the
-// fixture cannot drift from it.
+// `Math.min(raw, minDipOffsetBins(halfWidth))`, `resolveFundedBinBoundsClamped`
+// (the clamped core the Blood family models; the width-preserving entry
+// wrapper is TS-side policy) and `classifyOorSide`. Expected values are the TS
+// oracle's verdicts, so the fixture cannot drift from it.
 //
 // Regenerate with: bun run scripts/blood/gen-entry-band-fixtures.ts
 
@@ -19,7 +20,7 @@ import {
   fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
-  resolveFundedBinBounds,
+  resolveFundedBinBoundsClamped,
 } from "../../engine/entry-range-guard.js";
 import type { EntryDepositMode, EntrySingleSidedSide } from "../../engine/types.js";
 
@@ -150,7 +151,7 @@ function addFunded(
         ? "x"
         : undefined
     : undefined;
-  const result = resolveFundedBinBounds(lower, upper, active, depositMode, forcedSide);
+  const result = resolveFundedBinBoundsClamped(lower, upper, active, depositMode, forcedSide);
   rows.push({
     name,
     mode,

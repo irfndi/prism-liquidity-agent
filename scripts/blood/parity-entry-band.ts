@@ -1,6 +1,10 @@
 // Parity family: entry-range-guard integer kernels — below-market margin
 // contract (PR #761) plus P0-1 funded single-sided bounds and OOR side.
 //
+// The funded-bounds oracle is `resolveFundedBinBoundsClamped` — the clamped
+// core the Blood family models. `resolveFundedBinBounds` adds the normal-entry
+// width-preservation policy and is covered by `bench/funded-bounds-oor-side`.
+//
 // The TS oracle helpers are imported from the live guard module; fixtures come
 // from `scripts/blood/gen-entry-band-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
@@ -10,7 +14,7 @@ import {
   fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
-  resolveFundedBinBounds,
+  resolveFundedBinBoundsClamped,
 } from "../../engine/entry-range-guard.js";
 import type { EntryDepositMode, EntrySingleSidedSide } from "../../engine/types.js";
 
@@ -130,7 +134,7 @@ function fundedBoundsExpect(c: FundedBoundsCase): FundedBoundsExpectation {
         ? "x"
         : undefined
     : undefined;
-  const bounds = resolveFundedBinBounds(c.lower, c.upper, c.active, depositMode, forcedSide);
+  const bounds = resolveFundedBinBoundsClamped(c.lower, c.upper, c.active, depositMode, forcedSide);
   return {
     ok: bounds.ok,
     lower: bounds.ok ? bounds.lowerBinId : null,

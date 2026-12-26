@@ -109,7 +109,10 @@ import {
   fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
-  resolveFundedBinBounds,
+  // The kernels model the funded-side clamp; the width-preserving
+  // `resolveFundedBinBounds` entry policy is covered by
+  // `bench/funded-bounds-oor-side.test.ts` until the native lanes mirror it.
+  resolveFundedBinBoundsClamped,
 } from "../engine/entry-range-guard.js";
 import {
   rollingRealizedPnlHaltedFromCloses,
@@ -5883,11 +5886,11 @@ describeIf("lean parity funded single-sided bounds + oor side", () => {
     },
   ];
 
-  it("resolveFundedBinBounds ok + clamped bounds match Lean kernels", () => {
+  it("resolveFundedBinBoundsClamped ok + clamped bounds match Lean kernels", () => {
     for (const v of vectors) {
       const mode = MODE_CODE[v.mode];
       const forced = v.forcedSide === "y" || v.forcedSide === "x";
-      const ts = resolveFundedBinBounds(v.lower, v.upper, v.active, v.mode, v.forcedSide);
+      const ts = resolveFundedBinBoundsClamped(v.lower, v.upper, v.active, v.mode, v.forcedSide);
       expect(
         runLeanBool(
           `K.funded_bounds_valid(${mode}n, ${lb(forced)}, ${v.lower}n, ${v.upper}n, ${v.active}n)`,

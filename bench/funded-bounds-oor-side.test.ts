@@ -6,11 +6,14 @@
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import {
+  MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS,
   classifyOorSide,
   resolveEntryRangeSupport,
   resolveFundedBinBounds,
   resolveLegacyPositionFundedBounds,
 } from "../engine/entry-range-guard.js";
+import { resolveEntryFundedBounds } from "../engine/adapter/entry-planning.js";
+import { MAX_SINGLE_POSITION_WIDTH_BINS } from "../engine/strategy-service.js";
 import { installPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
@@ -26,12 +29,13 @@ import type { AgentDecision } from "../engine/types.js";
 import { TEST_HARVEST_GATE, asOwner, makeAdapter, makePool, makePosition } from "./helpers.js";
 
 describe("resolveFundedBinBounds", () => {
-  it("clamps a symmetric single-sided-Y band to the active bin (Pilly case)", () => {
-    // Active -450, planned symmetric [-484, -416]: bins above -450 cannot
-    // accept Y, so the funded upper bound is -450.
+  it("preserves the requested width on the funded side of a symmetric single-sided-Y band (Pilly case)", () => {
+    // Active -450, planned symmetric [-484, -416] (69 bins): bins above -450
+    // cannot accept Y, so the funded upper bound is -450 — and the 34 upper
+    // bins the account paid for are moved below market instead of dropped.
     expect(resolveFundedBinBounds(-484, -416, -450, "single-sided-y")).toEqual({
       ok: true,
-      lowerBinId: -484,
+      lowerBinId: -518,
       upperBinId: -450,
     });
   });
@@ -44,11 +48,11 @@ describe("resolveFundedBinBounds", () => {
     });
   });
 
-  it("clamps a symmetric single-sided-X band to the active bin", () => {
+  it("preserves the requested width on the funded side of a symmetric single-sided-X band", () => {
     expect(resolveFundedBinBounds(4966, 5034, 5000, "single-sided-x")).toEqual({
       ok: true,
       lowerBinId: 5000,
-      upperBinId: 5034,
+      upperBinId: 5068,
     });
   });
 
@@ -118,6 +122,180 @@ describe("resolveFundedBinBounds", () => {
   });
 });
 
+describe("single-sided funded width preservation", () => {
+  it("keeps a symmetric 69-bin request on the funded Y side", () => {
+    const active = 5_000;
+    const bounds = resolveFundedBinBounds(active - 34, active + 34, active, "single-sided-y");
+    expect(bounds).toEqual({ ok: true, lowerBinId: active - 68, upperBinId: active });
+    if (!bounds.ok) return;
+    expect(bounds.upperBinId - bounds.lowerBinId + 1).toBe(69);
+    expect(bounds.upperBinId - bounds.lowerBinId + 1).toBeLessThanOrEqual(
+      MAX_SINGLE_POSITION_WIDTH_BINS,
+    );
+    // The stretched band is still a legal single-sided-Y deposit shape.
+    expect(
+      resolveEntryRangeSupport({
+        activeBinId: active,
+        lowerBinId: bounds.lowerBinId,
+        upperBinId: bounds.upperBinId,
+        depositXAtomic: 0n,
+        depositYAtomic: 1_000n,
+      }),
+    ).toEqual({ ok: true, maxActiveBinSlippageBins: MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS });
+  });
+
+  it("mirrors the symmetric 69-bin request on the funded X side", () => {
+    const active = 5_000;
+    const bounds = resolveFundedBinBounds(active - 34, active + 34, active, "single-sided-x");
+    expect(bounds).toEqual({ ok: true, lowerBinId: active, upperBinId: active + 68 });
+    if (!bounds.ok) return;
+    expect(bounds.upperBinId - bounds.lowerBinId + 1).toBe(69);
+    expect(bounds.upperBinId - bounds.lowerBinId + 1).toBeLessThanOrEqual(
+      MAX_SINGLE_POSITION_WIDTH_BINS,
+    );
+    expect(
+      resolveEntryRangeSupport({
+        activeBinId: active,
+        lowerBinId: bounds.lowerBinId,
+        upperBinId: bounds.upperBinId,
+        depositXAtomic: 1_000n,
+        depositYAtomic: 0n,
+      }),
+    ).toEqual({ ok: true, maxActiveBinSlippageBins: MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS });
+  });
+
+  it("caps a wider straddling request at one Meteora position (70 bins)", () => {
+    // 100 requested bins: [active - 50, active + 49].
+    const y = resolveFundedBinBounds(4_950, 5_049, 5_000, "single-sided-y");
+    expect(y).toEqual({ ok: true, lowerBinId: 4_931, upperBinId: 5_000 });
+    if (y.ok) expect(y.upperBinId - y.lowerBinId + 1).toBe(MAX_SINGLE_POSITION_WIDTH_BINS);
+
+    const x = resolveFundedBinBounds(4_950, 5_049, 5_000, "single-sided-x");
+    expect(x).toEqual({ ok: true, lowerBinId: 5_000, upperBinId: 5_069 });
+    if (x.ok) expect(x.upperBinId - x.lowerBinId + 1).toBe(MAX_SINGLE_POSITION_WIDTH_BINS);
+
+    // Both capped shapes still pass the real range guard (no zero-fill band,
+    // and no request past the 10240-byte InitializePosition realloc limit).
+    expect(
+      resolveEntryRangeSupport({
+        activeBinId: 5_000,
+        lowerBinId: 4_931,
+        upperBinId: 5_000,
+        depositXAtomic: 0n,
+        depositYAtomic: 1_000n,
+      }).ok,
+    ).toBe(true);
+    expect(
+      resolveEntryRangeSupport({
+        activeBinId: 5_000,
+        lowerBinId: 5_000,
+        upperBinId: 5_069,
+        depositXAtomic: 1_000n,
+        depositYAtomic: 0n,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("leaves already one-sided and explicit forced bands byte-identical", () => {
+    // Already funded-side requests never stretch.
+    expect(resolveFundedBinBounds(4_970, 4_978, 5_000, "single-sided-y")).toEqual({
+      ok: true,
+      lowerBinId: 4_970,
+      upperBinId: 4_978,
+    });
+    expect(resolveFundedBinBounds(4_980, 5_000, 5_000, "single-sided-y")).toEqual({
+      ok: true,
+      lowerBinId: 4_980,
+      upperBinId: 5_000,
+    });
+    expect(resolveFundedBinBounds(5_002, 5_020, 5_000, "single-sided-x")).toEqual({
+      ok: true,
+      lowerBinId: 5_002,
+      upperBinId: 5_020,
+    });
+    expect(resolveFundedBinBounds(5_000, 5_020, 5_000, "single-sided-x")).toEqual({
+      ok: true,
+      lowerBinId: 5_000,
+      upperBinId: 5_020,
+    });
+    // Explicit fixed-width bands keep the funded-bounds contract (forced Y/X
+    // overhang clamps with the one-empty-bin margin; already-strict bands are
+    // untouched).
+    expect(resolveFundedBinBounds(4_980, 5_020, 5_000, "single-sided-y", "y")).toEqual({
+      ok: true,
+      lowerBinId: 4_980,
+      upperBinId: 4_998,
+    });
+    expect(resolveFundedBinBounds(4_980, 5_020, 5_000, "single-sided-x", "x")).toEqual({
+      ok: true,
+      lowerBinId: 5_002,
+      upperBinId: 5_020,
+    });
+  });
+
+  it("keeps the live adapter funded-bounds wrapper width-preserving", async () => {
+    const funded = await Effect.runPromise(
+      resolveEntryFundedBounds({
+        activeBinId: 5_000,
+        lowerBinId: 4_966,
+        upperBinId: 5_034,
+        depositMode: "single-sided-y",
+        poolAddress: "WidthPool1111111111111111111111111111111111",
+      }),
+    );
+    expect(funded).toEqual({ lowerBinId: 4_932, upperBinId: 5_000 });
+  });
+
+  it("paper and live agree on the persisted single-sided bounds", async () => {
+    // Paper has no wallet, so its single-sided shapes are the EXPLICIT forced
+    // lanes (Case A). Both books share `resolveFundedBinBounds`, so the same
+    // forced band must persist byte-identically.
+    const paperY = resolvePaperEntryFundingGeometry({
+      lowerBinId: 4_980,
+      upperBinId: 5_020,
+      activeBinId: 5_000,
+      fullSizeUsd: 1_000,
+      entrySingleSidedSide: "y",
+    });
+    const liveY = await Effect.runPromise(
+      resolveEntryFundedBounds({
+        activeBinId: 5_000,
+        lowerBinId: 4_980,
+        upperBinId: 5_020,
+        depositMode: "single-sided-y",
+        forcedSide: "y",
+        poolAddress: "ParityPool111111111111111111111111111111111",
+      }),
+    );
+    expect(paperY.ok).toBe(true);
+    if (!paperY.ok) return;
+    expect(paperY.geometry.lowerBinId).toBe(liveY.lowerBinId);
+    expect(paperY.geometry.upperBinId).toBe(liveY.upperBinId);
+
+    const paperX = resolvePaperEntryFundingGeometry({
+      lowerBinId: 4_980,
+      upperBinId: 5_020,
+      activeBinId: 5_000,
+      fullSizeUsd: 1_000,
+      entrySingleSidedSide: "x",
+    });
+    const liveX = await Effect.runPromise(
+      resolveEntryFundedBounds({
+        activeBinId: 5_000,
+        lowerBinId: 4_980,
+        upperBinId: 5_020,
+        depositMode: "single-sided-x",
+        forcedSide: "x",
+        poolAddress: "ParityPool111111111111111111111111111111111",
+      }),
+    );
+    expect(paperX.ok).toBe(true);
+    if (!paperX.ok) return;
+    expect(paperX.geometry.lowerBinId).toBe(liveX.lowerBinId);
+    expect(paperX.geometry.upperBinId).toBe(liveX.upperBinId);
+  });
+});
+
 describe("classifyOorSide", () => {
   it("classifies the Pilly case as above once the active bin clears the funded upper bound", () => {
     const bounds = resolveFundedBinBounds(-484, -416, -450, "single-sided-y");
@@ -126,7 +304,11 @@ describe("classifyOorSide", () => {
     expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -427)).toBe("above");
     expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -450)).toBeNull();
     expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -460)).toBeNull();
-    expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -485)).toBe("below");
+    // The width-preserving funded band now reaches active - 68 = -518, so
+    // -485 is inside it and only a break below -518 is OOR-below.
+    expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -485)).toBeNull();
+    expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -518)).toBeNull();
+    expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -519)).toBe("below");
   });
 
   it("distinguishes above-range and below-range OOR", () => {
@@ -492,7 +674,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     expect(pos.entryAmountYUsd).toBe(1000);
   });
 
-  it("clamps an adapter-reported single-sided-Y result even when bounds are omitted", () => {
+  it("preserves the planned width for an adapter-reported single-sided-Y result with omitted bounds", () => {
     const { deps, trackedPositions } = makeLiveDeps({
       adapter: {
         enterPosition: (_pool, _lower, _upper, size) =>
@@ -517,8 +699,11 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     );
     expect(result.executed).toBe(true);
     const pos = trackedPositions.get("live-pos-y-auto")!;
-    expect(pos.lowerBinId).toBe(ACTIVE - 20);
+    // Planned [4980, 5020] (41 bins) collapses onto the Y side at [4960, 5000];
+    // the 20 upper bins move below market instead of disappearing.
+    expect(pos.lowerBinId).toBe(ACTIVE - 40);
     expect(pos.upperBinId).toBe(ACTIVE);
+    expect(pos.upperBinId - pos.lowerBinId + 1).toBe(41);
   });
 
   it("refuses to call the adapter for a forced single-sided-Y band with no funded bins", () => {

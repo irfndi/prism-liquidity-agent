@@ -460,10 +460,13 @@ export function requestedEntryLegAmounts(input: {
 /**
  * Effective funded bounds for the resolved deposit mode: single-sided-Y stops
  * at the active bin (nothing above it can accept Y), single-sided-X starts at
- * the active bin (nothing below it can accept X). A forced single-sided entry
- * clamps with the range guard's one-empty-bin margin instead (strictly below
- * / above the active bin). Fails closed when the band has no bin the deposit
- * can fill so the adapter never opens an unfunded band.
+ * the active bin (nothing below it can accept X). A balance-driven single-sided
+ * entry keeps its requested total width on the funded side (capped at one
+ * Meteora position account) instead of throwing half the paid-for range away.
+ * A forced single-sided entry clamps with the range guard's one-empty-bin
+ * margin instead (strictly below / above the active bin). Fails closed when
+ * the band has no bin the deposit can fill so the adapter never opens an
+ * unfunded band.
  */
 export function resolveEntryFundedBounds(input: {
   readonly activeBinId: number;
