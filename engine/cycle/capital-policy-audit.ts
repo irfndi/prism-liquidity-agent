@@ -17,6 +17,11 @@ import { CAPITAL_POLICY_AUDIT_POOL, formatCapitalPolicyAuditRow } from "../capit
 import { createLogger } from "../logger.js";
 import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import {
+  noteSentinelAuditRowWritten,
+  sentinelAuditSignature,
+  shouldSkipUnchangedSentinelAuditRow,
+} from "./sentinel-audit.js";
 
 const logger = createLogger("capital-policy");
 
@@ -27,9 +32,14 @@ export function recordCapitalPolicyAuditRow(
   return Effect.gen(function* () {
     const row = formatCapitalPolicyAuditRow(rt.capitalPolicyForCycle());
     logger.info(row, { cycleId });
-    yield* rt.audit
+    const nowMs = Date.now();
+    const signature = sentinelAuditSignature(cycleId, row);
+    if (shouldSkipUnchangedSentinelAuditRow(rt, CAPITAL_POLICY_AUDIT_POOL, signature, nowMs)) {
+      return;
+    }
+    const written = yield* rt.audit
       .recordDecision({
-        timestamp: Date.now(),
+        timestamp: nowMs,
         cycleId,
         poolAddress: CAPITAL_POLICY_AUDIT_POOL,
         action: "HOLD",
@@ -39,6 +49,9 @@ export function recordCapitalPolicyAuditRow(
         executed: true,
         paperTrading: rt.config.paperTrading,
       })
-      .pipe(Effect.catch(() => Effect.void));
+      .pipe(Effect.result);
+    if (written._tag === "Success") {
+      noteSentinelAuditRowWritten(rt, CAPITAL_POLICY_AUDIT_POOL, signature, nowMs);
+    }
   }).pipe(Effect.catchCause(() => Effect.void));
 }

@@ -1026,6 +1026,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // cached. A per-cycle fresh-probe cap bounds worst-case cold-cache delay
     // and a per-mint freshness map rotates deferred mints fairly regardless of
     // candidate ordering.
+    rt.sentinelAuditLastRows = new Map<string, { signature: string; writtenAt: number }>();
     rt.routeProbeResults = new Map<string, { available: boolean; expiresAt: number }>();
     rt.routeProbeCacheTtlMs = routeProbePositiveTtlMs(rt.config.scanIntervalMs);
     rt.routeProbeNegativeTtlMs = routeProbeNegativeTtlMs(rt.config.scanIntervalMs);
