@@ -1045,21 +1045,10 @@ const pool_count_blocks_enter = dedupeBy(poolCount, (r) =>
     : JSON.stringify([r.action, r.expected_blocks]),
 );
 const halt_armedRows = dedupeBy(haltArmed, (r) =>
-  JSON.stringify([
-    r.rolling_neg,
-    r.rolling_mag_c,
-    r.threshold_mag_c,
-    r.expected_halts,
-  ]),
+  JSON.stringify([r.rolling_neg, r.rolling_mag_c, r.threshold_mag_c, r.expected_halts]),
 );
 const halt_armed_since = dedupeBy(haltArmedSince, (r) =>
-  JSON.stringify([
-    r.closes,
-    r.window,
-    r.threshold_cents,
-    r.since_closed_at_ms,
-    r.expected_halts,
-  ]),
+  JSON.stringify([r.closes, r.window, r.threshold_cents, r.since_closed_at_ms, r.expected_halts]),
 );
 const rwa_market_hours = dedupeBy(rwaHours, (r) =>
   JSON.stringify([
@@ -1076,14 +1065,7 @@ const volume_auth_fee_ceiling = dedupeBy(feeCeiling, (r) =>
 );
 const volume_auth_fee_outlier = dedupeBy(feeOutlier, (r) =>
   r.measured
-    ? JSON.stringify([
-        true,
-        r.fee_bps,
-        r.has_config,
-        r.base_bps,
-        r.dynamic_bps,
-        r.expected_outlier,
-      ])
+    ? JSON.stringify([true, r.fee_bps, r.has_config, r.base_bps, r.dynamic_bps, r.expected_outlier])
     : JSON.stringify([false, r.expected_outlier]),
 );
 const resolve_probe_aux = dedupeBy(probeAux, (r) =>
