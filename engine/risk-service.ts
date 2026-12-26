@@ -397,7 +397,7 @@ function checkPerTokenPositionCapGate(
   }
   const verdict = checkPerTokenPositionCap({
     candidateTokenMints: ctx.candidateTokenMints ?? [],
-    openPositions: ctx.openPositions,
+    openPositions: [...ctx.openPositions, ...(ctx.externalTokenExposure ?? [])],
     maxPositionsPerToken,
     stablecoinMints: riskConfig.stablecoinMints,
   });

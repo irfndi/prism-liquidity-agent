@@ -171,6 +171,18 @@ export interface RiskContext {
    * (legacy callers) leaves the gate off.
    */
   readonly candidateTokenMints?: ReadonlyArray<string | null | undefined> | undefined;
+  /**
+   * Read-only cross-lane token exposure (open live DLMM Pro position legs).
+   * Counted by the same `MAX_POSITIONS_PER_TOKEN` cap as classic positions so
+   * two lanes can never double-allocate one meme token; never inserted into
+   * the classic position book, sizing or exposure math.
+   */
+  readonly externalTokenExposure?:
+    | ReadonlyArray<{
+        readonly tokenXMint?: string | null | undefined;
+        readonly tokenYMint?: string | null | undefined;
+      }>
+    | undefined;
 }
 
 export interface RiskResult {

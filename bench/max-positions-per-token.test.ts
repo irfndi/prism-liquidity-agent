@@ -414,6 +414,36 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(result.reason).toContain("(1/1 open)");
   });
 
+  it("counts open live DLMM Pro legs as cross-lane exposure under the same cap", () => {
+    // A live DLMM Pro position on TOKEN/SOL must block a classic TOKEN/USDC
+    // entry: the DLMM Pro book lives in metadata and is exposed read-only.
+    const blocked = evaluateRisk(
+      riskConfigFor(1),
+      makeEnter("pool-2"),
+      makeCtx({
+        poolAddress: "pool-2",
+        externalTokenExposure: [{ tokenXMint: TOKEN_A, tokenYMint: SOL_MINT }],
+      }),
+    );
+    expect(blocked.approved).toBe(false);
+    expect(blocked.reason).toContain("[token-position-cap]");
+    expect(blocked.reason).toContain(TOKEN_A);
+    expect(blocked.reason).toContain("(1/1 open)");
+
+    // Caps-only: exposure on another token never blocks this candidate, and
+    // majors (SOL/stablecoins) on the external row never count.
+    const allowed = evaluateRisk(
+      riskConfigFor(1),
+      makeEnter("pool-3"),
+      makeCtx({
+        poolAddress: "pool-3",
+        candidateTokenMints: [TOKEN_B, SOL_MINT],
+        externalTokenExposure: [{ tokenXMint: TOKEN_A, tokenYMint: SOL_MINT }],
+      }),
+    );
+    expect(allowed.approved).toBe(true);
+  });
+
   it("cap 2 allows the second pool of a token and blocks the third", () => {
     const accepted = evaluateRisk(
       riskConfigFor(2),

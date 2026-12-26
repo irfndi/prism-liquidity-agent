@@ -843,6 +843,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // fails. Bounded like other pool-keyed maps.
     rt.lastKnownPoolStates = new Map<string, PoolState>();
     rt.safetyRejectedAtByPool = new Map<string, number>();
+    rt.dlmmProLiveOpenLegs = [];
     rt.staleReadThresholds = {
       staleMs: rt.config.positionStaleReadMs ?? 300_000,
       staleExitMs: rt.config.positionStaleExitMs ?? 1_800_000,

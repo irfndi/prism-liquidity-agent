@@ -17,12 +17,15 @@
  */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { RPC_REQUEST_TIMEOUT_MS } from "../adapter/types-and-constants.js";
 import type { AppConfig } from "../config-service.js";
 import { SOL_MINT } from "../constants.js";
 import type { AdapterApi } from "../contracts/adapter.js";
 import type { DbApi } from "../contracts/db.js";
 import type { DlmmProMarketApi, DlmmProPoolObservation } from "../contracts/market-and-external.js";
+import { safetyPauseBlockReason } from "../autonomous/safety-pauses.js";
 import {
+  createMetadataDlmmProLiveEntryIntentStore,
   createMetadataDlmmProLivePositionStore,
   runDlmmProLiveCycle,
   skippedDlmmProLiveCycle,
@@ -32,6 +35,7 @@ import {
 import { dlmmProLive } from "../dlmm-pro-live.js";
 import { liveCloseCostsUsd } from "../fee-capture.js";
 import { createLogger } from "../logger.js";
+import { rpcFetchWithDeadline } from "../rpc-request-deadline.js";
 import { LocalKeypairSigner } from "../signer-service.js";
 import type { VenuePoolSafety } from "../venue-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
@@ -46,15 +50,28 @@ const logger = createLogger("dlmm-pro-live-cycle");
  */
 const emptyBookCache = new WeakMap<object, boolean>();
 
+/** Open-position leg mints exposed to the classic per-token cap (read-only). */
+interface DlmmProLiveExposureLegs {
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+}
+
 export interface DlmmProLiveCycleHookInput {
   readonly config: AppConfig;
-  readonly db: Pick<DbApi, "getMetadataByPrefix" | "setMetadata">;
+  readonly db: Pick<DbApi, "getMetadataByPrefix" | "setMetadata" | "deleteMetadata">;
   readonly prices: Pick<AdapterApi, "getTokenPrices">;
   readonly market: DlmmProMarketApi | null;
   readonly trackedPositions: ReadonlyArray<{
     readonly tokenXMint?: string | null | undefined;
     readonly tokenYMint?: string | null | undefined;
   }>;
+  /**
+   * Active wallet safety pause rejection for ENTER (null = none). Blocked
+   * ENTER only: an open book still reconciles, cleans up and exits.
+   */
+  readonly enterPauseReason: string | null;
+  /** Read-only cross-lane exposure for the classic `MAX_POSITIONS_PER_TOKEN` cap. */
+  readonly onOpenExposure: (legs: ReadonlyArray<DlmmProLiveExposureLegs>) => void;
 }
 
 /** Narrow the live runtime to the hook's inputs at the call site. */
@@ -65,6 +82,14 @@ export function dlmmProLiveCycleHookInput(runtime: LiveProgramRuntime): DlmmProL
     prices: runtime.adapter,
     market: Option.getOrNull(runtime.dlmmProMarketOption),
     trackedPositions: [...runtime.trackedPositions.values()],
+    enterPauseReason: safetyPauseBlockReason(
+      runtime.autonomousExecution?.mode,
+      runtime.activeSafetyPause,
+      "ENTER",
+    ),
+    onOpenExposure: (legs) => {
+      runtime.dlmmProLiveOpenLegs = legs;
+    },
   };
 }
 
@@ -138,9 +163,11 @@ export function runDlmmProLiveCycleHook(
     const config = input.config;
     const liveEnabled = config.dlmmProLiveEnabled === true;
     if ((!liveEnabled || config.paperTrading === true) && emptyBookCache.get(config) === true) {
+      input.onOpenExposure([]);
       return null;
     }
     const store = createMetadataDlmmProLivePositionStore(input.db);
+    const intentStore = createMetadataDlmmProLiveEntryIntentStore(input.db);
     const persisted = yield* store.list().pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -151,12 +178,32 @@ export function runDlmmProLiveCycleHook(
         }),
       ),
     );
+    const persistedIntents = yield* intentStore.list().pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          // Unreadable intents block ENTER in the cycle but never block the
+          // EXIT-sovereign reconcile below (a corrupt intent row must not
+          // strand an open live position).
+          logger.warn("DLMM Pro entry intents are unreadable; reconcile continues, ENTER blocked", {
+            error: error.message,
+          });
+          return null;
+        }),
+      ),
+    );
     if (persisted === null) return null;
     const open = persisted.filter((record) => record.closedAtMs === null);
-    // Paper mode can never ENTER; with an empty book the whole hook stays a
-    // no-op (no signer, no SDK port, no RPC). An open book still reconciles
-    // and exits (capital protection).
-    if ((!liveEnabled || config.paperTrading === true) && open.length === 0) {
+    // Cross-lane exposure: the classic lane's MAX_POSITIONS_PER_TOKEN reads
+    // these legs (read-only; the rows never enter `trackedPositions`).
+    input.onOpenExposure(
+      open.map((record) => ({ tokenXMint: record.tokenXMint, tokenYMint: record.tokenYMint })),
+    );
+    // Paper mode can never ENTER; with an empty book AND no unfinished entry
+    // intent the whole hook stays a no-op (no signer, no SDK port, no RPC).
+    // An open book or a recoverable intent still reconciles and exits
+    // (capital protection), even with the entry flag off.
+    const noPendingIntents = persistedIntents === null || persistedIntents.length === 0;
+    if ((!liveEnabled || config.paperTrading === true) && open.length === 0 && noPendingIntents) {
       emptyBookCache.set(config, true);
       return null;
     }
@@ -170,7 +217,9 @@ export function runDlmmProLiveCycleHook(
       executionPortAvailable: true,
     } as const;
     const enterGate = dlmmProLive.gateFromConfig(config, true);
-    const enterAllowed = enterGate.allowed && hasWallet;
+    // ENTER authorization: live gate + wallet + no active wallet safety pause.
+    // The pause never touches reconcile/cleanup/EXIT below.
+    const enterAllowed = enterGate.allowed && hasWallet && input.enterPauseReason === null;
     if (!hasWallet) {
       const skipped = skippedDlmmProLiveCycle("no wallet key: live reads/exits are unavailable");
       logger.error("Live DLMM Pro positions cannot be reconciled without a wallet key", {
@@ -232,7 +281,12 @@ export function runDlmmProLiveCycleHook(
       catch: (error) => (error instanceof Error ? error : new Error(String(error))),
     });
     const port = dlmmProLive.createSdkPort({
-      connection: new Connection(config.solanaRpcUrl, "confirmed"),
+      connection: new Connection(config.solanaRpcUrl, {
+        commitment: "confirmed",
+        // Explicit application-level deadline (matches the adapter RPC pool's
+        // RPC_REQUEST_TIMEOUT_MS): a stalled RPC never hangs runScanCycle.
+        fetch: rpcFetchWithDeadline(RPC_REQUEST_TIMEOUT_MS),
+      }),
       ownerAddress,
     });
     const adapter = dlmmProLive.createAdapter({
@@ -243,6 +297,7 @@ export function runDlmmProLiveCycleHook(
       priceUsd: async (mint) => pricesUsd.get(mint) ?? null,
       solPriceUsd: async () => solPriceUsd,
       stablecoinMints: config.stablecoinMints,
+      onEntryIntent: (intent) => Effect.runPromise(intentStore.put(intent)),
     });
 
     const outcome = yield* runDlmmProLiveCycle({
@@ -274,9 +329,11 @@ export function runDlmmProLiveCycleHook(
           baseFeeRateBps: 0,
           relistGasCostUsd: config.harvestTxCostUsdEst ?? 0.001,
         },
+        enterPauseReason: input.enterPauseReason,
       },
       adapter,
       store,
+      entryIntents: intentStore,
       candidates,
       requestedSizeUsd: config.dlmmProPaperEntrySizeUsd ?? config.dlmmProLiveMaxSizeUsd ?? 25,
       existingOpenPositions: input.trackedPositions,

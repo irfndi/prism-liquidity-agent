@@ -6,17 +6,25 @@ import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { defaultAppConfig } from "./helpers.js";
 import { SOL_MINT } from "../engine/constants.js";
 import {
+  createMetadataDlmmProLiveEntryIntentStore,
   createMetadataDlmmProLivePositionStore,
   runDlmmProLiveCycle,
   type DlmmProLiveCycleConfig,
   type DlmmProLiveCycleDeps,
   type DlmmProLiveCycleOutcome,
   type DlmmProLiveEntryCandidate,
+  type DlmmProLiveEntryIntentStore,
   type DlmmProLivePositionRecord,
   type DlmmProLivePositionStore,
 } from "../engine/dlmm-pro-live-cycle.js";
-import { dlmmProLive, type DlmmProLiveAdapter } from "../engine/dlmm-pro-live.js";
+import {
+  dlmmProLive,
+  type DlmmProLiveAdapter,
+  type DlmmProLiveDeps,
+  type DlmmProLiveEntryIntent,
+} from "../engine/dlmm-pro-live.js";
 import { runDlmmProLiveCycleHook } from "../engine/cycle/dlmm-pro-live-cycle-hook.js";
+import { rpcFetchWithDeadline, type RpcFetch } from "../engine/rpc-request-deadline.js";
 import { LocalKeypairSigner } from "../engine/signer-service.js";
 import type { VenueLiveGateInput } from "../engine/venue-execution.js";
 import type {
@@ -69,6 +77,8 @@ interface FakePortOptions {
   readonly position?: DlmmProPositionRead | null;
   readonly prices?: FakePrices;
   readonly failPositionRead?: boolean;
+  /** Throw this exact error from every position read (SDK-absence tests). */
+  readonly positionReadError?: Error;
   readonly unknownProgramOnOpen?: boolean;
   readonly unknownProgramOnClose?: boolean;
   readonly limitOrder?: DlmmProLimitOrderRead | null;
@@ -84,6 +94,7 @@ interface FakePort {
   position: DlmmProPositionRead | null;
   limitOrder: DlmmProLimitOrderRead | null;
   failPositionRead: boolean;
+  readonly positionReadError: Error | null;
   callsTo: (method: string) => Array<{ method: string; input: unknown }>;
 }
 
@@ -217,6 +228,7 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     position: options.position === undefined ? positionRead() : options.position,
     limitOrder: options.limitOrder ?? null,
     failPositionRead: options.failPositionRead === true,
+    positionReadError: options.positionReadError ?? null,
     callsTo: (method) => calls.filter((call) => call.method === method),
   };
   const pool = options.pool ?? poolRead();
@@ -285,6 +297,7 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     },
     async readPosition(input) {
       calls.push({ method: "readPosition", input });
+      if (state.positionReadError !== null) throw state.positionReadError;
       if (state.failPositionRead) throw new Error("fake port: position read failed");
       return state.position;
     },
@@ -371,13 +384,17 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
   return state;
 }
 
-function makeAdapter(fake: FakePort, gate: VenueLiveGateInput = LIVE_GATE): DlmmProLiveAdapter {
-  return dlmmProLive.createAdapter({
+function makeAdapter(
+  fake: FakePort,
+  gate: VenueLiveGateInput = LIVE_GATE,
+  options: { readonly onEntryIntent?: DlmmProLiveDeps["onEntryIntent"] } = {},
+): DlmmProLiveAdapter {
+  const base = {
     port: fake.port,
     gate,
     signer: LocalKeypairSigner.fromKeypair(OWNER_KEYPAIR),
     ownerAddress: OWNER_ADDRESS,
-    priceUsd: async (mint) => {
+    priceUsd: async (mint: string) => {
       if (mint === FAKE_MINT_X) return fake.prices.x;
       if (mint === FAKE_MINT_Y) return fake.prices.y;
       if (mint === FAKE_STABLE) return 1;
@@ -385,7 +402,10 @@ function makeAdapter(fake: FakePort, gate: VenueLiveGateInput = LIVE_GATE): Dlmm
     },
     solPriceUsd: async () => fake.prices.sol,
     stablecoinMints: new Set([FAKE_STABLE]),
-  });
+  };
+  return options.onEntryIntent === undefined
+    ? dlmmProLive.createAdapter(base)
+    : dlmmProLive.createAdapter({ ...base, onEntryIntent: options.onEntryIntent });
 }
 
 interface MemoryStore extends DlmmProLivePositionStore {
@@ -406,6 +426,39 @@ function memoryStore(initial: ReadonlyArray<DlmmProLivePositionRecord> = []): Me
   };
 }
 
+interface MemoryIntentStore extends DlmmProLiveEntryIntentStore {
+  readonly rows: DlmmProLiveEntryIntent[];
+}
+
+function memoryIntents(initial: ReadonlyArray<DlmmProLiveEntryIntent> = []): MemoryIntentStore {
+  const rows = [...initial];
+  return {
+    rows,
+    list: () => Effect.succeed([...rows]),
+    put: (intent) =>
+      Effect.sync(() => {
+        const index = rows.findIndex((row) => row.positionAddress === intent.positionAddress);
+        if (index >= 0) rows[index] = intent;
+        else rows.push(intent);
+      }),
+    remove: (positionAddress) =>
+      Effect.sync(() => {
+        const index = rows.findIndex((row) => row.positionAddress === positionAddress);
+        if (index >= 0) rows.splice(index, 1);
+      }),
+  };
+}
+
+function intentFor(positionAddress: string = FAKE_POSITION): DlmmProLiveEntryIntent {
+  return {
+    poolAddress: FAKE_POOL,
+    nftMint: FAKE_NFT,
+    positionAddress,
+    nftAccount: FAKE_NFT_ACCOUNT,
+    recordedAtMs: NOW,
+  };
+}
+
 function cycleConfig(overrides: Partial<DlmmProLiveCycleConfig> = {}): DlmmProLiveCycleConfig {
   return {
     gate: LIVE_GATE,
@@ -423,6 +476,7 @@ function cycleConfig(overrides: Partial<DlmmProLiveCycleConfig> = {}): DlmmProLi
     rangeHalfWidthPct: 0.15,
     slippageBps: 100,
     limitUnwind: null,
+    enterPauseReason: null,
     ...overrides,
   };
 }
@@ -481,6 +535,8 @@ function liveRecord(overrides: Partial<DlmmProLivePositionRecord> = {}): DlmmPro
     priorFeesUsd: 0,
     priorRewardsUsd: 0,
     limitUnwind: null,
+    pendingLimitOrderCleanup: null,
+    priorClaimUnpriced: false,
     lastReadFailedAtMs: null,
     consecutiveReadFailures: 0,
     closedAtMs: null,
@@ -505,6 +561,7 @@ function deps(input: {
   readonly warnings?: string[];
   readonly limitUnwindPort?: DlmmProSdkPort | null;
   readonly limitUnwindSigner?: DlmmProLiveCycleDeps["limitUnwindSigner"];
+  readonly entryIntents?: DlmmProLiveEntryIntentStore;
 }): DlmmProLiveCycleDeps {
   const pricesUsd = new Map<string, number>();
   if (input.fake.prices.x !== null) pricesUsd.set(FAKE_MINT_X, input.fake.prices.x);
@@ -514,6 +571,7 @@ function deps(input: {
     config: cycleConfig(input.config),
     adapter: input.adapter,
     store: input.store,
+    entryIntents: input.entryIntents ?? memoryIntents(),
     candidates: input.candidates ?? [candidate()],
     requestedSizeUsd: input.requestedSizeUsd ?? 100,
     existingOpenPositions: input.existingOpenPositions ?? [],
@@ -562,6 +620,7 @@ describe("DLMM Pro live cycle: default OFF and paper safety", () => {
         writes += 1;
         return Effect.void;
       },
+      deleteMetadata: () => Effect.void,
     };
     const config = defaultAppConfig({
       dlmmProLiveEnabled: false,
@@ -579,6 +638,8 @@ describe("DLMM Pro live cycle: default OFF and paper safety", () => {
       },
       market: null,
       trackedPositions: [],
+      enterPauseReason: null,
+      onOpenExposure: () => {},
     };
     const first = await Effect.runPromise(runDlmmProLiveCycleHook(hookInput));
     const second = await Effect.runPromise(runDlmmProLiveCycleHook(hookInput));
@@ -586,8 +647,9 @@ describe("DLMM Pro live cycle: default OFF and paper safety", () => {
     expect(second).toBeNull();
     expect(pricesRead).toBe(false);
     expect(writes).toBe(0);
-    // The empty/disabled book is cached after the first read.
-    expect(reads).toBe(1);
+    // The empty/disabled book is cached after the first read (positions +
+    // entry intents are two separate metadata queries).
+    expect(reads).toBe(2);
   });
 
   it("the runtime hook is a strict no-op in paper mode with an empty book, even with the live flag on", async () => {
@@ -602,6 +664,7 @@ describe("DLMM Pro live cycle: default OFF and paper safety", () => {
         db: {
           getMetadataByPrefix: () => Effect.succeed(new Map<string, string>()),
           setMetadata: () => Effect.void,
+          deleteMetadata: () => Effect.void,
         },
         prices: {
           getTokenPrices: () => {
@@ -611,6 +674,8 @@ describe("DLMM Pro live cycle: default OFF and paper safety", () => {
         },
         market: null,
         trackedPositions: [],
+        enterPauseReason: null,
+        onOpenExposure: () => {},
       }),
     );
     expect(outcome).toBeNull();
@@ -630,12 +695,15 @@ describe("DLMM Pro live cycle: default OFF and paper safety", () => {
         db: {
           getMetadataByPrefix: () => Effect.succeed(new Map<string, string>()),
           setMetadata: () => Effect.void,
+          deleteMetadata: () => Effect.void,
         },
         prices: {
           getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 100 }),
         },
         market: null,
         trackedPositions: [],
+        enterPauseReason: null,
+        onOpenExposure: () => {},
       }),
     );
     expect(outcome?.ran).toBe(true);
@@ -890,6 +958,446 @@ describe("DLMM Pro live cycle: native limit-order unwind", () => {
   });
 });
 
+describe("DLMM Pro live cycle: wallet safety pause", () => {
+  it("blocks live ENTERs under an active pause while a capital-protection EXIT still runs", async () => {
+    const enterFake = createFakePort();
+    const enterStore = memoryStore();
+    const enterOutcome = await run({
+      store: enterStore,
+      adapter: makeAdapter(enterFake),
+      fake: enterFake,
+      config: { enterPauseReason: "Wallet safety pause active: daily_drawdown" },
+    });
+    expect(enterOutcome.enters).toHaveLength(0);
+    expect(enterOutcome.refusedEnters[0]?.reason).toContain("[safety-pause]");
+    expect(enterOutcome.refusedEnters[0]?.reason).toContain("Wallet safety pause active");
+    expect(enterFake.callsTo("buildOpenPosition")).toHaveLength(0);
+    expect(enterStore.rows).toHaveLength(0);
+
+    const exitFake = createFakePort({
+      position: positionRead({ principalXAtomic: "100000000", principalYAtomic: "10000000" }),
+    });
+    const exitStore = memoryStore([liveRecord()]);
+    const exitOutcome = await run({
+      store: exitStore,
+      adapter: makeAdapter(exitFake),
+      fake: exitFake,
+      config: { enterPauseReason: "Wallet safety pause active: daily_drawdown" },
+      candidates: [],
+    });
+    expect(exitOutcome.exits).toHaveLength(1);
+    expect(exitOutcome.exits[0]?.reason).toBe("stop-loss");
+    expect(exitStore.rows[0]?.closedAtMs).toBe(NOW);
+  });
+
+  it("the runtime hook skips discovery and ENTER under an active pause", async () => {
+    let marketCalls = 0;
+    const outcome = await Effect.runPromise(
+      runDlmmProLiveCycleHook({
+        config: defaultAppConfig({
+          dlmmProLiveEnabled: true,
+          paperTrading: false,
+          walletPrivateKey: bs58.encode(OWNER_KEYPAIR.secretKey),
+          solanaRpcUrl: "http://127.0.0.1:8899",
+        }),
+        db: {
+          getMetadataByPrefix: () => Effect.succeed(new Map<string, string>()),
+          setMetadata: () => Effect.void,
+          deleteMetadata: () => Effect.void,
+        },
+        prices: { getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 100 }) },
+        market: {
+          getPool: () => Effect.succeed(null),
+          getTopPools: () => {
+            marketCalls += 1;
+            return Effect.succeed([]);
+          },
+        },
+        trackedPositions: [],
+        enterPauseReason: "Wallet safety pause active: daily_drawdown",
+        onOpenExposure: () => {},
+      }),
+    );
+    expect(outcome?.enters).toHaveLength(0);
+    expect(marketCalls).toBe(0);
+  });
+
+  it("the runtime hook exposes open live legs to the classic per-token cap", async () => {
+    const metadata = new Map<string, string>();
+    const db = {
+      getMetadataByPrefix: (prefix: string) =>
+        Effect.succeed(new Map([...metadata.entries()].filter(([key]) => key.startsWith(prefix)))),
+      setMetadata: (key: string, value: string) => {
+        metadata.set(key, value);
+        return Effect.void;
+      },
+      deleteMetadata: (key: string) => {
+        metadata.delete(key);
+        return Effect.void;
+      },
+    };
+    await Effect.runPromise(createMetadataDlmmProLivePositionStore(db).put(liveRecord()));
+    let exposure: ReadonlyArray<{ tokenXMint: string; tokenYMint: string }> = [];
+    const outcome = await Effect.runPromise(
+      runDlmmProLiveCycleHook({
+        // No wallet key: the hook returns before any signer/RPC construction,
+        // but the persisted book has already been exposed.
+        config: defaultAppConfig({
+          dlmmProLiveEnabled: true,
+          paperTrading: false,
+          walletPrivateKey: "",
+        }),
+        db,
+        prices: { getTokenPrices: () => Effect.succeed({}) },
+        market: null,
+        trackedPositions: [],
+        enterPauseReason: null,
+        onOpenExposure: (legs) => {
+          exposure = legs;
+        },
+      }),
+    );
+    expect(outcome?.skipReason).toContain("no wallet key");
+    expect(exposure).toEqual([{ tokenXMint: FAKE_MINT_X, tokenYMint: FAKE_MINT_Y }]);
+  });
+});
+
+describe("DLMM Pro live cycle: RPC request deadline", () => {
+  it("aborts a stalled request at the deadline and preserves the caller signal", async () => {
+    const hanging: RpcFetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal ?? null;
+        if (signal === null) return;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    const bounded = rpcFetchWithDeadline(5, hanging);
+    await expect(bounded("http://127.0.0.1:1")).rejects.toBeTruthy();
+
+    const controller = new AbortController();
+    controller.abort();
+    const captured: AbortSignal[] = [];
+    const capture: RpcFetch = async (_input, init) => {
+      const signal = init?.signal ?? null;
+      if (signal !== null) captured.push(signal);
+      return new Response("ok");
+    };
+    const boundedCapture = rpcFetchWithDeadline(5_000, capture);
+    await boundedCapture("http://127.0.0.1:1", { signal: controller.signal });
+    expect(captured[0]?.aborted).toBe(true);
+  });
+});
+
+describe("DLMM Pro live cycle: unreadable pending fees", () => {
+  it("never treats null pending fees as $0 equity (no false stop-loss) but keeps the timebox", async () => {
+    const fake = createFakePort({
+      position: positionRead({
+        principalXAtomic: "1000000",
+        principalYAtomic: "1000000",
+        feeXAtomic: "0",
+        feeYAtomic: "0",
+      }),
+    });
+    const adapter: DlmmProLiveAdapter = {
+      ...makeAdapter(fake),
+      getClaimableFeesUsd: async () => null,
+    };
+    const store = memoryStore([liveRecord({ openedAtMs: NOW - 60_000 })]);
+    const first = await run({ store, adapter, fake, candidates: [] });
+    expect(first.exits).toHaveLength(0);
+    expect(store.rows[0]?.closedAtMs).toBeNull();
+
+    store.rows[0] = liveRecord({ openedAtMs: NOW - 13 * 3_600_000 });
+    const second = await run({ store, adapter, fake, candidates: [] });
+    expect(second.exits).toHaveLength(1);
+    expect(second.exits[0]?.reason).toBe("timebox");
+    expect(store.rows[0]?.closedAtMs).toBe(NOW);
+  });
+});
+
+describe("DLMM Pro live cycle: native order cleanup retention", () => {
+  it("persists an unresolved order after the market fallback and retries it next cycle", async () => {
+    const fake = createFakePort({
+      pool: poolRead({ tickCurrentId: -2000 }),
+      limitOrder: limitOrderRead(),
+    });
+    const store = memoryStore([
+      liveRecord({
+        openedAtMs: NOW - 13 * 3_600_000,
+        limitUnwind: { startedAtMs: NOW - 60_000, order: limitOrderRead() },
+      }),
+    ]);
+    const limitUnwind = {
+      enabled: true,
+      overrides: { enabled: true, maxTimeoutMs: 30 * 60_000 },
+      estimatedTakerImpactBps: 50,
+      baseFeeRateBps: 0,
+      relistGasCostUsd: 0.001,
+    } as const;
+
+    // No port available: the LP exits to market, the native order stays owed.
+    const first = await run({
+      store,
+      adapter: makeAdapter(fake),
+      fake,
+      config: { limitUnwind },
+      candidates: [],
+    });
+    expect(first.exits).toHaveLength(1);
+    expect(first.exits[0]?.reason).toBe("timebox");
+    expect(store.rows[0]?.closedAtMs).toBe(NOW);
+    expect(store.rows[0]?.pendingLimitOrderCleanup?.order.limitOrderAddress).toBe(FAKE_LIMIT_ORDER);
+    expect(fake.callsTo("buildCancelLimitOrder")).toHaveLength(0);
+
+    // Next cycle: cleanup is retried independently of the closed LP row.
+    const second = await run({
+      store,
+      adapter: makeAdapter(fake),
+      fake,
+      config: { limitUnwind },
+      limitUnwindPort: fake.port,
+      limitUnwindSigner: LocalKeypairSigner.fromKeypair(OWNER_KEYPAIR),
+      candidates: [],
+    });
+    expect(second.reconcile.checked).toBe(0);
+    expect(fake.callsTo("buildCancelLimitOrder")).toHaveLength(1);
+    expect(fake.callsTo("buildCloseLimitOrder")).toHaveLength(1);
+    expect(store.rows[0]?.pendingLimitOrderCleanup).toBeNull();
+    expect(store.rows[0]?.closedAtMs).toBe(NOW);
+  });
+});
+
+describe("DLMM Pro live cycle: executed deposit basis", () => {
+  it("records the executed principal value, not the requested ticket", async () => {
+    const fake = createFakePort({
+      position: positionRead({ principalXAtomic: "62500000", principalYAtomic: "6250000" }),
+    });
+    const store = memoryStore();
+    const outcome = await run({ store, adapter: makeAdapter(fake), fake, requestedSizeUsd: 100 });
+    expect(outcome.enters).toHaveLength(1);
+    expect(outcome.enters[0]?.ticketUsd).toBe(25);
+    expect(store.rows[0]?.amountXAtomic).toBe("62500000");
+    expect(store.rows[0]?.amountYAtomic).toBe("6250000");
+    // 0.0625 X * $100 + 6.25 Y * $1 = $12.50 executed vs the $25 ticket.
+    expect(store.rows[0]?.depositedUsd).toBeCloseTo(12.5);
+  });
+});
+
+describe("DLMM Pro live cycle: unconditional unwind management", () => {
+  it("cancels a timed-out persisted unwind even with no new exit signal", async () => {
+    const fake = createFakePort({
+      pool: poolRead({ tickCurrentId: -2000 }),
+      position: positionRead({
+        principalXAtomic: "100000000",
+        principalYAtomic: "16000000",
+        feeXAtomic: "0",
+        feeYAtomic: "0",
+      }),
+      limitOrder: limitOrderRead(),
+    });
+    const store = memoryStore([
+      liveRecord({
+        openedAtMs: NOW - 60_000,
+        limitUnwind: { startedAtMs: NOW - 31 * 60_000, order: limitOrderRead() },
+      }),
+    ]);
+    const limitUnwind = {
+      enabled: true,
+      overrides: { enabled: true, maxTimeoutMs: 30 * 60_000 },
+      estimatedTakerImpactBps: 50,
+      baseFeeRateBps: 0,
+      relistGasCostUsd: 0.001,
+    } as const;
+    const outcome = await run({
+      store,
+      adapter: makeAdapter(fake),
+      fake,
+      config: { limitUnwind },
+      limitUnwindPort: fake.port,
+      limitUnwindSigner: LocalKeypairSigner.fromKeypair(OWNER_KEYPAIR),
+      candidates: [],
+    });
+    expect(outcome.exits).toHaveLength(1);
+    expect(outcome.exits[0]?.reason).toBe("limit-unwind");
+    expect(outcome.exits[0]?.limitOrder).toBe("cancelled");
+    expect(fake.callsTo("buildCancelLimitOrder")).toHaveLength(1);
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(1);
+    expect(store.rows[0]?.closedAtMs).toBe(NOW);
+  });
+
+  it("holds a persisted unwind that is still inside its window", async () => {
+    const fake = createFakePort({
+      pool: poolRead({ tickCurrentId: -2000 }),
+      position: positionRead({
+        principalXAtomic: "100000000",
+        principalYAtomic: "16000000",
+        feeXAtomic: "0",
+        feeYAtomic: "0",
+      }),
+      limitOrder: limitOrderRead(),
+    });
+    const store = memoryStore([
+      liveRecord({
+        openedAtMs: NOW - 60_000,
+        limitUnwind: { startedAtMs: NOW - 5 * 60_000, order: limitOrderRead() },
+      }),
+    ]);
+    const outcome = await run({
+      store,
+      adapter: makeAdapter(fake),
+      fake,
+      config: {
+        limitUnwind: {
+          enabled: true,
+          overrides: { enabled: true, maxTimeoutMs: 30 * 60_000 },
+          estimatedTakerImpactBps: 50,
+          baseFeeRateBps: 0,
+          relistGasCostUsd: 0.001,
+        },
+      },
+      limitUnwindPort: fake.port,
+      limitUnwindSigner: LocalKeypairSigner.fromKeypair(OWNER_KEYPAIR),
+      candidates: [],
+    });
+    expect(outcome.exits).toHaveLength(0);
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(0);
+    expect(store.rows[0]?.closedAtMs).toBeNull();
+    expect(store.rows[0]?.limitUnwind?.startedAtMs).toBe(NOW - 5 * 60_000);
+  });
+});
+
+describe("DLMM Pro live cycle: completed claims across failed close retries", () => {
+  it("persists fees claimed before a failed removal and credits them exactly once", async () => {
+    const feePosition = positionRead({
+      feeXAtomic: "1000",
+      feeYAtomic: "2000",
+      principalXAtomic: "100000000",
+      principalYAtomic: "10000000",
+    });
+    const fake = createFakePort({ position: feePosition, unknownProgramOnClose: true });
+    const store = memoryStore([liveRecord()]);
+    const first = await run({ store, adapter: makeAdapter(fake), fake, candidates: [] });
+    expect(first.exits).toHaveLength(0);
+    expect(first.warnings.some((line) => line.includes("[exit-failed]"))).toBe(true);
+    const expectedFees = (1000 / 1e9) * 100 + (2000 / 1e6) * 1;
+    expect(store.rows[0]?.closedAtMs).toBeNull();
+    expect(store.rows[0]?.priorFeesUsd).toBeCloseTo(expectedFees);
+    expect(fake.callsTo("buildClaimFees")).toHaveLength(1);
+
+    // Retry with the claim already landed: no second claim, and the persisted
+    // prior fees stay inside the realized identity.
+    const retryFake = createFakePort({
+      position: positionRead({
+        feeXAtomic: "0",
+        feeYAtomic: "0",
+        principalXAtomic: "100000000",
+        principalYAtomic: "10000000",
+      }),
+    });
+    const second = await run({
+      store,
+      adapter: makeAdapter(retryFake),
+      fake: retryFake,
+      candidates: [],
+    });
+    expect(retryFake.callsTo("buildClaimFees")).toHaveLength(0);
+    expect(second.exits).toHaveLength(1);
+    expect(second.exits[0]?.reason).toBe("stop-loss");
+    expect(store.rows[0]?.closedAtMs).toBe(NOW);
+    // $20 gross - $0.05 overhead + $0.0021 prior fees - $25 basis.
+    expect(store.rows[0]?.realizedPnlUsd).toBeCloseTo(-5.0479, 4);
+    expect(store.rows[0]?.realizedPnlSol).not.toBeNull();
+  });
+});
+
+describe("DLMM Pro live cycle: recoverable entry intents", () => {
+  it("persists the intent before the first open transaction and clears it after the record write", async () => {
+    const fake = createFakePort();
+    const intents = memoryIntents();
+    let intentsAtFirstSend = -1;
+    const originalSend = fake.port.sendAndConfirmTransaction;
+    fake.port.sendAndConfirmTransaction = async (transaction) => {
+      if (intentsAtFirstSend < 0) intentsAtFirstSend = intents.rows.length;
+      return originalSend(transaction);
+    };
+    const store = memoryStore();
+    const outcome = await run({
+      store,
+      adapter: makeAdapter(fake, LIVE_GATE, {
+        onEntryIntent: async (intent) => {
+          await Effect.runPromise(intents.put(intent));
+        },
+      }),
+      fake,
+      entryIntents: intents,
+    });
+    expect(outcome.enters).toHaveLength(1);
+    expect(intentsAtFirstSend).toBe(1);
+    expect(intents.rows.length).toBe(0);
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it("refuses the open before any transaction when the intent cannot be persisted", async () => {
+    const fake = createFakePort();
+    const outcome = await run({
+      store: memoryStore(),
+      adapter: makeAdapter(fake, LIVE_GATE, {
+        onEntryIntent: async () => {
+          throw new Error("db down");
+        },
+      }),
+      fake,
+    });
+    expect(outcome.enters).toHaveLength(0);
+    expect(outcome.refusedEnters[0]?.reason).toContain("entry intent could not be persisted");
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("closes a persisted partial entry and blocks ENTER while it stays unresolved", async () => {
+    const intents = memoryIntents([intentFor()]);
+    const fake = createFakePort();
+    const store = memoryStore();
+    const recovered = await run({
+      store,
+      adapter: makeAdapter(fake),
+      fake,
+      entryIntents: intents,
+      candidates: [],
+    });
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(1);
+    expect(intents.rows.length).toBe(0);
+    expect(store.rows).toHaveLength(0);
+    expect(recovered.warnings.some((line) => line.includes("[entry-intent]"))).toBe(true);
+
+    const blockedIntents = memoryIntents([intentFor()]);
+    const blockedFake = createFakePort({ unknownProgramOnClose: true });
+    const blocked = await run({
+      store: memoryStore(),
+      adapter: makeAdapter(blockedFake),
+      fake: blockedFake,
+      entryIntents: blockedIntents,
+    });
+    expect(blocked.enters).toHaveLength(0);
+    expect(blocked.refusedEnters[0]?.reason).toContain("[entry-intent]");
+    expect(blockedFake.callsTo("buildOpenPosition")).toHaveLength(0);
+    expect(blockedIntents.rows.length).toBe(1);
+  });
+});
+
+describe("DLMM Pro live cycle: confirmed account absence", () => {
+  it("treats the pinned SDK's missing-account error as absent, not unreadable", async () => {
+    const fake = createFakePort({
+      positionReadError: new Error("Account not found: FakeDlmmProLivePosition111111111111111111"),
+    });
+    const store = memoryStore([liveRecord()]);
+    const outcome = await run({ store, adapter: makeAdapter(fake), fake, candidates: [] });
+    expect(outcome.reconcile.absent).toBe(1);
+    expect(outcome.reconcile.unreadable).toBe(0);
+    expect(store.rows[0]?.closedAtMs).toBe(NOW);
+    expect(store.rows[0]?.closeReason).toBe("reconciled-absent");
+    expect(store.rows[0]?.realizedPnlUsd).toBeNull();
+  });
+});
+
 describe("DLMM Pro live cycle: persistence", () => {
   it("writes and reads one metadata row per position", async () => {
     const metadata = new Map<string, string>();
@@ -907,5 +1415,29 @@ describe("DLMM Pro live cycle: persistence", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.positionId).toBe(FAKE_POSITION);
     expect(metadata.has(`dlmm-pro-live-position:${FAKE_POSITION}`)).toBe(true);
+  });
+
+  it("writes and removes one metadata row per entry intent", async () => {
+    const metadata = new Map<string, string>();
+    const db = {
+      getMetadataByPrefix: (prefix: string) =>
+        Effect.succeed(new Map([...metadata.entries()].filter(([key]) => key.startsWith(prefix)))),
+      setMetadata: (key: string, value: string) => {
+        metadata.set(key, value);
+        return Effect.void;
+      },
+      deleteMetadata: (key: string) => {
+        metadata.delete(key);
+        return Effect.void;
+      },
+    };
+    const store = createMetadataDlmmProLiveEntryIntentStore(db);
+    await Effect.runPromise(store.put(intentFor()));
+    const rows = await Effect.runPromise(store.list());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.positionAddress).toBe(FAKE_POSITION);
+    await Effect.runPromise(store.remove(FAKE_POSITION));
+    expect(await Effect.runPromise(store.list())).toHaveLength(0);
+    expect(metadata.size).toBe(0);
   });
 });

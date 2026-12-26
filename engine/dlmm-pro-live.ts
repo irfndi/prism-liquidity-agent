@@ -69,6 +69,7 @@ import {
   createLiveDlmmProSdkPort,
   createUnavailableDlmmProSdkPort,
   DlmmProRangeValidationError,
+  isDlmmProMissingAccountError,
   validateDlmmProRanges,
   type DlmmProBuiltTransaction,
   type DlmmProPoolRead,
@@ -88,6 +89,47 @@ const UNKNOWN_SAFETY: VenuePoolSafety = {
   hasWarning: null,
 };
 
+/**
+ * Recoverable pre-submit entry identity: persisted BEFORE the open transaction
+ * is submitted so a crash between the on-chain open and the position-record
+ * write can never leave a funded position untracked. The live cycle reconciles
+ * (and closes) an unfinished intent before admitting new entries.
+ */
+export interface DlmmProLiveEntryIntent {
+  readonly poolAddress: string;
+  readonly nftMint: string;
+  readonly positionAddress: string;
+  readonly nftAccount: string;
+  readonly recordedAtMs: number;
+}
+
+/**
+ * Close phases that completed before a later phase failed. The live cycle
+ * credits these to the persisted position row so a retried close never loses
+ * fees/rewards that already left the position on-chain, and never claims them
+ * twice (the retry sees no pending fees and simply skips the claim).
+ */
+export interface DlmmProCloseProgress {
+  /** USD value of the fees claimed before the failure; null = unpriceable. */
+  readonly claimedFeesUsd: number | null;
+  /** USD value of the rewards claimed before the failure; null = unpriceable. */
+  readonly claimedRewardsUsd: number | null;
+  /** True when a claim may have landed but cannot be priced (=> realized NULL). */
+  readonly unpricedClaims: boolean;
+  readonly txSignatures: ReadonlyArray<string>;
+}
+
+/** Thrown when a close fails AFTER completing one or more earlier phases. */
+export class DlmmProCloseProgressError extends Error {
+  readonly progress: DlmmProCloseProgress;
+
+  constructor(message: string, progress: DlmmProCloseProgress) {
+    super(message);
+    this.name = "DlmmProCloseProgressError";
+    this.progress = progress;
+  }
+}
+
 export interface DlmmProLiveDeps {
   readonly port: DlmmProSdkPort;
   /** Gate input evaluated on every action; never cached as a bare boolean. */
@@ -100,6 +142,12 @@ export interface DlmmProLiveDeps {
   readonly solPriceUsd: () => Promise<number | null>;
   /** Allowlisted stablecoin mints whose withdrawn legs are direct proceeds. */
   readonly stablecoinMints: ReadonlySet<string>;
+  /**
+   * Persist the entry identity before the open transaction is submitted.
+   * Throwing aborts the entry BEFORE any transaction (fail-closed): an
+   * unrecorded funded position must never exist.
+   */
+  readonly onEntryIntent?: ((intent: DlmmProLiveEntryIntent) => Promise<void>) | undefined;
 }
 
 interface DlmmProMultiRangeEnterRequest {
@@ -256,6 +304,20 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     } catch (error) {
       throw new Error(
         `[dlmm-pro-live] ${action} refused: pool state unreadable (${formatError(error)})`,
+      );
+    }
+  }
+
+  async function persistEntryIntent(
+    intent: Omit<DlmmProLiveEntryIntent, "recordedAtMs">,
+  ): Promise<void> {
+    const sink = deps.onEntryIntent;
+    if (sink === undefined) return;
+    try {
+      await sink({ ...intent, recordedAtMs: Date.now() });
+    } catch (error) {
+      throw new Error(
+        `[dlmm-pro-live] openPosition refused: entry intent could not be persisted before submission (${formatError(error)})`,
       );
     }
   }
@@ -702,6 +764,9 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       try {
         position = await readVenuePositionOrNull(reference);
       } catch (error) {
+        // A confirmed missing account (pinned SDK `Account not found: …`) is a
+        // real absence; transport/decode failures keep the row open.
+        if (isDlmmProMissingAccountError(error)) return { status: "absent" };
         return { status: "unreadable", reason: formatError(error) };
       }
       if (position === null) return { status: "absent" };
@@ -787,6 +852,12 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       } catch (error) {
         throw new Error(`[dlmm-pro-live] openPosition failed: ${formatError(error)}`);
       }
+      await persistEntryIntent({
+        poolAddress: request.poolAddress,
+        nftMint: nft.publicKey.toBase58(),
+        positionAddress: plan.positionAddress,
+        nftAccount: plan.nftAccount,
+      });
       let openSignature: string;
       try {
         openSignature = await sendBuilt(plan.open, nft);
@@ -890,6 +961,12 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       } catch (error) {
         throw new Error(`[dlmm-pro-live] openMultiRangePosition failed: ${formatError(error)}`);
       }
+      await persistEntryIntent({
+        poolAddress: request.poolAddress,
+        nftMint: nft.publicKey.toBase58(),
+        positionAddress: plan.positionAddress,
+        nftAccount: plan.nftAccount,
+      });
       let openSignature: string;
       try {
         openSignature = await sendBuilt(plan.open, nft);
@@ -1141,7 +1218,13 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       );
       const hasFees = (feeX ?? 0n) > 0n || (feeY ?? 0n) > 0n;
       let claimSucceeded = true;
+      let claimAttempted = false;
+      let claimCompleted = false;
+      let claimedFeesUsd: number | null = null;
+      let claimedRewardsUsd: number | null = null;
+      let claimUnpriced = false;
       if (hasFees || hasRewards) {
+        claimAttempted = true;
         if (pool.claimFeesEnabled !== true) {
           claimSucceeded = false;
           logger.warn("DLMM Pro close skipped pending claims: claims are disabled", {
@@ -1153,6 +1236,25 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
             for (const built of claimPlan.transactions) {
               txSignatures.push(await sendBuilt(built, undefined, { sovereignExit: true }));
             }
+            claimCompleted = true;
+            // Price the claims NOW, while the position still reports them: the
+            // next close attempt sees zero pending fees and could never
+            // recover this credit. A retried close must not lose proceeds that
+            // already left the position.
+            claimedFeesUsd = hasFees
+              ? await pricePoolLegs(pool, position.feeXAtomic, position.feeYAtomic)
+              : 0;
+            const pricedRewards = await priceRewards(position.rewards);
+            let rewardsSum = 0;
+            for (const reward of pricedRewards) {
+              if (reward.amountUsd === null) {
+                claimUnpriced = true;
+              } else {
+                rewardsSum += reward.amountUsd;
+              }
+            }
+            claimedRewardsUsd = claimUnpriced ? null : rewardsSum;
+            if (claimedFeesUsd === null) claimUnpriced = true;
           } catch (error) {
             // Capital protection outranks pending rewards/fees: a claim
             // failure must not block the close. The loss is logged.
@@ -1164,6 +1266,15 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
           }
         }
       }
+      const closeProgress = (): DlmmProCloseProgress => ({
+        claimedFeesUsd: claimCompleted ? claimedFeesUsd : null,
+        claimedRewardsUsd: claimCompleted ? claimedRewardsUsd : null,
+        // A claim that was attempted but not confirmed may have landed; a
+        // retried close could then silently drop it from the withdrawal delta.
+        // Fail the eventual realized value closed (NULL) instead.
+        unpricedClaims: claimUnpriced || (claimAttempted && !claimCompleted),
+        txSignatures,
+      });
       let plan: Awaited<ReturnType<DlmmProSdkPort["buildClosePosition"]>>;
       try {
         plan = await port.buildClosePosition({
@@ -1172,14 +1283,18 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
           amountMinYAtomic: request.amountMinYAtomic ?? "0",
         });
       } catch (error) {
-        throw new Error(`[dlmm-pro-live] closePosition failed to build: ${formatError(error)}`);
+        throw new DlmmProCloseProgressError(
+          `[dlmm-pro-live] closePosition failed to build: ${formatError(error)}`,
+          closeProgress(),
+        );
       }
       if (plan.remove !== null) {
         try {
           txSignatures.push(await sendBuilt(plan.remove, undefined, { sovereignExit: true }));
         } catch (error) {
-          throw new Error(
+          throw new DlmmProCloseProgressError(
             `[dlmm-pro-live] closePosition failed while removing liquidity: ${formatError(error)}`,
+            closeProgress(),
           );
         }
       }
@@ -1190,8 +1305,9 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
           plan.remove === null
             ? ""
             : " liquidity was already removed; the position remains open with zero liquidity — reconcile resolves it from chain";
-        throw new Error(
+        throw new DlmmProCloseProgressError(
           `[dlmm-pro-live] closePosition failed:${removeNote} (${formatError(error)})`,
+          closeProgress(),
         );
       }
       const amounts = await resolveCloseAmounts(request, pool, position, before);

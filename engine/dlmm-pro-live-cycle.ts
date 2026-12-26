@@ -35,33 +35,52 @@
 import * as Effect from "effect/Effect";
 import { SOL_MINT } from "./constants.js";
 import type { DbApi } from "./contracts/db.js";
-import type { DlmmProLiveAdapter } from "./dlmm-pro-live.js";
+import {
+  DlmmProCloseProgressError,
+  type DlmmProLiveAdapter,
+  type DlmmProLiveEntryIntent,
+} from "./dlmm-pro-live.js";
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
 import { checkPerTokenPositionCap } from "./per-token-position-cap.js";
 import { computeRealizedPnlSol } from "./pnl.js";
-import type { Signer } from "./signer-policy.js";
+import { PolicyGuardedSigner, type Signer } from "./signer-policy.js";
 import {
   executeDlmmProLimitUnwind,
   planDlmmProLimitUnwind,
   type DlmmProLimitUnwindPlan,
 } from "./venues/dlmm-pro-limit-orders.js";
 import type {
+  DlmmProBuiltTransaction,
   DlmmProLimitOrderRead,
   DlmmProPoolRead,
   DlmmProSdkPort,
 } from "./venues/dlmm-pro-sdk-port.js";
 import { alignedTickRangeForPriceBand, priceBandAround } from "./venues/clmm-paper-kernel.js";
-import type {
-  VenueEnterResult,
-  VenueExitResult,
-  VenueLiveGateInput,
-  VenueSideEffectResult,
+import {
+  priceAtomicLegUsd,
+  type VenueEnterResult,
+  type VenueExitResult,
+  type VenueLiveGateInput,
+  type VenueSideEffectResult,
 } from "./venue-execution.js";
 import type { VenuePoolSafety, VenuePositionRef } from "./venue-model.js";
 import { parseAtomicOrNull } from "./venue-model.js";
 
 /** Metadata key prefix: one row per live DLMM Pro position (open or closed). */
 const DLMM_PRO_LIVE_POSITION_KEY_PREFIX = "dlmm-pro-live-position:";
+/** Metadata key prefix: one row per recoverable pre-submit entry intent. */
+const DLMM_PRO_LIVE_ENTRY_INTENT_KEY_PREFIX = "dlmm-pro-live-entry-intent:";
+
+interface DlmmProLiveLimitOrderState {
+  readonly startedAtMs: number;
+  readonly order: DlmmProLimitOrderRead;
+}
+
+/** A native order the cycle still owes a cancel/close after an LP market exit. */
+interface DlmmProLiveLimitOrderCleanup {
+  readonly order: DlmmProLimitOrderRead;
+  readonly recordedAtMs: number;
+}
 
 interface DlmmProLiveLimitOrderState {
   readonly startedAtMs: number;
@@ -95,6 +114,18 @@ export interface DlmmProLivePositionRecord {
   readonly priorFeesUsd: number;
   readonly priorRewardsUsd: number;
   readonly limitUnwind: DlmmProLiveLimitOrderState | null;
+  /**
+   * A native limit order that could not be cancelled/closed before the LP was
+   * exited to market. Retried every cycle (open or closed row) until the
+   * order is confirmed gone; the LP market exit never waits on it.
+   */
+  readonly pendingLimitOrderCleanup: DlmmProLiveLimitOrderCleanup | null;
+  /**
+   * True when a close claimed fees/rewards that could not be priced (or a
+   * claim attempt was ambiguous). The eventual realized PnL is recorded NULL
+   * rather than understating the proceeds.
+   */
+  readonly priorClaimUnpriced: boolean;
   readonly lastReadFailedAtMs: number | null;
   readonly consecutiveReadFailures: number;
   readonly closedAtMs: number | null;
@@ -166,6 +197,11 @@ export interface DlmmProLiveCycleConfig {
   readonly slippageBps: number;
   /** Null disables the optional native limit-order unwind path. */
   readonly limitUnwind: DlmmProLiveLimitUnwindConfig | null;
+  /**
+   * Active wallet safety pause reason (null = none). Blocks ENTER only;
+   * reconcile, cleanup and EXIT stay available (EXIT sovereignty).
+   */
+  readonly enterPauseReason: string | null;
 }
 
 export interface DlmmProLiveCycleDeps {
@@ -173,6 +209,8 @@ export interface DlmmProLiveCycleDeps {
   readonly config: DlmmProLiveCycleConfig;
   readonly adapter: DlmmProLiveAdapter;
   readonly store: DlmmProLivePositionStore;
+  /** Recoverable pre-submit entry intents, reconciled before any ENTER. */
+  readonly entryIntents: DlmmProLiveEntryIntentStore;
   /** Ranked candidate pools; the coordinator only admits eligible ones. */
   readonly candidates: ReadonlyArray<DlmmProLiveEntryCandidate>;
   /** Caller-requested ticket; clamped down to `maxSizeUsd`, never raised. */
@@ -229,7 +267,12 @@ export interface DlmmProLiveCycleOutcome {
   readonly warnings: ReadonlyArray<string>;
 }
 
-type DlmmProLiveExitReason = "stop-loss" | "trailing-stop" | "take-profit" | "timebox";
+type DlmmProLiveExitReason =
+  | "stop-loss"
+  | "trailing-stop"
+  | "take-profit"
+  | "timebox"
+  | "limit-unwind";
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: promise rejections are unknown by construction.
 function asError(error: unknown): Error {
@@ -275,8 +318,14 @@ function parseDlmmProLivePositionRecord(raw: string): DlmmProLivePositionRecord 
   }
   if (parsed["closedAtMs"] !== null && typeof parsed["closedAtMs"] !== "number") return null;
   // SAFETY: rows are written by this module; the structural checks above gate
-  // the fields the book logic reads. Unknown extras are ignored.
-  return parsed as unknown as DlmmProLivePositionRecord;
+  // the fields the book logic reads. Unknown extras are ignored, and rows
+  // written before a field existed are normalized to its fail-safe default.
+  const record = parsed as unknown as DlmmProLivePositionRecord;
+  return {
+    ...record,
+    pendingLimitOrderCleanup: record.pendingLimitOrderCleanup ?? null,
+    priorClaimUnpriced: record.priorClaimUnpriced === true,
+  };
 }
 /* oxlint-enable anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-unsafe-dictionary-type */
 
@@ -307,6 +356,67 @@ export function createMetadataDlmmProLivePositionStore(
         `${DLMM_PRO_LIVE_POSITION_KEY_PREFIX}${record.positionId}`,
         serializeDlmmProLivePositionRecord(record),
       ),
+  };
+}
+
+/**
+ * Pre-submit entry intents. One metadata row per unfinished entry, keyed by
+ * the derived position address, so a crash between the on-chain open and the
+ * position-record write is reconciled (closed) on the next cycle instead of
+ * leaving an untracked funded position.
+ */
+export interface DlmmProLiveEntryIntentStore {
+  readonly list: () => Effect.Effect<ReadonlyArray<DlmmProLiveEntryIntent>, Error>;
+  readonly put: (intent: DlmmProLiveEntryIntent) => Effect.Effect<void, Error>;
+  readonly remove: (positionAddress: string) => Effect.Effect<void, Error>;
+}
+
+/* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions -- persisted-JSON intent boundary: the shape is validated field by field before the checked cast. */
+// oxlint-disable-next-line complexity -- field-by-field persisted-intent validation.
+function parseDlmmProLiveEntryIntent(raw: string): DlmmProLiveEntryIntent | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isObject(parsed)) return null;
+  const fields = ["poolAddress", "nftMint", "positionAddress", "nftAccount"] as const;
+  for (const field of fields) {
+    if (typeof parsed[field] !== "string" || parsed[field].length === 0) return null;
+  }
+  if (typeof parsed["recordedAtMs"] !== "number" || !Number.isFinite(parsed["recordedAtMs"])) {
+    return null;
+  }
+  // SAFETY: the field-by-field checks above prove every read field is present.
+  return parsed as unknown as DlmmProLiveEntryIntent;
+}
+/* oxlint-enable anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions */
+
+export function createMetadataDlmmProLiveEntryIntentStore(
+  db: Pick<DbApi, "getMetadataByPrefix" | "setMetadata" | "deleteMetadata">,
+): DlmmProLiveEntryIntentStore {
+  return {
+    list: () =>
+      Effect.gen(function* () {
+        const rows = yield* db.getMetadataByPrefix(DLMM_PRO_LIVE_ENTRY_INTENT_KEY_PREFIX);
+        const intents: DlmmProLiveEntryIntent[] = [];
+        for (const [key, raw] of rows) {
+          const intent = parseDlmmProLiveEntryIntent(raw);
+          if (intent === null) {
+            throw new Error(`[dlmm-pro-live-cycle] persisted entry intent is unreadable: ${key}`);
+          }
+          intents.push(intent);
+        }
+        return intents;
+      }),
+    put: (intent) =>
+      db.setMetadata(
+        `${DLMM_PRO_LIVE_ENTRY_INTENT_KEY_PREFIX}${intent.positionAddress}`,
+        JSON.stringify(intent),
+      ),
+    remove: (positionAddress) =>
+      db.deleteMetadata(`${DLMM_PRO_LIVE_ENTRY_INTENT_KEY_PREFIX}${positionAddress}`),
   };
 }
 
@@ -450,8 +560,11 @@ function entryRefusal(
 }
 
 function equityOf(valueUsd: number | null, pendingFeesUsd: number | null): number | null {
-  if (valueUsd === null) return null;
-  return valueUsd + (pendingFeesUsd ?? 0);
+  // Unknown is not zero: `getClaimableFeesUsd` returns null for an unreadable
+  // or unpriceable read. Treating it as $0 would understate equity by the
+  // pending fees and could fire a false stop-loss/trailing exit.
+  if (valueUsd === null || pendingFeesUsd === null) return null;
+  return valueUsd + pendingFeesUsd;
 }
 
 function decideExit(
@@ -499,7 +612,7 @@ type ExitExecution =
       readonly record: DlmmProLivePositionRecord;
       readonly limitOrder: "placed" | "none";
     }
-  | { readonly kind: "failed"; readonly error: Error };
+  | { readonly kind: "failed"; readonly error: Error; readonly record: DlmmProLivePositionRecord };
 
 function closedRecord(input: {
   readonly record: DlmmProLivePositionRecord;
@@ -507,8 +620,17 @@ function closedRecord(input: {
   readonly exit: VenueExitResult;
   readonly nowMs: number;
   readonly exitSolPriceUsd: number | null;
+  /**
+   * Native-order cleanup still owed after the LP close: retained when the
+   * order could not be confirmed cancelled/closed, cleared on a completed
+   * cancel+close exit.
+   */
+  readonly pendingLimitOrderCleanup: DlmmProLiveLimitOrderCleanup | null;
 }): DlmmProLivePositionRecord {
-  const realized = input.exit.realizedPnlUsd;
+  // An unpriceable/ambiguous completed claim makes the booked proceeds
+  // incomplete: record realized NULL (both-legs-or-NULL), never an understated
+  // figure that would suppress or inflate later accounting.
+  const realized = input.record.priorClaimUnpriced ? null : input.exit.realizedPnlUsd;
   const proceedsUsd = realized === null ? null : realized + input.record.depositedUsd;
   const realizedPnlSol = computeRealizedPnlSol({
     proceedsUsd,
@@ -519,10 +641,47 @@ function closedRecord(input: {
   return {
     ...input.record,
     limitUnwind: null,
+    pendingLimitOrderCleanup: input.pendingLimitOrderCleanup,
     closedAtMs: input.nowMs,
     closeReason: input.reason,
     realizedPnlUsd: realized,
     realizedPnlSol,
+  };
+}
+
+/** Native-order cleanup owed when a market exit replaces an unconfirmed unwind. */
+function cleanupForMarketFallback(
+  record: DlmmProLivePositionRecord,
+  nowMs: number,
+): DlmmProLiveLimitOrderCleanup | null {
+  if (record.limitUnwind === null) return record.pendingLimitOrderCleanup;
+  return { order: record.limitUnwind.order, recordedAtMs: nowMs };
+}
+
+/**
+ * Credit completed close phases (fees/rewards claimed before a later phase
+ * failed) exactly once. The retry sees no pending on-chain fees and would
+ * otherwise drop them from the withdrawal delta; the persisted prior totals
+ * keep them in the realized identity.
+ */
+function withCloseProgress(
+  record: DlmmProLivePositionRecord,
+  error: Error,
+): DlmmProLivePositionRecord {
+  if (!(error instanceof DlmmProCloseProgressError)) return record;
+  const progress = error.progress;
+  const claimedFees = progress.claimedFeesUsd;
+  const claimedRewards = progress.claimedRewardsUsd;
+  // Rebuild the signature list defensively: the persisted record carries no
+  // tx log, so the signatures stay on the error/outcome only.
+  const feesAdded = claimedFees !== null && Number.isFinite(claimedFees) ? claimedFees : 0;
+  const rewardsAdded =
+    claimedRewards !== null && Number.isFinite(claimedRewards) ? claimedRewards : 0;
+  return {
+    ...record,
+    priorFeesUsd: record.priorFeesUsd + feesAdded,
+    priorRewardsUsd: record.priorRewardsUsd + rewardsAdded,
+    priorClaimUnpriced: record.priorClaimUnpriced || progress.unpricedClaims,
   };
 }
 
@@ -653,7 +812,12 @@ function limitExitMode(
   const capitalProtection = input.reason === "stop-loss" || input.reason === "trailing-stop";
   if (capitalProtection && input.record.limitUnwind === null) return null;
   if (!limit.enabled && input.record.limitUnwind === null) return null;
-  if (!capitalProtection && input.reason !== "timebox" && input.reason !== "take-profit") {
+  if (
+    !capitalProtection &&
+    input.reason !== "timebox" &&
+    input.reason !== "take-profit" &&
+    input.reason !== "limit-unwind"
+  ) {
     return null;
   }
   return makerUnwindInput(input, pool, limit);
@@ -666,31 +830,42 @@ function forcedCancelPlan(): DlmmProLimitUnwindPlan {
 // oxlint-disable-next-line complexity -- exit orchestration: market vs optional limit unwind.
 function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, never> {
   const { deps, record, reason } = input;
-  const directMarket = marketExit(deps, record).pipe(
-    Effect.map((exit): ExitExecution => {
-      const closed = closedRecord({
-        record,
-        reason,
-        exit,
-        nowMs: input.nowMs,
-        exitSolPriceUsd: deps.solPriceUsd,
-      });
-      return {
-        kind: "closed",
-        record: closed,
-        outcome: {
-          positionId: closed.positionId,
-          poolAddress: closed.poolAddress,
+  // Market-fallback exit for a GIVEN record: a failed native unwind may have
+  // already completed a fee claim, so the fallback must book the progress-
+  // updated record rather than the pre-exit snapshot.
+  const directMarketFor = (base: DlmmProLivePositionRecord): Effect.Effect<ExitExecution, never> =>
+    marketExit(deps, base).pipe(
+      Effect.map((exit): ExitExecution => {
+        const closed = closedRecord({
+          record: base,
           reason,
-          realizedPnlUsd: closed.realizedPnlUsd,
-          realizedPnlSol: closed.realizedPnlSol,
-          txSignatures: exit.txSignatures,
-          limitOrder: "none",
-        },
-      };
-    }),
-    Effect.catch((error) => Effect.succeed({ kind: "failed" as const, error })),
-  );
+          exit,
+          nowMs: input.nowMs,
+          exitSolPriceUsd: deps.solPriceUsd,
+          // The LP closed, but any native order that could not be confirmed
+          // cancelled/closed stays owed: persist the cleanup independent of the
+          // LP row and retry it every cycle (never strand an active order).
+          pendingLimitOrderCleanup: cleanupForMarketFallback(base, input.nowMs),
+        });
+        return {
+          kind: "closed",
+          record: closed,
+          outcome: {
+            positionId: closed.positionId,
+            poolAddress: closed.poolAddress,
+            reason,
+            realizedPnlUsd: closed.realizedPnlUsd,
+            realizedPnlSol: closed.realizedPnlSol,
+            txSignatures: exit.txSignatures,
+            limitOrder: "none",
+          },
+        };
+      }),
+      Effect.catch((error) =>
+        Effect.succeed({ kind: "failed" as const, error, record: withCloseProgress(base, error) }),
+      ),
+    );
+  const directMarket = directMarketFor(record);
 
   const limit = deps.config.limitUnwind;
   const port = deps.limitUnwindPort;
@@ -739,18 +914,20 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
       return yield* directMarket;
     }
     const order = record.limitUnwind?.order ?? null;
-    const execution = yield* runLimitUnwind(deps, record, plan, pool, order).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          deps.onWarning("DLMM Pro limit unwind failed; falling back to a market exit", {
-            pool: record.poolAddress,
-            error: error.message,
-          });
-          return null;
-        }),
-      ),
+    const unwind = yield* runLimitUnwind(deps, record, plan, pool, order).pipe(
+      Effect.map((value) => ({ ok: true as const, value })),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
     );
-    if (execution === null) return yield* directMarket;
+    if (!unwind.ok) {
+      deps.onWarning("DLMM Pro limit unwind failed; falling back to a market exit", {
+        pool: record.poolAddress,
+        error: unwind.error.message,
+      });
+      // A failed unwind may have completed a claim before its later phase
+      // failed: book the progress-updated record on the fallback close too.
+      return yield* directMarketFor(withCloseProgress(record, unwind.error));
+    }
+    const execution = unwind.value;
 
     if (execution.execution.kind === "placed") {
       // Defensive: placement is refused above, so a placed execution would be
@@ -783,6 +960,7 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
       const failed: ExitExecution = {
         kind: "failed",
         error: new Error("limit unwind produced no market exit"),
+        record,
       };
       return failed;
     }
@@ -792,6 +970,8 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
       exit: execution.marketExitResult,
       nowMs: input.nowMs,
       exitSolPriceUsd: deps.solPriceUsd,
+      // The executor confirmed cancel + close before the market exit.
+      pendingLimitOrderCleanup: null,
     });
     const result: ExitExecution = {
       kind: "closed",
@@ -814,7 +994,7 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
     return result;
   }).pipe(
     Effect.catch((error) => {
-      const failed: ExitExecution = { kind: "failed", error };
+      const failed: ExitExecution = { kind: "failed", error, record };
       return Effect.succeed(failed);
     }),
   );
@@ -824,6 +1004,32 @@ interface EnterExecution {
   readonly kind: "entered";
   readonly record: DlmmProLivePositionRecord;
   readonly outcome: DlmmProLiveEnterOutcome;
+}
+
+/**
+ * Value the adapter's EXECUTED principal as the cost basis. A spot deposit can
+ * leave part of the non-base budget unused, so the requested ticket is only an
+ * upper bound; monitoring/settlement must use what actually landed. An
+ * unpriceable leg falls back to the requested ticket (never a fabricated 0).
+ */
+function executedDepositUsd(
+  candidate: DlmmProLiveEntryCandidate,
+  entered: VenueEnterResult,
+  ticketUsd: number,
+): number {
+  const x = priceAtomicLegUsd(
+    entered.amountXAtomic,
+    candidate.tokenXDecimals,
+    candidate.tokenXPriceUsd,
+  );
+  const y = priceAtomicLegUsd(
+    entered.amountYAtomic,
+    candidate.tokenYDecimals,
+    candidate.tokenYPriceUsd,
+  );
+  if (x === null || y === null) return ticketUsd;
+  const total = x + y;
+  return Number.isFinite(total) && total > 0 ? total : ticketUsd;
 }
 
 function buildEntryRecord(input: {
@@ -851,13 +1057,15 @@ function buildEntryRecord(input: {
     upperTick: input.range.upperTick,
     amountXAtomic: input.entered.amountXAtomic,
     amountYAtomic: input.entered.amountYAtomic,
-    depositedUsd: input.ticketUsd,
+    depositedUsd: executedDepositUsd(input.candidate, input.entered, input.ticketUsd),
     entryOverheadUsd: input.entered.entryOverheadUsd,
     openedAtMs: input.nowMs,
     peakEquityUsd: null,
     priorFeesUsd: 0,
     priorRewardsUsd: 0,
     limitUnwind: null,
+    pendingLimitOrderCleanup: null,
+    priorClaimUnpriced: false,
     lastReadFailedAtMs: null,
     consecutiveReadFailures: 0,
     closedAtMs: null,
@@ -955,6 +1163,11 @@ function newOutcomeAccumulator(): OutcomeAccumulator {
 }
 
 function enterGateRefusal(deps: DlmmProLiveCycleDeps): string | null {
+  // Wallet safety pause: ENTER only. Reconcile, cleanup and EXIT are never
+  // blocked (capital protection stays sovereign while the pause is active).
+  if (deps.config.enterPauseReason !== null) {
+    return `[safety-pause] ${deps.config.enterPauseReason}`;
+  }
   const gate = deps.config.gate;
   if (gate.enabled !== true) return "live DLMM Pro ENTER is disabled (DLMM_PRO_LIVE_ENABLED=false)";
   if (gate.paperTrading === true) return "live DLMM Pro ENTER is refused in paper mode";
@@ -970,6 +1183,172 @@ function enterGateRefusal(deps: DlmmProLiveCycleDeps): string | null {
 }
 
 /**
+ * Close a partial entry left by a crash/failure between the on-chain open and
+ * the position-record write. `absent` means nothing landed; `unreadable` keeps
+ * the intent (a transport failure is not proof the position is gone).
+ */
+function cleanupEntryIntent(
+  deps: DlmmProLiveCycleDeps,
+  intent: DlmmProLiveEntryIntent,
+): Effect.Effect<boolean, never> {
+  const reference: VenuePositionRef = {
+    kind: "position-nft",
+    venue: "meteora-dlmm-pro",
+    poolAddress: intent.poolAddress,
+    positionPubKey: intent.positionAddress,
+    nftMint: intent.nftMint,
+    nftTokenAccount: intent.nftAccount,
+  };
+  return Effect.gen(function* () {
+    const reconcile = yield* attempt(() => deps.adapter.reconcilePosition(reference)).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    if (reconcile === null) return false;
+    if (reconcile.status === "absent") return true;
+    if (reconcile.status === "unreadable") return false;
+    const closed = yield* attempt(() =>
+      deps.adapter.closePosition({
+        reference,
+        entryOverheadUsd: null,
+        depositedUsd: 0,
+        priorFeesUsd: 0,
+        priorRewardsUsd: 0,
+        closeCostsUsd: 0,
+        amountMinXAtomic: "0",
+        amountMinYAtomic: "0",
+      }),
+    ).pipe(Effect.catch(() => Effect.succeed(null)));
+    return closed !== null;
+  });
+}
+
+/**
+ * Reconcile every persisted pre-submit entry intent: clear intents whose
+ * position record already exists, and close/clear the rest. An unresolved
+ * intent blocks further ENTERs (a funded position must never be invisible)
+ * while EXIT/cleanup keep running.
+ */
+function recoverEntryIntents(
+  deps: DlmmProLiveCycleDeps,
+  knownPositionIds: ReadonlySet<string>,
+  acc: OutcomeAccumulator,
+): Effect.Effect<string | null, never> {
+  return Effect.gen(function* () {
+    const intents = yield* deps.entryIntents.list().pipe(Effect.catch(() => Effect.succeed(null)));
+    if (intents === null) {
+      acc.warnings.push("[entry-intent] persisted entry intents are unreadable — ENTER blocked");
+      return "[entry-intent] persisted entry intents are unreadable";
+    }
+    let blocked: string | null = null;
+    for (const intent of intents) {
+      if (knownPositionIds.has(intent.positionAddress)) {
+        yield* deps.entryIntents
+          .remove(intent.positionAddress)
+          .pipe(Effect.catch(() => Effect.void));
+        continue;
+      }
+      const cleaned = yield* cleanupEntryIntent(deps, intent);
+      if (cleaned) {
+        yield* deps.entryIntents
+          .remove(intent.positionAddress)
+          .pipe(Effect.catch(() => Effect.void));
+        acc.warnings.push(`[entry-intent] recovered unfinished entry ${intent.positionAddress}`);
+        continue;
+      }
+      blocked = `[entry-intent] unfinished entry ${intent.positionAddress} on pool ${intent.poolAddress} is not reconcilable — ENTER blocked`;
+      acc.warnings.push(blocked);
+      deps.onWarning("DLMM Pro entry intent could not be reconciled; ENTER blocked", {
+        position: intent.positionAddress,
+        pool: intent.poolAddress,
+      });
+    }
+    return blocked;
+  });
+}
+
+/**
+ * Retry the cancel/close of a native limit order left behind by a market
+ * fallback. Runs for open AND closed LP rows: the LP exit is never blocked on
+ * order cleanup. Fail-closed: an unreadable order keeps the cleanup state for
+ * the next cycle; only a confirmed missing/closed order clears it.
+ */
+function cleanupNativeLimitOrder(
+  deps: DlmmProLiveCycleDeps,
+  record: DlmmProLivePositionRecord,
+): Effect.Effect<boolean, never> {
+  const cleanup = record.pendingLimitOrderCleanup;
+  if (cleanup === null) return Effect.succeed(true);
+  const port = deps.limitUnwindPort;
+  const signer = deps.limitUnwindSigner;
+  if (port === null || signer === null) return Effect.succeed(false);
+  return Effect.gen(function* () {
+    const pool = yield* attempt(() => port.readPool(record.poolAddress)).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    if (pool === null) return false;
+    const read = yield* attempt(() =>
+      port.readLimitOrder({
+        poolAddress: record.poolAddress,
+        nftMint: cleanup.order.nftMint,
+        ownerAddress: deps.ownerAddress,
+      }),
+    ).pipe(
+      Effect.map((order) => ({ ok: true as const, order })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, order: null })),
+    );
+    if (!read.ok) return false;
+    if (read.order === null) return true;
+    const order = read.order;
+    // A cancelled order still holds its NFT rent: close the account so the
+    // cleanup is confirmed complete on-chain.
+    if (order.cancelled) {
+      return yield* attempt(async () => {
+        const built = await port.buildCloseLimitOrder({ order });
+        await sendSovereignBuilt(port, signer, built);
+        return true;
+      }).pipe(Effect.catch(() => Effect.succeed(false)));
+    }
+    return yield* attempt(() =>
+      executeDlmmProLimitUnwind(
+        {
+          port,
+          gate: deps.config.gate,
+          signer,
+          ownerAddress: deps.ownerAddress,
+          // CLEANUP ONLY: the LP position is already closed; the native order
+          // is cancelled/closed and nothing is traded here.
+          marketExit: async () => ({ txSignatures: [] }),
+        },
+        {
+          plan: { kind: "cancel-and-market-exit", reason: "loss-cap" },
+          pool,
+          existingOrder: order,
+        },
+      ),
+    ).pipe(
+      Effect.map(() => true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+  });
+}
+
+async function sendSovereignBuilt(
+  port: DlmmProSdkPort,
+  signer: Signer,
+  built: DlmmProBuiltTransaction,
+): Promise<string> {
+  const { PublicKey, Transaction } = await import("@solana/web3.js");
+  const transaction = new Transaction({
+    feePayer: new PublicKey(built.feePayer),
+    recentBlockhash: await port.getLatestBlockhash(),
+  });
+  transaction.add(...built.instructions);
+  const guarded = new PolicyGuardedSigner(signer, { allowDlmmProPrograms: true });
+  const signed = await Effect.runPromise(guarded.signTransaction(transaction));
+  return port.sendAndConfirmTransaction(signed);
+}
+
+/**
  * Run one live DLMM Pro cycle. Reconcile/EXIT always runs for the persisted
  * open book; ENTER is gated and canary-capped. Never throws for venue-level
  * failures: they are recorded in the outcome (with the position kept open).
@@ -980,12 +1359,41 @@ export function runDlmmProLiveCycle(
 ): Effect.Effect<DlmmProLiveCycleOutcome, Error> {
   // oxlint-disable-next-line complexity -- one cycle coordinator: reconcile, exit and enter phases.
   return Effect.gen(function* () {
-    const records = yield* deps.store.list();
+    const records = [...(yield* deps.store.list())];
+    const acc = newOutcomeAccumulator();
+
+    // ─── 0a. Native-order cleanup owed from a prior market fallback ─────────
+    // Independent of LP state: a closed row can still owe a cancel/close.
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index];
+      if (record === undefined || record.pendingLimitOrderCleanup === null) continue;
+      const cleaned = yield* cleanupNativeLimitOrder(deps, record);
+      if (!cleaned) {
+        acc.warnings.push(
+          `[limit-cleanup] ${record.positionId}: native order cleanup is unresolved — retrying next cycle`,
+        );
+        deps.onWarning("DLMM Pro native order cleanup failed; will retry next cycle", {
+          positionId: record.positionId,
+        });
+        continue;
+      }
+      const updated: DlmmProLivePositionRecord = {
+        ...record,
+        pendingLimitOrderCleanup: null,
+        limitUnwind: null,
+      };
+      yield* deps.store.put(updated);
+      records[index] = updated;
+    }
+
+    // ─── 0b. Recover unfinished pre-submit entry intents BEFORE any ENTER ───
+    const knownPositionIds = new Set(records.map((record) => record.positionId));
+    let entryIntentBlock = yield* recoverEntryIntents(deps, knownPositionIds, acc);
+
     const open = [...openRecords(records)];
     // Iterate a stable snapshot: an exit removes the row from `open`, and a
     // live iterator over the same array would skip the next position.
     const reconcileSet = [...open];
-    const acc = newOutcomeAccumulator();
     const exitedPools = new Set<string>();
 
     // ─── 1. EXIT-sovereign reconcile + monitor (always) ─────────────────────
@@ -1018,6 +1426,9 @@ export function runDlmmProLiveCycle(
         const closed: DlmmProLivePositionRecord = {
           ...record,
           limitUnwind: null,
+          // Chain truth closed the LP; a native order still owes its own
+          // cancel/close and must keep a persisted cleanup reference.
+          pendingLimitOrderCleanup: cleanupForMarketFallback(record, deps.nowMs),
           closedAtMs: deps.nowMs,
           closeReason: "reconciled-absent",
           realizedPnlUsd: null,
@@ -1062,8 +1473,18 @@ export function runDlmmProLiveCycle(
         lastReadFailedAtMs: null,
         consecutiveReadFailures: 0,
       };
-      const reason =
+      const decided =
         read.exitBlocked === true ? null : decideExit(marked, equityUsd, deps.nowMs, deps.config);
+      // A persisted unwind is managed on EVERY readable cycle, not only when a
+      // fresh exit signal fires: its fill/timeout/cancel rules still apply
+      // while equity sits between the profit and loss thresholds.
+      const unwindOnly =
+        decided === null &&
+        marked.limitUnwind !== null &&
+        deps.config.limitUnwind !== null &&
+        deps.limitUnwindPort !== null &&
+        deps.limitUnwindSigner !== null;
+      const reason: DlmmProLiveExitReason | null = decided ?? (unwindOnly ? "limit-unwind" : null);
       if (reason === null) {
         yield* deps.store.put(marked);
         continue;
@@ -1081,7 +1502,9 @@ export function runDlmmProLiveCycle(
         nowMs: deps.nowMs,
       });
       if (execution.kind === "failed") {
-        yield* deps.store.put(marked);
+        // Persist completed close phases (claimed fees/rewards) with the row
+        // so a retried close never loses them from the realized identity.
+        yield* deps.store.put(execution.record);
         acc.warnings.push(`[exit-failed] ${record.positionId}: ${execution.error.message}`);
         deps.onWarning("DLMM Pro exit failed; position stays open", {
           positionId: record.positionId,
@@ -1100,7 +1523,7 @@ export function runDlmmProLiveCycle(
     }
 
     // ─── 2. Gated ENTER (strictly opt-in, canary-capped) ────────────────────
-    const enterRefused = enterGateRefusal(deps);
+    const enterRefused = enterGateRefusal(deps) ?? entryIntentBlock;
     if (enterRefused !== null) {
       for (const candidate of deps.candidates) {
         acc.refusedEnters.push({ poolAddress: candidate.poolAddress, reason: enterRefused });
@@ -1117,7 +1540,7 @@ export function runDlmmProLiveCycle(
     }
     const ticketUsd = Math.min(deps.requestedSizeUsd, deps.config.maxSizeUsd);
     for (const candidate of [...deps.candidates].sort(candidateOrder)) {
-      const refusal = entryRefusal(deps, candidate, open, exitedPools);
+      const refusal = entryIntentBlock ?? entryRefusal(deps, candidate, open, exitedPools);
       if (refusal !== null) {
         acc.refusedEnters.push({ poolAddress: candidate.poolAddress, reason: refusal });
         continue;
@@ -1133,8 +1556,21 @@ export function runDlmmProLiveCycle(
           }),
         ),
       );
-      if (entered === null) continue;
+      if (entered === null) {
+        // A failed open may still have created the position NFT (an intent is
+        // persisted pre-submit): reconcile it before admitting another ENTER.
+        entryIntentBlock =
+          (yield* recoverEntryIntents(deps, new Set(open.map((row) => row.positionId)), acc)) ??
+          entryIntentBlock;
+        continue;
+      }
       yield* deps.store.put(entered.record);
+      // The full row now exists, so the intent is no longer the recovery
+      // reference. A failed delete is harmless: recovery clears intents whose
+      // position record exists.
+      yield* deps.entryIntents
+        .remove(entered.record.positionId)
+        .pipe(Effect.catch(() => Effect.void));
       open.push(entered.record);
       acc.enters.push(entered.outcome);
     }

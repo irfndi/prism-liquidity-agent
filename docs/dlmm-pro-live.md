@@ -241,15 +241,36 @@ construction or venue action.
   unknown entry overhead, or missing SOL price records `null` — never `$0`,
   never the last mark.
 - **Native limit-order unwind, optional.** An existing native Ask (created by
-  an operator/plugin path) is held while inside its window; a loss cap, a
-  timeout, a disabled policy, a failed cancel/close or an unreadable order
-  ALWAYS cancels + closes the order and exits the LP to market. A
+  an operator/plugin path) is evaluated on EVERY readable cycle — fill,
+  timeout and cancel rules apply even when no new exit signal fires. A loss
+  cap, a timeout, a disabled policy, a failed cancel/close or an unreadable
+  order ALWAYS cancels + closes the order and exits the LP to market. A
   capital-protection exit with an existing order cancels + closes the order
-  first, so no order is stranded. New placement is deliberately NOT wired into
-  the canary cycle: it requires the LP withdrawn and staged first, and the
-  cycle does not carry that staging ledger. The standalone placement path in
-  `engine/venues/dlmm-pro-limit-orders.ts` remains available to an operator
-  integration and is covered by its own tests.
+  first, so no order is stranded. If the cancel/close cannot be confirmed
+  before a mandatory market exit, the unresolved order is persisted as
+  `pendingLimitOrderCleanup` and retried every cycle (open or closed LP row)
+  until it is confirmed gone on-chain — the LP exit never waits on it. New
+  placement is deliberately NOT wired into the canary cycle: it requires the LP
+  withdrawn and staged first, and the cycle does not carry that staging ledger.
+  The standalone placement path in `engine/venues/dlmm-pro-limit-orders.ts`
+  remains available to an operator integration and is covered by its own
+  tests.
+- **Wallet safety pause blocks ENTER only.** An unresolved wallet safety pause
+  (`daily_drawdown`, `execution_failures`, `core_data_unavailable`,
+  `settlement_overdue`) refuses live DLMM Pro ENTERs with a `[safety-pause]`
+  reason; reconcile, native-order cleanup and exits stay fully available.
+- **Recoverable entry intents.** The adapter persists the derived position
+  identity (`poolAddress`/`nftMint`/`positionAddress`) BEFORE submitting the
+  open transaction. A crash or a liquidity-add failure therefore leaves an
+  intent the next cycle reconciles and closes, and an unresolved intent blocks
+  new ENTERs (an untracked funded position must never exist). The executed
+  principal amounts — priced at entry — are the recorded deposit basis, not
+  the requested ticket. A close that completed its fee claim before a later
+  phase failed persists the claimed fees/rewards on the row so a retried close
+  never loses (or double-counts) them.
+- **Unknown is not zero.** An unreadable/unpriceable pending-fee read makes
+  mark equity unknown: mark-based economic exits (stop-loss/trailing/
+  take-profit) are skipped for that cycle while the timebox still fires.
 
 Both canary caps are non-secret `config.toml`-admissible keys with `.env`
 support; `isSecretConfigKey` returns `false` for both and

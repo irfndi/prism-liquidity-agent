@@ -480,6 +480,9 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         positionId: decision.positionId,
         rollingRealizedPnlHalted: frame.cycle.rollingRealizedPnlHalted,
         candidateTokenMints: [frame.pool.tokenX, frame.pool.tokenY],
+        // Read-only cross-lane exposure: open live DLMM Pro legs count toward
+        // the same MAX_POSITIONS_PER_TOKEN cap (never risk sizing/marks).
+        externalTokenExposure: rt.dlmmProLiveOpenLegs,
       };
       // Issue #148: the wallet safety pause is informational in shadow mode
       // (no-send by design) — it must never block a decision there.

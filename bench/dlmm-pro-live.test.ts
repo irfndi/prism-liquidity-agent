@@ -8,6 +8,7 @@ import { SignerPolicyViolationError } from "../engine/signer-policy.js";
 import type { VenueEnterRequest, VenueLiveGateInput } from "../engine/venue-execution.js";
 import { venueById } from "../engine/venue.js";
 import {
+  isDlmmProMissingAccountError,
   validateDlmmProRanges,
   type DlmmProBuiltTransaction,
   type DlmmProLimitOrderRead,
@@ -157,6 +158,7 @@ interface FakePortOptions {
   readonly position?: DlmmProPositionRead | null;
   readonly limitOrder?: DlmmProLimitOrderRead | null;
   readonly failPoolRead?: boolean;
+  readonly positionReadError?: Error;
   readonly failOpenBuild?: boolean;
   readonly failCloseBuild?: boolean;
   readonly failCloseSend?: boolean;
@@ -298,6 +300,7 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
     },
     async readPosition(input) {
       calls.push({ method: "readPosition", input });
+      if (options.positionReadError !== undefined) throw options.positionReadError;
       return state.position;
     },
     async getLatestBlockhash() {
@@ -592,6 +595,27 @@ describe("DLMM Pro live adapter reads", () => {
   it("listWalletPositions fails closed instead of returning an empty book", async () => {
     const adapter = makeAdapter(createFakeDlmmProPort());
     await expect(adapter.listWalletPositions()).rejects.toThrow(/discovery is unavailable/);
+  });
+
+  it("classifies the pinned SDK's missing-account throw as absent, other failures as unreadable", async () => {
+    expect(isDlmmProMissingAccountError(new Error(`Account not found: ${FAKE_POSITION}`))).toBe(
+      true,
+    );
+    expect(isDlmmProMissingAccountError(new Error("502 Bad Gateway"))).toBe(false);
+    expect(isDlmmProMissingAccountError("Account not found")).toBe(true);
+
+    const missing = makeAdapter(
+      createFakeDlmmProPort({
+        positionReadError: new Error(`Account not found: ${FAKE_POSITION}`),
+      }),
+    );
+    await expect(missing.reconcilePosition(REF)).resolves.toEqual({ status: "absent" });
+
+    const transport = makeAdapter(
+      createFakeDlmmProPort({ positionReadError: new Error("502 Bad Gateway") }),
+    );
+    const verdict = await transport.reconcilePosition(REF);
+    expect(verdict.status).toBe("unreadable");
   });
 });
 
