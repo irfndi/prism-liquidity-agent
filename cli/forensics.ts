@@ -378,7 +378,10 @@ interface ForensicsCommandOptions {
   readonly reconcile?: boolean;
   readonly out?: string;
   readonly wallet?: string;
-  readonly paperDrift?: string;
+  /** `--paper-drift [paperDbPath]`: a path, or `true` when the flag is bare. */
+  readonly paperDrift?: string | true;
+  /** v0.26.0-compatible alias: `--paper-drift --paper-db <path>`. */
+  readonly paperDb?: string;
   readonly liveDb?: string;
 }
 
@@ -532,6 +535,34 @@ async function runReconcileCommand(
   return runForensicsReconcile(options, { walletAddress: resolveReconcileWallet(opts.wallet) });
 }
 
+/** Commander's optional option-argument contract: bare flag is literal `true`. */
+function suppliedPaperPath(value: string | true | undefined): string | undefined {
+  return value === undefined || value === true || value.length === 0 ? undefined : value;
+}
+
+/**
+ * Resolve the paper ledger path from the canonical `--paper-drift [paperDbPath]`
+ * value and the retained v0.26.0 alias `--paper-drift --paper-db <path>`.
+ * Differing paths are refused instead of silently picking one, and a bare
+ * `--paper-drift` with neither path names both supported spellings.
+ */
+function resolvePaperDriftPath(opts: ForensicsCommandOptions): string {
+  const inline = suppliedPaperPath(opts.paperDrift);
+  const alias = suppliedPaperPath(opts.paperDb);
+  if (inline !== undefined && alias !== undefined && inline !== alias) {
+    throw new Error(
+      `Conflicting paper DB paths: --paper-drift ${inline} and --paper-db ${alias}; pass only one path.`,
+    );
+  }
+  const resolved = inline ?? alias;
+  if (resolved === undefined) {
+    throw new Error(
+      "--paper-drift requires a paper DB path: pass --paper-drift <paperDbPath> or --paper-db <path>.",
+    );
+  }
+  return resolved;
+}
+
 async function runPaperDriftCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
@@ -541,12 +572,10 @@ async function runPaperDriftCommand(
   if (opts.reconcile === true) {
     throw new Error("--paper-drift cannot be combined with --reconcile");
   }
-  if (opts.paperDrift === undefined || opts.paperDrift.length === 0) {
-    throw new Error("--paper-drift <paperDbPath> is required");
-  }
+  const paperDbPath = resolvePaperDriftPath(opts);
   const liveDbPath = opts.liveDb !== undefined && opts.liveDb.length > 0 ? opts.liveDb : dbPath;
   const report = readPaperDriftReport({
-    paperDbPath: opts.paperDrift,
+    paperDbPath,
     liveDbPath,
     all: opts.all === true,
     ...(Number.isFinite(parsedWindow) ? { windowDays: parsedWindow } : undefined),
@@ -555,7 +584,7 @@ async function runPaperDriftCommand(
   console.log(
     opts.json === true
       ? JSON.stringify(report, null, 2)
-      : renderPaperDriftReport(report, { paper: opts.paperDrift, live: liveDbPath }),
+      : renderPaperDriftReport(report, { paper: paperDbPath, live: liveDbPath }),
   );
 }
 
@@ -570,9 +599,10 @@ export const forensicsCommand = new Command("forensics")
   .option("--out <path>", "Also write the reconciliation artifact to a file")
   .option("--wallet <pubkey>", "Wallet to reconcile (defaults to the configured wallet)")
   .option(
-    "--paper-drift <paperDbPath>",
+    "--paper-drift [paperDbPath]",
     "Compare a paper/shadow profile DB (file or data directory) against a live profile DB",
   )
+  .option("--paper-db <path>", "Paper/shadow SQLite database path (alias for --paper-drift <path>)")
   .option("--live-db <path>", "Live SQLite database path (defaults to --db with --paper-drift)")
   // oxlint-disable-next-line complexity -- subcommand dispatch across four output modes.
   .action(async (opts: ForensicsCommandOptions) => {
@@ -581,7 +611,7 @@ export const forensicsCommand = new Command("forensics")
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
-      if (opts.paperDrift !== undefined) {
+      if (opts.paperDrift !== undefined || opts.paperDb !== undefined) {
         await runPaperDriftCommand(opts, dbPath, parsedWindow, top);
         return;
       }

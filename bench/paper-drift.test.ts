@@ -1024,6 +1024,79 @@ describe("paper-vs-live realism drift calibration", () => {
     expect(missingRun.stderr).toContain("Paper database not found");
   }, 60_000);
 
+  it("keeps the v0.26.0 --paper-drift --paper-db alias and rejects ambiguous paths", () => {
+    const paperDb = makeDb("paper.db");
+    const liveDb = makeDb("live.db");
+    seedOptimisticFixture(paperDb, liveDb);
+
+    const aliasRun = runCli([
+      "forensics",
+      "--paper-drift",
+      "--paper-db",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(aliasRun.status, aliasRun.stderr).toBe(0);
+    // SAFETY: the CLI emits the PaperDriftReport JSON document.
+    const aliasParsed = JSON.parse(aliasRun.stdout) as {
+      readonly kind?: string;
+      readonly matchedPoolCount?: number;
+    };
+    expect(aliasParsed.kind).toBe("paper-live-realism-drift");
+    expect(aliasParsed.matchedPoolCount).toBe(5);
+
+    const inlineRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(inlineRun.status, inlineRun.stderr).toBe(0);
+    // SAFETY: the CLI emits the PaperDriftReport JSON document.
+    const inlineParsed = JSON.parse(inlineRun.stdout) as { readonly matchedPoolCount?: number };
+    expect(inlineParsed.matchedPoolCount).toBe(5);
+
+    // The same path through both spellings stays unambiguous.
+    const sameRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--paper-db",
+      paperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(sameRun.status, sameRun.stderr).toBe(0);
+
+    // Differing paths are refused instead of silently picking one.
+    const otherPaperDb = makeDb("other-paper.db");
+    const conflictRun = runCli([
+      "forensics",
+      "--paper-drift",
+      paperDb,
+      "--paper-db",
+      otherPaperDb,
+      "--live-db",
+      liveDb,
+      "--json",
+    ]);
+    expect(conflictRun.status).toBe(1);
+    expect(conflictRun.stderr).toContain("Conflicting paper DB paths");
+    expect(conflictRun.stderr).toContain("--paper-db");
+
+    // A bare --paper-drift with no path names both supported forms.
+    const bareRun = runCli(["forensics", "--paper-drift", "--json"]);
+    expect(bareRun.status).toBe(1);
+    expect(bareRun.stderr).toContain("--paper-drift requires a paper DB path");
+    expect(bareRun.stderr).toContain("--paper-drift <paperDbPath>");
+    expect(bareRun.stderr).toContain("--paper-db <path>");
+  }, 90_000);
+
   it("keeps the pure aggregation identities exact under arbitrary finite rows", () => {
     const rowArbitrary = fc.record({
       realized: fc.double({ min: -100, max: 100, noNaN: true }),

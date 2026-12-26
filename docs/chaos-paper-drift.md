@@ -75,9 +75,12 @@ timeout 240 bun run test -- bench/chaos-drills.test.ts
 
 ## Paper-vs-live realism drift (`prism forensics --paper-drift`)
 
-`prism forensics --paper-drift <paper.db|data-dir> --live-db <live.db>` opens
+`prism forensics --paper-drift [paper.db|data-dir] --live-db <live.db>` opens
 both profile SQLite databases strictly read-only and compares their closed
-positions over the same window. `--live-db` defaults to `--db`; `--window <days>`
+positions over the same window. The v0.26.0-compatible spelling
+`--paper-drift --paper-db <path>` remains supported; a bare `--paper-drift`
+with no path, or two differing paths, is rejected. `--live-db` defaults to
+`--db`; `--window <days>`
 defaults to **7** for this mode (`--all` scans all history); `--json` emits the
 `schemaVersion: 1` document and `--top <n>` bounds the per-pool rows (max 50).
 `--paper-drift` cannot be combined with `--reconcile`.
@@ -174,4 +177,5 @@ optimistic verdict and buffer math, both insufficient-sample floors, DLMM Pro
 present/missing/legacy tables, unpriced PnL and null-overhead exclusion, the
 7-day default, data-directory resolution, read-only byte stability, a
 `fast-check` property over aggregation identities, and real CLI `--json` +
-plain-text invocations with missing-path failures.
+plain-text invocations with missing-path failures, including the retained
+v0.26.0 `--paper-drift --paper-db` alias and the bare-flag rejection.
