@@ -1,5 +1,5 @@
-import { Context } from "effect";
-import type { Effect } from "effect";
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
 import type { DbAuditMemoryApi } from "./db-audit-memory.js";
 import type { DbCandidatesOpsApi } from "./db-candidates-ops.js";
 import type { DbFeeConversionApi } from "./db-fee-conversion.js";

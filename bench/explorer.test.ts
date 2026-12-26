@@ -16,7 +16,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { fileURLToPath } from "url";
 import { afterEach, describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { PublicKey } from "@solana/web3.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";

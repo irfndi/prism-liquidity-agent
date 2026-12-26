@@ -7,7 +7,7 @@ import {
   Transaction,
   type TransactionInstruction,
 } from "@solana/web3.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import bs58 from "bs58";
 import { parseRpcPoolUrls, type AppConfig } from "../../config-service.js";
 import type { DbApi } from "../../services.js";

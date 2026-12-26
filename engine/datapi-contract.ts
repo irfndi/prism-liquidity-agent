@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 
 /**
  * Meteora Data API contract: the per-pool stats row and the service surface.

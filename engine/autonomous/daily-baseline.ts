@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { DbApi } from "../services.js";
 
 export interface DailyEquityBaselineScope {

@@ -1,5 +1,5 @@
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
 import { SOL_MINT } from "../engine/constants.js";
 import type {

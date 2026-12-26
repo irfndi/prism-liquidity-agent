@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 import type { SystemOneObservedEventLabels } from "../systemone-calibration.js";
 import type {
   PoolCooldown,

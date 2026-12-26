@@ -8,7 +8,7 @@
  * is rejected with an auditable row.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService } from "../engine/services.js";
 import {

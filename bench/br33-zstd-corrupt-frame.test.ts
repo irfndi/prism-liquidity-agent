@@ -11,7 +11,8 @@
  * a base64 retry that yields the fixture's real bins.
  */
 import bs58 from "bs58";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";

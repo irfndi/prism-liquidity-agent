@@ -14,7 +14,7 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createDatabase } from "../engine/db.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
 import {

@@ -1,5 +1,6 @@
-import DLMM from "@meteora-ag/dlmm";
-import { Effect, Layer } from "effect";
+import { dlmmClass } from "./lazy-dlmm.js";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AdapterService, type AdapterApi } from "./services.js";
 import { ConfigService } from "./config-service.js";
 import { DbService } from "./services.js";
@@ -84,10 +85,12 @@ export {
 
 export const makeAdapterLive = (
   createDlmm: DlmmCreate = async (connection, publicKey, options) => {
+    const DLMM = dlmmClass();
     const client = await DLMM.create(connection, publicKey, options);
     return wrapSdkRebalancePosition(client);
   },
   createDlmmMultiple: DlmmCreateMultiple = async (connection, poolAddresses) => {
+    const DLMM = dlmmClass();
     const clients = await DLMM.createMultiple(connection, poolAddresses);
     return clients.map((client) => wrapSdkRebalancePosition(client));
   },

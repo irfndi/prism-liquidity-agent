@@ -42,7 +42,7 @@ import { type DbApi } from "../services.js";
 import { AgentDecision, EntryStrategySpec } from "../types.js";
 import { finiteNonNegativeValue } from "./cycle-support.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 function paperFundingError(reason: string, poolAddress: string): string {
   return `[entry-range-guard] ${reason} — refusing to open an unfunded paper band for pool ${poolAddress}`;

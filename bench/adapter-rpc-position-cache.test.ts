@@ -9,7 +9,8 @@
  *   cycles and invalidates it on mutations.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
 import { AdapterService } from "../engine/services.js";

@@ -1,6 +1,7 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { Command } from "commander";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { PublicKey } from "@solana/web3.js";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { stringifySafe } from "../engine/bigint-json.js";

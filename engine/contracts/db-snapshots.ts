@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 import type { PoolSnapshot, RaydiumPoolSnapshot, StatsSource } from "../types.js";
 
 /** Narrow projection for TA/hot-volume series reads (timestamp/price/volume/source). */

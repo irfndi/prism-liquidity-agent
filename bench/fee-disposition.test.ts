@@ -1,7 +1,7 @@
 /** Fee-disposition reporting (#594): pure event classification + report block. */
 import { describe, expect, it } from "vitest";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { summarizeFeeDisposition, type FeeDispositionEvent } from "../engine/fee-disposition.js";
 import { buildReportAnalytics } from "../engine/report-analytics.js";
 import { validateCliEnvelope } from "../engine/harness-contracts.js";

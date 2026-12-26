@@ -28,7 +28,7 @@ import {
 import { logger, MAX_WARNED_POOLS } from "./cycle-support.js";
 import { LiveExecPool } from "./execution-context.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 export type PositionReconcileResult = {
   succeeded: boolean;

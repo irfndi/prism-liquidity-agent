@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { PromiseSeamError } from "./errors.js";
 import { createLogger } from "./logger.js";
 

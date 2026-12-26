@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from "fs";
 import { Database } from "bun:sqlite";
 import { Command } from "commander";
 import { PublicKey } from "@solana/web3.js";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { getPrismDbPath } from "../engine/paths.js";
 import { resolveEffectivePubkey } from "./wallet.js";
 import { resolveHeliusEnhancedHost } from "../engine/helius-host.js";

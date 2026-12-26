@@ -70,7 +70,7 @@ import {
   unconsumedBlockedProposalSet,
 } from "./proposal-dispatch.js";
 import { resizeEnterToFreeSol } from "./sol-budget.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
 import type { RiskContext, RiskResult } from "../services.js";

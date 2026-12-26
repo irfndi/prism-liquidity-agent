@@ -9,7 +9,7 @@
  * revises a spot-booked realized figure (including the negative-residual flag).
  */
 import { afterAll, describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

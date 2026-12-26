@@ -24,7 +24,7 @@
  *   exit (idle wallet tokens count as zero).
  */
 
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 
 export interface FeeDispositionEvent {
   readonly event: string;

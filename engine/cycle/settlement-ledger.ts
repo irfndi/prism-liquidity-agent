@@ -27,7 +27,7 @@ import {
   LiveExitResultData,
 } from "./execution-context.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /** Which leg priced the exit swap at close: a receipt actual or the model. */
 export interface CloseCostProvenance {

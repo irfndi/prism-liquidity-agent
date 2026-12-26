@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync, rmSync } from "fs";
 import os from "os";

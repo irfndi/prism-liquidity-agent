@@ -18,7 +18,7 @@
  * deployed process should reach by forgetting one env var.
  */
 import { timingSafeEqual } from "node:crypto";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import {
   COPY_SIGNAL_V2_SCHEMA_VERSION,
   DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS,

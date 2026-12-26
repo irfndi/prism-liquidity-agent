@@ -22,7 +22,7 @@
  *   and realized PnL follows the shared both-legs-or-NULL booking rules in
  *   `engine/venue-execution.ts`.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { Keypair } from "@solana/web3.js";
 import type { AppConfig } from "./config/types.js";
 import { createLogger } from "./logger.js";

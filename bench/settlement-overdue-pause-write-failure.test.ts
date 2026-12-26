@@ -16,7 +16,7 @@
  * Artifact: bench/tmp-e2e/settlement-overdue-pause-write-failure.json
  */
 import { afterAll, describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

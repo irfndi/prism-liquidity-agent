@@ -3,7 +3,7 @@
 // crashed under Node BigInt serialization, was opt-in only, and no
 // deployment used it — the FNV-1a hash vectors below are stable, fast,
 // and need no network or native deps.
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 const VECTOR_DIM = 384;
 

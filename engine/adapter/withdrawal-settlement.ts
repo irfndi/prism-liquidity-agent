@@ -1,6 +1,6 @@
 import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { ConcreteFunctionType } from "@meteora-ag/dlmm";
-import { Effect } from "effect";
+import { dlmmNamed } from "../lazy-dlmm.js";
+import * as Effect from "effect/Effect";
 import { addBoundedSet } from "../bounded-collections.js";
 import { GAS_RESERVE_LAMPORTS, SOL_MINT } from "../constants.js";
 import { AdapterError } from "../errors.js";
@@ -1158,7 +1158,7 @@ export function hasPendingRewards(pendingOne: number, pendingTwo: number): boole
 }
 
 export function skipReasonForEmptyRewards(concreteFunctionType: number | undefined): string {
-  if (concreteFunctionType === ConcreteFunctionType.LimitOrder) {
+  if (concreteFunctionType === dlmmNamed("ConcreteFunctionType").LimitOrder) {
     return "pool is LimitOrder function type (no LM rewards)";
   }
   return "no pending rewards";

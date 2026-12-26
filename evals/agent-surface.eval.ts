@@ -18,7 +18,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { BlacklistLive } from "../engine/blacklist-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import { BlacklistError } from "../engine/errors.js";

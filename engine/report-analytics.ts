@@ -1,4 +1,5 @@
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { DbApi } from "./services.js";
 import type { PositionRecord } from "./db-service.js";
 import type { JsonValue, PoolSnapshot } from "./types.js";

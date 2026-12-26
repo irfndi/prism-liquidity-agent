@@ -45,7 +45,7 @@ import {
   type MeasuredFeeTvlObservation,
 } from "../market-stage-telemetry.js";
 import { createLogger } from "../logger.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { MarketHerdingAssessment, MarketStageResult } from "../market-stage.js";
 import type { DecisionRecord } from "../contracts/strategy-and-risk.js";
 import type { DbApi } from "../services.js";

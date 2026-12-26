@@ -8,7 +8,10 @@
  * writes the ready marker and parks until the parent sends SIGKILL.
  */
 import { fileURLToPath } from "node:url";
-import { Effect, Fiber, Layer, Cause } from "effect";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Cause from "effect/Cause";
 import { DbLive } from "../../engine/db-service.js";
 import { program } from "../../engine/program.js";
 import { StrategyLive } from "../../engine/strategy-service.js";

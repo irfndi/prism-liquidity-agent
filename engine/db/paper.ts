@@ -1,6 +1,6 @@
 import type { DbPaperApi } from "../contracts/db-paper.js";
 import { existsSync } from "node:fs";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import type {
   DlmmProPaperPositionRecord,

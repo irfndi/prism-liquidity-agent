@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { SOL_MINT, USDC_MINT } from "./constants.js";
 import { PYTH_FEED_IDS } from "./pyth-price-service.js";
 import type { FetchLike } from "./helius-transactions.js";

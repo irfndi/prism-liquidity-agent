@@ -39,7 +39,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { attachVecExtension, setupCustomSQLite } from "./db.js";
 import { getCurrentVersion } from "./version.js";
 import { getPrismConfigDir, getPrismDataDir, getPrismDbPath } from "./paths.js";

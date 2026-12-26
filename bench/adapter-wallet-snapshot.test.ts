@@ -5,7 +5,9 @@
  * asserted end-to-end.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Effect, Exit, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, unpackAccount } from "@solana/spl-token";
 import bs58 from "bs58";

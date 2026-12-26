@@ -18,7 +18,7 @@ import { AgentDecision, PoolSnapshot, PoolState, TokenCandidateRecord } from "..
 import { WashEvidence } from "../wash-forensics.js";
 import { usdToMicroUsdField } from "../fixed-usd.js";
 import { logger, MAX_CANDIDATE_CACHE_ENTRIES, MAX_TRACKED_POOL_STATE } from "./cycle-support.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /** Pools needing price-scale backfill (position pools + snapshot pools). */
 function collectBackfillPools(

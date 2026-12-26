@@ -3,7 +3,10 @@
  * scheduler loop extracted from program.ts.
  */
 
-import { Cause, Effect, Fiber, Option } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import { isCircuitBreakerOpenError, isRpcNetworkError } from "../adapter-retry.js";
 import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "../config-service.js";
 import { resolveHeliusEnhancedHost } from "../helius-host.js";

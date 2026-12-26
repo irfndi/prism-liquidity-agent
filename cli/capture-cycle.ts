@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Command } from "commander";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { BlacklistLive } from "../engine/blacklist-service.js";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";

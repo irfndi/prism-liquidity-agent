@@ -3,7 +3,7 @@
  * resolver math + guard compatibility + paper/live execution wiring.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { resolveEntryGatePlan } from "../engine/cycle/entry-geometry.js";
 import { executePaper } from "../engine/cycle/paper-execution.js";
 import {

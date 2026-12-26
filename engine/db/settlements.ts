@@ -1,5 +1,5 @@
 import type { DbSettlementsApi } from "../contracts/db-settlements.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
 import { assertValidSettlementInput, InvariantViolationError } from "../invariants.js";

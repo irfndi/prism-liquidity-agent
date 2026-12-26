@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import fs from "fs";
 import os from "os";
 import path from "path";

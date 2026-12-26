@@ -91,7 +91,8 @@ import {
 } from "./program-policy.js";
 import { postEngineStatus } from "./proposal-dispatch.js";
 import { initScanUniverseState } from "./scan-universe.js";
-import { Effect, Fiber } from "effect";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import type { DailyBaselineSeedContributions } from "../autonomous-runtime.js";
 import type { AppConfig } from "../config-service.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";

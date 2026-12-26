@@ -7,7 +7,7 @@
  * and losing TP re-arm attempts keep the full floor/trigger cooldown.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import { buildTpLadder, serializeTpLadder } from "../engine/tp-ladder.js";

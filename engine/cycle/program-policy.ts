@@ -52,7 +52,7 @@ import {
 } from "../types.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
 import { AutonomousExecutionContext } from "./execution-context.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /** Persisted daily-baseline figure or null when unknown (absent/legacy). */
 export function baselineFigureOrNull(value: number | null | undefined): number | null {

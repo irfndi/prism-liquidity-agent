@@ -1,4 +1,5 @@
-import { Config, Effect } from "effect";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 import { DYNAMIC_FEE_REGIME_MAX_HISTORY } from "../../cycle/dynamic-fee-regime.js";
 import { dlmmProLive } from "../../dlmm-pro-live.js";
 import { resolveRaydiumLiveEnabled } from "../warnings.js";

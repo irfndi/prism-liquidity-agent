@@ -1,6 +1,6 @@
 import { zstdDecompressSync } from "node:zlib";
 import { Connection, PublicKey, type AccountInfo } from "@solana/web3.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createLogger } from "../../logger.js";
 import { isCircuitBreakerOpenError, isUnsupportedEncodingError } from "../../adapter-retry.js";
 import {

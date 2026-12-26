@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 import { mkdtempSync, rmSync } from "fs";

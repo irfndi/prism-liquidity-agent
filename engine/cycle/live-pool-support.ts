@@ -28,7 +28,7 @@ import {
   isHotBurstEntry,
   resolveHotWindowSizeBand,
 } from "./launch-helpers.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { VolumeSpikeResult } from "../hot-window.js";
 import type { MeteoraPoolStats, RiskResult } from "../services.js";
 import type { TaSignal } from "../ta-signals.js";

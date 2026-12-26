@@ -15,7 +15,8 @@
  * Capture and replay are keyed by (service, method, canonical arguments), so
  * call order only matters between identically-shaped calls.
  */
-import { Cause, Effect } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import { createLogger } from "../logger.js";
 import { captureErrorFields, rebuildDomainError } from "./errors.js";
 import {

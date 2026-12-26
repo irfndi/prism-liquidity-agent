@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fc from "fast-check";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { DbService } from "../engine/services.js";
 import { computeSlotAwareEntrySizeUsd } from "../engine/entry-sizing.js";

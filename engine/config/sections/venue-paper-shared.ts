@@ -8,7 +8,8 @@
  * loader and the strict `prism.toml` schema read one table instead of three
  * copy-pasted blocks.
  */
-import { Config, Effect } from "effect";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 
 type VenueId = "raydium" | "orca" | "dlmm_pro";

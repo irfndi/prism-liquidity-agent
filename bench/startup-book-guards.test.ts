@@ -8,7 +8,7 @@
  *   and could turn an open position's token leg into a spurious sell job.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type AdapterApi } from "../engine/services.js";
 import { loadPositionBackedMints } from "../engine/autonomous-runtime.js";

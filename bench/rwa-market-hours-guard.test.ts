@@ -12,7 +12,7 @@
  *   not fire the guard exit.
  */
 import { describe, it, expect, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { rwaMarketHoursGuardInertWarning } from "../engine/market-hours.js";
 import {

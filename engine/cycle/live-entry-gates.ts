@@ -41,7 +41,7 @@ import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
 import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { ChurnEntry } from "../churn-guard.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";

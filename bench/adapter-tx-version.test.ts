@@ -14,7 +14,8 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Keypair } from "@solana/web3.js";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import bs58 from "bs58";
 import {
   createAdapterRuntimeContext,

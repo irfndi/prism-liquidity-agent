@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { PoolState } from "../engine/types.js";
 import { DbService, AdapterService, type AdapterApi, type DbApi } from "../engine/services.js";

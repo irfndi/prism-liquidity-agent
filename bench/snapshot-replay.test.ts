@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BinArray, PoolSnapshot, PoolState } from "../engine/types.js";

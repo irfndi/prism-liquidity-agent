@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import type { SystemOneJudgments, SystemOneQuestionId } from "./systemone-contract.js";
 import {
   SYSTEMONE_CONTRACT_VERSION,

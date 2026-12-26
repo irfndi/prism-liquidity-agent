@@ -10,7 +10,8 @@
  * production implementation, so a replayed cycle is the live decision chain and
  * not a second copy of it.
  */
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AuditLive } from "../audit-service.js";
 import type { AppConfig } from "../config-service.js";
 import { ConfigService } from "../config-service.js";

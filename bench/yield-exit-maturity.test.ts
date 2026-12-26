@@ -4,7 +4,7 @@
  * that reversed, arming cooldowns that starved the ENTER lane. Capital-
  * protection exits stay age-free. */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import {
   makeTestLayer,

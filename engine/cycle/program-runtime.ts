@@ -54,7 +54,8 @@ import {
 } from "../services.js";
 import { AgentStateMutable } from "../state-service.js";
 import { StrategyLive } from "../strategy-service.js";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
 import { installStartupHelpers, startupLiveRuntime } from "./startup-and-hydration.js";
 import { resolveAutonomousExecution } from "./program-policy.js";

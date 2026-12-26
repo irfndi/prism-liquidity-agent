@@ -1,4 +1,5 @@
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { randomUUID } from "crypto";
 import { AuditService, type AuditApi } from "./services.js";
 import { DbService } from "./services.js";

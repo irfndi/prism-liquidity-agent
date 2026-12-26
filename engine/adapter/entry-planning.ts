@@ -1,11 +1,8 @@
-import {
-  StrategyType,
-  buildLiquidityStrategyParameters,
-  getLiquidityStrategyParameterBuilder,
-} from "@meteora-ag/dlmm";
+import type { StrategyType } from "@meteora-ag/dlmm";
 import { BN } from "@coral-xyz/anchor";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { GAS_RESERVE_LAMPORTS, SOL_MINT } from "../constants.js";
+import { dlmmNamed } from "../lazy-dlmm.js";
 import { splitTwoSidedEntryLegsUsd } from "../entry-sizing.js";
 import {
   entrySlippagePercentForBins,
@@ -33,6 +30,7 @@ import {
 
 /** Map the engine's entry strategy shape to the Meteora SDK StrategyType. */
 export function toSdkStrategyType(strategySpec: EntryStrategySpec): StrategyType {
+  const StrategyType = dlmmNamed("StrategyType");
   switch (strategySpec) {
     case "spot":
       return StrategyType.Spot;
@@ -76,7 +74,7 @@ export function buildAtomicRebalancePlan(args: {
   if (depositX.isNeg() || depositY.isNeg() || (depositX.isZero() && depositY.isZero())) {
     return null;
   }
-  const strategyParameters = buildLiquidityStrategyParameters(
+  const strategyParameters = dlmmNamed("buildLiquidityStrategyParameters")(
     depositX,
     depositY,
     minDeltaId,
@@ -84,7 +82,9 @@ export function buildAtomicRebalancePlan(args: {
     new BN(args.binStep),
     false,
     activeId,
-    getLiquidityStrategyParameterBuilder(toSdkStrategyType(args.strategySpec ?? "spot")),
+    dlmmNamed("getLiquidityStrategyParameterBuilder")(
+      toSdkStrategyType(args.strategySpec ?? "spot"),
+    ),
   );
   return {
     deposits: [

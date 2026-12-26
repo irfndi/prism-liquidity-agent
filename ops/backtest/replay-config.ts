@@ -2,7 +2,7 @@
  * Replay configuration: live AppConfig defaults, evolved thresholds, and the
  * hot-window lane config. Kept pure except the fail-open DB/Config reads.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { ConfigLive, ConfigService, type AppConfig } from "../../engine/config-service.js";
 import { DbLive } from "../../engine/db-service.js";
 import { createLogger } from "../../engine/logger.js";

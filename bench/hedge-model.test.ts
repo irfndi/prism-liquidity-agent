@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as fc from "fast-check";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   MS_PER_YEAR,
   accrueHedgeFunding,

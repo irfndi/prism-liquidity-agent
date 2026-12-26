@@ -13,7 +13,9 @@
  */
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { Cause, Effect, Fiber } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import type { AppConfig } from "../config-service.js";
 import { program } from "../cycle/program-runtime.js";
 import { parseBigIntSafe } from "../bigint-json.js";

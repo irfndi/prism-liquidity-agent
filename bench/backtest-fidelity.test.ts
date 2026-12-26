@@ -3,7 +3,7 @@
  * rejected every tick), rejections carry live-vocabulary tags, and the result
  * reports the admit/reject census + winrate by exit reason. */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import fs from "fs";
 import os from "os";
 import path from "path";

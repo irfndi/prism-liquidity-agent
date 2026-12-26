@@ -5,7 +5,7 @@
  * provenance.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
   binVolatilityPriceBps,

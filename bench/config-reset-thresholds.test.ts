@@ -15,7 +15,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   EVOLVED_LANE_THRESHOLD_PREFIX,
   THRESHOLD_EVOLUTION_COUNT_KEY,

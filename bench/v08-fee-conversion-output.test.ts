@@ -19,7 +19,7 @@
  *   fabricated zero (the signature stays booked, the value does not).
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   Keypair,
   PublicKey,

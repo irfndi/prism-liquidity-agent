@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 import type { HarnessPositionSnapshot } from "../db/position-types.js";
 import type { PnlAudit } from "../pnl-audit.js";
 import type { JsonValue } from "../types.js";

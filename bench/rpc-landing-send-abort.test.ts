@@ -17,7 +17,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Connection, Keypair } from "@solana/web3.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   createAdapterRuntimeContext,
   type AdapterRuntimeContext,

@@ -25,7 +25,8 @@
  *   bun run ops/fetch-history.ts --pools <addr1,addr2>    # custom pool set
  *   bun run ops/fetch-history.ts --db ./prism.db --clean  # wipe first
  */
-import { Duration, Effect } from "effect";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 import { Connection, PublicKey } from "@solana/web3.js";
 import DLMM from "@meteora-ag/dlmm";
 import { createLogger } from "../engine/logger.js";

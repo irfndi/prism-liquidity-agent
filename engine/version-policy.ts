@@ -29,7 +29,8 @@
  */
 
 import { createPublicKey, verify } from "node:crypto";
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { isSecureEndpointUrl } from "./endpoint-url.js";
 import { createLogger } from "./logger.js";
 import { compareVersions, isValidVersion } from "./update-utils.js";

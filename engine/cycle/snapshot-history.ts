@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { SnapshotSeriesRow } from "../contracts/db-snapshots.js";
 import type { PoolSnapshot } from "../types.js";
 

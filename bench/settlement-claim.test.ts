@@ -8,7 +8,7 @@
  * broadcast fences the submit and hands the job back untouched).
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../engine/constants.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type AdapterApi, type DbApi } from "../engine/services.js";

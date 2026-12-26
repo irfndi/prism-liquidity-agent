@@ -1,5 +1,6 @@
 import { Command } from "commander";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DbLive } from "../engine/db-service.js";
 import { AdapterService, DbService } from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";

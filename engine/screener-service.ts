@@ -1,4 +1,5 @@
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { ScreenerService, type ScreenerApi, type ScreenedPool } from "./services.js";
 import { AdapterService, type DiscoveredPool } from "./services.js";
 import { StrategyService } from "./services.js";

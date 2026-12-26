@@ -4,7 +4,7 @@ import os from "os";
 import path from "path";
 import http from "node:http";
 import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
 import {

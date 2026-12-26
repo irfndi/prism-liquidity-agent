@@ -1,5 +1,6 @@
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
-import { Effect, ManagedRuntime } from "effect";
+import * as Effect from "effect/Effect";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import { USDC_MINT } from "../engine/constants.js";
 import { DbLive } from "../engine/db-service.js";
 import { isProposalStale } from "../engine/proposal-schema.js";

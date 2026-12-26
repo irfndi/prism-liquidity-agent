@@ -1,4 +1,5 @@
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { Database } from "bun:sqlite";
 import { auditRows, readClosedPositionsSince } from "../pnl-audit.js";
 import type { DbPositionsApi } from "../contracts/db-positions.js";

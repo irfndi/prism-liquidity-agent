@@ -7,7 +7,7 @@
  * pass the local file to `prism report --fabriq-snapshot <path>`. Snapshots
  * remain fixtures (no wallet address is required); tests use synthetic values.
  */
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import type {
   FabriqActiveSummary,
   FabriqSnapshot,

@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
 import type {

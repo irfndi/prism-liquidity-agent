@@ -1,6 +1,6 @@
 // oxlint-disable anti-slop/no-shape-in-symbol-names -- contract fixes deposit_shape_clear.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import {
   existsSync,

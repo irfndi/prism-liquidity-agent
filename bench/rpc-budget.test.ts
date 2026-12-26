@@ -14,7 +14,7 @@
  *  - a reservation that outlives its caller's cancellation, and a compound read
  *    whose own queue waits expire its attempt.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAttemptQueueClock,

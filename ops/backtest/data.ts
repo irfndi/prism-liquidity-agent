@@ -2,7 +2,7 @@
  * Backtest data sources: the synthetic stress generator and the replay
  * snapshot loader. Both produce `HistoryTick` strips for the simulator.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { DbLive } from "../../engine/db-service.js";
 import { createLogger } from "../../engine/logger.js";
 import { DbService } from "../../engine/services.js";

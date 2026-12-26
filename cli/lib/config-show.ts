@@ -1,6 +1,6 @@
 /** `prism config show` rendering and command wiring. */
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   buildLayer,
   buildLayerMaps,

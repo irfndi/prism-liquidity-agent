@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../constants.js";
 import { createLogger } from "../logger.js";
 import type { AdapterApi, DbApi } from "../services.js";

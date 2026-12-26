@@ -16,7 +16,7 @@
  * cycle price or NULL.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { executePaper } from "../engine/cycle/paper-execution.js";
 import { launchEquityTakeProfitTriggered } from "../engine/cycle/launch-helpers.js";
 import type { PositionRecord } from "../engine/db-service.js";

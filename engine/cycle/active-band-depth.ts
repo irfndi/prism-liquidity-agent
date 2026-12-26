@@ -4,7 +4,7 @@
  * `engine/fee-capture.ts`; this module only resolves the frame inputs
  * (prices, decimals) and fails open to null when any measurement is missing.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   activeBandDepthUsd,
   valueBinsUsd,

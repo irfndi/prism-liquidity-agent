@@ -1,5 +1,5 @@
 import type { DbProposalsApi } from "../contracts/db-proposals.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { ActionType, AgentProposal } from "../types.js";
 import { PROPOSAL_CONSUMED_METADATA_PREFIX } from "../proposal-consumed.js";

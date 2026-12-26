@@ -1,9 +1,11 @@
 import { Connection, PublicKey, Transaction, type TransactionInstruction } from "@solana/web3.js";
-import DLMM, {
-  type RebalancePositionResponse,
-  type RebalanceWithDeposit,
-  type RebalanceWithWithdraw,
+import type DLMM from "@meteora-ag/dlmm";
+import type {
+  RebalancePositionResponse,
+  RebalanceWithDeposit,
+  RebalanceWithWithdraw,
 } from "@meteora-ag/dlmm";
+import { dlmmClass } from "../lazy-dlmm.js";
 import { BN } from "@coral-xyz/anchor";
 import { SPL_TOKEN_ACCOUNT_HEADER_SLICE } from "../wallet-account-layout.js";
 
@@ -460,7 +462,7 @@ export function resolveDlmmBaseFeeRate(
   const params = dlmm.lbPair.parameters;
   if (params?.baseFactor === undefined) return null;
   try {
-    const info = DLMM.calculateFeeInfo(
+    const info = dlmmClass().calculateFeeInfo(
       params.baseFactor,
       dlmm.lbPair.binStep,
       params.baseFeePowerFactor ?? 0,

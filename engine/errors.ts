@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { stringifySafe } from "./bigint-json.js";
 
 export { InvariantViolationError } from "./invariants.js";

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { asOwner } from "./helpers.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   DLMMStrategy,
   baselineHalfWidthForBinStep,

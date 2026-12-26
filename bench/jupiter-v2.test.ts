@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as fc from "fast-check";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   AddressLookupTableAccount,
   ComputeBudgetProgram,

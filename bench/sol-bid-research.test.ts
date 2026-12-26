@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { ConfigLive, ConfigService, clearConfigWarnings } from "../engine/config-service.js";
 import {
   SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT,

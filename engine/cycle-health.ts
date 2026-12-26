@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 
 /**
  * Per-cycle health heartbeat persisted in the existing `metadata` table

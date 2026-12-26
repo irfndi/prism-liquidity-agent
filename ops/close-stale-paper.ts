@@ -13,7 +13,8 @@
  * The engine must be STOPPED while this runs so its in-memory `trackedPositions`
  * Map (loaded at startup) does not re-persist the rows as open.
  */
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DbLive } from "../engine/db-service.js";
 import { DbService, type DbApi } from "../engine/services.js";
 import { getPrismDbPath } from "../engine/paths.js";

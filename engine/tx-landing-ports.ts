@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { TxConfirmError, TxUnresolvedError, underlyingErrorMessage } from "./errors.js";
 import type {
   TxLandingOutcome,

@@ -8,7 +8,7 @@
  * from config.
  */
 import { execFileSync } from "node:child_process";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { SECRET_ENV_KEYS } from "./logger.js";
 import { EPOCH_REGRESSION_EVIDENCE_LIMIT, type EpochRegressionDetail } from "./epoch-regression.js";
 

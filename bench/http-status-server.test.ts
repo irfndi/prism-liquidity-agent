@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonRecord = { [key: string]: JsonValue };
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { HttpStatusServer } from "../engine/http-status-server.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
 import type { AgentStateApi } from "../engine/services.js";

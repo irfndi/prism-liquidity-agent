@@ -14,7 +14,7 @@
  *   - normal scan cycles also get `[tremor-exit]` protection in paper mode.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   DbService,
   EntryPrepService,

@@ -9,7 +9,8 @@
  * decision, and every read/write fails open. Markers live in the profile's own
  * SQLite metadata table, so each profile tracks only its own epochs.
  */
-import { Effect, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type { DbApi } from "./contracts/db.js";
 import type { AlertApi } from "./contracts/market-and-external.js";
 import type { MemoryApi } from "./contracts/strategy-and-risk.js";

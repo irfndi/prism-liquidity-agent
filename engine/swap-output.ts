@@ -4,7 +4,7 @@ import {
   type Transaction,
   type VersionedTransactionResponse,
 } from "@solana/web3.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import bs58 from "bs58";
 import { SOL_MINT } from "./constants.js";
 

@@ -1,6 +1,6 @@
 /** `prism config list|get|set|unset` command wiring. */
 import { Command } from "commander";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   PROCESS_ENV_AT_STARTUP,
   redactConfigValue,

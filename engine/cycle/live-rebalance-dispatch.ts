@@ -61,7 +61,7 @@ import { evaluateHarvestGate } from "./paper-economics.js";
 import { pendingMutationPosition } from "./position-reconcile.js";
 import { computeLedgerExitRealized, creditExitSweep } from "./settlement-ledger.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /**
  * Run the on-chain close when a live pubkey exists. A missing target is a

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   ConfigService,
   ConfigLive,

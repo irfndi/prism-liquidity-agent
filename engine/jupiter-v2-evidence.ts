@@ -1,4 +1,6 @@
-import { Effect, Option, Schema } from "effect";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { DbApi } from "./contracts/db.js";
 import type { JupiterV2RouteDecision } from "./jupiter-v2-route.js";
 import type { JupiterV2Router } from "./jupiter-v2-schemas.js";

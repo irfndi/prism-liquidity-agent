@@ -5,7 +5,7 @@
  *  3. EXIT_LOSS_CAP_ORDER_GUARD_ENABLED — loss cap preempts drift-volatility.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   formatUtcClock,
   formatUtcSessionWindow,

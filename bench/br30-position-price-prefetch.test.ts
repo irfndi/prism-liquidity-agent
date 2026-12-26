@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AdapterService, DbService } from "../engine/services.js";
 import { makeAdapterLive } from "../engine/adapter-service.js";
 import { ConfigService } from "../engine/config-service.js";

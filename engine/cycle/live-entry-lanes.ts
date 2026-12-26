@@ -81,7 +81,7 @@ import {
   systemOneBreakerStateKeyForConfig,
   systemOneGateNeedsHydration,
 } from "./systemone-runtime.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";

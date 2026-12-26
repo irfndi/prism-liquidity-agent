@@ -1,4 +1,5 @@
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { RiskService, type RiskApi, type RiskContext, type RiskResult } from "./services.js";
 import { ConfigService, type AppConfig } from "./config-service.js";
 import type {

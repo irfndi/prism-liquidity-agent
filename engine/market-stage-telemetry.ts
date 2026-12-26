@@ -16,7 +16,7 @@
  * records and aggregates.
  */
 
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import type { MarketStage, MarketStageKnownFlags } from "./market-stage.js";
 
 export const MARKET_STAGE_HISTORY_METADATA_KEY = "market_stage_history";

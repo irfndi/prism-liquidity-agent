@@ -34,7 +34,7 @@ import {
 } from "../types.js";
 import { DAY_MS } from "./cycle-support.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 export interface AutonomousExecutionContext {
   readonly mode: Exclude<AutonomousTokenMode, "off">;

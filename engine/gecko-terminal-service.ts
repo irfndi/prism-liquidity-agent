@@ -1,4 +1,5 @@
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { createLogger } from "./logger.js";
 import { GeckoTerminalService, type GeckoPoolStats } from "./contracts/market-and-external.js";
 import { ConfigService } from "./contracts/core.js";

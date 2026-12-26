@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { positionRangeStatsMetadataKey } from "../engine/range-stats.js";
 import { AuditService, DbService } from "../engine/services.js";

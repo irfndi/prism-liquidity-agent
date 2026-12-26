@@ -43,7 +43,7 @@ import type {
   PoolState,
   Position,
 } from "../types.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 export interface PoolAdvisoryFrame {
   lossStreaks: ReadonlyMap<string, number> | null;

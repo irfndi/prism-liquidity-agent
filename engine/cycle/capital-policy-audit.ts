@@ -15,7 +15,7 @@
  */
 import { CAPITAL_POLICY_AUDIT_POOL, formatCapitalPolicyAuditRow } from "../capital-policy.js";
 import { createLogger } from "../logger.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 const logger = createLogger("capital-policy");

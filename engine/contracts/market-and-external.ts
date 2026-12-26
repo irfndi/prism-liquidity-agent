@@ -1,5 +1,5 @@
-import { Context } from "effect";
-import type { Effect } from "effect";
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
 import type { EnterEligibility, FeeSchedule } from "../pool-kind.js";
 import type { JsonValue, RaydiumSnapshotToken, RaydiumVenue } from "../types.js";
 import type { MeteoraDatapiApi } from "../datapi-contract.js";

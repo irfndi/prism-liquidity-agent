@@ -1,4 +1,8 @@
-import { Config, ConfigProvider, Context, Effect, Layer } from "effect";
+import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { ConfigError } from "./errors.js";
 import { loadKeystoreSecretKeyBase58 } from "./wallet-keystore.js";
 import type { AgentProposalMode, AutonomousTokenMode } from "./types.js";

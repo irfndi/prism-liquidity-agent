@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   TOKEN_META_HARD_TTL_MS,
   TOKEN_META_SOFT_REFRESH_MS,

@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { randomUUID } from "node:crypto";
 import type { PositionRecord } from "./db-service.js";
 import {

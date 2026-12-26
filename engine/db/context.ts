@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { Database, SQLQueryBindings, Statement } from "bun:sqlite";
 import type { RaydiumVenue } from "../types.js";
 import type { VenueId } from "../venue.js";

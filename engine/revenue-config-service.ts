@@ -1,4 +1,5 @@
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { ConfigService } from "./config-service.js";
 import { DbService, RevenueConfigService, type DbApi, type RevenueConfig } from "./services.js";
 import { createLogger } from "./logger.js";

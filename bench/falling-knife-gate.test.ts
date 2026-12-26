@@ -9,7 +9,7 @@
  * −36% on the day), which a 12h pool cooldown cannot reach.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import {

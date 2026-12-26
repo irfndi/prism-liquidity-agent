@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { SOL_MINT } from "./constants.js";
 import type { PositionRecord } from "./db-service.js";
 import { exitReasonTag } from "./exit-reason.js";

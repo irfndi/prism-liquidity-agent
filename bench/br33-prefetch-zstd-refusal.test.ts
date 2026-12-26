@@ -13,7 +13,8 @@
  */
 import { zstdCompressSync } from "node:zlib";
 import bs58 from "bs58";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAdapterLive, type MeteoraDlmmClient } from "../engine/adapter-service.js";

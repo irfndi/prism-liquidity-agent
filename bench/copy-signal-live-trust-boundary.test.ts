@@ -8,7 +8,8 @@
  * dedup / cache boundaries of `getBoost`.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as fc from "fast-check";
 import { CopySignalLive } from "../engine/copy-trading-signals.js";
 import { CopySignalService } from "../engine/services.js";

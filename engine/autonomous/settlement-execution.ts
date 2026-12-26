@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { chaosDrillPoint } from "../chaos-drill.js";
 import { randomUUID } from "crypto";
 import { SOL_MINT } from "../constants.js";

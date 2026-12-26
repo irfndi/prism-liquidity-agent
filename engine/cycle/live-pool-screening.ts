@@ -3,7 +3,7 @@
  * pre-filter and quality gating extracted from program.ts.
  */
 
-import { Cause } from "effect";
+import * as Cause from "effect/Cause";
 
 import { setBoundedMap } from "../bounded-collections.js";
 import { detectDepegAndLiquidityDrain } from "../depeg-liquidity-detector.js";
@@ -62,7 +62,7 @@ import {
   tokenRiskScreeningEnabled,
 } from "./program-policy.js";
 import { readPreviousSnapshots } from "./snapshot-history.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { DexscreenerPoolStats } from "../dexscreener-service.js";
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { MeteoraDatapiObservation, MeteoraPoolStats } from "../services.js";

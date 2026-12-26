@@ -17,7 +17,7 @@
  *  - recovery in/above range leaves a stale window tracked.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import { SOL_MINT } from "../engine/constants.js";

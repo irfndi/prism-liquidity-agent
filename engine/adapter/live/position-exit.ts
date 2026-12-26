@@ -1,7 +1,7 @@
 import { PublicKey, Transaction } from "@solana/web3.js";
 import { BN } from "@coral-xyz/anchor";
-import { MAX_ACTIVE_BIN_SLIPPAGE } from "@meteora-ag/dlmm";
-import { Effect } from "effect";
+import { dlmmNamed } from "../../lazy-dlmm.js";
+import * as Effect from "effect/Effect";
 import { createLogger } from "../../logger.js";
 import { AdapterError, PositionCloseError, underlyingErrorMessage } from "../../errors.js";
 import { SOL_MINT } from "../../constants.js";
@@ -930,7 +930,7 @@ export function createExitPosition(
           () =>
             dlmm.rebalancePosition(
               simulation,
-              new BN(MAX_ACTIVE_BIN_SLIPPAGE),
+              new BN(dlmmNamed("MAX_ACTIVE_BIN_SLIPPAGE")),
               wallet.publicKey,
               REBALANCE_SLIPPAGE_PERCENT,
             ),

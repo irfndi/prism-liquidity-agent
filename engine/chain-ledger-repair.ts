@@ -36,7 +36,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 import { SOL_MINT } from "./constants.js";
 import type { WalletTransactionDelta } from "./helius-transactions.js";
 import {

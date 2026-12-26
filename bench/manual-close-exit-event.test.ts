@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import {
   creditManualExitSweep,

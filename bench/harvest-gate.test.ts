@@ -12,7 +12,7 @@ type ClaimResult = {
   txSignature: string;
   netFeesUsd?: number;
 };
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { evaluateHarvestGate, program } from "../engine/program.js";
 import {
   makePool,

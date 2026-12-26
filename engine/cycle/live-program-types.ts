@@ -77,7 +77,8 @@ import type {
   TokenCandidateRecord,
 } from "../types.js";
 import type { WashEvidence } from "../wash-forensics.js";
-import type { Effect, Fiber } from "effect";
+import type * as Effect from "effect/Effect";
+import type * as Fiber from "effect/Fiber";
 
 type MintAuthorityAuth = Effect.Success<
   ReturnType<

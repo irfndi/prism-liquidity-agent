@@ -78,7 +78,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx"] as const;
 const REPORT_ROOTS = ["engine/", "cli/"] as const;

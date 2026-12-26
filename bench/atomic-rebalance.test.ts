@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { estimatePaperRebalanceBenefit, executeLive, program } from "../engine/program.js";
 import { AdapterError } from "../engine/errors.js";
 import { DbLive } from "../engine/db-service.js";

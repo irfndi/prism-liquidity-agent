@@ -1,4 +1,6 @@
-import { Context, Effect, Layer } from "effect";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import bs58 from "bs58";
 import type { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import {

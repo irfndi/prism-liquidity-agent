@@ -32,7 +32,7 @@
  * price, no decimals, a failed quote — resolves to "unavailable" and
  * the caller proceeds fail-open: an infra outage must not halt the lane.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { positivePriceOrNull } from "./types.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
 import type { AdapterApi, SwapQuote } from "./services.js";

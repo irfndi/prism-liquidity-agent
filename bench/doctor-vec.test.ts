@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { existsSync } from "fs";
 import { fileURLToPath } from "url";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 import { probeVecAvailability } from "../engine/db.js";
 import {

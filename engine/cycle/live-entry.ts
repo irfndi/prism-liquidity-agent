@@ -60,7 +60,7 @@ import {
   rememberPendingEnterContextDurably,
 } from "./position-reconcile.js";
 import { randomUUID } from "crypto";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 /** Planned entry-operation ledger row (autonomous mode only). Null = skipped. */
 export function planLiveEntryOperation(

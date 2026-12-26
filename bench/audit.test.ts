@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import fs from "fs";
 import path from "path";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { AuditLive } from "../engine/audit-service.js";
 import { AuditService } from "../engine/services.js";
 import { DbLive } from "../engine/db-service.js";

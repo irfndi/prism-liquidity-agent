@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { createLogger } from "./logger.js";
 import { SignerLoadError } from "./signer-service.js";
 import { LocalKeypairSignerLive, SignerService, type DbApi } from "./services.js";

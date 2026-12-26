@@ -111,7 +111,7 @@ import {
   resolveFeeDensityPerDay,
   resolvePositionSharePct,
 } from "./program-policy.js";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import type { BidaskFlipFacts } from "../bidask-flip.js";
 import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { ChaseUpPlan } from "../runner-chase-relist.js";

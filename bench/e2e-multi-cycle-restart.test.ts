@@ -9,7 +9,8 @@
  *  - a crash-pending close is not reconciled from the authoritative chain read.
  */
 import { describe, expect, it } from "vitest";
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

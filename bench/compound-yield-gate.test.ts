@@ -10,7 +10,7 @@
  * left in the wallet as the stranded token balance the issue found.
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { evaluateCompoundYieldGate } from "../engine/compound-yield-gate.js";
 import { measuredFeeRateUsdPerMs } from "../engine/derived-money-path.js";
 import { program } from "../engine/program.js";

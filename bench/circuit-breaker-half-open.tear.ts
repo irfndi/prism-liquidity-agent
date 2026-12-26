@@ -1,5 +1,5 @@
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { CircuitBreaker, type CircuitBreakerState } from "../engine/adapter-retry.js";
 
 type Outcome = "success" | "retryableFailure" | "nonRetryableFailure";

@@ -14,7 +14,7 @@
  */
 
 import { existsSync, readFileSync } from "fs";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { join } from "path";
 import { getPrismUserConfigDir, resolvePrismApiBaseUrl } from "./paths.js";
 import { isSecureEndpointUrl } from "./endpoint-url.js";

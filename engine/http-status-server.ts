@@ -1,4 +1,5 @@
-import { Effect, Layer } from "effect";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { createLogger, redactSecrets } from "./logger.js";
 import { failOpenPromise } from "./promise-seam.js";
 import type { AgentStateApi } from "./services.js";

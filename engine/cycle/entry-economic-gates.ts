@@ -6,7 +6,7 @@
  * smaller depth-capped size is never admitted on profitability computed for a
  * larger pre-cap size.
  */
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   expectedEnterProfitUsd,
   rangeActiveShare,

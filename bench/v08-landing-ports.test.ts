@@ -18,7 +18,7 @@
  *   never resolve null, when the transport fails).
  */
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import {
   buildLandingPorts,
   landingOutcomeToConfirmation,

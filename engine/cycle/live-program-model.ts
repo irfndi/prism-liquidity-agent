@@ -13,7 +13,7 @@ import type { AdapterApi, MeteoraPoolStats } from "../services.js";
 import type { SystemOneJudgments } from "../systemone-contract.js";
 import type { TaSignal } from "../ta-signals.js";
 import type { PoolState } from "../types.js";
-import type { Effect } from "effect";
+import type * as Effect from "effect/Effect";
 
 export interface LaneThresholdsRecord {
   readonly minFeeIlRatio?: unknown;

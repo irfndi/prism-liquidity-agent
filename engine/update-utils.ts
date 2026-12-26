@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import path from "path";
 import { compareVersions, isValidVersion } from "./semver-utils.js";
 import { isSecureEndpointUrl } from "./endpoint-url.js";

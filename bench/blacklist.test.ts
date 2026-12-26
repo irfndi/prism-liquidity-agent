@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import path from "path";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 import { BlacklistLive } from "../engine/blacklist-service.js";
 import { BlacklistService } from "../engine/services.js";
 
