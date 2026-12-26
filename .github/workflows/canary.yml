@@ -1,14 +1,15 @@
 name: Canary
 
-# Rolling canary builds live in their own workflow triggered by a successful
-# main CI run (workflow_run). Isolating them from ci.yml means superseded
-# canary jobs are cancelled within the canary workflow instead of marking the
-# main CI run cancelled; publishing still requires the full CI pipeline to pass.
+# Rolling canary builds: nightly from main HEAD (plus manual dispatch). The
+# per-merge workflow_run trigger built and published a canary for every main
+# CI success (~414 runs / ~3,510 job-min in Dec 18-26, ~24% of it published and
+# the rest cancelled or failed churn); a scheduled build keeps the rolling
+# canary fresh without rebuilding the 4-platform bundle on every merge.
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # 03:00 UTC nightly: build + publish the canary from the latest main HEAD.
+    - cron: "0 3 * * *"
 
 permissions:
   contents: read
@@ -17,15 +18,13 @@ env:
   BUN_VERSION: 1.5.0
 
 jobs:
-  # Canary release channel: build + publish a per-merge canary bundle as the
-  # rolling GitHub prerelease `canary` whenever CI passes on main. Mirrors
+  # Canary release channel: build + publish a canary bundle as the rolling
+  # GitHub prerelease `canary` from the nightly main HEAD (or a manual
+  # dispatch). Mirrors
   # release.yml's bundle/manifest patterns; assets publish first and the
   # manifest.json upload lands last — that upload is the pointer flip. No GPG.
   canary-prepare:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'
-    # Canary publishes only what the whole pipeline passed: this workflow is
-    # triggered by workflow_run only after the full CI run succeeds, so a red
-    # suite, broken proof, or failed host build blocks the publish.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Role-scoped group: prepare and publish must not share a group, or an
@@ -42,7 +41,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -62,7 +61,7 @@ jobs:
           echo "full_sha=${FULL_SHA}" >> "$GITHUB_OUTPUT"
 
   canary-build:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'
+    if: github.ref == 'refs/heads/main'
     needs: [canary-prepare]
     # Per-platform group: a shared group with cancel-in-progress would make
     # matrix siblings cancel each other, so no run would produce all 4 bundles.
@@ -95,7 +94,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -164,7 +163,7 @@ jobs:
           retention-days: 1
 
   canary-publish:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'
+    if: github.ref == 'refs/heads/main'
     needs: [canary-prepare, canary-build]
     runs-on: ubuntu-latest
     # Rolling-canary publish writes the `canary` prerelease (gh release
@@ -182,7 +181,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -268,7 +267,7 @@ jobs:
         id: freshness
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
         run: |
           # The publish concurrency group serializes runs but does not order
           # commits: an older CI run can complete after a newer commit has

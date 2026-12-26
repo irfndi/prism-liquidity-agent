@@ -32,7 +32,7 @@ describe("canary workflow publishing safeguards", () => {
     expect(freshnessIndex).toBeGreaterThan(-1);
     expect(deleteIndex).toBeGreaterThan(freshnessIndex);
     expect(publish).toContain("commits/main");
-    expect(publish).toContain("CANDIDATE_SHA: ${{ github.event.workflow_run.head_sha }}");
+    expect(publish).toContain("CANDIDATE_SHA: ${{ github.sha }}");
     const freshnessStep = publish.slice(
       publish.lastIndexOf("- name:", freshnessIndex),
       deleteIndex,
