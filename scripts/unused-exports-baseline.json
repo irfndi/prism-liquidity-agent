@@ -354,7 +354,6 @@
     "engine/venue-math.ts::TickRangeValidation",
     "engine/venues/registry.ts::VenueId",
     "engine/wire-meter.ts::WireBytesSnapshot",
-    "engine/wire-meter.ts::WireHostStats",
-    "engine/wire-meter.ts::WireMethodStats"
+    "engine/wire-meter.ts::WireHostStats"
   ]
 }
