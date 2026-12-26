@@ -9,7 +9,6 @@ import os from "os";
 import path from "path";
 import {
   aggregateBacktestResults,
-  applyEvolvedThresholds,
   createSeededRandom,
   generateMockHistory,
   loadEvolvedReplayThresholds,
@@ -1202,25 +1201,14 @@ describe("backtest replay fidelity", () => {
       expect(staticRun.admitted ?? 0).toBe(0);
       expect(staticRun.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBeGreaterThan(0);
 
-      const evolvedRun = runBacktestFromTicks(
-        ticks,
-        applyEvolvedThresholds(boundaryConfig, {
-          minFeeIlRatio: 0.9,
-          volumeAuthThreshold: 0.7,
-          minBinUtilization: 0.3,
-        }),
-      );
+      const evolvedRun = runBacktestFromTicks(ticks, {
+        ...boundaryConfig,
+        minFeeIlRatio: 0.9,
+        volumeAuthThreshold: 0.7,
+        minBinUtilization: 0.3,
+      });
       expect(evolvedRun.admitted ?? 0).toBeGreaterThan(0);
     }, 15_000);
-
-    it("applyEvolvedThresholds: explicit cfg wins, null is a no-op", () => {
-      const evolved = { minFeeIlRatio: 0.9, volumeAuthThreshold: 0.5, minBinUtilization: 0.1 };
-      expect(applyEvolvedThresholds(boundaryConfig, null)).toBe(boundaryConfig);
-      const filled = applyEvolvedThresholds({ ...boundaryConfig, minFeeIlRatio: 2 }, evolved);
-      expect(filled.minFeeIlRatio).toBe(2);
-      expect(filled.volumeAuthThreshold).toBe(0.5);
-      expect(filled.minBinUtilization).toBe(0.1);
-    });
 
     it("forwards entryVolumeAuthMin to the replay candidate gate on the 0.90 tier", () => {
       // vol/tvl = 40x (elevated, -0.10), fee rate 0.5% (within band) → exact

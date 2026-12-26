@@ -52,7 +52,6 @@ export {
   snapshotsToTicks,
 } from "./backtest/data.js";
 export {
-  applyEvolvedThresholds,
   backtestDefaultsFromAppConfig,
   loadEvolvedReplayThresholds,
   mergeBacktestDefaults,
