@@ -18,6 +18,7 @@ function closedLedgerReadPlan(config: LiveProgramRuntime["config"]) {
     minClosed: Math.max(1, Math.floor(config.poolPnlKillSwitchMinClosedPositions ?? 10)),
     needsTrailing,
     needsStreak: maxConsec > 0 || systemOneNeedsLedger,
+    streakWindow: Math.max(4, maxConsec + 1),
   };
 }
 
@@ -53,8 +54,12 @@ function readBoundedClosedPnlObservations(args: {
   readonly minClosed: number;
   readonly needsTrailing: boolean;
   readonly needsStreak: boolean;
+  readonly streakWindow: number;
 }): Effect.Effect<ReadonlyArray<PoolPnlObservation>, Error> {
-  const initialLimit = Math.max(25, args.needsTrailing ? args.minClosed : 0);
+  const initialLimit = Math.max(
+    args.needsTrailing ? args.minClosed : 1,
+    args.needsStreak ? args.streakWindow : 0,
+  );
   const limits = new Map<string, number>();
   const rowsByPool = new Map<string, ReadonlyArray<PoolPnlObservation>>();
   const needsExtension = (poolAddress: string): boolean =>
@@ -152,6 +157,7 @@ export function readClosedLedgerForCycle(args: {
     minClosed: plan.minClosed,
     needsTrailing: plan.needsTrailing,
     needsStreak: plan.needsStreak,
+    streakWindow: plan.streakWindow,
   }).pipe(
     Effect.map((rows) => ({ rows, available: true })),
     Effect.catch(() => Effect.succeed({ rows: [], available: false })),
