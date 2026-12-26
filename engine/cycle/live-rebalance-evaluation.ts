@@ -5,8 +5,10 @@
  */
 
 import { evaluateBidaskFlip } from "../bidask-flip.js";
+import { setBoundedMap } from "../bounded-collections.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
+import { classifyOorSide } from "../entry-range-guard.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
@@ -17,7 +19,17 @@ import {
   rangeActiveShare,
   resolveEnterDailyFeesUsd,
 } from "../fee-capture.js";
+import { isStableOrSol } from "../market-gate.js";
+import {
+  evaluateMakerUnwind,
+  type MakerUnwindForceExitReason,
+  type MakerUnwindInput,
+  type MakerUnwindOorSide,
+  type MakerUnwindVerdict,
+} from "../maker-unwind.js";
+import { isPositionLossCapBreached } from "../position-loss-cap.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
+import { DEFAULT_TREMOR_EXIT_MIN_DROPS, TREMOR_EXIT_WINDOW_MS } from "../tremor-exit.js";
 import {
   adjustedRebalanceBenefitUsd,
   crystallizedIlUsd,
@@ -47,6 +59,7 @@ import {
   laneConfidenceFromMetrics,
   recommendBinRangeForVolatility,
   shouldHoldForRecovery,
+  type LaneId,
 } from "../strategy-service.js";
 import { AgentDecision, hasMeasuredFees } from "../types.js";
 import { binVolatilityPriceBps, DEFAULT_VOLATILITY_EXIT_PRICE_BPS } from "../volatility-units.js";
@@ -152,6 +165,418 @@ function resolveSimForwardFeesUsd(sim: {
 
 function formatForwardFeesUsd(value: number | undefined): string {
   return (value ?? 0).toFixed(2);
+}
+
+// ─── Normal-lane maker-unwind wiring (MAKER_UNWIND_ENABLED, default OFF) ────
+
+/** Policy constants the wiring deliberately does not expose (the oracle owns
+ *  them): the Ask band keeps one empty bin above the active bin (never
+ *  Ask-at-active), and the net-edge floor / downtrend floor mirror the
+ *  `engine/maker-unwind.ts` defaults. */
+const MAKER_UNWIND_MIN_EXPECTED_SAVE_BPS = 30;
+const MAKER_UNWIND_MAX_DOWNTREND_BPS = -300;
+const MAKER_UNWIND_FALLBACK_TAKER_IMPACT_PCT = 0.005;
+/** Bound on tracked windows (in-process, pruned on close/recovery). */
+const MAKER_UNWIND_MAX_TRACKED_WINDOWS = 1024;
+
+/**
+ * Facts for one position's maker-unwind evaluation. Pure inputs only so the
+ * wiring is testable without a full runtime/frame graph.
+ */
+export interface MakerUnwindWiringFacts {
+  /** Validated opt-in switch; false = the lane is completely inert. */
+  readonly enabled: boolean;
+  readonly widthBins: number;
+  readonly timeoutMs: number;
+  readonly maxLossPct: number;
+  readonly poolAddress: string;
+  readonly positionId: string;
+  /** Lane identity from the position's recorded mode; only "normal" runs. */
+  readonly lane: LaneId;
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly activeBinId: number;
+  readonly binStep: number;
+  readonly tokenXMint: string;
+  readonly stablecoinMints: ReadonlySet<string>;
+  readonly depositedUsd: number;
+  readonly currentValueUsd: number;
+  readonly cumulativeFeesClaimedUsd: number;
+  readonly cumulativeRewardsClaimedUsd: number;
+  /** Position loss cap (`MAX_POSITION_LOSS_PCT`) for the hard-exit flag. */
+  readonly maxPositionLossPct: number;
+  /** Net active-bin drift over the lookback edge; × binStep = drift bps. */
+  readonly netDriftBins: number;
+  /** Modeled taker-swap cost (bps) the maker fill avoids. */
+  readonly takerImpactBps: number;
+  /** Pool base fee rate in bps (datapi baseFeePct, else the binStep model). */
+  readonly baseFeeRateBps: number;
+  /** True when the position's repeated-tremor memory is armed (no placement). */
+  readonly tremorArmed: boolean;
+  /** Modeled relist gas in USD; `relistGasCostKnown=false` blocks placement. */
+  readonly relistGasCostUsd: number;
+  readonly relistGasCostKnown: boolean;
+  readonly unwindStartedAtMs: number | null;
+  readonly nowMs: number;
+}
+
+export type MakerUnwindWiringVerdict =
+  | { readonly action: "disabled" }
+  | {
+      readonly action: "refused";
+      readonly reason: MakerUnwindForceExitReason | "launch-lane" | "tremor-armed";
+    }
+  | { readonly action: "clear" }
+  | {
+      readonly action: "place";
+      readonly decision: AgentDecision;
+      readonly expectedEdgeBps: number;
+    }
+  | {
+      readonly action: "hold";
+      readonly decision: AgentDecision;
+      readonly remainingMs: number;
+    }
+  | {
+      readonly action: "force-exit";
+      readonly reason: "timeout" | "loss-cap" | "downtrend-break";
+      readonly decision: AgentDecision;
+    };
+
+function makerUnwindLossBps(facts: MakerUnwindWiringFacts): number {
+  const pct = facts.maxLossPct;
+  const safePct = Number.isFinite(pct) && pct > 0 ? Math.min(pct, 1) : 0.05;
+  // Round UP to the next whole bp so a sub-bp loss floor can never widen.
+  return -Math.max(1, Math.ceil(safePct * 10_000));
+}
+
+function makerUnwindPnlBps(facts: MakerUnwindWiringFacts): number {
+  if (!(facts.depositedUsd > 0)) return Number.NaN;
+  const pnlUsd =
+    facts.currentValueUsd +
+    facts.cumulativeFeesClaimedUsd +
+    facts.cumulativeRewardsClaimedUsd -
+    facts.depositedUsd;
+  if (!Number.isFinite(pnlUsd)) return Number.NaN;
+  // Floor keeps a marginal loss on the conservative side of the stop.
+  return Math.floor((pnlUsd / facts.depositedUsd) * 10_000);
+}
+
+function makerUnwindDriftBps(facts: MakerUnwindWiringFacts): number {
+  const drift = facts.netDriftBins * facts.binStep;
+  return Number.isFinite(drift) ? Math.round(drift) : 0;
+}
+
+function makerUnwindTimeoutLabelMs(facts: MakerUnwindWiringFacts): number {
+  return Number.isFinite(facts.timeoutMs) ? Math.max(1, Math.floor(facts.timeoutMs)) : 1_800_000;
+}
+
+function makerUnwindPlaceDecision(
+  facts: MakerUnwindWiringFacts,
+  lowerBinId: number,
+  upperBinId: number,
+  expectedEdgeBps: number,
+): AgentDecision {
+  const timeoutMin = Math.round(makerUnwindTimeoutLabelMs(facts) / 60_000);
+  const lossPct = (-makerUnwindLossBps(facts) / 100).toFixed(2);
+  return {
+    action: "REBALANCE",
+    poolAddress: facts.poolAddress,
+    positionId: facts.positionId,
+    confidence: 0.9,
+    reasoning: `[maker-unwind] ${facts.tokenXMint} Ask BidAsk [${lowerBinId}, ${upperBinId}] above active bin ${facts.activeBinId} — relist acquired Token X as a maker instead of a taker swap (expected save ${expectedEdgeBps} bps; timeout ${timeoutMin}m; loss floor ${lossPct}%)`,
+    rebalanceParams: {
+      newLowerBinId: lowerBinId,
+      newUpperBinId: upperBinId,
+      slippageBps: 50,
+      strategySpec: "bidask",
+      // The Ask band sits wholly above the active bin by design.
+      allowOutsideActiveBin: true,
+    },
+  };
+}
+
+function makerUnwindHoldDecision(
+  facts: MakerUnwindWiringFacts,
+  remainingMs: number,
+): AgentDecision {
+  return {
+    action: "HOLD",
+    poolAddress: facts.poolAddress,
+    positionId: facts.positionId,
+    confidence: 0.6,
+    reasoning: `[maker-unwind] Ask window active — ${Math.max(0, Math.ceil(remainingMs / 1_000))}s remaining before the taker fallback; no re-place`,
+  };
+}
+
+function makerUnwindStopDecision(
+  facts: MakerUnwindWiringFacts,
+  reason: "timeout" | "loss-cap" | "downtrend-break",
+): AgentDecision {
+  const base = {
+    action: "EXIT" as const,
+    poolAddress: facts.poolAddress,
+    positionId: facts.positionId,
+    confidence: 1,
+  };
+  if (reason === "timeout") {
+    return {
+      ...base,
+      reasoning: taggedExitReason(
+        "maker-unwind-timeout",
+        `Ask window reached ${Math.round(makerUnwindTimeoutLabelMs(facts) / 60_000)}m without a fill — taker exit`,
+      ),
+    };
+  }
+  if (reason === "loss-cap") {
+    return {
+      ...base,
+      reasoning: taggedExitReason(
+        "maker-unwind-stop",
+        `loss floor ${(-makerUnwindLossBps(facts) / 100).toFixed(2)}% breached (mark P&L ${(makerUnwindPnlBps(facts) / 100).toFixed(2)}%) — taker exit`,
+      ),
+    };
+  }
+  return {
+    ...base,
+    reasoning: taggedExitReason(
+      "maker-unwind-stop",
+      `downtrend break: drift ${makerUnwindDriftBps(facts)} bps <= ${MAKER_UNWIND_MAX_DOWNTREND_BPS} bps — taker exit`,
+    ),
+  };
+}
+
+function makerUnwindPositionSizeUsd(facts: MakerUnwindWiringFacts): number {
+  const value = facts.currentValueUsd;
+  return value > 0 && Number.isFinite(value) ? value : facts.depositedUsd;
+}
+
+function makerUnwindInputFor(
+  facts: MakerUnwindWiringFacts,
+  oorSide: MakerUnwindOorSide,
+): MakerUnwindInput {
+  return {
+    oorSide,
+    activeBinId: facts.activeBinId,
+    binStep: facts.binStep,
+    // An OOR-below position is mechanically all Token X (the band above
+    // market sold its quote leg on the way down); in-range/above positions
+    // still carry X but are refused by the geometry gate below.
+    hasTokenX: true,
+    isQuoteStableOrSolX: isStableOrSol(facts.tokenXMint, facts.stablecoinMints),
+    positionSizeUsd: makerUnwindPositionSizeUsd(facts),
+    unrealizedPnlBps: makerUnwindPnlBps(facts),
+    recentDriftBps: makerUnwindDriftBps(facts),
+    estimatedTakerImpactBps: facts.takerImpactBps,
+    baseFeeRateBps: facts.baseFeeRateBps,
+    relistGasCostUsd: facts.relistGasCostUsd,
+    unwindStartedAtMs: facts.unwindStartedAtMs,
+    nowMs: facts.nowMs,
+    lossCapBreached: isPositionLossCapBreached({
+      depositedUsd: facts.depositedUsd,
+      currentValueUsd: facts.currentValueUsd,
+      cumulativeFeesClaimedUsd: facts.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: facts.cumulativeRewardsClaimedUsd,
+      maxLossPct: facts.maxPositionLossPct,
+    }),
+  };
+}
+
+function makerUnwindPolicyConfig(facts: MakerUnwindWiringFacts) {
+  // The local return type is intentionally structural: the oracle's
+  // MakerUnwindConfig export is the same shape.
+  return {
+    enabled: true,
+    widthBins: Math.max(2, Math.floor(facts.widthBins)),
+    maxTimeoutMs: makerUnwindTimeoutLabelMs(facts),
+    maxLossBps: makerUnwindLossBps(facts),
+    minExpectedSaveBps: MAKER_UNWIND_MIN_EXPECTED_SAVE_BPS,
+    maxDowntrendBps: MAKER_UNWIND_MAX_DOWNTREND_BPS,
+  };
+}
+
+function makerUnwindPolicyVerdict(
+  facts: MakerUnwindWiringFacts,
+  oorSide: MakerUnwindOorSide,
+): MakerUnwindVerdict {
+  return evaluateMakerUnwind(makerUnwindInputFor(facts, oorSide), makerUnwindPolicyConfig(facts));
+}
+
+function isMakerUnwindSovereignStop(
+  reason: string,
+): reason is "timeout" | "loss-cap" | "downtrend-break" {
+  return reason === "timeout" || reason === "loss-cap" || reason === "downtrend-break";
+}
+
+function activeMakerUnwindVerdict(
+  facts: MakerUnwindWiringFacts,
+  verdict: MakerUnwindVerdict,
+): MakerUnwindWiringVerdict {
+  if (verdict.action === "hold-maker-unwind") {
+    return {
+      action: "hold",
+      remainingMs: verdict.remainingMs,
+      decision: makerUnwindHoldDecision(facts, verdict.remainingMs),
+    };
+  }
+  if (verdict.action === "force-taker-exit" && isMakerUnwindSovereignStop(verdict.reason)) {
+    return {
+      action: "force-exit",
+      reason: verdict.reason,
+      decision: makerUnwindStopDecision(facts, verdict.reason),
+    };
+  }
+  // Premise lost (quote X / empty X leg / invalid input): drop the window and
+  // let normal lane logic resume instead of holding a dead state.
+  return { action: "clear" };
+}
+
+function placementMakerUnwindVerdict(
+  facts: MakerUnwindWiringFacts,
+  verdict: MakerUnwindVerdict,
+): MakerUnwindWiringVerdict {
+  if (verdict.action === "place-maker-unwind") {
+    return {
+      action: "place",
+      expectedEdgeBps: verdict.expectedEdgeBps,
+      decision: makerUnwindPlaceDecision(
+        facts,
+        verdict.lowerBinId,
+        verdict.upperBinId,
+        verdict.expectedEdgeBps,
+      ),
+    };
+  }
+  return {
+    action: "refused",
+    reason: verdict.action === "force-taker-exit" ? verdict.reason : "invalid-input",
+  };
+}
+
+/**
+ * Evaluate the opt-in normal-lane maker-unwind for one position.
+ *
+ * EXIT supremacy is structural: the phase-1 deterministic exits (loss cap,
+ * tremor, IL dominance, W15 depeg/drain, TVL, age) run BEFORE this wiring and
+ * the phase-2 evaluation skips any position already decided this cycle. This
+ * function only ever emits the policy's own taker-exit fallbacks while a
+ * window is active.
+ */
+export function evaluateMakerUnwindWiring(facts: MakerUnwindWiringFacts): MakerUnwindWiringVerdict {
+  if (facts.enabled !== true) return { action: "disabled" };
+  if (facts.lane !== "normal") return { action: "refused", reason: "launch-lane" };
+  const active = facts.unwindStartedAtMs !== null;
+  const oorSide = classifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId) ?? "in";
+  if (active) {
+    // Recovery invalidates the window premise (the Ask filled or price left
+    // the band): drop the tracker so normal lane logic resumes.
+    if (oorSide !== "below") return { action: "clear" };
+    return activeMakerUnwindVerdict(facts, makerUnwindPolicyVerdict(facts, oorSide));
+  }
+  if (oorSide !== "below") return { action: "refused", reason: "not-oor-below" };
+  // A tremor-armed position is still in a flash-dump/bounce sequence: the
+  // tremor exit owns it, so never relist it as a waiting Ask.
+  if (facts.tremorArmed === true) return { action: "refused", reason: "tremor-armed" };
+  // A price outage cannot price the relist gas; placement fails closed. An
+  // ACTIVE window still evaluates (timeout/loss/downtrend need no SOL price).
+  if (facts.relistGasCostKnown !== true) return { action: "refused", reason: "invalid-input" };
+  return placementMakerUnwindVerdict(facts, makerUnwindPolicyVerdict(facts, oorSide));
+}
+
+function makerUnwindBaseFeeRateBps(frame: LivePoolFrame): number {
+  const baseFeePct = frame.pool.baseFeePct;
+  if (baseFeePct != null && Number.isFinite(baseFeePct) && baseFeePct > 0) {
+    return Math.round(baseFeePct * 100);
+  }
+  return 25 + frame.pool.binStep;
+}
+
+function makerUnwindTakerImpactBps(config: LiveProgramRuntime["config"]): number {
+  const pct = config.runnerSwapCostPct;
+  const safePct = Number.isFinite(pct) && pct >= 0 ? pct : MAKER_UNWIND_FALLBACK_TAKER_IMPACT_PCT;
+  return Math.max(0, Math.round(safePct * 10_000));
+}
+
+function makerUnwindRelistGasFacts(rt: LiveProgramRuntime, solPriceUsd: number) {
+  const gasSol = rt.config.rebalanceGasCostSol;
+  const gasCostSol = Number.isFinite(gasSol) && gasSol >= 0 ? gasSol : 0;
+  return { relistGasCostUsd: gasCostSol * solPriceUsd, relistGasCostKnown: solPriceUsd > 0 };
+}
+
+/**
+ * True when the position's repeated-tremor memory is ARMED (fresh dip count at
+ * the configured floor, or a fresh severe dip). Placement is refused — the
+ * `[tremor-exit]` gate owns a flashing-knife position.
+ */
+function tremorArmedForPosition(rt: LiveProgramRuntime, positionId: string): boolean {
+  const minDrops = rt.config.tremorExitMinDrops ?? DEFAULT_TREMOR_EXIT_MIN_DROPS;
+  if (!Number.isFinite(minDrops) || minDrops <= 0) return false;
+  const state = rt.tremorTracker.get(positionId);
+  if (state === undefined) return false;
+  const now = Date.now();
+  const severeFresh =
+    state.severeHitAtMs !== null && now - state.severeHitAtMs <= TREMOR_EXIT_WINDOW_MS;
+  if (severeFresh) return true;
+  const freshDrops = state.tremorTimestampsMs.filter(
+    (timestampMs) => now - timestampMs <= TREMOR_EXIT_WINDOW_MS,
+  ).length;
+  return freshDrops >= Math.min(Math.floor(minDrops), 10);
+}
+
+/**
+ * Build a position's maker-unwind facts from the live cycle context. Every
+ * field is a pure read of already-fetched cycle state (no extra RPC).
+ */
+export function makerUnwindFactsForPosition(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  pos: PositionRecord,
+  nowMs: number,
+): MakerUnwindWiringFacts {
+  const solPriceUsd = resolveCycleSolPriceUsd({
+    paperTrading: rt.config.paperTrading,
+    entrySolPriceUsd: rt.entrySolPriceUsd,
+    liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+    paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+  });
+  const gasFacts = makerUnwindRelistGasFacts(rt, solPriceUsd);
+  return {
+    enabled: rt.config.makerUnwindEnabled === true,
+    widthBins: rt.config.makerUnwindWidthBins ?? 6,
+    timeoutMs: rt.config.makerUnwindTimeoutMs ?? 1_800_000,
+    maxLossPct: rt.config.makerUnwindMaxLossPct ?? 0.05,
+    poolAddress: frame.poolAddress,
+    positionId: pos.positionId,
+    lane: rt.laneIdOf(pos.positionMode),
+    lowerBinId: pos.lowerBinId,
+    upperBinId: pos.upperBinId,
+    activeBinId: frame.pool.activeBinId,
+    binStep: frame.pool.binStep,
+    tokenXMint: frame.pool.tokenX,
+    stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
+    depositedUsd: pos.depositedUsd,
+    currentValueUsd: pos.currentValueUsd,
+    cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+    cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+    maxPositionLossPct: rt.config.maxPositionLossPct ?? 0.35,
+    netDriftBins: frame.netDriftBins,
+    takerImpactBps: makerUnwindTakerImpactBps(rt.config),
+    baseFeeRateBps: makerUnwindBaseFeeRateBps(frame),
+    tremorArmed: tremorArmedForPosition(rt, pos.positionId),
+    relistGasCostUsd: gasFacts.relistGasCostUsd,
+    relistGasCostKnown: gasFacts.relistGasCostKnown,
+    unwindStartedAtMs: rt.makerUnwindStartedAtMs?.get(pos.positionId) ?? null,
+    nowMs,
+  };
+}
+
+/** In-process maker-unwind tracker, lazily created for fixtures. */
+function makerUnwindTracker(rt: LiveProgramRuntime): Map<string, number> {
+  const existing = rt.makerUnwindStartedAtMs;
+  if (existing !== undefined) return existing;
+  const created = new Map<string, number>();
+  rt.makerUnwindStartedAtMs = created;
+  return created;
 }
 
 export function installRebalanceEvaluationHelpers(
@@ -1286,6 +1711,37 @@ export function installRebalanceEvaluationHelpers(
       return null;
     });
   }
+  /**
+   * Opt-in normal-lane maker-unwind (phase 2): place the single-sided Ask
+   * BidAsk relist, hold an active window without thrashing, or clear a stale
+   * window on recovery. Placement runs BEFORE the generic recenter so a
+   * filled-out-below position relists as a maker instead of being closed
+   * through a taker swap.
+   */
+  function maybeMakerUnwindPosition(pos: PositionRecord): AgentDecision | null {
+    if (rt.config.makerUnwindEnabled !== true) return null;
+    if (frame.isStaleRead(pos) || !frame.poolStateFresh) return null;
+    const nowMs = Date.now();
+    const verdict = evaluateMakerUnwindWiring(makerUnwindFactsForPosition(rt, frame, pos, nowMs));
+    if (verdict.action === "place") {
+      setBoundedMap(
+        makerUnwindTracker(rt),
+        pos.positionId,
+        nowMs,
+        MAKER_UNWIND_MAX_TRACKED_WINDOWS,
+      );
+      return verdict.decision;
+    }
+    if (verdict.action === "hold") return verdict.decision;
+    if (verdict.action === "force-exit") {
+      // Phase 1 normally owns the taker fallback; keep the phase-2 safety net
+      // so a degraded/skipped phase 1 can never strand an expired window.
+      makerUnwindTracker(rt).delete(pos.positionId);
+      return verdict.decision;
+    }
+    if (verdict.action === "clear") makerUnwindTracker(rt).delete(pos.positionId);
+    return null;
+  }
   /** Phase 2 decision for one position: net-bleed/vol EXITs, rebalance, HOLD. */
   function decidePhase2Position(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     const positionCenter = (pos.lowerBinId + pos.upperBinId) / 2;
@@ -1299,6 +1755,13 @@ export function installRebalanceEvaluationHelpers(
     // the ladder before it fills. The launch lifecycle owns pre-fill
     // runner exits; the trailing stop stays as a generic safety net.
     const isRunnerPosition = isLaunchRunnerPosition(pos);
+    // An ACTIVE maker-unwind window is a waiting Ask band (no fees until it
+    // fills): the phase-2 net-bleed/volatility gates would kill it on
+    // construction, so they are suppressed while the window is tracked.
+    // Every phase-1 capital-protection EXIT above stayed armed.
+    const makerUnwindActive =
+      rt.config.makerUnwindEnabled === true &&
+      (rt.makerUnwindStartedAtMs?.has(pos.positionId) ?? false);
     /** Net-bleed verdict, suppressed on a blind mark (vol exit still fires). */
     function runnerBleedUnlessStale(): Effect.Effect<RunnerNetBleed, never> {
       return frame.isStaleRead(pos)
@@ -1313,16 +1776,18 @@ export function installRebalanceEvaluationHelpers(
       // Net-bleed sizes off the mark — suppressed on a blind mark; the
       // volatility exit below prices pool drift only and still fires.
       const bleed = yield* runnerBleedUnlessStale();
-      const exitDecision = yield* frame.decidePhase2Exit(
-        pos,
-        isRunnerPosition,
-        frame.highVol,
-        driftPct,
-        timeSinceRebal,
-        oorGraceExpired,
-        bleed.bleed,
-        bleed.reason,
-      );
+      const exitDecision = makerUnwindActive
+        ? null
+        : yield* frame.decidePhase2Exit(
+            pos,
+            isRunnerPosition,
+            frame.highVol,
+            driftPct,
+            timeSinceRebal,
+            oorGraceExpired,
+            bleed.bleed,
+            bleed.reason,
+          );
       if (exitDecision) return exitDecision;
       // Runner chase-up / relist-above then bid-ask flip-up (flag-gated):
       // reposition lanes run AFTER every exit gate above and are blocked
@@ -1342,6 +1807,10 @@ export function installRebalanceEvaluationHelpers(
         timeSinceRebal,
       );
       if (redistributionDecision) return redistributionDecision;
+      // Maker-unwind (opt-in, normal lane): relist the filled-out-below X leg
+      // as a maker Ask above the active bin; hold an active window as-is.
+      const makerUnwind = maybeMakerUnwindPosition(pos);
+      if (makerUnwind) return makerUnwind;
       const rebalanced = yield* frame.maybePhase2GenericRebalance(
         pos,
         isRunnerPosition,

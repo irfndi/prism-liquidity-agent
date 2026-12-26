@@ -624,13 +624,6 @@
       "expected_cents": 0
     },
     {
-      "name": "grid-net-1000-factor10000-cryst300",
-      "net_cents": -1000,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "expected_cents": 0
-    },
-    {
       "name": "grid-net-1000-factor10000-cryst950",
       "net_cents": -1000,
       "factor_bps": 10000,
@@ -852,13 +845,6 @@
       "net_cents": -1,
       "factor_bps": 0,
       "crystallized_cents": -300,
-      "expected_cents": 0
-    },
-    {
-      "name": "grid-net-1-factor0-cryst0",
-      "net_cents": -1,
-      "factor_bps": 0,
-      "crystallized_cents": 0,
       "expected_cents": 0
     },
     {
@@ -1989,13 +1975,6 @@
       "expected_cents": 0
     },
     {
-      "name": "grid-net0-factor10000-cryst0",
-      "net_cents": 0,
-      "factor_bps": 10000,
-      "crystallized_cents": 0,
-      "expected_cents": 0
-    },
-    {
       "name": "grid-net0-factor10000-cryst1",
       "net_cents": 0,
       "factor_bps": 10000,
@@ -2007,13 +1986,6 @@
       "net_cents": 0,
       "factor_bps": 10000,
       "crystallized_cents": 100,
-      "expected_cents": 0
-    },
-    {
-      "name": "grid-net0-factor10000-cryst300",
-      "net_cents": 0,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
       "expected_cents": 0
     },
     {
@@ -4089,13 +4061,6 @@
       "expected_cents": 0
     },
     {
-      "name": "grid-net100-factor10000-cryst300",
-      "net_cents": 100,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "expected_cents": 0
-    },
-    {
       "name": "grid-net100-factor10000-cryst950",
       "net_cents": 100,
       "factor_bps": 10000,
@@ -5034,13 +4999,6 @@
       "expected_cents": 1000
     },
     {
-      "name": "grid-net1000-factor0-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 0,
-      "crystallized_cents": 300,
-      "expected_cents": 1000
-    },
-    {
       "name": "grid-net1000-factor0-cryst950",
       "net_cents": 1000,
       "factor_bps": 0,
@@ -5447,20 +5405,6 @@
       "expected_cents": 0
     },
     {
-      "name": "grid-net1000-factor10000-cryst-300",
-      "net_cents": 1000,
-      "factor_bps": 10000,
-      "crystallized_cents": -300,
-      "expected_cents": 1000
-    },
-    {
-      "name": "grid-net1000-factor10000-cryst0",
-      "net_cents": 1000,
-      "factor_bps": 10000,
-      "crystallized_cents": 0,
-      "expected_cents": 1000
-    },
-    {
       "name": "grid-net1000-factor10000-cryst1",
       "net_cents": 1000,
       "factor_bps": 10000,
@@ -5473,13 +5417,6 @@
       "factor_bps": 10000,
       "crystallized_cents": 100,
       "expected_cents": 900
-    },
-    {
-      "name": "grid-net1000-factor10000-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "expected_cents": 700
     },
     {
       "name": "grid-net1000-factor10000-cryst950",
@@ -5599,13 +5536,6 @@
       "factor_bps": 20000,
       "crystallized_cents": 100,
       "expected_cents": 800
-    },
-    {
-      "name": "grid-net1000-factor20000-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 20000,
-      "crystallized_cents": 300,
-      "expected_cents": 400
     },
     {
       "name": "grid-net1000-factor20000-cryst950",
@@ -8112,30 +8042,6 @@
       "expected_ok": false
     },
     {
-      "name": "effective-configured10-pct0-ticket30-at-min",
-      "net_cents": 1100,
-      "factor_bps": 10000,
-      "crystallized_cents": 100,
-      "min_benefit_cents": 1000,
-      "expected_ok": false
-    },
-    {
-      "name": "effective-configured10-pct0-ticket30-above-min",
-      "net_cents": 1100,
-      "factor_bps": 10000,
-      "crystallized_cents": 100,
-      "min_benefit_cents": 999,
-      "expected_ok": true
-    },
-    {
-      "name": "effective-configured10-pct0-ticket30-below-min",
-      "net_cents": 1100,
-      "factor_bps": 10000,
-      "crystallized_cents": 100,
-      "min_benefit_cents": 1001,
-      "expected_ok": false
-    },
-    {
       "name": "boundary-at-net0-factor-100-cryst-300",
       "net_cents": 0,
       "factor_bps": -100,
@@ -10400,22 +10306,6 @@
       "expected_ok": false
     },
     {
-      "name": "boundary-at-net100-factor10000-cryst300",
-      "net_cents": 100,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "min_benefit_cents": 0,
-      "expected_ok": false
-    },
-    {
-      "name": "boundary-above-net100-factor10000-cryst300",
-      "net_cents": 100,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "min_benefit_cents": 1,
-      "expected_ok": false
-    },
-    {
       "name": "boundary-at-net100-factor10000-cryst333333",
       "net_cents": 100,
       "factor_bps": 10000,
@@ -11816,28 +11706,12 @@
       "expected_ok": false
     },
     {
-      "name": "boundary-at-net1000-factor3333-cryst100",
-      "net_cents": 1000,
-      "factor_bps": 3333,
-      "crystallized_cents": 100,
-      "min_benefit_cents": 967,
-      "expected_ok": false
-    },
-    {
       "name": "boundary-below-net1000-factor3333-cryst100",
       "net_cents": 1000,
       "factor_bps": 3333,
       "crystallized_cents": 100,
       "min_benefit_cents": 966,
       "expected_ok": true
-    },
-    {
-      "name": "boundary-above-net1000-factor3333-cryst100",
-      "net_cents": 1000,
-      "factor_bps": 3333,
-      "crystallized_cents": 100,
-      "min_benefit_cents": 968,
-      "expected_ok": false
     },
     {
       "name": "boundary-at-net1000-factor3333-cryst300",
@@ -12144,30 +12018,6 @@
       "expected_ok": false
     },
     {
-      "name": "boundary-at-net1000-factor10000-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "min_benefit_cents": 700,
-      "expected_ok": false
-    },
-    {
-      "name": "boundary-below-net1000-factor10000-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "min_benefit_cents": 699,
-      "expected_ok": true
-    },
-    {
-      "name": "boundary-above-net1000-factor10000-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 10000,
-      "crystallized_cents": 300,
-      "min_benefit_cents": 701,
-      "expected_ok": false
-    },
-    {
       "name": "boundary-at-net1000-factor10000-cryst333333",
       "net_cents": 1000,
       "factor_bps": 10000,
@@ -12294,22 +12144,6 @@
       "crystallized_cents": 100,
       "min_benefit_cents": 801,
       "expected_ok": false
-    },
-    {
-      "name": "boundary-at-net1000-factor20000-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 20000,
-      "crystallized_cents": 300,
-      "min_benefit_cents": 400,
-      "expected_ok": false
-    },
-    {
-      "name": "boundary-below-net1000-factor20000-cryst300",
-      "net_cents": 1000,
-      "factor_bps": 20000,
-      "crystallized_cents": 300,
-      "min_benefit_cents": 399,
-      "expected_ok": true
     },
     {
       "name": "boundary-above-net1000-factor20000-cryst300",
@@ -16126,29 +15960,11 @@
       "expected_force": false
     },
     {
-      "name": "matrix-net1-p0-t0-m0",
-      "net_benefit_cents": 1,
-      "recovery_prob": 0,
-      "force_threshold": 0,
-      "effective_min_benefit_cents": 0,
-      "force_eligible": true,
-      "expected_force": true
-    },
-    {
       "name": "matrix-net1-p0.1-t0.9-m1000",
       "net_benefit_cents": 1,
       "recovery_prob": 0.1,
       "force_threshold": 0.9,
       "effective_min_benefit_cents": 1000,
-      "force_eligible": true,
-      "expected_force": true
-    },
-    {
-      "name": "matrix-net1-p0.2-t0.3-m100000",
-      "net_benefit_cents": 1,
-      "recovery_prob": 0.2,
-      "force_threshold": 0.3,
-      "effective_min_benefit_cents": 100000,
       "force_eligible": true,
       "expected_force": true
     },
@@ -16423,15 +16239,6 @@
       "expected_force": false
     },
     {
-      "name": "matrix-net100-p0.5-t0.3-m0",
-      "net_benefit_cents": 100,
-      "recovery_prob": 0.5,
-      "force_threshold": 0.3,
-      "effective_min_benefit_cents": 0,
-      "force_eligible": false,
-      "expected_force": false
-    },
-    {
       "name": "matrix-net100-p1-t0-m1000",
       "net_benefit_cents": 100,
       "recovery_prob": 1,
@@ -16635,15 +16442,6 @@
       "recovery_prob": 0.31,
       "force_threshold": 0.3,
       "effective_min_benefit_cents": 100000,
-      "force_eligible": false,
-      "expected_force": false
-    },
-    {
-      "name": "matrix-net1000000000-p0.5-t0.3-m0",
-      "net_benefit_cents": 1000000000,
-      "recovery_prob": 0.5,
-      "force_threshold": 0.3,
-      "effective_min_benefit_cents": 0,
       "force_eligible": false,
       "expected_force": false
     },

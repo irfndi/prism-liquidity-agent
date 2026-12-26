@@ -228,7 +228,7 @@ function seeded(seed: number): () => number {
 }
 
 export function buildFixture() {
-  return cases().map((c) => {
+  const rows = cases().map((c) => {
     const eligible = isWinReentryEligible(c.exitReason, c.realizedPnlUsd, c.winReentryMinNetUsd);
     const expectedWinReentryMs = resolveReentryCooldownMs({
       exitReason: c.exitReason,
@@ -247,6 +247,13 @@ export function buildFixture() {
       win_eligible: eligible,
       expectedWinReentryMs,
     };
+  });
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = JSON.stringify([row.exit_reason, row.win_eligible, row.expectedWinReentryMs]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
 }
 

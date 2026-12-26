@@ -37,10 +37,21 @@ cloudflare/
 > **Phase 2A (#896):** non-custodial Sign-In With Solana (SIWS / CAIP-122) and
 > RFC 8628 device-flow auth live under `/v1/auth/*` (migration `0019_siws_auth.sql`).
 > Sessions store only SHA-256 bearer-token hashes, scopes are allowlisted
-> (`telemetry:write`, `alerts:write`, `relay:agent`, `signals:publish`,
-> `signals:subscribe`), nonces are 60s single-use, and the CLI signs with a dedicated
-> local identity keypair (`~/.config/prism/identity-keypair.json`, mode 0600) — never
-> the trading wallet. Local trading never depends on edge auth.
+> (`telemetry:write`, `alerts:write`, `relay:agent`, `relay:client`,
+> `signals:publish`, `signals:subscribe`), nonces are 60s single-use, and the CLI
+> signs with a dedicated local identity keypair
+> (`~/.config/prism/identity-keypair.json`, mode 0600) — never the trading
+> wallet. Local trading never depends on edge auth.
+>
+> **Phase 2B (#896):** the opt-in E2EE agent relay. `AgentRelayDO` forwards only
+> opaque authenticated ciphertext between a paired daemon (`relay:agent` session)
+> and operator client (`relay:client` session); keys never reach Cloudflare.
+> Local pairing (`prism relay pair|status|unpair`) derives an X25519 + HKDF
+> AES-256-GCM envelope key and an Ed25519 operator command key. Remote actions
+> are verified locally with a ≤5 minute expiry and a replay guard. The relay is
+> absent by default: unpaired/unconfigured local trading is byte-identical, and
+> `/v1/relay/connect` fails closed with 503 until an operator wires the
+> `AGENT_RELAY` binding.
 
 ## Live Deployment (Production)
 
@@ -184,6 +195,7 @@ curl "https://api.telegram.org/botYOUR_BOT_TOKEN/getWebhookInfo"
 | `/v1/auth/sessions` | GET | Session Bearer | List sessions for the same subject (no hashes/tokens) |
 | `/v1/auth/sessions/:id` | DELETE | Session Bearer | Revoke a session owned by the same subject |
 | `/v1/auth/sessions/:id/revoke` | POST | Session Bearer | Revoke a session owned by the same subject |
+| `/v1/relay/connect` | GET | Session Bearer (`relay:agent` / `relay:client`) | WebSocket upgrade to the E2EE `AgentRelayDO` |
 | `/v1/alerts` | POST | Bearer | Store an engine alert + enqueue delivery |
 | `/v1/alerts/preferences` | POST | Bot secret | Set `alerts_enabled` for a telegram_id |
 | `/v1/audit` | GET | Admin | Query deduplicated audit summaries |
@@ -264,6 +276,31 @@ RFC 8628 device authorization behind `/v1/auth/*`:
   explicit `PRISM_API_URL` / `--api-url` (no built-in workers.dev default) and
   local trading works offline without any session.
 
+### E2EE agent relay (Phase 2B)
+
+`relay/agent-relay-do.ts` + `routes/relay.ts` implement an opaque frame relay:
+
+- **Scoped sessions:** `GET /v1/relay/connect?agentId=<id>&role=agent|client`
+  upgrades a WebSocket only with a live session bearing `relay:agent` (daemon)
+  or `relay:client` (operator). Missing/invalid credentials return 401; a valid
+  session with the wrong scope returns 403. The token travels in
+  `Authorization` or the `bearer.<token>` WebSocket subprotocol.
+- **Zero plaintext:** the Durable Object only forwards frames between the
+  daemon and operator sockets. It has no private key and writes no message
+  content; the local `engine/relay-crypto.ts` X25519 + HKDF-SHA256 +
+  AES-256-GCM envelope is the only thing that can read a frame.
+- **Isolation:** the object id is `(subjectPubkey, agentId)`, so a different
+  session subject gets a different instance even for the same agent id.
+- **Hibernation:** `AgentRelayDO` uses `acceptWebSocket` + `webSocketMessage`
+  / `webSocketClose` / `webSocketError`, with per-connection metadata in the
+  WebSocket attachment. Frames over 64 KiB are dropped and close the socket;
+  a 120-frames/10s per-connection rate limit closes abusive sockets.
+- **Not deployed by default:** the `AGENT_RELAY` Durable Object binding is not
+  in the Alchemy composition root yet, so the route fails closed with 503 and
+  local trading is unchanged. See
+  `cloudflare/workers/api/relay.test.ts` and `bench/relay-e2ee.test.ts` for the
+  contract, negative controls, and the local pairing journey.
+
 ## Telegram Bot Commands
 
 | Command     | Description                                |
@@ -294,6 +331,9 @@ Least-privilege bindings per Worker (declared in `cloudflare/infra/alchemy.run.t
   **TELEMETRY_ANALYTICS** (Workers Analytics Engine `prism_telemetry_events`),
   **ALERT_QUEUE** (Queue producer `prism-alert-queue`), Cron Trigger
   `*/5 * * * *` for the heartbeat watchdog
+- **API worker (opt-in)** — **AGENT_RELAY** (Durable Object namespace for
+  `AgentRelayDO`). Not part of the deployed stack yet: the relay route returns
+  503 when the binding is absent, and enabling it is a separate approval step.
 - **Telegram bot worker** — **DB** (D1, `prism-db`), **CACHE** (KV, `prism-cache`),
   `API_SERVICE` service binding to the API worker, and the **ALERT_QUEUE**
   consumer (`prism-alert-queue`, DLQ `prism-alert-dlq`)

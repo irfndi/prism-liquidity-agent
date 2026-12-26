@@ -43,6 +43,7 @@ on:
       - "engine/hold-policy.ts"
       - "engine/launch-position.ts"
       - "engine/market-gate.ts"
+      - "engine/maker-unwind.ts"
       - "engine/market-hours.ts"
       - "engine/market-stage-policy.ts"
       - "engine/market-stage.ts"
@@ -166,6 +167,7 @@ jobs:
           bun run scripts/blood/gen-ta-profit-floor-fixtures.ts
           bun run scripts/blood/gen-downtrend-guard-fixtures.ts
           bun run scripts/blood/gen-tremor-exit-fixtures.ts
+          bun run scripts/blood/gen-maker-unwind-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

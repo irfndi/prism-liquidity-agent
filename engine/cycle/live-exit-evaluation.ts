@@ -105,6 +105,10 @@ import {
   trailingEquityUsd,
 } from "./launch-helpers.js";
 import { quoteAdjustedHodlUsd } from "./position-mark.js";
+import {
+  evaluateMakerUnwindWiring,
+  makerUnwindFactsForPosition,
+} from "./live-rebalance-evaluation.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
 import {
@@ -134,6 +138,18 @@ function trailingStopWindowLabel(config: {
   const cadenceMs = config.scanIntervalMs ?? 600_000;
   const windowMs = config.trailingStopConfirmMs ?? config.trailingStopConfirmCycles * cadenceMs;
   return Number.isFinite(windowMs) ? ` [window ${windowMs}ms @ ${cadenceMs}ms cycle]` : "";
+}
+
+/** Drop maker-unwind windows for positions no longer tracked (closed rows). */
+function pruneMakerUnwindWindows(
+  rt: LiveProgramRuntime,
+  activePositionIds: ReadonlySet<string>,
+): void {
+  const tracker = rt.makerUnwindStartedAtMs;
+  if (tracker === undefined) return;
+  for (const positionId of tracker.keys()) {
+    if (!activePositionIds.has(positionId)) tracker.delete(positionId);
+  }
 }
 
 export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
@@ -926,6 +942,31 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     if (!verdict.exit || verdict.reasoning === null) return null;
     return frame.conf1PositionExit(pos, verdict.reasoning);
   }
+  /**
+   * Active maker-unwind window (opt-in normal lane): its own hard stops force
+   * the taker fallback. Runs AFTER `decidePositionExit` owns every
+   * deterministic exit, so `[position-loss-cap]`, `[tremor-exit]`,
+   * `[il-dominance]` and W15 `[depeg]`/`[liquidity-drain]` always win.
+   */
+  function makerUnwindActiveStopExit(pos: PositionRecord): AgentDecision | null {
+    if (rt.config.makerUnwindEnabled !== true) return null;
+    const tracker = rt.makerUnwindStartedAtMs;
+    if (tracker === undefined || !tracker.has(pos.positionId)) return null;
+    // Price-dependent verdicts need a fresh pool read; the stale-read hard
+    // limit above stays the mark-independent backstop during an outage.
+    if (!frame.poolStateFresh || frame.isStaleRead(pos)) return null;
+    const verdict = evaluateMakerUnwindWiring(
+      makerUnwindFactsForPosition(rt, frame, pos, Date.now()),
+    );
+    if (verdict.action === "force-exit") {
+      tracker.delete(pos.positionId);
+      return verdict.decision;
+    }
+    // Recovery (Ask filled / price left the band) or a lost premise: drop the
+    // window and let normal lane logic resume.
+    if (verdict.action === "clear") tracker.delete(pos.positionId);
+    return null;
+  }
   function maybeMaxPositionAgeExit(pos: PositionRecord): AgentDecision | null {
     const ageInput = {
       positionMode: pos.positionMode ?? null,
@@ -1493,6 +1534,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       );
       if (deterministicExit !== null) return deterministicExit;
       if (bonusActive) return null;
+      // An ACTIVE maker-unwind window (opt-in normal lane) is a waiting Ask
+      // band that earns no fees until it fills, so the fee-trend/economic and
+      // trailing gates would kill it by construction. Capital protection
+      // above (loss cap, tremor, IL dominance, W15, TVL, age) stayed armed;
+      // the policy's own timeout/loss/downtrend stops run after this call.
+      if (makerUnwindWindowActive(pos)) return null;
       // Volume/TVL/fee metrics derived from a cached pool state are not
       // current observations; only mark-verified exits stay armed.
       const exitDecision = frame.poolStateFresh
@@ -1612,12 +1659,43 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     }
     return true;
   }
+  /** True while an opt-in maker-unwind window is tracked for this position. */
+  function makerUnwindWindowActive(pos: PositionRecord): boolean {
+    return (
+      rt.config.makerUnwindEnabled === true &&
+      (rt.makerUnwindStartedAtMs?.has(pos.positionId) ?? false)
+    );
+  }
+  /**
+   * Phase-1 decision application: an emitted decision wins; otherwise an
+   * active maker-unwind window's own hard stops may force the taker exit.
+   */
+  function applyPositionExitDecision(pos: PositionRecord, decision: AgentDecision | null): void {
+    if (decision !== null) {
+      frame.rawDecisions.push(decision);
+      if (decision.action === "EXIT") {
+        frame.poolExitFired = true;
+        // Close/exit supersedes any active maker-unwind window.
+        rt.makerUnwindStartedAtMs?.delete(pos.positionId);
+      }
+      return;
+    }
+    // Active maker-unwind hard stops (timeout / loss floor / downtrend break)
+    // — evaluated only after every deterministic exit above.
+    const makerUnwindStop = makerUnwindActiveStopExit(pos);
+    if (makerUnwindStop !== null) {
+      frame.rawDecisions.push(makerUnwindStop);
+      frame.poolExitFired = true;
+    }
+  }
   // Phase 1: per-position EXIT evaluation.
   function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
       // Drop tremor memory for positions that closed since the last evaluation
       // (closes happen in the decision tail / watchdog, outside this helper).
-      rt.tremorTracker.prune(new Set(rt.trackedPositions.keys()));
+      const activePositionIds = new Set(rt.trackedPositions.keys());
+      rt.tremorTracker.prune(activePositionIds);
+      pruneMakerUnwindWindows(rt, activePositionIds);
       // [rwa-market-closed] opt-in RWA guard: while the US equity session is
       // closed, every open position in an RWA pool exits at confidence 1.
       // Time/pool-mint based only (mark-independent), so a cached pool state
@@ -1645,10 +1723,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           stateExits.bonusStage,
           stateExits.supportRangeLifecycle,
         );
-        if (decision) {
-          frame.rawDecisions.push(decision);
-          if (decision.action === "EXIT") frame.poolExitFired = true;
-        }
+        applyPositionExitDecision(pos, decision);
       }
     });
   }

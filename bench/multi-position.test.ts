@@ -1726,7 +1726,14 @@ describe("program — multiple positions per pool", () => {
 
     const test = Effect.gen(function* () {
       // ~3 scan cycles: ENTER A (cycle 1), ENTER B (cycle 2), capped (cycle 3).
-      yield* runProgramCycle(program, { cycles: 3, fallbackMs: 2_500 });
+      // 3 cycles at the 1s scan interval span ~2s of scheduler time plus each
+      // cycle's own work, so a 2.5s latch races under shard load; 10s keeps
+      // wide headroom and requireCycleComplete makes an under-run fail loudly.
+      yield* runProgramCycle(program, {
+        cycles: 3,
+        fallbackMs: 10_000,
+        requireCycleComplete: true,
+      });
       const db = yield* DbService;
       const audit = yield* AuditService;
       const positions = yield* db.getAllPositions();
@@ -1778,7 +1785,14 @@ describe("program — multiple positions per pool", () => {
     });
 
     const test = Effect.gen(function* () {
-      yield* runProgramCycle(program, { cycles: 3, fallbackMs: 2_500 });
+      // 3 cycles at the 1s scan interval span ~2s of scheduler time plus each
+      // cycle's own work, so a 2.5s latch races under shard load; 10s keeps
+      // wide headroom and requireCycleComplete makes an under-run fail loudly.
+      yield* runProgramCycle(program, {
+        cycles: 3,
+        fallbackMs: 10_000,
+        requireCycleComplete: true,
+      });
       const db = yield* DbService;
       const audit = yield* AuditService;
       const positions = yield* db.getAllPositions();

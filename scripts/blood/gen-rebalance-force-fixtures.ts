@@ -408,11 +408,32 @@ function forceRows(): ForceOkRow[] {
   return rows;
 }
 
+function dedupeByInput<T>(rows: readonly T[], signature: (row: T) => string): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = signature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function buildFixture() {
   return {
-    adjusted_benefit: adjustedRows(),
-    benefit_ok: benefitRows(),
-    force_ok: forceRows(),
+    adjusted_benefit: dedupeByInput(adjustedRows(), (r) =>
+      JSON.stringify([r.net_cents, r.factor_bps, r.crystallized_cents]),
+    ),
+    benefit_ok: dedupeByInput(benefitRows(), (r) =>
+      JSON.stringify([r.net_cents, r.factor_bps, r.crystallized_cents, r.min_benefit_cents]),
+    ),
+    force_ok: dedupeByInput(forceRows(), (r) =>
+      JSON.stringify([
+        r.net_benefit_cents,
+        r.recovery_prob,
+        r.force_threshold,
+        r.effective_min_benefit_cents,
+      ]),
+    ),
   };
 }
 

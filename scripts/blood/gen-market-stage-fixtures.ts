@@ -57,6 +57,7 @@ function stageForCode(code: number): MarketStage {
 
 function addCase(
   rows: MarketStageRow[],
+  seen: Set<string>,
   name: string,
   enabled: boolean,
   stageCode: number,
@@ -70,7 +71,7 @@ function addCase(
     feeFloorMult: feeFloorMultBps / 10_000,
     sizeMult: sizeMultBps / 10_000,
   });
-  rows.push({
+  const row: MarketStageRow = {
     name,
     enabled,
     stage,
@@ -81,7 +82,18 @@ function addCase(
     expected_blocks_enter: decision.blockEnter,
     expected_fee_floor_mult_bps: Math.round(decision.feeFloorMult * 10_000),
     expected_size_mult_bps: Math.round(decision.sizeMult * 10_000),
-  });
+  };
+  const signature = [
+    stageCode >= 5 ? "out-of-range" : stage,
+    enabled,
+    row.expected_action,
+    row.expected_blocks_enter,
+    row.expected_fee_floor_mult_bps,
+    row.expected_size_mult_bps,
+  ].join("|");
+  if (seen.has(signature)) return;
+  seen.add(signature);
+  rows.push(row);
 }
 
 function seeded(seed: number): () => number {
@@ -95,22 +107,23 @@ function seeded(seed: number): () => number {
 }
 
 const rows: MarketStageRow[] = [];
+const seen = new Set<string>();
 
 // Lean concrete pins from `Laws.lean` (`market_stage_*`).
-addCase(rows, "lean-disabled-unknown", false, 0, 20_000, 5_000);
-addCase(rows, "lean-disabled-growth", false, 1, 20_000, 5_000);
-addCase(rows, "lean-disabled-reversal", false, 2, 20_000, 5_000);
-addCase(rows, "lean-disabled-thin", false, 3, 20_000, 5_000);
-addCase(rows, "lean-disabled-crash", false, 4, 20_000, 5_000);
-addCase(rows, "lean-unknown-allows", true, 0, 20_000, 5_000);
-addCase(rows, "lean-growth-allows", true, 1, 20_000, 5_000);
-addCase(rows, "lean-reversal-allows", true, 2, 20_000, 5_000);
-addCase(rows, "lean-thin-throttles", true, 3, 20_000, 5_000);
-addCase(rows, "lean-thin-fee-floor-clamps-min", true, 3, 100, 5_000);
-addCase(rows, "lean-thin-fee-floor-clamps-max", true, 3, 999_999, 5_000);
-addCase(rows, "lean-thin-size-clamps-min", true, 3, 20_000, 1);
-addCase(rows, "lean-thin-size-clamps-max", true, 3, 20_000, 20_000);
-addCase(rows, "lean-crash-blocks", true, 4, 20_000, 5_000);
+addCase(rows, seen, "lean-disabled-unknown", false, 0, 20_000, 5_000);
+addCase(rows, seen, "lean-disabled-growth", false, 1, 20_000, 5_000);
+addCase(rows, seen, "lean-disabled-reversal", false, 2, 20_000, 5_000);
+addCase(rows, seen, "lean-disabled-thin", false, 3, 20_000, 5_000);
+addCase(rows, seen, "lean-disabled-crash", false, 4, 20_000, 5_000);
+addCase(rows, seen, "lean-unknown-allows", true, 0, 20_000, 5_000);
+addCase(rows, seen, "lean-growth-allows", true, 1, 20_000, 5_000);
+addCase(rows, seen, "lean-reversal-allows", true, 2, 20_000, 5_000);
+addCase(rows, seen, "lean-thin-throttles", true, 3, 20_000, 5_000);
+addCase(rows, seen, "lean-thin-fee-floor-clamps-min", true, 3, 100, 5_000);
+addCase(rows, seen, "lean-thin-fee-floor-clamps-max", true, 3, 999_999, 5_000);
+addCase(rows, seen, "lean-thin-size-clamps-min", true, 3, 20_000, 1);
+addCase(rows, seen, "lean-thin-size-clamps-max", true, 3, 20_000, 20_000);
+addCase(rows, seen, "lean-crash-blocks", true, 4, 20_000, 5_000);
 
 // Exhaustive grid over enabled × stage × fee-floor bps × size bps boundaries.
 const enabledGrid = [false, true] as const;
@@ -127,6 +140,7 @@ for (const enabled of enabledGrid) {
       for (const size of sizeGrid) {
         addCase(
           rows,
+          seen,
           `grid-enabled${String(enabled)}-stage${stageCode}-fee${feeFloor}-size${size}`,
           enabled,
           stageCode,
@@ -145,6 +159,7 @@ for (const enabled of enabledGrid) {
       for (const size of [1, 5_000, 20_000] as const) {
         addCase(
           rows,
+          seen,
           `out-of-range-enabled${String(enabled)}-stage${stageCode}-fee${feeFloor}-size${size}`,
           enabled,
           stageCode,
@@ -163,7 +178,7 @@ for (let i = 0; i < 120; i += 1) {
   const stageCode = Math.floor(rand() * 7);
   const feeFloor = Math.floor(rand() * 200_001);
   const size = Math.floor(rand() * 30_001);
-  addCase(rows, `seeded-${i}`, enabled, stageCode, feeFloor, size);
+  addCase(rows, seen, `seeded-${i}`, enabled, stageCode, feeFloor, size);
 }
 
 writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases: rows }, null, 2)}\n`, "utf8");

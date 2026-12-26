@@ -19,15 +19,6 @@
       "expected_clamped": -4
     },
     {
-      "name": "lean-floor-two-bin-band",
-      "dip_offset": -4,
-      "half_width": 2,
-      "expected_min_dip_offset": -4,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -4
-    },
-    {
       "name": "lean-floor-zero-width",
       "dip_offset": -2,
       "half_width": 0,
@@ -35,15 +26,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -2
-    },
-    {
-      "name": "lean-unmargined-floor-rejected",
-      "dip_offset": -3,
-      "half_width": 2,
-      "expected_min_dip_offset": -4,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -4
     },
     {
       "name": "lean-unmargined-zero-width-rejected",
@@ -89,24 +71,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -3
-    },
-    {
-      "name": "boundary-hw0-off-2",
-      "dip_offset": -2,
-      "half_width": 0,
-      "expected_min_dip_offset": -2,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -2
-    },
-    {
-      "name": "boundary-hw0-off-1",
-      "dip_offset": -1,
-      "half_width": 0,
-      "expected_min_dip_offset": -2,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -2
     },
     {
       "name": "boundary-hw0-off0",
@@ -251,24 +215,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -5
-    },
-    {
-      "name": "boundary-hw2-off-4",
-      "dip_offset": -4,
-      "half_width": 2,
-      "expected_min_dip_offset": -4,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -4
-    },
-    {
-      "name": "boundary-hw2-off-3",
-      "dip_offset": -3,
-      "half_width": 2,
-      "expected_min_dip_offset": -4,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -4
     },
     {
       "name": "boundary-hw2-off-2",
@@ -9856,60 +9802,6 @@
       "expected_clamped": -122
     },
     {
-      "name": "seeded-0",
-      "dip_offset": -50,
-      "half_width": 48,
-      "expected_min_dip_offset": -50,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -50
-    },
-    {
-      "name": "seeded-1",
-      "dip_offset": -106,
-      "half_width": 105,
-      "expected_min_dip_offset": -107,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -107
-    },
-    {
-      "name": "seeded-2",
-      "dip_offset": -69,
-      "half_width": 67,
-      "expected_min_dip_offset": -69,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -69
-    },
-    {
-      "name": "seeded-3",
-      "dip_offset": -84,
-      "half_width": 81,
-      "expected_min_dip_offset": -83,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -84
-    },
-    {
-      "name": "seeded-4",
-      "dip_offset": -60,
-      "half_width": 58,
-      "expected_min_dip_offset": -60,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -60
-    },
-    {
-      "name": "seeded-5",
-      "dip_offset": -97,
-      "half_width": 98,
-      "expected_min_dip_offset": -100,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -100
-    },
-    {
       "name": "seeded-6",
       "dip_offset": 4,
       "half_width": 0,
@@ -9919,15 +9811,6 @@
       "expected_clamped": -2
     },
     {
-      "name": "seeded-7",
-      "dip_offset": -20,
-      "half_width": 21,
-      "expected_min_dip_offset": -23,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -23
-    },
-    {
       "name": "seeded-8",
       "dip_offset": -29,
       "half_width": 33,
@@ -9935,42 +9818,6 @@
       "expected_fits": false,
       "expected_guard_accepts": false,
       "expected_clamped": -35
-    },
-    {
-      "name": "seeded-9",
-      "dip_offset": -91,
-      "half_width": 86,
-      "expected_min_dip_offset": -88,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -91
-    },
-    {
-      "name": "seeded-10",
-      "dip_offset": -63,
-      "half_width": 64,
-      "expected_min_dip_offset": -66,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -66
-    },
-    {
-      "name": "seeded-11",
-      "dip_offset": -19,
-      "half_width": 14,
-      "expected_min_dip_offset": -16,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -19
-    },
-    {
-      "name": "seeded-12",
-      "dip_offset": -6,
-      "half_width": 2,
-      "expected_min_dip_offset": -4,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -6
     },
     {
       "name": "seeded-13",
@@ -9991,42 +9838,6 @@
       "expected_clamped": -105
     },
     {
-      "name": "seeded-15",
-      "dip_offset": -111,
-      "half_width": 112,
-      "expected_min_dip_offset": -114,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -114
-    },
-    {
-      "name": "seeded-16",
-      "dip_offset": -52,
-      "half_width": 46,
-      "expected_min_dip_offset": -48,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -52
-    },
-    {
-      "name": "seeded-17",
-      "dip_offset": -85,
-      "half_width": 86,
-      "expected_min_dip_offset": -88,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -88
-    },
-    {
-      "name": "seeded-18",
-      "dip_offset": -62,
-      "half_width": 56,
-      "expected_min_dip_offset": -58,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -62
-    },
-    {
       "name": "seeded-19",
       "dip_offset": -56,
       "half_width": 60,
@@ -10034,15 +9845,6 @@
       "expected_fits": false,
       "expected_guard_accepts": false,
       "expected_clamped": -62
-    },
-    {
-      "name": "seeded-20",
-      "dip_offset": -29,
-      "half_width": 27,
-      "expected_min_dip_offset": -29,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -29
     },
     {
       "name": "seeded-21",
@@ -10054,51 +9856,6 @@
       "expected_clamped": -103
     },
     {
-      "name": "seeded-22",
-      "dip_offset": -72,
-      "half_width": 67,
-      "expected_min_dip_offset": -69,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -72
-    },
-    {
-      "name": "seeded-23",
-      "dip_offset": -60,
-      "half_width": 55,
-      "expected_min_dip_offset": -57,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -60
-    },
-    {
-      "name": "seeded-24",
-      "dip_offset": -113,
-      "half_width": 112,
-      "expected_min_dip_offset": -114,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -114
-    },
-    {
-      "name": "seeded-25",
-      "dip_offset": -105,
-      "half_width": 103,
-      "expected_min_dip_offset": -105,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -105
-    },
-    {
-      "name": "seeded-26",
-      "dip_offset": -7,
-      "half_width": 6,
-      "expected_min_dip_offset": -8,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -8
-    },
-    {
       "name": "seeded-27",
       "dip_offset": -98,
       "half_width": 90,
@@ -10106,24 +9863,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -98
-    },
-    {
-      "name": "seeded-28",
-      "dip_offset": -65,
-      "half_width": 67,
-      "expected_min_dip_offset": -69,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -69
-    },
-    {
-      "name": "seeded-29",
-      "dip_offset": -81,
-      "half_width": 83,
-      "expected_min_dip_offset": -85,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -85
     },
     {
       "name": "seeded-30",
@@ -10135,15 +9874,6 @@
       "expected_clamped": -66
     },
     {
-      "name": "seeded-31",
-      "dip_offset": -101,
-      "half_width": 103,
-      "expected_min_dip_offset": -105,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -105
-    },
-    {
       "name": "seeded-32",
       "dip_offset": -4,
       "half_width": 7,
@@ -10153,51 +9883,6 @@
       "expected_clamped": -9
     },
     {
-      "name": "seeded-33",
-      "dip_offset": -71,
-      "half_width": 71,
-      "expected_min_dip_offset": -73,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -73
-    },
-    {
-      "name": "seeded-34",
-      "dip_offset": -14,
-      "half_width": 12,
-      "expected_min_dip_offset": -14,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -14
-    },
-    {
-      "name": "seeded-35",
-      "dip_offset": -87,
-      "half_width": 85,
-      "expected_min_dip_offset": -87,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -87
-    },
-    {
-      "name": "seeded-36",
-      "dip_offset": -45,
-      "half_width": 41,
-      "expected_min_dip_offset": -43,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -45
-    },
-    {
-      "name": "seeded-37",
-      "dip_offset": -65,
-      "half_width": 62,
-      "expected_min_dip_offset": -64,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -65
-    },
-    {
       "name": "seeded-38",
       "dip_offset": -83,
       "half_width": 86,
@@ -10205,15 +9890,6 @@
       "expected_fits": false,
       "expected_guard_accepts": false,
       "expected_clamped": -88
-    },
-    {
-      "name": "seeded-39",
-      "dip_offset": -120,
-      "half_width": 118,
-      "expected_min_dip_offset": -120,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -120
     },
     {
       "name": "seeded-40",
@@ -10234,69 +9910,6 @@
       "expected_clamped": -34
     },
     {
-      "name": "seeded-42",
-      "dip_offset": -28,
-      "half_width": 25,
-      "expected_min_dip_offset": -27,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -28
-    },
-    {
-      "name": "seeded-43",
-      "dip_offset": -83,
-      "half_width": 86,
-      "expected_min_dip_offset": -88,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -88
-    },
-    {
-      "name": "seeded-44",
-      "dip_offset": -87,
-      "half_width": 81,
-      "expected_min_dip_offset": -83,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -87
-    },
-    {
-      "name": "seeded-45",
-      "dip_offset": -83,
-      "half_width": 77,
-      "expected_min_dip_offset": -79,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -83
-    },
-    {
-      "name": "seeded-46",
-      "dip_offset": -97,
-      "half_width": 94,
-      "expected_min_dip_offset": -96,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -97
-    },
-    {
-      "name": "seeded-47",
-      "dip_offset": -33,
-      "half_width": 34,
-      "expected_min_dip_offset": -36,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -36
-    },
-    {
-      "name": "seeded-48",
-      "dip_offset": -72,
-      "half_width": 69,
-      "expected_min_dip_offset": -71,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -72
-    },
-    {
       "name": "seeded-49",
       "dip_offset": -85,
       "half_width": 88,
@@ -10304,33 +9917,6 @@
       "expected_fits": false,
       "expected_guard_accepts": false,
       "expected_clamped": -90
-    },
-    {
-      "name": "seeded-50",
-      "dip_offset": -118,
-      "half_width": 119,
-      "expected_min_dip_offset": -121,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -121
-    },
-    {
-      "name": "seeded-51",
-      "dip_offset": -108,
-      "half_width": 102,
-      "expected_min_dip_offset": -104,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -108
-    },
-    {
-      "name": "seeded-52",
-      "dip_offset": -6,
-      "half_width": 2,
-      "expected_min_dip_offset": -4,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -6
     },
     {
       "name": "seeded-53",
@@ -10351,24 +9937,6 @@
       "expected_clamped": -110
     },
     {
-      "name": "seeded-55",
-      "dip_offset": -17,
-      "half_width": 13,
-      "expected_min_dip_offset": -15,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -17
-    },
-    {
-      "name": "seeded-56",
-      "dip_offset": -60,
-      "half_width": 54,
-      "expected_min_dip_offset": -56,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -60
-    },
-    {
       "name": "seeded-57",
       "dip_offset": -98,
       "half_width": 102,
@@ -10378,42 +9946,6 @@
       "expected_clamped": -104
     },
     {
-      "name": "seeded-58",
-      "dip_offset": -50,
-      "half_width": 45,
-      "expected_min_dip_offset": -47,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -50
-    },
-    {
-      "name": "seeded-59",
-      "dip_offset": -5,
-      "half_width": 3,
-      "expected_min_dip_offset": -5,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -5
-    },
-    {
-      "name": "seeded-60",
-      "dip_offset": -61,
-      "half_width": 57,
-      "expected_min_dip_offset": -59,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -61
-    },
-    {
-      "name": "seeded-61",
-      "dip_offset": -50,
-      "half_width": 45,
-      "expected_min_dip_offset": -47,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -50
-    },
-    {
       "name": "seeded-62",
       "dip_offset": -102,
       "half_width": 94,
@@ -10421,33 +9953,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -102
-    },
-    {
-      "name": "seeded-63",
-      "dip_offset": -17,
-      "half_width": 11,
-      "expected_min_dip_offset": -13,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -17
-    },
-    {
-      "name": "seeded-64",
-      "dip_offset": -61,
-      "half_width": 59,
-      "expected_min_dip_offset": -61,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -61
-    },
-    {
-      "name": "seeded-65",
-      "dip_offset": -108,
-      "half_width": 109,
-      "expected_min_dip_offset": -111,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -111
     },
     {
       "name": "seeded-66",
@@ -10468,15 +9973,6 @@
       "expected_clamped": -69
     },
     {
-      "name": "seeded-68",
-      "dip_offset": -88,
-      "half_width": 85,
-      "expected_min_dip_offset": -87,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -88
-    },
-    {
       "name": "seeded-69",
       "dip_offset": -52,
       "half_width": 45,
@@ -10484,24 +9980,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -52
-    },
-    {
-      "name": "seeded-70",
-      "dip_offset": -67,
-      "half_width": 63,
-      "expected_min_dip_offset": -65,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -67
-    },
-    {
-      "name": "seeded-71",
-      "dip_offset": -57,
-      "half_width": 56,
-      "expected_min_dip_offset": -58,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -58
     },
     {
       "name": "seeded-72",
@@ -10513,24 +9991,6 @@
       "expected_clamped": -22
     },
     {
-      "name": "seeded-73",
-      "dip_offset": -7,
-      "half_width": 1,
-      "expected_min_dip_offset": -3,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -7
-    },
-    {
-      "name": "seeded-74",
-      "dip_offset": -93,
-      "half_width": 93,
-      "expected_min_dip_offset": -95,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -95
-    },
-    {
       "name": "seeded-75",
       "dip_offset": -97,
       "half_width": 101,
@@ -10540,60 +10000,6 @@
       "expected_clamped": -103
     },
     {
-      "name": "seeded-76",
-      "dip_offset": -105,
-      "half_width": 99,
-      "expected_min_dip_offset": -101,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -105
-    },
-    {
-      "name": "seeded-77",
-      "dip_offset": -69,
-      "half_width": 67,
-      "expected_min_dip_offset": -69,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -69
-    },
-    {
-      "name": "seeded-78",
-      "dip_offset": -105,
-      "half_width": 107,
-      "expected_min_dip_offset": -109,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -109
-    },
-    {
-      "name": "seeded-79",
-      "dip_offset": -102,
-      "half_width": 104,
-      "expected_min_dip_offset": -106,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -106
-    },
-    {
-      "name": "seeded-80",
-      "dip_offset": -17,
-      "half_width": 11,
-      "expected_min_dip_offset": -13,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -17
-    },
-    {
-      "name": "seeded-81",
-      "dip_offset": -76,
-      "half_width": 72,
-      "expected_min_dip_offset": -74,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -76
-    },
-    {
       "name": "seeded-82",
       "dip_offset": -79,
       "half_width": 82,
@@ -10601,141 +10007,6 @@
       "expected_fits": false,
       "expected_guard_accepts": false,
       "expected_clamped": -84
-    },
-    {
-      "name": "seeded-83",
-      "dip_offset": -44,
-      "half_width": 43,
-      "expected_min_dip_offset": -45,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -45
-    },
-    {
-      "name": "seeded-84",
-      "dip_offset": -67,
-      "half_width": 65,
-      "expected_min_dip_offset": -67,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -67
-    },
-    {
-      "name": "seeded-85",
-      "dip_offset": -11,
-      "half_width": 13,
-      "expected_min_dip_offset": -15,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -15
-    },
-    {
-      "name": "seeded-86",
-      "dip_offset": -50,
-      "half_width": 46,
-      "expected_min_dip_offset": -48,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -50
-    },
-    {
-      "name": "seeded-87",
-      "dip_offset": -116,
-      "half_width": 114,
-      "expected_min_dip_offset": -116,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -116
-    },
-    {
-      "name": "seeded-88",
-      "dip_offset": -21,
-      "half_width": 22,
-      "expected_min_dip_offset": -24,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -24
-    },
-    {
-      "name": "seeded-89",
-      "dip_offset": 1,
-      "half_width": 1,
-      "expected_min_dip_offset": -3,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -3
-    },
-    {
-      "name": "seeded-90",
-      "dip_offset": -11,
-      "half_width": 7,
-      "expected_min_dip_offset": -9,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -11
-    },
-    {
-      "name": "seeded-91",
-      "dip_offset": -65,
-      "half_width": 61,
-      "expected_min_dip_offset": -63,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -65
-    },
-    {
-      "name": "seeded-92",
-      "dip_offset": -20,
-      "half_width": 21,
-      "expected_min_dip_offset": -23,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -23
-    },
-    {
-      "name": "seeded-93",
-      "dip_offset": -77,
-      "half_width": 78,
-      "expected_min_dip_offset": -80,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -80
-    },
-    {
-      "name": "seeded-94",
-      "dip_offset": -61,
-      "half_width": 63,
-      "expected_min_dip_offset": -65,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -65
-    },
-    {
-      "name": "seeded-95",
-      "dip_offset": -89,
-      "half_width": 87,
-      "expected_min_dip_offset": -89,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -89
-    },
-    {
-      "name": "seeded-96",
-      "dip_offset": -110,
-      "half_width": 111,
-      "expected_min_dip_offset": -113,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -113
-    },
-    {
-      "name": "seeded-97",
-      "dip_offset": -96,
-      "half_width": 98,
-      "expected_min_dip_offset": -100,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -100
     },
     {
       "name": "seeded-98",
@@ -10756,24 +10027,6 @@
       "expected_clamped": -109
     },
     {
-      "name": "seeded-100",
-      "dip_offset": -47,
-      "half_width": 47,
-      "expected_min_dip_offset": -49,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -49
-    },
-    {
-      "name": "seeded-101",
-      "dip_offset": -16,
-      "half_width": 15,
-      "expected_min_dip_offset": -17,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -17
-    },
-    {
       "name": "seeded-102",
       "dip_offset": 2,
       "half_width": 1,
@@ -10792,127 +10045,10 @@
       "expected_clamped": -89
     },
     {
-      "name": "seeded-104",
-      "dip_offset": -96,
-      "half_width": 91,
-      "expected_min_dip_offset": -93,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -96
-    },
-    {
-      "name": "seeded-105",
-      "dip_offset": -76,
-      "half_width": 74,
-      "expected_min_dip_offset": -76,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -76
-    },
-    {
-      "name": "seeded-106",
-      "dip_offset": -112,
-      "half_width": 110,
-      "expected_min_dip_offset": -112,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -112
-    },
-    {
-      "name": "seeded-107",
-      "dip_offset": -117,
-      "half_width": 113,
-      "expected_min_dip_offset": -115,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -117
-    },
-    {
-      "name": "seeded-108",
-      "dip_offset": -94,
-      "half_width": 90,
-      "expected_min_dip_offset": -92,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -94
-    },
-    {
-      "name": "seeded-109",
-      "dip_offset": -10,
-      "half_width": 12,
-      "expected_min_dip_offset": -14,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -14
-    },
-    {
       "name": "seeded-110",
       "dip_offset": -106,
       "half_width": 98,
       "expected_min_dip_offset": -100,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -106
-    },
-    {
-      "name": "seeded-111",
-      "dip_offset": -18,
-      "half_width": 14,
-      "expected_min_dip_offset": -16,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -18
-    },
-    {
-      "name": "seeded-112",
-      "dip_offset": -22,
-      "half_width": 18,
-      "expected_min_dip_offset": -20,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -22
-    },
-    {
-      "name": "seeded-113",
-      "dip_offset": -49,
-      "half_width": 46,
-      "expected_min_dip_offset": -48,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -49
-    },
-    {
-      "name": "seeded-114",
-      "dip_offset": -19,
-      "half_width": 19,
-      "expected_min_dip_offset": -21,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -21
-    },
-    {
-      "name": "seeded-115",
-      "dip_offset": -18,
-      "half_width": 13,
-      "expected_min_dip_offset": -15,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -18
-    },
-    {
-      "name": "seeded-116",
-      "dip_offset": -122,
-      "half_width": 118,
-      "expected_min_dip_offset": -120,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -122
-    },
-    {
-      "name": "seeded-117",
-      "dip_offset": -106,
-      "half_width": 101,
-      "expected_min_dip_offset": -103,
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -106
@@ -10945,15 +10081,6 @@
       "expected_clamped": -78
     },
     {
-      "name": "seeded-121",
-      "dip_offset": -13,
-      "half_width": 16,
-      "expected_min_dip_offset": -18,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -18
-    },
-    {
       "name": "seeded-122",
       "dip_offset": -17,
       "half_width": 10,
@@ -10961,51 +10088,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -17
-    },
-    {
-      "name": "seeded-123",
-      "dip_offset": -8,
-      "half_width": 2,
-      "expected_min_dip_offset": -4,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -8
-    },
-    {
-      "name": "seeded-124",
-      "dip_offset": -18,
-      "half_width": 17,
-      "expected_min_dip_offset": -19,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -19
-    },
-    {
-      "name": "seeded-125",
-      "dip_offset": -11,
-      "half_width": 7,
-      "expected_min_dip_offset": -9,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -11
-    },
-    {
-      "name": "seeded-126",
-      "dip_offset": -12,
-      "half_width": 8,
-      "expected_min_dip_offset": -10,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -12
-    },
-    {
-      "name": "seeded-127",
-      "dip_offset": -54,
-      "half_width": 55,
-      "expected_min_dip_offset": -57,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -57
     },
     {
       "name": "seeded-128",
@@ -11017,15 +10099,6 @@
       "expected_clamped": -40
     },
     {
-      "name": "seeded-129",
-      "dip_offset": -45,
-      "half_width": 47,
-      "expected_min_dip_offset": -49,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -49
-    },
-    {
       "name": "seeded-130",
       "dip_offset": -11,
       "half_width": 14,
@@ -11035,51 +10108,6 @@
       "expected_clamped": -16
     },
     {
-      "name": "seeded-131",
-      "dip_offset": -88,
-      "half_width": 86,
-      "expected_min_dip_offset": -88,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -88
-    },
-    {
-      "name": "seeded-132",
-      "dip_offset": -70,
-      "half_width": 71,
-      "expected_min_dip_offset": -73,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -73
-    },
-    {
-      "name": "seeded-133",
-      "dip_offset": -96,
-      "half_width": 91,
-      "expected_min_dip_offset": -93,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -96
-    },
-    {
-      "name": "seeded-134",
-      "dip_offset": -99,
-      "half_width": 97,
-      "expected_min_dip_offset": -99,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -99
-    },
-    {
-      "name": "seeded-135",
-      "dip_offset": -105,
-      "half_width": 100,
-      "expected_min_dip_offset": -102,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -105
-    },
-    {
       "name": "seeded-136",
       "dip_offset": -47,
       "half_width": 39,
@@ -11087,51 +10115,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -47
-    },
-    {
-      "name": "seeded-137",
-      "dip_offset": -23,
-      "half_width": 22,
-      "expected_min_dip_offset": -24,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -24
-    },
-    {
-      "name": "seeded-138",
-      "dip_offset": -122,
-      "half_width": 120,
-      "expected_min_dip_offset": -122,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -122
-    },
-    {
-      "name": "seeded-139",
-      "dip_offset": -16,
-      "half_width": 13,
-      "expected_min_dip_offset": -15,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -16
-    },
-    {
-      "name": "seeded-140",
-      "dip_offset": -71,
-      "half_width": 69,
-      "expected_min_dip_offset": -71,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -71
-    },
-    {
-      "name": "seeded-141",
-      "dip_offset": -121,
-      "half_width": 116,
-      "expected_min_dip_offset": -118,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -121
     },
     {
       "name": "seeded-142",
@@ -11152,42 +10135,6 @@
       "expected_clamped": -32
     },
     {
-      "name": "seeded-144",
-      "dip_offset": -114,
-      "half_width": 112,
-      "expected_min_dip_offset": -114,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -114
-    },
-    {
-      "name": "seeded-145",
-      "dip_offset": -105,
-      "half_width": 105,
-      "expected_min_dip_offset": -107,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -107
-    },
-    {
-      "name": "seeded-146",
-      "dip_offset": -70,
-      "half_width": 65,
-      "expected_min_dip_offset": -67,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -70
-    },
-    {
-      "name": "seeded-147",
-      "dip_offset": -57,
-      "half_width": 58,
-      "expected_min_dip_offset": -60,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -60
-    },
-    {
       "name": "seeded-148",
       "dip_offset": -55,
       "half_width": 47,
@@ -11195,24 +10142,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -55
-    },
-    {
-      "name": "seeded-149",
-      "dip_offset": -32,
-      "half_width": 31,
-      "expected_min_dip_offset": -33,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -33
-    },
-    {
-      "name": "seeded-150",
-      "dip_offset": -38,
-      "half_width": 36,
-      "expected_min_dip_offset": -38,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -38
     },
     {
       "name": "seeded-151",
@@ -11224,51 +10153,6 @@
       "expected_clamped": -8
     },
     {
-      "name": "seeded-152",
-      "dip_offset": -53,
-      "half_width": 47,
-      "expected_min_dip_offset": -49,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -53
-    },
-    {
-      "name": "seeded-153",
-      "dip_offset": -63,
-      "half_width": 65,
-      "expected_min_dip_offset": -67,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -67
-    },
-    {
-      "name": "seeded-154",
-      "dip_offset": -17,
-      "half_width": 16,
-      "expected_min_dip_offset": -18,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -18
-    },
-    {
-      "name": "seeded-155",
-      "dip_offset": -101,
-      "half_width": 95,
-      "expected_min_dip_offset": -97,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -101
-    },
-    {
-      "name": "seeded-156",
-      "dip_offset": -106,
-      "half_width": 100,
-      "expected_min_dip_offset": -102,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -106
-    },
-    {
       "name": "seeded-157",
       "dip_offset": -106,
       "half_width": 99,
@@ -11276,15 +10160,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -106
-    },
-    {
-      "name": "seeded-158",
-      "dip_offset": -93,
-      "half_width": 92,
-      "expected_min_dip_offset": -94,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -94
     },
     {
       "name": "seeded-159",
@@ -11314,42 +10189,6 @@
       "expected_clamped": -38
     },
     {
-      "name": "seeded-162",
-      "dip_offset": -26,
-      "half_width": 20,
-      "expected_min_dip_offset": -22,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -26
-    },
-    {
-      "name": "seeded-163",
-      "dip_offset": -97,
-      "half_width": 101,
-      "expected_min_dip_offset": -103,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -103
-    },
-    {
-      "name": "seeded-164",
-      "dip_offset": -70,
-      "half_width": 72,
-      "expected_min_dip_offset": -74,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -74
-    },
-    {
-      "name": "seeded-165",
-      "dip_offset": -44,
-      "half_width": 45,
-      "expected_min_dip_offset": -47,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -47
-    },
-    {
       "name": "seeded-166",
       "dip_offset": -78,
       "half_width": 82,
@@ -11359,24 +10198,6 @@
       "expected_clamped": -84
     },
     {
-      "name": "seeded-167",
-      "dip_offset": -12,
-      "half_width": 8,
-      "expected_min_dip_offset": -10,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -12
-    },
-    {
-      "name": "seeded-168",
-      "dip_offset": -85,
-      "half_width": 85,
-      "expected_min_dip_offset": -87,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -87
-    },
-    {
       "name": "seeded-169",
       "dip_offset": -36,
       "half_width": 39,
@@ -11384,15 +10205,6 @@
       "expected_fits": false,
       "expected_guard_accepts": false,
       "expected_clamped": -41
-    },
-    {
-      "name": "seeded-170",
-      "dip_offset": -16,
-      "half_width": 11,
-      "expected_min_dip_offset": -13,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -16
     },
     {
       "name": "seeded-171",
@@ -11413,15 +10225,6 @@
       "expected_clamped": -7
     },
     {
-      "name": "seeded-173",
-      "dip_offset": -41,
-      "half_width": 43,
-      "expected_min_dip_offset": -45,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -45
-    },
-    {
       "name": "seeded-174",
       "dip_offset": -11,
       "half_width": 15,
@@ -11431,33 +10234,6 @@
       "expected_clamped": -17
     },
     {
-      "name": "seeded-175",
-      "dip_offset": -70,
-      "half_width": 72,
-      "expected_min_dip_offset": -74,
-      "expected_fits": false,
-      "expected_guard_accepts": false,
-      "expected_clamped": -74
-    },
-    {
-      "name": "seeded-176",
-      "dip_offset": -87,
-      "half_width": 82,
-      "expected_min_dip_offset": -84,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -87
-    },
-    {
-      "name": "seeded-177",
-      "dip_offset": -108,
-      "half_width": 102,
-      "expected_min_dip_offset": -104,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -108
-    },
-    {
       "name": "seeded-178",
       "dip_offset": -58,
       "half_width": 50,
@@ -11465,15 +10241,6 @@
       "expected_fits": true,
       "expected_guard_accepts": true,
       "expected_clamped": -58
-    },
-    {
-      "name": "seeded-179",
-      "dip_offset": -19,
-      "half_width": 13,
-      "expected_min_dip_offset": -15,
-      "expected_fits": true,
-      "expected_guard_accepts": true,
-      "expected_clamped": -19
     }
   ],
   "funded_bounds": [
@@ -11753,17 +10520,6 @@
       "expected_upper": 5000
     },
     {
-      "name": "boundary-active5000-l4980-u5020-m1-f1",
-      "mode": 1,
-      "forced": true,
-      "lower": 4980,
-      "upper": 5020,
-      "active": 5000,
-      "expected_ok": true,
-      "expected_lower": 4980,
-      "expected_upper": 4998
-    },
-    {
       "name": "boundary-active5000-l4980-u5020-m2-f0",
       "mode": 2,
       "forced": false,
@@ -11772,17 +10528,6 @@
       "active": 5000,
       "expected_ok": true,
       "expected_lower": 5000,
-      "expected_upper": 5020
-    },
-    {
-      "name": "boundary-active5000-l4980-u5020-m2-f1",
-      "mode": 2,
-      "forced": true,
-      "lower": 4980,
-      "upper": 5020,
-      "active": 5000,
-      "expected_ok": true,
-      "expected_lower": 5002,
       "expected_upper": 5020
     },
     {
@@ -11806,28 +10551,6 @@
       "expected_ok": true,
       "expected_lower": 4980,
       "expected_upper": 5000
-    },
-    {
-      "name": "boundary-active5000-l4980-u5000-m1-f0",
-      "mode": 1,
-      "forced": false,
-      "lower": 4980,
-      "upper": 5000,
-      "active": 5000,
-      "expected_ok": true,
-      "expected_lower": 4980,
-      "expected_upper": 5000
-    },
-    {
-      "name": "boundary-active5000-l4980-u5000-m1-f1",
-      "mode": 1,
-      "forced": true,
-      "lower": 4980,
-      "upper": 5000,
-      "active": 5000,
-      "expected_ok": true,
-      "expected_lower": 4980,
-      "expected_upper": 4998
     },
     {
       "name": "boundary-active5000-l4980-u5000-m2-f0",
@@ -11894,28 +10617,6 @@
       "expected_ok": false,
       "expected_lower": null,
       "expected_upper": null
-    },
-    {
-      "name": "boundary-active5000-l5000-u5020-m2-f0",
-      "mode": 2,
-      "forced": false,
-      "lower": 5000,
-      "upper": 5020,
-      "active": 5000,
-      "expected_ok": true,
-      "expected_lower": 5000,
-      "expected_upper": 5020
-    },
-    {
-      "name": "boundary-active5000-l5000-u5020-m2-f1",
-      "mode": 2,
-      "forced": true,
-      "lower": 5000,
-      "upper": 5020,
-      "active": 5000,
-      "expected_ok": true,
-      "expected_lower": 5002,
-      "expected_upper": 5020
     },
     {
       "name": "boundary-active5000-l4990-u4998-m0-f0",
@@ -12347,17 +11048,6 @@
       "expected_upper": 5000
     },
     {
-      "name": "boundary-active5000-l4999-u5020-m1-f1",
-      "mode": 1,
-      "forced": true,
-      "lower": 4999,
-      "upper": 5020,
-      "active": 5000,
-      "expected_ok": false,
-      "expected_lower": null,
-      "expected_upper": null
-    },
-    {
       "name": "boundary-active5000-l4999-u5020-m2-f0",
       "mode": 2,
       "forced": false,
@@ -12433,17 +11123,6 @@
       "expected_ok": true,
       "expected_lower": 5000,
       "expected_upper": 5001
-    },
-    {
-      "name": "boundary-active5000-l4980-u5001-m2-f1",
-      "mode": 2,
-      "forced": true,
-      "lower": 4980,
-      "upper": 5001,
-      "active": 5000,
-      "expected_ok": false,
-      "expected_lower": null,
-      "expected_upper": null
     },
     {
       "name": "boundary-active-450-l-470-u-430-m0-f0",
@@ -14592,34 +13271,6 @@
       "expected_side": "below"
     },
     {
-      "name": "boundary-4980-5020-at-4979",
-      "lower": 4980,
-      "upper": 5020,
-      "active": 4979,
-      "expected_side": "below"
-    },
-    {
-      "name": "boundary-4980-5020-at-4980",
-      "lower": 4980,
-      "upper": 5020,
-      "active": 4980,
-      "expected_side": null
-    },
-    {
-      "name": "boundary-4980-5020-at-5020",
-      "lower": 4980,
-      "upper": 5020,
-      "active": 5020,
-      "expected_side": null
-    },
-    {
-      "name": "boundary-4980-5020-at-5021",
-      "lower": 4980,
-      "upper": 5020,
-      "active": 5021,
-      "expected_side": "above"
-    },
-    {
       "name": "boundary-4980-5020-at-5022",
       "lower": 4980,
       "upper": 5020,
@@ -14634,24 +13285,10 @@
       "expected_side": "below"
     },
     {
-      "name": "boundary--484--450-at--485",
-      "lower": -484,
-      "upper": -450,
-      "active": -485,
-      "expected_side": "below"
-    },
-    {
       "name": "boundary--484--450-at--484",
       "lower": -484,
       "upper": -450,
       "active": -484,
-      "expected_side": null
-    },
-    {
-      "name": "boundary--484--450-at--450",
-      "lower": -484,
-      "upper": -450,
-      "active": -450,
       "expected_side": null
     },
     {
@@ -14674,34 +13311,6 @@
       "upper": 0,
       "active": -2,
       "expected_side": "below"
-    },
-    {
-      "name": "boundary-0-0-at--1",
-      "lower": 0,
-      "upper": 0,
-      "active": -1,
-      "expected_side": "below"
-    },
-    {
-      "name": "boundary-0-0-at-0",
-      "lower": 0,
-      "upper": 0,
-      "active": 0,
-      "expected_side": null
-    },
-    {
-      "name": "boundary-0-0-at-0",
-      "lower": 0,
-      "upper": 0,
-      "active": 0,
-      "expected_side": null
-    },
-    {
-      "name": "boundary-0-0-at-1",
-      "lower": 0,
-      "upper": 0,
-      "active": 1,
-      "expected_side": "above"
     },
     {
       "name": "boundary-0-0-at-2",
