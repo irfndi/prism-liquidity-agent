@@ -368,6 +368,43 @@ describe("trailing peak provenance", () => {
     ).toBe(false);
   });
 
+  it("keeps a >5× mark rejected across cached repeats inside the 60s window", async () => {
+    // The adapter serves the same cached mark for 60s: neither the first read
+    // nor a 5s replay may enter currentValueUsd or the peak.
+    const now = Date.now();
+    const position = makePosition({
+      poolAddress: POOL,
+      positionId: "live-cached-spike-repeats",
+      positionPubKey: "LiveCachedSpikeRepeats111111111111111111111",
+      depositedUsd: 100,
+      currentValueUsd: 100,
+      highestValueUsd: 100,
+      entryPriceUsd: ENTRY_PRICE,
+      entryAmountXUsd: 50,
+      entryAmountYUsd: 50,
+      lowerBinId: 4980,
+      upperBinId: 5020,
+      timestamp: now - 3_600_000,
+    });
+    const out = await runSingleProgramScenario({
+      position,
+      config: baseConfig({
+        paperTrading: false,
+        trailingStopPct: 0.05,
+        trailingStopConfirmCycles: 1,
+        positionRiskPollMs: 0,
+        scanIntervalMs: 120,
+      }),
+      poolPrice: ENTRY_PRICE,
+      marks: [600, 600],
+      clockMs: [now, now + 5_000],
+      cycles: 2,
+    });
+    expect(out.position?.currentValueUsd ?? 0).toBeCloseTo(100, 6);
+    expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(100, 6);
+    expect(out.decisions.some((decision) => decision.action === "EXIT")).toBe(false);
+  });
+
   it("corroborates legitimate >5× overnight appreciation with a second fresh read, then trips the trailing stop", async () => {
     // $100 → $600 while the process was stopped is a real >5× step that the
     // single-read guard alone would freeze at $100 forever. A cached repeat
