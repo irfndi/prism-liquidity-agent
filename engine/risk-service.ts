@@ -643,6 +643,7 @@ function buildAgentValidatedDecision(
   size: number | undefined,
   positionId: string | undefined,
 ): AgentDecision {
+  const originalStrategySpec = ctx.originalDecision?.rebalanceParams?.strategySpec;
   return {
     action: proposal.action,
     poolAddress: proposal.poolAddress,
@@ -656,7 +657,12 @@ function buildAgentValidatedDecision(
         : proposal.confidence,
     reasoning: proposal.reasoning,
     ...(size !== undefined && { positionSizeUsd: size }),
-    ...(proposal.rebalanceParams !== undefined && { rebalanceParams: proposal.rebalanceParams }),
+    ...(proposal.rebalanceParams !== undefined && {
+      rebalanceParams:
+        proposal.rebalanceParams.strategySpec === undefined && originalStrategySpec !== undefined
+          ? { ...proposal.rebalanceParams, strategySpec: originalStrategySpec }
+          : proposal.rebalanceParams,
+    }),
     ...(positionId !== undefined && { positionId }),
   };
 }

@@ -814,6 +814,50 @@ describe("evaluateAgentProposal", () => {
     expect(result.adjustedDecision?.action).toBe("REBALANCE");
   });
 
+  it("preserves the planned strategySpec when applying an echoed proposal", () => {
+    const result = evaluateAgentProposal(
+      makeProposal({
+        action: "REBALANCE",
+        poolAddress: "pool1",
+        confidence: 0.8,
+        rebalanceParams: { newLowerBinId: 100, newUpperBinId: 110, slippageBps: 0 },
+      }),
+      makeContext({
+        openPositions: [
+          {
+            id: "pos-1",
+            poolAddress: "pool1",
+            poolName: "SOL/USDC",
+            lowerBinId: 90,
+            upperBinId: 120,
+            liquidityShares: 0n,
+            depositedUsd: 1_000,
+            currentValueUsd: 1_000,
+            unrealizedPnlUsd: 0,
+            feesEarnedUsd: 0,
+            openedAt: Date.now(),
+          },
+        ],
+        originalDecision: {
+          action: "REBALANCE",
+          poolAddress: "pool1",
+          confidence: 0.8,
+          reasoning: "deterministic",
+          rebalanceParams: {
+            newLowerBinId: 100,
+            newUpperBinId: 110,
+            slippageBps: 50,
+            strategySpec: "bidask",
+          },
+        },
+      }),
+      makeConfig(),
+    );
+    expect(result.valid).toBe(true);
+    expect(result.adjustedDecision?.rebalanceParams?.strategySpec).toBe("bidask");
+    expect(result.adjustedDecision?.rebalanceParams?.newLowerBinId).toBe(100);
+  });
+
   it("does NOT waive the floor for HOLD -> ENTER (promotion)", () => {
     const result = evaluateAgentProposal(
       makeProposal({ action: "ENTER", poolAddress: "pool1", confidence: 0.5 }),
