@@ -257,9 +257,24 @@ jobs:
         run: |
           PLATFORM_KEY="${{ matrix.platform-key }}"
           if [ -n "${{ matrix.bundle_platform }}" ]; then
-            mkdir -p "node_modules/sqlite-vec-${PLATFORM_KEY}"
-            curl -fsSL "https://registry.npmjs.org/sqlite-vec-${PLATFORM_KEY}/-/sqlite-vec-${PLATFORM_KEY}-0.1.9.tgz" \
-              | tar -xz --strip-components=1 -C "node_modules/sqlite-vec-${PLATFORM_KEY}"
+            PKG="sqlite-vec-${PLATFORM_KEY}"
+            TARBALL="/tmp/${PKG}-0.1.9.tgz"
+            # Verify the downloaded tarball against the integrity hash pinned in
+            # bun.lock (the single source of truth) before extracting it.
+            EXPECTED="$(grep -E "^    \"${PKG}\": " bun.lock | grep -oE 'sha512-[A-Za-z0-9+/=]+' | tail -1)"
+            if [ -z "${EXPECTED}" ]; then
+              echo "::error::no lockfile integrity entry for ${PKG} in bun.lock"
+              exit 1
+            fi
+            curl -fsSL -o "${TARBALL}" "https://registry.npmjs.org/${PKG}/-/${PKG}-0.1.9.tgz"
+            ACTUAL="sha512-$(openssl dgst -sha512 -binary "${TARBALL}" | openssl base64 -A)"
+            if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+              echo "::error::${PKG} tarball integrity mismatch (expected ${EXPECTED}, got ${ACTUAL})"
+              exit 1
+            fi
+            mkdir -p "node_modules/${PKG}"
+            tar -xzf "${TARBALL}" --strip-components=1 -C "node_modules/${PKG}"
+            rm -f "${TARBALL}"
           else
             bun add --no-save "sqlite-vec-${PLATFORM_KEY}@0.1.9"
           fi
