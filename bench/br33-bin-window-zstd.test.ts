@@ -112,7 +112,11 @@ function slotBytes(binIndex: number): Buffer {
   const priceU128 = BigInt(150) * (1n << 64n);
   slot.writeBigUInt64LE(priceU128 & ((1n << 64n) - 1n), 16);
   slot.writeBigUInt64LE(priceU128 >> 64n, 24);
-  slot.writeBigUInt64LE(777n, 32);
+  // A bin aggregates every LP in it, so its liquidity_supply dwarfs any
+  // single position's share. The mark read enforces that chain invariant
+  // (`computePositionBinTotals` rejects share > supply as a stale-window
+  // desync), so the fixture supply must stay above `positionSharesBytes`.
+  slot.writeBigUInt64LE(1_000_000n, 32);
   return slot;
 }
 
