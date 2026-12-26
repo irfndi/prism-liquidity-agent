@@ -1033,12 +1033,9 @@ export function createSwaps(
           return { state: "finalized", error: null };
         case "confirmed":
           return { state: "confirmed", error: null };
-        case "processed":
-        case null:
-        case undefined:
+        default:
           return { state: "processed", error: null };
       }
-      return { state: "processed", error: null };
     });
   }
 

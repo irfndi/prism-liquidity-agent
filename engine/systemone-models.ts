@@ -311,7 +311,7 @@ export function normalizeSystemOneModelId(model: string): string {
   if (alias !== undefined) return alias;
   const lastSlash = lower.lastIndexOf("/");
   const suffix = lastSlash >= 0 ? lower.slice(lastSlash + 1) : lower;
-  return BUILT_IN_PROFILES.has(suffix) ? suffix : suffix;
+  return suffix;
 }
 
 function builtInSystemOneModelProfile(model: string): SystemOneModelProfile | null {

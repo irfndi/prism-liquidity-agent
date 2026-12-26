@@ -13,10 +13,6 @@
  *    `dynamicFeePct / baseFeePct` with NO base subtraction; a self-percentile
  *    burst damper flags a print above its own history, and a fee-death signal
  *    requires the ratio to stay under a floor for consecutive observations.
- * 3. Trailing-stop arming, "converted to quote above range", and USD-or-SOL
- *    position PnL evaluation (the SOL-denomination leak fix): a USD-only close
- *    cannot produce a SOL figure, and a SOL figure must divide basis by the
- *    ENTRY SOL price and proceeds by the EXIT SOL price — never a constant.
  */
 
 // ─── Markouts ────────────────────────────────────────────────────────────────
@@ -382,8 +378,6 @@ function isFeeDeadRatio(ratio: number | null | undefined, floor: number): boolea
   return ratio < floor;
 }
 
-// ─── Trailing stop arming ────────────────────────────────────────────────────
-
 // ─── Converted-above-range detection ─────────────────────────────────────────
 
 interface ConvertedAboveRangeInput {
@@ -474,5 +468,3 @@ export function isConvertedQuoteAboveRange(input: ConvertedAboveRangeInput): boo
   const verdict = convertedQuoteAboveRangeVerdict(input);
   return verdict.aboveRange && verdict.fullyConverted;
 }
-
-// ─── Position PnL by denomination (USD | SOL) ────────────────────────────────

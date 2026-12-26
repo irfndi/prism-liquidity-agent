@@ -73,7 +73,6 @@ interface BatchPayload {
   readonly reports: ReadonlyArray<ErrorReport>;
 }
 
-/** Request headers built without ever assigning `undefined`. */
 /** Error-batch headers: JSON content type always sent; Bearer auth only when a key is configured. */
 type ErrorBatchHeaders = {
   "Content-Type": string;
@@ -213,8 +212,7 @@ function classifyError(error: Error): ErrorCategory {
   // Only inspect the error message for update-related keywords; stack traces
   // from test frameworks or Vitest internals (e.g. "updateSnapshot") must not
   // cause unrelated errors to be classified as UpdateFailure.
-  const lowerMsg = (error.message ?? "").toLowerCase();
-  if (UPDATE_MESSAGE_KEYWORDS.some((keyword) => lowerMsg.includes(keyword))) return "UpdateFailure";
+  if (UPDATE_MESSAGE_KEYWORDS.some((keyword) => message.includes(keyword))) return "UpdateFailure";
   return "Unknown";
 }
 

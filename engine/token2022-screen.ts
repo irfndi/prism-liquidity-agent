@@ -42,7 +42,6 @@ interface Token2022ScreenInput {
 }
 
 const DEFAULT_PUBLIC_KEY = PublicKey.default;
-const MAX_U16 = 0xffff;
 const TLV_HEADER_SIZE = 4;
 
 function publicKeyOrNull(value: PublicKey | string): PublicKey | null {
@@ -100,9 +99,6 @@ function parseMintTlv(tlvData: Buffer): TlvParseResult {
     }
     const type = tlvData.readUInt16LE(offset);
     const length = tlvData.readUInt16LE(offset + 2);
-    if (length > MAX_U16) {
-      return { ok: false, reason: "malformed Token-2022 TLV: invalid extension length" };
-    }
     if (type === ExtensionType.Uninitialized && length === 0) {
       // Zero-filled padding between/after entries is legal in Token-2022 TLV.
       offset += TLV_HEADER_SIZE;

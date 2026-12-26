@@ -629,7 +629,6 @@ export function isEnvOnlyConfigKey(key: string): boolean {
   return isSecretConfigKey(key) || isUrlConfigKey(key) || ENV_ONLY_CONFIG_KEYS.has(key);
 }
 
-/** Every KNOWN key that must never be written to config.toml or the DB sidecar. */
 /** Config keys RETIRED from the surface, mapped to why they went. A retired
  *  key is deliberately NOT "unknown": a profile or a previously signed pack
  *  that still carries one is diagnosed as retired and ignored — never as a

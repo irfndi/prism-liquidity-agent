@@ -828,8 +828,8 @@ async function resolveGrossWithdrawal(
   let grossWithdrawnUsd = exit.grossWithdrawnUsd;
   if (grossWithdrawnUsd === null && hasMeasuredEntryOverhead(candidate.entryOverheadUsd)) {
     const storedWithdrawn = finiteOrNull(candidate.withdrawnUsd);
-    if (storedWithdrawn !== null && candidate.entryOverheadUsd !== null) {
-      grossWithdrawnUsd = storedWithdrawn + candidate.entryOverheadUsd;
+    if (storedWithdrawn !== null) {
+      grossWithdrawnUsd = storedWithdrawn + (candidate.entryOverheadUsd ?? 0);
     }
   }
   if (grossWithdrawnUsd !== null) return { ok: true, value: grossWithdrawnUsd };

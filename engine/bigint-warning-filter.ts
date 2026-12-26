@@ -16,7 +16,7 @@ const BIGINT_BINDINGS_MARKER = "bigint: Failed to load bindings";
 // debug line on STDOUT before intended output and broke stdout-parsing scripts
 // (e.g. `prism --version`). Routing the note through stderr matches the warning
 // being replaced; the audit-trail file no longer records the note — an acceptable
-// trade for a clean stdout. Exported so tests can assert on the exact channel/text.
+// trade for a clean stdout.
 const BIGINT_FALLBACK_NOTE =
   "bigint-buffer native addon unavailable — using pure-JS fallback (identical results)";
 

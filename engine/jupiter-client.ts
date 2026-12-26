@@ -25,7 +25,6 @@
 // until a keyed quota is documented. No new env knob: presence of
 // JUPITER_API_KEY is retained for future tiering but selects the same rate.
 const MIN_JUPITER_REQUEST_INTERVAL_MS = 2_500;
-const KEYED_JUPITER_REQUEST_INTERVAL_MS = 2_500;
 // Ceiling on any single pacing wait: beyond this the slot is treated as
 // stale (clock anomaly / cross-isolation state) and reset.
 const MAX_JUPITER_SLOT_WAIT_MS = 5 * 60_000;
@@ -229,10 +228,7 @@ export function resetJupiterGateForTest(): void {
 }
 
 function intervalMs(): number {
-  if (testIntervalMs !== undefined) return testIntervalMs;
-  // ponytail: env read per call is ~ns; process env is static per process.
-  const keyed = (process.env.JUPITER_API_KEY ?? "").trim() !== "";
-  return keyed ? KEYED_JUPITER_REQUEST_INTERVAL_MS : MIN_JUPITER_REQUEST_INTERVAL_MS;
+  return testIntervalMs !== undefined ? testIntervalMs : MIN_JUPITER_REQUEST_INTERVAL_MS;
 }
 
 function baseCooldownMs(): number {

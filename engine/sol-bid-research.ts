@@ -214,7 +214,7 @@ function clampUnit(value: number | undefined): number {
 export function solBidPaperCloseCostsUsd(input: SolBidPaperCloseCostsInput): number {
   if (!isFinitePositive(input.positionSizeUsd)) return 0;
   const exitSwapCostPct = clampUnit(input.exitSwapCostPct);
-  const xLegValueUsd = Math.max(0, finiteNonNegative(input.xLegValueUsd));
+  const xLegValueUsd = finiteNonNegative(input.xLegValueUsd);
   const txCostUsd = finiteNonNegative(input.txCostUsd);
   const harvestCostUsd = finiteNonNegative(input.harvestCostUsd);
   const ageDays = Number.isFinite(input.ageDays) && input.ageDays > 0 ? input.ageDays : 0;

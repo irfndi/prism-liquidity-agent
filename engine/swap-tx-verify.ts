@@ -404,10 +404,6 @@ function inspectTokenTransfer(args: {
     (authority !== null && authority.equals(policy.wallet)) ||
     (source !== null && policy.walletAtas.has(source.toBase58()));
   if (!walletOriginated) return;
-  if (destination === null) {
-    reasons.push(`instruction ${index}: SPL transfer destination could not be resolved`);
-    return;
-  }
   const destinationKey = destination.toBase58();
   if (!policy.allowedDestinations.has(destinationKey)) {
     reasons.push(
@@ -1252,10 +1248,8 @@ function verifyTokenMintDelta(args: {
     reasons.push(`simulated token balance metadata is incomplete for ${role} mint ${mint}`);
     return false;
   }
-  const pre = preAvailable ? walletTokenTotal(metadata.preTokenBalances, mint, walletAddress) : 0n;
-  const post = postAvailable
-    ? walletTokenTotal(metadata.postTokenBalances, mint, walletAddress)
-    : 0n;
+  const pre = walletTokenTotal(metadata.preTokenBalances, mint, walletAddress);
+  const post = walletTokenTotal(metadata.postTokenBalances, mint, walletAddress);
   if (pre === null || post === null) {
     reasons.push("simulated token balance metadata is malformed");
     return false;

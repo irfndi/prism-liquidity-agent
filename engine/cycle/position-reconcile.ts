@@ -1133,5 +1133,3 @@ export function reconcilePositions(
     return { succeeded: true, unresolvedPoolAddresses };
   });
 }
-
-// ─── Build the dependency layer ──────────────────────────────────────────────

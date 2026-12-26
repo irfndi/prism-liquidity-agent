@@ -68,7 +68,6 @@ import {
 export { SYSTEMONE_DISABLED, SYSTEMONE_POOL_QUESTION_IDS } from "./systemone-contract.js";
 export type { SystemOneJudgments, SystemOnePoolState } from "./systemone-contract.js";
 
-export const SYSTEMONE_MODEL = "clef-2";
 const SYSTEMONE_DEFAULT_TIMEOUT_MS = 10_000;
 
 const TEST_ENV = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
@@ -114,7 +113,6 @@ interface ResolvedSystemOneTarget {
   readonly provider: SystemOneProtocol;
   /** Selected provider alias before protocol normalization (e.g. ollama/openrouter). */
   readonly providerIdentity: string;
-  readonly protocol: SystemOneProtocol;
   readonly model: string;
   readonly baseUrl: string;
   readonly accountId: string;
@@ -262,7 +260,6 @@ export function resolveSystemOneTarget(
     enabled,
     provider,
     providerIdentity: providerIdentity === "" ? provider : providerIdentity,
-    protocol: provider,
     model,
     baseUrl,
     accountId,
@@ -1224,7 +1221,6 @@ function fallbackTargetForPlan(caps: SystemOneResolvedCapabilities): ResolvedSys
     enabled: true,
     provider: caps.provider,
     providerIdentity: caps.provider,
-    protocol: caps.protocol,
     model: caps.id,
     baseUrl: "",
     accountId: "",

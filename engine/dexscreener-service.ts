@@ -356,7 +356,6 @@ async function fetchDexscreenerTokenChunk(
     if (mint.length === 0) continue;
     try {
       const encoded = encodeURIComponent(mint);
-      if (encoded.length === 0) continue;
       encodedMints.push(encoded);
       requestedMints.push(mint);
     } catch {
@@ -651,7 +650,6 @@ function prepareDexBatchChunk(chunk: ReadonlyArray<string>): DexBatchChunkTarget
     if (address.length === 0) continue;
     try {
       const encoded = encodeURIComponent(address);
-      if (encoded.length === 0) continue;
       encodedAddresses.push(encoded);
       requested.add(address);
     } catch {

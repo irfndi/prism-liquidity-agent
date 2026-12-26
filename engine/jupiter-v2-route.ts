@@ -2,7 +2,6 @@ import { SOL_MINT } from "./constants.js";
 import type { JsonValue } from "./types.js";
 import type { JupiterV2PlatformFee, JupiterV2Router } from "./jupiter-v2-schemas.js";
 import {
-  DEFAULT_JUPITER_V2_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS,
   DEFAULT_JUPITER_V2_MAX_PRIORITY_FEE_LAMPORTS,
   parseJupiterAtomicString,
   parseJupiterV2ExpireAtMs,
@@ -677,7 +676,3 @@ export function resolveJupiterV2ModeRoute(input: {
 export function isJupiterV2Router(value: unknown): value is JupiterV2Router {
   return value === "metis" || value === "jupiterz" || value === "dflow" || value === "okx";
 }
-
-/** Default maximum compute-unit price cap derived from the fee cap. */
-export const JUPITER_V2_DEFAULT_COMPUTE_UNIT_PRICE_CAP =
-  DEFAULT_JUPITER_V2_MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS;
