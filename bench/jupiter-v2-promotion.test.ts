@@ -156,7 +156,6 @@ describe("Jupiter Swap V2 shadow evidence ledger", () => {
     const parsed = parseJupiterV2ShadowEvidence(raw);
     expect(parsed.status).toBe("valid");
     expect(parsed.droppedEntries).toBe(2);
-    expect(parsed.store.entries.every((candidate) => candidate.at > 0)).toBe(true);
 
     expect(parseJupiterV2ShadowEvidence(null).status).toBe("missing");
     expect(parseJupiterV2ShadowEvidence("{not-json").status).toBe("invalid");

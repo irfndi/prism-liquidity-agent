@@ -76,7 +76,6 @@ describe("hasVecMemoryTable", () => {
 
 describe("DbService memory operations when vec_memory is absent", () => {
   it("pruneMemory returns 0 without throwing", async () => {
-    const db = new Database(":memory:");
     const layer = DbLive(":memory:");
 
     const result = await run(
@@ -87,11 +86,9 @@ describe("DbService memory operations when vec_memory is absent", () => {
       layer,
     );
     expect(result).toBe(0);
-    db.close();
   });
 
   it("queryMemory returns empty array without throwing", async () => {
-    const db = new Database(":memory:");
     const layer = DbLive(":memory:");
 
     const result = await run(
@@ -102,7 +99,6 @@ describe("DbService memory operations when vec_memory is absent", () => {
       layer,
     );
     expect(result).toEqual([]);
-    db.close();
   });
 });
 

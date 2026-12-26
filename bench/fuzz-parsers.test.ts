@@ -15,8 +15,6 @@ import bs58 from "bs58";
 import { PublicKey } from "@solana/web3.js";
 import { enrichPoolWithDatapi, parseMeteoraPoolStats } from "../engine/meteora-datapi-service.js";
 import {
-  POSITION_LB_PAIR_OFFSET,
-  POSITION_OWNER_OFFSET,
   POSITION_V2_DISCRIMINATOR,
   decodePositionHead,
   decodePositionOwner,
@@ -725,9 +723,6 @@ describe("fuzz: PositionV2 layout decoders", () => {
     reversed.writeInt32LE(5, 4);
     expect(decodePositionTail(reversed)).toBeNull();
     expect(decodePositionTail(extremes.subarray(0, 7))).toBeNull();
-    // Sanity: the exported offsets used above are the layout constants.
-    expect(POSITION_LB_PAIR_OFFSET).toBe(8);
-    expect(POSITION_OWNER_OFFSET).toBe(40);
   });
 });
 

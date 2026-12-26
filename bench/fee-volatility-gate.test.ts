@@ -10,7 +10,7 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
-import { AuditService, DbService } from "../engine/services.js";
+import { AuditService } from "../engine/services.js";
 import {
   makeAdapter,
   makeDatapiStats,
@@ -50,8 +50,6 @@ async function runOnce(poolAddress: string, layer: ReturnType<typeof makeTestLay
   const test = Effect.gen(function* () {
     yield* runProgramCycle(program, { cycles: 3, fallbackMs: 3_000 });
     const audit = yield* AuditService;
-    const db = yield* DbService;
-    yield* db.setMetadata("noop", "1").pipe(Effect.catch(() => Effect.void));
     return yield* audit.getRecentDecisions(200);
   });
   // SAFETY: the audit fixture returns DecisionRow-shaped rows; the filter narrows none.

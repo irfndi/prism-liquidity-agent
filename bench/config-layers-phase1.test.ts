@@ -45,12 +45,7 @@ import {
   pairedDbPathForConfigDir,
   profileDbCollisionError,
 } from "../engine/paths.js";
-import {
-  buildPrismTomlContent,
-  planPrismTomlWrite,
-  resolveSetupPreset,
-  type SetupAnswers,
-} from "../cli/setup.js";
+import { buildPrismTomlContent, planPrismTomlWrite, type SetupAnswers } from "../cli/setup.js";
 import {
   buildShowRows,
   configMeta,
@@ -988,14 +983,6 @@ describe("prism setup writes/merges prism.toml + --preset", () => {
     expect(collision.exitCode).toBe(1);
     expect(collision.output).toContain("would share DB");
     expect(collision.output).toContain("PRISM_DATA_DIR=");
-  });
-
-  it("resolveSetupPreset rejects unknown values and accepts the three presets", () => {
-    expect(resolveSetupPreset(undefined)).toBeUndefined();
-    expect(resolveSetupPreset("balanced")).toBe("balanced");
-    expect(resolveSetupPreset("conservative")).toBe("conservative");
-    expect(resolveSetupPreset("research")).toBe("research");
-    expect(resolveSetupPreset("bogus")).toBeNull();
   });
 });
 

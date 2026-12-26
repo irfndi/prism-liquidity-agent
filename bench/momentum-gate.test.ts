@@ -120,12 +120,6 @@ describe("weightedEntryScore momentum term", () => {
     expect(sat).toBeCloseTo(weightedEntryScore(makeMetrics(), makeWeights()) + 0.15, 6);
   });
 
-  it("absent netDriftBins behaves as zero drift (2-arg call sites unchanged)", () => {
-    expect(weightedEntryScore(makeMetrics(), makeWeights())).toBe(
-      weightedEntryScore(makeMetrics(), makeWeights()),
-    );
-  });
-
   it("NaN drift contributes 0 (fail-closed)", () => {
     const nan = weightedEntryScore(makeMetrics({ netDriftBins: NaN }), makeWeights(), MOMENTUM);
     expect(nan).toBe(weightedEntryScore(makeMetrics(), makeWeights()));

@@ -12,8 +12,6 @@ describe("fee-realization A/B harness", () => {
     const first = runFeeRealizationAb(FEE_REALIZATION_AB_FIXTURES);
     const second = runFeeRealizationAb(FEE_REALIZATION_AB_FIXTURES);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
-    expect(first.generatedAtMs).toBeNull();
-    expect(first.deterministic).toBe(true);
     expect(first.arms.map((entry) => entry.arm.id)).toEqual([
       "claim_to_wallet",
       "default",

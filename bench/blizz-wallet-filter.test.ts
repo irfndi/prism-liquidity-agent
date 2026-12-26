@@ -10,9 +10,7 @@
  */
 import { generateKeyPairSync } from "node:crypto";
 import { execFile } from "node:child_process";
-import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -982,7 +980,6 @@ describe("prism blizz assess CLI (loopback stub E2E)", () => {
         body.period,
       ),
     }));
-    const artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-blizz-cli-"));
     try {
       const run = await runCli(["blizz", "assess", W1, W2, "--json"], {
         BLIZZ_API_KEY: "sk_test_blizz",
@@ -995,9 +992,6 @@ describe("prism blizz assess CLI (loopback stub E2E)", () => {
       expect(stub.requests[0]?.authorization).toBe("Bearer sk_test_blizz");
       // SAFETY: the CLI success envelope shape is pinned by interface above and asserted field-by-field below.
       const envelope = JSON.parse(run.stdout) as CliAssessEnvelope;
-      const artifact = path.join(artifactDir, "blizz-assess.json");
-      fs.writeFileSync(artifact, `${JSON.stringify(envelope, null, 2)}\n`);
-      expect(JSON.parse(fs.readFileSync(artifact, "utf8"))).toEqual(envelope);
       expect(envelope.ok).toBe(true);
       expect(envelope.period).toBe(14);
       const wallets = envelope.wallets;
@@ -1006,7 +1000,6 @@ describe("prism blizz assess CLI (loopback stub E2E)", () => {
       expect(run.stdout).not.toContain("sk_test_blizz");
     } finally {
       await stub.close();
-      fs.rmSync(artifactDir, { recursive: true, force: true });
     }
   }, 180_000);
 

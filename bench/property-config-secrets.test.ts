@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
-import { isEnvOnlyConfigKey, isSecretConfigKey, isUrlConfigKey } from "../engine/config/fields.js";
+import { isEnvOnlyConfigKey, isSecretConfigKey } from "../engine/config/fields.js";
 import {
   classifyConfigKeyForMigration,
   KNOWN_CONFIG_KEYS,
@@ -110,8 +110,6 @@ describe("property: the shipped key list agrees with its own screen", () => {
       secretCount += 1;
       expect(isEnvOnlyConfigKey(key)).toBe(true);
       expect(classifyConfigKeyForMigration(key)).toBe("secret-env");
-      // A URL is a separate env-only class; a credential is never merely a URL.
-      expect(isUrlConfigKey(key) || isSecretConfigKey(key)).toBe(true);
     }
     // Guard against a vacuous pass: this suite is worthless if the screen has
     // stopped recognising anything.

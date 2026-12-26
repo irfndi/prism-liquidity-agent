@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import { asOwner } from "./helpers.js";
 import { Effect, Layer } from "effect";
 import { DbLive, PRICE_SCALE_MIGRATION_KEY, type PositionRecord } from "../engine/db-service.js";
@@ -43,10 +43,6 @@ function makePosition(poolAddress: string, paperExitedAt: number | null = null):
 }
 
 describe("DbService — paper-exit tracking", () => {
-  beforeEach(() => {
-    // Each test gets a fresh in-memory SQLite database via DbLive(":memory:").
-  });
-
   it("saves a position with paperExitedAt=null and round-trips it as null", () => {
     const layer = DbLive(":memory:");
     const pos = makePosition("PoolA", null);

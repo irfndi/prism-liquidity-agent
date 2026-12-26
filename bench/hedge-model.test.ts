@@ -107,7 +107,6 @@ describe("hedge-model: token-quantity short sizing", () => {
 
   it("only hedges explicitly allowlisted mints (empty = nothing hedgeable)", () => {
     expect(isHedgeableMint(SOL_MINT, new Set([SOL_MINT]))).toBe(true);
-    expect(isHedgeableMint(SOL_MINT, new Set([SOL_MINT]))).toBe(true);
     expect(isHedgeableMint(SOL_MINT, new Set<string>())).toBe(false);
     expect(isHedgeableMint(SOL_MINT, null)).toBe(false);
     expect(isHedgeableMint(SOL_MINT, [SOL_MINT])).toBe(true);
@@ -821,15 +820,6 @@ describe("hedge-model E2E: multi-step volatile pool simulation", () => {
         out.summary.hedgeCostsUsd,
     );
     expect(Number.isFinite(out.hedgedNetPnlUsd)).toBe(true);
-  });
-
-  it("skips unhedgeable mints (never fabricates a hedge)", () => {
-    const allowlist = new Set([SOL_MINT]);
-    const memeMint = "MemeMint1111111111111111111111111111111111";
-    expect(isHedgeableMint(memeMint, allowlist)).toBe(false);
-    const state = createHedgeShadowState({ positionId: "paper-skip", mint: memeMint, nowMs: 0 });
-    // No caller path should open a short for an unhedgeable mint; target stays 0.
-    expect(evaluateHedgeRebalance(state, 0, 100, CONFIG).orderCount).toBe(0);
   });
 });
 

@@ -500,8 +500,6 @@ describe("snapshot statsSource trust model on replay", () => {
 
   it("a synthetic tick is classified 'heuristic' (not 'datapi'), keeping the fee-rate gate off", () => {
     const pool = replayPool({ ...outlierFees, statsSource: "heuristic" });
-    expect(pool.statsSource).toBe("heuristic");
-    expect(pool.statsSource).not.toBe("datapi");
     const auth = DLMMStrategy.checkVolumeAuthenticity(pool, pool.statsSource === "datapi");
     expect(auth.flags.some((f: string) => f.includes("outlier"))).toBe(false);
     expect(DLMMStrategy.passesPreFilter(pool, auth.score, 0.5, 50_000, 0.7, 0.3)).toBe(true);

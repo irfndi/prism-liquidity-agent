@@ -879,7 +879,6 @@ describe("adapter tx-submission routing + capped priority/Jito wiring", () => {
       expect(sentRaw).not.toBeNull();
       const sent = VersionedTransaction.deserialize(sentRaw!);
       const message = sent.message;
-      expect(message).toBeInstanceOf(Object);
       if (!("compiledInstructions" in message) || !("staticAccountKeys" in message)) {
         expect.fail("expected a compiled versioned message");
       }

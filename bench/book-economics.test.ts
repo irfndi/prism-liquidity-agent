@@ -6,7 +6,6 @@ import {
   summarizeOverheadDecomposition,
 } from "../engine/book-economics.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
-import { computeRealizedPnlUsd } from "../engine/pnl.js";
 
 const SOL_LAMPORTS = 1_000_000_000n;
 
@@ -301,21 +300,6 @@ describe("entry-overhead decomposition (refundable rent vs sunk costs)", () => {
     // Complete row's unallocated 0 is measured, so the average is (0 + 1.2) / 2.
     expect(summary.avgUnallocatedOverheadUsd).toBeCloseTo(0.6, 9);
     expect(summary.totalUnallocatedOverheadUsd).toBeCloseTo(1.2, 9);
-  });
-
-  it("never alters the realized PnL identity", () => {
-    // Decomposition is additive reporting only: the realized identity stays
-    // finalValue + fees + rewards − basis.
-    const realized = computeRealizedPnlUsd(10.5, 1.25, 10, 0.25);
-    decompose({
-      entryOverheadUsd: 1.25,
-      enterMetadata: JSON.stringify({
-        entryOverheadUsd: 1.25,
-        rentLockUsd: 6.75,
-        prepCostUsd: 0.1,
-      }),
-    });
-    expect(computeRealizedPnlUsd(10.5, 1.25, 10, 0.25)).toBe(realized);
   });
 });
 
