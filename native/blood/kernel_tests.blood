@@ -4226,3 +4226,120 @@ test "W14 downtrend and tremor kernels malformed payloads decode to none" {
         .Some(_) => assert false,
     }
 }
+
+// W15 maker-unwind laws: `maker_unwind_*` in native/lean/PrismFormal/Laws.lean.
+// The kernel takes integer micro-USD / bps / bin / ms operands; the host
+// projects USD with the same floor/ceil quantizers the TS kernel uses.
+
+fn maker_unwind_base_config() -> maker_unwind_kernels.MakerUnwindConfig {
+    maker_unwind_kernels.MakerUnwindConfig {
+        enabled: true, width_bins: 6, min_offset_bins: 1, max_timeout_ms: 1_800_000,
+        max_loss_bps: -500, min_expected_save_bps: 30, max_downtrend_bps: -300,
+    }
+}
+
+fn maker_unwind_base_input() -> maker_unwind_kernels.MakerUnwindInput {
+    maker_unwind_kernels.MakerUnwindInput {
+        oor_code: 0, active_bin_id: 5_000, bin_step: 100, has_token_x: true,
+        is_quote_stable_or_sol_x: false, position_size_micro: 20_000_000,
+        unrealized_pnl_bps: -100, recent_drift_bps: -20, estimated_taker_impact_bps: 150,
+        base_fee_rate_bps: 100, relist_gas_cost_micro: 30_000, started_known: false,
+        unwind_started_at_ms: 0, now_ms: 1_000_000, loss_cap_breached: false,
+    }
+}
+
+test "W15 a loss-cap breach forces the taker exit inside an active window" {
+    let input = maker_unwind_base_input()
+    input.unwind_started_at_ms = 100_000
+    input.started_known = true
+    input.unrealized_pnl_bps = -500
+    let verdict = maker_unwind_kernels.evaluate_maker_unwind(input, maker_unwind_base_config())
+    assert verdict.action == maker_unwind_kernels.ACTION_FORCE
+    assert verdict.reason == maker_unwind_kernels.REASON_LOSS_CAP
+}
+
+test "W15 an explicit loss-cap flag wins over a malformed config" {
+    let input = maker_unwind_base_input()
+    input.loss_cap_breached = true
+    let config = maker_unwind_base_config()
+    config.width_bins = 0
+    config.min_expected_save_bps = -1
+    let verdict = maker_unwind_kernels.evaluate_maker_unwind(input, config)
+    assert verdict.action == maker_unwind_kernels.ACTION_FORCE
+    assert verdict.reason == maker_unwind_kernels.REASON_LOSS_CAP
+}
+
+test "W15 timeout forces the taker exit at the threshold and holds one ms earlier" {
+    let input = maker_unwind_base_input()
+    input.unwind_started_at_ms = 100_000
+    input.started_known = true
+    let config = maker_unwind_base_config()
+    config.max_timeout_ms = 900_000
+    let hit = maker_unwind_kernels.evaluate_maker_unwind(input, config)
+    assert hit.action == maker_unwind_kernels.ACTION_FORCE
+    assert hit.reason == maker_unwind_kernels.REASON_TIMEOUT
+    config.max_timeout_ms = 900_001
+    let hold = maker_unwind_kernels.evaluate_maker_unwind(input, config)
+    assert hold.action == maker_unwind_kernels.ACTION_HOLD
+    assert hold.remaining_ms == 1
+}
+
+test "W15 a place keeps the Ask strictly above the active bin" (seed: u64, mut random: std.Tape) {
+    let input = maker_unwind_base_input()
+    input.active_bin_id = random.pick(20_000).to_i64() - 10_000
+    input.recent_drift_bps = 0
+    let config = maker_unwind_base_config()
+    let verdict = maker_unwind_kernels.evaluate_maker_unwind(input, config)
+    let places = verdict.action == maker_unwind_kernels.ACTION_PLACE
+    assert !places || (input.active_bin_id < verdict.lower_bin_id
+        && verdict.lower_bin_id <= verdict.upper_bin_id
+        && verdict.upper_bin_id == verdict.lower_bin_id + 5
+        && verdict.expected_edge_bps >= 0
+        && verdict.expected_edge_bps >= 30
+        && verdict.timeout_at_ms == input.now_ms + 1_800_000)
+}
+
+test "W15 a negative edge never places" (seed: u64, mut random: std.Tape) {
+    let input = maker_unwind_base_input()
+    input.estimated_taker_impact_bps = random.pick(30).to_i64()
+    input.base_fee_rate_bps = random.pick(30).to_i64()
+    input.relist_gas_cost_micro = 30_000
+    let config = maker_unwind_base_config()
+    config.min_expected_save_bps = 0
+    let verdict = maker_unwind_kernels.evaluate_maker_unwind(input, config)
+    let places = verdict.action == maker_unwind_kernels.ACTION_PLACE
+    assert !places || verdict.expected_edge_bps >= 0
+}
+
+test "W15 a quote leg or empty Token X never places" (seed: u64, mut random: std.Tape) {
+    let input = maker_unwind_base_input()
+    input.is_quote_stable_or_sol_x = random.pick(2) == 0
+    input.has_token_x = random.pick(2) == 0
+    let blocked = input.is_quote_stable_or_sol_x || !input.has_token_x
+    let config = maker_unwind_base_config()
+    let verdict = maker_unwind_kernels.evaluate_maker_unwind(input, config)
+    assert !blocked || verdict.action != maker_unwind_kernels.ACTION_PLACE
+}
+
+test "W15 gas bps is the conservative ceiling" (seed: u64, mut random: std.Tape) {
+    let size_micro = 1 + random.pick(50_000_000)
+    let gas_micro = random.pick(1_000_000)
+    let bound = maker_unwind_kernels.gas_bps(size_micro, gas_micro)
+    if bound is .Some(bps) {
+        if gas_micro == 0 {
+            assert bps == 0
+        } else {
+            assert gas_micro * 10_000 <= bps * size_micro
+            assert (bps - 1) * size_micro < gas_micro * 10_000
+        }
+    } else {
+        assert size_micro == 0
+    }
+}
+
+test "W15 maker-unwind malformed payload decodes to none" {
+    match maker_unwind_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

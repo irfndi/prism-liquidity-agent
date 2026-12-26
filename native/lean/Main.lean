@@ -1814,6 +1814,51 @@ private def runKernel : String → List String → Option String
       let result := tremor_step valid minDrops pnlBps nowMs windowMs dropBps severeDropBps
         rearmBps bounceExitBps rebreakBps prior
       return renderTremorResult result
+  -- W15 maker-unwind policy kernel.
+  | "maker_unwind_gas_bps", [a, b] => do
+      let sizeMicro ← parseNat a
+      let gasMicro ← parseNat b
+      return renderOptNat (maker_unwind_gas_bps sizeMicro gasMicro)
+  | "evaluate_maker_unwind",
+      a :: b :: c :: d :: e :: f :: g :: h :: i :: j :: k :: l :: m :: n :: o :: p :: q :: r ::
+        s :: t :: u :: v :: [] => do
+      let oorCode ← parseNat a
+      let activeBinId ← parseSigned b
+      let binStep ← parseNat c
+      let hasTokenX ← parseBool d
+      let isQuote ← parseBool e
+      let positionSizeMicro ← parseNat f
+      let unrealizedPnlBps ← parseSigned g
+      let recentDriftBps ← parseSigned h
+      let estimatedTakerImpactBps ← parseSigned i
+      let baseFeeRateBps ← parseSigned j
+      let relistGasCostMicro ← parseNat k
+      let startedKnown ← parseBool l
+      let started ← parseSigned m
+      let nowMs ← parseSigned n
+      let lossCapBreached ← parseBool o
+      let enabled ← parseBool p
+      let widthBins ← parseNat q
+      let minOffsetBins ← parseNat r
+      let maxTimeoutMs ← parseNat s
+      let maxLossBps ← parseSigned t
+      let minExpectedSaveBps ← parseSigned u
+      let maxDowntrendBps ← parseSigned v
+      let input : MakerUnwindInput :=
+        { oorCode := oorCode, activeBinId := activeBinId, binStep := binStep,
+          hasTokenX := hasTokenX, isQuoteStableOrSolX := isQuote,
+          positionSizeMicro := positionSizeMicro, unrealizedPnlBps := unrealizedPnlBps,
+          recentDriftBps := recentDriftBps,
+          estimatedTakerImpactBps := estimatedTakerImpactBps,
+          baseFeeRateBps := baseFeeRateBps, relistGasCostMicro := relistGasCostMicro,
+          unwindStartedAtMs := if startedKnown then some started else none,
+          nowMs := nowMs, lossCapBreached := lossCapBreached }
+      let config : MakerUnwindConfig :=
+        { enabled := enabled, widthBins := widthBins, minOffsetBins := minOffsetBins,
+          maxTimeoutMs := maxTimeoutMs, maxLossBps := maxLossBps,
+          minExpectedSaveBps := minExpectedSaveBps, maxDowntrendBps := maxDowntrendBps }
+      let verdict := evaluate_maker_unwind input config
+      return s!"{verdict.action}|{verdict.reason}|{verdict.lowerBinId}|{verdict.upperBinId}|{verdict.expectedEdgeBps}|{verdict.timeoutAtMs}|{verdict.remainingMs}"
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
