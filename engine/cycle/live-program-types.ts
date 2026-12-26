@@ -79,6 +79,23 @@ import type {
 import type { WashEvidence } from "../wash-forensics.js";
 import type { Effect, Fiber } from "effect";
 
+type MintAuthorityAuth = Effect.Success<
+  ReturnType<
+    (mintAddress: string) => Effect.Effect<
+      {
+        mintAuthority: string | null;
+        freezeAuthority: string | null;
+        transferFeeEnabled?: boolean;
+        tokenProgram?: "token" | "token-2022";
+        token2022Safe?: boolean;
+        token2022RejectReasons?: ReadonlyArray<string>;
+        token2022Extensions?: ReadonlyArray<string>;
+      },
+      Error
+    >
+  >
+> | null;
+
 export interface LiveProgramRuntime {
   config: AppConfig;
   microSol: {
@@ -168,54 +185,7 @@ export interface LiveProgramRuntime {
   copySignalsOption: import("effect/Option").Option<
     import("../copy-trading-signals.js").CopySignalApi
   >;
-  allPositions: readonly {
-    positionId: string;
-    poolAddress: string;
-    positionPubKey: string | null;
-    depositedUsd: number;
-    currentValueUsd: number;
-    tokenXSymbol: string;
-    tokenYSymbol: string;
-    tokenXMint?: string | null | undefined;
-    tokenYMint?: string | null | undefined;
-    activeBinId: number;
-    lowerBinId: number;
-    upperBinId: number;
-    timestamp: number;
-    outOfRangeSince: number | null;
-    oorCycleCount: number;
-    lastFeeClaimAt: number;
-    trailingStopThreshold: number | null;
-    highestValueUsd: number | null;
-    lastRebalanceAt: number;
-    paperExitedAt: number | null;
-    entrySignalTimestamp: number | null;
-    entrySignalSnapshotId: number | null;
-    entryPriceUsd: number | null;
-    entryAmountXUsd: number | null;
-    entryAmountYUsd: number | null;
-    cumulativeFeesClaimedUsd: number;
-    cumulativeRewardsClaimedUsd: number;
-    closedAt: number | null;
-    realizedPnlUsd: number | null;
-    entrySolPriceUsd?: number | null;
-    realizedPnlSol?: number | null;
-    positionMode?: string | null;
-    tpLadderJson?: string | null;
-    invalidationStopPrice?: number | null;
-    launchRunner?: boolean | null;
-    launchRunnerSteps?: number | null;
-    launchRunnerAnchorPrice?: number | null;
-    valuationAnchorPriceUsd?: number | null;
-    valuationAnchorBinId?: number | null;
-    valuationAnchorValueUsd?: number | null;
-    valuationAnchorQuotePriceUsd?: number | null;
-    entryOverheadUsd?: number | null | undefined;
-    settlementCloseSolProceedsUsd?: number | null | undefined;
-    settlementDirectLegProceedsUsd?: number | null | undefined;
-    settlementDirectLegAtomicsJson?: string | null | undefined;
-    closePendingVerificationAt?: number | null | undefined;
-  }[];
+  allPositions: readonly PositionRecord[];
   trackedPositions: Map<string, PositionRecord>;
   pendingCloseIds: readonly string[];
   shuttingDown: boolean;
@@ -829,38 +799,8 @@ export interface LiveProgramRuntime {
   classifyFreezeTrust: (
     pool: PoolState,
     datapiStats: MeteoraPoolStats | null,
-    authX: Effect.Success<
-      ReturnType<
-        (mintAddress: string) => Effect.Effect<
-          {
-            mintAuthority: string | null;
-            freezeAuthority: string | null;
-            transferFeeEnabled?: boolean;
-            tokenProgram?: "token" | "token-2022";
-            token2022Safe?: boolean;
-            token2022RejectReasons?: ReadonlyArray<string>;
-            token2022Extensions?: ReadonlyArray<string>;
-          },
-          Error
-        >
-      >
-    > | null,
-    authY: Effect.Success<
-      ReturnType<
-        (mintAddress: string) => Effect.Effect<
-          {
-            mintAuthority: string | null;
-            freezeAuthority: string | null;
-            transferFeeEnabled?: boolean;
-            tokenProgram?: "token" | "token-2022";
-            token2022Safe?: boolean;
-            token2022RejectReasons?: ReadonlyArray<string>;
-            token2022Extensions?: ReadonlyArray<string>;
-          },
-          Error
-        >
-      >
-    > | null,
+    authX: MintAuthorityAuth,
+    authY: MintAuthorityAuth,
   ) => FreezeTrustClassification;
   screenPoolSafety: (
     poolAddress: string,
@@ -902,38 +842,8 @@ export interface LiveProgramRuntime {
     cycleId: string,
     pool: PoolState,
     datapiStats: MeteoraPoolStats | null,
-    authX: Effect.Success<
-      ReturnType<
-        (mintAddress: string) => Effect.Effect<
-          {
-            mintAuthority: string | null;
-            freezeAuthority: string | null;
-            transferFeeEnabled?: boolean;
-            tokenProgram?: "token" | "token-2022";
-            token2022Safe?: boolean;
-            token2022RejectReasons?: ReadonlyArray<string>;
-            token2022Extensions?: ReadonlyArray<string>;
-          },
-          Error
-        >
-      >
-    > | null,
-    authY: Effect.Success<
-      ReturnType<
-        (mintAddress: string) => Effect.Effect<
-          {
-            mintAuthority: string | null;
-            freezeAuthority: string | null;
-            transferFeeEnabled?: boolean;
-            tokenProgram?: "token" | "token-2022";
-            token2022Safe?: boolean;
-            token2022RejectReasons?: ReadonlyArray<string>;
-            token2022Extensions?: ReadonlyArray<string>;
-          },
-          Error
-        >
-      >
-    > | null,
+    authX: MintAuthorityAuth,
+    authY: MintAuthorityAuth,
   ) => Effect.Effect<ReadonlyArray<AgentDecision> | null, never>;
   classifyFreezeLegs: (
     pool: PoolState,

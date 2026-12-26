@@ -402,7 +402,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     return finite.length > 0 ? Math.min(...finite) : rt.config.minPoolTvlUsd;
   }
   interface PrefetchedSecondaryStats {
-    readonly stats: DexscreenerPoolStats | GeckoPoolStats | null;
+    readonly stats: GeckoPoolStats | null;
     readonly baseFeeRate: number;
   }
   let prefetchedDexStats = new Map<string, PrefetchedSecondaryStats>();
@@ -416,7 +416,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
    * from the exact volume; stats with a provider-explicit fee that cannot be
    * re-priced fall back to the single read (hit: false).
    */
-  function readPrefetchedSecondaryStats<T extends DexscreenerPoolStats | GeckoPoolStats>(
+  function readPrefetchedSecondaryStats<T extends GeckoPoolStats>(
     map: ReadonlyMap<string, PrefetchedSecondaryStats>,
     poolAddress: string,
     priceFeeRate: number,

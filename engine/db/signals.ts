@@ -1,8 +1,7 @@
+import type { DbSignalsApi } from "../contracts/db-signals.js";
 import { existsSync } from "node:fs";
-import { Effect } from "effect";
 import { Database } from "bun:sqlite";
 import type { SignalSnapshot, SignalWeights } from "../types.js";
-import type { EvolvableThresholds, LaneOutcomeRecord } from "../contracts/strategy-and-risk.js";
 import { DbRow, queryAll, queryOne, runOne, tryDb } from "./context.js";
 
 /** Global evolved-threshold metadata keys written by `saveEvolvedThresholds`. */
@@ -104,45 +103,18 @@ export function clearPersistedThresholdMetadata(
   }
 }
 
-interface SignalStore {
-  readonly saveSignalSnapshot: (snapshot: SignalSnapshot) => Effect.Effect<number, Error>;
-  readonly getSignalSnapshots: (
-    poolAddress: string,
-    startMs: number,
-    endMs: number,
-  ) => Effect.Effect<
-    ReadonlyArray<
-      SignalSnapshot & { outcomePnlUsd: number | null; outcomeRecordedAt: number | null }
-    >,
-    Error
-  >;
-  readonly recordSignalOutcome: (snapshotId: number, pnlUsd: number) => Effect.Effect<void, Error>;
-  readonly getRecentOutcomes: (limit: number) => Effect.Effect<
-    ReadonlyArray<{
-      poolAddress: string;
-      timestamp: number;
-      feeIlRatio: number;
-      volumeAuthenticity: number;
-      binUtilization: number;
-      tvlUsd: number;
-      tvlVelocity: number;
-      volatilityStddev: number;
-      binStep: number;
-      action: string;
-      confidence: number;
-      outcomePnlUsd: number | null;
-      outcomeRecordedAt: number | null;
-    }>,
-    Error
-  >;
-  readonly getEvolvedThresholds: () => Effect.Effect<EvolvableThresholds | null, Error>;
-  readonly saveEvolvedThresholds: (thresholds: EvolvableThresholds) => Effect.Effect<void, Error>;
-  readonly getClosedPositionOutcomes: (
-    limit: number,
-  ) => Effect.Effect<ReadonlyArray<LaneOutcomeRecord>, Error>;
-  readonly getSignalWeights: () => Effect.Effect<SignalWeights | null, Error>;
-  readonly saveSignalWeights: (weights: SignalWeights) => Effect.Effect<void, Error>;
-}
+type SignalStore = Pick<
+  DbSignalsApi,
+  | "saveSignalSnapshot"
+  | "getSignalSnapshots"
+  | "recordSignalOutcome"
+  | "getRecentOutcomes"
+  | "getEvolvedThresholds"
+  | "saveEvolvedThresholds"
+  | "getClosedPositionOutcomes"
+  | "getSignalWeights"
+  | "saveSignalWeights"
+>;
 
 export function createSignalStore(db: Database): SignalStore {
   return {

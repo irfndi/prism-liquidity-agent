@@ -1,8 +1,8 @@
+import type { DbSnapshotsApi } from "../contracts/db-snapshots.js";
 import { Effect } from "effect";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { BinArray, PoolSnapshot, RaydiumPoolSnapshot, StatsProvider } from "../types.js";
-import type { SnapshotSeriesRow } from "../contracts/db-snapshots.js";
 import type { VenueId } from "../venue.js";
 import { bigintReplacer } from "../bigint-json.js";
 import { setupCustomSQLite } from "../db.js";
@@ -275,50 +275,24 @@ function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {
   };
 }
 
-interface SnapshotStore {
-  readonly getLatestSnapshotPrice: (poolAddress: string) => Effect.Effect<number | null, Error>;
-  readonly getLatestSnapshot?: (poolAddress: string) => Effect.Effect<PoolSnapshot | null, Error>;
-  readonly getLatestLightSnapshot?: (
-    poolAddress: string,
-  ) => Effect.Effect<PoolSnapshot | null, Error>;
-  readonly saveSnapshot: (snapshot: PoolSnapshot) => Effect.Effect<void, Error>;
-  readonly getSnapshots: (
-    poolAddress: string,
-    startMs: number,
-    endMs: number,
-  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
-  readonly getLightSnapshots: (
-    poolAddress: string,
-    startMs: number,
-    endMs: number,
-  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
-  readonly getSnapshotSeries?: (
-    poolAddress: string,
-    startMs: number,
-    endMs: number,
-  ) => Effect.Effect<ReadonlyArray<SnapshotSeriesRow>, Error>;
-  readonly getSnapshotPriceAnchors?: (
-    poolAddress: string,
-    startMs: number,
-    endMs: number,
-    recentLimit?: number,
-  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
-  readonly existsSnapshotInBinRange: (
-    poolAddress: string,
-    sinceMs: number,
-    untilMs: number,
-    lowerBinId: number,
-    upperBinId: number,
-  ) => Effect.Effect<boolean, Error>;
-  readonly getSnapshotPools: () => Effect.Effect<ReadonlyArray<string>, Error>;
-  readonly getSnapshotCount: (poolAddress: string) => Effect.Effect<number, Error>;
-  readonly pruneSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
-  readonly pruneSignalSnapshots: (olderThanMs: number) => Effect.Effect<number, Error>;
-  readonly saveRaydiumSnapshot: (snapshot: RaydiumPoolSnapshot) => Effect.Effect<void, Error>;
-  readonly getLatestRaydiumSnapshots: (
-    limit: number,
-  ) => Effect.Effect<ReadonlyArray<RaydiumPoolSnapshot>, Error>;
-}
+type SnapshotStore = Pick<
+  DbSnapshotsApi,
+  | "getLatestSnapshotPrice"
+  | "getLatestSnapshot"
+  | "getLatestLightSnapshot"
+  | "saveSnapshot"
+  | "getSnapshots"
+  | "getLightSnapshots"
+  | "getSnapshotSeries"
+  | "getSnapshotPriceAnchors"
+  | "existsSnapshotInBinRange"
+  | "getSnapshotPools"
+  | "getSnapshotCount"
+  | "pruneSnapshots"
+  | "pruneSignalSnapshots"
+  | "saveRaydiumSnapshot"
+  | "getLatestRaydiumSnapshots"
+>;
 
 /** Raw synchronous snapshot upsert (caller owns transaction/error wrapper). */
 export function insertPoolSnapshot(db: Database, snapshot: PoolSnapshot): void {

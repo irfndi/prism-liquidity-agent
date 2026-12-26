@@ -1,65 +1,12 @@
-import { Effect } from "effect";
+import type { DbPositionsApi } from "../contracts/db-positions.js";
 import type { Database } from "bun:sqlite";
 import { rowToPositionEvent } from "./position-types.js";
-import type { JsonValue } from "../types.js";
 import { DbRow, queryAll, runOne, serializeJson, tryDb } from "./context.js";
 
-interface PositionEventStore {
-  readonly savePositionEvent: (event: {
-    id: string;
-    poolAddress: string;
-    positionPubKey: string | null;
-    positionId: string | null;
-    event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
-    valueUsd: number | null;
-    feesUsd: number | null;
-    valueSol?: number | null | undefined;
-    feesSol?: number | null | undefined;
-    solPriceUsd?: number | null | undefined;
-    price: number | null;
-    metadata?: JsonValue | null;
-    createdAt: number;
-  }) => Effect.Effect<void, Error>;
-  readonly getPositionEvents: (
-    poolAddress: string,
-    limit?: number,
-  ) => Effect.Effect<
-    ReadonlyArray<{
-      id: string;
-      poolAddress: string;
-      positionPubKey: string | null;
-      positionId: string | null;
-      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
-      valueUsd: number | null;
-      feesUsd: number | null;
-      valueSol?: number | null | undefined;
-      feesSol?: number | null | undefined;
-      solPriceUsd?: number | null | undefined;
-      price: number | null;
-      metadata: string | null;
-      createdAt: number;
-    }>,
-    Error
-  >;
-  readonly getPositionEventsByPosition: (positionId: string) => Effect.Effect<
-    ReadonlyArray<{
-      id: string;
-      poolAddress: string;
-      positionPubKey: string | null;
-      positionId: string | null;
-      event: "ENTER" | "EXIT" | "EXIT_ATTEMPT" | "REBALANCE" | "CLAIM" | "COMPOUND";
-      valueUsd: number | null;
-      feesUsd: number | null;
-      valueSol?: number | null | undefined;
-      feesSol?: number | null | undefined;
-      solPriceUsd?: number | null | undefined;
-      price: number | null;
-      metadata: string | null;
-      createdAt: number;
-    }>,
-    Error
-  >;
-}
+type PositionEventStore = Pick<
+  DbPositionsApi,
+  "savePositionEvent" | "getPositionEvents" | "getPositionEventsByPosition"
+>;
 
 export function createPositionEventStore(db: Database): PositionEventStore {
   return {
