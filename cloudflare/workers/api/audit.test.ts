@@ -111,8 +111,6 @@ describe("Audit Logging API", () => {
     await env.DB.prepare("DELETE FROM api_keys").run();
     await env.DB.prepare("DELETE FROM users").run();
     await env.DB.prepare("DELETE FROM rate_limits").run();
-    await env.CACHE.delete("rate_limit:register:unknown");
-    await env.CACHE.delete("rate_limit:link_confirm:unknown");
 
     // Register a user to get an API key
     const ctx = createExecutionContext();

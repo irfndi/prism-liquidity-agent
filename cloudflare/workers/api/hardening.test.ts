@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import worker, { rateLimitHit, timingSafeEqual, type Env } from "./index";
 import { applyMigration } from "./migration-helper";
 import { sanitizeErrorForLog } from "../shared/security";
-import { buildRequest, clearRegisterRateLimit, setupCommonSchema } from "./test-utils";
+import { buildRequest, setupCommonSchema } from "./test-utils";
 
 const ADMIN_KEY = "test-admin-hardening-key";
 const BOT_SECRET = "test-bot-hardening-secret";
@@ -97,7 +97,6 @@ describe("API worker hardening", () => {
       )`,
     ).run();
     await applyMigration(env.DB, "0015_telemetry_summaries.sql");
-    await clearRegisterRateLimit(env.CACHE);
 
     const response = await worker.fetch(
       buildRequest("POST", "/v1/register", {}),

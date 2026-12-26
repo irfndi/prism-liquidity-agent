@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { env, createExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "./index";
-import { buildRequest, clearRegisterRateLimit, setupCommonSchema } from "./test-utils";
+import { buildRequest, setupCommonSchema } from "./test-utils";
 
 const testEnv = env as unknown as Env;
 let apiKey = "";
@@ -37,7 +37,6 @@ describe("Misc routes (issue / config)", () => {
     ).run();
     await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_feedback_hash ON feedback(hash)`).run();
     await env.DB.prepare("DELETE FROM feedback").run();
-    await clearRegisterRateLimit(env.CACHE);
 
     const response = await worker.fetch(
       buildRequest("POST", "/v1/register", {}),
@@ -52,7 +51,6 @@ describe("Misc routes (issue / config)", () => {
 
   beforeEach(async () => {
     await env.DB.prepare("DELETE FROM feedback").run();
-    await env.CACHE.delete("rate_limit:feedback:unknown");
   });
 
   describe("POST /v1/issue", () => {

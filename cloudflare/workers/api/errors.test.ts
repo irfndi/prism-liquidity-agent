@@ -67,7 +67,6 @@ describe("Error Reporting API", () => {
     await env.DB.prepare("DELETE FROM api_keys").run();
     await env.DB.prepare("DELETE FROM users").run();
     await env.DB.prepare("DELETE FROM rate_limits").run();
-    await env.CACHE.delete("rate_limit:register:unknown");
     const response = await worker.fetch(
       buildRequest("POST", "/v1/register", {}, ""),
       testEnv,

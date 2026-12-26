@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { env, createExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "./index";
 import { applyMigration } from "./migration-helper";
-import { buildRequest, clearRegisterRateLimit, setupCommonSchema } from "./test-utils";
+import { buildRequest, setupCommonSchema } from "./test-utils";
 
 const testEnv = env as unknown as Env;
 const UUID_A = "11111111-1111-4111-8111-111111111111";
@@ -76,7 +76,6 @@ describe("Edge telemetry, anonymous pings, fleet upload and public stats", () =>
       )`,
     ).run();
     await applyMigration(env.DB, "0015_telemetry_summaries.sql");
-    await clearRegisterRateLimit(env.CACHE);
   });
 
   beforeEach(async () => {

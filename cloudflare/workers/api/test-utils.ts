@@ -73,11 +73,3 @@ export async function setupCommonSchema(db: D1Database): Promise<void> {
   await db.prepare("DELETE FROM rate_limits").run();
 }
 
-/**
- * Clear the unauthenticated CLI registration rate-limit key so a suite's
- * /v1/register bootstrap is not throttled by keys left behind in the shared
- * KV namespace.
- */
-export async function clearRegisterRateLimit(cache: KVNamespace): Promise<void> {
-  await cache.delete("rate_limit:register:unknown");
-}

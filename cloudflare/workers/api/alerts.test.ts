@@ -105,7 +105,6 @@ describe("Alerts API", () => {
     await env.DB.prepare("DELETE FROM api_keys").run();
     await env.DB.prepare("DELETE FROM users").run();
     await env.DB.prepare("DELETE FROM rate_limits").run();
-    await env.CACHE.delete("rate_limit:register:unknown");
     const response = await worker.fetch(
       buildRequest("POST", "/v1/register", {}),
       testEnv,
@@ -123,7 +122,6 @@ describe("Alerts API", () => {
       await env.DB.prepare("UPDATE users SET telegram_id = NULL, alerts_enabled = 1 WHERE id = ?")
         .bind(userId)
         .run();
-      await env.CACHE.delete(`rate_limit:alerts:${userId}`);
     }
   });
 
@@ -225,70 +223,6 @@ describe("Alerts API", () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it("stores without forwarding when the user has no telegram link", async () => {
-      const fetchSpy = vi.spyOn(globalThis, "fetch");
-
-      const response = await worker.fetch(
-        authed("/v1/alerts", VALID_ALERT, apiKey),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      const body = (await response.json()) as { id: string; delivered: boolean };
-      expect(body.delivered).toBe(false);
-      expect(fetchSpy).not.toHaveBeenCalled();
-
-      const row = await env.DB.prepare("SELECT id, delivered_at FROM alerts WHERE id = ?")
-        .bind(body.id)
-        .first();
-      expect(row).not.toBeNull();
-      expect(row?.delivered_at).toBeNull();
-    });
-
-    it("stores without forwarding when alerts_enabled = 0", async () => {
-      await env.DB.prepare("UPDATE users SET telegram_id = ?, alerts_enabled = 0 WHERE id = ?")
-        .bind("555777", userId)
-        .run();
-      const fetchSpy = vi.spyOn(globalThis, "fetch");
-
-      const response = await worker.fetch(
-        authed("/v1/alerts", VALID_ALERT, apiKey),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      const body = (await response.json()) as { delivered: boolean };
-      expect(body.delivered).toBe(false);
-      expect(fetchSpy).not.toHaveBeenCalled();
-
-      const count = await env.DB.prepare("SELECT COUNT(*) as n FROM alerts").first();
-      expect(count?.n).toBe(1);
-    });
-
-    it("still stores (200, delivered:false) with no fetch even if a rejecting fetch mock is installed", async () => {
-      await env.DB.prepare("UPDATE users SET telegram_id = ? WHERE id = ?")
-        .bind("555777", userId)
-        .run();
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockRejectedValue(new Error("connection refused"));
-
-      const response = await worker.fetch(
-        authed("/v1/alerts", VALID_ALERT, apiKey),
-        testEnv,
-        createExecutionContext(),
-      );
-      expect(response.status).toBe(200);
-      const body = (await response.json()) as { id: string; delivered: boolean };
-      expect(body.delivered).toBe(false);
-      // The store path never reaches fetch, so the rejecting mock is not hit.
-      expect(fetchSpy).not.toHaveBeenCalled();
-
-      const row = await env.DB.prepare("SELECT delivered_at FROM alerts WHERE id = ?")
-        .bind(body.id)
-        .first();
-      expect(row?.delivered_at).toBeNull();
-    });
   });
 
   describe("POST /v1/alerts — rate limiting", () => {

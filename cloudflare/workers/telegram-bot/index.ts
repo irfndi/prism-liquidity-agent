@@ -1,4 +1,4 @@
-import { Effect, Layer, Context } from "effect";
+import { Effect } from "effect";
 import { Hono } from "hono";
 import { isRecord, readJsonObjectBody } from "../shared/http";
 import { sanitizeErrorForLog, timingSafeEqual } from "../shared/security";
@@ -28,11 +28,6 @@ const MAX_ALERT_DELIVERY_BODY_BYTES = 64 * 1024;
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
-
-// Services
-class DbService extends Context.Service<DbService, { readonly db: D1Database }>()("DbService") {}
-
-const DbLive = (db: D1Database) => Layer.succeed(DbService, { db });
 
 // Types
 interface TelegramUpdate {
@@ -189,10 +184,8 @@ function callPrismApi(
 
 // Handle /start command
 function handleStart(
-  db: D1Database,
   botToken: string,
   chatId: number,
-  telegramId: string,
   firstName: string,
 ): Effect.Effect<void, never> {
   return sendMessage(
@@ -399,11 +392,7 @@ function handleAlerts(
 const PRIVATE_ONLY_COMMANDS = new Set(["/register", "/whoami", "/status", "/link", "/alerts"]);
 
 // Process incoming Telegram update
-function processUpdate(
-  db: D1Database,
-  env: Env,
-  update: TelegramUpdate,
-): Effect.Effect<void, never> {
+function processUpdate(env: Env, update: TelegramUpdate): Effect.Effect<void, never> {
   if (!isTelegramUpdate(update) || !update.message) return Effect.void;
 
   const message = update.message;
@@ -431,7 +420,7 @@ function processUpdate(
 
       switch (command) {
         case "/start":
-          yield* handleStart(db, env.TELEGRAM_BOT_TOKEN, chatId, telegramId, firstName);
+          yield* handleStart(env.TELEGRAM_BOT_TOKEN, chatId, firstName);
           break;
         case "/register":
           yield* handleRegister(
@@ -531,7 +520,7 @@ const healthHandler = () => Effect.succeed({ status: "ok", timestamp: new Date()
 const app = new Hono<{ Bindings: Env }>();
 
 app.get("/health", async (c) => {
-  const result = await Effect.runPromise(healthHandler().pipe(Effect.provide(DbLive(c.env.DB))));
+  const result = await Effect.runPromise(healthHandler());
   return c.json(result);
 });
 
@@ -558,7 +547,7 @@ app.post("/webhook", async (c) => {
 
   return await Effect.runPromise(
     Effect.gen(function* () {
-      yield* processUpdate(c.env.DB, c.env, update).pipe(
+      yield* processUpdate(c.env, update).pipe(
         Effect.catchCause((cause) =>
           Effect.sync(() =>
             console.error(
