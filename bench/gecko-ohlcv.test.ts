@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
   DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
@@ -436,6 +436,44 @@ describe("getGeckoPoolOhlcv", () => {
       expect(calls).toBe(1);
     } finally {
       setGeckoRequestIntervalMsForTest(0);
+    }
+  });
+
+  it("coalesces concurrent requests for the same pool and timeframe into one fetch", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls += 1;
+      return new Response(JSON.stringify(LIVE_OHLCV), { status: 200 });
+    };
+    const [first, second, third] = await Promise.all([
+      getGeckoPoolOhlcv("coalesce-pool", { fetchImpl }),
+      getGeckoPoolOhlcv("coalesce-pool", { fetchImpl }),
+      getGeckoPoolOhlcv("coalesce-pool", { fetchImpl }),
+    ]);
+    expect(calls).toBe(1);
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+  });
+
+  it("keeps cache TTLs within the 0.75x-1.25x jitter bound", async () => {
+    let calls = 0;
+    let now = 1_800_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const fetchImpl = async () => {
+      calls += 1;
+      return new Response(JSON.stringify(LIVE_OHLCV), { status: 200 });
+    };
+    try {
+      await getGeckoPoolOhlcv("ttl-jitter-pool", { fetchImpl, cacheTtlMs: 60_000 });
+      now += 44_999;
+      await getGeckoPoolOhlcv("ttl-jitter-pool", { fetchImpl, cacheTtlMs: 60_000 });
+      expect(calls).toBe(1);
+      now += 60_000;
+      await getGeckoPoolOhlcv("ttl-jitter-pool", { fetchImpl, cacheTtlMs: 60_000 });
+      expect(calls).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
     }
   });
 });
