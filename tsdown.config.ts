@@ -49,6 +49,7 @@ export default defineConfig({
       "@solana/web3.js",
       "@solana/spl-token",
       "@meteora-ag/dlmm",
+      "@meteora-ag/dlmm-pro-sdk",
       "effect",
       /^zod(?:\/|$)/,
     ],
