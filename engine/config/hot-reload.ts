@@ -231,20 +231,20 @@ function describeConfigReloadPlan(plan: ConfigReloadPlan): string {
 export function reloadConfigAtCycleBoundary(
   config: AppConfig,
   env?: typeof process.env,
-): Effect.Effect<void, never, never> {
-  if (!consumeConfigReloadRequest()) return Effect.void;
+): Effect.Effect<boolean, never, never> {
+  if (!consumeConfigReloadRequest()) return Effect.succeed(false);
   if (config.configHotReloadEnabled !== true) {
     logger.warn(
       "SIGHUP received but CONFIG_HOT_RELOAD_ENABLED is false — restart the engine to apply config changes",
     );
-    return Effect.void;
+    return Effect.succeed(false);
   }
   const resolved = env === undefined ? resolveHotReloadEnv() : { env, error: null };
   if (resolved.error !== null) {
     logger.warn("[config-reload] failed — keeping last-known-good config", {
       error: resolved.error,
     });
-    return Effect.void;
+    return Effect.succeed(false);
   }
   const reloadEnv = resolved.env;
   return reloadConfigSnapshotStrict(reloadEnv).pipe(
@@ -257,20 +257,22 @@ export function reloadConfigAtCycleBoundary(
       if (plan.kind === "apply") {
         applyConfigReload(config, next);
         logger.info(`[config-reload] ${describeConfigReloadPlan(plan)}`);
-      } else if (plan.kind === "reject") {
+        return true;
+      }
+      if (plan.kind === "reject") {
         logger.warn(`[config-reload] ${describeConfigReloadPlan(plan)}`);
       } else {
         logger.info("[config-reload] reload requested; no changes");
       }
-      return undefined;
+      return false;
     }),
     Effect.catchCause((cause) =>
       Effect.sync(() => {
         logger.warn("[config-reload] failed — keeping last-known-good config", {
           error: String(cause),
         });
+        return false;
       }),
     ),
-    Effect.asVoid,
   );
 }
