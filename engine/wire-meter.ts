@@ -100,7 +100,7 @@ export type WireHostStats = {
   readonly totalBytes: number;
 };
 
-export type WireMethodStats = {
+type WireMethodStats = {
   readonly host: string;
   readonly rpcMethod: string | null;
   /**
