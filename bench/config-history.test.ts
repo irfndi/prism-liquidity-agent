@@ -405,6 +405,31 @@ describe("recordConfigHistory + report strategy timeline", () => {
     expect(humanHistory).toContain("SCAN_INTERVAL_MS");
   });
 
+  it("returns an empty list for limit 0 instead of the whole history", async () => {
+    const event = {
+      id: "1-a",
+      timestamp: 1,
+      appliedAt: 1,
+      prismVersion: "1.0.0",
+      configVersion: 2,
+      configHash: "hash",
+      source: "baseline",
+      label: null,
+      changes: [],
+      snapshot: {},
+    };
+    const events = await Effect.runPromise(
+      readConfigHistory(
+        {
+          getMetadataByPrefix: () =>
+            Effect.succeed(new Map([["config_history:1-a", JSON.stringify(event)]])),
+        },
+        { limit: 0 },
+      ),
+    );
+    expect(events).toEqual([]);
+  });
+
   it("fails open to an empty history when the metadata read fails", async () => {
     const events = await Effect.runPromise(
       readConfigHistory({

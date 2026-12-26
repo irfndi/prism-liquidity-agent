@@ -29,7 +29,7 @@ import {
   detectConfigVersion,
   isBreakingMigrationPath,
 } from "../engine/config-service.js";
-import { clampEntryVolumeAuthFloor } from "../engine/config/parse.js";
+import { clampEntryVolumeAuthFloor, resolvePrimaryRpcUrl } from "../engine/config/parse.js";
 import {
   applyConfigReload,
   planConfigReload,
@@ -395,6 +395,27 @@ describe("normalizeHeliusUrl preserves present api-key values", () => {
     );
     expect(url).toContain("api-key=fresh-key");
     expect(normalized).toBe(false);
+  });
+});
+
+describe("resolvePrimaryRpcUrl uses the layered RPC value, not process.env", () => {
+  it("keeps an explicit layered SOLANA_RPC_URL even when process.env has none", () => {
+    vi.stubEnv("SOLANA_RPC_URL", "");
+    expect(
+      resolvePrimaryRpcUrl(
+        "https://rpc.example.com",
+        false,
+        "helius-secret-key",
+        "https://rpc.example.com",
+      ),
+    ).toBe("https://rpc.example.com");
+  });
+
+  it("prefers Helius when the layered SOLANA_RPC_URL is unset", () => {
+    vi.stubEnv("SOLANA_RPC_URL", "https://rpc.example.com");
+    expect(
+      resolvePrimaryRpcUrl("https://api.mainnet-beta.solana.com", false, "helius-secret-key", ""),
+    ).toBe("https://mainnet.helius-rpc.com/?api-key=helius-secret-key");
   });
 });
 

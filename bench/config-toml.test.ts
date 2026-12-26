@@ -335,6 +335,18 @@ describe("resolveConfigKeySource", () => {
     });
   });
 
+  it("reports preset as shadowed when prism.toml also sets the key", () => {
+    const both = {
+      prismToml: new Map([["BOTH_SET", "from-prism"]]),
+      preset: new Map([["BOTH_SET", "from-preset"]]),
+    };
+    expect(resolveConfigKeySource("BOTH_SET", both)).toEqual({
+      source: "toml",
+      value: "from-prism",
+      shadowed: ["preset"],
+    });
+  });
+
   it("treats an empty non-intentional layer as unset and falls through", () => {
     const emptyEnv = {
       rawEnv: { VOLUME_AUTH_THRESHOLD: "" },

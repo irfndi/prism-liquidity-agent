@@ -199,9 +199,8 @@ export function readConfigHistory(
           : left.timestamp - right.timestamp,
       );
       const limit = opts.limit;
-      return limit !== undefined && limit >= 0 && events.length > limit
-        ? events.slice(-limit)
-        : events;
+      if (limit === undefined || limit < 0) return events;
+      return limit === 0 ? [] : events.slice(-limit);
     }),
     Effect.catch(() => Effect.succeed<ReadonlyArray<ConfigHistoryEvent>>([])),
   );
