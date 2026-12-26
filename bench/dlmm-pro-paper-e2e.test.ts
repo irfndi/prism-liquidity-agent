@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { Database } from "bun:sqlite";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AppConfig } from "../engine/config-service.js";
+import { ConfigService, type AppConfig } from "../engine/config-service.js";
+import { DlmmProMarketLive } from "../engine/dlmm-pro-market-service.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { program } from "../engine/program.js";
 import {
@@ -25,21 +26,31 @@ import { summarizeDlmmProPaperBook } from "../engine/dlmm-pro-paper-service.js";
 import {
   AuditService,
   DbService,
+  DlmmProMarketService,
   type AdapterApi,
   type DlmmProMarketApi,
   type DlmmProPoolObservation,
 } from "../engine/services.js";
 import type { DlmmProPaperPositionRecord } from "../engine/types.js";
 import type { FeeSchedule } from "../engine/pool-kind.js";
-import { asOwner, makeAdapter, makePool, makeTestLayer, runProgramCycle } from "./helpers.js";
+import {
+  asOwner,
+  defaultAppConfig,
+  makeAdapter,
+  makePool,
+  makeTestLayer,
+  runProgramCycle,
+} from "./helpers.js";
 
 const METEORA_POOL = "MeteoraScanPool2222222222222222222222222222";
 const PRO_POOL = "DlmmProE2ePool111111111111111111111111111111";
 const FIXED_OBSERVED_AT = Date.parse("2026-12-15T00:00:00Z");
 const FIXED_SCHEDULE: FeeSchedule = { mode: "fixed", cliffFeePct: 1, floorFeePct: 1 };
 const FIXED_APR = (100_000 * 0.01 * 365 * 100) / 500_000;
+const REAL_DLMM_PRO_POOL = "2PraS1oYLZX24eT96wbCEosd7GHULPAiMoF7sj1HDjkF";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REAL_DLMM_PRO_FIXTURE = path.join(__dirname, "fixtures", "dlmm-pro", "pool-sol-usdc.json");
 const CLI = path.join(__dirname, "..", "cli", "index.ts");
 const ARTIFACT_DIR = path.join(__dirname, "tmp-e2e");
 const ARTIFACT_PATH = path.join(ARTIFACT_DIR, "dlmm-pro-paper-cli.json");
@@ -347,6 +358,77 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
     expect(topCalls).toBe(0);
     expect(rows).toHaveLength(1);
   }, 20_000);
+
+  it("opens a paper position from the real captured DLMM Pro payload through the live market layer", async () => {
+    const realPayload = readFileSync(REAL_DLMM_PRO_FIXTURE, "utf8");
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (!url.includes("/pools/")) {
+        return new Response("unexpected URL", { status: 404 });
+      }
+      return new Response(realPayload, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    try {
+      const config = defaultAppConfig({
+        ...PAPER_CONFIG_OVERRIDES,
+        dlmmProPaperPools: [REAL_DLMM_PRO_POOL],
+        dlmmProPaperMinTvlUsd: 1_000,
+      });
+      const liveMarket = await Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* DlmmProMarketService;
+        }).pipe(
+          Effect.provide(Layer.provide(DlmmProMarketLive, Layer.succeed(ConfigService, config))),
+        ),
+      );
+      const observation = await Effect.runPromise(liveMarket.getPool(REAL_DLMM_PRO_POOL));
+      if (observation === null) expect.fail("real payload must produce an observation");
+      expect(observation.tickSpacing).toBe(1);
+      expect(observation.currentTick).toBe(-28_050);
+      expect(observation.feePctNow).toBe(0.01);
+      expect(observation.isActive).toBe(true);
+      expect(observation.poolEnterEligibility.eligible).toBe(true);
+      expect(observation.poolAgeHours ?? 0).toBeGreaterThan(24);
+
+      const layer = makePaperLayer({
+        dlmmPro: liveMarket,
+        adapterCalls: [],
+        configOverrides: {
+          dlmmProPaperPools: [REAL_DLMM_PRO_POOL],
+          dlmmProPaperMinTvlUsd: 1_000,
+        },
+      });
+      const rows = await Effect.runPromise(
+        asOwner<Effect.Effect<ReadonlyArray<DlmmProPaperPositionRecord>, Error, never>>(
+          Effect.provide(
+            Effect.gen(function* () {
+              yield* runProgramCycle(program, { fallbackMs: 10_000 });
+              return yield* (yield* DbService).getDlmmProPaperPositions();
+            }),
+            layer,
+          ),
+        ),
+      );
+      expect(rows).toHaveLength(1);
+      const row = rows[0];
+      if (row === undefined) return;
+      expect(row.poolAddress).toBe(REAL_DLMM_PRO_POOL);
+      expect(row.pairName).toBe("SOL/USDC");
+      expect(row.entryTick).toBe(-28_050);
+      expect(row.tickSpacing).toBe(1);
+      expect(row.entryFeeRatePpm).toBe(100);
+      expect(row.entryFeeAprPct ?? 0).toBeGreaterThan(50);
+      expect(row.entryTvlUsd).toBeCloseTo(1_549.1149414941865, 6);
+      expect(row.entryPoolAgeHours ?? 0).toBeGreaterThan(24);
+      expect(row.lowerTick).not.toBeNull();
+      expect(row.upperTick).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 30_000);
 
   it("rejects unactivated, circuit-broken, and cliff-fee pools with no paper rows", async () => {
     const cliffSchedule: FeeSchedule = {

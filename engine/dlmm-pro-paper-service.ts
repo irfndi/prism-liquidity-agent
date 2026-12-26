@@ -24,9 +24,14 @@ import { feeAprPctFrom24h } from "./venues/readonly-http.js";
  * Paper-only Meteora DLMM Pro lane over the shared CLMM paper kernel
  * (`engine/venues/clmm-paper-kernel.ts`). Venue-specific admission stays here:
  *
- * - Fail-closed access gate: `poolEnterEligibility.eligible === true` plus
- *   explicit active/activation-time and clear circuit-breaker/action state
- *   (unknown or tripped blocks ENTER).
+ * - Fail-closed access gate: `poolEnterEligibility.eligible === true` plus an
+ *   explicitly active pool, a known activation timestamp at or before now, a
+ *   known-clear breaker, and clear action-disabled state (unknown or disabled
+ *   blocks ENTER). The live API exposes `pool_config.is_activated` and
+ *   per-action switches instead of an activation timestamp or breaker field,
+ *   and a blacklisted pool is never enter-eligible. This mirrors the Lean
+ *   `dlmm_pro_access_open` kernel exactly: `breakerTripped === null` and
+ *   `activationTimeMs === null` reject.
  * - Scheduled-fee admission: the fee APR floor is evaluated on the
  *   time-weighted `expectedAverageFeePct` over the configured hold horizon
  *   (fee% × measured 24h volume / TVL), NEVER on a transient cliff-fee print.
@@ -146,11 +151,11 @@ function hasBasicPoolFields(observation: DlmmProPoolObservation): boolean {
 function hasOpenAccessState(observation: DlmmProPoolObservation, nowMs: number): boolean {
   return (
     observation.isActive === true &&
+    observation.poolEnterEligibility.eligible === true &&
     observation.activationTimeMs !== null &&
     nowMs >= observation.activationTimeMs &&
     observation.circuitBreakerTripped === false &&
-    observation.actionsDisabled === false &&
-    observation.poolEnterEligibility.eligible === true
+    observation.actionsDisabled === false
   );
 }
 

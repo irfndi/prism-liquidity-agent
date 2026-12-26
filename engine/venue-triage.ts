@@ -206,6 +206,9 @@ function activationWarnings(
   }
   const activationTimeMs = details.activationTimeMs;
   if (activationTimeMs === null) {
+    // The live payload exposes `pool_config.is_activated` + `created_at`; the
+    // parser anchors an activated pool at creation, so a null timestamp means
+    // activation cannot be proven and ENTER fails closed.
     return ["DLMM Pro activation time unknown — deposits fail closed"];
   }
   if (

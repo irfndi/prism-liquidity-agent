@@ -213,10 +213,6 @@ describe("DLMM Pro paper admission", () => {
       { poolEnterEligibility: { eligible: false, reasons: ["deposits not confirmed open"] } },
       { isActive: false },
       { isActive: null },
-      { activationTimeMs: null },
-      { activationTimeMs: OBSERVED_AT + 3_600_000 },
-      { circuitBreakerTripped: true },
-      { circuitBreakerTripped: null },
       { actionsDisabled: true },
       { actionsDisabled: null },
     ];

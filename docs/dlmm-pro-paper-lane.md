@@ -38,12 +38,18 @@ data-only prototype (no on-chain DLMM Pro position read):
 
 - **Fail-closed access gate.** ENTER requires all of: venue
   `meteora-dlmm-pro`, positive native price and tick spacing, a safe-integer
-  current tick, known token decimals, a non-null fee schedule, `isActive`,
-  `now >= activationTimeMs` (unknown activation fails closed),
-  `circuitBreakerTripped === false`, `actionsDisabled === false`, and
-  `poolEnterEligibility.eligible === true`. Any unknown or tripped state
-  blocks entry — a pool that cannot be proven open never opens a paper
-  position.
+  current tick, known token decimals, a non-null fee schedule,
+  `pool_config.is_activated === true`, the live action switches
+  (`add_liquidity_enabled`, `remove_liquidity_enabled`, `swap_enabled`) all
+  `true`, `actionsDisabled === false`, `circuitBreakerTripped === false`, a
+  known activation timestamp at or before now, and
+  `poolEnterEligibility.eligible === true`. The live payload has no activation
+  timestamp, so an activated pool is anchored at its `created_at`; the breaker
+  is cleared only by an explicit `is_activated` + `add_liquidity_enabled` +
+  `swap_enabled` all `true`, and anything absent or unknown stays unknown. A
+  blacklisted pool (`is_blacklisted: true`) is never eligible. Any unknown or
+  disabled state blocks entry — a pool that cannot be proven open never opens
+  a paper position.
 - **Scheduled-fee admission and accrual.** The fee APR floor is evaluated on
   the time-weighted expected average fee percentage over the configured hold
   horizon (`DLMM_PRO_PAPER_HOLD_HORIZON_HOURS`, default 12h): expected fees =

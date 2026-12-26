@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildVenueTriageReport } from "../engine/venue-triage.js";
 import type { VenuePoolSnapshot } from "../engine/venue-model.js";
@@ -7,7 +8,8 @@ import {
   expectedAverageFeePctFromNow,
   type DlmmProRequestOptions,
 } from "../engine/venues/dlmm-pro-readonly.js";
-import type { FetchLike } from "../engine/venues/readonly-http.js";
+import { readString, type FetchLike } from "../engine/venues/readonly-http.js";
+import type { JsonValue } from "../engine/types.js";
 import { expectedAverageFeePct, feePctAt, type FeeSchedule } from "../engine/pool-kind.js";
 
 const POOL = "DlmmProPool111111111111111111111111111111";
@@ -16,6 +18,41 @@ const MINT_X = "DlmmProMintX11111111111111111111111111111";
 const MINT_Y = "DlmmProMintY11111111111111111111111111111";
 const OBSERVED_AT = Date.parse("2026-12-15T00:00:00Z");
 const PROGRAM_ID = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
+const DEFAULT_HOST = "https://dlmm-pro.datapi.meteora.ag";
+
+// Real captured payloads (live probe 2026-12-26, `GET /pools` and
+// `GET /pools/<address>`). Kept verbatim so the parser is tested against the
+// live field names, not a hand-shaped guess.
+const REAL_OBSERVED_AT = Date.parse("2026-12-26T00:00:00Z");
+const REAL_SOL_USDC = "2PraS1oYLZX24eT96wbCEosd7GHULPAiMoF7sj1HDjkF";
+const REAL_SCHEDULER_POOL = "6hskvK8YLRGDKgAkswpiop4HQr9js4BHLwA8NrYPpLve";
+
+type JsonObject = Record<string, JsonValue>;
+
+interface CapturedListPage {
+  readonly data: ReadonlyArray<JsonObject>;
+  readonly pages?: number;
+}
+
+function readFixture<T>(name: string): T {
+  // SAFETY: committed fixture JSON is trusted test data with the requested shape.
+  return JSON.parse(
+    readFileSync(new URL(`./fixtures/dlmm-pro/${name}`, import.meta.url), "utf8"),
+  ) as T;
+}
+
+function readListFixture(name: string): CapturedListPage {
+  const document = readFixture<CapturedListPage>(name);
+  if (!Array.isArray(document.data)) {
+    throw new Error(`fixture ${name} has no data array`);
+  }
+  return document;
+}
+
+const REAL_POOL = readFixture<JsonObject>("pool-sol-usdc.json");
+const REAL_BLACKLISTED_POOL = readFixture<JsonObject>("pool-blacklisted.json");
+const REAL_PAGE_1 = readListFixture("pools-page-1.json");
+const REAL_PAGE_2 = readListFixture("pools-page-2.json");
 
 const BASE_FIXTURE = {
   address: POOL,
@@ -85,7 +122,7 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
     });
     expect(snapshot).not.toBeNull();
     if (snapshot === null) return;
-    expect(calls).toEqual([`https://dlmm-pro-api.meteora.ag/pools/${POOL}`]);
+    expect(calls).toEqual([`${DEFAULT_HOST}/pools/${POOL}`]);
     expect(snapshot.venue).toBe("meteora-dlmm-pro");
     expect(snapshot.programId).toBe(PROGRAM_ID);
     expect(snapshot.poolAddress).toBe(POOL);
@@ -471,7 +508,6 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
     const cases = [
       { overrides: { isActive: false }, warning: "not active/activated" },
       { overrides: { isActive: undefined }, warning: "activation status unknown" },
-      { overrides: { activationTime: undefined }, warning: "activation time unknown" },
       {
         overrides: { activationTime: Math.floor((OBSERVED_AT + 3_600_000) / 1000) },
         warning: "activates at",
@@ -480,6 +516,7 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
       { overrides: { actionsDisabled: undefined }, warning: "status unknown" },
       { overrides: { circuitBreakerTripped: true }, warning: "circuit breaker tripped" },
       { overrides: { actionsDisabled: true }, warning: "actions disabled" },
+      { overrides: { is_blacklisted: true }, warning: "is_blacklisted=true" },
     ];
     for (const testCase of cases) {
       const snapshot = await snapshotFor(testCase.overrides);
@@ -497,22 +534,30 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
     );
   });
 
-  it("fails closed for out-of-range activation timestamps and never throws in triage", async () => {
-    const snapshot = await snapshotFor({
+  it("anchors an activated pool without an explicit activation timestamp at created_at, and fails closed out of range", async () => {
+    // The live payload has no activation timestamp; `is_activated` + `created_at` anchor it.
+    const noActivation = await snapshotFor({ activationTime: undefined });
+    expect(noActivation.dlmmPro?.activationTimeMs).toBe(OBSERVED_AT - 96 * 3_600_000);
+    expect(noActivation.dlmmPro?.activationTimeMs).toBe(noActivation.dlmmPro?.poolCreatedAtMs);
+    expect(noActivation.dlmmPro?.poolEnterEligibility.eligible).toBe(true);
+    expect(
+      buildVenueTriageReport(noActivation).warnings.some((warning) =>
+        warning.includes("deposits fail closed"),
+      ),
+    ).toBe(false);
+
+    const invalidActivation = await snapshotFor({
       activationTimeMs: 1e20,
       activationTime: undefined,
     });
-    expect(snapshot.dlmmPro?.activationTimeMs).toBeNull();
-    expect(snapshot.dlmmPro?.poolEnterEligibility.eligible).toBe(false);
-    const report = buildVenueTriageReport(snapshot);
-    expect(report.warnings).toEqual(
-      expect.arrayContaining([expect.stringContaining("activation time unknown")]),
-    );
+    // An invalid explicit value is treated as absent and falls back to created_at.
+    expect(invalidActivation.dlmmPro?.activationTimeMs).toBe(OBSERVED_AT - 96 * 3_600_000);
+    expect(invalidActivation.dlmmPro?.poolEnterEligibility.eligible).toBe(true);
     // Defense in depth: a manually-built snapshot carrying the invalid value
     // must not crash buildVenueTriageReport via Date#toISOString.
-    const details = snapshot.dlmmPro;
+    const details = invalidActivation.dlmmPro;
     if (details === undefined) expect.fail("fixture must include dlmmPro details");
-    const invalid = { ...snapshot, dlmmPro: { ...details, activationTimeMs: 1e20 } };
+    const invalid = { ...invalidActivation, dlmmPro: { ...details, activationTimeMs: 1e20 } };
     const invalidReport = buildVenueTriageReport(invalid);
     expect(invalidReport.warnings).toEqual(
       expect.arrayContaining([expect.stringContaining("invalid or out of range")]),
@@ -600,6 +645,8 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
     );
     const decayingUnknownActivation = await snapshotFor({
       activationTime: undefined,
+      createdAt: undefined,
+      created_at: undefined,
       feeSchedule: {
         mode: "time_linear",
         cliffFeePct: 10,
@@ -616,7 +663,188 @@ describe("dlmm-pro fail-closed enter eligibility + triage warnings", () => {
   });
 });
 
-describe("dlmm-pro list endpoint parsing", () => {
+describe("dlmm-pro live payload contract (captured 2026-12-26)", () => {
+  it("parses the real single-pool payload: identity, config ticks, price, base fee, and measured stats", async () => {
+    const { fetchImpl, calls } = capturingFetch(async () => jsonResponse(REAL_POOL));
+    const snapshot = await fetchDlmmProPoolReadOnly(REAL_SOL_USDC, {
+      fetchImpl,
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(calls).toEqual([`${DEFAULT_HOST}/pools/${REAL_SOL_USDC}`]);
+    expect(snapshot).not.toBeNull();
+    if (snapshot === null) return;
+    expect(snapshot.venue).toBe("meteora-dlmm-pro");
+    expect(snapshot.poolAddress).toBe(REAL_SOL_USDC);
+    expect(snapshot.programId).toBe(PROGRAM_ID);
+    expect(snapshot.statsSource).toBe("dlmm-pro-api");
+    expect(snapshot.tokenX.symbol).toBe("SOL");
+    expect(snapshot.tokenX.decimals).toBe(9);
+    expect(snapshot.tokenY.symbol).toBe("USDC");
+    expect(snapshot.tokenY.decimals).toBe(6);
+    expect(snapshot.liquidity).toMatchObject({
+      kind: "ticks",
+      currentTick: -28_050,
+      tickSpacing: 1,
+      sqrtPriceX64: null,
+      activeLiquidity: null,
+      feeTierPpm: 100,
+    });
+    expect(snapshot.dlmmPro?.tickSpacing).toBe(1);
+    expect(snapshot.dlmmPro?.spacingBps).toBe(1);
+    expect(snapshot.dlmmPro?.priceNative).toBeCloseTo(60.51525727657594, 10);
+    expect(snapshot.dlmmPro?.feeSchedule).toEqual({
+      mode: "fixed",
+      cliffFeePct: 0.01,
+      floorFeePct: 0.01,
+    });
+    expect(snapshot.dlmmPro?.feePctNow).toBe(0.01);
+    expect(snapshot.dlmmPro?.expectedAverageFeePct).toBe(0.01);
+    expect(snapshot.feeRatePpm).toBe(100);
+    expect(snapshot.tvlUsd).toBeCloseTo(1_549.1149414941865, 8);
+    expect(snapshot.volume24hUsd).toBeCloseTo(1_144_907.5761623753, 6);
+    expect(snapshot.fees24hUsd).toBeCloseTo(57.2476777505826, 10);
+    expect(snapshot.aprPct).toBeCloseTo((57.2476777505826 * 365 * 100) / 1_549.1149414941865, 6);
+    expect(snapshot.warnings).toEqual([]);
+  });
+
+  it("maps the real pool's millisecond created_at, safety fields, and access flags to eligibility", async () => {
+    const snapshot = await fetchDlmmProPoolReadOnly(REAL_SOL_USDC, {
+      fetchImpl: fetchJson(REAL_POOL),
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(snapshot).not.toBeNull();
+    if (snapshot === null) return;
+    // `created_at` is already milliseconds: it must NOT be multiplied by 1000.
+    expect(snapshot.dlmmPro?.poolCreatedAtMs).toBe(1_796_530_120_000);
+    expect(snapshot.dlmmPro?.poolCreatedAtMs).toBeGreaterThanOrEqual(
+      Date.parse("2026-01-01T00:00:00Z"),
+    );
+    expect(snapshot.dlmmPro?.poolCreatedAtMs).toBeLessThan(Date.parse("2027-01-01T00:00:00Z"));
+    expect(snapshot.safety).toEqual({
+      blacklisted: false,
+      verifiedX: true,
+      verifiedY: true,
+      freezeDisabledX: true,
+      freezeDisabledY: false,
+      hasWarning: null,
+    });
+    expect(snapshot.dlmmPro?.isActive).toBe(true);
+    // No explicit activation timestamp: the activated pool is anchored at created_at.
+    expect(snapshot.dlmmPro?.activationTimeMs).toBe(1_796_530_120_000);
+    expect(snapshot.dlmmPro?.circuitBreakerTripped).toBe(false);
+    expect(snapshot.dlmmPro?.actionsDisabled).toBe(false);
+    expect(snapshot.dlmmPro?.poolEnterEligibility).toEqual({ eligible: true, reasons: [] });
+  });
+
+  it("parses the real list page and yields at least one ENTER-eligible pool", async () => {
+    const pools = await fetchDlmmProPoolsReadOnly(10, {
+      fetchImpl: fetchJson(REAL_PAGE_1),
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(pools).toHaveLength(10);
+    const eligible = pools.filter((pool) => pool.dlmmPro?.poolEnterEligibility.eligible === true);
+    expect(eligible.length).toBeGreaterThanOrEqual(1);
+    for (const pool of pools) {
+      expect(pool.dlmmPro?.tickSpacing).not.toBeNull();
+      expect(pool.dlmmPro?.poolCreatedAtMs).not.toBeNull();
+      expect(pool.dlmmPro?.poolCreatedAtMs ?? 0).toBeGreaterThanOrEqual(
+        Date.parse("2026-01-01T00:00:00Z"),
+      );
+      expect(pool.dlmmPro?.poolCreatedAtMs ?? Number.MAX_SAFE_INTEGER).toBeLessThan(
+        Date.parse("2027-01-01T00:00:00Z"),
+      );
+      expect(pool.statsSource).toBe("dlmm-pro-api");
+    }
+  });
+
+  it("keeps a scheduler-enabled pool's schedule unknown but still reports its base fee now", async () => {
+    const scheduler = REAL_PAGE_1.data.find(
+      (row) => readString(row.address) === REAL_SCHEDULER_POOL,
+    );
+    if (scheduler === undefined) expect.fail("captured page must include the scheduler pool");
+    const snapshot = await fetchDlmmProPoolReadOnly(REAL_SCHEDULER_POOL, {
+      fetchImpl: fetchJson(scheduler),
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(snapshot).not.toBeNull();
+    if (snapshot === null) return;
+    // No fake decay curve is synthesized from `base_fee_pct` when the pool
+    // declares a fee scheduler but does not expose its parameters.
+    expect(snapshot.dlmmPro?.feeSchedule).toBeNull();
+    expect(snapshot.dlmmPro?.expectedAverageFeePct).toBeNull();
+    expect(snapshot.dlmmPro?.expectedFees24hUsd).toBeNull();
+    expect(snapshot.dlmmPro?.feePctNow).toBe(0.010054);
+    expect(snapshot.feeRatePpm).toBe(Math.round(0.010054 * 10_000));
+    expect(snapshot.dlmmPro?.poolEnterEligibility.eligible).toBe(true);
+  });
+
+  it("fail-closes a blacklisted pool: never treat is_blacklisted=true as unknown/eligible", async () => {
+    const snapshot = await fetchDlmmProPoolReadOnly(REAL_SOL_USDC, {
+      fetchImpl: fetchJson(REAL_BLACKLISTED_POOL),
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(snapshot).not.toBeNull();
+    if (snapshot === null) return;
+    expect(snapshot.safety.blacklisted).toBe(true);
+    expect(snapshot.dlmmPro?.poolEnterEligibility.eligible).toBe(false);
+    expect(snapshot.dlmmPro?.poolEnterEligibility.reasons).toEqual(
+      expect.arrayContaining(["pool is blacklisted"]),
+    );
+    expect(snapshot.warnings).toEqual(["pool is blacklisted"]);
+    expect(buildVenueTriageReport(snapshot).warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("is_blacklisted=true")]),
+    );
+  });
+});
+
+describe("dlmm-pro list paging (limit is ignored; page_size + page are honored)", () => {
+  it("walks pages until the requested limit is satisfied and dedupes by address", async () => {
+    const bodies = [REAL_PAGE_1, REAL_PAGE_2];
+    const calls: string[] = [];
+    const fetchImpl: FetchLike = async (input) => {
+      calls.push(requestUrl(input));
+      const body = bodies[calls.length - 1] ?? { data: [] };
+      return jsonResponse(body);
+    };
+    const pools = await fetchDlmmProPoolsReadOnly(15, {
+      fetchImpl,
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(calls).toEqual([
+      `${DEFAULT_HOST}/pools?page=1&page_size=15`,
+      `${DEFAULT_HOST}/pools?page=2&page_size=15`,
+    ]);
+    expect(pools).toHaveLength(15);
+    expect(new Set(pools.map((pool) => pool.poolAddress)).size).toBe(15);
+    expect(pools[0]?.source).toBe(calls[0]);
+    expect(pools[10]?.source).toBe(calls[1]);
+  });
+
+  it("caps page_size, stops at the envelope page count, and returns collected pages on a later failure", async () => {
+    const onePage = { ...REAL_PAGE_1, pages: 1 };
+    const first = capturingFetch(async () => jsonResponse(onePage));
+    const capped = await fetchDlmmProPoolsReadOnly(100, {
+      fetchImpl: first.fetchImpl,
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(first.calls).toEqual([`${DEFAULT_HOST}/pools?page=1&page_size=100`]);
+    expect(capped).toHaveLength(10);
+
+    const partial: string[] = [];
+    const partialFetch: FetchLike = async (input) => {
+      partial.push(requestUrl(input));
+      return partial.length === 1
+        ? jsonResponse(REAL_PAGE_1)
+        : jsonResponse({ error: "down" }, 503);
+    };
+    const collected = await fetchDlmmProPoolsReadOnly(25, {
+      fetchImpl: partialFetch,
+      nowMs: REAL_OBSERVED_AT,
+    });
+    expect(partial).toHaveLength(2);
+    expect(collected).toHaveLength(10);
+  });
+
   it("fetches a bounded list, skips malformed rows, and returns [] on failures", async () => {
     const { fetchImpl, calls } = capturingFetch(async () =>
       jsonResponse({ data: [fixture({}), null, { address: OTHER_POOL }, 42] }),
@@ -626,7 +854,7 @@ describe("dlmm-pro list endpoint parsing", () => {
       nowMs: OBSERVED_AT,
       holdHorizonMs: 60_000,
     });
-    expect(calls).toEqual(["https://dlmm-pro-api.meteora.ag/pools?limit=5"]);
+    expect(calls).toEqual([`${DEFAULT_HOST}/pools?page=1&page_size=5`]);
     expect(pools).toHaveLength(1);
     expect(pools[0]?.poolAddress).toBe(POOL);
     expect(pools[0]?.source).toBe(calls[0]);
