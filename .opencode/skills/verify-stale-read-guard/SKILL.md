@@ -293,9 +293,10 @@ exactly their named invariant violated.
 | `bench/support-range-program.test.ts` | support-range timebox during a pool-read outage settles at cost basis (`price: null`, `markInvalid`, no cached-mark PnL) |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
-Last confirmed in sync at commit: `98f74ce` (rebased recheck pending: targeted
-StaleRead + W15FastExit everystate configs, stale-read vitest suites, docs
-audit, and trace-conformance test).
+Last confirmed in sync at commit: `4f1d7be4` (rechecked the full
+`bun run verify:tla` registry — 176 configs, 0 Java, all fixed models pass and
+all buggy controls fail — plus the stale-read/mark-provenance/support-range
+vitest suites, docs audit, and the trace-conformance test).
 
 Move that commit forward only after re-running the check **and** reading
 `engine/stale-position-read.ts` plus the `isStaleRead`/`valueMarkKnown` guards
