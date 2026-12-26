@@ -377,6 +377,13 @@ jobs:
           # it, and validation below still proves every asset is reachable.
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             echo "→ Immutable release v${VERSION} already exists; reusing it"
+            # A reused release left in the draft state 404s every
+            # releases/download URL below (the same failure that 404'd the
+            # old rolling-canary validation), so force it public first.
+            gh release edit "v${VERSION}" \
+              --draft=false \
+              --prerelease \
+              --title "canary ${VERSION}"
           else
             cd canary-assets
             gh release create "v${VERSION}" \

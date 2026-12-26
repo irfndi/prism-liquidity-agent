@@ -136,6 +136,21 @@ describe("canary workflow publishing safeguards", () => {
     expect(publish).toContain("REQUIRE_ALL_BUNDLES=true");
   });
 
+  it("forces a reused immutable release out of draft before validating its assets", () => {
+    const publish = jobBlock("canary-publish");
+    const reuseIndex = publish.indexOf(
+      'echo "→ Immutable release v${VERSION} already exists; reusing it"',
+    );
+    const editIndex = publish.indexOf('gh release edit "v${VERSION}"', reuseIndex);
+    const validateIndex = publish.indexOf("Validate immutable canary assets are reachable");
+    expect(reuseIndex).toBeGreaterThan(-1);
+    expect(editIndex).toBeGreaterThan(reuseIndex);
+    expect(validateIndex).toBeGreaterThan(editIndex);
+    const editStep = publish.slice(editIndex, validateIndex);
+    expect(editStep).toContain("--draft=false");
+    expect(editStep).toContain("--prerelease");
+  });
+
   it("keeps the rolling canary release as a manifest-only pointer and never deletes it", () => {
     const publish = jobBlock("canary-publish");
     expect(publish).not.toContain("gh release delete canary");
