@@ -317,27 +317,6 @@ jobs:
           PRISM_BLOOD_BIN: ${{ matrix.blood_archive != '' && format('prism-blood-kernels-{0}', matrix.platform-key) || '' }}
         run: bun run scripts/build-bundle.ts
 
-      # Rust shadow host (read-only decision mirror), distinct from the
-      # Bun-compiled TypeScript engine candidate `prism-engine`.
-      - name: Build prismd release binary (linux-x64 deploy target)
-        if: matrix.platform-key == 'linux-x64'
-        run: |
-          rustup toolchain install stable --profile minimal
-          cargo +stable build --release --manifest-path native/rust/Cargo.toml
-          cp native/rust/target/release/prismd ./prismd-linux-x64
-          sha256sum ./prismd-linux-x64 > ./prismd-linux-x64.sha256
-          cat ./prismd-linux-x64.sha256
-
-      - name: Build prism-kernels Lean probe binary (linux-x64 deploy target)
-        if: matrix.platform-key == 'linux-x64'
-        run: |
-          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
-          export PATH="$HOME/.elan/bin:$PATH"
-          (cd native/lean && lake build)
-          cp native/lean/.lake/build/bin/prism-kernels ./prism-kernels-linux-x64
-          sha256sum ./prism-kernels-linux-x64 > ./prism-kernels-linux-x64.sha256
-          cat ./prism-kernels-linux-x64.sha256
-
       - name: Upload bundle artifact
         uses: actions/upload-artifact@v7
         with:
@@ -345,16 +324,81 @@ jobs:
           path: |
             prism-v*.tar.gz
             prism-v*.tar.gz.sha256
+            prism-blood-kernels-*
+          if-no-files-found: error
+
+  # The two linux-x64 deploy extras — the Rust shadow host (`prismd`, a
+  # read-only decision mirror) and the Lean probe binary (`prism-kernels`) —
+  # build in their own job in parallel with the bundles. Kept inside
+  # build-bundles (linux-x64) they added ~2 min to that job, which became the
+  # release critical path once darwin-x64 is cross-built. The artifact is named
+  # `bundle-*` so the release job's download + collect loop picks it up
+  # unchanged.
+  native-extras:
+    needs: version-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/rust
+
+      - name: Build prismd release binary (linux-x64 deploy target)
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --manifest-path native/rust/Cargo.toml
+          cp native/rust/target/release/prismd ./prismd-linux-x64
+          sha256sum ./prismd-linux-x64 > ./prismd-linux-x64.sha256
+          cat ./prismd-linux-x64.sha256
+
+      - name: Cache Lean (elan)
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: ${{ runner.os }}-elan-${{ hashFiles('native/lean/lean-toolchain') }}
+
+      - name: Install Lean (elan)
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+          fi
+
+      - name: Cache Lean build output
+        uses: actions/cache@v6
+        with:
+          path: native/lean/.lake
+          key: ${{ runner.os }}-lean-lake-${{ hashFiles('native/lean/lean-toolchain', 'native/lean/lakefile.lean', 'native/lean/lake-manifest.json', 'native/lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lean-lake-
+
+      - name: Build prism-kernels Lean probe binary (linux-x64 deploy target)
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          (cd native/lean && lake build)
+          cp native/lean/.lake/build/bin/prism-kernels ./prism-kernels-linux-x64
+          sha256sum ./prism-kernels-linux-x64 > ./prism-kernels-linux-x64.sha256
+          cat ./prism-kernels-linux-x64.sha256
+
+      - name: Upload native extras artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-linux-extras
+          path: |
             prismd-linux-x64
             prismd-linux-x64.sha256
             prism-kernels-linux-x64
             prism-kernels-linux-x64.sha256
-            prism-blood-kernels-*
           if-no-files-found: error
           retention-days: 1
 
   release:
-    needs: [version-guard, lint, test, formal-proof, rust-host, build-bundles]
+    needs: [version-guard, lint, test, formal-proof, rust-host, build-bundles, native-extras]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version-guard.outputs.version }}
