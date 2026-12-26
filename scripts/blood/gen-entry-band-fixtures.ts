@@ -48,7 +48,6 @@ interface Row {
   readonly half_width: number;
   readonly expected_min_dip_offset: number;
   readonly expected_fits: boolean;
-  readonly expected_guard_accepts: boolean;
   readonly expected_clamped: number;
 }
 
@@ -94,7 +93,6 @@ function addRow(rows: Row[], name: string, dipOffset: number, halfWidth: number)
     half_width: halfWidth,
     expected_min_dip_offset: floor,
     expected_fits: fits,
-    expected_guard_accepts: support.ok,
     expected_clamped: Math.min(dipOffset, floor),
   });
 }

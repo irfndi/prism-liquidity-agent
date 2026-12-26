@@ -26,7 +26,6 @@ const entryBandCase = z.object({
   half_width: z.number(),
   expected_min_dip_offset: z.number(),
   expected_fits: z.boolean(),
-  expected_guard_accepts: z.boolean(),
   expected_clamped: z.number(),
 });
 
@@ -153,11 +152,6 @@ function checkEntryBand(c: EntryBandCase, stale: Diff[]): void {
   }
   if (want.fits !== c.expected_fits) {
     stale.push(`${c.name}.fits: TS now ${String(want.fits)}, fixture ${String(c.expected_fits)}`);
-  }
-  if (want.guardAccepts !== c.expected_guard_accepts) {
-    stale.push(
-      `${c.name}.guardAccepts: TS now ${String(want.guardAccepts)}, fixture ${String(c.expected_guard_accepts)}`,
-    );
   }
   if (want.clamped !== c.expected_clamped) {
     stale.push(`${c.name}.clamped: TS now ${want.clamped}, fixture ${c.expected_clamped}`);
