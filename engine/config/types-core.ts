@@ -494,6 +494,17 @@ export interface AppConfigCore {
   /** How long a tripped `[falling-knife-gate]` pool stays blocked (ms,
    *  default 1_800_000 = 30m; 0 disables the cooldown). */
   readonly fallingKnifeCooldownMs?: number;
+  /**
+   * Opt-in 1h entry-overextension guard (`ENTRY_MAX_1H_PUMP_PCT`): reject an
+   * ENTER when the pool's measured ~1h price change exceeds this ceiling in
+   * PERCENT points (8 = +8%), with an audited `[overextension-gate]` ENTER
+   * decision. `0` (default) is completely inert, the range is 0..200, and an
+   * unknown 1h change (cold/young pool) fails OPEN. ENTER-only: never blocks
+   * EXIT or REBALANCE. Field basis: entries after a >+8% 1h vertical pump lost
+   * -$14.18 across 21 trades, including Cheese +25.7%/+18.4%, TAPP +17.3% and
+   * SOLC +14.9%.
+   */
+  readonly entryMax1hPumpPct?: number;
   readonly entryMomentumConfBoost?: number;
   readonly entryMomentumReferenceBins?: number;
   readonly entryMomentumScoreWeight?: number;

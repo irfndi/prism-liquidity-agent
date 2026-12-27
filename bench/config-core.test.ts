@@ -972,3 +972,49 @@ describe("SIGHUP hot-reload planning", () => {
     expect((await evaluate()).approved).toBe(true);
   });
 });
+
+describe("ENTRY_MAX_1H_PUMP_PCT (1h entry-overextension guard)", () => {
+  it("defaults to 0 (completely inert) and loads/clamps env values 0..200", async () => {
+    vi.stubEnv("ENTRY_MAX_1H_PUMP_PCT", undefined);
+    const defaults = await loadConfig();
+    expect(defaults.entryMax1hPumpPct).toBe(0);
+
+    vi.stubEnv("ENTRY_MAX_1H_PUMP_PCT", "8");
+    const enabled = await loadConfig();
+    expect(enabled.entryMax1hPumpPct).toBe(8);
+
+    vi.stubEnv("ENTRY_MAX_1H_PUMP_PCT", "250");
+    const clampedHigh = await loadConfig();
+    expect(clampedHigh.entryMax1hPumpPct).toBe(200);
+
+    vi.stubEnv("ENTRY_MAX_1H_PUMP_PCT", "-5");
+    const clampedLow = await loadConfig();
+    expect(clampedLow.entryMax1hPumpPct).toBe(0);
+  });
+
+  it("is DB-settable with the same bounds and applies onto AppConfig", () => {
+    const spec = findDbConfigSpec("ENTRY_MAX_1H_PUMP_PCT");
+    expect(spec).toBeDefined();
+    expect(spec).toMatchObject({ kind: "number", min: 0, max: 200, default: 0 });
+    expect(parseDbConfigValue(spec!, "8")).toBe(8);
+    expect(parseDbConfigValue(spec!, "250")).toBe(200);
+
+    const applied = applyDbConfigOverrides(
+      asOwner<AppConfig>(defaultAppConfig()),
+      new Map([[dbConfigKey("ENTRY_MAX_1H_PUMP_PCT"), "8"]]),
+    );
+    expect(applied.entryMax1hPumpPct).toBe(8);
+  });
+
+  it("is hot-reloadable at a cycle boundary", () => {
+    const current = defaultAppConfig();
+    const next = defaultAppConfig({ entryMax1hPumpPct: 8 });
+    const plan = planConfigReload(current, next);
+    expect(plan.kind).toBe("apply");
+    if (plan.kind !== "apply") throw new Error("expected apply");
+    expect(plan.changed).toContain("entryMax1hPumpPct");
+
+    applyConfigReload(current, next);
+    expect(current.entryMax1hPumpPct).toBe(8);
+  });
+});

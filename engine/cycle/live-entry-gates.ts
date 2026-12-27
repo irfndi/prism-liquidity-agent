@@ -23,6 +23,13 @@ import {
 } from "../fee-volatility.js";
 import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../scan-set.js";
 import {
+  ENTRY_OVEREXTENSION_ANCHOR_GRACE_MS,
+  ENTRY_OVEREXTENSION_WINDOW_MS,
+  evaluateEntryOverextension,
+  resolveEntry1hPriceChangePct,
+} from "../entry-overextension.js";
+import { readPreviousSnapshots } from "./snapshot-history.js";
+import {
   FALLING_KNIFE_COOLDOWN_MS,
   FALLING_KNIFE_HYSTERESIS_PCT,
   evaluateFallingKnifeHysteresis,
@@ -1003,6 +1010,66 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
 
       if (yield* checkNormalFallingKnifeGate()) return true;
+
+      // [overextension-gate] opt-in 1h vertical-pump ENTER guard
+      // (`ENTRY_MAX_1H_PUMP_PCT`, default 0 = inert). The DB snapshot series
+      // knows the measured ~1h price change; a pool that just ran vertically
+      // (+25.7% Cheese, +17.3% TAPP, +14.9% SOLC in the prism-new audit) is
+      // not a fee-farming entry at the top. Unknown 1h history (cold/young
+      // pool) fails OPEN, exactly like [falling-knife-gate]. ENTER-only: the
+      // gate has no EXIT or REBALANCE authority, and it applies across every
+      // ENTER lane that reaches these shared quality gates.
+      function checkEntryOverextensionGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          const max1hPumpPct = rt.config.entryMax1hPumpPct ?? 0;
+          if (!Number.isFinite(max1hPumpPct) || max1hPumpPct <= 0) return false;
+          const nowMs = frame.pool.timestamp;
+          if (!Number.isFinite(nowMs)) return false;
+          // Snapshots are written once per scan interval; allow one interval
+          // (capped at the 1h window) on top of the fixed grace so a slower
+          // cadence still finds its ~1h anchor instead of silently failing open.
+          const scanIntervalMs = rt.config.scanIntervalMs;
+          const intervalGraceMs =
+            Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
+              ? Math.min(scanIntervalMs, ENTRY_OVEREXTENSION_WINDOW_MS)
+              : 0;
+          const graceMs = Math.max(ENTRY_OVEREXTENSION_ANCHOR_GRACE_MS, intervalGraceMs);
+          const windowEndMs = nowMs - ENTRY_OVEREXTENSION_WINDOW_MS;
+          const anchors = yield* readPreviousSnapshots(
+            rt.db,
+            frame.poolAddress,
+            windowEndMs - graceMs,
+            windowEndMs,
+            1,
+          );
+          const priceChange1hPct = resolveEntry1hPriceChangePct({
+            anchors,
+            currentPrice: frame.pool.currentPrice,
+            nowMs,
+            graceMs,
+          });
+          const verdict = evaluateEntryOverextension({ priceChange1hPct, max1hPumpPct });
+          if (!verdict.blocked || verdict.reason === null) return false;
+          logger.info(`Rejecting ENTER ${frame.poolAddress} — ${verdict.reason}`);
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `${verdict.reason} — vertical 1h pump, no chase`,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason: verdict.reason },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkEntryOverextensionGate()) return true;
 
       // [fee-il-gate] hard ENTER floor — expected fees must beat IL. Active
       // only when IL protection is enabled. feeIlRatio is never null

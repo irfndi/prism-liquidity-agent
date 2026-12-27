@@ -530,6 +530,10 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       1_800_000,
       86_400_000,
     );
+    // Opt-in 1h entry-overextension guard ([overextension-gate]): reject an
+    // ENTER when the measured ~1h price change exceeds this ceiling in percent
+    // points (8 = +8%). 0 = off, bounded 0..200.
+    const entryMax1hPumpPct = yield* validatedNumber("ENTRY_MAX_1H_PUMP_PCT", 0, 0, 200);
     const entryMomentumConfBoost = yield* validatedNumber("ENTRY_MOMENTUM_CONF_BOOST", 0, 0.05);
     const entryMomentumReferenceBins = yield* validatedNumber(
       "ENTRY_MOMENTUM_REFERENCE_BINS",
@@ -798,6 +802,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       normalLaneFallingKnifeDropPct,
       fallingKnifeHysteresisPct,
       fallingKnifeCooldownMs,
+      entryMax1hPumpPct,
       entryMomentumConfBoost,
       entryMomentumReferenceBins,
       entryMomentumScoreWeight,
