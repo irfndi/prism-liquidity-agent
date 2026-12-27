@@ -52,8 +52,10 @@ fn push_line(mut out: str, line: str) {
     out.push("\n")
 }
 
+/// Signed integer text for bin ids (the producer can derive negative endpoints);
+/// nonnegative counts keep the same rendering.
 fn int_text(x: f64) -> str {
-    std.text.show(x.to_u64()).clone()
+    std.text.show(x.to_i64()).clone()
 }
 
 /// `x` rounded half-up at `digits` decimals, as text without a sign.

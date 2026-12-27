@@ -377,3 +377,26 @@ describe("prism propose/approve CLI end-to-end", () => {
     expect(rpcShow.output).not.toContain("querySecret456");
   }, 120_000);
 });
+
+describe("prism doctor Blood render fallback", () => {
+  it("keeps the completed doctor report available as JSON when the Blood render fails", () => {
+    const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-cli-doctor-"));
+    try {
+      const env = {
+        ...makeEnv(isolatedHome),
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      };
+      const result = runCliText(env, ["doctor", "--skip-network"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.output).toContain("prism doctor requires the Blood renderer binary");
+      // SAFETY: `doctor --json` emits one JSON object on stdout; assert its shape below.
+      const report = JSON.parse(
+        result.output.slice(result.output.indexOf("{"), result.output.lastIndexOf("}") + 1),
+      ) as { version?: string; checks?: ReadonlyArray<{ name?: string }> };
+      expect(report.version).toBeTruthy();
+      expect(report.checks?.some((check) => check.name === "system-one")).toBe(true);
+    } finally {
+      fs.rmSync(isolatedHome, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

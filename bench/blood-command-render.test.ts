@@ -427,8 +427,8 @@ describe("doctor Blood render", () => {
 });
 
 describe("proposals preview Blood render", () => {
-  it("renders the full and empty goldens through the Blood binary", () => {
-    for (const name of ["full", "empty"]) {
+  it("renders the full, empty and negative goldens through the Blood binary", () => {
+    for (const name of ["full", "empty", "negative"]) {
       const dir = tempDir(`proposals-${name}-`);
       const log = join(dir, "subcommand.txt");
       const goldenPath = join(PROPOSALS_GOLDEN_DIR, `frame-${name}.txt`);

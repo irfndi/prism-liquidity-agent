@@ -1,0 +1,33 @@
+{
+  "instanceId": "paper:primary:abc",
+  "preview": {
+    "action": "REBALANCE",
+    "poolAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "poolSymbol": null,
+    "mode": "paper",
+    "generatedAtMs": 1790000000000,
+    "snapshotAgeMs": 1200,
+    "geometry": {
+      "lowerBinId": -110,
+      "upperBinId": -90,
+      "binCount": 21,
+      "binStep": 25,
+      "activeBinId": -100,
+      "currentPrice": 150.12,
+      "pctBelowSpot": -0.0247,
+      "pctAboveSpot": 0.0252,
+      "depositMode": "two-sided",
+      "source": "derived-config"
+    },
+    "positionSizeUsd": 100.5,
+    "estimatedRentSol": 0.06,
+    "recommendedReserveSol": 0.1,
+    "estimatedTxFeeUsd": 0.0012,
+    "estimatedSwapCostUsd": 0.25,
+    "effectiveStopLossPct": 0.35,
+    "trailingStopPct": 0.08,
+    "takeProfitPct": null,
+    "warnings": [],
+    "previewSnapshot": null
+  }
+}

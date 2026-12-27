@@ -132,7 +132,14 @@ export const doctorCommand = new Command("doctor")
     if (options.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(renderDoctorReport(report));
+      try {
+        console.log(renderDoctorReport(report));
+      } catch (err) {
+        // Repairs have already run on disk; keep the completed fix results as JSON.
+        console.log(JSON.stringify(report, null, 2));
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 1;
+      }
     }
     if (!report.ok) process.exitCode = 1;
   });
