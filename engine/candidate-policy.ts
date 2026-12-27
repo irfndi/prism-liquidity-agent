@@ -240,6 +240,7 @@ function recordScan(
         state: "rejected",
         healthyScanCount: 0,
         eligibleAt: null,
+        enteredAt: null,
         cooldownUntil: null,
         rejectionReason: health.reason,
       });
@@ -262,7 +263,9 @@ function applyEntryConfirmed(
   return updateSeen(candidate, occurredAt, {
     state: "entered",
     enteredAt: occurredAt,
+    eligibleAt: null,
     cooldownUntil: null,
+    rejectionReason: null,
   });
 }
 
@@ -282,6 +285,7 @@ function applyEntryClosed(
   return updateSeen(candidate, occurredAt, {
     state: "cooling_down",
     enteredAt: null,
+    eligibleAt: null,
     cooldownUntil,
     rejectionReason: null,
   });
@@ -294,7 +298,12 @@ function applyCooldownStarted(
   cooldownUntil: number,
 ): TokenCandidateRecord {
   if (candidate.state !== "entered") return candidate;
-  return updateSeen(candidate, occurredAt, { state: "cooling_down", cooldownUntil });
+  return updateSeen(candidate, occurredAt, {
+    state: "cooling_down",
+    enteredAt: null,
+    eligibleAt: null,
+    cooldownUntil,
+  });
 }
 
 /** `cooling_down` → `discovered` once the cooldown has elapsed. */
@@ -309,6 +318,7 @@ function applyCooldownElapsed(
     state: "discovered",
     healthyScanCount: 0,
     eligibleAt: null,
+    enteredAt: null,
     cooldownUntil: null,
     rejectionReason: null,
   });
