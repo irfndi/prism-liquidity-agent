@@ -20,13 +20,9 @@ import {
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
-// One-shot process-wide SQLite switch; later callers skip candidate probing.
 let customSQLiteConfigured = false;
 
-/**
- * Actionable remediation for sqlite-vec load failures. Shared by the runtime
- * warn paths below and the loud `prism doctor` memory check (cli/doctor.ts).
- */
+/** Actionable remediation for sqlite-vec load failures (runtime + `prism doctor`). */
 export function vecRemediationHint(platform: string = process.platform): string {
   if (platform === "darwin") {
     return "Install an extension-capable SQLite (macOS: `brew install sqlite`) and restart; release bundles ship lib/vec0.dylib, so verify PRISM_VEC0_PATH (set by the prism wrapper) and run `prism doctor`.";
