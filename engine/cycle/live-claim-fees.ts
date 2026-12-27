@@ -1409,7 +1409,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           const inflightAtomic = parsePendingAtomic(row.inflightAmountAtomic ?? "");
           const resolveOutput = rt.adapter.getConfirmedSwapTokenOutput;
           if (resolveOutput && inflightAtomic !== null && inflightAtomic > 0n) {
-            const outputAtomic = yield* resolveOutput(signature, row.mint);
+            const outputAtomic = yield* resolveOutput(signature, SOL_MINT);
             if (outputAtomic !== null && outputAtomic > 0n) {
               yield* recordPendingConversionSuccess(
                 row,

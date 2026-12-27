@@ -1027,10 +1027,13 @@ export function createClaimsAndRewards(
         // retry; the queue reacts to that error with smaller dyadic chunks.
         const quote = yield* quoteSwapToken(input.mint, targetMint, input.amountAtomic);
         yield* requireFeeConversionOutput(quote);
-        const signature = yield* swapToken(input.mint, targetMint, input.amountAtomic, quote);
-        if (input.onBroadcast !== undefined) {
-          yield* input.onBroadcast(signature).pipe(Effect.catch(() => Effect.void));
-        }
+        const signature = yield* swapToken(
+          input.mint,
+          targetMint,
+          input.amountAtomic,
+          quote,
+          input.onBroadcast,
+        );
         const outputAtomic = yield* getConfirmedSwapTokenOutput(signature, targetMint);
         // A swap that already confirmed must not fail the whole conversion
         // just because the price read threw — keep the signature/output and

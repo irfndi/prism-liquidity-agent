@@ -321,6 +321,7 @@ export interface AdapterSwapsApi {
     outputMint: string,
     amountAtomic: bigint,
     quoteData?: JsonValue,
+    onBroadcast?: (signature: string) => Effect.Effect<void, never>,
   ) => Effect.Effect<string, Error>;
 
   readonly quoteSwap?: (request: SwapRequest) => Effect.Effect<SwapQuote, Error>;
