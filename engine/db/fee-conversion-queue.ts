@@ -439,7 +439,46 @@ function ensureFeeConversionInFlightColumns(db: Database): void {
       db.exec(`ALTER TABLE fee_conversion_pending ADD COLUMN ${name} ${type}`);
     }
   }
+  const duplicateGroups = queryAll<{ position_id: string; pool_address: string; mint: string }>(
+    db,
+    `SELECT position_id, pool_address, mint FROM fee_conversion_pending
+      WHERE status IN ('pending', 'partial')
+      GROUP BY position_id, pool_address, mint HAVING COUNT(*) > 1`,
+  );
+  for (const group of duplicateGroups) {
+    const rows = queryAll<{ id: string; amount_atomic: string; estimated_usd: number | null }>(
+      db,
+      `SELECT id, amount_atomic, estimated_usd FROM fee_conversion_pending
+        WHERE position_id = ? AND pool_address = ? AND mint = ?
+          AND status IN ('pending', 'partial')
+        ORDER BY created_at ASC, id ASC`,
+      group.position_id,
+      group.pool_address,
+      group.mint,
+    );
+    const first = rows[0];
+    if (first === undefined) continue;
+    let total = 0n;
+    let usd: number | null = 0;
+    for (const row of rows) {
+      total += BigInt(row.amount_atomic);
+      usd = usd === null || row.estimated_usd === null ? null : usd + row.estimated_usd;
+    }
+    runOne(
+      db,
+      "UPDATE fee_conversion_pending SET amount_atomic = ?, estimated_usd = ? WHERE id = ?",
+      total.toString(),
+      usd,
+      first.id,
+    );
+    for (const row of rows.slice(1)) {
+      runOne(db, "DELETE FROM fee_conversion_pending WHERE id = ?", row.id);
+    }
+  }
   db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_fee_conversion_pending_active
+      ON fee_conversion_pending(position_id, pool_address, mint)
+      WHERE status IN ('pending', 'partial');
     CREATE INDEX IF NOT EXISTS idx_fee_conversion_pending_claim
       ON fee_conversion_pending(claim_expires_at);
   `);
