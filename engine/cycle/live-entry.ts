@@ -249,7 +249,10 @@ function persistRollbackSettlements(
       receipts,
       now,
     })) {
-      yield* deps.db.saveSettlementJob(job).pipe(
+      const write = deps.db.createSettlementJob
+        ? deps.db.createSettlementJob(job)
+        : deps.db.saveSettlementJob(job).pipe(Effect.as(true));
+      yield* write.pipe(
         Effect.catch(() =>
           Effect.sync(() => {
             settlementPersisted = false;

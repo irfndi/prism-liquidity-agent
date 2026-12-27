@@ -17,6 +17,9 @@ import {
   feeConversionQueueMigration,
 } from "./db/fee-conversion-queue.js";
 import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
+import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
+import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
 import type { SchemaVersionMismatchError } from "./harness-contracts.js";
 import { runMigrations, type Migration } from "./db/run-migrations.js";
 
@@ -206,64 +209,19 @@ function verifyVecMemoryTable(db: Database, vecLoaded: boolean): void {
 /** WAL ceiling (32 MiB): retained pages are reused instead of letting the WAL grow unbounded. */
 export const SQLITE_JOURNAL_SIZE_LIMIT = 32 * 1024 * 1024;
 
-function chmodDbFiles(dbPath: string): void {
-  // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
-  // metadata; on multi-user boxes they must not be world-readable (sqlite
-  // creates them 644 under a default umask). Best-effort, never fatal.
-  if (dbPath === ":memory:") return;
-  for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-    try {
-      fs.chmodSync(p, 0o600);
-    } catch {
-      // File may not exist yet (wal/shm) or fs may not support modes.
-    }
-  }
-}
-
-/** Pre-create the DB path with 0600 so there is no world-readable window. */
-function ensurePrivateDbFile(dbPath: string): void {
-  if (dbPath === ":memory:") return;
-  try {
-    const fd = fs.openSync(dbPath, "a", 0o600);
-    fs.closeSync(fd);
-    fs.chmodSync(dbPath, 0o600);
-  } catch {
-    // Best-effort: database open will surface real errors.
-  }
-}
-
 /**
  * Periodic SQLite lifecycle maintenance after retention runs:
  * `PRAGMA optimize`, `PRAGMA incremental_vacuum(200)` when the database uses
  * INCREMENTAL auto_vacuum, and a passive WAL checkpoint. Best-effort — a
  * maintenance failure must never break the scan cycle.
  */
-export function runDbLifecycleMaintenance(db: Database): void {
-  try {
-    db.exec("PRAGMA optimize;");
-  } catch {
-    // Best-effort optimizer statistics/query-plan refresh.
-  }
-  try {
-    // SAFETY: PRAGMA auto_vacuum returns a single row with an `auto_vacuum` integer column.
-    const row = db.query("PRAGMA auto_vacuum").get() as { readonly auto_vacuum: number } | null;
-    const autoVacuum = row === null ? 0 : Number(row.auto_vacuum ?? 0);
-    if (autoVacuum === 2) {
-      db.exec("PRAGMA incremental_vacuum(200);");
-    }
-  } catch {
-    // Best-effort incremental page reclaim.
-  }
-  try {
-    db.exec("PRAGMA wal_checkpoint(PASSIVE);");
-  } catch {
-    // Best-effort WAL checkpoint.
-  }
-}
+import { recoverInterruptedRestore } from "./db/restore-recovery.js";
+export { runDbLifecycleMaintenance } from "./db/restore-recovery.js";
 
 export function createDatabase(dbPath = "./prism.db"): Database {
   setupCustomSQLite();
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+  recoverInterruptedRestore(dbPath);
   ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
   // Connection setting, not a database write: set BEFORE the forward-safety
@@ -313,6 +271,7 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   db.exec(`PRAGMA journal_size_limit = ${SQLITE_JOURNAL_SIZE_LIMIT};`);
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
+  snapshotBeforePendingMigrations(db, dbPath, MAX_SUPPORTED_DB_MIGRATION_VERSION);
   runMigrations(db, MIGRATIONS);
   verifyVecMemoryTable(db, vecLoaded);
   ensureVecMemoryKeysReady(db);
