@@ -4,8 +4,8 @@
  */
 
 import { getUnpricedWalletMintCount } from "../adapter-service.js";
-import { emitCycleCompleteFrom } from "./cycle-signal.js";
-import { emitSafetyPauseTransition, observeProposalQueue } from "../companion-events.js";
+import { announceSafetyPauseTransition, emitCycleCompleteFrom } from "./cycle-signal.js";
+import { observeProposalQueue } from "../companion-events.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
@@ -32,7 +32,7 @@ import { freeEntrySolLamports } from "../entry-sol-budget.js";
 import { errorReporter } from "../error-reporter.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { createLogger } from "../logger.js";
-import { pnlAuditAlarmFindings } from "../pnl-audit.js";
+import { reportPnlAuditAlarm } from "./pnl-audit-alert.js";
 import {
   REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
   parseRealizedPnlHaltOverrideBaseline,
@@ -1531,14 +1531,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         // advancing past closes that were never checked.
         if (recentClosesAudit === null) return;
         rt.lastPnlAuditAt = Date.now();
-        const alarmFindings = pnlAuditAlarmFindings(recentClosesAudit);
-        if (alarmFindings.length > 0) {
-          logger.error("[pnl-audit] Ledger invariant violated by recent closes", {
-            drift: recentClosesAudit.counts.drift,
-            rentUnaccounted: recentClosesAudit.counts["rent-unaccounted"],
-            findings: alarmFindings,
-          });
-        }
+        yield* reportPnlAuditAlarm(rt.alertSvc, recentClosesAudit);
       });
       return audit.pipe(Effect.catchCause(() => Effect.void));
     }
@@ -1634,7 +1627,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // completed scan count (the first scan used to store 0).
       yield* rt.persistCycleHealth(cycle);
       yield* rt.refreshAgentState();
-      emitSafetyPauseTransition(rt.activeSafetyPause);
+      yield* announceSafetyPauseTransition(rt.alertSvc, rt.activeSafetyPause);
     });
   }
   // Token-risk prefetch: warm the overlay cache for the active scan set in
@@ -1881,7 +1874,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         yield* rt.scheduleDlmmProPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         yield* rt.persistCycleHealth(cycle);
-        emitSafetyPauseTransition(rt.activeSafetyPause);
+        yield* announceSafetyPauseTransition(rt.alertSvc, rt.activeSafetyPause);
         cycleCompleted = true;
         return;
       }

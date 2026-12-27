@@ -545,7 +545,7 @@ export function createCandidateOpsStore(
       tryDb(() => {
         runOne(
           db,
-          `INSERT INTO fee_claims (
+          `INSERT OR IGNORE INTO fee_claims (
                 id, pool_address, position_pubkey, fee_x, fee_y,
                 platform_fee_x, platform_fee_y, net_fee_x, net_fee_y,
                 operator_fee_x, operator_fee_y,

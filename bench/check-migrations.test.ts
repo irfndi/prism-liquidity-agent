@@ -7,6 +7,8 @@ import {
   parseAddedMigrationVersions,
   parseCurrentMigrationVersions,
   parseMaxSupportedDbMigrationVersion,
+  scanMigrationSqlSafety,
+  scanMigrationSqlSafetySource,
   validateMigrationVersions,
 } from "../scripts/check-migrations.js";
 
@@ -114,5 +116,47 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("migration SQL additive-only guard", () => {
+  it("flags destructive SQL on new migrations but allows the legacy v18 rebuild", () => {
+    const destructive = `const MIGRATIONS = [
+  { version: 59, name: "drop_legacy", up(db) { db.exec("DROP TABLE legacy_table"); } },
+  { version: 18, name: "legacy_rebuild", up(db) { db.exec("ALTER TABLE positions_new RENAME TO positions"); } },
+];`;
+    const issues = scanMigrationSqlSafetySource(destructive, "engine/db.ts");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.kind).toBe("DROP TABLE");
+    expect(issues[0]?.version).toBe(59);
+  });
+
+  it("allows an explicitly reviewed destructive migration via the marker", () => {
+    const marked = `const MIGRATIONS = [
+  // additive-guard: allow retiring a table that no released binary reads
+  { version: 60, name: "drop_retired", up(db) { db.exec("DROP TABLE retired_table"); } },
+];`;
+    expect(scanMigrationSqlSafetySource(marked, "engine/db.ts")).toEqual([]);
+  });
+
+  it("requires IF NOT EXISTS on indexes and a hasColumn guard on ADD COLUMN", () => {
+    const unguarded = `const MIGRATIONS = [
+  { version: 61, name: "index", up(db) { db.exec("CREATE INDEX idx_x ON positions(x)"); } },
+  { version: 62, name: "column", up(db) { db.exec("ALTER TABLE positions ADD COLUMN x REAL"); } },
+];`;
+    const issues = scanMigrationSqlSafetySource(unguarded, "engine/db.ts");
+    expect(issues.map((issue) => issue.kind).sort()).toEqual([
+      "ALTER TABLE ADD COLUMN without hasColumn guard",
+      "CREATE INDEX without IF NOT EXISTS",
+    ]);
+    const guarded = `import { hasColumn } from "./context.js";
+// hasColumn(db, "positions", "x")
+const sql = "CREATE INDEX IF NOT EXISTS idx_x ON positions(x)";
+const col = "ALTER TABLE positions ADD COLUMN x REAL";`;
+    expect(scanMigrationSqlSafetySource(guarded, "engine/db/m.ts")).toEqual([]);
+  });
+
+  it("accepts the live repository migrations", () => {
+    expect(scanMigrationSqlSafety()).toEqual([]);
   });
 });

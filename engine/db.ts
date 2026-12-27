@@ -16,6 +16,7 @@ import {
   feeConversionInFlightMigration,
   feeConversionQueueMigration,
 } from "./db/fee-conversion-queue.js";
+import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
 import type { SchemaVersionMismatchError } from "./harness-contracts.js";
 import { runMigrations, type Migration } from "./db/run-migrations.js";
 
@@ -1960,5 +1961,6 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   positionsClosedLedgerIndexesMigration,
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
   feeConversionQueueMigration,
+  feeClaimsTxSignatureIndexMigration,
   feeConversionInFlightMigration,
 ];

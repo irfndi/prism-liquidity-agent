@@ -382,10 +382,12 @@ export const finalizeAppliedProposal = (
       });
       let rejected = false;
       if (db.setProposalStatus !== undefined) {
-        rejected = yield* db.setProposalStatus(proposalId, "rejected", ["approved"]).pipe(
-          Effect.map((changed) => changed === true),
-          Effect.catch(() => Effect.succeed(false)),
-        );
+        rejected = yield* db
+          .setProposalStatus(proposalId, "rejected", ["approved", "executing"])
+          .pipe(
+            Effect.map((changed) => changed === true),
+            Effect.catch(() => Effect.succeed(false)),
+          );
       }
       if (rejected) return;
       const marked = yield* markProposalConsumed(db, proposalId);
@@ -436,18 +438,22 @@ export function unconsumedBlockedProposalSet(rt: {
  */
 export const finalizeAppliedProposalOrBlock = (
   db: Pick<DbApi, "deleteProposal"> &
-    Partial<Pick<DbApi, "setProposalStatus"> & Pick<DbApi, "setMetadata">>,
+    Partial<Pick<DbApi, "setProposalStatus" | "setMetadata" | "releaseProposalExecutionClaim">>,
   blockedProposalIds: Set<string>,
   appliedQueuedProposalId: string | undefined,
   executed: boolean,
   action: ActionType,
   pendingVerification = false,
 ): Effect.Effect<void, never> => {
-  if (
-    appliedQueuedProposalId === undefined ||
-    !(executed || pendingVerification || action === "HOLD")
-  ) {
-    return Effect.void;
+  if (appliedQueuedProposalId === undefined) return Effect.void;
+  if (!(executed || pendingVerification || action === "HOLD")) {
+    const release = db.releaseProposalExecutionClaim;
+    return release === undefined
+      ? Effect.void
+      : release(appliedQueuedProposalId).pipe(
+          Effect.asVoid,
+          Effect.catch(() => Effect.void),
+        );
   }
   const proposalId = appliedQueuedProposalId;
   return finalizeAppliedProposal(db, proposalId, executed, action, pendingVerification).pipe(
@@ -527,7 +533,7 @@ export const recordAppliedProposalRiskDenial = (
   appliedQueuedProposalId === undefined
     ? Effect.void
     : db
-        .setProposalStatus(appliedQueuedProposalId, "rejected", ["approved"])
+        .setProposalStatus(appliedQueuedProposalId, "rejected", ["approved", "executing"])
         .pipe(Effect.catch(() => Effect.void));
 
 // ─── Position value estimation (fallback mark) ─────────────────

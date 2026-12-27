@@ -478,7 +478,7 @@ function ensureFeeConversionInFlightColumns(db: Database): void {
 }
 
 export const feeConversionInFlightMigration = {
-  version: 59,
+  version: 60,
   name: "fee_conversion_pending_in_flight",
   up: ensureFeeConversionInFlightColumns,
 } as const;

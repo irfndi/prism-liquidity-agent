@@ -18,6 +18,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -317,8 +318,12 @@ describe("fee_conversion_pending migration (v58)", () => {
     const dbPath = tempDbPath();
     const db = createDatabase(dbPath);
     try {
-      expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 59 });
-      expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 59 });
+      expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
+        v: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
+      expect(db.query("PRAGMA user_version").get()).toEqual({
+        user_version: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
       // SAFETY: PRAGMA table_info returns one row per column with a `name` field.
       const columns = (
         db.query("PRAGMA table_info(fee_conversion_pending)").all() as Array<{ name: string }>
@@ -370,7 +375,9 @@ describe("fee_conversion_pending migration (v58)", () => {
     // Reopen: migrations are idempotent, version stays 58, queued row survives.
     const reopened = createDatabase(dbPath);
     try {
-      expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 59 });
+      expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
+        v: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      });
       expect(reopened.query("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
       const store = createFeeConversionQueueStore(reopened);
       const rows = Effect.runSync(store.listFeeConversionPending());

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -7,7 +8,8 @@ import { fileURLToPath } from "url";
 import { computeCapitalEfficiency, type CapitalEfficiency } from "../engine/capital-efficiency.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
-import { makePosition } from "./helpers.js";
+import { defaultAppConfig, makePosition } from "./helpers.js";
+import { readHarnessReadModel } from "../engine/harness-read-model.js";
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
 let testDirectory: string | null = null;
@@ -162,4 +164,37 @@ describe("capitalEfficiency status integration", () => {
     expect(human).toContain("slots 2/4");
     expect(human).toContain("Deployment plan: ticket cap $250.00 via tvl-fraction");
   }, 120_000);
+});
+
+describe("paper idle cash in the harness deployment plan", () => {
+  it("uses the engine paper-cash ledger (seed + realized PnL) instead of seed minus deployed", async () => {
+    testDirectory = mkdtempSync(join(tmpdir(), "prism-status-paper-cash-"));
+    const NOW_MS = Date.now();
+    const dbPath = join(testDirectory, "prism.db");
+    const runtime = ManagedRuntime.make(DbLive(dbPath));
+    try {
+      const db = await runtime.runPromise(DbService);
+      await Effect.runPromise(
+        db.savePosition(
+          makePosition({
+            poolAddress: "PaperLossPool111111111111111111111111111111",
+            positionId: "paper-loss-1",
+            positionPubKey: null,
+            depositedUsd: 100,
+            realizedPnlUsd: -500,
+            closedAt: NOW_MS - 1000,
+            paperExitedAt: NOW_MS - 1000,
+          }),
+        ),
+      );
+      const config = defaultAppConfig({ paperTrading: true, paperPortfolioUsd: 10_000 });
+      const model = await Effect.runPromise(
+        readHarnessReadModel({ db, config, dbPath, now: NOW_MS }),
+      );
+      expect(model.capitalEfficiency.deploymentPlan?.equityUsd).toBe(10_000);
+      expect(model.capitalEfficiency.deploymentPlan?.cashUsd).toBe(9_500);
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

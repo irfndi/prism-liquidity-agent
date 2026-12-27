@@ -795,10 +795,16 @@ export function createSwaps(
       prunePreparedState(preparedAt);
       preparedTransactions.set(signed.transactionBase64, preparedAt);
       trimOldestCacheEntries(preparedTransactions, 5000);
+      const preparedSignature = signedTransactionSignature(
+        signed.transactionFormat === "legacy"
+          ? Transaction.from(Buffer.from(signed.transactionBase64, "base64"))
+          : VersionedTransaction.deserialize(Buffer.from(signed.transactionBase64, "base64")),
+      );
       return {
         quote,
         ...signed,
         preparedAt,
+        ...(preparedSignature !== null ? { preparedSignature } : undefined),
         ...(lastValidBlockHeight !== undefined ? { lastValidBlockHeight } : undefined),
       };
     });

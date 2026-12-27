@@ -1,3 +1,5 @@
+import { loadPaperCashLedger } from "./cycle/paper-execution.js";
+import { closedWinRatePct } from "./closed-trade-stats.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import * as Effect from "effect/Effect";
@@ -1405,11 +1407,6 @@ function ratioPct(part: number, whole: number): number {
   return whole === 0 ? 0 : (part / whole) * 100;
 }
 
-function winRatePct(wins: number, losses: number): number {
-  const decided = wins + losses;
-  return decided === 0 ? 0 : (wins / decided) * 100;
-}
-
 function closedPerformancePeriod(
   rows: ReadonlyArray<PositionRecord>,
   lookbackMs: number | null,
@@ -1418,7 +1415,6 @@ function closedPerformancePeriod(
   const cutoff = lookbackMs === null ? null : now - lookbackMs;
   let closedPositions = 0;
   let wins = 0;
-  let losses = 0;
   let realizedPnlUsd = 0;
   let capitalDeployedUsd = 0;
   let feesEarnedUsd = 0;
@@ -1432,13 +1428,12 @@ function closedPerformancePeriod(
     capitalDeployedUsd += position.depositedUsd;
     feesEarnedUsd += positiveFinite(position.cumulativeFeesClaimedUsd);
     if (realized > 0) wins += 1;
-    if (realized < 0) losses += 1;
     bestTradeUsd = Math.max(bestTradeUsd, realized);
     worstTradeUsd = Math.min(worstTradeUsd, realized);
   }
   return {
     closedPositions,
-    winRatePct: winRatePct(wins, losses),
+    winRatePct: closedWinRatePct(wins, closedPositions) ?? 0,
     realizedPnlUsd,
     realizedPnlPct: ratioPct(realizedPnlUsd, capitalDeployedUsd),
     capitalDeployedUsd,
@@ -1473,12 +1468,31 @@ function readClosedPerformance(
   );
 }
 
+function readHarnessPaperCashUsd(
+  db: DbApi,
+  config: AppConfig,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<number | null, never> {
+  if (!config.paperTrading) return Effect.succeed(null);
+  return loadPaperCashLedger(db, config.paperPortfolioUsd, positions).pipe(
+    Effect.map((ledger) => ledger.cashUsd),
+    Effect.catch((error) => {
+      logger.warn("harness paper cash ledger read failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return Effect.succeed(null);
+    }),
+  );
+}
+
 function capitalEfficiencyWithPlan(args: {
   readonly config: AppConfig;
   readonly positions: CapitalEfficiencyInput["positions"];
   readonly totalEquityUsd: number;
   readonly walletBalanceUsd: number | null;
   readonly walletKnown: boolean;
+  /** Engine paper-cash ledger (seed + realized − committed − rent); null = read failed/not paper. */
+  readonly paperCashUsd?: number | null | undefined;
 }): CapitalEfficiency {
   const base = computeCapitalEfficiency({
     positions: args.positions,
@@ -1498,7 +1512,7 @@ function capitalEfficiencyWithPlan(args: {
     args.walletKnown && args.walletBalanceUsd !== null
       ? args.walletBalanceUsd
       : args.config.paperTrading
-        ? Math.max(0, args.config.paperPortfolioUsd - base.deployedUsd)
+        ? (args.paperCashUsd ?? Math.max(0, args.config.paperPortfolioUsd - base.deployedUsd))
         : null;
   return {
     ...base,
@@ -1604,12 +1618,14 @@ export function readHarnessReadModel(
       ),
       ...configHealthDiagnostics(inspectConfigVersion(configDir), pendingConfigChanges),
     ];
+    const paperCashUsd = yield* readHarnessPaperCashUsd(db, config, positions);
     const capitalEfficiency = capitalEfficiencyWithPlan({
       config,
       positions,
       totalEquityUsd: summary.totalEquityUsd,
       walletBalanceUsd: summary.walletBalanceUsd,
       walletKnown: summary.walletKnown,
+      paperCashUsd,
     });
     const paperFidelity = isPaperParityProfile(config);
     const analytics =

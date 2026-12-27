@@ -283,7 +283,11 @@ export type AlertType =
   | "liquidity_drain"
   | "il_dominance"
   | "epoch_regression"
+  | "engine_cycle_failed"
+  | "engine_heartbeat_stale"
+  | "safety_pause"
   | "settlement_failed"
+  | "pnl_audit"
   | "test";
 
 export type AlertSeverity = "info" | "warning" | "critical";
