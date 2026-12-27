@@ -7,7 +7,7 @@ import { createLogger } from "../engine/logger.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import { buildStatusPayload, parseStatusLimit, type StatusJsonOutput } from "./status-payload.js";
 import { buildCliDbConfigLayer, resolveCliDbPath } from "./runtime.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 
 export { buildSolEquityView } from "../engine/harness-read-model.js";
 export type { StatusJsonOutput } from "./status-payload.js";

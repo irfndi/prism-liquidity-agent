@@ -14,7 +14,7 @@ import {
   type OverheadRepairReport,
 } from "../engine/overhead-repair.js";
 import { productionReconcileChain, resolveReconcileWallet } from "./forensics.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
