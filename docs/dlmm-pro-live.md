@@ -315,6 +315,21 @@ construction or venue action.
   books realized `null` rather than an understated figure. Rewards swept in
   mints outside the measured pool-leg/SOL wallet deltas are added to realized
   exactly once — and make it `null` when unpriceable.
+- **Post-open visibility gate.** After the open transaction confirms, the
+  adapter polls the position account at `confirmed` commitment (8 s budget,
+  500 ms interval, injectable clock/sleep) until it is owned by the DLMM Pro
+  program — never `SystemProgram` — before submitting `addLiquidity`. A
+  preflight-only `AccountOwnedByWrongProgram` (3007 / 0xbbf) simulation failure
+  is retried once after the account is visible again; a broadcast/confirmation
+  failure is never retried, so liquidity can never be added twice.
+- **Zero-liquidity orphan close.** `closePosition` derives its close
+  `tickRanges` from EVERY initialized slot (deduplicated/ascending), while
+  `removeLiquidity` stays scoped to funded slots and is skipped when nothing is
+  funded. A position whose open landed but whose add failed therefore burns
+  the NFT, closes the token accounts and refunds rent instead of failing with
+  the SDK's `PoolError 6037` (`tickRanges must have 1..=POSITION_MAX_RANGE
+  entries`). A failed orphan close logs a redacted structured warning naming
+  the position, pool and error.
 - **Unknown is not zero.** An unreadable/unpriceable pending-fee read makes
   mark equity unknown: mark-based economic exits (stop-loss/trailing/
   take-profit) are skipped for that cycle while the timebox still fires.

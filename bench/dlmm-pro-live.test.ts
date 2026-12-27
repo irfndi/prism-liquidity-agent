@@ -180,6 +180,8 @@ interface FakePortOptions {
   readonly claimFeeYAtomic?: bigint;
   readonly claimRewardAtomic?: bigint;
   readonly closeRentLamports?: bigint;
+  /** Successive `waitForPositionAccount` results; after the list it returns true. */
+  readonly positionAccountVisibility?: ReadonlyArray<boolean>;
 }
 
 interface FakeDlmmProPort {
@@ -229,6 +231,7 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
   const claimFeeY = options.claimFeeYAtomic ?? 2_000n;
   const claimReward = options.claimRewardAtomic ?? 500_000n;
   const closeRent = options.closeRentLamports ?? 3_000_000n;
+  const visibility = [...(options.positionAccountVisibility ?? [])];
   let txCounter = 0;
   const state: FakeDlmmProPort = {
     port: dlmmProLive.createUnavailableSdkPort(),
@@ -312,6 +315,10 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
     },
     async getLatestBlockhash() {
       return "11111111111111111111111111111111";
+    },
+    async waitForPositionAccount(positionAddress) {
+      calls.push({ method: "waitForPositionAccount", input: positionAddress });
+      return visibility.shift() ?? true;
     },
     async sendAndConfirmTransaction(transaction) {
       calls.push({ method: "sendAndConfirmTransaction", input: transaction });
@@ -718,6 +725,98 @@ describe("DLMM Pro live adapter open", () => {
     }
   });
 
+  it("waits for the position account to be program-owned before sending addLiquidity", async () => {
+    const fake = createFakeDlmmProPort();
+    await makeAdapter(fake).openPosition(ENTER_REQUEST);
+    const sequence = fake.calls
+      .map((call) => call.method)
+      .filter(
+        (method) => method === "sendAndConfirmTransaction" || method === "waitForPositionAccount",
+      );
+    expect(sequence).toEqual([
+      "sendAndConfirmTransaction",
+      "waitForPositionAccount",
+      "sendAndConfirmTransaction",
+    ]);
+  });
+
+  it("retries addLiquidity once on 0xbbf or 3007 preflight simulation errors", async () => {
+    const messages = [
+      "Transaction simulation failed: Error processing Instruction 0: " +
+        "custom program error: 0xbbf (AccountOwnedByWrongProgram)",
+      "Transaction simulation failed: Error processing Instruction 0: " +
+        "custom program error: 3007",
+    ];
+    for (const message of messages) {
+      const fake = createFakeDlmmProPort({ positionAccountVisibility: [true, true] });
+      let sends = 0;
+      const port: DlmmProSdkPort = {
+        ...fake.port,
+        async sendAndConfirmTransaction(transaction) {
+          sends += 1;
+          if (sends === 2) throw new Error(message);
+          return fake.port.sendAndConfirmTransaction(transaction);
+        },
+      };
+      const result = await makeAdapter({ ...fake, port }).openPosition(ENTER_REQUEST);
+      expect(result.txSignatures).toHaveLength(2);
+      expect(fake.callsTo("waitForPositionAccount")).toHaveLength(2);
+      // The failed preflight attempt was never broadcast; open + one retried add landed.
+      expect(fake.sent).toHaveLength(2);
+    }
+  });
+
+  it("does not retry a visibility error that was not a preflight failure", async () => {
+    const fake = createFakeDlmmProPort({ positionAccountVisibility: [true, true] });
+    let sends = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends === 2) {
+          // A confirmation timeout can carry the program error in its logs but
+          // never proves the transaction was rejected before broadcast.
+          throw new Error(
+            "Transaction was not confirmed in 30.00 seconds: AccountOwnedByWrongProgram (3007 / 0xbbf)",
+          );
+        }
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    await expect(makeAdapter({ ...fake, port }).openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /created position .* addLiquidity failed/,
+    );
+    expect(fake.callsTo("waitForPositionAccount")).toHaveLength(1);
+  });
+
+  it("does not retry a non-visibility add failure", async () => {
+    const fake = createFakeDlmmProPort({ positionAccountVisibility: [true, true] });
+    let sends = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends === 2) {
+          throw new Error("Transaction simulation failed: custom program error: 0x1");
+        }
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    await expect(makeAdapter({ ...fake, port }).openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /created position .* addLiquidity failed/,
+    );
+    expect(fake.callsTo("waitForPositionAccount")).toHaveLength(1);
+  });
+
+  it("refuses to submit addLiquidity when the position account never becomes program-owned", async () => {
+    const fake = createFakeDlmmProPort({ positionAccountVisibility: [false] });
+    await expect(makeAdapter(fake).openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /did not become visible .* addLiquidity was not submitted/,
+    );
+    // The open landed, but no add transaction was ever handed to the sender.
+    expect(fake.sent).toHaveLength(1);
+  });
+
   it("surfaces a partial open when addLiquidity fails after the NFT landed", async () => {
     const fake = createFakeDlmmProPort({ zeroLiquidity: true });
     await expect(makeAdapter(fake).openPosition(ENTER_REQUEST)).rejects.toThrow(
@@ -1059,6 +1158,43 @@ describe("DLMM Pro live adapter close", () => {
     expect(result.sweptRewards[0]?.amountUsd).toBeCloseTo(1);
     // Direct leg: SOL rent delta 0.003 SOL ($0.30) + stable Y leg $50.002.
     expect(result.directLegProceedsUsd).toBeCloseTo(50.302);
+  });
+
+  it("closes a zero-liquidity orphan by burning the NFT without a remove transaction", async () => {
+    const fake = createFakeDlmmProPort({
+      position: positionRead({
+        slots: [
+          {
+            index: 0,
+            tickLowerId: -1000,
+            tickUpperId: 1000,
+            liquidityAtomic: "0",
+            feeXAtomic: "0",
+            feeYAtomic: "0",
+          },
+        ],
+        liquidityAtomic: "0",
+        feeXAtomic: "0",
+        feeYAtomic: "0",
+        principalXAtomic: "0",
+        principalYAtomic: "0",
+        rewards: [],
+      }),
+    });
+    const result = await makeAdapter(fake).closePosition({
+      reference: REF,
+      depositedUsd: 0,
+      priorFeesUsd: 0,
+      priorRewardsUsd: 0,
+      closeCostsUsd: 0,
+      entryOverheadUsd: null,
+    });
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(1);
+    expect(fake.callsTo("buildClosePosition")[0]?.input).toMatchObject({
+      position: { liquidityAtomic: "0" },
+    });
+    // Only the close tx: zero liquidity means no removal, and there is nothing to claim.
+    expect(result.txSignatures).toHaveLength(1);
   });
 
   it("keeps EXIT working when add-liquidity is paused", async () => {

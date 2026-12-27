@@ -167,6 +167,7 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     readPool: unavailable,
     readPosition: unavailable,
     getLatestBlockhash: async () => "11111111111111111111111111111111",
+    waitForPositionAccount: unavailable,
     sendAndConfirmTransaction: async (transaction) => {
       sent.push(transaction);
       // Real ed25519 verification: every adapter-sent transaction must be
