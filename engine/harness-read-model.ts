@@ -1,3 +1,4 @@
+import { closedWinRatePct } from "./closed-trade-stats.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import * as Effect from "effect/Effect";
@@ -1405,11 +1406,6 @@ function ratioPct(part: number, whole: number): number {
   return whole === 0 ? 0 : (part / whole) * 100;
 }
 
-function winRatePct(wins: number, losses: number): number {
-  const decided = wins + losses;
-  return decided === 0 ? 0 : (wins / decided) * 100;
-}
-
 function closedPerformancePeriod(
   rows: ReadonlyArray<PositionRecord>,
   lookbackMs: number | null,
@@ -1418,7 +1414,6 @@ function closedPerformancePeriod(
   const cutoff = lookbackMs === null ? null : now - lookbackMs;
   let closedPositions = 0;
   let wins = 0;
-  let losses = 0;
   let realizedPnlUsd = 0;
   let capitalDeployedUsd = 0;
   let feesEarnedUsd = 0;
@@ -1432,13 +1427,12 @@ function closedPerformancePeriod(
     capitalDeployedUsd += position.depositedUsd;
     feesEarnedUsd += positiveFinite(position.cumulativeFeesClaimedUsd);
     if (realized > 0) wins += 1;
-    if (realized < 0) losses += 1;
     bestTradeUsd = Math.max(bestTradeUsd, realized);
     worstTradeUsd = Math.min(worstTradeUsd, realized);
   }
   return {
     closedPositions,
-    winRatePct: winRatePct(wins, losses),
+    winRatePct: closedWinRatePct(wins, closedPositions) ?? 0,
     realizedPnlUsd,
     realizedPnlPct: ratioPct(realizedPnlUsd, capitalDeployedUsd),
     capitalDeployedUsd,
