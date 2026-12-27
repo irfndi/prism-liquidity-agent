@@ -23,6 +23,8 @@ import {
   type SettlementProcessorInput,
   type SettlementSwapOps,
 } from "./settlement-retry.js";
+import { evaluateShortfallBlocksKernel } from "../cycle/blood-exit-pipeline.js";
+import { failOpenPromise } from "../promise-seam.js";
 
 const logger = createLogger("autonomous-runtime");
 
@@ -295,28 +297,30 @@ function fullSizeSaleProbe(
   inputPriceUsd: number,
   amountAtomic: bigint,
   full: QuoteAttempt,
-  blocks: (chunkAtomic: bigint, quote: SwapQuote) => boolean,
-): FullSizeProbeResolution {
-  if (threshold === null || threshold >= 100 || inputPriceUsd <= 0) {
-    if ("error" in full) return { probe: null, initialError: full.error, mustFail: true };
+  blocks: (chunkAtomic: bigint, quote: SwapQuote) => Effect.Effect<boolean, never>,
+): Effect.Effect<FullSizeProbeResolution, never> {
+  return Effect.gen(function* () {
+    if (threshold === null || threshold >= 100 || inputPriceUsd <= 0) {
+      if ("error" in full) return { probe: null, initialError: full.error, mustFail: true };
+      return {
+        probe: { chunkAtomic: amountAtomic, quote: full.quote, partial: false },
+        initialError: null,
+        mustFail: false,
+      };
+    }
+    if ("quote" in full && !(yield* blocks(amountAtomic, full.quote))) {
+      return {
+        probe: { chunkAtomic: amountAtomic, quote: full.quote, partial: false },
+        initialError: null,
+        mustFail: false,
+      };
+    }
     return {
-      probe: { chunkAtomic: amountAtomic, quote: full.quote, partial: false },
-      initialError: null,
+      probe: null,
+      initialError: "error" in full ? full.error : null,
       mustFail: false,
     };
-  }
-  if ("quote" in full && !blocks(amountAtomic, full.quote)) {
-    return {
-      probe: { chunkAtomic: amountAtomic, quote: full.quote, partial: false },
-      initialError: null,
-      mustFail: false,
-    };
-  }
-  return {
-    probe: null,
-    initialError: "error" in full ? full.error : null,
-    mustFail: false,
-  };
+  });
 }
 
 /** Dyadic prefix probes (½, ¼, ⅛): largest within-cap chunk, else the
@@ -327,7 +331,7 @@ function dyadicSaleProbe(
   job: SettlementJobRecord,
   amountAtomic: bigint,
   initialError: Error | null,
-  blocks: (chunkAtomic: bigint, quote: SwapQuote) => boolean,
+  blocks: (chunkAtomic: bigint, quote: SwapQuote) => Effect.Effect<boolean, never>,
 ): Effect.Effect<SettlementSaleProbe, Error> {
   return Effect.gen(function* () {
     let lastError: Error | null = initialError;
@@ -344,7 +348,7 @@ function dyadicSaleProbe(
         continue;
       }
       const probe: SettlementSaleProbe = { chunkAtomic, quote: attempt.quote, partial: true };
-      if (!blocks(chunkAtomic, attempt.quote)) {
+      if (!(yield* blocks(chunkAtomic, attempt.quote))) {
         attempts.push({ chunkAtomic, outcome: "withinCap", value: probe });
         break;
       }
@@ -370,8 +374,15 @@ function resolveSettlementSaleChunk(
   return Effect.gen(function* () {
     const threshold = settlementImpactThresholdPct(input);
     const maxBps = Math.round((threshold ?? 0) * 100);
-    const blocks = (chunkAtomic: bigint, quote: SwapQuote): boolean =>
-      settlementShortfallBlocks({
+    const blocks = (chunkAtomic: bigint, quote: SwapQuote): Effect.Effect<boolean, never> => {
+      const legs = settlementLegsFixedUsd({
+        amountAtomic: chunkAtomic,
+        decimals: inputDecimals,
+        inputPriceUsd,
+        outAmountAtomic: quote.outAmountAtomic,
+        solPriceUsd,
+      });
+      const fallback = settlementShortfallBlocks({
         amountAtomic: chunkAtomic,
         decimals: inputDecimals,
         inputPriceUsd,
@@ -379,8 +390,20 @@ function resolveSettlementSaleChunk(
         solPriceUsd,
         maxBps,
       });
+      return failOpenPromise(
+        "settlement.shortfallBlocks",
+        () =>
+          evaluateShortfallBlocksKernel({
+            spot: legs.spot,
+            quoted: legs.quoted,
+            maxBps,
+            fallback,
+          }),
+        () => fallback,
+      );
+    };
     const full = yield* trySettlementQuote(ops, job, amountAtomic, input.maxSwapSlippageBps);
-    const resolved = fullSizeSaleProbe(threshold, inputPriceUsd, amountAtomic, full, blocks);
+    const resolved = yield* fullSizeSaleProbe(threshold, inputPriceUsd, amountAtomic, full, blocks);
     if (resolved.probe !== null) return resolved.probe;
     if (resolved.mustFail) {
       return yield* Effect.fail(resolved.initialError ?? new Error("Settlement sale quote failed"));

@@ -2002,3 +2002,20 @@ risk only because its surface is smaller — but it touches the config and the R
 it moves after the kernel lane has run clean through a release. Keys, signing, settlement, RPC
 auth and the SQLite ledger stay in TypeScript, and that is not a temporary judgement: the audit
 gap is the reason.
+
+**Wired call sites — phase 2B exit pipeline (`PRISM_BLOOD_KERNEL_WORKER=1`, shadow `PRISM_BLOOD_KERNEL_SHADOW=1`).** The exit/risk/cooldown/rebalance path now dispatches the already-ported integer kernel families through one batched NDJSON request per cooldown arm / per exit evaluation, with the in-process TypeScript computation kept as fallback and shadow oracle (`engine/cycle/blood-exit-pipeline.ts`):
+
+- `tremor-exit` — `evaluateTremorStep` in `engine/cycle/live-exit-evaluation.ts` and `engine/cycle/position-risk-watchdog.ts` (integer-bps PnL, ms timestamps, normalized integer config).
+- `low-yield` — the fee-density cooldown branch of `computeCooldownForExit` in `engine/cycle/live-pool-signals.ts` and `engine/cycle/position-risk-watchdog.ts` (integer ppm density, integer ms).
+- `risk` — the OOR cooldown ladder, escalation counter (`nextOorExitCount`), cooldown horizon/count merge, and consecutive-loss streak inputs shared by the live arm (`engine/cycle/live-pool-signals.ts`, `engine/cycle/position-risk-watchdog.ts`).
+- `cooldown-win` — win-aware re-entry cooldown (`resolveReentryCooldownMs`) for the generic post-exit throttle in the same two arm sites.
+- `shortfall` — settlement sale-impact guard (`settlementShortfallBlocks`) in `engine/autonomous/settlement-execution.ts` (1e-12 USD BigInt legs + integer bps cap). Settlement submission itself stays in TypeScript.
+- `maker-unwind` — `evaluateMakerUnwind` / `evaluateMakerUnwindWiring` in `engine/cycle/live-exit-evaluation.ts` and `engine/cycle/live-rebalance-evaluation.ts` (micro-USD gas quantization identical to the TS kernel, integer bps/bins/ms).
+
+Skipped in phase 2B because their production inputs are not integer-exact:
+
+- `ta-profit-floor` — the production gate (`engine/ta-exhaustion.ts`) compares float USD `netPnlUsd` against a float `minNetUsd + depositedUsd * minNetPct` floor; the Blood kernel consumes whole cents and the parity harness projects with `Math.round(usd * 100)` at the boundary, which can flip a sub-cent decision.
+- `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compare float USD values; the Blood kernel floors inputs to whole cents, so the projected comparison is not the production comparison.
+- `exit-impact` — an ENTER skip gate (`engine/cycle/live-decision-execution.ts`), not the exit pipeline, and its `EXIT_IMPACT_MAX_PCT` ceiling is a fractional-basis-point comparison at 1e-7 fraction units (`engine/exit-impact.ts`) while the Blood `exit_impact_blocks` kernel takes an integer `max_bps`.
+
+The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches.

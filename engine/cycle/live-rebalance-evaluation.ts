@@ -28,6 +28,8 @@ import {
   type MakerUnwindVerdict,
 } from "../maker-unwind.js";
 import { isPositionLossCapBreached } from "../position-loss-cap.js";
+import { evaluateMakerUnwindKernel, type ExitKernelDeps } from "./blood-exit-pipeline.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import { DEFAULT_TREMOR_EXIT_MIN_DROPS, TREMOR_EXIT_WINDOW_MS } from "../tremor-exit.js";
 import {
@@ -484,6 +486,47 @@ export function evaluateMakerUnwindWiring(facts: MakerUnwindWiringFacts): MakerU
   // ACTIVE window still evaluates (timeout/loss/downtrend need no SOL price).
   if (facts.relistGasCostKnown !== true) return { action: "refused", reason: "invalid-input" };
   return placementMakerUnwindVerdict(facts, makerUnwindPolicyVerdict(facts, oorSide));
+}
+
+async function makerUnwindPolicyVerdictKernel(
+  facts: MakerUnwindWiringFacts,
+  oorSide: MakerUnwindOorSide,
+  deps: ExitKernelDeps,
+): Promise<MakerUnwindVerdict> {
+  return evaluateMakerUnwindKernel(
+    makerUnwindInputFor(facts, oorSide),
+    makerUnwindPolicyConfig(facts),
+    deps,
+  );
+}
+
+/**
+ * Blood-wired variant of `evaluateMakerUnwindWiring`: identical decision
+ * structure, dispatching the maker-unwind policy kernel through the persistent
+ * worker (with the TypeScript verdict as fallback and shadow oracle).
+ */
+export async function evaluateMakerUnwindWiringKernel(
+  facts: MakerUnwindWiringFacts,
+  deps: ExitKernelDeps = {},
+): Promise<MakerUnwindWiringVerdict> {
+  if (facts.enabled !== true) return { action: "disabled" };
+  if (facts.lane !== "normal") return { action: "refused", reason: "launch-lane" };
+  const active = facts.unwindStartedAtMs !== null;
+  const oorSide = classifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId) ?? "in";
+  if (active) {
+    if (oorSide !== "below") return { action: "clear" };
+    return activeMakerUnwindVerdict(
+      facts,
+      await makerUnwindPolicyVerdictKernel(facts, oorSide, deps),
+    );
+  }
+  if (oorSide !== "below") return { action: "refused", reason: "not-oor-below" };
+  if (facts.tremorArmed === true) return { action: "refused", reason: "tremor-armed" };
+  if (facts.relistGasCostKnown !== true) return { action: "refused", reason: "invalid-input" };
+  return placementMakerUnwindVerdict(
+    facts,
+    await makerUnwindPolicyVerdictKernel(facts, oorSide, deps),
+  );
 }
 
 function makerUnwindBaseFeeRateBps(frame: LivePoolFrame): number {
@@ -1729,29 +1772,38 @@ export function installRebalanceEvaluationHelpers(
    * filled-out-below position relists as a maker instead of being closed
    * through a taker swap.
    */
-  function maybeMakerUnwindPosition(pos: PositionRecord): AgentDecision | null {
-    if (rt.config.makerUnwindEnabled !== true) return null;
-    if (frame.isStaleRead(pos) || !frame.poolStateFresh) return null;
-    const nowMs = Date.now();
-    const verdict = evaluateMakerUnwindWiring(makerUnwindFactsForPosition(rt, frame, pos, nowMs));
-    if (verdict.action === "place") {
-      setBoundedMap(
-        makerUnwindTracker(rt),
-        pos.positionId,
-        nowMs,
-        MAKER_UNWIND_MAX_TRACKED_WINDOWS,
+  function maybeMakerUnwindPosition(
+    pos: PositionRecord,
+  ): Effect.Effect<AgentDecision | null, never> {
+    if (rt.config.makerUnwindEnabled !== true) return Effect.succeed(null);
+    if (frame.isStaleRead(pos) || !frame.poolStateFresh) return Effect.succeed(null);
+    return Effect.gen(function* () {
+      const nowMs = Date.now();
+      const facts = makerUnwindFactsForPosition(rt, frame, pos, nowMs);
+      const verdict = yield* failOpenPromise(
+        "live-rebalance.makerUnwind",
+        () => evaluateMakerUnwindWiringKernel(facts, { pool: frame.poolAddress }),
+        () => evaluateMakerUnwindWiring(facts),
       );
-      return verdict.decision;
-    }
-    if (verdict.action === "hold") return verdict.decision;
-    if (verdict.action === "force-exit") {
-      // Phase 1 normally owns the taker fallback; keep the phase-2 safety net
-      // so a degraded/skipped phase 1 can never strand an expired window.
-      makerUnwindTracker(rt).delete(pos.positionId);
-      return verdict.decision;
-    }
-    if (verdict.action === "clear") makerUnwindTracker(rt).delete(pos.positionId);
-    return null;
+      if (verdict.action === "place") {
+        setBoundedMap(
+          makerUnwindTracker(rt),
+          pos.positionId,
+          nowMs,
+          MAKER_UNWIND_MAX_TRACKED_WINDOWS,
+        );
+        return verdict.decision;
+      }
+      if (verdict.action === "hold") return verdict.decision;
+      if (verdict.action === "force-exit") {
+        // Phase 1 normally owns the taker fallback; keep the phase-2 safety net
+        // so a degraded/skipped phase 1 can never strand an expired window.
+        makerUnwindTracker(rt).delete(pos.positionId);
+        return verdict.decision;
+      }
+      if (verdict.action === "clear") makerUnwindTracker(rt).delete(pos.positionId);
+      return null;
+    });
   }
   /** Phase 2 decision for one position: net-bleed/vol EXITs, rebalance, HOLD. */
   function decidePhase2Position(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
@@ -1820,7 +1872,7 @@ export function installRebalanceEvaluationHelpers(
       if (redistributionDecision) return redistributionDecision;
       // Maker-unwind (opt-in, normal lane): relist the filled-out-below X leg
       // as a maker Ask above the active bin; hold an active window as-is.
-      const makerUnwind = maybeMakerUnwindPosition(pos);
+      const makerUnwind = yield* maybeMakerUnwindPosition(pos);
       if (makerUnwind) return makerUnwind;
       const rebalanced = yield* frame.maybePhase2GenericRebalance(
         pos,

@@ -27,14 +27,11 @@
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
 import {
-  applyMinReentryFloor,
-  computeCooldownForExit,
   DEFAULT_WIN_REENTRY_COOLDOWN_MS,
   DEFAULT_WIN_REENTRY_MIN_NET_USD,
   heavyLossCooldownMsFor,
   isWinReentryEligible,
   mergePoolCooldown,
-  nextOorExitCount,
   resolveReentryCooldownMs,
   type ExitCooldownTrigger,
 } from "../cooldown.js";
@@ -58,6 +55,13 @@ import {
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { EntryPrepService, type EntryPrepApi } from "../services.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
+import {
+  computeCooldownArmKernel,
+  computeCooldownArmTs,
+  evaluateTremorExitKernel,
+  evaluateTremorExitTs,
+} from "./blood-exit-pipeline.js";
+import { failOpenPromise } from "../promise-seam.js";
 import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
   DEFAULT_TREMOR_EXIT_DROP_PCT,
@@ -491,65 +495,6 @@ function maybeArmWatchdogTpRearm(
   );
 }
 
-function watchdogTriggerCooldownArm(
-  rt: LiveProgramRuntime,
-  trigger: ExitCooldownTrigger,
-  targetPoolAddress: string,
-  existingCooldown: PoolCooldown | null,
-  existingOorCount: number,
-  minReentryMs: number,
-): PoolCooldown | null {
-  if (trigger === "loss-cap") {
-    const triggerDuration = computeCooldownForExit({
-      trigger: "loss-cap",
-      consecutiveOorExits: existingOorCount,
-      config: rt.config,
-      feeDensityPpmPerDay: null,
-    });
-    if (triggerDuration <= 0) return null;
-    const duration = applyMinReentryFloor(triggerDuration, minReentryMs);
-    return mergePoolCooldown(existingCooldown, {
-      poolAddress: targetPoolAddress,
-      cooldownUntil: Date.now() + duration,
-      reason: "Loss-cap exit",
-      consecutiveOorExits: existingOorCount,
-    });
-  }
-  if (trigger === "oor") {
-    const newOorCount = nextOorExitCount("oor", existingOorCount);
-    const duration = applyMinReentryFloor(
-      computeCooldownForExit({
-        trigger: "oor",
-        consecutiveOorExits: existingOorCount,
-        config: rt.config,
-        feeDensityPpmPerDay: null,
-      }),
-      minReentryMs,
-    );
-    return mergePoolCooldown(existingCooldown, {
-      poolAddress: targetPoolAddress,
-      cooldownUntil: Date.now() + duration,
-      reason: `OOR exit (#${newOorCount})`,
-      consecutiveOorExits: newOorCount,
-    });
-  }
-  const duration = applyMinReentryFloor(
-    computeCooldownForExit({
-      trigger: "low-yield",
-      consecutiveOorExits: existingOorCount,
-      config: rt.config,
-      feeDensityPpmPerDay: null,
-    }),
-    minReentryMs,
-  );
-  return mergePoolCooldown(existingCooldown, {
-    poolAddress: targetPoolAddress,
-    cooldownUntil: Date.now() + duration,
-    reason: "Low yield exit",
-    consecutiveOorExits: nextOorExitCount("low-yield", existingOorCount),
-  });
-}
-
 interface WatchdogCooldownInputs {
   readonly cooldownTrigger: ExitCooldownTrigger | null;
   readonly genericDurationMs: number;
@@ -593,43 +538,64 @@ function resolveWatchdogCooldownInputs(
   };
 }
 
-function buildWatchdogCooldownArm(
+function watchdogCooldownArmInput(
   rt: LiveProgramRuntime,
   decision: AgentDecision,
   inputs: WatchdogCooldownInputs,
   existingCooldown: PoolCooldown | null,
+  realizedPnlUsd: number | null,
+) {
+  return {
+    trigger: inputs.cooldownTrigger,
+    targetPoolAddress: decision.poolAddress,
+    existingCooldown,
+    existingOorCount: existingCooldown?.consecutiveOorExits ?? 0,
+    minReentryMs: inputs.minReentryMs,
+    genericDurationMs: inputs.genericDurationMs,
+    winAware: inputs.cooldownTrigger === null && inputs.winEligible,
+    winEligible: inputs.winEligible,
+    winReentryCooldownMs: rt.config.winReentryCooldownMs ?? DEFAULT_WIN_REENTRY_COOLDOWN_MS,
+    winReentryMinNetUsd: rt.config.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD,
+    exitReason: decision.reasoning,
+    realizedPnlUsd,
+    config: rt.config,
+    feeDensityPpmPerDay: null,
+    nowMs: Date.now(),
+  };
+}
+
+function applyWatchdogHeavyLoss(
+  targetPoolAddress: string,
+  existingCooldown: PoolCooldown | null,
+  inputs: WatchdogCooldownInputs,
+  arm: PoolCooldown | null,
 ): PoolCooldown | null {
-  const targetPoolAddress = decision.poolAddress;
-  const existingOorCount = existingCooldown?.consecutiveOorExits ?? 0;
-  let arm =
-    inputs.cooldownTrigger === null
-      ? null
-      : watchdogTriggerCooldownArm(
-          rt,
-          inputs.cooldownTrigger,
-          targetPoolAddress,
-          existingCooldown,
-          existingOorCount,
-          inputs.minReentryMs,
-        );
-  if (arm === null && inputs.genericDurationMs > 0) {
-    const winAware = inputs.cooldownTrigger === null && inputs.winEligible;
-    arm = mergePoolCooldown(existingCooldown, {
-      poolAddress: targetPoolAddress,
-      cooldownUntil: Date.now() + inputs.genericDurationMs,
-      reason: winAware
-        ? "Re-entry cooldown after exit (win-aware)"
-        : "Re-entry cooldown after exit (churn throttle)",
-      consecutiveOorExits: existingOorCount,
-    });
-  }
   if (inputs.heavyLossMs <= 0) return arm;
   return mergePoolCooldown(arm ?? existingCooldown, {
     poolAddress: targetPoolAddress,
     cooldownUntil: Date.now() + inputs.heavyLossMs,
     reason: "Heavy-loss exit",
-    consecutiveOorExits: existingOorCount,
+    consecutiveOorExits: existingCooldown?.consecutiveOorExits ?? 0,
   });
+}
+
+function buildWatchdogCooldownArm(
+  rt: LiveProgramRuntime,
+  decision: AgentDecision,
+  inputs: WatchdogCooldownInputs,
+  existingCooldown: PoolCooldown | null,
+  realizedPnlUsd: number | null,
+): Effect.Effect<PoolCooldown | null, never> {
+  const input = watchdogCooldownArmInput(rt, decision, inputs, existingCooldown, realizedPnlUsd);
+  return failOpenPromise(
+    "risk-watchdog.cooldownArm",
+    () => computeCooldownArmKernel(input),
+    () => computeCooldownArmTs(input),
+  ).pipe(
+    Effect.map((arm) =>
+      applyWatchdogHeavyLoss(decision.poolAddress, existingCooldown, inputs, arm),
+    ),
+  );
 }
 
 function readWatchdogExistingCooldown(
@@ -698,7 +664,13 @@ function armWatchdogExitCooldown(
     }
     const existingRead = yield* readWatchdogExistingCooldown(rt, targetPoolAddress);
     if (!existingRead.ok) return;
-    const arm = buildWatchdogCooldownArm(rt, decision, inputs, existingRead.cooldown);
+    const arm = yield* buildWatchdogCooldownArm(
+      rt,
+      decision,
+      inputs,
+      existingRead.cooldown,
+      realizedPnlUsd,
+    );
     if (arm === null) return;
     yield* persistWatchdogCooldown(rt, targetPoolAddress, arm);
   });
@@ -951,10 +923,7 @@ function readWatchdogPoolState(
   );
 }
 
-function evaluateTremorVerdict(
-  rt: LiveProgramRuntime,
-  pos: PositionRecord,
-): TremorExitVerdict | null {
+function tremorExitInput(rt: LiveProgramRuntime, pos: PositionRecord) {
   const lossFraction = positionLossFraction({
     depositedUsd: pos.depositedUsd,
     currentValueUsd: pos.currentValueUsd,
@@ -962,11 +931,39 @@ function evaluateTremorVerdict(
     cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
   });
   if (lossFraction === null) return null;
-  return rt.tremorTracker.evaluate(pos.positionId, -lossFraction, Date.now(), {
-    minDrops: rt.config.tremorExitMinDrops ?? DEFAULT_TREMOR_EXIT_MIN_DROPS,
-    dropPct: rt.config.tremorExitDropPct ?? DEFAULT_TREMOR_EXIT_DROP_PCT,
-    bouncePct: rt.config.tremorExitBouncePct ?? DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
-  });
+  return {
+    positionId: pos.positionId,
+    state: rt.tremorTracker.get(pos.positionId),
+    pnlPct: -lossFraction,
+    nowMs: Date.now(),
+    config: {
+      minDrops: rt.config.tremorExitMinDrops ?? DEFAULT_TREMOR_EXIT_MIN_DROPS,
+      dropPct: rt.config.tremorExitDropPct ?? DEFAULT_TREMOR_EXIT_DROP_PCT,
+      bouncePct: rt.config.tremorExitBouncePct ?? DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+    },
+  };
+}
+
+async function evaluateTremorVerdict(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+): Promise<TremorExitVerdict | null> {
+  const input = tremorExitInput(rt, pos);
+  if (input === null) return null;
+  const verdict = await evaluateTremorExitKernel(input);
+  rt.tremorTracker.commit(pos.positionId, verdict);
+  return verdict;
+}
+
+function evaluateTremorVerdictTs(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+): TremorExitVerdict | null {
+  const input = tremorExitInput(rt, pos);
+  if (input === null) return null;
+  const verdict = evaluateTremorExitTs(input);
+  rt.tremorTracker.commit(pos.positionId, verdict);
+  return verdict;
 }
 
 function pruneEquityPeakSpikeCandidates(
@@ -1007,7 +1004,11 @@ function pollHeldPosition(
     const markAccepted = yield* refreshWatchdogMarkSafely(rt, pos, pool);
     // Rejected spike: no gate may vote on an implausible observation.
     if (!markAccepted) return;
-    const tremorVerdict = evaluateTremorVerdict(rt, pos);
+    const tremorVerdict = yield* failOpenPromise(
+      "risk-watchdog.tremorExit",
+      () => evaluateTremorVerdict(rt, pos),
+      () => evaluateTremorVerdictTs(rt, pos),
+    );
     const decision = yield* evaluateProtectiveExit(rt, pos, pool, tremorVerdict);
     if (decision === null) return;
     yield* executeWatchdogExit(rt, entryPrep, pool, pos, decision).pipe(
