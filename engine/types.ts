@@ -859,7 +859,7 @@ export interface AgentProposal extends AgentDecision {
   readonly sourceAgent?: string;
   readonly originalAction?: ActionType;
   readonly originalConfidence?: number;
-  readonly status: "pending" | "approved" | "rejected";
+  readonly status: "pending" | "approved" | "executing" | "rejected";
 }
 
 export interface AgentPolicySnapshot {
