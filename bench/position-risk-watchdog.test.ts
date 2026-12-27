@@ -539,6 +539,125 @@ describe("position risk watchdog — protective exits on held paper positions", 
   });
 });
 
+describe("position risk watchdog — loss-cap consecutive-poll confirmation", () => {
+  const confirmConfig = {
+    maxPositionLossPct: 0.1,
+    tremorExitMinDrops: 0,
+    takeProfitEnabled: false,
+    ilProtectionEnabled: false,
+  } as const;
+
+  /** Live-identity row so an exact mark can be injected (paper marks are
+   *  range-clamped and cannot express a −11.6% vs −16% boundary precisely). */
+  function liveMarkPosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
+    return paperPosition({
+      positionId: POSITION_ID,
+      positionPubKey: "live-confirm-loss-cap-pubkey",
+      valueMarkKnown: true,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      highestValueUsd: 1_000,
+      ...overrides,
+    });
+  }
+
+  async function makeConfirmHarness(
+    confirmPolls: number,
+    initialMarkUsd: number,
+  ): Promise<{ readonly h: WatchdogHarness; setMark: (markUsd: number) => void }> {
+    let markUsd = initialMarkUsd;
+    const h = await makeHarness({
+      pools: { [POOL]: makePool({ address: POOL, currentPrice: 150 }) },
+      config: {
+        ...confirmConfig,
+        positionLossCapConfirmPolls: confirmPolls,
+        // Live identity so the injected mark is a real read mark and the close
+        // executes through executeLive (paper mode refuses live-pubkey rows).
+        paperTrading: false,
+        autonomousTokenMode: "live",
+      },
+      adapterOverrides: {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-live",
+        getPositionValueUsd: () => Effect.succeed(markUsd),
+      },
+    });
+    return { h, setMark: (next) => (markUsd = next) };
+  }
+
+  it("waits for the configured consecutive breach polls (2 × 30s = 60s)", async () => {
+    const { h } = await makeConfirmHarness(2, 884); // −11.6% on a −10% cap
+    await seedPosition(h, liveMarkPosition());
+
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+    expect(h.alerts).toHaveLength(0);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    const decision = h.decisions[0]!;
+    expect(decision.action).toBe("EXIT");
+    expect(decision.executed).toBe(true);
+    expect(decision.reasoning).toContain("[position-loss-cap]");
+    expect(decision.reasoning).toContain("[risk-watchdog]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row?.closedAt).not.toBeNull();
+  });
+
+  it("resets the streak on a healthy poll instead of confirming a stale breach", async () => {
+    const { h, setMark } = await makeConfirmHarness(2, 884);
+    await seedPosition(h, liveMarkPosition());
+
+    await poll(h); // breach poll 1 — pending, no exit
+    expect(h.decisions).toHaveLength(0);
+
+    setMark(950); // −5%: back above the floor, healthy poll resets the streak
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+
+    setMark(884); // breach again — one fresh poll is not enough
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+
+    await poll(h); // second CONSECUTIVE breach poll confirms
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+  });
+
+  it("bypasses confirmation on a severe 1.5× crash (a rug never waits a poll)", async () => {
+    const { h } = await makeConfirmHarness(5, 840); // −16% ≥ 1.5 × 10% cap
+    await seedPosition(h, liveMarkPosition());
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    const decision = h.decisions[0]!;
+    expect(decision.action).toBe("EXIT");
+    expect(decision.executed).toBe(true);
+    expect(decision.reasoning).toContain("[position-loss-cap]");
+    expect(decision.reasoning).toContain("[risk-watchdog]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row?.closedAt).not.toBeNull();
+  });
+
+  it("keeps the shipped single-poll behavior at confirmPolls 1", async () => {
+    const { h } = await makeConfirmHarness(1, 884);
+    await seedPosition(h, liveMarkPosition());
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+  });
+});
+
 describe("position risk watchdog — implausible mark spike guard", () => {
   const SPIKE = 78_750.28;
 

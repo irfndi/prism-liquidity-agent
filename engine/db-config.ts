@@ -292,6 +292,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 0,
   },
   {
+    envKey: "EXPECTED_PROFIT_MIN_RISK_REWARD_RATIO",
+    kind: "number",
+    field: "expectedProfitMinRiskRewardRatio",
+    min: 0,
+    max: 5,
+    default: 0,
+  },
+  {
     envKey: "POOL_PNL_KILL_SWITCH_ENABLED",
     kind: "boolean",
     field: "poolPnlKillSwitchEnabled",
@@ -877,6 +885,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "singleSidedMaxPositionLossPct",
     min: 0,
     max: 1,
+  },
+  {
+    envKey: "POSITION_LOSS_CAP_CONFIRM_POLLS",
+    kind: "number",
+    field: "positionLossCapConfirmPolls",
+    min: 1,
+    max: 10,
+    default: 1,
   },
   {
     envKey: "POSITION_RISK_POLL_MS",

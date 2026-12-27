@@ -155,6 +155,119 @@ export function isPositionLossCapBreached(input: PositionLossCapInput): boolean 
   return pnl <= -(input.depositedUsd * floorPct);
 }
 
+/**
+ * Extreme-crash bypass multiple for the consecutive-poll confirmation
+ * (`POSITION_LOSS_CAP_CONFIRM_POLLS`). A drawdown at or beyond this multiple of
+ * the effective cap is a real collapse, not a single-tick wick, so it exits on
+ * the FIRST poll instead of waiting for confirmation — a rug never waits an
+ * extra poll. The threshold is clamped to a full loss (1.0) so a very wide cap
+ * (e.g. 0.9) still treats a total write-off as severe.
+ */
+const SEVERE_LOSS_CAP_BYPASS_MULT = 1.5;
+
+/**
+ * True when the mark loss sits at or beyond `1.5 × maxLossPct` of the deposit
+ * (e.g. −15% on a −10% cap). Uses the same mark identity as the loss cap, so an
+ * unpriceable basis is never severe.
+ */
+export function isSeverePositionLossCapBreach(input: PositionLossCapInput): boolean {
+  const pct = input.maxLossPct;
+  if (!Number.isFinite(pct) || pct <= 0) return false;
+  const floorPct = Math.min(pct, 1);
+  const lossFraction = positionLossFraction(input);
+  if (lossFraction === null) return false;
+  // Tolerance absorbs binary-float drift at the exact 1.5× boundary
+  // (0.1 × 1.5 = 0.15000000000000002): −15% on a −10% cap must qualify.
+  const severeThreshold = Math.min(1, floorPct * SEVERE_LOSS_CAP_BYPASS_MULT);
+  return lossFraction >= severeThreshold - 1e-9;
+}
+
+interface RiskRewardPayoffInput {
+  /** Modeled net over the intended holding period (the expected-profit point estimate). */
+  readonly expectedNetUsd: number;
+  /** Finalized ticket the gate prices (pre or post depth cap, whichever is evaluated). */
+  readonly positionSizeUsd: number;
+  /** Effective stop fraction for this entry shape (0 disables). */
+  readonly effectiveLossCapPct: number;
+  /** Required expected-net multiple of the stop risk (0 disables). */
+  readonly minRiskRewardRatio: number;
+}
+
+type RiskRewardPayoffVerdict =
+  | { readonly blocked: false }
+  | { readonly blocked: true; readonly stopRiskUsd: number; readonly requiredNetUsd: number };
+
+/**
+ * Asymmetric payoff gate: the modeled expected net must cover
+ * `minRiskRewardRatio × (positionSizeUsd × effectiveLossCapPct)` — the dollars
+ * the stop can actually lose. Opt-in and strictly inert when the ratio, the
+ * loss cap, or the ticket is non-positive/non-finite, or when the expected net
+ * is unmeasurable (fail-open, like every other unmeasured expected-profit
+ * input). Equality passes (block only when expected net is strictly below the
+ * required net).
+ */
+export function evaluateRiskRewardPayoff(input: RiskRewardPayoffInput): RiskRewardPayoffVerdict {
+  const { expectedNetUsd, positionSizeUsd, effectiveLossCapPct, minRiskRewardRatio } = input;
+  if (!(Number.isFinite(minRiskRewardRatio) && minRiskRewardRatio > 0)) return { blocked: false };
+  if (!(Number.isFinite(effectiveLossCapPct) && effectiveLossCapPct > 0)) {
+    return { blocked: false };
+  }
+  if (!(Number.isFinite(positionSizeUsd) && positionSizeUsd > 0)) return { blocked: false };
+  if (!Number.isFinite(expectedNetUsd)) return { blocked: false };
+  const stopRiskUsd = positionSizeUsd * Math.min(effectiveLossCapPct, 1);
+  const requiredNetUsd = stopRiskUsd * minRiskRewardRatio;
+  if (expectedNetUsd < requiredNetUsd) return { blocked: true, stopRiskUsd, requiredNetUsd };
+  return { blocked: false };
+}
+
+/** Verdict of one loss-cap confirmation poll. */
+export interface LossCapConfirmation {
+  /** True when the loss-cap EXIT may fire on this poll. */
+  readonly fire: boolean;
+  /** Consecutive breach-poll streak AFTER this poll (0 on a healthy poll). */
+  readonly streak: number;
+  /** True when a breach is being confirmed (no fire yet, not severe). */
+  readonly pending: boolean;
+}
+
+/**
+ * Consecutive-poll confirmation for the loss-cap breach (opt-in
+ * `POSITION_LOSS_CAP_CONFIRM_POLLS`, default 1 = immediate exit).
+ *
+ * The 30 s watchdog used to exit on the FIRST poll whose mark crossed the
+ * loss-cap floor; live forensics (Dec 1–27, 205 closed trades) showed 62% of
+ * those cap exits rebounded +5.6% within 1h and 75% were higher after 4h —
+ * single-tick wicks were being sold at local bottoms. With
+ * `confirmPolls >= 2`, a breach only fires after that many CONSECUTIVE breach
+ * polls (2 polls = 60 s at the 30 s cadence), while any healthy poll resets the
+ * streak. `severeBreach` bypasses confirmation entirely (see
+ * `isSeverePositionLossCapBreach`).
+ *
+ * `confirmPolls <= 1` (and a non-finite value) is exactly today's behavior:
+ * a breach fires on the first poll and a healthy poll clears the streak.
+ * Mutates `streaks` in place; the caller owns pruning/clearing on close.
+ */
+export function confirmLossCapBreach(
+  streaks: Map<string, number>,
+  positionId: string,
+  breached: boolean,
+  confirmPolls: number,
+  severeBreach = false,
+): LossCapConfirmation {
+  const required = Number.isFinite(confirmPolls) && confirmPolls > 1 ? Math.ceil(confirmPolls) : 1;
+  if (!breached && !severeBreach) {
+    streaks.delete(positionId);
+    return { fire: false, streak: 0, pending: false };
+  }
+  const prior = streaks.get(positionId) ?? 0;
+  const streak = Math.min(required, prior + 1);
+  streaks.set(positionId, streak);
+  if (severeBreach || required <= 1 || streak >= required) {
+    return { fire: true, streak, pending: false };
+  }
+  return { fire: false, streak, pending: true };
+}
+
 /** Bracket-tagged EXIT reasoning for ledger slicing. */
 export function positionLossCapReasoning(input: PositionLossCapInput): string {
   const pnl = positionMarkPnlUsd(input) ?? 0;

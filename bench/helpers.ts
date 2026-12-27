@@ -369,6 +369,9 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     feeStarvationMinFeesUsd: 1,
     maxPositionLossPct: 0.35,
     singleSidedMaxPositionLossPct: 0,
+    // Pinned 1 (production default 1) = exit on the first breach poll, so
+    // existing watchdog suites stay byte-identical; confirmation tests opt in.
+    positionLossCapConfirmPolls: 1,
     positionRiskPollMs: 30_000,
     // Pinned 0 (production default 2) so existing program suites keep their
     // pre-tremor-exit decisions byte-identical; tremor tests opt in explicitly.
@@ -476,6 +479,9 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     normalLaneRotationEnabled: false,
     normalLaneRotationAprMult: 3,
     expectedProfitColdStartInRangePct: 0.65,
+    // Pinned 0 (production default 0) = payoff-ratio gate inert; the gate's
+    // asymmetric-ratio tests opt in explicitly.
+    expectedProfitMinRiskRewardRatio: 0,
     paperValidationMinDays: 7,
     paperValidationEnforce: false,
     agentHttpPort: 18_790,
