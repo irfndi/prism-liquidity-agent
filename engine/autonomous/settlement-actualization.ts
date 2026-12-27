@@ -868,11 +868,12 @@ function buildFinalizeBase(
     jobIds: jobs.map((job) => job.id),
     finalizedAt: input.now,
     signalSnapshotId: position.entrySignalSnapshotId,
-    ...(refinalize ? { refinalize: true } : {}),
   };
-  return repricedDirectLegUsd === undefined
-    ? base
-    : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+  const repriced =
+    repricedDirectLegUsd === undefined
+      ? base
+      : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+  return refinalize ? { ...repriced, refinalize: true } : repriced;
 }
 
 function persistSettlementFinalize(

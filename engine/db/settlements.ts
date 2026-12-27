@@ -283,6 +283,28 @@ type SettlementStore = Pick<
   | "listSettlementJobs"
 >;
 
+function stampFinalizedSettlementJobs(
+  db: Database,
+  input: {
+    readonly jobIds: ReadonlyArray<string>;
+    readonly finalizedAt: number;
+    readonly realizedPnlUsd: number | null;
+    readonly refinalize?: boolean | undefined;
+  },
+): void {
+  const sql = input.refinalize
+    ? "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed'"
+    : "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed' AND finalized_at IS NULL";
+  for (const jobId of input.jobIds) {
+    const changed = runOne(db, sql, input.finalizedAt, input.realizedPnlUsd, jobId);
+    if (changed === 0) {
+      throw new Error(
+        `finalizeSettlementGroup latch: settlement job ${jobId} is not an unfinalized confirmed job`,
+      );
+    }
+  }
+}
+
 export function createSettlementStore(
   db: Database,
   contractError: ContractErrorFactory,
@@ -352,28 +374,7 @@ export function createSettlementStore(
                 );
               }
             }
-            for (const jobId of input.jobIds) {
-              const changed = input.refinalize
-                ? runOne(
-                    db,
-                    "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed'",
-                    input.finalizedAt,
-                    input.realizedPnlUsd,
-                    jobId,
-                  )
-                : runOne(
-                    db,
-                    "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed' AND finalized_at IS NULL",
-                    input.finalizedAt,
-                    input.realizedPnlUsd,
-                    jobId,
-                  );
-              if (changed === 0) {
-                throw new Error(
-                  `finalizeSettlementGroup latch: settlement job ${jobId} is not an unfinalized confirmed job`,
-                );
-              }
-            }
+            stampFinalizedSettlementJobs(db, input);
             // Finalization re-stamps observed labels when the initial close
             // raced ahead of snapshot capture (idempotent: first stamp wins).
             stampSystemOneObservedLabelsForPosition(db, input.positionId, input.finalizedAt);
