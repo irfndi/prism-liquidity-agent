@@ -128,6 +128,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "engine/venues/dlmm-pro-limit-orders.ts",
     "opt-in DLMM Pro native limit-order unwind planner/executor awaiting scan-loop wiring (TLA+ surface)",
   ],
+  [
+    "engine/blood-kernels-worker.ts",
+    "opt-in Blood NDJSON kernel worker client (default-off behind PRISM_BLOOD_KERNEL_WORKER; wiring awaits canary soak)",
+  ],
   ["cli/index.ts", "CLI entry point (command registry)"],
 ]);
 

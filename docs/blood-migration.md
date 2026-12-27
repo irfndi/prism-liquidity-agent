@@ -1760,6 +1760,54 @@ tla-blood release binary and compares verdict, first-violated invariant and stat
 against the everystate table. It is optional and non-blocking; `bun run verify:tla` stays the
 blocking gate. Local instructions and the expected table: [tla-blood-canary.md](tla-blood-canary.md).
 
+## Persistent kernel worker (`prism-blood-kernels serve`)
+
+The kernel binary can stay resident instead of spawning one process per pool:
+`prism-blood-kernels serve` reads newline-delimited JSON requests from stdin and
+writes one NDJSON response per line to stdout. It reuses the existing
+`run_family` dispatch unchanged — no kernel math is re-ported here — and exits
+cleanly on EOF.
+
+Request line:
+
+```json
+{"id":"1","family":"pool-score","args":"{\"cases\":[...]}"}
+```
+
+- `id` is an opaque request id echoed in the response (string).
+- `family` is any existing subcommand family name.
+- `args` is the family's input document as a JSON string (the same text the
+  file-based subcommand reads from `CASES.json`).
+
+Success response:
+
+```json
+{"id":"1","family":"pool-score","ok":true,"result":"[{...}]"}
+```
+
+`result` carries the family's raw output text (the JSON document for the integer
+kernel families). Typed error responses use
+`{"id":...,"family":...,"ok":false,"error":{"code":"...","message":"..."}}`
+with `malformed_json`, `unknown_family`, or `malformed_args`. Malformed lines
+get an error response with `"id":null` and the worker keeps serving.
+
+**Opt-in client (default off).** `engine/blood-kernels-worker.ts` starts one
+`serve` worker lazily when `PRISM_BLOOD_KERNEL_WORKER=1` (or `true`/`on`),
+dispatches requests with ids and a per-request timeout, fails pending requests
+and restarts the worker after a crash, and rejects with a typed
+`BloodKernelWorkerError`. `runBloodKernelWithFallback` calls the existing
+in-process TypeScript kernel whenever the flag is off, the binary is missing,
+or the worker errors/times out, so production behavior is unchanged until the
+flag is enabled. Guardrail: this client is for pure integer decision kernels
+only; private keys, tx signing, settlement, RPC auth/TLS and SQLite ledger
+writes stay in TypeScript.
+
+**Deleting duplicated TS math requires a canary soak.** Even with the worker
+mode available, the TypeScript kernel implementations stay in place. A family's
+duplicated TS math is only removed after the worker has run enabled in a canary
+soak with matching results (the parity tests plus the canary's own logs), not
+on the strength of this protocol alone.
+
 ## Next stage: what blocks the Rust host and the TUI
 
 Picking the next slice means picking between the two candidates in the staged order, and both
