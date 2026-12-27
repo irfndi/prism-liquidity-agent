@@ -12,6 +12,7 @@ import {
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
+import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
 import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
 import type { SchemaVersionMismatchError } from "./harness-contracts.js";
 import { runMigrations, type Migration } from "./db/run-migrations.js";
@@ -21,10 +22,7 @@ let sqliteVecEverFailed = false;
 // One-shot process-wide SQLite switch; later callers skip candidate probing.
 let customSQLiteConfigured = false;
 
-/**
- * Actionable remediation for sqlite-vec load failures. Shared by the runtime
- * warn paths below and the loud `prism doctor` memory check (cli/doctor.ts).
- */
+/** Actionable remediation for sqlite-vec load failures (runtime + `prism doctor`). */
 export function vecRemediationHint(platform: string = process.platform): string {
   if (platform === "darwin") {
     return "Install an extension-capable SQLite (macOS: `brew install sqlite`) and restart; release bundles ship lib/vec0.dylib, so verify PRISM_VEC0_PATH (set by the prism wrapper) and run `prism doctor`.";
@@ -1961,4 +1959,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   positionsClosedLedgerIndexesMigration,
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
   feeConversionQueueMigration,
+  feeClaimsTxSignatureIndexMigration,
 ];
