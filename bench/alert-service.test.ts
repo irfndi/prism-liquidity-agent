@@ -319,6 +319,43 @@ describe("AlertService", () => {
     }
   });
 
+  it("does not stamp the cooldown on a failed delivery, so the next cycle retries", async () => {
+    const alert = {
+      type: "exit_executed" as const,
+      severity: "critical" as const,
+      message: "EXIT executed",
+      poolAddress: POOL,
+    };
+    const failing = capturePosts(500);
+    try {
+      const layer = makeAlertLayer(dbPath);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const alerts = yield* AlertService;
+          yield* alerts.sendAlert(alert);
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(failing.posts).toHaveLength(1);
+    } finally {
+      failing.restore();
+    }
+    const succeeding = capturePosts(200);
+    try {
+      const layer = makeAlertLayer(dbPath);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const alerts = yield* AlertService;
+          yield* alerts.sendAlert(alert);
+          yield* alerts.sendAlert(alert);
+        }).pipe(Effect.provide(layer)),
+      );
+      // Retried after the failure, then suppressed by the freshly stamped cooldown.
+      expect(succeeding.posts).toHaveLength(1);
+    } finally {
+      succeeding.restore();
+    }
+  });
+
   it("sends nothing when ALERTS_ENABLED is false", async () => {
     const { posts, restore } = capturePosts();
     try {
