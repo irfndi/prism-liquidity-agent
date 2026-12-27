@@ -5685,3 +5685,19 @@ test "a malformed portfolio payload renders nothing" {
         .Some(_) => assert false,
     }
 }
+
+// Persistent NDJSON worker mode: `prism_kernels.serve_line` drives the same dispatch.
+
+test "serve reports a valid pool-score request" {
+    let line = "{\"id\":\"1\",\"family\":\"pool-score\",\"args\":\"{\\\"cases\\\":[{\\\"name\\\":\\\"a\\\",\\\"depth_known\\\":true,\\\"depth_usd\\\":1000000,\\\"turnover_milli\\\":1000,\\\"fee_bps\\\":50,\\\"fee_ceiling_bps\\\":200,\\\"fees_measured\\\":true,\\\"age_known\\\":true,\\\"age_hours\\\":168,\\\"snapshots_provided\\\":false,\\\"valid_snapshots\\\":0,\\\"volume24h_usd\\\":1000000,\\\"weighted_centi\\\":8000}]}\"}"
+    let response = prism_kernels.serve_line(line)
+    assert response.contains("\"id\":\"1\"")
+    assert response.contains("\"ok\":true")
+}
+
+test "serve rejects malformed and unknown requests without failing" {
+    let malformed = prism_kernels.serve_line("not-json")
+    assert malformed.contains("malformed_json")
+    let unknown = prism_kernels.serve_line("{\"id\":\"2\",\"family\":\"nope\",\"args\":\"{}\"}")
+    assert unknown.contains("unknown_family")
+}
