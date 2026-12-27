@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { z } from "zod";
 import { load as loadVec } from "sqlite-vec";
 import path from "path";
 import fs from "fs";
@@ -260,20 +261,24 @@ export function runDbLifecycleMaintenance(db: Database): void {
   }
 }
 
+const RestoreMarkerSchema = z.object({
+  staging: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+  targetPath: z.string().optional().default(""),
+});
+
 /** Finish a restore that crashed between staging, displacement, and install. */
 function recoverInterruptedRestore(dbPath: string): void {
   const markerPath = `${dbPath}.restore-in-progress.json`;
   if (!fs.existsSync(markerPath)) return;
   try {
-    const parsed = JSON.parse(fs.readFileSync(markerPath, "utf-8")) as {
-      staging?: unknown;
-      targetPath?: unknown;
-    };
-    const staging = typeof parsed.staging === "string" ? parsed.staging : null;
+    const parsed = RestoreMarkerSchema.safeParse(JSON.parse(fs.readFileSync(markerPath, "utf-8")));
+    const staging = parsed.success ? parsed.data.staging : null;
     const target =
-      typeof parsed.targetPath === "string" && parsed.targetPath.length > 0
-        ? parsed.targetPath
-        : dbPath;
+      parsed.success && parsed.data.targetPath.length > 0 ? parsed.data.targetPath : dbPath;
     if (staging !== null && fs.existsSync(staging)) {
       if (fs.existsSync(target)) {
         fs.renameSync(target, `${target}.pre-restore-recovered-${Date.now()}`);
