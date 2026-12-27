@@ -37,7 +37,7 @@ import { resolveRangeBandDepthUsd } from "./active-band-depth.js";
 import { logger } from "./cycle-support.js";
 import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
 import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
-import { belowEnterMinTicket } from "./entry-min-ticket.js";
+import { belowEnterMinTicketEffect } from "./entry-min-ticket.js";
 import {
   binCrowdingMetricsSummary,
   crowdingLegsForExecutionPlan,
@@ -927,7 +927,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
-          if (!belowEnterMinTicket(rt, frame, decision.positionSizeUsd)) {
+          if (!(yield* belowEnterMinTicketEffect(rt, frame, decision.positionSizeUsd))) {
             return null;
           }
           const sizeUsd = decision.positionSizeUsd ?? 0;
@@ -1030,7 +1030,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           if (currentSize === undefined || !(currentSize > 0)) return null;
           const reduced = applyMarketStageSizeMult(currentSize, policy.sizeMult);
           if (!(reduced > 0) || reduced >= currentSize) return null;
-          if (belowEnterMinTicket(rt, frame, reduced)) {
+          if (yield* belowEnterMinTicketEffect(rt, frame, reduced)) {
             const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
             const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true size×${policy.sizeMult} ($${currentSize.toFixed(2)} -> $${reduced.toFixed(2)}) below minimum ticket $${minEntrySizeUsd.toFixed(2)} — ENTER skipped (size not raised; entry-only)`;
             logger.info(reason, { pool: frame.poolAddress, stage: rt.marketStageResult.stage });
@@ -1330,9 +1330,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
               decision.positionMode,
               rt.launchScanPools.has(frame.poolAddress),
               runnerPool,
+              frame.bloodEntryKernels?.runnerProvenance?.[
+                decision.positionMode === "launch" ? "launch" : "notLaunch"
+              ],
             ) || researchRunnerEntry,
           config: rt.config,
           strategy: rt.strategy,
+          bloodDecisions: frame.bloodEntryKernels,
         });
       }
 

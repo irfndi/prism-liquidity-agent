@@ -54,6 +54,7 @@ import {
   formatCandidateGateFailures,
   weightedEntryScore,
   type CandidateGateFailure,
+  type CandidateGateKernelDecisions,
 } from "../strategy-service.js";
 import {
   taExhaustionEffectiveMinNetUsd,
@@ -250,6 +251,7 @@ export function driftEnterGateRejected(context: QuantizedPoolContext): boolean {
 function candidateGateFailures(
   pool: QuantizedPoolFacts,
   policy: QuantizedDecisionPolicy,
+  kernel?: CandidateGateKernelDecisions,
 ): ReadonlyArray<CandidateGateFailure> {
   const verdict = evaluateCandidateGates(
     pool.known.feesMeasured,
@@ -273,6 +275,7 @@ function candidateGateFailures(
       tvlMicro: pool.tvlMicro,
       candidateTvlFloorMicro: policy.candidateTvlFloorMicro,
     },
+    kernel,
   );
   return verdict.failures;
 }
@@ -292,8 +295,9 @@ function computeWeightedEntryScore(context: QuantizedPoolContext): number {
  */
 export function evaluateEnterCandidateVerdict(
   context: QuantizedPoolContext,
+  kernel?: CandidateGateKernelDecisions,
 ): EnterCandidateVerdict {
-  const failures = candidateGateFailures(context.pool, context.policy);
+  const failures = candidateGateFailures(context.pool, context.policy, kernel);
   if (failures.length > 0) {
     const detail = formatCandidateGateFailures(failures);
     return {

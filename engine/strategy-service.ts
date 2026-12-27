@@ -604,6 +604,7 @@ export const DLMMStrategy: StrategyApi = {
     authMilli?: number,
     binUtilActive?: number,
     binUtilTotal?: number,
+    kernel?: PreFilterKernelDecisions,
   ): boolean {
     return (
       preFilterFailures({
@@ -619,6 +620,7 @@ export const DLMMStrategy: StrategyApi = {
         authMilli,
         binUtilizationActive: binUtilActive,
         binUtilizationTotal: binUtilTotal,
+        kernel,
       }).length === 0
     );
   },
@@ -643,6 +645,14 @@ function tvlPreFilterReason(source: {
   return below ? `tvl-usd ${source.tvlUsd.toFixed(2)} < min ${source.minTvlUsd}` : null;
 }
 
+export interface PreFilterKernelDecisions {
+  /** Blood `volume_auth_fires`: measured AND strictly below the integer floor. */
+  readonly volumeAuthRejected?: boolean | undefined;
+  /** Blood `bin_util_below`: known AND strictly below the bps threshold. */
+  readonly binUtilizationRejected?: boolean | undefined;
+}
+
+// oxlint-disable-next-line complexity -- optional batched Blood decisions add the kernel branches.
 export function preFilterFailures(input: {
   readonly tvlUsd: number;
   /** Fixed-point micro-USD TVL (F8); absent rows quantize `tvlUsd` here. */
@@ -657,28 +667,33 @@ export function preFilterFailures(input: {
   readonly authMilli?: number | undefined;
   readonly binUtilizationActive?: number | undefined;
   readonly binUtilizationTotal?: number | undefined;
+  readonly kernel?: PreFilterKernelDecisions | undefined;
 }): string[] {
   const reasons: string[] = [];
   const tvlReason = tvlPreFilterReason(input);
   if (tvlReason !== null) reasons.push(tvlReason);
   // Unknown metrics skip their gate (a warning is logged by the caller); they
   // must neither auto-pass nor auto-fail the pre-filter.
-  const authBelow =
+  const authRejected =
     input.authMilli !== undefined
-      ? volumeAuthBelowFloor(input.authMilli, volumeAuthFloorMilli(input.minAuthScore))
-      : input.authScore < input.minAuthScore;
-  if (input.authKnown !== false && authBelow) {
+      ? (input.kernel?.volumeAuthRejected ??
+        (input.authKnown !== false &&
+          volumeAuthBelowFloor(input.authMilli, volumeAuthFloorMilli(input.minAuthScore))))
+      : input.authKnown !== false && input.authScore < input.minAuthScore;
+  if (authRejected) {
     reasons.push(`volume-auth ${input.authScore.toFixed(3)} < min ${input.minAuthScore}`);
   }
-  const binUtilizationBelow =
+  const binUtilizationRejected =
     input.binUtilizationActive !== undefined && input.binUtilizationTotal !== undefined
-      ? binUtilizationBelowBps(
-          input.binUtilizationActive,
-          input.binUtilizationTotal,
-          binUtilizationThresholdBps(input.minBinUtilization),
-        )
-      : input.binUtilization < input.minBinUtilization;
-  if (input.binUtilizationKnown !== false && binUtilizationBelow) {
+      ? (input.kernel?.binUtilizationRejected ??
+        (input.binUtilizationKnown !== false &&
+          binUtilizationBelowBps(
+            input.binUtilizationActive,
+            input.binUtilizationTotal,
+            binUtilizationThresholdBps(input.minBinUtilization),
+          )))
+      : input.binUtilizationKnown !== false && input.binUtilization < input.minBinUtilization;
+  if (binUtilizationRejected) {
     reasons.push(
       `bin-utilization ${input.binUtilization.toFixed(3)} < min ${input.minBinUtilization}`,
     );
@@ -1753,6 +1768,9 @@ function confidenceFromKnownSignals(
  */
 const CANDIDATE_FEE_IL_MULTIPLIER = 1.5;
 const CANDIDATE_BIN_UTILIZATION_MIN = 0.4;
+export const CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS = binUtilizationThresholdBps(
+  CANDIDATE_BIN_UTILIZATION_MIN,
+);
 const CANDIDATE_TVL_MULTIPLIER = 2;
 
 function candidateBinUtilizationPasses(
@@ -1764,7 +1782,7 @@ function candidateBinUtilizationPasses(
     return binUtilizationAboveBps(
       binUtilActive,
       binUtilTotal,
-      binUtilizationThresholdBps(CANDIDATE_BIN_UTILIZATION_MIN),
+      CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS,
     );
   }
   return binUtilization > CANDIDATE_BIN_UTILIZATION_MIN;
@@ -1772,6 +1790,14 @@ function candidateBinUtilizationPasses(
 
 export type { CandidateGateFailure } from "./candidate-gate-contract.js";
 export { formatCandidateGateFailures } from "./candidate-gate-contract.js";
+
+/** Precomputed Blood integer decisions for the candidate-gate legs. */
+export interface CandidateGateKernelDecisions {
+  /** Blood `volume_auth_meets_floor`: measured AND at or above the floor. */
+  readonly volumeAuthPasses?: boolean | undefined;
+  /** Blood `bin_util_above`: known AND strictly above the bps threshold. */
+  readonly binUtilizationPasses?: boolean | undefined;
+}
 
 export interface CandidateGateVerdict {
   readonly passed: boolean;
@@ -1831,6 +1857,7 @@ export function evaluateCandidateGates(
   tvlUsdMicro?: number,
   minTvlUsd?: number,
   quantized?: QuantizedCandidateGateOperands,
+  kernel?: CandidateGateKernelDecisions,
 ): CandidateGateVerdict {
   const failures: Array<CandidateGateFailure> = [];
   const feeIlPasses =
@@ -1848,7 +1875,8 @@ export function evaluateCandidateGates(
   }
   const volumeAuthPasses =
     volumeAuthMilli !== undefined
-      ? volumeAuthMeetsFloor(volumeAuthMilli, volumeAuthFloorMilli(minVolumeAuth))
+      ? (kernel?.volumeAuthPasses ??
+        volumeAuthMeetsFloor(volumeAuthMilli, volumeAuthFloorMilli(minVolumeAuth)))
       : volumeAuth >= minVolumeAuth;
   if (!volumeAuthKnown || !volumeAuthPasses) {
     failures.push({
@@ -1857,7 +1885,10 @@ export function evaluateCandidateGates(
       required: minVolumeAuth,
     });
   }
-  const binUtilPasses = candidateBinUtilizationPasses(binUtilActive, binUtilTotal, binUtilization);
+  const binUtilPasses =
+    kernel?.binUtilizationPasses !== undefined
+      ? kernel.binUtilizationPasses
+      : candidateBinUtilizationPasses(binUtilActive, binUtilTotal, binUtilization);
   if (!binUtilKnown || !binUtilPasses) {
     failures.push({
       leg: "binUtilization",

@@ -17,12 +17,8 @@ import {
   resolveLaunchUniverseFetchSize,
   summarizeLaunchRejections,
 } from "../launch-gate.js";
-import {
-  gateAndRankMarketPools,
-  resolveMarketScanConfig,
-  resolveUniversePageSize,
-  summarizeRejections,
-} from "../market-gate.js";
+import { resolveUniversePageSize, summarizeRejections } from "../market-gate.js";
+import { gateAndRankMarketPoolsWithKernels } from "./market-gate-kernel-batch.js";
 import {
   evaluateDlmmProPaperLane,
   dlmmProPaperConfigFrom,
@@ -1012,11 +1008,12 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       // gating so excluded pools are rejected here (freeing TOP_K slots for
       // tradable pools) instead of being scanned and rejected every cycle.
       yield* rt.loadUniverseSafetyExclusions();
-      const { ranked, rejected } = gateAndRankMarketPools(discovered, {
-        ...resolveMarketScanConfig(rt.config),
-        safetyExclusions: rt.universeSafetyExclusions,
-        safetyExclusionNowMs: now,
-      });
+      const { ranked, rejected } = yield* gateAndRankMarketPoolsWithKernels(
+        discovered,
+        rt.config,
+        rt.universeSafetyExclusions,
+        now,
+      );
       const safetyExcludedCount = rejected.filter((entry) =>
         entry.reason.startsWith("[universe-safety-exclusion]"),
       ).length;

@@ -456,6 +456,7 @@ export function installDecisionExecutionHelpers(
         };
       }
 
+      // oxlint-disable-next-line complexity -- batched runner provenance lookup adds one fallback branch.
       function resolveDispatchDerived() {
         const autonomousCandidateId = rt.autonomousExecution
           ? findEligibleAutonomousCandidateId(rt.autonomousCandidates, frame.poolAddress)
@@ -469,12 +470,16 @@ export function installDecisionExecutionHelpers(
             decision.positionMode,
             rt.launchScanPools.has(frame.poolAddress),
             frame.isMarketRunner(frame.poolAddress),
+            frame.bloodEntryKernels?.runnerProvenance?.[
+              decision.positionMode === "launch" ? "launch" : "notLaunch"
+            ],
           ) || researchRunnerLaunchEligible();
         const runnerResult = resolveRunnerEntryGeometry(
           rt.config,
           frame.pool.binStep,
           frame.pool.activeBinId,
           runnerLaunchEntry,
+          frame.bloodEntryKernels,
         );
         const runnerDerived = resolveDispatchDipFields(
           runnerResult?.ok === true ? runnerResult.geometry : null,
