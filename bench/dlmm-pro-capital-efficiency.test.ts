@@ -10,6 +10,7 @@ import {
   nextAboveRangeSinceMs,
   resolveLiveMaxHoldMs,
   resolveLiveRangeHalfWidthPct,
+  takeProfitBelowRoundTripCost,
 } from "../engine/dlmm-pro-capital-efficiency.js";
 import {
   runDlmmProLiveCycle,
@@ -546,6 +547,56 @@ describe("stable measured-yield admission", () => {
         txCostUsd: 0.001,
       }),
     ).toBe(0.35);
+  });
+
+  it("flags a take-profit target that cannot pay for the round trip", () => {
+    // Field 2026-12-27: 1% TP on a $25 canary vs a $0.43 round trip = 1.72%.
+    const short = takeProfitBelowRoundTripCost({
+      takeProfitPct: 0.01,
+      estimatedRoundTripCostUsd: 0.43,
+      ticketUsd: 25,
+    });
+    expect(short.belowCost).toBe(true);
+    expect(short.roundTripCostPct).toBeCloseTo(0.0172, 8);
+
+    const healthy = takeProfitBelowRoundTripCost({
+      takeProfitPct: 0.05,
+      estimatedRoundTripCostUsd: 0.43,
+      ticketUsd: 25,
+    });
+    expect(healthy.belowCost).toBe(false);
+    expect(healthy.roundTripCostPct).toBeCloseTo(0.0172, 8);
+
+    // An exact tie still fails: the exit would only break even gross.
+    expect(
+      takeProfitBelowRoundTripCost({
+        takeProfitPct: 0.43 / 25,
+        estimatedRoundTripCostUsd: 0.43,
+        ticketUsd: 25,
+      }).belowCost,
+    ).toBe(true);
+    // Disabled or unmeasurable inputs never fabricate a hurdle.
+    expect(
+      takeProfitBelowRoundTripCost({
+        takeProfitPct: 0,
+        estimatedRoundTripCostUsd: 0.43,
+        ticketUsd: 25,
+      }),
+    ).toEqual({ belowCost: false, roundTripCostPct: null });
+    expect(
+      takeProfitBelowRoundTripCost({
+        takeProfitPct: 0.01,
+        estimatedRoundTripCostUsd: null,
+        ticketUsd: 25,
+      }),
+    ).toEqual({ belowCost: false, roundTripCostPct: null });
+    expect(
+      takeProfitBelowRoundTripCost({
+        takeProfitPct: 0.01,
+        estimatedRoundTripCostUsd: 0.43,
+        ticketUsd: 0,
+      }),
+    ).toEqual({ belowCost: false, roundTripCostPct: null });
   });
 
   it("orders candidates by measured stable APR, then falls back to expected APR", async () => {

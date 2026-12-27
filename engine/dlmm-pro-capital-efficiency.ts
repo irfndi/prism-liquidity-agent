@@ -271,3 +271,41 @@ export function nextAboveRangeSinceMs(input: {
   if (currentTick <= input.upperTick) return null;
   return prior ?? input.nowMs;
 }
+
+/** Take-profit target vs the estimated round-trip cost of one ticket. */
+export interface TakeProfitCostHurdleVerdict {
+  /** True when the TP target does not clear the modeled round-trip cost. */
+  readonly belowCost: boolean;
+  /** Round-trip cost as a fraction of the ticket; null when unmeasurable. */
+  readonly roundTripCostPct: number | null;
+}
+
+/**
+ * A take-profit target that does not clear the modeled round-trip cost
+ * (`entry overhead + swap/slippage + both transactions`) cannot pay for itself:
+ * the position exits at "profit" while the wallet is still net negative. Field
+ * basis (2026-12-27): a 1% TP on a $25 canary against a $0.43 round trip
+ * (1.72%) sold winners into losses.
+ *
+ * Advisory only (the EXIT itself stays correct once the target is reached):
+ * a disabled target (`takeProfitPct <= 0`) or an unmeasured ticket/cost never
+ * reports below-cost, so a legacy profile is not nagged with a fabricated
+ * hurdle.
+ */
+export function takeProfitBelowRoundTripCost(input: {
+  readonly takeProfitPct: number;
+  readonly estimatedRoundTripCostUsd: number | null;
+  readonly ticketUsd: number;
+}): TakeProfitCostHurdleVerdict {
+  const takeProfit = finitePositive(input.takeProfitPct);
+  const ticket = finitePositive(input.ticketUsd);
+  const roundTripCost = finiteNonNegative(input.estimatedRoundTripCostUsd);
+  if (takeProfit === null || ticket === null || roundTripCost === null) {
+    return { belowCost: false, roundTripCostPct: null };
+  }
+  const roundTripCostPct = roundTripCost / ticket;
+  if (!Number.isFinite(roundTripCostPct)) {
+    return { belowCost: false, roundTripCostPct: null };
+  }
+  return { belowCost: takeProfit <= roundTripCostPct, roundTripCostPct };
+}

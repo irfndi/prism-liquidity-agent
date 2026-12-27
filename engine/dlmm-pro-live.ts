@@ -51,7 +51,6 @@ import {
   measureEntryOverheadUsd,
   netWithdrawnAfterOverheadUsd,
   priceAtomicLegUsd,
-  priceWithdrawnUsd,
   requireAtomicString,
   type VenueClaimResult,
   type VenueClaimedReward,
@@ -241,8 +240,10 @@ interface CloseAmounts {
   readonly tokenYMint: string | null;
   readonly withdrawnXAtomic: string | null;
   readonly withdrawnYAtomic: string | null;
+  /** Total gross proceeds: priced pool-leg wallet deltas + the native-SOL delta. */
   readonly grossWithdrawnUsd: number | null;
   readonly withdrawnUsd: number | null;
+  /** Settlement-composition subset of the gross (native SOL + stablecoin legs). */
   readonly directLegProceedsUsd: number | null;
   readonly pendingFeeUsd: number | null;
   readonly realizedPnlUsd: number | null;
@@ -729,6 +730,23 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     throw new Error(`[dlmm-pro-live] ${action}: addLiquidity retry loop exited`);
   }
 
+  /**
+   * Price one measured wallet-delta leg. An UNUSED leg (zero atomic) is worth
+   * exactly $0 and needs no price: a 100%-SOL close must not become unpriceable
+   * because the empty memecoin leg has no quote (field 2026-12-27 `7nafFDet…`).
+   * A leg carrying value still requires a usable price (both-legs-or-NULL).
+   */
+  function priceUsedLegUsd(
+    amountAtomic: string,
+    decimals: number,
+    priceUsd: number | null,
+  ): number | null {
+    const atomic = parseAtomicOrNull(amountAtomic);
+    if (atomic === null) return null;
+    if (atomic === 0n) return 0;
+    return priceAtomicLegUsd(amountAtomic, decimals, priceUsd);
+  }
+
   async function pricePoolLegs(
     pool: DlmmProPoolRead,
     amountXAtomic: string | null,
@@ -737,14 +755,11 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     if (amountXAtomic === null || amountYAtomic === null) return null;
     const priceX = await priceUsdOrNull(pool.tokenX.mint);
     const priceY = await priceUsdOrNull(pool.tokenY.mint);
-    return priceWithdrawnUsd({
-      amountXAtomic,
-      amountYAtomic,
-      decimalsX: pool.tokenX.decimals,
-      decimalsY: pool.tokenY.decimals,
-      priceXUsd: priceX,
-      priceYUsd: priceY,
-    });
+    const xUsd = priceUsedLegUsd(amountXAtomic, pool.tokenX.decimals, priceX);
+    const yUsd = priceUsedLegUsd(amountYAtomic, pool.tokenY.decimals, priceY);
+    if (xUsd === null || yUsd === null) return null;
+    const total = xUsd + yUsd;
+    return Number.isFinite(total) ? total : null;
   }
 
   async function priceRewards(
@@ -883,9 +898,7 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     ];
     for (const leg of candidates) {
       if (!deps.stablecoinMints.has(leg.mint)) continue;
-      legs.push(
-        leg.atomic === null ? null : priceAtomicLegUsd(leg.atomic, leg.decimals, leg.price),
-      );
+      legs.push(leg.atomic === null ? null : priceUsedLegUsd(leg.atomic, leg.decimals, leg.price));
     }
     return legs;
   }
@@ -909,12 +922,24 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     const withdrawnYAtomic = withdrawnY === null ? null : formatAtomic(withdrawnY);
     const priceX = await priceUsdOrNull(pool.tokenX.mint);
     const priceY = await priceUsdOrNull(pool.tokenY.mint);
-    const grossWithdrawnUsd = await pricePoolLegs(pool, withdrawnXAtomic, withdrawnYAtomic);
-    const withdrawnUsd = netWithdrawnAfterOverheadUsd(grossWithdrawnUsd, request.entryOverheadUsd);
+    const withdrawnLegsUsd = await pricePoolLegs(pool, withdrawnXAtomic, withdrawnYAtomic);
     const solDelta = delta(before?.solLamports ?? null, after?.solLamports ?? null);
     const solPrice = await solPriceUsdOrNull();
     const solDeltaUsd =
       solDelta === null || solPrice === null ? null : (Number(solDelta) / 1e9) * solPrice;
+    const nativeSolProceedsUsd =
+      solDeltaUsd !== null && Number.isFinite(solDeltaUsd) && solDeltaUsd >= 0 ? solDeltaUsd : null;
+    // Total gross proceeds = priced pool-leg wallet deltas + the native-SOL
+    // delta. Native lamports and the X/Y SPL balances are disjoint accounts, so
+    // a SOL pool leg is counted exactly once; stablecoin legs already sit inside
+    // the token-leg deltas and are NOT re-added from `directLegProceedsUsd`.
+    // Dropping the native leg booked a 100%-SOL close as -deposit and lost the
+    // rent-refund / SOL side of every mixed close (field 2026-12-27).
+    const grossWithdrawnUsd =
+      withdrawnLegsUsd === null || nativeSolProceedsUsd === null
+        ? null
+        : withdrawnLegsUsd + nativeSolProceedsUsd;
+    const withdrawnUsd = netWithdrawnAfterOverheadUsd(grossWithdrawnUsd, request.entryOverheadUsd);
     const pendingFeeUsd =
       parseAtomicOrNull(position.feeXAtomic) === 0n && parseAtomicOrNull(position.feeYAtomic) === 0n
         ? 0
@@ -927,7 +952,7 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       grossWithdrawnUsd,
       withdrawnUsd,
       directLegProceedsUsd: composeDirectLegProceedsUsd(
-        solDeltaUsd !== null && Number.isFinite(solDeltaUsd) ? solDeltaUsd : null,
+        nativeSolProceedsUsd,
         stableLegsUsd(pool, withdrawnXAtomic, withdrawnYAtomic, priceX, priceY),
       ),
       pendingFeeUsd,

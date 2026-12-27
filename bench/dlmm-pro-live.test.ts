@@ -1321,13 +1321,17 @@ describe("DLMM Pro live adapter close", () => {
     expect(result.withdrawnYAtomic).toBe("50002000");
     expect(result.tokenXMint).toBe(FAKE_MINT_X);
     expect(result.tokenYMint).toBe(FAKE_MINT_Y);
-    expect(result.grossWithdrawnUsd).toBeCloseTo(100.0001 + 50.002);
-    expect(result.withdrawnUsd).toBeCloseTo(150.0021 - 12);
-    expect(result.realizedPnlUsd).toBeCloseTo(150.0021 - 12 + 5 - 150 - 2);
+    // Gross = token legs (100.0001 + 50.002) + the native-SOL delta (0.003
+    // SOL rent refund at $100). The native leg is real cash and belongs in the
+    // realized identity; the stablecoin Y leg is already inside the token legs
+    // and is NOT re-added from the direct-leg composition.
+    expect(result.grossWithdrawnUsd).toBeCloseTo(100.0001 + 50.002 + 0.3);
+    expect(result.withdrawnUsd).toBeCloseTo(150.3021 - 12);
+    expect(result.realizedPnlUsd).toBeCloseTo(150.3021 - 12 + 5 - 150 - 2);
     expect(result.pendingFeeUsd).toBeCloseTo(0.0021);
     expect(result.sweptRewards).toHaveLength(1);
     expect(result.sweptRewards[0]?.amountUsd).toBeCloseTo(1);
-    // Direct leg: SOL rent delta 0.003 SOL ($0.30) + stable Y leg $50.002.
+    // Direct leg: native SOL rent delta 0.003 SOL ($0.30) + stable Y leg $50.002.
     expect(result.directLegProceedsUsd).toBeCloseTo(50.302);
   });
 
