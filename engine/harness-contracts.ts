@@ -967,6 +967,8 @@ export const MCP_TOOL_NAMES = [
   "prism_health",
   "prism_settlements",
   "prism_managed_pools",
+  "prism_scan_diag",
+  "prism_paper_drift",
   "prism_feedback",
   "prism_epoch_regression",
   "prism_epoch_regression_file",
@@ -1242,6 +1244,26 @@ export const MCP_TOOL_CONTRACTS: ReadonlyArray<McpToolContract> = [
         }),
       },
     },
+  },
+  {
+    name: "prism_scan_diag",
+    annotations: readOnly,
+    inputFields: {
+      pages: { type: "integer", minimum: 1, maximum: 10 },
+      top: { type: "integer", minimum: 1, maximum: 50 },
+    },
+    required: [],
+  },
+  {
+    name: "prism_paper_drift",
+    annotations: readOnly,
+    inputFields: {
+      paperDbPath: { type: "string", minLength: 1, maxLength: 4096 },
+      liveDbPath: { type: "string", minLength: 1, maxLength: 4096 },
+      windowDays: { type: "integer", minimum: 1, maximum: 365 },
+      top: { type: "integer", minimum: 1, maximum: 50 },
+    },
+    required: ["paperDbPath"],
   },
   {
     name: "prism_feedback",
