@@ -72,6 +72,7 @@
     "verify:tla": "bash scripts/tla-verify.sh",
     "verify:blood": "bun run scripts/blood/parity.ts --build",
     "blood:check-latest": "bun scripts/blood/check-latest.ts",
+    "blood:bandage": "bun run scripts/blood/bandage.ts",
     "verify:rust": "cargo fmt --check --manifest-path native/rust/Cargo.toml && cargo clippy --manifest-path native/rust/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path native/rust/Cargo.toml",
     "test:prismd-paper-enter": "cargo build --manifest-path native/rust/Cargo.toml && bun scripts/test-prismd-paper-enter.ts",
     "test:mutation": "bun run scripts/mutation-smoke.ts",

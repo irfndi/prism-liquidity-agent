@@ -8,8 +8,8 @@
 // The layout mirrors the retired Solid dashboard (cli/tui.tsx, deleted in Stage 5): the outer box pads one column on the left and one blank
 // row on top, `Header` prints two lines, the banners print only when their condition holds,
 // `SummaryLine` is one line, the positions panel lists positions then the five newest
-// decisions, and the footer is the key hint. Every line is emitted to the viewport width
-// (`ROWS` lines of at most `COLUMNS` cells) so the frame can be compared cell for cell with
+// decisions, and the footer is the key hint. Every line is emitted to the 100-column viewport
+// (`ROWS` lines) so the frame can be compared cell for cell with
 // `native/blood/golden/tui/frame-*.txt`.
 //
 // Number formatting: money is `fixed(x, 2)` and percentages `fixed(x, 1)`, rounded half-up over
@@ -18,7 +18,6 @@
 // dashboard carried the same half-up rule so both lanes emitted the same cells.
 namespace tui_frame
 
-pub const COLUMNS: u64 = 100
 pub const ROWS: u64 = 30
 
 @derive(std.Json)
@@ -270,7 +269,7 @@ fn emit_panel(mut out: str, s: WatchStatus) {
     }
 }
 
-/// The whole frame: exactly `ROWS` lines, each at most `COLUMNS` cells.
+/// The whole frame: exactly `ROWS` lines at the fixed 100-column viewport.
 pub fn render(s: WatchStatus) -> str {
     let out = ""
     emit_blank(mut out)
