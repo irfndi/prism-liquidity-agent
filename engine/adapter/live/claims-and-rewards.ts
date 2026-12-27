@@ -700,6 +700,7 @@ export function createClaimsAndRewards(
       revenueShareEnabled,
       revenueShareOperatorPct,
       feeWalletAddress,
+      options,
     ) =>
       // oxlint-disable-next-line complexity -- claim boundaries, platform transfer, and result assembly.
       Effect.gen(function* () {
@@ -734,6 +735,9 @@ export function createClaimsAndRewards(
             netFeeY: 0,
             netFeesUsd: 0,
           };
+        }
+        if (options?.onFeeClaimIntent !== undefined) {
+          yield* options.onFeeClaimIntent({ feeX, feeY });
         }
 
         const txs = yield* Effect.tryPromise(() =>
@@ -795,6 +799,9 @@ export function createClaimsAndRewards(
             skipPreflight: false,
             preflightCommitment: "confirmed",
           });
+          if (options?.onFeeClaimBroadcast !== undefined) {
+            yield* options.onFeeClaimBroadcast(signature);
+          }
           yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
           claimSignatures.push(signature);
         }

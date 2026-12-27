@@ -35,8 +35,14 @@ import {
   isFeeConversionImpactError,
 } from "../db/fee-conversion-queue.js";
 import { randomUUID } from "crypto";
+import {
+  parsePendingFeeClaimIntent,
+  pendingFeeClaimMetadataKey,
+  type PendingFeeClaimIntent,
+} from "../pending-fee-claim.js";
 import * as Effect from "effect/Effect";
 import type { FeeConversionPendingRecord } from "../contracts/db-fee-conversion.js";
+import type { AdapterApi } from "../services.js";
 import type { CompoundYieldGate } from "../compound-yield-gate.js";
 import type { FeeConversionLegResult } from "../services.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
@@ -44,6 +50,10 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 /** Due queue rows drained per claim pass (bounded, fail-open). */
 const FEE_CONVERSION_DRAIN_LIMIT = 10;
 const FEE_CONVERSION_CLAIM_LEASE_MS = 300_000;
+
+interface PendingClaimIntentHolder {
+  current: PendingFeeClaimIntent | null;
+}
 
 function parsePendingAtomic(raw: string): bigint | null {
   if (!/^\d+$/.test(raw)) return null;
@@ -265,6 +275,181 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           }
           return { proceed: true, pendingUsd: read.netUsd, hasPendingReader: true };
         });
+      }
+
+      function clearPendingFeeClaimIntent(positionPubKey: string): Effect.Effect<void, never> {
+        return rt.db
+          .setMetadata(pendingFeeClaimMetadataKey(positionPubKey), "")
+          .pipe(Effect.catch(() => Effect.void));
+      }
+
+      function clearUnsignedPendingFeeClaim(
+        intent: PendingClaimIntentHolder,
+        positionPubKey: string | null,
+      ): Effect.Effect<void, never> {
+        if (positionPubKey === null) return Effect.void;
+        if (intent.current === null || intent.current.signature !== null) return Effect.void;
+        return clearPendingFeeClaimIntent(positionPubKey);
+      }
+
+      /** Reconcile a claim that confirmed before its ledger writes landed. */
+      function recoverPendingFeeClaimIntent(pos: PositionRecord): Effect.Effect<boolean, never> {
+        const positionPubKey = pos.positionPubKey;
+        if (!positionPubKey) return Effect.succeed(true);
+        return Effect.gen(function* () {
+          const key = pendingFeeClaimMetadataKey(positionPubKey);
+          const read = yield* rt.db.getMetadata(key).pipe(
+            Effect.map((raw) => ({ ok: true as const, raw })),
+            Effect.catch(() => Effect.succeed({ ok: false as const, raw: null })),
+          );
+          if (!read.ok) return false;
+          const raw = read.raw;
+          const intent = parsePendingFeeClaimIntent(raw);
+          if (intent === null) {
+            if (raw !== null && raw.length > 0) yield* clearPendingFeeClaimIntent(positionPubKey);
+            return true;
+          }
+          if (intent.signature === null) {
+            // Intent written but never broadcast: the claim did not land.
+            yield* clearPendingFeeClaimIntent(positionPubKey);
+            return true;
+          }
+          const claimSaved = yield* rt.db
+            .saveFeeClaim({
+              id: randomUUID(),
+              poolAddress: intent.poolAddress,
+              positionPubkey: intent.positionPubKey,
+              feeX: intent.feeX,
+              feeY: intent.feeY,
+              platformFeeX: 0,
+              platformFeeY: 0,
+              netFeeX: intent.feeX,
+              netFeeY: intent.feeY,
+              operatorFeeX: 0,
+              operatorFeeY: 0,
+              netFeesUsd: null,
+              solPriceUsd: null,
+              netFeesSol: null,
+              txSignature: intent.signature,
+              feeTransferTxSignature: null,
+              reportedToApi: false,
+              createdAt: intent.createdAtMs,
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.catch(() => Effect.succeed(false)),
+            );
+          if (!claimSaved) return false;
+          pos.lastFeeClaimAt = Date.now();
+          pos.cumulativeFeesClaimedSol = null;
+          const positionSaved = yield* rt.db.savePosition(pos).pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+          );
+          if (!positionSaved) return false;
+          const eventSaved = yield* rt.db
+            .savePositionEvent({
+              id: `fee-claim-event:${intent.signature}`,
+              poolAddress: intent.poolAddress,
+              positionPubKey: intent.positionPubKey,
+              positionId: pos.positionId,
+              event: "CLAIM",
+              valueUsd: null,
+              feesUsd: null,
+              valueSol: null,
+              feesSol: null,
+              solPriceUsd: null,
+              price: null,
+              metadata: {
+                kind: "recovered_claim",
+                disposition: "pending_destination",
+                txSignature: intent.signature,
+                recoveredFeeX: intent.feeX,
+                recoveredFeeY: intent.feeY,
+              },
+              createdAt: Date.now(),
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.catch(() => Effect.succeed(false)),
+            );
+          if (!eventSaved) return false;
+          yield* clearPendingFeeClaimIntent(positionPubKey);
+          logger.warn("[fee-claim] recovered confirmed claim from durable intent", {
+            pool: intent.poolAddress,
+            position: pos.positionId,
+            signature: intent.signature,
+            feeX: intent.feeX,
+            feeY: intent.feeY,
+          });
+          return true;
+        });
+      }
+
+      function claimFeesWithIntent(
+        pos: PositionRecord,
+        poolAddress: string,
+        platformFeeRate: number,
+        revenueShareEnabled: boolean,
+        revenueShareOperatorPct: number,
+        feeWalletAddress: string | undefined,
+      ): Effect.Effect<
+        {
+          readonly result: Effect.Success<ReturnType<AdapterApi["claimFees"]>> | null;
+          readonly intent: PendingClaimIntentHolder;
+        },
+        never
+      > {
+        const intent: PendingClaimIntentHolder = { current: null };
+        const positionPubKey = pos.positionPubKey;
+        if (positionPubKey === null) return Effect.succeed({ result: null, intent });
+        const writeIntent = (next: PendingFeeClaimIntent) =>
+          rt.db.setMetadata(pendingFeeClaimMetadataKey(positionPubKey), JSON.stringify(next));
+        return rt.adapter
+          .claimFees(
+            poolAddress,
+            positionPubKey,
+            platformFeeRate,
+            revenueShareEnabled,
+            revenueShareOperatorPct,
+            feeWalletAddress,
+            {
+              onFeeClaimIntent: ({ feeX, feeY }) => {
+                intent.current = {
+                  poolAddress,
+                  positionPubKey,
+                  feeX,
+                  feeY,
+                  signature: null,
+                  createdAtMs: Date.now(),
+                };
+                return writeIntent(intent.current);
+              },
+              onFeeClaimBroadcast: (signature) => {
+                if (intent.current === null) return Effect.void;
+                intent.current = { ...intent.current, signature };
+                return writeIntent(intent.current);
+              },
+            },
+          )
+          .pipe(
+            Effect.tap((r) =>
+              Effect.sync(() =>
+                logger.info("Fees claimed", {
+                  pool: poolAddress,
+                  feeX: r.feeX,
+                  feeY: r.feeY,
+                  platformFeeX: r.platformFeeX,
+                  platformFeeY: r.platformFeeY,
+                  netFeeX: r.netFeeX,
+                  netFeeY: r.netFeeY,
+                  tx: r.txSignature,
+                }),
+              ),
+            ),
+            Effect.map((result) => ({ result, intent })),
+            Effect.catch(() => Effect.succeed({ result: null, intent })),
+          );
       }
 
       // One position's full claim cycle: rewards, harvest gate, swap-fee
@@ -1034,6 +1219,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           });
         }
 
+        // oxlint-disable-next-line complexity -- claim booking gate sequence.
         return Effect.gen(function* () {
           const poolAddress = pos.poolAddress;
           // AX-DERIVE: the cadence is the time this position's measured
@@ -1061,34 +1247,18 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             // position instead of being swept to the wallet on every interval.
             const compoundCheck = yield* maybeSkipCompoundClaim(harvest);
             if (compoundCheck.skip) return;
-            const result = yield* rt.adapter
-              .claimFees(
-                poolAddress,
-                pos.positionPubKey,
-                platformFeeRate,
-                revenueShareEnabled,
-                revenueShareOperatorPct,
-                revenueConfigResult.feeWalletAddress,
-              )
-              .pipe(
-                Effect.tap((r) =>
-                  Effect.sync(() =>
-                    logger.info("Fees claimed", {
-                      pool: poolAddress,
-                      tier,
-                      feeX: r.feeX,
-                      feeY: r.feeY,
-                      platformFeeX: r.platformFeeX,
-                      platformFeeY: r.platformFeeY,
-                      netFeeX: r.netFeeX,
-                      netFeeY: r.netFeeY,
-                      tx: r.txSignature,
-                    }),
-                  ),
-                ),
-                Effect.catch(() => Effect.succeed(null)),
-              );
+            const claimRun = yield* claimFeesWithIntent(
+              pos,
+              poolAddress,
+              platformFeeRate,
+              revenueShareEnabled,
+              revenueShareOperatorPct,
+              revenueConfigResult.feeWalletAddress,
+            );
+            const result = claimRun.result;
+            const claimIntent = claimRun.intent;
             if (!hasClaimableFees(result)) {
+              yield* clearUnsignedPendingFeeClaim(claimIntent, pos.positionPubKey);
               yield* stampClaimPoll(pos.positionId, claimPollDelayFor(pos));
               return;
             }
@@ -1098,7 +1268,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             const netFeesUsd = finiteClaimFeesUsd(result.netFeesUsd);
             const netFeesUsdForGates = netFeesUsd ?? 0;
             const feeSolValuation = solFlowValue(netFeesUsd, claimSolPriceUsd);
-            yield* rt.db
+            const claimSaved = yield* rt.db
               .saveFeeClaim(
                 buildFeeClaimRow(poolAddress, pos.positionPubKey, result, {
                   netFeesUsd,
@@ -1106,7 +1276,17 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                   netFeesSol: feeSolValuation.sol,
                 }),
               )
-              .pipe(Effect.catch(() => Effect.void));
+              .pipe(
+                Effect.as(true),
+                Effect.catch(() => Effect.succeed(false)),
+              );
+            if (!claimSaved) {
+              logger.warn("[fee-claim] claim ledger write failed; retaining intent for recovery", {
+                pool: poolAddress,
+                position: pos.positionId,
+              });
+              return;
+            }
             pos.lastFeeClaimAt = Date.now();
             pos.cumulativeFeesClaimedUsd += netFeesUsdForGates;
             pos.cumulativeFeesClaimedSol = accumulateSolFlow(
@@ -1115,7 +1295,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             );
             yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
 
-            yield* rt.db
+            const eventSaved = yield* rt.db
               .savePositionEvent({
                 id: randomUUID(),
                 poolAddress,
@@ -1139,12 +1319,23 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 },
                 createdAt: Date.now(),
               })
-              .pipe(Effect.catch(() => Effect.void));
+              .pipe(
+                Effect.as(true),
+                Effect.catch(() => Effect.succeed(false)),
+              );
+            if (!eventSaved) {
+              logger.warn("[fee-claim] CLAIM event write failed; retaining intent for recovery", {
+                pool: poolAddress,
+                position: pos.positionId,
+              });
+              return;
+            }
 
             // Crash-recovery drill boundary: the claim transaction is on chain
             // and the fee_claims row, position cumulative and CLAIM event are
             // durable, before destination conversion/compound. No-op unless
             // the drill env is set.
+            if (pos.positionPubKey) yield* clearPendingFeeClaimIntent(pos.positionPubKey);
             yield* Effect.sync(() => chaosDrillPoint("fee-claim"));
 
             yield* reportCollectedFees(poolAddress, result);
@@ -1569,7 +1760,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
 
       for (const pos of rt.trackedPositions.values()) {
         if (pos.closePendingVerificationAt != null) continue;
-        yield* claimPositionFees(pos);
+        if (yield* recoverPendingFeeClaimIntent(pos)) yield* claimPositionFees(pos);
       }
 
       // Retry previously-failed claimed-fee conversions after the per-position

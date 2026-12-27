@@ -609,6 +609,15 @@ export interface AdapterClaimsApi {
     revenueShareEnabled?: boolean,
     revenueShareOperatorPct?: number,
     feeWalletAddress?: string,
+    options?: {
+      /** Durable intent hook called with the pending claim amounts before broadcast. */
+      onFeeClaimIntent?: (input: {
+        readonly feeX: number;
+        readonly feeY: number;
+      }) => Effect.Effect<void, Error>;
+      /** Called immediately after submission, before confirmation. */
+      onFeeClaimBroadcast?: (signature: string) => Effect.Effect<void, Error>;
+    },
   ) => Effect.Effect<
     {
       txSignature: string;
