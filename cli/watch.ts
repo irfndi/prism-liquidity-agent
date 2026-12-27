@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import { ConfigService } from "../engine/config-service.js";
 import { DbService, type JsonValue } from "../engine/services.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 import { buildCliDbConfigLayer, resolveCliDbPath } from "./runtime.js";
 import { buildStatusPayload } from "./status-payload.js";
 

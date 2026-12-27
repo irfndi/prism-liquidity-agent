@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { readFile } from "fs/promises";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { redactSecrets } from "../engine/logger.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 import {
   DbService,
   type DbApi,

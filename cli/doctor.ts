@@ -3,7 +3,7 @@ import { getCurrentVersion } from "../engine/version.js";
 import { isSourceInstall } from "../engine/install-method.js";
 import { getPrismConfigDir } from "../engine/paths.js";
 import { redactSecrets } from "../engine/logger.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 import { check, type DoctorOptions, type DoctorReport } from "./lib/doctor-core.js";
 import {
   checkConfig,
