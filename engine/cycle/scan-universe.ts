@@ -209,6 +209,7 @@ function probeFreshMintRoutes(
     readonly cached: CachedRouteProbeDirections | undefined;
   },
 ): Effect.Effect<boolean, never> {
+  // Deliberately NOT forMeasurementOnly: an impact-capped $1 probe only withholds a candidate (fail-closed).
   const tokenAtomic =
     input.decimals === undefined ? 0n : routeProbeAmountAtomic(input.tokenPrice, input.decimals);
   if (input.solAtomic === 0n || tokenAtomic === 0n) return Effect.succeed(false);

@@ -17,8 +17,14 @@ import {
   type VersionedTransactionResponse,
 } from "@solana/web3.js";
 import bs58 from "bs58";
-import { AdapterService, type JsonValue } from "../engine/services.js";
+import {
+  AdapterService,
+  type JsonValue,
+  type SwapQuote,
+  type SwapRequest,
+} from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";
+import { SwapValidationError } from "../engine/errors.js";
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -491,6 +497,154 @@ describe("AdapterService.swapUSDCForToken", () => {
         },
       );
       expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("AdapterService.quoteSwap measurement-only quotes", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const inputMint = USDC_MINT;
+  const outputMint = SOL_MINT;
+  const amountAtomic = 1_000_000n;
+
+  function quoteRequest(forMeasurementOnly: boolean): SwapRequest {
+    return { inputMint, outputMint, amountAtomic, slippageBps: 50, forMeasurementOnly };
+  }
+
+  function runQuote(
+    layer: Layer.Layer<AdapterService, never, never>,
+    request: SwapRequest,
+  ): Effect.Effect<SwapQuote, Error, never> {
+    return Effect.gen(function* () {
+      const adapter = yield* AdapterService;
+      if (!adapter.quoteSwap) {
+        return yield* Effect.fail(new Error("generic swap API unavailable"));
+      }
+      return yield* adapter.quoteSwap(request);
+    }).pipe(Effect.provide(layer));
+  }
+
+  function mockImpactQuote(priceImpactPct: string) {
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      // SAFETY: the URL is produced by the Jupiter client under test.
+      if (String(url as unknown).includes("/swap/v1/quote")) {
+        return new Response(
+          JSON.stringify(jupiterQuote(inputMint, outputMint, amountAtomic, { priceImpactPct })),
+          { status: 200 },
+        );
+      }
+      return new Response("must not prepare", { status: 500 });
+    });
+    return { fetchImpl, restore: mockFetch(fetchImpl) };
+  }
+
+  it.each([
+    ["3.9% (INFR)", "0.039", 390],
+    ["5.9% (BCAT)", "0.059", 590],
+  ])(
+    "returns a %s measurement quote while the default path still rejects it",
+    async (_label, priceImpactPct, expectedBps) => {
+      const { fetchImpl, restore } = mockImpactQuote(priceImpactPct);
+      try {
+        const layer = buildLayer();
+        const measured = await Effect.runPromise(
+          runQuote(layer, quoteRequest(true)).pipe(Effect.result),
+        );
+        expect(measured._tag).toBe("Success");
+        if (measured._tag === "Success") {
+          expect(measured.success.priceImpactBps).toBe(expectedBps);
+          expect(measured.success.outAmountAtomic).toBe(990_000n);
+          expect(measured.success.request.forMeasurementOnly).toBe(true);
+        }
+
+        const rejected = await Effect.runPromise(
+          runQuote(layer, quoteRequest(false)).pipe(Effect.result),
+        );
+        expect(rejected._tag).toBe("Failure");
+        if (rejected._tag === "Failure") {
+          expect(rejected.failure).toBeInstanceOf(SwapValidationError);
+          if (rejected.failure instanceof SwapValidationError) {
+            expect(rejected.failure.reason).toBe("price_impact_exceeded");
+          }
+        }
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("reproduces the paper HOT_WINDOW INFR/BCAT bug: both quotes are measurable", async () => {
+    // The exact paper report (v0.27.0): thin pools INFR ~3.9% and BCAT ~5.9%
+    // had their exit-impact probes swallowed as "unavailable".
+    let quoteCount = 0;
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: the URL is produced by the Jupiter client under test.
+      if (String(url as unknown).includes("/swap/v1/quote")) {
+        const priceImpactPct = quoteCount === 0 ? "0.039" : "0.059";
+        quoteCount += 1;
+        return new Response(
+          JSON.stringify(jupiterQuote(inputMint, outputMint, amountAtomic, { priceImpactPct })),
+          { status: 200 },
+        );
+      }
+      return new Response("must not prepare", { status: 500 });
+    });
+    try {
+      const layer = makeAdapterLayer({ paperTrading: true });
+      const impacts = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.quoteSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const infr = yield* adapter.quoteSwap(quoteRequest(true));
+          const bcat = yield* adapter.quoteSwap(quoteRequest(true));
+          return [infr.priceImpactBps, bcat.priceImpactBps] as const;
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(impacts).toEqual([390, 590]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("re-enforces the hard cap before building an execution transaction", async () => {
+    const { fetchImpl, restore } = mockImpactQuote("0.059");
+    try {
+      const layer = makeAdapterLayer({ paperTrading: true });
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.quoteSwap || !adapter.prepareSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const quote = yield* adapter.quoteSwap(quoteRequest(true));
+          return yield* adapter.prepareSwap(quote);
+        }).pipe(Effect.provide(layer), Effect.result),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        expect(result.failure).toBeInstanceOf(SwapValidationError);
+        if (result.failure instanceof SwapValidationError) {
+          expect(result.failure.reason).toBe("price_impact_exceeded");
+          expect(result.failure.stage).toBe("quote");
+          expect(result.failure.message).toContain("exceeds 100bps");
+        }
+      }
+      // Only the quote call happened: no /swap build transaction was requested.
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(
+        fetchImpl.mock.calls.some(([url]) =>
+          // SAFETY: the URL is produced by the Jupiter client under test.
+          String(url as unknown).includes("/swap/v1/swap"),
+        ),
+      ).toBe(false);
     } finally {
       restore();
     }

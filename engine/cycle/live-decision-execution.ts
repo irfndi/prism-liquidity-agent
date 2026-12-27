@@ -53,6 +53,27 @@ import type { RiskResult } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
+interface ExitImpactExceededView {
+  readonly impactPct: number | null;
+  readonly quotedOutputUsd: number | null;
+}
+
+/**
+ * Audit reasoning for a refused exit-impact probe. A measured impact names its
+ * exact figure; an adapter that refused the measurement quote at its execution
+ * cap confirms excessive impact but leaves the exact figure unmeasured.
+ */
+function exitImpactExceededReason(
+  outcome: ExitImpactExceededView,
+  probe: { readonly sellAmountUsd: number; readonly sellMint: string },
+  maxPct: number,
+): string {
+  if (outcome.impactPct === null || outcome.quotedOutputUsd === null) {
+    return `[exit-impact] Jupiter refused the exit-leg sell quote above the 100bps execution cap; impact unmeasured but confirmed excessive (EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}%, sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}…) — ENTER skipped (exit leg cannot be sold near spot)`;
+  }
+  return `[exit-impact] quoted exit impact ${(outcome.impactPct * 100).toFixed(1)}% exceeds EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}% (sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}… quoted $${outcome.quotedOutputUsd.toFixed(2)}) — ENTER skipped (exit leg cannot be sold near spot)`;
+}
+
 export function installDecisionExecutionHelpers(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
@@ -573,8 +594,11 @@ export function installDecisionExecutionHelpers(
             // finalized ticket; reject when it turns expected net negative.
             return { done: yield* checkMeasuredExitImpactEconomics(outcome.impactPct) };
           }
-          const maxPct = rt.config.exitImpactMaxPct ?? 0.05;
-          const reason = `[exit-impact] quoted exit impact ${(outcome.impactPct * 100).toFixed(1)}% exceeds EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}% (sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}… quoted $${outcome.quotedOutputUsd.toFixed(2)}) — ENTER skipped (exit leg cannot be sold near spot)`;
+          const reason = exitImpactExceededReason(
+            outcome,
+            probe,
+            rt.config.exitImpactMaxPct ?? 0.05,
+          );
           yield* rt.audit
             .recordDecision({
               timestamp: Date.now(),

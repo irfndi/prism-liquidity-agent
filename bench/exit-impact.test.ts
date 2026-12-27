@@ -6,7 +6,8 @@
 //  2. A liquid leg (quote within tolerance) proceeds untouched.
 //  3. A Jupiter quote failure / unpriceable leg fails OPEN (proceeds,
 //     warn + `[exit-impact unavailable]` audit note) — infra must not
-//     halt the lane.
+//     halt the lane. A CONFIRMED price-impact-cap refusal from the quote
+//     seam is NOT infra: it must refuse (exceeds), never fail open.
 //  4. The normal lane never probes (kernel lane gate).
 //  5. Both-major pools (SOL/USDC) never probe — liquid by construction.
 //  6. Disabled gate / infinite ceiling proceeds (mutation control: the
@@ -35,6 +36,7 @@ import {
   type DecisionRow,
   runProgramCycle,
 } from "./helpers.js";
+import { SwapQuoteError, SwapValidationError } from "../engine/errors.js";
 import { SOL_MINT } from "../engine/constants.js";
 import type { AppConfig } from "../engine/config-service.js";
 
@@ -421,6 +423,123 @@ describe("probeExitImpactQuote", () => {
     expect(outcome.status).toBe("within");
   });
 
+  // Regression: paper HOT_WINDOW quotes of 3.9% (INFR) and 5.9% (BCAT) were
+  // rejected by the execution impact cap inside quoteSwap, swallowed here as
+  // "unavailable", and the thin pools failed OPEN past the gate. Measurement
+  // quotes must return the real outAmount and be classified on it.
+  it("requests a measurement-only quote and measures the 3.9% INFR shortfall", async () => {
+    const { quoteSwap, calls } = fakeQuote(
+      Effect.succeed(
+        quoteFor(
+          {
+            inputMint: MEME_MINT,
+            outputMint: SOL_MINT,
+            amountAtomic: 7_500_000_000n,
+            slippageBps: 50,
+          },
+          96_100_000n,
+        ),
+      ),
+    );
+    const outcome = await Effect.runPromise(
+      probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+    );
+    expect(outcome.status).toBe("within");
+    if (outcome.status !== "within") throw new Error("expected a measured within verdict");
+    expect(outcome.impactPct).toBeCloseTo(0.039, 10);
+    expect(outcome.quotedOutputUsd).toBeCloseTo(14.415, 10);
+    expect(calls[0]?.forMeasurementOnly).toBe(true);
+  });
+
+  it("classifies the 5.9% BCAT shortfall as exceeds with the exact measured impact", async () => {
+    const { quoteSwap, calls } = fakeQuote(
+      Effect.succeed(
+        quoteFor(
+          {
+            inputMint: MEME_MINT,
+            outputMint: SOL_MINT,
+            amountAtomic: 7_500_000_000n,
+            slippageBps: 50,
+          },
+          94_100_000n,
+        ),
+      ),
+    );
+    const outcome = await Effect.runPromise(
+      probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+    );
+    expect(outcome.status).toBe("exceeds");
+    if (outcome.status !== "exceeds") throw new Error("expected a measured exceeds verdict");
+    expect(outcome.impactPct).toBeCloseTo(0.059, 10);
+    expect(outcome.quotedOutputUsd).toBeCloseTo(14.115, 10);
+    expect(calls[0]?.forMeasurementOnly).toBe(true);
+  });
+
+  it("uses the measured impact against the configured ceiling (3.9% exceeds a 3% cap)", async () => {
+    const { quoteSwap } = fakeQuote(
+      Effect.succeed(
+        quoteFor(
+          {
+            inputMint: MEME_MINT,
+            outputMint: SOL_MINT,
+            amountAtomic: 7_500_000_000n,
+            slippageBps: 50,
+          },
+          96_100_000n,
+        ),
+      ),
+    );
+    const outcome = await Effect.runPromise(
+      probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.03),
+    );
+    expect(outcome.status).toBe("exceeds");
+  });
+
+  it("refuses (exceeds, never unavailable) on a typed price-impact cap refusal", async () => {
+    const refusal = new SwapValidationError({
+      stage: "quote",
+      reason: "price_impact_exceeded",
+      message: "Swap price impact exceeds 100bps",
+    });
+    const { quoteSwap } = fakeQuote(Effect.fail(refusal));
+    const outcome = await Effect.runPromise(
+      probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+    );
+    expect(outcome.status).toBe("exceeds");
+    if (outcome.status !== "exceeds") throw new Error("expected a refusal to map to exceeds");
+    expect(outcome.impactPct).toBeNull();
+    expect(outcome.quotedOutputUsd).toBeNull();
+    expect(outcome.reason).toContain("price-impact cap");
+  });
+
+  it("refuses (exceeds) on a provider-shaped PRICE_IMPACT_EXCEEDED code", async () => {
+    const custom = Object.assign(new Error("Jupiter provider rejected the quote"), {
+      code: "PRICE_IMPACT_EXCEEDED",
+    });
+    const { quoteSwap } = fakeQuote(Effect.fail(custom));
+    const outcome = await Effect.runPromise(
+      probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+    );
+    expect(outcome.status).toBe("exceeds");
+  });
+
+  it("keeps genuine infra failures fail-open as unavailable", async () => {
+    for (const failure of [
+      new SwapQuoteError({ message: "Jupiter quote request failed: aborted (timeout)" }),
+      new SwapQuoteError({ message: "Jupiter quote failed: 503", status: 503 }),
+      new Error("429 Too Many Requests"),
+    ]) {
+      const { quoteSwap } = fakeQuote(Effect.fail(failure));
+      const outcome = await Effect.runPromise(
+        probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+      );
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.status === "unavailable" ? outcome.reason : "").toContain(
+        "Jupiter sell quote failed",
+      );
+    }
+  });
+
   it("values a low-price buy leg at full price precision (premium quote is within)", async () => {
     const { quoteSwap } = fakeQuote(
       Effect.succeed(
@@ -604,6 +723,50 @@ describe("exit-impact gate in the program tail (hot-window lane)", () => {
     expect(req?.inputMint).toBe(SELL_MINT);
     expect(req?.outputMint).toBe(SOL_MINT);
     expect(req?.amountAtomic).toBe(7_500_000_000n);
+    expect(req?.forMeasurementOnly).toBe(true);
+  }, 15_000);
+
+  it("measures a 5.9%-impact exit leg through a measurement quote instead of failing open", async () => {
+    // Reproduces the paper HOT_WINDOW failure end to end: an execution-grade
+    // adapter rejects >1% impact quotes; only the measurement flag lets the
+    // guard see the 5.9% shortfall and refuse the entry.
+    const quoteSpy = vi.fn((request: SwapRequest): Effect.Effect<SwapQuote, Error> => {
+      if (request.forMeasurementOnly !== true) {
+        return Effect.fail(
+          new SwapValidationError({
+            stage: "quote",
+            reason: "price_impact_exceeded",
+            message: "Swap price impact exceeds 100bps",
+          }),
+        );
+      }
+      return Effect.succeed(quoteFor(request, 94_100_000n));
+    });
+    const { layer, enterSpy } = hotLayer({ quote: quoteSpy });
+    const decisions = await runOnce(layer);
+    const refusal = decisions.find((d) => d.reasoning.includes("[exit-impact]"));
+    expect(refusal?.reasoning).toContain("5.9%");
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    expect(enterSpy).not.toHaveBeenCalled();
+    expect(quoteSpy.mock.calls[0]?.[0]?.forMeasurementOnly).toBe(true);
+  }, 15_000);
+
+  it("refuses (never fails open) when quoteSwap rejects with a price-impact cap error", async () => {
+    const { layer, enterSpy } = hotLayer({
+      quote: () =>
+        Effect.fail(
+          new SwapValidationError({
+            stage: "quote",
+            reason: "price_impact_exceeded",
+            message: "Swap price impact exceeds 100bps",
+          }),
+        ),
+    });
+    const decisions = await runOnce(layer);
+    expect(decisions.some((d) => d.reasoning.includes("[exit-impact]"))).toBe(true);
+    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    expect(decisions.some((d) => d.reasoning.includes("[exit-impact unavailable"))).toBe(false);
+    expect(enterSpy).not.toHaveBeenCalled();
   }, 15_000);
 
   it("proceeds when the quoted impact is within tolerance", async () => {

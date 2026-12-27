@@ -28,11 +28,23 @@
  * basis points, so the decision is the Lean/Blood cross-multiplied
  * inequality `maxBps * spot < (spot - quoted) * 10000`.
  * Impact above `EXIT_IMPACT_MAX_PCT` skips the entry (capacity-style
- * skip in program.ts). Every unavailable input — no quote seam, no
- * price, no decimals, a failed quote — resolves to "unavailable" and
- * the caller proceeds fail-open: an infra outage must not halt the lane.
+ * skip in program.ts). The quote is requested with
+ * `forMeasurementOnly: true`: the probe must be able to MEASURE a thin
+ * pool whose real Jupiter impact exceeds the execution hard cap
+ * (`HARD_MAX_SWAP_PRICE_IMPACT_BPS`, 100bps) — asking for an
+ * execution-grade quote silently returned "unavailable" for exactly the
+ * pools this gate exists to block (paper HOT_WINDOW INFR 3.9% /
+ * BCAT 5.9%). Every unavailable input — no quote seam, no price, no
+ * decimals, a transport/HTTP/timeout quote failure — resolves to
+ * "unavailable" and the caller proceeds fail-open: an infra outage must
+ * not halt the lane. A CONFIRMED price-impact-cap refusal (an adapter
+ * that still enforces the execution cap on a measurement request) is
+ * never treated as infra: it resolves to "exceeds" so confirmed
+ * excessive impact can never fail open.
  */
 import * as Effect from "effect/Effect";
+import * as Cause from "effect/Cause";
+import { SwapValidationError } from "./errors.js";
 import { positivePriceOrNull } from "./types.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
 import type { AdapterApi, SwapQuote } from "./services.js";
@@ -352,12 +364,84 @@ interface ExitImpactQuoteDeps {
 }
 
 type ExitImpactProbeOutcome =
-  | { readonly status: "exceeds"; readonly impactPct: number; readonly quotedOutputUsd: number }
+  | {
+      readonly status: "exceeds";
+      /**
+       * Measured impact when a quote was obtained; null when an adapter
+       * refused the measurement quote at its execution impact cap (the
+       * refusal CONFIRMS excessive impact but the exact figure is unknown).
+       */
+      readonly impactPct: number | null;
+      /** Quoted buy-leg output in USD, or null when unmeasured. */
+      readonly quotedOutputUsd: number | null;
+      /** Why the excess is confirmed when no quote could be measured. */
+      readonly reason?: string;
+    }
   | { readonly status: "within"; readonly impactPct: number; readonly quotedOutputUsd: number }
   | { readonly status: "unavailable"; readonly reason: string };
 
 function unavailable(reason: string): ExitImpactProbeOutcome {
   return { status: "unavailable", reason };
+}
+
+const PRICE_IMPACT_TEXT_PATTERN = /price[_ -]?impact/i;
+const PRICE_IMPACT_LIMIT_TEXT_PATTERN =
+  /exceed|too[_ -]?high|above|greater|over|cap\b|max\b|limit/i;
+
+/** Provider-shaped code and human message evidence for an impact-cap refusal. */
+function textIsPriceImpactRefusal(text: string): boolean {
+  return PRICE_IMPACT_TEXT_PATTERN.test(text) && PRICE_IMPACT_LIMIT_TEXT_PATTERN.test(text);
+}
+
+/** Object-typed views that carry error codes/messages across adapter wrappers. */
+interface QuoteErrorSurface {
+  readonly code?: string | undefined;
+  readonly errorCode?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly message?: string | undefined;
+  readonly cause?: unknown;
+}
+
+/**
+ * Error-boundary view: provider wrappers attach optional string codes to
+ * Error instances. A non-string field reaches RegExp.test as a coerced string,
+ * which cannot match the impact patterns, so the narrower view is safe.
+ */
+function quoteErrorSurface(error: Error): QuoteErrorSurface {
+  // SAFETY: error boundary: the assertion only narrows optional string fields
+  // read by RegExp.test, which coerces any non-string value without matching.
+  return error as QuoteErrorSurface;
+}
+
+function carriesPriceImpactRefusal(error: Error): boolean {
+  const surface = quoteErrorSurface(error);
+  return [surface.code, surface.errorCode, surface.reason, surface.message].some(
+    (text) => text !== undefined && textIsPriceImpactRefusal(text),
+  );
+}
+
+/**
+ * True when a quote failure is a CONFIRMED price-impact-cap refusal rather
+ * than an infra failure. The adapter's typed `price_impact_exceeded` reason is
+ * definitive; adapter wrappers and custom implementations may only preserve a
+ * provider-shaped `PRICE_IMPACT_EXCEEDED` code or an impact-limit message, so
+ * the cause chain is walked (bounded) for both. Transport/HTTP/429/timeout
+ * errors never match.
+ */
+function isPriceImpactCapRefusal(error: Error): boolean {
+  const seen = new Set<Error>();
+  let current: Error | null = error;
+  for (let depth = 0; depth < 8 && current !== null; depth += 1) {
+    if (seen.has(current)) return false;
+    seen.add(current);
+    if (current instanceof SwapValidationError && current.reason === "price_impact_exceeded") {
+      return true;
+    }
+    if (carriesPriceImpactRefusal(current)) return true;
+    const cause: unknown = quoteErrorSurface(current).cause;
+    current = cause instanceof Error ? cause : null;
+  }
+  return false;
 }
 
 function describeCause(cause: unknown): string {
@@ -418,13 +502,36 @@ export function probeExitImpactQuote(
       probe.sellAmountUsd,
     );
     if (amountAtomic <= 0n) return unavailable("worst-case sell amount rounds to zero atomic");
-    const quote: SwapQuote | null = yield* quoteSwap({
+    const quoteResult = yield* quoteSwap({
       inputMint: probe.sellMint,
       outputMint: probe.buyMint,
       amountAtomic,
       slippageBps: deps.maxSwapSlippageBps,
-    }).pipe(Effect.catchCause(() => succeedNull<SwapQuote>()));
-    if (quote === null) return unavailable("Jupiter sell quote failed");
+      // Diagnostic measurement, never execution: the adapter must return the
+      // real quote even when its impact exceeds the execution hard cap.
+      forMeasurementOnly: true,
+    }).pipe(
+      Effect.map((quote) => ({ ok: true as const, quote })),
+      Effect.catchCause((cause) =>
+        Effect.succeed({ ok: false as const, error: Cause.squash(cause) }),
+      ),
+    );
+    if (!quoteResult.ok) {
+      const detail = describeCause(quoteResult.error);
+      // Defense in depth: an adapter that ignores forMeasurementOnly refuses
+      // the probe at its execution impact cap. That refusal CONFIRMS excessive
+      // impact, so it must never be swallowed into the fail-open path.
+      if (quoteResult.error instanceof Error && isPriceImpactCapRefusal(quoteResult.error)) {
+        return {
+          status: "exceeds" as const,
+          impactPct: null,
+          quotedOutputUsd: null,
+          reason: `Jupiter sell quote refused above the execution price-impact cap: ${detail}`,
+        };
+      }
+      return unavailable(`Jupiter sell quote failed: ${detail}`);
+    }
+    const quote: SwapQuote = quoteResult.quote;
     const buyDecimals = yield* deps
       .getTokenDecimals(probe.buyMint)
       .pipe(Effect.catchCause(() => succeedNull<number>()));
