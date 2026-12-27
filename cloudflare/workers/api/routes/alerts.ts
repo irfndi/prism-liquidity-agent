@@ -8,6 +8,7 @@ const VALID_ALERT_TYPES = new Set([
   "position_out_of_range",
   "range_warning",
   "exit_executed",
+  "exit_failed",
   "risk_rejection",
   "fee_milestone",
   "stablecoin_depeg",
