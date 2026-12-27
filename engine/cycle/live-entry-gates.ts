@@ -40,6 +40,7 @@ import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
+import { evaluateLvrFeeHurdleGate } from "./entry-economic-gates.js";
 import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
 import * as Effect from "effect/Effect";
 import type { ChurnEntry } from "../churn-guard.js";
@@ -1068,6 +1069,14 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
 
       if (yield* checkFeeVolatilityGate()) return true;
+
+      // [lvr-gate] continuous concentrated-liquidity LVR hurdle: a tight band's
+      // curvature makes continuous arbitrage bleed σ²/8 × the concentration
+      // factor per day even on a flat window. Rejects only when the MEASURED
+      // (datapi) fee yield cannot cover that LVR at MIN_FEE_TO_LVR_RATIO.
+      // Shipped default 0 returns before measuring; modeled fees / unknown
+      // volatility / unusable model inputs fail open.
+      if ((yield* evaluateLvrFeeHurdleGate(rt, frame)).blocked) return true;
       return false;
     });
   }

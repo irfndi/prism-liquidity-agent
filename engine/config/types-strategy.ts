@@ -58,6 +58,11 @@ export interface AppConfigStrategy {
   readonly volatilityAdaptiveRanges: boolean;
   /** Price-coverage floor for the range half-width (percent each side). 0 = off. */
   readonly minRangeHalfWidthPct: number;
+  /** `[lvr-gate]` ENTER floor: measured daily fee yield must cover the
+   *  concentrated band's continuous LVR at least this many times
+   *  (Milionis et al.). `0` (default) disables the gate; >0 requires MEASURED
+   *  (datapi) fees and a measured volatility series, else it fails open. */
+  readonly minFeeToLvrRatio?: number | undefined;
 
   // ─── Opt-in support-anchored asymmetric range (paper-first) ───────────────
   /** Support-range lane master switch (default false). Config load dies when
