@@ -1,0 +1,95 @@
+// Transaction priority-fee integer kernels (tx-priority family).
+//
+// Three oracles must agree:
+// - TS oracle: `cappedPriorityFeeMicroLamports` in `engine/tx-priority.ts`
+//   (BigInt floor of `maxFeeLamports * 1e6 / computeUnitLimit`, clamped to the
+//   requested price) and the worst-case lamport fee
+//   `floor(computeUnitLimit * price / 1e6)`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `priority_fee_micro_lamports` and `priority_fee_lamports` (laws in
+//   `Laws.lean`: the implied worst-case fee never exceeds the lamport cap and
+//   the clamped price never exceeds the requested price)
+// - this file
+//
+// Domain: micro-lamports per compute unit and lamports are non-negative
+// integers; inputs stay far below u64 overflow bounds in the fixture table
+// (the Lean twin is unbounded Nat). A zero compute-unit limit, cap or request
+// disables the fee (0).
+namespace tx_priority_kernels
+
+pub const MICRO_PER_LAMPORT: u64 = 1_000_000
+
+/// Capped priority-fee price in micro-lamports (Lean
+/// `priority_fee_micro_lamports`): `min requested (max_fee * 1e6 / cu_limit)`.
+pub fn priority_fee_micro_lamports(cu_limit: u64, max_fee: u64, requested: u64) -> u64 {
+    if cu_limit == 0 {
+        0
+    } else {
+        let allowed = (max_fee * MICRO_PER_LAMPORT) / cu_limit
+        if requested < allowed {
+            requested
+        } else {
+            allowed
+        }
+    }
+}
+
+/// Worst-case lamports a priority fee charges for a compute-unit limit
+/// (Lean `priority_fee_lamports`): `cu_limit * price / 1e6`, floored.
+pub fn priority_fee_lamports(cu_limit: u64, price: u64) -> u64 {
+    (cu_limit * price) / MICRO_PER_LAMPORT
+}
+
+@derive(std.Json)
+pub struct PriorityCase {
+    pub name: str,
+    pub cu_limit: u64,
+    pub max_fee: u64,
+    pub requested: u64,
+    pub expected_micro_lamports: u64,
+    pub expected_lamports: u64,
+}
+
+@derive(std.Json)
+pub struct TxPriorityFile {
+    pub cases: Vec<PriorityCase>,
+}
+
+priv fn emit_row(
+    c: PriorityCase,
+    micro_lamports: u64,
+    lamports: u64,
+    first: bool,
+    mut out: std.bytes.Bytes,
+) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"micro_lamports\":")
+    out.push_u64(micro_lamports)
+    out.push_str(",\"lamports\":")
+    out.push_u64(lamports)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<TxPriorityFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.cases.len() {
+        let c = file.cases[i]
+        let micro = priority_fee_micro_lamports(c.cu_limit, c.max_fee, c.requested)
+        let lamports = priority_fee_lamports(c.cu_limit, micro)
+        emit_row(c, micro, lamports, first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

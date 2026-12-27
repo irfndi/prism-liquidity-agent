@@ -64,6 +64,7 @@ on:
       - "engine/tremor-exit.ts"
       - "engine/types.ts"
       - "engine/token2022-screen.ts"
+      - "engine/tx-priority.ts"
       - "engine/volatility-units.ts"
       - "engine/volume-auth-floor.ts"
   workflow_dispatch:
@@ -173,6 +174,7 @@ jobs:
           bun run scripts/blood/gen-maker-unwind-fixtures.ts
           bun run scripts/blood/gen-companion-guard-fixtures.ts
           bun run scripts/blood/gen-token2022-fixtures.ts
+          bun run scripts/blood/gen-tx-priority-fixtures.ts
           bun run scripts/blood/gen-companion-card-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 

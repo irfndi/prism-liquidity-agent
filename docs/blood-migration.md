@@ -1322,6 +1322,39 @@ After the W17 addition (2026-12-27): **34,702 fixture rows across thirty-three k
 families** (34,584 + 118) plus the eight frame families; `blood test` 264 tests pass,
 `blood lint` 0 findings, and `blood check` is clean.
 
+### W18 — transaction priority-fee kernels
+
+The tx-priority family ports the two integer-exact priority-fee kernels from
+`engine/tx-priority.ts`: production `cappedPriorityFeeMicroLamports` already does the
+clamp in BigInt, and the Lean twins already existed (`priority_fee_micro_lamports` and
+`priority_fee_lamports` in `Kernels.lean`, with laws `priority_fee_lamports_le_cap`,
+`priority_fee_le_requested` and `priority_fee_zero_requested` in `Laws.lean`).
+
+- **`tx-priority`** (`native/blood/tx_priority_kernels.blood`) —
+  `priority_fee_micro_lamports` (`min requested (max_fee * 1e6 / cu_limit)`) and
+  `priority_fee_lamports` (`floor(cu_limit * price / 1e6)`), with zero compute-unit
+  limit, cap or request disabling the fee (0).
+- **Fixtures** `native/blood/fixtures/tx-priority-cases.json` (505 rows: a
+  compute-unit × lamport-cap × request grid, exact cap boundaries `allowed−1/0/+1`, a
+  160-row seeded sweep, and all-zero axes) generated from
+  `cappedPriorityFeeMicroLamports` plus the exact BigInt worst-case fee formula by
+  `scripts/blood/gen-tx-priority-fixtures.ts`; parity in
+  `scripts/blood/parity-tx-priority.ts` also asserts the clamp never exceeds the
+  request and the implied worst-case fee never exceeds the lamport cap.
+- **What stays in TS.** Float/NaN input normalization (`boundedPositiveInteger`,
+  `Math.floor`/clamp to `MAX_SAFE_INTEGER`), the exit-fee selection, the RPC
+  estimators/percentiles, instruction construction and cache/TTL handling stay in
+  `engine/tx-priority.ts`. The kernels cover the two integer price/lamport formulas;
+  inputs are projected to positive integers by the host, and invalid/zero values
+  project to 0.
+- Negative control: dropping the requested-price clamp (returning the raw cap
+  `max_fee * 1e6 / cu_limit`) turned `verify:blood` red on 640 field mismatches across
+  the 505 rows; reverting returns green.
+
+After the W18 addition (2026-12-27): **35,207 fixture rows across thirty-four kernel
+families** (34,702 + 505) plus the eight frame families; `blood test` 270 tests pass,
+`blood lint` 0 findings, and `blood check` is clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
@@ -1331,10 +1364,10 @@ families** (34,584 + 118) plus the eight frame families; `blood test` 264 tests 
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
   `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
-  `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tui`,
+  `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tx-priority`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 264 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 270 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -1360,6 +1393,8 @@ families** (34,584 + 118) plus the eight frame families; `blood test` 264 tests 
   dropped from `config-set`), 2 (win-rate half-up boundary) and 18 (card footer
   renamed) mismatches.
   The W17 control adds 6 (transfer-fee opt-in exemption dropped) mismatches.
+  The W18 control adds 640 (priority-fee requested-price clamp dropped) field
+  mismatches.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.

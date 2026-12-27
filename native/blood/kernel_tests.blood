@@ -4622,3 +4622,60 @@ test "token2022 malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// ─── Transaction priority-fee kernels ───────────────────────────────────────
+
+test "tx-priority clamped price never exceeds the request or the cap" {
+    let cu: u64 = 1
+    while cu <= 200_000 {
+        let max_fee: u64 = 100_000
+        let allowed = (max_fee * 1_000_000) / cu
+        let requested = allowed + 1
+        let price = tx_priority_kernels.priority_fee_micro_lamports(cu, max_fee, requested)
+        assert price <= requested
+        assert price == allowed
+        let lamports = tx_priority_kernels.priority_fee_lamports(cu, price)
+        assert lamports <= max_fee
+        cu = cu * 2
+    }
+}
+
+test "tx-priority zero request, cu limit or cap disables the fee" {
+    assert tx_priority_kernels.priority_fee_micro_lamports(200_000, 100_000, 0) == 0
+    assert tx_priority_kernels.priority_fee_micro_lamports(0, 100_000, 1_000) == 0
+    assert tx_priority_kernels.priority_fee_micro_lamports(200_000, 0, 1_000) == 0
+    assert tx_priority_kernels.priority_fee_lamports(0, 1_000) == 0
+    assert tx_priority_kernels.priority_fee_lamports(1_400_000, 0) == 0
+}
+
+test "tx-priority clamped price and worst-case fee stay within bounds" (seed: u64, mut random: std.Tape) {
+    let cu_limit = 1 + random.pick(1_400_000)
+    let max_fee = 1 + random.pick(1_000_000_000)
+    let requested = random.pick(100_000_000)
+    let price = tx_priority_kernels.priority_fee_micro_lamports(cu_limit, max_fee, requested)
+    assert price <= requested
+    let lamports = tx_priority_kernels.priority_fee_lamports(cu_limit, price)
+    assert lamports <= max_fee
+}
+
+test "tx-priority cap boundary clamps one micro-lamport over the limit" {
+    let cu: u64 = 200_000
+    let max_fee: u64 = 100_000
+    let allowed = (max_fee * 1_000_000) / cu
+    assert tx_priority_kernels.priority_fee_micro_lamports(cu, max_fee, allowed) == allowed
+    assert tx_priority_kernels.priority_fee_micro_lamports(cu, max_fee, allowed - 1) == allowed - 1
+    assert tx_priority_kernels.priority_fee_micro_lamports(cu, max_fee, allowed + 1) == allowed
+}
+
+test "tx-priority worst-case fee floors the implied lamports" {
+    assert tx_priority_kernels.priority_fee_lamports(1_400_000, 71_428) == 99_999
+    assert tx_priority_kernels.priority_fee_lamports(1_000_000, 1) == 1
+    assert tx_priority_kernels.priority_fee_lamports(1_000_000, 999_999) == 999_999
+}
+
+test "tx-priority malformed payload decodes to none" {
+    match tx_priority_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
