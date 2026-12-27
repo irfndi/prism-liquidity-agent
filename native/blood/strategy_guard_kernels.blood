@@ -1,0 +1,131 @@
+// Strategy guard kernels for prismd's Lean shadow surface (strategy-guards family).
+//
+// Three oracles must agree:
+// - TS oracles: `driftGateRejected` in `engine/strategy-service.ts`,
+//   `hasMeasuredFees` in `engine/types.ts`, and the paper fee-accrual guard in
+//   `engine/cycle/live-pool-valuation.ts` (`accruePaperPositionFees`)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `drift_rejects`, `fee_known`, `accrual_allowed`
+// - this file
+namespace strategy_guard_kernels
+
+/// Sign/magnitude drift gate: `(true, m)` is -m bins; rejects strictly below
+/// the floor magnitude, so an exactly-at-floor drift still enters.
+pub fn drift_rejects(neg: bool, mag: u64, floor_mag: u64) -> bool {
+    neg && floor_mag < mag
+}
+
+/// Datapi-only measured-fee flag.
+pub fn fee_known(datapi: bool) -> bool {
+    datapi
+}
+
+@derive(Copy)
+pub struct AccrualFlags {
+    pub paper: bool,
+    pub onchain: bool,
+    pub datapi: bool,
+}
+
+/// Paper notional fee accrual is allowed only for paper positions, never
+/// on-chain positions, and only with datapi-measured fees.
+pub fn accrual_allowed(flags: AccrualFlags) -> bool {
+    flags.paper && !flags.onchain && flags.datapi
+}
+
+@derive(std.Json)
+pub struct DriftCase {
+    pub name: str,
+    pub neg: bool,
+    pub mag: u64,
+    pub floor_mag: u64,
+    pub expected_rejects: bool,
+}
+
+@derive(std.Json)
+pub struct FeeKnownCase {
+    pub name: str,
+    pub provenance: str,
+    pub expected_known: bool,
+}
+
+@derive(std.Json)
+pub struct AccrualCase {
+    pub name: str,
+    pub paper: bool,
+    pub onchain: bool,
+    pub datapi: bool,
+    pub expected_allowed: bool,
+}
+
+@derive(std.Json)
+pub struct StrategyGuardFile {
+    pub drift: Vec<DriftCase>,
+    pub fee_known: Vec<FeeKnownCase>,
+    pub accrual: Vec<AccrualCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_bool(family: str, name: str, verdict: bool, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    push_bool(mut out, verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<StrategyGuardFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.drift.len() {
+        let c = file.drift[i]
+        emit_bool(
+            "drift_rejects",
+            c.name,
+            drift_rejects(c.neg, c.mag, c.floor_mag),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.fee_known.len() {
+        let c = file.fee_known[i]
+        emit_bool("fee_known", c.name, fee_known(c.provenance == "datapi"), first, mut out)
+        first = false
+    }
+    for i in 0..file.accrual.len() {
+        let c = file.accrual[i]
+        emit_bool(
+            "accrual_allowed",
+            c.name,
+            accrual_allowed(AccrualFlags {
+                paper: c.paper,
+                onchain: c.onchain,
+                datapi: c.datapi,
+            }),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

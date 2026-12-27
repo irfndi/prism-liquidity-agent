@@ -96,6 +96,18 @@ function paperMarkAllowsOutsideAnchor(solBidResearch: boolean, pos: PositionReco
   return solBidResearch || isHotWindowSolBidPosition(pos);
 }
 
+/**
+ * `[paper-fee-accrual]` predicate: paper mode, no on-chain position, and
+ * datapi-measured fees. Freshness stays at the call site.
+ */
+export function paperFeeAccrualAllowed(
+  paperTrading: boolean,
+  positionPubKey: string | null | undefined,
+  statsSource: PoolState["statsSource"],
+): boolean {
+  return paperTrading && positionPubKey == null && statsSource === "datapi";
+}
+
 export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
   /**
    * Effective funded range for a position: new entries persist funded bounds,
@@ -747,11 +759,9 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           // did not read this cycle. Skip before the stamp so the next
           // fresh cycle accrues from the stored timestamp (capped 2x).
           if (!markInputsFresh) return;
-          if (!(
-            rt.config.paperTrading &&
-            pos.positionPubKey == null &&
-            pool.statsSource === "datapi"
-          )) {
+          if (
+            !paperFeeAccrualAllowed(rt.config.paperTrading, pos.positionPubKey, pool.statsSource)
+          ) {
             return;
           }
           const now = Date.now();
