@@ -36,6 +36,7 @@ import { finalAuditPositionIds } from "./live-exit-settlement.js";
 import { executeLive } from "./live-rebalance-dispatch.js";
 import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
 import { executePaper } from "./paper-execution.js";
+import { resolveNonMajorLegMarketCapUsd } from "../thesis-break.js";
 import { clearRebalanceRangeStatsCache } from "./pool-state-hydration.js";
 import {
   isCapacityExecutionFailure,
@@ -56,6 +57,25 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 interface ExitImpactExceededView {
   readonly impactPct: number | null;
   readonly quotedOutputUsd: number | null;
+}
+
+/**
+ * Entry-thesis market cap for an ENTER decision: the measured non-major-leg
+ * cap from this cycle's Data API print, stamped ONCE on the new position by
+ * the executor. EXITs never stamp (the record carries its original anchor).
+ */
+function resolveDecisionEntryMcapUsd(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  decision: AgentDecision,
+): number | null {
+  if (decision.action !== "ENTER") return null;
+  return resolveNonMajorLegMarketCapUsd({
+    tokenX: frame.pool.tokenX,
+    tokenY: frame.pool.tokenY,
+    stats: frame.datapiStats,
+    stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
+  });
 }
 
 /**
@@ -176,6 +196,7 @@ export function installDecisionExecutionHelpers(
         frame.poolAddress,
       );
       const targetPoolAddress = decision.poolAddress;
+      const entryMcapUsd = resolveDecisionEntryMcapUsd(rt, frame, decision);
       const signalSnapshotId = yield* saveSignalSnapshotForDecision(rt.db, {
         action: decision.action,
         poolAddress: targetPoolAddress,
@@ -250,6 +271,7 @@ export function installDecisionExecutionHelpers(
               entryDipOffsetBins,
               entrySingleSidedSide,
               launchRunner,
+              entryMcapUsd,
               reconcileRequestedPools: rt.reconcileRequestedPools,
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
@@ -300,6 +322,7 @@ export function installDecisionExecutionHelpers(
               entryDipOffsetBins,
               entrySingleSidedSide,
               launchRunner,
+              entryMcapUsd,
               ladderEnabled: rt.config.ladderEnabled ?? false,
               ladderTightMult: rt.config.ladderTightMult ?? 0.6,
               ladderWideMult: rt.config.ladderWideMult ?? 1.6,
@@ -341,6 +364,7 @@ export function installDecisionExecutionHelpers(
               entryDipOffsetBins,
               entrySingleSidedSide,
               launchRunner,
+              entryMcapUsd,
               reconcileRequestedPools: rt.reconcileRequestedPools,
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,

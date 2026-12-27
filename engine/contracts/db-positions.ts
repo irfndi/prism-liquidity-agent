@@ -62,6 +62,8 @@ export interface DbPositionsApi {
     realizedPnlUsd: number | null;
     /** SOL price captured at ENTER; null/legacy = unknown. */
     entrySolPriceUsd?: number | null;
+    /** Market cap (USD) of the non-major leg stamped at ENTER (v62); null = unknown. */
+    entryMcapUsd?: number | null | undefined;
     /** Realized PnL denominated in SOL; null when unpriced or SOL price unknown. */
     realizedPnlSol?: number | null;
     /** Fallen-angel lifecycle state (Wave 19); optional so legacy callers compile. */
@@ -121,6 +123,8 @@ export interface DbPositionsApi {
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
+      /** Market cap (USD) of the non-major leg stamped at ENTER (v62); null = unknown. */
+      entryMcapUsd?: number | null | undefined;
       realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
@@ -177,6 +181,8 @@ export interface DbPositionsApi {
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
+      /** Market cap (USD) of the non-major leg stamped at ENTER (v62); null = unknown. */
+      entryMcapUsd?: number | null | undefined;
       realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
@@ -231,6 +237,8 @@ export interface DbPositionsApi {
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
+      /** Market cap (USD) of the non-major leg stamped at ENTER (v62); null = unknown. */
+      entryMcapUsd?: number | null | undefined;
       realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
@@ -329,6 +337,8 @@ export interface DbPositionsApi {
       closedAt: number | null;
       realizedPnlUsd: number | null;
       entrySolPriceUsd?: number | null;
+      /** Market cap (USD) of the non-major leg stamped at ENTER (v62); null = unknown. */
+      entryMcapUsd?: number | null | undefined;
       realizedPnlSol?: number | null;
       positionMode?: string | null;
       tpLadderJson?: string | null;
@@ -389,6 +399,7 @@ export interface DbPositionsApi {
           closedAt: number | null;
           realizedPnlUsd: number | null;
           entrySolPriceUsd?: number | null;
+          entryMcapUsd?: number | null | undefined;
           realizedPnlSol?: number | null;
           positionMode?: string | null;
           tpLadderJson?: string | null;

@@ -71,6 +71,14 @@ export interface MeteoraPoolStats {
    *  (detail parse, discovered-row synthesis) always set them. */
   readonly tokenXPriceUsd: number | null;
   readonly tokenYPriceUsd: number | null;
+  /**
+   * Per-token market caps (USD) from the Data API (`token_x/y.market_cap`),
+   * e.g. the ENTER stamp and current print for the market-cap thesis-break
+   * stop. Optional so legacy fixtures compile; absent/null = unknown, never
+   * fabricated.
+   */
+  readonly tokenXMarketCapUsd?: number | null;
+  readonly tokenYMarketCapUsd?: number | null;
 }
 
 /**

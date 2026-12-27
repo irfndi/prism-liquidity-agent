@@ -107,6 +107,12 @@ export interface PositionRecord {
    */
   entrySolPriceUsd?: number | null;
   /**
+   * Market cap (USD) of the pool's non-major leg stamped at ENTER (migration
+   * v62) for the market-cap thesis-break stop. Carried across rebalances;
+   * NULL on legacy/undatapi rows (unknown) and the stop fails open.
+   */
+  entryMcapUsd?: number | null | undefined;
+  /**
    * Realized PnL denominated in SOL (proceeds at exit SOL price minus basis
    * at entry SOL price; see computeRealizedPnlSol). NULL when the USD figure
    * is unpriced or either SOL price is unknown.
@@ -247,6 +253,7 @@ function rowToPosition(row: DbRow): PositionRecord {
     closedAt: nullableNumberColumn(row.closed_at),
     realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
     entrySolPriceUsd: nullableNumberColumn(row.entry_sol_price_usd),
+    entryMcapUsd: nullableNumberColumn(row.entry_mcap_usd),
     realizedPnlSol: nullableNumberColumn(row.realized_pnl_sol),
     positionMode: nullableTextColumn(row.position_mode),
     launchRunner: nullableBooleanColumn(row.launch_runner),

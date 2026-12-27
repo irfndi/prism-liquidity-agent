@@ -451,6 +451,9 @@ export interface LiveProgramRuntime {
   hedgeShadowUnhedgeableNoted: Set<string>;
   pruneClosedPaperFeeAccruals: () => void;
   trailingStopBreachCount: Map<string, number>;
+  /** Market-cap thesis-break: consecutive breach observations per position.
+   *  Lazily created by the exit evaluation (no scan-universe init line). */
+  thesisBreakBreachCount?: Map<string, number>;
   cycleWalletPositionHeads: {
     walletAddress: string;
     rows: ReadonlyArray<{ poolAddress: string; positionPubKey: string }> | null;

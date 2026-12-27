@@ -48,6 +48,7 @@ interface RawDatapiToken {
   readonly symbol: unknown;
   readonly decimals: unknown;
   readonly price: unknown;
+  readonly market_cap: unknown;
 }
 
 interface RawDatapiPoolConfig {
@@ -179,6 +180,12 @@ function readTokenPrice(token: RawDatapiToken | null): number | null {
   return positivePriceOrNull(readNumber(token.price));
 }
 
+/** Per-token market cap (USD), or null when the token/payload omits it. */
+function readTokenMarketCap(token: RawDatapiToken | null): number | null {
+  if (token === null) return null;
+  return positivePriceOrNull(readNumber(token.market_cap));
+}
+
 /** Read one boolean token flag, or null when the token (or flag) is absent. */
 function readTokenFlag(
   token: RawDatapiToken | null,
@@ -236,6 +243,8 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
     tokenYDecimals: readTokenDecimalsField(tokenY),
     tokenXPriceUsd: readTokenPrice(tokenX),
     tokenYPriceUsd: readTokenPrice(tokenY),
+    tokenXMarketCapUsd: readTokenMarketCap(tokenX),
+    tokenYMarketCapUsd: readTokenMarketCap(tokenY),
   };
 }
 
@@ -319,6 +328,8 @@ export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats
     tokenYDecimals: readTokenDecimals(row.tokenYDecimals),
     tokenXPriceUsd: positivePriceOrNull(row.tokenXPriceUsd),
     tokenYPriceUsd: positivePriceOrNull(row.tokenYPriceUsd),
+    tokenXMarketCapUsd: positivePriceOrNull(row.tokenXMarketCapUsd),
+    tokenYMarketCapUsd: positivePriceOrNull(row.tokenYMarketCapUsd),
   };
 }
 

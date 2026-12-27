@@ -499,6 +499,24 @@ export interface AppConfigCore {
   /** Minimum projected net PnL (USD) required before `[tp-target]` may fire
    *  (`TAKE_PROFIT_MIN_NET_USD`, default 0.05; 0 disables the check). */
   readonly takeProfitMinNetUsd?: number;
+  /** Opt-in positive-PnL-floored trailing take-profit activation (fraction
+   *  above the cost basis at which the trail arms; `TRAILING_TP_ACTIVATION_PCT`,
+   *  default 0 = off, bounded 0..5). Requires
+   *  `0 < trailingTpDropPct < trailingTpActivationPct`. */
+  readonly trailingTpActivationPct?: number;
+  /** Trail distance below the peak PnL at which the floored trailing
+   *  take-profit fires (`TRAILING_TP_DROP_PCT`, default 0 = off, bounded 0..2).
+   *  It never fires at or below break-even (hard +0.1% floor). */
+  readonly trailingTpDropPct?: number;
+  /** Opt-in per-position market-cap thesis-break stop: exit when the pool's
+   *  measured non-major-leg market cap drops at least this fraction below the
+   *  ENTER stamp (`THESIS_BREAK_MCAP_DROP_PCT`, default 0 = off, bounded
+   *  0..0.95). Fails open on unknown caps and requires two consecutive
+   *  breaches. */
+  readonly thesisBreakMcapDropPct?: number;
+  /** Minimum hold (minutes) before the thesis-break stop may vote
+   *  (`THESIS_BREAK_MIN_HOLD_MIN`, default 5, bounded 0..1440). */
+  readonly thesisBreakMinHoldMin?: number;
   /** TA-exhaustion EXIT master switch (#237). Default true — preserves the
    *  pre-#237 always-on behavior; false disables the gate entirely. */
   readonly taExhaustionEnabled?: boolean;
