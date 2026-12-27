@@ -89,6 +89,12 @@ export interface HotWindowCycleConfig {
   readonly dailyLossHaltUsd: number;
   readonly maxOpen: number;
   readonly lossReentryBlockMs: number;
+  /** Measured base-fee floor percent (0 = off). */
+  readonly minBaseFeePct: number;
+  /** Unfilled upside runaway reset fraction (0 = off). */
+  readonly solBidRunawayPct: number;
+  /** Default true: a below-range bid stops at the lower edge; false holds. */
+  readonly solBidExitOnBelowRange: boolean;
   readonly volumeSpike:
     | {
         readonly baselineWindow: number;

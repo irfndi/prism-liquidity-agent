@@ -83,7 +83,7 @@ export type RunnerBandConfig = Pick<
 /** Hot-window single-sided SOL bid knobs (OFF by default). */
 export type HotWindowSolBidConfig = Pick<
   AppConfig,
-  "hotWindowSingleSidedSolEnabled" | "hotWindowSolBidDepthPct"
+  "hotWindowSingleSidedSolEnabled" | "hotWindowSolBidDepthPct" | "hotWindowSolBidTopOffsetPct"
 >;
 
 export type HotWindowSolBidPlanResult =
@@ -119,6 +119,7 @@ export function planHotWindowSolBid(input: {
     binStep: input.pool.binStep,
     activeBinId: input.pool.activeBinId,
     depthPct: input.config.hotWindowSolBidDepthPct ?? HOT_WINDOW_SOL_BID_DEFAULT_DEPTH_PCT,
+    topOffsetPct: input.config.hotWindowSolBidTopOffsetPct ?? 0,
   });
   if (!band.ok) return { ok: false, reason: band.reason };
   return {
@@ -156,8 +157,13 @@ function hotWindowSolBidPlanViolation(
   if (plan.lowerBinId > plan.upperBinId) {
     return `inverted plan bounds ${plan.lowerBinId}..${plan.upperBinId}`;
   }
-  if (!(plan.upperBinId < activeBinId)) {
-    return `plan band ${plan.lowerBinId}..${plan.upperBinId} is not strictly below active bin ${activeBinId}`;
+  // The band must keep the entry-range guard's empty-bin margin: the top edge
+  // sits at least `1 + MIN_ENTRY_EMPTY_BIN_MARGIN` bins below the active bin.
+  // The configurable top offset only pushes it FURTHER down, so any upper edge
+  // at or below that floor is accepted verbatim.
+  const minUpperBinId = activeBinId - (1 + MIN_ENTRY_EMPTY_BIN_MARGIN);
+  if (!(plan.upperBinId <= minUpperBinId)) {
+    return `plan band ${plan.lowerBinId}..${plan.upperBinId} keeps less than ${1 + MIN_ENTRY_EMPTY_BIN_MARGIN} empty bin(s) below active bin ${activeBinId}`;
   }
   const bins = plan.upperBinId - plan.lowerBinId + 1;
   if (bins > MAX_SINGLE_POSITION_WIDTH_BINS) {

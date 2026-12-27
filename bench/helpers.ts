@@ -420,6 +420,10 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     // feature tests opt in explicitly.
     hotWindowSingleSidedSolEnabled: false,
     hotWindowSolBidDepthPct: 0.35,
+    hotWindowSolBidTopOffsetPct: 0,
+    hotWindowSolBidRunawayPct: 0,
+    hotWindowSolBidExitOnBelowRange: true,
+    hotWindowMinBaseFeePct: 0,
     // Pinned false (production default is true) so the token-risk overlay never
     // fires for the existing ~80 test files; feature tests enable it explicitly.
     jupiterTokenRiskEnabled: false,

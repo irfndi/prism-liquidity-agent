@@ -71,6 +71,16 @@ export interface HotWindowSolBidBand {
   readonly coveredDepthPct: number;
   /** Deepest drop one position can cover at this bin step. */
   readonly maxAchievableDepthPct: number;
+  /** Bins between the active bin and the band's upper edge (the empty-gap). */
+  readonly topOffsetBins: number;
+  /**
+   * Operator-requested top-edge drop from the active bin (fraction).
+   * `0` = the default strictly-below-market edge (`HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS`,
+   * i.e. one empty bin under market).
+   */
+  readonly requestedTopOffsetPct: number;
+  /** Price drop actually covered from the active bin to the upper edge. */
+  readonly coveredTopOffsetPct: number;
 }
 
 export type HotWindowSolBidBandResult =
@@ -91,20 +101,17 @@ function infeasible(reason: string): HotWindowSolBidBandResult {
   return { ok: false, reason: `[hot-window-sol-bid] ${reason}` };
 }
 
-/**
- * Largest bin offset a single position may reach from the active bin: the
- * width cap plus the empty-bin margin and the strictly-below edge bin.
- */
-function maxHotWindowSolBidBinOffset(): number {
-  return MAX_SINGLE_POSITION_WIDTH_BINS + HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS - 1;
+/** Price drop covered from the active bin by `offsetBins` bins below it. */
+function coveredDropPctForOffset(binStep: number, offsetBins: number): number {
+  return 1 - Math.pow(binStepFactor(binStep), -offsetBins);
 }
 
-/** Deepest price drop one position can cover at this bin step (fraction). */
-function maxHotWindowSolBidDepthPct(binStep: number): number {
+/** Deepest price drop one position can cover at this bin step and top offset. */
+function maxHotWindowSolBidDepthPct(binStep: number, topOffsetBins: number): number {
   if (!isPositiveFinite(binStep)) return 0;
   const step = binStepFactor(binStep);
   if (!(step > 1)) return 0;
-  return 1 - Math.pow(step, -maxHotWindowSolBidBinOffset());
+  return coveredDropPctForOffset(binStep, MAX_SINGLE_POSITION_WIDTH_BINS + topOffsetBins - 1);
 }
 
 /**
@@ -117,34 +124,44 @@ export function isHotWindowSolBidQuote(tokenY: string | null | undefined): boole
   return tokenY === SOL_MINT;
 }
 
-/**
- * Resolve the flat below-market SOL bid band from the active bin. Infeasible
- * widths (more bins than one Meteora position can hold, or invalid inputs)
- * return a decorated reason the caller turns into an audited, capacity-style
- * ENTER skip — never a silently narrowed band.
- */
 /** Bin count needed to reach `depthPct` from the active bin (ceil: never under-cover). */
 function requiredBinOffsetForDepth(binStep: number, depthPct: number): number {
   return Math.ceil(-Math.log(1 - depthPct) / Math.log(binStepFactor(binStep)));
 }
 
-/** Band bins that cover `requiredBinOffset`, floored at the minimum span. */
-function bandBinsForOffset(requiredBinOffset: number): number {
-  return Math.max(
-    HOT_WINDOW_SOL_BID_MIN_BINS,
-    requiredBinOffset - HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS + 1,
-  );
+/**
+ * Bin offset whose covered drop is at least `requestedPct`. The ceil'd log can
+ * land a hair short after floating-point round-trip, so one more bin fixes it;
+ * a genuinely infeasible request stays infeasible (never silently shrunk).
+ */
+function binOffsetCoveringAtLeast(binStep: number, requestedPct: number): number {
+  const offset = requiredBinOffsetForDepth(binStep, requestedPct);
+  return coveredDropPctForOffset(binStep, offset) + 1e-12 < requestedPct ? offset + 1 : offset;
 }
 
-/** Price drop covered by a `bins` band at this bin step (fraction). */
-function coveredDepthPctForBins(binStep: number, bins: number): number {
-  return 1 - Math.pow(binStepFactor(binStep), -(bins + HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS - 1));
+function invalidTopOffset(
+  depthPct: number,
+  topOffsetPct: number,
+): HotWindowSolBidBandResult | null {
+  if (!Number.isFinite(topOffsetPct) || topOffsetPct < 0) {
+    return infeasible(`top offset ${String(topOffsetPct)} must be a fraction >= 0`);
+  }
+  // A top edge at or below the requested depth leaves no band at all — refuse,
+  // never silently shrink/reorder the operator's bid.
+  if (topOffsetPct > 0 && topOffsetPct >= depthPct) {
+    return infeasible(
+      `top offset ${(topOffsetPct * 100).toFixed(2)}% must be below the requested depth ` +
+        `${(depthPct * 100).toFixed(2)}%`,
+    );
+  }
+  return null;
 }
 
 function invalidBandInput(input: {
   readonly binStep: number;
   readonly activeBinId: number;
   readonly depthPct: number;
+  readonly topOffsetPct?: number | undefined;
 }): HotWindowSolBidBandResult | null {
   if (!Number.isInteger(input.activeBinId)) {
     return infeasible(`non-integer active bin ${String(input.activeBinId)}`);
@@ -155,43 +172,64 @@ function invalidBandInput(input: {
   if (!(Number.isFinite(input.depthPct) && input.depthPct > 0 && input.depthPct < 1)) {
     return infeasible(`depth ${String(input.depthPct)} must be a fraction in (0, 1)`);
   }
-  return null;
+  return invalidTopOffset(input.depthPct, input.topOffsetPct ?? 0);
 }
 
 /**
- * Resolve the flat below-market SOL bid band from the active bin. Infeasible
- * widths (more bins than one Meteora position can hold, or invalid inputs)
- * return a decorated reason the caller turns into an audited, capacity-style
+ * Resolve the flat below-market SOL bid band from the active bin.
+ *
+ * `topOffsetPct` (default `0`) controls the empty gap between the active bin
+ * and the band's UPPER edge. `0` keeps the lane's original edge
+ * (`HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS` bins below the active bin, one empty bin
+ * under market); a positive fraction pushes the top edge at least that far
+ * below spot, so noise wicks never fill the bid (the empirical
+ * `-8%..-24%` PMetaTrader band). Both edges are never under-covered: the band
+ * deepens one bin at a time until the geometric drop clears the request.
+ *
+ * Infeasible geometry (a top offset at/above the requested depth, a lower edge
+ * needing more bins than one Meteora position can hold, or invalid inputs)
+ * returns a decorated reason the caller turns into an audited, capacity-style
  * ENTER skip — never a silently narrowed band.
  */
 export function resolveHotWindowSolBidBand(input: {
   readonly binStep: number;
   readonly activeBinId: number;
   readonly depthPct: number;
+  readonly topOffsetPct?: number | undefined;
 }): HotWindowSolBidBandResult {
   const invalid = invalidBandInput(input);
   if (invalid !== null) return invalid;
   const { binStep, activeBinId, depthPct } = input;
-  const requiredBinOffset = requiredBinOffsetForDepth(binStep, depthPct);
-  if (!Number.isFinite(requiredBinOffset) || requiredBinOffset < 1) {
+  const requestedTopOffsetPct = input.topOffsetPct ?? 0;
+  // Default (`0`): the original strictly-below edge is used verbatim, so the
+  // pre-existing band math stays byte-identical.
+  const topOffsetBins =
+    requestedTopOffsetPct > 0
+      ? Math.max(
+          HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS,
+          binOffsetCoveringAtLeast(binStep, requestedTopOffsetPct),
+        )
+      : HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS;
+  const lowerOffsetBins = binOffsetCoveringAtLeast(binStep, depthPct);
+  if (!Number.isFinite(lowerOffsetBins) || lowerOffsetBins < 1) {
     return infeasible(`depth ${depthPct} produced no bin offset (binStep=${binStep})`);
   }
-  const maxOffset = maxHotWindowSolBidBinOffset();
-  const maxAchievableDepthPct = maxHotWindowSolBidDepthPct(binStep);
-  if (requiredBinOffset > maxOffset) {
+  const maxOffset = MAX_SINGLE_POSITION_WIDTH_BINS + topOffsetBins - 1;
+  const maxAchievableDepthPct = maxHotWindowSolBidDepthPct(binStep, topOffsetBins);
+  if (lowerOffsetBins > maxOffset) {
     return infeasible(
-      `depth ${(depthPct * 100).toFixed(1)}% needs ${requiredBinOffset} bin offsets > ` +
-        `${maxOffset} (cap ${MAX_SINGLE_POSITION_WIDTH_BINS} bins + ${MIN_ENTRY_EMPTY_BIN_MARGIN} empty bin, binStep=${binStep}); ` +
+      `depth ${(depthPct * 100).toFixed(1)}% needs ${lowerOffsetBins} bin offsets > ` +
+        `${maxOffset} (cap ${MAX_SINGLE_POSITION_WIDTH_BINS} bins + ${topOffsetBins - 1} empty gap, binStep=${binStep}); ` +
         `max achievable depth at this binStep is ${(maxAchievableDepthPct * 100).toFixed(1)}% — ENTER skipped (refusing to shrink the configured bid)`,
     );
   }
-  let bins = bandBinsForOffset(requiredBinOffset);
-  let coveredDepthPct = coveredDepthPctForBins(binStep, bins);
+  let bins = Math.max(HOT_WINDOW_SOL_BID_MIN_BINS, lowerOffsetBins - topOffsetBins + 1);
+  let coveredDepthPct = coveredDropPctForOffset(binStep, topOffsetBins + bins - 1);
   // Floating point can leave the ceil'd offset a hair short of the request:
   // one more bin fixes it, and only then is the band genuinely infeasible.
   if (coveredDepthPct + 1e-12 < depthPct) {
     bins += 1;
-    coveredDepthPct = coveredDepthPctForBins(binStep, bins);
+    coveredDepthPct = coveredDropPctForOffset(binStep, topOffsetBins + bins - 1);
   }
   if (bins > MAX_SINGLE_POSITION_WIDTH_BINS) {
     return infeasible(
@@ -199,7 +237,7 @@ export function resolveHotWindowSolBidBand(input: {
         `(binStep=${binStep}); max achievable depth ${(maxAchievableDepthPct * 100).toFixed(1)}% — ENTER skipped (refusing to shrink the configured bid)`,
     );
   }
-  const upperBinId = activeBinId - HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS;
+  const upperBinId = activeBinId - topOffsetBins;
   return {
     ok: true,
     band: {
@@ -209,6 +247,9 @@ export function resolveHotWindowSolBidBand(input: {
       requestedDepthPct: depthPct,
       coveredDepthPct,
       maxAchievableDepthPct,
+      topOffsetBins,
+      requestedTopOffsetPct,
+      coveredTopOffsetPct: coveredDropPctForOffset(binStep, topOffsetBins),
     },
   };
 }
@@ -228,7 +269,7 @@ export function buildHotWindowSolBidPlan(
     forceSingleSided: "y",
     lowerBinId: band.lowerBinId,
     upperBinId: band.upperBinId,
-    dipOffsetBins: band.upperBinId - band.lowerBinId + HOT_WINDOW_SOL_BID_TOP_OFFSET_BINS,
+    dipOffsetBins: band.upperBinId - band.lowerBinId + band.topOffsetBins,
     dipOffsetPct: band.requestedDepthPct,
     bandBins: band.bins,
   };
@@ -257,29 +298,93 @@ export interface HotWindowSolBidExitFacts {
   readonly activeBinId: number;
   readonly lowerBinId: number;
   readonly upperBinId: number;
-  /** Proven fill: an in-range observation since entry, or booked fees. */
+  /** Proven fill: an in-range/deep snapshot since entry, or booked fees. */
   readonly filled: boolean;
+  /**
+   * Pool bin step (optional; required only for the runaway reset). Missing or
+   * invalid disables the runaway check (`null`, never a fabricated exit).
+   */
+  readonly binStep?: number | undefined;
+  /**
+   * Active bin at position OPEN / last re-anchor (the persisted
+   * `valuation_anchor_bin_id`: seeded at ENTER for live + paper, COALESCEd by
+   * the DB upsert, re-stamped only by a rebalance). Missing/invalid disables
+   * the runaway check (`null`), never a fabricated exit.
+   */
+  readonly entryActiveBinId?: number | null | undefined;
+  /**
+   * Unfilled-runaway reset threshold as a PRICE fraction (`0.22` = +22%
+   * above the entry anchor). `0`/absent = disabled (rest until the timebox).
+   */
+  readonly runawayPct?: number | undefined;
+  /**
+   * `false` holds a below-range dip through `HOT_WINDOW_HOLD_MAX_MS` instead of
+   * stopping at the lower edge (the LAMPORT thesis: a filled dip can recover
+   * inside the timebox). Default `true` = the original immediate stop.
+   */
+  readonly exitOnBelowRange?: boolean | undefined;
+}
+
+export type HotWindowSolBidExitVerdict = "oor" | "runaway";
+
+function validRunawayPct(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value > 0;
 }
 
 /**
- * OOR verdict for a below-market single-sided-SOL bid.
+ * Exact bin-step price appreciation from the entry anchor to the current
+ * active bin: `(1 + binStep/10_000)^(active - entry) - 1`. Null when either
+ * input is missing/invalid or the result is not finite — the runaway reset
+ * FAILS OPEN rather than fabricating an exit.
+ */
+function binAppreciationRatio(facts: HotWindowSolBidExitFacts): number | null {
+  const binStep = facts.binStep;
+  const entryActiveBinId = facts.entryActiveBinId;
+  if (binStep === undefined || !Number.isFinite(binStep) || binStep <= 0) return null;
+  if (
+    entryActiveBinId === undefined ||
+    entryActiveBinId === null ||
+    !Number.isInteger(entryActiveBinId)
+  ) {
+    return null;
+  }
+  const ratio = Math.pow(1 + binStep / 10_000, facts.activeBinId - entryActiveBinId) - 1;
+  return Number.isFinite(ratio) ? ratio : null;
+}
+
+/**
+ * Exit verdict for a below-market single-sided-SOL bid.
  *
  * A bid is opened ABOVE its own range (the band sits below market), so the
  * generic "out of range ⇒ exit" rule would close it on the cycle after entry
  * before price ever reaches it. The geometric verdict instead is:
  *  - below the lower edge: price blew THROUGH the bid — the position is
  *    fully converted to the volatile token and underwater vs. the bid
- *    prices, so exit (this is the bid's stop);
- *  - above the upper edge: unfilled (hold — the bid is still resting) or
- *    filled and recovered (exit: fees stopped and the acquired bag can be
- *    sold into strength);
+ *    prices, so exit ("oor") by default (this is the bid's price stop). With
+ *    `exitOnBelowRange: false` the dip is HELD instead (the empirical
+ *    LAMPORT case: a -44% wick recovered in 14.6h; the timebox/halt/loss cap
+ *    still bound the position);
+ *  - above the upper edge: unfilled (hold — the bid is still resting) unless
+ *    an unfilled bid was left behind by a configured runaway rally
+ *    (`runawayPct`), in which case it is closed and re-centered ("runaway");
+ *    filled and recovered exits ("oor": fees stopped and the acquired bag can
+ *    be sold into strength);
  *  - inside the band: in range, fees accrue, hold until the timebox;
  *  - unknown active bin: hold (the timebox bounds the position; a fabricated
  *    exit is the bug this rule exists to prevent).
  */
-export function hotWindowSolBidOorExit(facts: HotWindowSolBidExitFacts): boolean {
+export function evaluateHotWindowSolBidExit(
+  facts: HotWindowSolBidExitFacts,
+): HotWindowSolBidExitVerdict | null {
   const side = classifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId);
-  if (side === "below") return true;
-  if (side === "above") return facts.filled;
-  return false;
+  if (side === "below") return facts.exitOnBelowRange === false ? null : "oor";
+  if (side !== "above") return null;
+  // A filled bid that recovered above the band is a round-trip SALE: the
+  // immediate OOR exit is the whole point of the lane. The runaway reset is
+  // strictly for bids that never filled (nothing to sell).
+  if (facts.filled) return "oor";
+  if (!validRunawayPct(facts.runawayPct)) return null;
+  const ratio = binAppreciationRatio(facts);
+  if (ratio === null) return null;
+  return ratio >= facts.runawayPct ? "runaway" : null;
 }

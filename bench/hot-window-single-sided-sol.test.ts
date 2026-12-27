@@ -5,8 +5,8 @@ import { AuditService, DbService, type MeteoraDatapiApi } from "../engine/servic
 import type { AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import {
+  evaluateHotWindowSolBidExit,
   HOT_WINDOW_SOL_BID_DEFAULT_DEPTH_PCT,
-  hotWindowSolBidOorExit,
   isHotWindowSolBidPosition,
   resolveHotWindowSolBidBand,
 } from "../engine/hot-window-sol-bid.js";
@@ -200,29 +200,31 @@ describe("isHotWindowSolBidPosition", () => {
   });
 });
 
-describe("hotWindowSolBidOorExit", () => {
+describe("evaluateHotWindowSolBidExit", () => {
   const band = { lowerBinId: 4_956, upperBinId: 4_998 };
 
   it("holds an unfilled bid that sits above its band (the insta-exit regression)", () => {
-    expect(hotWindowSolBidOorExit({ activeBinId: 5_000, ...band, filled: false })).toBe(false);
+    expect(evaluateHotWindowSolBidExit({ activeBinId: 5_000, ...band, filled: false })).toBeNull();
   });
 
   it("exits a filled bag that recovered above the band", () => {
-    expect(hotWindowSolBidOorExit({ activeBinId: 5_010, ...band, filled: true })).toBe(true);
+    expect(evaluateHotWindowSolBidExit({ activeBinId: 5_010, ...band, filled: true })).toBe("oor");
   });
 
   it("exits on a lower-edge breach in either fill state", () => {
-    expect(hotWindowSolBidOorExit({ activeBinId: 4_955, ...band, filled: true })).toBe(true);
-    expect(hotWindowSolBidOorExit({ activeBinId: 4_900, ...band, filled: false })).toBe(true);
+    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_955, ...band, filled: true })).toBe("oor");
+    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_900, ...band, filled: false })).toBe("oor");
   });
 
   it("holds while price is inside the band (fees accrue)", () => {
-    expect(hotWindowSolBidOorExit({ activeBinId: 4_960, ...band, filled: true })).toBe(false);
-    expect(hotWindowSolBidOorExit({ activeBinId: 4_998, ...band, filled: true })).toBe(false);
+    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_960, ...band, filled: true })).toBeNull();
+    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_998, ...band, filled: true })).toBeNull();
   });
 
   it("never fabricates an exit from an unknown active bin", () => {
-    expect(hotWindowSolBidOorExit({ activeBinId: Number.NaN, ...band, filled: false })).toBe(false);
+    expect(
+      evaluateHotWindowSolBidExit({ activeBinId: Number.NaN, ...band, filled: false }),
+    ).toBeNull();
   });
 });
 
