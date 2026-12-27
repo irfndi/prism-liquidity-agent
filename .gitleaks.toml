@@ -74,6 +74,14 @@ regexes = [
   '^8f2e1c00-1234-4567-890a-abcdef012345$',
   '^key123456789$',
   '^unpriceable-1$',
+  # Companion v1 diagnostics fixtures: the test source ASSEMBLES these at
+  # runtime (no credential-shaped literal is checked in), but the PR commit
+  # history that introduced them is still scanned by the `git`-mode range
+  # pass, so the exact synthetic values are enumerated too. Dots are written
+  # as `[.]` so this config file never reads as a JWT to the dir scan.
+  '^eyJhbGciOiJIUzI1NiJ9[.]eyJzdWIiOiJwYXBlciJ9[.]c2lnbmF0dXJlLXZhbHVl$',
+  '^eyJhbGciOiJIUzI1NiJ9[.]eyJzdWIiOiJjb21wYW5pb24ifQ[.]c2lnbmF0dXJl$',
+  '^abcd1234secret$',
   # `feeTvlRatio1h` is a numeric identifier in the launch helper; the generic
   # api-key rule reads the camelCase suffix as a key name.
   '^feeTvlRatio1h$',
