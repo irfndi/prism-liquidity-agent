@@ -493,6 +493,77 @@ function atomicFromUsd(
   return BigInt(atomic).toString(10);
 }
 
+interface AlignedTickRange {
+  readonly lowerTick: number;
+  readonly upperTick: number;
+}
+
+interface ProgramTickBounds {
+  readonly minTick: number;
+  readonly maxTick: number;
+}
+
+/** Program tick bounds aligned INWARD to a positive tick spacing; null when invalid. */
+function programAlignedTickBounds(spacing: number): ProgramTickBounds | null {
+  if (!Number.isSafeInteger(spacing) || spacing <= 0) return null;
+  const minTick = Math.ceil(-443_636 / spacing) * spacing;
+  const maxTick = Math.floor(443_636 / spacing) * spacing;
+  if (!Number.isSafeInteger(minTick) || !Number.isSafeInteger(maxTick)) return null;
+  return { minTick, maxTick };
+}
+
+/** Floor `tick` to a multiple of `spacing`; null for non-safe integers. */
+function alignedDownTick(tick: number, spacing: number): number | null {
+  if (!Number.isSafeInteger(tick)) return null;
+  const aligned = Math.floor(tick / spacing) * spacing;
+  return Number.isSafeInteger(aligned) ? aligned : null;
+}
+
+/** Spacing-aligned tick bounds enclosing a symmetric price band around entry. */
+function straddlingTickRange(
+  candidate: DlmmProLiveEntryCandidate,
+  rangeHalfWidthPct: number,
+): AlignedTickRange | null {
+  const band = priceBandAround(candidate.priceNative, rangeHalfWidthPct);
+  if (band === null) return null;
+  return alignedTickRangeForPriceBand({
+    lowerPrice: band.lowerPrice,
+    upperPrice: band.upperPrice,
+    tickSpacing: candidate.tickSpacing,
+    decimalsX: candidate.tokenXDecimals,
+    decimalsY: candidate.tokenYDecimals,
+  });
+}
+
+/**
+ * Spacing-aligned range STRICTLY BELOW the active tick, used for a
+ * SOL-funded single-sided Y deposit (100% quote). The upper bound is the last
+ * full spacing step below the active tick, so the SDK's
+ * `getLiquidityFromAmounts` derives liquidity from token Y alone (its
+ * `tickCurrentId >= tickUpperId` branch) and the program never requires token
+ * X. The band keeps the straddling entry's full tick width and is placed
+ * downward from that upper bound, giving the same total price span on the dip
+ * side. A position holds up to `POSITION_MAX_RANGE` (45) tick-range slots; this
+ * plan consumes exactly one.
+ */
+function belowMarketSingleSidedYRange(
+  candidate: DlmmProLiveEntryCandidate,
+  rangeHalfWidthPct: number,
+): AlignedTickRange | null {
+  const spacing = candidate.tickSpacing;
+  const bounds = programAlignedTickBounds(spacing);
+  if (bounds === null) return null;
+  const activeAligned = alignedDownTick(candidate.currentTick, spacing);
+  if (activeAligned === null) return null;
+  const straddle = straddlingTickRange(candidate, rangeHalfWidthPct);
+  const widthTicks = straddle === null ? 0 : straddle.upperTick - straddle.lowerTick;
+  if (!Number.isSafeInteger(widthTicks) || widthTicks <= 0) return null;
+  const upperTick = activeAligned - spacing;
+  if (upperTick > bounds.maxTick || upperTick <= bounds.minTick) return null;
+  const lowerTick = Math.max(upperTick - widthTicks, bounds.minTick);
+  return lowerTick < upperTick ? { lowerTick, upperTick } : null;
+}
+
 function candidateOrder(a: DlmmProLiveEntryCandidate, b: DlmmProLiveEntryCandidate): number {
   const apr = (b.expectedFeeAprPct ?? -1) - (a.expectedFeeAprPct ?? -1);
   if (apr !== 0) return apr;
@@ -1160,23 +1231,34 @@ function runEnter(
   candidate: DlmmProLiveEntryCandidate,
   ticketUsd: number,
 ): Effect.Effect<EnterExecution, Error> {
-  const band = priceBandAround(candidate.priceNative, deps.config.rangeHalfWidthPct);
-  const range =
-    band === null
-      ? null
-      : alignedTickRangeForPriceBand({
-          lowerPrice: band.lowerPrice,
-          upperPrice: band.upperPrice,
-          tickSpacing: candidate.tickSpacing,
-          decimalsX: candidate.tokenXDecimals,
-          decimalsY: candidate.tokenYDecimals,
-        });
+  // A SOL-quoted pool is funded from the native SOL wallet, so a two-sided
+  // 50/50 deposit would demand token X the wallet has never held (it is a
+  // newly discovered memecoin). Enter single-sided Y instead: 100% SOL in a
+  // band strictly below the active tick, which fills as the price dips.
+  const singleSidedY = candidate.tokenYMint === SOL_MINT;
+  const range = singleSidedY
+    ? belowMarketSingleSidedYRange(candidate, deps.config.rangeHalfWidthPct)
+    : straddlingTickRange(candidate, deps.config.rangeHalfWidthPct);
   if (range === null) {
-    return Effect.fail(new Error("[geometry] no aligned tick range around the active price"));
+    return Effect.fail(
+      new Error(
+        singleSidedY
+          ? "[geometry] no aligned below-market tick range for the single-sided Y entry"
+          : "[geometry] no aligned tick range around the active price",
+      ),
+    );
   }
-  const half = ticketUsd / 2;
-  const amountXAtomic = atomicFromUsd(half, candidate.tokenXDecimals, candidate.tokenXPriceUsd);
-  const amountYAtomic = atomicFromUsd(half, candidate.tokenYDecimals, candidate.tokenYPriceUsd);
+  const quotePriceUsd = singleSidedY
+    ? (candidate.tokenYPriceUsd ?? deps.solPriceUsd)
+    : candidate.tokenYPriceUsd;
+  const amountXAtomic = singleSidedY
+    ? "0"
+    : atomicFromUsd(ticketUsd / 2, candidate.tokenXDecimals, candidate.tokenXPriceUsd);
+  const amountYAtomic = atomicFromUsd(
+    singleSidedY ? ticketUsd : ticketUsd / 2,
+    candidate.tokenYDecimals,
+    quotePriceUsd,
+  );
   if (amountXAtomic === null || amountYAtomic === null) {
     return Effect.fail(new Error("[pricing] one leg is unpriceable; refusing ENTER"));
   }
@@ -1187,7 +1269,7 @@ function runEnter(
       sizeUsd: ticketUsd,
       amountXAtomic,
       amountYAtomic,
-      base: "x",
+      base: singleSidedY ? "y" : "x",
       slippageBps: deps.config.slippageBps,
     }),
   ).pipe(

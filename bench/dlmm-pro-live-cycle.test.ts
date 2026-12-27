@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import bs58 from "bs58";
 import { Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
@@ -218,8 +218,12 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
   const calls: Array<{ method: string; input: unknown }> = [];
   const sent: Transaction[] = [];
   const tokenAtomic = new Map<string, bigint>([
-    [FAKE_MINT_X, 0n],
-    [FAKE_MINT_Y, 0n],
+    // A live canary wallet holds quote currency (SOL/USDC), not a newly
+    // discovered memecoin: entry funding is now pre-checked, so the default
+    // fake wallet is funded on both legs and tests that exercise a shortfall
+    // zero the relevant leg explicitly.
+    [FAKE_MINT_X, 100_000_000_000n],
+    [FAKE_MINT_Y, 100_000_000_000n],
   ]);
   const solLamports = { current: 10_000_000_000n };
   let txCounter = 0;
@@ -907,6 +911,127 @@ describe("DLMM Pro live cycle: canary caps", () => {
       ],
     });
     expect(frozen.refusedEnters[0]?.reason).toContain("[freeze-screen]");
+  });
+});
+
+describe("DLMM Pro live cycle: SOL-funded single-sided entries", () => {
+  const SOL_QUOTE = {
+    tokenYMint: SOL_MINT,
+    tokenYDecimals: 9,
+    tokenYPriceUsd: 100,
+  } as const;
+
+  function solPool(): DlmmProPoolRead {
+    return poolRead({
+      tokenY: { mint: SOL_MINT, decimals: 9, tokenProgram: TOKEN_PROGRAM_ID.toBase58() },
+    });
+  }
+
+  it("plans a single-sided Y band strictly below market for a SOL-quoted pool", async () => {
+    const fake = createFakePort({
+      pool: solPool(),
+      position: positionRead({
+        tickLowerId: -3020,
+        tickUpperId: -10,
+        principalXAtomic: "0",
+        principalYAtomic: "250000000",
+      }),
+    });
+    const store = memoryStore();
+    const baseAdapter = makeAdapter(fake);
+    let requestedBase: string | null = null;
+    const adapter: DlmmProLiveAdapter = {
+      ...baseAdapter,
+      openPosition: async (request) => {
+        requestedBase = request.base;
+        return baseAdapter.openPosition(request);
+      },
+    };
+    const outcome = await run({
+      store,
+      adapter,
+      fake,
+      candidates: [candidate(SOL_QUOTE)],
+      requestedSizeUsd: 25,
+    });
+    expect(outcome.enters).toHaveLength(1);
+    expect(outcome.enters[0]?.ticketUsd).toBe(25);
+    expect(outcome.refusedEnters).toHaveLength(0);
+    expect(requestedBase).toBe("y");
+    // SAFETY: `buildOpenPosition` receives exactly these scalar fields from
+    // `DlmmProSdkPort.buildOpenPosition`; the fake port records the input as-is.
+    const build = fake.callsTo("buildOpenPosition")[0]?.input as {
+      readonly tickLowerId: number;
+      readonly tickUpperId: number;
+      readonly amountXAtomic: string;
+      readonly amountYAtomic: string;
+    };
+    // 25 USD / 100 USD-per-SOL = 0.25 SOL, deposited as 100% token Y.
+    expect(build.amountXAtomic).toBe("0");
+    expect(build.amountYAtomic).toBe("250000000");
+    // Strictly below the active tick (0) with a full spacing gap and a
+    // spacing-aligned, non-empty band.
+    expect(build.tickUpperId).toBeLessThan(0);
+    expect(Math.abs(build.tickUpperId % 10)).toBe(0);
+    expect(build.tickLowerId).toBeLessThan(build.tickUpperId);
+    expect(Math.abs(build.tickLowerId % 10)).toBe(0);
+    expect(store.rows[0]?.lowerTick).toBe(build.tickLowerId);
+    expect(store.rows[0]?.upperTick).toBe(build.tickUpperId);
+    expect(store.rows[0]?.amountXAtomic).toBe("0");
+    expect(store.rows[0]?.amountYAtomic).toBe("250000000");
+    expect(store.rows[0]?.depositedUsd).toBeCloseTo(25);
+  });
+
+  it("refuses an underfunded SOL-quote entry before persisting an entry intent", async () => {
+    const fake = createFakePort({ pool: solPool() });
+    // 0.1 SOL cannot cover the 0.25 SOL deposit or the 0.05 SOL reserve.
+    fake.solLamports.current = 100_000_000n;
+    const intents = memoryIntents();
+    const store = memoryStore();
+    const outcome = await run({
+      store,
+      adapter: makeAdapter(fake, LIVE_GATE, {
+        onEntryIntent: async (intent) => {
+          await Effect.runPromise(intents.put(intent));
+        },
+      }),
+      fake,
+      candidates: [candidate(SOL_QUOTE)],
+      entryIntents: intents,
+      requestedSizeUsd: 25,
+    });
+    expect(outcome.enters).toHaveLength(0);
+    expect(outcome.refusedEnters[0]?.reason).toContain("[insufficient-balance]");
+    expect(outcome.refusedEnters[0]?.reason).toContain("native SOL");
+    expect(intents.rows).toHaveLength(0);
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    expect(fake.sent).toHaveLength(0);
+    expect(store.rows).toHaveLength(0);
+  });
+
+  it("refuses a non-SOL quote candidate without the quote balance instead of burning an intent", async () => {
+    const fake = createFakePort();
+    fake.tokenAtomic.set(FAKE_MINT_Y, 0n);
+    const intents = memoryIntents();
+    const store = memoryStore();
+    const outcome = await run({
+      store,
+      adapter: makeAdapter(fake, LIVE_GATE, {
+        onEntryIntent: async (intent) => {
+          await Effect.runPromise(intents.put(intent));
+        },
+      }),
+      fake,
+      candidates: [candidate()],
+      entryIntents: intents,
+      requestedSizeUsd: 25,
+    });
+    expect(outcome.enters).toHaveLength(0);
+    expect(outcome.refusedEnters[0]?.reason).toContain("[insufficient-balance]");
+    expect(outcome.refusedEnters[0]?.reason).toContain("token Y");
+    expect(intents.rows).toHaveLength(0);
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    expect(store.rows).toHaveLength(0);
   });
 });
 
@@ -1746,6 +1871,147 @@ describe("DLMM Pro live cycle hook: final cross-lane exposure", () => {
     const second = await Effect.runPromise(runDlmmProLiveCycleHook(input));
     expect(second).toBeNull();
     expect(exposure).toEqual([]);
+  });
+});
+
+describe("DLMM Pro live cycle hook: actionable warning logs", () => {
+  function hookConfig(): ReturnType<typeof defaultAppConfig> {
+    return defaultAppConfig({
+      dlmmProLiveEnabled: false,
+      paperTrading: false,
+      walletPrivateKey: bs58.encode(OWNER_KEYPAIR.secretKey),
+      solanaRpcUrl: "http://127.0.0.1:8899",
+    });
+  }
+
+  function capturedWarnings(spy: {
+    readonly mock: { readonly calls: ReadonlyArray<ReadonlyArray<unknown>> };
+  }): string {
+    return spy.mock.calls
+      .map((args) => args.map((arg) => JSON.stringify(arg) ?? "").join(" "))
+      .join("\n");
+  }
+
+  it("logs each cycle warning with URLs redacted", async () => {
+    const fake = createFakePort({
+      positionReadError: new Error(
+        "read failed at https://rpc.example.invalid/path?api-key=secret",
+      ),
+    });
+    const { db } = memoryMetadataDb();
+    await Effect.runPromise(createMetadataDlmmProLivePositionStore(db).put(liveRecord()));
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const outcome = await Effect.runPromise(
+        runDlmmProLiveCycleHook({
+          config: hookConfig(),
+          db,
+          prices: { getTokenPrices: () => Effect.succeed({}) },
+          market: null,
+          trackedPositions: [],
+          enterPauseReason: null,
+          sdkPort: fake.port,
+          onOpenExposure: () => {},
+        }),
+      );
+      expect(outcome?.warnings.some((line) => line.includes("[read-failed]"))).toBe(true);
+      const logged = capturedWarnings(warnSpy);
+      expect(logged).toContain("DLMM Pro live cycle warning");
+      expect(logged).toContain("[read-failed]");
+      expect(logged).toContain("[redacted-url]");
+      expect(logged).not.toContain("rpc.example.invalid");
+      expect(logged).not.toContain("api-key");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("logs the exact executed-ENTER failure reason instead of only a count", async () => {
+    const fake = createFakePort({
+      pool: poolRead({
+        tokenY: { mint: SOL_MINT, decimals: 9, tokenProgram: TOKEN_PROGRAM_ID.toBase58() },
+      }),
+    });
+    // 0.1 SOL cannot fund a 0.25 SOL single-sided Y ticket + reserve.
+    fake.solLamports.current = 100_000_000n;
+    const { db } = memoryMetadataDb();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const outcome = await Effect.runPromise(
+        runDlmmProLiveCycleHook({
+          config: defaultAppConfig({
+            dlmmProLiveEnabled: true,
+            paperTrading: false,
+            walletPrivateKey: bs58.encode(OWNER_KEYPAIR.secretKey),
+            solanaRpcUrl: "http://127.0.0.1:8899",
+            dlmmProPaperTopK: 5,
+          }),
+          db,
+          prices: {
+            getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 100, [FAKE_MINT_X]: 100 }),
+          },
+          market: {
+            getPool: () => Effect.succeed(null),
+            getTopPools: () =>
+              Effect.succeed([
+                poolObservation({
+                  tokenY: { mint: SOL_MINT, symbol: "SOL", decimals: 9 },
+                  tokenYPriceUsd: 100,
+                }),
+              ]),
+          },
+          trackedPositions: [],
+          enterPauseReason: null,
+          sdkPort: fake.port,
+          onOpenExposure: () => {},
+        }),
+      );
+      expect(outcome?.enters).toHaveLength(0);
+      expect(outcome?.refusedEnters[0]?.reason).toContain("[insufficient-balance]");
+      const logged = capturedWarnings(warnSpy);
+      expect(logged).toContain("DLMM Pro live cycle ENTER failed");
+      expect(logged).toContain("[enter-failed]");
+      expect(logged).toContain("[insufficient-balance]");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("caps warning echoes at five unique reasons and reports the omitted count", async () => {
+    const fake = createFakePort({ positionReadError: new Error("read failed") });
+    const { db } = memoryMetadataDb();
+    const store = createMetadataDlmmProLivePositionStore(db);
+    for (let index = 0; index < 6; index += 1) {
+      await Effect.runPromise(store.put(liveRecord({ positionId: `FakeWarningPosition${index}` })));
+    }
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const outcome = await Effect.runPromise(
+        runDlmmProLiveCycleHook({
+          config: hookConfig(),
+          db,
+          prices: { getTokenPrices: () => Effect.succeed({}) },
+          market: null,
+          trackedPositions: [],
+          enterPauseReason: null,
+          sdkPort: fake.port,
+          onOpenExposure: () => {},
+        }),
+      );
+      expect(outcome?.reconcile.unreadable).toBe(6);
+      expect(outcome?.warnings).toHaveLength(6);
+      const warningLines = warnSpy.mock.calls.filter((args) =>
+        String(args[0]).endsWith("DLMM Pro live cycle warning"),
+      );
+      expect(warningLines).toHaveLength(5);
+      const truncated = warnSpy.mock.calls.filter((args) =>
+        String(args[0]).includes("warnings truncated"),
+      );
+      expect(truncated).toHaveLength(1);
+      expect(JSON.stringify(truncated[0])).toContain('"omitted":1');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 
