@@ -49,6 +49,11 @@ import * as Effect from "effect/Effect";
 import type { MarketHerdingAssessment, MarketStageResult } from "../market-stage.js";
 import type { DecisionRecord } from "../contracts/strategy-and-risk.js";
 import type { DbApi } from "../services.js";
+import {
+  noteSentinelAuditRowWritten,
+  sentinelAuditSignature,
+  shouldSkipUnchangedSentinelAuditRow,
+} from "./sentinel-audit.js";
 
 const logger = createLogger("market-stage");
 
@@ -74,6 +79,7 @@ export interface MarketStageTelemetryRuntime {
   readonly liveCycleSolPriceUsd: number | null;
   readonly cycleSolPriceUsdForEquity: number | null;
   marketStageResult: MarketStageResult;
+  readonly sentinelAuditLastRows?: Map<string, { signature: string; writtenAt: number }>;
 }
 
 function positiveFinite(value: number | null): number | null {
@@ -178,19 +184,25 @@ function runTelemetry(
       crash: result.known.crash,
     });
 
-    yield* rt.audit
-      .recordDecision({
-        timestamp: nowMs,
-        cycleId,
-        poolAddress: MARKET_STAGE_AUDIT_POOL,
-        action: "HOLD",
-        confidence: 1,
-        reasoning: row,
-        riskResult: { approved: true, reason: row },
-        executed: true,
-        paperTrading: rt.config.paperTrading,
-      })
-      .pipe(Effect.catch(() => Effect.void));
+    const stageSignature = sentinelAuditSignature(cycleId, row);
+    if (!shouldSkipUnchangedSentinelAuditRow(rt, MARKET_STAGE_AUDIT_POOL, stageSignature, nowMs)) {
+      const written = yield* rt.audit
+        .recordDecision({
+          timestamp: nowMs,
+          cycleId,
+          poolAddress: MARKET_STAGE_AUDIT_POOL,
+          action: "HOLD",
+          confidence: 1,
+          reasoning: row,
+          riskResult: { approved: true, reason: row },
+          executed: true,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.result);
+      if (written._tag === "Success") {
+        noteSentinelAuditRowWritten(rt, MARKET_STAGE_AUDIT_POOL, stageSignature, nowMs);
+      }
+    }
 
     yield* Effect.all(
       [

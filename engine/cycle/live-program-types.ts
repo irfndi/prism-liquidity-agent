@@ -326,6 +326,8 @@ export interface LiveProgramRuntime {
     readonly positionId: string;
   }) => Effect.Effect<void, never>;
   scanCount: number;
+  /** Last written signature per sentinel audit row (see sentinel-audit.ts). */
+  sentinelAuditLastRows: Map<string, { signature: string; writtenAt: number }>;
   lastWalletBalanceUsd: number;
   lastEntryCapWarningKey: string | null;
   paperCashUsd: number;
