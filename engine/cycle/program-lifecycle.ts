@@ -209,6 +209,8 @@ export function runLiveProgramLifecycle(
       deleteMetadata: (key) => Effect.runPromise(rt.db.deleteMetadata(key)),
       savePosition: (pos) => Effect.runPromise(rt.db.savePosition(pos)),
       savePositionEvent: (event) => Effect.runPromise(rt.db.savePositionEvent(event)),
+      getPositionEventsByPosition: (positionId) =>
+        Effect.runPromise(rt.db.getPositionEventsByPosition(positionId)),
     };
     rt.txHistorySweepDue = (
       sweepConfig: {
