@@ -63,7 +63,10 @@
 // against the production oracle, so a family that disagrees fails the gate, not the build.
 //
 // `serve` is the persistent worker mode: newline-delimited JSON requests on stdin, one
-// response line per request on stdout. It reuses `run_family` unchanged — no math here.
+// response line per request on stdout. A request is either one `family`/`args` call or a
+// `batch` array answered with one response line carrying one ordered result per item
+// (per-item errors are isolated; the batch line succeeds). It reuses `run_family`
+// unchanged — no math here.
 namespace prism_kernels
 
 pub const FAMILIES: [str; 54] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio"]
@@ -239,6 +242,40 @@ pub struct ServeRequest {
     pub args: str,
 }
 
+@derive(std.Json)
+pub struct ServeBatchItem {
+    pub family: str,
+    pub args: str,
+}
+
+@derive(std.Json)
+pub struct ServeEnvelope {
+    pub id: str,
+    pub family: Option<str>,
+    pub args: Option<str>,
+    pub batch: Option<Vec<ServeBatchItem>>,
+}
+
+fn json_result_ok(family: str, result: str) -> str {
+    let out = "{\"family\":"
+    out.push(std.json.encode(family))
+    out.push(",\"ok\":true,\"result\":")
+    out.push(std.json.encode(std.text.trim_end(result)))
+    out.push("}")
+    out
+}
+
+fn json_result_error(family: str, code: str, message: str) -> str {
+    let out = "{\"family\":"
+    out.push(std.json.encode(family))
+    out.push(",\"ok\":false,\"error\":{\"code\":")
+    out.push(std.json.encode(code))
+    out.push(",\"message\":")
+    out.push(std.json.encode(message))
+    out.push("}}")
+    out
+}
+
 fn json_response_ok(id: str, family: str, result: str) -> str {
     let out = ""
     out.push("{\"id\":")
@@ -268,21 +305,60 @@ fn json_response_error(id: Option<str>, family: str, code: str, message: str) ->
     out
 }
 
+fn serve_batch_item(item: ServeBatchItem) -> str {
+    if !family_known(item.family) {
+        return json_result_error(item.family, "unknown_family", "unknown kernel family")
+    }
+    let result = run_family(item.family, item.args) ?? {
+        return json_result_error(item.family, "malformed_args", "args are not a fixture for this family")
+    }
+    json_result_ok(item.family, result)
+}
+
+fn serve_batch_line(id: str, items: Vec<ServeBatchItem>) -> str {
+    let out = "{\"id\":"
+    out.push(std.json.encode(id))
+    out.push(",\"ok\":true,\"count\":")
+    out.push(std.text.show(items.len()).clone())
+    out.push(",\"results\":[")
+    let first = true
+    for i in 0..items.len() {
+        if !first {
+            out.push(",")
+        } else {
+            first = false
+        }
+        out.push(serve_batch_item(items[i]))
+    }
+    out.push("]}\n")
+    out
+}
+
+fn serve_single_line(id: str, family: Option<str>, args: Option<str>) -> str {
+    if family is .Some(name) && args is .Some(text) {
+        if !family_known(name) {
+            return json_response_error(.Some(id.clone()), name, "unknown_family", "unknown kernel family")
+        }
+        let result = run_family(name, text) ?? {
+            return json_response_error(.Some(id.clone()), name, "malformed_args", "args are not a fixture for this family")
+        }
+        return json_response_ok(id, name, result)
+    }
+    json_response_error(.Some(id.clone()), "", "malformed_json", "request is not a serve request")
+}
+
 pub fn serve_line(line: str) -> str {
     let trimmed = std.text.trim(line)
     if trimmed.is_empty() {
         return json_response_error(.None, "", "malformed_json", "empty request line")
     }
     let request = try {
-        std.json.decode<ServeRequest>(trimmed)?
+        std.json.decode<ServeEnvelope>(trimmed)?
     } catch { std.json.Bad { .. } => return json_response_error(.None, "", "malformed_json", "request is not a serve request") }
-    if !family_known(request.family) {
-        return json_response_error(.Some(request.id), request.family, "unknown_family", "unknown kernel family")
+    if request.batch is .Some(items) {
+        return serve_batch_line(request.id, items)
     }
-    let result = run_family(request.family, request.args) ?? {
-        return json_response_error(.Some(request.id), request.family, "malformed_args", "args are not a fixture for this family")
-    }
-    json_response_ok(request.id, request.family, result)
+    serve_single_line(request.id, request.family, request.args)
 }
 
 fn serve_write(text: str) -> bool needs { std.sys.Stdio } {
