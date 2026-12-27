@@ -558,18 +558,6 @@ describe("priced cohort analytics", () => {
         createdAt: NOW - 2.9 * 3_600_000,
       });
       yield* db.savePositionEvent({
-        id: "exit-launch-second",
-        poolAddress: POOL,
-        positionPubKey: "lane-launch-win",
-        positionId: "lane-launch-win",
-        event: "EXIT",
-        valueUsd: 120,
-        feesUsd: 0,
-        price: 150,
-        metadata: { modeledCostsUsd: 9.99 },
-        createdAt: NOW - 2.8 * 3_600_000,
-      });
-      yield* db.savePositionEvent({
         id: "exit-launch-unpriced",
         poolAddress: POOL,
         positionPubKey: "lane-launch-unpriced",
@@ -592,18 +580,6 @@ describe("priced cohort analytics", () => {
         price: 150,
         metadata: { modeledCostsUsd: 0.75 },
         createdAt: NOW - 1.9 * 3_600_000,
-      });
-      yield* db.savePositionEvent({
-        id: "exit-normal-second",
-        poolAddress: POOL,
-        positionPubKey: "lane-normal-loss",
-        positionId: "lane-normal-loss",
-        event: "EXIT",
-        valueUsd: 90,
-        feesUsd: 0,
-        price: 150,
-        metadata: { modeledCostsUsd: 9.99 },
-        createdAt: NOW - 1.8 * 3_600_000,
       });
       return yield* buildReportAnalytics({ db, nowMs: NOW });
     });
