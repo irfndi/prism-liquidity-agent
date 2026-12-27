@@ -43,6 +43,7 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 
 /** Due queue rows drained per claim pass (bounded, fail-open). */
 const FEE_CONVERSION_DRAIN_LIMIT = 10;
+const FEE_CONVERSION_CLAIM_LEASE_MS = 300_000;
 
 function parsePendingAtomic(raw: string): bigint | null {
   if (!/^\d+$/.test(raw)) return null;
@@ -1162,15 +1163,21 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
       function recordPendingConversionFailure(
         row: FeeConversionPendingRecord,
         error: string,
+        claimOwner?: string,
       ): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           const recordAttempt = rt.db.recordFeeConversionAttempt;
           if (!recordAttempt) return;
-          const updated = yield* recordAttempt({
+          const failureInput = {
             id: row.id,
             nowMs: Date.now(),
-            outcome: { kind: "failed", error },
-          }).pipe(
+            outcome: { kind: "failed" as const, error },
+          };
+          const attemptEffect =
+            claimOwner === undefined
+              ? recordAttempt(failureInput)
+              : recordAttempt({ ...failureInput, claimOwner });
+          const updated = yield* attemptEffect.pipe(
             Effect.catch((err) =>
               Effect.sync(() => {
                 logger.warn("[fee-conversion-retry] failed to persist retry failure", {
@@ -1309,14 +1316,20 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
         row: FeeConversionPendingRecord,
         chunkAtomic: bigint,
         nowMs: number,
+        claimOwner?: string,
       ): Effect.Effect<FeeConversionPendingRecord | null, never> {
         const recordAttempt = rt.db.recordFeeConversionAttempt;
         if (!recordAttempt) return Effect.succeed(null);
-        return recordAttempt({
+        const convertedInput = {
           id: row.id,
           nowMs,
-          outcome: { kind: "converted", convertedAmountAtomic: chunkAtomic },
-        }).pipe(
+          outcome: { kind: "converted" as const, convertedAmountAtomic: chunkAtomic },
+        };
+        const attemptEffect =
+          claimOwner === undefined
+            ? recordAttempt(convertedInput)
+            : recordAttempt({ ...convertedInput, claimOwner });
+        return attemptEffect.pipe(
           Effect.catch((err) =>
             Effect.sync(() => {
               logger.error("[fee-conversion-retry] converted on-chain but queue update failed", {
@@ -1342,10 +1355,16 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           readonly outputAtomic: bigint | null;
           readonly outputUsd: number | null;
         },
+        claimOwner?: string,
       ): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           const nowMs = Date.now();
-          const updated = yield* persistConvertedPendingAttempt(row, chunkAtomic, nowMs);
+          const updated = yield* persistConvertedPendingAttempt(
+            row,
+            chunkAtomic,
+            nowMs,
+            claimOwner,
+          );
           const chunkBookedUsd = pendingChunkBookedUsd(row, totalAtomic, chunkAtomic);
           const shortfall = feeConversionShortfallUsd({
             outputUsd: result.outputUsd,
@@ -1380,17 +1399,59 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
         });
       }
 
-      function drainOnePendingConversion(
+      function resolveBroadcastPendingConversion(
         row: FeeConversionPendingRecord,
+        totalAtomic: bigint,
+        claimOwner: string,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const signature = row.txSignature ?? "";
+          const inflightAtomic = parsePendingAtomic(row.inflightAmountAtomic ?? "");
+          const resolveOutput = rt.adapter.getConfirmedSwapTokenOutput;
+          if (resolveOutput && inflightAtomic !== null && inflightAtomic > 0n) {
+            const outputAtomic = yield* resolveOutput(signature, row.mint);
+            if (outputAtomic !== null && outputAtomic > 0n) {
+              yield* recordPendingConversionSuccess(
+                row,
+                totalAtomic,
+                inflightAtomic,
+                { signature, outputAtomic, outputUsd: null },
+                claimOwner,
+              );
+              return;
+            }
+          }
+          yield* recordPendingConversionFailure(
+            row,
+            `broadcast swap ${signature} could not be resolved; not re-selling`,
+            claimOwner,
+          );
+        });
+      }
+
+      function convertPendingChunks(
+        row: FeeConversionPendingRecord,
+        totalAtomic: bigint,
+        claimOwner: string,
       ): Effect.Effect<void, never> {
         return Effect.gen(function* () {
           const convert = rt.adapter.convertFeeTokenAmount;
           if (!convert) return;
-          const totalAtomic = parsePendingAtomic(row.amountAtomic);
-          if (totalAtomic === null || totalAtomic <= 0n) {
-            yield* recordPendingConversionFailure(row, "invalid pending amount_atomic");
-            return;
-          }
+          const onBroadcast = (signature: string, chunk: bigint) =>
+            Effect.gen(function* () {
+              const mark = rt.db.markFeeConversionPendingBroadcast;
+              if (!mark) return;
+              yield* mark({
+                id: row.id,
+                owner: claimOwner,
+                signature,
+                inflightAmountAtomic: chunk.toString(),
+                nowMs: Date.now(),
+              }).pipe(
+                Effect.asVoid,
+                Effect.catch(() => Effect.void),
+              );
+            });
           const chunks = feeConversionProbeChunks(totalAtomic);
           let lastError = "fee conversion retry failed";
           for (const chunk of chunks) {
@@ -1398,12 +1459,19 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               mint: row.mint,
               amountAtomic: chunk,
               destination: "accumulate-sol",
+              onBroadcast: (signature) => onBroadcast(signature, chunk),
             }).pipe(
               Effect.map((result) => ({ ok: true as const, result })),
               Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
             );
             if (attempt.ok) {
-              yield* recordPendingConversionSuccess(row, totalAtomic, chunk, attempt.result);
+              yield* recordPendingConversionSuccess(
+                row,
+                totalAtomic,
+                chunk,
+                attempt.result,
+                claimOwner,
+              );
               return;
             }
             lastError = errorMessage(attempt.error);
@@ -1411,7 +1479,64 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             // transient errors back off without slicing the sale.
             if (!isFeeConversionImpactError(attempt.error)) break;
           }
-          yield* recordPendingConversionFailure(row, lastError);
+          yield* recordPendingConversionFailure(row, lastError, claimOwner);
+        });
+      }
+
+      function drainOnePendingConversion(
+        row: FeeConversionPendingRecord,
+        claimOwner: string,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          if (!rt.adapter.convertFeeTokenAmount) return;
+          const totalAtomic = parsePendingAtomic(row.amountAtomic);
+          if (totalAtomic === null || totalAtomic <= 0n) {
+            yield* recordPendingConversionFailure(row, "invalid pending amount_atomic", claimOwner);
+            return;
+          }
+          // A persisted broadcast signature means an earlier worker already
+          // sent the swap. Resolve it on-chain instead of selling again.
+          if (row.txSignature != null && row.txSignature !== "") {
+            yield* resolveBroadcastPendingConversion(row, totalAtomic, claimOwner);
+            return;
+          }
+          yield* convertPendingChunks(row, totalAtomic, claimOwner);
+        });
+      }
+
+      function drainClaimedPendingConversion(
+        row: FeeConversionPendingRecord,
+      ): Effect.Effect<void, never> {
+        return Effect.gen(function* () {
+          const claimOwner = randomUUID();
+          const claim = rt.db.claimFeeConversionPending;
+          const release = rt.db.releaseFeeConversionPendingClaim;
+          if (claim) {
+            const nowMs = Date.now();
+            const claimed = yield* claim({
+              id: row.id,
+              owner: claimOwner,
+              nowMs,
+              leaseExpiresAt: nowMs + FEE_CONVERSION_CLAIM_LEASE_MS,
+            }).pipe(Effect.catch(() => Effect.succeed(false)));
+            if (!claimed) return;
+          }
+          const releaseClaim =
+            claim && release
+              ? release({ id: row.id, owner: claimOwner }).pipe(Effect.catch(() => Effect.void))
+              : Effect.void;
+          yield* drainOnePendingConversion(row, claimOwner).pipe(
+            Effect.ensuring(releaseClaim),
+            Effect.catch((err) =>
+              Effect.sync(() =>
+                logger.warn("[fee-conversion-retry] row processing failed — continuing fail-open", {
+                  id: row.id,
+                  pool: row.poolAddress,
+                  error: errorMessage(err),
+                }),
+              ),
+            ),
+          );
         });
       }
 
@@ -1437,20 +1562,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             ),
           );
           for (const row of due) {
-            yield* drainOnePendingConversion(row).pipe(
-              Effect.catch((err) =>
-                Effect.sync(() =>
-                  logger.warn(
-                    "[fee-conversion-retry] row processing failed — continuing fail-open",
-                    {
-                      id: row.id,
-                      pool: row.poolAddress,
-                      error: errorMessage(err),
-                    },
-                  ),
-                ),
-              ),
-            );
+            yield* drainClaimedPendingConversion(row);
           }
         });
       }

@@ -697,6 +697,8 @@ export interface AdapterClaimsApi {
     readonly mint: string;
     readonly amountAtomic: bigint;
     readonly destination: "accumulate-quote" | "accumulate-sol";
+    /** Called with the broadcast swap signature before output resolution. */
+    readonly onBroadcast?: (signature: string) => Effect.Effect<void, never>;
   }) => Effect.Effect<
     {
       readonly mint: string;
@@ -709,6 +711,16 @@ export interface AdapterClaimsApi {
     },
     Error
   >;
+
+  /**
+   * Confirmed output amount for an already-broadcast swap signature, used by
+   * the fee-conversion retry queue to resolve a crashed broadcast without
+   * re-selling the same tokens.
+   */
+  readonly getConfirmedSwapTokenOutput?: (
+    signature: string,
+    mint: string,
+  ) => Effect.Effect<bigint | null, never>;
 
   /**
    * Claim LM farm rewards for a position via the SDK's claimAllLMRewards

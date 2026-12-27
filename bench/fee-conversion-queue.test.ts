@@ -116,6 +116,7 @@ interface QueueHarnessInput {
     readonly mint: string;
     readonly amountAtomic: bigint;
     readonly destination: "accumulate-quote" | "accumulate-sol";
+    readonly onBroadcast?: (signature: string) => Effect.Effect<void, never>;
   }) => Effect.Effect<
     {
       readonly mint: string;
@@ -128,6 +129,10 @@ interface QueueHarnessInput {
     },
     Error
   >;
+  readonly getConfirmedSwapTokenOutput?: (
+    signature: string,
+    mint: string,
+  ) => Effect.Effect<bigint | null, never>;
 }
 
 function makeQueueLayer(input: QueueHarnessInput) {
@@ -186,10 +191,16 @@ function makeQueueLayer(input: QueueHarnessInput) {
       }),
     convertClaimedFees,
   } satisfies Partial<AdapterApi>;
-  const adapterOverrides: Partial<AdapterApi> =
-    input.convertFeeTokenAmount === undefined
-      ? baseAdapterOverrides
-      : { ...baseAdapterOverrides, convertFeeTokenAmount: input.convertFeeTokenAmount };
+  let adapterOverrides: Partial<AdapterApi> = { ...baseAdapterOverrides };
+  if (input.convertFeeTokenAmount !== undefined) {
+    adapterOverrides = { ...adapterOverrides, convertFeeTokenAmount: input.convertFeeTokenAmount };
+  }
+  if (input.getConfirmedSwapTokenOutput !== undefined) {
+    adapterOverrides = {
+      ...adapterOverrides,
+      getConfirmedSwapTokenOutput: input.getConfirmedSwapTokenOutput,
+    };
+  }
   const baseLayerOptions: Parameters<typeof makeTestLayer>[0] = {
     dbPath: tempDbPath(),
     adapter: makeAdapter(
@@ -306,8 +317,8 @@ describe("fee_conversion_pending migration (v58)", () => {
     const dbPath = tempDbPath();
     const db = createDatabase(dbPath);
     try {
-      expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 58 });
-      expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 58 });
+      expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 59 });
+      expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 59 });
       // SAFETY: PRAGMA table_info returns one row per column with a `name` field.
       const columns = (
         db.query("PRAGMA table_info(fee_conversion_pending)").all() as Array<{ name: string }>
@@ -326,6 +337,10 @@ describe("fee_conversion_pending migration (v58)", () => {
         "created_at",
         "updated_at",
         "next_retry_at",
+        "tx_signature",
+        "inflight_amount_atomic",
+        "claim_owner",
+        "claim_expires_at",
       ]);
       expect(db.query("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
 
@@ -355,7 +370,7 @@ describe("fee_conversion_pending migration (v58)", () => {
     // Reopen: migrations are idempotent, version stays 58, queued row survives.
     const reopened = createDatabase(dbPath);
     try {
-      expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 58 });
+      expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 59 });
       expect(reopened.query("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
       const store = createFeeConversionQueueStore(reopened);
       const rows = Effect.runSync(store.listFeeConversionPending());
@@ -698,6 +713,77 @@ describe("claimed-fee failure -> durable retry queue (program integration)", () 
     ).toBe(true);
   }, 30_000);
 
+  it("resolves a persisted broadcast signature on retry instead of re-selling", async () => {
+    const calls: bigint[] = [];
+    let resolveCalls = 0;
+    const convertFeeTokenAmount = vi.fn(
+      (input: {
+        readonly mint: string;
+        readonly amountAtomic: bigint;
+        readonly destination: "accumulate-quote" | "accumulate-sol";
+        readonly onBroadcast?: (signature: string) => Effect.Effect<void, never>;
+      }): Effect.Effect<
+        {
+          readonly mint: string;
+          readonly amountAtomic: string;
+          readonly destination: "accumulate-quote" | "accumulate-sol";
+          readonly targetMint: string;
+          readonly signature: string | null;
+          readonly outputAtomic: bigint | null;
+          readonly outputUsd: number | null;
+        },
+        Error
+      > => {
+        calls.push(input.amountAtomic);
+        return Effect.gen(function* () {
+          if (input.onBroadcast !== undefined) {
+            yield* input.onBroadcast("sig-broadcast");
+          }
+          return yield* Effect.fail(new Error("simulated crash after broadcast"));
+        });
+      },
+    );
+    const getConfirmedSwapTokenOutput = vi.fn(() => {
+      resolveCalls += 1;
+      return Effect.succeed(50n);
+    });
+    const { layer } = makeQueueLayer({
+      legStatus: "failed",
+      convertFeeTokenAmount,
+      getConfirmedSwapTokenOutput,
+    });
+    const first = await seedAndRunCycle(layer);
+    expect(first.pending).toHaveLength(1);
+    expect(first.pending[0]!.status).toBe("pending");
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      // SAFETY: DbLive's `db.db` is the bun:sqlite handle; raw UPDATE makes the
+      // backed-off retry due now.
+      const raw = db.db as { run: (sql: string) => void };
+      for (let pass = 0; pass < 2; pass += 1) {
+        raw.run("UPDATE fee_conversion_pending SET next_retry_at = 0");
+        yield* runProgramCycle(program, {
+          cycles: 2,
+          fallbackMs: 4_000,
+          requireCycleComplete: true,
+        });
+      }
+      return yield* db.listFeeConversionPending!();
+    });
+    const rows = await Effect.runPromise(
+      asOwner<
+        Effect.Effect<
+          ReadonlyArray<{ status: string; amountAtomic: string; attempts: number }>,
+          Error,
+          never
+        >
+      >(Effect.provide(test, layer)),
+    );
+    expect(calls).toEqual([100n]);
+    expect(resolveCalls).toBe(1);
+    expect(rows[0]).toMatchObject({ status: "converted", amountAtomic: "0", attempts: 0 });
+  }, 30_000);
+
   it("does not enqueue an unresolved conversion leg (swap may still land)", async () => {
     const { layer } = makeQueueLayer({ legStatus: "unresolved" });
     const first = await seedAndRunCycle(layer);
@@ -710,4 +796,65 @@ describe("claimed-fee failure -> durable retry queue (program integration)", () 
       ),
     ).toBe(true);
   }, 30_000);
+});
+
+describe("fee_conversion_pending in-flight claim", () => {
+  it("claims a due row once; a rival fails until the lease expires", () => {
+    const dbPath = tempDbPath();
+    const db = createDatabase(dbPath);
+    try {
+      const store = createFeeConversionQueueStore(db);
+      const row = Effect.runSync(
+        store.enqueueFeeConversionPending({
+          positionId: POS_ID,
+          poolAddress: POOL,
+          mint: MEME_MINT,
+          amountAtomic: 100n,
+          estimatedUsd: 5,
+          error: "Swap price impact exceeds 100bps",
+          nowMs: 1_000,
+        }),
+      );
+      const claimA = Effect.runSync(
+        store.claimFeeConversionPending({
+          id: row.id,
+          owner: "worker-a",
+          nowMs: 61_000,
+          leaseExpiresAt: 70_000,
+        }),
+      );
+      const claimB = Effect.runSync(
+        store.claimFeeConversionPending({
+          id: row.id,
+          owner: "worker-b",
+          nowMs: 62_000,
+          leaseExpiresAt: 72_000,
+        }),
+      );
+      Effect.runSync(
+        store.markFeeConversionPendingBroadcast({
+          id: row.id,
+          owner: "worker-a",
+          signature: "sig-inflight",
+          inflightAmountAtomic: "100",
+          nowMs: 62_000,
+        }),
+      );
+      const stored = Effect.runSync(store.listFeeConversionPending());
+      const claimAfterExpiry = Effect.runSync(
+        store.claimFeeConversionPending({
+          id: row.id,
+          owner: "worker-b",
+          nowMs: 70_000,
+          leaseExpiresAt: 80_000,
+        }),
+      );
+      expect(claimA).toBe(true);
+      expect(claimB).toBe(false);
+      expect(stored[0]?.txSignature).toBe("sig-inflight");
+      expect(claimAfterExpiry).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
 });
