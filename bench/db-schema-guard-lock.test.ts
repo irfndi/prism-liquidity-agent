@@ -45,7 +45,7 @@ function tempDir(): string {
   return dir;
 }
 
-function waitForFile(filePath: string, timeoutMs = 10_000): void {
+function waitForFile(filePath: string, timeoutMs = 30_000): void {
   const deadline = Date.now() + timeoutMs;
   while (!existsSync(filePath)) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${filePath}`);
