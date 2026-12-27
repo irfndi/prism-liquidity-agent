@@ -1,8 +1,4 @@
 import type { Database } from "bun:sqlite";
-import { feeConversionQueueMigration } from "./fee-conversion-queue.js";
-
-export { feeConversionQueueMigration };
-
 /**
  * One EXIT event per position: readers (actualization vs PnL audit) select the
  * first EXIT row and can disagree if a retry or concurrent close writes a

@@ -13,7 +13,8 @@ import {
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
-import { feeConversionQueueMigration, positionEventsExitUniqueMigration } from "./db/tail-migrations.js";
+import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
+import { positionEventsExitUniqueMigration } from "./db/tail-migrations.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
