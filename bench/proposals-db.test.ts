@@ -405,3 +405,27 @@ describe("DbService proposals queue", () => {
     );
   });
 });
+
+describe("proposal execution claim", () => {
+  it("claims an approved proposal atomically and releases on definite failure", async () => {
+    const result = await withDb((db) =>
+      Effect.gen(function* () {
+        yield* db.insertProposal(makeProposal("p-claim", "pool-claim"), 50);
+        yield* db.setProposalStatus("p-claim", "approved");
+        const first = yield* db.claimProposalExecution("p-claim", 10_000);
+        const second = yield* db.claimProposalExecution("p-claim", 10_001);
+        const claimed = yield* db.getProposal("p-claim");
+        const released = yield* db.releaseProposalExecutionClaim("p-claim");
+        const after = yield* db.getProposal("p-claim");
+        const reclaim = yield* db.claimProposalExecution("p-claim", 10_002);
+        return { first, second, claimed, released, after, reclaim };
+      }),
+    );
+    expect(result.first).toBe(true);
+    expect(result.second).toBe(false);
+    expect(result.claimed?.status).toBe("executing");
+    expect(result.released).toBe(true);
+    expect(result.after?.status).toBe("approved");
+    expect(result.reclaim).toBe(true);
+  });
+});
