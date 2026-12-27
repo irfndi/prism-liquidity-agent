@@ -102,9 +102,9 @@ describe("DbService — fee_claims", () => {
 
   it("getUnreportedFeeClaims returns only claims with reported_to_api = 0", () => {
     const layer = DbLive(":memory:");
-    const a = makeFeeClaim({ createdAt: 1000 });
-    const b = makeFeeClaim({ createdAt: 2000 });
-    const c = makeFeeClaim({ createdAt: 3000 });
+    const a = makeFeeClaim({ createdAt: 1000, txSignature: "txSigA" });
+    const b = makeFeeClaim({ createdAt: 2000, txSignature: "txSigB" });
+    const c = makeFeeClaim({ createdAt: 3000, txSignature: "txSigC" });
 
     const result = run(
       Effect.gen(function* () {
@@ -203,9 +203,9 @@ describe("DbService — fee_claims", () => {
     const result = run(
       Effect.gen(function* () {
         const db = yield* DbService;
-        const first = makeFeeClaim({ createdAt: 1000 });
-        const second = makeFeeClaim({ createdAt: 2000 });
-        const third = makeFeeClaim({ createdAt: 3000 });
+        const first = makeFeeClaim({ createdAt: 1000, txSignature: "txSigOrder1" });
+        const second = makeFeeClaim({ createdAt: 2000, txSignature: "txSigOrder2" });
+        const third = makeFeeClaim({ createdAt: 3000, txSignature: "txSigOrder3" });
         yield* db.saveFeeClaim(third);
         yield* db.saveFeeClaim(first);
         yield* db.saveFeeClaim(second);
@@ -244,8 +244,10 @@ describe("DbService — fee_claims", () => {
     const result = run(
       Effect.gen(function* () {
         const db = yield* DbService;
-        yield* db.saveFeeClaim(makeFeeClaim({ reportedToApi: true }));
-        yield* db.saveFeeClaim(makeFeeClaim({ reportedToApi: false }));
+        yield* db.saveFeeClaim(makeFeeClaim({ reportedToApi: true, txSignature: "txSigReported" }));
+        yield* db.saveFeeClaim(
+          makeFeeClaim({ reportedToApi: false, txSignature: "txSigUnreported" }),
+        );
         return yield* db.getUnreportedFeeClaims();
       }),
       layer,
@@ -283,5 +285,23 @@ describe("DbService — fee_claims", () => {
     );
 
     expect(result).toEqual([]);
+  });
+});
+
+describe("fee_claims tx signature uniqueness", () => {
+  it("a retried save with the same tx signature is idempotent", () => {
+    const layer = DbLive(":memory:");
+    const result = run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const claim = makeFeeClaim({ txSignature: "exit-sweep:pos-1", id: "first-id" });
+        yield* db.saveFeeClaim(claim);
+        yield* db.saveFeeClaim({ ...claim, id: "second-id" });
+        return yield* db.getUnreportedFeeClaims();
+      }),
+      layer,
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0]!.id).toBe("first-id");
   });
 });

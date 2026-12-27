@@ -467,6 +467,7 @@ function quoteAndSubmitSettlement(
         ...job,
         status: "prepared",
         attempts: job.attempts + 1,
+        txSignature: prepared.preparedSignature ?? job.txSignature,
         confirmedOutputAtomic: null,
         outputUsd: null,
         executionCostUsd: null,

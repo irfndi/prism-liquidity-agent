@@ -164,6 +164,23 @@ describe("Telegram alert delivery via Cloudflare Queue", () => {
     expect(row).toMatchObject({ delivered_at: null, delivery_attempts: 1 });
   });
 
+  it("a redelivered or concurrent queue message sends Telegram only once", async () => {
+    await seedUserAndAlert("12345");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const first = fakeMessage({ alertId: "alert-1" });
+    const second = fakeMessage({ alertId: "alert-1" });
+    await botWorker.queue(
+      fakeBatch([first, second]),
+      { ...env, TELEGRAM_BOT_TOKEN: "bot-token" } as unknown as typeof env,
+      createExecutionContext(),
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(first.ack).toHaveBeenCalledTimes(1);
+    expect(second.ack).toHaveBeenCalledTimes(1);
+  });
+
   it("queue consumer acks without sending for unlinked or opted-out users", async () => {
     await seedUserAndAlert(null);
     const fetchSpy = vi.spyOn(globalThis, "fetch");

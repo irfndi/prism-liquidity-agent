@@ -12,6 +12,7 @@ import {
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
+import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
 import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
 import { positionEventsExitUniqueMigration } from "./db/tail-migrations.js";
 import type { SchemaVersionMismatchError } from "./harness-contracts.js";
@@ -1959,5 +1960,6 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   positionsClosedLedgerIndexesMigration,
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
   feeConversionQueueMigration,
+  feeClaimsTxSignatureIndexMigration,
   positionEventsExitUniqueMigration,
 ];

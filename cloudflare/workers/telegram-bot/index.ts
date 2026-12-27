@@ -584,6 +584,9 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   stablecoin_depeg: "Stablecoin Depeg",
   liquidity_drain: "Liquidity Drain",
   il_dominance: "IL Dominance",
+  engine_cycle_failed: "Engine cycle failed",
+  engine_heartbeat_stale: "Engine heartbeat stale",
+  safety_pause: "Safety pause",
   settlement_failed: "Settlement failed",
 };
 
@@ -874,6 +877,31 @@ function processQueuedAlert(
         ? row.telegram_id
         : null;
     if (telegramId === null || row.alerts_enabled === 0) return "ack" as const;
+    // Atomic pre-send claim shared with the flush endpoint: only one delivery
+    // path may own the row at a time. A concurrent flush or queue redelivery
+    // sees a live claim and backs off instead of sending a duplicate message.
+    const claimToken = crypto.randomUUID();
+    const claimedAt = Date.now();
+    const claimed = yield* Effect.tryPromise(() =>
+      env.DB.prepare(
+        `UPDATE alerts
+         SET claim_token = ?, claimed_at = ?
+         WHERE id = ?
+           AND delivered_at IS NULL
+           AND (claim_token IS NULL OR claimed_at < ?)
+         RETURNING id`,
+      )
+        .bind(claimToken, claimedAt, alertId, claimedAt - CLAIM_RECLAIM_MS)
+        .first<{ id?: unknown }>(),
+    );
+    if (!claimed) {
+      const state = yield* Effect.tryPromise(() =>
+        env.DB.prepare("SELECT delivered_at FROM alerts WHERE id = ?")
+          .bind(alertId)
+          .first<{ delivered_at?: unknown }>(),
+      );
+      return state?.delivered_at != null ? ("ack" as const) : ("retry" as const);
+    }
     const severity = typeof row.severity === "string" ? row.severity : "info";
     const message = typeof row.message === "string" ? row.message : "";
     const poolAddress =
@@ -891,9 +919,9 @@ function processQueuedAlert(
         env.DB.prepare(
           `UPDATE alerts
            SET delivered_at = CURRENT_TIMESTAMP, claim_token = NULL, claimed_at = NULL
-           WHERE id = ? AND delivered_at IS NULL`,
+           WHERE id = ? AND delivered_at IS NULL AND claim_token = ?`,
         )
-          .bind(alertId)
+          .bind(alertId, claimToken)
           .run(),
       );
       return "ack" as const;
@@ -904,9 +932,9 @@ function processQueuedAlert(
       env.DB.prepare(
         `UPDATE alerts
          SET claim_token = NULL, claimed_at = NULL, delivery_attempts = delivery_attempts + 1
-         WHERE id = ? AND delivered_at IS NULL`,
+         WHERE id = ? AND delivered_at IS NULL AND claim_token = ?`,
       )
-        .bind(alertId)
+        .bind(alertId, claimToken)
         .run(),
     );
     return attempts + 1 >= QUEUE_MAX_ATTEMPTS ? ("ack" as const) : ("retry" as const);

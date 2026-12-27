@@ -856,6 +856,19 @@ interface InsertSideEffects {
   readonly attemptsToClear: Set<string>;
 }
 
+async function repairPartialBackfillEvents(
+  deps: TxHistorySweepDeps,
+  closed: ClosedMissedPosition,
+): Promise<void> {
+  const readEvents = deps.db.getPositionEventsByPosition;
+  if (readEvents === undefined) return;
+  const events = await readEvents(closed.positionPubKey).catch(() => []);
+  const hasEnter = events.some((event) => event.event === "ENTER");
+  const hasExit = events.some((event) => event.event === "EXIT");
+  if (!hasEnter) await deps.db.savePositionEvent(backfillEvent(closed, "ENTER"));
+  if (!hasExit) await deps.db.savePositionEvent(backfillEvent(closed, "EXIT"));
+}
+
 async function insertOneClosed(
   deps: TxHistorySweepDeps,
   closed: ClosedMissedPosition,
@@ -866,6 +879,7 @@ async function insertOneClosed(
   const existing = await deps.db.getPosition(closed.positionPubKey);
   if (existing !== null) {
     sideEffects.attemptsToClear.add(attemptsKey);
+    await repairPartialBackfillEvents(deps, closed);
     return "known";
   }
   const tombstone = await deps.db.getMetadata(`reaped_empty:${closed.positionPubKey}`);

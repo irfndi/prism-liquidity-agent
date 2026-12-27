@@ -85,7 +85,9 @@ function retireConsumedProposals(db: Database): void {
 }
 
 function narrowProposalStatus(status: string): AgentProposal["status"] {
-  return status === "approved" || status === "rejected" ? status : "pending";
+  return status === "approved" || status === "executing" || status === "rejected"
+    ? status
+    : "pending";
 }
 
 function narrowProposalSource(source: string): AgentProposal["source"] {
@@ -304,6 +306,8 @@ type ProposalStore = Pick<
   | "listProposals"
   | "getProposal"
   | "setProposalStatus"
+  | "claimProposalExecution"
+  | "releaseProposalExecutionClaim"
   | "approveProposalIfFresh"
   | "rejectProposalIfReviewed"
   | "deleteProposal"
@@ -364,6 +368,25 @@ export function createProposalStore(db: Database): ProposalStore {
         return row ? rowToProposal(row) : null;
       }),
 
+    claimProposalExecution: (proposalId, now = Date.now()) =>
+      tryDb(() => {
+        const changes = runOne(
+          db,
+          "UPDATE proposals SET status = 'executing', approved_at = ? WHERE proposal_id = ? AND status = 'approved'",
+          now,
+          proposalId,
+        );
+        return changes > 0;
+      }),
+    releaseProposalExecutionClaim: (proposalId) =>
+      tryDb(() => {
+        const changes = runOne(
+          db,
+          "UPDATE proposals SET status = 'approved' WHERE proposal_id = ? AND status = 'executing'",
+          proposalId,
+        );
+        return changes > 0;
+      }),
     setProposalStatus: (proposalId, status, fromStatuses) =>
       tryDb(() => {
         // Optional from-guard closes the read-then-write race for the
