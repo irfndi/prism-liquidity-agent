@@ -1,7 +1,10 @@
-import type { EngineAlert } from "../services.js";
+import * as Effect from "effect/Effect";
+import type { AlertApi, EngineAlert } from "../services.js";
 import type { SettlementJobRecord } from "../types.js";
+import { processSettlementJobs } from "./settlement-actualization.js";
+import type { SettlementProcessorInput } from "./settlement-retry.js";
 
-export interface SkippedSettlementActualization {
+interface SkippedSettlementActualization {
   readonly positionId: string;
   readonly nonDirectWithdrawnUsd: number;
   readonly groupGrossSaleUsd: number;
@@ -46,4 +49,25 @@ export function settlementFailureAlerts(
     });
   }
   return alerts;
+}
+
+export function processSettlementJobsWithAlerts(
+  input: SettlementProcessorInput & { readonly alertSvc: AlertApi },
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+  return Effect.gen(function* () {
+    const previousStatusById = new Map(input.jobs.map((job) => [job.id, job.status] as const));
+    const skippedActualizations: SkippedSettlementActualization[] = [];
+    const processedJobs = yield* processSettlementJobs({
+      ...input,
+      onActualizationSkipped: (details) => skippedActualizations.push(details),
+    });
+    for (const alert of settlementFailureAlerts(
+      previousStatusById,
+      processedJobs,
+      skippedActualizations,
+    )) {
+      yield* input.alertSvc.sendAlert(alert);
+    }
+    return processedJobs;
+  });
 }

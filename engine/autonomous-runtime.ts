@@ -47,8 +47,8 @@ export {
 } from "./autonomous/settlement-execution.js";
 export { processSettlementJobs } from "./autonomous/settlement-actualization.js";
 export {
+  processSettlementJobsWithAlerts,
   settlementFailureAlerts,
-  type SkippedSettlementActualization,
 } from "./autonomous/settlement-failure-alerts.js";
 export {
   loadPositionBackedMints,

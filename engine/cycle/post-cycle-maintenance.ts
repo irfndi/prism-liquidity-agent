@@ -11,11 +11,9 @@ import {
   decayExecutionFailureCounter,
   oldestActiveSettlementAgeMs,
   persistSweptSettlementJobs,
-  processSettlementJobs,
-  settlementFailureAlerts,
+  processSettlementJobsWithAlerts,
   settlementOverduePauseAction,
   type SettlementOverduePauseAction,
-  type SkippedSettlementActualization,
   shouldAutoResolveCoreDataPause,
   shouldAutoResolveExecutionFailuresPause,
   shouldTriggerSafetyPause,
@@ -795,22 +793,6 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     });
   }
 
-  function notifySettlementAlerts(
-    previousStatusById: ReadonlyMap<string, SettlementJobRecord["status"]>,
-    processedJobs: ReadonlyArray<SettlementJobRecord>,
-    skippedActualizations: ReadonlyArray<SkippedSettlementActualization>,
-  ): Effect.Effect<void, never> {
-    return Effect.gen(function* () {
-      for (const alert of settlementFailureAlerts(
-        previousStatusById,
-        processedJobs,
-        skippedActualizations,
-      )) {
-        yield* rt.alertSvc.sendAlert(alert);
-      }
-    });
-  }
-
   /** Autonomous settlement phase: orphan sweep, job processing, overdue pause.
    * Returns the oldest stuck-settlement age for the cycle safety evaluation. */
   function runCycleSettlementPhase(): Effect.Effect<number, never> {
@@ -853,11 +835,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanJobs);
         settlementJobs.push(...persistedOrphanJobs);
       }
-      const previousSettlementStatus = new Map(
-        settlementJobs.map((job) => [job.id, job.status] as const),
-      );
-      const skippedActualizations: Array<SkippedSettlementActualization> = [];
-      const processedJobs = yield* processSettlementJobs({
+      const processedJobs = yield* processSettlementJobsWithAlerts({
         adapter: rt.adapter,
         db: rt.db,
         jobs: settlementJobs,
@@ -873,9 +851,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           ? { solPriceUsd: rt.liveCycleSolPriceUsd }
           : undefined),
         ...settlementCloseCosts,
-        onActualizationSkipped: (details) => skippedActualizations.push(details),
+        alertSvc: rt.alertSvc,
       });
-      yield* notifySettlementAlerts(previousSettlementStatus, processedJobs, skippedActualizations);
       // Issue #196 (clock skew): evaluate the overdue age against the SAME
       // clock the retry scheduling used (settlementNow) — a retry stamped
       // this cycle must never read as already-past against a fresher clock.
