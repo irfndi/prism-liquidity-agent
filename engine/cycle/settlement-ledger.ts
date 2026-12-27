@@ -336,7 +336,7 @@ export function recordExitSweepFeeClaim(
       const sweepSol = solFlowValue(pendingFeeUsd, liveCycleSolPriceUsd(deps));
       yield* deps.db
         .saveFeeClaim({
-          id: randomUUID(),
+          id: `fee-claim-${sweepTxSignature}`,
           poolAddress: decision.poolAddress,
           positionPubkey: pos.positionPubKey,
           feeX: pendingFeeX,
