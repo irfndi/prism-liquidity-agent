@@ -1529,8 +1529,10 @@ export function runEnterSlotPhase(
               belowSpotBidAskPlan === null ? supportRangePlan : null;
             // The deposit shape execution will force, resolved from the SAME
             // precedence the decision fields use: below-spot BidAsk wins, then
-            // the support-range band (two-sided), then the TA dip, then the
-            // TP-rearm dip. The economic gates price THAT shape's loss cap.
+            // the support-range band (two-sided), then the TA dip (which owns
+            // the shape — a support-spot dip with no forced leg is two-sided),
+            // then the TP-rearm dip when no TA dip exists. The economic gates
+            // price THAT shape's loss cap.
             const normalEntrySingleSidedSide =
               belowSpotBidAskPlan !== null
                 ? belowSpotBidAskPlan.forceSingleSided

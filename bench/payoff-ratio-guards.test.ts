@@ -456,6 +456,31 @@ describe("[expected-profit] asymmetric payoff ratio (gate integration)", () => {
     ).toBeUndefined();
   });
 
+  it("keeps a two-sided support-spot TA dip under the base cap (TP rearm cannot override it)", async () => {
+    const stub = makeGateStub({
+      config: { expectedProfitMinRiskRewardRatio: 5, singleSidedMaxPositionLossPct: 0.6 },
+    });
+    // A present TA dip owns the deposit shape: support-spot is two-sided even
+    // while a TP-rearm Y plan is still active, and it must never fall through
+    // to that TP-rearm side.
+    expect(
+      resolveNormalEntrySingleSidedSide(
+        null,
+        { singleSided: null, dipOffsetBins: -6, kind: "support-spot" },
+        { dipOffsetBins: -6, singleSidedSide: "y" },
+      ),
+    ).toBeUndefined();
+    const verdict = await Effect.runPromise(
+      evaluateExpectedProfitGate(stub.rt, stub.frame, 50, undefined, false),
+    );
+    expect(verdict.blocked).toBe(true);
+    if (verdict.blocked) expect(verdict.reason).toContain("10% loss cap");
+    // Without the TA dip, the same TP-rearm plan still resolves single-sided.
+    expect(
+      resolveNormalEntrySingleSidedSide(null, null, { dipOffsetBins: -6, singleSidedSide: "y" }),
+    ).toBe("y");
+  });
+
   it("is inert when the applicable loss cap is disabled", async () => {
     const stub = makeGateStub({
       config: {

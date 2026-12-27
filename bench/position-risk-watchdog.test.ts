@@ -596,6 +596,30 @@ describe("position risk watchdog — loss-cap fresh-observation confirmation", (
     return { h, setMark: (next) => (markUsd = next) };
   }
 
+  /** Live-mark harness whose valuation read can FAIL (null = unverified fallback). */
+  async function makeUnverifiedMarkHarness(
+    confirmPolls: number,
+    initialMarkUsd: number,
+    pool: PoolState,
+  ): Promise<{ readonly h: WatchdogHarness; setMark: (markUsd: number | null) => void }> {
+    let markUsd: number | null = initialMarkUsd;
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: {
+        ...confirmConfig,
+        positionLossCapConfirmPolls: confirmPolls,
+        paperTrading: false,
+        autonomousTokenMode: "live",
+      },
+      adapterOverrides: {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-live",
+        getPositionValueUsd: () => Effect.succeed(markUsd),
+      },
+    });
+    return { h, setMark: (next) => (markUsd = next) };
+  }
+
   it("requires two FRESH (>60 s apart) breach observations at confirmPolls 2", async () => {
     const { h } = await makeConfirmHarness(2, 884); // −11.6% on a −10% cap
     await seedPosition(h, liveMarkPosition());
@@ -653,6 +677,68 @@ describe("position risk watchdog — loss-cap fresh-observation confirmation", (
 
     // t=122 s: second fresh breach observation confirms.
     vi.setSystemTime(t0 + 122_000);
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+  });
+
+  it("does not confirm from an unverified fallback mark, even a breached one", async () => {
+    // −11.6% verified at t=0; the $115.20 pool price makes the HODL fallback
+    // (≈$884) a BREACH but not a severe one, so only the confirmation gate —
+    // not the 1.5× bypass — decides whether the second poll exits.
+    const pool = makePool({ address: POOL, currentPrice: 115.2 });
+    const { h, setMark } = await makeUnverifiedMarkHarness(2, 884, pool);
+    await seedPosition(h, liveMarkPosition());
+
+    const t0 = Date.now();
+    await poll(h); // verified breach observation 1 — pending
+    expect(h.decisions).toHaveLength(0);
+
+    vi.setSystemTime(t0 + 61_000);
+    setMark(null); // live valuation read failed → unverified fallback substituted
+    await poll(h);
+    const pos = h.rt.trackedPositions.get(POSITION_ID);
+    expect(pos?.valueMarkKnown).toBe(false);
+    // The fallback estimate WAS below the −10% floor (≈$884 on $1,000), so an
+    // unguarded second observation would have confirmed the EXIT here.
+    expect(pos?.currentValueUsd ?? Number.NaN).toBeGreaterThan(850);
+    expect(pos?.currentValueUsd ?? Number.NaN).toBeLessThan(900);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+
+    // t=122 s: a true verified breach confirms the PRESERVED streak.
+    vi.setSystemTime(t0 + 122_000);
+    setMark(884);
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+  });
+
+  it("does not let an unverified healthy fallback clear a pending breach streak", async () => {
+    // $150 pool price makes the HODL fallback read healthy (≈$1,000) while the
+    // live valuation read fails — it must neither reset nor count the streak.
+    const pool = makePool({ address: POOL, currentPrice: 150 });
+    const { h, setMark } = await makeUnverifiedMarkHarness(2, 884, pool);
+    await seedPosition(h, liveMarkPosition());
+
+    const t0 = Date.now();
+    await poll(h); // verified breach observation 1 — pending
+    expect(h.decisions).toHaveLength(0);
+
+    vi.setSystemTime(t0 + 30_000);
+    setMark(null);
+    await poll(h);
+    const pos = h.rt.trackedPositions.get(POSITION_ID);
+    expect(pos?.valueMarkKnown).toBe(false);
+    expect(pos?.currentValueUsd ?? 0).toBeGreaterThan(900);
+    expect(h.decisions).toHaveLength(0);
+
+    // t=61 s: the real verified breach is the second FRESH observation, so the
+    // pending t=0 streak still confirms (the fallback never cleared it).
+    vi.setSystemTime(t0 + 61_000);
+    setMark(884);
     await poll(h);
     expect(h.decisions).toHaveLength(1);
     expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");

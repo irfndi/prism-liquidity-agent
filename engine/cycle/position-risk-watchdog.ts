@@ -456,16 +456,29 @@ function evaluateWatchdogLossCap(
     maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
   };
   const confirmPolls = rt.config.positionLossCapConfirmPolls ?? 1;
+  const breached = isPositionLossCapBreached(lossInput);
+  const severeBreach = isSeverePositionLossCapBreach(lossInput);
   // Opt-in confirmation: a breach only fires after `confirmPolls` FRESH
   // observations (spaced past the 60 s adapter mark cache), so a cached mark
   // replay cannot double-count itself. Default 1 = exit on this poll. A deep
   // crash at/over 1.5× the cap bypasses confirmation entirely.
-  const confirmation = confirmLossCapBreach(lossCapStreaksFor(rt), pos.positionId, {
-    breached: isPositionLossCapBreached(lossInput),
-    confirmPolls,
-    nowMs: Date.now(),
-    severeBreach: isSeverePositionLossCapBreach(lossInput),
-  });
+  //
+  // Once confirmation is armed, an UNVERIFIED fallback mark (the live valuation
+  // read returned null and a HODL/deposit estimate substituted) is not
+  // evidence: it may neither advance a pending streak into an EXIT nor reset
+  // one. The severe bypass still fires (a rug never waits), and confirmPolls 1
+  // keeps its shipped immediate behavior.
+  const unverifiedFallback = confirmPolls > 1 && pos.valueMarkKnown !== true;
+  const confirmation =
+    unverifiedFallback && !severeBreach
+      ? null
+      : confirmLossCapBreach(lossCapStreaksFor(rt), pos.positionId, {
+          breached,
+          confirmPolls,
+          nowMs: Date.now(),
+          severeBreach,
+        });
+  if (confirmation === null) return null;
   if (confirmation.pending && confirmation.streak === 1) {
     logger.info(
       "[risk-watchdog] loss-cap breach awaiting a fresh confirming observation (past the 60 s mark cache)",
