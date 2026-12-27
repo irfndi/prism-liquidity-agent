@@ -79,6 +79,7 @@ import { makerUnwind } from "./parity-maker-unwind.js";
 import { companionGuard } from "./parity-companion-guard.js";
 import { token2022 } from "./parity-token2022.js";
 import { txPriority } from "./parity-tx-priority.js";
+import { versionPolicy } from "./parity-version-policy.js";
 import { companionCardFrameDiffs, companionCardGoldenDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1883,6 +1884,7 @@ const FAMILIES = [
   companionGuard,
   token2022,
   txPriority,
+  versionPolicy,
 ];
 
 function hasBlood(): boolean {

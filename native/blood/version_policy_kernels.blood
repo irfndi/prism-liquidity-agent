@@ -1,0 +1,132 @@
+// Version-policy ENTER-only halt integer kernels (version-policy family).
+//
+// Three oracles must agree:
+// - TS oracle: `versionPolicyBlocksAction` and `evaluateVersionPolicy` in
+//   `engine/version-policy.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `versionPolicyBlocksAction` and `versionPolicyBlocksEnter` (laws in
+//   `Laws.lean`)
+// - this file
+//
+// Action codes match the Lean contract: 1 = ENTER, 2 = EXIT, 3 = REBALANCE,
+// 4 = HOLD, 5 = SETTLEMENT, 6 = CLAIM, 7 = RECONCILE, 8 = CLOSE. Only ENTER can
+// ever be blocked; every other action (and every unknown code) returns false.
+// The ENTER gate is the fail-open state conjunction: enabled, not overridden,
+// valid policy, fresh cache, verified signature, grace ended, version below
+// the minimum.
+namespace version_policy_kernels
+
+pub const ACTION_ENTER: u64 = 1
+
+@derive(Copy)
+pub struct PolicyFlags {
+    pub enabled: bool,
+    pub override_flag: bool,
+    pub valid: bool,
+    pub fresh: bool,
+    pub verified: bool,
+    pub in_grace: bool,
+    pub version_below: bool,
+}
+
+/// Only ENTER can be blocked, and only when the policy says so (Lean
+/// `versionPolicyBlocksAction`).
+pub fn version_policy_blocks_action(action_code: u64, blocks_enter: bool) -> bool {
+    action_code == ACTION_ENTER && blocks_enter
+}
+
+/// Policy ENTER gate (Lean `versionPolicyBlocksEnter`): fail-open on every
+/// disabled/unverifiable/stale/in-grace/not-below state.
+pub fn version_policy_blocks_enter(flags: PolicyFlags) -> bool {
+    flags.enabled &&
+        !flags.override_flag &&
+        flags.valid &&
+        flags.fresh &&
+        flags.verified &&
+        !flags.in_grace &&
+        flags.version_below
+}
+
+@derive(std.Json)
+pub struct ActionCase {
+    pub name: str,
+    pub action: str,
+    pub action_code: u64,
+    pub blocks_enter: bool,
+    pub expected_blocked: bool,
+}
+
+@derive(std.Json)
+pub struct StateCase {
+    pub name: str,
+    pub enabled: bool,
+    pub override_flag: bool,
+    pub valid: bool,
+    pub fresh: bool,
+    pub verified: bool,
+    pub in_grace: bool,
+    pub version_below: bool,
+    pub expected_blocks_enter: bool,
+}
+
+@derive(std.Json)
+pub struct VersionPolicyFile {
+    pub blocks_action: Vec<ActionCase>,
+    pub blocks_enter: Vec<StateCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_row(family: str, name: str, verdict: bool, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    push_bool(mut out, verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<VersionPolicyFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.blocks_action.len() {
+        let c = file.blocks_action[i]
+        let blocked = version_policy_blocks_action(c.action_code, c.blocks_enter)
+        emit_row("blocks_action", c.name, blocked, first, mut out)
+        first = false
+    }
+    for i in 0..file.blocks_enter.len() {
+        let c = file.blocks_enter[i]
+        let blocked = version_policy_blocks_enter(
+            PolicyFlags {
+                enabled: c.enabled,
+                override_flag: c.override_flag,
+                valid: c.valid,
+                fresh: c.fresh,
+                verified: c.verified,
+                in_grace: c.in_grace,
+                version_below: c.version_below,
+            },
+        )
+        emit_row("blocks_enter", c.name, blocked, first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

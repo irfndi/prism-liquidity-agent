@@ -4679,3 +4679,93 @@ test "tx-priority malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// ─── Version-policy ENTER gate ──────────────────────────────────────────────
+
+priv fn version_policy_flags(
+    enabled: bool, override_flag: bool, valid: bool, fresh: bool, verified: bool,
+    in_grace: bool, version_below: bool) -> version_policy_kernels.PolicyFlags {
+    version_policy_kernels.PolicyFlags {
+        enabled: enabled,
+        override_flag: override_flag,
+        valid: valid,
+        fresh: fresh,
+        verified: verified,
+        in_grace: in_grace,
+        version_below: version_below,
+    }
+}
+
+test "version-policy only ENTER can ever be blocked" {
+    let code: u64 = 0
+    while code < 300 {
+        let blocked = version_policy_kernels.version_policy_blocks_action(code, true)
+        assert blocked == (code == version_policy_kernels.ACTION_ENTER)
+        assert !version_policy_kernels.version_policy_blocks_action(code, false)
+        code = code + 1
+    }
+}
+
+test "version-policy enter gate matches the fail-open conjunction over all states" {
+    let mask: u64 = 0
+    while mask < 128 {
+        let enabled = mask % 2 == 1
+        let override_flag = (mask / 2) % 2 == 1
+        let valid = (mask / 4) % 2 == 1
+        let fresh = (mask / 8) % 2 == 1
+        let verified = (mask / 16) % 2 == 1
+        let in_grace = (mask / 32) % 2 == 1
+        let version_below = (mask / 64) % 2 == 1
+        let expected =
+            enabled && !override_flag && valid && fresh && verified && !in_grace && version_below
+        let got = version_policy_kernels.version_policy_blocks_enter(version_policy_flags(
+            enabled, override_flag, valid, fresh, verified, in_grace, version_below))
+        assert got == expected
+        mask = mask + 1
+    }
+}
+
+test "version-policy enter gate fails open on every disabled or unverifiable axis" {
+    let base = version_policy_flags(true, false, true, true, true, false, true)
+    assert version_policy_kernels.version_policy_blocks_enter(base)
+    assert !version_policy_kernels.version_policy_blocks_enter(
+        version_policy_flags(false, false, true, true, true, false, true))
+    assert !version_policy_kernels.version_policy_blocks_enter(
+        version_policy_flags(true, true, true, true, true, false, true))
+    assert !version_policy_kernels.version_policy_blocks_enter(
+        version_policy_flags(true, false, false, true, true, false, true))
+    assert !version_policy_kernels.version_policy_blocks_enter(
+        version_policy_flags(true, false, true, false, true, false, true))
+    assert !version_policy_kernels.version_policy_blocks_enter(
+        version_policy_flags(true, false, true, true, false, false, true))
+    assert !version_policy_kernels.version_policy_blocks_enter(
+        version_policy_flags(true, false, true, true, true, true, true))
+    assert !version_policy_kernels.version_policy_blocks_enter(
+        version_policy_flags(true, false, true, true, true, false, false))
+}
+
+test "version-policy halted policy blocks only ENTER actions" {
+    let code: u64 = 1
+    while code <= 8 {
+        let blocked = version_policy_kernels.version_policy_blocks_action(code, true)
+        assert blocked == (code == version_policy_kernels.ACTION_ENTER)
+        code = code + 1
+    }
+}
+
+test "version-policy enter gate stays closed only for a fully valid below version" (seed: u64, mut random: std.Tape) {
+    let flags = version_policy_flags(
+        random.pick(2) == 0, random.pick(2) == 0, random.pick(2) == 0, random.pick(2) == 0,
+        random.pick(2) == 0, random.pick(2) == 0, random.pick(2) == 0)
+    let got = version_policy_kernels.version_policy_blocks_enter(flags)
+    let conj = flags.enabled && !flags.override_flag && flags.valid && flags.fresh &&
+        flags.verified && !flags.in_grace && flags.version_below
+    assert got == conj
+}
+
+test "version-policy malformed payload decodes to none" {
+    match version_policy_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
