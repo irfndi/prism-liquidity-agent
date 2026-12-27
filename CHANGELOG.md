@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.28.3
+
+### Patch Changes
+
+- a0c1f3c: Make companion chat cards Blood-only: `prism bot card open|pnl` and the bot router's `/open` and `/pnl` replies render through the Blood `companion-card` frame via `requireBloodFrame`, and delete the old TypeScript text formatter (`renderCompanionCard` output leg, the TS-oracle golden generator and the hydration helper). The shared Blood binary resolver moved to `engine/blood-binary.ts` so the engine renderer can use it; `--json` output and the card layout are unchanged. Also deletes the unreachable duplicate `clmm_paper_kernels.orca_exit_reason` Blood function so `bun run blood:bandage` reports 0 errors.
+- 2d50edf: Add the prismd strategy guard Blood kernel family (`drift_rejects`, `fee_known`, `accrual_allowed`) with fixtures from the live TS predicates, parity harness, negative control, and kernel tests.
+- 33fdf00: DLMM Pro live equity now counts in live portfolio value (no false daily drawdown)
+
+  - The live daily-drawdown gate compared the reconciled wallet against a
+    baseline that only included classic tracked positions. Moving `$25.00` of
+    wallet SOL into the first funded live DLMM Pro position
+    (`dlmm-pro-live-position:*`) therefore read as a ~18.8% wallet drawdown and
+    armed a false `daily_drawdown` safety pause on `v0.28.2`.
+  - Live DLMM Pro rows now persist the principal mark and priced pending fees
+    observed by the cycle monitor (`currentValueUsd` / `unclaimedFeesUsd`), and
+    the pure `dlmmProLiveOpenEquityUsd` helper values the open book: mark + fees,
+    falling back to `depositedUsd` while a mark is still unknown, ignoring
+    non-finite/negative figures. The live hook publishes that total on the
+    runtime at the top of every cycle (before wallet reconcile and pool
+    evaluation), and `resolveRedeployPortfolioValueUsd` adds it to live portfolio
+    value for the drawdown, entry sizing and compound headroom.
+  - A funded live entry is now equity-neutral: `$133.10` wallet before,
+    `$108.10` wallet + `$25` open position after, `dailyDrawdownPct = 0`, and an
+    already-latched false pause auto-resolves on the next clean cycle. A genuine
+    mark loss (`$25 → $5`) still produces a real ~15% drawdown and arms the
+    pause. Paper mode ignores the persisted live book entirely (the DLMM Pro
+    paper lane is its own virtual ledger and spends no wallet SOL).
+
 ## 0.28.2
 
 ### Patch Changes
