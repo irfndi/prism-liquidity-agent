@@ -1,6 +1,6 @@
 ---
 name: verify-fee-il-exit
-description: Check the ONE fee/IL EXIT predicate (measured Data API fees AND maturity AND known bin utilization AND ratio strictly below 0.5, shared by the replay, live and launch lanes) against the Lean kernel fee_exit_fires, its laws and veto control, the parity vectors that compare the kernel to engine/fee-il-exit.ts itself, and the source scan that keeps a private floor comparison from reappearing. Use when touching engine/fee-il-exit.ts, FEE_IL_EXIT_FLOOR, the fee/IL branches of engine/cycle/evaluate-pool.ts / engine/cycle/live-exit-evaluation.ts / engine/launch-position.ts, native/lean fee_exit_fires, or native/rust/src/main.rs lean::fee_exit_fires.
+description: Check the ONE fee/IL EXIT predicate (measured Data API fees AND maturity AND known bin utilization AND ratio strictly below 0.5, shared by the replay, live and launch lanes) against the Lean kernel fee_exit_fires, its laws and veto control, the parity vectors that compare the kernel to engine/fee-il-exit.ts itself, and the source scan that keeps a private floor comparison from reappearing. Use when touching engine/fee-il-exit.ts, FEE_IL_EXIT_FLOOR, the fee/IL branches of engine/cycle/evaluate-pool.ts / engine/cycle/live-exit-evaluation.ts / engine/launch-position.ts, native/lean fee_exit_fires.
 ---
 
 # Verify the shared fee/IL EXIT predicate
@@ -69,15 +69,6 @@ which is exactly how a kernel and its TS twin stop meaning the same thing.
 - Source scan: `bench/fee-il-exit.test.ts` fails on a bare fee/IL floor
   comparison outside `engine/fee-il-exit.ts`, and asserts every lane calls the
   shared predicate.
-- Rust host shadow: `native/rust/src/main.rs` `lean::fee_exit_fires(lean_bin,
-  known, mature, bin_known, ratio)` — `prismd` shadows the kernel, never
-  decides. Its `bin_known` is recorded PER POOL while the ratios are built
-  (`reservesKnown !== false && anyStocked`, the same `liquidity_supply > 0`
-  filter `concentration_multiplier` applies) and an absent entry reads as
-  UNKNOWN, not as known: a ratio can exist with the bin array unavailable (the
-  multiplier falls back to 1.0), which is exactly the case TS vetoes. Assuming
-  a present ratio implied known bins would have made the shadow log a fire the
-  engine would refuse.
 
 ## Tool and why
 
@@ -94,7 +85,6 @@ precedence, cooldown) are covered by `verify-exit-precedence` and
 bun run verify:lean
 LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
   bun run test -- bench/lean-parity.test.ts bench/fee-il-exit.test.ts bench/launch-position.test.ts
-bun run verify:rust     # prismd shadow arity + veto vector
 ```
 
 Pass:
@@ -103,7 +93,6 @@ Pass:
 - the flag-matrix parity sweep passes and reports a non-zero count of both
   fires and vetoed cases;
 - the tree scan finds no second floor comparison;
-- the Rust host tests pass with the four-argument wrapper.
 
 Probe a single case (no Java, no TS):
 
@@ -127,7 +116,6 @@ native/lean/.lake/build/bin/prism-kernels fee_exit_fires true true false 40
      above).
    - The tree scan → a lane re-derived the floor instead of calling
      `feeIlExitFires`.
-   - A Rust test → the prismd shadow arity drifted from the kernel.
 2. **Confirm against real code**, not only the kernel: read
    `engine/fee-il-exit.ts` and the three call sites; confirm each passes the
    flags it actually has (the launch lane's `mature: true` is deliberate).
@@ -172,9 +160,10 @@ A check you have never seen fail proves nothing.
 | `native/lean/PrismFormal/Kernels.lean`, `native/lean/Main.lean` | `fee_exit_fires` (4-arg) + probe dispatch |
 | `native/lean/PrismFormal/Laws.lean` | `modeled_never_forces_exit`, `fee_exit_requires_bin_known`, `fee_exit_launch_lane_requires_bin_known`, `bin_veto_is_the_only_difference`, `bin_veto_missing_fires_on_unknown_bins`, `bin_veto_spec_quiet_on_unknown_bins` |
 | `bench/lean-parity.test.ts` | "fee/IL EXIT matches feeIlExitFires over the full flag matrix" |
-| `native/rust/src/main.rs` | `lean::fee_exit_fires` wrapper + cargo vectors |
 | `bench/fee-il-exit.test.ts`, `bench/launch-position.test.ts` | real-code companion tests (not proof) |
 
 Last confirmed in sync: 2026-12-22 on `refactor/fee-il-exit-one-predicate`
 (PR #774): 4-argument kernel, parity against `feeIlExitFires`, Rust shadow
-updated, `lake build` green.
+updated, `lake build` green. The Rust host was retired (#890) on 2026-12-27, so
+the shadow wrapper and cargo vectors are gone; the Lean kernel and TS predicate
+are the remaining pinned pair.

@@ -24,7 +24,6 @@
 #   (measured on the deployment host). MemoryMax=384M leaves ~3x headroom for
 #   a cycle peak (bin-array decode, snapshot capture) and still fails the unit
 #   rather than the host if something leaks.
-# - prismd (Rust shadow) measures ~10 MB. MemoryMax=128M is generous.
 # - CPUQuota caps each profile so TWO profiles cannot starve OpenCode. 40% each
 #   = 80% of one core at worst; the 60 s cadence leaves the rest idle.
 # - LimitNOFILE: each profile opens the SQLite DB + WAL + SHM, a handful of

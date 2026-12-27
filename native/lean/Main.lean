@@ -13,7 +13,7 @@ native binary, argv in/out:
 
 Nat args are decimal strings, Bool args are `true`/`false`. Prints the result
 (`123` or `true`/`false`) on stdout, exit 0. Unknown kernel/arity/arg exits 2.
-Callers (prismd shadow, TS parity harness) treat any failure as "kernel
+Callers (TS parity harness) treat any failure as "kernel
 unavailable" and fall back natively — same fail-open contract as Bend.
 -/
 

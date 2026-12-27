@@ -207,16 +207,13 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
   {
     incident: "CI 51794913338 (PR #886): rust-host clippy -D warnings failed on a new neg_cmp_op",
     check: {
-      name: "local Rust gate runs clippy with warnings denied (CI #886)",
+      name: "retired Rust host leaves no unguarded cargo gate (CI #886)",
       run() {
         const verifyRust = packageScripts()["verify:rust"];
-        assert(verifyRust !== undefined, "package.json must expose `verify:rust`");
-        assertMatch(
-          verifyRust,
-          /cargo[^&|;]*clippy/,
-          "verify:rust must run cargo clippy (CI denies clippy warnings; fmt+test alone missed it)",
+        assert(
+          verifyRust === undefined,
+          "native/rust is retired; package.json must not expose `verify:rust`",
         );
-        assertMatch(verifyRust, /-D warnings|--deny warnings/, "clippy must deny warnings");
       },
     },
   },

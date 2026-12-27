@@ -131,8 +131,7 @@ if (bloodBin !== undefined && bloodBin.length > 0) {
 // Compiled Bun binaries (`scripts/compile-binary.ts`) are deliberately not
 // staged: released Bun 1.5.0 still hits oven-sh/bun#42664 on this bundle, and
 // this script cannot verify a pre-existing local artifact. The supported
-// release artifact is the un-compiled tsdown bundle run by Bun; the Rust
-// `prismd` shadow host ships as its own versioned release asset.
+// release artifact is the un-compiled tsdown bundle run by Bun.
 
 const tarballName = `prism-v${version}-${platformKey}.tar.gz`;
 const tarballPath = path.join(repoRoot, tarballName);

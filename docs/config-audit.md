@@ -409,7 +409,7 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `LAUNCH_SCAN_MAX_BIN_STEP` | `200` | number | 1 (engine/cycle/pool-state-hydration.ts) | operator decision |
 | `LAUNCH_SCAN_MAX_TURNOVER` | `50` | number | 1 (engine/cycle/pool-state-hydration.ts) | operator decision |
 | `LAUNCH_SCAN_MAX_TVL_USD` | `1_000_000` | number | 1 (engine/cycle/pool-state-hydration.ts) | operator decision |
-| `LAUNCH_SCAN_MIN_BASE_FEE_PCT` | `1` | number | 2 (engine/cycle/pool-state-hydration.ts, native/rust/src/main.rs) | operator decision |
+| `LAUNCH_SCAN_MIN_BASE_FEE_PCT` | `1` | number | 1 (engine/cycle/pool-state-hydration.ts) | operator decision |
 | `LAUNCH_SCAN_MIN_BIN_STEP` | `50` | number | 1 (engine/cycle/pool-state-hydration.ts) | operator decision |
 | `LAUNCH_SCAN_MIN_TVL_USD` | `5_000` | number | 3 (engine/adapter/discovery.ts, engine/cycle/live-pool-screening.ts) | operator decision |
 | `LAUNCH_SCAN_MIN_VOLUME_1H_USD` | `5_000` | number | 2 (engine/adapter/discovery.ts, engine/cycle/pool-state-hydration.ts) | operator decision |

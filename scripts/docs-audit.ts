@@ -144,8 +144,6 @@ const ILLUSTRATIVE_PATH = [
 // Names a doc deliberately discusses as NOT existing (e.g. "invented names
 // that appear nowhere"). An entry here must carry its justification.
 const KNOWN_NONEXISTENT_ENV: ReadonlyMap<string, string> = new Map([
-  ["ENTRY_PROBE_VOL_FLOOR", "native/rust/README.md documents it as an invented, unwired candidate"],
-  ["TA_ENTRY_ATR_MULT", "native/rust/README.md documents it as an invented, unwired candidate"],
   ["LOG_LEVEL", "documented as deliberately ignored: the logger never reads it"],
 ]);
 

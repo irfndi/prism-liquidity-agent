@@ -16,7 +16,6 @@ described a much smaller codebase and was retired in favor of pointers.
 - `bench/` — vitest suites (engine tests live here; Bun required).
 - Harness control ships in-tree: `prism mcp` stdio server (`cli/mcp.ts`) plus the DB-backed proposal queue CLI (`cli/proposals.ts`); see `docs/agent-harness.md`.
 - `cloudflare/` — frozen workers (undeployed pending data-export decision; see AGENTS.md).
-- `native/rust/` — shadow `prismd` host (additive, isolated).
 
 ## Non-negotiables
 

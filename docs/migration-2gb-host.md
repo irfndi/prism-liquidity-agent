@@ -17,7 +17,7 @@ the engine. Nothing here touches D1/KV/R2/Vectorize contents.
 | Restore | `prism restore <archive>` → `engine/backup.ts` | Re-verifies hash/size/integrity/counts, stages, then atomically renames. The previous file is **moved aside**, never deleted. |
 | Restore drill | `prism restore <archive> --verify-only` | The pre-cutover check. Writes nothing. Exit 1 on any problem. |
 | Copy-signal feed | `prism copy-feed` → `engine/copy-signal-feed.ts` | The producer the deleted `prism-copy-signals` service used to be. Bearer auth (constant-time), `/health` that reports *feed* health (empty/stale), `/signals` GET+POST. Refuses to start without `COPY_SIGNALS_TOKEN`. |
-| Small-host caps | `systemd/prism-profile@.service`, `systemd/prismd-shadow.service` | `MemoryMax`, `MemoryHigh`, `CPUQuota`, `LimitNOFILE`, `TasksMax`, crash-loop limits per profile; unprivileged `prism` user, `UMask=0077`, `ProtectSystem=strict` (issue #551). |
+| Small-host caps | `systemd/prism-profile@.service` | `MemoryMax`, `MemoryHigh`, `CPUQuota`, `LimitNOFILE`, `TasksMax`, crash-loop limits per profile; unprivileged `prism` user, `UMask=0077`, `ProtectSystem=strict` (issue #551). |
 | E2E proof | `bench/backup-restore.test.ts`, `bench/copy-signal-feed.test.ts` | Three-profile restore onto a simulated fresh host, tamper rejection, WAL displacement, and the feed's auth/health contract driving the engine's own parser. |
 | Repeatable artifact | `bench/tmp-backup-drill.json` | Written by the E2E run: version, per-database schema version, row counts, hashes, integrity. |
 

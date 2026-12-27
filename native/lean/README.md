@@ -28,8 +28,8 @@ quantization band.
   law names). Closed/Bool-quantified laws close by `decide`; Nat-quantified
   laws reduce definitionally after `intro`. No Mathlib dependency — Lean core
   only, so the gate needs just an elan toolchain.
-- `Main.lean` — the `prism-kernels` probe CLI. prismd's shadow bridge and the
-  TS parity harness spawn it with kernel name + argv args (Nat decimal,
+- `Main.lean` — the `prism-kernels` probe CLI. The
+  TS parity harness spawns it with kernel name + argv args (Nat decimal,
   Bool `true`/`false`) and parse stdout; any failure collapses to the
   caller's native fallback (fail-open, same contract as the Bend probes).
 - `lean-toolchain` — pins `leanprover/lean4:v4.37.1` for elan.
@@ -43,8 +43,7 @@ cd native/lean && lake build          # proves every law + builds prism-kernels
 
 `bun run verify` runs this build before the test suite (so
 `bench/lean-parity.test.ts` executes against the real exe) and fails on any
-`sorry` in the formal sources. CI: the `lean-proof` job; the `rust-host` job
-also builds the exe so prismd's subprocess-parity tests run for real.
+`sorry` in the formal sources. CI: the `lean-proof` job.
 
 ## Adding a law
 

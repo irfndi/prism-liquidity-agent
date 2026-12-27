@@ -325,12 +325,11 @@ describe("ScreenerService.screenPools", () => {
 });
 
 // ─── Wave 101: cross-language discovery/screener gold ─────────────────────
-// The SAME fixture feeds bench (this file) and the Rust host
-// (native/rust/src/main.rs, `discovery_gold_parity`): TS output here is the
-// pinned gold the host must reproduce field-for-field. Regenerate with
-// PRISM_WRITE_GOLD=1, then re-run clean to confirm stability.
+// Pinned discovery/screener gold fixture: TS output here is the recorded
+// expectation field-for-field. Regenerate with PRISM_WRITE_GOLD=1, then
+// re-run clean to confirm stability.
 
-const GOLD_URL = new URL("../native/rust/fixtures/screener-page.json", import.meta.url);
+const GOLD_URL = new URL("./fixtures/screener-page.json", import.meta.url);
 const WRITE_GOLD = process.env.PRISM_WRITE_GOLD === "1";
 
 function loadGold(): {
