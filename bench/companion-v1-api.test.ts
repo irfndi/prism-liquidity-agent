@@ -1114,37 +1114,48 @@ describe("Companion v1 API and SSE", () => {
   });
 
   it("exposes the Blood kernel shadow soak counters on /v1/capabilities", async () => {
-    await withServer(readModel(), async (base) => {
-      const response = await fetchJson(base, "/v1/capabilities");
-      expect(response.status).toBe(200);
-      // SAFETY: the server builds this body from the frozen capabilities contract asserted below.
-      const body = (await response.json()) as {
-        bloodKernel?: {
-          workerEnabled: boolean;
-          shadowEnabled: boolean;
-          calls: number;
-          mismatches: number;
-          fallbacks: number;
-          restarts: number;
-          lastMismatchFamily: string | null;
-          lastMismatchAt: string | null;
-          p95LatencyMs: number;
-          latencySamples: number;
+    const previousWorkerFlag = process.env.PRISM_BLOOD_KERNEL_WORKER;
+    const previousShadowFlag = process.env.PRISM_BLOOD_KERNEL_SHADOW;
+    delete process.env.PRISM_BLOOD_KERNEL_WORKER;
+    delete process.env.PRISM_BLOOD_KERNEL_SHADOW;
+    try {
+      await withServer(readModel(), async (base) => {
+        const response = await fetchJson(base, "/v1/capabilities");
+        expect(response.status).toBe(200);
+        // SAFETY: the server builds this body from the frozen capabilities contract asserted below.
+        const body = (await response.json()) as {
+          bloodKernel?: {
+            workerEnabled: boolean;
+            shadowEnabled: boolean;
+            calls: number;
+            mismatches: number;
+            fallbacks: number;
+            restarts: number;
+            lastMismatchFamily: string | null;
+            lastMismatchAt: string | null;
+            p95LatencyMs: number;
+            latencySamples: number;
+          };
         };
-      };
-      expect(body.bloodKernel).toBeDefined();
-      expect(body.bloodKernel).toMatchObject({
-        workerEnabled: false,
-        shadowEnabled: false,
-        calls: 0,
-        mismatches: 0,
-        fallbacks: 0,
-        lastMismatchFamily: null,
-        lastMismatchAt: null,
+        expect(body.bloodKernel).toBeDefined();
+        expect(body.bloodKernel).toMatchObject({
+          workerEnabled: false,
+          shadowEnabled: false,
+          calls: 0,
+          mismatches: 0,
+          fallbacks: 0,
+          lastMismatchFamily: null,
+          lastMismatchAt: null,
+        });
+        expect(body.bloodKernel?.p95LatencyMs).toBeGreaterThanOrEqual(0);
+        expect(body.bloodKernel?.latencySamples).toBeGreaterThanOrEqual(0);
       });
-      expect(body.bloodKernel?.p95LatencyMs).toBeGreaterThanOrEqual(0);
-      expect(body.bloodKernel?.latencySamples).toBeGreaterThanOrEqual(0);
-    });
+    } finally {
+      if (previousWorkerFlag === undefined) delete process.env.PRISM_BLOOD_KERNEL_WORKER;
+      else process.env.PRISM_BLOOD_KERNEL_WORKER = previousWorkerFlag;
+      if (previousShadowFlag === undefined) delete process.env.PRISM_BLOOD_KERNEL_SHADOW;
+      else process.env.PRISM_BLOOD_KERNEL_SHADOW = previousShadowFlag;
+    }
   });
 
   it("reports an unreadable safety pause as unknown, not inactive", async () => {

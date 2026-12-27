@@ -605,6 +605,29 @@ function parseBloodResult<T>(raw: string, schema: z.ZodType<T>): T {
   return schema.parse(parsed);
 }
 
+const jsonValueSchema = z.json();
+
+function canonicalJsonText(value: JsonValue): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJsonText(item)).join(",")}]`;
+  }
+  const record = z.record(z.string(), jsonValueSchema).safeParse(value);
+  if (record.success) {
+    const keys = Object.keys(record.data).sort();
+    const fields = keys.map(
+      (key) => `${JSON.stringify(key)}:${canonicalJsonText(record.data[key] ?? null)}`,
+    );
+    return `{${fields.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function normalizeForCompare<T>(value: T): string {
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) return "undefined";
+  return canonicalJsonText(jsonValueSchema.parse(JSON.parse(encoded)));
+}
+
 function digestJson(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
@@ -669,16 +692,14 @@ function compareShadowResult<T>(
 ): T {
   const tsValue = options.fallback();
   let bloodValue: T;
-  let normalizedOracle: T;
   try {
     bloodValue = parseBloodResult(raw, options.schema);
-    normalizedOracle = options.schema.parse(tsValue);
   } catch {
     shadowState.fallbacks += 1;
     return tsValue;
   }
-  const bloodText = JSON.stringify(bloodValue);
-  const oracleText = JSON.stringify(normalizedOracle);
+  const bloodText = normalizeForCompare(bloodValue);
+  const oracleText = normalizeForCompare(tsValue);
   if (bloodText === oracleText) {
     return workerEnabled ? bloodValue : tsValue;
   }

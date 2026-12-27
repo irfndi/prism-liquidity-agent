@@ -587,6 +587,31 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
     }
   });
 
+  it("compares Blood against the already-transformed oracle value", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    const nameSchema = scoreRowsSchema.transform((rows) => rows[0]?.name ?? "");
+    try {
+      const out = await runBloodKernelWithFallback({
+        family: "pool-score",
+        args: SCORE_ARGS,
+        schema: nameSchema,
+        fallback: () => "healthy",
+        worker,
+        env,
+      });
+      expect(out).toBe("healthy");
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 0,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
   it("returns the Blood value when worker and shadow flags are combined", async () => {
     resetBloodKernelShadowStats();
     const worker = createBloodKernelWorker({ binary });
@@ -680,6 +705,49 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
         pool: "pool-alpha",
         totalMismatches: 5,
         suppressedSinceLastLog: 2,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("shadow mode works through the wired TA gate schema transform", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    try {
+      for (const fixture of TA_ENTER_FIXTURES) {
+        const result = await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, {
+          worker,
+          env,
+          pool: "pool-ta",
+        });
+        expect(result, fixture.name).toBe(isTaEnterBlocked(fixture.enabled, fixture.signal));
+      }
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        calls: TA_ENTER_FIXTURES.length,
+        mismatches: 0,
+        fallbacks: 0,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("counts a TA gate shadow mismatch and returns the TypeScript decision", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    try {
+      worker.request = async () =>
+        JSON.stringify([{ family: "ta_enter_blocked", name: "cycle-ta-enter", blocks: true }]);
+      const result = await evaluateTaEnterBlocked(false, null, { worker, env, pool: "pool-ta" });
+      expect(result).toBe(false);
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        calls: 1,
+        mismatches: 1,
+        fallbacks: 0,
+        lastMismatchFamily: "exit-ta-guards",
       });
     } finally {
       worker.close();
