@@ -313,7 +313,7 @@ describe("normal below-spot BidAsk wiring", () => {
           _upper,
           size,
           options?: {
-            onPositionIntent?: (pubkey: string) => Effect.Effect<void, never>;
+            onPositionIntent?: (pubkey: string) => Effect.Effect<void, Error>;
           },
         ) =>
           Effect.gen(function* () {

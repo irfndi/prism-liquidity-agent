@@ -605,7 +605,7 @@ function enterPositionAttempt(
   positionSizeUsd: number,
   entryStrategySpec: EntryStrategySpec,
   entrySingleSidedSide: EntrySingleSidedSide | undefined,
-  onPositionIntent: (positionPubKey: string) => Effect.Effect<void, never>,
+  onPositionIntent: (positionPubKey: string) => Effect.Effect<void, Error>,
 ): Effect.Effect<
   {
     result: EnterPositionResult | null;
@@ -1065,8 +1065,10 @@ export function executeLiveEnterPosition(
       Effect.gen(function* () {
         intentPubKey = positionPubKey;
         const context = contextForPubKey(positionPubKey);
-        if (context !== null) {
-          yield* rememberPendingEnterContextDurably(deps.db, context);
+        if (context !== null && !(yield* rememberPendingEnterContextDurably(deps.db, context))) {
+          return yield* Effect.fail(
+            new Error("pending ENTER intent could not be persisted; aborting before broadcast"),
+          );
         }
       });
     const enterResult = yield* enterPositionAttempt(

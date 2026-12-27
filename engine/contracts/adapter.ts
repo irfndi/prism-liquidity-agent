@@ -446,7 +446,7 @@ export interface AdapterExecutionApi {
        * pubkey BEFORE the entry transaction is broadcast, so a crash after
        * broadcast still reconciles the position with its real cost basis.
        */
-      onPositionIntent?: (positionPubKey: string) => Effect.Effect<void, never>;
+      onPositionIntent?: (positionPubKey: string) => Effect.Effect<void, Error>;
     },
   ) => Effect.Effect<
     {
