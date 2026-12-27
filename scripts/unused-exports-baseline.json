@@ -240,7 +240,6 @@
     "engine/tx-landing.ts::DEFAULT_REBROADCAST_INTERVAL_MS",
     "engine/tx-landing.ts::isAlreadyProcessedError",
     "engine/tx-landing.ts::landingErrorText",
-    "engine/tx-priority.ts::cappedPriorityFeeMicroLamports",
     "engine/tx-priority.ts::clearDynamicPriorityFeeCache",
     "engine/tx-priority.ts::decodeSetComputeUnitLimitData",
     "engine/tx-priority.ts::dynamicPriorityFeeCacheSize",
