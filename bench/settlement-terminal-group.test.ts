@@ -64,9 +64,9 @@ describe("terminal settlement job in a group", () => {
       asOwner<
         Effect.Effect<
           {
-            readonly position: Awaited<ReturnType<DbApi["getPosition"]>>;
-            readonly confirmed: Awaited<ReturnType<DbApi["getSettlementJob"]>>;
-            readonly terminal: Awaited<ReturnType<DbApi["getSettlementJob"]>>;
+            readonly position: Effect.Success<ReturnType<DbApi["getPosition"]>>;
+            readonly confirmed: Effect.Success<ReturnType<DbApi["getSettlementJob"]>>;
+            readonly terminal: Effect.Success<ReturnType<DbApi["getSettlementJob"]>>;
             readonly adjustments: number;
           },
           Error,
