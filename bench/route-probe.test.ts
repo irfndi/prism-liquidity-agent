@@ -25,13 +25,13 @@ describe("route probe sizing", () => {
 });
 
 describe("routeProbeNegativeTtlMs", () => {
-  it("bounds negative route-probe TTL to [5m, 10m] and scales with scan interval", () => {
+  it("bounds negative route-probe TTL to [5m, 30m] and scales with scan interval", () => {
     expect(routeProbeNegativeTtlMs(0)).toBe(5 * 60_000);
     expect(routeProbeNegativeTtlMs(Number.NaN)).toBe(5 * 60_000);
     expect(routeProbeNegativeTtlMs(60_000)).toBe(5 * 60_000);
     expect(routeProbeNegativeTtlMs(90_000)).toBe(450_000);
     expect(routeProbeNegativeTtlMs(120_000)).toBe(10 * 60_000);
-    expect(routeProbeNegativeTtlMs(600_000)).toBe(10 * 60_000);
+    expect(routeProbeNegativeTtlMs(600_000)).toBe(30 * 60_000);
   });
 });
 
