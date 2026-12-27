@@ -22,7 +22,7 @@ import {
   exitReasonTag,
   foldHistoryEvents,
   type HistoryEventView,
-  formatPosition,
+  buildPositionsDocument,
   groupClosedTradeUnits,
   readPositionsWithPending,
   toJsonOutput,
@@ -124,7 +124,8 @@ describe("toJsonOutput", () => {
     const json = toJsonOutput(positions);
     expect(json.equity.positionCount).toBe(1);
     expect(json.positions[0]?.closePendingVerificationAt).toBe(123);
-    expect(formatPosition(positions[0]!, null)).toContain("EXIT PENDING");
+    const doc = buildPositionsDocument(positions, new Map(), computeSummary(positions));
+    expect(doc.pending.map((position) => position.positionId)).toEqual(["pending-position"]);
   });
 
   it("produces correct JSON structure for active positions", () => {

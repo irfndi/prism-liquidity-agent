@@ -15,7 +15,12 @@ import {
   readCliWalletBalance,
   readShadowHedgeStates,
 } from "./lib/portfolio-state.js";
-import { formatHistoryList, formatPositionsList, formatSummary } from "./lib/portfolio-format.js";
+import {
+  buildHistoryDocument,
+  buildPositionsDocument,
+  buildSummaryDocument,
+  renderPortfolioReport,
+} from "./lib/portfolio-render.js";
 import { toHistoryJsonOutput, toJsonOutput } from "./lib/portfolio-json.js";
 import { latestPrices, readHistoryEvidence } from "./lib/portfolio-history.js";
 
@@ -56,11 +61,11 @@ export {
   type ShadowHedgeExitSummary,
 } from "./lib/portfolio-evidence.js";
 export {
-  formatAge,
-  formatDailyCalendar,
-  formatHistoryCharts,
-  formatPosition,
-} from "./lib/portfolio-format.js";
+  buildHistoryDocument,
+  buildPositionsDocument,
+  renderPortfolioReport,
+  type PortfolioDocument,
+} from "./lib/portfolio-render.js";
 export {
   toHistoryJsonOutput,
   toJsonOutput,
@@ -130,9 +135,12 @@ portfolioCommand.action(async function (this: Command, opts: { json?: boolean })
           return;
         }
 
-        console.log(formatPositionsList(positions, prices, closeCosts));
+        const summary = computeSummaryWithEquity(positions, walletBalanceUsd, solPriceUsd);
         console.log(
-          formatSummary(computeSummaryWithEquity(positions, walletBalanceUsd, solPriceUsd)),
+          renderPortfolioReport(
+            "prism portfolio",
+            buildPositionsDocument(positions, prices, summary, closeCosts),
+          ),
         );
       }).pipe(Effect.provide(program)),
     );
@@ -163,7 +171,9 @@ portfolioCommand
             return;
           }
 
-          console.log(formatSummary(summary));
+          console.log(
+            renderPortfolioReport("prism portfolio summary", buildSummaryDocument(summary)),
+          );
         }).pipe(Effect.provide(program)),
       );
     });
@@ -203,7 +213,12 @@ portfolioCommand
             return;
           }
 
-          console.log(formatHistoryList(positions, evidence, days, opts.charts === true));
+          console.log(
+            renderPortfolioReport(
+              "prism portfolio history",
+              buildHistoryDocument(positions, evidence, days, opts.charts === true),
+            ),
+          );
         }).pipe(Effect.provide(program)),
       );
     });

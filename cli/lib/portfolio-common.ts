@@ -1,8 +1,33 @@
-/** Shared Portfolio CLI logger and terminal-safe symbol sanitizer. */
+/** Shared Portfolio CLI logger, age helper, and terminal-safe symbol sanitizer. */
+import type { PositionRecord } from "../../engine/db-service.js";
 import { createLogger } from "../../engine/logger.js";
 
 export const logger = createLogger("portfolio-cli");
 export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function formatAge(timestampMs: number, nowMs: number = Date.now()): string {
+  const diffMs = nowMs - timestampMs;
+  if (diffMs < 0) return "just now";
+
+  const totalMinutes = Math.floor(diffMs / (60 * 1000));
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const remainingMinutesAfterDays = totalMinutes % (24 * 60);
+  const hours = Math.floor(remainingMinutesAfterDays / 60);
+  const minutes = remainingMinutesAfterDays % 60;
+
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
+}
+
+/** Daily realized-PnL closes view: one entry per exited position (UTC close day). */
+export function dailyClosesOf(positions: ReadonlyArray<PositionRecord>) {
+  return positions.map((pos) => ({
+    closedAtMs: pos.closedAt ?? pos.paperExitedAt,
+    realizedPnlUsd: pos.realizedPnlUsd,
+    realizedPnlSol: pos.realizedPnlSol ?? null,
+  }));
+}
 
 // On-chain token symbols are attacker-controlled; strip ANSI escape sequences
 // and terminal control characters before printing so a crafted symbol cannot

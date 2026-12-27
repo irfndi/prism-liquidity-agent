@@ -1,0 +1,12 @@
+Portfolio Summary
+=================
+  Positions:        3
+  Total Deposited:  $3,600.50
+  Wallet Balance:  $500.25
+  Total Current:    $3,529.56
+  Total Equity:     $4,029.81
+  Total Equity (SOL): +26.8654 SOL @ $150.00/SOL
+  Fees Claimed:     $38.75
+  Rewards Claimed:  $4.50
+  Unrealized P&L:   -$27.69 (-0.77%)
+  Realized (SOL):   +0.2500 SOL

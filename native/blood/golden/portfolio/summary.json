@@ -1,0 +1,21 @@
+{
+  "kind": "summary",
+  "active": [],
+  "pending": [],
+  "summary": {
+    "totalDepositedUsd": 3600.5,
+    "totalCurrentValueUsd": 3529.56,
+    "totalUnrealizedPnlUsd": -27.690000000000055,
+    "totalUnrealizedPnlPct": -0.769059852798224,
+    "totalFeesClaimedUsd": 38.75,
+    "totalRewardsClaimedUsd": 4.5,
+    "positionCount": 3,
+    "walletBalanceUsd": 500.25,
+    "totalEquityUsd": 4029.81,
+    "walletKnown": true,
+    "totalRealizedPnlSol": 0.25,
+    "solPriceUsd": 150,
+    "totalEquitySol": 26.8654
+  },
+  "history": null
+}

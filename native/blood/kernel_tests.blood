@@ -5393,3 +5393,295 @@ test "a malformed pnl-audit payload renders nothing" {
         .Some(_) => assert false,
     }
 }
+
+// ─── portfolio frame ────────────────────────────────────────────────────────
+
+fn portfolio_summary() -> portfolio.Summary {
+    portfolio.Summary {
+        totalDepositedUsd: 3600.5,
+        totalCurrentValueUsd: 3529.56,
+        totalUnrealizedPnlUsd: 0.0 - 27.69,
+        totalUnrealizedPnlPct: 0.0 - 0.77,
+        totalFeesClaimedUsd: 38.75,
+        totalRewardsClaimedUsd: 4.5,
+        positionCount: 3.0,
+        walletBalanceUsd: .Some(500.25),
+        totalEquityUsd: 4029.81,
+        walletKnown: true,
+        totalRealizedPnlSol: .Some(0.25),
+        solPriceUsd: .Some(150.0),
+        totalEquitySol: .Some(26.8654),
+    }
+}
+
+fn portfolio_position() -> portfolio.Position {
+    portfolio.Position {
+        poolName: "SOL/USDC",
+        lowerBinId: 4900.0,
+        upperBinId: 5100.0,
+        poolAddress: "Pool111111111111111111111111111111111111111",
+        positionId: "open-1",
+        closePending: false,
+        depositedUsd: 1000.5,
+        currentValueUsd: 1234.56,
+        unrealizedPnlUsd: 263.81,
+        unrealizedPnlPct: 26.37,
+        netIfClosedPnlUsd: 253.77,
+        estimatedCloseCostUsd: 10.04,
+        feesClaimedUsd: 25.25,
+        rewardsClaimedUsd: 4.5,
+        ilVsHodlUsd: .Some(184.56),
+        timeInRangePct: .Some(100.0),
+        activeBinId: 5000.0,
+        age: "5h 0m",
+        outOfRangeAge: .None,
+    }
+}
+
+test "portfolio positions view prints no-active header plus the summary" {
+    let doc = portfolio.Document {
+        kind: "positions",
+        active: Vec.new<portfolio.Position>(),
+        pending: Vec.new<portfolio.Position>(),
+        summary: .None,
+        history: .None,
+    }
+    let text = portfolio.render(doc)
+    assert has_text(text, "No active positions.\n\nPortfolio Summary")
+    assert has_text(text, "  Unrealized P&L:   $0.00 (+0.00%)")
+    assert !has_text(text, "Wallet Balance")
+}
+
+test "portfolio summary formats grouping, negative P&L and SOL lines" {
+    let doc = portfolio.Document {
+        kind: "summary",
+        active: Vec.new<portfolio.Position>(),
+        pending: Vec.new<portfolio.Position>(),
+        summary: .Some(portfolio_summary()),
+        history: .None,
+    }
+    let text = portfolio.render(doc)
+    assert has_text(text, "  Positions:        3")
+    assert has_text(text, "  Total Deposited:  $3,600.50")
+    assert has_text(text, "  Wallet Balance:  $500.25")
+    assert has_text(text, "  Total Equity (SOL): +26.8654 SOL @ $150.00/SOL")
+    assert has_text(text, "  Rewards Claimed:  $4.50")
+    assert has_text(text, "  Unrealized P&L:   -$27.69 (-0.77%)")
+    assert has_text(text, "  Realized (SOL):   +0.2500 SOL")
+}
+
+test "portfolio positions view separates pending rows and prints warnings" {
+    let pending = portfolio_position()
+    pending.closePending = true
+    pending.outOfRangeAge = .Some("1h 30m")
+    pending.rewardsClaimedUsd = 0.0
+    pending.ilVsHodlUsd = .None
+    pending.timeInRangePct = .None
+    let active = Vec.new<portfolio.Position>()
+    active.push(portfolio_position())
+    let pending_rows = Vec.new<portfolio.Position>()
+    pending_rows.push(pending)
+    let doc = portfolio.Document {
+        kind: "positions",
+        active: active,
+        pending: pending_rows,
+        summary: .Some(portfolio_summary()),
+        history: .None,
+    }
+    let text = portfolio.render(doc)
+    assert has_text(text, "Active Positions (1)\n========================================")
+    assert has_text(text, "Pending Close Verification (1)")
+    assert has_text(text, "    Status:     EXIT PENDING chain verification (still counted as exposure)")
+    assert has_text(text, "    IL vs HODL: +$184.56")
+    assert has_text(text, "    In range:   n/a")
+    assert has_text(text, "    ⚠ Out of range since 1h 30m")
+}
+
+fn portfolio_history_doc(with_charts: bool) -> portfolio.Document {
+    let positions = Vec.new<portfolio.HistoryPosition>()
+    positions.push(portfolio.HistoryPosition {
+        poolName: "SOL/USDC",
+        poolAddress: "PoolA",
+        positionId: "closed-1",
+        cohort: .Some("tight"),
+        pairId: .Some("pair-1"),
+        exitReason: .Some("take-profit"),
+        depositedUsd: 1000.0,
+        exitValueUsd: 1100.0,
+        feesClaimedUsd: 20.0,
+        rewardsClaimedUsd: 5.0,
+        realizedPnlUsd: .Some(110.0),
+        realizedPnlPct: .Some(11.0),
+        realizedPnlSol: .Some(0.5),
+        exitedAtMs: .Some(1797249600000.0),
+        reapedZero: false,
+    })
+    positions.push(portfolio.HistoryPosition {
+        poolName: "MEME/SOL",
+        poolAddress: "PoolB",
+        positionId: "closed-2",
+        cohort: .None,
+        pairId: .None,
+        exitReason: .None,
+        depositedUsd: 0.0,
+        exitValueUsd: 0.0,
+        feesClaimedUsd: 0.0,
+        rewardsClaimedUsd: 0.0,
+        realizedPnlUsd: .None,
+        realizedPnlPct: .None,
+        realizedPnlSol: .None,
+        exitedAtMs: .None,
+        reapedZero: true,
+    })
+    let units = Vec.new<portfolio.Unit>()
+    units.push(portfolio.Unit {
+        kind: "single",
+        complete: true,
+        legs: 1.0,
+        deployedUsd: 1000.0,
+        netPnlUsd: .Some(110.0),
+        expectancyPct: .Some(11.0),
+        exposureTimeDays: .Some(1.5),
+        missingOutcomes: 0.0,
+    })
+    let reasons = Vec.new<portfolio.ExitReason>()
+    reasons.push(portfolio.ExitReason {
+        reason: "take-profit",
+        count: 1.0,
+        totalRows: 1.0,
+        missingOutcomes: 0.0,
+        netPnlUsd: .Some(110.0),
+    })
+    let pools = Vec.new<portfolio.Pool>()
+    pools.push(portfolio.Pool {
+        poolName: "SOL/USDC",
+        trades: 2.0,
+        pricedCount: 1.0,
+        unpricedCount: 1.0,
+        reapedZeroCount: 1.0,
+        depositsUsd: 1000.0,
+        feesClaimedUsd: 20.0,
+        engineRealizedUsd: .Some(110.0),
+        engineRealizedOnPrincipalRowsUsd: .None,
+        principalExcludedPriced: 1.0,
+        principalOnlyPnlUsd: .None,
+        overheadPlusModeledUsd: .None,
+    })
+    let series = Vec.new<portfolio.DailyDay>()
+    series.push(portfolio.DailyDay {
+        date: "2026-12-14",
+        pnlUsd: .Some(110.0),
+        pricedCloses: 1.0,
+        unknownCloses: 0.0,
+        closes: 1.0,
+        complete: true,
+    })
+    series.push(portfolio.DailyDay {
+        date: "2026-12-13",
+        pnlUsd: .None,
+        pricedCloses: 0.0,
+        unknownCloses: 1.0,
+        closes: 1.0,
+        complete: false,
+    })
+    let history = portfolio.History {
+        positions: positions,
+        stats: portfolio.Stats {
+            count: 1.0,
+            totalRows: 2.0,
+            missingOutcomes: 1.0,
+            wins: 1.0,
+            losses: 0.0,
+            winRatePct: .Some(100.0),
+            netPnlUsd: .Some(110.0),
+            netPnlSol: .Some(0.5),
+            expectancyUsd: .Some(110.0),
+            profitFactor: .None,
+            maxDrawdownUsd: .Some(0.0),
+        },
+        units: .Some(units),
+        exitReasons: .Some(reasons),
+        pools: pools,
+        daily: portfolio.Daily {
+            days: 30.0,
+            totalPnlUsd: .Some(110.0),
+            greenDays: 1.0,
+            redDays: 0.0,
+            flatDays: 0.0,
+            pricedCloses: 1.0,
+            unknownCloses: 1.0,
+            series: series,
+        },
+        charts: if with_charts {
+            .Some(portfolio.Charts {
+                pnlSparkline: "█",
+                dailyHeatmap: "2026-12-14  █",
+            })
+        } else {
+            .None
+        },
+    }
+    portfolio.Document {
+        kind: "history",
+        active: Vec.new<portfolio.Position>(),
+        pending: Vec.new<portfolio.Position>(),
+        summary: .None,
+        history: .Some(history),
+    }
+}
+
+test "portfolio history renders evidence, daily calendar and charts" {
+    let text = portfolio.render(portfolio_history_doc(true))
+    assert has_text(text, "Exited Positions (2)")
+    assert has_text(text, "    Cohort:     tight")
+    assert has_text(text, "    Pair:       pair-1")
+    assert has_text(text, "    Exit:       take-profit")
+    assert has_text(text, "    Realized P&L: $110.00 (+11.00%)")
+    assert has_text(text, "    Note:       reaped $0-basis row (adopted/dust; no PnL booked)")
+    assert has_text(text, "  Closed: 1/2 priced (unknown 1; W 1 / L 0, win rate 100.0%)")
+    assert has_text(text, "    Profit factor: n/a, max drawdown: $0.00")
+    assert has_text(text, "    single: complete, legs=1, deployed $1,000.00, net $110.00, expectancy 11.00%, exposure 1.50d")
+    assert has_text(text, "    take-profit: n=1/1 priced (unknown 0), net $110.00")
+    assert has_text(text, "    SOL/USDC: trades 2 (priced 1, unpriced 1, reaped $0 ×1), deposits $1,000.00, engine $110.00, principal-only n/a, overhead+costs n/a, fees $20.00, principal excludes 1 legacy priced (engine on principal rows n/a)")
+    assert has_text(text, "Daily realized PnL (last 30d, UTC): net $110.00 · green 1 / red 0 / flat 0 days · 1 priced closes, 1 unpriced")
+    assert has_text(text, "  2026-12-14  $110.00 (1 priced close)")
+    assert has_text(text, "  2026-12-13  unknown (1 unpriced close)")
+    assert has_text(text, "  PnL sparkline: █")
+    assert has_text(text, "  Daily heatmap:\n    2026-12-14  █")
+}
+
+test "portfolio history hides charts when absent and prints the empty message" {
+    let text = portfolio.render(portfolio_history_doc(false))
+    assert !has_text(text, "Charts")
+    let empty = portfolio.Document {
+        kind: "history",
+        active: Vec.new<portfolio.Position>(),
+        pending: Vec.new<portfolio.Position>(),
+        summary: .None,
+        history: .Some(portfolio.History {
+            positions: Vec.new<portfolio.HistoryPosition>(),
+            stats: portfolio.Stats {
+                count: 0.0, totalRows: 0.0, missingOutcomes: 0.0, wins: 0.0,
+                losses: 0.0, winRatePct: .None, netPnlUsd: .None, netPnlSol: .None,
+                expectancyUsd: .None, profitFactor: .None, maxDrawdownUsd: .None,
+            },
+            units: .None,
+            exitReasons: .None,
+            pools: Vec.new<portfolio.Pool>(),
+            daily: portfolio.Daily {
+                days: 30.0, totalPnlUsd: .None, greenDays: 0.0, redDays: 0.0,
+                flatDays: 0.0, pricedCloses: 0.0, unknownCloses: 0.0,
+                series: Vec.new<portfolio.DailyDay>(),
+            },
+            charts: .None,
+        }),
+    }
+    assert portfolio.render(empty) == "No exited positions.\n"
+}
+
+test "a malformed portfolio payload renders nothing" {
+    match portfolio.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

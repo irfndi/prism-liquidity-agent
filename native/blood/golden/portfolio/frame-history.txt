@@ -1,0 +1,81 @@
+Exited Positions (4)
+========================================
+  SOL/USDC
+    Pool:       PoolA
+    Position:   closed-1
+    Cohort:     tight
+    Pair:       pair-1
+    Exit:       stop-loss
+    Deposited:  $1,000.00
+    Exit Value: $950.00
+    Fees:       $20.00
+    Rewards:    $5.00
+    Realized P&L: -$25.00 (-2.50%)
+    Realized (SOL): -0.1000 SOL
+    Exited:     2026-12-14T10:00:00.000Z
+
+  SOL/USDC
+    Pool:       PoolA
+    Position:   closed-2
+    Cohort:     wide
+    Pair:       pair-1
+    Exit:       take-profit
+    Deposited:  $500.00
+    Exit Value: $600.00
+    Fees:       $10.00
+    Realized P&L: $110.00 (+22.00%)
+    Realized (SOL): +0.5000 SOL
+    Exited:     2026-12-14T12:00:00.000Z
+
+  MEME/SOL
+    Pool:       PoolB
+    Position:   closed-3
+    Cohort:     single
+    Exit:       unknown
+    Deposited:  $0.00
+    Exit Value: $0.00
+    Fees:       $0.00
+    Realized P&L: n/a
+    Realized (SOL): n/a
+    Exited:     2026-12-13T12:00:00.000Z
+    Note:       reaped $0-basis row (adopted/dust; no PnL booked)
+
+  WIF/SOL
+    Pool:       PoolB
+    Position:   closed-4
+    Cohort:     single
+    Exit:       take-profit
+    Deposited:  $250.00
+    Exit Value: $280.00
+    Fees:       $3.00
+    Realized P&L: $53.00 (+21.20%)
+    Realized (SOL): +0.2500 SOL
+    Exited:     2026-12-12T12:00:00.000Z
+
+Closed-trade evidence
+----------------------------------------
+  Closed: 3/4 priced (unknown 1; W 2 / L 1, win rate 66.7%)
+    Net: $138.00 (SOL: +0.6500 SOL), expectancy/trade: $46.00
+    Profit factor: 6.520, max drawdown: $25.00
+  By unit (split-vs-single at equal capital: compare expectancy %)
+    single: incomplete (missing 1), legs=1, deployed $0.00, net n/a, expectancy n/a, exposure n/a
+    single: complete, legs=1, deployed $250.00, net $53.00, expectancy 21.20%, exposure n/a
+    split: complete, legs=2, deployed $1,500.00, net $85.00, expectancy 5.67%, exposure n/a
+  By exit reason
+    stop-loss: n=1/1 priced (unknown 0), net -$25.00
+    take-profit: n=2/2 priced (unknown 0), net $163.00
+    unknown: n=0/1 priced (unknown 1), net n/a
+  By pool (engine realized = principal-only − overhead − modeled costs)
+    SOL/USDC: trades 2 (priced 2, unpriced 0), deposits $1,500.00, engine $85.00, principal-only $73.00, overhead+costs $10.92, fees $30.00
+    MEME/SOL: trades 2 (priced 1, unpriced 1, reaped $0 ×1), deposits $250.00, engine $53.00, principal-only $32.00, overhead+costs $4.46, fees $3.00
+Daily realized PnL (last 90d, UTC): net $138.00 · green 2 / red 0 / flat 0 days · 3 priced closes, 1 unpriced
+  2026-12-14  $85.00 (2 priced closes)
+  2026-12-13  unknown (1 unpriced close)
+  2026-12-12  $53.00 (1 priced close)
+Charts
+----------------------------------------
+  PnL sparkline: ▁█
+  Daily heatmap:
+    2026-12-07  ·····▓·
+    2026-12-14  █······
+

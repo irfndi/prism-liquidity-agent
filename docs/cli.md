@@ -90,7 +90,8 @@ repair paths and pointing at `prism watch`; the Solid dashboard was removed,
 so `--renderer blood` and `auto` both select Blood and any other name exits 1.
 The `prism scan-diag` report, the `prism backtest` summary, the `prism forensics`
 report, the `prism audit-replay` report, the `prism report` profitability text report,
-the `prism status` human text and `--message` summary, the `prism audit-pnl` text report
+the `prism status` human text and `--message` summary, the `prism audit-pnl` text report,
+the `prism portfolio` text views (positions + summary, summary, history and `--charts`)
 and the human venue paper-book reports (`prism dlmm-pro-paper status|list|history`,
 `prism orca-paper`, `prism raydium-paper`) use the same binary resolution order, but have
 no TypeScript text fallback:

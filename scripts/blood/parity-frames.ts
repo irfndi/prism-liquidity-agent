@@ -115,6 +115,20 @@ export const FRAME_FAMILIES: ReadonlyArray<FrameFamily> = [
     golden: (name) => `frame-${name}.txt`,
     fixtures: ["full", "minimal"],
   },
+  {
+    id: "portfolio",
+    subcommand: "portfolio",
+    dir: join(PACKAGE_DIR, "golden/portfolio"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: [
+      "positions",
+      "positions-empty",
+      "summary",
+      "history",
+      "history-minimal",
+      "history-empty",
+    ],
+  },
 ];
 
 export function frameDiffs(bin: string, family: FrameFamily): Diff[] {

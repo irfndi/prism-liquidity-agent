@@ -31,7 +31,7 @@ import {
   REPORT_CLOSE_PRICE_MAX_GAP_MS,
   REPORT_MAX_OPEN_POSITIONS,
 } from "../engine/report-limits.js";
-import { formatHistoryCharts } from "../cli/portfolio.js";
+import { buildHistoryDocument } from "../cli/portfolio.js";
 import { makeBinArray, makePosition } from "./helpers.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -455,10 +455,10 @@ describe("portfolio history charts", () => {
         realizedPnlUsd: null,
       }),
     ];
-    const charts = formatHistoryCharts(closed, 30);
-    expect(charts).toContain("PnL sparkline");
-    expect(charts).toContain("Daily heatmap");
-    expect(charts.split("\n").length).toBeGreaterThan(3);
+    const charts = buildHistoryDocument(closed, {}, 30, true).history?.charts ?? null;
+    expect(charts).not.toBeNull();
+    expect(charts?.pnlSparkline.length).toBeGreaterThan(0);
+    expect(charts?.dailyHeatmap.split("\n").length).toBeGreaterThan(0);
   });
 });
 
