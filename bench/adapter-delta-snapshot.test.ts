@@ -600,17 +600,13 @@ describe("mutation wallet-delta snapshots", () => {
     const accountsSpy = vi.spyOn(Connection.prototype, "getTokenAccountsByOwner");
     const baseImpl = accountsSpy.getMockImplementation();
     if (!baseImpl) throw new Error("expected token-account mock");
-    let programReads = 0;
+    let balanceReads = 0;
     accountsSpy.mockImplementation((owner, filter) => {
-      // SAFETY: web3's TokenAccountsFilter carries the optional mint pubkey.
-      const mint = (filter as { readonly mint?: PublicKey }).mint;
-      if (mint === undefined) {
-        programReads += 1;
-        // readEntryBalances reads both mints across both programs (4 calls);
-        // fail the pre-snapshot refresh (calls 5+) while pre state is current.
-        if (programReads >= 5 && state.nativeLamports === 2_000_000_000n) {
-          return Promise.reject(new Error("token account read failed"));
-        }
+      balanceReads += 1;
+      // readEntryBalances reads both legs via mint-filtered reads (2 calls);
+      // fail the pre-snapshot refresh (calls 3+) while pre state is current.
+      if (balanceReads >= 3 && state.nativeLamports === 2_000_000_000n) {
+        return Promise.reject(new Error("token account read failed"));
       }
       return baseImpl(owner, filter);
     });
