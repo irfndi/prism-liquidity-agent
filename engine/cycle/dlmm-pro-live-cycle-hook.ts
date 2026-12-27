@@ -44,6 +44,65 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 
 const logger = createLogger("dlmm-pro-live-cycle");
 
+/** Maximum unique warning strings echoed per cycle (the full list stays in the outcome). */
+const MAX_LOGGED_CYCLE_WARNINGS = 5;
+
+/**
+ * Strip URLs from an operator-facing warning. Warning text can embed an RPC or
+ * provider URL whose query string carries credentials; the logger redacts
+ * secret VALUES but a plain URL is still noisy and leaky, so the whole URL is
+ * replaced with a marker.
+ */
+function redactWarningUrls(text: string): string {
+  return text.replace(/https?:\/\/\S+/g, "[redacted-url]");
+}
+
+/**
+ * Echo the cycle's warning reasons (deduped, URL-redacted, capped) so
+ * `engine.log` shows WHY entries/exits were refused instead of only
+ * `warnings: <count>`. The outcome keeps the full list for callers/tests.
+ */
+function logCycleWarnings(warnings: ReadonlyArray<string>): void {
+  const unique = [...new Set(warnings.map(redactWarningUrls))];
+  for (const warning of unique.slice(0, MAX_LOGGED_CYCLE_WARNINGS)) {
+    logger.warn("DLMM Pro live cycle warning", { warning });
+  }
+  if (unique.length > MAX_LOGGED_CYCLE_WARNINGS) {
+    logger.warn("DLMM Pro live cycle warnings truncated", {
+      omitted: unique.length - MAX_LOGGED_CYCLE_WARNINGS,
+      unique: unique.length,
+    });
+  }
+}
+
+/**
+ * Echo executed-ENTER failures (not policy/cap refusals, which are expected
+ * per cycle) with the same dedupe/redaction/cap. `openPosition` failures land
+ * in `refusedEnters` as `[enter-failed] …`; without this an operator sees the
+ * count but never the cause (the 2026-12-27 SOL-wallet incident).
+ */
+function logCycleEnterFailures(
+  refusedEnters: ReadonlyArray<{ readonly poolAddress: string; readonly reason: string }>,
+): void {
+  const unique = [
+    ...new Set(
+      refusedEnters
+        .filter((row) => row.reason.startsWith("[enter-failed]"))
+        .map((row) => redactWarningUrls(row.reason)),
+    ),
+  ];
+  if (unique.length === 0) return;
+  for (const reason of unique.slice(0, MAX_LOGGED_CYCLE_WARNINGS)) {
+    logger.warn("DLMM Pro live cycle ENTER failed", { reason });
+  }
+  if (unique.length > MAX_LOGGED_CYCLE_WARNINGS) {
+    logger.warn("DLMM Pro live cycle ENTER failures truncated", {
+      omitted: unique.length - MAX_LOGGED_CYCLE_WARNINGS,
+      unique: unique.length,
+    });
+  }
+}
+
 /**
  * A disabled/paper profile with an empty persisted book can never create a
  * live position inside this process, so the first empty read is cached per
@@ -323,6 +382,12 @@ export function runDlmmProLiveCycleHook(
               return dlmmProLive.createSdkPort({
                 connection: new Connection(config.solanaRpcUrl, {
                   commitment: "confirmed",
+                  // web3.js otherwise retries a 429 five times with growing
+                  // delays and dumps raw `Server responded with 429` lines to
+                  // stderr. The primary RPC's rate limit is a normal failure
+                  // here: surface it to the cycle immediately (the hook fails
+                  // open per step), never spam the log or stall the scan loop.
+                  disableRetryOnRateLimit: true,
                   // Explicit application-level deadline (matches the adapter RPC
                   // pool's RPC_REQUEST_TIMEOUT_MS): a stalled RPC never hangs
                   // runScanCycle.
@@ -393,7 +458,15 @@ export function runDlmmProLiveCycleHook(
       limitUnwindSigner: signer,
       ownerAddress,
       onWarning: (message, detail) => {
-        logger.warn(message, detail ?? {});
+        // Warning detail is operator-facing too: redact any embedded URL
+        // (RPC/provider URLs can carry credentials in a query string).
+        const safeDetail =
+          detail === undefined
+            ? {}
+            : Object.fromEntries(
+                Object.entries(detail).map(([key, value]) => [key, redactWarningUrls(value)]),
+              );
+        logger.warn(redactWarningUrls(message), safeDetail);
       },
     });
 
@@ -402,8 +475,10 @@ export function runDlmmProLiveCycleHook(
     // the classic MAX_POSITIONS_PER_TOKEN gate later in this cycle, and a
     // closed position must drop out of the snapshot.
     input.onOpenExposure(outcome.openPositions);
+    logCycleEnterFailures(outcome.refusedEnters);
     const activity = outcome.exits.length + outcome.enters.length;
     if (activity > 0 || outcome.warnings.length > 0) {
+      logCycleWarnings(outcome.warnings);
       logger.info("DLMM Pro live cycle", {
         openBefore: open.length,
         exits: outcome.exits.length,

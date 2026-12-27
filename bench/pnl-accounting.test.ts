@@ -3004,7 +3004,7 @@ describe("live lifecycle PnL accounting", () => {
     expect(outcome.closed[0]?.realizedPnlSol).toBeNull();
     const job = outcome.jobsFinal[0]!;
     expect(job.status).toBe("terminal");
-    expect(job.finalizedAt).toBeNull();
+    expect(job.finalizedAt).not.toBeNull();
     expect(job.outputUsd).toBeNull();
   });
 
@@ -3109,7 +3109,7 @@ describe("live lifecycle PnL accounting", () => {
     expect(outcome.afterExitPosition?.realizedPnlUsd).toBeCloseTo(-23, 8);
     expect(outcome.closed[0]?.realizedPnlUsd).toBeCloseTo(-23, 8);
     expect(outcome.jobsFinal[0]?.status).toBe("terminal");
-    expect(outcome.jobsFinal[0]?.finalizedAt).toBeNull();
+    expect(outcome.jobsFinal[0]?.finalizedAt).not.toBeNull();
     const exitEvent = outcome.events.find((e) => e.event === "EXIT")!;
     const exitMetadata = JSON.parse(exitEvent.metadata ?? "{}");
     expect(exitMetadata.modeledCostsUsd).toBeCloseTo(0, 8);

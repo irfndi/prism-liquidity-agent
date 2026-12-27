@@ -99,9 +99,21 @@ export function ensureVecMemoryKeysIndex(db: Database): void {
   if (!rebuildVecMemoryKeys(db)) setBackfillPending(db, true);
 }
 
+function shadowCountsMatch(db: Database): boolean {
+  // SAFETY: COUNT(*) returns one numeric row from each table.
+  const vec = db.query("SELECT COUNT(*) AS n FROM vec_memory").get() as { n?: number } | null;
+  // SAFETY: COUNT(*) returns one numeric row from each table.
+  const keys = db.query("SELECT COUNT(*) AS n FROM vec_memory_keys").get() as {
+    n?: number;
+  } | null;
+  return Number(vec?.n ?? 0) === Number(keys?.n ?? 0);
+}
+
 /**
  * Retry an incomplete backfill before key-based reads/writes. Returns true only
- * when the shadow is known to be a faithful copy of vec_memory.
+ * when the shadow is known to be a faithful copy of vec_memory. A row-count
+ * divergence means another writer (e.g. a pre-v57 binary during an overlap
+ * window) mutated vec_memory without maintaining the shadow, so rebuild it.
  */
 export function ensureVecMemoryKeysReady(db: Database): boolean {
   try {
@@ -109,7 +121,10 @@ export function ensureVecMemoryKeysReady(db: Database): boolean {
       ensureVecMemoryKeysIndex(db);
       return !isBackfillPending(db);
     }
-    if (!isBackfillPending(db)) return true;
+    if (isBackfillPending(db)) return rebuildVecMemoryKeys(db);
+    if (!vecMemoryQueryable(db)) return true;
+    if (shadowCountsMatch(db)) return true;
+    logger.warn("vec_memory_keys row count diverged from vec_memory; rebuilding shadow");
     return rebuildVecMemoryKeys(db);
   } catch (e) {
     logger.warn("vec_memory_keys readiness check failed", {

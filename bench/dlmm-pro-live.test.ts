@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { LIMIT_ORDER_MAX_TICK, POSITION_MAX_RANGE } from "@meteora-ag/dlmm-pro-sdk";
+import {
+  getAmountsFromLiquidity,
+  getLiquidityFromAmounts,
+  LIMIT_ORDER_MAX_TICK,
+  POSITION_MAX_RANGE,
+} from "@meteora-ag/dlmm-pro-sdk";
+import { BN } from "@coral-xyz/anchor";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { SOL_MINT } from "../engine/constants.js";
 import { dlmmProLive, type DlmmProLiveDeps } from "../engine/dlmm-pro-live.js";
 import { LocalKeypairSigner } from "../engine/signer-service.js";
 import { SignerPolicyViolationError } from "../engine/signer-policy.js";
@@ -728,6 +735,146 @@ describe("DLMM Pro live adapter open", () => {
     await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(
       /created position .* addLiquidity failed/,
     );
+  });
+});
+
+describe("DLMM Pro live adapter entry funding", () => {
+  const SOL_POOL = poolRead({
+    tokenY: { mint: SOL_MINT, decimals: 9, tokenProgram: TOKEN_PROGRAM_ID.toBase58() },
+  });
+  // 100% token Y (SOL), range strictly below the active tick (0): the SDK's
+  // `tickCurrentId >= tickUpperId` branch derives liquidity from Y only, so
+  // token X is never required.
+  const SINGLE_SIDED_Y_ENTER = {
+    poolAddress: FAKE_POOL,
+    range: { kind: "ticks", lowerTick: -2000, upperTick: -10 },
+    sizeUsd: 1,
+    amountXAtomic: "0",
+    amountYAtomic: "1000000000",
+    base: "y",
+    slippageBps: 100,
+  } as const;
+
+  it("accepts a below-market single-sided Y deposit with amountXAtomic = 0", async () => {
+    const fake = createFakeDlmmProPort({ pool: SOL_POOL });
+    const result = await makeAdapter(fake).openPosition(SINGLE_SIDED_Y_ENTER);
+    expect(fake.callsTo("buildOpenPosition")[0]?.input).toMatchObject({
+      tickLowerId: -2000,
+      tickUpperId: -10,
+      amountXAtomic: "0",
+      amountYAtomic: "1000000000",
+    });
+    expect(fake.sent).toHaveLength(2);
+    expect(result.txSignatures).toHaveLength(2);
+  });
+
+  it("refuses both-zero legs before any build", async () => {
+    const fake = createFakeDlmmProPort({ pool: SOL_POOL });
+    await expect(
+      makeAdapter(fake).openPosition({
+        ...SINGLE_SIDED_Y_ENTER,
+        amountYAtomic: "0",
+      }),
+    ).rejects.toThrow(/base leg amount must be positive/);
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+  });
+
+  it("refuses insufficient native SOL (deposit + fee/rent reserve) before build or intent", async () => {
+    const fake = createFakeDlmmProPort({ pool: SOL_POOL });
+    // 1.04 SOL: covers the 1 SOL deposit but not the 0.05 SOL reserve.
+    fake.solLamports.current = 1_040_000_000n;
+    const intents: string[] = [];
+    const adapter = makeAdapter(
+      fake,
+      {},
+      {
+        onEntryIntent: async (intent) => {
+          intents.push(intent.positionAddress);
+        },
+      },
+    );
+    await expect(adapter.openPosition(SINGLE_SIDED_Y_ENTER)).rejects.toThrow(
+      /\[insufficient-balance\].*native SOL/s,
+    );
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    expect(fake.sent).toHaveLength(0);
+    expect(intents).toEqual([]);
+  });
+
+  it("counts an existing wSOL balance toward the SOL deposit", async () => {
+    const fake = createFakeDlmmProPort({ pool: SOL_POOL });
+    // 0.9 SOL already wrapped + 0.2 native SOL: the 0.1 SOL top-up fits.
+    fake.solLamports.current = 250_000_000n;
+    fake.tokenAtomic.set(SOL_MINT, 900_000_000n);
+    await expect(makeAdapter(fake).openPosition(SINGLE_SIDED_Y_ENTER)).resolves.toMatchObject({
+      txSignatures: ["fake-tx-1", "fake-tx-2"],
+    });
+  });
+
+  it("refuses an underfunded non-SOL quote leg before build or intent", async () => {
+    const fake = createFakeDlmmProPort();
+    fake.tokenAtomic.set(FAKE_MINT_Y, 49_000_000n);
+    const intents: string[] = [];
+    const adapter = makeAdapter(
+      fake,
+      {},
+      {
+        onEntryIntent: async (intent) => {
+          intents.push(intent.positionAddress);
+        },
+      },
+    );
+    await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /\[insufficient-balance\].*token Y/s,
+    );
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    expect(fake.sent).toHaveLength(0);
+    expect(intents).toEqual([]);
+  });
+
+  it("refuses an underfunded base token leg before build or intent", async () => {
+    const fake = createFakeDlmmProPort();
+    fake.tokenAtomic.set(FAKE_MINT_X, 500_000_000n);
+    const intents: string[] = [];
+    const adapter = makeAdapter(
+      fake,
+      {},
+      {
+        onEntryIntent: async (intent) => {
+          intents.push(intent.positionAddress);
+        },
+      },
+    );
+    await expect(adapter.openPosition(ENTER_REQUEST)).rejects.toThrow(
+      /\[insufficient-balance\].*token X/s,
+    );
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(0);
+    expect(intents).toEqual([]);
+  });
+
+  it("pins the SDK's single-sided Y liquidity path below the active tick", () => {
+    // Current tick 0, range [-2000, -10): `tickCurrentId >= tickUpperId`, so
+    // the SDK must derive liquidity from maxTokenY alone and report zero X.
+    const maxTokenY = new BN("1000000000");
+    const liquidity = getLiquidityFromAmounts({
+      maxTokenX: new BN(0),
+      maxTokenY,
+      tickLowerId: -2000,
+      tickUpperId: -10,
+      tickCurrentId: 0,
+      currentSqrtPrice: new BN("18446744073709551616"), // 2^64 = price 1.0
+    });
+    expect(liquidity.isZero()).toBe(false);
+    const amounts = getAmountsFromLiquidity({
+      tickCurrentId: 0,
+      tickLowerId: -2000,
+      tickUpperId: -10,
+      currentSqrtPrice: new BN("18446744073709551616"),
+      liquidity,
+    });
+    expect(amounts.amountX.isZero()).toBe(true);
+    expect(amounts.amountY.gt(new BN(0))).toBe(true);
+    expect(amounts.amountY.lte(maxTokenY)).toBe(true);
   });
 });
 

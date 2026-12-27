@@ -719,6 +719,9 @@ describe("migration classification + defaults", () => {
     expect(configDefaultFor("TOTALLY_MADE_UP_KEY")).toBeUndefined();
     await loadConfig();
     expect(configDefaultFor("SCAN_INTERVAL_MS")).toBe("600000");
+    // Must mirror the loader default (armed at 2); a 0 here makes `prism config
+    // migrate` drop an explicit legacy 0 and prints the wrong default.
+    expect(configDefaultFor("POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES")).toBe("2");
   });
 });
 

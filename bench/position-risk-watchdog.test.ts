@@ -451,6 +451,39 @@ describe("position risk watchdog — protective exits on held paper positions", 
     expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
   });
 
+  it("sends a critical exit_failed alert when the protective live EXIT fails", async () => {
+    const pool = makePool({ address: POOL, currentPrice: 150 });
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: { paperTrading: false, autonomousTokenMode: "live" },
+      adapterOverrides: {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-live",
+        getPositionValueUsd: () => Effect.succeed(100),
+        exitPosition: () => Effect.fail(new Error("simulation revert")),
+      },
+    });
+    const pos = paperPosition({
+      positionId: "live-watchdog-fail-position",
+      positionPubKey: "live-watchdog-fail-pubkey",
+    });
+    await seedPosition(h, pos);
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.action).toBe("EXIT");
+    expect(h.decisions[0]?.executed).toBe(false);
+    expect(h.rt.trackedPositions.has("live-watchdog-fail-position")).toBe(true);
+    const alert = h.alerts.find((a) => a.type === "exit_failed");
+    expect(alert).toBeDefined();
+    expect(alert?.severity).toBe("critical");
+    expect(alert?.positionId).toBe("live-watchdog-fail-position");
+    expect(alert?.poolAddress).toBe(POOL);
+    expect(alert?.message).toContain("[risk-watchdog] protective EXIT failed");
+    expect(h.alerts.find((a) => a.type === "exit_executed")).toBeUndefined();
+  });
+
   it("keeps protective EXITs deterministic under supervised mode (no ENTER/REBALANCE emitted)", async () => {
     const pool = makePool({ address: POOL, currentPrice: 40 });
     const h = await makeHarness({
