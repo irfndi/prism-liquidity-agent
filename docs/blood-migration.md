@@ -888,6 +888,39 @@ optional charts and Meteora history; the goldens are
 `native/blood/golden/report/frame-<fixture>.txt` (fixtures `full` and `minimal`) and
 `--json` is unchanged and needs no binary.
 
+### Stage 4f — the portfolio text views
+
+`prism portfolio`, `prism portfolio summary` and `prism portfolio history` were the last
+text views formatted in TypeScript; the legacy TypeScript text formatter module was
+ported to one Blood frame and deleted:
+
+- `cli/lib/portfolio-render.ts` builds the portfolio document — the positions view (active
+  and pending-close rows plus the summary), the summary-only view, and the history view
+  (closed rows, stats, unit/exit-reason/pool evidence, the daily realized calendar and the
+  optional `--charts` sparkline/heatmap strings) — and renders it through the shared Blood
+  binary resolver. Analytics, evidence aggregates and age labels are computed in
+  TypeScript; the frame does all layout and number/date formatting. The old TypeScript
+  formatters (`formatPosition`, `formatSummary`, `formatPositionsList`,
+  `formatDailyCalendar`, `formatHistoryCharts`, `formatHistoryList`) were deleted;
+  `formatAge` and `dailyClosesOf` moved to `cli/lib/portfolio-common.ts` because the
+  unchanged `--json` projection still uses them, and `--json` keeps needing no binary.
+- `native/blood/portfolio_frame.blood` renders the document: the positions list and
+  summary (USD grouping at two decimals, signed percentages, SOL amounts at four
+  decimals), the pending-close marker and out-of-range warning, closed-trade rows with
+  cohort/pair/exit evidence, the stats/unit/exit-reason/pool reconciliation sections, the
+  daily realized calendar (newest first, 14-day slice) and the optional charts tail.
+- Goldens: `native/blood/golden/portfolio/frame-<fixture>.txt` (fixtures `positions`,
+  `positions-empty`, `summary`, `history`, `history-minimal`, `history-empty`), gated by
+  the `portfolio` family in `scripts/blood/parity.ts`. They were captured from the
+  TypeScript formatter before deletion; the goldens are now the contract.
+- `native/blood/prism_kernels.blood` gained the `portfolio` subcommand; six new Blood tests
+  cover the empty positions header, summary formatting, pending rows and warnings, the
+  history evidence/calendar/charts view, charts-off and empty history, and a malformed
+  payload.
+- The three CLIs `console.log(renderPortfolioReport(...))` through the shared resolver;
+  with no binary or a binary that cannot render, the text mode exits 1 with an actionable
+  message pointing at `--json`, which needs no binary.
+
 ### W8 — core policy-guard and runner-guard integer families
 
 Two cohesive kernel families port the high-safety remaining Lean→Blood guards:
@@ -1586,8 +1619,8 @@ stay untouched and binary-free.
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
   `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tx-priority`, `version-policy`, `copy-signal`, `clmm-paper`, `sol-bid`, `systemone`, `strategy-guards`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
-  `report`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 299 named tests: the Lean laws for every ported kernel
+  `report`, `portfolio`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 312 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,

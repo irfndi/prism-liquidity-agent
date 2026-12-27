@@ -1,0 +1,58 @@
+Active Positions (2)
+========================================
+  SOL/USDC [4900–5100]
+    Pool:       Pool111111111111111111111111111111111111111
+    Position:   open-1
+    Deposited:  $1,000.50
+    Current:    $1,234.56
+    P&L:        $263.81 (+26.37%)
+    Net if closed: $253.77 (est. close cost $10.04)
+    Fees:       $25.25
+    Rewards:    $4.50
+    IL vs HODL: +$184.56
+    In range:   100.0%
+    Active bin: 5000
+    Age:        5h 0m
+
+  JUP/SOL [4980–5020]
+    Pool:       Pool222222222222222222222222222222222222222
+    Position:   open-2
+    Deposited:  $2,500.00
+    Current:    $2,200.00
+    P&L:        -$288.00 (-11.52%)
+    Net if closed: -$313.06 (est. close cost $25.06)
+    Fees:       $12.00
+    IL vs HODL: n/a
+    In range:   97.1%
+    Active bin: 5000
+    Age:        2d 3h
+    ⚠ Out of range since 1h 30m
+
+Pending Close Verification (1)
+========================================
+  BONK/USDC [4980–5020]
+    Pool:       Pool333333333333333333333333333333333333333
+    Position:   pending-1
+    Status:     EXIT PENDING chain verification (still counted as exposure)
+    Deposited:  $100.00
+    Current:    $95.00
+    P&L:        -$3.50 (-3.50%)
+    Net if closed: -$4.50 (est. close cost $1.00)
+    Fees:       $1.50
+    IL vs HODL: n/a
+    In range:   100.0%
+    Active bin: 5000
+    Age:        30m
+
+Portfolio Summary
+=================
+  Positions:        3
+  Total Deposited:  $3,600.50
+  Wallet Balance:  $500.25
+  Total Current:    $3,529.56
+  Total Equity:     $4,029.81
+  Total Equity (SOL): +26.8654 SOL @ $150.00/SOL
+  Fees Claimed:     $38.75
+  Rewards Claimed:  $4.50
+  Unrealized P&L:   -$27.69 (-0.77%)
+  Realized (SOL):   +0.2500 SOL

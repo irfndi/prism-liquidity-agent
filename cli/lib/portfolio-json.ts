@@ -3,7 +3,7 @@ import type { PositionRecord } from "../../engine/db-service.js";
 import { computePositionAnalytics, type PositionCloseCostInput } from "../../engine/pnl.js";
 import { dailyRealizedPnl, type DailyPnlSummary } from "../../engine/explorer-service.js";
 import { usdToSol } from "../../engine/sol-equity.js";
-import { dailyClosesOf, formatAge } from "./portfolio-format.js";
+import { dailyClosesOf, formatAge } from "./portfolio-common.js";
 import {
   computeSummary,
   computeSummaryWithEquity,

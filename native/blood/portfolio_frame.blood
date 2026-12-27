@@ -1,0 +1,1073 @@
+// The `prism portfolio` text views, rendered by Blood.
+//
+// One frame renders all three text views of `cli/portfolio.ts`: the default positions
+// list plus summary (`kind: "positions"`), `prism portfolio summary` (`kind: "summary"`)
+// and `prism portfolio history` (`kind: "history"`, including the optional `--charts`
+// tail). The document is the whole input — analytics, trade evidence, daily aggregates
+// and chart strings are computed in TypeScript; there is no clock, no DB and no RPC
+// here, which is what makes the two lanes comparable line for line
+// (docs/blood-migration.md).
+//
+// Number formatting follows the shared half-up rule over the shortest decimal text of
+// the value (never JS `toFixed`/`toLocaleString` binary ties). USD values use `en-US`
+// thousands grouping with two fixed decimals; percentages carry an explicit `+` when
+// non-negative; SOL amounts print four decimals with a `+` when positive.
+namespace portfolio
+
+@derive(std.Json)
+pub struct Position {
+    pub poolName: str,
+    pub lowerBinId: f64,
+    pub upperBinId: f64,
+    pub poolAddress: str,
+    pub positionId: str,
+    pub closePending: bool,
+    pub depositedUsd: f64,
+    pub currentValueUsd: f64,
+    pub unrealizedPnlUsd: f64,
+    pub unrealizedPnlPct: f64,
+    pub netIfClosedPnlUsd: f64,
+    pub estimatedCloseCostUsd: f64,
+    pub feesClaimedUsd: f64,
+    pub rewardsClaimedUsd: f64,
+    pub ilVsHodlUsd: Option<f64>,
+    pub timeInRangePct: Option<f64>,
+    pub activeBinId: f64,
+    pub age: str,
+    pub outOfRangeAge: Option<str>,
+}
+
+@derive(std.Json)
+pub struct Summary {
+    pub totalDepositedUsd: f64,
+    pub totalCurrentValueUsd: f64,
+    pub totalUnrealizedPnlUsd: f64,
+    pub totalUnrealizedPnlPct: f64,
+    pub totalFeesClaimedUsd: f64,
+    pub totalRewardsClaimedUsd: f64,
+    pub positionCount: f64,
+    pub walletBalanceUsd: Option<f64>,
+    pub totalEquityUsd: f64,
+    pub walletKnown: bool,
+    pub totalRealizedPnlSol: Option<f64>,
+    pub solPriceUsd: Option<f64>,
+    pub totalEquitySol: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct HistoryPosition {
+    pub poolName: str,
+    pub poolAddress: str,
+    pub positionId: str,
+    pub cohort: Option<str>,
+    pub pairId: Option<str>,
+    pub exitReason: Option<str>,
+    pub depositedUsd: f64,
+    pub exitValueUsd: f64,
+    pub feesClaimedUsd: f64,
+    pub rewardsClaimedUsd: f64,
+    pub realizedPnlUsd: Option<f64>,
+    pub realizedPnlPct: Option<f64>,
+    pub realizedPnlSol: Option<f64>,
+    pub exitedAtMs: Option<f64>,
+    pub reapedZero: bool,
+}
+
+@derive(std.Json)
+pub struct Stats {
+    pub count: f64,
+    pub totalRows: f64,
+    pub missingOutcomes: f64,
+    pub wins: f64,
+    pub losses: f64,
+    pub winRatePct: Option<f64>,
+    pub netPnlUsd: Option<f64>,
+    pub netPnlSol: Option<f64>,
+    pub expectancyUsd: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub maxDrawdownUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Unit {
+    pub kind: str,
+    pub complete: bool,
+    pub legs: f64,
+    pub deployedUsd: f64,
+    pub netPnlUsd: Option<f64>,
+    pub expectancyPct: Option<f64>,
+    pub exposureTimeDays: Option<f64>,
+    pub missingOutcomes: f64,
+}
+
+@derive(std.Json)
+pub struct ExitReason {
+    pub reason: str,
+    pub count: f64,
+    pub totalRows: f64,
+    pub missingOutcomes: f64,
+    pub netPnlUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Pool {
+    pub poolName: str,
+    pub trades: f64,
+    pub pricedCount: f64,
+    pub unpricedCount: f64,
+    pub reapedZeroCount: f64,
+    pub depositsUsd: f64,
+    pub feesClaimedUsd: f64,
+    pub engineRealizedUsd: Option<f64>,
+    pub engineRealizedOnPrincipalRowsUsd: Option<f64>,
+    pub principalExcludedPriced: f64,
+    pub principalOnlyPnlUsd: Option<f64>,
+    pub overheadPlusModeledUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct DailyDay {
+    pub date: str,
+    pub pnlUsd: Option<f64>,
+    pub pricedCloses: f64,
+    pub unknownCloses: f64,
+    pub closes: f64,
+    pub complete: bool,
+}
+
+@derive(std.Json)
+pub struct Daily {
+    pub days: f64,
+    pub totalPnlUsd: Option<f64>,
+    pub greenDays: f64,
+    pub redDays: f64,
+    pub flatDays: f64,
+    pub pricedCloses: f64,
+    pub unknownCloses: f64,
+    pub series: Vec<DailyDay>,
+}
+
+@derive(std.Json)
+pub struct Charts {
+    pub pnlSparkline: str,
+    pub dailyHeatmap: str,
+}
+
+@derive(std.Json)
+pub struct History {
+    pub positions: Vec<HistoryPosition>,
+    pub stats: Stats,
+    pub units: Option<Vec<Unit>>,
+    pub exitReasons: Option<Vec<ExitReason>>,
+    pub pools: Vec<Pool>,
+    pub daily: Daily,
+    pub charts: Option<Charts>,
+}
+
+@derive(std.Json)
+pub struct Document {
+    pub kind: str,
+    pub active: Vec<Position>,
+    pub pending: Vec<Position>,
+    pub summary: Option<Summary>,
+    pub history: Option<History>,
+}
+
+// ─── Number formatting (half-up over the shortest decimal text) ──────────────
+
+struct Dec {
+    digits: str,
+    point: i64,
+}
+
+fn is_finite_value(x: f64) -> bool {
+    let exponent = (std.f64.to_bits(x) >> 52) & 2047
+    exponent != 2047
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn pad_zeros(s: str, width: u64) -> str {
+    let out = ""
+    if width > s.len() {
+        let count = width - s.len()
+        let i: u64 = 0
+        while i < count {
+            out.push("0")
+            i = i + 1
+        }
+    }
+    out.push(s)
+    out
+}
+
+fn parse_dec(abs_x: f64) -> Dec {
+    let text = std.text.show(abs_x)
+    let e_pos = try { text.find("e")? } catch { NotFound { .. } => text.len() }
+    let mant = if e_pos < text.len() { text[0..e_pos] } else { text }
+    let exp: i64 = if e_pos < text.len() {
+        let exp_text = text[e_pos + 1..text.len()]
+        let exp_neg = exp_text.len() > 0 && std.text.byte(exp_text, 0) == '-'
+        let start: u64 = if exp_neg || (exp_text.len() > 0 && std.text.byte(exp_text, 0) == '+') { 1 } else { 0 }
+        let value: i64 = 0
+        let i = start
+        while i < exp_text.len() {
+            let b = std.text.byte(exp_text, i)
+            if b >= '0' && b <= '9' {
+                value = value * 10 + (b - '0').to_i64()
+            }
+            i = i + 1
+        }
+        if exp_neg { 0 - value } else { value }
+    } else {
+        0
+    }
+    let dot = try { mant.find(".")? } catch { NotFound { .. } => mant.len() }
+    let int_part = if dot < mant.len() { mant[0..dot] } else { mant }
+    let frac_part = if dot < mant.len() { mant[dot + 1..mant.len()] } else { "" }
+    let raw = ""
+    raw.push(int_part)
+    raw.push(frac_part)
+    let start: u64 = 0
+    while start < raw.len() && std.text.byte(raw, start) == '0' {
+        start = start + 1
+    }
+    let digits = if start < raw.len() { raw[start..raw.len()] } else { "0" }
+    let point = int_part.len().to_i64() - start.to_i64() + exp
+    Dec { digits: digits.clone(), point: point }
+}
+
+fn increment_decimal(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    if n == 0 {
+        out.push("1")
+        return out
+    }
+    let trail: u64 = 0
+    while trail < n && std.text.byte(s, n - 1 - trail) == '9' {
+        trail = trail + 1
+    }
+    if trail == n {
+        out.push("1")
+        let z: u64 = 0
+        while z < n {
+            out.push("0")
+            z = z + 1
+        }
+        return out
+    }
+    let idx = n - trail - 1
+    if idx > 0 {
+        out.push(s[0..idx])
+    }
+    let digit = std.text.byte(s, idx)
+    out.push_byte((digit + 1) & 127)
+    let z: u64 = 0
+    while z < trail {
+        out.push("0")
+        z = z + 1
+    }
+    out
+}
+
+fn round_fixed_digits(digits: str, point: i64, k: u64) -> str {
+    let keep = point + k.to_i64()
+    if keep < 0 {
+        return "0"
+    }
+    let keep_u = keep.to_u64()
+    let n = digits.len()
+    let s = ""
+    if keep_u > 0 {
+        let take = if n < keep_u { n } else { keep_u }
+        s.push(digits[0..take])
+        let pad = keep_u - take
+        let i: u64 = 0
+        while i < pad {
+            s.push("0")
+            i = i + 1
+        }
+    }
+    let next: u8 = if keep_u < n { std.text.byte(digits, keep_u) } else { '0' }
+    if next >= '5' {
+        return increment_decimal(s).clone()
+    }
+    if s.len() == 0 {
+        "0"
+    } else {
+        s
+    }
+}
+
+fn fixed_abs(x: f64, digits: u64) -> str {
+    if digits == 0 {
+        let d = parse_dec(x)
+        return round_fixed_digits(d.digits, d.point, 0)
+    }
+    let d = parse_dec(x)
+    let s = round_fixed_digits(d.digits, d.point, digits)
+    let padded = pad_zeros(s, digits + 1)
+    let n = padded.len()
+    let int_part = padded[0..n - digits]
+    let frac_part = padded[n - digits..n]
+    let out = ""
+    out.push(int_part)
+    out.push(".")
+    out.push(frac_part)
+    out
+}
+
+fn group_thousands(digits: str) -> str {
+    let out = ""
+    let n = digits.len()
+    if n <= 3 {
+        out.push(digits)
+        return out
+    }
+    let first = n % 3
+    let idx: u64 = 0
+    if first > 0 {
+        out.push(digits[0..first])
+        idx = first
+        out.push(",")
+    }
+    while idx < n {
+        out.push(digits[idx..idx + 3])
+        idx = idx + 3
+        if idx < n {
+            out.push(",")
+        }
+    }
+    out
+}
+
+/// `$` money with `en-US` grouping and two fixed decimals (`-$1,234.56`).
+fn format_currency(x: f64) -> str {
+    if !is_finite_value(x) {
+        return "n/a"
+    }
+    let abs_x = if x < 0.0 { 0.0 - x } else { x }
+    let out = ""
+    if x < 0.0 {
+        out.push("-")
+    }
+    out.push("$")
+    let fixed = fixed_abs(abs_x, 2)
+    let dot = try { fixed.find(".")? } catch { NotFound { .. } => fixed.len() }
+    let int_part = if dot < fixed.len() { fixed[0..dot] } else { fixed }
+    let frac = if dot < fixed.len() { fixed[dot..fixed.len()] } else { "" }
+    out.push(group_thousands(int_part))
+    out.push(frac)
+    out
+}
+
+/// Percentage with an explicit `+` when non-negative (`+12.50%` / `-3.00%`).
+fn format_pct(value: Option<f64>) -> str {
+    if value is .Some(x) {
+        if !is_finite_value(x) {
+            return "n/a"
+        }
+        let out = if x >= 0.0 { "+" } else { "-" }
+        out.push(fixed_abs(if x < 0.0 { 0.0 - x } else { x }, 2))
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn format_pct_unsigned(value: Option<f64>, digits: u64) -> str {
+    if value is .Some(x) {
+        if !is_finite_value(x) {
+            return "n/a"
+        }
+        let out = ""
+        if x < 0.0 {
+            out.push("-")
+        }
+        out.push(fixed_abs(if x < 0.0 { 0.0 - x } else { x }, digits))
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+/// SOL amount with a sign and four decimals (`+0.2500 SOL` / `-0.1000 SOL`).
+fn format_sol(value: Option<f64>) -> str {
+    if value is .Some(x) {
+        if !is_finite_value(x) {
+            return "n/a"
+        }
+        let out = if x > 0.0 { "+" } else if x < 0.0 { "-" } else { "" }
+        out.push(fixed_abs(if x < 0.0 { 0.0 - x } else { x }, 4))
+        out.push(" SOL")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+/// JavaScript `${number}` text: shortest decimal without a trailing `.0`.
+fn number_text(x: f64) -> str {
+    let text = std.text.show(x)
+    let out = ""
+    if text.len() >= 2 && text[text.len() - 2..text.len()] == ".0" {
+        out.push(text[0..text.len() - 2])
+    } else {
+        out.push(text)
+    }
+    if out == "-0" {
+        return "0"
+    }
+    out
+}
+
+fn option_currency(value: Option<f64>) -> str {
+    if value is .Some(x) {
+        format_currency(x)
+    } else {
+        "n/a"
+    }
+}
+
+fn option_ratio(value: Option<f64>, digits: u64) -> str {
+    if value is .Some(x) {
+        if !is_finite_value(x) {
+            return "n/a"
+        }
+        let out = ""
+        if x < 0.0 {
+            out.push("-")
+        }
+        out.push(fixed_abs(if x < 0.0 { 0.0 - x } else { x }, digits))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+// ─── ISO-8601 timestamps ─────────────────────────────────────────────────────
+
+fn floor_div_pos(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+fn floor_mod_pos(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+fn padded_i64(value: i64, width: u64) -> str {
+    let raw = ""
+    std.text.push_i64(mut raw, value)
+    let out = ""
+    let mut_len = raw.len()
+    while mut_len < width {
+        out.push("0")
+        mut_len = mut_len + 1
+    }
+    out.push(raw)
+    out
+}
+
+fn iso_from_ms(ms: i64) -> str {
+    let days = floor_div_pos(ms, 86_400_000)
+    let rem = floor_mod_pos(ms, 86_400_000)
+    let millis = rem % 1000
+    let secs = rem / 1000
+    let hour = secs / 3600
+    let minute = (secs % 3600) / 60
+    let second = secs % 60
+    let z = days + 719_468
+    let era = floor_div_pos(z, 146_097)
+    let doe = floor_mod_pos(z, 146_097)
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if month <= 2 { y + 1 } else { y }
+    let out = ""
+    out.push(padded_i64(year, 4))
+    out.push("-")
+    out.push(padded_i64(month, 2))
+    out.push("-")
+    out.push(padded_i64(day, 2))
+    out.push("T")
+    out.push(padded_i64(hour, 2))
+    out.push(":")
+    out.push(padded_i64(minute, 2))
+    out.push(":")
+    out.push(padded_i64(second, 2))
+    out.push(".")
+    out.push(padded_i64(millis, 3))
+    out.push("Z")
+    out
+}
+
+fn option_iso(value: Option<f64>) -> str {
+    if value is .Some(x) {
+        if !is_finite_value(x) {
+            return "N/A"
+        }
+        iso_from_ms(x.to_i64())
+    } else {
+        "N/A"
+    }
+}
+
+// ─── Positions view ──────────────────────────────────────────────────────────
+
+fn push_position(mut out: str, p: Position) {
+    let head = "  "
+    head.push(p.poolName)
+    head.push(" [")
+    head.push(number_text(p.lowerBinId))
+    head.push("–")
+    head.push(number_text(p.upperBinId))
+    head.push("]")
+    push_line(mut out, head)
+
+    let pool = "    Pool:       "
+    pool.push(p.poolAddress)
+    push_line(mut out, pool)
+
+    let position = "    Position:   "
+    position.push(p.positionId)
+    push_line(mut out, position)
+
+    if p.closePending {
+        push_line(mut out, "    Status:     EXIT PENDING chain verification (still counted as exposure)")
+    }
+
+    let deposited = "    Deposited:  "
+    deposited.push(format_currency(p.depositedUsd))
+    push_line(mut out, deposited)
+
+    let current = "    Current:    "
+    current.push(format_currency(p.currentValueUsd))
+    push_line(mut out, current)
+
+    let pnl = "    P&L:        "
+    pnl.push(format_currency(p.unrealizedPnlUsd))
+    pnl.push(" (")
+    pnl.push(format_pct(.Some(p.unrealizedPnlPct)))
+    pnl.push(")")
+    push_line(mut out, pnl)
+
+    let net = "    Net if closed: "
+    net.push(format_currency(p.netIfClosedPnlUsd))
+    net.push(" (est. close cost ")
+    net.push(format_currency(p.estimatedCloseCostUsd))
+    net.push(")")
+    push_line(mut out, net)
+
+    let fees = "    Fees:       "
+    fees.push(format_currency(p.feesClaimedUsd))
+    push_line(mut out, fees)
+
+    if p.rewardsClaimedUsd > 0.0 {
+        let rewards = "    Rewards:    "
+        rewards.push(format_currency(p.rewardsClaimedUsd))
+        push_line(mut out, rewards)
+    }
+
+    let il = "    IL vs HODL: "
+    if p.ilVsHodlUsd is .Some(v) {
+        if v >= 0.0 {
+            il.push("+")
+        }
+        il.push(format_currency(v))
+    } else {
+        il.push("n/a")
+    }
+    push_line(mut out, il)
+
+    let in_range = "    In range:   "
+    in_range.push(format_pct_unsigned(p.timeInRangePct, 1))
+    push_line(mut out, in_range)
+
+    let active_bin = "    Active bin: "
+    active_bin.push(number_text(p.activeBinId))
+    push_line(mut out, active_bin)
+
+    let age = "    Age:        "
+    age.push(p.age)
+    push_line(mut out, age)
+
+    if p.outOfRangeAge is .Some(since) {
+        let warning = "    ⚠ Out of range since "
+        warning.push(since)
+        push_line(mut out, warning)
+    }
+}
+
+fn push_position_section(mut out: str, title: str, positions: Vec<Position>) {
+    push_line(mut out, title)
+    push_line(mut out, "========================================")
+    for i in 0..positions.len() {
+        push_position(mut out, positions[i])
+        push_line(mut out, "")
+    }
+}
+
+fn push_summary(mut out: str, s: Summary) {
+    push_line(mut out, "Portfolio Summary")
+    push_line(mut out, "=================")
+
+    let positions = "  Positions:        "
+    positions.push(number_text(s.positionCount))
+    push_line(mut out, positions)
+
+    let deposited = "  Total Deposited:  "
+    deposited.push(format_currency(s.totalDepositedUsd))
+    push_line(mut out, deposited)
+
+    if s.walletKnown {
+        let wallet = "  Wallet Balance:  "
+        if s.walletBalanceUsd is .Some(v) {
+            wallet.push(format_currency(v))
+        } else {
+            wallet.push(format_currency(0.0))
+        }
+        push_line(mut out, wallet)
+    }
+
+    let current = "  Total Current:    "
+    current.push(format_currency(s.totalCurrentValueUsd))
+    push_line(mut out, current)
+
+    let equity = "  Total Equity:     "
+    equity.push(format_currency(s.totalEquityUsd))
+    push_line(mut out, equity)
+
+    if s.totalEquitySol is .Some(sol) {
+        let sol_line = "  Total Equity (SOL): "
+        sol_line.push(format_sol(.Some(sol)))
+        sol_line.push(" @ $")
+        if s.solPriceUsd is .Some(price) {
+            sol_line.push(fixed_abs(price, 2))
+        } else {
+            sol_line.push("0.00")
+        }
+        sol_line.push("/SOL")
+        push_line(mut out, sol_line)
+    }
+
+    let fees = "  Fees Claimed:     "
+    fees.push(format_currency(s.totalFeesClaimedUsd))
+    push_line(mut out, fees)
+
+    if s.totalRewardsClaimedUsd > 0.0 {
+        let rewards = "  Rewards Claimed:  "
+        rewards.push(format_currency(s.totalRewardsClaimedUsd))
+        push_line(mut out, rewards)
+    }
+
+    let pnl = "  Unrealized P&L:   "
+    pnl.push(format_currency(s.totalUnrealizedPnlUsd))
+    pnl.push(" (")
+    pnl.push(format_pct(.Some(s.totalUnrealizedPnlPct)))
+    pnl.push(")")
+    push_line(mut out, pnl)
+
+    if s.totalRealizedPnlSol is .Some(sol) {
+        let realized = "  Realized (SOL):   "
+        realized.push(format_sol(.Some(sol)))
+        push_line(mut out, realized)
+    }
+}
+
+// ─── History view ────────────────────────────────────────────────────────────
+
+fn push_history_position(mut out: str, p: HistoryPosition) {
+    let head = "  "
+    head.push(p.poolName)
+    push_line(mut out, head)
+
+    let pool = "    Pool:       "
+    pool.push(p.poolAddress)
+    push_line(mut out, pool)
+
+    let position = "    Position:   "
+    position.push(p.positionId)
+    push_line(mut out, position)
+
+    if p.cohort is .Some(cohort) {
+        let line = "    Cohort:     "
+        line.push(cohort)
+        push_line(mut out, line)
+    }
+
+    if p.pairId is .Some(pair) {
+        let line = "    Pair:       "
+        line.push(pair)
+        push_line(mut out, line)
+    }
+
+    if p.exitReason is .Some(reason) {
+        let line = "    Exit:       "
+        line.push(reason)
+        push_line(mut out, line)
+    }
+
+    let deposited = "    Deposited:  "
+    deposited.push(format_currency(p.depositedUsd))
+    push_line(mut out, deposited)
+
+    let exit_value = "    Exit Value: "
+    exit_value.push(format_currency(p.exitValueUsd))
+    push_line(mut out, exit_value)
+
+    let fees = "    Fees:       "
+    fees.push(format_currency(p.feesClaimedUsd))
+    push_line(mut out, fees)
+
+    if p.rewardsClaimedUsd > 0.0 {
+        let rewards = "    Rewards:    "
+        rewards.push(format_currency(p.rewardsClaimedUsd))
+        push_line(mut out, rewards)
+    }
+
+    let realized = "    Realized P&L: "
+    if p.realizedPnlUsd is .Some(pnl) {
+        realized.push(format_currency(pnl))
+        realized.push(" (")
+        realized.push(format_pct(p.realizedPnlPct))
+        realized.push(")")
+    } else {
+        realized.push("n/a")
+    }
+    push_line(mut out, realized)
+
+    let sol = "    Realized (SOL): "
+    sol.push(format_sol(p.realizedPnlSol))
+    push_line(mut out, sol)
+
+    let exited = "    Exited:     "
+    exited.push(option_iso(p.exitedAtMs))
+    push_line(mut out, exited)
+
+    if p.reapedZero {
+        push_line(
+            mut out,
+            "    Note:       reaped $0-basis row (adopted/dust; no PnL booked)",
+        )
+    }
+    push_line(mut out, "")
+}
+
+fn push_history_stats(mut out: str, stats: Stats) {
+    let first = "  Closed: "
+    first.push(number_text(stats.count))
+    first.push("/")
+    first.push(number_text(stats.totalRows))
+    first.push(" priced (unknown ")
+    first.push(number_text(stats.missingOutcomes))
+    first.push("; W ")
+    first.push(number_text(stats.wins))
+    first.push(" / L ")
+    first.push(number_text(stats.losses))
+    first.push(", win rate ")
+    first.push(format_pct_unsigned(stats.winRatePct, 1))
+    first.push(")")
+    push_line(mut out, first)
+
+    let second = "    Net: "
+    second.push(option_currency(stats.netPnlUsd))
+    second.push(" (SOL: ")
+    second.push(format_sol(stats.netPnlSol))
+    second.push("), expectancy/trade: ")
+    second.push(option_currency(stats.expectancyUsd))
+    push_line(mut out, second)
+
+    let third = "    Profit factor: "
+    third.push(option_ratio(stats.profitFactor, 3))
+    third.push(", max drawdown: ")
+    third.push(option_currency(stats.maxDrawdownUsd))
+    push_line(mut out, third)
+}
+
+fn push_units(mut out: str, units: Vec<Unit>) {
+    push_line(mut out, "  By unit (split-vs-single at equal capital: compare expectancy %)")
+    for i in 0..units.len() {
+        let unit = units[i]
+        let line = "    "
+        line.push(unit.kind)
+        line.push(": ")
+        if unit.complete {
+            line.push("complete")
+        } else {
+            line.push("incomplete (missing ")
+            line.push(number_text(unit.missingOutcomes))
+            line.push(")")
+        }
+        line.push(", legs=")
+        line.push(number_text(unit.legs))
+        line.push(", deployed ")
+        line.push(format_currency(unit.deployedUsd))
+        line.push(", net ")
+        line.push(option_currency(unit.netPnlUsd))
+        line.push(", expectancy ")
+        line.push(format_pct_unsigned(unit.expectancyPct, 2))
+        line.push(", exposure ")
+        if unit.exposureTimeDays is .Some(days) {
+            line.push(option_ratio(unit.exposureTimeDays, 2))
+            line.push("d")
+        } else {
+            line.push("n/a")
+        }
+        push_line(mut out, line)
+    }
+}
+
+fn push_exit_reasons(mut out: str, reasons: Vec<ExitReason>) {
+    push_line(mut out, "  By exit reason")
+    for i in 0..reasons.len() {
+        let reason = reasons[i]
+        let line = "    "
+        line.push(reason.reason)
+        line.push(": n=")
+        line.push(number_text(reason.count))
+        line.push("/")
+        line.push(number_text(reason.totalRows))
+        line.push(" priced (unknown ")
+        line.push(number_text(reason.missingOutcomes))
+        line.push("), net ")
+        line.push(option_currency(reason.netPnlUsd))
+        push_line(mut out, line)
+    }
+}
+
+fn push_pools(mut out: str, pools: Vec<Pool>) {
+    if pools.len() == 0 {
+        return
+    }
+    push_line(mut out, "  By pool (engine realized = principal-only − overhead − modeled costs)")
+    for i in 0..pools.len() {
+        let pool = pools[i]
+        let line = "    "
+        line.push(pool.poolName)
+        line.push(": trades ")
+        line.push(number_text(pool.trades))
+        line.push(" (priced ")
+        line.push(number_text(pool.pricedCount))
+        line.push(", unpriced ")
+        line.push(number_text(pool.unpricedCount))
+        if pool.reapedZeroCount > 0.0 {
+            line.push(", reaped $0 ×")
+            line.push(number_text(pool.reapedZeroCount))
+        }
+        line.push("), deposits ")
+        line.push(format_currency(pool.depositsUsd))
+        line.push(", engine ")
+        line.push(option_currency(pool.engineRealizedUsd))
+        line.push(", principal-only ")
+        line.push(option_currency(pool.principalOnlyPnlUsd))
+        line.push(", overhead+costs ")
+        line.push(option_currency(pool.overheadPlusModeledUsd))
+        line.push(", fees ")
+        line.push(format_currency(pool.feesClaimedUsd))
+        if pool.principalExcludedPriced > 0.0 {
+            line.push(", principal excludes ")
+            line.push(number_text(pool.principalExcludedPriced))
+            line.push(" legacy priced (engine on principal rows ")
+            line.push(option_currency(pool.engineRealizedOnPrincipalRowsUsd))
+            line.push(")")
+        }
+        push_line(mut out, line)
+    }
+}
+
+fn close_word(count: f64) -> str {
+    if count == 1.0 { "" } else { "s" }
+}
+
+fn push_daily(mut out: str, daily: Daily) {
+    let header = "Daily realized PnL (last "
+    header.push(number_text(daily.days))
+    header.push("d, UTC): net ")
+    header.push(option_currency(daily.totalPnlUsd))
+    header.push(" · green ")
+    header.push(number_text(daily.greenDays))
+    header.push(" / red ")
+    header.push(number_text(daily.redDays))
+    header.push(" / flat ")
+    header.push(number_text(daily.flatDays))
+    header.push(" days · ")
+    header.push(number_text(daily.pricedCloses))
+    header.push(" priced closes, ")
+    header.push(number_text(daily.unknownCloses))
+    header.push(" unpriced")
+    push_line(mut out, header)
+
+    let total = daily.series.len()
+    let emitted: u64 = 0
+    let idx = total
+    while idx > 0 && emitted < 14 {
+        idx = idx - 1
+        let day = daily.series[idx]
+        if day.closes > 0.0 {
+            let line = "  "
+            line.push(day.date)
+            line.push("  ")
+            if day.pnlUsd is .Some(pnl) {
+                line.push(format_currency(pnl))
+                line.push(" (")
+                line.push(number_text(day.pricedCloses))
+                line.push(" priced close")
+                line.push(close_word(day.pricedCloses))
+                line.push(")")
+                if !day.complete {
+                    line.push(" +")
+                    line.push(number_text(day.unknownCloses))
+                    line.push(" unpriced")
+                }
+            } else {
+                line.push("unknown (")
+                line.push(number_text(day.unknownCloses))
+                line.push(" unpriced close")
+                line.push(close_word(day.unknownCloses))
+                line.push(")")
+            }
+            push_line(mut out, line)
+            emitted = emitted + 1
+        }
+    }
+}
+
+fn push_charts(mut out: str, charts: Charts) {
+    push_line(mut out, "Charts")
+    push_line(mut out, "----------------------------------------")
+    let spark = "  PnL sparkline: "
+    if charts.pnlSparkline.len() > 0 {
+        spark.push(charts.pnlSparkline)
+    } else {
+        spark.push("n/a")
+    }
+    push_line(mut out, spark)
+    if charts.dailyHeatmap.len() > 0 {
+        push_line(mut out, "  Daily heatmap:")
+        let rows = charts.dailyHeatmap.split("\n")
+        for i in 0..rows.len() {
+            let line = "    "
+            line.push(rows[i])
+            push_line(mut out, line)
+        }
+    } else {
+        push_line(mut out, "  Daily heatmap: n/a")
+    }
+}
+
+fn push_history(mut out: str, h: History) {
+    if h.positions.len() == 0 {
+        push_line(mut out, "No exited positions.")
+        return
+    }
+
+    let title = "Exited Positions ("
+    title.push(number_text(h.positions.len().to_f64()))
+    title.push(")")
+    push_line(mut out, title)
+    push_line(mut out, "========================================")
+
+    for i in 0..h.positions.len() {
+        push_history_position(mut out, h.positions[i])
+    }
+
+    push_line(mut out, "Closed-trade evidence")
+    push_line(mut out, "----------------------------------------")
+    push_history_stats(mut out, h.stats)
+
+    if h.units is .Some(units) {
+        push_units(mut out, units)
+    }
+    if h.exitReasons is .Some(reasons) {
+        push_exit_reasons(mut out, reasons)
+    }
+    push_pools(mut out, h.pools)
+    push_daily(mut out, h.daily)
+    if h.charts is .Some(charts) {
+        push_charts(mut out, charts)
+    }
+}
+
+fn zero_summary() -> Summary {
+    Summary {
+        totalDepositedUsd: 0.0,
+        totalCurrentValueUsd: 0.0,
+        totalUnrealizedPnlUsd: 0.0,
+        totalUnrealizedPnlPct: 0.0,
+        totalFeesClaimedUsd: 0.0,
+        totalRewardsClaimedUsd: 0.0,
+        positionCount: 0.0,
+        walletBalanceUsd: .None,
+        totalEquityUsd: 0.0,
+        walletKnown: false,
+        totalRealizedPnlSol: .None,
+        solPriceUsd: .None,
+        totalEquitySol: .None,
+    }
+}
+
+/// The whole view: positions (list + summary), summary only, or history.
+pub fn render(d: Document) -> str {
+    let out = ""
+    if d.kind == "positions" {
+        if d.active.len() > 0 {
+            let title = "Active Positions ("
+            title.push(number_text(d.active.len().to_f64()))
+            title.push(")")
+            push_position_section(mut out, title, d.active)
+        }
+        if d.pending.len() > 0 {
+            let title = "Pending Close Verification ("
+            title.push(number_text(d.pending.len().to_f64()))
+            title.push(")")
+            push_position_section(mut out, title, d.pending)
+        }
+        if d.active.len() == 0 && d.pending.len() == 0 {
+            push_line(mut out, "No active positions.")
+            push_line(mut out, "")
+        }
+        if d.summary is .Some(summary) {
+            push_summary(mut out, summary)
+        } else {
+            push_summary(mut out, zero_summary())
+        }
+        let text = ""
+        text.push(out[0..out.len() - 1])
+        return text
+    }
+    if d.kind == "summary" {
+        if d.summary is .Some(summary) {
+            push_summary(mut out, summary)
+        } else {
+            push_summary(mut out, zero_summary())
+        }
+        let text = ""
+        text.push(out[0..out.len() - 1])
+        return text
+    }
+    if d.history is .Some(history) {
+        push_history(mut out, history)
+    } else {
+        push_line(mut out, "No exited positions.")
+    }
+    out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let doc = try {
+        std.json.decode<Document>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(doc))
+}

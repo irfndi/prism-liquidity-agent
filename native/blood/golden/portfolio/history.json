@@ -1,0 +1,911 @@
+{
+  "kind": "history",
+  "active": [],
+  "pending": [],
+  "summary": null,
+  "history": {
+    "positions": [
+      {
+        "poolName": "SOL/USDC",
+        "poolAddress": "PoolA",
+        "positionId": "closed-1",
+        "cohort": "tight",
+        "pairId": "pair-1",
+        "exitReason": "stop-loss",
+        "depositedUsd": 1000,
+        "exitValueUsd": 950,
+        "feesClaimedUsd": 20,
+        "rewardsClaimedUsd": 5,
+        "realizedPnlUsd": -25,
+        "realizedPnlPct": -2.5,
+        "realizedPnlSol": -0.1,
+        "exitedAtMs": 1797242400000,
+        "reapedZero": false
+      },
+      {
+        "poolName": "SOL/USDC",
+        "poolAddress": "PoolA",
+        "positionId": "closed-2",
+        "cohort": "wide",
+        "pairId": "pair-1",
+        "exitReason": "take-profit",
+        "depositedUsd": 500,
+        "exitValueUsd": 600,
+        "feesClaimedUsd": 10,
+        "rewardsClaimedUsd": 0,
+        "realizedPnlUsd": 110,
+        "realizedPnlPct": 22,
+        "realizedPnlSol": 0.5,
+        "exitedAtMs": 1797249600000,
+        "reapedZero": false
+      },
+      {
+        "poolName": "MEME/SOL",
+        "poolAddress": "PoolB",
+        "positionId": "closed-3",
+        "cohort": "single",
+        "pairId": null,
+        "exitReason": "unknown",
+        "depositedUsd": 0,
+        "exitValueUsd": 0,
+        "feesClaimedUsd": 0,
+        "rewardsClaimedUsd": 0,
+        "realizedPnlUsd": null,
+        "realizedPnlPct": null,
+        "realizedPnlSol": null,
+        "exitedAtMs": 1797163200000,
+        "reapedZero": true
+      },
+      {
+        "poolName": "WIF/SOL",
+        "poolAddress": "PoolB",
+        "positionId": "closed-4",
+        "cohort": "single",
+        "pairId": null,
+        "exitReason": "take-profit",
+        "depositedUsd": 250,
+        "exitValueUsd": 280,
+        "feesClaimedUsd": 3,
+        "rewardsClaimedUsd": 0,
+        "realizedPnlUsd": 53,
+        "realizedPnlPct": 21.2,
+        "realizedPnlSol": 0.25,
+        "exitedAtMs": 1797076800000,
+        "reapedZero": false
+      }
+    ],
+    "stats": {
+      "count": 3,
+      "totalRows": 4,
+      "missingOutcomes": 1,
+      "wins": 2,
+      "losses": 1,
+      "winRatePct": 66.66666666666666,
+      "netPnlUsd": 138,
+      "netPnlSol": 0.65,
+      "expectancyUsd": 46,
+      "profitFactor": 6.52,
+      "maxDrawdownUsd": 25
+    },
+    "units": [
+      {
+        "kind": "single",
+        "complete": false,
+        "legs": 1,
+        "deployedUsd": 0,
+        "netPnlUsd": null,
+        "expectancyPct": null,
+        "exposureTimeDays": null,
+        "missingOutcomes": 1
+      },
+      {
+        "kind": "single",
+        "complete": true,
+        "legs": 1,
+        "deployedUsd": 250,
+        "netPnlUsd": 53,
+        "expectancyPct": 21.2,
+        "exposureTimeDays": null,
+        "missingOutcomes": 0
+      },
+      {
+        "kind": "split",
+        "complete": true,
+        "legs": 2,
+        "deployedUsd": 1500,
+        "netPnlUsd": 85,
+        "expectancyPct": 5.666666666666666,
+        "exposureTimeDays": null,
+        "missingOutcomes": 0
+      }
+    ],
+    "exitReasons": [
+      {
+        "reason": "stop-loss",
+        "count": 1,
+        "totalRows": 1,
+        "missingOutcomes": 0,
+        "netPnlUsd": -25
+      },
+      {
+        "reason": "take-profit",
+        "count": 2,
+        "totalRows": 2,
+        "missingOutcomes": 0,
+        "netPnlUsd": 163
+      },
+      {
+        "reason": "unknown",
+        "count": 0,
+        "totalRows": 1,
+        "missingOutcomes": 1,
+        "netPnlUsd": null
+      }
+    ],
+    "pools": [
+      {
+        "poolName": "SOL/USDC",
+        "trades": 2,
+        "pricedCount": 2,
+        "unpricedCount": 0,
+        "reapedZeroCount": 0,
+        "depositsUsd": 1500,
+        "feesClaimedUsd": 30,
+        "engineRealizedUsd": 85,
+        "engineRealizedOnPrincipalRowsUsd": 85,
+        "principalExcludedPriced": 0,
+        "principalOnlyPnlUsd": 73,
+        "overheadPlusModeledUsd": 10.92
+      },
+      {
+        "poolName": "MEME/SOL",
+        "trades": 2,
+        "pricedCount": 1,
+        "unpricedCount": 1,
+        "reapedZeroCount": 1,
+        "depositsUsd": 250,
+        "feesClaimedUsd": 3,
+        "engineRealizedUsd": 53,
+        "engineRealizedOnPrincipalRowsUsd": 53,
+        "principalExcludedPriced": 0,
+        "principalOnlyPnlUsd": 32,
+        "overheadPlusModeledUsd": 4.46
+      }
+    ],
+    "daily": {
+      "days": 90,
+      "totalPnlUsd": 138,
+      "greenDays": 2,
+      "redDays": 0,
+      "flatDays": 0,
+      "pricedCloses": 3,
+      "unknownCloses": 1,
+      "series": [
+        {
+          "date": "2026-09-17",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-18",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-19",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-20",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-21",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-22",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-23",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-24",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-25",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-26",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-27",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-28",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-29",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-09-30",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-01",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-02",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-03",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-04",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-05",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-06",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-07",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-08",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-09",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-10",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-11",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-12",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-13",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-14",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-15",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-16",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-17",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-18",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-19",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-20",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-21",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-22",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-23",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-24",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-25",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-26",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-27",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-28",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-29",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-30",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-10-31",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-01",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-02",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-03",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-04",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-05",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-06",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-07",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-08",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-09",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-10",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-11",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-12",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-13",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-14",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-15",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-16",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-17",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-18",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-19",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-20",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-21",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-22",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-23",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-24",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-25",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-26",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-27",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-28",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-29",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-30",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-01",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-02",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-03",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-04",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-05",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-06",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-07",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-08",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-09",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-10",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-11",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-12",
+          "pnlUsd": 53,
+          "pricedCloses": 1,
+          "unknownCloses": 0,
+          "closes": 1,
+          "complete": true
+        },
+        {
+          "date": "2026-12-13",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 1,
+          "closes": 1,
+          "complete": false
+        },
+        {
+          "date": "2026-12-14",
+          "pnlUsd": 85,
+          "pricedCloses": 2,
+          "unknownCloses": 0,
+          "closes": 2,
+          "complete": true
+        },
+        {
+          "date": "2026-12-15",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        }
+      ]
+    },
+    "charts": {
+      "pnlSparkline": "▁█",
+      "dailyHeatmap": "2026-12-07  ·····▓·\n2026-12-14  █······"
+    }
+  }
+}

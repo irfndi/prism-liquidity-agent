@@ -31,7 +31,7 @@ import {
   type LpSummary,
 } from "../engine/explorer-service.js";
 import { POSITION_V2_DISCRIMINATOR, decodePositionOwner } from "../engine/position-layout.js";
-import { formatDailyCalendar, toHistoryJsonOutput } from "../cli/portfolio.js";
+import { buildHistoryDocument, toHistoryJsonOutput } from "../cli/portfolio.js";
 import { formatPoolText, formatWalletText, poolToJson, walletToJson } from "../cli/explorer.js";
 import type { BinArray, PoolState } from "../engine/types.js";
 
@@ -317,10 +317,15 @@ describe("portfolio history daily surface", () => {
     const json = toHistoryJsonOutput(positions, {}, 7, NOW);
     expect(json.daily.totalPnlUsd).toBe(25);
     expect(json.daily.unknownCloses).toBe(1);
-    const text = formatDailyCalendar(positions, 7, NOW);
-    expect(text).toContain("2026-12-11");
-    expect(text).toContain("unknown (1 unpriced close)");
-    expect(text).toContain("green 1 / red 0 / flat 0");
+    const doc = buildHistoryDocument(positions, {}, 7, false, NOW);
+    expect(doc.history?.daily.series.find((day) => day.date === "2026-12-11")?.pnlUsd).toBe(25);
+    expect(doc.history?.daily.series.find((day) => day.date === "2026-12-10")).toMatchObject({
+      pnlUsd: null,
+      unknownCloses: 1,
+    });
+    expect(doc.history?.daily.greenDays).toBe(1);
+    expect(doc.history?.daily.redDays).toBe(0);
+    expect(doc.history?.daily.flatDays).toBe(0);
   });
 });
 

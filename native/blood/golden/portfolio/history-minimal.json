@@ -1,0 +1,341 @@
+{
+  "kind": "history",
+  "active": [],
+  "pending": [],
+  "summary": null,
+  "history": {
+    "positions": [
+      {
+        "poolName": "SOL/USDC",
+        "poolAddress": "PoolA",
+        "positionId": "closed-2",
+        "cohort": null,
+        "pairId": null,
+        "exitReason": null,
+        "depositedUsd": 500,
+        "exitValueUsd": 600,
+        "feesClaimedUsd": 10,
+        "rewardsClaimedUsd": 0,
+        "realizedPnlUsd": 110,
+        "realizedPnlPct": 22,
+        "realizedPnlSol": 0.5,
+        "exitedAtMs": 1797249600000,
+        "reapedZero": false
+      },
+      {
+        "poolName": "WIF/SOL",
+        "poolAddress": "PoolB",
+        "positionId": "closed-4",
+        "cohort": null,
+        "pairId": null,
+        "exitReason": null,
+        "depositedUsd": 250,
+        "exitValueUsd": 280,
+        "feesClaimedUsd": 3,
+        "rewardsClaimedUsd": 0,
+        "realizedPnlUsd": 53,
+        "realizedPnlPct": 21.2,
+        "realizedPnlSol": 0.25,
+        "exitedAtMs": 1797076800000,
+        "reapedZero": false
+      }
+    ],
+    "stats": {
+      "count": 2,
+      "totalRows": 2,
+      "missingOutcomes": 0,
+      "wins": 2,
+      "losses": 0,
+      "winRatePct": 100,
+      "netPnlUsd": 163,
+      "netPnlSol": 0.75,
+      "expectancyUsd": 81.5,
+      "profitFactor": null,
+      "maxDrawdownUsd": 0
+    },
+    "units": null,
+    "exitReasons": null,
+    "pools": [
+      {
+        "poolName": "SOL/USDC",
+        "trades": 1,
+        "pricedCount": 1,
+        "unpricedCount": 0,
+        "reapedZeroCount": 0,
+        "depositsUsd": 500,
+        "feesClaimedUsd": 10,
+        "engineRealizedUsd": 110,
+        "engineRealizedOnPrincipalRowsUsd": null,
+        "principalExcludedPriced": 1,
+        "principalOnlyPnlUsd": null,
+        "overheadPlusModeledUsd": null
+      },
+      {
+        "poolName": "WIF/SOL",
+        "trades": 1,
+        "pricedCount": 1,
+        "unpricedCount": 0,
+        "reapedZeroCount": 0,
+        "depositsUsd": 250,
+        "feesClaimedUsd": 3,
+        "engineRealizedUsd": 53,
+        "engineRealizedOnPrincipalRowsUsd": null,
+        "principalExcludedPriced": 1,
+        "principalOnlyPnlUsd": null,
+        "overheadPlusModeledUsd": null
+      }
+    ],
+    "daily": {
+      "days": 30,
+      "totalPnlUsd": 163,
+      "greenDays": 2,
+      "redDays": 0,
+      "flatDays": 0,
+      "pricedCloses": 2,
+      "unknownCloses": 0,
+      "series": [
+        {
+          "date": "2026-11-16",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-17",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-18",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-19",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-20",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-21",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-22",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-23",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-24",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-25",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-26",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-27",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-28",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-29",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-11-30",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-01",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-02",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-03",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-04",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-05",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-06",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-07",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-08",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-09",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-10",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-11",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-12",
+          "pnlUsd": 53,
+          "pricedCloses": 1,
+          "unknownCloses": 0,
+          "closes": 1,
+          "complete": true
+        },
+        {
+          "date": "2026-12-13",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        },
+        {
+          "date": "2026-12-14",
+          "pnlUsd": 110,
+          "pricedCloses": 1,
+          "unknownCloses": 0,
+          "closes": 1,
+          "complete": true
+        },
+        {
+          "date": "2026-12-15",
+          "pnlUsd": null,
+          "pricedCloses": 0,
+          "unknownCloses": 0,
+          "closes": 0,
+          "complete": true
+        }
+      ]
+    },
+    "charts": null
+  }
+}

@@ -1,0 +1,34 @@
+Exited Positions (2)
+========================================
+  SOL/USDC
+    Pool:       PoolA
+    Position:   closed-2
+    Deposited:  $500.00
+    Exit Value: $600.00
+    Fees:       $10.00
+    Realized P&L: $110.00 (+22.00%)
+    Realized (SOL): +0.5000 SOL
+    Exited:     2026-12-14T12:00:00.000Z
+
+  WIF/SOL
+    Pool:       PoolB
+    Position:   closed-4
+    Deposited:  $250.00
+    Exit Value: $280.00
+    Fees:       $3.00
+    Realized P&L: $53.00 (+21.20%)
+    Realized (SOL): +0.2500 SOL
+    Exited:     2026-12-12T12:00:00.000Z
+
+Closed-trade evidence
+----------------------------------------
+  Closed: 2/2 priced (unknown 0; W 2 / L 0, win rate 100.0%)
+    Net: $163.00 (SOL: +0.7500 SOL), expectancy/trade: $81.50
+    Profit factor: n/a, max drawdown: $0.00
+  By pool (engine realized = principal-only − overhead − modeled costs)
+    SOL/USDC: trades 1 (priced 1, unpriced 0), deposits $500.00, engine $110.00, principal-only n/a, overhead+costs n/a, fees $10.00, principal excludes 1 legacy priced (engine on principal rows n/a)
+    WIF/SOL: trades 1 (priced 1, unpriced 0), deposits $250.00, engine $53.00, principal-only n/a, overhead+costs n/a, fees $3.00, principal excludes 1 legacy priced (engine on principal rows n/a)
+Daily realized PnL (last 30d, UTC): net $163.00 · green 2 / red 0 / flat 0 days · 2 priced closes, 0 unpriced
+  2026-12-14  $110.00 (1 priced close)
+  2026-12-12  $53.00 (1 priced close)
+

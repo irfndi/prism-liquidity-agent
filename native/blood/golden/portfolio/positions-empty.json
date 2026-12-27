@@ -1,0 +1,21 @@
+{
+  "kind": "positions",
+  "active": [],
+  "pending": [],
+  "summary": {
+    "totalDepositedUsd": 0,
+    "totalCurrentValueUsd": 0,
+    "totalUnrealizedPnlUsd": 0,
+    "totalUnrealizedPnlPct": 0,
+    "totalFeesClaimedUsd": 0,
+    "totalRewardsClaimedUsd": 0,
+    "positionCount": 0,
+    "walletBalanceUsd": null,
+    "totalEquityUsd": 0,
+    "walletKnown": false,
+    "totalRealizedPnlSol": null,
+    "solPriceUsd": null,
+    "totalEquitySol": null
+  },
+  "history": null
+}

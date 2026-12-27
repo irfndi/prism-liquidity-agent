@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { renderAuditReplayReport, type AuditReplayOutput } from "../cli/audit-replay.js";
 import { renderForensicsReport, type ForensicsDocument } from "../cli/forensics.js";
 import { renderVenuePaperReport } from "../cli/lib/venue-paper-render.js";
+import { renderPortfolioReport, type PortfolioDocument } from "../cli/portfolio.js";
 import { renderDoctorReport, type DoctorReport } from "../cli/doctor.js";
 import { renderProposalPreviewCard } from "../cli/proposals.js";
 import { renderReportText } from "../cli/report.js";
@@ -31,6 +32,7 @@ const FORENSICS_GOLDEN_DIR = join(ROOT, "native/blood/golden/forensics");
 const AUDIT_REPLAY_GOLDEN_DIR = join(ROOT, "native/blood/golden/audit-replay");
 const VENUE_PAPER_GOLDEN_DIR = join(ROOT, "native/blood/golden/venue-paper");
 const REPORT_GOLDEN_DIR = join(ROOT, "native/blood/golden/report");
+const PORTFOLIO_GOLDEN_DIR = join(ROOT, "native/blood/golden/portfolio");
 const STATUS_GOLDEN_DIR = join(ROOT, "native/blood/golden/status");
 const PNL_AUDIT_GOLDEN_DIR = join(ROOT, "native/blood/golden/pnl-audit");
 const DOCTOR_GOLDEN_DIR = join(ROOT, "native/blood/golden/doctor");
@@ -116,6 +118,13 @@ function pnlAuditDocument(name: string): PnlAuditFrameDocument {
   return JSON.parse(
     readFileSync(join(PNL_AUDIT_GOLDEN_DIR, `${name}.json`), "utf8"),
   ) as PnlAuditFrameDocument;
+}
+
+function portfolioDocument(name: string): PortfolioDocument {
+  // SAFETY: <name>.json is a committed portfolio renderer document fixture.
+  return JSON.parse(
+    readFileSync(join(PORTFOLIO_GOLDEN_DIR, `${name}.json`), "utf8"),
+  ) as PortfolioDocument;
 }
 
 describe("scan-diag Blood render", () => {
@@ -860,6 +869,52 @@ describe("pnl-audit Blood render", () => {
       renderPnlAuditReport(pnlAuditDocument("full"), { PRISM_BLOOD_BIN: binary }),
     ).toThrow(
       /prism audit-pnl failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism audit-pnl --json/s,
+    );
+  });
+});
+
+describe("portfolio Blood render", () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ["positions", "prism portfolio"],
+    ["positions-empty", "prism portfolio"],
+    ["summary", "prism portfolio summary"],
+    ["history", "prism portfolio history"],
+    ["history-minimal", "prism portfolio history"],
+    ["history-empty", "prism portfolio history"],
+  ];
+
+  it("renders every view through the Blood binary when it resolves", () => {
+    for (const [name, command] of cases) {
+      const dir = tempDir(`portfolio-${name}-`);
+      const log = join(dir, "subcommand.txt");
+      const goldenPath = join(PORTFOLIO_GOLDEN_DIR, `frame-${name}.txt`);
+      const binary = fakeBinary(dir, goldenPath, log);
+      const text = renderPortfolioReport(command, portfolioDocument(name), {
+        PRISM_BLOOD_BIN: binary,
+      });
+      expect(`${text}\n`).toBe(readFileSync(goldenPath, "utf8"));
+      expect(readFileSync(log, "utf8")).toBe("portfolio");
+    }
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderPortfolioReport("prism portfolio history", portfolioDocument("history"), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism portfolio history requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism portfolio history --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("portfolio-blood-fail-"));
+    expect(() =>
+      renderPortfolioReport("prism portfolio", portfolioDocument("positions"), {
+        PRISM_BLOOD_BIN: binary,
+      }),
+    ).toThrow(
+      /prism portfolio failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism portfolio --json/s,
     );
   });
 });
