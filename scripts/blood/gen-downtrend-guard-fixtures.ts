@@ -494,7 +494,82 @@ if (
   throw new Error("downtrend-entry-guard constants drifted from the Lean/Blood pins");
 }
 
-writeFileSync(FIXTURE_PATH, `${JSON.stringify({ chart, mcap, combined }, null, 2)}\n`, "utf8");
+interface ChartInput {
+  readonly drawdown_known: boolean;
+  readonly drawdown_bps: number;
+  readonly change24h_known: boolean;
+  readonly change24h_bps: number;
+  readonly change1h_known: boolean;
+  readonly change1h_bps: number;
+}
+
+function chartBranchFlags(r: ChartInput): unknown[] {
+  return [
+    r.drawdown_known,
+    r.change24h_known,
+    r.change1h_known,
+    r.drawdown_known && r.drawdown_bps >= MACRO_DOWNTREND_DRAWDOWN_MIN_BPS,
+    r.change24h_known && r.change24h_bps <= MACRO_DOWNTREND_CHANGE24H_MAX_BPS,
+    r.change24h_known && r.change24h_bps <= DEAD_CAT_CHANGE24H_MAX_BPS,
+    r.change1h_known && r.change1h_bps >= DEAD_CAT_BOUNCE_1H_MIN_BPS,
+  ];
+}
+
+interface McapInput {
+  readonly token_known: boolean;
+  readonly token_mcap_micro: number;
+  readonly floor_known: boolean;
+  readonly min_mcap_micro: number;
+}
+
+function mcapBranchFlags(r: McapInput): unknown[] {
+  const tokenPositive = r.token_known && r.token_mcap_micro > 0;
+  const floorPositive = r.floor_known && r.min_mcap_micro > 0;
+  let order = 0;
+  if (tokenPositive && floorPositive) {
+    if (r.token_mcap_micro < r.min_mcap_micro) order = -1;
+    else if (r.token_mcap_micro > r.min_mcap_micro) order = 1;
+  }
+  return [r.token_known, r.floor_known, tokenPositive, floorPositive, order];
+}
+
+function chartSignature(r: ChartRow): string {
+  return JSON.stringify([r.guard_enabled, ...chartBranchFlags(r), r.expected_verdict]);
+}
+
+function mcapSignature(r: McapRow): string {
+  return JSON.stringify([...mcapBranchFlags(r), r.expected_verdict]);
+}
+
+function combinedSignature(r: CombinedRow): string {
+  return JSON.stringify([
+    r.is_major,
+    r.guard_enabled,
+    ...mcapBranchFlags(r),
+    ...chartBranchFlags(r),
+    r.expected_verdict,
+  ]);
+}
+
+function dedupeBySignature<T>(rows: readonly T[], signature: (row: T) => string): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = signature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+const chartRows = dedupeBySignature(chart, chartSignature);
+const mcapRows = dedupeBySignature(mcap, mcapSignature);
+const combinedRows = dedupeBySignature(combined, combinedSignature);
+
+writeFileSync(
+  FIXTURE_PATH,
+  `${JSON.stringify({ chart: chartRows, mcap: mcapRows, combined: combinedRows }, null, 2)}\n`,
+  "utf8",
+);
 process.stderr.write(
-  `downtrend-guard fixture: ${chart.length} chart + ${mcap.length} mcap + ${combined.length} combined = ${chart.length + mcap.length + combined.length} rows\n`,
+  `downtrend-guard fixture: ${chartRows.length} chart + ${mcapRows.length} mcap + ${combinedRows.length} combined = ${chartRows.length + mcapRows.length + combinedRows.length} rows\n`,
 );
