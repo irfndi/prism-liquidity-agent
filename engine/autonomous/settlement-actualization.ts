@@ -322,7 +322,30 @@ function finiteActualizationResidual(input: {
  * Reads the position's events (fail-open to none) only when the diff
  * already clears the threshold.
  */
+function skipSettlementActualization(
+  input: SettlementProcessorInput,
+  position: ActualizationPosition,
+  nonDirectWithdrawnUsd: number | null,
+  groupGrossSaleUsd: number,
+  bookedUsd: number,
+): null {
+  logger.warn(
+    "[settlement-actualization-skipped] group job sales cover too little of withdrawn non-direct leg; keeping booked spot realized",
+    { position: position.positionId, nonDirectWithdrawnUsd, groupGrossSaleUsd, bookedUsd },
+  );
+  if (nonDirectWithdrawnUsd !== null) {
+    input.onActualizationSkipped?.({
+      positionId: position.positionId,
+      nonDirectWithdrawnUsd,
+      groupGrossSaleUsd,
+      bookedUsd,
+    });
+  }
+  return null;
+}
+
 function planSettlementActualization(
+  input: SettlementProcessorInput,
   position: ActualizationPosition,
   settlementRealizedPnlUsd: number | null,
   exitSolPriceUsd: number | null | undefined,
@@ -344,11 +367,13 @@ function planSettlementActualization(
   if (withdrawnNetUsd === null) return null;
   const nonDirectWithdrawnUsd = nonDirectWithdrawnUsdForActualization(position, withdrawnNetUsd);
   if (!hasGroupSaleCoverage(nonDirectWithdrawnUsd, groupGrossSaleUsd)) {
-    logger.warn(
-      "[settlement-actualization-skipped] group job sales cover too little of withdrawn non-direct leg; keeping booked spot realized",
-      { position: position.positionId, nonDirectWithdrawnUsd, groupGrossSaleUsd, bookedUsd },
+    return skipSettlementActualization(
+      input,
+      position,
+      nonDirectWithdrawnUsd,
+      groupGrossSaleUsd,
+      bookedUsd,
     );
-    return null;
   }
   const residualModeledCostsUsd = finiteActualizationResidual({
     withdrawnNetUsd,
@@ -714,10 +739,11 @@ type CompleteSettlementJob = SettlementJobRecord & {
 function completeConfirmedJobs(
   jobs: ReadonlyArray<SettlementJobRecord>,
 ): ReadonlyArray<CompleteSettlementJob> | null {
-  const completeJobs = jobs.filter(
+  const confirmedJobs = jobs.filter((job) => job.status === "confirmed");
+  const completeJobs = confirmedJobs.filter(
     (job): job is CompleteSettlementJob => job.outputUsd !== null && job.executionCostUsd !== null,
   );
-  return completeJobs.length === jobs.length ? completeJobs : null;
+  return completeJobs.length === confirmedJobs.length ? completeJobs : null;
 }
 
 /** Effective realized figures for one group: actualization wins, else #205 fill/booked. */
@@ -739,6 +765,7 @@ function resolveFinalizeRealized(
   // price — otherwise a delayed settlement sale makes SOL PnL diverge from USD.
   const exitSolPriceUsd = firstExitSolPriceUsd(events) ?? input.solPriceUsd ?? null;
   const settlementActualization = planSettlementActualization(
+    input,
     position,
     settlementRealizedPnlUsd,
     exitSolPriceUsd,
@@ -784,7 +811,8 @@ function hasUnconfirmedSettlementSibling(
         (job) =>
           job.positionId === first.positionId &&
           !groupIds.has(job.id) &&
-          job.status !== "confirmed",
+          job.status !== "confirmed" &&
+          job.status !== "terminal",
       ),
     ),
     Effect.catch(() => Effect.succeed(false)),
@@ -816,7 +844,11 @@ function collectSettlementGroupJobs(
 function settlementGroupAllConfirmed(jobs: ReadonlyArray<SettlementJobRecord>): boolean {
   return (
     jobs.length > 0 &&
-    !jobs.some((job) => job.status !== "confirmed" || job.chunkRemainderAtomic != null)
+    !jobs.some(
+      (job) =>
+        (job.status !== "confirmed" && job.status !== "terminal") ||
+        job.chunkRemainderAtomic != null,
+    )
   );
 }
 
@@ -859,6 +891,7 @@ function buildFinalizeBase(
   jobs: ReadonlyArray<SettlementJobRecord>,
   resolved: ReturnType<typeof resolveFinalizeRealized>,
   repricedDirectLegUsd: number | null | undefined,
+  refinalize: boolean,
 ) {
   const base = {
     positionId,
@@ -868,9 +901,11 @@ function buildFinalizeBase(
     finalizedAt: input.now,
     signalSnapshotId: position.entrySignalSnapshotId,
   };
-  return repricedDirectLegUsd === undefined
-    ? base
-    : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+  const repriced =
+    repricedDirectLegUsd === undefined
+      ? base
+      : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+  return refinalize ? { ...repriced, refinalize: true } : repriced;
 }
 
 function persistSettlementFinalize(
@@ -890,6 +925,7 @@ function finalizeSettlementPosition(
   jobs: ReadonlyArray<SettlementJobRecord>,
   completeJobs: ReadonlyArray<CompleteSettlementJob>,
   position: NonNullable<Effect.Success<ReturnType<DbApi["getPosition"]>>>,
+  refinalize: boolean,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
@@ -901,6 +937,7 @@ function finalizeSettlementPosition(
     const events = loadedEvents.events;
     const { priorFeesUsd, priorRewardsUsd } = priorCumulativesFromEvents(position, events);
     const priorSol = priorSolCumulativesFromEvents(position, events, loadedEvents.ok);
+    const allJobsPriced = jobs.length > 0 && completeJobs.length === jobs.length;
     const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
     const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
     const closeCostsUsd = closeCostsForSettlement(
@@ -908,15 +945,20 @@ function finalizeSettlementPosition(
       input.now - position.timestamp,
       position.depositedUsd,
     );
-    const settlementRealizedPnlUsd = settlementGroupRealizedUsd({
-      position: effectivePosition,
-      priorFeesUsd,
-      priorRewardsUsd,
-      jobs: completeJobs,
-      outputUsd,
-      executionCostUsd,
-      closeCostsUsd,
-    });
+    // Both-legs-or-NULL: an unpriced terminal job in the group makes the
+    // proceeds incomplete, so the group finalizes without repricing rather
+    // than booking its missing leg as $0.
+    const settlementRealizedPnlUsd = allJobsPriced
+      ? settlementGroupRealizedUsd({
+          position: effectivePosition,
+          priorFeesUsd,
+          priorRewardsUsd,
+          jobs: completeJobs,
+          outputUsd,
+          executionCostUsd,
+          closeCostsUsd,
+        })
+      : null;
     const resolved = resolveFinalizeRealized(
       input,
       effectivePosition,
@@ -934,6 +976,7 @@ function finalizeSettlementPosition(
       jobs,
       resolved,
       repricedDirectLegUsd,
+      refinalize,
     );
     yield* persistSettlementFinalize(input, finalizeBase, resolved.settlementActualization);
   });
@@ -963,7 +1006,7 @@ function finalizeOneSettlementGroup(
       const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
       if (repricedDirectLegUsd === undefined || repricedDirectLegUsd === null) return;
     }
-    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position);
+    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position, !ready);
   });
 }
 

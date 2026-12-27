@@ -31,6 +31,14 @@ export interface SettlementProcessorInput {
   /** SOL price (USD/SOL) at settlement finalize for the SOL-denominated
    *  realized twin (AX-R). Absent/0 → finalized SOL realized stays null. */
   readonly solPriceUsd?: number;
+  /** Notification hook when actualization keeps the booked spot realized
+   *  because confirmed group sales cover too little of the withdrawn leg. */
+  readonly onActualizationSkipped?: (details: {
+    readonly positionId: string;
+    readonly nonDirectWithdrawnUsd: number;
+    readonly groupGrossSaleUsd: number;
+    readonly bookedUsd: number;
+  }) => void;
 }
 
 export function atomicUsd(amountAtomic: bigint, decimals: number, priceUsd: number): number {

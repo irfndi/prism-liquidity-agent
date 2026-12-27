@@ -578,6 +578,7 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   position_out_of_range: "Position out of range",
   range_warning: "Range warning",
   exit_executed: "EXIT executed",
+  exit_failed: "EXIT failed",
   risk_rejection: "Risk gate rejection",
   fee_milestone: "Fee milestone",
   stablecoin_depeg: "Stablecoin Depeg",
@@ -585,6 +586,7 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   il_dominance: "IL Dominance",
   engine_cycle_failed: "Engine cycle failed",
   engine_heartbeat_stale: "Engine heartbeat stale",
+  settlement_failed: "Settlement failed",
 };
 
 function shortenAddress(address: string): string {

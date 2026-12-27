@@ -833,6 +833,28 @@ function sendWatchdogExitAlert(
   });
 }
 
+function sendWatchdogExitFailureAlert(
+  rt: LiveProgramRuntime,
+  pool: PoolState,
+  pos: PositionRecord,
+  decision: AgentDecision,
+  error: string,
+): Effect.Effect<void, never> {
+  return rt.alertSvc.sendAlert({
+    type: "exit_failed",
+    severity: "critical",
+    message: `[risk-watchdog] protective EXIT failed on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ${decision.reasoning}`,
+    poolAddress: decision.poolAddress,
+    positionId: pos.positionId,
+    data: {
+      reasoning: decision.reasoning,
+      error,
+      paperTrading: rt.config.paperTrading,
+      watchdog: true,
+    },
+  });
+}
+
 function recordWatchdogAudit(
   rt: LiveProgramRuntime,
   pos: PositionRecord,
@@ -883,6 +905,7 @@ function executeWatchdogExit(
         reasoning: decision.reasoning,
         error: result.error,
       });
+      yield* sendWatchdogExitFailureAlert(rt, pool, pos, decision, result.error);
     }
     yield* recordWatchdogAudit(rt, pos, decision, result);
   });

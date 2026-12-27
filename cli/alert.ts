@@ -2,7 +2,7 @@
 import { Command } from "commander";
 import * as Effect from "effect/Effect";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
-import { buildAlertSinks, dispatchAlert } from "../engine/alert-sinks.js";
+import { buildAlertSinks, dispatchAlert, hasDeliveredAlertOutcome } from "../engine/alert-sinks.js";
 import type { AlertSeverity, EngineAlert } from "../engine/services.js";
 
 interface AlertTestOptions {
@@ -44,6 +44,32 @@ function reportNoSinks(json: boolean): void {
   process.exitCode = 1;
 }
 
+function reportTestOutcomes(
+  outcomes: Awaited<ReturnType<typeof dispatchAlert>>,
+  json: boolean,
+): void {
+  const ok = outcomes.every((outcome) => outcome.ok) && hasDeliveredAlertOutcome(outcomes);
+  if (json) {
+    console.log(JSON.stringify({ ok, outcomes }, null, 2));
+  } else {
+    for (const outcome of outcomes) {
+      if (outcome.skipped === true) {
+        console.log(`SKIPPED ${outcome.kind}: ${outcome.skipReason ?? "filtered"}`);
+        continue;
+      }
+      const status = outcome.ok ? "PASS" : "FAIL";
+      const detail = outcome.error === undefined ? "" : `: ${outcome.error}`;
+      console.log(`${status} ${outcome.kind}${detail}`);
+    }
+    if (!hasDeliveredAlertOutcome(outcomes)) {
+      console.error(
+        "No sink delivered the test alert (severity-filtered or failed). Check ALERT_MIN_SEVERITY and sink configuration.",
+      );
+    }
+  }
+  if (!ok) process.exitCode = 1;
+}
+
 async function runAlertTest(options: AlertTestOptions): Promise<void> {
   const severity = parseTestSeverity(options.severity);
   if (severity === null) {
@@ -73,17 +99,7 @@ async function runAlertTest(options: AlertTestOptions): Promise<void> {
     data: { source: "prism alert test" },
   };
   const outcomes = await dispatchAlert(sinks, alert);
-  const ok = outcomes.every((outcome) => outcome.ok);
-  if (options.json === true) {
-    console.log(JSON.stringify({ ok, outcomes }, null, 2));
-  } else {
-    for (const outcome of outcomes) {
-      const status = outcome.ok ? "PASS" : "FAIL";
-      const detail = outcome.error === undefined ? "" : `: ${outcome.error}`;
-      console.log(`${status} ${outcome.kind}${detail}`);
-    }
-  }
-  if (!ok) process.exitCode = 1;
+  reportTestOutcomes(outcomes, options.json === true);
 }
 
 const testCommand = new Command("test")

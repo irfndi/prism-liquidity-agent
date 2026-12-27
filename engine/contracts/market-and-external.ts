@@ -276,6 +276,7 @@ export type AlertType =
   | "position_out_of_range"
   | "range_warning"
   | "exit_executed"
+  | "exit_failed"
   | "risk_rejection"
   | "fee_milestone"
   | "stablecoin_depeg"
@@ -284,6 +285,7 @@ export type AlertType =
   | "epoch_regression"
   | "engine_cycle_failed"
   | "engine_heartbeat_stale"
+  | "settlement_failed"
   | "test";
 
 export type AlertSeverity = "info" | "warning" | "critical";

@@ -14,6 +14,8 @@ import { isSecureEndpointUrl } from "./endpoint-url.js";
 import {
   buildAlertSinks,
   dispatchAlert,
+  hasDeliveredAlertOutcome,
+  type AlertSinkOutcome,
   type AlertSinkSettings,
   type CloudAlertSinkConfig,
 } from "./alert-sinks.js";
@@ -151,17 +153,24 @@ export const AlertLive: Layer.Layer<AlertService, never, DbService | ConfigServi
           return;
         }
 
-        // Mark the attempt before delivery: a flaky sink must not retrigger the
-        // same alert on every scan cycle (throttle beats delivery here).
-        yield* db.setMetadata(key, String(now)).pipe(Effect.catch(() => Effect.void));
-
-        yield* Effect.tryPromise(() => dispatchAlert(sinks, alert)).pipe(
+        const outcomes = yield* Effect.tryPromise(() => dispatchAlert(sinks, alert)).pipe(
           // Fail-open is the core contract: an alert delivery failure must never
           // block or fail a scan cycle.
           Effect.catch(() =>
-            Effect.sync(() => log.warn("Alert dispatch failed (continuing)", { type: alert.type })),
+            Effect.sync((): ReadonlyArray<AlertSinkOutcome> => {
+              log.warn("Alert dispatch failed (continuing)", { type: alert.type });
+              return [];
+            }),
           ),
         );
+
+        if (hasDeliveredAlertOutcome(outcomes)) {
+          yield* db.setMetadata(key, String(now)).pipe(Effect.catch(() => Effect.void));
+        } else if (outcomes.length > 0) {
+          log.warn("Alert delivered to no sink — cooldown not stamped, retrying next cycle", {
+            type: alert.type,
+          });
+        }
       });
 
     const recordFeeClaim: AlertApi["recordFeeClaim"] = (poolAddress, feeUsd) =>
