@@ -1,4 +1,3 @@
-import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../constants.js";
 import { createLogger } from "../logger.js";
@@ -254,7 +253,8 @@ function newOrphanJob(input: {
   readonly now: number;
   readonly attribution: OrphanAttributionTarget | null;
 }): SettlementJobRecord {
-  const id = randomUUID();
+  const positionKey = input.attribution?.positionId ?? "unattributed";
+  const id = `orphan:${positionKey}:${input.mint}:${input.holding.amountAtomic.toString()}`;
   return {
     id,
     walletAddress: input.walletAddress,
@@ -347,13 +347,16 @@ function nextOrphanSweepJob(
  * retry on the next cycle.
  */
 export function persistSweptSettlementJobs(
-  db: Pick<DbApi, "saveSettlementJob">,
+  db: Pick<DbApi, "saveSettlementJob" | "createSettlementJob">,
   jobs: ReadonlyArray<SettlementJobRecord>,
 ): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
   return Effect.gen(function* () {
     const persisted: SettlementJobRecord[] = [];
     for (const job of jobs) {
-      const saved = yield* db.saveSettlementJob(job).pipe(
+      const createJob = db.createSettlementJob;
+      const saved = yield* (
+        createJob ? createJob(job) : db.saveSettlementJob(job).pipe(Effect.as(true))
+      ).pipe(
         Effect.as(true),
         Effect.catch(() => Effect.succeed(false)),
       );

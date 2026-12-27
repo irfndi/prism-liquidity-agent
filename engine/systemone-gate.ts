@@ -1230,6 +1230,53 @@ function writeSharedCacheFile(
   }
 }
 
+const SHARED_CACHE_LOCK_STALE_MS = 5_000;
+const SHARED_CACHE_LOCK_WAIT_MS = 500;
+
+/**
+ * Serializes the shared verdict cache's read-merge-write across processes.
+ * Returns the release callback, or null when the lock could not be acquired
+ * (the cache is an optimization; skipping the write is fail-open).
+ */
+function acquireSharedCacheLock(path: string): (() => void) | null {
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  } catch {
+    return null;
+  }
+  const lockPath = `${path}.lock`;
+  const deadline = Date.now() + SHARED_CACHE_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      const fd = openSync(
+        lockPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+        0o600,
+      );
+      writeFileSync(fd, String(process.pid));
+      closeSync(fd);
+      return () => {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          // best-effort lock cleanup
+        }
+      };
+    } catch {
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > SHARED_CACHE_LOCK_STALE_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        // lock vanished or is unreadable — retry
+      }
+      if (Date.now() >= deadline) return null;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
+
 function persistSharedVerdicts(
   path: string,
   rows: ReadonlyArray<{ readonly key: string; readonly row: SystemOneCacheRow }>,
@@ -1237,16 +1284,22 @@ function persistSharedVerdicts(
 ): Map<string, SystemOneCacheRow> {
   const winners = new Map<string, SystemOneCacheRow>();
   if (sharedCachePathIsSymlink(path)) return winners;
-  const entries =
-    readSharedCacheFile(path, nowMs, SHARED_CACHE_MAX_AGE_MS, { allowFuture: true }) ?? new Map();
-  for (const { key, row } of rows) {
-    const existing = entries.get(key);
-    const winner = existing !== undefined && existing.at > row.at ? existing : row;
-    entries.set(key, winner);
-    winners.set(key, winner);
+  const release = acquireSharedCacheLock(path);
+  if (release === null) return winners;
+  try {
+    const entries =
+      readSharedCacheFile(path, nowMs, SHARED_CACHE_MAX_AGE_MS, { allowFuture: true }) ?? new Map();
+    for (const { key, row } of rows) {
+      const existing = entries.get(key);
+      const winner = existing !== undefined && existing.at > row.at ? existing : row;
+      entries.set(key, winner);
+      winners.set(key, winner);
+    }
+    writeSharedCacheFile(path, entries, nowMs);
+    return winners;
+  } finally {
+    release();
   }
-  writeSharedCacheFile(path, entries, nowMs);
-  return winners;
 }
 
 /**

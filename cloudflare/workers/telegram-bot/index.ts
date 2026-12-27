@@ -588,6 +588,7 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   engine_heartbeat_stale: "Engine heartbeat stale",
   safety_pause: "Safety pause",
   settlement_failed: "Settlement failed",
+  pnl_audit: "PnL audit alarm",
 };
 
 function shortenAddress(address: string): string {

@@ -99,6 +99,8 @@ export interface DbSettlementsApi {
   }) => Effect.Effect<void, Error>;
 
   readonly saveSettlementJob: (job: SettlementJobRecord) => Effect.Effect<void, Error>;
+  /** Idempotent creation: insert only when no row with this id exists. */
+  readonly createSettlementJob?: (job: SettlementJobRecord) => Effect.Effect<boolean, Error>;
 
   readonly getSettlementJob: (id: string) => Effect.Effect<SettlementJobRecord | null, Error>;
 
