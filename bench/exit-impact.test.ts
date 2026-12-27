@@ -540,6 +540,75 @@ describe("probeExitImpactQuote", () => {
     }
   });
 
+  // Regression (CodeRabbit on PR #1117): invalid impact DATA (missing,
+  // non-numeric, negative priceImpactPct) is an adapter `malformed_payload`,
+  // never a confirmed cap refusal — the probe must stay unavailable, not
+  // claim the entry exceeds.
+  it("treats malformed/missing price-impact quote data as unavailable, never a cap refusal", async () => {
+    for (const failure of [
+      new SwapValidationError({
+        stage: "quote",
+        reason: "malformed_payload",
+        message: "Swap price impact is missing or invalid",
+      }),
+      new Error("Swap price impact is missing or invalid"),
+      Object.assign(new Error("Jupiter quote validation failed"), {
+        reason: "malformed_payload",
+        errorCode: "PRICE_IMPACT_MISSING",
+      }),
+    ]) {
+      const { quoteSwap } = fakeQuote(Effect.fail(failure));
+      const outcome = await Effect.runPromise(
+        probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+      );
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.status === "unavailable" ? outcome.reason : "").toContain(
+        "Jupiter sell quote failed",
+      );
+    }
+  });
+
+  // Regression (CodeRabbit on PR #1117): a Jupiter 503 body whose provider
+  // message mentions price impact ("Price impact service overloaded") is an
+  // infrastructure failure. Infra status/transport evidence is inspected
+  // BEFORE refusal text, and the fallback text pattern no longer matches a
+  // bare "over" substring.
+  it("keeps a 503 'Price impact service overloaded' body fail-open (direct and wrapped)", async () => {
+    const direct = new SwapQuoteError({
+      message: "Jupiter quote failed: 503",
+      status: 503,
+      errorCode: "Price impact service overloaded",
+    });
+    const wrapped = new Error("Jupiter sell quote failed: 503", { cause: direct });
+    const textOnly = new Error("Price impact service overloaded");
+    for (const failure of [direct, wrapped, textOnly]) {
+      const { quoteSwap } = fakeQuote(Effect.fail(failure));
+      const outcome = await Effect.runPromise(
+        probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+      );
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.status === "unavailable" ? outcome.reason : "").toContain(
+        "Jupiter sell quote failed",
+      );
+    }
+  });
+
+  it("still refuses explicit price-impact-cap text phrasings", async () => {
+    for (const message of [
+      "Swap price impact exceeds 100bps",
+      "price impact exceeded the maximum",
+      "price impact too high for this route",
+      "quote rejected: price impact above cap",
+      "PRICE_IMPACT_EXCEEDED",
+    ]) {
+      const { quoteSwap } = fakeQuote(Effect.fail(new Error(message)));
+      const outcome = await Effect.runPromise(
+        probeExitImpactQuote({ ...deps, quoteSwap }, probe, 0.05),
+      );
+      expect(outcome.status).toBe("exceeds");
+    }
+  });
+
   it("values a low-price buy leg at full price precision (premium quote is within)", async () => {
     const { quoteSwap } = fakeQuote(
       Effect.succeed(

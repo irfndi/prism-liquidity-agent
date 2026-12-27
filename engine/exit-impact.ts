@@ -40,7 +40,12 @@
  * not halt the lane. A CONFIRMED price-impact-cap refusal (an adapter
  * that still enforces the execution cap on a measurement request) is
  * never treated as infra: it resolves to "exceeds" so confirmed
- * excessive impact can never fail open.
+ * excessive impact can never fail open. The refusal detector excludes
+ * infrastructure failures (HTTP 429/5xx, timeouts, network errors) FIRST
+ * and only then matches explicit impact-cap phrasing, so an outage body
+ * that merely mentions price impact (e.g. "Price impact service
+ * overloaded") stays fail-open, while malformed/missing impact data in
+ * a quote is an adapter `malformed_payload`, never a cap refusal.
  */
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
@@ -384,17 +389,53 @@ function unavailable(reason: string): ExitImpactProbeOutcome {
   return { status: "unavailable", reason };
 }
 
-const PRICE_IMPACT_TEXT_PATTERN = /price[_ -]?impact/i;
+const PRICE_IMPACT_TEXT_PATTERN = /price[ -]?impact/i;
+
+/**
+ * Explicit cap-refusal phrasing only. A bare "over" is deliberately absent:
+ * "Price impact service overloaded" is an infrastructure failure, not a
+ * confirmed cap refusal, and substring matches on generic words are how an
+ * outage used to masquerade as a measured refusal.
+ */
 const PRICE_IMPACT_LIMIT_TEXT_PATTERN =
-  /exceed|too[_ -]?high|above|greater|over|cap\b|max\b|limit/i;
+  /\b(?:exceed(?:s|ed|ing)?|too\s+(?:high|large|big)|above|greater|max(?:imum)?|limit|cap)\b/i;
+
+/**
+ * Infrastructure/transport failure phrasings (429/5xx bodies, timeouts,
+ * network errors). These are never a cap refusal, whatever the body says.
+ */
+const INFRA_TEXT_PATTERN =
+  /\b(?:fetch failed|network|timeout|timed out|abort(?:ed)?|socket hang up|econnreset|econnrefused|econnaborted|enotfound|eai_again|etimedout|ehostunreach|enettunreach|rate[ -]?limit(?:ed)?|too many requests|service unavailable|bad gateway|gateway timeout|overloaded|http\s+(?:429|5\d\d))\b/i;
+
+/** Provider error codes sometimes carry a bare HTTP status ("429" / "503"). */
+const HTTP_STATUS_TEXT_PATTERN = /^(?:429|5\d\d)$/;
+
+/** Bounded walk depth for provider wrappers that nest errors. */
+const MAX_ERROR_CHAIN_DEPTH = 8;
+
+const TEXT_TAG = "[object String]";
+
+/** Runtime string check for fields that arrive through error boundaries. */
+function isTextValue(value: string | undefined): value is string {
+  return value !== undefined && Object.prototype.toString.call(value) === TEXT_TAG;
+}
+
+/** Normalize provider code casing (`PRICE_IMPACT_EXCEEDED`) into words. */
+function normalizeRefusalText(text: string): string {
+  return text.replace(/_/g, " ").toLowerCase();
+}
 
 /** Provider-shaped code and human message evidence for an impact-cap refusal. */
 function textIsPriceImpactRefusal(text: string): boolean {
-  return PRICE_IMPACT_TEXT_PATTERN.test(text) && PRICE_IMPACT_LIMIT_TEXT_PATTERN.test(text);
+  const normalized = normalizeRefusalText(text);
+  return (
+    PRICE_IMPACT_TEXT_PATTERN.test(normalized) && PRICE_IMPACT_LIMIT_TEXT_PATTERN.test(normalized)
+  );
 }
 
 /** Object-typed views that carry error codes/messages across adapter wrappers. */
 interface QuoteErrorSurface {
+  readonly status?: number | undefined;
   readonly code?: string | undefined;
   readonly errorCode?: string | undefined;
   readonly reason?: string | undefined;
@@ -403,45 +444,82 @@ interface QuoteErrorSurface {
 }
 
 /**
- * Error-boundary view: provider wrappers attach optional string codes to
- * Error instances. A non-string field reaches RegExp.test as a coerced string,
- * which cannot match the impact patterns, so the narrower view is safe.
+ * Error-boundary view: adapter/Effect wrappers attach optional status and
+ * string fields to Error instances. The declared types are the adapter's
+ * emitted contract; every consumer re-checks a value against its domain
+ * (HTTP status range, known refusal phrasing) and never mutates the error.
  */
 function quoteErrorSurface(error: Error): QuoteErrorSurface {
-  // SAFETY: error boundary: the assertion only narrows optional string fields
-  // read by RegExp.test, which coerces any non-string value without matching.
+  // SAFETY: boundary view of adapter-emitted optional fields; consumers only
+  // compare numbers against HTTP status ranges and strings against patterns.
   return error as QuoteErrorSurface;
+}
+
+/** HTTP 429 or 5xx — a transient provider/infrastructure status. */
+function isInfraHttpStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    Number.isFinite(status) &&
+    (status === 429 || (status >= 500 && status < 600))
+  );
+}
+
+/** A provider code that is literally a transient HTTP status. */
+function isInfraStatusText(text: string | undefined): boolean {
+  return isTextValue(text) && HTTP_STATUS_TEXT_PATTERN.test(text.trim());
+}
+
+function carriesInfraFailure(error: Error): boolean {
+  const surface = quoteErrorSurface(error);
+  return (
+    isInfraHttpStatus(surface.status) ||
+    isInfraStatusText(surface.code) ||
+    isInfraStatusText(surface.errorCode) ||
+    [surface.errorCode, surface.message].some(
+      (text) => isTextValue(text) && text !== "" && INFRA_TEXT_PATTERN.test(text),
+    )
+  );
+}
+
+/** Bounded error + wrapped-cause chain (cycle safe). */
+function errorChain(error: Error): ReadonlyArray<Error> {
+  const chain: Error[] = [];
+  const seen = new Set<Error>();
+  let current: Error | null = error;
+  for (let depth = 0; depth < MAX_ERROR_CHAIN_DEPTH && current !== null; depth += 1) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    chain.push(current);
+    const cause: unknown = quoteErrorSurface(current).cause;
+    current = cause instanceof Error ? cause : null;
+  }
+  return chain;
 }
 
 function carriesPriceImpactRefusal(error: Error): boolean {
   const surface = quoteErrorSurface(error);
   return [surface.code, surface.errorCode, surface.reason, surface.message].some(
-    (text) => text !== undefined && textIsPriceImpactRefusal(text),
+    (text) => isTextValue(text) && text !== "" && textIsPriceImpactRefusal(text),
   );
 }
 
 /**
  * True when a quote failure is a CONFIRMED price-impact-cap refusal rather
- * than an infra failure. The adapter's typed `price_impact_exceeded` reason is
- * definitive; adapter wrappers and custom implementations may only preserve a
- * provider-shaped `PRICE_IMPACT_EXCEEDED` code or an impact-limit message, so
- * the cause chain is walked (bounded) for both. Transport/HTTP/429/timeout
- * errors never match.
+ * than an infra failure. Infrastructure first: an HTTP 429/5xx, timeout,
+ * network error, or `SwapQuoteError` carrying such a status anywhere in the
+ * error and wrapped-cause chain ALWAYS returns false, so an outage can never
+ * masquerade as measured excess. Only then does the adapter's typed
+ * `price_impact_exceeded` reason (definitive), a provider-shaped
+ * `PRICE_IMPACT_EXCEEDED` code, or an explicit impact-cap message count.
  */
 function isPriceImpactCapRefusal(error: Error): boolean {
-  const seen = new Set<Error>();
-  let current: Error | null = error;
-  for (let depth = 0; depth < 8 && current !== null; depth += 1) {
-    if (seen.has(current)) return false;
-    seen.add(current);
-    if (current instanceof SwapValidationError && current.reason === "price_impact_exceeded") {
-      return true;
-    }
-    if (carriesPriceImpactRefusal(current)) return true;
-    const cause: unknown = quoteErrorSurface(current).cause;
-    current = cause instanceof Error ? cause : null;
-  }
-  return false;
+  const chain = errorChain(error);
+  if (chain.some(carriesInfraFailure)) return false;
+  return chain.some(
+    (current) =>
+      (current instanceof SwapValidationError && current.reason === "price_impact_exceeded") ||
+      carriesPriceImpactRefusal(current),
+  );
 }
 
 function describeCause(cause: unknown): string {

@@ -25,6 +25,7 @@ import {
 } from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { SwapValidationError } from "../engine/errors.js";
+import { probeExitImpactQuote, resolveExitImpactProbe } from "../engine/exit-impact.js";
 import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -645,6 +646,151 @@ describe("AdapterService.quoteSwap measurement-only quotes", () => {
           String(url as unknown).includes("/swap/v1/swap"),
         ),
       ).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+});
+
+// Regression (CodeRabbit on PR #1117): missing/non-numeric/negative
+// `priceImpactPct` is invalid impact DATA — `malformed_payload`, never a
+// confirmed `price_impact_exceeded` cap refusal. `exit-impact.ts` maps the
+// former to "unavailable" (proceed fail-open) and the latter to "exceeds".
+describe("AdapterService.quoteSwap price-impact payload validation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const inputMint = USDC_MINT;
+  const outputMint = SOL_MINT;
+  const amountAtomic = 1_000_000n;
+  const MEME_MINT = "MemeToken1111111111111111111111111111111111111";
+
+  type QuoteMutation = (quote: JupiterQuoteJson) => JupiterQuoteJson;
+
+  const invalidImpactPayloads: ReadonlyArray<readonly [string, QuoteMutation]> = [
+    [
+      "missing",
+      (quote) => {
+        // SAFETY: test fixture mutation: the optional view only lets this
+        // case remove the provider field to model a missing priceImpactPct.
+        delete (quote as { priceImpactPct?: string }).priceImpactPct;
+        return quote;
+      },
+    ],
+    ["non-numeric", (quote) => ({ ...quote, priceImpactPct: "not-a-number" })],
+    ["blank", (quote) => ({ ...quote, priceImpactPct: "   " })],
+    ["negative", (quote) => ({ ...quote, priceImpactPct: "-0.001" })],
+  ];
+
+  function quoteOnce(
+    layer: Layer.Layer<AdapterService, never, never>,
+    forMeasurementOnly: boolean,
+  ): Effect.Effect<SwapQuote, Error, never> {
+    return Effect.gen(function* () {
+      const adapter = yield* AdapterService;
+      if (!adapter.quoteSwap) {
+        return yield* Effect.fail(new Error("generic swap API unavailable"));
+      }
+      return yield* adapter.quoteSwap({
+        inputMint,
+        outputMint,
+        amountAtomic,
+        slippageBps: 50,
+        forMeasurementOnly,
+      });
+    }).pipe(Effect.provide(layer));
+  }
+
+  it.each(invalidImpactPayloads)(
+    "rejects a %s priceImpactPct as malformed_payload, never price_impact_exceeded",
+    async (_label, mutate) => {
+      const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+        // SAFETY: the URL is produced by the Jupiter client under test.
+        if (String(url as unknown).includes("/swap/v1/quote")) {
+          return new Response(
+            JSON.stringify(mutate(jupiterQuote(inputMint, outputMint, amountAtomic))),
+            { status: 200 },
+          );
+        }
+        return new Response("must not prepare", { status: 500 });
+      });
+      const restore = mockFetch(fetchImpl);
+      try {
+        const layer = makeAdapterLayer({ paperTrading: true });
+        // Both the execution path and the measurement-only probe path reject
+        // invalid impact data: only the CAP is relaxed for measurement quotes.
+        for (const forMeasurementOnly of [false, true]) {
+          const result = await Effect.runPromise(
+            quoteOnce(layer, forMeasurementOnly).pipe(Effect.result),
+          );
+          if (result._tag !== "Failure") {
+            throw new Error(`expected a malformed quote rejection (${String(forMeasurementOnly)})`);
+          }
+          expect(result.failure).toBeInstanceOf(SwapValidationError);
+          if (result.failure instanceof SwapValidationError) {
+            expect(result.failure.reason).toBe("malformed_payload");
+            expect(result.failure.message).toContain("missing or invalid");
+          }
+        }
+        // No /swap build or send path was ever reached.
+        expect(
+          fetchImpl.mock.calls.some(([url]) =>
+            // SAFETY: the URL is produced by the Jupiter client under test.
+            String(url as unknown).includes("/swap/v1/swap"),
+          ),
+        ).toBe(false);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("maps a malformed impact rejection to exit-impact 'unavailable', never 'exceeds'", async () => {
+    const probe = resolveExitImpactProbe({
+      lane: "hot-window",
+      positionSizeUsd: 30,
+      singleSided: false,
+      solFundedQuoteDeposit: false,
+      tokenXMint: SOL_MINT,
+      tokenYMint: MEME_MINT,
+      tokenXPriceUsd: 150,
+      tokenYPriceUsd: 2,
+      majorMints: new Set([SOL_MINT, USDC_MINT]),
+    });
+    if (probe === null) throw new Error("probe fixture must resolve");
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: the URL is produced by the Jupiter client under test.
+      if (String(url as unknown).includes("/swap/v1/quote")) {
+        return new Response(
+          JSON.stringify(
+            jupiterQuote(MEME_MINT, SOL_MINT, 7_500_000_000n, { priceImpactPct: "-0.001" }),
+          ),
+          { status: 200 },
+        );
+      }
+      return new Response("must not prepare", { status: 500 });
+    });
+    try {
+      const layer = makeAdapterLayer({ paperTrading: true });
+      const outcome = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          const quoteSwap = adapter.quoteSwap;
+          if (!quoteSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          return yield* probeExitImpactQuote(
+            { quoteSwap, getTokenDecimals: () => Effect.succeed(9), maxSwapSlippageBps: 50 },
+            probe,
+            0.05,
+          );
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.status === "unavailable" ? outcome.reason : "").toContain(
+        "Jupiter sell quote failed",
+      );
     } finally {
       restore();
     }

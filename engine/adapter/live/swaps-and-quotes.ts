@@ -276,19 +276,27 @@ export function createSwaps(
   }
 
   function parseQuotePriceImpactBps(payload: JsonObject): number {
-    const priceImpactPct = isStringValue(payload.priceImpactPct)
-      ? Number(payload.priceImpactPct)
-      : Number.NaN;
-    return priceImpactPct * 10_000;
+    const raw = isStringValue(payload.priceImpactPct) ? payload.priceImpactPct.trim() : "";
+    // An absent/blank field is missing data, not a zero-impact quote: NaN
+    // reaches validateQuotePriceImpact as an explicit invalid payload.
+    if (raw === "") return Number.NaN;
+    return Number(raw) * 10_000;
   }
 
   function validateQuotePriceImpact(
     priceImpactBps: number,
     options?: { readonly enforceCap?: boolean },
   ): Effect.Effect<void, SwapValidationError> {
+    // Invalid impact DATA is a malformed payload, never a confirmed cap
+    // refusal: consumers (engine/exit-impact.ts) treat a confirmed refusal as
+    // "exceeds", and a missing/negative provider field must stay unavailable.
     if (!Number.isFinite(priceImpactBps) || priceImpactBps < 0) {
       return Effect.fail(
-        swapValidationError("quote", "price_impact_exceeded", "Swap price impact is invalid"),
+        swapValidationError(
+          "quote",
+          "malformed_payload",
+          "Swap price impact is missing or invalid",
+        ),
       );
     }
     // Measurement-only quotes skip ONLY the execution cap: the probe needs the
@@ -300,6 +308,8 @@ export function createSwaps(
       config.maxSwapPriceImpactBps ?? HARD_MAX_SWAP_PRICE_IMPACT_BPS,
       HARD_MAX_SWAP_PRICE_IMPACT_BPS,
     );
+    // A cap refusal requires a VALID, finite, non-negative impact above the
+    // configured ceiling — the only shape that confirms excessive impact.
     if (priceImpactBps > configuredImpactCap) {
       return Effect.fail(
         swapValidationError(
