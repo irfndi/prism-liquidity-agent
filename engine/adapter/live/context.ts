@@ -1040,6 +1040,7 @@ export function createAdapterRuntimeContext(
           }
           if (
             lastValidBlockHeight !== undefined &&
+            polls > 0 &&
             polls % CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS === 0
           ) {
             const height = yield* rpcCall((conn) => conn.getBlockHeight("confirmed"));
