@@ -67,7 +67,7 @@ export function computeStableDailyFeesUsd(windows: DlmmProWindowFeesInput): numb
 }
 
 /** `(stableDailyFeesUsd / tvlUsd) * 365 * 100`; null when either input is unusable. */
-export function computeStableFeeAprPct(
+function computeStableFeeAprPct(
   stableDailyFeesUsd: number | null | undefined,
   tvlUsd: number | null | undefined,
 ): number | null {
@@ -76,6 +76,40 @@ export function computeStableFeeAprPct(
   if (daily === null || tvl === null) return null;
   const apr = (daily / tvl) * 365 * 100;
   return Number.isFinite(apr) && apr >= 0 ? apr : null;
+}
+
+/** Structural subset of a live entry candidate needed to rank it by fee yield. */
+interface CandidateOrderInput extends DlmmProWindowFeesInput {
+  readonly poolAddress: string;
+  readonly expectedFeeAprPct: number | null;
+  readonly tvlUsd: number | null;
+}
+
+/**
+ * ONE scalar sort key per candidate: measured stable fee APR, else the
+ * 24h/scheduled expected APR, else `-1`. A single key keeps the comparator
+ * transitive when only SOME candidates have measured windows — the old
+ * pair-wise fallback could cycle (`B < A < C < B`) across mixed candidates.
+ */
+function candidateSortApr(candidate: CandidateOrderInput): number {
+  return (
+    computeStableFeeAprPct(computeStableDailyFeesUsd(candidate), candidate.tvlUsd) ??
+    candidate.expectedFeeAprPct ??
+    -1
+  );
+}
+
+/**
+ * Deterministic live entry order: highest sort-key APR first, then TVL, then
+ * pool address as the total tie-breaker. The scalar key makes this a strict
+ * weak ordering even across mixed measured + unmeasured candidates.
+ */
+export function candidateOrder(a: CandidateOrderInput, b: CandidateOrderInput): number {
+  const apr = candidateSortApr(b) - candidateSortApr(a);
+  if (apr !== 0) return apr;
+  const tvl = (b.tvlUsd ?? -1) - (a.tvlUsd ?? -1);
+  if (tvl !== 0) return tvl;
+  return a.poolAddress.localeCompare(b.poolAddress);
 }
 
 interface OverheadPaybackGateInput {
@@ -164,10 +198,13 @@ export function evaluateOverheadPaybackGate(
     paybackHours: Number.isFinite(paybackHours) ? paybackHours : null,
   } as const;
   if (!Number.isFinite(projectedWindowFeesUsd) || projectedWindowFeesUsd < requiredFeesUsd) {
+    // `paybackHours` is null when stable fees are exactly zero (infinite
+    // payback) — printing `0.0h` there would invert the meaning.
+    const paybackLabel = fields.paybackHours === null ? "∞" : `${fields.paybackHours.toFixed(1)}h`;
     return paybackRejected(
       `[overhead-payback] projected $${projectedWindowFeesUsd.toFixed(3)} over ` +
         `${(holdMs / HOUR_MS).toFixed(1)}h < required $${requiredFeesUsd.toFixed(3)} ` +
-        `(${multiple}× round trip); payback ≈ ${(fields.paybackHours ?? 0).toFixed(1)}h`,
+        `(${multiple}× round trip); payback ≈ ${paybackLabel}`,
       fields,
     );
   }

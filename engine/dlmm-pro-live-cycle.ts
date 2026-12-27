@@ -41,8 +41,8 @@ import {
   type DlmmProLiveEntryIntent,
 } from "./dlmm-pro-live.js";
 import {
+  candidateOrder,
   computeStableDailyFeesUsd,
-  computeStableFeeAprPct,
   evaluateOverheadPaybackGate,
   nextAboveRangeSinceMs,
 } from "./dlmm-pro-capital-efficiency.js";
@@ -655,23 +655,6 @@ function belowMarketSingleSidedYRange(
   if (upperTick > bounds.maxTick || upperTick <= bounds.minTick) return null;
   const lowerTick = Math.max(upperTick - widthTicks, bounds.minTick);
   return lowerTick < upperTick ? { lowerTick, upperTick } : null;
-}
-
-function candidateOrder(a: DlmmProLiveEntryCandidate, b: DlmmProLiveEntryCandidate): number {
-  // Measured stable yield (multi-window MIN) outranks the 24h/scheduled
-  // expected APR: a decayed 24h burst must not beat a pool printing current
-  // fees. Falls back to the existing order when either side is unmeasured.
-  const aStable = computeStableFeeAprPct(computeStableDailyFeesUsd(a), a.tvlUsd);
-  const bStable = computeStableFeeAprPct(computeStableDailyFeesUsd(b), b.tvlUsd);
-  if (aStable !== null && bStable !== null) {
-    const stableApr = bStable - aStable;
-    if (stableApr !== 0) return stableApr;
-  }
-  const apr = (b.expectedFeeAprPct ?? -1) - (a.expectedFeeAprPct ?? -1);
-  if (apr !== 0) return apr;
-  const tvl = (b.tvlUsd ?? -1) - (a.tvlUsd ?? -1);
-  if (tvl !== 0) return tvl;
-  return a.poolAddress.localeCompare(b.poolAddress);
 }
 
 function actionRefusal(candidate: DlmmProLiveEntryCandidate): string | null {

@@ -3,8 +3,8 @@ import * as Effect from "effect/Effect";
 import { asOwner, defaultAppConfig } from "./helpers.js";
 import { SOL_MINT } from "../engine/constants.js";
 import {
+  candidateOrder,
   computeStableDailyFeesUsd,
-  computeStableFeeAprPct,
   estimateDlmmProRoundTripCostUsd,
   evaluateOverheadPaybackGate,
   nextAboveRangeSinceMs,
@@ -414,12 +414,24 @@ describe("stable measured-yield admission", () => {
     ).toBe(180);
     expect(computeStableDailyFeesUsd({})).toBeNull();
     expect(computeStableDailyFeesUsd({ fees1hUsd: -1, fees24hUsd: Number.NaN })).toBeNull();
-    expect(computeStableFeeAprPct(108.24, 6_878)).toBeCloseTo(574.4, 1);
-    expect(computeStableFeeAprPct(108.24, 0)).toBeNull();
-    expect(
-      computeStableFeeAprPct(computeStableDailyFeesUsd({ fees1hUsd: 4.51 }), 6_878),
-    ).toBeCloseTo(574.4, 1);
-    expect(computeStableFeeAprPct(computeStableDailyFeesUsd({ fees1hUsd: 4.51 }), null)).toBeNull();
+    // The stable APR formula is module-private (ordering is its only public
+    // consumer); the armed gate verdict surfaces the same number.
+    const stableAprOf = (stableDailyFeesUsd: number | null, tvlUsd: number | null) =>
+      evaluateOverheadPaybackGate({
+        stableDailyFeesUsd,
+        tvlUsd,
+        ticketUsd: 25,
+        maxHoldMs: 12 * HOUR_MS,
+        estimatedRoundTripCostUsd: 0.432,
+        minPaybackMultiple: 2,
+      }).stableFeeAprPct;
+    expect(stableAprOf(108.24, 6_878)).toBeCloseTo(574.4, 1);
+    expect(stableAprOf(108.24, 0)).toBeNull();
+    expect(stableAprOf(computeStableDailyFeesUsd({ fees1hUsd: 4.51 }), 6_878)).toBeCloseTo(
+      574.4,
+      1,
+    );
+    expect(stableAprOf(computeStableDailyFeesUsd({ fees1hUsd: 4.51 }), null)).toBeNull();
   });
 
   it("rejects the $25 TAPP/SOL ticket on overhead payback and names the numbers", () => {
@@ -435,6 +447,7 @@ describe("stable measured-yield admission", () => {
     expect(verdict.reason).toContain("[overhead-payback]");
     expect(verdict.projectedWindowFeesUsd).toBeCloseTo(0.1968, 3);
     expect(verdict.requiredFeesUsd).toBeCloseTo(0.864, 8);
+    expect(verdict.stableFeeAprPct).toBeCloseTo(574.4, 1);
     expect(verdict.reason).toContain("payback");
     expect(verdict.reason).toContain("0.197");
   });
@@ -470,6 +483,22 @@ describe("stable measured-yield admission", () => {
     });
     expect(payback.pass).toBe(true);
     expect(payback.paybackHours).toBeCloseTo(11.41, 1);
+  });
+
+  it("prints an infinite payback, never 0.0h, when measured fees are exactly zero", () => {
+    const verdict = evaluateOverheadPaybackGate({
+      stableDailyFeesUsd: 0,
+      tvlUsd: 6_878,
+      ticketUsd: 25,
+      maxHoldMs: 12 * HOUR_MS,
+      estimatedRoundTripCostUsd: 0.432,
+      minPaybackMultiple: 2,
+    });
+    expect(verdict.pass).toBe(false);
+    expect(verdict.paybackHours).toBeNull();
+    expect(verdict.requiredFeesUsd).toBeCloseTo(0.864, 8);
+    expect(verdict.reason).toContain("∞");
+    expect(verdict.reason).not.toContain("0.0h");
   });
 
   it("estimates a finite round trip with a $0.35 floor when SOL is unknown", () => {
@@ -529,6 +558,98 @@ describe("stable measured-yield admission", () => {
       config: { minFeeAprPct: 1_000 },
     });
     expect(withoutWindows.refusedEnters.map((row) => row.poolAddress)).toEqual([POOL_B, POOL_A]);
+  });
+});
+
+describe("live DLMM Pro entry ordering (strict weak order)", () => {
+  type OrderInput = Parameters<typeof candidateOrder>[0];
+  // At a $876,000 TVL the $876,000 / 24 × 36,500 identity makes `fees1hUsd: N`
+  // annualize to exactly N% stable fee APR, so the fixtures use plain numbers.
+  const MEDIUM_TVL = 876_000;
+
+  function orderCandidate(overrides: Partial<OrderInput> = {}): OrderInput {
+    return {
+      poolAddress: "OrderCandidateA",
+      tvlUsd: MEDIUM_TVL,
+      expectedFeeAprPct: 900,
+      ...overrides,
+    };
+  }
+
+  function permutations<T>(items: ReadonlyArray<T>): Array<ReadonlyArray<T>> {
+    if (items.length <= 1) return [items];
+    return items.flatMap((item, index) =>
+      permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [
+        item,
+        ...rest,
+      ]),
+    );
+  }
+
+  function sortedAddresses(items: ReadonlyArray<OrderInput>): ReadonlyArray<string> {
+    return [...items].sort(candidateOrder).map((candidate) => candidate.poolAddress);
+  }
+
+  it("sorts the mixed measured/unmeasured [A, B, C] cycle identically from all six permutations", () => {
+    // A={stable 500, expected 1000}, B={stable 1000, expected 500},
+    // C={stable null, expected 750}. The old pair-wise fallback cycled
+    // B < A < C < B; one scalar key per candidate orders B, C, A.
+    const cycleA = orderCandidate({
+      poolAddress: "OrderCycleA",
+      fees1hUsd: 500,
+      expectedFeeAprPct: 1000,
+    });
+    const cycleB = orderCandidate({
+      poolAddress: "OrderCycleB",
+      fees1hUsd: 1000,
+      expectedFeeAprPct: 500,
+    });
+    const cycleC = orderCandidate({ poolAddress: "OrderCycleC", expectedFeeAprPct: 750 });
+    const permutationsOfCycle = permutations([cycleA, cycleB, cycleC]);
+    expect(permutationsOfCycle).toHaveLength(6);
+    for (const permutation of permutationsOfCycle) {
+      expect(sortedAddresses(permutation)).toEqual(["OrderCycleB", "OrderCycleC", "OrderCycleA"]);
+    }
+  });
+
+  it("is transitive across mixed measured + unmeasured candidates and every permutation", () => {
+    const candidates = [
+      orderCandidate({ poolAddress: "OrderMeasuredTop", fees1hUsd: 1000, expectedFeeAprPct: 500 }),
+      orderCandidate({ poolAddress: "OrderFallbackHighTvl", expectedFeeAprPct: 750 }),
+      orderCandidate({
+        poolAddress: "OrderFallbackLowTvl",
+        tvlUsd: 50_000,
+        expectedFeeAprPct: 750,
+      }),
+      orderCandidate({
+        poolAddress: "OrderMeasuredDecayed",
+        fees1hUsd: 500,
+        expectedFeeAprPct: 1000,
+      }),
+      orderCandidate({ poolAddress: "OrderUnmeasuredA", tvlUsd: 12_000, expectedFeeAprPct: null }),
+      orderCandidate({ poolAddress: "OrderUnmeasuredB", tvlUsd: 12_000, expectedFeeAprPct: null }),
+    ];
+    const expected = [
+      "OrderMeasuredTop",
+      "OrderFallbackHighTvl",
+      "OrderFallbackLowTvl",
+      "OrderMeasuredDecayed",
+      "OrderUnmeasuredA",
+      "OrderUnmeasuredB",
+    ];
+    for (const permutation of permutations(candidates)) {
+      expect(sortedAddresses(permutation)).toEqual(expected);
+    }
+    // Every ordered triple upholds strict transitivity, including mixed sides.
+    for (const first of candidates) {
+      for (const second of candidates) {
+        for (const third of candidates) {
+          if (candidateOrder(first, second) < 0 && candidateOrder(second, third) < 0) {
+            expect(candidateOrder(first, third)).toBeLessThan(0);
+          }
+        }
+      }
+    }
   });
 });
 
