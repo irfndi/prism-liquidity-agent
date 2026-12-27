@@ -293,23 +293,28 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
       }
 
       /** Reconcile a claim that confirmed before its ledger writes landed. */
-      function recoverPendingFeeClaimIntent(pos: PositionRecord): Effect.Effect<void, never> {
+      function recoverPendingFeeClaimIntent(pos: PositionRecord): Effect.Effect<boolean, never> {
         const positionPubKey = pos.positionPubKey;
-        if (!positionPubKey) return Effect.void;
+        if (!positionPubKey) return Effect.succeed(true);
         return Effect.gen(function* () {
           const key = pendingFeeClaimMetadataKey(positionPubKey);
-          const raw = yield* rt.db.getMetadata(key).pipe(Effect.catch(() => Effect.succeed(null)));
+          const read = yield* rt.db.getMetadata(key).pipe(
+            Effect.map((raw) => ({ ok: true as const, raw })),
+            Effect.catch(() => Effect.succeed({ ok: false as const, raw: null })),
+          );
+          if (!read.ok) return false;
+          const raw = read.raw;
           const intent = parsePendingFeeClaimIntent(raw);
           if (intent === null) {
             if (raw !== null && raw.length > 0) yield* clearPendingFeeClaimIntent(positionPubKey);
-            return;
+            return true;
           }
           if (intent.signature === null) {
             // Intent written but never broadcast: the claim did not land.
             yield* clearPendingFeeClaimIntent(positionPubKey);
-            return;
+            return true;
           }
-          yield* rt.db
+          const claimSaved = yield* rt.db
             .saveFeeClaim({
               id: randomUUID(),
               poolAddress: intent.poolAddress,
@@ -330,12 +335,21 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               reportedToApi: false,
               createdAt: intent.createdAtMs,
             })
-            .pipe(Effect.catch(() => Effect.void));
+            .pipe(
+              Effect.as(true),
+              Effect.catch(() => Effect.succeed(false)),
+            );
+          if (!claimSaved) return false;
           pos.lastFeeClaimAt = Date.now();
-          yield* rt.db.savePosition(pos).pipe(Effect.catch(() => Effect.void));
-          yield* rt.db
+          pos.cumulativeFeesClaimedSol = null;
+          const positionSaved = yield* rt.db.savePosition(pos).pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+          );
+          if (!positionSaved) return false;
+          const eventSaved = yield* rt.db
             .savePositionEvent({
-              id: randomUUID(),
+              id: `fee-claim-event:${intent.signature}`,
               poolAddress: intent.poolAddress,
               positionPubKey: intent.positionPubKey,
               positionId: pos.positionId,
@@ -355,7 +369,11 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
               },
               createdAt: Date.now(),
             })
-            .pipe(Effect.catch(() => Effect.void));
+            .pipe(
+              Effect.as(true),
+              Effect.catch(() => Effect.succeed(false)),
+            );
+          if (!eventSaved) return false;
           yield* clearPendingFeeClaimIntent(positionPubKey);
           logger.warn("[fee-claim] recovered confirmed claim from durable intent", {
             pool: intent.poolAddress,
@@ -364,6 +382,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             feeX: intent.feeX,
             feeY: intent.feeY,
           });
+          return true;
         });
       }
 
@@ -385,9 +404,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
         const positionPubKey = pos.positionPubKey;
         if (positionPubKey === null) return Effect.succeed({ result: null, intent });
         const writeIntent = (next: PendingFeeClaimIntent) =>
-          rt.db
-            .setMetadata(pendingFeeClaimMetadataKey(positionPubKey), JSON.stringify(next))
-            .pipe(Effect.catch(() => Effect.void));
+          rt.db.setMetadata(pendingFeeClaimMetadataKey(positionPubKey), JSON.stringify(next));
         return rt.adapter
           .claimFees(
             poolAddress,
@@ -1722,8 +1739,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
 
       for (const pos of rt.trackedPositions.values()) {
         if (pos.closePendingVerificationAt != null) continue;
-        yield* recoverPendingFeeClaimIntent(pos);
-        yield* claimPositionFees(pos);
+        if (yield* recoverPendingFeeClaimIntent(pos)) yield* claimPositionFees(pos);
       }
 
       // Retry previously-failed claimed-fee conversions after the per-position

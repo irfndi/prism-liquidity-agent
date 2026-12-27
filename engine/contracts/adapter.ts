@@ -614,9 +614,9 @@ export interface AdapterClaimsApi {
       onFeeClaimIntent?: (input: {
         readonly feeX: number;
         readonly feeY: number;
-      }) => Effect.Effect<void, never>;
-      /** Called after a claim transaction confirms, before output assembly. */
-      onFeeClaimBroadcast?: (signature: string) => Effect.Effect<void, never>;
+      }) => Effect.Effect<void, Error>;
+      /** Called immediately after submission, before confirmation. */
+      onFeeClaimBroadcast?: (signature: string) => Effect.Effect<void, Error>;
     },
   ) => Effect.Effect<
     {

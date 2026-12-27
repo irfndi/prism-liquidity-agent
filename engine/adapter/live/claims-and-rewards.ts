@@ -737,7 +737,7 @@ export function createClaimsAndRewards(
           };
         }
         if (options?.onFeeClaimIntent !== undefined) {
-          yield* options.onFeeClaimIntent({ feeX, feeY }).pipe(Effect.catch(() => Effect.void));
+          yield* options.onFeeClaimIntent({ feeX, feeY });
         }
 
         const txs = yield* Effect.tryPromise(() =>
@@ -799,11 +799,11 @@ export function createClaimsAndRewards(
             skipPreflight: false,
             preflightCommitment: "confirmed",
           });
+          if (options?.onFeeClaimBroadcast !== undefined) {
+            yield* options.onFeeClaimBroadcast(signature);
+          }
           yield* confirmSignatureOrFail(signature, lastValidBlockHeight);
           claimSignatures.push(signature);
-          if (options?.onFeeClaimBroadcast !== undefined) {
-            yield* options.onFeeClaimBroadcast(signature).pipe(Effect.catch(() => Effect.void));
-          }
         }
         yield* invalidateBalanceCaches;
 
