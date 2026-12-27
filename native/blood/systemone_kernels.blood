@@ -1,0 +1,157 @@
+// System One promotion gate integer/boolean kernels (systemone family).
+//
+// Three oracles must agree:
+// - TS oracles: `systemOneCohortFloor` and `systemOnePromotionReady` in
+//   `engine/systemone-promotion.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `systemone_cohort_floor` and `systemone_promotion_ready`
+// - this file
+namespace systemone_kernels
+
+pub fn systemone_cohort_floor(min_samples: u64) -> u64 {
+    let half = (min_samples + 1) / 2
+    if half > 10 { half } else { 10 }
+}
+
+@derive(Copy)
+pub struct PromotionValues {
+    pub total: u64,
+    pub high: u64,
+    pub low: u64,
+    pub min_samples: u64,
+}
+
+@derive(Copy)
+pub struct PromotionChecks {
+    pub avg_lift: bool,
+    pub high_avg_pos: bool,
+    pub win_rate_nonneg: bool,
+    pub pf_lift: bool,
+    pub calibration: bool,
+    pub brier_beats: bool,
+    pub single_provider: bool,
+}
+
+pub fn systemone_promotion_ready(values: PromotionValues, checks: PromotionChecks) -> bool {
+    let floor = systemone_cohort_floor(values.min_samples)
+    values.min_samples <= values.total &&
+        floor <= values.high &&
+        floor <= values.low &&
+        checks.avg_lift &&
+        checks.high_avg_pos &&
+        checks.win_rate_nonneg &&
+        checks.pf_lift &&
+        checks.calibration &&
+        checks.brier_beats &&
+        checks.single_provider
+}
+
+@derive(std.Json)
+pub struct FloorCase {
+    pub name: str,
+    pub min_samples: u64,
+    pub expected_floor: u64,
+}
+
+@derive(std.Json)
+pub struct PromotionCase {
+    pub name: str,
+    pub total: u64,
+    pub high: u64,
+    pub low: u64,
+    pub min_samples: u64,
+    pub avg_lift: bool,
+    pub high_avg_pos: bool,
+    pub win_rate_nonneg: bool,
+    pub pf_lift: bool,
+    pub calibration: bool,
+    pub brier_beats: bool,
+    pub single_provider: bool,
+    pub expected_ready: bool,
+}
+
+@derive(std.Json)
+pub struct SystemOneFile {
+    pub floor: Vec<FloorCase>,
+    pub promotion: Vec<PromotionCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_bool(family: str, name: str, verdict: bool, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    push_bool(mut out, verdict)
+    out.push_str("}")
+}
+
+priv fn emit_number(family: str, name: str, verdict: u64, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    out.push_u64(verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<SystemOneFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.floor.len() {
+        let c = file.floor[i]
+        emit_number(
+            "systemone_floor",
+            c.name,
+            systemone_cohort_floor(c.min_samples),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.promotion.len() {
+        let c = file.promotion[i]
+        let ready = systemone_promotion_ready(
+            PromotionValues {
+                total: c.total,
+                high: c.high,
+                low: c.low,
+                min_samples: c.min_samples,
+            },
+            PromotionChecks {
+                avg_lift: c.avg_lift,
+                high_avg_pos: c.high_avg_pos,
+                win_rate_nonneg: c.win_rate_nonneg,
+                pf_lift: c.pf_lift,
+                calibration: c.calibration,
+                brier_beats: c.brier_beats,
+                single_provider: c.single_provider,
+            },
+        )
+        emit_bool("systemone_promotion", c.name, ready, first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

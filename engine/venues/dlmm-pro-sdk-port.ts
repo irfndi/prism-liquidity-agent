@@ -22,6 +22,7 @@ import type {
   Transaction,
   TransactionInstruction,
 } from "@solana/web3.js";
+import { planDlmmProCloseRanges } from "./dlmm-pro-close-plan.js";
 
 // ─── SDK-verified constants ──────────────────────────────────────────────────
 
@@ -441,6 +442,13 @@ export interface DlmmProSdkPort {
     readonly ownerAddress: string;
   }) => Promise<DlmmProPositionRead | null>;
   getLatestBlockhash: () => Promise<string>;
+  /**
+   * Bounded poll until the position account exists at confirmed commitment
+   * AND is owned by the DLMM Pro program (never `SystemProgram`). Returns
+   * false when the visibility window expires; transport failures during the
+   * poll count as not-yet-visible and never throw.
+   */
+  waitForPositionAccount: (positionAddress: string) => Promise<boolean>;
   sendAndConfirmTransaction: (transaction: Transaction) => Promise<string>;
   getNativeSolLamports: () => Promise<bigint>;
   getTokenAtomic: (mint: string) => Promise<bigint>;
@@ -515,6 +523,7 @@ export function createUnavailableDlmmProSdkPort(): DlmmProSdkPort {
     readPool: async () => unavailable(),
     readPosition: async () => unavailable(),
     getLatestBlockhash: async () => unavailable(),
+    waitForPositionAccount: async () => unavailable(),
     sendAndConfirmTransaction: async () => unavailable(),
     getNativeSolLamports: async () => unavailable(),
     getTokenAtomic: async () => unavailable(),
@@ -700,10 +709,34 @@ function assertPositionRanges(
   }
 }
 
+/**
+ * Bounded post-open visibility polling. A freshly landed position account can
+ * still be reported as System-owned for a few hundred milliseconds; submitting
+ * `addLiquidity` inside that window fails preflight with
+ * `AccountOwnedByWrongProgram` (3007 / 0xbbf) and strands a zero-liquidity
+ * orphan. The clock and sleep are injectable so tests poll instantly.
+ */
+interface DlmmProPositionVisibilityOptions {
+  /** Total visibility budget in ms (default 8000). */
+  readonly timeoutMs?: number | undefined;
+  /** Delay between polls in ms (default 500). */
+  readonly intervalMs?: number | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined;
+}
+
+const DEFAULT_POSITION_VISIBILITY_TIMEOUT_MS = 8_000;
+const DEFAULT_POSITION_VISIBILITY_INTERVAL_MS = 500;
+
+function positiveMs(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 interface LivePortOptions {
   readonly connection: Connection;
   readonly ownerAddress: string;
   readonly commitment?: Commitment | undefined;
+  readonly positionVisibility?: DlmmProPositionVisibilityOptions | undefined;
 }
 
 /**
@@ -714,6 +747,18 @@ interface LivePortOptions {
 export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPort {
   const { connection, ownerAddress } = options;
   const commitment = options.commitment ?? DEFAULT_COMMITMENT;
+  const visibilityTimeoutMs = positiveMs(
+    options.positionVisibility?.timeoutMs,
+    DEFAULT_POSITION_VISIBILITY_TIMEOUT_MS,
+  );
+  const visibilityIntervalMs = positiveMs(
+    options.positionVisibility?.intervalMs,
+    DEFAULT_POSITION_VISIBILITY_INTERVAL_MS,
+  );
+  const visibilityNow = options.positionVisibility?.now ?? Date.now;
+  const visibilitySleep =
+    options.positionVisibility?.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   let clientPromise: Promise<DlmmProClientLike> | null = null;
 
   async function client(): Promise<DlmmProClientLike> {
@@ -1099,6 +1144,30 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
       return blockhash;
     },
 
+    async waitForPositionAccount(positionAddress: string): Promise<boolean> {
+      const sdk = await loadSdk();
+      const { PublicKey } = await import("@solana/web3.js");
+      const position = new PublicKey(positionAddress);
+      const deadline = visibilityNow() + visibilityTimeoutMs;
+      for (;;) {
+        let ownedByProgram = false;
+        try {
+          const account = await connection.getAccountInfo(position, commitment);
+          // Never accept SystemProgram (the pre-landing owner): only the DLMM
+          // Pro program owning the account proves `addLiquidity` can run.
+          ownedByProgram = account !== null && account.owner.equals(sdk.DLMM_PRO_PROGRAM_ID);
+        } catch {
+          // A transport failure is not visibility; keep polling inside the
+          // bounded window and report false at the deadline.
+          ownedByProgram = false;
+        }
+        if (ownedByProgram) return true;
+        const remaining = deadline - visibilityNow();
+        if (remaining <= 0) return false;
+        await visibilitySleep(Math.min(visibilityIntervalMs, remaining));
+      }
+    },
+
     async sendAndConfirmTransaction(transaction: Transaction): Promise<string> {
       const signature = await connection.sendRawTransaction(transaction.serialize(), {
         skipPreflight: false,
@@ -1479,9 +1548,19 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
       const pool = await publicKey(position.poolAddress);
       const nftMint = await publicKey(position.nftMint);
       const owner = await publicKey(position.ownerAddress);
+      // `fundedSlots` only drives `removeLiquidity`; `closeRanges` carries
+      // EVERY initialized slot so a zero-liquidity orphan (open landed, add
+      // failed) can still burn the NFT + refund rent instead of throwing the
+      // SDK's `tickRanges must have 1..=POSITION_MAX_RANGE entries`.
+      const { fundedSlots, closeRanges } = planDlmmProCloseRanges(position.slots);
+      const fundedTotal = fundedSlots.reduce((sum, slot) => sum + BigInt(slot.liquidityAtomic), 0n);
+      if (fundedTotal !== total) {
+        throw new Error(
+          "[dlmm-pro-live] closePosition refused: slot liquidity does not match the reported total",
+        );
+      }
       let remove: DlmmProBuiltTransaction | null = null;
-      const fundedSlots = position.slots.filter((slot) => BigInt(slot.liquidityAtomic) > 0n);
-      if (total > 0n && fundedSlots.length > 0) {
+      if (total > 0n) {
         const poolState = await sdkClient.state.fetchPool(pool);
         const removed = await sdkClient.position.removeLiquidity({
           pool,
@@ -1513,10 +1592,7 @@ export function createLiveDlmmProSdkPort(options: LivePortOptions): DlmmProSdkPo
         owner,
         nftMint,
         rentReceiver: owner,
-        tickRanges: fundedSlots.map((slot) => ({
-          tickLowerId: slot.tickLowerId,
-          tickUpperId: slot.tickUpperId,
-        })),
+        tickRanges: [...closeRanges],
       });
       return {
         remove,

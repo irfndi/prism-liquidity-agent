@@ -42,6 +42,7 @@ import {
 } from "./dlmm-pro-live.js";
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
 import { checkPerTokenPositionCap } from "./per-token-position-cap.js";
+import { createLogger } from "./logger.js";
 import { computeRealizedPnlSol } from "./pnl.js";
 import { PolicyGuardedSigner, type Signer } from "./signer-policy.js";
 import {
@@ -79,6 +80,8 @@ const DLMM_PRO_LIVE_ENTRY_INTENT_KEY_PREFIX = "dlmm-pro-live-entry-intent:";
  * ENTER stays blocked) until the window expires.
  */
 const DLMM_PRO_ENTRY_INTENT_VALIDITY_MS = 150_000;
+
+const logger = createLogger("dlmm-pro-live-cycle");
 
 interface DlmmProLiveLimitOrderState {
   readonly startedAtMs: number;
@@ -1406,7 +1409,21 @@ function cleanupEntryIntent(
         amountMinXAtomic: "0",
         amountMinYAtomic: "0",
       }),
-    ).pipe(Effect.catch(() => Effect.succeed(null)));
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          // Reconciliation must stay diagnosable: a zero-liquidity orphan can
+          // permanently block ENTERs, and a silent null hid the 2026-12
+          // `PoolError 6037` reason in live production.
+          logger.warn("[dlmm-pro-live] failed to close orphaned entry intent position", {
+            position: intent.positionAddress,
+            pool: intent.poolAddress,
+            error: asError(error).message,
+          });
+          return null;
+        }),
+      ),
+    );
     return closed !== null ? ({ kind: "cleared" } as const) : ({ kind: "unresolved" } as const);
   });
 }
