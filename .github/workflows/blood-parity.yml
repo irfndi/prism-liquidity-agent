@@ -26,7 +26,11 @@ on:
       - "engine/capital-exit-guards.ts"
       - "engine/config-history.ts"
       - "engine/config/cycle-units.ts"
+      - "engine/fee-capture.ts"
       - "engine/copy-signal-v2.ts"
+      - "engine/orca-paper-service.ts"
+      - "engine/pnl.ts"
+      - "engine/raydium-paper-service.ts"
       - "engine/companion-cards.ts"
       - "engine/companion-guard.ts"
       - "engine/cooldown.ts"
@@ -70,6 +74,7 @@ on:
       - "engine/volatility-units.ts"
       - "engine/volume-auth-floor.ts"
       - "engine/version-policy.ts"
+      - "engine/venues/clmm-paper-kernel.ts"
   workflow_dispatch:
   schedule:
     # Weekly canary: catches upstream Blood drift (a new compiler release changing
@@ -180,6 +185,7 @@ jobs:
           bun run scripts/blood/gen-tx-priority-fixtures.ts
           bun run scripts/blood/gen-version-policy-fixtures.ts
           bun run scripts/blood/gen-copy-signal-fixtures.ts
+          bun run scripts/blood/gen-clmm-paper-fixtures.ts
           bun run scripts/blood/gen-companion-card-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 

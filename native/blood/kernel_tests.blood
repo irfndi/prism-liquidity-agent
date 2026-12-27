@@ -4824,3 +4824,103 @@ test "copy-signal malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+test "clmm-paper lane gates are enabled AND paper" {
+    let mask: u64 = 0
+    while mask < 4 {
+        let enabled = mask % 2 == 1
+        let paper = (mask / 2) % 2 == 1
+        let expected = enabled && paper
+        assert clmm_paper_kernels.raydium_paper_runs(
+            clmm_paper_kernels.LaneFlags { enabled: enabled, paper: paper }) == expected
+        assert clmm_paper_kernels.orca_paper_runs(
+            clmm_paper_kernels.LaneFlags { enabled: enabled, paper: paper }) == expected
+        mask = mask + 1
+    }
+}
+
+test "clmm-paper raydium admission requires every flag and floor boundary" {
+    let floors = clmm_paper_kernels.ClmmFloors {
+        tvl_floor: 2_000_000, fee_apr_floor: 5_000, age_floor: 2_400,
+    }
+    let flags = clmm_paper_kernels.RaydiumAdmissionFlags {
+        is_venue: true, price_pos: true, tick_pos: true, fee_rate_pos: true,
+        volume_pos: true, fee_apr_known: true, age_known: true,
+    }
+    assert clmm_paper_kernels.raydium_candidate_admitted(
+        flags, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.raydium_candidate_admitted(
+        flags, 1_999_999, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.raydium_candidate_admitted(
+        flags, 2_000_000, 4_999, 2_400, floors)
+    assert !clmm_paper_kernels.raydium_candidate_admitted(
+        flags, 2_000_000, 5_000, 2_399, floors)
+    assert !clmm_paper_kernels.raydium_candidate_admitted(
+        clmm_paper_kernels.RaydiumAdmissionFlags {
+            is_venue: true, price_pos: true, tick_pos: true, fee_rate_pos: true,
+            volume_pos: false, fee_apr_known: true, age_known: true,
+        }, 2_000_000, 5_000, 2_400, floors)
+}
+
+test "clmm-paper orca admission requires whirlpool guards and safe venue" {
+    let floors = clmm_paper_kernels.ClmmFloors {
+        tvl_floor: 2_000_000, fee_apr_floor: 5_000, age_floor: 2_400,
+    }
+    let flags = clmm_paper_kernels.OrcaAdmissionFlags {
+        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
+        fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: true,
+        volume_pos: true, fee_apr_known: true, age_known: true,
+    }
+    assert clmm_paper_kernels.orca_candidate_admitted(
+        flags, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.orca_candidate_admitted(
+        clmm_paper_kernels.OrcaAdmissionFlags {
+            is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
+            fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: false,
+            volume_pos: true, fee_apr_known: true, age_known: true,
+        }, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.orca_candidate_admitted(
+        clmm_paper_kernels.OrcaAdmissionFlags {
+            is_venue: true, price_pos: true, tick_pos: true, tick_known: false,
+            fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: true,
+            volume_pos: true, fee_apr_known: true, age_known: true,
+        }, 2_000_000, 5_000, 2_400, floors)
+}
+
+test "clmm-paper exit precedence and boundaries match both venues" {
+    assert clmm_paper_kernels.raydium_exit_c(false, 10_000, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) == 0
+    assert clmm_paper_kernels.raydium_exit_c(false, 8_500, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) == 1
+    assert clmm_paper_kernels.raydium_exit_c(false, 11_000, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) == 2
+    assert clmm_paper_kernels.raydium_exit_c(false, 10_000, 10_000, 1_500, 1_000, 1_000_000, 500_000) == 3
+    assert clmm_paper_kernels.raydium_exit_c(true, 1_000, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) == 0
+    assert clmm_paper_kernels.raydium_exit_c(false, 0, 0, 1_500, 1_000, 1_000_000, 43_200_000) == 0
+    assert clmm_paper_kernels.orca_exit_c(false, 8_500, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) == 1
+    assert clmm_paper_kernels.orca_exit_c(false, 11_000, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) == 2
+    assert clmm_paper_kernels.orca_exit_c(false, 10_000, 10_000, 1_500, 1_000, 1_000_000, 500_000) == 3
+    assert clmm_paper_kernels.raydium_sl_hit(8_500, 10_000, 1_500)
+    assert !clmm_paper_kernels.raydium_sl_hit(8_501, 10_000, 1_500)
+    assert !clmm_paper_kernels.raydium_sl_hit(0, 10_000, 10_001)
+    assert clmm_paper_kernels.orca_sl_hit(8_500, 10_000, 1_500)
+}
+
+test "clmm-paper close costs and realized gain/loss identities" {
+    assert clmm_paper_kernels.raydium_close_costs_c(0, 500, 100, 1, 50, 500, 100) == 0
+    let costs = clmm_paper_kernels.raydium_close_costs_c(10_000, 400, 200, 1, 50, 500, 100)
+    let oracle = (2 * 50 * 10_000) / 10_000 + (2 * 100) / 1_000 +
+        (1 * 200) / 100 + (500 * 400) / 10_000
+    assert costs == oracle
+    assert clmm_paper_kernels.orca_close_costs_c(10_000, 400, 200, 1, 50, 500, 100) == costs
+    assert clmm_paper_kernels.raydium_realized_gain_c(11_000, 200, 100, 10_000) == 1_100
+    assert clmm_paper_kernels.raydium_realized_loss_c(11_000, 200, 100, 10_000) == 0
+    assert clmm_paper_kernels.raydium_realized_loss_c(8_000, 0, 100, 10_000) == 2_100
+    assert clmm_paper_kernels.raydium_realized_gain_c(8_000, 0, 100, 10_000) == 0
+    assert clmm_paper_kernels.orca_realized_gain_c(10_000, 500, 100, 10_000) == 400
+    assert clmm_paper_kernels.orca_realized_loss_c(10_000, 500, 100, 10_000) == 0
+}
+
+test "clmm-paper malformed payload decodes to none" {
+    match clmm_paper_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
