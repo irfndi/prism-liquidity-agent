@@ -641,11 +641,15 @@ export class EquityPeakSpikeCorroborator {
     if (spike === null) return this.closeEpisodeOnNonSpike(positionId, observation.valueMarkKnown);
     const candidate = this.pending.get(positionId);
     // The absolute ceiling binds BEFORE corroboration: a repeated 1,000×-class
-    // decimal/price error must never become a "verified" peak. Remember the
-    // candidate only for diagnostics (age reporting); the verdict stays
-    // pending on every read because the ceiling is re-checked each time.
+    // decimal/price error must never become a "verified" peak. An intervening
+    // extreme read is also a different episode: drop the prior candidate so a
+    // pre-divergence observation can never confirm a post-divergence read
+    // once the feed recovers. The hard read becomes the fresh anchor (its age
+    // is reported for diagnostics) and every read at this scale stays
+    // pending because the ceiling is re-checked each time.
     if (equityPeakHardCeilingRefuses(spike.observedEquityUsd, spike.priorPeakUsd)) {
-      return this.pendingCorroboration(positionId, spike, nowMs, candidate);
+      this.pending.delete(positionId);
+      return this.pendingCorroboration(positionId, spike, nowMs);
     }
     if (candidate === undefined) {
       return this.pendingCorroboration(positionId, spike, nowMs);

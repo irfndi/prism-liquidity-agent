@@ -371,6 +371,27 @@ describe("EquityPeakSpikeCorroborator absolute 50× ceiling (2026-12-27 TAPP/SOL
     expect(corroborator.observe("edge2", belowCeiling, BASE + 62_000).verdict).toBe("corroborated");
   });
 
+  it("invalidates a pending below-ceiling candidate when a hard-ceiling read intervenes", () => {
+    const corroborator = new EquityPeakSpikeCorroborator();
+    const belowCeiling = {
+      highestValueUsd: 100,
+      depositedUsd: 100,
+      equityValueUsd: 600,
+      valueMarkKnown: true,
+    };
+    const extreme = { ...belowCeiling, equityValueUsd: 20_000 };
+    expect(corroborator.observe("divergent", belowCeiling, BASE).verdict).toBe("pending");
+    // 200×: permanently rejected AND it must break the $600 episode.
+    expect(corroborator.observe("divergent", extreme, BASE + 62_000).verdict).toBe("pending");
+    // The pre-divergence $600 anchor must NOT corroborate a post-divergence
+    // read, even though it is >61s old and the value agrees with it.
+    expect(corroborator.observe("divergent", belowCeiling, BASE + 124_000).verdict).toBe("pending");
+    // The post-divergence $600 episode confirms after its own fresh-read gap.
+    expect(corroborator.observe("divergent", belowCeiling, BASE + 186_000).verdict).toBe(
+      "corroborated",
+    );
+  });
+
   it("clears a hard-ceiling episode on the next normal read", () => {
     const corroborator = new EquityPeakSpikeCorroborator();
     expect(corroborator.observe("tapp2", observation(FIRST_GLITCH_USD), BASE).verdict).toBe(
