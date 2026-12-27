@@ -1,5 +1,99 @@
 # Changelog
 
+## 0.28.0
+
+### Minor Changes
+
+- d1875bb: Add machine-readable discovery and full diagnostics to the read-only loopback companion API: `GET /v1/openapi.json` (self-contained OpenAPI 3.1.0), `GET /v1/capabilities`, `GET /v1/decisions` (`?limit<=200&pool=&action=` with bracket gate tags), `GET /v1/proposals` (`?status=pending|approved|all` with `sourceAgent` attribution), `GET /v1/settlements`, `GET /v1/config` (non-secret redacted snapshot), and `GET /v1/bug-bundle` (one-call deterministic redacted diagnostic packet covering config, gate-rejection histogram, recent decisions, settlement status counts and ledger summary). Every new route keeps the loopback-only GET/HEAD read surface, retains the 405 write rejection, and scrubs URLs/credentials so keys, wallet private keys and RPC URLs never leave the process.
+- d2cd8dd: Add four opt-in upgrades to the `HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED` below-market SOL bid lane, derived from the 478-position / +136 SOL PMetaTrader study (all knobs default to the pre-existing behavior when unset):
+
+  - `HOT_WINDOW_MIN_BASE_FEE_PCT` (default `0` = off, bounded 0–20): reject a hot entry whose measured base fee is below the configured tier, failing closed on an unmeasured base fee. Empirically 1% base-fee pools were break-even while ≥2% cleared and 5% returned ~27× more.
+  - `HOT_WINDOW_SOL_BID_TOP_OFFSET_PCT` (default `0` = the original `activeBinId − 2` edge, bounded 0–0.75): push the bid's top edge a requested price drop below spot (the empirical `−8%..−24%` band with an empty gap above the range), never under-covered and never clamped — infeasible requests skip the ENTER with a `[hot-window-sol-bid]` reason.
+  - `HOT_WINDOW_SOL_BID_RUNAWAY_PCT` (default `0` = off, bounded 0–5): close and re-center an UNFILLED bid left behind by a configured upside rally (the empirical +22% reset), measured from the persisted entry/re-anchor valuation bin with a fail-open on an unknown anchor.
+  - `HOT_WINDOW_SOL_BID_EXIT_ON_BELOW_RANGE` (default `true` = the original immediate stop): `false` holds a blown-through dip until recovery, the `HOT_WINDOW_HOLD_MAX_MS` timebox, the daily halt, or the sovereign loss cap; on that path a below-range snapshot also counts as fill evidence so a gap-through-and-recover dip is sold as a filled recovery instead of looking "still resting".
+
+- d1c0196: Add the continuous concentrated-liquidity LVR fee hurdle (`MIN_FEE_TO_LVR_RATIO`, default `0` = off): an ENTER with MEASURED (datapi) fees is rejected with an auditable `[lvr-gate]` row when its daily fee yield cannot cover the band's Milionis et al. loss-versus-rebalancing (`σ_daily²/8 × 1/(1 − 1/√(P_b/P_a))`), which roughly doubles for a 35-bin band versus 70 bins at the same volatility. The same model reports the Avellaneda–Stoikov inventory skew (`γ·σ²·T·q`) beside the ratio as a diagnostic (never a vote). Modeled/heuristic fees, a short volatility series and unusable inputs fail open; `MIN_FEE_TO_LVR_RATIO` is a DB-settable number bounded 0–20, and the shipped default keeps the pre-gate behavior.
+- 25870f3: Multi-harness onboarding and MCP diagnostic parity: `prism bot init --target mcp|http-agent|all` prints copy-paste MCP stdio config for Claude Code, Codex, OpenCode and pi, the loopback `/v1` + SSE + OpenAPI recipe for OpenBot/Hermes/GrokBot/Muse/OpenClaw/custom scripts (same-server OS-user/container isolation, SSH and Tailscale/WireGuard tunnels, a hard "never bind `AGENT_HTTP_PORT` on `0.0.0.0`" warning, and the multi-connection concurrency contract: several `prism mcp` servers + up to 16 SSE subscribers + one Telegram bot), and the combined bundle with `sourceAgent` attribution and `AGENT_PROPOSAL_MODE=supervised`; `--channel telegram|discord` stays backwards compatible and output never echoes a real secret. Two new read-only MCP tools: `prism_scan_diag` (production market-gate rejection histogram, top admitted pools with scores, triage ordering, bounded) and `prism_paper_drift` (SQLite-readonly paper-vs-live drift verdict, matched-pool deltas and DLMM Pro low-TVL audit). Docs and skill updated with the multi-harness/remote connection model and both tools.
+- a619453: feat(report): add calendar and single-position privacy-safe PnL card modes
+
+  `prism report --card` now accepts `--card-kind summary|calendar|position` (default `summary`, unchanged) and `--position <positionId>` for the single-position mode. The calendar card is a 1080×1080 UTC daily PnL grid (green/red/neutral tiles, green/red day counts, win rate, trade counts); the position card is a 1600×900 open/closed card with USD/SOL net PnL, basis, fees, rewards, hold duration, lane badge, and UTC timestamps. Both keep the existing privacy contract: no wallet/pool addresses, pubkeys, RPC URLs, keys, hostnames, or local paths, and no scripts or external resources.
+
+  feat(wallet): add read-only SPL dust inspection
+
+  `prism wallet --dust [--json] [--dust-max-usd <usd>]` reads wallet SPL balances plus open DB positions and reports core holdings (SOL, stablecoins, active LP legs), leftover tokens, dust below the USD cutoff (unpriced tokens are flagged, never valued at $0.00), closeable empty ATAs, and estimated ATA rent reclaim. It submits no transaction and never prints a private key or raw RPC URL; sweep hints are non-custodial (`prism reclaim-rent` / Jupiter).
+
+- f6596df: feat(proposals): add a rich dry-run preview and a stale-price approval recheck
+
+  `prism propose --preview` now renders a structured preview card (or `--json`
+  envelope) without enqueueing: quantized bin boundaries from the true DLMM
+  `(1 + binStep / 10_000)^(bin - activeBin)` formula, deposit mode, position
+  size, rent/reserve/tx/swap cost estimates, effective loss cap and
+  trailing/take-profit guards, warnings, and the price snapshot anchor it was
+  built from.
+
+  Normal `prism propose` enqueues unchanged but attaches the same preview
+  additively and persists the tiny `{ activeBinId, currentPrice, capturedAtMs }`
+  anchor in the existing `metadata` table (no migration). `prism approve` now
+  refuses a pending proposal whose pool price moved more than
+  `--max-drift-pct` (default 5%) or whose preview is older than 3 minutes, with
+  a structured `price_moved_preview_again` / `preview_expired` envelope naming
+  both prices and the drift; `--force` bypasses the recheck. Proposals without an
+  anchor (legacy rows, no snapshot) approve exactly as before. Anchor metadata is
+  deleted with its proposal row on replace/delete/prune.
+
+- 5873779: Add opt-in risk-budget and fractional-Kelly LP position sizing. `RISK_BUDGET_MAX_TRADE_RISK_PCT` caps every normal/fallen-angel entry so a stop-out loses at most that fraction of account equity, counting both the stop distance and modeled round-trip swap/tx drag (the stop is the widest configured loss cap, so wider single-sided bids size down automatically). `KELLY_SIZING_ENABLED` scales tickets by a conservative fraction of the closed-ledger Kelly edge (`KELLY_FRACTION_MULTIPLIER`, default 0.25, hard-capped at 0.5) after a 20-priced-trade minimum sample: a non-positive edge throttles to 0.25x and a confirmed edge restores up to 1x. Both knobs default off (byte-identical sizing), are DB-settable, and act as strict ceilings — neither can ever raise a ticket above `MAX_ENTRY_SIZE_USD`.
+- 68172f2: feat(screening): tokenized-stock vs stock-lookalike classification
+
+  Adds `engine/stock-lookalike.ts` (curated >= 3-character US stock/ETF ticker table, `$`/case/`TSLAx` normalization, official `RWA_MINTS` provenance wins over a symbol match) and wires it into live pool screening. `BLOCK_STOCK_LOOKALIKES` is opt-in and defaults to `false`: when enabled, a lookalike leg is rejected with an audited `[stock-lookalike]` decision naming the symbol, matched ticker and the `RWA_MINTS` remedy, while official tokenized-equity mints stay admitted; when left at the default the screen emits a session-once advisory warning and admission is byte-identical. `prism scan-diag --json` now carries additive per-pool `isTokenizedStock`/`isStockLookalike` flags, and `llms.txt` plus the Prism skill link the one-line `START.md` onboarding playbook.
+
+- ee80ec0: Two opt-in exit upgrades, both default OFF and byte-identical when unset:
+
+  - **Positive-PnL-floored trailing take-profit** (`TRAILING_TP_ACTIVATION_PCT` + `TRAILING_TP_DROP_PCT`): the trail arms once peak equity PnL reaches the activation fraction and fires only when the current equity PnL retraces the configured distance from the peak while still above the hard `+0.1%` profit floor versus the cost basis — it never mislabels a loss as a take-profit. It is wired into both the cycle exit evaluation and the 30s held-position risk watchdog, and only a mark-verified equity (`highestValueUsd` peak + current mark) may vote; unknown/stale marks never trigger or advance the peak. A misconfigured pair (`drop >= activation` or one side 0) warns and stays inert.
+  - **Per-position market-cap thesis-break stop** (`THESIS_BREAK_MCAP_DROP_PCT` + `THESIS_BREAK_MIN_HOLD_MIN`): exits when the pool's measured non-major-leg market cap drops at least the configured fraction below the `entry_mcap_usd` stamped at ENTER, after the minimum hold and two consecutive confirmed breaches. The entry stamp is additive migration v62 (`entry_mcap_usd REAL`, nullable) and the position upsert COALESCEs it so rebalances never wipe the original thesis anchor. Unknown/cached caps fail open.
+
+  Both knobs are hot-reloadable and DB-settable, documented in `docs/environment.md` and `.env.example`. Pure logic lives in `engine/trailing-tp.ts` and `engine/thesis-break.ts`; the mcap stamp reaches the live/paper executors from the Data API detail print, and the thesis-break breach streak is a bounded per-position runtime map pruned when the position leaves the book.
+
+- 02c841e: Add the opt-in single-block whale-to-pool dump-impact ENTER gate (`MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT`, default `0` = off). It evaluates the worse of RugCheck's single-owner and insider holder shares against the pool's base-token reserve share of supply (`p = poolTvlUsd / 2 / tokenMarketCapUsd`) and blocks when the constant-product closed form `1 − (1 + s/p)^−2` predicts a one-block price drop above the configured limit. Wired into the existing holder-cluster screen (requires `HOLDER_CLUSTER_SCREENING_ENABLED`), with DB-settable config, fail-open handling for unknown market cap / RugCheck inputs, and a pure `engine/whale-impact-gate.ts` kernel.
+
+### Patch Changes
+
+- 1ec94e1: docs: add the one-line, pasteable `START.md` agent onboarding playbook
+
+  Adds a short onboarding contract for AI agents: capability preflight, mandatory budget questions and loss disclosure, local-first self-custodial setup, honest live reserve math, the supervised proposal flow, custody/fee transparency, and inviolable safety rules. Adds `bench/start-md-audit.test.ts` so the playbook's risk/rule/secret invariants and every referenced CLI/env/path claim stay backed by the repo.
+
+- f2d84ed: Bump the pinned Blood toolchain from 0.0.23 to 0.0.24: update BLOOD_PIN and the verified SHA-256 digests across the parity, release and canary workflows (plus the canary pin test), and re-verify the kernel lane on the new compiler. The 0.0.24 upgrade needed no source change in `native/blood/`: all 32 kernel families (15,000 fixture rows) and eight text renderers agree, and `blood check`, `blood test` (256 tests) and `blood lint` (0 findings) are clean.
+- b4caf60: Integrate the pinned `anveld-dev/bandage` 0.2.0 analyzer (dead code, duplication, architecture, complexity) as an advisory Blood-lane tool: `bun run blood:bandage` resolves `PRISM_BANDAGE_BIN` → cached `~/.cache/prism-bandage/v0.2.0/bandage` → PATH → checksum-verified `--install` download, forwards bandage's own subcommands/flags, and skips with a warning (exit 0) when no binary is present. The non-blocking Blood parity job installs the same pinned linux-x86_64 artifact (SHA-256 verified) and runs it with `continue-on-error: true`. The first run matched `blood lint --dead` exactly (three dead definitions, now deleted with parity re-verified) and leaves only duplication/complexity advisories.
+- 9583c7a: Add the CLMM paper Blood kernel family (`raydium_*` / `orca_*` admission, exit precedence, modeled close costs, and realized gain/loss) with fixtures generated from the live venue-paper oracles, parity harness, negative control, and kernel tests.
+- 5d1e1e6: Add the copy-signal Blood kernel family (`blizz_verdict_disqualifies`, `blizz_boost_included`, `copy_signal_v2_follower_action`) with fixtures generated from the live TS oracles, parity harness, negative control, and kernel tests.
+- d550226: Port the Token-2022 mint safety screen (`token2022_entry_rejects`, `token2022_tlv_rejects`, `token2022_screen_safe`) to a Blood integer kernel family with fixtures generated from the live `screenToken2022Mint` path, parity harness, negative control and kernel tests.
+- e9efae8: Add the transaction priority-fee Blood kernel family (`priority_fee_micro_lamports` / `priority_fee_lamports`) with fixtures generated from `cappedPriorityFeeMicroLamports`, parity harness, negative control and kernel tests.
+- 2283142: Add the version-policy Blood kernel family (`version_policy_blocks_action` / `version_policy_blocks_enter`) with fixtures generated from `versionPolicyBlocksAction` / `evaluateVersionPolicy`, parity harness, negative control and kernel tests.
+- 0740a65: Harden database restore ordering and crash recovery: displace the WAL/SHM pair before the target DB, write an in-progress restore marker, and reconcile an interrupted restore when the database next opens.
+- ec993ff: Normalize `token_candidates` lifecycle timestamps: clear `enteredAt` on cooldown/rejection and `eligibleAt` on enter/cooldown so every transition leaves coherent fields.
+- 44acebf: DATA INTEGRITY — pool cooldowns keep the higher OOR count and later expiry, and execution operations never regress from confirmed or lose their tx signature.
+- a4f6b96: Write the pending-ENTER intent before the entry broadcast and clear it after the position row is saved (or on a definite pre-broadcast failure), so a crash after a confirmed entry reconciles with its real cost basis instead of zero-basis adoption.
+- 73cb68c: Close dangling entry `execution_operations` on both early-return branches (fail on planned-bounds error, mark submitted on an on-chain position with bounds failure) and age-bound active entry mints so stale operations stop pinning ATA rent forever.
+- 872b5fb: Enforce one EXIT event per position with a partial unique index (deduplicating legacy rows) so settlement actualization and PnL readers always select the same event.
+- e7379e0: Persist a write-ahead fee-claim intent (updated with the confirmed signature) before broadcasting a swap-fee claim and recover it on the next cycle, so a crash between claim confirmation and the ledger writes no longer loses the claim.
+- 33971f3: Enforce one `fee_claims` row per non-empty transaction signature (deduplicating legacy rows), make fee-claim inserts idempotent, and give exit-sweep claims a deterministic id so retries do not double-count proceeds.
+- 49f8ca6: Add a claim lease and persisted broadcast signature to the fee-conversion retry queue so retries resolve an already-broadcast swap instead of re-selling the same tokens, and keep a confirmed swap when output pricing fails.
+- 98a2db2: Make Cloudflare feedback dedupe atomic: unique `(user_id, agent_id, hash)` index plus `INSERT OR IGNORE` so concurrent or retried submissions cannot create duplicate rows or fail on a repeated id.
+- 2cfc861: Make manual `prism close` refuse while the daemon lock is active and write a durable close-pending marker before the on-chain exit (cleared on a pre-close failure), so a crash after withdrawal reconciles instead of losing the close.
+- 8bbf7ab: Clear `approved_at` when proposals are retired/pruned as rejected and include `executing` rows in those sweeps.
+- 12660e7: Atomically claim an approved supervised proposal (`approved` -> `executing`) before dispatch and release the claim on a definite pre-execution failure, so concurrent workers or crash-retries cannot double-execute it.
+- ea8c8e3: Make the safety-pause upsert conditional so a stale arm cannot reopen a resolved pause, a resolution lands once, and a newer arm can still re-arm it.
+- 216778d: Give exit, rollback, and orphan settlement jobs deterministic ids and add an idempotent `createSettlementJob` insert so duplicate creation cannot produce two jobs (which would inflate proceeds and double-sell).
+- 5f705af: Persist the signed prepared-swap signature on the `prepared` settlement job row so a crash at broadcast can be resolved on-chain instead of expiring to operator reconciliation.
+- cc002ef: Serialize the System One shared verdict-cache read-merge-write with a lock file so concurrent profiles cannot lose each other's cached verdicts.
+- 52ab9ea: Repair a partially backfilled tx-history row on the next sweep: when the closed position row already exists, missing ENTER/EXIT events are written instead of treating the row as fully known.
+- ecadac4: Fix DLMM Pro live opens dropping the ephemeral position-NFT mint signature (`Missing signature for public key [<nftMint>]`). The policy-guarded wallet signer now merges its signature with existing co-signers instead of replacing the signature array, and every ephemeral SDK signer is attached after the guarded wallet signature before the transaction is serialized.
+- abd4176: Alert critically when an engine cycle fails (scheduled or initial) and when the persisted cycle heartbeat goes stale past three scan intervals, so a hung or repeatedly crashing loop is visible on push channels.
+- a061fad: Fix the exit-impact gate failing open on thin pools. `quoteSwap` rejected any real Jupiter quote above the 100bps execution impact cap, so the AX-X exit-impact probe swallowed those quotes as `unavailable` and let exactly the high-impact pools it exists to block through (paper `HOT_WINDOW` INFR 3.9% / BCAT 5.9%). Add an explicit read-only `forMeasurementOnly` quote request: it skips only the impact cap (all other quote validation still applies), while `prepareSwap`/`simulateSwap`/`submitSwap` always re-enforce the hard cap so a measurement quote can never execute. The probe now requests measurement quotes and classifies the real output; a confirmed price-impact-cap refusal maps to `exceeds` instead of failing open, while transport/HTTP/429/timeout failures still resolve to `unavailable`.
+- ba20325: Use the engine paper-cash ledger (seed + realized PnL − committed capital − locked rent) for the harness deployment plan's paper cash instead of `paperPortfolioUsd − deployedUsd`.
+- 781fd92: Send a critical `pnl_audit` alert when the cycle-end ledger invariant audit finds drift or rent-unaccounted closes, instead of only logging the alarm.
+- 90176df: Write a restorable pre-migration SQLite snapshot beside the database before pending migrations run, so a binary rollback after a schema bump has a previous-schema restore point without relying on a manual pre-deploy backup.
+- 20eb4b7: Send a critical `safety_pause` alert when the wallet safety pause arms or resolves, instead of only persisting the row and emitting on the companion event bus.
+
 ## 0.27.1
 
 ### Patch Changes
