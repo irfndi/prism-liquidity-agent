@@ -13,6 +13,11 @@ export interface DbSettlementsApi {
     /** Repriced direct-leg USD (from persisted atomics) to persist alongside finalize. */
     readonly settlementDirectLegProceedsUsd?: number | null | undefined;
     /**
+     * Explicit reprice re-finalization of an already-finalized confirmed
+     * group. Normal finalization is latched on `finalized_at IS NULL`.
+     */
+    readonly refinalize?: boolean | undefined;
+    /**
      * Settlement actualization: the fully-confirmed group repriced a
      * non-null booked realized by more than the audit epsilon.
      * `realizedPnlUsd`/`realizedPnlSol` carry the ACTUAL figures; the db
@@ -94,6 +99,8 @@ export interface DbSettlementsApi {
   }) => Effect.Effect<void, Error>;
 
   readonly saveSettlementJob: (job: SettlementJobRecord) => Effect.Effect<void, Error>;
+  /** Idempotent creation: insert only when no row with this id exists. */
+  readonly createSettlementJob?: (job: SettlementJobRecord) => Effect.Effect<boolean, Error>;
 
   readonly getSettlementJob: (id: string) => Effect.Effect<SettlementJobRecord | null, Error>;
 

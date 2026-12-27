@@ -57,6 +57,15 @@ export interface DbProposalsApi {
     fromStatuses?: ReadonlyArray<AgentProposal["status"]>,
   ) => Effect.Effect<boolean, Error>;
 
+  /** Atomically claim an approved proposal for execution (approved -> executing). */
+  readonly claimProposalExecution: (
+    proposalId: string,
+    now?: number,
+  ) => Effect.Effect<boolean, Error>;
+
+  /** Release an execution claim after a definite pre-execution failure. */
+  readonly releaseProposalExecutionClaim: (proposalId: string) => Effect.Effect<boolean, Error>;
+
   /** Atomically approve the REVIEWED pending row: the WHERE binds the row's
    *  proposal timestamps (not just its reusable id), freshness is checked IN
    *  the UPDATE, and the clock is sampled after `BEGIN IMMEDIATE` acquires the

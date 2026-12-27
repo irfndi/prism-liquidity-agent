@@ -128,6 +128,12 @@ export interface PreparedSwap {
   readonly preparedAt: number;
   /** Jupiter-reported blockhash expiry (used to fail fast on expired swaps). */
   readonly lastValidBlockHeight?: number;
+  /**
+   * Transaction signature of the signed prepared transaction (derived from
+   * the signed message, not from a send response). Persisted with the
+   * prepared state so a crash at broadcast can be resolved on-chain.
+   */
+  readonly preparedSignature?: string;
 }
 
 export interface AtaRentReclaimOptions {

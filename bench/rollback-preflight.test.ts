@@ -199,6 +199,27 @@ describe("rollback preflight", () => {
     expect(missingBinary.failures.join(" ")).toContain("binary_compatibility");
   });
 
+  it("refuses a rollback to a pre-config-v3 binary while prism.toml exists", async () => {
+    writeFileSync(join(dir, "prism.toml"), 'schema_version = 1\npreset = "balanced"\n', "utf8");
+    const oldTarget = evaluateRollbackPreflight(
+      await collectRollbackPreflightFacts(options({ binaryVersion: "0.25.0" })),
+    );
+    expect(oldTarget.ready).toBe(false);
+    expect(oldTarget.failures.join(" ")).toContain("config_v3_rollback");
+    expect(oldTarget.failures.join(" ")).toContain("config migrate --rollback");
+
+    const v3Target = evaluateRollbackPreflight(
+      await collectRollbackPreflightFacts(options({ binaryVersion: "0.26.0" })),
+    );
+    expect(v3Target.ready).toBe(true);
+
+    rmSync(join(dir, "prism.toml"));
+    const noToml = evaluateRollbackPreflight(
+      await collectRollbackPreflightFacts(options({ binaryVersion: "0.25.0" })),
+    );
+    expect(noToml.ready).toBe(true);
+  });
+
   it("CLI emits JSON/human output, detects binary version, and exits 1 on failure", () => {
     const env = { ...process.env, NO_COLOR: "1" };
     const ready = Bun.spawnSync(

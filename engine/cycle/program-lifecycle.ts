@@ -20,6 +20,8 @@ import {
 } from "../tx-history-reconcile.js";
 import { checkForAutoUpdate } from "../update-check.js";
 import { logger } from "./cycle-support.js";
+import { CYCLE_HEALTH_METADATA_KEY } from "../cycle-health.js";
+import { runHeartbeatWatch } from "./heartbeat-watch.js";
 import { reconcilePositions } from "./position-reconcile.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
@@ -181,8 +183,18 @@ export function runLiveProgramLifecycle(
       ),
     );
     rt.initialCycleFiber = yield* Effect.forkChild(rt.initialCycle);
-    yield* Fiber.await(rt.initialCycleFiber);
+    const initialExit = yield* Fiber.await(rt.initialCycleFiber);
     rt.initialCycleFiber = null;
+    if (initialExit._tag === "Failure" && !Cause.hasInterruptsOnly(initialExit.cause)) {
+      const message = Cause.pretty(initialExit.cause);
+      logger.error("Initial cycle failed:", message);
+      yield* rt.alertSvc.sendAlert({
+        type: "engine_cycle_failed",
+        severity: "critical",
+        message: `Initial scan cycle failed: ${message}`,
+        data: { phase: "initial", error: message },
+      });
+    }
     if (rt.shuttingDown) return;
     // ─── TX-history backfill (AX-X, opt-in) ────────────────────────────────────
     // Fire-and-forget beside reconcile: a due sweep is forked as a child fiber
@@ -197,6 +209,8 @@ export function runLiveProgramLifecycle(
       deleteMetadata: (key) => Effect.runPromise(rt.db.deleteMetadata(key)),
       savePosition: (pos) => Effect.runPromise(rt.db.savePosition(pos)),
       savePositionEvent: (event) => Effect.runPromise(rt.db.savePositionEvent(event)),
+      getPositionEventsByPosition: (positionId) =>
+        Effect.runPromise(rt.db.getPositionEventsByPosition(positionId)),
     };
     rt.txHistorySweepDue = (
       sweepConfig: {
@@ -343,8 +357,15 @@ export function runLiveProgramLifecycle(
       yield* rt.runScanCycle();
     }).pipe(
       Effect.catch((err) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
+          const message = String(err);
           logger.error("Cycle error:", err);
+          yield* rt.alertSvc.sendAlert({
+            type: "engine_cycle_failed",
+            severity: "critical",
+            message: `Engine scan cycle failed: ${message}`,
+            data: { phase: "scheduled", error: message },
+          });
         }),
       ),
     );
@@ -382,8 +403,24 @@ export function runLiveProgramLifecycle(
         }
       }),
     );
+    const heartbeatWatchFiber = yield* Effect.forkChild(
+      runHeartbeatWatch({
+        getCycleHealth: () =>
+          rt.db
+            .getMetadata(CYCLE_HEALTH_METADATA_KEY)
+            .pipe(Effect.catch(() => Effect.succeed(null))),
+        alertSvc: rt.alertSvc,
+        scanIntervalMs: rt.config.scanIntervalMs,
+        isShuttingDown: () => rt.shuttingDown,
+      }),
+    );
     return yield* Fiber.join(rt.schedulerFiber).pipe(
-      Effect.ensuring(Effect.sync(() => rt.removeShutdownListeners())),
+      Effect.ensuring(
+        Effect.gen(function* () {
+          yield* Fiber.interrupt(heartbeatWatchFiber);
+          rt.removeShutdownListeners();
+        }),
+      ),
     );
   });
 }

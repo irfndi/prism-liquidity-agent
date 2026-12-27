@@ -252,7 +252,10 @@ function persistRollbackSettlements(
       receipts,
       now,
     })) {
-      yield* deps.db.saveSettlementJob(job).pipe(
+      const write = deps.db.createSettlementJob
+        ? deps.db.createSettlementJob(job)
+        : deps.db.saveSettlementJob(job).pipe(Effect.as(true));
+      yield* write.pipe(
         Effect.catch(() =>
           Effect.sync(() => {
             settlementPersisted = false;
@@ -1041,6 +1044,9 @@ export function executeLiveEnterPosition(
     });
     if (!plannedBounds.ok) {
       logger.error(plannedBounds.error, { pool: decision.poolAddress });
+      if (deps.autonomous && entryOperation) {
+        yield* failPlannedEntryOp(deps.db, entryOperation, plannedBounds.error);
+      }
       return { executed: false, error: plannedBounds.error };
     }
     const contextForPubKey = (positionPubKey: string) =>
@@ -1123,6 +1129,21 @@ export function executeLiveEnterPosition(
         pool: decision.poolAddress,
         position: enterResult.result.positionPubKey,
       });
+      if (entryOperation) {
+        // The on-chain position exists: record it as submitted (never
+        // failed, which would make it look abandoned and eligible for
+        // cleanup) so the ledger carries the real signature.
+        yield* deps.db
+          .saveExecutionOperation({
+            ...entryOperation,
+            positionId: enterResult.result.positionPubKey,
+            status: "submitted",
+            txSignature: enterResult.result.txSignature,
+            error: executedBounds.error,
+            updatedAt: Date.now(),
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
       deps.reconcileRequestedPools?.add(decision.poolAddress);
       return { executed: false, error: executedBounds.error };
     }

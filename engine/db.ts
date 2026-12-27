@@ -9,21 +9,23 @@ import {
   ensurePositionEventsExitTimeIndex,
   hasColumn,
   hasTable,
-  syncSchemaContractVersion,
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
+import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
 import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
+import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
+import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
+import type { SchemaVersionMismatchError } from "./harness-contracts.js";
+import { runMigrations, type Migration } from "./db/run-migrations.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
 // One-shot process-wide SQLite switch; later callers skip candidate probing.
 let customSQLiteConfigured = false;
 
-/**
- * Actionable remediation for sqlite-vec load failures. Shared by the runtime
- * warn paths below and the loud `prism doctor` memory check (cli/doctor.ts).
- */
+/** Actionable remediation for sqlite-vec load failures (runtime + `prism doctor`). */
 export function vecRemediationHint(platform: string = process.platform): string {
   if (platform === "darwin") {
     return "Install an extension-capable SQLite (macOS: `brew install sqlite`) and restart; release bundles ship lib/vec0.dylib, so verify PRISM_VEC0_PATH (set by the prism wrapper) and run `prism doctor`.";
@@ -205,64 +207,19 @@ function verifyVecMemoryTable(db: Database, vecLoaded: boolean): void {
 /** WAL ceiling (32 MiB): retained pages are reused instead of letting the WAL grow unbounded. */
 export const SQLITE_JOURNAL_SIZE_LIMIT = 32 * 1024 * 1024;
 
-function chmodDbFiles(dbPath: string): void {
-  // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
-  // metadata; on multi-user boxes they must not be world-readable (sqlite
-  // creates them 644 under a default umask). Best-effort, never fatal.
-  if (dbPath === ":memory:") return;
-  for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-    try {
-      fs.chmodSync(p, 0o600);
-    } catch {
-      // File may not exist yet (wal/shm) or fs may not support modes.
-    }
-  }
-}
-
-/** Pre-create the DB path with 0600 so there is no world-readable window. */
-function ensurePrivateDbFile(dbPath: string): void {
-  if (dbPath === ":memory:") return;
-  try {
-    const fd = fs.openSync(dbPath, "a", 0o600);
-    fs.closeSync(fd);
-    fs.chmodSync(dbPath, 0o600);
-  } catch {
-    // Best-effort: database open will surface real errors.
-  }
-}
-
 /**
  * Periodic SQLite lifecycle maintenance after retention runs:
  * `PRAGMA optimize`, `PRAGMA incremental_vacuum(200)` when the database uses
  * INCREMENTAL auto_vacuum, and a passive WAL checkpoint. Best-effort — a
  * maintenance failure must never break the scan cycle.
  */
-export function runDbLifecycleMaintenance(db: Database): void {
-  try {
-    db.exec("PRAGMA optimize;");
-  } catch {
-    // Best-effort optimizer statistics/query-plan refresh.
-  }
-  try {
-    // SAFETY: PRAGMA auto_vacuum returns a single row with an `auto_vacuum` integer column.
-    const row = db.query("PRAGMA auto_vacuum").get() as { readonly auto_vacuum: number } | null;
-    const autoVacuum = row === null ? 0 : Number(row.auto_vacuum ?? 0);
-    if (autoVacuum === 2) {
-      db.exec("PRAGMA incremental_vacuum(200);");
-    }
-  } catch {
-    // Best-effort incremental page reclaim.
-  }
-  try {
-    db.exec("PRAGMA wal_checkpoint(PASSIVE);");
-  } catch {
-    // Best-effort WAL checkpoint.
-  }
-}
+import { recoverInterruptedRestore } from "./db/restore-recovery.js";
+export { runDbLifecycleMaintenance } from "./db/restore-recovery.js";
 
 export function createDatabase(dbPath = "./prism.db"): Database {
   setupCustomSQLite();
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+  recoverInterruptedRestore(dbPath);
   ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
   // Connection setting, not a database write: set BEFORE the forward-safety
@@ -275,7 +232,19 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   // Forward-safety guard BEFORE any PRAGMA/migration/vec write: an older
   // binary must refuse a database migrated by a newer binary without touching
   // it, and must close the handle it just opened.
-  const schemaMismatch = databaseSchemaMismatchError(db);
+  let schemaMismatch: SchemaVersionMismatchError | null;
+  try {
+    schemaMismatch = databaseSchemaMismatchError(db);
+  } catch (error) {
+    // Contended (busy) database: close the handle we just opened and surface
+    // the distinct busy error instead of a schema mismatch.
+    try {
+      db.close();
+    } catch {
+      // Best-effort close before propagating.
+    }
+    throw error;
+  }
   if (schemaMismatch !== null) {
     try {
       db.close();
@@ -300,7 +269,8 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   db.exec(`PRAGMA journal_size_limit = ${SQLITE_JOURNAL_SIZE_LIMIT};`);
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
-  runMigrations(db);
+  snapshotBeforePendingMigrations(db, dbPath, MAX_SUPPORTED_DB_MIGRATION_VERSION);
+  runMigrations(db, MIGRATIONS);
   verifyVecMemoryTable(db, vecLoaded);
   ensureVecMemoryKeysReady(db);
   // WAL creates -wal/-shm lazily; repeat the 0600 pass after migrations/writes.
@@ -436,12 +406,6 @@ export function probeVecAvailability(
 }
 
 // ─── Migration system ────────────────────────────────────────────────────────
-
-interface Migration {
-  readonly version: number;
-  readonly name: string;
-  readonly up: (db: Database) => void;
-}
 
 function vecMemoryTableIsQueryable(db: Database): boolean {
   try {
@@ -1954,47 +1918,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   positionsClosedLedgerIndexesMigration,
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
   feeConversionQueueMigration,
+  feeClaimsTxSignatureIndexMigration,
 ];
-
-function runMigrations(db: Database) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS _migrations (
-      version INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      applied_at INTEGER NOT NULL
-    );
-  `);
-
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const row = db.query("SELECT MAX(version) as v FROM _migrations").get() as {
-    v: number | null;
-  } | null;
-  const currentVersion = row?.v ?? 0;
-
-  for (const migration of MIGRATIONS) {
-    if (migration.version <= currentVersion) continue;
-
-    db.transaction(() => {
-      // Recheck INSIDE the transaction: a concurrent process may have applied
-      // this version between the version read above and now. up() is
-      // idempotent (guarded ALTERs), but the version INSERT would hit the
-      // PRIMARY KEY and abort this process's startup — so recheck here and
-      // INSERT OR IGNORE as belt-and-suspenders.
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      const alreadyApplied = db
-        .query("SELECT 1 FROM _migrations WHERE version = ?")
-        .get(migration.version) as { "1": number } | null;
-      if (alreadyApplied) return;
-      migration.up(db);
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      (db.run as (sql: string, ...params: unknown[]) => void)(
-        "INSERT OR IGNORE INTO _migrations (version, name, applied_at) VALUES (?, ?, ?)",
-        migration.version,
-        migration.name,
-        Date.now(),
-      );
-    })();
-  }
-
-  syncSchemaContractVersion(db);
-}

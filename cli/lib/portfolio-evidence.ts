@@ -1,5 +1,6 @@
 /** Closed-trade evidence: exit metadata, trade stats, units, and history fold. */
 import type { PositionRecord } from "../../engine/db-service.js";
+import { closedWinRatePct } from "../../engine/closed-trade-stats.js";
 import { exitReasonTag as engineExitReasonTag } from "../../engine/exit-reason.js";
 import { DAY_MS } from "./portfolio-common.js";
 
@@ -306,7 +307,7 @@ export function computeClosedTradeStats(
     missingOutcomes,
     wins: wins.length,
     losses: losses.length,
-    winRatePct: (wins.length / closes.length) * 100,
+    winRatePct: closedWinRatePct(wins.length, closes.length),
     netPnlUsd,
     netPnlSol: solValues.length > 0 ? solValues.reduce((sum, v) => sum + v, 0) : null,
     expectancyUsd: netPnlUsd / closes.length,

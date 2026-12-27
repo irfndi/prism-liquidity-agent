@@ -2,6 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseConfigTomlText } from "../engine/config-toml.js";
+import { TIER0_PRESET_NAMES } from "../engine/config/presets.js";
+import { expandTier0Preset } from "../engine/config/tier0.js";
 
 const root = join(import.meta.dirname, "..");
 
@@ -158,6 +160,15 @@ describe("shipped profiles vs config-service", () => {
       expect(layer.values.size, rel).toBe(expected.size);
       for (const [key, value] of expected) {
         expect(layer.values.get(key), `${rel}: ${key}`).toBe(value);
+      }
+    }
+  });
+
+  it("each bundled preset profile carries every Tier 0 preset key with the preset value", () => {
+    for (const name of TIER0_PRESET_NAMES) {
+      const entries = parseProfile(`profiles/${name}.toml`);
+      for (const [key, value] of expandTier0Preset(name)) {
+        expect(entries.get(key), `profiles/${name}.toml: ${key}`).toBe(value);
       }
     }
   });

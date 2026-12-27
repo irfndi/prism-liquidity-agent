@@ -28,6 +28,7 @@
 import * as Effect from "effect/Effect";
 import type { Keypair } from "@solana/web3.js";
 import type { AppConfig } from "./config/types.js";
+import { SOL_MINT } from "./constants.js";
 import { createLogger } from "./logger.js";
 import { PolicyGuardedSigner, type Signer } from "./signer-policy.js";
 import type { VenueId } from "./venue.js";
@@ -498,6 +499,71 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     }
   }
 
+  /**
+   * Fee + rent headroom the wallet must keep on top of the deposited SOL leg
+   * (transaction fees, the position/tick-array rent, ATA creation and the
+   * wSOL wrap). A canary ticket is small; a wallet that cannot cover this
+   * cannot fund the open, so the entry is refused BEFORE a pre-submit intent
+   * is persisted or any transaction is built.
+   */
+  const DLMM_PRO_ENTRY_SOL_RESERVE_LAMPORTS = 50_000_000n;
+
+  /**
+   * Fail-closed pre-submit funding check for an ENTER deposit. The SDK wraps
+   * the FULL requested token-Y maximum (native SOL) before the program spends
+   * it, so the wallet must cover the requested maximum of every non-zero leg
+   * plus the SOL fee/rent reserve. An existing wSOL balance counts toward the
+   * SOL leg (the SDK only tops up the difference). Refusing here keeps a
+   * funding shortfall out of the entry-intent/recovery path entirely: no
+   * intent row, no partial on-chain position, no chain-level
+   * `insufficient funds` failure.
+   */
+  function assertEntryFunding(
+    pool: DlmmProPoolRead,
+    amountXAtomic: string,
+    amountYAtomic: string,
+    wallet: WalletSnapshot,
+    action: string,
+  ): void {
+    const amountX = BigInt(amountXAtomic);
+    const amountY = BigInt(amountYAtomic);
+    let requiredSolLamports = DLMM_PRO_ENTRY_SOL_RESERVE_LAMPORTS;
+    let requiredTokenX = 0n;
+    let requiredTokenY = 0n;
+    if (pool.tokenX.mint === SOL_MINT) {
+      requiredSolLamports += amountX > wallet.tokenXAtomic ? amountX - wallet.tokenXAtomic : 0n;
+    } else {
+      requiredTokenX = amountX;
+    }
+    if (pool.tokenY.mint === SOL_MINT) {
+      requiredSolLamports += amountY > wallet.tokenYAtomic ? amountY - wallet.tokenYAtomic : 0n;
+    } else {
+      requiredTokenY = amountY;
+    }
+    if (wallet.solLamports < requiredSolLamports) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} refused: [insufficient-balance] native SOL balance ` +
+          `${wallet.solLamports.toString(10)} lamports is below the required ` +
+          `${requiredSolLamports.toString(10)} (deposit leg + ` +
+          `${DLMM_PRO_ENTRY_SOL_RESERVE_LAMPORTS.toString(10)} lamports fee/rent reserve)`,
+      );
+    }
+    if (requiredTokenX > 0n && wallet.tokenXAtomic < requiredTokenX) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} refused: [insufficient-balance] token X ` +
+          `(${pool.tokenX.mint}) balance ${wallet.tokenXAtomic.toString(10)} is below the ` +
+          `required ${requiredTokenX.toString(10)} atomic units`,
+      );
+    }
+    if (requiredTokenY > 0n && wallet.tokenYAtomic < requiredTokenY) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} refused: [insufficient-balance] token Y ` +
+          `(${pool.tokenY.mint}) balance ${wallet.tokenYAtomic.toString(10)} is below the ` +
+          `required ${requiredTokenY.toString(10)} atomic units`,
+      );
+    }
+  }
+
   async function sendBuilt(
     built: DlmmProBuiltTransaction,
     extraSigner?: Keypair,
@@ -872,6 +938,7 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       // A pre-entry snapshot failure aborts BEFORE any transaction, so an
       // unmeasurable entry never lands with a fabricated overhead.
       const before = await snapshotWallet(pool);
+      assertEntryFunding(pool, amountXAtomic, amountYAtomic, before, "openPosition");
       let plan: Awaited<ReturnType<DlmmProSdkPort["buildOpenPosition"]>>;
       try {
         plan = await port.buildOpenPosition({
@@ -990,6 +1057,7 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       const { Keypair } = await import("@solana/web3.js");
       const nft = Keypair.generate();
       const before = await snapshotWallet(pool);
+      assertEntryFunding(pool, amountXAtomic, amountYAtomic, before, "openMultiRangePosition");
       let plan: Awaited<ReturnType<DlmmProSdkPort["buildOpenMultiRangePosition"]>>;
       try {
         plan = await port.buildOpenMultiRangePosition({

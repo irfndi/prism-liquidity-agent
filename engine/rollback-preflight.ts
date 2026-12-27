@@ -21,7 +21,7 @@
 
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readBackupManifest, sha256File } from "./backup.js";
 import { CURRENT_CONFIG_VERSION, detectConfigVersion, parseConfigBoolean } from "./config/parse.js";
 import { KNOWN_CONFIG_KEYS } from "./config/fields.js";
@@ -131,7 +131,12 @@ interface RollbackConfigFact {
   readonly currentVersion: number;
   readonly versionCompatible: boolean;
   readonly paperOnlyViolation: boolean;
+  readonly prismTomlPath: string | null;
+  readonly prismTomlExists: boolean;
 }
+
+/** First release that reads Tier 0 config v3 (`prism.toml`). */
+const CONFIG_V3_MIN_BINARY_VERSION = "0.26.0";
 
 export interface RollbackPreflightFacts {
   readonly generatedAt: string;
@@ -558,6 +563,8 @@ function configPaperOnlyViolation(values: ReadonlyMap<string, string>): boolean 
 }
 
 function collectConfigFacts(configPath: string | null): RollbackConfigFact {
+  const prismTomlPath = configPath === null ? null : join(dirname(configPath), "prism.toml");
+  const prismTomlExists = prismTomlPath !== null && existsSync(prismTomlPath);
   if (configPath === null) {
     return {
       provided: false,
@@ -573,6 +580,8 @@ function collectConfigFacts(configPath: string | null): RollbackConfigFact {
       currentVersion: CURRENT_CONFIG_VERSION,
       versionCompatible: true,
       paperOnlyViolation: false,
+      prismTomlPath,
+      prismTomlExists,
     };
   }
   if (!existsSync(configPath)) {
@@ -590,6 +599,8 @@ function collectConfigFacts(configPath: string | null): RollbackConfigFact {
       currentVersion: CURRENT_CONFIG_VERSION,
       versionCompatible: false,
       paperOnlyViolation: false,
+      prismTomlPath,
+      prismTomlExists,
     };
   }
   const text = readFileSync(configPath, "utf8");
@@ -609,6 +620,8 @@ function collectConfigFacts(configPath: string | null): RollbackConfigFact {
     currentVersion: CURRENT_CONFIG_VERSION,
     versionCompatible: detectedVersion <= CURRENT_CONFIG_VERSION,
     paperOnlyViolation: configPaperOnlyViolation(parsed.values),
+    prismTomlPath,
+    prismTomlExists,
   };
 }
 
@@ -795,6 +808,24 @@ function liveChecks(facts: RollbackPreflightFacts): readonly RollbackCheck[] {
   ];
 }
 
+function configV3RollbackCheck(facts: RollbackPreflightFacts): RollbackCheck {
+  const version = facts.binary.version;
+  const targetPredatesV3 =
+    version !== null &&
+    isValidVersion(version) &&
+    compareVersions(version, CONFIG_V3_MIN_BINARY_VERSION) < 0;
+  const fails = facts.config.prismTomlExists && targetPredatesV3;
+  return {
+    name: "config_v3_rollback",
+    pass: !fails,
+    detail: fails
+      ? `prism.toml exists (${facts.config.prismTomlPath ?? "prism.toml"}) but target binary ${version ?? "unknown"} predates config v3; run "prism config migrate --rollback" before downgrading`
+      : facts.config.prismTomlExists
+        ? `prism.toml present; target binary ${version ?? "unknown"} reads config v3`
+        : "no prism.toml present",
+  };
+}
+
 function compatibilityChecks(facts: RollbackPreflightFacts): readonly RollbackCheck[] {
   return [
     {
@@ -812,6 +843,7 @@ function compatibilityChecks(facts: RollbackPreflightFacts): readonly RollbackCh
       pass: configCompatibilityOk(facts.config),
       detail: configDetail(facts.config),
     },
+    configV3RollbackCheck(facts),
     {
       name: "no_destructive_step",
       pass: true,

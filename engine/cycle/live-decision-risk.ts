@@ -153,7 +153,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           proposalId: found.proposalId,
         });
       }
-      return consumed === "not_consumed" ? found : null;
+      if (consumed !== "not_consumed") return null;
+      // Atomic pre-execution claim: two dispatch workers (or a crash-retry)
+      // must not both execute the same approved proposal.
+      const claimed = yield* rt.db
+        .claimProposalExecution(found.proposalId, now)
+        .pipe(Effect.catch(() => Effect.succeed(false)));
+      return claimed ? found : null;
     });
   }
   // Proposal apply: validate an adopted proposal and apply its adjustment.
