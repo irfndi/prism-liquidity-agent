@@ -1045,6 +1045,146 @@ describe("Companion v1 API and SSE", () => {
     );
   });
 
+  it("scrubs protocol credentials that are not configured secrets", async () => {
+    // Synthetic credentials are assembled at runtime so the checked-in source
+    // holds no credential-shaped literal for static secret scanners
+    // (gitleaks/GitGuardian); the runtime values are exactly the shapes the
+    // scrubber must redact.
+    const bearer = [
+      ["eyJ", "hbGciOiJIUzI1NiJ9"].join(""),
+      ["eyJ", "zdWIiOiJjb21wYW5pb24ifQ"].join(""),
+      ["c2ln", "bmF0dXJl"].join(""),
+    ].join(".");
+    const basic = ["dXNl", "cjpw", "YXNz"].join("");
+    const authTokenValue = ["super", "secret", "value", "12345"].join("-");
+    // Prove the scrub does not ride on exact-secret substitution: none of
+    // these credential shapes are present in the process environment.
+    const configuredValues = Object.values(process.env);
+    for (const marker of [bearer, basic, authTokenValue]) {
+      expect(configuredValues).not.toContain(marker);
+    }
+    const baseModel = readModel();
+    const credentialReasoning = [
+      `Authorization: Bearer ${bearer}`,
+      `Proxy-Authorization: Basic ${basic}`,
+      `{"authToken":"${authTokenValue}"}`,
+    ].join(" ");
+    const model = readModel({
+      recentDecisions: [
+        {
+          ...baseModel.recentDecisions[0]!,
+          reasoning: credentialReasoning,
+          error: `request failed: Authorization: Bearer ${bearer}`,
+        },
+      ],
+      autonomous: {
+        ...baseModel.autonomous,
+        settlements: [
+          {
+            id: "settlement-credential",
+            positionId: "paper-normal-2",
+            status: "pending",
+            poolAddress: "PoolNormal2222222222222222222222222222222",
+            tokenMint: "Mint111",
+            amountAtomic: "1000",
+            confirmedOutputAtomic: null,
+            attempts: 1,
+            nextRetryAt: null,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            createdAt: new Date(Date.now() - 5_000).toISOString(),
+            txSignature: null,
+            error: `sale quote failed: Basic ${basic}`,
+          },
+        ],
+      },
+    });
+    await withServer(model, async (base) => {
+      for (const path of ["/v1/decisions", "/v1/settlements", "/v1/bug-bundle"]) {
+        const response = await fetchJson(base, path);
+        expect(response.status, path).toBe(200);
+        const text = await response.text();
+        for (const marker of [bearer, basic, authTokenValue]) {
+          expect(text, `${path} leaked ${marker}`).not.toContain(marker);
+        }
+      }
+      const decisionsText = await (await fetchJson(base, "/v1/decisions")).text();
+      expect(decisionsText).toContain("Authorization: Bearer [redacted]");
+      expect(decisionsText).toContain('\\"authToken\\":\\"[redacted]\\"');
+    });
+  });
+
+  it("reports an unreadable safety pause as unknown, not inactive", async () => {
+    await withServer(readModel({ safetyPauseReadFailed: true }), async (base) => {
+      // SAFETY: the server builds these bodies from the frozen capabilities/bundle contracts asserted below.
+      const capabilities = (await (await fetchJson(base, "/v1/capabilities")).json()) as {
+        safetyPauseActive: boolean | null;
+        safetyPauseReadFailed: boolean;
+      };
+      expect(capabilities.safetyPauseReadFailed).toBe(true);
+      expect(capabilities.safetyPauseActive).toBeNull();
+
+      // SAFETY: the server builds this body from the frozen bug-bundle contract asserted below.
+      const bundle = (await (await fetchJson(base, "/v1/bug-bundle")).json()) as {
+        safetyPause: unknown;
+        safetyPauseReadFailed: boolean;
+      };
+      expect(bundle.safetyPauseReadFailed).toBe(true);
+      expect(bundle.safetyPause).toBeNull();
+    });
+
+    await withServer(readModel(), async (base) => {
+      // SAFETY: the server builds these bodies from the frozen capabilities/bundle contracts asserted below.
+      const capabilities = (await (await fetchJson(base, "/v1/capabilities")).json()) as {
+        safetyPauseActive: boolean | null;
+        safetyPauseReadFailed: boolean;
+      };
+      expect(capabilities.safetyPauseReadFailed).toBe(false);
+      expect(capabilities.safetyPauseActive).toBe(false);
+    });
+  });
+
+  it("refuses approved/all proposal filters when no DB handle is wired", async () => {
+    const pendingSummary = [
+      {
+        proposalId: "snapshot-pending",
+        poolAddress: "PoolNormal2222222222222222222222222222222",
+        action: "ENTER" as const,
+        confidence: 0.8,
+        source: "mcp" as const,
+        sourceAgent: "grokbot",
+        proposedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        status: "pending" as const,
+      },
+    ];
+    const model = readModel({
+      proposals: { mode: "autonomous", pending: 1, approved: 1, pendingSummary },
+    });
+    await withServer(model, async (base) => {
+      for (const status of ["approved", "all"]) {
+        const response = await fetchJson(base, `/v1/proposals?status=${status}`);
+        expect(response.status, status).toBe(503);
+        // SAFETY: the shared JSON error envelope shape is asserted field by field below.
+        const body = (await response.json()) as { code: string; message: string };
+        expect(body.code).toBe("database_unavailable");
+        expect(body.message).toContain("Database handle unavailable");
+      }
+
+      const pending = await fetchJson(base, "/v1/proposals?status=pending");
+      expect(pending.status).toBe(200);
+      // SAFETY: the server builds this body from the frozen proposals contract; the count/proposal fields are asserted below.
+      const body = (await pending.json()) as {
+        count: number;
+        proposals: ReadonlyArray<{ proposalId: string; status: string }>;
+      };
+      expect(body.count).toBe(1);
+      expect(body.proposals[0]).toMatchObject({
+        proposalId: "snapshot-pending",
+        status: "pending",
+      });
+    });
+  });
+
   it("rejects writes with 405 and allows HEAD only for non-stream reads", async () => {
     await withServer(readModel(), async (base) => {
       for (const path of ["/v1/summary", "/v1/positions", "/v1/scan/latest", "/v1/events/stream"]) {

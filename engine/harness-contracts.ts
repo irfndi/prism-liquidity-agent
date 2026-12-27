@@ -1,6 +1,15 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { JsonValue } from "./types.js";
+import {
+  COMPANION_V1_ENVELOPE_CONTRACTS,
+  COMPANION_V1_NEW_ENDPOINTS,
+} from "./companion-http-contracts.js";
+import type {
+  EnvelopeFieldContract,
+  EnvelopeFieldType,
+  HarnessEnvelopeContract,
+} from "./contracts/harness-envelope.js";
 
 /**
  * Frozen multi-harness envelope contracts (M2 prep).
@@ -95,32 +104,6 @@ export function assertCompatibleDbSchemaVersion(
 }
 
 // ─── Envelope contract descriptors + runtime validator ──────────────────────
-
-export type EnvelopeFieldType = "string" | "number" | "boolean" | "object" | "array" | "null";
-
-export interface EnvelopeFieldContract {
-  readonly type: EnvelopeFieldType;
-  readonly nullable?: boolean | undefined;
-  readonly optional?: boolean | undefined;
-  readonly literal?: string | number | boolean | null | undefined;
-  /** Allowed string values (validated for string fields). */
-  readonly enum?: ReadonlyArray<string> | undefined;
-  /** Inclusive numeric bounds (validated for number fields). */
-  readonly minimum?: number | undefined;
-  readonly maximum?: number | undefined;
-  /** Require an integer value (counts). */
-  readonly integer?: boolean | undefined;
-  readonly fields?: Readonly<Record<string, EnvelopeFieldContract>> | undefined;
-  readonly items?: EnvelopeFieldContract | undefined;
-}
-
-export interface HarnessEnvelopeContract {
-  readonly name: string;
-  readonly fields: Readonly<Record<string, EnvelopeFieldContract>>;
-  /** When set, the envelope's top-level `schemaVersion` must equal this value. */
-  readonly schemaVersion?: number | undefined;
-  readonly forbidFields?: ReadonlyArray<string> | undefined;
-}
 
 export interface EnvelopeValidationResult {
   readonly ok: boolean;
@@ -1626,6 +1609,7 @@ export const HTTP_STATUS_ENDPOINTS = [
   "/v1/summary",
   "/v1/positions",
   "/v1/scan/latest",
+  ...COMPANION_V1_NEW_ENDPOINTS,
 ] as const;
 
 /** The one streaming (SSE) route; not part of the JSON envelope catalog. */
@@ -1653,6 +1637,10 @@ export const HTTP_FORBIDDEN_SECRET_FIELDS = [
   "BOT_API_SECRET",
   "telegramWebhookSecret",
   "TELEGRAM_WEBHOOK_SECRET",
+  "anthropicApiKey",
+  "ANTHROPIC_API_KEY",
+  "openaiApiKey",
+  "OPENAI_API_KEY",
   "credentials",
 ] as const;
 
@@ -1903,6 +1891,7 @@ export const HTTP_ENVELOPE_CONTRACTS: Readonly<
       pools: arr({ items: obj(companionScanPoolFields) }),
     },
   },
+  ...COMPANION_V1_ENVELOPE_CONTRACTS,
 };
 
 export const HTTP_ERROR_ENVELOPE_CONTRACT: HarnessEnvelopeContract = {
