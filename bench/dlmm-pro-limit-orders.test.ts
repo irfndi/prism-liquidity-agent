@@ -169,6 +169,10 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     getLatestBlockhash: async () => "11111111111111111111111111111111",
     sendAndConfirmTransaction: async (transaction) => {
       sent.push(transaction);
+      // Real ed25519 verification: every adapter-sent transaction must be
+      // fully signed, including the ephemeral NFT-mint co-signer a limit-order
+      // open requires.
+      transaction.serialize({ requireAllSignatures: true });
       txCounter += 1;
       return `limit-tx-${txCounter}`;
     },
@@ -361,6 +365,21 @@ describe("DLMM Pro limit-order execution", () => {
     expect(result.kind).toBe("placed");
     expect(fake.sent).toHaveLength(1);
     expect(marketExit).not.toHaveBeenCalled();
+    if (result.kind !== "placed") return;
+    const openTransaction = fake.sent[0];
+    expect(openTransaction).toBeDefined();
+    if (openTransaction === undefined) return;
+    // The SDK's openLimitOrder mints a brand-new NFT, so both the operator
+    // wallet and the ephemeral NFT-mint keypair must have valid signatures.
+    expect(openTransaction.signatures.map(({ publicKey }) => publicKey.toBase58())).toEqual([
+      OWNER_KEYPAIR.publicKey.toBase58(),
+      result.nftMint,
+    ]);
+    for (const { signature } of openTransaction.signatures) {
+      expect(signature).not.toBeNull();
+    }
+    expect(openTransaction.verifySignatures(true)).toBe(true);
+    expect(openTransaction.serialize({ requireAllSignatures: true }).length).toBeGreaterThan(0);
     const call = fake.calls.find((entry) => entry.method === "buildOpenLimitOrder");
     expect(call?.input).toMatchObject({
       poolAddress: FAKE_POOL,

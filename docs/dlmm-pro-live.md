@@ -116,6 +116,12 @@ exposes plain TypeScript values, decimal atomic strings and
   `PAPER_TRADING=false`, wallet key, injected execution port) and then
   `PolicyGuardedSigner` with `allowDlmmProPrograms: true`; without the opt-in
   the signer allowlist omits the DLMM Pro program + access registry.
+- SDK builders that initialize a fresh NFT (`position.openPosition` /
+  multi-range open, `limitOrder.openLimitOrder`) require the ephemeral
+  position-NFT mint keypair to co-sign. The ephemeral signature is attached
+  AFTER the policy-guarded wallet signature and the local signer merges
+  (`partialSign`) instead of replacing the signature array, so both ed25519
+  signatures are present before the transaction is serialized.
 - ENTER preflight fails closed on unreadable pool state, unknown/zero tick
   spacing, inactive deposits, a disabled AddLiquidity circuit-breaker group,
   an unresolved activation whitelist, or a missing required token badge.
