@@ -822,7 +822,10 @@ export function createSwaps(
       const writable: string[] = [];
       const readonly: string[] = [];
       for (const lookup of message.addressTableLookups) {
-        const resolution = yield* resolveAddressLookupTable(lookup.accountKey, maxLookupIndex(lookup));
+        const resolution = yield* resolveAddressLookupTable(
+          lookup.accountKey,
+          maxLookupIndex(lookup),
+        );
         if (!resolution.ok) return keys;
         const addresses = resolution.addresses;
         for (const index of lookup.writableIndexes) {
