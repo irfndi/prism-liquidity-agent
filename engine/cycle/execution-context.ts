@@ -33,7 +33,6 @@ import {
   type EntryStrategySpec,
 } from "../types.js";
 import { DAY_MS } from "./cycle-support.js";
-import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
 
 export interface AutonomousExecutionContext {
@@ -85,7 +84,7 @@ export function settlementJobsForReceipts(input: {
   readonly now: number;
 }): ReadonlyArray<SettlementJobRecord> {
   return input.receipts.map((receipt) => ({
-    id: randomUUID(),
+    id: `rollback:${input.positionId}:${receipt.outputMint}:${receipt.acquiredAmountAtomic.toString()}`,
     walletAddress: input.context.walletAddress,
     agentInstanceId: input.context.agentInstanceId,
     positionId: input.positionId,
