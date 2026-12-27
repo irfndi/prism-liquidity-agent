@@ -254,10 +254,14 @@ export function formatSseEvent(event: CompanionEvent): string {
   return `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
-interface SafetyPauseState {
+export interface SafetyPauseState {
   readonly reason: string;
   readonly triggeredAt: number;
   readonly resolvedAt: number | null;
+}
+
+export interface SafetyPauseTransition extends SafetyPauseState {
+  readonly kind: "triggered" | "resolved";
 }
 
 let pauseStateSeeded = false;
@@ -306,7 +310,9 @@ function emitSafetyPauseResolved(pause: SafetyPauseState, resolvedAt: number | n
  * paused engine should know). Payloads intentionally omit wallet/agent
  * identity.
  */
-export function emitSafetyPauseTransition(pause: SafetyPauseState | null): void {
+export function emitSafetyPauseTransition(
+  pause: SafetyPauseState | null,
+): SafetyPauseTransition | null {
   const next = snapshotSafetyPause(pause);
   const previous = lastSafetyPause;
   const seeded = pauseStateSeeded;
@@ -316,16 +322,22 @@ export function emitSafetyPauseTransition(pause: SafetyPauseState | null): void 
   if (next === null) {
     if (seeded && previous !== null && previous.resolvedAt === null) {
       emitSafetyPauseResolved(previous, null);
+      return { ...previous, kind: "resolved" };
     }
-    return;
+    return null;
   }
   if (next.resolvedAt === null) {
-    if (!seeded || !sameActivePause(previous, next)) emitSafetyPauseTriggered(next);
-    return;
+    if (!seeded || !sameActivePause(previous, next)) {
+      emitSafetyPauseTriggered(next);
+      return { ...next, kind: "triggered" };
+    }
+    return null;
   }
   if (seeded && sameActivePause(previous, next)) {
     emitSafetyPauseResolved(next, next.resolvedAt);
+    return { ...next, kind: "resolved" };
   }
+  return null;
 }
 
 interface ProposalCreatedInput {

@@ -282,6 +282,7 @@ export type AlertType =
   | "liquidity_drain"
   | "il_dominance"
   | "epoch_regression"
+  | "safety_pause"
   | "test";
 
 export type AlertSeverity = "info" | "warning" | "critical";

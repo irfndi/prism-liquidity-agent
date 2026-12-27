@@ -5,7 +5,8 @@
 
 import { getUnpricedWalletMintCount } from "../adapter-service.js";
 import { emitCycleCompleteFrom } from "./cycle-signal.js";
-import { emitSafetyPauseTransition, observeProposalQueue } from "../companion-events.js";
+import { observeProposalQueue } from "../companion-events.js";
+import { announceSafetyPauseTransition } from "./safety-pause-alerts.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
@@ -1633,7 +1634,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // completed scan count (the first scan used to store 0).
       yield* rt.persistCycleHealth(cycle);
       yield* rt.refreshAgentState();
-      emitSafetyPauseTransition(rt.activeSafetyPause);
+      yield* announceSafetyPauseTransition(rt.alertSvc, rt.activeSafetyPause);
     });
   }
   // Token-risk prefetch: warm the overlay cache for the active scan set in
@@ -1880,7 +1881,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         yield* rt.scheduleDlmmProPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         yield* rt.persistCycleHealth(cycle);
-        emitSafetyPauseTransition(rt.activeSafetyPause);
+        yield* announceSafetyPauseTransition(rt.alertSvc, rt.activeSafetyPause);
         cycleCompleted = true;
         return;
       }
