@@ -287,6 +287,7 @@ export type AlertType =
   | "engine_heartbeat_stale"
   | "safety_pause"
   | "settlement_failed"
+  | "pnl_audit"
   | "test";
 
 export type AlertSeverity = "info" | "warning" | "critical";

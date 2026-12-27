@@ -32,7 +32,7 @@ import { freeEntrySolLamports } from "../entry-sol-budget.js";
 import { errorReporter } from "../error-reporter.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { createLogger } from "../logger.js";
-import { pnlAuditAlarmFindings } from "../pnl-audit.js";
+import { reportPnlAuditAlarm } from "./pnl-audit-alert.js";
 import {
   REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
   parseRealizedPnlHaltOverrideBaseline,
@@ -1531,14 +1531,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         // advancing past closes that were never checked.
         if (recentClosesAudit === null) return;
         rt.lastPnlAuditAt = Date.now();
-        const alarmFindings = pnlAuditAlarmFindings(recentClosesAudit);
-        if (alarmFindings.length > 0) {
-          logger.error("[pnl-audit] Ledger invariant violated by recent closes", {
-            drift: recentClosesAudit.counts.drift,
-            rentUnaccounted: recentClosesAudit.counts["rent-unaccounted"],
-            findings: alarmFindings,
-          });
-        }
+        yield* reportPnlAuditAlarm(rt.alertSvc, recentClosesAudit);
       });
       return audit.pipe(Effect.catchCause(() => Effect.void));
     }

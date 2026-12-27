@@ -19,6 +19,7 @@ const VALID_ALERT_TYPES = new Set([
   "engine_heartbeat_stale",
   "safety_pause",
   "settlement_failed",
+  "pnl_audit",
 ]);
 const VALID_ALERT_SEVERITIES = new Set(["info", "warning", "critical"]);
 const MAX_ALERT_MESSAGE_LENGTH = 1000;
