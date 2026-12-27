@@ -1318,6 +1318,17 @@ kernel families** (33,802 + 782) plus the eight frame families; `blood test`
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
+- `bandage` v0.2.0 (advisory) — a second job in the same workflow runs [bandage](https://github.com/anveld-dev/bandage),
+  a parse-only Blood static analyzer that needs no Blood toolchain or Clang. It is pinned like the
+  Blood toolchain: `BANDAGE_PIN=0.2.0` and `BANDAGE_SHA256=43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d`
+  for `bandage-linux-x86_64.tar.gz`, cross-checked against the release's `SHA256SUMS`, then run
+  from `native/blood` as `bandage . --fail-on never --format github` so findings annotate the PR
+  without failing anything (job + steps `continue-on-error`, not a required check). Its dead-code
+  pass overlaps `blood lint --dead` exactly — the three definitions both flagged
+  (`maker_unwind_kernels.push_bool`, `report.int_text`, `tui_frame.COLUMNS`) are removed — so the
+  remaining signal is duplication (23 code-duplication blocks, 5 duplicate-function warnings) and
+  2 functions over the complexity limit. `bandage audit --base origin/main` (run from
+  `native/blood`) reports only what a change made worse.
 
 The TS seams this gates are the live functions, exported rather than duplicated:
 `poolScorePenaltyBps` / `poolScoreFinalCenti` in `engine/pool-score.ts` (renamed from the

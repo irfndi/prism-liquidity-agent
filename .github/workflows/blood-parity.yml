@@ -4,8 +4,10 @@ name: Blood Parity
 # the TS oracle and the Blood port of the pool-score integer kernels must agree over
 # the committed fixture table.
 #
-# This job can NEVER turn main red:
-# - it is not a required status check, and
+# This workflow carries two advisory jobs: the Blood parity lane below and a
+# bandage static-analysis job (dead code, duplication, complexity). Neither can
+# turn main red:
+# - neither is a required status check,
 # - every step is `continue-on-error: true` while Blood is pre-alpha, and
 # - the job itself is marked continue-on-error.
 # A red run here means "the Blood leg disagrees", which is information, not a gate.
@@ -187,6 +189,45 @@ jobs:
         env:
           BLOOD_PARITY_REQUIRED: "1"
         run: bun run scripts/blood/parity.ts --build
+
+  bandage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install bandage (Blood static analyzer)
+        id: bandage-install
+        continue-on-error: true
+        # Pinned on purpose, like the Blood toolchain: BANDAGE_SHA256 is the
+        # reviewed linux-x86_64 tarball digest, and the release's SHA256SUMS is
+        # cross-checked against it below. Advisory only — no Blood toolchain or
+        # Clang needed; bandage parses the sources itself.
+        env:
+          BANDAGE_PIN: 0.2.0
+          BANDAGE_SHA256: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+        run: |
+          set -euo pipefail
+          archive="bandage-linux-x86_64.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/anveld-dev/bandage/releases/download/v${BANDAGE_PIN}/${archive}"
+          echo "${BANDAGE_SHA256}  ${archive}" | sha256sum -c -
+          curl -fsSL -o SHA256SUMS \
+            "https://github.com/anveld-dev/bandage/releases/download/v${BANDAGE_PIN}/SHA256SUMS"
+          grep -F "${BANDAGE_SHA256}  ${archive}" SHA256SUMS | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bandage"
+          tar xzf "$archive" -C "$RUNNER_TEMP/bandage" bandage
+          echo "$RUNNER_TEMP/bandage" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bandage/bandage" --version
+
+      - name: Bandage dead code, duplication and complexity (advisory)
+        continue-on-error: true
+        working-directory: native/blood
+        run: bandage . --fail-on never --format github
 
       - name: Summarize
         if: always()
