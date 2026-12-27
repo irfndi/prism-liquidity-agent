@@ -1395,7 +1395,11 @@ export function installRebalanceEvaluationHelpers(
     return Effect.gen(function* () {
       if (!frame.chaseRunnerEligible(pos)) return null;
       if (yield* frame.researchChaseBlockedByFill(pos)) return null;
-      const band = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
+      const band = resolveRunnerBandGeometry(
+        rt.config,
+        frame.pool.binStep,
+        frame.bloodEntryKernels,
+      );
       if (!band.ok) return null;
       const planned = planRunnerChaseUp({
         anchorBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
@@ -1452,7 +1456,11 @@ export function installRebalanceEvaluationHelpers(
   function maybeRelistRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
     return Effect.gen(function* () {
       if (!frame.runnerRelistEligible(pos)) return null;
-      const relistBand = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
+      const relistBand = resolveRunnerBandGeometry(
+        rt.config,
+        frame.pool.binStep,
+        frame.bloodEntryKernels,
+      );
       if (!relistBand.ok) return null;
       const paperInRangeObserved = yield* frame.paperInRangeObservedFromSnapshots(pos);
       const plan = planRunnerRelistForFacts({

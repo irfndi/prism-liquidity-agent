@@ -2,6 +2,7 @@
  * Per-pool evaluation frame for the extracted live evaluatePool kernel.
  */
 
+import type { BloodEntryKernelDecisions } from "./blood-entry-decisions.js";
 import type { BidaskFlipFacts } from "../bidask-flip.js";
 import type { OorSide } from "../entry-range-guard.js";
 import type { BonusStageTimeframe, BonusStageVerdict } from "../bonus-stage.js";
@@ -85,6 +86,8 @@ export function createPoolAdvisoryFrame(
 }
 
 export interface LivePoolFrame {
+  /** Batched Blood kernel decisions for this pool-cycle (undefined when flags are off). */
+  bloodEntryKernels?: BloodEntryKernelDecisions | undefined;
   cycle: AgentCycle;
   poolAddress: string;
   executedExitPools: Set<string>;

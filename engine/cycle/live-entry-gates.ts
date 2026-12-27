@@ -28,6 +28,7 @@ import {
   formatFallingKnifeGateMessage,
 } from "../falling-knife.js";
 import {
+  CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS,
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   computeConcentrationMultiplier,
   laneCapAllows,
@@ -37,11 +38,24 @@ import {
   evaluateEnterCandidateVerdict,
   feeIlEnterFloorRejected,
 } from "./decide-pool.js";
+import type { CandidateGateKernelDecisions } from "../strategy-service.js";
 import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
+import {
+  binUtilizationRequest,
+  entryBandRequest,
+  runnerProvenanceRequest,
+  runBloodEntryBatch,
+  solBidLaneRequest,
+  volumeAuthRequest,
+  type BinUtilizationDecision,
+  type BloodEntryKernelRequest,
+  type VolumeAuthDecision,
+} from "../blood-entry-kernels.js";
+import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
 import { evaluateLvrFeeHurdleGate } from "./entry-economic-gates.js";
 import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
@@ -1118,11 +1132,112 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   > {
     if (enterGateRejected)
       return Effect.succeed({ rejected: true, qualified: false, entryScore: null });
+    // oxlint-disable-next-line complexity -- one batched Blood round-trip plus the existing candidate audit path.
     return Effect.gen(function* () {
+      // One batched Blood round-trip for this pool-cycle's candidate legs and
+      // the entry-geometry decisions consumed later by the ENTER tail. Flags
+      // off returns the exact TypeScript oracles without spawning a worker.
+      const pool = frame.quantized.pool;
+      const policy = frame.quantized.policy;
+      const requests: Array<BloodEntryKernelRequest<unknown>> = [];
+      const volumeReq =
+        pool.volumeAuthMilli !== null && policy.entryVolumeAuthFloorMilli !== null
+          ? volumeAuthRequest("volume-auth", [
+              {
+                name: "candidate",
+                measured: pool.known.volumeMeasured,
+                authMilli: pool.volumeAuthMilli,
+                floorMilli: policy.entryVolumeAuthFloorMilli,
+              },
+            ])
+          : null;
+      if (volumeReq !== null) requests.push(volumeReq);
+      const binReq =
+        pool.binUtilizationActive !== null && pool.binUtilizationTotal !== null
+          ? binUtilizationRequest("bin-utilization", [
+              {
+                name: "candidate",
+                binKnown: pool.known.binUtilization,
+                activeCount: pool.binUtilizationActive,
+                totalBins: pool.binUtilizationTotal,
+                thresholdBps: CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS,
+              },
+            ])
+          : null;
+      if (binReq !== null) requests.push(binReq);
+      const runnerReq = runnerProvenanceRequest("runner-provenance", [
+        {
+          name: "launch",
+          modeEnabled: rt.config.launchRunnerModeEnabled === true,
+          isLaunch: true,
+          inLaunchScan: rt.launchScanPools.has(frame.poolAddress),
+          runner: frame.isMarketRunner(frame.poolAddress),
+        },
+        {
+          name: "not-launch",
+          modeEnabled: rt.config.launchRunnerModeEnabled === true,
+          isLaunch: false,
+          inLaunchScan: rt.launchScanPools.has(frame.poolAddress),
+          runner: frame.isMarketRunner(frame.poolAddress),
+        },
+      ]);
+      requests.push(runnerReq);
+      const solBidReq = solBidLaneRequest("sol-bid", [
+        {
+          name: "lane",
+          enabled: rt.config.solBidResearchEnabled === true,
+          paper: rt.config.paperTrading === true,
+        },
+      ]);
+      requests.push(solBidReq);
+      const runnerDipOffset = resolveRunnerDipOffset(
+        frame.pool.binStep,
+        rt.config.launchRunnerDipPct,
+      );
+      const runnerHalfWidth = clampRunnerHalfWidth(
+        runnerDipOffset,
+        rt.config.launchRunnerHalfWidthBins,
+        rt.config.maxRebalanceRangeBins,
+      );
+      const bandReq = entryBandRequest("entry-band", [
+        { name: "runner-band", dipOffset: runnerDipOffset, halfWidth: runnerHalfWidth },
+      ]);
+      requests.push(bandReq);
+      const batchResult = yield* failOpenPromise(
+        "cycle.entry-candidate-blood",
+        () => runBloodEntryBatch(requests, { pool: frame.poolAddress }),
+        () => null,
+      );
+      let candidateKernel: CandidateGateKernelDecisions | undefined;
+      if (batchResult !== null) {
+        const volume: VolumeAuthDecision | undefined =
+          volumeReq === null ? undefined : volumeReq.read(batchResult)["candidate"];
+        const bin: BinUtilizationDecision | undefined =
+          binReq === null ? undefined : binReq.read(batchResult)["candidate"];
+        candidateKernel = {
+          volumeAuthPasses: volume?.passes,
+          binUtilizationPasses: bin?.above,
+        };
+        const runner = runnerReq.read(batchResult);
+        const solBid = solBidReq.read(batchResult);
+        const band = bandReq.read(batchResult);
+        frame.bloodEntryKernels = {
+          runnerProvenance: {
+            launch: runner["launch"] ?? false,
+            notLaunch: runner["not-launch"] ?? false,
+          },
+          solBidResearchActive: solBid["lane"],
+          entryBand: {
+            dipOffset: runnerDipOffset,
+            halfWidth: runnerHalfWidth,
+            fits: band["runner-band"] ?? false,
+          },
+        };
+      }
       // Candidate gates + weighted score come from the unified pure core over
       // the edge-quantized pool context (#889 Slice 1); live keeps only the
       // audit-row vocabulary and the would-be-confidence suffix.
-      const verdict = evaluateEnterCandidateVerdict(frame.quantized);
+      const verdict = evaluateEnterCandidateVerdict(frame.quantized, candidateKernel);
       if (!verdict.passed) {
         const detail =
           verdict.tag === "[weighted-score]"

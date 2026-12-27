@@ -777,3 +777,115 @@ function positiveDuration(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback;
   return Math.floor(value);
 }
+
+/** One kernel evaluation inside a batched fallback request. */
+export interface BloodKernelBatchFallbackTask<T> {
+  readonly family: string;
+  readonly args: JsonValue;
+  readonly schema: z.ZodType<T>;
+  readonly fallback: () => T;
+}
+
+export interface BloodKernelBatchFallbackOptions {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Opaque pool label used only to rate-limit redacted mismatch warnings. */
+  readonly pool?: string | undefined;
+  readonly nowMs?: (() => number) | undefined;
+  readonly warn?: ((line: string) => void) | undefined;
+  readonly mismatchLogIntervalMs?: number | undefined;
+}
+
+/**
+ * Batched twin of `runBloodKernelWithFallback`: evaluates several kernel
+ * requests in ONE NDJSON round-trip through the persistent worker, falling
+ * back per item to the in-process TS oracle on any worker error, timeout,
+ * typed per-item error, unparseable result, or shadow mismatch. With both
+ * flags off the worker is never started and every fallback is returned.
+ */
+// oxlint-disable-next-line complexity -- batched fallback handles flags, errors, shadow, and per-item decode.
+export async function runBloodKernelBatchWithFallback(
+  tasks: readonly BloodKernelBatchFallbackTask<unknown>[],
+  options: BloodKernelBatchFallbackOptions = {},
+): Promise<readonly unknown[]> {
+  if (tasks.length === 0) return [];
+  const env = options.env ?? process.env;
+  const workerEnabled = bloodKernelWorkerEnabled(env);
+  const shadowEnabled = bloodKernelShadowEnabled(env);
+  if (!workerEnabled && !shadowEnabled) return tasks.map((task) => task.fallback());
+
+  const worker = options.worker ?? sharedWorkerFor(env);
+  if (worker === null) {
+    if (shadowEnabled) shadowState.fallbacks += tasks.length;
+    return tasks.map((task) => task.fallback());
+  }
+
+  const started = performance.now();
+  let outcomes: readonly BloodKernelBatchOutcome[] | null = null;
+  try {
+    outcomes = await worker.requestBatch(
+      tasks.map((task) => ({ family: task.family, args: task.args })),
+    );
+  } catch {
+    outcomes = null;
+  }
+  if (shadowEnabled) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+  if (outcomes === null) {
+    if (shadowEnabled) shadowState.fallbacks += tasks.length;
+    return tasks.map((task) => task.fallback());
+  }
+  const results = outcomes;
+
+  if (!shadowEnabled) {
+    return tasks.map((task, index) => {
+      const outcome = results[index];
+      if (outcome === undefined || !outcome.ok) return task.fallback();
+      try {
+        return parseBloodResult(outcome.result, task.schema);
+      } catch {
+        return task.fallback();
+      }
+    });
+  }
+
+  shadowState.calls += tasks.length;
+  recordLatency(performance.now() - started);
+  return tasks.map((task, index) => {
+    const outcome = results[index];
+    const tsValue = task.fallback();
+    if (outcome === undefined || !outcome.ok) {
+      shadowState.fallbacks += 1;
+      return tsValue;
+    }
+    let bloodValue: unknown;
+    try {
+      bloodValue = parseBloodResult(outcome.result, task.schema);
+    } catch {
+      shadowState.fallbacks += 1;
+      return tsValue;
+    }
+    const bloodText = normalizeForCompare(bloodValue);
+    const oracleText = normalizeForCompare(tsValue);
+    if (bloodText === oracleText) return workerEnabled ? bloodValue : tsValue;
+    shadowState.mismatches += 1;
+    shadowState.lastMismatchFamily = task.family;
+    const nowMs = options.nowMs?.() ?? Date.now();
+    shadowState.lastMismatchAtMs = nowMs;
+    logShadowMismatch(
+      {
+        family: task.family,
+        args: task.args,
+        schema: task.schema,
+        fallback: () => tsValue,
+        pool: options.pool,
+        nowMs: options.nowMs,
+        warn: options.warn,
+        mismatchLogIntervalMs: options.mismatchLogIntervalMs,
+      },
+      digestJson(bloodText),
+      digestJson(oracleText),
+      nowMs,
+    );
+    return tsValue;
+  });
+}
