@@ -10,6 +10,7 @@ import {
   isWithinUtcSessionWindow,
 } from "../entry-session-gate.js";
 import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
+import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
@@ -633,6 +634,11 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         entrySizeActiveBinDepthFraction > 0
           ? yield* resolveActiveBandDepthUsd(rt, frame, frame.rangeHalfWidth)
           : null;
+      const lpSizingCaps = resolveLpEntrySizingCaps({
+        config: rt.config,
+        equityUsd: frame.portfolioValueUsd,
+        kellyInputs: frame.cycle.kellySizeInputs ?? null,
+      });
       const faProposedSizeUsd = computeEntrySizeUsd({
         walletBalanceUsd: frame.walletBalanceUsd,
         tvlUsd: frame.pool.tvlUsd,
@@ -642,6 +648,8 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         tvlFraction: rt.config.entrySizeTvlFraction,
         activeBandDepthUsd,
         entrySizeActiveBinDepthFraction,
+        riskBudget: lpSizingCaps.riskBudget,
+        fractionalKelly: lpSizingCaps.fractionalKelly,
       });
       if (faProposedSizeUsd < rt.entryFloorUsd()) {
         yield* rt.audit

@@ -200,6 +200,23 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 100000,
     default: 0,
   },
+  {
+    envKey: "RISK_BUDGET_MAX_TRADE_RISK_PCT",
+    kind: "number",
+    field: "riskBudgetMaxTradeRiskPct",
+    min: 0,
+    max: 0.25,
+    default: 0,
+  },
+  { envKey: "KELLY_SIZING_ENABLED", kind: "boolean", field: "kellySizingEnabled" },
+  {
+    envKey: "KELLY_FRACTION_MULTIPLIER",
+    kind: "number",
+    field: "kellyFractionMultiplier",
+    min: 0.05,
+    max: 0.5,
+    default: 0.25,
+  },
   { envKey: "EXIT_IMPACT_ENABLED", kind: "boolean", field: "exitImpactEnabled" },
   {
     envKey: "EXIT_IMPACT_MAX_PCT",

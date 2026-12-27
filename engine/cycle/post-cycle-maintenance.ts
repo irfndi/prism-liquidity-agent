@@ -539,13 +539,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   // ─── Scan cycle ────────────────────────────────────────────────────────
 
   /** Once-per-cycle closed-ledger snapshot for the PnL guards (fail-open read). */
-  function readClosedLedgerForCycle(): Effect.Effect<
-    {
-      readonly rows: ReadonlyArray<PoolPnlObservation>;
-      readonly available: boolean;
-    },
-    never
-  > {
+  function readClosedLedgerForCycle(): ReturnType<typeof readClosedLedgerCycle> {
     return readClosedLedgerCycle({
       db: rt.db,
       config: rt.config,
@@ -1797,12 +1791,11 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       rt.systemOneCycleEnteredPositions.clear();
       rt.systemOneCycleCachedConsults.clear();
       const closedLedgerForCycle = yield* rt.readClosedLedgerForCycle();
-      const closedPositionsForCycle = closedLedgerForCycle.rows;
       const systemOneLossStreaks = closedLedgerForCycle.available
-        ? consecutiveLossStreaksByPool(closedPositionsForCycle)
+        ? consecutiveLossStreaksByPool(closedLedgerForCycle.rows)
         : null;
       const cycleRealizedPnlHalted = yield* rt.evaluateCycleRealizedPnlHalt();
-      yield* rt.runPoolPnlKillSwitch(closedPositionsForCycle);
+      yield* rt.runPoolPnlKillSwitch(closedLedgerForCycle.rows);
 
       const cycle: AgentCycle = {
         cycleId,
@@ -1815,6 +1808,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         totalGasCostSol: 0,
         paperTrading: rt.config.paperTrading,
         rollingRealizedPnlHalted: cycleRealizedPnlHalted,
+        kellySizeInputs: closedLedgerForCycle.kellyInputs,
       };
       completedCycle = cycle;
       // Capture the opening PnL-audit boundary on the first cycle, before any

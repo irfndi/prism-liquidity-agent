@@ -11,6 +11,7 @@ import {
   computeSlotAwareEntrySizeUsd,
   resolveEntrySizeActiveBinDepthFraction,
 } from "../entry-sizing.js";
+import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -159,6 +160,13 @@ export function runEnterSlotPhase(
     const entrySizeActiveBinDepthFraction = resolveEntrySizeActiveBinDepthFraction(
       rt.config.entrySizeActiveBinDepthFraction,
     );
+    // LP Upgrade 3 opt-in ceilings: both are null at the shipped defaults
+    // (risk 0 / Kelly off), so sizing stays byte-identical unless enabled.
+    const lpSizingCaps = resolveLpEntrySizingCaps({
+      config: rt.config,
+      equityUsd: frame.portfolioValueUsd,
+      kellyInputs: frame.cycle.kellySizeInputs ?? null,
+    });
     // Measured once per pool-cycle (null when bins/prices/decimals unknown).
     const activeBandDepthUsd =
       entrySizeActiveBinDepthFraction > 0
@@ -877,6 +885,8 @@ export function runEnterSlotPhase(
               tvlFraction: rt.config.entrySizeTvlFraction,
               activeBandDepthUsd,
               entrySizeActiveBinDepthFraction,
+              riskBudget: lpSizingCaps.riskBudget,
+              fractionalKelly: lpSizingCaps.fractionalKelly,
             });
           }
           const currentPoolExposureUsd = frame.openPositions
@@ -910,6 +920,8 @@ export function runEnterSlotPhase(
             tvlFraction: rt.config.entrySizeTvlFraction,
             activeBandDepthUsd,
             entrySizeActiveBinDepthFraction,
+            riskBudget: lpSizingCaps.riskBudget,
+            fractionalKelly: lpSizingCaps.fractionalKelly,
           });
         }
 
