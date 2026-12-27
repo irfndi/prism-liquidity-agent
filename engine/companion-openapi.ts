@@ -262,6 +262,7 @@ const schemas = {
       "paperTrading",
       "proposalMode",
       "safetyPauseActive",
+      "safetyPauseReadFailed",
       "lanes",
       "sse",
       "endpoints",
@@ -272,7 +273,11 @@ const schemas = {
       version: { type: "string" },
       paperTrading: { type: "boolean" },
       proposalMode: { type: "string", enum: ["autonomous", "supervised"] },
-      safetyPauseActive: { type: "boolean" },
+      safetyPauseActive: {
+        type: ["boolean", "null"],
+        description: "null when the safety-pause ledger could not be read (unknown, not false).",
+      },
+      safetyPauseReadFailed: { type: "boolean" },
       lanes: {
         type: "object",
         additionalProperties: false,
@@ -486,6 +491,7 @@ const schemas = {
       "paperTrading",
       "proposalMode",
       "safetyPause",
+      "safetyPauseReadFailed",
       "nonSecretConfig",
       "gateRejectionHistogram",
       "recentDecisions",
@@ -500,6 +506,10 @@ const schemas = {
       paperTrading: { type: "boolean" },
       proposalMode: { type: "string", enum: ["autonomous", "supervised"] },
       safetyPause: { oneOf: [ref("SafetyPause"), { type: "null" }] },
+      safetyPauseReadFailed: {
+        type: "boolean",
+        description: "true when the safety-pause ledger could not be read; safetyPause is null.",
+      },
       nonSecretConfig: {
         type: "object",
         additionalProperties: { type: "string" },

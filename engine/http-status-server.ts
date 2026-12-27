@@ -25,6 +25,7 @@ import {
   buildNonSecretConfigSnapshot,
   buildRedactedBugBundle,
   extractGateTag,
+  extractGateTags,
   scrubCompanionText,
 } from "./bug-bundle.js";
 import { buildCompanionOpenApiDocument } from "./companion-openapi.js";
@@ -109,17 +110,12 @@ function truncateText(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : text.slice(0, maxChars);
 }
 
-/** Structured `[gate-name]` tags embedded in an audit reasoning string. */
+/**
+ * Structured `[gate-name]` tags embedded in an audit reasoning string.
+ * Scrub-first extraction so a bracketed credential can never surface.
+ */
 function gateTags(reasoning: string): string[] {
-  const tags: string[] = [];
-  for (const match of reasoning.matchAll(/\[([a-z][a-z0-9_-]*)\]/gi)) {
-    const tag = match[1];
-    if (tag === undefined) continue;
-    const normalized = tag.toLowerCase();
-    if (!tags.includes(normalized)) tags.push(normalized);
-    if (tags.length >= MAX_GATE_TAGS) break;
-  }
-  return tags;
+  return extractGateTags(reasoning, MAX_GATE_TAGS).map((tag) => tag.slice(1, -1));
 }
 
 function countByLane(
@@ -620,7 +616,11 @@ export class HttpStatusServer {
       version: getCurrentVersion(),
       paperTrading: model.paperTrading,
       proposalMode: model.proposals.mode,
-      safetyPauseActive: model.safetyPause?.active === true,
+      // null (not false) when the pause ledger could not be read: an unknown
+      // pause must never look like a proven inactive one. `healthy` on
+      // /v1/summary and /health already treats the read failure as unhealthy.
+      safetyPauseActive: model.safetyPauseReadFailed ? null : model.safetyPause?.active === true,
+      safetyPauseReadFailed: model.safetyPauseReadFailed,
       lanes: {
         normal: true,
         marketScan: this.config.marketScanEnabled === true,
@@ -688,6 +688,16 @@ export class HttpStatusServer {
     }
     const status = rawStatus;
     const limit = parseCompanionLimit(url.searchParams.get("limit"));
+    if (this.db === undefined && status !== "pending") {
+      // The snapshot fallback only carries pending rows, so answering
+      // `approved`/`all` from it would silently omit or zero out approved
+      // proposals. Refuse honestly instead of returning a wrong count.
+      return jsonErrorResponse(
+        503,
+        "database_unavailable",
+        "Database handle unavailable for non-pending proposal queries",
+      );
+    }
     const model = await this.requireModel(snapshot, { decisionLimit: 1 });
     const now = Date.now();
     const proposals =
@@ -811,6 +821,7 @@ export class HttpStatusServer {
         paperTrading: model.paperTrading,
         proposalMode: model.proposals.mode,
         safetyPause: model.safetyPause,
+        safetyPauseReadFailed: model.safetyPauseReadFailed,
         nonSecretConfig: this.companionConfigSnapshot(),
         decisions: model.recentDecisions,
         settlements: {
@@ -1367,7 +1378,7 @@ export function HttpStatusServerLive(
           : (process.env.SQLITE_DB_PATH ?? getPrismDbPath());
       const readModel: ReadModelProvider = (options) =>
         readHarnessReadModel(readModelInput(config, db, dbPath, options));
-      const server = new HttpStatusServer(config, state, { readModel });
+      const server = new HttpStatusServer(config, state, { readModel, db });
       return {
         start: () =>
           server.start().pipe(

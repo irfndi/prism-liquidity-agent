@@ -165,7 +165,8 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
       version: str(),
       paperTrading: bool(),
       proposalMode: str(),
-      safetyPauseActive: bool(),
+      safetyPauseActive: nullable(bool()),
+      safetyPauseReadFailed: bool(),
       lanes: obj({
         normal: bool(),
         marketScan: bool(),
@@ -256,6 +257,7 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
       paperTrading: bool(),
       proposalMode: str(),
       safetyPause: nullable(obj(safetyPauseFields)),
+      safetyPauseReadFailed: bool(),
       nonSecretConfig: obj({}),
       gateRejectionHistogram: arr({
         items: obj({

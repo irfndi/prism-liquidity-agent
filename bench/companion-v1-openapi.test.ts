@@ -1,17 +1,25 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
-import { HttpStatusServer } from "../engine/http-status-server.js";
-import { buildRedactedBugBundle } from "../engine/bug-bundle.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { HttpStatusServer, HttpStatusServerLive } from "../engine/http-status-server.js";
+import {
+  buildRedactedBugBundle,
+  extractGateTag,
+  scrubCompanionText,
+} from "../engine/bug-bundle.js";
 import { COMPANION_V1_ENDPOINTS } from "../engine/companion-http-contracts.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { NO_EPOCH_REGRESSION } from "../engine/deploy-epochs.js";
 import type { HarnessReadModel } from "../engine/harness-read-model.js";
-import { DbService, type AgentStateApi } from "../engine/services.js";
-import type { PrismStateSnapshot } from "../engine/state-service.js";
+import { DbService, HttpStatusServerService, type AgentStateApi } from "../engine/services.js";
+import { AgentStateMutable, type PrismStateSnapshot } from "../engine/state-service.js";
 import type { AgentProposal, JsonValue } from "../engine/types.js";
-import { defaultAppConfig } from "./helpers.js";
+import { defaultAppConfig, makePosition } from "./helpers.js";
 
 /**
  * Issue #1027 slice 4A — machine-readable discovery, full diagnostic reads,
@@ -627,6 +635,7 @@ describe("companion v1 discovery and diagnostic reads", () => {
       paperTrading: true,
       proposalMode: "autonomous",
       safetyPause: null,
+      safetyPauseReadFailed: false,
       nonSecretConfig: {
         SCAN_INTERVAL_MS: "1000",
         WALLET_PRIVATE_KEY: MARKERS.wallet,
@@ -661,4 +670,170 @@ describe("companion v1 discovery and diagnostic reads", () => {
     expect(first.nonSecretConfig.WALLET_PRIVATE_KEY).toBeUndefined();
     expect(first.nonSecretConfig.SOLANA_RPC_URL).toBeUndefined();
   });
+
+  it("scrubs header and key/value credentials and refuses credential-shaped gate tags", () => {
+    const bearer = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwYXBlciJ9.c2lnbmF0dXJlLXZhbHVl";
+    const basic = "dXNlcjpwYXNz";
+
+    // `Authorization` credentials are masked by header shape even when the
+    // value is NOT configured in process.env: the scrubber never relies on
+    // exact-secret substitution for protocol credentials.
+    const scrubbedBearer = scrubCompanionText(`Authorization: Bearer ${bearer}`);
+    expect(scrubbedBearer).not.toContain(bearer);
+    expect(scrubbedBearer).toBe("Authorization: Bearer [redacted]");
+
+    const scrubbedBasic = scrubCompanionText(`Proxy-Authorization: Basic ${basic}`);
+    expect(scrubbedBasic).not.toContain(basic);
+    expect(scrubbedBasic).toBe("Proxy-Authorization: Basic [redacted]");
+
+    const scrubbedJson = scrubCompanionText('{"authToken":"super-secret-value-12345"}');
+    expect(scrubbedJson).not.toContain("super-secret-value-12345");
+    expect(scrubbedJson).toBe('{"authToken":"[redacted]"}');
+
+    // Standalone scheme tokens are masked only when token-shaped; prose after
+    // "Basic" survives so normal English is never swallowed.
+    expect(scrubCompanionText(`retrying with Bearer ${bearer}`)).not.toContain(bearer);
+    expect(scrubCompanionText("Basic authentication is required")).toBe(
+      "Basic authentication is required",
+    );
+    expect(scrubCompanionText("api_key=abcd1234secret")).not.toContain("abcd1234secret");
+    expect(scrubCompanionText("password: hunter2")).not.toContain("hunter2");
+
+    expect(extractGateTag("[exit-impact] quoted impact too high")).toBe("[exit-impact]");
+    expect(extractGateTag("[hot-window:oor] below band")).toBe("[hot-window:oor]");
+    expect(extractGateTag("[sk-abcdefghijklmnopqrstuvwx] leaked credential")).toBeNull();
+    expect(extractGateTag("[redacted] placeholder")).toBeNull();
+
+    const bundle = buildRedactedBugBundle({
+      version: "test",
+      generatedAt: "2026-12-27T00:00:00.000Z",
+      paperTrading: true,
+      proposalMode: "autonomous",
+      safetyPause: null,
+      safetyPauseReadFailed: false,
+      nonSecretConfig: {},
+      decisions: [
+        {
+          timestamp: "2026-12-27T00:00:00.000Z",
+          cycleId: "cycle-secret-tag",
+          action: "ENTER",
+          pool: POOL_A,
+          poolAddress: POOL_A,
+          confidence: 0.5,
+          reasoning:
+            "[sk-abcdefghijklmnopqrstuvwx] blocked; [exit-impact] too high; [hot-window:oor] below",
+          executed: false,
+          paperTrading: true,
+          positionId: null,
+          error: null,
+          ruleIds: [],
+        },
+      ],
+      settlements: {
+        summary: {
+          pendingCount: 0,
+          pendingNotionalUsd: 0,
+          pendingUnpricedCount: 0,
+          totalCount: 0,
+          readFailed: false,
+        },
+        jobs: [],
+      },
+      ledger: {
+        openCount: 0,
+        closedCount: 0,
+        realizedPnlUsd: 0,
+        positionsReadFailed: false,
+      },
+    });
+    expect(bundle.recentDecisions[0]?.gateTag).toBe("[exit-impact]");
+    expect(bundle.gateRejectionHistogram.map((entry) => entry.tag)).toEqual([
+      "[exit-impact]",
+      "[hot-window:oor]",
+    ]);
+    expect(JSON.stringify(bundle)).not.toContain("sk-abcdefghijklmnopqrstuvwx");
+  });
+
+  it("wires the production HttpStatusServerLive layer with its DB handle", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-companion-live-layer-"));
+    const dbPath = path.join(home, "prism.db");
+    const port = ephemeralPort();
+    const runtime = ManagedRuntime.make(
+      Layer.provideMerge(
+        HttpStatusServerLive(appConfig({ agentHttpPort: port, sqliteDbPath: dbPath })),
+        Layer.merge(AgentStateMutable().layer, DbLive(dbPath)),
+      ),
+    );
+    try {
+      const db = await runtime.runPromise(
+        Effect.gen(function* () {
+          return yield* DbService;
+        }),
+      );
+      const now = Date.now();
+      await runtime.runPromise(
+        db.insertProposal(
+          proposalRow({
+            proposalId: "live-layer-pending",
+            poolAddress: POOL_A,
+            sourceAgent: "grokbot",
+            proposedAt: now - 1_000,
+            expiresAt: now + 1_800_000,
+            reasoning: "pending handoff",
+          }),
+          50,
+        ),
+      );
+      await runtime.runPromise(
+        db.insertProposal(
+          proposalRow({
+            proposalId: "live-layer-approved",
+            poolAddress: POOL_B,
+            sourceAgent: "hermes",
+            proposedAt: now - 2_000,
+            expiresAt: now + 1_800_000,
+            reasoning: "approved handoff",
+          }),
+          50,
+        ),
+      );
+      await runtime.runPromise(db.setProposalStatus("live-layer-approved", "approved"));
+      await runtime.runPromise(
+        db.savePosition(
+          makePosition({
+            positionId: "live-layer-closed",
+            poolAddress: POOL_A,
+            closedAt: now - 60_000,
+            realizedPnlUsd: 1,
+          }),
+        ),
+      );
+
+      const server = await runtime.runPromise(
+        Effect.gen(function* () {
+          return yield* HttpStatusServerService;
+        }),
+      );
+      await Effect.runPromise(server.start());
+      const base = `http://127.0.0.1:${port}`;
+      try {
+        const approvedResponse = await fetch(`${base}/v1/proposals?status=approved`);
+        expect(approvedResponse.status).toBe(200);
+        const approved = jsonObject(await approvedResponse.json());
+        expect(approved.count).toBe(1);
+        expect(jsonObject(jsonArray(approved.proposals)[0]).proposalId).toBe("live-layer-approved");
+
+        const bundleResponse = await fetch(`${base}/v1/bug-bundle`);
+        expect(bundleResponse.status).toBe(200);
+        const bundle = jsonObject(await bundleResponse.json());
+        const ledger = jsonObject(bundle.ledgerSummary);
+        expect(ledger.closedCount).toBe(1);
+      } finally {
+        await Effect.runPromise(server.stop());
+      }
+    } finally {
+      await runtime.dispose();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

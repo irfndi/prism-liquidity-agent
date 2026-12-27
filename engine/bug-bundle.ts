@@ -25,19 +25,67 @@ const SOLANA_SECRET_KEY_PATTERN = /\b[1-9A-HJ-NP-Za-km-z]{80,90}\b/g;
 const PRIVATE_KEY_ARRAY_PATTERN = /\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g;
 const PEM_PRIVATE_KEY_PATTERN =
   /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g;
-const GATE_TAG_PATTERN = /\[([a-z][a-z0-9_-]*)\]/gi;
+
+/**
+ * `Authorization: Bearer …` / `Proxy-Authorization: Basic …` credentials are
+ * masked by header shape regardless of payload length; the scheme stays so the
+ * field remains readable while the credential never survives.
+ */
+const AUTHORIZATION_HEADER_PATTERN =
+  /\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?)((?:bearer|basic)\s+)[^\s"',;]+/gi;
+/** Standalone `Bearer <token>` payloads are masked only when token-shaped. */
+const STANDALONE_BEARER_PATTERN = /\b(Bearer\s+)([A-Za-z0-9\-._~+/]{20,}={0,2})/g;
+/** Standalone `Basic <base64>` payloads are shape-checked to skip prose. */
+const STANDALONE_BASIC_PATTERN = /\b(Basic\s+)([A-Za-z0-9+/]{12,}={0,2})/g;
+
+/** Explicitly identified credential field names (JSON/quoted/key=value). */
+const CREDENTIAL_FIELD_ALTERNATION = [
+  "auth[_-]?token",
+  "access[_-]?token",
+  "refresh[_-]?token",
+  "api[_-]?key",
+  "x-api-key",
+  "client[_-]?secret",
+  "private[_-]?key",
+  "password",
+  "passwd",
+  "secret",
+  "token",
+].join("|");
+const DOUBLE_QUOTED_CREDENTIAL_PATTERN = new RegExp(
+  `("(?:${CREDENTIAL_FIELD_ALTERNATION})"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
+  "gi",
+);
+const SINGLE_QUOTED_CREDENTIAL_PATTERN = new RegExp(
+  `('(?:${CREDENTIAL_FIELD_ALTERNATION})'\\s*:\\s*)'(?:[^'\\\\]|\\\\.)*'`,
+  "gi",
+);
+const BARE_CREDENTIAL_PATTERN = new RegExp(
+  `\\b((?:${CREDENTIAL_FIELD_ALTERNATION})\\s*[=:]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;&)\\]}"']+)`,
+  "gi",
+);
+
+const GATE_TAG_PATTERN = /\[([a-z][a-z0-9:_-]*)\]/gi;
+const GATE_TAG_GRAMMAR = /^[a-z][a-z0-9:_-]{1,40}$/;
+const CREDENTIAL_TAG_PREFIX_PATTERN = /^(?:sk-|gh[pousr]_|xox[baprs]-|akia[0-9a-z])/;
 
 const KNOWN_CONFIG_KEY_SET = new Set<string>(KNOWN_CONFIG_KEYS);
 
 /**
- * Scrub free text for a diagnostic response: configured secret values first,
- * then URL credentials, then every URL wholesale, then credential-shaped
- * tokens. An operator API key embedded in a custom URL can never survive.
+ * Scrub free text for a diagnostic response: private-key material, header and
+ * key/value credentials, then configured secret values, URL credentials, every
+ * URL wholesale, then credential-shaped tokens. Masking runs before any
+ * truncation so a credential can never survive as a sliced prefix.
  */
 export function scrubCompanionText(text: string, maxChars?: number): string {
   let out = text
     .replace(PEM_PRIVATE_KEY_PATTERN, REDACTED)
-    .replace(PRIVATE_KEY_ARRAY_PATTERN, REDACTED);
+    .replace(PRIVATE_KEY_ARRAY_PATTERN, REDACTED)
+    .replace(AUTHORIZATION_HEADER_PATTERN, `$1$2${REDACTED}`)
+    .replace(DOUBLE_QUOTED_CREDENTIAL_PATTERN, `$1"${REDACTED}"`)
+    .replace(SINGLE_QUOTED_CREDENTIAL_PATTERN, `$1'${REDACTED}'`)
+    .replace(BARE_CREDENTIAL_PATTERN, `$1${REDACTED}`);
+  out = maskStandaloneAuthorizationTokens(out);
   // Remove URLs wholesale before exact-secret substitution so a configured
   // RPC URL (and any credential it embeds) can never survive as `[REDACTED]`
   // host/path fragments that still disclose infrastructure.
@@ -49,10 +97,56 @@ export function scrubCompanionText(text: string, maxChars?: number): string {
   return out.slice(0, maxChars);
 }
 
+function maskStandaloneAuthorizationTokens(text: string): string {
+  return text
+    .replace(STANDALONE_BEARER_PATTERN, `$1${REDACTED}`)
+    .replace(STANDALONE_BASIC_PATTERN, (match: string, scheme: string, payload: string) =>
+      isBasicCredentialPayload(payload) ? `${scheme}${REDACTED}` : match,
+    );
+}
+
+/**
+ * Base64 `user:password` payloads are mixed-case, carry digits, or end with
+ * padding; a plain lowercase English word after `Basic` is prose, not a
+ * credential, and must survive.
+ */
+function isBasicCredentialPayload(payload: string): boolean {
+  if (/\d/.test(payload)) return true;
+  if (payload.endsWith("=")) return true;
+  const uppercase = payload.replace(/[^A-Z]/g, "").length;
+  return uppercase >= 2;
+}
+
+/**
+ * Structured `[gate-name]` tags embedded in an audit reasoning string.
+ * The text is scrubbed FIRST so a credential inside brackets (e.g.
+ * `[sk-…]`) can never become a gate tag or enter the rejection histogram.
+ */
+export function extractGateTags(reasoning: string, maxTags = Number.POSITIVE_INFINITY): string[] {
+  const tags: string[] = [];
+  for (const match of scrubCompanionText(reasoning).matchAll(GATE_TAG_PATTERN)) {
+    const tag = match[1];
+    if (tag === undefined) continue;
+    const normalized = tag.toLowerCase();
+    if (!isTrustworthyGateTag(normalized)) continue;
+    const rendered = `[${normalized}]`;
+    if (!tags.includes(rendered)) tags.push(rendered);
+    if (tags.length >= maxTags) break;
+  }
+  return tags;
+}
+
 /** Structured `[gate-name]` tags embedded in an audit reasoning string. */
 export function extractGateTag(reasoning: string): string | null {
-  const tags = gateTags(reasoning);
-  return tags[0] ?? null;
+  return extractGateTags(reasoning, 1)[0] ?? null;
+}
+
+function isTrustworthyGateTag(tag: string): boolean {
+  if (!GATE_TAG_GRAMMAR.test(tag)) return false;
+  if (tag.includes("redacted") || tag.includes("*")) return false;
+  if (CREDENTIAL_TAG_PREFIX_PATTERN.test(tag)) return false;
+  // An unseparated long run mixing letters and digits is a token, not a gate.
+  return !(tag.length >= 20 && /^[a-z0-9]+$/.test(tag) && /\d/.test(tag));
 }
 
 /**
@@ -79,6 +173,7 @@ export interface RedactedBugBundleInput {
   readonly paperTrading: boolean;
   readonly proposalMode: string;
   readonly safetyPause: HarnessReadModel["safetyPause"];
+  readonly safetyPauseReadFailed: boolean;
   readonly nonSecretConfig: Readonly<Record<string, string>>;
   readonly decisions: HarnessReadModel["recentDecisions"];
   readonly settlements: {
@@ -106,6 +201,7 @@ export interface RedactedBugBundle {
     readonly triggeredAt: string;
     readonly resolvedAt: string | null;
   } | null;
+  readonly safetyPauseReadFailed: boolean;
   readonly nonSecretConfig: Readonly<Record<string, string>>;
   readonly gateRejectionHistogram: ReadonlyArray<{
     readonly tag: string;
@@ -152,6 +248,7 @@ export function buildRedactedBugBundle(input: RedactedBugBundleInput): RedactedB
     paperTrading: input.paperTrading,
     proposalMode: input.proposalMode,
     safetyPause: redactSafetyPause(input.safetyPause),
+    safetyPauseReadFailed: input.safetyPauseReadFailed,
     nonSecretConfig: filterConfigSnapshot(input.nonSecretConfig),
     gateRejectionHistogram: buildGateRejectionHistogram(input.decisions),
     recentDecisions: input.decisions.slice(0, MAX_DECISIONS).map(redactDecision),
@@ -197,14 +294,7 @@ function filterConfigSnapshot(input: Readonly<Record<string, string>>) {
 }
 
 function gateTags(reasoning: string): string[] {
-  const tags: string[] = [];
-  for (const match of reasoning.matchAll(GATE_TAG_PATTERN)) {
-    const tag = match[1];
-    if (tag === undefined) continue;
-    const rendered = `[${tag.toLowerCase()}]`;
-    if (!tags.includes(rendered)) tags.push(rendered);
-  }
-  return tags;
+  return extractGateTags(reasoning);
 }
 
 function buildGateRejectionHistogram(
