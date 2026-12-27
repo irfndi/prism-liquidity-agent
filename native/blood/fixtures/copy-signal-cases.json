@@ -1,0 +1,253 @@
+{
+  "blizz_verdict": [
+    {
+      "name": "code_0",
+      "code": 0,
+      "expected_disqualifies": false
+    },
+    {
+      "name": "code_1",
+      "code": 1,
+      "expected_disqualifies": false
+    },
+    {
+      "name": "code_2",
+      "code": 2,
+      "expected_disqualifies": false
+    },
+    {
+      "name": "code_3",
+      "code": 3,
+      "expected_disqualifies": false
+    },
+    {
+      "name": "code_4",
+      "code": 4,
+      "expected_disqualifies": true
+    },
+    {
+      "name": "code_5",
+      "code": 5,
+      "expected_disqualifies": false
+    },
+    {
+      "name": "code_6",
+      "code": 6,
+      "expected_disqualifies": false
+    }
+  ],
+  "blizz_boost": [
+    {
+      "name": "allow_false_code_0",
+      "allowlisted": false,
+      "code": 0,
+      "expected_included": false
+    },
+    {
+      "name": "allow_false_code_1",
+      "allowlisted": false,
+      "code": 1,
+      "expected_included": false
+    },
+    {
+      "name": "allow_false_code_2",
+      "allowlisted": false,
+      "code": 2,
+      "expected_included": false
+    },
+    {
+      "name": "allow_false_code_3",
+      "allowlisted": false,
+      "code": 3,
+      "expected_included": false
+    },
+    {
+      "name": "allow_false_code_4",
+      "allowlisted": false,
+      "code": 4,
+      "expected_included": false
+    },
+    {
+      "name": "allow_false_code_5",
+      "allowlisted": false,
+      "code": 5,
+      "expected_included": false
+    },
+    {
+      "name": "allow_false_code_6",
+      "allowlisted": false,
+      "code": 6,
+      "expected_included": false
+    },
+    {
+      "name": "allow_true_code_0",
+      "allowlisted": true,
+      "code": 0,
+      "expected_included": true
+    },
+    {
+      "name": "allow_true_code_1",
+      "allowlisted": true,
+      "code": 1,
+      "expected_included": true
+    },
+    {
+      "name": "allow_true_code_2",
+      "allowlisted": true,
+      "code": 2,
+      "expected_included": true
+    },
+    {
+      "name": "allow_true_code_3",
+      "allowlisted": true,
+      "code": 3,
+      "expected_included": true
+    },
+    {
+      "name": "allow_true_code_4",
+      "allowlisted": true,
+      "code": 4,
+      "expected_included": false
+    },
+    {
+      "name": "allow_true_code_5",
+      "allowlisted": true,
+      "code": 5,
+      "expected_included": true
+    },
+    {
+      "name": "allow_true_code_6",
+      "allowlisted": true,
+      "code": 6,
+      "expected_included": true
+    }
+  ],
+  "follower_action": [
+    {
+      "name": "valid_false_local_exit_false_action_1",
+      "local_exit": false,
+      "valid_signal": false,
+      "creator_action": 1,
+      "expected_action_code": 0
+    },
+    {
+      "name": "valid_false_local_exit_false_action_2",
+      "local_exit": false,
+      "valid_signal": false,
+      "creator_action": 2,
+      "expected_action_code": 0
+    },
+    {
+      "name": "valid_false_local_exit_false_action_3",
+      "local_exit": false,
+      "valid_signal": false,
+      "creator_action": 3,
+      "expected_action_code": 0
+    },
+    {
+      "name": "valid_false_local_exit_false_action_4",
+      "local_exit": false,
+      "valid_signal": false,
+      "creator_action": 4,
+      "expected_action_code": 0
+    },
+    {
+      "name": "valid_false_local_exit_false_action_9",
+      "local_exit": false,
+      "valid_signal": false,
+      "creator_action": 9,
+      "expected_action_code": 0
+    },
+    {
+      "name": "valid_false_local_exit_true_action_1",
+      "local_exit": true,
+      "valid_signal": false,
+      "creator_action": 1,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_false_local_exit_true_action_2",
+      "local_exit": true,
+      "valid_signal": false,
+      "creator_action": 2,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_false_local_exit_true_action_3",
+      "local_exit": true,
+      "valid_signal": false,
+      "creator_action": 3,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_false_local_exit_true_action_4",
+      "local_exit": true,
+      "valid_signal": false,
+      "creator_action": 4,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_false_local_exit_true_action_9",
+      "local_exit": true,
+      "valid_signal": false,
+      "creator_action": 9,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_true_local_exit_false_action_1",
+      "local_exit": false,
+      "valid_signal": true,
+      "creator_action": 1,
+      "expected_action_code": 1
+    },
+    {
+      "name": "valid_true_local_exit_false_action_2",
+      "local_exit": false,
+      "valid_signal": true,
+      "creator_action": 2,
+      "expected_action_code": 2
+    },
+    {
+      "name": "valid_true_local_exit_false_action_3",
+      "local_exit": false,
+      "valid_signal": true,
+      "creator_action": 3,
+      "expected_action_code": 3
+    },
+    {
+      "name": "valid_true_local_exit_false_action_4",
+      "local_exit": false,
+      "valid_signal": true,
+      "creator_action": 4,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_true_local_exit_true_action_1",
+      "local_exit": true,
+      "valid_signal": true,
+      "creator_action": 1,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_true_local_exit_true_action_2",
+      "local_exit": true,
+      "valid_signal": true,
+      "creator_action": 2,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_true_local_exit_true_action_3",
+      "local_exit": true,
+      "valid_signal": true,
+      "creator_action": 3,
+      "expected_action_code": 4
+    },
+    {
+      "name": "valid_true_local_exit_true_action_4",
+      "local_exit": true,
+      "valid_signal": true,
+      "creator_action": 4,
+      "expected_action_code": 4
+    }
+  ]
+}
