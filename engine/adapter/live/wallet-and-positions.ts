@@ -76,6 +76,7 @@ import type { AdapterApi, AtaRentReclaimOptions, AtaRentReclaimResult } from "..
 
 import type { AdapterRuntimeContext } from "./context.js";
 import { KNOWN_MINT_DECIMALS, type PricesRuntime } from "./prices-and-metadata.js";
+import { resolveMarkLegDecimals } from "./mark-decimals.js";
 import { slicedBytes, type BinSlicesRuntime } from "./bin-slices.js";
 import { fetchProgramAccountsWithContextOn } from "./program-accounts.js";
 
@@ -1757,10 +1758,21 @@ export function createWalletAndPositions(
           if (priceX === undefined || priceX <= 0 || priceY === undefined || priceY <= 0) {
             return null;
           }
-          const decimalsX = dlmm.tokenX.mint.decimals;
-          const decimalsY = dlmm.tokenY.mint.decimals;
-          const xUsd = (Number(totalXAmount) / 10 ** decimalsX) * priceX;
-          const yUsd = (Number(totalYAmount) / 10 ** decimalsY) * priceY;
+          // Decimals come from address-keyed metadata, never the mutable
+          // client mint objects alone: a post-rebalance `refetchStates`
+          // desync swapped TAPP/SOL 6/9 decimals and inflated a $47 mark
+          // 1,000× (2026-12-27). A leg whose pin no longer matches lbPair
+          // fails closed to null (unknown mark) instead of pricing garbage.
+          const decimals = resolveMarkLegDecimals({
+            poolAddress,
+            dlmm,
+            tokenXMint,
+            tokenYMint,
+            cachedMintDecimals: cachedTokenDecimals,
+          });
+          if (decimals === null) return null;
+          const xUsd = (Number(totalXAmount) / 10 ** decimals.decimalsX) * priceX;
+          const yUsd = (Number(totalYAmount) / 10 ** decimals.decimalsY) * priceY;
           const valueUsd = xUsd + yUsd;
           if (!Number.isFinite(valueUsd) || valueUsd <= 0) return null;
           positionValueCache.set(cacheKey, { fetchedAt: Date.now(), value: valueUsd });

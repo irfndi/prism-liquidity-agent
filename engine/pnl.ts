@@ -452,6 +452,22 @@ export function applyCompoundToCostBasis(input: {
 const EQUITY_PEAK_MAX_SINGLE_STEP_MULTIPLIER = 5;
 
 /**
+ * ABSOLUTE ceiling that can never corroborate, however many fresh reads agree.
+ *
+ * The 5× single-step guard is deliberately bypassable by a time-separated
+ * second read (legitimate overnight moonshots), but a broken valuation feed
+ * repeats its error on every read — so corroboration alone let a 1,000×
+ * post-rebalance decimal glitch latch as a "verified" peak (live TAPP/SOL
+ * 2026-12-27: $47 position read $26,444.77 then $21,747.13 >61 s apart and
+ * `[trailing-tp]` closed it at 46,170%). An LP position cannot legitimately
+ * gain 50× (5,000%) in one scan step even across a full-range memecoin
+ * moonshot, so any observed equity at or above this multiple of
+ * `max(priorPeak, depositedUsd)` is permanently rejected — it must never
+ * become a corroborated peak, a current mark, or a gate input.
+ */
+const EQUITY_PEAK_HARD_CORROBORATION_CEILING_MULT = 50;
+
+/**
  * One peak advance the guard refuses as a data glitch. `priorPeakUsd` is the
  * effective baseline (`max(highestValueUsd ?? depositedUsd, depositedUsd)`).
  */
@@ -486,6 +502,18 @@ export function equityPeakSpike(input: {
 }
 
 /**
+ * True when an observation is at or above the absolute corroboration ceiling
+ * (`EQUITY_PEAK_HARD_CORROBORATION_CEILING_MULT`) relative to an anchor.
+ * Shared by the corroborator and the peak ratchet so no caller can bypass it.
+ */
+function equityPeakHardCeilingRefuses(observedUsd: number, baselineUsd: number): boolean {
+  if (!Number.isFinite(observedUsd) || !Number.isFinite(baselineUsd) || !(baselineUsd > 0)) {
+    return false;
+  }
+  return observedUsd >= baselineUsd * EQUITY_PEAK_HARD_CORROBORATION_CEILING_MULT;
+}
+
+/**
  * Trailing-stop equity peak. ONLY a verified mark may raise the peak: an
  * unknown mark (a failed live read, or a paper mark priced from cached pool
  * inputs) is not evidence of value, and raising the peak from it would make
@@ -512,6 +540,26 @@ export function advanceEquityPeak(input: {
   const storedBaseline = input.highestValueUsd ?? depositBaseline;
   const highest = Number.isFinite(storedBaseline) ? storedBaseline : depositBaseline;
   if (!(observed > highest)) return input.highestValueUsd;
+  // The absolute ceiling binds even a corroborated spike. A caller can never
+  // ratchet an impossible ≥50× observation onto the peak, no matter what its
+  // corroborator decided.
+  if (equityPeakHardCeilingRefuses(observed, Math.max(highest, depositBaseline))) {
+    return input.highestValueUsd;
+  }
+  return advancePeakThroughPlausibility(input, observed);
+}
+
+/** Peak-advance verdict for an observation inside the absolute ceiling. */
+function advancePeakThroughPlausibility(
+  input: {
+    readonly highestValueUsd: number | null;
+    readonly depositedUsd: number;
+    readonly equityValueUsd: number;
+    readonly valueMarkKnown: boolean;
+    readonly allowSpike?: boolean | undefined;
+  },
+  observed: number,
+): number | null {
   if (input.allowSpike === true) return observed;
   return equityPeakSpike(input) === null ? observed : input.highestValueUsd;
 }
@@ -573,6 +621,14 @@ export interface EquityPeakSpikeCorroboration {
  * A cached repeat inside that window can never corroborate itself; a normal
  * read clears the candidate immediately, so an isolated glitch followed by a
  * normal tick poisons nothing.
+ *
+ * Corroboration is still bounded by the ABSOLUTE ceiling
+ * (`EQUITY_PEAK_HARD_CORROBORATION_CEILING_MULT`): a broken feed repeats its
+ * error on every fresh read (live TAPP/SOL 2026-12-27: $26,444.77 then
+ * $21,747.13 86 s apart on a $47 position), so agreement alone is not proof.
+ * Any value at or above 50× the accepted baseline is permanently pending —
+ * realistic 5×–10× overnight moves still corroborate, impossible ≥50× jumps
+ * never do.
  */
 export class EquityPeakSpikeCorroborator {
   private readonly pending = new Map<string, EquityPeakSpikeCandidate>();
@@ -584,19 +640,21 @@ export class EquityPeakSpikeCorroborator {
     minGapMs: number = MARK_FRESH_OBSERVATION_GAP_MS,
   ): EquityPeakSpikeCorroboration {
     const spike = equityPeakSpike(observation);
-    if (spike === null) {
-      // A verified non-spike read ends any pending episode. A failed/unknown
-      // read is no evidence either way, so it keeps the candidate pending.
-      if (observation.valueMarkKnown) this.pending.delete(positionId);
-      return { verdict: "none", spike: null, candidate: null };
-    }
+    if (spike === null) return this.closeEpisodeOnNonSpike(positionId, observation.valueMarkKnown);
     const candidate = this.pending.get(positionId);
+    // The absolute ceiling binds BEFORE corroboration: a repeated 1,000×-class
+    // decimal/price error must never become a "verified" peak. An intervening
+    // extreme read is also a different episode: drop the prior candidate so a
+    // pre-divergence observation can never confirm a post-divergence read
+    // once the feed recovers. The hard read becomes the fresh anchor (its age
+    // is reported for diagnostics) and every read at this scale stays
+    // pending because the ceiling is re-checked each time.
+    if (equityPeakHardCeilingRefuses(spike.observedEquityUsd, spike.priorPeakUsd)) {
+      this.pending.delete(positionId);
+      return this.pendingCorroboration(positionId, spike, nowMs);
+    }
     if (candidate === undefined) {
-      return {
-        verdict: "pending",
-        spike,
-        candidate: this.remember(positionId, spike.observedEquityUsd, nowMs),
-      };
+      return this.pendingCorroboration(positionId, spike, nowMs);
     }
     const gapMs = nowMs - candidate.firstSeenAtMs;
     if (!Number.isFinite(gapMs) || gapMs < minGapMs) {
@@ -613,14 +671,35 @@ export class EquityPeakSpikeCorroborator {
     ) {
       // A genuinely fresh read that disagrees wildly is a different episode:
       // replace the candidate so the old anchor can never admit this value.
-      return {
-        verdict: "pending",
-        spike,
-        candidate: this.remember(positionId, spike.observedEquityUsd, nowMs),
-      };
+      return this.pendingCorroboration(positionId, spike, nowMs);
     }
     this.pending.delete(positionId);
     return { verdict: "corroborated", spike, candidate };
+  }
+
+  /**
+   * A verified non-spike read ends any pending episode. A failed/unknown read
+   * is no evidence either way, so it keeps the candidate pending.
+   */
+  private closeEpisodeOnNonSpike(
+    positionId: string,
+    valueMarkKnown: boolean,
+  ): EquityPeakSpikeCorroboration {
+    if (valueMarkKnown) this.pending.delete(positionId);
+    return { verdict: "none", spike: null, candidate: null };
+  }
+
+  private pendingCorroboration(
+    positionId: string,
+    spike: EquityPeakSpike,
+    nowMs: number,
+    candidate?: EquityPeakSpikeCandidate,
+  ): EquityPeakSpikeCorroboration {
+    return {
+      verdict: "pending",
+      spike,
+      candidate: candidate ?? this.remember(positionId, spike.observedEquityUsd, nowMs),
+    };
   }
 
   clear(positionId: string): void {
