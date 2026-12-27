@@ -263,7 +263,11 @@ export function runEnterSlotPhase(
               // share is the measured active-bin share when valued bins are
               // available (capped concentration ≤ 5× otherwise) instead of
               // the flat size/TVL slice that ignored active-bin depth.
-              const rotationBand = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
+              const rotationBand = resolveRunnerBandGeometry(
+                rt.config,
+                frame.pool.binStep,
+                frame.bloodEntryKernels,
+              );
               // Infeasible approved band (paper SOL deep-bid research): the
               // challenger entry will be rejected as un-fundable as approved,
               // so never rotate a real incumbent out for it — and never
@@ -484,7 +488,11 @@ export function runEnterSlotPhase(
             `[sol-bid-research] ENTER skipped — quote leg ${frame.pool.tokenYSymbol} (${frame.pool.tokenY}) is not SOL; the deep-bid lane is SOL-quoted only`,
           );
         }
-        const band = resolveRunnerBandGeometry(rt.config, frame.pool.binStep);
+        const band = resolveRunnerBandGeometry(
+          rt.config,
+          frame.pool.binStep,
+          frame.bloodEntryKernels,
+        );
         if (!band.ok) {
           return recordSolBidResearchEntryReject(
             `[sol-bid-research] ENTER skipped — ${band.reason}`,

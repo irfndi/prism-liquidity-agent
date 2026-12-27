@@ -34,7 +34,16 @@ import { parseJsonMetadata } from "../paper-ledger.js";
 import { isProposalStale } from "../proposal-schema.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { LaneId, preFilterFailures } from "../strategy-service.js";
-import { volumeAuthMilliOf } from "../volume-auth-floor.js";
+import { volumeAuthFloorMilli, volumeAuthMilliOf } from "../volume-auth-floor.js";
+import { binUtilizationThresholdBps } from "../bin-utilization.js";
+import { failOpenPromise } from "../promise-seam.js";
+import {
+  binUtilizationRequest,
+  runBloodEntryBatch,
+  volumeAuthRequest,
+  type BloodEntryKernelRequest,
+} from "../blood-entry-kernels.js";
+import type { PreFilterKernelDecisions } from "../strategy-service.js";
 import { supportRangeActive } from "../support-range.js";
 import { consultTokenRisks } from "../token-risk-service.js";
 import {
@@ -1630,6 +1639,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     hotLaneOwnsPool: boolean,
     prospectiveLane: LaneId,
   ) {
+    // oxlint-disable-next-line complexity -- batched pre-filter Blood decisions add a decode branch.
     return Effect.gen(function* () {
       const laneT = rt.laneThresholds[prospectiveLane];
       // Launch/runner pools are admitted under LAUNCH_SCAN_MIN_TVL_USD; gate
@@ -1639,6 +1649,43 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         prospectiveLane === "launch"
           ? (rt.config.launchScanMinTvlUsd ?? 5_000)
           : rt.config.minPoolTvlUsd;
+      const volumeAuthReq = volumeAuthRequest("volume-auth", [
+        {
+          name: "prefilter",
+          measured: hasMeasuredVolume(metrics),
+          authMilli: volumeAuthMilliOf(metrics),
+          floorMilli: volumeAuthFloorMilli(laneT.volumeAuthThreshold),
+        },
+      ]);
+      const binUtilReq =
+        metrics.binUtilizationActive !== undefined && metrics.binUtilizationTotal !== undefined
+          ? binUtilizationRequest("bin-utilization", [
+              {
+                name: "prefilter",
+                binKnown: metrics.binUtilizationKnown !== false,
+                activeCount: metrics.binUtilizationActive,
+                totalBins: metrics.binUtilizationTotal,
+                thresholdBps: binUtilizationThresholdBps(laneT.minBinUtilization),
+              },
+            ])
+          : null;
+      const preFilterRequests: Array<BloodEntryKernelRequest<unknown>> = [volumeAuthReq];
+      if (binUtilReq !== null) preFilterRequests.push(binUtilReq);
+      const preFilterKernelResult = yield* failOpenPromise(
+        "cycle.pre-filter-blood",
+        () => runBloodEntryBatch(preFilterRequests, { pool: poolAddress }),
+        () => null,
+      );
+      let preFilterKernel: PreFilterKernelDecisions | undefined;
+      if (preFilterKernelResult !== null) {
+        const volume = volumeAuthReq.read(preFilterKernelResult)["prefilter"];
+        const bin =
+          binUtilReq === null ? undefined : binUtilReq.read(preFilterKernelResult)["prefilter"];
+        preFilterKernel = {
+          volumeAuthRejected: volume?.fires,
+          binUtilizationRejected: bin?.below,
+        };
+      }
       const entryEligible = rt.strategy.passesPreFilter(
         pool,
         metrics.volumeAuthenticity,
@@ -1651,6 +1698,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         volumeAuthMilliOf(metrics),
         metrics.binUtilizationActive,
         metrics.binUtilizationTotal,
+        preFilterKernel,
       );
       if (!entryEligible) {
         logger.debug("Pool failed entry pre-filter", {
@@ -1666,6 +1714,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
             binUtilizationKnown: metrics.binUtilizationKnown,
             binUtilizationActive: metrics.binUtilizationActive,
             binUtilizationTotal: metrics.binUtilizationTotal,
+            kernel: preFilterKernel,
           }),
         });
         // Deteriorating liquidity/volume must not suppress the very exits

@@ -100,6 +100,10 @@ export interface StrategyApi {
     authMilli?: number,
     binUtilActive?: number,
     binUtilTotal?: number,
+    kernel?: {
+      readonly volumeAuthRejected?: boolean | undefined;
+      readonly binUtilizationRejected?: boolean | undefined;
+    },
   ) => boolean;
 }
 

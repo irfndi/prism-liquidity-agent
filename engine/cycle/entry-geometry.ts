@@ -17,6 +17,7 @@ import {
   resolveHotWindowSolBidBand,
 } from "../hot-window-sol-bid.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "../strategy-service.js";
+import type { BloodEntryKernelDecisions } from "./blood-entry-decisions.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
 import type {
   AgentDecision,
@@ -42,7 +43,9 @@ export function isRunnerLaunchEntry(
   positionMode: AgentDecision["positionMode"],
   inLaunchScan: boolean,
   runner: boolean,
+  bloodDecision?: boolean,
 ): boolean {
+  if (bloodDecision !== undefined) return bloodDecision;
   return launchRunnerModeEnabled === true && positionMode === "launch" && (inLaunchScan || runner);
 }
 
@@ -241,11 +244,13 @@ export type RunnerEntryGeometryResult =
   | { readonly ok: true; readonly geometry: RunnerEntryGeometry }
   | { readonly ok: false; readonly reason: string };
 
+// oxlint-disable-next-line complexity -- optional batched sol-bid/entry-band decisions add short-circuit branches.
 export function resolveRunnerEntryGeometry(
   config: RunnerSellLadderConfig & RunnerBandConfig,
   binStep: number,
   activeBinId: number,
   runnerLaunchEntry: boolean,
+  decisions?: BloodEntryKernelDecisions,
 ): RunnerEntryGeometryResult | null {
   if (!runnerLaunchEntry) return null;
   // The isolated paper SOL deep-bid research lane owns its geometry: when it is
@@ -253,7 +258,9 @@ export function resolveRunnerEntryGeometry(
   // replaced by an above-market X ask (the experiment would fund the opposite
   // side of the book from the one its gate approved). Ordinary runners with the
   // sell-ladder flag still get the X ask.
-  const researchActive = solBidResearchActive(config.solBidResearchEnabled, config.paperTrading);
+  const researchActive =
+    decisions?.solBidResearchActive ??
+    solBidResearchActive(config.solBidResearchEnabled, config.paperTrading);
   const ladder = researchActive ? null : resolveRunnerSellLadderPlan(config, activeBinId, true);
   if (ladder?.applied === true && ladder.lowerBinId !== null && ladder.upperBinId !== null) {
     return {
@@ -266,7 +273,7 @@ export function resolveRunnerEntryGeometry(
       },
     };
   }
-  const band = resolveRunnerBandGeometry(config, binStep);
+  const band = resolveRunnerBandGeometry(config, binStep, decisions);
   if (!band.ok) {
     return { ok: false, reason: band.reason };
   }
@@ -327,6 +334,7 @@ type EntryGatePlanInput = {
   readonly runnerEntry: boolean;
   readonly config: RunnerSellLadderConfig & RunnerBandConfig & HotWindowSolBidConfig;
   readonly strategy: Pick<StrategyApi, "recommendBinRange">;
+  readonly bloodDecisions?: BloodEntryKernelDecisions | undefined;
 };
 
 /** Explicit-bounds (sell ladder) gate plan for an applied runner geometry. */
@@ -442,6 +450,7 @@ export function resolveEntryGatePlan(input: EntryGatePlanInput): GateEntryPlanRe
     input.pool.binStep,
     input.pool.activeBinId,
     input.runnerEntry,
+    input.bloodDecisions,
   );
   return runnerGatePlan(result, input);
 }
@@ -581,21 +590,32 @@ function resolveRunnerSellLadderPlan(
  * risk cap; infeasible depth/width fails closed so dispatch rejects the entry
  * rather than silently shrinking the hypothesis).
  */
+// oxlint-disable-next-line complexity -- optional batched sol-bid/entry-band decisions add short-circuit branches.
 export function resolveRunnerBandGeometry(
   config: RunnerBandConfig,
   binStep: number,
+  decisions?: BloodEntryKernelDecisions,
 ): RunnerBandGeometryResult {
-  if (!solBidResearchActive(config.solBidResearchEnabled, config.paperTrading)) {
+  const researchActive =
+    decisions?.solBidResearchActive ??
+    solBidResearchActive(config.solBidResearchEnabled, config.paperTrading);
+  if (!researchActive) {
     const dipOffset = resolveRunnerDipOffset(binStep, config.launchRunnerDipPct);
     const halfWidth = clampRunnerHalfWidth(
       dipOffset,
       config.launchRunnerHalfWidthBins,
       config.maxRebalanceRangeBins,
     );
+    const bandFits =
+      decisions?.entryBand !== undefined &&
+      decisions.entryBand.dipOffset === dipOffset &&
+      decisions.entryBand.halfWidth === halfWidth
+        ? decisions.entryBand.fits
+        : fitsBelowMarketBand(dipOffset, halfWidth);
     // A dip too shallow to hold any band with the guard's empty-bin margin has
     // no legal shape at all: fail closed so dispatch skips the entry instead of
     // planning a band `entry-range-guard` will refuse to broadcast.
-    if (!fitsBelowMarketBand(dipOffset, halfWidth)) {
+    if (!bandFits) {
       return {
         ok: false,
         reason: `[runner-band] dip depth ${Math.abs(dipOffset)} bin(s) cannot hold a ${halfWidth}-bin band with ${MIN_ENTRY_EMPTY_BIN_MARGIN} empty bin(s) of margin (binStep=${binStep}, dipPct=${config.launchRunnerDipPct ?? 0.12})`,

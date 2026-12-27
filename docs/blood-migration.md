@@ -1872,6 +1872,52 @@ Before any duplicated TS math is deleted, the soak must observe: the Blood
 pool, no unexpected fallback on worker errors or timeouts, and steady reuse of
 one persistent worker process (no crash-restart churn, bounded RSS).
 
+**Phase 2A — entry / screening / sizing pipeline (batched).** The next slice
+wires the integer-exact engine-facing families into the scan/decision cycle
+through the persistent worker, still behind the same default-off flags and
+with the TypeScript oracle kept in place as the fallback:
+
+- `volume-auth` and `bin-utilization` — `preFilterFailures` /
+  `evaluateCandidateGates` in `engine/strategy-service.ts` (pre-filter batch in
+  `live-pool-screening.ts`, candidate-gate batch in `live-entry-gates.ts`).
+- `market-gate` and `downtrend-guard` — the market-scan admission compares and
+  non-major leg guard in `engine/market-gate.ts`, batched once per discovery
+  snapshot by `engine/cycle/market-gate-kernel-batch.ts`.
+- `entry-band`, `runner-guard` (runner provenance) and `sol-bid`
+  (research-lane active) — the ENTER geometry helpers in
+  `engine/cycle/entry-geometry.ts`; decisions are fetched alongside the
+  candidate gates and threaded as optional `BloodEntryKernelDecisions`.
+- `ticket-sizing` — the effective min-ticket gate in
+  `engine/cycle/entry-min-ticket.ts` (`belowEnterMinTicketEffect`), used by the
+  ENTER risk tail; off-ppm-grid percentage inputs stay on the TypeScript path.
+
+`engine/blood-entry-kernels.ts` builds each family's integer document at the
+production call site and `runBloodKernelBatchWithFallback` in
+`engine/blood-kernels-worker.ts` sends all requests of a stage in ONE batched
+NDJSON round-trip (`requestBatch`). Per-item errors, timeouts, unparseable
+results and shadow mismatches fall back to the TypeScript oracle; with both
+flags off the worker is never spawned. `bench/blood-entry-kernels.test.ts`
+covers flag-off identity, flag-on parity over representative fixtures, the
+single batch call shape, the shadow-mismatch path, and worker-failure
+fallback.
+
+**Skipped in phase 2A (production input not integer-exact).**
+
+- `pool-score` — production `PenaltyInput` carries float `depthUsd` /
+  `volume24hUsd` and a float-derived weighted score; the kernel's integer
+  projection exists only in the fixture generator, and the module is
+  diagnostic-only.
+- `fee-il` — the production fee/IL gate remains the float oracle
+  (`engine/fee-il-exact.ts` is documented as a second oracle); kernel inputs
+  are nano-USD/ppb quantizations of float ingestion values.
+- `falling-knife` — `evaluateFallingKnifeHysteresis` is called with float
+  percentages (`frame.known24hPriceChangePct`, config `dropFloorPct`,
+  `hysteresisPct`), not the integer-bps grid the kernel expects; the fixture
+  generator only guarantees agreement for bps pairs on that grid.
+- `market-stage` — `resolveMarketStageEntryPolicy` receives float config
+  multipliers (`feeFloorMult`, `sizeMult`) and returns floats; the kernel's
+  integer-bps multipliers are not the production representation.
+
 **Shadow comparison mode (`PRISM_BLOOD_KERNEL_SHADOW=1`).** Independent of
 `PRISM_BLOOD_KERNEL_WORKER` (either one alone works, and both can be combined).
 With the shadow flag on, every kernel call runs Blood beside the in-process
