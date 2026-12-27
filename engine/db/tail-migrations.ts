@@ -1,12 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { feeConversionQueueMigration } from "./fee-conversion-queue.js";
 
+export { feeConversionQueueMigration };
+
 /**
  * One EXIT event per position: readers (actualization vs PnL audit) select the
  * first EXIT row and can disagree if a retry or concurrent close writes a
  * second one. Legacy duplicates are collapsed to the earliest row.
  */
-const positionEventsExitUniqueMigration = {
+export const positionEventsExitUniqueMigration = {
   version: 59,
   name: "position_events_exit_unique",
   up: (db: Database) => {
@@ -25,9 +27,3 @@ const positionEventsExitUniqueMigration = {
     `);
   },
 } as const;
-
-/** Tail migration list kept outside db.ts (file-size ratchet). */
-export const dbTailMigrations = [
-  feeConversionQueueMigration,
-  positionEventsExitUniqueMigration,
-] as const;

@@ -13,7 +13,7 @@ import {
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
-import { dbTailMigrations } from "./db/tail-migrations.js";
+import { feeConversionQueueMigration, positionEventsExitUniqueMigration } from "./db/tail-migrations.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -1953,7 +1953,8 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   },
   positionsClosedLedgerIndexesMigration,
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
-  ...dbTailMigrations,
+  feeConversionQueueMigration,
+  positionEventsExitUniqueMigration,
 ];
 
 function runMigrations(db: Database) {
