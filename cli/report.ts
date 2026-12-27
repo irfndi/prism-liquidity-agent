@@ -6,7 +6,17 @@ import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-ana
 import { formatReportFeeEfficiencyLines } from "../engine/report-book-economics.js";
 import { formatMarketStageStatusLines } from "../engine/market-stage-telemetry.js";
 import { attachLpScoreSnapshots, parseFabriqSnapshots } from "../engine/lp-score-calibration.js";
-import { renderPnlCardSvg, type PnlCardOptions } from "../engine/pnl-card.js";
+import {
+  aggregateDailyCalendarDays,
+  renderPnlCalendarCardSvg,
+  renderPnlCardSvg,
+  renderPositionPnlCardSvg,
+  type PnlCalendarCardOptions,
+  type PnlCalendarDay,
+  type PnlCardOptions,
+  type PnlPositionCardOptions,
+} from "../engine/pnl-card.js";
+import type { PositionRecord } from "../engine/db/position-types.js";
 import * as harnessContracts from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
 import { requireBloodFrame } from "./blood-binary.js";
@@ -53,11 +63,62 @@ interface ReportCommandOptions {
   readonly charts?: boolean;
   readonly liveHistory?: boolean;
   readonly card?: boolean | string;
+  readonly cardKind?: string;
+  readonly position?: string;
   readonly fabriqSnapshot?: string;
   readonly lpIncludeOpen?: boolean;
 }
 
+type CardKind = "summary" | "calendar" | "position";
+
+interface CardRequest {
+  readonly kind: CardKind;
+  readonly positionId: string | null;
+}
+
+interface LoadedReport {
+  readonly report: ReportAnalytics;
+  readonly calendarDays: ReadonlyArray<PnlCalendarDay>;
+  readonly position: PositionRecord | null;
+}
+
 const DEFAULT_PNL_CARD_PATH = "prism-pnl-card.svg";
+const CALENDAR_WINDOW_DAYS = 30;
+
+function resolveCardKind(raw: string | undefined): CardKind {
+  if (raw === undefined) return "summary";
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "summary" || normalized === "calendar" || normalized === "position") {
+    return normalized;
+  }
+  throw new Error(`invalid --card-kind "${raw}" (expected summary, calendar, or position)`);
+}
+
+/**
+ * Card requests are validated before any DB work: an invalid kind, a
+ * position card without `--position`, or `--position` on another kind exits 1
+ * instead of silently rendering the summary card.
+ */
+function resolveCardRequest(opts: ReportCommandOptions): CardRequest {
+  const kind = resolveCardKind(opts.cardKind);
+  const hasCard = opts.card !== undefined && opts.card !== false;
+  if (!hasCard) {
+    if (opts.cardKind !== undefined) throw new Error("--card-kind requires --card");
+    if (opts.position !== undefined) throw new Error("--position requires --card-kind position");
+    return { kind: "summary", positionId: null };
+  }
+  if (kind === "position") {
+    const positionId = opts.position?.trim() ?? "";
+    if (positionId.length === 0) {
+      throw new Error("--card-kind position requires --position <positionId>");
+    }
+    return { kind, positionId };
+  }
+  if (opts.position !== undefined) {
+    throw new Error("--position is only valid with --card-kind position");
+  }
+  return { kind, positionId: null };
+}
 
 function isStringOption(value: boolean | string): value is string {
   return Object.prototype.toString.call(value) === "[object String]";
@@ -69,10 +130,37 @@ function resolveCardOutputPath(cardOption: boolean | string): string {
   return trimmed.length > 0 ? trimmed : DEFAULT_PNL_CARD_PATH;
 }
 
-async function emitPnlCard(report: ReportAnalytics, cardOption: boolean | string): Promise<void> {
+function renderCardSvg(loaded: LoadedReport, kind: CardKind): string {
+  switch (kind) {
+    case "calendar": {
+      const cardOptions: PnlCalendarCardOptions = {
+        generatedAtMs: loaded.report.generatedAtMs,
+        windowDays: CALENDAR_WINDOW_DAYS,
+      };
+      return renderPnlCalendarCardSvg(loaded.calendarDays, cardOptions);
+    }
+    case "position": {
+      const position = loaded.position;
+      if (position === null) throw new Error("position card requested without a loaded position");
+      const cardOptions: PnlPositionCardOptions = {
+        generatedAtMs: loaded.report.generatedAtMs,
+      };
+      return renderPositionPnlCardSvg(position, cardOptions);
+    }
+    default: {
+      const cardOptions: PnlCardOptions = {};
+      return renderPnlCardSvg(loaded.report, cardOptions);
+    }
+  }
+}
+
+async function emitPnlCard(
+  loaded: LoadedReport,
+  cardOption: boolean | string,
+  kind: CardKind,
+): Promise<void> {
   const outputPath = resolveCardOutputPath(cardOption);
-  const cardOptions: PnlCardOptions = {};
-  const svg = renderPnlCardSvg(report, cardOptions);
+  const svg = renderCardSvg(loaded, kind);
   if (outputPath === "-") {
     console.log(svg);
     return;
@@ -82,11 +170,12 @@ async function emitPnlCard(report: ReportAnalytics, cardOption: boolean | string
 }
 
 async function maybeEmitPnlCard(
-  report: ReportAnalytics,
+  loaded: LoadedReport,
   opts: ReportCommandOptions,
+  kind: CardKind,
 ): Promise<boolean> {
   if (opts.card === undefined || opts.card === false) return false;
-  await emitPnlCard(report, opts.card);
+  await emitPnlCard(loaded, opts.card, kind);
   return isStringOption(opts.card) && resolveCardOutputPath(opts.card) === "-";
 }
 
@@ -115,27 +204,55 @@ function printHumanReport(report: ReportAnalytics, charts: boolean): void {
   }
 }
 
-async function loadReport(opts: ReportCommandOptions): Promise<ReportAnalytics> {
+async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promise<LoadedReport> {
   const program = buildCliPortfolioLayer();
-  const report = await Effect.runPromise(
+  const loaded = await Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* DbService;
       const config = yield* ConfigService;
       const adapter = yield* AdapterService;
       const wallet = adapter.hasWallet() ? adapter.getWalletAddress() : null;
-      return yield* buildReportAnalytics({
+      const report = yield* buildReportAnalytics({
         db,
         walletAddress: wallet,
         agentInstanceId: config.agentInstanceId,
         includeMeteoraHistory: opts.liveHistory === true,
         lpScoreOptions: { includeOpenPositions: opts.lpIncludeOpen === true },
       });
+      const wantsCard = opts.card !== undefined && opts.card !== false;
+      let calendarDays: ReadonlyArray<PnlCalendarDay> = [];
+      let position: PositionRecord | null = null;
+      if (wantsCard && card.kind === "calendar") {
+        const closed = yield* db.getClosedPositions();
+        calendarDays = aggregateDailyCalendarDays(
+          closed,
+          report.generatedAtMs,
+          CALENDAR_WINDOW_DAYS,
+        );
+      }
+      if (wantsCard && card.kind === "position") {
+        const positionId = card.positionId ?? "";
+        const row = yield* db.getPosition(positionId);
+        if (row === null) {
+          return yield* Effect.fail(
+            new Error(`position "${positionId}" not found in the local ledger (open or closed)`),
+          );
+        }
+        position = row;
+      }
+      return { report, calendarDays, position };
     }).pipe(Effect.provide(program)),
   );
-  if (opts.fabriqSnapshot === undefined) return report;
+  if (opts.fabriqSnapshot === undefined) return loaded;
   const snapshotText = await readFile(opts.fabriqSnapshot, "utf8");
   const snapshots = parseFabriqSnapshots(snapshotText);
-  return { ...report, lpScore: attachLpScoreSnapshots(report.lpScore, snapshots) };
+  return {
+    ...loaded,
+    report: {
+      ...loaded.report,
+      lpScore: attachLpScoreSnapshots(loaded.report.lpScore, snapshots),
+    },
+  };
 }
 
 export const reportCommand = new Command("report")
@@ -152,6 +269,11 @@ export const reportCommand = new Command("report")
     "--card [outputPath]",
     "Write a privacy-safe shareable PnL card SVG (net PnL, win streak, fee retention, equity staircase; default prism-pnl-card.svg; use '-' for stdout)",
   )
+  .option(
+    "--card-kind <kind>",
+    "Card mode for --card: summary (default), calendar (UTC daily PnL grid), or position (single position)",
+  )
+  .option("--position <positionId>", "Open or closed position id for --card-kind position")
   .option(
     "--fabriq-snapshot <path>",
     "Compare lpScore against a local manual Fabriq snapshot fixture (JSON or CSV; no network)",
@@ -170,24 +292,29 @@ export const reportCommand = new Command("report")
   $ prism report --lp-include-open                # Open-inclusive diagnostic
   $ prism report --card card.svg # Shareable privacy-safe PnL card SVG
   $ prism report --card -        # PnL card SVG on stdout
+  $ prism report --card calendar.svg --card-kind calendar
+  $ prism report --card position.svg --card-kind position --position <positionId>
 
 The report reads only the local SQLite ledger (plus the optional keyless
 Data API history fetch and a local manual snapshot fixture). Gross history is
 tagged "meteora-datapi-gross" and is never merged into realized PnL. The --card
 SVG is self-contained inline SVG with no external resources and contains no
-wallet addresses, pubkeys, RPC URLs, API keys, hostnames, or local paths.\n`,
+wallet addresses, pubkeys, pool addresses, RPC URLs, API keys, hostnames, or
+local paths. Calendar and position cards keep the same privacy contract and
+show UTC timestamps.\n`,
   )
   .action(async function (this: Command, opts: ReportCommandOptions) {
     const allOpts = this.optsWithGlobals();
     const isJson = opts.json === true || allOpts.json === true || isJsonCliInvocation();
     try {
-      const report = await loadReport(opts);
-      if (await maybeEmitPnlCard(report, opts)) return;
+      const card = resolveCardRequest(opts);
+      const loaded = await loadReport(opts, card);
+      if (await maybeEmitPnlCard(loaded, opts, card.kind)) return;
       if (isJson) {
-        printJsonReport(report);
+        printJsonReport(loaded.report);
         return;
       }
-      printHumanReport(report, opts.charts === true);
+      printHumanReport(loaded.report, opts.charts === true);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`✗ Failed to build report: ${message}`);

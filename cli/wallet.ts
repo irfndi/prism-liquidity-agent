@@ -4,9 +4,12 @@ import path from "path";
 import readline from "readline";
 import { Keypair } from "@solana/web3.js";
 import bs58 from "bs58";
+import { SOL_MINT } from "../engine/constants.js";
 import { getPrismUserConfigDir } from "../engine/paths.js";
 import { getWalletKeystorePath } from "../engine/wallet-keystore.js";
 import { LocalKeypairSigner } from "../engine/signer-service.js";
+import type { WalletDustBalance, WalletDustReport } from "../engine/wallet-dust.js";
+import { isJsonCliInvocation } from "./runtime.js";
 
 const WALLET_DIR = getPrismUserConfigDir();
 const WALLET_FILE = getWalletKeystorePath();
@@ -153,8 +156,460 @@ export function resolveEffectivePubkey(): {
   return null;
 }
 
+interface WalletDustCommandOptions {
+  readonly dust?: boolean;
+  readonly json?: boolean;
+  readonly dustMaxUsd?: string;
+}
+
+interface WalletDustAtaReclaim {
+  readonly dryRun: true;
+  readonly skipped: boolean;
+  readonly reason: string | null;
+  readonly candidateCount: number;
+  readonly estimatedRentReclaimSol: number;
+  readonly reclaimableLamports: number;
+}
+
+interface WalletDustPayload {
+  readonly schemaVersion: 1;
+  readonly generatedAtMs: number;
+  readonly walletAddress: string | null;
+  readonly paperTrading: boolean;
+  readonly dustMaxUsd: number;
+  readonly rentPerAtaSol: number;
+  readonly coreHoldings: WalletDustReport["coreHoldings"];
+  readonly leftoverTokens: WalletDustReport["leftoverTokens"];
+  readonly dustTokens: WalletDustReport["dustTokens"];
+  readonly sweepCandidates: WalletDustReport["sweepCandidates"];
+  readonly estimatedRentReclaimSol: number;
+  readonly totals: WalletDustReport["totals"];
+  readonly ataReclaim: WalletDustAtaReclaim | null;
+  readonly warnings: ReadonlyArray<string>;
+  readonly truncated: {
+    readonly coreHoldings: boolean;
+    readonly leftoverTokens: boolean;
+    readonly dustTokens: boolean;
+    readonly sweepCandidates: boolean;
+  };
+}
+
+const DUST_OUTPUT_MAX_ITEMS = 200;
+
+function parseDustMaxUsd(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function dustUsd(value: number | null): string {
+  return value === null ? "unpriced" : `$${value.toFixed(2)}`;
+}
+
+function shortMint(mint: string): string {
+  return mint.length <= 10 ? mint : `${mint.slice(0, 4)}…${mint.slice(-4)}`;
+}
+
+function printCoreHoldings(payload: WalletDustPayload): void {
+  if (payload.coreHoldings.length === 0) return;
+  console.log("  Core holdings:");
+  for (const holding of payload.coreHoldings.slice(0, 10)) {
+    console.log(
+      `    ${holding.symbol ?? shortMint(holding.mint)} ${holding.uiAmount.toFixed(4)} ` +
+        `(${dustUsd(holding.usdValue)}) · ${holding.reason}`,
+    );
+  }
+}
+
+function printLeftoverTokens(payload: WalletDustPayload): void {
+  if (payload.leftoverTokens.length === 0) return;
+  console.log(`  Leftover SPL tokens (dust cutoff $${payload.dustMaxUsd.toFixed(2)}):`);
+  for (const token of payload.leftoverTokens.slice(0, 20)) {
+    const label = token.symbol ?? shortMint(token.mint);
+    const dust = token.dust ? `dust (${token.dustReason})` : "meaningful";
+    console.log(`    ${label} ${token.uiAmount.toFixed(4)} (${dustUsd(token.usdValue)}) · ${dust}`);
+  }
+  if (payload.leftoverTokens.length > 20) {
+    console.log(
+      `    … ${payload.leftoverTokens.length - 20} more (use --json for the full bounded list)`,
+    );
+  }
+}
+
+function printAtaReclaim(payload: WalletDustPayload): void {
+  if (payload.ataReclaim === null) return;
+  if (payload.ataReclaim.candidateCount > 0) {
+    console.log(
+      `  Empty ATAs: ${payload.ataReclaim.candidateCount} closeable · ` +
+        `~${payload.estimatedRentReclaimSol.toFixed(8)} SOL reclaimable`,
+    );
+    return;
+  }
+  if (payload.ataReclaim.skipped) {
+    console.log(`  Empty ATAs: preview skipped (${payload.ataReclaim.reason ?? "unknown"})`);
+  }
+}
+
+function printDustHints(payload: WalletDustPayload): void {
+  const hasLeftovers = payload.leftoverTokens.length > 0;
+  const hasCloseableAtas = payload.ataReclaim !== null && payload.ataReclaim.candidateCount > 0;
+  if (!hasLeftovers && !hasCloseableAtas) return;
+  console.log("  Sweep hints (non-custodial; Prism submits no transaction):");
+  if (hasLeftovers) console.log("    Swap leftovers to SOL via Jupiter (https://jup.ag)");
+  if (hasCloseableAtas) {
+    console.log("    prism reclaim-rent --dry-run   # preview empty-ATA rent reclaim");
+    console.log("    prism reclaim-rent             # close empty ATAs (live)");
+  }
+}
+
+function printWalletDust(payload: WalletDustPayload): void {
+  if (payload.walletAddress === null) {
+    console.log(
+      "No wallet configured — nothing to inspect. Run 'prism wallet generate' or set WALLET_PRIVATE_KEY.",
+    );
+    return;
+  }
+  console.log(
+    `Wallet dust inspection — ${payload.totals.coreCount} core · ` +
+      `${payload.totals.leftoverCount} leftover (${payload.totals.dustCount} dust)`,
+  );
+  console.log(`  wallet: ${payload.walletAddress}`);
+  printCoreHoldings(payload);
+  printLeftoverTokens(payload);
+  printAtaReclaim(payload);
+  printDustHints(payload);
+  if (
+    payload.leftoverTokens.length === 0 &&
+    (payload.ataReclaim === null || payload.ataReclaim.candidateCount === 0)
+  ) {
+    console.log("  No leftover SPL dust detected.");
+  }
+  for (const warning of payload.warnings) console.log(`  warning: ${warning}`);
+}
+
+type WalletHoldings = ReadonlyMap<
+  string,
+  { readonly amountAtomic: bigint; readonly decimals: number }
+>;
+
+interface OpenLegPosition {
+  readonly tokenXMint?: string | null | undefined;
+  readonly tokenXSymbol: string;
+  readonly tokenYMint?: string | null | undefined;
+  readonly tokenYSymbol: string;
+}
+
+interface ActiveLegs {
+  readonly activeMints: Set<string>;
+  readonly symbolsByMint: Map<string, string>;
+}
+
+function addActiveLeg(mint: string | null | undefined, symbol: string, legs: ActiveLegs): void {
+  if (mint === null || mint === undefined) return;
+  legs.activeMints.add(mint);
+  if (symbol.length > 0) legs.symbolsByMint.set(mint, symbol);
+}
+
+function collectActiveLegs(positions: ReadonlyArray<OpenLegPosition>): ActiveLegs {
+  const legs: ActiveLegs = {
+    activeMints: new Set<string>(),
+    symbolsByMint: new Map<string, string>(),
+  };
+  for (const position of positions) {
+    addActiveLeg(position.tokenXMint, position.tokenXSymbol, legs);
+    addActiveLeg(position.tokenYMint, position.tokenYSymbol, legs);
+  }
+  return legs;
+}
+
+function priceLookup(prices: Record<string, number> | null): (mint: string) => number | null {
+  const priceMap = prices ?? {};
+  return (mint: string): number | null => {
+    const price = priceMap[mint];
+    return price !== undefined && Number.isFinite(price) && price > 0 ? price : null;
+  };
+}
+
+function usdValueFor(uiAmount: number, price: number | null): number | null {
+  if (price === null) return null;
+  const value = uiAmount * price;
+  return Number.isFinite(value) ? value : null;
+}
+
+function priceMintsFor(holdings: WalletHoldings | null, lamports: bigint | null): string[] {
+  const mints = new Set<string>();
+  if (lamports !== null) mints.add(SOL_MINT);
+  if (holdings !== null) for (const mint of holdings.keys()) mints.add(mint);
+  return [...mints];
+}
+
+function nativeSolBalances(
+  lamports: bigint | null,
+  priceFor: (mint: string) => number | null,
+): WalletDustBalance[] {
+  if (lamports === null) return [];
+  const uiAmount = Number(lamports) / 1e9;
+  if (!Number.isFinite(uiAmount)) return [];
+  return [
+    {
+      mint: SOL_MINT,
+      symbol: "SOL",
+      uiAmount,
+      usdValue: usdValueFor(uiAmount, priceFor(SOL_MINT)),
+      isMajor: true,
+      inActivePosition: false,
+    },
+  ];
+}
+
+function holdingUiAmount(
+  mint: string,
+  holding: { readonly amountAtomic: bigint; readonly decimals: number },
+  warnings: string[],
+): number | null {
+  if (!Number.isFinite(holding.decimals) || holding.decimals < 0 || holding.decimals > 30) {
+    warnings.push(`Skipped a token account with malformed decimals (${shortMint(mint)}).`);
+    return null;
+  }
+  const uiAmount = Number(holding.amountAtomic) / 10 ** holding.decimals;
+  if (!Number.isFinite(uiAmount) || uiAmount < 0) {
+    warnings.push(`Skipped a token account with a non-finite amount (${shortMint(mint)}).`);
+    return null;
+  }
+  return uiAmount;
+}
+
+function holdingsBalances(
+  holdings: WalletHoldings | null,
+  priceFor: (mint: string) => number | null,
+  stablecoinMints: ReadonlySet<string>,
+  legs: ActiveLegs,
+  warnings: string[],
+): WalletDustBalance[] {
+  if (holdings === null) return [];
+  const balances: WalletDustBalance[] = [];
+  for (const [mint, holding] of holdings) {
+    const uiAmount = holdingUiAmount(mint, holding, warnings);
+    if (uiAmount === null) continue;
+    balances.push({
+      mint,
+      symbol: legs.symbolsByMint.get(mint) ?? (mint === SOL_MINT ? "SOL" : null),
+      uiAmount,
+      usdValue: usdValueFor(uiAmount, priceFor(mint)),
+      isMajor: mint === SOL_MINT || stablecoinMints.has(mint),
+      inActivePosition: legs.activeMints.has(mint),
+    });
+  }
+  return balances;
+}
+
+interface AtaReclaimSummaryInput {
+  readonly skipped: boolean;
+  readonly reason: string | null;
+  readonly candidateCount: number;
+  readonly reclaimedLamports: number;
+}
+
+function ataReclaimSummary(result: AtaReclaimSummaryInput): WalletDustAtaReclaim {
+  return result.skipped
+    ? {
+        dryRun: true,
+        skipped: true,
+        reason: result.reason,
+        candidateCount: 0,
+        estimatedRentReclaimSol: 0,
+        reclaimableLamports: 0,
+      }
+    : {
+        dryRun: true,
+        skipped: false,
+        reason: null,
+        candidateCount: result.candidateCount,
+        estimatedRentReclaimSol: 0,
+        reclaimableLamports: result.reclaimedLamports,
+      };
+}
+
+function ataReclaimBalances(
+  accounts: ReadonlyArray<{ readonly mint: string }>,
+  stablecoinMints: ReadonlySet<string>,
+  legs: ActiveLegs,
+): WalletDustBalance[] {
+  return accounts.map((account) => ({
+    mint: account.mint,
+    symbol: null,
+    uiAmount: 0,
+    usdValue: 0,
+    isMajor: account.mint === SOL_MINT || stablecoinMints.has(account.mint),
+    inActivePosition: legs.activeMints.has(account.mint),
+  }));
+}
+
+async function runWalletDust(options: WalletDustCommandOptions): Promise<void> {
+  const [Effect, services, runtime, dust] = await Promise.all([
+    import("effect/Effect"),
+    import("../engine/services.js"),
+    import("./runtime-adapter.js"),
+    import("../engine/wallet-dust.js"),
+  ]);
+  const { classifyWalletDust } = dust;
+  const program = runtime.buildCliPortfolioLayer();
+  const dustMaxUsd = parseDustMaxUsd(options.dustMaxUsd);
+  const snapshot = await Effect.runPromise(
+    // oxlint-disable-next-line complexity -- one read-only snapshot: position/RPC reads, one batched price lookup, the ATA dry-run, and classification are a single coherent pass.
+    Effect.gen(function* () {
+      const config = yield* services.ConfigService;
+      const adapter = yield* services.AdapterService;
+      const walletAddress = adapter.hasWallet() ? adapter.getWalletAddress() : null;
+      const warnings: string[] = [];
+      if (walletAddress === null) {
+        return {
+          walletAddress: null,
+          paperTrading: config.paperTrading,
+          report: classifyWalletDust({
+            balances: [],
+            stablecoinMints: config.stablecoinMints,
+            dustMaxUsd,
+          }),
+          ataReclaim: null,
+          warnings,
+        };
+      }
+
+      const db = yield* services.DbService;
+      // Active AND pending-close rows protect their legs: a close whose chain
+      // outcome is still unresolved must never read as sweepable leftover.
+      const snapshotReader = db.readHarnessPositionSnapshot;
+      const positions =
+        snapshotReader === undefined
+          ? yield* db.getAllPositions().pipe(Effect.catch(() => Effect.succeed(null)))
+          : yield* snapshotReader().pipe(
+              Effect.map((snapshot) => [
+                ...snapshot.activePositions,
+                ...snapshot.pendingClosePositions,
+              ]),
+              Effect.catch(() => Effect.succeed(null)),
+            );
+      if (positions === null) {
+        warnings.push("Position read failed; active-position protection is incomplete.");
+      }
+      const legs = collectActiveLegs(positions ?? []);
+
+      const holdings = yield* adapter
+        .getWalletHoldings()
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (holdings === null) {
+        warnings.push("SPL holdings read failed; leftover balances are unknown (not empty).");
+      }
+      const lamports = yield* adapter
+        .getNativeSolBalance()
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (lamports === null) {
+        warnings.push("Native SOL balance read failed; SOL is omitted from core holdings.");
+      }
+      const priceMints = priceMintsFor(holdings, lamports);
+      const prices =
+        priceMints.length === 0
+          ? {}
+          : yield* adapter
+              .getTokenPrices(priceMints, { useFallback: false })
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+      if (prices === null) {
+        warnings.push(
+          "Token pricing failed; USD values are unknown and unpriced leftovers classify as dust.",
+        );
+      }
+      const priceFor = priceLookup(prices);
+      const balances: WalletDustBalance[] = [
+        ...nativeSolBalances(lamports, priceFor),
+        ...holdingsBalances(holdings, priceFor, config.stablecoinMints, legs, warnings),
+      ];
+
+      let ataReclaim: WalletDustAtaReclaim | null = null;
+      const reclaim = adapter.reclaimAtaRent;
+      if (reclaim !== undefined) {
+        const result = yield* reclaim({ dryRun: true }).pipe(
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        if (result === null) {
+          warnings.push("ATA rent preview failed; closeable-ATA rent is unknown.");
+        } else {
+          if (result.skipped) {
+            warnings.push(`ATA rent preview skipped: ${result.reason ?? "unknown"}.`);
+          }
+          ataReclaim = ataReclaimSummary(result);
+          balances.push(
+            ...ataReclaimBalances(result.reclaimedAccounts, config.stablecoinMints, legs),
+          );
+        }
+      }
+
+      const report = classifyWalletDust({
+        balances,
+        stablecoinMints: config.stablecoinMints,
+        dustMaxUsd,
+      });
+      if (ataReclaim !== null) {
+        ataReclaim = { ...ataReclaim, estimatedRentReclaimSol: report.estimatedRentReclaimSol };
+      }
+      return {
+        walletAddress,
+        paperTrading: config.paperTrading,
+        report,
+        ataReclaim,
+        warnings,
+      };
+    }).pipe(Effect.provide(program)),
+  );
+
+  const payload: WalletDustPayload = {
+    schemaVersion: 1,
+    generatedAtMs: Date.now(),
+    walletAddress: snapshot.walletAddress,
+    paperTrading: snapshot.paperTrading,
+    dustMaxUsd: snapshot.report.dustMaxUsd,
+    rentPerAtaSol: snapshot.report.rentPerAtaSol,
+    coreHoldings: snapshot.report.coreHoldings.slice(0, DUST_OUTPUT_MAX_ITEMS),
+    leftoverTokens: snapshot.report.leftoverTokens.slice(0, DUST_OUTPUT_MAX_ITEMS),
+    dustTokens: snapshot.report.dustTokens.slice(0, DUST_OUTPUT_MAX_ITEMS),
+    sweepCandidates: snapshot.report.sweepCandidates.slice(0, DUST_OUTPUT_MAX_ITEMS),
+    estimatedRentReclaimSol: snapshot.report.estimatedRentReclaimSol,
+    totals: snapshot.report.totals,
+    ataReclaim: snapshot.ataReclaim,
+    warnings: snapshot.warnings,
+    truncated: {
+      coreHoldings: snapshot.report.coreHoldings.length > DUST_OUTPUT_MAX_ITEMS,
+      leftoverTokens: snapshot.report.leftoverTokens.length > DUST_OUTPUT_MAX_ITEMS,
+      dustTokens: snapshot.report.dustTokens.length > DUST_OUTPUT_MAX_ITEMS,
+      sweepCandidates: snapshot.report.sweepCandidates.length > DUST_OUTPUT_MAX_ITEMS,
+    },
+  };
+
+  if (options.json === true || isJsonCliInvocation()) {
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+  printWalletDust(payload);
+}
+
 export const walletCommand = new Command("wallet")
   .description("Manage Solana wallet")
+  .option("--dust", "Read-only SPL dust/rent inspection (no transactions; use --json for bots)")
+  .option("--json", "JSON output for --dust")
+  .option("--dust-max-usd <usd>", "USD cutoff below which a leftover token is dust (default 5)")
+  .action(async function (this: Command, options: WalletDustCommandOptions) {
+    if (options.dust !== true) {
+      this.help({ error: true });
+      return;
+    }
+    try {
+      await runWalletDust(options);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`✗ Failed to inspect wallet dust: ${message}`);
+      process.exitCode = 1;
+    }
+  })
   .addCommand(
     new Command("generate")
       .description("Generate a new Solana keypair")

@@ -1,5 +1,6 @@
 import type { ReportAnalytics } from "./report-analytics.js";
 import type { ReportEquityCurvePoint } from "./report-quote-cohorts.js";
+import type { PositionRecord } from "./db/position-types.js";
 
 /**
  * Privacy-safe shareable PnL card (self-contained dark-mode SVG).
@@ -660,6 +661,849 @@ export function renderPnlCardSvg(report: ReportAnalytics, options: PnlCardOption
     `  </g>`,
     `  <g>`,
     `    ${textElement({ x: 64, y: 878, size: 11, fill: COLOR_FAINT, content: "Privacy-safe summary — no wallet addresses, pubkeys, keys, RPC URLs, or local paths." })}`,
+    `  </g>`,
+    `</svg>`,
+  ];
+  return parts.join("\n");
+}
+
+// ─── Calendar card ──────────────────────────────────────────────────────────
+
+const CALENDAR_CARD_SIZE = 1080;
+const CALENDAR_MAX_DAYS = 35;
+const DAY_MS = 86_400_000;
+const WEEKDAY_LABELS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] as const;
+const CALENDAR_TILE_POSITIVE_BG = "#0f2a20";
+const CALENDAR_TILE_NEGATIVE_BG = "#2d1418";
+const CALENDAR_TILE_NEUTRAL_BG = "#101a28";
+const CALENDAR_TILE_POSITIVE_BORDER = "#1f6f4a";
+const CALENDAR_TILE_NEGATIVE_BORDER = "#7f2b33";
+
+export interface PnlCalendarDay {
+  /** UTC day key, `YYYY-MM-DD`. */
+  readonly date: string;
+  /** Net realized USD for the day; `null` when no priced close landed there. */
+  readonly netPnlUsd: number | null;
+  /** Net realized SOL for the day; `null` when any priced close lacks SOL. */
+  readonly netPnlSol: number | null;
+  readonly trades: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly unpricedTrades: number;
+}
+
+export interface PnlCalendarCardOptions {
+  readonly periodLabel?: string | undefined;
+  readonly generatedAtMs?: number | undefined;
+  /** Window used for the default period label when `days` is empty. */
+  readonly windowDays?: number | undefined;
+}
+
+interface MutableCalendarBucket {
+  netPnlUsd: number | null;
+  netPnlSol: number | null;
+  solKnown: boolean;
+  trades: number;
+  wins: number;
+  losses: number;
+  unpricedTrades: number;
+}
+
+function finiteTimestamp(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? value : null;
+}
+
+function firstFiniteTimestamp(
+  first: number | null | undefined,
+  second: number | null | undefined,
+): number | null {
+  return finiteTimestamp(first) ?? finiteTimestamp(second);
+}
+
+function resolveCalendarWindowDays(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 30;
+  return Math.min(CALENDAR_MAX_DAYS, Math.max(1, Math.trunc(value)));
+}
+
+function startOfUtcDay(timestamp: number): number {
+  return Math.floor(timestamp / DAY_MS) * DAY_MS;
+}
+
+function utcDayKey(timestamp: number): string {
+  return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+function parseUtcDayKey(value: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const timestamp = Date.parse(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(timestamp)) return null;
+  return utcDayKey(timestamp) === value ? timestamp : null;
+}
+
+function initializeCalendarBuckets(
+  days: number,
+  windowStart: number,
+): Map<string, MutableCalendarBucket> {
+  const buckets = new Map<string, MutableCalendarBucket>();
+  for (let index = 0; index < days; index += 1) {
+    buckets.set(utcDayKey(windowStart + index * DAY_MS), {
+      netPnlUsd: null,
+      netPnlSol: null,
+      solKnown: true,
+      trades: 0,
+      wins: 0,
+      losses: 0,
+      unpricedTrades: 0,
+    });
+  }
+  return buckets;
+}
+
+function applyPricedCloseToBucket(
+  bucket: MutableCalendarBucket,
+  pnlUsd: number,
+  sol: number | null | undefined,
+): void {
+  bucket.netPnlUsd = (bucket.netPnlUsd ?? 0) + pnlUsd;
+  if (sol != null && Number.isFinite(sol)) {
+    bucket.netPnlSol = (bucket.netPnlSol ?? 0) + sol;
+  } else {
+    bucket.solKnown = false;
+  }
+  bucket.trades += 1;
+  if (pnlUsd > 0) bucket.wins += 1;
+  else if (pnlUsd < 0) bucket.losses += 1;
+}
+
+function calendarDayFromBucket(date: string, bucket: MutableCalendarBucket): PnlCalendarDay {
+  return {
+    date,
+    netPnlUsd: bucket.netPnlUsd,
+    netPnlSol: bucket.solKnown ? bucket.netPnlSol : null,
+    trades: bucket.trades,
+    wins: bucket.wins,
+    losses: bucket.losses,
+    unpricedTrades: bucket.unpricedTrades,
+  };
+}
+
+/**
+ * Bucket closed positions into UTC days. Only priced closes
+ * (`realizedPnlUsd !== null`) contribute PnL and trade counters; unpriced
+ * closes are counted separately so a missing price can never read as a flat
+ * zero. A day whose priced closes do not all carry SOL leaves `netPnlSol`
+ * null rather than understating it.
+ */
+export function aggregateDailyCalendarDays(
+  closedPositions: ReadonlyArray<PositionRecord>,
+  nowMs: number,
+  windowDays: number,
+): PnlCalendarDay[] {
+  const safeNow = finiteTimestamp(nowMs) ?? Date.now();
+  const days = resolveCalendarWindowDays(windowDays);
+  const windowStart = startOfUtcDay(safeNow) - (days - 1) * DAY_MS;
+  const buckets = initializeCalendarBuckets(days, windowStart);
+
+  for (const position of closedPositions) {
+    const closedAt = firstFiniteTimestamp(position.closedAt, position.paperExitedAt);
+    if (closedAt === null || closedAt < windowStart || closedAt > safeNow) continue;
+    const bucket = buckets.get(utcDayKey(closedAt));
+    if (bucket === undefined) continue;
+    const pnl = position.realizedPnlUsd;
+    if (pnl === null || !Number.isFinite(pnl)) {
+      bucket.unpricedTrades += 1;
+      continue;
+    }
+    applyPricedCloseToBucket(bucket, pnl, position.realizedPnlSol);
+  }
+
+  const result: PnlCalendarDay[] = [];
+  for (const [date, bucket] of buckets) result.push(calendarDayFromBucket(date, bucket));
+  return result.sort((left, right) => left.date.localeCompare(right.date));
+}
+
+interface NormalizedCalendarDay extends PnlCalendarDay {
+  readonly dayNumber: number;
+  readonly weekday: number;
+}
+
+function normalizeCalendarDays(days: ReadonlyArray<PnlCalendarDay>): NormalizedCalendarDay[] {
+  const seen = new Set<string>();
+  const normalized: NormalizedCalendarDay[] = [];
+  const sorted = [...days].sort((left, right) => left.date.localeCompare(right.date));
+  for (const day of sorted.slice(-CALENDAR_MAX_DAYS)) {
+    const timestamp = parseUtcDayKey(day.date);
+    if (timestamp === null || seen.has(day.date)) continue;
+    seen.add(day.date);
+    const date = new Date(timestamp);
+    normalized.push({
+      date: day.date,
+      netPnlUsd: finiteOrNullNumber(day.netPnlUsd),
+      netPnlSol: finiteOrNullNumber(day.netPnlSol),
+      trades: finiteCount(day.trades),
+      wins: finiteCount(day.wins),
+      losses: finiteCount(day.losses),
+      unpricedTrades: finiteCount(day.unpricedTrades),
+      dayNumber: date.getUTCDate(),
+      weekday: (date.getUTCDay() + 6) % 7,
+    });
+  }
+  return normalized.sort((left, right) => left.date.localeCompare(right.date));
+}
+
+function finiteOrNullNumber(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+
+function finiteCount(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
+}
+
+function formatGeneratedAt(timestamp: number | undefined): string {
+  const resolved = finiteTimestamp(timestamp);
+  return resolved === null ? "unknown" : new Date(resolved).toISOString();
+}
+
+interface CalendarTilePalette {
+  readonly background: string;
+  readonly border: string;
+  readonly text: string;
+}
+
+function calendarTileColors(netPnlUsd: number | null): CalendarTilePalette {
+  if (netPnlUsd === null || netPnlUsd === 0) {
+    return {
+      background: CALENDAR_TILE_NEUTRAL_BG,
+      border: COLOR_BORDER,
+      text: COLOR_NEUTRAL,
+    };
+  }
+  if (netPnlUsd > 0) {
+    return {
+      background: CALENDAR_TILE_POSITIVE_BG,
+      border: CALENDAR_TILE_POSITIVE_BORDER,
+      text: COLOR_POSITIVE,
+    };
+  }
+  return {
+    background: CALENDAR_TILE_NEGATIVE_BG,
+    border: CALENDAR_TILE_NEGATIVE_BORDER,
+    text: COLOR_NEGATIVE,
+  };
+}
+
+function calendarPnlFontSize(value: string): number {
+  return value.length <= 10 ? 15 : value.length <= 13 ? 13 : 11;
+}
+
+function resolveCalendarPeriodLabel(
+  normalized: ReadonlyArray<NormalizedCalendarDay>,
+  options: PnlCalendarCardOptions,
+): string {
+  const fallbackDays =
+    normalized.length > 0 ? normalized.length : resolveCalendarWindowDays(options.windowDays);
+  const fallback =
+    normalized.length > 0 ? `Last ${fallbackDays} days (UTC)` : "No closed trades (UTC)";
+  const redacted = redactSensitiveText(options.periodLabel ?? fallback);
+  return redacted.length > 0 ? redacted : "UTC calendar";
+}
+
+interface CalendarTotals {
+  readonly totalUsd: number | null;
+  readonly totalSol: number | null;
+  readonly greenDays: number;
+  readonly redDays: number;
+  readonly neutralDays: number;
+  readonly winRatePct: number | null;
+  readonly trades: number;
+  readonly unpricedTrades: number;
+  readonly wins: number;
+  readonly losses: number;
+}
+
+interface CalendarTotalsAccumulator {
+  totalUsd: number | null;
+  totalSol: number | null;
+  solComplete: boolean;
+  greenDays: number;
+  redDays: number;
+  neutralDays: number;
+  trades: number;
+  unpricedTrades: number;
+  wins: number;
+  losses: number;
+}
+
+function accumulateCalendarDay(
+  accumulator: CalendarTotalsAccumulator,
+  day: NormalizedCalendarDay,
+): void {
+  if (day.netPnlUsd === null) {
+    accumulator.neutralDays += 1;
+  } else {
+    accumulator.totalUsd = (accumulator.totalUsd ?? 0) + day.netPnlUsd;
+    if (day.netPnlUsd > 0) accumulator.greenDays += 1;
+    else if (day.netPnlUsd < 0) accumulator.redDays += 1;
+    else accumulator.neutralDays += 1;
+  }
+  if (day.trades > 0) {
+    if (day.netPnlSol === null) accumulator.solComplete = false;
+    else accumulator.totalSol = (accumulator.totalSol ?? 0) + day.netPnlSol;
+  }
+  accumulator.trades += day.trades;
+  accumulator.unpricedTrades += day.unpricedTrades;
+  accumulator.wins += day.wins;
+  accumulator.losses += day.losses;
+}
+
+function computeCalendarTotals(days: ReadonlyArray<NormalizedCalendarDay>): CalendarTotals {
+  const accumulator: CalendarTotalsAccumulator = {
+    totalUsd: null,
+    totalSol: null,
+    solComplete: true,
+    greenDays: 0,
+    redDays: 0,
+    neutralDays: 0,
+    trades: 0,
+    unpricedTrades: 0,
+    wins: 0,
+    losses: 0,
+  };
+  for (const day of days) accumulateCalendarDay(accumulator, day);
+  const decidedDays = accumulator.greenDays + accumulator.redDays;
+  return {
+    totalUsd: accumulator.totalUsd,
+    totalSol: accumulator.solComplete ? accumulator.totalSol : null,
+    greenDays: accumulator.greenDays,
+    redDays: accumulator.redDays,
+    neutralDays: accumulator.neutralDays,
+    winRatePct: decidedDays > 0 ? (accumulator.greenDays / decidedDays) * 100 : null,
+    trades: accumulator.trades,
+    unpricedTrades: accumulator.unpricedTrades,
+    wins: accumulator.wins,
+    losses: accumulator.losses,
+  };
+}
+
+function metricCard(input: {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly label: string;
+  readonly value: string;
+  readonly subtext: string;
+  readonly valueFill?: string | undefined;
+  readonly labelSize?: number | undefined;
+  readonly valueSize?: number | undefined;
+  readonly subtextSize?: number | undefined;
+}): string {
+  const labelSize = input.labelSize ?? 11;
+  const valueSize = input.valueSize ?? 25;
+  const subtextSize = input.subtextSize ?? 11;
+  return [
+    `<rect x="${input.x}" y="${input.y}" width="${input.width}" height="${input.height}" rx="14" fill="${COLOR_PANEL_ALT}" stroke="${COLOR_BORDER}" stroke-width="1"/>`,
+    textElement({
+      x: input.x + 16,
+      y: input.y + labelSize + 13,
+      size: labelSize,
+      fill: COLOR_DIM,
+      content: escapeXml(input.label),
+      weight: 600,
+      spacing: 1,
+    }),
+    textElement({
+      x: input.x + 16,
+      y: input.y + input.height * 0.58,
+      size: valueSize,
+      fill: input.valueFill ?? COLOR_TEXT,
+      content: escapeXml(input.value),
+      weight: 700,
+    }),
+    textElement({
+      x: input.x + 16,
+      y: input.y + input.height - 12,
+      size: subtextSize,
+      fill: COLOR_DIM,
+      content: escapeXml(input.subtext),
+    }),
+  ].join("\n    ");
+}
+
+function calendarTile(
+  day: NormalizedCalendarDay,
+  input: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  },
+): string {
+  const colors = calendarTileColors(day.netPnlUsd);
+  const pnlText = formatUsd(day.netPnlUsd);
+  const hasPnl = day.netPnlUsd !== null;
+  const tradeText =
+    day.trades > 0
+      ? `${day.trades} ${day.trades === 1 ? "trade" : "trades"}`
+      : day.unpricedTrades > 0
+        ? `${day.unpricedTrades} unpriced`
+        : "no trades";
+  const title = `${day.date}: ${hasPnl ? pnlText : "no priced PnL"} · ${tradeText}`;
+  const parts: string[] = [
+    `<g>`,
+    `  <title>${escapeXml(title)}</title>`,
+    `  <rect x="${input.x.toFixed(1)}" y="${input.y.toFixed(1)}" width="${input.width.toFixed(1)}" height="${input.height.toFixed(1)}" rx="10" fill="${colors.background}" stroke="${colors.border}" stroke-width="1"/>`,
+    textElement({
+      x: input.x + 10,
+      y: input.y + 18,
+      size: 11,
+      fill: COLOR_MUTED,
+      content: escapeXml(String(day.dayNumber)),
+      weight: 600,
+    }),
+    textElement({
+      x: input.x + 10,
+      y: input.y + 44,
+      size: hasPnl ? calendarPnlFontSize(pnlText) : 12,
+      fill: hasPnl ? colors.text : COLOR_DIM,
+      content: escapeXml(hasPnl ? pnlText : day.trades === 0 ? "—" : "n/a"),
+      weight: 700,
+    }),
+  ];
+  if (day.netPnlSol !== null) {
+    parts.push(
+      textElement({
+        x: input.x + 10,
+        y: input.y + 61,
+        size: 9.5,
+        fill: COLOR_DIM,
+        content: escapeXml(formatSol(day.netPnlSol)),
+      }),
+    );
+  }
+  parts.push(
+    textElement({
+      x: input.x + 10,
+      y: input.y + input.height - 9,
+      size: 9.5,
+      fill: COLOR_FAINT,
+      content: escapeXml(tradeText),
+    }),
+    `</g>`,
+  );
+  return parts.join("\n    ");
+}
+
+/**
+ * Square 1080×1080 UTC daily PnL calendar. Same privacy contract as
+ * `renderPnlCardSvg`: XML-escaped, address/URL/path-scrubbed, no scripts,
+ * external hrefs, images, or embedded resources.
+ */
+export function renderPnlCalendarCardSvg(
+  days: ReadonlyArray<PnlCalendarDay>,
+  options: PnlCalendarCardOptions = {},
+): string {
+  const normalized = normalizeCalendarDays(days);
+  const periodLabel = resolveCalendarPeriodLabel(normalized, options);
+  const generatedAt = formatGeneratedAt(options.generatedAtMs);
+  const totals = computeCalendarTotals(normalized);
+  const firstWeekday = normalized.length > 0 ? normalized[0]!.weekday : 0;
+  const rowCount = Math.max(1, Math.ceil((firstWeekday + normalized.length) / 7));
+  const gridLeft = 72;
+  const gridRight = 1008;
+  const gridTop = 386;
+  const gridBottom = 940;
+  const cellGap = 8;
+  const gridWidth = gridRight - gridLeft;
+  const cellWidth = (gridWidth - cellGap * 6) / 7;
+  const cellHeight = Math.min(112, (gridBottom - gridTop - cellGap * (rowCount - 1)) / rowCount);
+  const totalUsdText = formatUsd(totals.totalUsd);
+  const totalSolText = totals.totalSol === null ? "SOL n/a" : formatSol(totals.totalSol);
+  const dayCountText = `${totals.greenDays} / ${totals.redDays}`;
+  const winRateText = formatWinRate(totals.winRatePct);
+  const tradeSubtext =
+    totals.unpricedTrades > 0
+      ? `${formatCount(totals.trades)} priced · ${formatCount(totals.unpricedTrades)} unpriced`
+      : `${formatCount(totals.trades)} priced`;
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${CALENDAR_CARD_SIZE}" height="${CALENDAR_CARD_SIZE}" viewBox="0 0 ${CALENDAR_CARD_SIZE} ${CALENDAR_CARD_SIZE}" role="img" aria-label="Prism PnL calendar card" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif">`,
+    `  <title>${escapeXml(`Prism PnL Calendar — ${periodLabel}`)}</title>`,
+    `  <defs>
+    <linearGradient id="prism-calendar-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="${COLOR_BG_START}"/>
+      <stop offset="1" stop-color="${COLOR_BG_END}"/>
+    </linearGradient>
+  </defs>`,
+    `  <rect width="${CALENDAR_CARD_SIZE}" height="${CALENDAR_CARD_SIZE}" fill="url(#prism-calendar-bg)"/>`,
+    `  <rect x="24" y="24" width="1032" height="1032" rx="28" fill="${COLOR_PANEL}" stroke="${COLOR_BORDER}" stroke-width="1.5"/>`,
+    `  <g>`,
+    `    ${textElement({ x: 72, y: 76, size: 22, fill: COLOR_TEXT, content: "PRISM", weight: 800, spacing: 4 })}`,
+    `    <rect x="72" y="90" width="40" height="3" rx="1.5" fill="${COLOR_ACCENT}"/>`,
+    `    ${textElement({ x: 72, y: 132, size: 34, fill: COLOR_TEXT, content: "PnL Calendar", weight: 800 })}`,
+    `    ${textElement({ x: 72, y: 168, size: 18, fill: COLOR_MUTED, content: escapeXml(periodLabel), weight: 500 })}`,
+    `    ${textElement({ x: 1008, y: 76, size: 12, fill: COLOR_DIM, content: escapeXml(`Generated ${generatedAt}`), anchor: "end" })}`,
+    `    ${textElement({ x: 1008, y: 168, size: 11, fill: COLOR_FAINT, content: "UTC days · Mon–Sun", anchor: "end" })}`,
+    `  </g>`,
+    `  <g>`,
+    metricCard({
+      x: 72,
+      y: 210,
+      width: 222,
+      height: 96,
+      label: "NET PnL · USD",
+      value: totalUsdText,
+      subtext: totalSolText,
+      valueFill: pnlColor(totals.totalUsd),
+      labelSize: 9.5,
+      valueSize: 21,
+      subtextSize: 9.5,
+    }),
+    metricCard({
+      x: 310,
+      y: 210,
+      width: 222,
+      height: 96,
+      label: "GREEN / RED DAYS",
+      value: dayCountText,
+      subtext: `${formatCount(totals.neutralDays)} neutral`,
+      valueFill: totals.greenDays > totals.redDays ? COLOR_POSITIVE : COLOR_TEXT,
+      labelSize: 9.5,
+      valueSize: 21,
+      subtextSize: 9.5,
+    }),
+    metricCard({
+      x: 548,
+      y: 210,
+      width: 222,
+      height: 96,
+      label: "WIN RATE (DAYS)",
+      value: winRateText,
+      subtext: `${formatCount(totals.wins)}W / ${formatCount(totals.losses)}L trades`,
+      valueFill: COLOR_TEXT,
+      labelSize: 9.5,
+      valueSize: 21,
+      subtextSize: 9.5,
+    }),
+    metricCard({
+      x: 786,
+      y: 210,
+      width: 222,
+      height: 96,
+      label: "TRADES",
+      value: formatCount(totals.trades),
+      subtext: tradeSubtext,
+      valueFill: COLOR_TEXT,
+      labelSize: 9.5,
+      valueSize: 21,
+      subtextSize: 9.5,
+    }),
+    `  </g>`,
+    `  <g>`,
+  ];
+
+  for (let column = 0; column < WEEKDAY_LABELS.length; column += 1) {
+    parts.push(
+      textElement({
+        x: gridLeft + column * (cellWidth + cellGap) + cellWidth / 2,
+        y: 360,
+        size: 10,
+        fill: COLOR_DIM,
+        content: WEEKDAY_LABELS[column]!,
+        weight: 600,
+        anchor: "middle",
+        spacing: 1,
+      }),
+    );
+  }
+  parts.push(`  </g>`);
+
+  if (normalized.length === 0) {
+    parts.push(
+      `  <g>`,
+      `    <rect x="${gridLeft}" y="${gridTop}" width="${gridWidth}" height="180" rx="14" fill="${CALENDAR_TILE_NEUTRAL_BG}" stroke="${COLOR_BORDER}" stroke-width="1"/>`,
+      textElement({
+        x: CALENDAR_CARD_SIZE / 2,
+        y: gridTop + 100,
+        size: 18,
+        fill: COLOR_MUTED,
+        content: "No closed trades in this window",
+        anchor: "middle",
+      }),
+      `  </g>`,
+    );
+  } else {
+    parts.push(`  <g>`);
+    for (let index = 0; index < normalized.length; index += 1) {
+      const day = normalized[index]!;
+      const slot = firstWeekday + index;
+      const row = Math.floor(slot / 7);
+      const column = slot % 7;
+      if (row >= rowCount) continue;
+      parts.push(
+        calendarTile(day, {
+          x: gridLeft + column * (cellWidth + cellGap),
+          y: gridTop + row * (cellHeight + cellGap),
+          width: cellWidth,
+          height: cellHeight,
+        }),
+      );
+    }
+    parts.push(`  </g>`);
+  }
+
+  parts.push(
+    `  <g>`,
+    `    ${textElement({ x: 72, y: 1000, size: 11, fill: COLOR_FAINT, content: "Privacy-safe calendar — no wallet addresses, pubkeys, keys, RPC URLs, or local paths." })}`,
+    `    ${textElement({ x: 72, y: 1022, size: 11, fill: COLOR_FAINT, content: "Days are UTC; unpriced closes are counted separately and never shown as $0.00." })}`,
+    `  </g>`,
+    `</svg>`,
+  );
+  return parts.join("\n");
+}
+
+// ─── Single-position card ───────────────────────────────────────────────────
+
+const POSITION_CARD_WIDTH = 1600;
+const POSITION_CARD_HEIGHT = 900;
+const POSITION_CARD_MARGIN = 72;
+const POSITION_HERO_Y = 236;
+const POSITION_HERO_HEIGHT = 252;
+const POSITION_STATS_Y = 512;
+const POSITION_STATS_HEIGHT = 112;
+const POSITION_CONTEXT_Y = 648;
+const POSITION_CONTEXT_HEIGHT = 150;
+
+export interface PnlPositionCardOptions {
+  /** Clock used for an open position's hold duration (defaults to Date.now()). */
+  readonly generatedAtMs?: number | undefined;
+}
+
+function sanitizeCardSymbol(symbol: string | null | undefined): string {
+  const redacted = redactSensitiveText(symbol ?? "");
+  return redacted.length > 0 ? redacted : "n/a";
+}
+
+function truncateCardText(value: string, maxLength: number): string {
+  return value.length <= maxLength ? value : `${value.slice(0, maxLength - 1)}…`;
+}
+
+function resolvePositionNetUsd(position: PositionRecord, isClosed: boolean): number | null {
+  if (isClosed) return finiteOrNullNumber(position.realizedPnlUsd);
+  if (
+    !Number.isFinite(position.depositedUsd) ||
+    !Number.isFinite(position.currentValueUsd) ||
+    !Number.isFinite(position.cumulativeFeesClaimedUsd) ||
+    !Number.isFinite(position.cumulativeRewardsClaimedUsd)
+  ) {
+    return null;
+  }
+  return (
+    position.currentValueUsd +
+    position.cumulativeFeesClaimedUsd +
+    position.cumulativeRewardsClaimedUsd -
+    position.depositedUsd
+  );
+}
+
+function resolvePositionNetPct(netUsd: number | null, depositedUsd: number): number | null {
+  if (netUsd === null || !Number.isFinite(depositedUsd) || depositedUsd <= 0) return null;
+  return (netUsd / depositedUsd) * 100;
+}
+
+function formatHoldDuration(startMs: number | null, endMs: number | null): string {
+  if (startMs === null || endMs === null || endMs < startMs) return "n/a";
+  const totalMinutes = Math.floor((endMs - startMs) / 60_000);
+  if (totalMinutes < 1) return "<1m";
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
+}
+
+function formatUtcTimestamp(timestamp: number | null): string {
+  return timestamp === null ? "n/a" : new Date(timestamp).toISOString();
+}
+
+interface PositionStatusColors {
+  readonly background: string;
+  readonly border: string;
+  readonly text: string;
+}
+
+function resolvePositionStatusColors(isClosed: boolean): PositionStatusColors {
+  return isClosed
+    ? { background: "#1e293b", border: COLOR_BORDER, text: COLOR_MUTED }
+    : { background: "#0c2f45", border: COLOR_ACCENT, text: COLOR_ACCENT };
+}
+
+function resolvePositionCardPair(position: PositionRecord): string {
+  const base = truncateCardText(sanitizeCardSymbol(position.tokenXSymbol), 18);
+  const quote = truncateCardText(sanitizeCardSymbol(position.tokenYSymbol), 18);
+  return `${base}/${quote}`;
+}
+
+function resolvePositionCardMode(position: PositionRecord): string {
+  const redactedMode = redactSensitiveText(position.positionMode ?? "");
+  const runnerSuffix = position.launchRunner === true ? " · RUNNER" : "";
+  return truncateCardText(`${redactedMode.length > 0 ? redactedMode : "n/a"}${runnerSuffix}`, 32);
+}
+
+interface PositionCardLabels {
+  readonly pnlLabel: string;
+  readonly statusText: "CLOSED" | "OPEN";
+}
+
+function resolvePositionCardLabels(isClosed: boolean): PositionCardLabels {
+  return isClosed
+    ? { pnlLabel: "Net Realized PnL · USD", statusText: "CLOSED" }
+    : { pnlLabel: "Unrealized PnL · USD", statusText: "OPEN" };
+}
+
+function resolvePositionCardNetSol(position: PositionRecord, isClosed: boolean): number | null {
+  return isClosed ? finiteOrNullNumber(position.realizedPnlSol) : null;
+}
+
+function resolvePositionCardCloseText(isClosed: boolean, closeMs: number | null): string {
+  return isClosed && closeMs !== null ? formatUtcTimestamp(closeMs) : "open";
+}
+
+/**
+ * Single-position shareable card (1600×900). Reads only the position's pair
+ * symbols, mode, curated amounts, and timestamps — never its id, pubkey, pool
+ * address, mints, wallet address, RPC URL, or local path. Every emitted string
+ * is redacted and XML-escaped; there are no scripts or external resources.
+ */
+export function renderPositionPnlCardSvg(
+  position: PositionRecord,
+  options: PnlPositionCardOptions = {},
+): string {
+  const closeMs = firstFiniteTimestamp(position.closedAt, position.paperExitedAt);
+  const isClosed = closeMs !== null;
+  const nowMs = finiteTimestamp(options.generatedAtMs) ?? Date.now();
+  const netUsd = resolvePositionNetUsd(position, isClosed);
+  const netPct = resolvePositionNetPct(netUsd, position.depositedUsd);
+  const netSol = resolvePositionCardNetSol(position, isClosed);
+  const entryMs = finiteTimestamp(position.timestamp);
+  const holdDuration = formatHoldDuration(entryMs, closeMs ?? nowMs);
+  const statusColors = resolvePositionStatusColors(isClosed);
+  const pair = resolvePositionCardPair(position);
+  const modeText = resolvePositionCardMode(position);
+  const labels = resolvePositionCardLabels(isClosed);
+  const pnlLabel = labels.pnlLabel;
+  const statusText = labels.statusText;
+  const netColor = pnlColor(netUsd);
+  const generatedAt = formatGeneratedAt(options.generatedAtMs ?? nowMs);
+  const entryText = formatUtcTimestamp(entryMs);
+  const closeText = resolvePositionCardCloseText(isClosed, closeMs);
+  const statWidth = (1456 - 3 * 16) / 4;
+
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${POSITION_CARD_WIDTH}" height="${POSITION_CARD_HEIGHT}" viewBox="0 0 ${POSITION_CARD_WIDTH} ${POSITION_CARD_HEIGHT}" role="img" aria-label="Prism single-position PnL card" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif">`,
+    `  <title>${escapeXml(`Prism Position Card — ${pair} (${statusText})`)}</title>`,
+    `  <defs>
+    <linearGradient id="prism-position-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="${COLOR_BG_START}"/>
+      <stop offset="1" stop-color="${COLOR_BG_END}"/>
+    </linearGradient>
+  </defs>`,
+    `  <rect width="${POSITION_CARD_WIDTH}" height="${POSITION_CARD_HEIGHT}" fill="url(#prism-position-bg)"/>`,
+    `  <rect x="32" y="32" width="1536" height="836" rx="32" fill="${COLOR_PANEL}" stroke="${COLOR_BORDER}" stroke-width="1.5"/>`,
+    `  <g>`,
+    `    ${textElement({ x: POSITION_CARD_MARGIN, y: 92, size: 22, fill: COLOR_TEXT, content: "PRISM", weight: 800, spacing: 4 })}`,
+    `    <rect x="${POSITION_CARD_MARGIN}" y="106" width="40" height="3" rx="1.5" fill="${COLOR_ACCENT}"/>`,
+    `    ${textElement({ x: POSITION_CARD_MARGIN, y: 176, size: 50, fill: COLOR_TEXT, content: escapeXml(pair), weight: 800 })}`,
+    `    <rect x="${POSITION_CARD_MARGIN}" y="198" width="300" height="36" rx="10" fill="${COLOR_PANEL_DEEP}" stroke="${COLOR_BORDER}" stroke-width="1"/>`,
+    `    ${textElement({ x: POSITION_CARD_MARGIN + 14, y: 222, size: 12, fill: COLOR_MUTED, content: escapeXml(modeText), weight: 600, spacing: 1.1 })}`,
+    `    <rect x="1382" y="72" width="146" height="48" rx="12" fill="${statusColors.background}" stroke="${statusColors.border}" stroke-width="1.5"/>`,
+    `    ${textElement({ x: 1455, y: 103, size: 15, fill: statusColors.text, content: statusText, weight: 800, anchor: "middle", spacing: 1.6 })}`,
+    `    ${textElement({ x: 1528, y: 146, size: 12, fill: COLOR_DIM, content: escapeXml(`Generated ${generatedAt}`), anchor: "end" })}`,
+    `  </g>`,
+    `  <g>`,
+    `    <rect x="${POSITION_CARD_MARGIN}" y="${POSITION_HERO_Y}" width="1456" height="${POSITION_HERO_HEIGHT}" rx="24" fill="${COLOR_PANEL_DEEP}" stroke="${COLOR_BORDER}" stroke-width="1"/>`,
+    `    ${textElement({ x: 104, y: 282, size: 12, fill: COLOR_DIM, content: pnlLabel, weight: 600, spacing: 1.2 })}`,
+    `    ${textElement({ x: 104, y: 380, size: 80, fill: netColor, content: escapeXml(formatUsd(netUsd)), weight: 800 })}`,
+    `    ${textElement({ x: 104, y: 426, size: 30, fill: netColor, content: escapeXml(formatPct(netPct)), weight: 700 })}`,
+    `    ${textElement({ x: 104, y: 466, size: 20, fill: COLOR_NEUTRAL, content: escapeXml(formatSol(netSol)), weight: 600 })}`,
+    `    <line x1="1010" y1="264" x2="1010" y2="460" stroke="${COLOR_BORDER}" stroke-width="1"/>`,
+    `    ${textElement({ x: 1050, y: 284, size: 11, fill: COLOR_DIM, content: "ENTRY (UTC)", weight: 600, spacing: 1.1 })}`,
+    `    ${textElement({ x: 1050, y: 310, size: 18, fill: COLOR_TEXT, content: escapeXml(entryText), weight: 600 })}`,
+    `    ${textElement({ x: 1050, y: 356, size: 11, fill: COLOR_DIM, content: "CLOSE (UTC)", weight: 600, spacing: 1.1 })}`,
+    `    ${textElement({ x: 1050, y: 382, size: 18, fill: COLOR_TEXT, content: escapeXml(closeText), weight: 600 })}`,
+    `    ${textElement({ x: 1050, y: 428, size: 11, fill: COLOR_DIM, content: "HOLD DURATION", weight: 600, spacing: 1.1 })}`,
+    `    ${textElement({ x: 1050, y: 454, size: 22, fill: COLOR_TEXT, content: escapeXml(holdDuration), weight: 700 })}`,
+    `  </g>`,
+    `  <g>`,
+    metricCard({
+      x: POSITION_CARD_MARGIN,
+      y: POSITION_STATS_Y,
+      width: statWidth,
+      height: POSITION_STATS_HEIGHT,
+      label: "DEPOSITED BASIS",
+      value: formatUsdUnsigned(position.depositedUsd),
+      subtext: "cost basis",
+      valueFill: COLOR_TEXT,
+      labelSize: 10,
+      valueSize: 23,
+      subtextSize: 10,
+    }),
+    metricCard({
+      x: POSITION_CARD_MARGIN + statWidth + 16,
+      y: POSITION_STATS_Y,
+      width: statWidth,
+      height: POSITION_STATS_HEIGHT,
+      label: "FEES EARNED",
+      value: formatUsd(position.cumulativeFeesClaimedUsd),
+      subtext: "claimed swap fees",
+      valueFill: positiveColor(position.cumulativeFeesClaimedUsd),
+      labelSize: 10,
+      valueSize: 23,
+      subtextSize: 10,
+    }),
+    metricCard({
+      x: POSITION_CARD_MARGIN + (statWidth + 16) * 2,
+      y: POSITION_STATS_Y,
+      width: statWidth,
+      height: POSITION_STATS_HEIGHT,
+      label: "REWARDS",
+      value: formatUsd(position.cumulativeRewardsClaimedUsd),
+      subtext: "claimed LM rewards",
+      valueFill: positiveColor(position.cumulativeRewardsClaimedUsd),
+      labelSize: 10,
+      valueSize: 23,
+      subtextSize: 10,
+    }),
+    metricCard({
+      x: POSITION_CARD_MARGIN + (statWidth + 16) * 3,
+      y: POSITION_STATS_Y,
+      width: statWidth,
+      height: POSITION_STATS_HEIGHT,
+      label: "HOLD DURATION",
+      value: holdDuration,
+      subtext: isClosed ? "entry to close" : "entry to now",
+      valueFill: COLOR_TEXT,
+      labelSize: 10,
+      valueSize: 23,
+      subtextSize: 10,
+    }),
+    `  </g>`,
+    `  <g>`,
+    `    <rect x="${POSITION_CARD_MARGIN}" y="${POSITION_CONTEXT_Y}" width="1456" height="${POSITION_CONTEXT_HEIGHT}" rx="20" fill="${COLOR_PANEL_ALT}" stroke="${COLOR_BORDER}" stroke-width="1"/>`,
+    `    ${textElement({ x: 104, y: 682, size: 11, fill: COLOR_DIM, content: "POSITION CONTEXT", weight: 600, spacing: 1.2 })}`,
+    `    ${textElement({ x: 104, y: 714, size: 10, fill: COLOR_DIM, content: "PAIR", weight: 600 })}`,
+    `    ${textElement({ x: 104, y: 744, size: 21, fill: COLOR_TEXT, content: escapeXml(pair), weight: 700 })}`,
+    `    ${textElement({ x: 520, y: 714, size: 10, fill: COLOR_DIM, content: "LANE / MODE", weight: 600 })}`,
+    `    ${textElement({ x: 520, y: 744, size: 21, fill: COLOR_TEXT, content: escapeXml(modeText), weight: 700 })}`,
+    `    ${textElement({ x: 980, y: 714, size: 10, fill: COLOR_DIM, content: "STATUS", weight: 600 })}`,
+    `    ${textElement({ x: 980, y: 744, size: 21, fill: statusColors.text, content: statusText, weight: 700 })}`,
+    `    <line x1="1356" y1="670" x2="1356" y2="776" stroke="${COLOR_BORDER}" stroke-width="1"/>`,
+    `    ${textElement({ x: 1400, y: 714, size: 10, fill: COLOR_DIM, content: "NET SOL", weight: 600 })}`,
+    `    ${textElement({ x: 1400, y: 744, size: 21, fill: pnlColor(netSol), content: escapeXml(formatSol(netSol)), weight: 700 })}`,
+    `  </g>`,
+    `  <g>`,
+    `    ${textElement({ x: POSITION_CARD_MARGIN, y: 852, size: 11, fill: COLOR_FAINT, content: "Privacy-safe single-position card — no pubkeys, pool addresses, wallet addresses, RPC URLs, keys, or local paths." })}`,
     `  </g>`,
     `</svg>`,
   ];
