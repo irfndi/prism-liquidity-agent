@@ -38,6 +38,8 @@
       "tvlUsd": 1234567,
       "turnover": 1.25,
       "score": 91.3,
+      "isTokenizedStock": false,
+      "isStockLookalike": false,
       "poolScore": {
         "score": 74.2,
         "status": "ready",
@@ -54,6 +56,8 @@
       "tvlUsd": 98765,
       "turnover": 0.85,
       "score": 63.5,
+      "isTokenizedStock": false,
+      "isStockLookalike": false,
       "poolScore": {
         "score": 52.5,
         "status": "provisional",
@@ -70,6 +74,8 @@
       "tvlUsd": 50123,
       "turnover": 3.5,
       "score": 40.0,
+      "isTokenizedStock": false,
+      "isStockLookalike": false,
       "poolScore": null
     }
   ],

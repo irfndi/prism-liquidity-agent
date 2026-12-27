@@ -976,6 +976,7 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 3,
   },
   { envKey: "SIBLING_POOL_GUARD_ENABLED", kind: "boolean", field: "siblingPoolGuardEnabled" },
+  { envKey: "BLOCK_STOCK_LOOKALIKES", kind: "boolean", field: "blockStockLookalikes" },
   {
     envKey: "HOLDER_CLUSTER_SCREENING_ENABLED",
     kind: "boolean",

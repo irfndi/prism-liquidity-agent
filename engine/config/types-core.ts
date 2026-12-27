@@ -32,6 +32,9 @@ export interface AppConfigCore {
   readonly rwaMarketHoursGuardEnabled?: boolean;
   /** Mints treated as tokenized equities by the RWA guard. */
   readonly rwaMints?: ReadonlySet<string>;
+  /** Opt-in stock-lookalike screening (default false): reject pools whose leg
+   *  symbol imitates a curated US equity ticker without an `rwaMints` mint. */
+  readonly blockStockLookalikes?: boolean;
   /** Minutes before 16:00 ET treated as closed (default 15). */
   readonly rwaPreCloseBufferMinutes?: number;
   /** Minimum interval between Solana RPC requests (ms). Defaults to 250. */
