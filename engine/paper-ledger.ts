@@ -470,6 +470,21 @@ export function normalEntryRangeReasonSuffix(
   return taSuffix + tpSuffix;
 }
 
+/**
+ * The single-sided leg a normal-lane ENTER will actually force, from the SAME
+ * precedence the decision fields use: a support-range band is two-sided, else
+ * the TA dip shape, else the TP-rearm dip (always quote-side Y). The
+ * below-spot BidAsk plan is resolved by the lane and wins over all three.
+ */
+export function resolveNormalEntrySingleSidedSide(
+  supportRangePlan: SupportRangePlan | null,
+  poolTaDip: TaEntryDip | null,
+  tpRearmPlan: ReturnType<typeof planTpRearm> | null,
+): EntrySingleSidedSide | undefined {
+  if (supportRangePlan !== null) return undefined;
+  return poolTaDip?.singleSided ?? tpRearmPlan?.singleSidedSide;
+}
+
 export function applyNormalEntryRangeFields(
   decision: AgentDecision,
   supportRangePlan: SupportRangePlan | null,
@@ -480,14 +495,19 @@ export function applyNormalEntryRangeFields(
     decision.entrySupportRange = supportRangePlan;
     return;
   }
+  const singleSidedSide = resolveNormalEntrySingleSidedSide(
+    supportRangePlan,
+    poolTaDip,
+    tpRearmPlan,
+  );
   if (poolTaDip !== null) {
     decision.entryDipOffsetBins = poolTaDip.dipOffsetBins;
-    decision.entrySingleSidedSide = poolTaDip.singleSided ?? undefined;
+    decision.entrySingleSidedSide = singleSidedSide;
     return;
   }
   if (tpRearmPlan !== null) {
     decision.entryDipOffsetBins = tpRearmPlan.dipOffsetBins;
-    decision.entrySingleSidedSide = tpRearmPlan.singleSidedSide;
+    decision.entrySingleSidedSide = singleSidedSide;
   }
 }
 

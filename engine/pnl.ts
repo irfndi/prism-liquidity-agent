@@ -517,14 +517,16 @@ export function advanceEquityPeak(input: {
 }
 
 /**
- * Minimum wall-clock gap between an implausible (>5×) peak observation and
- * the read that may corroborate it. The adapter caches `getPositionValueUsd`
- * for 60 s (`POSITION_VALUE_CACHE_TTL_MS` in
- * `engine/adapter/live/wallet-and-positions.ts`), so a shorter gap could
- * "confirm" a glitch with a replay of the same cached mark. A confirming read
- * at or beyond this gap is guaranteed to have bypassed that cache.
+ * Minimum wall-clock gap between two independent observations of the same
+ * `getPositionValueUsd` mark. The adapter caches the mark for 60 s
+ * (`POSITION_VALUE_CACHE_TTL_MS` in
+ * `engine/adapter/live/wallet-and-positions.ts`), so a shorter gap can replay
+ * the exact same cached value: it can neither corroborate an implausible
+ * equity peak (`EquityPeakSpikeCorroborator`) nor count as a second loss-cap
+ * breach observation (`confirmLossCapBreach`). A read at or beyond this gap is
+ * guaranteed to have bypassed that cache.
  */
-const EQUITY_PEAK_MIN_CORROBORATION_GAP_MS = 61_000;
+export const MARK_FRESH_OBSERVATION_GAP_MS = 61_000;
 /** Bound for the in-process pending-spike candidate map (closed rows prune). */
 const MAX_PENDING_EQUITY_PEAK_SPIKES = 500;
 /** Two independent observations must agree within this ratio band. */
@@ -579,7 +581,7 @@ export class EquityPeakSpikeCorroborator {
     positionId: string,
     observation: EquityPeakSpikeObservation,
     nowMs: number,
-    minGapMs: number = EQUITY_PEAK_MIN_CORROBORATION_GAP_MS,
+    minGapMs: number = MARK_FRESH_OBSERVATION_GAP_MS,
   ): EquityPeakSpikeCorroboration {
     const spike = equityPeakSpike(observation);
     if (spike === null) {

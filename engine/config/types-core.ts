@@ -441,13 +441,16 @@ export interface AppConfigCore {
    */
   readonly singleSidedMaxPositionLossPct?: number;
   /**
-   * Consecutive fast-watchdog polls a loss-cap breach must persist before the
-   * `[position-loss-cap]` EXIT fires (`POSITION_LOSS_CAP_CONFIRM_POLLS`,
-   * default 1 = immediate, the shipped behavior). `>= 2` confirms the breach
-   * across consecutive `POSITION_RISK_POLL_MS` ticks (2 polls = 60 s at 30 s)
-   * so a single-tick wick is not sold at the local bottom; any healthy poll
-   * resets the streak, and a drawdown at/over 1.5× the effective cap still
-   * exits on the first poll (rug bypass). Integer, clamped 1–10.
+   * Consecutive fast-watchdog observations a loss-cap breach must persist
+   * before the `[position-loss-cap]` EXIT fires
+   * (`POSITION_LOSS_CAP_CONFIRM_POLLS`, default 1 = immediate, the shipped
+   * behavior). `>= 2` confirms the breach across that many FRESH observations
+   * — each counted at least 61 s after the previous one, past the adapter's
+   * 60 s `getPositionValueUsd` mark cache, so a cached repeat cannot
+   * double-count; `2` therefore means two fresh observations >= 61 s apart,
+   * NOT two 30 s polls. A healthy poll resets the streak, and a drawdown at or
+   * over 1.5× the effective cap still exits on the first poll (rug bypass).
+   * Integer, clamped 1–10.
    */
   readonly positionLossCapConfirmPolls?: number;
   /**

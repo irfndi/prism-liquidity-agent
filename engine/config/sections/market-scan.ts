@@ -459,10 +459,12 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       1,
     );
-    // Opt-in consecutive-poll confirmation for the fast watchdog's loss cap:
-    // 1 = immediate exit (shipped behavior); >= 2 requires that many
-    // consecutive POSITION_RISK_POLL_MS breach polls (2 × 30 s = 60 s), while
-    // a drawdown at/over 1.5× the cap still exits on the first poll.
+    // Opt-in confirmation for the fast watchdog's loss cap: 1 = immediate exit
+    // (shipped behavior); >= 2 requires that many breached FRESH observations
+    // — each counted at least 61 s after the previous one (past the adapter's
+    // 60 s mark cache), so cached mark replays cannot double-count; 2 = two
+    // fresh observations >= 61 s apart, NOT "two 30 s polls = 60 s". A drawdown
+    // at/over 1.5× the cap still exits on the first poll.
     const positionLossCapConfirmPolls = Math.ceil(
       yield* validatedNumber("POSITION_LOSS_CAP_CONFIRM_POLLS", 1, 1, 10),
     );

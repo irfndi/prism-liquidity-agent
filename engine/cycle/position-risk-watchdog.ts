@@ -53,6 +53,7 @@ import {
   positionLossCapReasoning,
   positionLossFraction,
   resolveEffectiveMaxPositionLossPct,
+  type LossCapBreachState,
 } from "../position-loss-cap.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { EntryPrepService, type EntryPrepApi } from "../services.js";
@@ -87,23 +88,26 @@ import { estimatePositionValue, quoteAdjustedHodlUsd } from "./position-mark.js"
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 /**
- * Per-runtime loss-cap breach streaks for the opt-in consecutive-poll
- * confirmation (`POSITION_LOSS_CAP_CONFIRM_POLLS`). Keyed by runtime so the
- * watchdog closure owns the state without widening `LiveProgramRuntime`; the
- * map is collected with the runtime.
+ * Per-runtime loss-cap breach observations for the opt-in confirmation
+ * (`POSITION_LOSS_CAP_CONFIRM_POLLS`). Keyed by runtime so the watchdog closure
+ * owns the state without widening `LiveProgramRuntime`; the map is collected
+ * with the runtime.
  */
-const lossCapStreaksByRuntime = new WeakMap<LiveProgramRuntime, Map<string, number>>();
+const lossCapStreaksByRuntime = new WeakMap<LiveProgramRuntime, Map<string, LossCapBreachState>>();
 
-function lossCapStreaksFor(rt: LiveProgramRuntime): Map<string, number> {
+function lossCapStreaksFor(rt: LiveProgramRuntime): Map<string, LossCapBreachState> {
   let streaks = lossCapStreaksByRuntime.get(rt);
   if (streaks === undefined) {
-    streaks = new Map<string, number>();
+    streaks = new Map<string, LossCapBreachState>();
     lossCapStreaksByRuntime.set(rt, streaks);
   }
   return streaks;
 }
 
-function pruneLossCapStreaks(streaks: Map<string, number>, activeIds: ReadonlySet<string>): void {
+function pruneLossCapStreaks(
+  streaks: Map<string, LossCapBreachState>,
+  activeIds: ReadonlySet<string>,
+): void {
   for (const positionId of streaks.keys()) {
     if (!activeIds.has(positionId)) streaks.delete(positionId);
   }
@@ -436,7 +440,7 @@ function evaluateWatchdogIlDominance(
 
 /**
  * Left-tail hard stop (capital protection wins over every other gate), with the
- * opt-in consecutive-poll confirmation. Returns the EXIT decision once the
+ * opt-in fresh-observation confirmation. Returns the EXIT decision once the
  * breach is confirmed (or severe); null while a breach is still pending.
  */
 function evaluateWatchdogLossCap(
@@ -452,22 +456,26 @@ function evaluateWatchdogLossCap(
     maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
   };
   const confirmPolls = rt.config.positionLossCapConfirmPolls ?? 1;
-  // Opt-in consecutive-poll confirmation (default 1 = exit on this poll).
-  // A deep crash at/over 1.5× the cap bypasses confirmation entirely.
-  const confirmation = confirmLossCapBreach(
-    lossCapStreaksFor(rt),
-    pos.positionId,
-    isPositionLossCapBreached(lossInput),
+  // Opt-in confirmation: a breach only fires after `confirmPolls` FRESH
+  // observations (spaced past the 60 s adapter mark cache), so a cached mark
+  // replay cannot double-count itself. Default 1 = exit on this poll. A deep
+  // crash at/over 1.5× the cap bypasses confirmation entirely.
+  const confirmation = confirmLossCapBreach(lossCapStreaksFor(rt), pos.positionId, {
+    breached: isPositionLossCapBreached(lossInput),
     confirmPolls,
-    isSeverePositionLossCapBreach(lossInput),
-  );
+    nowMs: Date.now(),
+    severeBreach: isSeverePositionLossCapBreach(lossInput),
+  });
   if (confirmation.pending && confirmation.streak === 1) {
-    logger.info("[risk-watchdog] loss-cap breach awaiting consecutive-poll confirmation", {
-      pool: pool.address,
-      position: pos.positionId,
-      streak: confirmation.streak,
-      confirmPolls,
-    });
+    logger.info(
+      "[risk-watchdog] loss-cap breach awaiting a fresh confirming observation (past the 60 s mark cache)",
+      {
+        pool: pool.address,
+        position: pos.positionId,
+        streak: confirmation.streak,
+        confirmPolls,
+      },
+    );
   }
   return confirmation.fire
     ? watchdogExitDecision(pool.address, pos.positionId, positionLossCapReasoning(lossInput))

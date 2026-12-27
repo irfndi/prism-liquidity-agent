@@ -51,20 +51,22 @@ interface EntryLossCapConfig {
 
 /**
  * The loss cap an entry will actually carry once open: the dedicated
- * single-sided cap when the planned entry is single-sided (TA limit-proxy /
- * support dip) and `SINGLE_SIDED_MAX_POSITION_LOSS_PCT > 0`, else the symmetric
+ * single-sided cap when execution will force a single-sided deposit and
+ * `SINGLE_SIDED_MAX_POSITION_LOSS_PCT > 0`, else the symmetric
  * `MAX_POSITION_LOSS_PCT` (default 0.35). Mirrors
- * `resolveEffectiveMaxPositionLossPct` using ENTRY-TIME shape evidence.
+ * `resolveEffectiveMaxPositionLossPct`; the caller supplies the EXECUTION-RESOLVED
+ * shape (not just the TA dip) so a TP-rearm single-sided Y entry, a below-spot
+ * BidAsk bid and a support-range band each price the cap the position will
+ * really enforce.
  */
-function resolveEntryEffectiveLossCapPct(config: EntryLossCapConfig, frame: LivePoolFrame): number {
+function resolveEntryEffectiveLossCapPct(config: EntryLossCapConfig, singleSided: boolean): number {
   const configuredBase = config.maxPositionLossPct;
   const base =
     configuredBase != null && Number.isFinite(configuredBase)
       ? configuredBase
       : DEFAULT_MAX_POSITION_LOSS_PCT;
   const dedicated = config.singleSidedMaxPositionLossPct;
-  const singleSided = frame.poolTaDip?.singleSided ?? null;
-  if (singleSided !== null && dedicated != null && Number.isFinite(dedicated) && dedicated > 0) {
+  if (singleSided && dedicated != null && Number.isFinite(dedicated) && dedicated > 0) {
     return dedicated;
   }
   return base;
@@ -383,12 +385,15 @@ function evaluateExpectedProfitFloor(
   });
 }
 
-/** `[expected-profit]` for normal-lane entries (true = blocked). */
+/** `[expected-profit]` for normal-lane entries (true = blocked). `singleSided`
+ *  is the EXECUTION-RESOLVED deposit shape (below-spot BidAsk / TA dip /
+ *  TP-rearm), so the payoff floor prices the loss cap the position will carry. */
 export function evaluateExpectedProfitGate(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
   positionSizeUsd: number,
-  measuredExitSlippagePct?: number | null,
+  measuredExitSlippagePct: number | null | undefined,
+  singleSided: boolean,
 ): Effect.Effect<EntryEconomicGateResult, never> {
   return Effect.gen(function* () {
     if (!(positionSizeUsd > 0)) return PASS;
@@ -458,7 +463,7 @@ export function evaluateExpectedProfitGate(
       dailyFeesUsd,
       minNetUsd,
       slippageNote,
-      effectiveLossCapPct: resolveEntryEffectiveLossCapPct(rt.config, frame),
+      effectiveLossCapPct: resolveEntryEffectiveLossCapPct(rt.config, singleSided),
       minRiskRewardRatio: rt.config.expectedProfitMinRiskRewardRatio ?? 0,
     });
     return floorVerdict ?? PASS;

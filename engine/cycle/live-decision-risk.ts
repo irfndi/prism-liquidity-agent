@@ -1074,7 +1074,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           const verdict =
             mode === "launch"
               ? yield* evaluateLaunchEntryNetGate(rt, frame, sizeUsd)
-              : yield* evaluateExpectedProfitGate(rt, frame, sizeUsd);
+              : yield* evaluateExpectedProfitGate(
+                  rt,
+                  frame,
+                  sizeUsd,
+                  undefined,
+                  decision.entrySingleSidedSide !== undefined,
+                );
           if (!verdict.blocked) return null;
           yield* rt.memory
             .upsert({

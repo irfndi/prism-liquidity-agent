@@ -13,7 +13,7 @@
  *   - fail-open on RPC errors (per pool, other held pools still evaluated);
  *   - normal scan cycles also get `[tremor-exit]` protection in paper mode.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import {
   DbService,
@@ -539,13 +539,24 @@ describe("position risk watchdog — protective exits on held paper positions", 
   });
 });
 
-describe("position risk watchdog — loss-cap consecutive-poll confirmation", () => {
+describe("position risk watchdog — loss-cap fresh-observation confirmation", () => {
   const confirmConfig = {
     maxPositionLossPct: 0.1,
     tremorExitMinDrops: 0,
     takeProfitEnabled: false,
     ilProtectionEnabled: false,
   } as const;
+
+  // The confirmation counts only observations spaced past the adapter's 60 s
+  // mark cache, so these integration tests move wall-clock time between polls.
+  // Fake Date only (Effect scheduling stays on real microtasks).
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_700_000_000_000);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   /** Live-identity row so an exact mark can be injected (paper marks are
    *  range-clamped and cannot express a −11.6% vs −16% boundary precisely). */
@@ -585,16 +596,26 @@ describe("position risk watchdog — loss-cap consecutive-poll confirmation", ()
     return { h, setMark: (next) => (markUsd = next) };
   }
 
-  it("waits for the configured consecutive breach polls (2 × 30s = 60s)", async () => {
+  it("requires two FRESH (>60 s apart) breach observations at confirmPolls 2", async () => {
     const { h } = await makeConfirmHarness(2, 884); // −11.6% on a −10% cap
     await seedPosition(h, liveMarkPosition());
 
+    const t0 = Date.now();
     await poll(h);
     expect(h.decisions).toHaveLength(0);
     expect(h.rt.trackedPositions.size).toBe(1);
     expect(h.alerts).toHaveLength(0);
     expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
 
+    // t=30 s: inside the 60 s mark cache — the poll may replay the SAME cached
+    // mark, so it must not count as a second observation and confirm an EXIT.
+    vi.setSystemTime(t0 + 30_000);
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+
+    // t=61 s: past the cache, a genuinely fresh breached read confirms.
+    vi.setSystemTime(t0 + 61_000);
     await poll(h);
     expect(h.decisions).toHaveLength(1);
     const decision = h.decisions[0]!;
@@ -611,19 +632,28 @@ describe("position risk watchdog — loss-cap consecutive-poll confirmation", ()
     const { h, setMark } = await makeConfirmHarness(2, 884);
     await seedPosition(h, liveMarkPosition());
 
-    await poll(h); // breach poll 1 — pending, no exit
+    const t0 = Date.now();
+    await poll(h); // counted breach observation 1 — pending, no exit
     expect(h.decisions).toHaveLength(0);
 
-    setMark(950); // −5%: back above the floor, healthy poll resets the streak
+    // t=30 s: −5% is back above the floor — a healthy poll resets immediately,
+    // even though it is inside the cache window.
+    vi.setSystemTime(t0 + 30_000);
+    setMark(950);
     await poll(h);
     expect(h.decisions).toHaveLength(0);
 
-    setMark(884); // breach again — one fresh poll is not enough
+    // t=61 s: breach again — this is a NEW episode, so it needs its own fresh
+    // confirmation instead of landing the pre-reset observation.
+    vi.setSystemTime(t0 + 61_000);
+    setMark(884);
     await poll(h);
     expect(h.decisions).toHaveLength(0);
     expect(h.rt.trackedPositions.size).toBe(1);
 
-    await poll(h); // second CONSECUTIVE breach poll confirms
+    // t=122 s: second fresh breach observation confirms.
+    vi.setSystemTime(t0 + 122_000);
+    await poll(h);
     expect(h.decisions).toHaveLength(1);
     expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
     expect(h.rt.trackedPositions.size).toBe(0);
