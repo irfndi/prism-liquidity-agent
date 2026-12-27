@@ -83,7 +83,7 @@ import { versionPolicy } from "./parity-version-policy.js";
 import { copySignal } from "./parity-copy-signal.js";
 import { clmmPaper } from "./parity-clmm-paper.js";
 import { solBid } from "./parity-sol-bid.js";
-import { companionCardFrameDiffs, companionCardGoldenDiffs } from "./parity-companion-card.js";
+import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -1948,10 +1948,6 @@ for (const family of selected) {
     report(`${family.id} fixture staleness`, family.checkFixture(fixtures.get(family.id) ?? "")) &&
     ok;
 }
-if (companionCardSelected) {
-  ok = report("companion-card golden staleness", companionCardGoldenDiffs()) && ok;
-}
-
 const bin = resolveBinary(process.argv.includes("--build"));
 if (!bin) {
   const why = "no Blood binary and no `blood` on PATH";

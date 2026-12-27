@@ -20,7 +20,7 @@ import {
 import { AdapterService, DbService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
 import { classifyTokenizedStockLeg } from "../engine/stock-lookalike.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 import { resolveCliDbPath } from "./runtime.js";
 
 /**

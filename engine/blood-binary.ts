@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 
 /**
  * Shared Blood binary resolution and frame runner for the CLI renderers
- * (`prism tui`, `prism scan-diag`, `prism backtest`).
+ * (`prism tui`, `prism scan-diag`, `prism backtest`, the companion cards) and
+ * the bot router.
  *
  * Binary resolution order (first hit wins):
  *   1. `PRISM_BLOOD_BIN` — explicit override; if set but absent, resolution fails

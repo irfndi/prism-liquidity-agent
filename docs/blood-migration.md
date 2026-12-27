@@ -478,7 +478,9 @@ cannot grow a dead dual implementation:
   (scan-diag-golden and backtest-summary-golden under bench/).
 - Kept `ScanDiagReport` and `BacktestSummary` as the documents both output modes share,
   and kept the golden frames under `native/blood/golden/` as the pinned contracts.
-- The shared resolver in `cli/blood-binary.ts` now fails honestly (`requireBloodFrame`)
+- The shared resolver in `engine/blood-binary.ts` (moved down from the CLI layer,
+  since `engine/companion-cards.ts` and the bot router use it too) now fails honestly
+  (`requireBloodFrame`)
   when the binary is missing or cannot render; release users are told to reinstall
   Prism (or set `PRISM_BLOOD_BIN`), source checkouts to run
   `bun run scripts/blood/parity.ts --build`, and both are pointed at `--json`.
@@ -1235,8 +1237,11 @@ renderer are the parts with an integer contract, so they gate here.
   fresh, one millisecond past expired, `ttl <= 0` expired). `Main.lean` adds
   the 8-arg `companion_cmd_guard` probe.
 - **`companion-card`** (`native/blood/companion_card_frame.blood`) — the
-  deterministic `/open` position card and shareable `/pnl` card renderer,
-  mirroring `renderCompanionCard` in `engine/companion-cards.ts` line for line.
+  deterministic `/open` position card and shareable `/pnl` card renderer. It is
+  the only card renderer: `renderCompanionCard` in `engine/companion-cards.ts`
+  flattens the validated document and renders through `requireBloodFrame`, and
+  the old TypeScript text formatter was deleted. `prism bot card open|pnl` and
+  the bot router's `/open` and `/pnl` replies both render through it.
   Every USD figure arrives as integer cents and every percentage as integer
   basis points, so the frame has no float formatting, locale grouping or
   clock. The `/pnl` card supports `percent` privacy mode (hides every USD
@@ -1256,12 +1261,10 @@ renderer are the parts with an integer contract, so they gate here.
   card inputs and goldens live beside it
   (`native/blood/fixtures/companion-card-<case>.json` +
   `companion-card-<case>.golden.txt`, 9 cases: open full/empty/unknown-range/
-  single and pnl full/percent/no-tip/empty/zero-sign) via
-  `scripts/blood/gen-companion-card-fixtures.ts`, with
-  `scripts/blood/parity-companion-card.ts` checking both legs: the TS
-  reference renderer against the committed goldens (stale goldens fail even
-  without a toolchain) and the Blood binary against the same goldens and the
-  TS output.
+  single and pnl full/percent/no-tip/empty/zero-sign), with
+  `scripts/blood/parity-companion-card.ts` diffing the Blood binary against
+  those committed goldens (the goldens are the contract; the TS text formatter
+  and its golden generator were deleted).
 - `native/blood/prism_kernels.blood` gained `companion-guard` and
   `companion-card` (40 subcommands: 32 integer kernel families plus 8 frames);
   `native/blood/kernel_tests.blood` gained 12 law-replay/property/malformed
@@ -1271,8 +1274,8 @@ renderer are the parts with an integer contract, so they gate here.
   dropping the sensitive-key gate on `config-set` turned it red on 11 rows;
   loosening the win-rate half-up boundary (`bps + 5` → `bps + 4`) turned the
   companion-card leg red on 2 diffs (the pnl-no-tip golden line and its
-  TS-vs-Blood twin); renaming the card footer turned it red on 18 diffs
-  (9 cases × golden + TS-vs-Blood legs).
+  TS-vs-Blood twin before the TS formatter was deleted); renaming the card
+  footer turned it red on 18 diffs (9 cases × golden + TS-vs-Blood legs).
 
 After the W16 addition (2026-12-26): **34,584 fixture rows across thirty-two
 kernel families** (33,802 + 782) plus the eight frame families; `blood test`

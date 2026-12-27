@@ -13,7 +13,7 @@ import {
   type CalibrationObservation,
 } from "../engine/fidelity-calibration.js";
 import { getPrismDbPath } from "../engine/paths.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 
 interface AuditReplayArgs {
   readonly dbPath: string;

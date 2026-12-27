@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import fs from "node:fs";
@@ -16,6 +16,7 @@ import {
   type CompanionPosition,
   type CompanionSummary,
 } from "../engine/companion-bot-router.js";
+import { flattenCompanionCard, type CompanionCardFlatDocument } from "../engine/companion-cards.js";
 import type { CompanionEvent, CompanionEventType } from "../engine/companion-events.js";
 import { HttpStatusServer } from "../engine/http-status-server.js";
 import { DbLive } from "../engine/db-service.js";
@@ -255,6 +256,27 @@ function scanBody(): JsonValue {
   };
 }
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+/** A stand-in Blood binary: logs the subcommand, copies the payload, writes a fixed frame. */
+function installFakeBlood(frameText: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-companion-router-blood-"));
+  const bin = path.join(dir, "prism-blood-kernels");
+  const subcommandLog = path.join(dir, "subcommand.txt");
+  const payloadPath = path.join(dir, "payload.json");
+  const framePath = path.join(dir, "frame.txt");
+  fs.writeFileSync(framePath, frameText);
+  fs.writeFileSync(
+    bin,
+    `#!/bin/sh\nprintf '%s' "$1" > '${subcommandLog}'\ncp "$2" '${payloadPath}'\ncat '${framePath}' > "$3"\n`,
+  );
+  fs.chmodSync(bin, 0o755);
+  vi.stubEnv("PRISM_BLOOD_BIN", bin);
+  return { subcommandLog, payloadPath };
+}
+
 function routerWith(
   fetchImpl: typeof globalThis.fetch,
   overrides: Partial<Parameters<typeof createCompanionBotRouter>[0]> = {},
@@ -339,15 +361,22 @@ describe("companion bot guard-first routing", () => {
 });
 
 describe("companion bot read commands", () => {
-  it("renders /open through the deterministic card", async () => {
+  it("renders /open through the Blood card frame", async () => {
     const recorded = routeFetch({ "/v1/positions": { body: positionsBody() } });
     const router = routerWith(recorded.fetch);
+    const fake = installFakeBlood("PRISM · OPEN POSITIONS\nPowered by Prism\n");
     const reply = await router.handle({ chatId: CHAT, text: "/open", channel: "telegram" });
     expect(reply.ok).toBe(true);
-    expect(reply.text).toContain("PRISM · OPEN POSITIONS");
-    expect(reply.text).toContain("SOL/USDC · LAUNCH · IN RANGE");
-    expect(reply.text).toContain("BONK/SOL · NORMAL · BELOW RANGE");
-    expect(reply.text).toContain("Powered by Prism");
+    expect(reply.text).toBe("PRISM · OPEN POSITIONS\nPowered by Prism");
+    expect(fs.readFileSync(fake.subcommandLog, "utf8")).toBe("companion-card");
+    // SAFETY: the fake Blood binary copied the flattened companion-card wire document.
+    const payload = JSON.parse(
+      fs.readFileSync(fake.payloadPath, "utf8"),
+    ) as CompanionCardFlatDocument;
+    expect(payload).toEqual(
+      flattenCompanionCard(buildOpenCardDocumentFromPositions(CARD_POSITIONS, 1_760_000_000_000)),
+    );
+    expect(payload.positions.map((position) => position.pair)).toEqual(["SOL/USDC", "BONK/SOL"]);
     expect(recorded.calls).toEqual(["http://127.0.0.1:18790/v1/positions"]);
   });
 
@@ -369,18 +398,36 @@ describe("companion bot read commands", () => {
       "/v1/summary": { body: summaryBody({ pnl: pnlPerformance() }) },
     });
     const router = routerWith(recorded.fetch);
+    const frame = [
+      "PRISM · PNL CARD · 7D",
+      "closed 2 · win rate 100.0%",
+      "realized +8.00%",
+      "Powered by Prism",
+    ].join("\n");
+    const fake = installFakeBlood(`${frame}\n`);
     const reply = await router.handle({
       chatId: CHAT,
       text: "/pnl % 7d no-tip",
       channel: "telegram",
     });
     expect(reply.ok).toBe(true);
-    expect(reply.text).toContain("PRISM · PNL CARD · 7D");
-    expect(reply.text).toContain("closed 2 · win rate 100.0%");
-    expect(reply.text).toContain("realized +8.00%");
+    expect(reply.text).toBe(frame);
     expect(reply.text).not.toContain("$");
     expect(reply.text).not.toContain("tips:");
-    expect(reply.text).toContain("Powered by Prism");
+    // SAFETY: the fake Blood binary copied the flattened companion-card wire document.
+    const payload = JSON.parse(
+      fs.readFileSync(fake.payloadPath, "utf8"),
+    ) as CompanionCardFlatDocument;
+    expect(payload).toMatchObject({
+      card: "pnl",
+      period: "7d",
+      privacy: "percent",
+      hide_tip_hint: true,
+      closed_positions: 2,
+      win_rate_bps: 10_000,
+      realized_pnl_cents: 800,
+      realized_pnl_bps: 800,
+    });
     expect(recorded.calls).toEqual(["http://127.0.0.1:18790/v1/summary?include=pnl"]);
   });
 
@@ -448,14 +495,17 @@ describe("companion bot read commands", () => {
     expect(reply.text).toContain("unexpected /v1 payload");
   });
 
-  it("never includes URLs, wallet keys, or RPC secrets in card output", async () => {
+  it("never includes URLs, wallet keys, or RPC secrets in the card payload or frame", async () => {
     const recorded = routeFetch({
       "/v1/positions": { body: positionsBody() },
     });
     const router = routerWith(recorded.fetch);
+    const fake = installFakeBlood("PRISM · OPEN POSITIONS\nPowered by Prism\n");
     const reply = await router.handle({ chatId: CHAT, text: "/open", channel: "telegram" });
+    const payload = fs.readFileSync(fake.payloadPath, "utf8");
     for (const secret of ["https://", "WALLET_PRIVATE_KEY", "SOLANA_RPC_URL", ".env"]) {
       expect(reply.text).not.toContain(secret);
+      expect(payload).not.toContain(secret);
     }
   });
 });
@@ -733,6 +783,9 @@ describe("companion /v1/summary?include=pnl", () => {
         expect(summary.value.pnl?.periods["all-time"].bestTradeUsd).toBe(12.5);
         expect(summary.value.pnl?.periods["all-time"].worstTradeUsd).toBe(-5);
 
+        const fake = installFakeBlood(
+          "PRISM · PNL CARD · 30D\nclosed 2 · win rate 100.0%\nrealized +8.00%\nPowered by Prism\n",
+        );
         const router = createCompanionBotRouter({
           apiBaseUrl: base,
           allowlistedChatIds: [CHAT],
@@ -746,6 +799,16 @@ describe("companion /v1/summary?include=pnl", () => {
         expect(reply.text).toContain("PRISM · PNL CARD · 30D");
         expect(reply.text).toContain("closed 2");
         expect(reply.text).not.toContain("$");
+        // SAFETY: the fake Blood binary copied the flattened companion-card wire document.
+        const payload = JSON.parse(
+          fs.readFileSync(fake.payloadPath, "utf8"),
+        ) as CompanionCardFlatDocument;
+        expect(payload).toMatchObject({
+          card: "pnl",
+          period: "30d",
+          privacy: "percent",
+          closed_positions: 2,
+        });
       } finally {
         await Effect.runPromise(server.stop());
       }

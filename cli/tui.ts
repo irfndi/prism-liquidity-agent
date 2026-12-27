@@ -1,4 +1,4 @@
-import { requireBloodBinary } from "./blood-binary.js";
+import { requireBloodBinary } from "../engine/blood-binary.js";
 import { createWatchStatusSource, type WatchStatusSource } from "./watch.js";
 import {
   RENDERER_BLOOD,

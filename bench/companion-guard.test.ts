@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -19,14 +20,12 @@ import {
 import {
   buildCompanionOpenCard,
   buildCompanionPnlCard,
+  flattenCompanionCard,
   renderCompanionCard,
   type CompanionOpenCardPositionInput,
 } from "../engine/companion-cards.js";
 import { companionGuard } from "../scripts/blood/parity-companion-guard.js";
-import {
-  COMPANION_CARD_CASES,
-  companionCardGoldenDiffs,
-} from "../scripts/blood/parity-companion-card.js";
+import { COMPANION_CARD_CASES } from "../scripts/blood/parity-companion-card.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const NOW = 1_760_000_000_000;
@@ -373,56 +372,53 @@ describe("companion guard fixture parity", () => {
   });
 });
 
-describe("companion cards: /open", () => {
-  it("renders the deterministic open-position card", () => {
-    const doc = buildCompanionOpenCard([
-      POSITION,
-      {
-        pair: "JUP/SOL",
-        lane: "hot-window",
-        inRange: false,
-        oorSide: "below",
-        entryUsd: 25,
-        currentUsd: 22.1,
-        feesUsd: 0.75,
-        unrealizedPnlUsd: -2.9,
-        unrealizedPnlPct: -11.6,
-        ageMinutes: 45,
-      },
-    ]);
-    expect(renderCompanionCard(doc)).toBe(
-      [
-        "PRISM · OPEN POSITIONS",
-        "2 open · uPnL -$0.14 (-0.19%)",
-        "----------------------------------------",
-        "SOL/USDC · NORMAL · IN RANGE",
-        "entry $50.00 -> now $52.34 (+5.52%)",
-        "fees $0.42 · uPnL +$2.76 (+5.52%) · 3h 12m",
-        "----------------------------------------",
-        "JUP/SOL · HOT-WINDOW · BELOW RANGE",
-        "entry $25.00 -> now $22.10 (-11.60%)",
-        "fees $0.75 · uPnL -$2.90 (-11.60%) · 45m",
-        "----------------------------------------",
-        "TOTAL entry $75.00 -> now $74.44",
-        "fees $1.17 · uPnL -$0.14 (-0.19%)",
-        "Powered by Prism",
-      ].join("\n"),
-    );
-  });
+function tempDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
 
-  it("reports an unknown range as RANGE UNKNOWN, never in-range", () => {
+/** A stand-in Blood binary: logs the subcommand, copies the payload, writes a fixed frame. */
+function fakeBloodBinary(frameText: string) {
+  const dir = tempDir("companion-card-blood-");
+  const bin = join(dir, "prism-blood-kernels");
+  const subcommandLog = join(dir, "subcommand.txt");
+  const payloadPath = join(dir, "payload.json");
+  const framePath = join(dir, "frame.txt");
+  writeFileSync(framePath, frameText);
+  writeFileSync(
+    bin,
+    `#!/bin/sh\nprintf '%s' "$1" > '${subcommandLog}'\ncp "$2" '${payloadPath}'\ncat '${framePath}' > "$3"\n`,
+  );
+  chmodSync(bin, 0o755);
+  return { bin, subcommandLog, payloadPath };
+}
+
+function failingBloodBinary(): string {
+  const bin = join(tempDir("companion-card-blood-fail-"), "prism-blood-kernels");
+  writeFileSync(bin, "#!/bin/sh\nexit 1\n");
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+const CARD_GOLDEN_DIR = join(ROOT, "native/blood/fixtures");
+
+const PNL = {
+  period: "all-time" as const,
+  closedPositions: 42,
+  winRatePct: 61.9,
+  realizedPnlUsd: 123.45,
+  realizedPnlPct: 12.35,
+  capitalDeployedUsd: 1000,
+  feesEarnedUsd: 87.65,
+  bestTradeUsd: 42.1,
+  worstTradeUsd: -18.2,
+};
+
+describe("companion cards: /open", () => {
+  it("reports an unknown range state as unknown, never in-range", () => {
     const doc = buildCompanionOpenCard([
       { ...POSITION, pair: "BONK/SOL", lane: "fallen-angel", inRange: null, oorSide: null },
     ]);
-    const text = renderCompanionCard(doc);
-    expect(text).toContain("BONK/SOL · FALLEN-ANGEL · RANGE UNKNOWN");
-    expect(text).not.toContain("IN RANGE");
-  });
-
-  it("renders an honest empty state", () => {
-    expect(renderCompanionCard(buildCompanionOpenCard([]))).toBe(
-      ["PRISM · OPEN POSITIONS", "no open positions", "Powered by Prism"].join("\n"),
-    );
+    expect(doc.positions[0]?.rangeStatus).toBe("unknown");
   });
 
   it("computes totals from the integer-cents parts", () => {
@@ -435,23 +431,6 @@ describe("companion cards: /open", () => {
     expect(doc.totals.unrealizedPnlBps).toBe(Math.round((277 * 10_000) / 8001));
   });
 
-  it("formats ages compactly", () => {
-    for (const [minutes, label] of [
-      [0, "0m"],
-      [59, "59m"],
-      [60, "1h"],
-      [192, "3h 12m"],
-      [1440, "1d"],
-      [1500, "1d 1h"],
-      [2880, "2d"],
-    ] as const) {
-      const text = renderCompanionCard(
-        buildCompanionOpenCard([{ ...POSITION, ageMinutes: minutes }]),
-      );
-      expect(text, String(minutes)).toContain(`· ${label}`);
-    }
-  });
-
   it("rejects labels that would break the card frame", () => {
     expect(() =>
       buildCompanionOpenCard([{ ...POSITION, pair: "SOL/USDC\nWALLET_PRIVATE_KEY" }]),
@@ -460,119 +439,78 @@ describe("companion cards: /open", () => {
 });
 
 describe("companion cards: /pnl", () => {
-  const PNL = {
-    period: "all-time" as const,
-    closedPositions: 42,
-    winRatePct: 61.9,
-    realizedPnlUsd: 123.45,
-    realizedPnlPct: 12.35,
-    capitalDeployedUsd: 1000,
-    feesEarnedUsd: 87.65,
-    bestTradeUsd: 42.1,
-    worstTradeUsd: -18.2,
-  };
-
-  it("renders the shareable USD card with the tip hint", () => {
-    expect(renderCompanionCard(buildCompanionPnlCard(PNL))).toBe(
-      [
-        "PRISM · PNL CARD · ALL TIME",
-        "closed 42 · win rate 61.9%",
-        "realized +$123.45 (+12.35%)",
-        "capital $1000.00 · fees $87.65",
-        "best +$42.10 · worst -$18.20",
-        "----------------------------------------",
-        "tips: optional · ask the operator for the address",
-        "Powered by Prism",
-      ].join("\n"),
+  it("flattens the pnl document into the wire shape", () => {
+    const flat = flattenCompanionCard(
+      buildCompanionPnlCard({ ...PNL, period: "30d", privacy: "percent", hideTipHint: true }),
     );
-  });
-
-  it("hides every USD figure in percent privacy mode", () => {
-    const text = renderCompanionCard(
-      buildCompanionPnlCard({ ...PNL, privacy: "percent", period: "30d" }),
-    );
-    expect(text).toBe(
-      [
-        "PRISM · PNL CARD · 30D",
-        "closed 42 · win rate 61.9%",
-        "realized +12.35%",
-        "fees -- · best -- · worst --",
-        "----------------------------------------",
-        "tips: optional · ask the operator for the address",
-        "Powered by Prism",
-      ].join("\n"),
-    );
-    expect(text).not.toContain("$");
-    expect(text).not.toContain("1000");
-  });
-
-  it("hides the voluntary tip hint when asked", () => {
-    const text = renderCompanionCard(buildCompanionPnlCard({ ...PNL, hideTipHint: true }));
-    expect(text).not.toContain("tips:");
-    expect(text).toContain("Powered by Prism");
-  });
-
-  it("renders an honest empty state and suppresses the tip hint there", () => {
-    expect(
-      renderCompanionCard(
-        buildCompanionPnlCard({
-          ...PNL,
-          period: "90d",
-          closedPositions: 0,
-          winRatePct: 0,
-        }),
-      ),
-    ).toBe(["PRISM · PNL CARD · 90D", "no closed trades yet", "Powered by Prism"].join("\n"));
-  });
-
-  it("carries no sign on a zero figure", () => {
-    const text = renderCompanionCard(
-      buildCompanionPnlCard({
-        ...PNL,
-        closedPositions: 3,
-        winRatePct: 0,
-        realizedPnlUsd: 0,
-        realizedPnlPct: 0,
-        capitalDeployedUsd: 0,
-        feesEarnedUsd: 0,
-        bestTradeUsd: 0,
-        worstTradeUsd: 0,
-      }),
-    );
-    expect(text).toContain("realized $0.00 (0.00%)");
-    expect(text).toContain("best $0.00 · worst $0.00");
+    expect(flat).toMatchObject({
+      card: "pnl",
+      period: "30d",
+      privacy: "percent",
+      hide_tip_hint: true,
+      positions: [],
+      closed_positions: 42,
+      win_rate_bps: 6190,
+      realized_pnl_cents: 12345,
+      realized_pnl_bps: 1235,
+      capital_cents: 100000,
+      fees_earned_cents: 8765,
+      best_trade_cents: 4210,
+      worst_trade_cents: -1820,
+    });
+    expect(flat.totals).toEqual({
+      entryUsdCents: 0,
+      currentUsdCents: 0,
+      feesUsdCents: 0,
+      unrealizedPnlUsdCents: 0,
+      unrealizedPnlBps: 0,
+    });
   });
 
   it("rejects an out-of-range win rate", () => {
     expect(() => buildCompanionPnlCard({ ...PNL, winRatePct: 100.01 })).toThrow(/winRatePct/);
     expect(() => buildCompanionPnlCard({ ...PNL, winRatePct: -0.01 })).toThrow(/winRatePct/);
   });
+});
 
-  it("is deterministic across repeated renders", () => {
-    const doc = buildCompanionPnlCard(PNL);
-    expect(renderCompanionCard(doc)).toBe(renderCompanionCard(doc));
+describe("companion cards: Blood render", () => {
+  it("renders through the Blood binary from the flattened wire document", () => {
+    const doc = buildCompanionOpenCard([POSITION]);
+    const fake = fakeBloodBinary("BLOOD-CARD-FRAME\n");
+    const text = renderCompanionCard(doc, { PRISM_BLOOD_BIN: fake.bin });
+    expect(text).toBe("BLOOD-CARD-FRAME");
+    expect(readFileSync(fake.subcommandLog, "utf8")).toBe("companion-card");
+    expect(JSON.parse(readFileSync(fake.payloadPath, "utf8"))).toEqual(flattenCompanionCard(doc));
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderCompanionCard(buildCompanionOpenCard([]), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism bot card requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism bot card open --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    expect(() =>
+      renderCompanionCard(buildCompanionPnlCard(PNL), { PRISM_BLOOD_BIN: failingBloodBinary() }),
+    ).toThrow(
+      /prism bot card failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism bot card open --json/s,
+    );
   });
 });
 
 describe("companion cards: privacy and secret hygiene", () => {
-  function allRenderedCards(): ReadonlyArray<string> {
-    const open = buildCompanionOpenCard([POSITION]);
-    const pnl = buildCompanionPnlCard({
-      period: "7d",
-      closedPositions: 5,
-      winRatePct: 60,
-      realizedPnlUsd: 12.34,
-      realizedPnlPct: 2.05,
-      capitalDeployedUsd: 601.95,
-      feesEarnedUsd: 3.2,
-      bestTradeUsd: 8.1,
-      worstTradeUsd: -4.2,
-    });
-    return [renderCompanionCard(open), renderCompanionCard(pnl)];
+  function allGoldenCards(): ReadonlyArray<string> {
+    return COMPANION_CARD_CASES.map((name) =>
+      readFileSync(join(CARD_GOLDEN_DIR, `companion-card-${name}.golden.txt`), "utf8"),
+    );
   }
 
   it("never renders a wallet, RPC URL, secret or filesystem path", () => {
-    for (const text of allRenderedCards()) {
+    for (const text of allGoldenCards()) {
       expect(text).not.toMatch(
         /wallet|private[_-]?key|secret|rpc|https?:\/\/|api[_-]?key|\.json|\.env/i,
       );
@@ -580,19 +518,23 @@ describe("companion cards: privacy and secret hygiene", () => {
   });
 
   it("contains no wallet address or key-shaped blob", () => {
-    for (const text of allRenderedCards()) {
+    for (const text of allGoldenCards()) {
       expect(text).not.toMatch(/[1-9A-HJ-NP-Za-km-z]{32,}/);
     }
   });
 
   it("ends every card with the Prism footer", () => {
-    for (const text of allRenderedCards()) {
-      expect(text.endsWith("Powered by Prism")).toBe(true);
+    for (const text of allGoldenCards()) {
+      expect(text.trimEnd().endsWith("Powered by Prism")).toBe(true);
     }
   });
 
-  it("keeps every committed card golden in sync with the TS renderer", () => {
+  it("keeps a committed golden for every card fixture case", () => {
     expect(COMPANION_CARD_CASES.length).toBeGreaterThan(0);
-    expect(companionCardGoldenDiffs()).toEqual([]);
+    for (const name of COMPANION_CARD_CASES) {
+      expect(
+        readFileSync(join(CARD_GOLDEN_DIR, `companion-card-${name}.golden.txt`), "utf8").length,
+      ).toBeGreaterThan(0);
+    }
   });
 });

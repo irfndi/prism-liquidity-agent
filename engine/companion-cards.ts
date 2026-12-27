@@ -1,18 +1,17 @@
 /**
- * Deterministic companion chat cards (pure reference renderer).
+ * Deterministic companion chat cards: validated documents plus the Blood renderer.
  *
  * `/open` renders the open-position summary and `/pnl` renders a shareable
- * realized-PnL card for Telegram / Discord / Slack. The renderer is pure and
- * integer-clean: every USD amount arrives as integer cents and every
- * percentage as integer basis points, so the output is byte-for-byte
- * reproducible. No wallet address, RPC URL, secret, filesystem path or clock
- * is ever rendered — the document is the whole input.
+ * realized-PnL card for Telegram / Discord / Slack. Every USD amount arrives as
+ * integer cents and every percentage as integer basis points, so the output is
+ * byte-for-byte reproducible. No wallet address, RPC URL, secret, filesystem
+ * path or clock is ever rendered — the document is the whole input.
  *
- * The same card text is rendered by Blood (`native/blood/companion_card_frame.blood`,
- * the `companion-card` subcommand) and frozen as goldens
- * (`native/blood/fixtures/companion-card-*.golden.txt`). `scripts/blood/parity-companion-card.ts`
- * diffs this reference against those goldens and the Blood binary line for
- * line, so a layout change must land in both lanes together.
+ * The card text is rendered in Blood (`native/blood/companion_card_frame.blood`,
+ * the `companion-card` subcommand) from the flattened wire document, and frozen
+ * as goldens (`native/blood/fixtures/companion-card-*.golden.txt`).
+ * `scripts/blood/parity-companion-card.ts` diffs the Blood binary against those
+ * goldens, and the renderer fails honestly when no Blood binary resolves.
  *
  * Privacy: the `/pnl` card supports `percent` mode, which hides every USD
  * figure (the output then contains no `$` at all) and keeps the percentage
@@ -22,15 +21,14 @@
  * ends with `Powered by Prism`.
  */
 
+import { requireBloodFrame } from "./blood-binary.js";
+
 type CompanionCardLane = "normal" | "hot-window" | "launch" | "fallen-angel";
 type CompanionCardRangeStatus = "in-range" | "below-range" | "above-range" | "unknown";
 export type CompanionCardPeriod = "all-time" | "7d" | "30d" | "90d";
 export type CompanionCardPrivacy = "usd" | "percent";
 
-/** Horizontal rule between card sections (40 ASCII dashes, no locale rules). */
-const CARD_SEPARATOR = "----------------------------------------";
-
-export interface CompanionCardPosition {
+interface CompanionCardPosition {
   /** Printable-ASCII pair label, e.g. `SOL/USDC`. */
   readonly pair: string;
   readonly lane: CompanionCardLane;
@@ -45,7 +43,7 @@ export interface CompanionCardPosition {
   readonly ageMinutes: number;
 }
 
-export interface CompanionCardTotals {
+interface CompanionCardTotals {
   readonly entryUsdCents: number;
   readonly currentUsdCents: number;
   readonly feesUsdCents: number;
@@ -229,158 +227,84 @@ export function buildCompanionPnlCard(input: CompanionPnlCardInput): CompanionPn
   };
 }
 
-function formatUsdMagnitude(cents: number): string {
-  const abs = Math.abs(cents);
-  const whole = Math.floor(abs / 100);
-  const frac = abs % 100;
-  return `$${String(whole)}.${String(frac).padStart(2, "0")}`;
+/** The flat wire shape the Blood frame decodes (`companion_card_frame.blood`). */
+export interface CompanionCardFlatDocument {
+  readonly card: "open" | "pnl";
+  readonly period: CompanionCardPeriod;
+  readonly privacy: CompanionCardPrivacy;
+  readonly hide_tip_hint: boolean;
+  readonly positions: ReadonlyArray<CompanionCardPosition>;
+  readonly totals: CompanionCardTotals;
+  readonly closed_positions: number;
+  readonly win_rate_bps: number;
+  readonly realized_pnl_cents: number;
+  readonly realized_pnl_bps: number;
+  readonly capital_cents: number;
+  readonly fees_earned_cents: number;
+  readonly best_trade_cents: number;
+  readonly worst_trade_cents: number;
 }
 
-function formatSignedUsd(cents: number): string {
-  const sign = cents < 0 ? "-" : cents > 0 ? "+" : "";
-  return `${sign}${formatUsdMagnitude(cents)}`;
-}
-
-function formatSignedPct(bps: number): string {
-  const sign = bps < 0 ? "-" : bps > 0 ? "+" : "";
-  const abs = Math.abs(bps);
-  const whole = Math.floor(abs / 100);
-  const frac = abs % 100;
-  return `${sign}${String(whole)}.${String(frac).padStart(2, "0")}%`;
-}
-
-/** Win rate at one decimal (half-up over integer bps). */
-function formatWinRate(bps: number): string {
-  const tenths = Math.floor((bps + 5) / 10);
-  const whole = Math.floor(tenths / 10);
-  const frac = tenths % 10;
-  return `${String(whole)}.${String(frac)}%`;
-}
-
-/** Compact age: `12m`, `3h`, `3h 12m`, `2d`, `2d 4h`. */
-function formatAge(minutes: number): string {
-  if (minutes < 60) return `${String(minutes)}m`;
-  if (minutes < 1440) {
-    const hours = Math.floor(minutes / 60);
-    const rest = minutes % 60;
-    return rest === 0 ? `${String(hours)}h` : `${String(hours)}h ${String(rest)}m`;
-  }
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor((minutes % 1440) / 60);
-  return hours === 0 ? `${String(days)}d` : `${String(days)}d ${String(hours)}h`;
-}
-
-const LANE_LABELS: Readonly<Record<CompanionCardLane, string>> = {
-  normal: "NORMAL",
-  "hot-window": "HOT-WINDOW",
-  launch: "LAUNCH",
-  "fallen-angel": "FALLEN-ANGEL",
+const ZERO_TOTALS: CompanionCardTotals = {
+  entryUsdCents: 0,
+  currentUsdCents: 0,
+  feesUsdCents: 0,
+  unrealizedPnlUsdCents: 0,
+  unrealizedPnlBps: 0,
 };
 
-const RANGE_STATUS_LABELS: Readonly<Record<CompanionCardRangeStatus, string>> = {
-  "in-range": "IN RANGE",
-  "below-range": "BELOW RANGE",
-  "above-range": "ABOVE RANGE",
-  unknown: "RANGE UNKNOWN",
-};
-
-const PERIOD_LABELS: Readonly<Record<CompanionCardPeriod, string>> = {
-  "all-time": "ALL TIME",
-  "7d": "7D",
-  "30d": "30D",
-  "90d": "90D",
-};
-
-const TIP_HINT = "tips: optional · ask the operator for the address";
-const FOOTER = "Powered by Prism";
-
-function validatePosition(position: CompanionCardPosition): void {
-  requirePairLabel(position.pair);
-  requireSafeInteger(position.entryUsdCents, "entryUsdCents", 0);
-  requireSafeInteger(position.currentUsdCents, "currentUsdCents", 0);
-  requireSafeInteger(position.feesUsdCents, "feesUsdCents", 0);
-  requireSignedSafeInteger(position.unrealizedPnlUsdCents, "unrealizedPnlUsdCents");
-  requireSignedSafeInteger(position.unrealizedPnlBps, "unrealizedPnlBps");
-  requireSafeInteger(position.ageMinutes, "ageMinutes", 0);
-  if (!(position.lane in LANE_LABELS)) {
-    throw new Error(`companion card unknown lane: ${String(position.lane)}`);
+/** Flatten a card document into the single wire shape the Blood frame decodes. */
+export function flattenCompanionCard(doc: CompanionCardDocument): CompanionCardFlatDocument {
+  if (doc.card === "open") {
+    return {
+      card: "open",
+      period: "all-time",
+      privacy: "usd",
+      hide_tip_hint: false,
+      positions: doc.positions,
+      totals: doc.totals,
+      closed_positions: 0,
+      win_rate_bps: 0,
+      realized_pnl_cents: 0,
+      realized_pnl_bps: 0,
+      capital_cents: 0,
+      fees_earned_cents: 0,
+      best_trade_cents: 0,
+      worst_trade_cents: 0,
+    };
   }
-  if (!(position.rangeStatus in RANGE_STATUS_LABELS)) {
-    throw new Error(`companion card unknown range status: ${String(position.rangeStatus)}`);
-  }
+  return {
+    card: "pnl",
+    period: doc.period,
+    privacy: doc.privacy,
+    hide_tip_hint: doc.hideTipHint,
+    positions: [],
+    totals: ZERO_TOTALS,
+    closed_positions: doc.closedPositions,
+    win_rate_bps: doc.winRateBps,
+    realized_pnl_cents: doc.realizedPnlUsdCents,
+    realized_pnl_bps: doc.realizedPnlBps,
+    capital_cents: doc.capitalUsdCents,
+    fees_earned_cents: doc.feesEarnedUsdCents,
+    best_trade_cents: doc.bestTradeUsdCents,
+    worst_trade_cents: doc.worstTradeUsdCents,
+  };
 }
 
-function renderOpenCard(doc: CompanionOpenCardDocument): string {
-  requireSafeInteger(doc.totals.entryUsdCents, "total entryUsdCents", 0);
-  requireSafeInteger(doc.totals.currentUsdCents, "total currentUsdCents", 0);
-  requireSafeInteger(doc.totals.feesUsdCents, "total feesUsdCents", 0);
-  requireSignedSafeInteger(doc.totals.unrealizedPnlUsdCents, "total unrealizedPnlUsdCents");
-  requireSignedSafeInteger(doc.totals.unrealizedPnlBps, "total unrealizedPnlBps");
-  for (const position of doc.positions) validatePosition(position);
-
-  const lines: string[] = ["PRISM · OPEN POSITIONS"];
-  if (doc.positions.length === 0) {
-    lines.push("no open positions", FOOTER);
-    return lines.join("\n");
-  }
-  lines.push(
-    `${String(doc.positions.length)} open · uPnL ${formatSignedUsd(doc.totals.unrealizedPnlUsdCents)} (${formatSignedPct(doc.totals.unrealizedPnlBps)})`,
+/**
+ * Render one card document to its deterministic chat text through Blood
+ * (`native/blood/companion_card_frame.blood`). Missing or failing Blood binaries
+ * fail with an actionable message; `--json` emits the document without it.
+ */
+export function renderCompanionCard(
+  doc: CompanionCardDocument,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return requireBloodFrame(
+    "prism bot card",
+    "companion-card",
+    JSON.stringify(flattenCompanionCard(doc)),
+    "Run `prism bot card open --json` or `prism bot card pnl --json` to emit the card document without the renderer.",
+    env,
   );
-  for (const position of doc.positions) {
-    lines.push(
-      CARD_SEPARATOR,
-      `${position.pair} · ${LANE_LABELS[position.lane]} · ${RANGE_STATUS_LABELS[position.rangeStatus]}`,
-      `entry ${formatUsdMagnitude(position.entryUsdCents)} -> now ${formatUsdMagnitude(position.currentUsdCents)} (${formatSignedPct(position.unrealizedPnlBps)})`,
-      `fees ${formatUsdMagnitude(position.feesUsdCents)} · uPnL ${formatSignedUsd(position.unrealizedPnlUsdCents)} (${formatSignedPct(position.unrealizedPnlBps)}) · ${formatAge(position.ageMinutes)}`,
-    );
-  }
-  lines.push(
-    CARD_SEPARATOR,
-    `TOTAL entry ${formatUsdMagnitude(doc.totals.entryUsdCents)} -> now ${formatUsdMagnitude(doc.totals.currentUsdCents)}`,
-    `fees ${formatUsdMagnitude(doc.totals.feesUsdCents)} · uPnL ${formatSignedUsd(doc.totals.unrealizedPnlUsdCents)} (${formatSignedPct(doc.totals.unrealizedPnlBps)})`,
-    FOOTER,
-  );
-  return lines.join("\n");
-}
-
-function renderPnlCard(doc: CompanionPnlCardDocument): string {
-  requireSafeInteger(doc.closedPositions, "closedPositions", 0);
-  requireSafeInteger(doc.winRateBps, "winRateBps", 0);
-  if (doc.winRateBps > 10_000) {
-    throw new Error(`companion card winRateBps must be within 0-10000: ${doc.winRateBps}`);
-  }
-  requireSignedSafeInteger(doc.realizedPnlUsdCents, "realizedPnlUsdCents");
-  requireSignedSafeInteger(doc.realizedPnlBps, "realizedPnlBps");
-  requireSafeInteger(doc.capitalUsdCents, "capitalUsdCents", 0);
-  requireSafeInteger(doc.feesEarnedUsdCents, "feesEarnedUsdCents", 0);
-  requireSignedSafeInteger(doc.bestTradeUsdCents, "bestTradeUsdCents");
-  requireSignedSafeInteger(doc.worstTradeUsdCents, "worstTradeUsdCents");
-  if (!(doc.period in PERIOD_LABELS)) {
-    throw new Error(`companion card unknown period: ${String(doc.period)}`);
-  }
-
-  const lines: string[] = [`PRISM · PNL CARD · ${PERIOD_LABELS[doc.period]}`];
-  if (doc.closedPositions === 0) {
-    lines.push("no closed trades yet", FOOTER);
-    return lines.join("\n");
-  }
-  lines.push(`closed ${String(doc.closedPositions)} · win rate ${formatWinRate(doc.winRateBps)}`);
-  if (doc.privacy === "percent") {
-    lines.push(`realized ${formatSignedPct(doc.realizedPnlBps)}`, "fees -- · best -- · worst --");
-  } else {
-    lines.push(
-      `realized ${formatSignedUsd(doc.realizedPnlUsdCents)} (${formatSignedPct(doc.realizedPnlBps)})`,
-      `capital ${formatUsdMagnitude(doc.capitalUsdCents)} · fees ${formatUsdMagnitude(doc.feesEarnedUsdCents)}`,
-      `best ${formatSignedUsd(doc.bestTradeUsdCents)} · worst ${formatSignedUsd(doc.worstTradeUsdCents)}`,
-    );
-  }
-  lines.push(CARD_SEPARATOR);
-  if (!doc.hideTipHint) lines.push(TIP_HINT);
-  lines.push(FOOTER);
-  return lines.join("\n");
-}
-
-/** Render one card document to its deterministic chat text. */
-export function renderCompanionCard(doc: CompanionCardDocument): string {
-  return doc.card === "open" ? renderOpenCard(doc) : renderPnlCard(doc);
 }

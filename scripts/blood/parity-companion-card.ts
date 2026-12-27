@@ -1,22 +1,16 @@
 // Parity driver: W16 companion chat card frames.
 //
-// Two legs per case:
-//   1. The TypeScript reference renderer (`renderCompanionCard`) must still
-//      equal the committed golden — a layout change without a golden refresh
-//      is a stale fixture, not a pass.
-//   2. The Blood binary (`companion-card`) must render the same fixture to the
-//      same golden, line for line.
+// The Blood binary (`companion-card`) must render every committed fixture to
+// the committed golden, line for line. The TypeScript text formatter was
+// deleted with the Blood-only takeover, so the goldens are the contract.
 //
-// Fixtures and goldens live in `native/blood/fixtures/companion-card-*`
-// (regenerate with `scripts/blood/gen-companion-card-fixtures.ts`).
+// Fixtures and goldens live in `native/blood/fixtures/companion-card-*`.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { renderCompanionCard } from "../../engine/companion-cards.js";
-import { hydrateCompanionCard } from "./companion-card-projection.js";
 
 type Diff = string;
 
@@ -88,19 +82,15 @@ function readGolden(name: string): string {
 }
 
 type FixtureRender =
-  | { readonly ok: true; readonly ts: string; readonly golden: string }
+  | { readonly ok: true; readonly golden: string }
   | { readonly ok: false; readonly diff: Diff };
 
-function renderFixture(name: string): FixtureRender {
+function readFixture(name: string): FixtureRender {
   const parsed = flatSchema.safeParse(JSON.parse(readFileSync(fixturePath(name), "utf8")));
   if (!parsed.success) {
     return { ok: false, diff: `${name}: fixture malformed: ${parsed.error.message}` };
   }
-  return {
-    ok: true,
-    ts: renderCompanionCard(hydrateCompanionCard(parsed.data)),
-    golden: readGolden(name),
-  };
+  return { ok: true, golden: readGolden(name) };
 }
 
 function lineDiffs(label: string, got: string, want: string): Diff[] {
@@ -121,25 +111,11 @@ function lineDiffs(label: string, got: string, want: string): Diff[] {
   return diffs;
 }
 
-/** Leg 1: the TS reference renderer still matches the committed goldens. */
-export function companionCardGoldenDiffs(): Diff[] {
-  const diffs: Diff[] = [];
-  for (const name of COMPANION_CARD_CASES) {
-    const rendered = renderFixture(name);
-    if (!rendered.ok) {
-      diffs.push(rendered.diff);
-      continue;
-    }
-    diffs.push(...lineDiffs(`companion-card:${name} ts`, rendered.ts, rendered.golden));
-  }
-  return diffs;
-}
-
-/** Leg 2: the Blood binary renders every fixture to the same golden. */
+/** The Blood binary renders every fixture to its committed golden. */
 export function companionCardFrameDiffs(bin: string): Diff[] {
   const diffs: Diff[] = [];
   for (const name of COMPANION_CARD_CASES) {
-    const rendered = renderFixture(name);
+    const rendered = readFixture(name);
     if (!rendered.ok) {
       diffs.push(rendered.diff);
       continue;
@@ -157,7 +133,6 @@ export function companionCardFrameDiffs(bin: string): Diff[] {
       `companion-card:${name}: ${frame.split("\n").length} lines in ${Date.now() - started}ms\n`,
     );
     diffs.push(...lineDiffs(`companion-card:${name} blood`, frame, rendered.golden));
-    diffs.push(...lineDiffs(`companion-card:${name} ts-vs-blood`, rendered.ts, frame));
   }
   return diffs;
 }
