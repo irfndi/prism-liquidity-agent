@@ -3,6 +3,10 @@ import * as Effect from "effect/Effect";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { ActionType, AgentProposal } from "../types.js";
 import { PROPOSAL_CONSUMED_METADATA_PREFIX } from "../proposal-consumed.js";
+import {
+  PROPOSAL_PREVIEW_METADATA_PREFIX,
+  proposalPreviewMetadataKey,
+} from "../proposal-preview-anchor.js";
 import { orNull, queryAll, queryOne, runOne, tryDb } from "./context.js";
 
 interface ProposalRow {
@@ -30,6 +34,22 @@ function proposalAgentMetaKey(proposalId: string): string {
   return `${PROPOSAL_AGENT_META_PREFIX}${proposalId}`;
 }
 
+/** Delete every metadata row owned by one proposal id (attribution + preview anchor). */
+function deleteProposalMetadata(db: Database, proposalId: string): void {
+  runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(proposalId));
+  runOne(db, "DELETE FROM metadata WHERE key = ?", proposalPreviewMetadataKey(proposalId));
+}
+
+/** Drop metadata rows under `prefix` whose proposal row no longer exists. */
+function cleanupOrphanProposalMetadata(db: Database, prefix: string): void {
+  runOne(
+    db,
+    "DELETE FROM metadata WHERE key LIKE ? AND substr(key, ?) NOT IN (SELECT proposal_id FROM proposals)",
+    `${prefix}%`,
+    prefix.length + 1,
+  );
+}
+
 /** Proposal SELECT with harness attribution joined from the metadata table (no migration). */
 function queryProposalRows(
   db: Database,
@@ -47,11 +67,10 @@ function queryProposalRows(
   );
 }
 
-function cleanupOrphanProposalAgents(db: Database): void {
-  runOne(
-    db,
-    "DELETE FROM metadata WHERE key LIKE 'proposal_agent:%' AND substr(key, 16) NOT IN (SELECT proposal_id FROM proposals)",
-  );
+/** Drop metadata rows (agent attribution + preview anchor) whose proposal row is gone. */
+function cleanupOrphanProposalMetadataRows(db: Database): void {
+  cleanupOrphanProposalMetadata(db, PROPOSAL_AGENT_META_PREFIX);
+  cleanupOrphanProposalMetadata(db, PROPOSAL_PREVIEW_METADATA_PREFIX);
 }
 
 /**
@@ -235,7 +254,7 @@ function insertProposalInTransaction(
     now,
   );
   for (const expiredId of expiredIds) {
-    runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(expiredId));
+    deleteProposalMetadata(db, expiredId);
   }
   // A consumed row whose delete/status write failed still reads `approved`.
   // Now that storage accepts writes, retire it before the same-pool and
@@ -257,7 +276,7 @@ function insertProposalInTransaction(
   if (otherCount >= maxQueueSize) return { status: "rejected", reason: "queue_full" };
   for (const id of replacedIds) {
     runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", id);
-    runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(id));
+    deleteProposalMetadata(db, id);
   }
   const changes = insertProposalRow(db, proposal, now);
   if (changes > 0 && proposal.sourceAgent !== undefined) {
@@ -269,7 +288,7 @@ function insertProposalInTransaction(
       now,
     );
   }
-  cleanupOrphanProposalAgents(db);
+  cleanupOrphanProposalMetadataRows(db);
   if (changes === 0) return { status: "exists" };
   return replacedIds.length > 0 ? { status: "replaced", replacedIds } : { status: "enqueued" };
 }
@@ -456,7 +475,7 @@ export function createProposalStore(db: Database): ProposalStore {
           // NEW proposal's attribution instead of the old one's.
           db.transaction(() => {
             runOne(db, "DELETE FROM proposals WHERE proposal_id = ?", proposalId);
-            runOne(db, "DELETE FROM metadata WHERE key = ?", proposalAgentMetaKey(proposalId));
+            deleteProposalMetadata(db, proposalId);
           })();
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
@@ -478,7 +497,7 @@ export function createProposalStore(db: Database): ProposalStore {
           staleMs,
           now,
         );
-        cleanupOrphanProposalAgents(db);
+        cleanupOrphanProposalMetadataRows(db);
       }),
   };
 }
