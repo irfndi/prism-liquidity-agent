@@ -714,10 +714,11 @@ type CompleteSettlementJob = SettlementJobRecord & {
 function completeConfirmedJobs(
   jobs: ReadonlyArray<SettlementJobRecord>,
 ): ReadonlyArray<CompleteSettlementJob> | null {
-  const completeJobs = jobs.filter(
+  const confirmedJobs = jobs.filter((job) => job.status === "confirmed");
+  const completeJobs = confirmedJobs.filter(
     (job): job is CompleteSettlementJob => job.outputUsd !== null && job.executionCostUsd !== null,
   );
-  return completeJobs.length === jobs.length ? completeJobs : null;
+  return completeJobs.length === confirmedJobs.length ? completeJobs : null;
 }
 
 /** Effective realized figures for one group: actualization wins, else #205 fill/booked. */
@@ -784,7 +785,8 @@ function hasUnconfirmedSettlementSibling(
         (job) =>
           job.positionId === first.positionId &&
           !groupIds.has(job.id) &&
-          job.status !== "confirmed",
+          job.status !== "confirmed" &&
+          job.status !== "terminal",
       ),
     ),
     Effect.catch(() => Effect.succeed(false)),
@@ -816,7 +818,11 @@ function collectSettlementGroupJobs(
 function settlementGroupAllConfirmed(jobs: ReadonlyArray<SettlementJobRecord>): boolean {
   return (
     jobs.length > 0 &&
-    !jobs.some((job) => job.status !== "confirmed" || job.chunkRemainderAtomic != null)
+    !jobs.some(
+      (job) =>
+        (job.status !== "confirmed" && job.status !== "terminal") ||
+        job.chunkRemainderAtomic != null,
+    )
   );
 }
 
@@ -901,6 +907,7 @@ function finalizeSettlementPosition(
     const events = loadedEvents.events;
     const { priorFeesUsd, priorRewardsUsd } = priorCumulativesFromEvents(position, events);
     const priorSol = priorSolCumulativesFromEvents(position, events, loadedEvents.ok);
+    const allJobsPriced = jobs.length > 0 && completeJobs.length === jobs.length;
     const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
     const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
     const closeCostsUsd = closeCostsForSettlement(
@@ -908,15 +915,20 @@ function finalizeSettlementPosition(
       input.now - position.timestamp,
       position.depositedUsd,
     );
-    const settlementRealizedPnlUsd = settlementGroupRealizedUsd({
-      position: effectivePosition,
-      priorFeesUsd,
-      priorRewardsUsd,
-      jobs: completeJobs,
-      outputUsd,
-      executionCostUsd,
-      closeCostsUsd,
-    });
+    // Both-legs-or-NULL: an unpriced terminal job in the group makes the
+    // proceeds incomplete, so the group finalizes without repricing rather
+    // than booking its missing leg as $0.
+    const settlementRealizedPnlUsd = allJobsPriced
+      ? settlementGroupRealizedUsd({
+          position: effectivePosition,
+          priorFeesUsd,
+          priorRewardsUsd,
+          jobs: completeJobs,
+          outputUsd,
+          executionCostUsd,
+          closeCostsUsd,
+        })
+      : null;
     const resolved = resolveFinalizeRealized(
       input,
       effectivePosition,
