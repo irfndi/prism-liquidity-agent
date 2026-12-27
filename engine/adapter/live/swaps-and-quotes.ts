@@ -276,24 +276,41 @@ export function createSwaps(
   }
 
   function parseQuotePriceImpactBps(payload: JsonObject): number {
-    const priceImpactPct = isStringValue(payload.priceImpactPct)
-      ? Number(payload.priceImpactPct)
-      : Number.NaN;
-    return priceImpactPct * 10_000;
+    const raw = isStringValue(payload.priceImpactPct) ? payload.priceImpactPct.trim() : "";
+    // An absent/blank field is missing data, not a zero-impact quote: NaN
+    // reaches validateQuotePriceImpact as an explicit invalid payload.
+    if (raw === "") return Number.NaN;
+    return Number(raw) * 10_000;
   }
 
   function validateQuotePriceImpact(
     priceImpactBps: number,
+    options?: { readonly enforceCap?: boolean },
   ): Effect.Effect<void, SwapValidationError> {
+    // Invalid impact DATA is a malformed payload, never a confirmed cap
+    // refusal: consumers (engine/exit-impact.ts) treat a confirmed refusal as
+    // "exceeds", and a missing/negative provider field must stay unavailable.
+    if (!Number.isFinite(priceImpactBps) || priceImpactBps < 0) {
+      return Effect.fail(
+        swapValidationError(
+          "quote",
+          "malformed_payload",
+          "Swap price impact is missing or invalid",
+        ),
+      );
+    }
+    // Measurement-only quotes skip ONLY the execution cap: the probe needs the
+    // real quote (and its real outAmount) for a thin pool whose impact is above
+    // HARD_MAX_SWAP_PRICE_IMPACT_BPS. Execution never relies on this call with
+    // the cap relaxed — prepareSwap/submitSwap re-run it at the hard cap.
+    if (options?.enforceCap === false) return Effect.void;
     const configuredImpactCap = Math.min(
       config.maxSwapPriceImpactBps ?? HARD_MAX_SWAP_PRICE_IMPACT_BPS,
       HARD_MAX_SWAP_PRICE_IMPACT_BPS,
     );
-    if (
-      !Number.isFinite(priceImpactBps) ||
-      priceImpactBps < 0 ||
-      priceImpactBps > configuredImpactCap
-    ) {
+    // A cap refusal requires a VALID, finite, non-negative impact above the
+    // configured ceiling — the only shape that confirms excessive impact.
+    if (priceImpactBps > configuredImpactCap) {
       return Effect.fail(
         swapValidationError(
           "quote",
@@ -364,7 +381,9 @@ export function createSwaps(
       yield* validateQuoteMatchesRequest(request, payload);
       yield* validateQuoteSlippage(request, payload);
       const priceImpactBps = parseQuotePriceImpactBps(payload);
-      yield* validateQuotePriceImpact(priceImpactBps);
+      yield* validateQuotePriceImpact(priceImpactBps, {
+        enforceCap: request.forMeasurementOnly !== true,
+      });
       const outAmountAtomic = parseAtomicString(payload.outAmount);
       const minimumOutAmountAtomic = parseAtomicString(payload.otherAmountThreshold);
       if (
@@ -756,7 +775,16 @@ export function createSwaps(
         return yield* Effect.fail(new AdapterError({ message: "No wallet configured" }));
       }
       yield* ensureFreshQuote(quote, "prepare");
-      yield* validateQuotePayload(quote.request, quote.rawQuote, quote.quotedAt);
+      const revalidatedQuote = yield* validateQuotePayload(
+        quote.request,
+        quote.rawQuote,
+        quote.quotedAt,
+      );
+      // Execution chokepoint: a measurement-only quote skips the impact cap at
+      // quote time so diagnostic probes can measure thin pools, but it must
+      // never build an executable transaction. Always re-enforce the hard cap
+      // from the REVALIDATED raw payload.
+      yield* validateQuotePriceImpact(revalidatedQuote.priceImpactBps);
       const response = yield* Effect.tryPromise(() =>
         jupiterFetch("https://api.jup.ag/swap/v1/swap", {
           method: "POST",
@@ -858,6 +886,7 @@ export function createSwaps(
     // oxlint-disable-next-line complexity -- freshness + simulation + optional balance delta checks.
     return Effect.gen(function* () {
       yield* ensureFreshQuote(prepared.quote, "simulate");
+      yield* validateQuotePriceImpact(prepared.quote.priceImpactBps);
       if (!preparedTransactions.has(prepared.transactionBase64)) {
         return yield* Effect.fail(
           swapValidationError(
@@ -1001,6 +1030,7 @@ export function createSwaps(
   ): Effect.Effect<string, Error> {
     return Effect.gen(function* () {
       yield* ensureFreshQuote(prepared.quote, "submit");
+      yield* validateQuotePriceImpact(prepared.quote.priceImpactBps);
       prunePreparedState(Date.now());
       if (!simulatedTransactions.delete(prepared.transactionBase64)) {
         return yield* Effect.fail(

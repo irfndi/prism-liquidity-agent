@@ -106,6 +106,18 @@ export interface SwapRequest {
   readonly slippageBps: number;
   /** Jupiter traffic lane: advisory probes must not trip the execution breaker. */
   readonly jupiterLane?: "advisory" | "execution";
+  /**
+   * Read-only measurement quote (default false = execution-grade validation).
+   *
+   * `quoteSwap` normally rejects any Jupiter quote whose price impact exceeds
+   * `HARD_MAX_SWAP_PRICE_IMPACT_BPS`, which is exactly the quote a diagnostic
+   * probe (e.g. the AX-X exit-impact gate) needs to MEASURE. Setting this flag
+   * skips only the impact cap; every other quote check (mints, amounts,
+   * slippage, route, finite non-negative impact) still applies. The quote can
+   * never be executed: `prepareSwap`/`submitSwap` always re-enforce the hard
+   * cap, so a measurement quote above it fails before a transaction is built.
+   */
+  readonly forMeasurementOnly?: boolean;
 }
 
 export interface SwapQuote {
