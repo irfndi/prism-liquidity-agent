@@ -283,7 +283,7 @@ jobs:
   # bundled ESM output, and the same tsdown bundle runs fine un-compiled. The
   # upstream fix is in the unmerged PR oven-sh/bun#51228 — do not pin CI or
   # releases to a PR artifact; releases intentionally ship only the Bun-run
-  # tsdown bundle (and the separate Rust prismd shadow binary). Bun 1.5.0
+  # tsdown bundle. Bun 1.5.0
   # still reproduces it (`exports_esm is not defined` in the JIT path,
   # `exports is not defined` in the AOT path). Reporting a red check for a
   # known upstream bug trains people to ignore red, so this job separates the
@@ -344,120 +344,6 @@ jobs:
 
   # Canary builds/publishing live in .github/workflows/canary.yml so
   # superseding an older canary run never cancels the main CI workflow run.
-
-  # Host-side Rust tests for native/rust (rusqlite-backed store) on the
-  # stable toolchain. Standalone (no `needs:`) so a Rust regression fails CI
-  # even when the TS engine is green. Inherits the top-level `on:` like the
-  # engine jobs. Builds the Lean prism-kernels exe too: the
-  # lean::clamp_fee_il subprocess-parity tests in src/main.rs skip (not
-  # fail) without it, so building here turns them from a no-op into a gate.
-  rust-host:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install stable toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup component add clippy --toolchain stable
-
-      # The cached ~/.elan freezes the prover toolchain; the key tracks
-      # native/lean/lean-toolchain so a toolchain bump is a deliberate change.
-      - name: Cache Lean (elan)
-        uses: actions/cache@v6
-        with:
-          path: ~/.elan
-          key: ${{ runner.os }}-elan-${{ hashFiles('native/lean/lean-toolchain') }}
-
-      - name: Install Lean (elan)
-        run: |
-          if [ ! -x "$HOME/.elan/bin/lake" ]; then
-            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
-          fi
-
-      # Cache the compiled Lean build directory (~23 MB): a cold `lake build`
-      # elaborates every proof (minutes per job), a warm one is seconds. Keyed
-      # on the Lean sources + toolchain pin, so a proof edit still rebuilds.
-      - name: Cache Lean build output
-        uses: actions/cache@v6
-        with:
-          path: native/lean/.lake
-          key: ${{ runner.os }}-lean-lake-${{ hashFiles('native/lean/lean-toolchain', 'native/lean/lakefile.lean', 'native/lean/lake-manifest.json', 'native/lean/**/*.lean') }}
-          restore-keys: |
-            ${{ runner.os }}-lean-lake-
-
-      - name: Build prism-kernels (Lean probe surface)
-        run: |
-          export PATH="$HOME/.elan/bin:$PATH"
-          (cd native/lean && lake build)
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/rust
-
-      - name: Check formatting
-        run: cargo +stable fmt --check --manifest-path native/rust/Cargo.toml
-
-      # Deny warnings so a new lint cannot land quietly: the host is at zero
-      # clippy warnings since #510, and `--all-targets` covers the test/bench
-      # targets the plain build skips.
-      - name: Clippy (deny warnings)
-        run: cargo +stable clippy --manifest-path native/rust/Cargo.toml --all-targets -- -D warnings
-
-      - name: Run Rust tests
-        run: |
-          export PATH="$HOME/.elan/bin:$PATH"
-          export LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels"
-          command -v lake
-          cargo +stable test --manifest-path native/rust/Cargo.toml
-
-  # prismd release binary: `cargo build --release` on linux-x64, uploaded as
-  # a CI artifact (no release, no deploy). Proves the host compiles clean on
-  # the deploy target and gives the box a known-good binary to pull by hand —
-  # the deploy itself stays manual (soak guard binds). Runs on main pushes and
-  # manual dispatch only: `rust-host` already covers compile/clippy/test on
-  # pull requests, and nothing consumes this artifact on a PR.
-  prismd-binary:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install stable toolchain
-        run: rustup toolchain install stable --profile minimal
-
-      - name: Rust cache (release rebuilds stay fast)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/rust
-
-      - name: Check formatting
-        run: cargo +stable fmt --check --manifest-path native/rust/Cargo.toml
-
-      - name: Build prismd release
-        run: cargo +stable build --release --manifest-path native/rust/Cargo.toml
-
-      - name: Smoke test prismd (shadow tick, no keys)
-        run: |
-          SQLITE_DB_PATH=/tmp/prismd-ci-smoke.db SCAN_INTERVAL_MS=10000 LEAN_BIN=false ./native/rust/target/release/prismd --ticks 1 2>&1 | tee /tmp/prismd-smoke.out
-          grep -q "tick=1.*exit_free=true" /tmp/prismd-smoke.out
-
-      - name: Upload prismd binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: prismd-linux-x64
-          path: native/rust/target/release/prismd
-          if-no-files-found: error
-          retention-days: 7
 
   # Lean proof gate: `lake build` in native/lean proves every law in
   # PrismFormal/Laws.lean (Lean 4 core only, no Mathlib) and builds the

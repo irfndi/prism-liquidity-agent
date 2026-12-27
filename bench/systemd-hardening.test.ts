@@ -52,26 +52,4 @@ describe("systemd unit hardening (#551)", () => {
     expect(unit).toContain("WantedBy=multi-user.target");
     expect(unit).toContain("/etc/systemd/system/");
   });
-
-  it("prismd-shadow.service runs as unprivileged prism with strict hardening", () => {
-    const unit = readUnit("prismd-shadow.service");
-    const service = section(unit, "Service");
-    for (const directive of [
-      "User=prism",
-      "Group=prism",
-      "UMask=0077",
-      "NoNewPrivileges=true",
-      "ProtectSystem=strict",
-      "PrivateTmp=true",
-      "ExecStart=/home/prism/.prismd/bin/prismd /home/prism/.prismd/shadow.env",
-      "WorkingDirectory=/home/prism/.prismd",
-      "ReadOnlyPaths=/home/prism/.local/share/prism",
-      "ReadWritePaths=/home/prism/.prismd",
-    ]) {
-      expect(hasLine(service, directive), directive).toBe(true);
-    }
-    expect(activeDirectives(unit)).not.toContain("/root/");
-    expect(unit).toContain("WantedBy=multi-user.target");
-    expect(unit).toContain("/etc/systemd/system/");
-  });
 });

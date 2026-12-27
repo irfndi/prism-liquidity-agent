@@ -898,7 +898,7 @@ describe("secret-scan allowlist", () => {
     // A path entry would prune the whole fixture from `gitleaks dir`, so a
     // credential copied into it would never be scanned.
     expect(paths.filter((path) => path.includes("fixtures"))).toEqual([]);
-    const fixture = read("native/rust/fixtures/screener-page.json");
+    const fixture = read("bench/fixtures/screener-page.json");
     const mints = new Set(
       [...fixture.matchAll(/"(?:tokenX|tokenY)":\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"/g)].map(
         (match) => match[1] ?? "",
@@ -931,7 +931,7 @@ describe("secret-scan allowlist", () => {
       "docs",
       "cloudflare",
       "profiles",
-      "native/rust/fixtures",
+      "bench/fixtures",
     ];
     const files = roots.flatMap((dir) => repositoryTextFiles(root, dir));
     expect(files.length).toBeGreaterThan(0);

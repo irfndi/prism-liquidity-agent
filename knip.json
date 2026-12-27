@@ -7,7 +7,6 @@
     "bench/*.tear.ts",
     "bench/formal/*.tla.ts",
     "bench/systemone-backtest.ts",
-    "bench/prismd-parity-compare.ts",
     "ops/close-stale-paper.ts",
     "ops/fetch-history.ts",
     "ops/damm-recorder.ts",

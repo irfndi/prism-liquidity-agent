@@ -28,7 +28,7 @@ exists.
 | Live adapter (Meteora DLMM) | `engine/contracts/adapter.ts` (`AdapterService`), `engine/adapter-service.ts`, `engine/adapter/live/*` | The only live venue: DLMM pool/position reads, entry/exits/claims, swaps, wallet-positions reads over `@meteora-ag/dlmm` + Jupiter. |
 | Execution / ledger | `engine/wallet-keystore.ts`, `engine/adapter/live/context.ts`, `engine/rpc-budget.ts`, `engine/rpc-endpoint-budget.ts`, `engine/adapter/withdrawal-settlement.ts`, `engine/cycle/settlement-ledger.ts`, `engine/pnl.ts`, `engine/db.ts` | Signing, RPC routing/pacing, transaction landing, settlement, PnL accounting, and the single-writer SQLite ledger. |
 | Harness / CLI / MCP | `cli/index.ts`, `cli/proposals.ts`, `cli/mcp.ts`, `engine/http-status-server.ts`, `engine/harness-contracts.ts` | One-way external control (CLI proposal queue, MCP, read-only HTTP), frozen JSON envelopes, human approval boundary. |
-| Kernel lane | `native/lean/PrismFormal/Kernels.lean`, `native/tla/`, `native/blood/*.blood`, `native/blood/fixtures/`, `scripts/blood/parity.ts`, `native/rust/` | Proof-checked integer kernels, model-checked invariants, the Blood dual-lane kernel parity harness, and the Rust host (Blood stage-2 target). |
+| Kernel lane | `native/lean/PrismFormal/Kernels.lean`, `native/tla/`, `native/blood/*.blood`, `native/blood/fixtures/`, `scripts/blood/parity.ts` | Proof-checked integer kernels, model-checked invariants, and the Blood dual-lane kernel parity harness. |
 
 ```mermaid
 flowchart TD
@@ -248,9 +248,10 @@ credential path.
 - **Where it already is.** The dual-lane kernel port (`native/blood/*.blood`
   against fixture tables, `scripts/blood/parity.ts`, pinned toolchain in
   `.github/workflows/blood-parity.yml`) — stages 0 and 1 complete per
-  `docs/blood-migration.md`. Next stages: the Rust host (`native/rust/`), the
-  TUI (`cli/tui.ts`, rendered by Blood since stage 5, its golden-frame harness
-  landed in #826 as the render parity seam), then offline tooling.
+  `docs/blood-migration.md`. The TUI (`cli/tui.ts`, rendered by Blood since
+  stage 5, its golden-frame harness landed in #826 as the render parity seam)
+  is done, the frozen Rust host (`native/rust/`) was retired (#890), and the
+  next stage is offline tooling.
 - **Why early adopter fits the roadmap.** The single binary with many profiles
   and the built-in TUI/CLI story are exactly the "user just runs it" promise.
   For the multi-venue roadmap, the shared kernel layer — range and spacing

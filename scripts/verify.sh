@@ -74,14 +74,6 @@ bun run test:evals
 echo "== 3/5 deterministic Tear models =="
 bun run test:tear
 
-echo "== 3/5 Rust host tests (when cargo is installed) =="
-if command -v cargo >/dev/null 2>&1; then
-  cargo fmt --check --manifest-path native/rust/Cargo.toml
-  cargo test --manifest-path native/rust/Cargo.toml
-else
-  echo "skip: cargo not found (CI's rust-host job runs these with the stable toolchain)"
-fi
-
 echo "== 4-5/5 TLA+ models =="
 bash scripts/tla-verify.sh
 

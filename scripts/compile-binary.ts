@@ -53,7 +53,7 @@ function usage(): string {
     "",
     "Compile a fresh tsdown bundle into a linux-x64 binary:",
     "  prism   dist/cli/index.{js,mjs}  -> dist/bin/prism         (CLI, default)",
-    "  engine  dist/index.{js,mjs}      -> dist/bin/prism-engine  (TS engine, not the Rust prismd)",
+    "  engine  dist/index.{js,mjs}      -> dist/bin/prism-engine  (TS engine)",
     "",
     "Options:",
     "  --bun <path>  Bun executable for `bun build --compile` (default: $PRISM_BUN_BIN or bun)",

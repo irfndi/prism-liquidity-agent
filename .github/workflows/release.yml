@@ -120,54 +120,6 @@ jobs:
       - name: Run TLA+ models
         run: bash scripts/tla-verify.sh
 
-  # Host-side Rust tests (rusqlite-backed store) on the stable toolchain,
-  # with prism-kernels built so the Lean subprocess-parity tests execute
-  # instead of skipping.
-  rust-host:
-    needs: version-guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install stable toolchain
-        run: rustup toolchain install stable --profile minimal
-
-      - name: Cache Lean (elan)
-        uses: actions/cache@v6
-        with:
-          path: ~/.elan
-          key: ${{ runner.os }}-elan-${{ hashFiles('native/lean/lean-toolchain') }}
-
-      - name: Install Lean (elan)
-        run: |
-          if [ ! -x "$HOME/.elan/bin/lake" ]; then
-            curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
-          fi
-
-      - name: Build prism-kernels (Lean probe surface)
-        run: |
-          export PATH="$HOME/.elan/bin:$PATH"
-          (cd native/lean && lake build)
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/rust
-
-      - name: Check formatting
-        run: cargo +stable fmt --check --manifest-path native/rust/Cargo.toml
-
-      - name: Run Rust tests
-        run: |
-          export PATH="$HOME/.elan/bin:$PATH"
-          export LEAN_BIN="$PWD/native/lean/.lake/build/bin/prism-kernels"
-          command -v lake
-          cargo +stable test --manifest-path native/rust/Cargo.toml
-
   test:
     needs: version-guard
     runs-on: ubuntu-latest
@@ -202,7 +154,7 @@ jobs:
         run: bun run test -- --shard=${{ matrix.shard }}/${{ matrix.total }}
 
   build-bundles:
-    needs: [version-guard, lint, test, formal-proof, rust-host]
+    needs: [version-guard, lint, test, formal-proof]
     env:
       VERSION: ${{ needs.version-guard.outputs.version }}
     strategy:
@@ -368,19 +320,17 @@ jobs:
             prism-blood-kernels-*
           if-no-files-found: error
 
-  # The two linux-x64 deploy extras — the Rust shadow host (`prismd`, a
-  # read-only decision mirror) and the Lean probe binary (`prism-kernels`) —
-  # build in their own job in parallel with the bundles. Kept inside
-  # build-bundles (linux-x64) they added ~2 min to that job, which became the
-  # release critical path once darwin-x64 is cross-built. The artifact is named
-  # `bundle-*` so the release job's download + collect loop picks it up
-  # unchanged.
+  # The linux-x64 Lean probe binary (`prism-kernels`) builds in its own job in
+  # parallel with the bundles. Kept inside build-bundles (linux-x64) it added
+  # ~2 min to that job, which became the release critical path once darwin-x64
+  # is cross-built. The artifact is named `bundle-*` so the release job's
+  # download + collect loop picks it up unchanged.
   native-extras:
     needs: version-guard
-    # Same glibc pin as the linux-x64 bundle row: prismd and prism-kernels link
-    # the host libc, so building them on ubuntu-latest (26.04, glibc 2.42)
-    # would ship deploy binaries that fail with "GLIBC_2.42 not found" on
-    # Ubuntu 24.04 LTS. ubuntu-24.04 links at most glibc 2.39.
+    # Same glibc pin as the linux-x64 bundle row: prism-kernels links the host
+    # libc, so building it on ubuntu-latest (26.04, glibc 2.42) would ship a
+    # deploy binary that fails with "GLIBC_2.42 not found" on Ubuntu 24.04 LTS.
+    # ubuntu-24.04 links at most glibc 2.39.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -388,19 +338,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/rust
-
-      - name: Build prismd release binary (linux-x64 deploy target)
-        run: |
-          rustup toolchain install stable --profile minimal
-          cargo +stable build --release --manifest-path native/rust/Cargo.toml
-          cp native/rust/target/release/prismd ./prismd-linux-x64
-          sha256sum ./prismd-linux-x64 > ./prismd-linux-x64.sha256
-          cat ./prismd-linux-x64.sha256
 
       - name: Cache Lean (elan)
         uses: actions/cache@v6
@@ -435,15 +372,13 @@ jobs:
         with:
           name: bundle-linux-extras
           path: |
-            prismd-linux-x64
-            prismd-linux-x64.sha256
             prism-kernels-linux-x64
             prism-kernels-linux-x64.sha256
           if-no-files-found: error
           retention-days: 1
 
   release:
-    needs: [version-guard, lint, test, formal-proof, rust-host, build-bundles, native-extras]
+    needs: [version-guard, lint, test, formal-proof, build-bundles, native-extras]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version-guard.outputs.version }}
@@ -538,19 +473,8 @@ jobs:
             if [ -d "$dir" ]; then
               cp "$dir"/*.tar.gz release-assets/ 2>/dev/null || true
               cp "$dir"/*.tar.gz.sha256 release-assets/ 2>/dev/null || true
-              # prismd native host (linux-x64 only): version + checksum alongside bundles.
-              if [ -f "$dir/prismd-linux-x64" ]; then
-                cp "$dir/prismd-linux-x64" "release-assets/prismd-${VERSION}-linux-x64"
-                # The checksum must name the file that actually ships. The CI
-                # artifact's checksum says `./prismd-linux-x64`, which does not
-                # exist next to the renamed asset, so `sha256sum -c` failed for
-                # every consumer of the release — regenerate it here instead of
-                # copying.
-                (cd release-assets && sha256sum "prismd-${VERSION}-linux-x64" \
-                  > "prismd-${VERSION}-linux-x64.sha256")
-              fi
               # prism-kernels Lean probe binary (linux-x64 only): version +
-              # checksum alongside prismd, regenerated for the shipped name.
+              # checksum alongside the bundles, regenerated for the shipped name.
               if [ -f "$dir/prism-kernels-linux-x64" ]; then
                 cp "$dir/prism-kernels-linux-x64" "release-assets/prism-kernels-${VERSION}-linux-x64"
                 (cd release-assets && sha256sum "prism-kernels-${VERSION}-linux-x64" \

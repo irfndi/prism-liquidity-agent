@@ -7,14 +7,22 @@ lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
 
-## Rust host freeze and continuous-upgrade policy (#890)
+## Rust host retirement (#890) and continuous-upgrade policy
 
-**`native/rust/` is frozen to bugfix/parity-only maintenance.** The Rust host
-(`native/rust/`, including the 574 KB single-file `native/rust/src/main.rs`) is a
-shadow oracle kept only for parity checks and bug fixes; it receives **zero new
-TypeScript feature mirrors** going forward. Blood (`native/blood/`) is the
-long-term native lane and the Stage 5 retirement target for `native/rust/`
-(`prismd`). New integer kernels go TS → Lean → Blood only.
+**`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
+host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
+Blood shadow-oracle parity lane covers its integer decision surface (38 kernel
+families, 8 frame families, 35,539 fixture rows after W22/#1129), and nothing in
+the TS engine, production path, or release product called it. The retirement
+removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
+`systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
+shared screener gold fixture moved to `bench/fixtures/`.
+
+Coverage note: five Lean kernels the Rust host shelled have no Blood family yet
+— `drift_rejects`, `clamp_thr` (called as `lean::clamp_fee_il`), `evolve_thr`,
+`fee_known`, and `accrual_allowed`. `clamp_thr` and `evolve_thr` are
+float-dependent in production and stay TS/Lean; the rest stay Lean and TS, and
+new integer kernels go TS → Lean → Blood only.
 
 **Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
 back-compat before 1.0. Until Blood reaches `1.0` stable, always track and
@@ -57,7 +65,7 @@ is used.
 
 - Generated drafts are drafts only. They NEVER bypass Prism's fixture parity,
   negative control, law checks in Blood, `bun run verify:blood`, Lean/TLA+
-  proofs, or the `native/rust/` freeze; the parity gate above stays the sole
+  proofs; the parity gate above stays the sole
   switch authority.
 - `plan` is read-only; `record`/`convert`/`gate` execute the original and the
   port without a sandbox. Only run trusted code, never untrusted input or
@@ -236,12 +244,13 @@ Each stage is independently revertible and does not start until the previous gat
    twins in `native/lean/PrismFormal/Kernels.lean`, one at a time, each with the same
    fixture + parity treatment. Still nothing runs in production; this measures how much of
    the kernel surface Blood holds without friction.
-3. **Stage 2 — Rust host (`native/rust/`) → Blood shadow host.** The Rust host is frozen
-   to bugfix/parity-only (#890); the replacement target is a Blood shadow host consuming the
-   pure kernel ABI with an entry-point parity harness, negative controls and RSS/CPU
-   measurements against `prismd`. Prerequisites: stage 1 parity green for the kernels the host
-   calls, an entry-point shim so both hosts can run against the same config, and a measured
-   comparison on CPU/RSS per deploy (the repo already requires that after every deploy).
+3. **Stage 2 — Rust host (`native/rust/`) → Blood shadow host — retired (#890).** The frozen
+   Rust host was deleted once the Blood kernel/frame parity lane covered its integer decision
+   surface and no production caller remained. No dedicated Blood shadow-host executable was
+   built; the Blood parity oracle (`native/blood/prism_kernels.blood` + `verify:blood`) took
+   over the verification role. The uncovered Lean kernels (`drift_rejects`, `clamp_thr`,
+   `evolve_thr`, `fee_known`, `accrual_allowed`) stay in Lean/TS; `clamp_thr` and
+   `evolve_thr` stay TS/Lean because they are float-dependent in production.
 4. **Stage 3 — terminal UI (`cli/tui.ts`, `cli/tui-command.ts`).** A pure presentation
    surface reading the same state; a rendering diff plus a keyboard-interaction test is the
    gate. It has no money paths, which is why it comes before tooling that touches the ledger.
@@ -249,10 +258,9 @@ Each stage is independently revertible and does not start until the previous gat
    generators: lowest risk, highest churn, and the place where Blood's compile-time effects
    and `blood test` skip advantage pay off most.
 6. **Stage 5 — evidence-based retirement.** A module's old implementation is deleted only
-   after the parity gate has held through a full release cycle, and only when the Blood leg
-   is the one actually shipping. `native/rust/` (`prismd`) is deleted once the Blood host
-   parity gate holds through a full release cycle and ships in release artifacts. Until then
-   both lanes exist.
+   after the parity gate has held and no production caller remains. `native/rust/`
+   (`prismd`) was retired (#890) with zero production callers; the Blood kernel/frame parity
+   lane and Lean proofs remain the oracles.
 
 Lean and TLA+ stay. They are the proof lanes, not migration targets: a Blood port is
 another implementation to check against the proved model, never a replacement for the proof.
@@ -1808,24 +1816,21 @@ duplicated TS math is only removed after the worker has run enabled in a canary
 soak with matching results (the parity tests plus the canary's own logs), not
 on the strength of this protocol alone.
 
-## Next stage: what blocks the Rust host and the TUI
+## Next stage: what the Rust host retirement leaves open
 
-Picking the next slice means picking between the two candidates in the staged order, and both
-hit a real, nameable gap rather than a preference.
-
-**Rust host (`native/rust/`) — frozen (#890) and blocked by three capabilities, two of them
-policy.** While frozen, `native/rust/` receives only bugfix/parity fixes; the Stage 2
-replacement is the Blood shadow host.
-1. *RPC credentials.* The host reads the RPC URL (with its API key) from config, so a Blood host
-   would hold a credential. `pkg/http/tls` is unaudited and the ownership checker has known
-   gaps: this is the same disqualification that keeps keys, signing and RPC auth in TS/Rust.
-   The honest variant — a Blood host that shells out to a credential-holding sidecar for every
-   RPC call — is a different architecture, not a port.
+**Rust host (`native/rust/`) — retired (#890).** The frozen shadow host is deleted. Five Lean
+kernels it called have no Blood family yet (`drift_rejects`, `clamp_thr`, `evolve_thr`,
+`fee_known`, `accrual_allowed`); `clamp_thr` and `evolve_thr` stay TS/Lean as float-dependent
+production logic and the rest stay Lean/TS. The reasons a replacement Blood host would not
+have been viable remain documented policy:
+1. *RPC credentials.* `pkg/http/tls` is unaudited and the ownership checker has known gaps:
+   keys, signing and RPC auth stay in TS, and a credential-holding sidecar would be a different
+   architecture, not a port.
 2. *The SQLite position ledger.* `pkg/bsqlite` exists, but two writers with two transactional
    models on one money ledger is the migration risk, not the driver.
 3. *The float boundary.* Most host decision kernels take money as cents from a float projection
-   (`engine/` computes USD in `number`), so the host cannot switch until those projections are
-   integer-exact in production — a money-path change with its own justification.
+   (`engine/` computes USD in `number`), so a native host cannot switch until those projections
+   are integer-exact in production — a money-path change with its own justification.
 
 **TUI (`cli/tui.ts`) — done.** The screen was a SolidJS component tree over a live poll, so there
 was no pure text-formatting function to diff. The harness that made the parity seam
@@ -1855,8 +1860,8 @@ to a host whose numbers are still floating point.
 
 ## Recommendation
 
-Blood's first real takeover should be **the integer kernel surface, then the TUI, then the
-Rust host** — in that order, and only the kernel surface is proven viable today. Two families
+Blood's first real takeovers were **the integer kernel surface, the TUI, and the retirement of
+the frozen Rust host** — the kernel surface remains the proven viable lane. Two families
 came across in one sitting with exact parity, and the exercise already found the boundary that
 matters: nothing that depends on a floating-point intermediate moves without changing the
 production computation first. The TUI is the largest body of code with no crypto and no ledger
