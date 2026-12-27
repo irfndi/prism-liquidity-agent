@@ -4769,3 +4769,58 @@ test "version-policy malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+test "copy-signal blizz verdict disqualifies only do_not_copy" {
+    let code: u64 = 0
+    while code < 200 {
+        let disqualified = copy_signal_kernels.blizz_verdict_disqualifies(code)
+        assert disqualified == (code == copy_signal_kernels.BLIZZ_DO_NOT_COPY)
+        assert copy_signal_kernels.blizz_boost_included(false, code) == false
+        assert copy_signal_kernels.blizz_boost_included(true, code) == !disqualified
+        code = code + 1
+    }
+}
+
+priv fn follower_flags(local_exit: bool, valid_signal: bool, creator_action: u64) -> copy_signal_kernels.FollowerFlags {
+    copy_signal_kernels.FollowerFlags {
+        local_exit: local_exit,
+        valid_signal: valid_signal,
+        creator_action: creator_action,
+    }
+}
+
+test "copy-signal follower action honours local exit and fail-open mapping" {
+    let code: u64 = 0
+    while code < 200 {
+        assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(true, false, code)) ==
+            copy_signal_kernels.ACTION_EXIT
+        assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(true, true, code)) ==
+            copy_signal_kernels.ACTION_EXIT
+        assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, false, code)) ==
+            copy_signal_kernels.ACTION_NONE
+        let expected =
+            if code >= copy_signal_kernels.ACTION_ENTER && code <= copy_signal_kernels.ACTION_EXIT {
+                code
+            } else {
+                copy_signal_kernels.ACTION_NONE
+            }
+        assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, true, code)) == expected
+        code = code + 1
+    }
+}
+
+test "copy-signal follower action maps each creator action" {
+    assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, true, 1)) == 1
+    assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, true, 2)) == 2
+    assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, true, 3)) == 3
+    assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, true, 4)) == 4
+    assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, true, 0)) == 0
+    assert copy_signal_kernels.copy_signal_v2_follower_action(follower_flags(false, true, 5)) == 0
+}
+
+test "copy-signal malformed payload decodes to none" {
+    match copy_signal_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

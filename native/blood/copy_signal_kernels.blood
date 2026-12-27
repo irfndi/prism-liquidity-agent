@@ -1,0 +1,161 @@
+// Copy-signal follower policy integer kernels (copy-signal family).
+//
+// Three oracles must agree:
+// - TS oracles: `isBlizzDisqualified` and `blizzBoostIncluded` in
+//   `engine/blizz-wallet-service.ts`; `compileFollowerCopySignalV2` in
+//   `engine/copy-signal-v2.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `blizz_verdict_disqualifies`, `blizz_boost_included`,
+//   `copy_signal_v2_follower_action`
+// - this file
+//
+// Blizz verdict codes: 0 = unknown/unparseable, 1 = copy_small,
+// 2 = copy_buys_set_stops, 3 = watch, 4 = do_not_copy, 5 = no_data. Any other
+// code is unknown and fails open; only code 4 disqualifies.
+//
+// Follower action codes: 0 = null (fail open to the local engine), 1 = ENTER,
+// 2 = HOLD, 3 = REBALANCE, 4 = EXIT. Local EXIT is sovereign; an invalid signal
+// fails open to null unless local EXIT; a valid creator action 1..4 passes
+// through, and every other creator code fails open to null.
+namespace copy_signal_kernels
+
+pub const ACTION_NONE: u64 = 0
+pub const ACTION_ENTER: u64 = 1
+pub const ACTION_HOLD: u64 = 2
+pub const ACTION_REBALANCE: u64 = 3
+pub const ACTION_EXIT: u64 = 4
+pub const BLIZZ_DO_NOT_COPY: u64 = 4
+
+/// Only the `do_not_copy` verdict disqualifies (Lean
+/// `blizz_verdict_disqualifies`); unknown codes fail open.
+pub fn blizz_verdict_disqualifies(code: u64) -> bool {
+    code == BLIZZ_DO_NOT_COPY
+}
+
+/// A wallet contributes to the bounded copy-signal boost iff it is allowlisted
+/// and its Blizz verdict is not `do_not_copy` (Lean `blizz_boost_included`).
+pub fn blizz_boost_included(allowlisted: bool, code: u64) -> bool {
+    allowlisted && !blizz_verdict_disqualifies(code)
+}
+
+@derive(Copy)
+pub struct FollowerFlags {
+    pub local_exit: bool,
+    pub valid_signal: bool,
+    pub creator_action: u64,
+}
+
+/// Follower action mapping (Lean `copy_signal_v2_follower_action`): local EXIT
+/// is sovereign, an invalid signal fails open to null unless local EXIT, and a
+/// valid creator action 1..4 maps through; every other creator code is null.
+pub fn copy_signal_v2_follower_action(flags: FollowerFlags) -> u64 {
+    if flags.local_exit {
+        ACTION_EXIT
+    } else if !flags.valid_signal {
+        ACTION_NONE
+    } else if flags.creator_action >= ACTION_ENTER && flags.creator_action <= ACTION_EXIT {
+        flags.creator_action
+    } else {
+        ACTION_NONE
+    }
+}
+
+@derive(std.Json)
+pub struct VerdictCase {
+    pub name: str,
+    pub code: u64,
+    pub expected_disqualifies: bool,
+}
+
+@derive(std.Json)
+pub struct BoostCase {
+    pub name: str,
+    pub allowlisted: bool,
+    pub code: u64,
+    pub expected_included: bool,
+}
+
+@derive(std.Json)
+pub struct FollowerCase {
+    pub name: str,
+    pub local_exit: bool,
+    pub valid_signal: bool,
+    pub creator_action: u64,
+    pub expected_action_code: u64,
+}
+
+@derive(std.Json)
+pub struct CopySignalFile {
+    pub blizz_verdict: Vec<VerdictCase>,
+    pub blizz_boost: Vec<BoostCase>,
+    pub follower_action: Vec<FollowerCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_verdict(family: str, name: str, verdict: bool, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    push_bool(mut out, verdict)
+    out.push_str("}")
+}
+
+priv fn emit_code(family: str, name: str, verdict: u64, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    out.push_u64(verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CopySignalFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.blizz_verdict.len() {
+        let c = file.blizz_verdict[i]
+        let disqualified = blizz_verdict_disqualifies(c.code)
+        emit_verdict("blizz_verdict", c.name, disqualified, first, mut out)
+        first = false
+    }
+    for i in 0..file.blizz_boost.len() {
+        let c = file.blizz_boost[i]
+        let included = blizz_boost_included(c.allowlisted, c.code)
+        emit_verdict("blizz_boost", c.name, included, first, mut out)
+        first = false
+    }
+    for i in 0..file.follower_action.len() {
+        let c = file.follower_action[i]
+        let action = copy_signal_v2_follower_action(FollowerFlags {
+            local_exit: c.local_exit,
+            valid_signal: c.valid_signal,
+            creator_action: c.creator_action,
+        })
+        emit_code("follower_action", c.name, action, first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

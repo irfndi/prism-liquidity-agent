@@ -21,10 +21,12 @@ on:
       - "engine/autonomous/settlement-execution.ts"
       - "engine/autonomous/settlement-retry.ts"
       - "engine/bin-utilization.ts"
+      - "engine/blizz-wallet-service.ts"
       - "engine/bounded-collections.ts"
       - "engine/capital-exit-guards.ts"
       - "engine/config-history.ts"
       - "engine/config/cycle-units.ts"
+      - "engine/copy-signal-v2.ts"
       - "engine/companion-cards.ts"
       - "engine/companion-guard.ts"
       - "engine/cooldown.ts"
@@ -177,6 +179,7 @@ jobs:
           bun run scripts/blood/gen-token2022-fixtures.ts
           bun run scripts/blood/gen-tx-priority-fixtures.ts
           bun run scripts/blood/gen-version-policy-fixtures.ts
+          bun run scripts/blood/gen-copy-signal-fixtures.ts
           bun run scripts/blood/gen-companion-card-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 

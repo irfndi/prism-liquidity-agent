@@ -1389,6 +1389,47 @@ After the W19 addition (2026-12-27): **35,357 fixture rows across thirty-five ke
 families** (35,207 + 150) plus the eight frame families; `blood test` 276 tests pass,
 `blood lint` 0 findings, and `blood check` is clean.
 
+### W20 — copy-signal follower policy kernels
+
+The copy-signal family ports the three integer/boolean-exact marketplace policy
+kernels around copy-signal v2 (Lean twins `blizz_verdict_disqualifies`,
+`blizz_boost_included` and `copy_signal_v2_follower_action` already existed in
+`Kernels.lean`):
+
+- **`copy-signal`** (`native/blood/copy_signal_kernels.blood`) —
+  `blizz_verdict_disqualifies` (only code 4 = `do_not_copy` disqualifies; every
+  unknown/other code fails open), `blizz_boost_included` (allowlisted AND not
+  disqualified), and `copy_signal_v2_follower_action` (local EXIT is sovereign =
+  code 4; an invalid signal fails open to code 0 unless local EXIT; valid
+  creator actions 1..4 map through; every other creator action is 0). Blizz
+  codes: 0 unknown, 1 `copy_small`, 2 `copy_buys_set_stops`, 3 `watch`,
+  4 `do_not_copy`, 5 `no_data`.
+- **Fixtures** `native/blood/fixtures/copy-signal-cases.json` (39 rows: 7
+  Blizz verdict codes including an unknown future code, 14 allowlisted × verdict
+  boost rows, and 18 follower rows over valid/invalid signals × local EXIT ×
+  creator actions 1..4 plus an unknown action on the invalid path) generated
+  from live `isBlizzDisqualified`, `blizzBoostIncluded` and
+  `compileFollowerCopySignalV2` by `scripts/blood/gen-copy-signal-fixtures.ts`;
+  parity in `scripts/blood/parity-copy-signal.ts` re-derives every row from
+  those production functions on each gate run.
+- **What stays in TS.** Envelope parsing/signature verification, feed health,
+  expiry/replay guards, confidence, weight clamping and the float
+  `effectiveCapUsd` sizing computation stay in `engine/copy-signal-v2.ts`;
+  Blizz response parsing and wallet lookup stay in
+  `engine/blizz-wallet-service.ts`. `copy_signal_v2_effective_cap` is
+  deliberately not ported: the live TS sizing multiplies a floating-point
+  `weight` in `[0,1]` by the local cap, so its integer basis-point Lean twin
+  has no exact production projection. `config_pack_install_ok` is also left out
+  because `preparePackInstallToml` force-overrides `PAPER_TRADING=false`
+  instead of rejecting it, unlike the Lean pair's rejection mask.
+- Negative control: dropping the unknown-code fail-open branch (treating every
+  code except `copy_small` as disqualifying) turned `verify:blood` red on 10 of
+  39 rows; reverting returns green.
+
+After the W20 addition (2026-12-27): **35,396 fixture rows across thirty-six kernel
+families** (35,357 + 39) plus the eight frame families; `blood test` 280 tests pass,
+`blood lint` 0 findings, and `blood check` is clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
@@ -1398,10 +1439,10 @@ families** (35,207 + 150) plus the eight frame families; `blood test` 276 tests 
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
   `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
-  `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tx-priority`, `version-policy`, `tui`,
+  `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tx-priority`, `version-policy`, `copy-signal`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 276 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 280 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,

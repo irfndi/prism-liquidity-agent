@@ -399,7 +399,6 @@
     },
     "engine/copy-signal-v2.ts": {
       "types": {
-        "CopySignalV2Action": {},
         "CopySignalV2Distribution": {},
         "CopySignalV2ErrorCode": {},
         "CopySignalV2Range": {}
