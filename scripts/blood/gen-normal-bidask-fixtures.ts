@@ -223,5 +223,35 @@ for (let i = 0; i < 180; i += 1) {
   });
 }
 
-writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases: rows }, null, 2)}\n`, "utf8");
-process.stderr.write(`normal-bidask fixture: ${rows.length} rows\n`);
+function eligibilityClass(r: NormalBidAskRow): string {
+  if (!r.enabled) return "disabled";
+  if (r.is_major) return "major";
+  if (r.bin_step_milli <= 0) return "bin-step";
+  if (r.half_width_bins < 1) return "half-width";
+  if (r.max_bins < 2) return "max-bins";
+  if (r.dip_offset_pct_micros <= 0 || r.dip_offset_pct_micros >= 1_000_000) return "dip-pct";
+  if (r.empty_margin_bins < 1) return "empty-margin";
+  if (r.dip_offset_bins < 1) return "dip-bins";
+  return "eligible";
+}
+
+function behaviorSignature(r: NormalBidAskRow): string {
+  return JSON.stringify([
+    eligibilityClass(r),
+    r.expected_eligible,
+    r.expected_lower_bin_id,
+    r.expected_upper_bin_id,
+    r.expected_band_bins,
+  ]);
+}
+
+const seen = new Set<string>();
+const cases = rows.filter((row) => {
+  const signature = behaviorSignature(row);
+  if (seen.has(signature)) return false;
+  seen.add(signature);
+  return true;
+});
+
+writeFileSync(FIXTURE_PATH, `${JSON.stringify({ cases }, null, 2)}\n`, "utf8");
+process.stderr.write(`normal-bidask fixture: ${cases.length} rows\n`);
