@@ -70,7 +70,7 @@ function retireConsumedProposals(db: Database): void {
   const idOffset = PROPOSAL_CONSUMED_METADATA_PREFIX.length + 1;
   runOne(
     db,
-    "UPDATE proposals SET status = 'rejected' WHERE status = 'approved' AND proposal_id IN (SELECT substr(key, ?) FROM metadata WHERE key LIKE ?)",
+    "UPDATE proposals SET status = 'rejected', approved_at = NULL WHERE status IN ('approved', 'executing') AND proposal_id IN (SELECT substr(key, ?) FROM metadata WHERE key LIKE ?)",
     idOffset,
     `${PROPOSAL_CONSUMED_METADATA_PREFIX}%`,
   );
@@ -473,7 +473,7 @@ export function createProposalStore(db: Database): ProposalStore {
         );
         runOne(
           db,
-          "UPDATE proposals SET status = 'rejected' WHERE status = 'approved' AND (expires_at < ? OR proposed_at + ? < ?)",
+          "UPDATE proposals SET status = 'rejected', approved_at = NULL WHERE status IN ('approved', 'executing') AND (expires_at < ? OR proposed_at + ? < ?)",
           now,
           staleMs,
           now,
