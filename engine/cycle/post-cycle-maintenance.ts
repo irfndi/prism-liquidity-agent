@@ -1769,8 +1769,12 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
     let cycleCompleted = false;
     // oxlint-disable-next-line complexity -- one long cycle coordinator; the epoch-regression check is a single guard.
     return Effect.gen(function* () {
-      yield* reloadConfigAtCycleBoundary(rt.config);
-      yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
+      const configReloadApplied = yield* reloadConfigAtCycleBoundary(rt.config);
+      if (configReloadApplied) {
+        // Only an applied SIGHUP reload records a hot-reload config event;
+        // a no-op cycle must not replay/parse the whole config-history ledger.
+        yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
+      }
       rt.refreshThresholdsAfterReload();
       // Slice 4: EXIT-sovereign DLMM Pro reconcile/monitor runs FIRST; a default-off empty book is a no-op.
       yield* runDlmmProLiveCycleHook(dlmmProLiveCycleHookInput(rt));
