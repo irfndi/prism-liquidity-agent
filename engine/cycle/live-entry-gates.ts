@@ -820,7 +820,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           const taSignal = frame.poolTaSignal;
           const taEnterBlocked = yield* failOpenPromise(
             "cycle.ta-enter-guard",
-            () => evaluateTaEnterBlocked(true, taSignal),
+            () => evaluateTaEnterBlocked(true, taSignal, { pool: frame.poolAddress }),
             () => isTaEnterBlocked(true, taSignal),
           );
           if (taEnterBlocked && taSignal !== null) {

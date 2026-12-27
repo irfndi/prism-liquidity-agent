@@ -1,16 +1,20 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  BLOOD_KERNEL_SHADOW_FLAG,
   BLOOD_KERNEL_WORKER_FLAG,
   BloodKernelWorker,
   BloodKernelWorkerError,
+  bloodKernelShadowEnabled,
+  bloodKernelShadowStats,
   bloodKernelWorkerEnabled,
   createBloodKernelWorker,
+  resetBloodKernelShadowStats,
   runBloodKernelWithFallback,
 } from "../engine/blood-kernels-worker.js";
 import { poolScoreFinalCenti, poolScorePenaltyBps } from "../engine/pool-score.js";
@@ -51,6 +55,62 @@ const responseSchema = z.object({
   result: z.string().optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 });
+
+const batchResponseSchema = z.object({
+  id: z.string().nullable(),
+  ok: z.boolean(),
+  count: z.number(),
+  results: z.array(
+    z.object({
+      family: z.string(),
+      ok: z.boolean(),
+      result: z.string().optional(),
+      error: z.object({ code: z.string(), message: z.string() }).optional(),
+    }),
+  ),
+});
+
+const mismatchLogSchema = z.object({
+  level: z.literal("warn"),
+  event: z.literal("blood_kernel_shadow_mismatch"),
+  family: z.string(),
+  pool: z.string().nullable(),
+  totalMismatches: z.number(),
+  suppressedSinceLastLog: z.number(),
+  bloodDigest: z.string(),
+  tsDigest: z.string(),
+  message: z.string(),
+});
+
+function scoreArgsNamed(name: string) {
+  return { cases: [{ ...SCORE_ARGS.cases[0], name }] };
+}
+
+function healthyOracleRow() {
+  const bps = poolScorePenaltyBps({
+    depthUsd: 1_000_000,
+    turnoverMilli: 1_000,
+    volume24hUsd: 1_000_000,
+    feeRateBps: 50,
+    feeRateCeilingBps: 200,
+    ageHours: 168,
+    snapshotsProvided: false,
+    validSnapshotCount: 0,
+  }).bps;
+  return { name: "healthy", penaltyBps: bps, finalCenti: poolScoreFinalCenti(8_000, bps) };
+}
+
+function writeHangingWorker(dir: string): string {
+  const path = join(dir, "hanging-worker.sh");
+  writeFileSync(path, "#!/bin/sh\nread line\nsleep 5\n", "utf8");
+  chmodSync(path, 0o755);
+  return path;
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
+}
 
 function hasBloodToolchain(): boolean {
   try {
@@ -308,6 +368,412 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
       }
       expect(worker.activePid).not.toBeNull();
       expect(worker.restarts).toBe(0);
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("writes one NDJSON line for a whole batch with per-item errors", async () => {
+    const line = `${JSON.stringify({
+      id: "b1",
+      batch: [
+        { family: "pool-score", args: JSON.stringify(SCORE_ARGS) },
+        { family: "no-such-family", args: "{}" },
+        { family: "pool-score", args: "{}" },
+      ],
+    })}\n`;
+    const result = await runServe(binary, line);
+    expect(result.code).toBe(0);
+    const lines = result.stdout.trim().split("\n");
+    expect(lines).toHaveLength(1);
+    const parsed = batchResponseSchema.parse(JSON.parse(lines[0] ?? ""));
+    expect(parsed.id).toBe("b1");
+    expect(parsed.ok).toBe(true);
+    expect(parsed.count).toBe(3);
+    expect(parsed.results[0]).toMatchObject({ family: "pool-score", ok: true });
+    expect(parsed.results[1]).toMatchObject({
+      family: "no-such-family",
+      ok: false,
+      error: { code: "unknown_family" },
+    });
+    expect(parsed.results[2]).toMatchObject({
+      family: "pool-score",
+      ok: false,
+      error: { code: "malformed_args" },
+    });
+  });
+
+  it("returns batch outcomes in request order with isolated per-item errors", async () => {
+    const worker = createBloodKernelWorker({ binary });
+    try {
+      const outcomes = await worker.requestBatch([
+        { family: "pool-score", args: scoreArgsNamed("first") },
+        { family: "no-such-family", args: {} },
+        { family: "pool-score", args: {} },
+        { family: "pool-score", args: scoreArgsNamed("second") },
+      ]);
+      expect(outcomes).toHaveLength(4);
+      const first = outcomes[0];
+      expect(first).toMatchObject({ family: "pool-score", ok: true });
+      if (first?.ok === true) {
+        expect(scoreRowsSchema.parse(JSON.parse(first.result))[0]?.name).toBe("first");
+      }
+      expect(outcomes[1]).toMatchObject({
+        family: "no-such-family",
+        ok: false,
+        error: { code: "unknown_family" },
+      });
+      expect(outcomes[2]).toMatchObject({
+        family: "pool-score",
+        ok: false,
+        error: { code: "malformed_args" },
+      });
+      const second = outcomes[3];
+      expect(second).toMatchObject({ family: "pool-score", ok: true });
+      if (second?.ok === true) {
+        expect(scoreRowsSchema.parse(JSON.parse(second.result))[0]?.name).toBe("second");
+      }
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("completes a batch round-trip in one stdio exchange under a millisecond", async () => {
+    const worker = createBloodKernelWorker({ binary });
+    try {
+      const items = Array.from({ length: 8 }, (_, index) => ({
+        family: "pool-score",
+        args: scoreArgsNamed(`case-${index}`),
+      }));
+      await worker.requestBatch(items);
+      // Retry the timing window under load so a busy CI worker does not make a
+      // sub-millisecond round-trip look slower than it is.
+      let p50 = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3 && p50 >= 1; attempt += 1) {
+        const samples: number[] = [];
+        for (let run = 0; run < 20; run += 1) {
+          const started = performance.now();
+          const outcomes = await worker.requestBatch(items);
+          samples.push(performance.now() - started);
+          expect(outcomes).toHaveLength(items.length);
+        }
+        p50 = median(samples);
+      }
+      expect(p50).toBeLessThan(1);
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("restarts the worker after a crash and serves the next batch", async () => {
+    const worker = createBloodKernelWorker({ binary });
+    try {
+      await worker.requestBatch([{ family: "pool-score", args: SCORE_ARGS }]);
+      const firstPid = worker.activePid;
+      expect(firstPid).not.toBeNull();
+      if (firstPid !== null) process.kill(firstPid, "SIGKILL");
+      await waitFor(() => !worker.isRunning);
+      expect(worker.restarts).toBe(0);
+      const outcomes = await worker.requestBatch([
+        { family: "pool-score", args: scoreArgsNamed("after-crash") },
+      ]);
+      expect(outcomes[0]).toMatchObject({ family: "pool-score", ok: true });
+      expect(worker.restarts).toBe(1);
+      expect(worker.activePid).not.toBe(firstPid);
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("times out a stalled worker and fails open to TypeScript", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "blood-hang-"));
+    const hanging = writeHangingWorker(dir);
+    const worker = createBloodKernelWorker({ binary: hanging, requestTimeoutMs: 120 });
+    try {
+      let timedOutCode: string | null = null;
+      try {
+        await worker.request("pool-score", SCORE_ARGS);
+      } catch (error) {
+        timedOutCode = error instanceof BloodKernelWorkerError ? error.code : String(error);
+      }
+      expect(timedOutCode).toBe("timeout");
+      expect(worker.isRunning).toBe(false);
+
+      resetBloodKernelShadowStats();
+      const fallbackRows = [{ name: "fallback", penaltyBps: 10_000, finalCenti: 8_000 }];
+      const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+      const out = await runBloodKernelWithFallback({
+        family: "pool-score",
+        args: SCORE_ARGS,
+        schema: scoreRowsSchema,
+        fallback: () => fallbackRows,
+        worker,
+        env,
+      });
+      expect(out).toBe(fallbackRows);
+      const stats = bloodKernelShadowStats(env);
+      expect(stats.calls).toBe(1);
+      expect(stats.fallbacks).toBe(1);
+      expect(stats.mismatches).toBe(0);
+    } finally {
+      worker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps shadow mode off by default with no worker spawned and unchanged behavior", async () => {
+    resetBloodKernelShadowStats();
+    expect(bloodKernelShadowEnabled({})).toBe(false);
+    expect(bloodKernelShadowEnabled({ [BLOOD_KERNEL_SHADOW_FLAG]: "0" })).toBe(false);
+    expect(bloodKernelShadowEnabled({ [BLOOD_KERNEL_SHADOW_FLAG]: "true" })).toBe(true);
+    const worker = createBloodKernelWorker({ binary });
+    try {
+      const fallbackRows = [{ name: "fallback", penaltyBps: 10_000, finalCenti: 8_000 }];
+      const out = await runBloodKernelWithFallback({
+        family: "pool-score",
+        args: SCORE_ARGS,
+        schema: scoreRowsSchema,
+        fallback: () => fallbackRows,
+        worker,
+        env: {},
+      });
+      expect(out).toBe(fallbackRows);
+      expect(worker.activePid).toBeNull();
+      expect(worker.isRunning).toBe(false);
+      expect(bloodKernelShadowStats({})).toMatchObject({
+        workerEnabled: false,
+        shadowEnabled: false,
+        calls: 0,
+        mismatches: 0,
+        fallbacks: 0,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("compares Blood against the TS oracle in shadow mode and counts a clean call", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    const warnLines: string[] = [];
+    try {
+      const oracleRow = healthyOracleRow();
+      const out = await runBloodKernelWithFallback({
+        family: "pool-score",
+        args: SCORE_ARGS,
+        schema: scoreRowsSchema,
+        fallback: () => [oracleRow],
+        worker,
+        env,
+        pool: "pool-alpha",
+        warn: (line) => warnLines.push(line),
+      });
+      expect(out).toEqual([oracleRow]);
+      expect(warnLines).toHaveLength(0);
+      const stats = bloodKernelShadowStats(env);
+      expect(stats).toMatchObject({
+        shadowEnabled: true,
+        workerEnabled: false,
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 0,
+        lastMismatchFamily: null,
+        latencySamples: 1,
+      });
+      expect(stats.p95LatencyMs).toBeGreaterThan(0);
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("compares Blood against the already-transformed oracle value", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    const nameSchema = scoreRowsSchema.transform((rows) => rows[0]?.name ?? "");
+    try {
+      const out = await runBloodKernelWithFallback({
+        family: "pool-score",
+        args: SCORE_ARGS,
+        schema: nameSchema,
+        fallback: () => "healthy",
+        worker,
+        env,
+      });
+      expect(out).toBe("healthy");
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 0,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("returns the Blood value when worker and shadow flags are combined", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = {
+      [BLOOD_KERNEL_WORKER_FLAG]: "1",
+      [BLOOD_KERNEL_SHADOW_FLAG]: "1",
+    };
+    try {
+      const oracleRow = healthyOracleRow();
+      const out = await runBloodKernelWithFallback({
+        family: "pool-score",
+        args: SCORE_ARGS,
+        schema: scoreRowsSchema,
+        fallback: () => [oracleRow],
+        worker,
+        env,
+      });
+      expect(out).toEqual([oracleRow]);
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        workerEnabled: true,
+        shadowEnabled: true,
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 0,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("counts, redacts and rate-limits shadow mismatches per family and pool", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    const warnLines: string[] = [];
+    let now = 1_000_000;
+    const mismatchedOracle = [{ name: "oracle-mismatch", penaltyBps: 1, finalCenti: 2 }];
+    const runShadow = (pool: string) =>
+      runBloodKernelWithFallback({
+        family: "pool-score",
+        args: SCORE_ARGS,
+        schema: scoreRowsSchema,
+        fallback: () => mismatchedOracle,
+        worker,
+        env,
+        pool,
+        warn: (line) => warnLines.push(line),
+        mismatchLogIntervalMs: 60_000,
+        nowMs: () => now,
+      });
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        expect(await runShadow("pool-alpha")).toBe(mismatchedOracle);
+      }
+      expect(warnLines).toHaveLength(1);
+      const stats = bloodKernelShadowStats(env);
+      expect(stats).toMatchObject({
+        calls: 3,
+        mismatches: 3,
+        fallbacks: 0,
+        loggedMismatches: 1,
+        suppressedMismatches: 2,
+        lastMismatchFamily: "pool-score",
+        lastMismatchAt: new Date(now).toISOString(),
+      });
+      const line = warnLines[0] ?? "";
+      const log = mismatchLogSchema.parse(JSON.parse(line));
+      expect(log).toMatchObject({
+        level: "warn",
+        event: "blood_kernel_shadow_mismatch",
+        family: "pool-score",
+        pool: "pool-alpha",
+        totalMismatches: 1,
+        suppressedSinceLastLog: 0,
+        message: "Blood kernel shadow result differs from the TypeScript oracle for pool-score",
+      });
+      expect(log.bloodDigest).not.toBe(log.tsDigest);
+      expect(line).not.toContain("healthy");
+      expect(line).not.toContain("oracle-mismatch");
+
+      now += 1_000;
+      await runShadow("pool-beta");
+      expect(warnLines).toHaveLength(2);
+
+      now += 61_000;
+      await runShadow("pool-alpha");
+      expect(warnLines).toHaveLength(3);
+      const later = mismatchLogSchema.parse(JSON.parse(warnLines[2] ?? ""));
+      expect(later).toMatchObject({
+        family: "pool-score",
+        pool: "pool-alpha",
+        totalMismatches: 5,
+        suppressedSinceLastLog: 2,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("shadow mode works through the wired TA gate schema transform", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    try {
+      for (const fixture of TA_ENTER_FIXTURES) {
+        const result = await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, {
+          worker,
+          env,
+          pool: "pool-ta",
+        });
+        expect(result, fixture.name).toBe(isTaEnterBlocked(fixture.enabled, fixture.signal));
+      }
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        calls: TA_ENTER_FIXTURES.length,
+        mismatches: 0,
+        fallbacks: 0,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("counts a TA gate shadow mismatch and returns the TypeScript decision", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    try {
+      worker.request = async () =>
+        JSON.stringify([{ family: "ta_enter_blocked", name: "cycle-ta-enter", blocks: true }]);
+      const result = await evaluateTaEnterBlocked(false, null, { worker, env, pool: "pool-ta" });
+      expect(result).toBe(false);
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        calls: 1,
+        mismatches: 1,
+        fallbacks: 0,
+        lastMismatchFamily: "exit-ta-guards",
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("counts a shadow fallback when the worker returns a typed error", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+    const fallbackRows = [{ name: "fallback", penaltyBps: 10_000, finalCenti: 8_000 }];
+    try {
+      const out = await runBloodKernelWithFallback({
+        family: "no-such-family",
+        args: {},
+        schema: scoreRowsSchema,
+        fallback: () => fallbackRows,
+        worker,
+        env,
+      });
+      expect(out).toBe(fallbackRows);
+      expect(bloodKernelShadowStats(env)).toMatchObject({
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 1,
+      });
     } finally {
       worker.close();
     }

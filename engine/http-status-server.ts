@@ -29,6 +29,7 @@ import {
   scrubCompanionText,
 } from "./bug-bundle.js";
 import { buildCompanionOpenApiDocument } from "./companion-openapi.js";
+import { bloodKernelShadowStats } from "./blood-kernels-worker.js";
 import { loadConfigTomlValues } from "./config-toml.js";
 import type { AgentProposal } from "./types.js";
 import {
@@ -632,6 +633,7 @@ export class HttpStatusServer {
         maxClients: COMPANION_EVENT_MAX_CLIENTS,
         activeClients: this.sseClients.size,
       },
+      bloodKernel: bloodKernelShadowStats(),
       endpoints: [...COMPANION_V1_ENDPOINTS, HTTP_STATUS_STREAM_ENDPOINT],
     });
   }

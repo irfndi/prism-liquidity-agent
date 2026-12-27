@@ -74,6 +74,8 @@ function kernelArgs(enabled: boolean, signal: TaSignal | null, expected: boolean
 export interface TaEnterGuardKernelDeps {
   readonly worker?: BloodKernelWorker | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Opaque pool label for rate-limited shadow mismatch warnings. */
+  readonly pool?: string | undefined;
 }
 
 /**
@@ -95,5 +97,6 @@ export async function evaluateTaEnterBlocked(
     fallback: () => fallback,
     worker: deps.worker,
     env: deps.env,
+    pool: deps.pool,
   });
 }

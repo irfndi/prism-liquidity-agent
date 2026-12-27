@@ -14,13 +14,20 @@
  * signing, settlement, RPC auth/TLS and SQLite ledger writes stay in TS.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { bloodBinaryPath } from "./blood-binary-path.js";
+import { createLogger } from "./logger.js";
 import type { JsonValue } from "./types.js";
 
+const logger = createLogger("BloodKernelWorker");
+
 export const BLOOD_KERNEL_WORKER_FLAG = "PRISM_BLOOD_KERNEL_WORKER";
+export const BLOOD_KERNEL_SHADOW_FLAG = "PRISM_BLOOD_KERNEL_SHADOW";
 const DEFAULT_REQUEST_TIMEOUT_MS = 2_000;
 const DEFAULT_MAX_STDERR_BYTES = 2_048;
+const DEFAULT_MISMATCH_LOG_INTERVAL_MS = 60_000;
+const SHADOW_LATENCY_RING_SIZE = 1_024;
 
 export type BloodKernelWorkerErrorCode =
   | "disabled"
@@ -62,11 +69,47 @@ const workerResponseSchema = z.object({
   error: workerErrorSchema.optional(),
 });
 
+const workerBatchItemSchema = z.object({
+  family: z.string(),
+  ok: z.boolean(),
+  result: z.string().optional(),
+  error: workerErrorSchema.optional(),
+});
+
+const workerBatchResponseSchema = z.object({
+  id: z.string().nullable(),
+  ok: z.boolean(),
+  results: z.array(workerBatchItemSchema),
+  count: z.number().optional(),
+  error: workerErrorSchema.optional(),
+});
+
 type WorkerResponse = z.infer<typeof workerResponseSchema>;
+type WorkerBatchResponse = z.infer<typeof workerBatchResponseSchema>;
+
+/** One item of a batch request; `args` is the family's fixture document. */
+export interface BloodKernelBatchItem {
+  readonly family: string;
+  readonly args: JsonValue;
+}
+
+/** Per-item outcome of a batch request, in the order the items were sent. */
+export type BloodKernelBatchOutcome =
+  | { readonly family: string; readonly ok: true; readonly result: string }
+  | {
+      readonly family: string;
+      readonly ok: false;
+      readonly error: { readonly code: string; readonly message: string };
+    };
+
+type PendingOutcome =
+  | { readonly kind: "single"; readonly raw: string }
+  | { readonly kind: "batch"; readonly results: readonly BloodKernelBatchOutcome[] };
 
 interface PendingRequest {
   readonly family: string;
-  readonly resolve: (raw: string) => void;
+  readonly kind: "single" | "batch";
+  readonly resolve: (outcome: PendingOutcome) => void;
   readonly reject: (error: BloodKernelWorkerError) => void;
   readonly timer: ReturnType<typeof setTimeout>;
 }
@@ -81,14 +124,25 @@ export interface BloodKernelWorkerOptions {
   readonly onStderr?: ((tail: string) => void) | undefined;
 }
 
+function flagEnabled(env: Readonly<Record<string, string | undefined>>, key: string): boolean {
+  const raw = env[key];
+  if (raw === undefined) return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "1" || normalized === "true" || normalized === "on";
+}
+
 /** True only when the worker flag explicitly opts in (`1`, `true`, or `on`). */
 export function bloodKernelWorkerEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  const raw = env[BLOOD_KERNEL_WORKER_FLAG];
-  if (raw === undefined) return false;
-  const normalized = raw.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "on";
+  return flagEnabled(env, BLOOD_KERNEL_WORKER_FLAG);
+}
+
+/** True only when the shadow comparison flag explicitly opts in (`1`, `true`, or `on`). */
+export function bloodKernelShadowEnabled(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return flagEnabled(env, BLOOD_KERNEL_SHADOW_FLAG);
 }
 
 /**
@@ -142,6 +196,43 @@ export class BloodKernelWorker {
    * error.
    */
   request(family: string, args: JsonValue): Promise<string> {
+    const payload = JSON.stringify({ family, args: JSON.stringify(args) });
+    return this.send(family, "single", payload).then((outcome) => {
+      if (outcome.kind !== "single") {
+        throw new BloodKernelWorkerError(
+          "protocol_error",
+          family,
+          "batch response to a single request",
+        );
+      }
+      return outcome.raw;
+    });
+  }
+
+  /**
+   * Send several kernel requests in one NDJSON round-trip. Results come back in
+   * request order; one invalid item yields a typed per-item error without
+   * failing the rest of the batch.
+   */
+  requestBatch(items: readonly BloodKernelBatchItem[]): Promise<BloodKernelBatchOutcome[]> {
+    const batch = items.map((item) => ({
+      family: item.family,
+      args: JSON.stringify(item.args),
+    }));
+    const payload = JSON.stringify({ batch });
+    return this.send(items[0]?.family ?? "batch", "batch", payload).then((outcome) => {
+      if (outcome.kind !== "batch") {
+        throw new BloodKernelWorkerError(
+          "protocol_error",
+          "batch",
+          "single response to a batch request",
+        );
+      }
+      return [...outcome.results];
+    });
+  }
+
+  private send(family: string, kind: "single" | "batch", payload: string): Promise<PendingOutcome> {
     if (this.closed) {
       return Promise.reject(
         new BloodKernelWorkerError("unavailable", family, "Blood kernel worker is closed"),
@@ -163,8 +254,8 @@ export class BloodKernelWorker {
       );
     }
     const id = String(this.nextId++);
-    const line = `${JSON.stringify({ id, family, args: JSON.stringify(args) })}\n`;
-    return new Promise<string>((resolve, reject) => {
+    const line = `{"id":${JSON.stringify(id)},${payload.slice(1)}\n`;
+    return new Promise<PendingOutcome>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(
@@ -177,7 +268,7 @@ export class BloodKernelWorker {
         this.failAll("timeout", "worker timed out on a request");
         this.killChild();
       }, this.requestTimeoutMs);
-      this.pending.set(id, { family, resolve, reject, timer });
+      this.pending.set(id, { family, kind, resolve, reject, timer });
       try {
         child.stdin.write(line);
       } catch (error) {
@@ -266,9 +357,14 @@ export class BloodKernelWorker {
       this.killChild();
       return;
     }
+    const batch = workerBatchResponseSchema.safeParse(rawParsed);
+    if (batch.success) {
+      this.settleBatchResponse(batch.data);
+      return;
+    }
     const parsed = workerResponseSchema.safeParse(rawParsed);
     if (!parsed.success) {
-      this.noteStderr(`invalid worker response shape: ${parsed.error.message}`);
+      this.noteStderr(`invalid worker response: ${parsed.error.message}`);
       this.failAll("protocol_error", "worker response did not match the protocol schema");
       this.killChild();
       return;
@@ -276,7 +372,7 @@ export class BloodKernelWorker {
     this.settleResponse(parsed.data);
   }
 
-  private failUncorrelated(response: WorkerResponse): void {
+  private failUncorrelated(response: WorkerResponse | WorkerBatchResponse): void {
     const message = response.error?.message ?? "worker returned an uncorrelated response";
     this.failAll("protocol_error", message);
   }
@@ -288,8 +384,12 @@ export class BloodKernelWorker {
     }
     const pending = this.pending.get(response.id);
     if (pending === undefined) return;
+    if (pending.kind !== "single") {
+      this.failAll("protocol_error", "worker answered a batch request with a single response");
+      return;
+    }
     if (response.ok) {
-      this.settlePending(response.id, response.result ?? "");
+      this.settlePending(response.id, { kind: "single", raw: response.result ?? "" });
       return;
     }
     const error = response.error;
@@ -304,7 +404,46 @@ export class BloodKernelWorker {
     );
   }
 
-  private settlePending(id: string, outcome: string | BloodKernelWorkerError | null): void {
+  private settleBatchResponse(response: WorkerBatchResponse): void {
+    if (response.id === null) {
+      this.failUncorrelated(response);
+      return;
+    }
+    const pending = this.pending.get(response.id);
+    if (pending === undefined) return;
+    if (pending.kind !== "batch") {
+      this.failAll("protocol_error", "worker answered a single request with a batch response");
+      return;
+    }
+    if (!response.ok) {
+      const error = response.error;
+      this.settlePending(
+        response.id,
+        new BloodKernelWorkerError(
+          "kernel_error",
+          pending.family,
+          error === undefined ? "Blood kernel batch failed" : error.message,
+          error === undefined ? "kernel_error" : error.code,
+        ),
+      );
+      return;
+    }
+    const results = response.results.map((item): BloodKernelBatchOutcome => {
+      if (item.ok) return { family: item.family, ok: true, result: item.result ?? "" };
+      const error = item.error;
+      return {
+        family: item.family,
+        ok: false,
+        error: {
+          code: error?.code ?? "kernel_error",
+          message: error?.message ?? "Blood kernel batch item failed",
+        },
+      };
+    });
+    this.settlePending(response.id, { kind: "batch", results });
+  }
+
+  private settlePending(id: string, outcome: PendingOutcome | BloodKernelWorkerError | null): void {
     const pending = this.pending.get(id);
     if (pending === undefined) return;
     this.pending.delete(id);
@@ -312,7 +451,7 @@ export class BloodKernelWorker {
     if (outcome instanceof BloodKernelWorkerError) {
       pending.reject(outcome);
     } else {
-      pending.resolve(outcome ?? "");
+      pending.resolve(outcome ?? { kind: "single", raw: "" });
     }
   }
 
@@ -348,6 +487,101 @@ export interface BloodKernelWithFallbackOptions<T> {
   readonly fallback: () => T;
   readonly worker?: BloodKernelWorker | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Opaque pool label used only to rate-limit redacted mismatch warnings. */
+  readonly pool?: string | undefined;
+  readonly nowMs?: (() => number) | undefined;
+  readonly warn?: ((line: string) => void) | undefined;
+  readonly mismatchLogIntervalMs?: number | undefined;
+}
+
+interface BloodKernelShadowState {
+  calls: number;
+  mismatches: number;
+  fallbacks: number;
+  restarts: number;
+  lastMismatchFamily: string | null;
+  lastMismatchAtMs: number | null;
+  loggedMismatches: number;
+  suppressedMismatches: number;
+  latencies: number[];
+  latencyCursor: number;
+  lastLogAtMs: Map<string, number>;
+  suppressedSinceLog: Map<string, number>;
+}
+
+const shadowState: BloodKernelShadowState = {
+  calls: 0,
+  mismatches: 0,
+  fallbacks: 0,
+  restarts: 0,
+  lastMismatchFamily: null,
+  lastMismatchAtMs: null,
+  loggedMismatches: 0,
+  suppressedMismatches: 0,
+  latencies: [],
+  latencyCursor: 0,
+  lastLogAtMs: new Map(),
+  suppressedSinceLog: new Map(),
+};
+
+export interface BloodKernelShadowStats {
+  readonly workerEnabled: boolean;
+  readonly shadowEnabled: boolean;
+  readonly calls: number;
+  readonly mismatches: number;
+  readonly fallbacks: number;
+  readonly restarts: number;
+  readonly lastMismatchFamily: string | null;
+  readonly lastMismatchAt: string | null;
+  readonly p95LatencyMs: number;
+  readonly latencySamples: number;
+  readonly loggedMismatches: number;
+  readonly suppressedMismatches: number;
+}
+
+/** Clear the shadow comparison counters and latency samples. */
+export function resetBloodKernelShadowStats(): void {
+  shadowState.calls = 0;
+  shadowState.mismatches = 0;
+  shadowState.fallbacks = 0;
+  shadowState.restarts = 0;
+  shadowState.lastMismatchFamily = null;
+  shadowState.lastMismatchAtMs = null;
+  shadowState.loggedMismatches = 0;
+  shadowState.suppressedMismatches = 0;
+  shadowState.latencies = [];
+  shadowState.latencyCursor = 0;
+  shadowState.lastLogAtMs.clear();
+  shadowState.suppressedSinceLog.clear();
+}
+
+/**
+ * Snapshot of the worker/shadow soak counters exposed through
+ * `/v1/capabilities` so a canary watch can assert zero mismatches.
+ */
+export function bloodKernelShadowStats(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): BloodKernelShadowStats {
+  const sorted = [...shadowState.latencies].sort((a, b) => a - b);
+  const p95Index = Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1);
+  const p95 = sorted.length === 0 ? 0 : (sorted[Math.max(0, p95Index)] ?? 0);
+  return {
+    workerEnabled: bloodKernelWorkerEnabled(env),
+    shadowEnabled: bloodKernelShadowEnabled(env),
+    calls: shadowState.calls,
+    mismatches: shadowState.mismatches,
+    fallbacks: shadowState.fallbacks,
+    restarts: Math.max(shadowState.restarts, sharedWorker?.restarts ?? 0),
+    lastMismatchFamily: shadowState.lastMismatchFamily,
+    lastMismatchAt:
+      shadowState.lastMismatchAtMs === null
+        ? null
+        : new Date(shadowState.lastMismatchAtMs).toISOString(),
+    p95LatencyMs: Math.round(p95 * 1_000) / 1_000,
+    latencySamples: sorted.length,
+    loggedMismatches: shadowState.loggedMismatches,
+    suppressedMismatches: shadowState.suppressedMismatches,
+  };
 }
 
 let sharedWorker: BloodKernelWorker | null = null;
@@ -366,25 +600,177 @@ function sharedWorkerFor(
   return sharedWorker;
 }
 
+function parseBloodResult<T>(raw: string, schema: z.ZodType<T>): T {
+  const parsed: unknown = JSON.parse(raw);
+  return schema.parse(parsed);
+}
+
+const jsonValueSchema = z.json();
+
+function canonicalJsonText(value: JsonValue): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJsonText(item)).join(",")}]`;
+  }
+  const record = z.record(z.string(), jsonValueSchema).safeParse(value);
+  if (record.success) {
+    const keys = Object.keys(record.data).sort();
+    const fields = keys.map(
+      (key) => `${JSON.stringify(key)}:${canonicalJsonText(record.data[key] ?? null)}`,
+    );
+    return `{${fields.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function normalizeForCompare<T>(value: T): string {
+  const encoded = JSON.stringify(value);
+  if (encoded === undefined) return "undefined";
+  return canonicalJsonText(jsonValueSchema.parse(JSON.parse(encoded)));
+}
+
+function digestJson(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+function safeLabel(value: string): string {
+  const cleaned = value.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80);
+  return cleaned.length === 0 ? "unknown" : cleaned;
+}
+
+function recordLatency(ms: number): void {
+  if (!Number.isFinite(ms) || ms < 0) return;
+  if (shadowState.latencies.length < SHADOW_LATENCY_RING_SIZE) {
+    shadowState.latencies.push(ms);
+    return;
+  }
+  shadowState.latencies[shadowState.latencyCursor] = ms;
+  shadowState.latencyCursor = (shadowState.latencyCursor + 1) % SHADOW_LATENCY_RING_SIZE;
+}
+
+function logShadowMismatch<T>(
+  options: BloodKernelWithFallbackOptions<T>,
+  bloodDigest: string,
+  tsDigest: string,
+  nowMs: number,
+): void {
+  const interval = positiveDuration(
+    options.mismatchLogIntervalMs,
+    DEFAULT_MISMATCH_LOG_INTERVAL_MS,
+  );
+  const safeFamily = safeLabel(options.family);
+  const safePool = options.pool === undefined ? null : safeLabel(options.pool);
+  const key = `${safeFamily}|${safePool ?? ""}`;
+  const lastLogAt = shadowState.lastLogAtMs.get(key);
+  const suppressed = shadowState.suppressedSinceLog.get(key) ?? 0;
+  if (lastLogAt !== undefined && nowMs - lastLogAt < interval) {
+    shadowState.suppressedSinceLog.set(key, suppressed + 1);
+    shadowState.suppressedMismatches += 1;
+    return;
+  }
+  shadowState.lastLogAtMs.set(key, nowMs);
+  shadowState.suppressedSinceLog.set(key, 0);
+  shadowState.loggedMismatches += 1;
+  const line = JSON.stringify({
+    level: "warn",
+    event: "blood_kernel_shadow_mismatch",
+    family: safeFamily,
+    pool: safePool,
+    totalMismatches: shadowState.mismatches,
+    suppressedSinceLastLog: suppressed,
+    bloodDigest,
+    tsDigest,
+    message: `Blood kernel shadow result differs from the TypeScript oracle for ${safeFamily}`,
+  });
+  const sink = options.warn ?? ((text: string) => logger.warn(text));
+  sink(line);
+}
+
+function compareShadowResult<T>(
+  options: BloodKernelWithFallbackOptions<T>,
+  raw: string,
+  workerEnabled: boolean,
+): T {
+  const tsValue = options.fallback();
+  let bloodValue: T;
+  try {
+    bloodValue = parseBloodResult(raw, options.schema);
+  } catch {
+    shadowState.fallbacks += 1;
+    return tsValue;
+  }
+  const bloodText = normalizeForCompare(bloodValue);
+  const oracleText = normalizeForCompare(tsValue);
+  if (bloodText === oracleText) {
+    return workerEnabled ? bloodValue : tsValue;
+  }
+  shadowState.mismatches += 1;
+  shadowState.lastMismatchFamily = options.family;
+  const nowMs = options.nowMs?.() ?? Date.now();
+  shadowState.lastMismatchAtMs = nowMs;
+  logShadowMismatch(options, digestJson(bloodText), digestJson(oracleText), nowMs);
+  return tsValue;
+}
+
+async function runShadowComparison<T>(
+  options: BloodKernelWithFallbackOptions<T>,
+  workerEnabled: boolean,
+  worker: BloodKernelWorker | null,
+): Promise<T> {
+  shadowState.calls += 1;
+  if (worker === null) {
+    shadowState.fallbacks += 1;
+    return options.fallback();
+  }
+  const started = performance.now();
+  let raw: string | null = null;
+  try {
+    raw = await worker.request(options.family, options.args);
+  } catch {
+    raw = null;
+  }
+  shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+  if (raw === null) {
+    shadowState.fallbacks += 1;
+    return options.fallback();
+  }
+  recordLatency(performance.now() - started);
+  return compareShadowResult(options, raw, workerEnabled);
+}
+
+async function runWorkerOrFallback<T>(
+  options: BloodKernelWithFallbackOptions<T>,
+  worker: BloodKernelWorker | null,
+): Promise<T> {
+  if (worker === null) return options.fallback();
+  try {
+    return parseBloodResult(await worker.request(options.family, options.args), options.schema);
+  } catch {
+    return options.fallback();
+  }
+}
+
 /**
  * Dispatch a kernel through the persistent worker when the flag is enabled,
  * falling back to the existing in-process TS computation whenever the flag is
  * off, the binary is absent, or the worker errors/times out.
+ *
+ * With `PRISM_BLOOD_KERNEL_SHADOW=1` the Blood result is also computed beside
+ * the TypeScript oracle and compared: mismatches are counted and logged
+ * (redacted, rate-limited per family/pool), and the TypeScript value is
+ * returned. The shadow mode is independent of the worker flag, and when the
+ * worker flag is off it never changes the returned value.
  */
 export async function runBloodKernelWithFallback<T>(
   options: BloodKernelWithFallbackOptions<T>,
 ): Promise<T> {
   const env = options.env ?? process.env;
-  if (!bloodKernelWorkerEnabled(env)) return options.fallback();
+  const workerEnabled = bloodKernelWorkerEnabled(env);
+  const shadowEnabled = bloodKernelShadowEnabled(env);
+  if (!workerEnabled && !shadowEnabled) return options.fallback();
+
   const worker = options.worker ?? sharedWorkerFor(env);
-  if (worker === null) return options.fallback();
-  try {
-    const raw = await worker.request(options.family, options.args);
-    const parsed: unknown = JSON.parse(raw);
-    return options.schema.parse(parsed);
-  } catch {
-    return options.fallback();
-  }
+  if (!shadowEnabled) return runWorkerOrFallback(options, worker);
+  return runShadowComparison(options, workerEnabled, worker);
 }
 
 function positiveDuration(value: number | undefined, fallback: number): number {

@@ -1819,6 +1819,26 @@ kernel families). Typed error responses use
 with `malformed_json`, `unknown_family`, or `malformed_args`. Malformed lines
 get an error response with `"id":null` and the worker keeps serving.
 
+Batch request line (one stdio round-trip for the whole batch):
+
+```json
+{"id":"b1","batch":[{"family":"pool-score","args":"{\"cases\":[...]}"},{"family":"no-such-family","args":"{}"}]}
+```
+
+Batch response line (one line, `results` in request order):
+
+```json
+{"id":"b1","ok":true,"count":2,"results":[{"family":"pool-score","ok":true,"result":"[{...}]"},{"family":"no-such-family","ok":false,"error":{"code":"unknown_family","message":"unknown kernel family"}}]}
+```
+
+Each item carries the same `ok`/`result`/`error` shape as a single response and
+the same typed error codes (`unknown_family`, `malformed_args`). A bad item is
+isolated: its typed error is returned in place without failing the other items
+or the batch line. Single requests and batches share one stdin/stdout stream and
+the response order always matches the request order. `bun run
+scripts/blood/bench-batch.ts [--items N] [--rounds N]` measures the batch
+round-trip latency (p50/p95/p99 and per-item cost).
+
 **Opt-in client (default off).** `engine/blood-kernels-worker.ts` starts one
 `serve` worker lazily when `PRISM_BLOOD_KERNEL_WORKER=1` (or `true`/`on`),
 dispatches requests with ids and a per-request timeout, fails pending requests
@@ -1851,6 +1871,27 @@ Before any duplicated TS math is deleted, the soak must observe: the Blood
 `ta_enter_blocked` decision matching the TypeScript oracle on every evaluated
 pool, no unexpected fallback on worker errors or timeouts, and steady reuse of
 one persistent worker process (no crash-restart churn, bounded RSS).
+
+**Shadow comparison mode (`PRISM_BLOOD_KERNEL_SHADOW=1`).** Independent of
+`PRISM_BLOOD_KERNEL_WORKER` (either one alone works, and both can be combined).
+With the shadow flag on, every kernel call runs Blood beside the in-process
+TypeScript oracle, compares the parsed results, and returns the TypeScript
+value on any mismatch, worker error, timeout, or unparseable response — the
+shadow mode therefore never changes the returned decision when the worker flag
+is off. Mismatch warnings are structured JSON lines
+(`event: "blood_kernel_shadow_mismatch"`) that carry only the family, an opaque
+pool label, counters and short fingerprints of each value (never raw args or
+results), and are rate-limited per family/pool (one line per 60 s by default).
+The worker/shadow soak counters are exposed on `GET /v1/capabilities` under
+`bloodKernel`: `workerEnabled`, `shadowEnabled`, `calls`, `mismatches`,
+`fallbacks`, `restarts`, `lastMismatchFamily`, `lastMismatchAt`,
+`p95LatencyMs`, `latencySamples`, `loggedMismatches`, `suppressedMismatches`.
+A 4-hour canary watch audits a 24-hour soak programmatically by reading that
+object: `calls > 0`, `mismatches == 0`, `fallbacks == 0` (no unexpected fallback
+on worker error/timeout), `restarts == 0` (one persistent worker, no
+crash-restart churn), `lastMismatchFamily == null`, and a bounded
+`p95LatencyMs`. Any non-zero `mismatches` or unexpected `fallbacks` fails the
+soak; the counter can be polled at any time without restarting the engine.
 
 **Deleting duplicated TS math requires a canary soak.** Even with the worker
 mode available, the TypeScript kernel implementations stay in place. A family's

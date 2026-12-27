@@ -5701,3 +5701,18 @@ test "serve rejects malformed and unknown requests without failing" {
     let unknown = prism_kernels.serve_line("{\"id\":\"2\",\"family\":\"nope\",\"args\":\"{}\"}")
     assert unknown.contains("unknown_family")
 }
+
+test "serve answers a batch in one response with isolated per-item errors" {
+    let cases = "{\\\"cases\\\":[{\\\"name\\\":\\\"a\\\",\\\"depth_known\\\":true,\\\"depth_usd\\\":1000000,\\\"turnover_milli\\\":1000,\\\"fee_bps\\\":50,\\\"fee_ceiling_bps\\\":200,\\\"fees_measured\\\":true,\\\"age_known\\\":true,\\\"age_hours\\\":168,\\\"snapshots_provided\\\":false,\\\"valid_snapshots\\\":0,\\\"volume24h_usd\\\":1000000,\\\"weighted_centi\\\":8000}]}"
+    let line = "{\"id\":\"b1\",\"batch\":[{\"family\":\"pool-score\",\"args\":\"${cases}\"},{\"family\":\"nope\",\"args\":\"{}\"},{\"family\":\"pool-score\",\"args\":\"{}\"}]}"
+    let response = prism_kernels.serve_line(line)
+    assert response.contains("\"id\":\"b1\"")
+    assert response.contains("\"ok\":true")
+    assert response.contains("\"count\":3")
+    assert response.contains("\"family\":\"pool-score\",\"ok\":true")
+    assert response.contains("unknown_family")
+    assert response.contains("malformed_args")
+    let empty = prism_kernels.serve_line("{\"id\":\"b2\",\"batch\":[]}")
+    assert empty.contains("\"count\":0")
+    assert empty.contains("\"results\":[]")
+}
