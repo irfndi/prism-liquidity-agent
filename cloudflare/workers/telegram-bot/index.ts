@@ -584,6 +584,8 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   stablecoin_depeg: "Stablecoin Depeg",
   liquidity_drain: "Liquidity Drain",
   il_dominance: "IL Dominance",
+  engine_cycle_failed: "Engine cycle failed",
+  engine_heartbeat_stale: "Engine heartbeat stale",
   safety_pause: "Safety pause",
   settlement_failed: "Settlement failed",
 };

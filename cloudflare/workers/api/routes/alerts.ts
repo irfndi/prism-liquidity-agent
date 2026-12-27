@@ -15,6 +15,8 @@ const VALID_ALERT_TYPES = new Set([
   "liquidity_drain",
   "il_dominance",
   "daemon_offline",
+  "engine_cycle_failed",
+  "engine_heartbeat_stale",
   "safety_pause",
   "settlement_failed",
 ]);
