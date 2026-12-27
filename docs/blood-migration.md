@@ -1808,6 +1808,28 @@ flag is enabled. Guardrail: this client is for pure integer decision kernels
 only; private keys, tx signing, settlement, RPC auth/TLS and SQLite ledger
 writes stay in TypeScript.
 
+**Wired call site (canary soak).** The first production decision call site is
+the `[ta-gate]` ENTER damper in `engine/cycle/live-entry-gates.ts`
+(`checkTaEnterGate`), which now awaits `evaluateTaEnterBlocked` in
+`engine/cycle/blood-ta-enter-guard.ts`. That helper dispatches the
+`exit-ta-guards` family's `ta_enter_blocked` kernel over the persistent worker
+when the flag is enabled and otherwise returns the existing `isTaEnterBlocked`
+predicate unchanged; the TypeScript predicate is also the fallback on any
+worker error/timeout and remains the parity oracle for the kernel. The
+decision is pure boolean logic over the `TaSignal` flags (`enabled`, known
+signal, `extendedTop`, `brokenSupport`), with no keys, signing, settlement, RPC
+auth/TLS or SQLite ledger writes on the path, and nothing is deleted.
+
+To enable the canary soak: build the kernel binary (`bun run verify:blood`
+builds it at `native/blood/.out/prism-blood-kernels`, or point `PRISM_BLOOD_BIN`
+at an existing build) and set `PRISM_BLOOD_KERNEL_WORKER=1` (`true`/`on` are
+also accepted) for the engine process. With the flag unset, the cycle runs the
+TypeScript predicate exactly as before and no worker process is spawned.
+Before any duplicated TS math is deleted, the soak must observe: the Blood
+`ta_enter_blocked` decision matching the TypeScript oracle on every evaluated
+pool, no unexpected fallback on worker errors or timeouts, and steady reuse of
+one persistent worker process (no crash-restart churn, bounded RSS).
+
 **Deleting duplicated TS math requires a canary soak.** Even with the worker
 mode available, the TypeScript kernel implementations stay in place. A family's
 duplicated TS math is only removed after the worker has run enabled in a canary
