@@ -201,15 +201,53 @@ function seededRows(rows: Row[]): void {
   }
 }
 
+function compareRelation(left: bigint, right: bigint): -1 | 0 | 1 {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function behaviorSignature(r: Row): string {
+  const fees = BigInt(r.fees_micro);
+  const volume = BigInt(r.volume_micro);
+  const tvl = BigInt(r.tvl_micro);
+  return JSON.stringify([
+    compareRelation(fees * 365n * 1_000_000n, BigInt(r.min_apr_ppm) * tvl),
+    compareRelation(volume * 1_000_000n, BigInt(r.min_turnover_ppm) * tvl),
+    compareRelation(volume * 1_000_000n, BigInt(r.max_turnover_ppm) * tvl),
+    r.tvl_micro === 0,
+    r.fees_micro === 0,
+    r.volume_micro === 0,
+    r.min_apr_ppm === 0,
+    r.min_turnover_ppm === 0,
+    r.max_turnover_ppm === 0,
+    r.expected_fee_apr_below,
+    r.expected_turnover_below,
+    r.expected_turnover_above,
+  ]);
+}
+
+function dedupeBySignature(rows: readonly Row[]): Row[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = behaviorSignature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function main(): void {
   const rows: Row[] = [];
   addRow(rows, "base-admitted", BASE);
   feeAprBoundaryRows(rows);
   turnoverBoundaryRows(rows);
   seededRows(rows);
-  const payload = { cases: rows };
+  const payload = { cases: dedupeBySignature(rows) };
   writeFileSync(FIXTURE_PATH, `${JSON.stringify(payload, null, 2)}\n`);
-  process.stdout.write(`wrote ${rows.length} market-gate fixture rows to ${FIXTURE_PATH}\n`);
+  process.stdout.write(
+    `wrote ${payload.cases.length} market-gate fixture rows to ${FIXTURE_PATH}\n`,
+  );
 }
 
 main();
