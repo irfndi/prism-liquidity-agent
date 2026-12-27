@@ -7,7 +7,7 @@ import type {
   FeeConversionPendingRecord,
   FeeConversionPendingStatus,
 } from "../contracts/db-fee-conversion.js";
-import { queryAll, queryOne, runOne, tryDb } from "./context.js";
+import { hasColumn, queryAll, queryOne, runOne, tryDb } from "./context.js";
 
 /** Bounded retry budget before a stranded fee leg is terminalized. */
 const FEE_CONVERSION_DEFAULT_MAX_ATTEMPTS = 6;
@@ -423,12 +423,6 @@ export const feeConversionQueueMigration = {
 } as const;
 
 function ensureFeeConversionInFlightColumns(db: Database): void {
-  const existing = new Set(
-    db
-      .query<{ name: string }, []>("PRAGMA table_info(fee_conversion_pending)")
-      .all()
-      .map((row) => row.name),
-  );
   const columns: ReadonlyArray<[string, string]> = [
     ["tx_signature", "TEXT"],
     ["inflight_amount_atomic", "TEXT"],
@@ -436,7 +430,7 @@ function ensureFeeConversionInFlightColumns(db: Database): void {
     ["claim_expires_at", "INTEGER"],
   ];
   for (const [name, type] of columns) {
-    if (!existing.has(name)) {
+    if (!hasColumn(db, "fee_conversion_pending", name)) {
       db.exec(`ALTER TABLE fee_conversion_pending ADD COLUMN ${name} ${type}`);
     }
   }
