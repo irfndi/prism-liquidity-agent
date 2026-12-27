@@ -77,6 +77,7 @@ import { downtrendGuard } from "./parity-downtrend-guard.js";
 import { tremorExit } from "./parity-tremor-exit.js";
 import { makerUnwind } from "./parity-maker-unwind.js";
 import { companionGuard } from "./parity-companion-guard.js";
+import { token2022 } from "./parity-token2022.js";
 import { companionCardFrameDiffs, companionCardGoldenDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1879,6 +1880,7 @@ const FAMILIES = [
   tremorExit,
   makerUnwind,
   companionGuard,
+  token2022,
 ];
 
 function hasBlood(): boolean {

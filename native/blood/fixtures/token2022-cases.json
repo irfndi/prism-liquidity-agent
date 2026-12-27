@@ -1,0 +1,1199 @@
+{
+  "entries": [
+    {
+      "name": "kind-1-unsafe-0-allow-0",
+      "kind": 1,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-1-unsafe-0-allow-1",
+      "kind": 1,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-1-unsafe-1-allow-0",
+      "kind": 1,
+      "config_unsafe": true,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-1-unsafe-1-allow-1",
+      "kind": 1,
+      "config_unsafe": true,
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-2-unsafe-0-allow-0",
+      "kind": 2,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-2-unsafe-0-allow-1",
+      "kind": 2,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-3-unsafe-0-allow-0",
+      "kind": 3,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-3-unsafe-0-allow-1",
+      "kind": 3,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-4-unsafe-0-allow-0",
+      "kind": 4,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-4-unsafe-0-allow-1",
+      "kind": 4,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-5-unsafe-0-allow-0",
+      "kind": 5,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-5-unsafe-0-allow-1",
+      "kind": 5,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-6-unsafe-0-allow-0",
+      "kind": 6,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-6-unsafe-0-allow-1",
+      "kind": 6,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-6-unsafe-1-allow-0",
+      "kind": 6,
+      "config_unsafe": true,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-6-unsafe-1-allow-1",
+      "kind": 6,
+      "config_unsafe": true,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-7-unsafe-0-allow-0",
+      "kind": 7,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-7-unsafe-0-allow-1",
+      "kind": 7,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-8-unsafe-0-allow-0",
+      "kind": 8,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-8-unsafe-0-allow-1",
+      "kind": 8,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-9-unsafe-0-allow-0",
+      "kind": 9,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-9-unsafe-0-allow-1",
+      "kind": 9,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-10-unsafe-0-allow-0",
+      "kind": 10,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-10-unsafe-0-allow-1",
+      "kind": 10,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-11-unsafe-0-allow-0",
+      "kind": 11,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-11-unsafe-0-allow-1",
+      "kind": 11,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-12-unsafe-0-allow-0",
+      "kind": 12,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-12-unsafe-0-allow-1",
+      "kind": 12,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-13-unsafe-0-allow-0",
+      "kind": 13,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-13-unsafe-0-allow-1",
+      "kind": 13,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-14-unsafe-0-allow-0",
+      "kind": 14,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-14-unsafe-0-allow-1",
+      "kind": 14,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-15-unsafe-0-allow-0",
+      "kind": 15,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-15-unsafe-0-allow-1",
+      "kind": 15,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-18-unsafe-0-allow-0",
+      "kind": 18,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-18-unsafe-0-allow-1",
+      "kind": 18,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-19-unsafe-0-allow-0",
+      "kind": 19,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-19-unsafe-0-allow-1",
+      "kind": 19,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-20-unsafe-0-allow-0",
+      "kind": 20,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-20-unsafe-0-allow-1",
+      "kind": 20,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-21-unsafe-0-allow-0",
+      "kind": 21,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-21-unsafe-0-allow-1",
+      "kind": 21,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-22-unsafe-0-allow-0",
+      "kind": 22,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-22-unsafe-0-allow-1",
+      "kind": 22,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-23-unsafe-0-allow-0",
+      "kind": 23,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-23-unsafe-0-allow-1",
+      "kind": 23,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-25-unsafe-0-allow-0",
+      "kind": 25,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-25-unsafe-0-allow-1",
+      "kind": 25,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-26-unsafe-0-allow-0",
+      "kind": 26,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-26-unsafe-0-allow-1",
+      "kind": 26,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "kind-26-unsafe-1-allow-0",
+      "kind": 26,
+      "config_unsafe": true,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-26-unsafe-1-allow-1",
+      "kind": 26,
+      "config_unsafe": true,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-27-unsafe-0-allow-0",
+      "kind": 27,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-27-unsafe-0-allow-1",
+      "kind": 27,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-28-unsafe-0-allow-0",
+      "kind": 28,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-28-unsafe-0-allow-1",
+      "kind": 28,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-99-unsafe-0-allow-0",
+      "kind": 99,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-99-unsafe-0-allow-1",
+      "kind": 99,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-255-unsafe-0-allow-0",
+      "kind": 255,
+      "config_unsafe": false,
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "kind-255-unsafe-0-allow-1",
+      "kind": 255,
+      "config_unsafe": false,
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    }
+  ],
+  "tlv": [
+    {
+      "name": "empty-allow-0",
+      "entries": [],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "empty-allow-1",
+      "entries": [],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "metadata-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "metadata-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "named-allow-0",
+      "entries": [
+        {
+          "kind": 19,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "named-allow-1",
+      "entries": [
+        {
+          "kind": 19,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "metadata+named-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 19,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "metadata+named-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 19,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "permanent-allow-0",
+      "entries": [
+        {
+          "kind": 12,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "permanent-allow-1",
+      "entries": [
+        {
+          "kind": 12,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "non-transferable-allow-0",
+      "entries": [
+        {
+          "kind": 9,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "non-transferable-allow-1",
+      "entries": [
+        {
+          "kind": 9,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "transfer-hook-allow-0",
+      "entries": [
+        {
+          "kind": 14,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "transfer-hook-allow-1",
+      "entries": [
+        {
+          "kind": 14,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "default-frozen-allow-0",
+      "entries": [
+        {
+          "kind": 6,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "default-frozen-allow-1",
+      "entries": [
+        {
+          "kind": 6,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "default-ok-allow-0",
+      "entries": [
+        {
+          "kind": 6,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "default-ok-allow-1",
+      "entries": [
+        {
+          "kind": 6,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "paused-allow-0",
+      "entries": [
+        {
+          "kind": 26,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "paused-allow-1",
+      "entries": [
+        {
+          "kind": 26,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "pausable-ok-allow-0",
+      "entries": [
+        {
+          "kind": 26,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "pausable-ok-allow-1",
+      "entries": [
+        {
+          "kind": 26,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "fee-charged-allow-0",
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "fee-charged-allow-1",
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "fee-clean-allow-0",
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "fee-clean-allow-1",
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "unknown-99-allow-0",
+      "entries": [
+        {
+          "kind": 99,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "unknown-99-allow-1",
+      "entries": [
+        {
+          "kind": 99,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "unsupported-3-allow-0",
+      "entries": [
+        {
+          "kind": 3,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "unsupported-3-allow-1",
+      "entries": [
+        {
+          "kind": 3,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+permanent-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 12,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+permanent-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 12,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+fee-charged-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 1,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+fee-charged-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 1,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "named+fee-charged-allow-0",
+      "entries": [
+        {
+          "kind": 19,
+          "config_unsafe": false
+        },
+        {
+          "kind": 1,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "named+fee-charged-allow-1",
+      "entries": [
+        {
+          "kind": 19,
+          "config_unsafe": false
+        },
+        {
+          "kind": 1,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "metadata+default-frozen-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 6,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+default-frozen-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 6,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+paused-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 26,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+paused-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 26,
+          "config_unsafe": true
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+unknown-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 99,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "metadata+unknown-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 99,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "benign-mix-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 19,
+          "config_unsafe": false
+        },
+        {
+          "kind": 6,
+          "config_unsafe": false
+        },
+        {
+          "kind": 26,
+          "config_unsafe": false
+        },
+        {
+          "kind": 1,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": false
+    },
+    {
+      "name": "benign-mix-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 19,
+          "config_unsafe": false
+        },
+        {
+          "kind": 6,
+          "config_unsafe": false
+        },
+        {
+          "kind": 26,
+          "config_unsafe": false
+        },
+        {
+          "kind": 1,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    },
+    {
+      "name": "mixed-one-bad-allow-0",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 19,
+          "config_unsafe": false
+        },
+        {
+          "kind": 6,
+          "config_unsafe": false
+        },
+        {
+          "kind": 26,
+          "config_unsafe": false
+        },
+        {
+          "kind": 14,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "mixed-one-bad-allow-1",
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 19,
+          "config_unsafe": false
+        },
+        {
+          "kind": 6,
+          "config_unsafe": false
+        },
+        {
+          "kind": 26,
+          "config_unsafe": false
+        },
+        {
+          "kind": 14,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": true
+    },
+    {
+      "name": "fee-with-opt-in-allow-0",
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": true
+        },
+        {
+          "kind": 18,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "expected_rejects": true
+    },
+    {
+      "name": "fee-with-opt-in-allow-1",
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": true
+        },
+        {
+          "kind": 18,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "expected_rejects": false
+    }
+  ],
+  "screen": [
+    {
+      "name": "short-account-allow-0",
+      "decodable": false,
+      "entries": [],
+      "allow_transfer_fee": false,
+      "bytes_variant": "short",
+      "expected_safe": false
+    },
+    {
+      "name": "short-account-allow-1",
+      "decodable": false,
+      "entries": [],
+      "allow_transfer_fee": true,
+      "bytes_variant": "short",
+      "expected_safe": false
+    },
+    {
+      "name": "duplicate-extension-allow-0",
+      "decodable": false,
+      "entries": [],
+      "allow_transfer_fee": false,
+      "bytes_variant": "duplicate",
+      "expected_safe": false
+    },
+    {
+      "name": "duplicate-extension-allow-1",
+      "decodable": false,
+      "entries": [],
+      "allow_transfer_fee": true,
+      "bytes_variant": "duplicate",
+      "expected_safe": false
+    },
+    {
+      "name": "empty-stream-allow-0",
+      "decodable": true,
+      "entries": [],
+      "allow_transfer_fee": false,
+      "bytes_variant": null,
+      "expected_safe": true
+    },
+    {
+      "name": "benign-mix-allow-0",
+      "decodable": true,
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 19,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "bytes_variant": null,
+      "expected_safe": true
+    },
+    {
+      "name": "rejecting-mix-allow-0",
+      "decodable": true,
+      "entries": [
+        {
+          "kind": 18,
+          "config_unsafe": false
+        },
+        {
+          "kind": 12,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "bytes_variant": null,
+      "expected_safe": false
+    },
+    {
+      "name": "fee-opt-in-allow-1",
+      "decodable": true,
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": true
+        },
+        {
+          "kind": 18,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "bytes_variant": null,
+      "expected_safe": true
+    },
+    {
+      "name": "fee-default-allow-0",
+      "decodable": true,
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": true
+        },
+        {
+          "kind": 18,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": false,
+      "bytes_variant": null,
+      "expected_safe": false
+    },
+    {
+      "name": "fee-opt-in-still-rejects-other-allow-1",
+      "decodable": true,
+      "entries": [
+        {
+          "kind": 1,
+          "config_unsafe": true
+        },
+        {
+          "kind": 14,
+          "config_unsafe": false
+        }
+      ],
+      "allow_transfer_fee": true,
+      "bytes_variant": null,
+      "expected_safe": false
+    }
+  ]
+}

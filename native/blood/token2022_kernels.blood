@@ -1,0 +1,189 @@
+// Token-2022 mint safety screen integer kernels (token2022 family).
+//
+// Three oracles must agree:
+// - TS oracle: `screenToken2022Mint` in `engine/token2022-screen.ts` over raw
+//   mint bytes built from the decoded extension-entry contract
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `token2022_entry_rejects`, `token2022_tlv_rejects`, `token2022_screen_safe`
+//   (laws in `Laws.lean`)
+// - this file
+//
+// Extension type numbers match `ExtensionType` in @solana/spl-token. The host
+// projects each TLV entry to `(kind, config_unsafe)`: DefaultAccountState
+// state != Initialized, PausableConfig paused or authority set,
+// TransferFeeConfig charging a fee or holding a live config authority. Every
+// other kind carries false. An undecodable account is never safe; unknown or
+// unsupported kinds always reject; only the TransferFeeConfig payload honors
+// the operator's `allow_transfer_fee_tokens` opt-in.
+namespace token2022_kernels
+
+pub const T22_TRANSFER_FEE_CONFIG: u64 = 1
+pub const T22_DEFAULT_ACCOUNT_STATE: u64 = 6
+pub const T22_NON_TRANSFERABLE: u64 = 9
+pub const T22_PERMANENT_DELEGATE: u64 = 12
+pub const T22_TRANSFER_HOOK: u64 = 14
+pub const T22_METADATA_POINTER: u64 = 18
+pub const T22_TOKEN_METADATA: u64 = 19
+pub const T22_PAUSABLE_CONFIG: u64 = 26
+
+@derive(Copy, std.Json)
+pub struct EntrySpec {
+    pub kind: u64,
+    pub config_unsafe: bool,
+}
+
+@derive(Copy)
+pub struct EntryFlags {
+    pub config_unsafe: bool,
+    pub allow_transfer_fee: bool,
+}
+
+@derive(Copy)
+pub struct ScreenFlags {
+    pub decodable: bool,
+    pub allow_transfer_fee: bool,
+}
+
+/// Per-entry Token-2022 reject decision (Lean `token2022_entry_rejects`).
+pub fn token2022_entry_rejects(kind: u64, flags: EntryFlags) -> bool {
+    if kind == T22_PERMANENT_DELEGATE {
+        true
+    } else if kind == T22_NON_TRANSFERABLE {
+        true
+    } else if kind == T22_TRANSFER_HOOK {
+        true
+    } else if kind == T22_DEFAULT_ACCOUNT_STATE {
+        flags.config_unsafe
+    } else if kind == T22_PAUSABLE_CONFIG {
+        flags.config_unsafe
+    } else if kind == T22_TRANSFER_FEE_CONFIG {
+        flags.config_unsafe && !flags.allow_transfer_fee
+    } else if kind == T22_METADATA_POINTER {
+        false
+    } else if kind == T22_TOKEN_METADATA {
+        false
+    } else {
+        true
+    }
+}
+
+/// Whole-mint TLV decision (Lean `token2022_tlv_rejects`): any rejecting
+/// entry rejects the stream.
+pub fn token2022_tlv_rejects(entries: Vec<EntrySpec>, allow_transfer_fee: bool) -> bool {
+    for i in 0..entries.len() {
+        if token2022_entry_rejects(
+            entries[i].kind,
+            EntryFlags {
+                config_unsafe: entries[i].config_unsafe,
+                allow_transfer_fee: allow_transfer_fee,
+            },
+        ) {
+            return true
+        }
+    }
+    false
+}
+
+/// Fail-closed screen verdict (Lean `token2022_screen_safe`): an undecodable
+/// account is never safe; otherwise the stream is safe only when no entry
+/// rejects.
+pub fn token2022_screen_safe(entries: Vec<EntrySpec>, flags: ScreenFlags) -> bool {
+    flags.decodable && !token2022_tlv_rejects(entries, flags.allow_transfer_fee)
+}
+
+@derive(std.Json)
+pub struct EntryCase {
+    pub name: str,
+    pub kind: u64,
+    pub config_unsafe: bool,
+    pub allow_transfer_fee: bool,
+    pub expected_rejects: bool,
+}
+
+@derive(std.Json)
+pub struct TlvCase {
+    pub name: str,
+    pub entries: Vec<EntrySpec>,
+    pub allow_transfer_fee: bool,
+    pub expected_rejects: bool,
+}
+
+@derive(std.Json)
+pub struct ScreenCase {
+    pub name: str,
+    pub decodable: bool,
+    pub entries: Vec<EntrySpec>,
+    pub allow_transfer_fee: bool,
+    pub expected_safe: bool,
+}
+
+@derive(std.Json)
+pub struct Token2022File {
+    pub entries: Vec<EntryCase>,
+    pub tlv: Vec<TlvCase>,
+    pub screen: Vec<ScreenCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_row(family: str, name: str, verdict: bool, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    push_bool(mut out, verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<Token2022File>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.entries.len() {
+        let c = file.entries[i]
+        let rejects = token2022_entry_rejects(
+            c.kind,
+            EntryFlags {
+                config_unsafe: c.config_unsafe,
+                allow_transfer_fee: c.allow_transfer_fee,
+            },
+        )
+        emit_row("entry", c.name, rejects, first, mut out)
+        first = false
+    }
+    for i in 0..file.tlv.len() {
+        let c = file.tlv[i]
+        let rejects = token2022_tlv_rejects(c.entries, c.allow_transfer_fee)
+        emit_row("tlv", c.name, rejects, first, mut out)
+        first = false
+    }
+    for i in 0..file.screen.len() {
+        let c = file.screen[i]
+        let safe = token2022_screen_safe(
+            c.entries,
+            ScreenFlags {
+                decodable: c.decodable,
+                allow_transfer_fee: c.allow_transfer_fee,
+            },
+        )
+        emit_row("screen", c.name, safe, first, mut out)
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
