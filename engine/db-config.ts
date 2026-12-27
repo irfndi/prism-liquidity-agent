@@ -210,6 +210,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 10,
   },
   {
+    envKey: "ENTRY_MAX_1H_PUMP_PCT",
+    kind: "number",
+    field: "entryMax1hPumpPct",
+    min: 0,
+    max: 200,
+    default: 0,
+  },
+  {
     envKey: "MIN_ENTRY_SIZE_PCT",
     kind: "number",
     field: "minEntrySizePct",
