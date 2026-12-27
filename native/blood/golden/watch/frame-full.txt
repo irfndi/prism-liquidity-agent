@@ -1,0 +1,20 @@
+Prism watch — 2026-12-18T00:00:00.000Z (refresh 10s · Ctrl-C exits)
+Instance: paper:primary:abc · Mode: paper
+Engine: running · DB: /tmp/prism.db
+Unrealized: +$12.50 (+3.1%) · Realized: +$42.50 · Net if closed: +$55.00 · Open positions: 2
+Proposals: 2 pending / 1 approved · Pending settlements: 1
+⚠ SAFETY PAUSE ACTIVE: daily_drawdown — resolve with 'prism resume' after inspection
+⚠ Pending proposals: 2 pending / 1 approved — run 'prism proposals'
+STALE: poll failing for 3s — showing last good snapshot (paper:primary:abc)
+⚠ Engine heartbeat stale (last cycle 2026-12-18T00:00:00.000Z)
+
+Positions:
+  SOL/USDC  $412.50  +$12.50 (+3.1%)  age 2h  OOR  PENDING CLOSE
+  JUP/SOL  $88.40  -$4.10 (-4.4%)  age 45m
+
+Recent decisions:
+  ENTER EPjFWd…Dt1v — 85% — executed
+  EXIT abc — 52% — not executed
+  ENTER pool-2 — 60% — executed
+  REBALANCE pool-3 — 70% — executed
+  ENTER pool-4 — 80% — not executed

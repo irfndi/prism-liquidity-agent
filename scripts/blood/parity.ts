@@ -1818,6 +1818,27 @@ const FRAME_FAMILIES: ReadonlyArray<FrameFamily> = [
     golden: (name) => `frame-${name}.txt`,
     fixtures: ["full", "minimal"],
   },
+  {
+    id: "doctor",
+    subcommand: "doctor",
+    dir: join(PACKAGE_DIR, "golden/doctor"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "minimal"],
+  },
+  {
+    id: "proposals",
+    subcommand: "proposals",
+    dir: join(PACKAGE_DIR, "golden/proposals"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "empty"],
+  },
+  {
+    id: "watch",
+    subcommand: "watch",
+    dir: join(PACKAGE_DIR, "golden/watch"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "empty", "color", "quiet"],
+  },
 ];
 
 function frameDiffs(bin: string, family: FrameFamily): Diff[] {

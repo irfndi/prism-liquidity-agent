@@ -738,7 +738,15 @@ function expectPreviewOnly(
 
   expect(runCli(env, ["proposals"]).envelope.proposals).toEqual([]);
 
-  const human = runCliText(env, [
+  const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-blood-fake-"));
+  const subcommandLog = path.join(scriptDir, "subcommand.txt");
+  const fakeBinary = path.join(scriptDir, "prism-blood-kernels");
+  fs.writeFileSync(
+    fakeBinary,
+    `#!/bin/sh\nprintf '%s' "$1" > '${subcommandLog}'\ncat '${path.join(__dirname, "..", "native/blood/golden/proposals/frame-full.txt")}' > "$3"\n`,
+  );
+  fs.chmodSync(fakeBinary, 0o755);
+  const human = runCliText({ ...env, PRISM_BLOOD_BIN: fakeBinary }, [
     "propose",
     "--file",
     proposalFile,
@@ -749,6 +757,8 @@ function expectPreviewOnly(
   expect(human.exitCode).toBe(0);
   expect(human.output).toContain("Proposal preview (dry run: nothing was enqueued)");
   expect(human.output).toContain("Quantized:");
+  expect(fs.readFileSync(subcommandLog, "utf8")).toBe("proposals");
+  fs.rmSync(scriptDir, { recursive: true, force: true });
   expect(runCli(env, ["proposals"]).envelope.proposals).toEqual([]);
 }
 

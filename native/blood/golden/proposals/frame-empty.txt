@@ -1,0 +1,9 @@
+Proposal preview (dry run: nothing was enqueued)
+  Action:      EXIT on EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+  Mode:        live
+  Instance:    paper:primary:abc
+  Bin range:   n/a (no pool snapshot or no range for this action)
+  Position:    n/a
+  Costs:       rent 0.060 SOL (reserve 0.100 SOL), tx n/a, swap n/a
+  Guards:      stop-loss n/a, trailing n/a, take-profit n/a
+  Snapshot:    n/a

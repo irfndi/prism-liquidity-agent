@@ -206,7 +206,7 @@ describe("prism propose/approve CLI end-to-end", () => {
     expect(setSecret.output).toContain(
       "CLOUDFLARE_API_TOKEN is a known config key but is not DB-settable",
     );
-    const doctor = runCliText(env, ["doctor", "--skip-network"]);
+    const doctor = runCliText(env, ["doctor", "--skip-network", "--json"]);
     expect(doctor.output).toContain("system-one");
     journey.push({
       step: "config-set-systemone",

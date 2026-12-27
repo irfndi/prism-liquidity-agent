@@ -19,12 +19,7 @@ import { readHarnessReadModel } from "../engine/harness-read-model.js";
 import { CYCLE_HEALTH_METADATA_KEY, serializeCycleHealth } from "../engine/cycle-health.js";
 import { HttpStatusServer } from "../engine/http-status-server.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
-import {
-  INITIAL_WATCH_STATE,
-  applyWatchResult,
-  formatWatchDashboard,
-  parseWatchStatus,
-} from "../cli/watch.js";
+import { INITIAL_WATCH_STATE, applyWatchResult, parseWatchStatus } from "../cli/watch.js";
 import {
   checkDirectory,
   checkEntryCapConfig,
@@ -884,7 +879,7 @@ describe("MCP + agent HTTP hardening", () => {
     }
   });
 
-  it("watch/TUI helper preserves last good frame + shows stale/safety/proposal banners without ANSI in plain mode", () => {
+  it("watch helper preserves the last good frame across a failed poll and recovers on the next", () => {
     const status = parseWatchStatus({
       running: true,
       dbPath: "/tmp/prism.db",
@@ -922,26 +917,6 @@ describe("MCP + agent HTTP hardening", () => {
     expect(failed.lastErrorAt).toBe(2_000);
     const recovered = applyWatchResult(failed, status, 4_000);
     expect(recovered.staleSince).toBeNull();
-    const frame = formatWatchDashboard(status, {
-      color: false,
-      intervalSec: 10,
-      now: new Date("2026-12-18T00:00:00.000Z"),
-      stale: true,
-      errorAgeSec: 3,
-    });
-    expect(frame).toContain("SAFETY PAUSE ACTIVE: daily_drawdown");
-    expect(frame).toContain("Pending proposals: 2 pending / 1 approved");
-    expect(frame).toContain("STALE: poll failing for 3s");
-    expect(frame).toContain("PENDING CLOSE");
-    expect(frame).not.toContain("\x1b[2J");
-    expect(frame).not.toContain("$0.00");
-    const unavailable = formatWatchDashboard(null, {
-      color: false,
-      intervalSec: 10,
-      now: new Date("2026-12-18T00:00:00.000Z"),
-    });
-    expect(unavailable).not.toContain("Engine: stopped");
-    expect(unavailable).not.toContain("$0.00");
   });
 });
 
