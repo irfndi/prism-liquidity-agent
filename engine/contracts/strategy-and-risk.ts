@@ -207,8 +207,18 @@ export interface RiskResult {
   readonly adjustedSizeUsd?: number;
 }
 
+export interface RiskWalletReserveOverrides {
+  readonly drawdownExceeded: boolean;
+  readonly withinAllocationCap: boolean;
+  readonly allocationHeadroomUsd: number;
+}
+
 export interface RiskApi {
-  readonly evaluate: (decision: AgentDecision, ctx: RiskContext) => RiskResult;
+  readonly evaluate: (
+    decision: AgentDecision,
+    ctx: RiskContext,
+    walletReserve?: RiskWalletReserveOverrides,
+  ) => RiskResult;
 }
 
 export class RiskService extends Context.Service<RiskService, RiskApi>()("RiskService") {}

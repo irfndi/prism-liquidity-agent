@@ -42,6 +42,8 @@ import {
 } from "../paper-ledger.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
+import { evaluatePerPoolAllocationKernel, laneCapAllowsKernel } from "../blood-policy-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { isKnownFallingKnife } from "../scan-set.js";
 import { SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
 import {
@@ -607,7 +609,7 @@ export function runEnterSlotPhase(
               .pipe(Effect.catch(() => Effect.void));
             return true;
           } else {
-            const launchAllocation = evaluatePerPoolAllocation({
+            const launchAllocationInput = {
               proposedDepositUsd: launchSizeUsd,
               portfolioValueUsd: frame.portfolioValueUsd,
               openPositions: frame.openPositions,
@@ -615,7 +617,15 @@ export function runEnterSlotPhase(
               maxOpenPositions: rt.effectiveMaxOpenPositions(),
               poolAddress: frame.poolAddress,
               maxPositionsPerPool: rt.config.maxPositionsPerPool,
-            });
+            };
+            const launchAllocation = yield* failOpenPromise(
+              "live-entry.launch-allocation-blood",
+              () =>
+                evaluatePerPoolAllocationKernel(launchAllocationInput, {
+                  pool: frame.poolAddress,
+                }),
+              () => evaluatePerPoolAllocation(launchAllocationInput),
+            );
             if (!launchAllocation.approved) {
               logger.info(
                 `[launch-alloc-gate] Skipping launch ENTER ${frame.poolAddress} — ${launchAllocation.reason}`,
@@ -1262,7 +1272,12 @@ export function runEnterSlotPhase(
             const openNormal = Array.from(rt.trackedPositions.values()).filter(
               (p) => !p.positionMode,
             ).length;
-            if (laneCapAllows(openNormal, normalLaneCap)) return false;
+            const laneAllowed = yield* failOpenPromise(
+              "live-entry.lane-cap-blood",
+              () => laneCapAllowsKernel(openNormal, normalLaneCap, { pool: frame.poolAddress }),
+              () => laneCapAllows(openNormal, normalLaneCap),
+            );
+            if (laneAllowed) return false;
             yield* rt.audit
               .recordDecision({
                 timestamp: Date.now(),
@@ -1433,7 +1448,7 @@ export function runEnterSlotPhase(
 
           // F5: per-pool allocation cap — aggregate across the pool's
           // positions so stacked exposure can't dominate the portfolio.
-          const allocation = evaluatePerPoolAllocation({
+          const allocationInput = {
             proposedDepositUsd: proposedSizeUsd,
             portfolioValueUsd: frame.portfolioValueUsd,
             openPositions: frame.openPositions,
@@ -1441,7 +1456,12 @@ export function runEnterSlotPhase(
             maxOpenPositions: rt.effectiveMaxOpenPositions(),
             poolAddress: frame.poolAddress,
             maxPositionsPerPool: rt.config.maxPositionsPerPool,
-          });
+          };
+          const allocation = yield* failOpenPromise(
+            "live-entry.allocation-blood",
+            () => evaluatePerPoolAllocationKernel(allocationInput, { pool: frame.poolAddress }),
+            () => evaluatePerPoolAllocation(allocationInput),
+          );
           if (!allocation.approved) {
             logger.info(`[alloc-gate] Skipping ENTER ${frame.poolAddress} — ${allocation.reason}`);
             yield* rt.memory

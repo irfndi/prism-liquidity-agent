@@ -30,6 +30,7 @@ import {
 import { isPositionLossCapBreached } from "../position-loss-cap.js";
 import { evaluateMakerUnwindKernel, type ExitKernelDeps } from "./blood-exit-pipeline.js";
 import { failOpenPromise } from "../promise-seam.js";
+import { rebalanceDirectionOkKernel } from "../blood-policy-kernels.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import { DEFAULT_TREMOR_EXIT_MIN_DROPS, TREMOR_EXIT_WINDOW_MS } from "../tremor-exit.js";
 import {
@@ -982,7 +983,16 @@ export function installRebalanceEvaluationHelpers(
       // recovery/EXIT gates own the downside path instead.
       const recommendedCenter = (recommended.lowerBinId + recommended.upperBinId) / 2;
       const rebalanceDirection = resolveRebalanceDirection(rt.config.rebalanceDirection);
-      if (!rebalanceDirectionOk(rebalanceDirection, recommendedCenter - positionCenter)) {
+      const directionDeltaBins = recommendedCenter - positionCenter;
+      const directionOk = yield* failOpenPromise(
+        "live-rebalance.direction-blood",
+        () =>
+          rebalanceDirectionOkKernel(rebalanceDirection, directionDeltaBins, {
+            pool: frame.poolAddress,
+          }),
+        () => rebalanceDirectionOk(rebalanceDirection, directionDeltaBins),
+      );
+      if (!directionOk) {
         logger.info(
           `[rebalance-direction] Holding ${frame.poolAddress} — direction ${rebalanceDirection} refuses move to center ${recommendedCenter} from ${positionCenter}`,
         );

@@ -70,6 +70,15 @@ import {
   unconsumedBlockedProposalSet,
 } from "./proposal-dispatch.js";
 import { resizeEnterToFreeSol } from "./sol-budget.js";
+import {
+  driftGateRejectedKernel,
+  estimateEntrySolLamportsKernel,
+  resolveRiskWalletReserveKernel,
+  shouldHoldForSupervisedApprovalKernel,
+  versionPolicyBlocksActionKernel,
+} from "../blood-policy-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
+import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS, driftGateRejected } from "../strategy-service.js";
 import * as Effect from "effect/Effect";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
@@ -98,13 +107,37 @@ function resolveDecisionRiskResult(
   riskCtx: RiskContext,
   pauseBlockReason: string | null,
   rwaBlockReason: string | null,
-): RiskResult {
-  if (rwaBlockReason !== null) return { approved: false, reason: rwaBlockReason };
-  if (pauseBlockReason !== null) return { approved: false, reason: pauseBlockReason };
-  if (decision.action === "HOLD") {
-    return { approved: true, reason: "HOLD — no execution; risk gates skipped" };
-  }
-  return rt.risk.evaluate(decision, riskCtx);
+): Effect.Effect<RiskResult, never> {
+  return Effect.gen(function* () {
+    if (rwaBlockReason !== null) return { approved: false, reason: rwaBlockReason };
+    if (pauseBlockReason !== null) return { approved: false, reason: pauseBlockReason };
+    if (decision.action === "HOLD") {
+      return { approved: true, reason: "HOLD — no execution; risk gates skipped" };
+    }
+    if (decision.action !== "ENTER" || decision.positionSizeUsd === undefined) {
+      return rt.risk.evaluate(decision, riskCtx);
+    }
+    const exposureUsd = riskCtx.openPositions
+      .filter((p) => p.poolAddress === decision.poolAddress)
+      .reduce((sum, p) => sum + p.currentValueUsd, 0);
+    const overrides = yield* failOpenPromise(
+      "cycle.risk.wallet-reserve-blood",
+      () =>
+        resolveRiskWalletReserveKernel(
+          {
+            portfolioValueUsd: riskCtx.portfolioValueUsd,
+            recentPnlUsd: riskCtx.recentPnlUsd,
+            maxDrawdownPct: 0.1,
+            positionSizeUsd: decision.positionSizeUsd ?? 0,
+            maxAllocationPct: rt.config.maxPerPoolAllocationPct,
+            existingExposureUsd: exposureUsd,
+          },
+          { pool: decision.poolAddress },
+        ),
+      () => undefined,
+    );
+    return rt.risk.evaluate(decision, riskCtx, overrides);
+  });
 }
 
 export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
@@ -215,6 +248,20 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
               frame.isMarketRunner(frame.poolAddress),
               frame.netDriftBins,
               rt.config.marketScanMaxNegativeDriftBins,
+              yield* failOpenPromise(
+                "cycle.drift-gate-blood",
+                () =>
+                  driftGateRejectedKernel(
+                    frame.netDriftBins,
+                    rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+                    { pool: frame.poolAddress },
+                  ),
+                () =>
+                  driftGateRejected(
+                    frame.netDriftBins,
+                    rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+                  ),
+              ),
             ) ??
             launchDriftHardFloorReason(
               rt.config.launchScanEnabled,
@@ -404,13 +451,23 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
   ): Effect.Effect<AgentDecision, never> {
     return Effect.gen(function* () {
       let current = decision;
-      if (
-        shouldHoldForSupervisedApproval(
-          rt.config.agentProposalMode,
-          appliedQueuedProposalId !== undefined,
-          decision.action,
-        )
-      ) {
+      const holds = yield* failOpenPromise(
+        "cycle.supervised-hold-blood",
+        () =>
+          shouldHoldForSupervisedApprovalKernel(
+            rt.config.agentProposalMode,
+            appliedQueuedProposalId !== undefined,
+            decision.action,
+            { pool: frame.poolAddress },
+          ),
+        () =>
+          shouldHoldForSupervisedApproval(
+            rt.config.agentProposalMode,
+            appliedQueuedProposalId !== undefined,
+            decision.action,
+          ),
+      );
+      if (holds) {
         logger.info("Supervised mode: holding decision pending approved proposal", {
           pool: frame.poolAddress,
           action: decision.action,
@@ -505,7 +562,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // agent proposals) passes through this risk tail, so the closed-session
       // block + audit tag live here once. Disabled/non-RWA/open stays inert.
       const rwaBlockReason = applyRwaMarketHoursEnterGate(frame, rt, decision);
-      const riskResult: RiskResult = resolveDecisionRiskResult(
+      const riskResult: RiskResult = yield* resolveDecisionRiskResult(
         rt,
         decision,
         riskCtx,
@@ -640,7 +697,15 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const evaluation = yield* resolveStoredVersionPolicy(rt.config, rt.db, Date.now());
-          if (versionPolicyBlocksAction(decision.action, evaluation)) {
+          const versionBlocks = yield* failOpenPromise(
+            "cycle.version-policy-blood",
+            () =>
+              versionPolicyBlocksActionKernel(decision.action, evaluation, {
+                pool: frame.poolAddress,
+              }),
+            () => versionPolicyBlocksAction(decision.action, evaluation),
+          );
+          if (versionBlocks) {
             const reason = `[version-gate] ${evaluation.reason ?? "version policy halts new ENTERs"} — new ENTER skipped (enter-only halt; EXIT/REBALANCE/settlements/claims/reconcile continue normally; not an execution failure)`;
             logger.warn("Enter skipped by version gate", {
               pool: frame.poolAddress,
@@ -1192,14 +1257,19 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           }
           const entrySizeUsd = decision.positionSizeUsd;
           if (entrySizeUsd === undefined) return null;
-          const neededLamports = estimateEntrySolLamports({
+          const estimateInput = {
             positionSizeUsd: entrySizeUsd,
             solPriceUsd: rt.entrySolPriceUsd,
             poolHasSolLeg: hasNativeSolLeg(frame.pool),
             solFunded: true,
             minEntryLamports: rt.solMinEntryLamports,
             wrapBufferLamports: rt.solWrapBufferLamports,
-          });
+          };
+          const neededLamports = yield* failOpenPromise(
+            "cycle.sol-reserve-blood",
+            () => estimateEntrySolLamportsKernel(estimateInput, { pool: frame.poolAddress }),
+            () => estimateEntrySolLamports(estimateInput),
+          );
           if (rt.entrySolBudgetKnown && neededLamports <= rt.entrySolBudgetLamports) {
             // Budget is reserved by the execution tail AFTER the
             // exit-impact gate passes — a skipped entry must not consume
