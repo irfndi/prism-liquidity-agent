@@ -14,6 +14,7 @@ import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
+import { failOpenPromise } from "../promise-seam.js";
 import {
   feeVolatilityVerdict,
   type FeeVolatilityInput,
@@ -36,7 +37,7 @@ import {
   evaluateEnterCandidateVerdict,
   feeIlEnterFloorRejected,
 } from "./decide-pool.js";
-import { resolveTaEntryDip } from "../ta-signals.js";
+import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
@@ -817,8 +818,10 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           if (skipTaSignalFetch()) return false;
           frame.poolTaSignal = yield* frame.loadTaSignal();
           const taSignal = frame.poolTaSignal;
-          const taEnterBlocked = yield* Effect.promise(() =>
-            evaluateTaEnterBlocked(true, taSignal),
+          const taEnterBlocked = yield* failOpenPromise(
+            "cycle.ta-enter-guard",
+            () => evaluateTaEnterBlocked(true, taSignal),
+            () => isTaEnterBlocked(true, taSignal),
           );
           if (taEnterBlocked && taSignal !== null) {
             const s = taSignal;
