@@ -164,6 +164,15 @@ export interface DlmmProLiveDeps {
    * so tests drive both sides from one clock.
    */
   readonly now?: (() => number) | undefined;
+  /**
+   * Delays BEFORE each `addLiquidity` preflight retry (ms). One entry per
+   * retry: the default three retries leave ~9 s of backoff for a lagging
+   * load-balanced replica to serve the freshly opened position as
+   * DLMM-Pro-owned. An empty list disables retries.
+   */
+  readonly addRetryDelaysMs?: readonly number[] | undefined;
+  /** Injectable sleep for the add-preflight backoff (tests). */
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 
 interface DlmmProMultiRangeEnterRequest {
@@ -242,6 +251,15 @@ interface CloseAmounts {
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: catch bindings are unknown by construction and narrowed only for logging.
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Replace whole URLs in operator-facing text. Transport messages can embed the
+ * RPC endpoint, whose query string may carry credentials; the logger redacts
+ * secret VALUES but a bare URL still leaks a provider/key shape.
+ */
+function redactUrlText(text: string): string {
+  return text.replace(/https?:\/\/\S+/g, "[redacted-url]");
 }
 
 function formatAtomic(value: bigint): string {
@@ -618,8 +636,8 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
   /**
    * True only for a PREFLIGHT simulation failure caused by a position account
    * the node still reports as owned by another program. A broadcast/landed
-   * transaction can never match (the preflight marker is required), so the
-   * single retry can never double-add liquidity.
+   * transaction can never match (the preflight marker is required), so a
+   * retry can never double-add liquidity.
    */
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: catch bindings are unknown by construction and narrowed only for classification.
   function isPositionVisibilityPreflightError(error: unknown): boolean {
@@ -630,25 +648,85 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     );
   }
 
+  /**
+   * True only for a PRE-BROADCAST transport throttle: HTTP 429 / "too many
+   * requests". A 429 is rejected by the RPC gateway before the JSON-RPC call
+   * runs, so no transaction was accepted and a retry cannot double-send.
+   * Confirmation/broadcast errors are explicitly excluded — a timeout can carry
+   * a program error in its logs without proving the transaction never landed.
+   */
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: catch bindings are unknown by construction and narrowed only for classification.
+  function isTransientRateLimitPreflightError(error: unknown): boolean {
+    const message = formatError(error);
+    if (
+      /not confirmed|confirmation|already processed|already been processed|blockhash not found/i.test(
+        message,
+      )
+    ) {
+      return false;
+    }
+    return /\b429\b|too many requests/i.test(message);
+  }
+
+  const defaultAddRetryDelaysMs = [1_500, 3_000, 4_500] as const;
+  const addRetryDelaysMs = (deps.addRetryDelaysMs ?? defaultAddRetryDelaysMs).filter(
+    (delayMs) => Number.isFinite(delayMs) && delayMs >= 0,
+  );
+  const addRetrySleep =
+    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  /**
+   * Send the follow-up add-liquidity transaction with bounded, load-balancer
+   * aware retries.
+   *
+   * The open transaction can confirm against ONE replica while another replica
+   * (behind the load balancer) still serves the pre-open state for the new
+   * position account: `getAccountInfo` then reports a foreign owner, the
+   * visibility poll returns `true` from the synced replica, and `sendBuilt`
+   * fails preflight with `AccountOwnedByWrongProgram` (3007 / 0xbbf). Retrying
+   * immediately can hit the same stale replica again, so each retry SLEEPS a
+   * real backoff first, then re-checks visibility.
+   *
+   * Safety: only a preflight rejection (never broadcast) or a pre-broadcast
+   * HTTP 429 is retried. `sendBuilt` builds a fresh blockhash per attempt. A
+   * transport error during the re-check poll is advisory — it costs no
+   * transaction, and it must not spend the retry budget the stale replica
+   * needs. Once the budget is exhausted the last error is rethrown unchanged
+   * so the caller keeps the entry intent fail-closed for `cleanupEntryIntent`.
+   */
   async function sendAddLiquidity(
     add: DlmmProBuiltTransaction,
     positionAddress: string,
     action: string,
   ): Promise<string> {
     await awaitPositionAccountVisible(positionAddress, action);
-    try {
-      return await sendBuilt(add);
-    } catch (error) {
-      if (!isPositionVisibilityPreflightError(error)) throw error;
-      // The failed attempt was rejected at preflight (never broadcast), so one
-      // retry after the account is visible again is safe and never a double-add.
+    for (let attempt = 0; attempt <= addRetryDelaysMs.length; attempt += 1) {
       try {
-        await awaitPositionAccountVisible(positionAddress, action);
-      } catch {
-        throw error;
+        return await sendBuilt(add);
+      } catch (error) {
+        const retryable =
+          isPositionVisibilityPreflightError(error) || isTransientRateLimitPreflightError(error);
+        if (!retryable || attempt >= addRetryDelaysMs.length) throw error;
+        // A real delay is mandatory: an immediate re-poll can hit the same
+        // synced-but-lagging load-balanced replica that just rejected the add.
+        await addRetrySleep(addRetryDelaysMs[attempt] ?? 0);
+        try {
+          await awaitPositionAccountVisible(positionAddress, action);
+        } catch (pollError) {
+          // Advisory re-check only: a throttled/timed-out poll says nothing
+          // about the position account, and the next send attempt re-checks
+          // anyway. Never echo the raw URL: transport messages can embed the
+          // RPC endpoint.
+          logger.warn("DLMM Pro addLiquidity visibility re-poll failed; continuing retries", {
+            pool: positionAddress,
+            attempt: attempt + 1,
+            error: redactUrlText(formatError(pollError)),
+          });
+        }
       }
-      return sendBuilt(add);
     }
+    // Unreachable: the final attempt either returns or rethrows above.
+    throw new Error(`[dlmm-pro-live] ${action}: addLiquidity retry loop exited`);
   }
 
   async function pricePoolLegs(

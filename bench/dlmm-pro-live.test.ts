@@ -758,12 +758,183 @@ describe("DLMM Pro live adapter open", () => {
           return fake.port.sendAndConfirmTransaction(transaction);
         },
       };
-      const result = await makeAdapter({ ...fake, port }).openPosition(ENTER_REQUEST);
+      const result = await makeAdapter(
+        { ...fake, port },
+        {},
+        { addRetryDelaysMs: [0] },
+      ).openPosition(ENTER_REQUEST);
       expect(result.txSignatures).toHaveLength(2);
       expect(fake.callsTo("waitForPositionAccount")).toHaveLength(2);
       // The failed preflight attempt was never broadcast; open + one retried add landed.
       expect(fake.sent).toHaveLength(2);
     }
+  });
+
+  function preflightOwnershipError(code: "0xbbf" | "3007"): Error {
+    return new Error(
+      `Transaction simulation failed: Error processing Instruction 0: ` +
+        `custom program error: ${code} (AccountOwnedByWrongProgram)`,
+    );
+  }
+
+  it("sleeps real backoff between load-balanced replica failures and succeeds on the third add attempt", async () => {
+    // Replica A confirms the open and answers the visibility poll immediately;
+    // replica B still reports the position account as foreign-owned. Without a
+    // real delay the retry hits replica B again, which is the v0.28.1 mainnet
+    // failure (3007 / 0xbbf after the `$25` open landed).
+    const fake = createFakeDlmmProPort({ positionAccountVisibility: [true, true, true] });
+    let sends = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends === 2) throw preflightOwnershipError("0xbbf");
+        if (sends === 3) throw preflightOwnershipError("3007");
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    const sleeps: number[] = [];
+    const result = await makeAdapter(
+      { ...fake, port },
+      {},
+      {
+        addRetryDelaysMs: [1_500, 3_000, 4_500],
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    ).openPosition(ENTER_REQUEST);
+    expect(sleeps).toEqual([1_500, 3_000]);
+    expect(fake.callsTo("waitForPositionAccount")).toHaveLength(3);
+    expect(fake.sent).toHaveLength(2);
+    expect(result.txSignatures).toHaveLength(2);
+  });
+
+  it("keeps the retry budget when the visibility re-poll itself is throttled", async () => {
+    const fake = createFakeDlmmProPort();
+    let sends = 0;
+    let polls = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async waitForPositionAccount(positionAddress) {
+        polls += 1;
+        fake.calls.push({ method: "waitForPositionAccount", input: positionAddress });
+        // Initial check succeeds; the re-poll after the failed add is throttled.
+        if (polls === 2) throw new Error("429 Too Many Requests");
+        return true;
+      },
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends === 2) throw preflightOwnershipError("3007");
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    const sleeps: number[] = [];
+    const result = await makeAdapter(
+      { ...fake, port },
+      {},
+      {
+        addRetryDelaysMs: [1_500],
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    ).openPosition(ENTER_REQUEST);
+    expect(polls).toBe(2);
+    expect(sleeps).toEqual([1_500]);
+    expect(result.txSignatures).toHaveLength(2);
+    expect(fake.sent).toHaveLength(2);
+  });
+
+  it("retries a pre-broadcast HTTP 429 from the add transaction", async () => {
+    const fake = createFakeDlmmProPort();
+    let sends = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends === 2) throw new Error("429 Too Many Requests");
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    const sleeps: number[] = [];
+    const result = await makeAdapter(
+      { ...fake, port },
+      {},
+      {
+        addRetryDelaysMs: [600],
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    ).openPosition(ENTER_REQUEST);
+    expect(sleeps).toEqual([600]);
+    expect(fake.sent).toHaveLength(2);
+    expect(result.txSignatures).toHaveLength(2);
+  });
+
+  it("never retries a confirmation timeout even when its message mentions 429 or 3007", async () => {
+    const fake = createFakeDlmmProPort();
+    let sends = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends === 2) {
+          // Post-broadcast ambiguity: the transaction may have landed, so a
+          // retry could double-add liquidity.
+          throw new Error(
+            "Transaction was not confirmed in 30.00 seconds: 429 Too Many Requests (3007 / 0xbbf)",
+          );
+        }
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    const sleeps: number[] = [];
+    await expect(
+      makeAdapter(
+        { ...fake, port },
+        {},
+        {
+          addRetryDelaysMs: [10, 20, 30],
+          sleep: async (ms) => {
+            sleeps.push(ms);
+          },
+        },
+      ).openPosition(ENTER_REQUEST),
+    ).rejects.toThrow(/addLiquidity failed/);
+    expect(sleeps).toEqual([]);
+    expect(fake.callsTo("waitForPositionAccount")).toHaveLength(1);
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("exhausts the bounded retry budget and rethrows the last preflight error", async () => {
+    const fake = createFakeDlmmProPort();
+    let sends = 0;
+    const port: DlmmProSdkPort = {
+      ...fake.port,
+      async sendAndConfirmTransaction(transaction) {
+        sends += 1;
+        if (sends >= 2) throw preflightOwnershipError("3007");
+        return fake.port.sendAndConfirmTransaction(transaction);
+      },
+    };
+    const sleeps: number[] = [];
+    await expect(
+      makeAdapter(
+        { ...fake, port },
+        {},
+        {
+          addRetryDelaysMs: [100, 200],
+          sleep: async (ms) => {
+            sleeps.push(ms);
+          },
+        },
+      ).openPosition(ENTER_REQUEST),
+    ).rejects.toThrow(/addLiquidity failed.*3007/s);
+    expect(sleeps).toEqual([100, 200]);
+    expect(sends).toBe(4);
+    expect(fake.sent).toHaveLength(1);
   });
 
   it("does not retry a visibility error that was not a preflight failure", async () => {

@@ -243,9 +243,16 @@ construction or venue action.
   capped at five per cycle with an omitted-count line) and `https?://…` URLs
   are replaced with `[redacted-url]` in both the warning text and its detail;
   operators see the exact refusal/failure reason in `engine.log` instead of
-  only a `warnings: <count>` number. The hook's `Connection` sets
-  `disableRetryOnRateLimit: true`, so a primary-RPC 429 surfaces immediately
-  instead of triggering web3.js's five retries and raw stderr noise.
+  only a `warnings: <count>` number. The hook's `Connection` keeps
+  `disableRetryOnRateLimit: true` (web3.js's own five retries would ignore the
+  pacing budget and dump raw `Server responded with 429` lines to stderr) and
+  instead routes every request through `createPacedRpcFetch`
+  (`engine/venues/dlmm-pro-rpc-fetch.ts`): one serial queue spaces dispatches
+  by `RPC_MIN_INTERVAL_MS`, HTTP 429 (and, for read methods, 5xx) responses are
+  retried up to three times with `Retry-After`-aware exponential backoff
+  (600 → 1200 → 2400 ms cap), and configured `SOLANA_RPC_FALLBACK_URL` legs
+  rotate in on a retryable failure. A write (`sendTransaction`) retries 429
+  only — the gateway rejected it before forwarding — never a 5xx.
 - **Reconcile & stale-read guard.** Every cycle reconciles the persisted open
   book FIRST against `reconcilePosition` (`present` / `absent` / `unreadable`).
   A confirmed missing position account closes the row with NULL realized — the
@@ -318,10 +325,18 @@ construction or venue action.
 - **Post-open visibility gate.** After the open transaction confirms, the
   adapter polls the position account at `confirmed` commitment (8 s budget,
   500 ms interval, injectable clock/sleep) until it is owned by the DLMM Pro
-  program — never `SystemProgram` — before submitting `addLiquidity`. A
-  preflight-only `AccountOwnedByWrongProgram` (3007 / 0xbbf) simulation failure
-  is retried once after the account is visible again; a broadcast/confirmation
-  failure is never retried, so liquidity can never be added twice.
+  program — never `SystemProgram` — before submitting `addLiquidity`. Because a
+  load balancer can answer that poll from one replica while another still
+  serves the pre-open state, a preflight-only `AccountOwnedByWrongProgram`
+  (3007 / 0xbbf) simulation failure or a pre-broadcast HTTP 429 is retried with
+  real backoff (`[1500, 3000, 4500]` ms by default, injectable
+  `addRetryDelaysMs`/`sleep`): each retry sleeps FIRST, then re-checks
+  visibility, and a transport failure inside that re-check poll is advisory
+  (it costs no transaction and never spends the remaining retry budget). A
+  broadcast/confirmation failure is never retried — not even when its logs
+  mention 429 or 3007 — so liquidity can never be added twice. When the budget
+  exhausts, the last preflight error is rethrown and the entry intent stays
+  fail-closed for `cleanupEntryIntent`.
 - **Zero-liquidity orphan close.** `closePosition` derives its close
   `tickRanges` from EVERY initialized slot (deduplicated/ascending), while
   `removeLiquidity` stays scoped to funded slots and is skipped when nothing is

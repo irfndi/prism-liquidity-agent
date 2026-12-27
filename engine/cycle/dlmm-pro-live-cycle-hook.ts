@@ -17,8 +17,7 @@
  */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { RPC_REQUEST_TIMEOUT_MS } from "../adapter/types-and-constants.js";
-import type { AppConfig } from "../config-service.js";
+import { parseRpcPoolUrls, type AppConfig } from "../config-service.js";
 import { SOL_MINT } from "../constants.js";
 import type { AdapterApi } from "../contracts/adapter.js";
 import type { DbApi } from "../contracts/db.js";
@@ -36,10 +35,10 @@ import {
 import { dlmmProLive } from "../dlmm-pro-live.js";
 import { liveCloseCostsUsd } from "../fee-capture.js";
 import { createLogger } from "../logger.js";
-import { rpcFetchWithDeadline } from "../rpc-request-deadline.js";
 import { LocalKeypairSigner } from "../signer-service.js";
 import type { VenuePoolSafety } from "../venue-model.js";
 import type { DlmmProSdkPort } from "../venues/dlmm-pro-sdk-port.js";
+import { createPacedRpcFetch } from "../venues/dlmm-pro-rpc-fetch.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 const logger = createLogger("dlmm-pro-live-cycle");
@@ -379,19 +378,44 @@ export function runDlmmProLiveCycleHook(
         : yield* Effect.tryPromise({
             try: async () => {
               const { Connection } = await import("@solana/web3.js");
+              const rpcPoolUrls = parseRpcPoolUrls(
+                config.solanaRpcUrl,
+                config.solanaRpcFallbackUrl,
+              );
+              const primaryUrl = rpcPoolUrls[0];
+              if (primaryUrl === undefined) {
+                throw new Error("[dlmm-pro-live] no Solana RPC endpoint is configured");
+              }
+              // The SDK reads sequentially on this Connection. Pace every
+              // request at the configured interval and retry throttled
+              // responses with real backoff, so the DLMM Pro lane can never
+              // burst past the provider limit the scan loop shares (a burst
+              // aborted a live ENTER after five HTTP 429s on v0.28.1).
+              const pacedFetch = createPacedRpcFetch({
+                primaryUrl,
+                fallbackUrls: rpcPoolUrls.slice(1),
+                minIntervalMs: config.rpcMinIntervalMs,
+                onRetry: (event) => {
+                  logger.debug("DLMM Pro RPC retrying after a throttled response", {
+                    attempt: event.attempt,
+                    status: event.status,
+                    waitMs: event.waitMs,
+                    leg: event.leg,
+                  });
+                },
+              });
               return dlmmProLive.createSdkPort({
-                connection: new Connection(config.solanaRpcUrl, {
+                connection: new Connection(primaryUrl, {
                   commitment: "confirmed",
-                  // web3.js otherwise retries a 429 five times with growing
-                  // delays and dumps raw `Server responded with 429` lines to
-                  // stderr. The primary RPC's rate limit is a normal failure
-                  // here: surface it to the cycle immediately (the hook fails
-                  // open per step), never spam the log or stall the scan loop.
+                  // web3.js must never retry on its own: it would ignore the
+                  // paced fetch's budget, retry five times with raw stderr
+                  // `Server responded with 429` lines, and race the wrapper's
+                  // backoff. The paced fetch owns every retry.
                   disableRetryOnRateLimit: true,
-                  // Explicit application-level deadline (matches the adapter RPC
-                  // pool's RPC_REQUEST_TIMEOUT_MS): a stalled RPC never hangs
-                  // runScanCycle.
-                  fetch: rpcFetchWithDeadline(RPC_REQUEST_TIMEOUT_MS),
+                  // The paced wrapper's default transport applies the same
+                  // RPC_REQUEST_TIMEOUT_MS deadline as the adapter RPC pool, so
+                  // a stalled RPC never hangs runScanCycle.
+                  fetch: pacedFetch,
                 }),
                 ownerAddress,
               });
