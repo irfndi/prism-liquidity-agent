@@ -518,38 +518,43 @@ describe("vec_memory_keys shadow consistency", () => {
     expect(result).toEqual({ found: true, pending: null, keys: 1 });
   });
 
-  it.skipIf(!vecAvailable)("rebuilds the shadow when vec_memory was written without it", async () => {
-    const now = Date.now();
-    const result = await run(
-      Effect.gen(function* () {
-        const dbService = yield* DbService;
-        // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
-        const raw = dbService.db as Database;
-        const embedding = yield* getEmbedding("legacy writer warning");
-        raw
-          .query(
-            `INSERT INTO vec_memory
+  it.skipIf(!vecAvailable)(
+    "rebuilds the shadow when vec_memory was written without it",
+    async () => {
+      const now = Date.now();
+      const result = await run(
+        Effect.gen(function* () {
+          const dbService = yield* DbService;
+          // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
+          const raw = dbService.db as Database;
+          const embedding = yield* getEmbedding("legacy writer warning");
+          raw
+            .query(
+              `INSERT INTO vec_memory
                (embedding, id, category, content, pool_address, outcome, pnlUsd, confidence, createdAt, expiresAt)
              VALUES (?, ?, ?, ?, ?, NULL, CAST(NULL AS REAL), CAST(NULL AS REAL), ?, ?)`,
-          )
-          .run(
-            JSON.stringify(embedding),
-            randomUUID(),
-            "warning",
-            "legacy writer warning",
-            "PoolLegacyWriter",
-            now - 1000,
-            now + DAY_MS,
-          );
-        const found = yield* dbService.hasRecentPoolWarning("PoolLegacyWriter", now - DAY_MS);
-        // SAFETY: COUNT(*) returns one integer `n` column.
-        const keys = raw.query("SELECT COUNT(*) AS n FROM vec_memory_keys").get() as { n: number };
-        return { found, keys: keys.n };
-      }),
-      memoryWithDbLayer(),
-    );
-    expect(result).toEqual({ found: true, keys: 1 });
-  });
+            )
+            .run(
+              JSON.stringify(embedding),
+              randomUUID(),
+              "warning",
+              "legacy writer warning",
+              "PoolLegacyWriter",
+              now - 1000,
+              now + DAY_MS,
+            );
+          const found = yield* dbService.hasRecentPoolWarning("PoolLegacyWriter", now - DAY_MS);
+          // SAFETY: COUNT(*) returns one integer `n` column.
+          const keys = raw.query("SELECT COUNT(*) AS n FROM vec_memory_keys").get() as {
+            n: number;
+          };
+          return { found, keys: keys.n };
+        }),
+        memoryWithDbLayer(),
+      );
+      expect(result).toEqual({ found: true, keys: 1 });
+    },
+  );
 
   it.skipIf(!vecAvailable)("restoreSeed rebuilds keys from the restored rowids", async () => {
     const dir = mkdtempSync(join(tmpdir(), "prism-seed-keys-"));
