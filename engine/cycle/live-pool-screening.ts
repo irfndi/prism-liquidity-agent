@@ -5,13 +5,14 @@
 
 import * as Cause from "effect/Cause";
 
-import { setBoundedMap } from "../bounded-collections.js";
+import { addBoundedSet, setBoundedMap } from "../bounded-collections.js";
 import { detectDepegAndLiquidityDrain } from "../depeg-liquidity-detector.js";
 import { BlacklistError } from "../errors.js";
 import { positionsForPool } from "../execution-helpers.js";
 import { resolveModeledBaseFeeRate } from "../fee-capture.js";
 import { enrichPoolFromDexscreener } from "../dexscreener-service.js";
 import { enrichPoolFromGecko } from "../gecko-terminal-service.js";
+import { classifyPoolStockExposure } from "../stock-lookalike.js";
 import {
   isMintAuthorityRunnerExemptLeg,
   isStableOrSol,
@@ -860,7 +861,8 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       mintAuthorityRunnerExempt: boolean;
       /**
        * True only when rejection came from a deterministic pre-runner gate
-       * (Token-2022 raw safety screen or transfer-fee screen). Used solely by
+       * (Token-2022 raw safety screen, transfer-fee screen, or the
+       * config-driven stock-lookalike symbol screen). Used solely by
        * the positionless cached-rejection fast path to skip getPoolState;
        * runner-exemption-dependent gates never take it.
        */
@@ -939,6 +941,43 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           preRunnerRejection: false,
           universeSafetyExclusion: null,
         };
+      }
+      // 1b. Stock-lookalike screen: a leg symbol imitating a curated US
+      //     equity ticker (TSLA, $TSLA, TSLAx, SPYx, ...) on a mint that is
+      //     NOT operator-curated in RWA_MINTS. Opt-in: with the flag off this
+      //     is a session-once warning and admission is byte-identical.
+      const stockExposure = classifyPoolStockExposure({
+        tokenXSymbol: pool.tokenXSymbol,
+        tokenXMint: pool.tokenX,
+        tokenYSymbol: pool.tokenYSymbol,
+        tokenYMint: pool.tokenY,
+        rwaMints: rt.config.rwaMints,
+      });
+      if (stockExposure.isStockLookalike) {
+        const symbol = stockExposure.lookalikeSymbol ?? "unknown";
+        const ticker = stockExposure.matchedTicker ?? "unknown";
+        const reason =
+          `[stock-lookalike] ${symbol} imitates the US equity ticker ${ticker}, but its mint is not in RWA_MINTS ` +
+          "— add the mint to RWA_MINTS if it is a legitimate tokenized equity, or set " +
+          "BLOCK_STOCK_LOOKALIKES=false to admit lookalikes";
+        if (rt.config.blockStockLookalikes === true) {
+          return {
+            rejections: yield* rejectForSafety(reason),
+            mintAuthorityRunnerExempt: false,
+            preRunnerRejection: true,
+            universeSafetyExclusion: null,
+          };
+        }
+        const warned = (rt.stockLookalikeWarnedPools ??= new Set<string>());
+        if (!warned.has(poolAddress)) {
+          logger.warn("Stock lookalike admitted (BLOCK_STOCK_LOOKALIKES is off)", {
+            pool: poolAddress,
+            symbol,
+            matchedTicker: ticker,
+            hint: "add the mint to RWA_MINTS if it is a legitimate tokenized equity, or set BLOCK_STOCK_LOOKALIKES=true to reject lookalikes",
+          });
+          addBoundedSet(warned, poolAddress, MAX_TRACKED_POOL_STATE);
+        }
       }
       // 2. On-chain mint accounts: mint authority doubles as the documented
       //    deployer fallback for the deployer blacklist.

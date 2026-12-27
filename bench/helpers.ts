@@ -404,6 +404,10 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
       "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc",
     meteoraDatapiBaseUrl: "https://dlmm.datapi.meteora.ag",
     stablecoinMints: new Set<string>(),
+    // No curated tokenized-equity mints and the stock-lookalike screen off:
+    // the default admission chain is unchanged; screening tests opt in.
+    rwaMints: new Set<string>(),
+    blockStockLookalikes: false,
     depegAbsoluteUsd: 0.02,
     depegRelativePct: 0.02,
     liquidityDrainPct: 0.5,

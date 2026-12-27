@@ -395,6 +395,11 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     // G5 transfer-tax screen: reject legs with an enabled Token-2022
     // transfer-fee extension unless explicitly allowed.
     const allowTransferFeeTokens = yield* validatedBoolean("ALLOW_TRANSFER_FEE_TOKENS", false);
+    // Stock-lookalike screen (engine/stock-lookalike.ts): a leg symbol that
+    // imitates a curated US equity ticker on a mint that is not operator-
+    // curated in RWA_MINTS. Default OFF: the screen only logs a warning, so
+    // existing entry admission stays byte-identical unless opted in.
+    const blockStockLookalikes = yield* validatedBoolean("BLOCK_STOCK_LOOKALIKES", false);
     // G6 token-level failure breaker: a failed EXIT on a token blocks new
     // entries into any pool holding that token for this window.
     const tokenFailureBlockMs = yield* validatedNumber("TOKEN_FAILURE_BLOCK_MS", 60_000, 3_600_000);
@@ -773,6 +778,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       marketScanMinFees24hUsd,
       marketScanMinVolume24hUsd,
       allowTransferFeeTokens,
+      blockStockLookalikes,
       tokenFailureBlockMs,
       rugExitLossPct,
       rugTokenBlockMs,

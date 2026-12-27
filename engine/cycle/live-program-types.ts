@@ -445,6 +445,9 @@ export interface LiveProgramRuntime {
   unresolvedPoolAddresses: Set<string>;
   reconcileRequestedPools: Set<string>;
   unpricedExitWarnedPools: Set<string>;
+  /** Pools already warned about an admitted stock-lookalike leg this session,
+   *  so BLOCK_STOCK_LOOKALIKES=false warns once per pool, not per cycle. */
+  stockLookalikeWarnedPools?: Set<string>;
   paperFeeAccrualAt: Map<string, number>;
   paperPendingCompoundFeesUsd: Map<string, number>;
   paperLastCompoundAt: Map<string, number>;

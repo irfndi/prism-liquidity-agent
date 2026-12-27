@@ -19,6 +19,7 @@ import {
 } from "../engine/pool-score.js";
 import { AdapterService, DbService } from "../engine/services.js";
 import type { DiscoveredPool } from "../engine/services.js";
+import { classifyTokenizedStockLeg } from "../engine/stock-lookalike.js";
 import { requireBloodFrame } from "./blood-binary.js";
 import { resolveCliDbPath } from "./runtime.js";
 
@@ -164,6 +165,10 @@ export interface ScanDiagReport {
     readonly tvlUsd: number;
     readonly turnover: number;
     readonly score: number;
+    /** Official tokenized-equity mint leg (operator-curated `RWA_MINTS`). */
+    readonly isTokenizedStock: boolean;
+    /** Leg symbol imitates a US equity ticker without official provenance. */
+    readonly isStockLookalike: boolean;
     readonly poolScore: ReturnType<typeof poolScoreJson>;
   }>;
   readonly poolScoreTriage: {
@@ -183,7 +188,10 @@ export interface ScanDiagReport {
 }
 
 /** Project a live diagnostic run onto the report every output mode reads. */
-function buildScanDiagReport(result: DiagResult): ScanDiagReport {
+function buildScanDiagReport(
+  result: DiagResult,
+  rwaMints: ReadonlySet<string> | undefined,
+): ScanDiagReport {
   const g = result.gateConfig;
   const pairByPool = new Map(
     result.ranked.map((r) => [r.pool.address, `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`]),
@@ -204,15 +212,29 @@ function buildScanDiagReport(result: DiagResult): ScanDiagReport {
       maxBinStep: g.maxBinStep,
     },
     histograms: result.histogram,
-    top: result.ranked.slice(0, result.top).map((r) => ({
-      pool: r.pool.address,
-      pair: `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`,
-      feeAprPct: Number(r.feeAprPct.toFixed(1)),
-      tvlUsd: Math.round(r.pool.tvlUsd),
-      turnover: Number(r.volumeTurnover.toFixed(2)),
-      score: Number(r.score.toFixed(1)),
-      poolScore: poolScoreJson(result.poolScores.get(r.pool.address) ?? null),
-    })),
+    top: result.ranked.slice(0, result.top).map((r) => {
+      const stockX = classifyTokenizedStockLeg({
+        symbol: r.pool.tokenXSymbol,
+        mint: r.pool.tokenX,
+        rwaMints,
+      });
+      const stockY = classifyTokenizedStockLeg({
+        symbol: r.pool.tokenYSymbol,
+        mint: r.pool.tokenY,
+        rwaMints,
+      });
+      return {
+        pool: r.pool.address,
+        pair: `${r.pool.tokenXSymbol}/${r.pool.tokenYSymbol}`,
+        feeAprPct: Number(r.feeAprPct.toFixed(1)),
+        tvlUsd: Math.round(r.pool.tvlUsd),
+        turnover: Number(r.volumeTurnover.toFixed(2)),
+        score: Number(r.score.toFixed(1)),
+        isTokenizedStock: stockX.isTokenizedStock || stockY.isTokenizedStock,
+        isStockLookalike: stockX.isStockLookalike || stockY.isStockLookalike,
+        poolScore: poolScoreJson(result.poolScores.get(r.pool.address) ?? null),
+      };
+    }),
     poolScoreTriage: {
       heldCount: result.triage.heldCount,
       watchlistCount: result.triage.watchlistCount,
@@ -270,19 +292,39 @@ function clampScanDiagTop(raw: number | undefined): number {
 }
 
 /**
+ * Read-only loaders used by `runScanDiagReport`. Injectable so the report
+ * projection can be exercised without the live Meteora universe; the CLI and
+ * the MCP tool always use the defaults.
+ */
+interface ScanDiagLoaders {
+  readonly loadAppConfig: () => ReturnType<typeof loadAppConfig>;
+  readonly loadUniverse: typeof loadUniverse;
+  readonly loadHeldPoolAddresses: () => ReturnType<typeof loadHeldPoolAddresses>;
+}
+
+const defaultScanDiagLoaders: ScanDiagLoaders = {
+  loadAppConfig,
+  loadUniverse,
+  loadHeldPoolAddresses,
+};
+
+/**
  * Run the live diagnostic once and return the `--json` document. Shared by the
  * CLI command and the read-only MCP tool so both produce the same report from
  * the same production gate (`gateAndRankMarketPools` + `resolveMarketScanConfig`).
  * Read-only: it fetches the universe, reads held-pool addresses and config, and
  * never writes a decision, proposal, position or config value.
  */
-export async function runScanDiagReport(options: ScanDiagRunOptions = {}): Promise<ScanDiagReport> {
+export async function runScanDiagReport(
+  options: ScanDiagRunOptions = {},
+  loaders: ScanDiagLoaders = defaultScanDiagLoaders,
+): Promise<ScanDiagReport> {
   const pages = clampScanDiagPages(options.pages);
   const top = clampScanDiagTop(options.top);
   const loadAll = async () => ({
-    appConfig: await loadAppConfig(),
-    universe: await loadUniverse(pages),
-    heldPoolAddresses: await loadHeldPoolAddresses(),
+    appConfig: await loaders.loadAppConfig(),
+    universe: await loaders.loadUniverse(pages),
+    heldPoolAddresses: await loaders.loadHeldPoolAddresses(),
   });
   const { appConfig, universe, heldPoolAddresses } = await withConsoleOnStderr(loadAll);
   const gateConfig = gateConfigFrom(appConfig);
@@ -320,7 +362,7 @@ export async function runScanDiagReport(options: ScanDiagRunOptions = {}): Promi
     poolScores,
     triage,
   };
-  return buildScanDiagReport(result);
+  return buildScanDiagReport(result, appConfig.rwaMints);
 }
 
 export function registerScanDiagCommand(program: Command): void {

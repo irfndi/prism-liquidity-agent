@@ -43,6 +43,8 @@ or check-in scheduler — not that the trading agent has no scan loop.
 
 ## Quick start
 
+New to Prism? The one-line, pasteable end-user onboarding playbook is START.md.
+
 Use the supported installer path (works from any shell, including non-TTY agent shells):
 
 ```bash
