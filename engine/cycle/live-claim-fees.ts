@@ -1219,6 +1219,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
           });
         }
 
+        // oxlint-disable-next-line complexity -- claim booking gate sequence.
         return Effect.gen(function* () {
           const poolAddress = pos.poolAddress;
           // AX-DERIVE: the cadence is the time this position's measured
@@ -1267,7 +1268,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             const netFeesUsd = finiteClaimFeesUsd(result.netFeesUsd);
             const netFeesUsdForGates = netFeesUsd ?? 0;
             const feeSolValuation = solFlowValue(netFeesUsd, claimSolPriceUsd);
-            yield* rt.db
+            const claimSaved = yield* rt.db
               .saveFeeClaim(
                 buildFeeClaimRow(poolAddress, pos.positionPubKey, result, {
                   netFeesUsd,
@@ -1275,7 +1276,17 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                   netFeesSol: feeSolValuation.sol,
                 }),
               )
-              .pipe(Effect.catch(() => Effect.void));
+              .pipe(
+                Effect.as(true),
+                Effect.catch(() => Effect.succeed(false)),
+              );
+            if (!claimSaved) {
+              logger.warn("[fee-claim] claim ledger write failed; retaining intent for recovery", {
+                pool: poolAddress,
+                position: pos.positionId,
+              });
+              return;
+            }
             pos.lastFeeClaimAt = Date.now();
             pos.cumulativeFeesClaimedUsd += netFeesUsdForGates;
             pos.cumulativeFeesClaimedSol = accumulateSolFlow(
@@ -1284,7 +1295,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             );
             yield* persist(`savePosition ${pos.positionId}`, rt.db.savePosition(pos));
 
-            yield* rt.db
+            const eventSaved = yield* rt.db
               .savePositionEvent({
                 id: randomUUID(),
                 poolAddress,
@@ -1308,7 +1319,17 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 },
                 createdAt: Date.now(),
               })
-              .pipe(Effect.catch(() => Effect.void));
+              .pipe(
+                Effect.as(true),
+                Effect.catch(() => Effect.succeed(false)),
+              );
+            if (!eventSaved) {
+              logger.warn("[fee-claim] CLAIM event write failed; retaining intent for recovery", {
+                pool: poolAddress,
+                position: pos.positionId,
+              });
+              return;
+            }
 
             // Crash-recovery drill boundary: the claim transaction is on chain
             // and the fee_claims row, position cumulative and CLAIM event are
