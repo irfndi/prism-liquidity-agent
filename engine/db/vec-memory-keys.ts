@@ -102,6 +102,7 @@ export function ensureVecMemoryKeysIndex(db: Database): void {
 function shadowCountsMatch(db: Database): boolean {
   // SAFETY: COUNT(*) returns one numeric row from each table.
   const vec = db.query("SELECT COUNT(*) AS n FROM vec_memory").get() as { n?: number } | null;
+  // SAFETY: COUNT(*) returns one numeric row from each table.
   const keys = db.query("SELECT COUNT(*) AS n FROM vec_memory_keys").get() as {
     n?: number;
   } | null;
