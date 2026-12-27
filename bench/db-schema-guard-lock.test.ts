@@ -20,8 +20,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { databaseSchemaMismatchError } from "../engine/db/context.js";
 import { createDatabase } from "../engine/db.js";
-import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
+import {
+  DatabaseBusyError,
+  MAX_SUPPORTED_DB_MIGRATION_VERSION,
+} from "../engine/harness-contracts.js";
 
 const HOLDER_SOURCE = `
 import { Database } from "bun:sqlite";
@@ -83,6 +87,27 @@ describe("database schema guard under a held write lock", () => {
       expect(await holder.exited).toBe(0);
     } finally {
       holder.kill();
+    }
+  });
+
+  it("reports persistent lock contention as DatabaseBusyError, not a schema mismatch", () => {
+    const dir = tempDir();
+    const dbPath = join(dir, "prism.db");
+    createDatabase(dbPath).close();
+    const holder = new Database(dbPath);
+    try {
+      holder.exec("PRAGMA locking_mode = EXCLUSIVE;");
+      holder.exec("BEGIN EXCLUSIVE;");
+      holder.exec("UPDATE _migrations SET name = name WHERE rowid = 1;");
+      const reader = new Database(dbPath);
+      try {
+        reader.exec("PRAGMA busy_timeout = 0;");
+        expect(() => databaseSchemaMismatchError(reader, 1)).toThrow(DatabaseBusyError);
+      } finally {
+        reader.close();
+      }
+    } finally {
+      holder.close();
     }
   });
 

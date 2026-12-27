@@ -403,4 +403,46 @@ describe("DbService — positions", () => {
       layer,
     );
   });
+
+  it("does not resurrect a closed position from a stale open snapshot", () => {
+    const layer = makeLayer();
+    const pos = makePosition({ positionId: "paper-closed", poolAddress: "pool-closed" });
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        yield* db.closePosition(pos.positionId, 12.5, 0.25);
+        yield* db.savePosition({ ...pos, currentValueUsd: 77 });
+        const retrieved = yield* db.getPosition(pos.positionId);
+        expect(retrieved!.closedAt).not.toBeNull();
+        expect(retrieved!.realizedPnlUsd).toBeCloseTo(12.5, 6);
+        expect(retrieved!.realizedPnlSol).toBeCloseTo(0.25, 6);
+      }),
+      layer,
+    );
+  });
+
+  it("refuses to mark a closed position pending verification", () => {
+    const layer = makeLayer();
+    const pos = makePosition({
+      positionId: "paper-closed-pending",
+      poolAddress: "pool-closed-pending",
+    });
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        yield* db.closePosition(pos.positionId, -1);
+        const marked = yield* db.markClosePendingVerification(pos.positionId, 123).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+        expect(marked).toBe(false);
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([]);
+      }),
+      layer,
+    );
+  });
 });
