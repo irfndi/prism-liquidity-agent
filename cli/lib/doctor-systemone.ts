@@ -16,7 +16,7 @@ function isTruthyEnvFlag(raw: string | undefined): boolean {
   return ["1", "true", "yes", "on"].includes((raw ?? "").trim().toLowerCase());
 }
 
-export interface DoctorSystemOneRuntimeConfig {
+interface DoctorSystemOneRuntimeConfig {
   readonly systemOneEnabled?: boolean | undefined;
   readonly systemOneProvider?: string | undefined;
   readonly systemOneModel?: string | undefined;

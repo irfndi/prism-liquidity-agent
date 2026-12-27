@@ -22,7 +22,7 @@ import { checkSystemOne, checkTelemetry } from "./lib/doctor-systemone.js";
 import { checkAlertSinks } from "./lib/doctor-alerts.js";
 import { checkMinViableBookForConfig } from "./lib/doctor-book.js";
 
-export { isPaperTrading, type DoctorCheck, type DoctorReport } from "./lib/doctor-core.js";
+export { isPaperTrading, type DoctorReport } from "./lib/doctor-core.js";
 export {
   checkDirectory,
   checkFilePermissions,
@@ -32,15 +32,8 @@ export {
   checkSqliteIntegrity,
   checkStaleLockfile,
   checkTxHistoryRpcConfig,
-  type TxHistoryDoctorConfig,
-  type LoadedDoctorConfig,
 } from "./lib/doctor-local.js";
-export {
-  checkHeliusApiKey,
-  isNonHeliusPrimary,
-  probeRpcEndpoint,
-  probeTransportError,
-} from "./lib/doctor-rpc.js";
+export { checkHeliusApiKey, probeRpcEndpoint, probeTransportError } from "./lib/doctor-rpc.js";
 export {
   FALLEN_ANGEL_PREREQ_MESSAGE,
   checkCapitalDeploymentConfig,
@@ -54,11 +47,8 @@ export {
   findRetiredConfigKeys,
   findUnknownConfigKeys,
   findUnknownProcessEnvKeys,
-  type CapitalDeploymentDoctorConfig,
-  type EntryCapDoctorConfig,
-  type UnknownKeysByLayer,
 } from "./lib/doctor-config.js";
-export { checkSystemOne, type DoctorSystemOneRuntimeConfig } from "./lib/doctor-systemone.js";
+export { checkSystemOne } from "./lib/doctor-systemone.js";
 
 async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   const fix = options.fix === true;

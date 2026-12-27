@@ -342,7 +342,7 @@ function publicRpcHost(url: string): string | null {
   }
 }
 
-export interface TxHistoryDoctorConfig {
+interface TxHistoryDoctorConfig {
   readonly txHistoryReconcileEnabled?: boolean | undefined;
   readonly txHistoryRpcUrl?: string | undefined;
   readonly txHistoryRpcFallbackUrl?: string | undefined;
@@ -385,7 +385,7 @@ export function checkTxHistoryRpcConfig(config: TxHistoryDoctorConfig): DoctorCh
   return check("tx-history-rpc", "pass", "TX-history reconcile uses private RPC endpoint(s)");
 }
 
-export interface LoadedDoctorConfig {
+interface LoadedDoctorConfig {
   readonly config: AppConfig | null;
   readonly error: unknown;
 }

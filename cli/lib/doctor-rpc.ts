@@ -232,7 +232,7 @@ export async function checkRpcConnectivity(): Promise<DoctorCheck> {
 }
 
 /** True when the configured primary RPC is a non-Helius endpoint. */
-export function isNonHeliusPrimary(primary: string): boolean {
+function isNonHeliusPrimary(primary: string): boolean {
   const trimmed = primary.trim();
   if (trimmed === "") return false;
   try {

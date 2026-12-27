@@ -20,11 +20,6 @@
         "TOKEN_2022_MINT_FIXTURE_PROGRAM": {}
       }
     },
-    "cli/audit-replay.ts": {
-      "exports": {
-        "buildAuditReplayOutput": {}
-      }
-    },
     "cli/completion.ts": {
       "exports": {
         "completionScript": {}
@@ -73,20 +68,6 @@
         "DbTableStats": {}
       }
     },
-    "cli/doctor.ts": {
-      "exports": {
-        "isNonHeliusPrimary": {}
-      },
-      "types": {
-        "CapitalDeploymentDoctorConfig": {},
-        "DoctorCheck": {},
-        "DoctorSystemOneRuntimeConfig": {},
-        "EntryCapDoctorConfig": {},
-        "LoadedDoctorConfig": {},
-        "TxHistoryDoctorConfig": {},
-        "UnknownKeysByLayer": {}
-      }
-    },
     "cli/ledger-repair.ts": {
       "exports": {
         "productionLedgerRepairChain": {}
@@ -119,26 +100,6 @@
         "validateProfileValues": {}
       }
     },
-    "cli/lib/doctor-rpc.ts": {
-      "exports": {
-        "isNonHeliusPrimary": {}
-      }
-    },
-    "cli/lib/portfolio-evidence.ts": {
-      "types": {
-        "ExitEconomics": {}
-      }
-    },
-    "cli/lib/portfolio-state.ts": {
-      "exports": {
-        "shadowHedgePositionSummary": {}
-      }
-    },
-    "cli/lib/portfolio-symbols.ts": {
-      "types": {
-        "SymbolEnrichment": {}
-      }
-    },
     "cli/lockfile.ts": {
       "exports": {
         "buildLockfileData": {},
@@ -153,28 +114,6 @@
         "LockfileData": {}
       }
     },
-    "cli/portfolio.ts": {
-      "exports": {
-        "enrichPositions": {},
-        "shadowHedgePositionSummary": {}
-      },
-      "types": {
-        "ClosedTradeStats": {},
-        "ClosedTradeUnit": {},
-        "EnterEvidence": {},
-        "ExitEconomics": {},
-        "ExitEconomicsMetadata": {},
-        "HistoryEvidenceContext": {},
-        "HistoryJsonOutput": {},
-        "PoolReconciliation": {},
-        "PoolTokenMints": {},
-        "PortfolioJsonOutput": {},
-        "PortfolioSummary": {},
-        "ShadowHedgeExitSummary": {},
-        "ShadowHedgePositionSummary": {},
-        "SymbolEnrichment": {}
-      }
-    },
     "cli/runtime.ts": {
       "exports": {
         "runCli": {}
@@ -183,11 +122,6 @@
     "cli/setup.ts": {
       "exports": {
         "STRATEGY_DEFAULT_COMMENT_LINES": {}
-      }
-    },
-    "cli/status.ts": {
-      "types": {
-        "StatusJsonOutput": {}
       }
     },
     "cli/systemone.ts": {
@@ -199,12 +133,6 @@
     "cli/venue.ts": {
       "exports": {
         "formatVenueInspection": {}
-      }
-    },
-    "cli/watch.ts": {
-      "types": {
-        "WatchDecision": {},
-        "WatchPosition": {}
       }
     },
     "engine/adapter-service.ts": {
