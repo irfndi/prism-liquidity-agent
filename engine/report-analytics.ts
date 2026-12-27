@@ -1,3 +1,4 @@
+import { closedWinRatePct } from "./closed-trade-stats.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { DbApi } from "./services.js";
@@ -1448,7 +1449,7 @@ function computePerformanceSummary(
     usd.netRealizedPnlUsd !== null && usd.totalDepositedUsd > 0
       ? (usd.netRealizedPnlUsd / usd.totalDepositedUsd) * 100
       : null;
-  const winRatePct = usd.pricedTrades > 0 ? (usd.wins / usd.pricedTrades) * 100 : null;
+  const winRatePct = closedWinRatePct(usd.wins, usd.pricedTrades);
   const profitFactor = usd.grossLossUsd > 0 ? usd.grossProfitUsd / usd.grossLossUsd : null;
   const netIlAdjustedPnlUsd =
     usd.netRealizedPnlUsd === null

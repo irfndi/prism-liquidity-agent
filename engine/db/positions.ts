@@ -183,8 +183,8 @@ export function createPositionStore(db: Database): PositionStore {
               -- flow), which must stay distinct from a measured 0.
               cumulative_fees_claimed_sol = excluded.cumulative_fees_claimed_sol,
               cumulative_rewards_claimed_sol = excluded.cumulative_rewards_claimed_sol,
-              closed_at = excluded.closed_at,
-              realized_pnl_usd = excluded.realized_pnl_usd,
+              closed_at = COALESCE(positions.closed_at, excluded.closed_at),
+              realized_pnl_usd = COALESCE(positions.realized_pnl_usd, excluded.realized_pnl_usd),
               position_mode = COALESCE(excluded.position_mode, positions.position_mode),
               tp_ladder_json = COALESCE(excluded.tp_ladder_json, positions.tp_ladder_json),
               invalidation_stop_price = COALESCE(
@@ -225,7 +225,7 @@ export function createPositionStore(db: Database): PositionStore {
                 excluded.entry_sol_price_usd,
                 positions.entry_sol_price_usd
               ),
-              realized_pnl_sol = excluded.realized_pnl_sol,
+              realized_pnl_sol = COALESCE(positions.realized_pnl_sol, excluded.realized_pnl_sol),
               settlement_close_sol_proceeds_usd = COALESCE(
                 excluded.settlement_close_sol_proceeds_usd,
                 positions.settlement_close_sol_proceeds_usd
@@ -256,7 +256,8 @@ export function createPositionStore(db: Database): PositionStore {
               tick_spacing = excluded.tick_spacing,
               liquidity_atomic = excluded.liquidity_atomic,
               locked_liquidity_atomic = excluded.locked_liquidity_atomic,
-              exit_blocked_reason = excluded.exit_blocked_reason`,
+              exit_blocked_reason = excluded.exit_blocked_reason
+            WHERE positions.closed_at IS NULL OR excluded.closed_at IS NOT NULL`,
           pos.positionId,
           pos.poolAddress,
           pos.positionPubKey,
@@ -834,7 +835,7 @@ export function createPositionStore(db: Database): PositionStore {
           requireOneChange(
             runOne(
               db,
-              "UPDATE positions SET close_pending_verification_at = ? WHERE position_id = ?",
+              "UPDATE positions SET close_pending_verification_at = ? WHERE position_id = ? AND closed_at IS NULL",
               at,
               positionId,
             ),
@@ -863,7 +864,7 @@ export function createPositionStore(db: Database): PositionStore {
       tryDb(() => {
         const rows = queryAll<DbRow>(
           db,
-          "SELECT position_id FROM positions WHERE close_pending_verification_at IS NOT NULL",
+          "SELECT position_id FROM positions WHERE close_pending_verification_at IS NOT NULL AND closed_at IS NULL",
         );
         return rows.map((row) => String(row.position_id));
       }),

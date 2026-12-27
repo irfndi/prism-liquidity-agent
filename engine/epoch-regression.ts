@@ -1,3 +1,4 @@
+import { summarizeClosedTradeOutcomes } from "./closed-trade-stats.js";
 /**
  * Current-epoch regression surfacing for both epoch journals.
  *
@@ -130,32 +131,23 @@ interface EpochCandidate {
 }
 
 function sampleOfRows(rows: ReadonlyArray<DeployEpochTradeRow>): EpochRegressionSample {
-  let pricedTrades = 0;
-  let wins = 0;
-  let losses = 0;
-  let neutrals = 0;
-  let netPnl: number | null = null;
   let claimedFeesUsd = 0;
   let claimedRewardsUsd = 0;
   for (const row of rows) {
     if (row.realizedPnlUsd === null || !Number.isFinite(row.realizedPnlUsd)) continue;
-    pricedTrades += 1;
     claimedFeesUsd += row.claimedFeesUsd;
     claimedRewardsUsd += row.claimedRewardsUsd;
-    netPnl = (netPnl ?? 0) + row.realizedPnlUsd;
-    if (row.realizedPnlUsd > 0) wins += 1;
-    else if (row.realizedPnlUsd < 0) losses += 1;
-    else neutrals += 1;
   }
+  const outcomes = summarizeClosedTradeOutcomes(rows);
   return {
     closedTrades: rows.length,
-    pricedTrades,
-    unpricedTrades: rows.length - pricedTrades,
-    wins,
-    losses,
-    neutrals,
-    winRatePct: pricedTrades > 0 ? (wins / pricedTrades) * 100 : null,
-    netRealizedPnlUsd: netPnl,
+    pricedTrades: outcomes.pricedTrades,
+    unpricedTrades: outcomes.unpricedTrades,
+    wins: outcomes.wins,
+    losses: outcomes.losses,
+    neutrals: outcomes.neutrals,
+    winRatePct: outcomes.winRatePct,
+    netRealizedPnlUsd: outcomes.netRealizedPnlUsd,
     claimedFeesUsd,
     claimedRewardsUsd,
   };

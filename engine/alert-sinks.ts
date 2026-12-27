@@ -25,6 +25,7 @@ type AlertSinkKind = "cloud" | "telegram" | "discord" | "slack" | "webhook";
 interface AlertSink {
   readonly kind: AlertSinkKind;
   readonly send: (alert: EngineAlert) => Promise<void>;
+  readonly skipReason?: (alert: EngineAlert) => string | undefined;
 }
 
 export interface AlertSinkSettings {
@@ -60,6 +61,8 @@ export interface AlertSinkOutcome {
   readonly ok: boolean;
   readonly status?: number | undefined;
   readonly error?: string | undefined;
+  readonly skipped?: boolean | undefined;
+  readonly skipReason?: string | undefined;
 }
 
 class AlertSinkError extends Error {
@@ -401,10 +404,15 @@ function buildLocalAlertSinks(
 }
 
 function withSeverityFilter(sink: AlertSink, minimum: AlertSeverity | "warn"): AlertSink {
+  const normalizedMinimum = normalizeSeverity(minimum);
   return {
     kind: sink.kind,
+    skipReason: (alert) =>
+      severityAtLeast(alert.severity, normalizedMinimum)
+        ? undefined
+        : `severity ${alert.severity} below ALERT_MIN_SEVERITY ${normalizedMinimum}`,
     send: async (alert) => {
-      if (!severityAtLeast(alert.severity, minimum)) return;
+      if (!severityAtLeast(alert.severity, normalizedMinimum)) return;
       await sink.send(alert);
     },
   };
@@ -448,17 +456,31 @@ function outcomeForFailure(sink: AlertSink, cause: unknown): AlertSinkOutcome {
  * never rejects — a failing or timing-out sink is logged (secret-redacted) and
  * isolated from the rest.
  */
+export function hasDeliveredAlertOutcome(outcomes: ReadonlyArray<AlertSinkOutcome>): boolean {
+  return outcomes.some((outcome) => outcome.ok && outcome.skipped !== true);
+}
+
 export async function dispatchAlert(
   sinks: ReadonlyArray<AlertSink>,
   alert: EngineAlert,
 ): Promise<ReadonlyArray<AlertSinkOutcome>> {
   if (sinks.length === 0) return [];
-  const settled = await Promise.allSettled(sinks.map((sink) => sink.send(alert)));
+  const skipReasons = sinks.map((sink) => sink.skipReason?.(alert));
+  const settled = await Promise.allSettled(
+    sinks.map((sink, index) =>
+      skipReasons[index] === undefined ? sink.send(alert) : Promise.resolve(),
+    ),
+  );
   const outcomes: AlertSinkOutcome[] = [];
   for (let index = 0; index < sinks.length; index += 1) {
     const sink = sinks[index];
     const result = settled[index];
     if (sink === undefined || result === undefined) continue;
+    const skipReason = skipReasons[index];
+    if (skipReason !== undefined) {
+      outcomes.push({ kind: sink.kind, ok: true, skipped: true, skipReason });
+      continue;
+    }
     if (result.status === "fulfilled") {
       outcomes.push({ kind: sink.kind, ok: true });
       continue;

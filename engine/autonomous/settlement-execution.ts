@@ -681,7 +681,20 @@ export function processOneSettlementJob(
     const claimOwner = randomUUID();
     const claimed = yield* claimSettlementJobOnce(input, job.id, claimOwner);
     if (!claimed) return job;
-    return yield* processClaimedSettlementJob(input, job, claimOwner).pipe(
+    // Re-read the row once we own the lease: the caller's snapshot may be
+    // stale (a successor worker already settled it while we were queued).
+    // Never process a job from a pre-claim snapshot.
+    const fresh = yield* input.db
+      .getSettlementJob(job.id)
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (fresh !== null) {
+      const freshNeedsChunk = fresh.chunkRemainderAtomic != null && fresh.status !== "confirmed";
+      if (!freshNeedsChunk && isSkippableSettlementJob(fresh, input.now)) {
+        yield* releaseSettlementJobClaimQuietly(input, job.id, claimOwner);
+        return fresh;
+      }
+    }
+    return yield* processClaimedSettlementJob(input, fresh ?? job, claimOwner).pipe(
       Effect.ensuring(releaseSettlementJobClaimQuietly(input, job.id, claimOwner)),
     );
   });
