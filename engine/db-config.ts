@@ -87,6 +87,9 @@ export interface DbConfigSpec {
 const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "MIN_POOL_TVL_USD", kind: "number", field: "minPoolTvlUsd", min: 0 },
   { envKey: "MIN_FEE_IL_RATIO", kind: "number", field: "minFeeIlRatio", min: 0 },
+  // [lvr-gate] fee-to-LVR hurdle: 0 disables; bounded to the same 0..20 range
+  // the env loader clamps to.
+  { envKey: "MIN_FEE_TO_LVR_RATIO", kind: "number", field: "minFeeToLvrRatio", min: 0, max: 20 },
   { envKey: "TVL_DROP_EXIT_PCT", kind: "number", field: "tvlDropExitPct", min: 0, max: 1 },
   { envKey: "VOLUME_AUTH_THRESHOLD", kind: "number", field: "volumeAuthThreshold", min: 0, max: 1 },
   { envKey: "MIN_BIN_UTILIZATION", kind: "number", field: "minBinUtilization", min: 0, max: 1 },

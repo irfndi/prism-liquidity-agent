@@ -301,6 +301,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     scanIntervalMs: 600_000,
     minPoolTvlUsd: 50_000,
     minFeeIlRatio: 1.2,
+    minFeeToLvrRatio: 0,
     tvlDropExitPct: 0.3,
     volumeAuthThreshold: 0.7,
     entryVolumeAuthMin: 0.85,
