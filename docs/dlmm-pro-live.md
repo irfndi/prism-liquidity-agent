@@ -215,6 +215,31 @@ construction or venue action.
   `_MIN_FEE_APR_PCT`, `_MIN_POOL_AGE_HOURS`), and `MAX_POSITIONS_PER_TOKEN`
   across the whole live book. One live position per pool; no same-cycle
   re-entry after an exit.
+- **SOL-funded single-sided Y entries.** A pool whose quote leg is native SOL
+  (`tokenYMint === SOL_MINT`) is entered **single-sided Y**: the coordinator
+  plans a spacing-aligned band strictly BELOW the active tick
+  (`upperTick <= alignedCurrentTick - tickSpacing`) and deposits 100% of the
+  ticket in SOL (`base: "y"`, `amountXAtomic = "0"`). The pinned SDK derives
+  liquidity from token Y alone in its `tickCurrentId >= tickUpperId` branch, so
+  no token X is ever required (a live canary wallet does not hold a newly
+  discovered memecoin); a position uses one of the 45
+  (`POSITION_MAX_RANGE`) tick-range slots. Non-SOL-quote pools keep the
+  two-sided straddle and are only entered when the wallet holds both legs.
+- **Pre-submit funding guard.** `openPosition`/`openMultiRangePosition` read
+  the wallet and refuse BEFORE building a transaction or persisting a
+  recoverable entry intent when any requested leg is short:
+  `[insufficient-balance]` names the leg and atomic shortfall. The native SOL
+  requirement is the requested SOL maximum (an existing wSOL balance counts)
+  plus a `0.05 SOL` fee/rent reserve. Prior behavior submitted the transaction
+  and failed on-chain with an opaque error that consumed the whole blockhash
+  validity window without an actionable log.
+- **Actionable cycle warnings.** Each unique cycle warning is logged (deduped,
+  capped at five per cycle with an omitted-count line) and `https?://…` URLs
+  are replaced with `[redacted-url]` in both the warning text and its detail;
+  operators see the exact refusal/failure reason in `engine.log` instead of
+  only a `warnings: <count>` number. The hook's `Connection` sets
+  `disableRetryOnRateLimit: true`, so a primary-RPC 429 surfaces immediately
+  instead of triggering web3.js's five retries and raw stderr noise.
 - **Reconcile & stale-read guard.** Every cycle reconciles the persisted open
   book FIRST against `reconcilePosition` (`present` / `absent` / `unreadable`).
   A confirmed missing position account closes the row with NULL realized — the

@@ -4,15 +4,14 @@
  */
 
 import { getUnpricedWalletMintCount } from "../adapter-service.js";
-import { emitCycleCompleteFrom } from "./cycle-signal.js";
+import { announceSafetyPauseTransition, emitCycleCompleteFrom } from "./cycle-signal.js";
 import { observeProposalQueue } from "../companion-events.js";
-import { announceSafetyPauseTransition } from "./safety-pause-alerts.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
   oldestActiveSettlementAgeMs,
   persistSweptSettlementJobs,
-  processSettlementJobs,
+  processSettlementJobsWithAlerts,
   settlementOverduePauseAction,
   type SettlementOverduePauseAction,
   shouldAutoResolveCoreDataPause,
@@ -836,7 +835,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanJobs);
         settlementJobs.push(...persistedOrphanJobs);
       }
-      const processedJobs = yield* processSettlementJobs({
+      const processedJobs = yield* processSettlementJobsWithAlerts({
         adapter: rt.adapter,
         db: rt.db,
         jobs: settlementJobs,
@@ -852,6 +851,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           ? { solPriceUsd: rt.liveCycleSolPriceUsd }
           : undefined),
         ...settlementCloseCosts,
+        alertSvc: rt.alertSvc,
       });
       // Issue #196 (clock skew): evaluate the overdue age against the SAME
       // clock the retry scheduling used (settlementNow) — a retry stamped

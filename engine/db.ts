@@ -9,11 +9,12 @@ import {
   ensurePositionEventsExitTimeIndex,
   hasColumn,
   hasTable,
-  syncSchemaContractVersion,
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
 import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
+import type { SchemaVersionMismatchError } from "./harness-contracts.js";
+import { runMigrations, type Migration } from "./db/run-migrations.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -275,7 +276,19 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   // Forward-safety guard BEFORE any PRAGMA/migration/vec write: an older
   // binary must refuse a database migrated by a newer binary without touching
   // it, and must close the handle it just opened.
-  const schemaMismatch = databaseSchemaMismatchError(db);
+  let schemaMismatch: SchemaVersionMismatchError | null;
+  try {
+    schemaMismatch = databaseSchemaMismatchError(db);
+  } catch (error) {
+    // Contended (busy) database: close the handle we just opened and surface
+    // the distinct busy error instead of a schema mismatch.
+    try {
+      db.close();
+    } catch {
+      // Best-effort close before propagating.
+    }
+    throw error;
+  }
   if (schemaMismatch !== null) {
     try {
       db.close();
@@ -300,7 +313,7 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   db.exec(`PRAGMA journal_size_limit = ${SQLITE_JOURNAL_SIZE_LIMIT};`);
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
-  runMigrations(db);
+  runMigrations(db, MIGRATIONS);
   verifyVecMemoryTable(db, vecLoaded);
   ensureVecMemoryKeysReady(db);
   // WAL creates -wal/-shm lazily; repeat the 0600 pass after migrations/writes.
@@ -436,12 +449,6 @@ export function probeVecAvailability(
 }
 
 // ─── Migration system ────────────────────────────────────────────────────────
-
-interface Migration {
-  readonly version: number;
-  readonly name: string;
-  readonly up: (db: Database) => void;
-}
 
 function vecMemoryTableIsQueryable(db: Database): boolean {
   try {
@@ -1955,46 +1962,3 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
   feeConversionQueueMigration,
 ];
-
-function runMigrations(db: Database) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS _migrations (
-      version INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      applied_at INTEGER NOT NULL
-    );
-  `);
-
-  // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-  const row = db.query("SELECT MAX(version) as v FROM _migrations").get() as {
-    v: number | null;
-  } | null;
-  const currentVersion = row?.v ?? 0;
-
-  for (const migration of MIGRATIONS) {
-    if (migration.version <= currentVersion) continue;
-
-    db.transaction(() => {
-      // Recheck INSIDE the transaction: a concurrent process may have applied
-      // this version between the version read above and now. up() is
-      // idempotent (guarded ALTERs), but the version INSERT would hit the
-      // PRIMARY KEY and abort this process's startup — so recheck here and
-      // INSERT OR IGNORE as belt-and-suspenders.
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      const alreadyApplied = db
-        .query("SELECT 1 FROM _migrations WHERE version = ?")
-        .get(migration.version) as { "1": number } | null;
-      if (alreadyApplied) return;
-      migration.up(db);
-      // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-      (db.run as (sql: string, ...params: unknown[]) => void)(
-        "INSERT OR IGNORE INTO _migrations (version, name, applied_at) VALUES (?, ?, ?)",
-        migration.version,
-        migration.name,
-        Date.now(),
-      );
-    })();
-  }
-
-  syncSchemaContractVersion(db);
-}

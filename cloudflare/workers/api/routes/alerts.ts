@@ -8,6 +8,7 @@ const VALID_ALERT_TYPES = new Set([
   "position_out_of_range",
   "range_warning",
   "exit_executed",
+  "exit_failed",
   "risk_rejection",
   "fee_milestone",
   "stablecoin_depeg",
@@ -15,6 +16,7 @@ const VALID_ALERT_TYPES = new Set([
   "il_dominance",
   "daemon_offline",
   "safety_pause",
+  "settlement_failed",
 ]);
 const VALID_ALERT_SEVERITIES = new Set(["info", "warning", "critical"]);
 const MAX_ALERT_MESSAGE_LENGTH = 1000;

@@ -240,7 +240,14 @@ function makeRig() {
         }),
     },
   );
-  return { adapter, submits, quoteCalls: () => quoteCalls };
+  return {
+    adapter,
+    submits,
+    quoteCalls: () => quoteCalls,
+    setWalletTokens: (value: bigint) => {
+      walletTokens = value;
+    },
+  };
 }
 
 function processJobs(
@@ -314,6 +321,29 @@ describe("processSettlementJobs claim fencing (real SQLite)", () => {
         expect(rig.submits).toEqual([1_000_000n]);
         expect(afterExpiry[0]?.status).toBe("confirmed");
         expect(row?.status).toBe("confirmed");
+      }),
+    );
+  });
+
+  it("a confirmed complete job is never re-claimed or re-submitted from a stale snapshot", async () => {
+    const rig = makeRig();
+    await withDb((db) =>
+      Effect.gen(function* () {
+        const job = pendingJob();
+        yield* db.saveSettlementJob(job);
+        const first = yield* processJobs(rig.adapter, db, [job], NOW);
+        const confirmedRow = yield* db.getSettlementJob(job.id);
+        expect(first[0]?.status).toBe("confirmed");
+        expect(rig.submits).toHaveLength(1);
+        // Another inflow makes the wallet hold the full chunk again.
+        rig.setWalletTokens(1_000_000n);
+        // A stale worker holding the pre-settlement pending snapshot reloads
+        // the same due job and tries to process it again.
+        yield* processJobs(rig.adapter, db, [job], NOW + 1_000);
+        const row = yield* db.getSettlementJob(job.id);
+        expect(rig.submits).toHaveLength(1);
+        expect(row?.status).toBe("confirmed");
+        expect(row?.outputUsd).toBe(confirmedRow?.outputUsd);
       }),
     );
   });

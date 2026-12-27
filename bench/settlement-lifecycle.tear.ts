@@ -316,6 +316,14 @@ function assertConfirmedJob(snap: Snap): void {
 
 function assertFinalizedJob(snap: Snap): void {
   if (snap.job.finalizedAt === null) return;
+  if (snap.job.status === "terminal") {
+    assert(
+      snap.realizedPnlUsd === null,
+      "terminal-finalization-keeps-null-realized",
+      `realized=${String(snap.realizedPnlUsd)}`,
+    );
+    return;
+  }
   assert(
     snap.realizedPnlUsd !== null && Math.abs(snap.realizedPnlUsd - EXPECTED_REALIZED_USD) < 1e-6,
     "finalized-realized-conserves-proceeds",

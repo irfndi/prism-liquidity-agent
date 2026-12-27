@@ -283,6 +283,28 @@ type SettlementStore = Pick<
   | "listSettlementJobs"
 >;
 
+function stampFinalizedSettlementJobs(
+  db: Database,
+  input: {
+    readonly jobIds: ReadonlyArray<string>;
+    readonly finalizedAt: number;
+    readonly realizedPnlUsd: number | null;
+    readonly refinalize?: boolean | undefined;
+  },
+): void {
+  const sql = input.refinalize
+    ? "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status IN ('confirmed', 'terminal')"
+    : "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status IN ('confirmed', 'terminal') AND finalized_at IS NULL";
+  for (const jobId of input.jobIds) {
+    const changed = runOne(db, sql, input.finalizedAt, input.realizedPnlUsd, jobId);
+    if (changed === 0) {
+      throw new Error(
+        `finalizeSettlementGroup latch: settlement job ${jobId} is not an unfinalized confirmed job`,
+      );
+    }
+  }
+}
+
 export function createSettlementStore(
   db: Database,
   contractError: ContractErrorFactory,
@@ -352,15 +374,7 @@ export function createSettlementStore(
                 );
               }
             }
-            for (const jobId of input.jobIds) {
-              runOne(
-                db,
-                "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ?",
-                input.finalizedAt,
-                input.realizedPnlUsd,
-                jobId,
-              );
-            }
+            stampFinalizedSettlementJobs(db, input);
             // Finalization re-stamps observed labels when the initial close
             // raced ahead of snapshot capture (idempotent: first stamp wins).
             stampSystemOneObservedLabelsForPosition(db, input.positionId, input.finalizedAt);
@@ -391,6 +405,13 @@ export function createSettlementStore(
                 SET claim_owner = ?, claim_expires_at = ?, updated_at = ?
               WHERE id = ?
                 AND status != 'terminal'
+                AND NOT (
+                  status = 'confirmed'
+                  AND chunk_remainder_atomic IS NULL
+                  AND confirmed_output_atomic IS NOT NULL
+                  AND output_usd IS NOT NULL
+                  AND execution_cost_usd IS NOT NULL
+                )
                 AND (next_retry_at IS NULL OR next_retry_at <= ?)
                 AND (claim_owner IS NULL OR claim_expires_at IS NULL
                      OR claim_expires_at <= ? OR claim_owner = ?)`,
@@ -451,8 +472,6 @@ export function createSettlementStore(
                 confirmed_output_atomic = excluded.confirmed_output_atomic,
                 output_usd = excluded.output_usd,
                 execution_cost_usd = excluded.execution_cost_usd,
-                finalized_at = excluded.finalized_at,
-                realized_pnl_usd = excluded.realized_pnl_usd,
                 chunk_remainder_atomic = excluded.chunk_remainder_atomic,
                 expires_at = excluded.expires_at,
                 error = excluded.error,
@@ -463,9 +482,12 @@ export function createSettlementStore(
                 -- memory and the next cycle reloaded the stale timestamp.
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at
-              WHERE settlement_jobs.status != 'confirmed'
-                 OR excluded.status = 'confirmed'
-                 OR settlement_jobs.output_usd IS NULL`,
+              WHERE (settlement_jobs.status <> 'confirmed'
+                     OR excluded.status = 'confirmed'
+                     OR settlement_jobs.output_usd IS NULL)
+                AND (settlement_jobs.status <> 'terminal'
+                     OR excluded.status IN ('confirmed', 'terminal'))
+                AND (settlement_jobs.tx_signature IS NULL OR excluded.tx_signature IS NOT NULL)`,
             job.id,
             job.walletAddress,
             job.agentInstanceId,
