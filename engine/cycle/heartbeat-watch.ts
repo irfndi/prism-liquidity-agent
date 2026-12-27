@@ -13,18 +13,14 @@ export interface HeartbeatWatchInput {
   readonly sleep?: (ms: number) => Effect.Effect<void, never>;
 }
 
-export function isHeartbeatStale(
-  lastTimestampMs: number,
-  nowMs: number,
-  scanIntervalMs: number,
-): boolean {
+function isHeartbeatStale(lastTimestampMs: number, nowMs: number, scanIntervalMs: number): boolean {
   return (
     scanIntervalMs > 0 &&
     nowMs - lastTimestampMs > scanIntervalMs * HEARTBEAT_STALE_INTERVAL_MULTIPLIER
   );
 }
 
-export function heartbeatStaleAlert(ageMs: number, scanIntervalMs: number): EngineAlert {
+function heartbeatStaleAlert(ageMs: number, scanIntervalMs: number): EngineAlert {
   return {
     type: "engine_heartbeat_stale",
     severity: "critical",
@@ -37,7 +33,7 @@ export function heartbeatStaleAlert(ageMs: number, scanIntervalMs: number): Engi
   };
 }
 
-export function checkHeartbeatHealth(input: HeartbeatWatchInput): Effect.Effect<boolean, never> {
+function checkHeartbeatHealth(input: HeartbeatWatchInput): Effect.Effect<boolean, never> {
   return Effect.gen(function* () {
     const raw = yield* input.getCycleHealth();
     const health = parseCycleHealth(raw);
