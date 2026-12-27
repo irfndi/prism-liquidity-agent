@@ -90,20 +90,44 @@ function makePositionData(overrides: Partial<FakePositionData> = {}): FakePositi
   };
 }
 
-function makeFakeDlmm(opts: { positionData: FakePositionData }) {
+interface FakeMarkTokens {
+  readonly xMint: PublicKey;
+  readonly yMint: PublicKey;
+  readonly xDecimals: number;
+  readonly yDecimals: number;
+  /** Leg pin, when the client's mint objects no longer match lbPair. */
+  readonly xPublicKey?: PublicKey;
+  readonly yPublicKey?: PublicKey;
+}
+
+const DEFAULT_MARK_TOKENS: FakeMarkTokens = {
+  xMint: TOKEN_X,
+  yMint: TOKEN_Y,
+  xDecimals: 9,
+  yDecimals: 6,
+};
+
+function makeFakeDlmm(opts: { positionData: FakePositionData; tokens?: FakeMarkTokens }) {
+  const tokens = opts.tokens ?? DEFAULT_MARK_TOKENS;
   return {
     ...unsupportedDlmmMethods,
     lbPair: {
       activeId: ACTIVE_BIN_ID,
       binStep: BIN_STEP,
-      tokenXMint: TOKEN_X,
-      tokenYMint: TOKEN_Y,
+      tokenXMint: tokens.xMint,
+      tokenYMint: tokens.yMint,
       reserveX: Keypair.generate().publicKey,
       reserveY: Keypair.generate().publicKey,
       rewardInfos: [],
     },
-    tokenX: { publicKey: TOKEN_X, mint: { decimals: 9 } },
-    tokenY: { publicKey: TOKEN_Y, mint: { decimals: 6 } },
+    tokenX: {
+      publicKey: tokens.xPublicKey ?? tokens.xMint,
+      mint: { decimals: tokens.xDecimals },
+    },
+    tokenY: {
+      publicKey: tokens.yPublicKey ?? tokens.yMint,
+      mint: { decimals: tokens.yDecimals },
+    },
     refetchStates: vi.fn(async () => {}),
     getPosition: vi.fn(async (pubkey: PublicKey) => ({
       publicKey: pubkey,
@@ -373,6 +397,136 @@ describe("adapter.getPositionValueUsd (real on-chain mark)", () => {
       // 1 initial read + 1 rebalance read + 1 fill-proof read + 1
       // post-rebalance read — the last read must NOT have hit the cache.
       expect(fake.getPosition).toHaveBeenCalledTimes(4);
+    } finally {
+      restore();
+    }
+  });
+
+  // ── 2026-12-27 TAPP/SOL post-rebalance 1,000× mark incident ───────────────
+  //
+  // Live: a $47 single-sided-y TAPP/SOL position was forced-rebalanced, then
+  // two fresh valuation reads >61 s apart returned $26,444.77 and $21,747.13.
+  // The raw amounts were real; the DLMM client's `tokenX`/`tokenY` mint
+  // objects had been rebuilt (refetchStates) with the two mint accounts
+  // desynced, so SOL's 9-decimal amount was divided by TAPP's 6 (1,000×) and
+  // TAPP's 6-decimal amount by SOL's 9 (1/1,000). Total value ~$46.93.
+  const TAPP_MINT = new PublicKey("2DJHA6raumg7j1t5GFxzyYLij3sGoEBBsvs1wSs3pump");
+  const SOL_MINT = new PublicKey("So11111111111111111111111111111111111111112");
+  const TAPP_PRICE_USD = 0.0002447842963942235;
+  const SOL_PRICE_USD = 60.55925875394286;
+  const INCIDENT_POSITION = makePositionData({
+    totalXAmount: "83700000000", // 83,700 TAPP (6 decimals) → $20.49
+    totalYAmount: "436675846", // 0.436675846 SOL (9 decimals) → $26.44
+  });
+  const TRUE_INCIDENT_USD =
+    (83_700_000_000 / 10 ** 6) * TAPP_PRICE_USD + (436_675_846 / 10 ** 9) * SOL_PRICE_USD;
+  // What the broken client-decimal formula produced (the live glitch).
+  const BROKEN_INCIDENT_USD =
+    (83_700_000_000 / 10 ** 9) * TAPP_PRICE_USD + (436_675_846 / 10 ** 6) * SOL_PRICE_USD;
+
+  async function readIncidentMark(
+    tokens: FakeMarkTokens,
+    hydrate: boolean,
+  ): Promise<number | null> {
+    dlmmState.current = makeFakeDlmm({ positionData: INCIDENT_POSITION, tokens });
+    return runWithAdapter(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        if (hydrate && adapter.hydrateTokenMetadata !== undefined) {
+          yield* adapter.hydrateTokenMetadata([
+            { mint: TAPP_MINT.toBase58(), symbol: "TAPP", decimals: 6 },
+            { mint: SOL_MINT.toBase58(), symbol: "SOL", decimals: 9 },
+          ]);
+        }
+        return yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+      }),
+    );
+  }
+
+  it("returns the true ~$47 mark for the swapped-decimal TAPP/SOL client (root cause)", async () => {
+    // Swapped mint decimals on the cached client, but the leg pins still
+    // point at the pool's canonical mints (exactly the post-refetch shape).
+    const restore = mockTokenPrices({
+      [TAPP_MINT.toBase58()]: TAPP_PRICE_USD,
+      [SOL_MINT.toBase58()]: SOL_PRICE_USD,
+    });
+    try {
+      const poisoned = await readIncidentMark(
+        {
+          xMint: TAPP_MINT,
+          yMint: SOL_MINT,
+          xDecimals: 9, // SOL's decimals on the TAPP object
+          yDecimals: 6, // TAPP's decimals on the SOL object
+        },
+        true,
+      );
+      expect(poisoned).not.toBeNull();
+      expect(poisoned).toBeCloseTo(TRUE_INCIDENT_USD, 6);
+      // The old client-decimal formula produced the ~1,000× phantom.
+      expect(BROKEN_INCIDENT_USD).toBeGreaterThan(26_000);
+      expect(BROKEN_INCIDENT_USD / TRUE_INCIDENT_USD).toBeGreaterThan(500);
+    } finally {
+      restore();
+    }
+  });
+
+  it("prices an unpoisoned TAPP/SOL client identically (provenance does not depend on the glitch)", async () => {
+    const restore = mockTokenPrices({
+      [TAPP_MINT.toBase58()]: TAPP_PRICE_USD,
+      [SOL_MINT.toBase58()]: SOL_PRICE_USD,
+    });
+    try {
+      const healthy = await readIncidentMark(
+        { xMint: TAPP_MINT, yMint: SOL_MINT, xDecimals: 6, yDecimals: 9 },
+        false,
+      );
+      expect(healthy).toBeCloseTo(TRUE_INCIDENT_USD, 6);
+    } finally {
+      restore();
+    }
+  });
+
+  it("fails closed when a swapped leg has no address-keyed authority", async () => {
+    const restore = mockTokenPrices({
+      [TAPP_MINT.toBase58()]: TAPP_PRICE_USD,
+      [SOL_MINT.toBase58()]: SOL_PRICE_USD,
+    });
+    try {
+      // No hydration: SOL is known (9) but TAPP has no pinned decimals, so a
+      // detected swap cannot be fully repaired — return an unknown mark.
+      const unhydrated = await readIncidentMark(
+        {
+          xMint: TAPP_MINT,
+          yMint: SOL_MINT,
+          xDecimals: 9,
+          yDecimals: 6,
+        },
+        false,
+      );
+      expect(unhydrated).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("fails closed when a client leg no longer pins to the lbPair mint", async () => {
+    const restore = mockTokenPrices({
+      [TAPP_MINT.toBase58()]: TAPP_PRICE_USD,
+      [SOL_MINT.toBase58()]: SOL_PRICE_USD,
+    });
+    try {
+      const unpinned = await readIncidentMark(
+        {
+          xMint: TAPP_MINT,
+          yMint: SOL_MINT,
+          xDecimals: 6,
+          yDecimals: 9,
+          xPublicKey: SOL_MINT,
+          yPublicKey: TAPP_MINT,
+        },
+        true,
+      );
+      expect(unpinned).toBeNull();
     } finally {
       restore();
     }
