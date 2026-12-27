@@ -391,6 +391,13 @@ export function createSettlementStore(
                 SET claim_owner = ?, claim_expires_at = ?, updated_at = ?
               WHERE id = ?
                 AND status != 'terminal'
+                AND NOT (
+                  status = 'confirmed'
+                  AND chunk_remainder_atomic IS NULL
+                  AND confirmed_output_atomic IS NOT NULL
+                  AND output_usd IS NOT NULL
+                  AND execution_cost_usd IS NOT NULL
+                )
                 AND (next_retry_at IS NULL OR next_retry_at <= ?)
                 AND (claim_owner IS NULL OR claim_expires_at IS NULL
                      OR claim_expires_at <= ? OR claim_owner = ?)`,
