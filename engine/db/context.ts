@@ -122,6 +122,12 @@ function readMaxAppliedMigrationVersion(db: Database): number | null {
   }
 }
 
+/** Highest applied migration version (0 for a fresh/pre-migration database). */
+export function appliedMigrationVersion(db: Database): number {
+  const version = readMaxAppliedMigrationVersion(db);
+  return version !== null && Number.isFinite(version) ? version : 0;
+}
+
 export function databaseSchemaMismatchError(db: Database): SchemaVersionMismatchError | null {
   return dbSchemaCompatibilityError(
     readMaxAppliedMigrationVersion(db),

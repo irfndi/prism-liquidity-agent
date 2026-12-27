@@ -11,7 +11,7 @@
  * marks only version 1 applied; createDatabase runs the real runner for
  * v2..v42. Legacy rows are seeded pre-upgrade.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -272,6 +272,27 @@ describe("migration chain v1 → latest", () => {
       again.close();
       fresh.close();
     }
+  });
+
+  it("writes a pre-migration snapshot before applying pending migrations", () => {
+    seedV1Database(dbPath);
+    const migrated = createDatabase(dbPath);
+    migrated.close();
+    const snapshotNames = () =>
+      readdirSync(tmpDir).filter((name) => name.startsWith("prism.db.pre-migration-"));
+    expect(snapshotNames()).toHaveLength(1);
+    const snapshot = new Database(join(tmpDir, snapshotNames()[0] ?? ""), { readonly: true });
+    try {
+      expect(snapshot.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
+        v: 1,
+      });
+    } finally {
+      snapshot.close();
+    }
+    // Reopening an already-migrated database does not take another snapshot.
+    const reopened = createDatabase(dbPath);
+    reopened.close();
+    expect(snapshotNames()).toHaveLength(1);
   });
 
   it("backfills vec_memory_keys from existing vec_memory rows during the v57 migration", () => {
