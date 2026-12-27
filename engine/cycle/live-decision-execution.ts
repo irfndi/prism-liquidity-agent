@@ -70,6 +70,36 @@ export function installDecisionExecutionHelpers(
   }
   // Decision execution: EXIT cooldown, signal snapshot, ENTER prep, dispatch.
   // done=true means the decision was fully handled; skip the rest.
+  function notifyExitFailure(
+    decision: AgentDecision,
+    targetPool: DecisionExecPool,
+    executed: boolean,
+    executionSkipped: boolean,
+    executionError: string | undefined,
+    pos: PositionRecord | undefined,
+  ): Effect.Effect<void, never> {
+    if (
+      decision.action !== "EXIT" ||
+      executed ||
+      executionSkipped ||
+      executionError === undefined
+    ) {
+      return Effect.void;
+    }
+    return rt.alertSvc.sendAlert({
+      type: "exit_failed",
+      severity: "critical",
+      message: `EXIT failed on ${targetPool.tokenXSymbol}/${targetPool.tokenYSymbol}: ${executionError}`,
+      poolAddress: decision.poolAddress,
+      ...(pos !== undefined ? { positionId: pos.positionId } : undefined),
+      data: {
+        reasoning: decision.reasoning,
+        error: executionError,
+        paperTrading: rt.config.paperTrading,
+      },
+    });
+  }
+
   function executeDecisionTail(
     decision: AgentDecision,
     pos: PositionRecord | undefined,
@@ -624,6 +654,14 @@ export function installDecisionExecutionHelpers(
       const reservedSolLamports = enterPrep.reservedSolLamports;
       frame.commitReservedSolLamports(reservedSolLamports);
       yield* dispatchDecisionExecution();
+      yield* notifyExitFailure(
+        decision,
+        targetPool,
+        executed,
+        executionSkipped,
+        executionError,
+        pos,
+      );
       clearRebalanceRangeStatsCache(
         decision,
         pos,

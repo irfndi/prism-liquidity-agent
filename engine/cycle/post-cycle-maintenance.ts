@@ -11,7 +11,7 @@ import {
   decayExecutionFailureCounter,
   oldestActiveSettlementAgeMs,
   persistSweptSettlementJobs,
-  processSettlementJobs,
+  processSettlementJobsWithAlerts,
   settlementOverduePauseAction,
   type SettlementOverduePauseAction,
   shouldAutoResolveCoreDataPause,
@@ -835,7 +835,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanJobs);
         settlementJobs.push(...persistedOrphanJobs);
       }
-      const processedJobs = yield* processSettlementJobs({
+      const processedJobs = yield* processSettlementJobsWithAlerts({
         adapter: rt.adapter,
         db: rt.db,
         jobs: settlementJobs,
@@ -851,6 +851,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           ? { solPriceUsd: rt.liveCycleSolPriceUsd }
           : undefined),
         ...settlementCloseCosts,
+        alertSvc: rt.alertSvc,
       });
       // Issue #196 (clock skew): evaluate the overdue age against the SAME
       // clock the retry scheduling used (settlementNow) — a retry stamped

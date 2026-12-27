@@ -181,7 +181,10 @@ export function closeExternallyAbsent(
     const current = yield* db
       .getPosition(pos.positionId)
       .pipe(Effect.catch(() => Effect.succeed(null)));
-    if (current?.closedAt != null) return true;
+    if (current?.closedAt != null) {
+      yield* db.clearClosePendingVerification(pos.positionId).pipe(Effect.catch(() => Effect.void));
+      return true;
+    }
     const recorded = yield* saveCloseResolutionEvent(db, pos, "chain_absent", source);
     if (!recorded) return false;
     // Absence evidence is written BEFORE the close: the close clears the
