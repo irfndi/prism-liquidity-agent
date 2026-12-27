@@ -4978,3 +4978,42 @@ test "sol-bid malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+test "strategy-guards drift rejects only strictly below the negative floor" {
+    let mag: u64 = 0
+    while mag < 40 {
+        let floor_mag: u64 = 8
+        assert strategy_guard_kernels.drift_rejects(true, mag, floor_mag) == (floor_mag < mag)
+        assert !strategy_guard_kernels.drift_rejects(false, mag, floor_mag)
+        mag = mag + 1
+    }
+    assert !strategy_guard_kernels.drift_rejects(true, 8, 8)
+    assert strategy_guard_kernels.drift_rejects(true, 9, 8)
+}
+
+test "strategy-guards fee known is the datapi flag" {
+    assert strategy_guard_kernels.fee_known(true)
+    assert !strategy_guard_kernels.fee_known(false)
+}
+
+test "strategy-guards paper accrual requires paper, no on-chain position, datapi" {
+    let mask: u64 = 0
+    while mask < 8 {
+        let paper = mask % 2 == 1
+        let onchain = (mask / 2) % 2 == 1
+        let datapi = (mask / 4) % 2 == 1
+        let allowed = strategy_guard_kernels.accrual_allowed(
+            strategy_guard_kernels.AccrualFlags {
+                paper: paper, onchain: onchain, datapi: datapi,
+            })
+        assert allowed == (paper && !onchain && datapi)
+        mask = mask + 1
+    }
+}
+
+test "strategy-guards malformed payload decodes to none" {
+    match strategy_guard_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

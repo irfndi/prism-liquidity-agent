@@ -188,6 +188,7 @@ jobs:
           bun run scripts/blood/gen-copy-signal-fixtures.ts
           bun run scripts/blood/gen-clmm-paper-fixtures.ts
           bun run scripts/blood/gen-sol-bid-fixtures.ts
+          bun run scripts/blood/gen-strategy-guard-fixtures.ts
           bun run scripts/blood/gen-companion-card-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
