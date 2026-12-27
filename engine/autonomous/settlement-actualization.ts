@@ -859,6 +859,7 @@ function buildFinalizeBase(
   jobs: ReadonlyArray<SettlementJobRecord>,
   resolved: ReturnType<typeof resolveFinalizeRealized>,
   repricedDirectLegUsd: number | null | undefined,
+  refinalize: boolean,
 ) {
   const base = {
     positionId,
@@ -868,9 +869,11 @@ function buildFinalizeBase(
     finalizedAt: input.now,
     signalSnapshotId: position.entrySignalSnapshotId,
   };
-  return repricedDirectLegUsd === undefined
-    ? base
-    : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+  const repriced =
+    repricedDirectLegUsd === undefined
+      ? base
+      : { ...base, settlementDirectLegProceedsUsd: repricedDirectLegUsd };
+  return refinalize ? { ...repriced, refinalize: true } : repriced;
 }
 
 function persistSettlementFinalize(
@@ -890,6 +893,7 @@ function finalizeSettlementPosition(
   jobs: ReadonlyArray<SettlementJobRecord>,
   completeJobs: ReadonlyArray<CompleteSettlementJob>,
   position: NonNullable<Effect.Success<ReturnType<DbApi["getPosition"]>>>,
+  refinalize: boolean,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
@@ -934,6 +938,7 @@ function finalizeSettlementPosition(
       jobs,
       resolved,
       repricedDirectLegUsd,
+      refinalize,
     );
     yield* persistSettlementFinalize(input, finalizeBase, resolved.settlementActualization);
   });
@@ -963,7 +968,7 @@ function finalizeOneSettlementGroup(
       const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
       if (repricedDirectLegUsd === undefined || repricedDirectLegUsd === null) return;
     }
-    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position);
+    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position, !ready);
   });
 }
 
