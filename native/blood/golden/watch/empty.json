@@ -1,0 +1,10 @@
+{
+  "status": null,
+  "opts": {
+    "color": false,
+    "intervalSec": 10,
+    "nowMs": 1797552000000,
+    "stale": false,
+    "errorAgeSec": null
+  }
+}

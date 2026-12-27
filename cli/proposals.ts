@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import { readFile } from "fs/promises";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { redactSecrets } from "../engine/logger.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 import {
   DbService,
   type DbApi,
@@ -235,50 +236,23 @@ function persistPreviewAnchor(
     );
 }
 
-function formatFractionPct(value: number | null): string {
-  return value === null ? "n/a" : `${(value * 100).toFixed(2)}%`;
-}
-
-function formatUsdOption(value: number | null): string {
-  return value === null ? "n/a" : `$${value.toFixed(4)}`;
-}
-
-function printPreviewCard(preview: ProposalPreviewData, meta: HarnessResponseMeta): void {
-  const lines: string[] = [];
-  lines.push("Proposal preview (dry run: nothing was enqueued)");
-  const symbol = preview.poolSymbol === null ? "" : ` ${preview.poolSymbol}`;
-  lines.push(`  Action:      ${preview.action}${symbol} on ${preview.poolAddress}`);
-  lines.push(`  Mode:        ${preview.mode}`);
-  lines.push(`  Instance:    ${meta.instanceId}`);
-  if (preview.geometry === null) {
-    lines.push("  Bin range:   n/a (no pool snapshot or no range for this action)");
-  } else {
-    const geometry = preview.geometry;
-    lines.push(
-      `  Bin range:   ${geometry.lowerBinId}..${geometry.upperBinId} (${geometry.binCount} bins, step ${geometry.binStep}, active ${geometry.activeBinId})`,
-    );
-    lines.push(
-      `  Quantized:   ${formatFractionPct(geometry.pctBelowSpot)} below spot / ${formatFractionPct(geometry.pctAboveSpot)} above spot`,
-    );
-    lines.push(`  Deposit:     ${geometry.depositMode}`);
-  }
-  lines.push(
-    `  Position:    ${preview.positionSizeUsd === null ? "n/a" : `$${preview.positionSizeUsd.toFixed(2)}`}`,
+/**
+ * The dry-run preview card, rendered in Blood (`native/blood/proposals_frame.blood`)
+ * from the preview document. Missing or failing Blood binaries fail with an
+ * actionable message; `--preview --json` stays binary-free.
+ */
+export function renderProposalPreviewCard(
+  preview: ProposalPreviewData,
+  meta: HarnessResponseMeta,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return requireBloodFrame(
+    "prism propose",
+    "proposals",
+    JSON.stringify({ instanceId: meta.instanceId, preview }),
+    "Run `prism propose --preview --json` to emit the JSON document without the renderer.",
+    env,
   );
-  lines.push(
-    `  Costs:       rent ${preview.estimatedRentSol.toFixed(3)} SOL (reserve ${preview.recommendedReserveSol.toFixed(3)} SOL), tx ${formatUsdOption(preview.estimatedTxFeeUsd)}, swap ${formatUsdOption(preview.estimatedSwapCostUsd)}`,
-  );
-  lines.push(
-    `  Guards:      stop-loss ${formatFractionPct(preview.effectiveStopLossPct)}, trailing ${formatFractionPct(preview.trailingStopPct)}, take-profit ${formatFractionPct(preview.takeProfitPct)}`,
-  );
-  lines.push(
-    `  Snapshot:    ${preview.snapshotAgeMs === null ? "n/a" : `${(preview.snapshotAgeMs / 1000).toFixed(0)}s old`}`,
-  );
-  if (preview.warnings.length > 0) {
-    lines.push("  Warnings:");
-    for (const warning of preview.warnings) lines.push(`    - ${warning}`);
-  }
-  console.log(lines.join("\n"));
 }
 
 function printInsertedOutcome(
@@ -471,7 +445,7 @@ export const proposeCommand = new Command("propose")
               preview: jsonOf(outcome.preview),
             });
           } else {
-            printPreviewCard(outcome.preview, meta);
+            console.log(renderProposalPreviewCard(outcome.preview, meta));
           }
           return;
         }

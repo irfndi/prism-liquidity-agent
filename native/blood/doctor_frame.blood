@@ -1,0 +1,113 @@
+// The `prism doctor` text report, rendered by Blood.
+//
+// The report is a pure function of the `--json` document (`DoctorReport` in
+// `cli/lib/doctor-core.ts`): the version banner, one line per check and the
+// verdict (plus the `--fix` summary when a fix run produced one). There is no
+// clock, no DB and no RPC here — the payload is the whole input, which is what
+// makes the two lanes comparable line for line (docs/blood-migration.md).
+namespace doctor_frame
+
+@derive(std.Json)
+pub struct Check {
+    pub name: str,
+    pub status: str,
+    pub message: str,
+    pub fixed: Option<bool>,
+    pub manual: Option<bool>,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub ok: bool,
+    pub version: str,
+    pub checks: Vec<Check>,
+    pub fixRequested: Option<bool>,
+    pub fixedCount: Option<f64>,
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn int_text(x: f64) -> str {
+    std.text.show(x.to_u64()).clone()
+}
+
+fn check_line(c: Check) -> str {
+    let line = if c.status == "pass" {
+        "PASS "
+    } else if c.status == "warn" {
+        "WARN "
+    } else {
+        "FAIL "
+    }
+    line.push(c.name)
+    line.push(": ")
+    line.push(c.message)
+    if c.fixed is .Some(v) {
+        if v {
+            line.push(" [fixed]")
+        }
+    } else if c.manual is .Some(m) {
+        if m {
+            line.push(" [manual]")
+        }
+    }
+    line
+}
+
+fn any_manual_issue(checks: Vec<Check>) -> bool {
+    let found = false
+    for i in 0..checks.len() {
+        let c = checks[i]
+        if c.manual is .Some(m) {
+            if m && c.status != "pass" {
+                found = true
+            }
+        }
+    }
+    found
+}
+
+/// The whole report: version banner, one line per check, optional `--fix`
+/// summary and the pass/fail verdict.
+pub fn render(r: Report) -> str {
+    let out = ""
+    let title = "Prism doctor "
+    title.push(r.version)
+    push_line(mut out, title)
+    for i in 0..r.checks.len() {
+        push_line(mut out, check_line(r.checks[i]))
+    }
+    if r.fixRequested is .Some(requested) {
+        if requested {
+            let fixed = "0"
+            if r.fixedCount is .Some(count) {
+                fixed = int_text(count)
+            }
+            let line = "Auto-fixed: "
+            line.push(fixed)
+            line.push(" check(s).")
+            push_line(mut out, line)
+            if any_manual_issue(r.checks) {
+                push_line(mut out, "Manual-only issues above were not auto-fixed (see messages).")
+            }
+        }
+    }
+    if r.ok {
+        push_line(mut out, "Doctor passed.")
+    } else {
+        push_line(mut out, "Doctor found blocking issues.")
+    }
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn run(text: str) -> Option<str> {
+    let report = try {
+        std.json.decode<Report>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(report))
+}

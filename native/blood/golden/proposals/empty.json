@@ -1,0 +1,22 @@
+{
+  "instanceId": "paper:primary:abc",
+  "preview": {
+    "action": "EXIT",
+    "poolAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "poolSymbol": null,
+    "mode": "live",
+    "generatedAtMs": 1790000000000,
+    "snapshotAgeMs": null,
+    "geometry": null,
+    "positionSizeUsd": null,
+    "estimatedRentSol": 0.06,
+    "recommendedReserveSol": 0.1,
+    "estimatedTxFeeUsd": null,
+    "estimatedSwapCostUsd": null,
+    "effectiveStopLossPct": null,
+    "trailingStopPct": null,
+    "takeProfitPct": null,
+    "warnings": [],
+    "previewSnapshot": null
+  }
+}

@@ -1,0 +1,14 @@
+Proposal preview (dry run: nothing was enqueued)
+  Action:      ENTER SOL/USDC on EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+  Mode:        paper
+  Instance:    paper:primary:abc
+  Bin range:   4990..5010 (21 bins, step 25, active 5000)
+  Quantized:   -2.47% below spot / 2.52% above spot
+  Deposit:     two-sided
+  Position:    $250.00
+  Costs:       rent 0.060 SOL (reserve 0.100 SOL), tx $0.0010, swap $1.2500
+  Guards:      stop-loss 40.00%, trailing 8.00%, take-profit 12.00%
+  Snapshot:    45s old
+  Warnings:
+    - No pool snapshot recorded: preview omits bin geometry and can only warn, not verify the range.
+    - Range is near the active bin.

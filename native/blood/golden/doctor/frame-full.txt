@@ -1,0 +1,8 @@
+Prism doctor 0.28.0
+PASS runtime: Bun 1.5.0
+WARN config-dir: Directory permissions repaired [fixed]
+FAIL rpc-connectivity: RPC probe failed [manual]
+WARN helius-api-key: Skipped (--skip-network) [manual]
+Auto-fixed: 1 check(s).
+Manual-only issues above were not auto-fixed (see messages).
+Doctor found blocking issues.

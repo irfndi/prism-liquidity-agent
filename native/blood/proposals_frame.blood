@@ -1,0 +1,246 @@
+// The `prism propose --preview` dry-run card, rendered by Blood.
+//
+// The card is a pure function of `{ instanceId, preview }`: the rich proposal
+// preview (`ProposalPreview` in `engine/proposal-preview.ts`) plus the instance
+// id from the CLI meta envelope. There is no clock, no DB and no RPC here — the
+// payload is the whole input, which is what makes the two lanes comparable line
+// for line (docs/blood-migration.md).
+//
+// Number formatting follows the shared half-up rule: round half-up over the
+// shortest decimal text of the value, never JS `toFixed`'s binary tie rule.
+namespace proposals_frame
+
+@derive(std.Json)
+pub struct Geometry {
+    pub lowerBinId: f64,
+    pub upperBinId: f64,
+    pub binCount: f64,
+    pub binStep: f64,
+    pub activeBinId: f64,
+    pub pctBelowSpot: Option<f64>,
+    pub pctAboveSpot: Option<f64>,
+    pub depositMode: str,
+}
+
+@derive(std.Json)
+pub struct Preview {
+    pub action: str,
+    pub poolAddress: str,
+    pub poolSymbol: Option<str>,
+    pub mode: str,
+    pub snapshotAgeMs: Option<f64>,
+    pub geometry: Option<Geometry>,
+    pub positionSizeUsd: Option<f64>,
+    pub estimatedRentSol: f64,
+    pub recommendedReserveSol: f64,
+    pub estimatedTxFeeUsd: Option<f64>,
+    pub estimatedSwapCostUsd: Option<f64>,
+    pub effectiveStopLossPct: Option<f64>,
+    pub trailingStopPct: Option<f64>,
+    pub takeProfitPct: Option<f64>,
+    pub warnings: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Document {
+    pub instanceId: str,
+    pub preview: Preview,
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+/// Signed integer text for bin ids (the producer can derive negative endpoints);
+/// nonnegative counts keep the same rendering.
+fn int_text(x: f64) -> str {
+    std.text.show(x.to_i64()).clone()
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else if digits == 3 {
+        1000
+    } else {
+        10000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let frac_text = std.text.show(out_frac)
+        let zero_pad = digits - frac_text.len()
+        let z: u64 = 0
+        while z < zero_pad {
+            out.push("0")
+            z = z + 1
+        }
+        out.push(frac_text)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+/// Fraction as a percentage with two fixed decimals, or `n/a` for null.
+fn format_fraction_pct(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = fixed(v * 100.0, 2)
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+/// USD option with four fixed decimals, or `n/a` for null.
+fn format_usd_option(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = "$"
+        out.push(fixed(v, 4))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+/// The whole card: title line plus the aligned field rows and warnings.
+pub fn render(d: Document) -> str {
+    let out = ""
+    push_line(mut out, "Proposal preview (dry run: nothing was enqueued)")
+
+    let action = "  Action:      "
+    action.push(d.preview.action)
+    if d.preview.poolSymbol is .Some(symbol) {
+        action.push(" ")
+        action.push(symbol)
+    }
+    action.push(" on ")
+    action.push(d.preview.poolAddress)
+    push_line(mut out, action)
+
+    let mode = "  Mode:        "
+    mode.push(d.preview.mode)
+    push_line(mut out, mode)
+
+    let instance = "  Instance:    "
+    instance.push(d.instanceId)
+    push_line(mut out, instance)
+
+    if d.preview.geometry is .Some(geometry) {
+        let range = "  Bin range:   "
+        range.push(int_text(geometry.lowerBinId))
+        range.push("..")
+        range.push(int_text(geometry.upperBinId))
+        range.push(" (")
+        range.push(int_text(geometry.binCount))
+        range.push(" bins, step ")
+        range.push(int_text(geometry.binStep))
+        range.push(", active ")
+        range.push(int_text(geometry.activeBinId))
+        range.push(")")
+        push_line(mut out, range)
+
+        let quantized = "  Quantized:   "
+        quantized.push(format_fraction_pct(geometry.pctBelowSpot))
+        quantized.push(" below spot / ")
+        quantized.push(format_fraction_pct(geometry.pctAboveSpot))
+        quantized.push(" above spot")
+        push_line(mut out, quantized)
+
+        let deposit = "  Deposit:     "
+        deposit.push(geometry.depositMode)
+        push_line(mut out, deposit)
+    } else {
+        push_line(mut out, "  Bin range:   n/a (no pool snapshot or no range for this action)")
+    }
+
+    let position = "  Position:    "
+    if d.preview.positionSizeUsd is .Some(size) {
+        position.push("$")
+        position.push(fixed(size, 2))
+    } else {
+        position.push("n/a")
+    }
+    push_line(mut out, position)
+
+    let costs = "  Costs:       rent "
+    costs.push(fixed(d.preview.estimatedRentSol, 3))
+    costs.push(" SOL (reserve ")
+    costs.push(fixed(d.preview.recommendedReserveSol, 3))
+    costs.push(" SOL), tx ")
+    costs.push(format_usd_option(d.preview.estimatedTxFeeUsd))
+    costs.push(", swap ")
+    costs.push(format_usd_option(d.preview.estimatedSwapCostUsd))
+    push_line(mut out, costs)
+
+    let guards = "  Guards:      stop-loss "
+    guards.push(format_fraction_pct(d.preview.effectiveStopLossPct))
+    guards.push(", trailing ")
+    guards.push(format_fraction_pct(d.preview.trailingStopPct))
+    guards.push(", take-profit ")
+    guards.push(format_fraction_pct(d.preview.takeProfitPct))
+    push_line(mut out, guards)
+
+    let snapshot = "  Snapshot:    "
+    if d.preview.snapshotAgeMs is .Some(age_ms) {
+        snapshot.push(fixed(age_ms / 1000.0, 0))
+        snapshot.push("s old")
+    } else {
+        snapshot.push("n/a")
+    }
+    push_line(mut out, snapshot)
+
+    if d.preview.warnings.len() > 0 {
+        push_line(mut out, "  Warnings:")
+        for i in 0..d.preview.warnings.len() {
+            let warning = "    - "
+            warning.push(d.preview.warnings[i])
+            push_line(mut out, warning)
+        }
+    }
+
+    let card = ""
+    card.push(out[0..out.len() - 1])
+    card
+}
+
+pub fn run(text: str) -> Option<str> {
+    let document = try {
+        std.json.decode<Document>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(document))
+}

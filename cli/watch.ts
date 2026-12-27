@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import { ConfigService } from "../engine/config-service.js";
 import { DbService, type JsonValue } from "../engine/services.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 import { buildCliDbConfigLayer, resolveCliDbPath } from "./runtime.js";
 import { buildStatusPayload } from "./status-payload.js";
 
@@ -229,89 +230,13 @@ export function applyWatchResult(
   };
 }
 
-function signedUsd(value: number): string {
-  return `${value >= 0 ? "+" : "-"}$${Math.abs(value).toFixed(2)}`;
-}
-
-function pct(value: number): string {
-  return `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`;
-}
-
-function positionLines(positions: ReadonlyArray<WatchPosition>, color: boolean): string[] {
-  if (positions.length === 0) return ["  No open positions."];
-  return positions.map((pos) => {
-    const tint = !color ? "" : pos.unrealizedPnlUsd >= 0 ? "\x1b[32m" : "\x1b[31m";
-    const reset = color ? "\x1b[0m" : "";
-    const oor = pos.outOfRange ? "  OOR" : "";
-    const pending = pos.pendingClose ? "  PENDING CLOSE" : "";
-    return `  ${pos.poolName}  $${pos.currentValueUsd.toFixed(2)}  ${tint}${signedUsd(pos.unrealizedPnlUsd)} (${pct(pos.unrealizedPnlPct)})${reset}  age ${pos.age}${oor}${pending}`;
-  });
-}
-
-function decisionLines(decisions: ReadonlyArray<WatchDecision>): string[] {
-  if (decisions.length === 0) return ["  No recent decisions."];
-  return decisions.slice(0, 5).map((d) => {
-    const short = d.pool.length > 12 ? `${d.pool.slice(0, 6)}…${d.pool.slice(-4)}` : d.pool;
-    return `  ${d.action} ${short} — ${Math.round(d.confidence * 100)}% — ${d.executed ? "executed" : "not executed"}`;
-  });
-}
-
-function watchAlertLines(
-  status: WatchStatus,
-  opts: {
-    readonly stale?: boolean | undefined;
-    readonly errorAgeSec?: number | null | undefined;
-  },
-): string[] {
-  const lines: string[] = [];
-  if (status.safetyPaused) {
-    lines.push(
-      `⚠ SAFETY PAUSE ACTIVE: ${status.safetyPauseReason || "unknown reason"} — resolve with 'prism resume' after inspection`,
-    );
-  }
-  if (status.pendingProposals > 0) {
-    lines.push(
-      `⚠ Pending proposals: ${status.pendingProposals} pending / ${status.approvedProposals} approved — run 'prism proposals'`,
-    );
-  }
-  if (opts.stale === true) {
-    const age = opts.errorAgeSec ?? 0;
-    lines.push(
-      `STALE: poll failing for ${age}s — showing last good snapshot (${status.instanceId || "unknown instance"})`,
-    );
-  }
-  if (status.stale) {
-    lines.push(`⚠ Engine heartbeat stale (last cycle ${status.lastCycleAt ?? "never"})`);
-  }
-  return lines;
-}
-
-function watchColor(flag: boolean, color: string): string {
-  return flag ? color : "";
-}
-
-function watchSummaryLines(status: WatchStatus, opts: { readonly color: boolean }): string[] {
-  const tint = watchColor(opts.color, "\x1b[32m");
-  const red = watchColor(opts.color, "\x1b[31m");
-  const reset = watchColor(opts.color, "\x1b[0m");
-  const pnlTint = status.totalUnrealizedPnlUsd >= 0 ? tint : red;
-  const pnlText = `${pnlTint}${signedUsd(status.totalUnrealizedPnlUsd)} (${pct(status.totalUnrealizedPnlPct)})${reset}`;
-  const mode = status.paperTrading ? "paper" : "live";
-  const runtime = status.running ? "running" : "stopped";
-  return [
-    `Instance: ${status.instanceId || "?"} · Mode: ${mode}`,
-    `Engine: ${runtime} · DB: ${status.dbPath}`,
-    `Unrealized: ${pnlText} · Realized: ${signedUsd(status.realizedPnlUsd)} · Net if closed: ${signedUsd(status.netIfClosedUsd)} · Open positions: ${status.positions.length}`,
-    `Proposals: ${status.pendingProposals} pending / ${status.approvedProposals} approved · Pending settlements: ${status.pendingSettlements}`,
-  ];
-}
-
 /**
- * Render one dashboard frame from a parsed status payload. Pure (exported
- * for tests); a null payload degrades to an explicit retry line instead of
- * throwing or showing a fabricated stopped/$0 frame.
+ * One dashboard frame, rendered in Blood (`native/blood/watch_frame.blood`) from the
+ * parsed status payload plus the render options. A null payload degrades to an
+ * explicit retry line inside the frame instead of throwing or showing a fabricated
+ * stopped/$0 frame. Missing or failing Blood binaries fail with an actionable message.
  */
-export function formatWatchDashboard(
+export function renderWatchDashboard(
   status: WatchStatus | null,
   opts: {
     readonly color: boolean;
@@ -320,26 +245,24 @@ export function formatWatchDashboard(
     readonly stale?: boolean | undefined;
     readonly errorAgeSec?: number | null | undefined;
   },
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  const header = `Prism watch — ${opts.now.toISOString()} (refresh ${opts.intervalSec}s · Ctrl-C exits)`;
-  if (status === null) {
-    return [
-      header,
-      "",
-      "Status payload unavailable (engine DB unreadable?). Showing retry state — last good frame not yet available…",
-    ].join("\n");
-  }
-  return [
-    header,
-    ...watchSummaryLines(status, opts),
-    ...watchAlertLines(status, opts),
-    "",
-    "Positions:",
-    ...positionLines(status.positions, opts.color),
-    "",
-    "Recent decisions:",
-    ...decisionLines(status.recentDecisions),
-  ].join("\n");
+  return requireBloodFrame(
+    "prism watch",
+    "watch",
+    JSON.stringify({
+      status,
+      opts: {
+        color: opts.color,
+        intervalSec: opts.intervalSec,
+        nowMs: opts.now.getTime(),
+        stale: opts.stale === true,
+        errorAgeSec: opts.errorAgeSec ?? null,
+      },
+    }),
+    "Run `prism status --json --offline` to read the same snapshot without the renderer.",
+    env,
+  );
 }
 
 export interface WatchStatusSource {
@@ -424,13 +347,20 @@ data inside OpenCode (/prism). Ctrl-C exits.`,
         stale && state.lastErrorAt !== null && state.staleSince !== null
           ? Math.max(0, Math.round((now.getTime() - state.staleSince) / 1000))
           : null;
-      const frame = formatWatchDashboard(state.status, {
-        color,
-        intervalSec,
-        now,
-        stale,
-        errorAgeSec,
-      });
+      let frame: string;
+      try {
+        frame = renderWatchDashboard(state.status, {
+          color,
+          intervalSec,
+          now,
+          stale,
+          errorAgeSec,
+        });
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        void source.close();
+        process.exit(1);
+      }
       // ANSI cursor/clear sequences only on a real TTY; pipes get plain frames.
       process.stdout.write(isTTY ? `\x1b[2J\x1b[H${frame}\n` : `${frame}\n`);
     };

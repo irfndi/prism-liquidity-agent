@@ -1,0 +1,11 @@
+Prism watch — 2026-12-18T00:00:00.000Z (refresh 30s · Ctrl-C exits)
+Instance: ? · Mode: live
+Engine: stopped · DB: /tmp/prism.db
+Unrealized: +$0.00 (+0.0%) · Realized: -$12.35 · Net if closed: +$0.00 · Open positions: 0
+Proposals: 0 pending / 0 approved · Pending settlements: 0
+
+Positions:
+  No open positions.
+
+Recent decisions:
+  No recent decisions.

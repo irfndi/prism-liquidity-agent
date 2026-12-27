@@ -1,0 +1,84 @@
+{
+  "status": {
+    "running": true,
+    "dbPath": "/tmp/prism.db",
+    "instanceId": "paper:primary:abc",
+    "paperTrading": true,
+    "totalUnrealizedPnlUsd": 12.5,
+    "totalUnrealizedPnlPct": 3.1,
+    "realizedPnlUsd": 42.5,
+    "netIfClosedUsd": 55,
+    "safetyPaused": true,
+    "safetyPauseReason": "daily_drawdown",
+    "pendingProposals": 2,
+    "approvedProposals": 1,
+    "pendingSettlements": 1,
+    "lastCycleAt": "2026-12-18T00:00:00.000Z",
+    "stale": true,
+    "positions": [
+      {
+        "poolName": "SOL/USDC",
+        "currentValueUsd": 412.5,
+        "unrealizedPnlUsd": 12.5,
+        "unrealizedPnlPct": 3.1,
+        "age": "2h",
+        "outOfRange": true,
+        "pendingClose": true
+      },
+      {
+        "poolName": "JUP/SOL",
+        "currentValueUsd": 88.4,
+        "unrealizedPnlUsd": -4.1,
+        "unrealizedPnlPct": -4.4,
+        "age": "45m",
+        "outOfRange": false,
+        "pendingClose": false
+      }
+    ],
+    "recentDecisions": [
+      {
+        "action": "ENTER",
+        "pool": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "confidence": 0.85,
+        "executed": true
+      },
+      {
+        "action": "EXIT",
+        "pool": "abc",
+        "confidence": 0.52,
+        "executed": false
+      },
+      {
+        "action": "ENTER",
+        "pool": "pool-2",
+        "confidence": 0.6,
+        "executed": true
+      },
+      {
+        "action": "REBALANCE",
+        "pool": "pool-3",
+        "confidence": 0.7,
+        "executed": true
+      },
+      {
+        "action": "ENTER",
+        "pool": "pool-4",
+        "confidence": 0.8,
+        "executed": false
+      },
+      {
+        "action": "EXIT",
+        "pool": "pool-5",
+        "confidence": 0.9,
+        "executed": true
+      }
+    ]
+  },
+  "opts": {
+    "color": true,
+    "intervalSec": 10,
+    "nowMs": 1797552000000,
+    "stale": false,
+    "errorAgeSec": null
+  }
+}

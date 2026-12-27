@@ -1,0 +1,28 @@
+{
+  "status": {
+    "running": false,
+    "dbPath": "/tmp/prism.db",
+    "instanceId": "",
+    "paperTrading": false,
+    "totalUnrealizedPnlUsd": 0,
+    "totalUnrealizedPnlPct": 0,
+    "realizedPnlUsd": -12.345,
+    "netIfClosedUsd": 0,
+    "safetyPaused": false,
+    "safetyPauseReason": "",
+    "pendingProposals": 0,
+    "approvedProposals": 0,
+    "pendingSettlements": 0,
+    "lastCycleAt": null,
+    "stale": false,
+    "positions": [],
+    "recentDecisions": []
+  },
+  "opts": {
+    "color": false,
+    "intervalSec": 30,
+    "nowMs": 1797552000000,
+    "stale": false,
+    "errorAgeSec": null
+  }
+}

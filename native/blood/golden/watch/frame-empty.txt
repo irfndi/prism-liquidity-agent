@@ -1,0 +1,3 @@
+Prism watch — 2026-12-18T00:00:00.000Z (refresh 10s · Ctrl-C exits)
+
+Status payload unavailable (engine DB unreadable?). Showing retry state — last good frame not yet available…

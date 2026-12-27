@@ -1,0 +1,36 @@
+{
+  "instanceId": "paper:primary:abc",
+  "preview": {
+    "action": "ENTER",
+    "poolAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "poolSymbol": "SOL/USDC",
+    "mode": "paper",
+    "generatedAtMs": 1790000000000,
+    "snapshotAgeMs": 45000,
+    "geometry": {
+      "lowerBinId": 4990,
+      "upperBinId": 5010,
+      "binCount": 21,
+      "binStep": 25,
+      "activeBinId": 5000,
+      "currentPrice": 150.12,
+      "pctBelowSpot": -0.0247,
+      "pctAboveSpot": 0.0252,
+      "depositMode": "two-sided",
+      "source": "derived-config"
+    },
+    "positionSizeUsd": 250,
+    "estimatedRentSol": 0.06,
+    "recommendedReserveSol": 0.1,
+    "estimatedTxFeeUsd": 0.001,
+    "estimatedSwapCostUsd": 1.25,
+    "effectiveStopLossPct": 0.4,
+    "trailingStopPct": 0.08,
+    "takeProfitPct": 0.12,
+    "warnings": [
+      "No pool snapshot recorded: preview omits bin geometry and can only warn, not verify the range.",
+      "Range is near the active bin."
+    ],
+    "previewSnapshot": null
+  }
+}

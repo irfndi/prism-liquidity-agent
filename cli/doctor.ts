@@ -3,12 +3,8 @@ import { getCurrentVersion } from "../engine/version.js";
 import { isSourceInstall } from "../engine/install-method.js";
 import { getPrismConfigDir } from "../engine/paths.js";
 import { redactSecrets } from "../engine/logger.js";
-import {
-  check,
-  type DoctorCheck,
-  type DoctorOptions,
-  type DoctorReport,
-} from "./lib/doctor-core.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
+import { check, type DoctorOptions, type DoctorReport } from "./lib/doctor-core.js";
 import {
   checkConfig,
   checkRegistration,
@@ -109,22 +105,21 @@ async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   return report;
 }
 
-function formatCheckLine(item: DoctorCheck): string {
-  const label = item.status === "pass" ? "PASS" : item.status === "warn" ? "WARN" : "FAIL";
-  const suffix = item.fixed === true ? " [fixed]" : item.manual === true ? " [manual]" : "";
-  return `${label} ${item.name}: ${item.message}${suffix}`;
-}
-
-function printHumanReport(report: DoctorReport): void {
-  console.log(`Prism doctor ${report.version}`);
-  for (const item of report.checks) console.log(formatCheckLine(item));
-  if (report.fixRequested === true) {
-    console.log(`Auto-fixed: ${report.fixedCount ?? 0} check(s).`);
-    if (report.checks.some((item) => item.manual === true && item.status !== "pass")) {
-      console.log("Manual-only issues above were not auto-fixed (see messages).");
-    }
-  }
-  console.log(report.ok ? "Doctor passed." : "Doctor found blocking issues.");
+/**
+ * The human report, rendered in Blood (`native/blood/doctor_frame.blood`) from the
+ * `--json` document. Missing or failing Blood binaries fail with an actionable message.
+ */
+export function renderDoctorReport(
+  report: DoctorReport,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return requireBloodFrame(
+    "prism doctor",
+    "doctor",
+    JSON.stringify(report),
+    "Run `prism doctor --json` to emit the JSON document without the renderer.",
+    env,
+  );
 }
 
 export const doctorCommand = new Command("doctor")
@@ -137,7 +132,14 @@ export const doctorCommand = new Command("doctor")
     if (options.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      printHumanReport(report);
+      try {
+        console.log(renderDoctorReport(report));
+      } catch (err) {
+        // Repairs have already run on disk; keep the completed fix results as JSON.
+        console.log(JSON.stringify(report, null, 2));
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exitCode = 1;
+      }
     }
     if (!report.ok) process.exitCode = 1;
   });
