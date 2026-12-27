@@ -74,6 +74,9 @@ import type {
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
+/** Lookback for the recent-warning-memory gate. */
+const RECENT_WARNING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
   // ─── Agent check-ins ────────────────────────────────────────────────────────
 
@@ -1606,9 +1609,12 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       // prompt; the deterministic boolean is a SQL existence check and no
       // recall runs. Fail-open to false either way.
       const warnings: Array<{ category: string; createdAt: number }> = [];
-      const hasRecentWarning = yield* rt.db
-        .hasRecentPoolWarning(poolAddress, Date.now() - 7 * 24 * 60 * 60 * 1000)
-        .pipe(Effect.catch(() => Effect.succeed(false)));
+      const hasRecentWarning =
+        rt.recentWarningPools != null
+          ? rt.recentWarningPools.has(poolAddress)
+          : yield* rt.db
+              .hasRecentPoolWarning(poolAddress, Date.now() - RECENT_WARNING_WINDOW_MS)
+              .pipe(Effect.catch(() => Effect.succeed(false)));
       return { metrics, warnings, hasRecentWarning, entryEligible };
     });
   }
@@ -1639,6 +1645,15 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           yield* prefetch(uniqueMints).pipe(Effect.catchCause(() => Effect.void));
         }
       }
+      const listWarnings = rt.db.listRecentWarningPools;
+      rt.recentWarningPools =
+        listWarnings === undefined
+          ? null
+          : new Set(
+              yield* listWarnings
+                .call(rt.db, Date.now() - RECENT_WARNING_WINDOW_MS)
+                .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<string>>([]))),
+            );
       yield* prefetchSecondaryPoolStatsForCycle();
     });
   rt.secondaryFeeRateForPool = secondaryFeeRateForPool;

@@ -220,6 +220,7 @@ interface AuditMemoryStore {
     poolAddress: string,
     sinceMs: number,
   ) => Effect.Effect<boolean, Error>;
+  readonly listRecentWarningPools: (sinceMs: number) => Effect.Effect<ReadonlyArray<string>, Error>;
   readonly pruneMemory: () => Effect.Effect<number, Error>;
   readonly saveSystemOneVerdict?: (record: SystemOneVerdictInput) => Effect.Effect<number, Error>;
   readonly updateSystemOneVerdictConsumption?: (input: {
@@ -672,6 +673,32 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
             (e) => (isVecMemoryMissingError(e) ? Effect.succeed(false) : Effect.fail(e)),
           )
         : Effect.succeed(false),
+
+    listRecentWarningPools: (sinceMs) =>
+      hasVecMemoryTable(db)
+        ? Effect.catch(
+            Effect.try({
+              try: () => {
+                const rows = ensureVecMemoryKeysReady(db)
+                  ? queryAll<DbRow>(
+                      db,
+                      `SELECT DISTINCT pool_address AS pool FROM vec_memory_keys
+                       WHERE category = 'warning' AND createdAt > ? AND pool_address IS NOT NULL`,
+                      sinceMs,
+                    )
+                  : queryAll<DbRow>(
+                      db,
+                      `SELECT pool_address AS pool FROM vec_memory
+                       WHERE category = 'warning' AND createdAt > ? AND pool_address IS NOT NULL`,
+                      sinceMs,
+                    );
+                return [...new Set(rows.map((row) => String(row.pool)))];
+              },
+              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+            }),
+            (e) => (isVecMemoryMissingError(e) ? Effect.succeed([]) : Effect.fail(e)),
+          )
+        : Effect.succeed([]),
 
     pruneMemory: () =>
       hasVecMemoryTable(db)

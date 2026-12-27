@@ -24,6 +24,13 @@ export interface DbAuditMemoryApi {
     sinceMs: number,
   ) => Effect.Effect<boolean, Error>;
 
+  /** Pools with a warning memory since `sinceMs` — the batched projection of
+   *  `hasRecentPoolWarning` for a cycle-wide preload. Optional so legacy mocks
+   *  fall back to the per-pool check. */
+  readonly listRecentWarningPools?: (
+    sinceMs: number,
+  ) => Effect.Effect<ReadonlyArray<string>, Error>;
+
   /**
    * Projected recent-audit read: only the scalar columns needed by the
    * per-cycle agent-state snapshot and the harness status surfaces

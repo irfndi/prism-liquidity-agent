@@ -1056,6 +1056,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.routeProbeNegativeTtlMs = routeProbeNegativeTtlMs(rt.config.scanIntervalMs);
     rt.routeProbeLastSelectedSequence = new Map<string, number>();
     rt.routeProbeSelectionSequence = 0;
+    rt.recentWarningPools = null;
     // F6: paper-trading day counter — persisted in metadata table so it
     // survives restarts. Increments when the day boundary rolls over.
     rt.PAPER_DAYS_KEY = "paperTradingDaysAccumulated";

@@ -328,6 +328,9 @@ export interface LiveProgramRuntime {
   scanCount: number;
   /** Last written signature per sentinel audit row (see sentinel-audit.ts). */
   sentinelAuditLastRows: Map<string, { signature: string; writtenAt: number }>;
+  /** Cycle-preloaded pools with a recent warning memory; null = not loaded
+   *  (fall back to the per-pool DB check). */
+  recentWarningPools: Set<string> | null;
   lastWalletBalanceUsd: number;
   lastEntryCapWarningKey: string | null;
   paperCashUsd: number;
