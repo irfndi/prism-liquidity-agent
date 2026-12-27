@@ -255,8 +255,39 @@ function cases(): Row[] {
   return rows;
 }
 
+function compareRelation(left: bigint, right: bigint): -1 | 0 | 1 {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function behaviorSignature(r: Row): string {
+  return JSON.stringify([
+    r.bin_known,
+    r.total_bins === 0,
+    r.active_count === 0,
+    r.active_count === r.total_bins,
+    compareRelation(
+      BigInt(r.active_count) * 10_000n,
+      BigInt(r.threshold_bps) * BigInt(r.total_bins),
+    ),
+    r.expected_below,
+    r.expected_above,
+  ]);
+}
+
+function dedupeBySignature(rows: readonly Row[]): Row[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = behaviorSignature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function buildFixture() {
-  return cases();
+  return dedupeBySignature(cases());
 }
 
 if (import.meta.main) {
