@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.27.1
+
+### Patch Changes
+
+- af552fe: Stamp the alert cooldown only after a sink actually accepts the alert, so a failed alert delivery is retried on the next cycle instead of being suppressed for the full cooldown window; report severity-filtered sinks as skipped instead of PASS in `prism alert test`.
+- a247326: Trim the generated bin-utilization Blood parity fixture to distinct relation/flag classes (544 -> 15 rows) and regenerate it through its generator.
+- f758b39: Trim the generated downtrend-guard Blood parity fixture to distinct threshold/branch verdict classes (1,266 -> 204 rows) and regenerate it through its generator.
+- 312be65: Drop the duplicate `expected_guard_accepts` column from the entry-band Blood parity fixture (it always equaled `expected_fits`), the generator, the parity schema and the Blood case struct.
+- 0ee2577: Trim the generated epoch Blood parity fixture to distinct branch-signature plus verdict rows (41 -> 26 rows) and regenerate it through its generator.
+- e9eecdd: Trim the generated falling-knife Blood parity fixture to distinct behavior signatures (5,217 -> 84 rows) and regenerate it through its generator.
+- 80b085a: Trim the generated market-gate Blood parity fixture to distinct comparison-relation classes (1,033 -> 16 rows) and regenerate it through its generator.
+- 7e5cc13: Trim the generated normal-bidask Blood parity fixture to distinct eligibility classes and plan verdicts (3,145 -> 351 rows) and regenerate it through its generator.
+- 38c7b83: Trim the generated policy-guard Blood parity fixture to distinct branch/verdict classes per family (1,385 -> 312 rows) and regenerate it through its generator.
+- 4705fde: Drop the dead `effective_min_benefit_cents` input from the rebalance-force Blood parity fixture force_ok rows (it never affected the force verdict), the generator and the parity schema.
+- c71d22d: Trim the generated ta-profit-floor Blood parity fixture to distinct floor/gate branch classes (1,453 -> 262 rows) and regenerate it through its generator.
+- ff7f446: Trim the generated tremor-exit Blood parity fixture to distinct normalized-config/prior-state verdict classes (3,600 -> 570 rows) and regenerate it through its generator.
+- d8c024a: Fail rollback preflight when `prism.toml` exists and the target binary predates config v3, requiring `prism config migrate --rollback` before downgrading.
+- 2ed5e71: Fence the Telegram alert queue consumer with the same atomic claim token as the flush endpoint so redelivery or a concurrent flush cannot send duplicate messages.
+- 17ee71f: Keep closed-position ledger fields monotonic on `savePosition` and refuse close-pending markers on closed rows.
+- e2e2b4b: Exclude fully-recorded confirmed settlement jobs from the claim predicate and re-read the job row after claiming so a stale snapshot can never re-submit a confirmed settlement.
+- a909a1a: Make settlement-job saves monotonic (no terminal revival, no submitted regression, no signature clearing, no finalize-marker rewrite) and latch `finalizeSettlementGroup` on unfinalized confirmed jobs so duplicate finalization cannot double-book.
+- 4e0cd22: Allow terminal settlement jobs to unblock group finalization, pricing only confirmed jobs so an unpriced terminal leg prevents actualization instead of being booked as $0.
+- b00f66d: Surface persistent SQLite lock contention during the schema guard as a distinct `DatabaseBusyError` instead of a schema-mismatch upgrade prompt, and raise the busy timeout while pending migrations run so a concurrent writer is not aborted after 5s.
+- cdb4a0e: Align the DB-sidecar default for `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES` with the loader default (2, armed) so `prism config get`/`config migrate` no longer report or treat 0 as the default.
+- 7a96891: DLMM Pro live: enter SOL-quoted pools single-sided Y (below-market 100% SOL band) instead of a two-sided 50/50 deposit the SOL-funded wallet cannot fund; refuse underfunded entries with an actionable `[insufficient-balance]` before building a transaction or persisting an entry intent; log bounded, URL-redacted cycle warnings and stop web3.js 429 retry spam on the live hook's RPC connection.
+- 69663f3: Send a critical `exit_failed` alert when a protective or cycle live EXIT fails, carrying the pool, position, reasoning, and error instead of only writing a warning log.
+- ee8ddef: Extend `check:migrations` into an additive-only SQL guard: fail new migrations that drop/rename tables or columns, alter column types, create indexes without `IF NOT EXISTS`, or add columns without a `hasColumn` guard.
+- 359c2ee: Cache validated address lookup table contents for 60 s in the swap adapter so the prepare decode and simulate key expansion read each table once per swap instead of twice.
+- ab96bbd: Start the per-cycle bounded closed-ledger read at the small window its consumers actually need (trailing min-closed count or the streak window) instead of a flat 25 rows per pool; windows that are still ambiguous extend exactly as before.
+- 6a39854: Hot-reload config history is recorded only when a SIGHUP reload actually applied, instead of replaying and decoding the whole config-history ledger on every scan cycle.
+- e4f6a63: Skip the block-height expiry probe on the first confirmation poll so a swap confirmation no longer issues an extra `getBlockHeight` RPC before the first status poll interval.
+- d3cef92: Cache `PRAGMA table_info` column-presence checks per SQLite connection, removing the seven schema probes the per-cycle close audit ran every cycle.
+- 2413c79: `prism report` / the report read model load closed-position events in one batched query instead of one per-position query, removing a closed-ledger N+1.
+- 9911eb2: Raise the negative route-probe cache cap from 10 to 30 minutes so definitive-unroutable mints are re-probed every three scan intervals at the default 10-minute cadence instead of every cycle.
+- 3a9a463: The per-cycle sentinel audit rows (`[capital-policy]`, `[derived-money]`, `[market-stage]`) are written to the ledger at most hourly while their content is unchanged, instead of every cycle.
+- 5daec0b: Narrow the per-pool snapshot anchor projection to the seven columns drift/24h-change/drain consume, cutting the per-cycle anchor payload by ~69%.
+- da8f1bd: Token balance reads on the entry/settlement path query the wallet's token accounts filtered by mint in one RPC call instead of two program-wide scans, falling back to the per-program scan on RPC error.
+- d2d7adc: Token-block metadata reads are batched into one `WHERE key IN (...)` query per pool instead of four `getMetadata` point reads.
+- 7294072: Preload pools with a recent warning memory once per cycle instead of probing vec-memory tables per pool, removing ~95 SQL statements per 20-pool cycle.
+- 6fca707: Add the missing Tier 0 capital-policy / rebalance / risk-poll keys to the bundled conservative, balanced and research profiles so `prism config profile` lands the same effective config as the preset, and pin preset/profile parity in the docs-profiles test.
+- 9a2167f: Send a critical `settlement_failed` alert when a settlement job terminalizes or settlement actualization is skipped, instead of only writing log lines.
+- 4a4a139: Unify closed-trade win-rate arithmetic in one shared helper (wins / priced trades, flats stay neutrals in the denominator) across report analytics, the companion harness, deploy-epoch regression and the CLI portfolio so the harness no longer reports 66.7% where the portfolio reports 40%.
+- 9e561f1: Reconcile the `vec_memory_keys` shadow index when its row count diverges from `vec_memory`, so an old binary writing during a rollout overlap cannot silently desync dedupe/pruning.
+
 ## 0.27.0
 
 ### Minor Changes
