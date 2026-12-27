@@ -37,6 +37,7 @@ HELIUS_API_KEY=... prism setup --non-interactive
 ```
 
 **Setup options:**
+
 - `--non-interactive` — flag/env-driven setup (required in non-TTY shells; interactive setup refuses to hang)
 - `--rpc-url <url>` — primary keyless Solana RPC URL (keyed URLs must use `SOLANA_RPC_URL` env; credential-bearing argv URLs are refused)
 - `--rpc-fallback-url <url>` — optional keyless fallback RPC URL(s) (keyed URLs must use `SOLANA_RPC_FALLBACK_URL` env)
@@ -59,6 +60,7 @@ prism doctor --json
 ```
 
 **Options:**
+
 - `--fix` — create missing directories / repair permissions
 - `--json` — machine-readable check list (exit 1 on any FAIL)
 
@@ -74,6 +76,7 @@ prism watch --interval 30   # slower refresh (min 2)
 ```
 
 **Options:**
+
 - `--interval <sec>` — refresh interval in seconds (default 10)
 
 `prism tui` is the full-screen version, rendered by the Blood binary as a
@@ -245,7 +248,6 @@ prism audit-ledger --json
 prism audit-ledger --db ./prism.db --window 90 --json
 ```
 
-
 ### `prism capture-cycle` / `prism replay-cycle`
 
 Record one paper scan cycle to a JSON fixture and replay it offline through the
@@ -335,7 +337,6 @@ Diagnostic only — nothing trades on it.
 See [lp-score-diagnostic.md](lp-score-diagnostic.md) for v2 curves,
 active-scope semantics, policy-coverage limits, and fixture formats.
 
-
 ### `prism epoch-regression`
 
 Show the current deploy/config epoch regression verdict in the same shape as
@@ -420,9 +421,11 @@ Re-derive every closed position's realized PnL from its stored legs and flag
 drift or rent-unaccounted rows. Exits 1 on drift.
 
 The text report is rendered in Blood (`native/blood/pnl_audit_frame.blood`)
-from the audit frame document; `--json` emits the document unchanged and needs
-no Blood binary. With no binary, or one that cannot render, the text mode exits
-1 with an actionable message pointing at `--json`.
+from a projected audit frame document (a renderer-only shape: `counts.rentUnaccounted`
+and an always-present `overheadRepair` field). `--json` retains the public audit
+payload unchanged (`counts["rent-unaccounted"]`, optional `overheadRepair` with repair
+plans) and needs no Blood binary. With no binary, or one that cannot render, the text
+mode exits 1 with an actionable message pointing at `--json`.
 
 ```bash
 prism audit-pnl
@@ -505,6 +508,7 @@ prism propose --dry-run --file proposal.json   # validate only, no enqueue
 ```
 
 Options:
+
 - `--file <path>` — read proposal JSON from a file (default: stdin)
 - `--id <proposalId>` — client-supplied idempotency key (retry-safe)
 - `--dry-run` — validate and report only; do not enqueue
@@ -612,6 +616,7 @@ prism systemone report --provider opencode-go --model gemini-decision-2
 ```
 
 **Options:**
+
 - `-j, --json` — emit JSON (includes both flattened fields and a `report` object)
 - `--days <n>` — lookback window in days (default 30)
 - `--min-samples <n>` — minimum closed linked samples for promotion readiness (default 30)
@@ -687,21 +692,21 @@ bun run backtest   # Historical simulation
 
 Key env vars (set via `prism setup` or `.env`):
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `HELIUS_API_KEY` | NO | empty | Helius DAS/RPC API key |
-| `SOLANA_RPC_URL` | YES | Helius or public fallback | Primary Solana RPC URL |
-| `SOLANA_RPC_FALLBACK_URL` | NO | keyless Solana Labs + PublicNode + Pocket Network | Comma-separated independent RPC providers; health-aware routing, per-provider pacing, immediate failover |
-| `RPC_MIN_INTERVAL_MS` | NO | `250` | Minimum interval per RPC provider; independent providers multiply aggregate capacity |
-| `DEXSCREENER_ENABLED` | NO | `true` | Keyless DexScreener pool stats and batch token prices |
-| `GECKO_TERMINAL_ENABLED` | NO | `true` | Keyless GeckoTerminal fallback pool stats |
-| `DEFILLAMA_ENABLED` | NO | `true` | Keyless DefiLlama batch coin prices and token metadata |
-| `JUPITER_API_KEY` | NO | empty | Jupiter Price API v3 key |
-| `COINGECKO_API_KEY` | NO | empty | CoinGecko Pro API key |
-| `WALLET_PRIVATE_KEY` | NO | empty | Solana wallet (live trading only) |
-| `WATCHLIST_POOLS` | NO | empty | Comma-separated pool addresses |
-| `PAPER_TRADING` | NO | `true` | Paper vs live trading |
-| `SQLITE_DB_PATH` | NO | data dir | SQLite database file (default resolves under the Prism data dir) |
+| Variable                  | Required | Default                                           | Description                                                                                              |
+| ------------------------- | -------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `HELIUS_API_KEY`          | NO       | empty                                             | Helius DAS/RPC API key                                                                                   |
+| `SOLANA_RPC_URL`          | YES      | Helius or public fallback                         | Primary Solana RPC URL                                                                                   |
+| `SOLANA_RPC_FALLBACK_URL` | NO       | keyless Solana Labs + PublicNode + Pocket Network | Comma-separated independent RPC providers; health-aware routing, per-provider pacing, immediate failover |
+| `RPC_MIN_INTERVAL_MS`     | NO       | `250`                                             | Minimum interval per RPC provider; independent providers multiply aggregate capacity                     |
+| `DEXSCREENER_ENABLED`     | NO       | `true`                                            | Keyless DexScreener pool stats and batch token prices                                                    |
+| `GECKO_TERMINAL_ENABLED`  | NO       | `true`                                            | Keyless GeckoTerminal fallback pool stats                                                                |
+| `DEFILLAMA_ENABLED`       | NO       | `true`                                            | Keyless DefiLlama batch coin prices and token metadata                                                   |
+| `JUPITER_API_KEY`         | NO       | empty                                             | Jupiter Price API v3 key                                                                                 |
+| `COINGECKO_API_KEY`       | NO       | empty                                             | CoinGecko Pro API key                                                                                    |
+| `WALLET_PRIVATE_KEY`      | NO       | empty                                             | Solana wallet (live trading only)                                                                        |
+| `WATCHLIST_POOLS`         | NO       | empty                                             | Comma-separated pool addresses                                                                           |
+| `PAPER_TRADING`           | NO       | `true`                                            | Paper vs live trading                                                                                    |
+| `SQLITE_DB_PATH`          | NO       | data dir                                          | SQLite database file (default resolves under the Prism data dir)                                         |
 
 `prism setup` and `prism dev` are local-first: no registered account is required
 (registration only owns opt-in cloud features). `prism issue` and
@@ -738,9 +743,10 @@ markdown and prefilled URL) before submitting.
 read model (instance/mode fingerprint, safety pause, pending proposals,
 settlements, lastCycle health, diagnostics, realized/net-if-closed PnL) with
 pure JSON stdout and zero RPC. The human text and `--message` summary are
-rendered in Blood (`native/blood/status_frame.blood`) from the status frame
-document; `--json` needs no Blood binary, and text modes exit 1 with an
-actionable message pointing at `--json` when no binary resolves.
+rendered in Blood (`native/blood/status_frame.blood`) from a status frame
+document (the `--json` payload plus the render mode, effective-wallet error, and
+settlement buckets); `--json` needs no Blood binary, and text modes exit 1 with
+an actionable message pointing at `--json` when no binary resolves.
 
 ## Free public-data path
 
