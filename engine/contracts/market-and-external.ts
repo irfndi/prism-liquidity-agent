@@ -220,6 +220,12 @@ export interface DlmmProPoolObservation {
   readonly tvlUsd: number | null;
   readonly volume24hUsd: number | null;
   readonly fees24hUsd: number | null;
+  /** Windowed fee prints from the DLMM Pro API; optional/absent = unmeasured. */
+  readonly fees1hUsd?: number | null;
+  readonly fees4hUsd?: number | null;
+  readonly fees12hUsd?: number | null;
+  /** Measured per-pool base fee percent (never synthesized); absent = unknown. */
+  readonly baseFeePct?: number | null;
   readonly feeSchedule: FeeSchedule | null;
   readonly activationTimeMs: number | null;
   readonly isActive: boolean | null;

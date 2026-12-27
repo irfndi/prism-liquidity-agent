@@ -712,4 +712,19 @@ export interface AppConfigCore {
    * `MAX_OPEN_POSITIONS`; ENTER is refused at the cap, EXIT is never capped.
    */
   readonly dlmmProLiveMaxOpenPositions?: number;
+  /**
+   * Live-only range-width override (fraction, 0..0.5). 0 = inherit
+   * `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT`; > 0 shrinks the live tick band.
+   */
+  readonly dlmmProLiveRangeHalfWidthPct?: number;
+  /** Live-only hold timebox override in hours (0..168); 0 = inherit paper. */
+  readonly dlmmProLiveMaxHoldHours?: number;
+  /** Live ENTER base-fee floor percent (0..20); 0 = off. Unknown fails closed. */
+  readonly dlmmProLiveMinBaseFeePct?: number;
+  /** Live ENTER maximum pool TVL USD (0..100M); 0 = off. Small tickets are diluted in deep pools. */
+  readonly dlmmProLiveMaxTvlUsd?: number;
+  /** Live ENTER round-trip overhead payback multiple (0..20); 0 = off. */
+  readonly dlmmProLiveOverheadPaybackMult?: number;
+  /** Above-range idle EXIT grace in ms (0..86,400,000); 0 = off. */
+  readonly dlmmProLiveAboveRangeGraceMs?: number;
 }

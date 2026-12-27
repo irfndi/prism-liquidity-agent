@@ -148,6 +148,9 @@ interface RawDlmmProFeeSchedule {
 }
 
 interface RawDlmmProWindow {
+  readonly "1h"?: unknown;
+  readonly "4h"?: unknown;
+  readonly "12h"?: unknown;
   readonly "24h"?: unknown;
 }
 
@@ -605,7 +608,7 @@ function readPoolCreatedAtMs(row: RawDlmmProPool): number | null {
   );
 }
 
-function readWindowField<T>(raw: T, key: "24h"): number | null {
+function readWindowField<T>(raw: T, key: "1h" | "4h" | "12h" | "24h"): number | null {
   if (!isNonNullObject(raw)) return null;
   // SAFETY: The object guard above establishes the window-map shape before field reads.
   return readNonNegativeNumber((raw as RawDlmmProWindow)[key]);
@@ -695,6 +698,15 @@ function readFees24hUsd(row: RawDlmmProPool): number | null {
     readWindowField(row.fees, "24h") ??
     readWindowField(row.limitOrderFees, "24h") ??
     readWindowField(row.limit_order_fees, "24h")
+  );
+}
+
+/** Raw windowed fee print (LP fees, falling back to limit-order fees). */
+function readFeesWindowUsd(row: RawDlmmProPool, key: "1h" | "4h" | "12h"): number | null {
+  return (
+    readWindowField(row.fees, key) ??
+    readWindowField(row.limitOrderFees, key) ??
+    readWindowField(row.limit_order_fees, key)
   );
 }
 
@@ -849,6 +861,7 @@ function readAccessState(
 
 interface ParsedFeeMetrics {
   readonly feeSchedule: FeeSchedule | null;
+  readonly baseFeePct: number | null;
   readonly feePctNow: number | null;
   readonly expectedAverageFeePct: number | null;
   readonly expectedFees24hUsd: number | null;
@@ -891,6 +904,7 @@ function readFeeMetrics(
   const expectedFees = expectedFees24hUsd(expectedAverageFeePct, volume24hUsd);
   return {
     feeSchedule,
+    baseFeePct,
     feePctNow,
     expectedAverageFeePct,
     expectedFees24hUsd: expectedFees,
@@ -937,6 +951,10 @@ function parseDlmmProPool<T>(
     tickSpacing: tickData.tickSpacing,
     spacingBps: tickData.spacingBps,
     feeSchedule: fees.feeSchedule,
+    baseFeePct: fees.baseFeePct,
+    fees1hUsd: readFeesWindowUsd(row, "1h"),
+    fees4hUsd: readFeesWindowUsd(row, "4h"),
+    fees12hUsd: readFeesWindowUsd(row, "12h"),
     feePctNow: fees.feePctNow,
     expectedAverageFeePct: fees.expectedAverageFeePct,
     holdHorizonMs,

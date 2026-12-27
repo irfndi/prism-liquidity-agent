@@ -116,6 +116,45 @@ export function loadLaunchVenuesSection(
     const dlmmProLiveMaxOpenPositions = Math.floor(
       yield* validatedNumber("DLMM_PRO_LIVE_MAX_OPEN_POSITIONS", 1, 1, 5),
     );
+    // Opt-in live-only capital-efficiency overrides. All default 0: the live
+    // lane inherits the DLMM Pro paper range/timebox and every new gate stays
+    // byte-identically off until an operator arms it.
+    const dlmmProLiveAboveRangeGraceMs = yield* validatedNumber(
+      "DLMM_PRO_LIVE_ABOVE_RANGE_GRACE_MS",
+      0,
+      0,
+      86_400_000,
+    );
+    const dlmmProLiveMaxHoldHours = yield* validatedNumber(
+      "DLMM_PRO_LIVE_MAX_HOLD_HOURS",
+      0,
+      0,
+      168,
+    );
+    const dlmmProLiveMaxTvlUsd = yield* validatedNumber(
+      "DLMM_PRO_LIVE_MAX_TVL_USD",
+      0,
+      0,
+      100_000_000,
+    );
+    const dlmmProLiveMinBaseFeePct = yield* validatedNumber(
+      "DLMM_PRO_LIVE_MIN_BASE_FEE_PCT",
+      0,
+      0,
+      20,
+    );
+    const dlmmProLiveOverheadPaybackMult = yield* validatedNumber(
+      "DLMM_PRO_LIVE_OVERHEAD_PAYBACK_MULT",
+      0,
+      0,
+      20,
+    );
+    const dlmmProLiveRangeHalfWidthPct = yield* validatedNumber(
+      "DLMM_PRO_LIVE_RANGE_HALF_WIDTH_PCT",
+      0,
+      0,
+      0.5,
+    );
     const dlmmProPaper = yield* parseVenuePaperBookConfig(helpers, "DLMM_PRO");
     const raydiumLiveEnabled = resolveRaydiumLiveEnabled(
       yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false),
@@ -376,6 +415,12 @@ export function loadLaunchVenuesSection(
         dlmmProLiveEnabled,
         dlmmProLiveMaxSizeUsd,
         dlmmProLiveMaxOpenPositions,
+        dlmmProLiveAboveRangeGraceMs,
+        dlmmProLiveMaxHoldHours,
+        dlmmProLiveMaxTvlUsd,
+        dlmmProLiveMinBaseFeePct,
+        dlmmProLiveOverheadPaybackMult,
+        dlmmProLiveRangeHalfWidthPct,
         dlmmProPaperEnabled: dlmmProPaper.enabled,
         dlmmProPaperPortfolioUsd: dlmmProPaper.portfolioUsd,
         dlmmProPaperEntrySizeUsd: dlmmProPaper.entrySizeUsd,

@@ -24,6 +24,11 @@ import type { DbApi } from "../contracts/db.js";
 import type { DlmmProMarketApi, DlmmProPoolObservation } from "../contracts/market-and-external.js";
 import { safetyPauseBlockReason } from "../autonomous/safety-pauses.js";
 import {
+  estimateDlmmProRoundTripCostUsd,
+  resolveLiveMaxHoldMs,
+  resolveLiveRangeHalfWidthPct,
+} from "../dlmm-pro-capital-efficiency.js";
+import {
   createMetadataDlmmProLiveEntryIntentStore,
   createMetadataDlmmProLivePositionStore,
   dlmmProLiveOpenEquityUsd,
@@ -186,6 +191,7 @@ function safetyOf(observation: DlmmProPoolObservation): VenuePoolSafety | null {
   };
 }
 
+// oxlint-disable-next-line complexity -- one projection branch per optional observation field.
 function candidateFromObservation(
   observation: DlmmProPoolObservation,
 ): DlmmProLiveEntryCandidate | null {
@@ -205,6 +211,11 @@ function candidateFromObservation(
     currentTick: observation.currentTick,
     expectedFeeAprPct: observation.expectedFeeAprPct,
     tvlUsd: observation.tvlUsd,
+    fees1hUsd: observation.fees1hUsd ?? null,
+    fees4hUsd: observation.fees4hUsd ?? null,
+    fees12hUsd: observation.fees12hUsd ?? null,
+    fees24hUsd: observation.fees24hUsd,
+    baseFeePct: observation.baseFeePct ?? null,
     poolAgeHours: observation.poolAgeHours,
     isActivated: observation.isActive,
     actionsDisabled: observation.actionsDisabled,
@@ -446,11 +457,14 @@ export function runDlmmProLiveCycleHook(
       onEntryIntent: (intent) => Effect.runPromise(intentStore.put(intent)),
     });
 
+    const maxSizeUsd = config.dlmmProLiveMaxSizeUsd ?? 25;
+    const requestedSizeUsd = config.dlmmProPaperEntrySizeUsd ?? maxSizeUsd;
+    const roundTripTicketUsd = Math.min(requestedSizeUsd, maxSizeUsd);
     const outcome = yield* runDlmmProLiveCycle({
       nowMs: Date.now(),
       config: {
         gate,
-        maxSizeUsd: config.dlmmProLiveMaxSizeUsd ?? 25,
+        maxSizeUsd,
         maxOpenPositions: Math.floor(config.dlmmProLiveMaxOpenPositions ?? 1),
         maxPositionsPerToken: config.maxPositionsPerToken ?? 0,
         stablecoinMints: config.stablecoinMints,
@@ -460,8 +474,24 @@ export function runDlmmProLiveCycleHook(
         takeProfitPct: config.dlmmProPaperTakeProfitPct ?? 0.1,
         stopLossPct: config.dlmmProPaperStopLossPct ?? 0.15,
         trailingStopPct: config.trailingStopPct ?? 0,
-        maxHoldMs: (config.dlmmProPaperMaxHoldHours ?? 12) * 3_600_000,
-        rangeHalfWidthPct: config.dlmmProPaperRangeHalfWidthPct ?? 0.15,
+        maxHoldMs: resolveLiveMaxHoldMs(
+          config.dlmmProLiveMaxHoldHours ?? 0,
+          config.dlmmProPaperMaxHoldHours ?? 12,
+        ),
+        rangeHalfWidthPct: resolveLiveRangeHalfWidthPct(
+          config.dlmmProLiveRangeHalfWidthPct ?? 0,
+          config.dlmmProPaperRangeHalfWidthPct ?? 0.15,
+        ),
+        minBaseFeePct: config.dlmmProLiveMinBaseFeePct ?? 0,
+        maxTvlUsd: config.dlmmProLiveMaxTvlUsd ?? 0,
+        overheadPaybackMult: config.dlmmProLiveOverheadPaybackMult ?? 0,
+        estimatedRoundTripCostUsd: estimateDlmmProRoundTripCostUsd({
+          solPriceUsd,
+          ticketUsd: roundTripTicketUsd,
+          swapCostPct: config.runnerSwapCostPct ?? 0,
+          txCostUsd: config.harvestTxCostUsdEst ?? 0.001,
+        }),
+        aboveRangeGraceMs: config.dlmmProLiveAboveRangeGraceMs ?? 0,
         slippageBps: 100,
         limitUnwind: {
           enabled: config.makerUnwindEnabled === true,
@@ -481,7 +511,7 @@ export function runDlmmProLiveCycleHook(
       store,
       entryIntents: intentStore,
       candidates,
-      requestedSizeUsd: config.dlmmProPaperEntrySizeUsd ?? config.dlmmProLiveMaxSizeUsd ?? 25,
+      requestedSizeUsd,
       existingOpenPositions: input.trackedPositions,
       pricesUsd,
       solPriceUsd,
