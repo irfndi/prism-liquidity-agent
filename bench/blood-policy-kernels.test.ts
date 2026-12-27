@@ -27,7 +27,7 @@ import {
   rebalanceDirectionOkKernel,
   resolveRiskWalletReserveKernel,
   buildSystemOneReportKernel,
-  screenToken2022MintKernel,
+  screenToken2022MintsKernel,
   shouldHoldForSupervisedApprovalKernel,
   versionPolicyBlocksActionKernel,
 } from "../engine/blood-policy-kernels.js";
@@ -194,6 +194,30 @@ const RISK_INPUTS = [
     maxAllocationPct: 0.1,
     existingExposureUsd: 15,
   },
+  {
+    portfolioValueUsd: 1000,
+    recentPnlUsd: 150,
+    maxDrawdownPct: 0.1,
+    positionSizeUsd: 200,
+    maxAllocationPct: 0.1,
+    existingExposureUsd: 0,
+  },
+  {
+    portfolioValueUsd: 1000,
+    recentPnlUsd: -10,
+    maxDrawdownPct: 0.1,
+    positionSizeUsd: 100.0001,
+    maxAllocationPct: 0.10000049,
+    existingExposureUsd: 0,
+  },
+  {
+    portfolioValueUsd: 1000.0000096,
+    recentPnlUsd: -10,
+    maxDrawdownPct: 0.1,
+    positionSizeUsd: 200,
+    maxAllocationPct: 0.1,
+    existingExposureUsd: 0,
+  },
 ];
 
 const PER_POOL_INPUTS = [
@@ -314,10 +338,8 @@ async function runAllFamilies(deps: { worker?: BloodKernelWorker; env?: Record<s
   for (const action of ["ENTER", "EXIT", "REBALANCE", "HOLD"]) {
     out.version.push(await versionPolicyBlocksActionKernel(action, VERSION_EVALUATION, deps));
   }
-  for (const testCase of TOKEN2022_CASES) {
-    const result = await screenToken2022MintKernel(token2022Input(testCase), deps);
-    out.token2022.push(result.safe);
-  }
+  const tokenScreens = await screenToken2022MintsKernel(TOKEN2022_CASES.map(token2022Input), deps);
+  for (const screen of tokenScreens) out.token2022.push(screen.safe);
   return out;
 }
 
@@ -368,9 +390,9 @@ function expectedFromTs() {
 }
 
 function familyCount(): number {
-  // 2 lane + 2 supervised + 3 direction + 4 companion + 2 risk + 2 per-pool + 2 SOL
-  // + 3 tx-priority + 4 drift + 4 accrual + 1 systemone + 4 version + 4 token2022 = 37.
-  return 37;
+  // 2 lane + 2 supervised + 3 direction + 4 companion + 3 risk + 2 per-pool + 2 SOL
+  // + 3 tx-priority + 4 drift + 4 accrual + 1 systemone + 4 version + 1 token2022 batch = 35.
+  return 35;
 }
 
 describe("Blood policy / ops / companion kernel wiring", () => {

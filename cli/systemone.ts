@@ -24,6 +24,7 @@ import {
 } from "../engine/systemone-report.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
+import { createBloodKernelWorker } from "../engine/blood-kernels-worker.js";
 
 const DESCRIPTION = "Inspect System One shadow judgments and outcome report";
 
@@ -281,19 +282,29 @@ export const reportCommand = new Command("report")
           return;
         }
         const configured = resolveConfiguredProviderModel(dbPath);
-        const report = await buildSystemOneReportKernel(rows, {
-          days,
-          minSamples,
-          threshold,
-          dailyBudgetUsd: resolveEffectiveDailyBudget(dbPath),
-          nowMs,
-          reservations,
-          provider: filter.provider,
-          model: filter.model,
-          configuredProvider: configured.provider,
-          configuredModel: configured.model,
-          closedPositionsInWindow: readClosedPositionsInWindow(dbPath, sinceMs, nowMs),
-        });
+        const worker = createBloodKernelWorker();
+        let report: Awaited<ReturnType<typeof buildSystemOneReportKernel>>;
+        try {
+          report = await buildSystemOneReportKernel(
+            rows,
+            {
+              days,
+              minSamples,
+              threshold,
+              dailyBudgetUsd: resolveEffectiveDailyBudget(dbPath),
+              nowMs,
+              reservations,
+              provider: filter.provider,
+              model: filter.model,
+              configuredProvider: configured.provider,
+              configuredModel: configured.model,
+              closedPositionsInWindow: readClosedPositionsInWindow(dbPath, sinceMs, nowMs),
+            },
+            { worker },
+          );
+        } finally {
+          worker.close();
+        }
         if (options.json === true) {
           console.log(JSON.stringify({ ok: true, ...report, report }, null, 2));
           return;

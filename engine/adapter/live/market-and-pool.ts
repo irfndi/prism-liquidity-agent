@@ -7,7 +7,10 @@ import { resolveMarketScanConfig } from "../../market-gate.js";
 import { collectWashRows } from "../entry-planning.js";
 import { scoreWashEvidence, type WashEvidence } from "../../wash-forensics.js";
 import { screenToken2022Mint } from "../../token2022-screen.js";
-import { screenToken2022MintKernel } from "../../blood-policy-kernels.js";
+import {
+  screenToken2022MintKernel,
+  screenToken2022MintsKernel,
+} from "../../blood-policy-kernels.js";
 import { failOpenPromise } from "../../promise-seam.js";
 import { AdapterError, DiscoverPoolsError, underlyingErrorMessage } from "../../errors.js";
 import {
@@ -271,6 +274,25 @@ export function createMarketAndPool(
       options: { allowTransferFeeTokens: config.allowTransferFeeTokens === true },
     };
   }
+  function screenMintAccountOutcomeFor(
+    mintAddress: string,
+    screen: ReturnType<typeof screenToken2022Mint> | undefined,
+    hadInput: boolean,
+  ): MintScreenOutcome {
+    if (!hadInput) {
+      return {
+        ok: false,
+        error: new Error(`Mint account ${mintAddress} returned incomplete authority data`),
+      };
+    }
+    if (screen === undefined) {
+      return {
+        ok: false,
+        error: new Error(`Mint account ${mintAddress} raw safety decode failed`),
+      };
+    }
+    return mintScreenOutcomeOf(mintAddress, screen);
+  }
   function screenMintAccount(
     mintAddress: string,
     mintPubkey: PublicKey,
@@ -372,13 +394,31 @@ export function createMarketAndPool(
           for (const item of chunk) recordMintAuthoritiesFailure(item.mintAddress, batch.error);
           continue;
         }
+        const inputs = chunk.map((item, index) =>
+          screenMintAccountInput(
+            item.mintPubkey,
+            batch.infos.length === chunk.length ? batch.infos[index] : null,
+          ),
+        );
+        const present = inputs.flatMap((input, index) =>
+          input === null ? [] : [{ index, input }],
+        );
+        const batches = yield* failOpenPromise(
+          "adapter.mint-screen-prefetch-blood",
+          () => screenToken2022MintsKernel(present.map((entry) => entry.input)),
+          () => present.map((entry) => screenToken2022Mint(entry.input)),
+        );
+        const screenByIndex = new Map<number, ReturnType<typeof screenToken2022Mint>>();
+        present.forEach((entry, position) => {
+          const screen = batches[position];
+          if (screen !== undefined) screenByIndex.set(entry.index, screen);
+        });
         for (let index = 0; index < chunk.length; index += 1) {
           const item = chunk[index]!;
-          const info = batch.infos.length === chunk.length ? batch.infos[index] : null;
-          const outcome = yield* failOpenPromise(
-            "adapter.mint-screen-prefetch-blood",
-            () => screenMintAccountKernel(item.mintAddress, item.mintPubkey, info),
-            () => screenMintAccount(item.mintAddress, item.mintPubkey, info),
+          const outcome = screenMintAccountOutcomeFor(
+            item.mintAddress,
+            screenByIndex.get(index),
+            inputs[index] !== null,
           );
           if (outcome.ok) cacheMintAuthorities(item.mintAddress, outcome.entry);
           else recordMintAuthoritiesFailure(item.mintAddress, outcome.error);

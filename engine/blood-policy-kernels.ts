@@ -110,7 +110,14 @@ function microOrNull(value: bigint | null): number | null {
 function ppmOrNull(pct: number): number | null {
   if (!Number.isFinite(pct) || pct < 0) return null;
   const ppm = Math.round(pct * 1_000_000);
-  return safeNonNegInt(ppm) ? ppm : null;
+  return safeNonNegInt(ppm) && ppm / 1_000_000 === pct ? ppm : null;
+}
+
+function exactMicroOrNull(value: number): number | null {
+  const micro = usdToMicroUsd(value);
+  const numberMicro = microOrNull(micro);
+  if (numberMicro === null) return null;
+  return microUsdToUsd(BigInt(numberMicro)) === value ? numberMicro : null;
 }
 
 // ─── policy-guards ───────────────────────────────────────────────────────────
@@ -514,10 +521,11 @@ export async function resolveRiskWalletReserveKernel(
       input.existingExposureUsd,
     ),
   };
-  const portfolioMicro = microOrNull(usdToMicroUsd(input.portfolioValueUsd));
-  const lossMicro = microOrNull(usdToMicroUsd(Math.abs(input.recentPnlUsd)));
-  const sizeMicro = microOrNull(usdToMicroUsd(input.positionSizeUsd));
-  const exposureMicro = microOrNull(usdToMicroUsd(input.existingExposureUsd));
+  const portfolioMicro = exactMicroOrNull(input.portfolioValueUsd);
+  const lossUsd = input.recentPnlUsd < 0 ? Math.abs(input.recentPnlUsd) : 0;
+  const lossMicro = microOrNull(usdToMicroUsd(lossUsd));
+  const sizeMicro = exactMicroOrNull(input.positionSizeUsd);
+  const exposureMicro = exactMicroOrNull(input.existingExposureUsd);
   const drawdownPpm = ppmOrNull(input.maxDrawdownPct);
   const allocationPpm = ppmOrNull(input.maxAllocationPct);
   if (
@@ -601,9 +609,9 @@ export async function evaluatePerPoolAllocationKernel(
     Number.isFinite(input.portfolioValueUsd) &&
     Number.isFinite(input.maxPerPoolAllocationPct) &&
     Number.isFinite(existingExposureUsd);
-  const proposedMicro = microOrNull(usdToMicroUsd(input.proposedDepositUsd));
-  const portfolioMicro = microOrNull(usdToMicroUsd(input.portfolioValueUsd));
-  const exposureMicro = microOrNull(usdToMicroUsd(existingExposureUsd));
+  const proposedMicro = exactMicroOrNull(input.proposedDepositUsd);
+  const portfolioMicro = exactMicroOrNull(input.portfolioValueUsd);
+  const exposureMicro = exactMicroOrNull(existingExposureUsd);
   const allocationPpm = ppmOrNull(input.maxPerPoolAllocationPct);
   if (
     !finiteOk ||
@@ -1048,11 +1056,6 @@ export async function versionPolicyBlocksActionKernel(
 
 type Token2022MintInput = Parameters<typeof screenToken2022Mint>[0];
 
-const token2022ScreenRowSchema = z
-  .array(z.object({ family: z.literal("screen"), name: z.string(), verdict: z.boolean() }))
-  .length(1)
-  .transform((rows) => rows[0]?.verdict ?? false);
-
 interface Token2022EntrySpec {
   readonly kind: number;
   readonly configUnsafe: boolean;
@@ -1106,75 +1109,103 @@ function parseToken2022Entries(data: Uint8Array): Token2022EntrySpec[] | null {
   return entries;
 }
 
-export async function screenToken2022MintKernel(
+interface Token2022KernelScreenRow {
+  readonly name: string;
+  readonly decodable: boolean;
+  readonly entries: ReadonlyArray<{ readonly kind: number; readonly configUnsafe: boolean }>;
+  readonly allowTransferFee: boolean;
+  readonly fallbackSafe: boolean;
+}
+
+function token2022KernelRow(
+  name: string,
   input: Token2022MintInput,
-  deps: PolicyKernelDeps = {},
-): Promise<ReturnType<typeof screenToken2022Mint>> {
-  const fallback = screenToken2022Mint(input);
+  fallback: ReturnType<typeof screenToken2022Mint>,
+): Token2022KernelScreenRow | null {
   if (!fallback.decodable) {
-    const args: JsonValue = {
+    return {
+      name,
+      decodable: false,
       entries: [],
-      tlv: [],
-      screen: [
-        {
-          name: "token2022-screen",
-          decodable: false,
-          entries: [],
-          allow_transfer_fee: input.options?.allowTransferFeeTokens === true,
-          expected_safe: false,
-        },
-      ],
+      allowTransferFee: input.options?.allowTransferFeeTokens === true,
+      fallbackSafe: fallback.safe,
     };
-    const [safe] = await runPolicyKernelBatch(
-      [
-        {
-          family: KERNEL_FAMILY.token2022,
-          args,
-          schema: token2022ScreenRowSchema,
-          fallback: () => fallback.safe,
-        },
-      ] as const,
-      deps,
-    );
-    return { ...fallback, safe };
   }
-  if (fallback.program === "token") {
-    return fallback;
-  }
-  if (fallback.extensions.length === 0 && !fallback.safe) {
-    // An initialized-but-unsafe mint with no extensions (e.g. uninitialized
-    // header state) is not representable by the extension-entry kernel.
-    return fallback;
-  }
-  if (!(input.data instanceof Uint8Array)) return fallback;
+  if (fallback.program === "token") return null;
+  if (fallback.extensions.length === 0 && !fallback.safe) return null;
+  if (!(input.data instanceof Uint8Array)) return null;
   const entries = parseToken2022Entries(input.data);
-  if (entries === null) return fallback;
+  if (entries === null) return null;
+  return {
+    name,
+    decodable: true,
+    entries,
+    allowTransferFee: input.options?.allowTransferFeeTokens === true,
+    fallbackSafe: fallback.safe,
+  };
+}
+
+const token2022BatchSchema = z
+  .array(z.object({ family: z.literal("screen"), name: z.string(), verdict: z.boolean() }))
+  .transform((rows) => {
+    const out: Record<string, boolean> = {};
+    for (const row of rows) out[row.name] = row.verdict;
+    return out;
+  });
+
+export async function screenToken2022MintsKernel(
+  inputs: ReadonlyArray<Token2022MintInput>,
+  deps: PolicyKernelDeps = {},
+): Promise<Array<ReturnType<typeof screenToken2022Mint>>> {
+  const fallbacks = inputs.map((input) => screenToken2022Mint(input));
+  const pinned = fallbacks.map((fallback) => fallback);
+  const rows: Token2022KernelScreenRow[] = [];
+  inputs.forEach((input, index) => {
+    const row = token2022KernelRow(`mint-${index}`, input, fallbacks[index]!);
+    if (row !== null) rows.push(row);
+  });
+  if (rows.length === 0) return pinned;
   const args: JsonValue = {
     entries: [],
     tlv: [],
-    screen: [
-      {
-        name: "token2022-screen",
-        decodable: true,
-        entries: entries.map((entry) => ({
-          kind: entry.kind,
-          config_unsafe: entry.configUnsafe,
-        })),
-        allow_transfer_fee: input.options?.allowTransferFeeTokens === true,
-        expected_safe: fallback.safe,
-      },
-    ],
+    screen: rows.map((row) => ({
+      name: row.name,
+      decodable: row.decodable,
+      entries: row.entries.map((entry) => ({
+        kind: entry.kind,
+        config_unsafe: entry.configUnsafe,
+      })),
+      allow_transfer_fee: row.allowTransferFee,
+      expected_safe: row.fallbackSafe,
+    })),
   };
-  const [safe] = await runPolicyKernelBatch(
+  const fallbackMap: Record<string, boolean> = {};
+  for (const row of rows) fallbackMap[row.name] = row.fallbackSafe;
+  const [safeMap] = await runPolicyKernelBatch(
     [
       {
         family: KERNEL_FAMILY.token2022,
         args,
-        schema: token2022ScreenRowSchema,
-        fallback: () => fallback.safe,
+        schema: token2022BatchSchema,
+        fallback: () => fallbackMap,
       },
     ] as const,
     deps,
   );
-  return { ...fallback, safe };
+  const rowNames = new Map<string, number>();
+  rows.forEach((row, index) => rowNames.set(row.name, index));
+  return fallbacks.map((fallback, index) => {
+    const row = rowNames.get(`mint-${index}`);
+    if (row === undefined) return fallback;
+    const safe = safeMap[`mint-${index}`];
+    return safe === undefined ? fallback : { ...fallback, safe };
+  });
+}
+
+export async function screenToken2022MintKernel(
+  input: Token2022MintInput,
+  deps: PolicyKernelDeps = {},
+): Promise<ReturnType<typeof screenToken2022Mint>> {
+  const [result] = await screenToken2022MintsKernel([input], deps);
+  return result ?? screenToken2022Mint(input);
 }
