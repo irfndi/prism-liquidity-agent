@@ -235,8 +235,11 @@ export interface DlmmProLiveCycleConfig {
   readonly maxHoldMs: number;
   readonly rangeHalfWidthPct: number;
   /**
-   * Opt-in live admission/capital-efficiency knobs; all default 0 (off) and
-   * leave existing behavior byte-identical when unset.
+   * Opt-in live admission/capital-efficiency knobs; all default 0 (off),
+   * which disables the new gates and the range/timebox/above-range overrides.
+   * Measured stable-yield candidate ordering is unconditional whenever windowed
+   * fee data is present (falling back to `expectedFeeAprPct` when unmeasured),
+   * so candidates rank by measured yield even with every knob at 0.
    */
   readonly minBaseFeePct?: number;
   readonly maxTvlUsd?: number;

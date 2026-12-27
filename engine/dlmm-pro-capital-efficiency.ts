@@ -228,8 +228,9 @@ export function resolveLiveMaxHoldMs(liveHours: number, paperHours: number): num
 /**
  * Round-trip overhead estimate for a live ticket: measured entry overhead
  * (`~0.005 SOL` at the cycle SOL price) plus the modeled close swap and the
- * entry+exit transaction costs. A missing SOL price falls back to a finite
- * `$0.35` floor instead of fabricating a free round trip.
+ * entry+exit transaction costs. A missing SOL price drops only the unknown SOL
+ * leg: the known swap + tx costs are preserved above the finite `$0.35` floor
+ * instead of collapsing a large ticket's known costs to the floor.
  */
 export function estimateDlmmProRoundTripCostUsd(input: {
   readonly solPriceUsd: number | null;
@@ -239,10 +240,15 @@ export function estimateDlmmProRoundTripCostUsd(input: {
 }): number {
   const solPrice = finitePositive(input.solPriceUsd);
   const ticket = finitePositive(input.ticketUsd);
-  if (solPrice === null || ticket === null) return ROUND_TRIP_COST_FLOOR_USD;
+  if (ticket === null) return ROUND_TRIP_COST_FLOOR_USD;
   const swapPct = finiteNonNegative(input.swapCostPct) ?? 0;
   const txCost = finiteNonNegative(input.txCostUsd) ?? 0;
-  const total = ENTRY_OVERHEAD_SOL * solPrice + swapPct * ticket + txCost * 2;
+  const knownCostUsd = swapPct * ticket + txCost * 2;
+  if (solPrice === null) {
+    const fallback = Math.max(ROUND_TRIP_COST_FLOOR_USD, knownCostUsd);
+    return Number.isFinite(fallback) && fallback > 0 ? fallback : ROUND_TRIP_COST_FLOOR_USD;
+  }
+  const total = ENTRY_OVERHEAD_SOL * solPrice + knownCostUsd;
   return Number.isFinite(total) && total > 0 ? total : ROUND_TRIP_COST_FLOOR_USD;
 }
 

@@ -519,6 +519,35 @@ describe("stable measured-yield admission", () => {
     expect(priced).toBeCloseTo(0.5 + 0.125 + 0.002, 8);
   });
 
+  it("preserves known swap + tx costs above the floor when SOL is unknown", () => {
+    // A missing SOL price drops only the unknown SOL leg: the $0.50 swap on a
+    // $25 ticket plus both tx legs must not collapse to the $0.35 floor.
+    expect(
+      estimateDlmmProRoundTripCostUsd({
+        solPriceUsd: null,
+        ticketUsd: 25,
+        swapCostPct: 0.02,
+        txCostUsd: 0.001,
+      }),
+    ).toBeCloseTo(0.502, 12);
+    expect(
+      estimateDlmmProRoundTripCostUsd({
+        solPriceUsd: null,
+        ticketUsd: 25,
+        swapCostPct: 0,
+        txCostUsd: 0,
+      }),
+    ).toBe(0.35);
+    expect(
+      estimateDlmmProRoundTripCostUsd({
+        solPriceUsd: null,
+        ticketUsd: 25,
+        swapCostPct: Number.NaN,
+        txCostUsd: 0.001,
+      }),
+    ).toBe(0.35);
+  });
+
   it("orders candidates by measured stable APR, then falls back to expected APR", async () => {
     const fake = fakeAdapter(0);
     const store = memoryStore();

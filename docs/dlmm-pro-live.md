@@ -397,9 +397,13 @@ guard documented in `docs/dlmm-pro-paper-lane.md`.
 
 The live `Eurce6Gk…` (`TAPP/SOL`) audit (`$25` across 3,200 ticks = `−28.7%`,
 15× decayed 1h fee run-rate vs 24h APR, stuck out-of-range above earning
-`$0/hr` for 12h) produced six opt-in knobs. All default `0`, which keeps
-behavior byte-identical: the live lane inherits the paper range and timebox
-exactly and every new gate stays off. They are hot-reloadable and DB-settable.
+`$0/hr` for 12h) produced six opt-in knobs. All default `0`, which disables the
+new gates and the range/timebox/above-range overrides: the live lane inherits
+the paper range and timebox exactly and every new admission gate stays off.
+One behavior is NOT knob-gated: candidate ordering by measured stable yield
+applies unconditionally whenever windowed fee data is present (falling back to
+`expectedFeeAprPct` when unmeasured), even with every knob at `0`. The knobs are
+hot-reloadable and DB-settable.
 
 - **Range/timebox overrides.** `DLMM_PRO_LIVE_RANGE_HALF_WIDTH_PCT` (0–0.5)
   overrides `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT` for live ENTERs; `0.03` on
@@ -413,14 +417,19 @@ exactly and every new gate stays off. They are hot-reloadable and DB-settable.
 - **Stable measured-yield admission + ordering.** `engine/dlmm-pro-capital-efficiency.ts`
   computes the MIN annualized daily rate across the DLMM Pro API's windowed
   fees (`fees.{1h,4h,12h,24h}`), so a decayed 24h burst cannot admit a pool on
-  stale yield. Candidate ordering prefers measured stable fee APR over
-  `expectedFeeAprPct` whenever both candidates carry measured windows.
-  `DLMM_PRO_LIVE_OVERHEAD_PAYBACK_MULT` (0–20) projects
+  stale yield. **Ordering is unconditional**: candidates are always sorted by
+  measured stable fee APR whenever windowed fee data is present, falling back
+  to `expectedFeeAprPct` when unmeasured — so a decayed-yield pool ranks lower
+  even when every knob is `0`. **Admission rejection on measured fees** applies
+  only when `DLMM_PRO_LIVE_OVERHEAD_PAYBACK_MULT > 0`: the gate projects
   `stableDailyFees × (ticket/TVL) × (maxHold/24h)` against
   `roundTripCost × multiple` (entry overhead `0.005 SOL × live SOL price` +
-  close swap/tx costs, `$0.35` floor when SOL is unknown); unmeasured windows
-  fail closed and an under-payback candidate is rejected with
-  `[overhead-payback]` naming projected vs required fees and payback hours.
+  close swap/tx costs, the known costs preserved above the `$0.35` floor when
+  SOL is unknown); unmeasured windows fail closed and an under-payback
+  candidate is rejected with `[overhead-payback]` naming projected vs required
+  fees and payback hours. At `0` admission still checks the pre-existing
+  `expectedFeeAprPct` floor, and measured ordering merely ranks decayed-yield
+  pools lower.
 - **Above-range idle EXIT.** `DLMM_PRO_LIVE_ABOVE_RANGE_GRACE_MS`
   (0–86,400,000) stamps `outOfRangeAboveSinceMs` while the cleanly-read active
   tick is above `upperTick` (resetting inside/below) and emits a
