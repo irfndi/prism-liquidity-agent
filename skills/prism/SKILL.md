@@ -199,6 +199,8 @@ material):
 | `prism_settlements` | read-only | Settlement jobs + pending count/notional summary |
 | `prism_managed_pools` | read-only | Managed pools with sources + lane flags |
 | `prism_report` | read-only | Profitability report: markout cohorts (with snapshot pool-coverage reporting), capital-time, ASCII charts, strategy/config change timeline with per-epoch performance, optional Data API GROSS history (never net realized PnL) |
+| `prism_scan_diag` | read-only | Live market-gate diagnostics: rejection histogram (which filter closed the door), top admitted pools with pool scores, and triage ordering (`pages` 1–10, `top` 1–50) |
+| `prism_paper_drift` | read-only | Paper-vs-live realism drift: verdict, matched-pool deltas and DLMM Pro low-TVL audit from a paper profile DB vs the live ledger (`paperDbPath` required; `windowDays` default 7) |
 | `prism_feedback` | read-only | Sanitized GitHub issue report draft (includes config-health version/unknown-key block; never submits externally — a human runs `prism issue` or `prism feedback`) |
 | `prism_epoch_regression` | read-only | Current deploy/config epoch regression verdict, numbers, thresholds and bounded close evidence |
 | `prism_epoch_regression_file` | external report (idempotent per epoch) | File the redacted regression report to GitHub as an issue / one evidence comment; uses `gh` auth or `GITHUB_TOKEN`, fails actionably unauthenticated, never opens PRs or closes issues |
@@ -282,8 +284,17 @@ held pools scan first) on each scan cycle:
 ## Messaging apps and companion bots (Telegram, Discord, Slack, WhatsApp)
 
 Prism ships a **local-first BYO Telegram companion bot** and a read-only
-companion surface; its harness contract stays one-way. Three supported
-patterns:
+companion surface; its harness contract stays one-way. Several harnesses and
+bots may share one daemon at the same time; `prism bot init --target all`
+prints the copy-paste MCP stdio config (Claude Code, Codex, OpenCode, pi), the
+loopback `/v1` + SSE + OpenAPI recipe (OpenBot, Hermes, GrokBot, Muse,
+OpenClaw, scripts), and the combined bundle with the Telegram bot and an
+SSH/Tailscale tunnel (use `--target mcp` or `--target http-agent` for one
+half). The legacy `--channel telegram|discord` form is unchanged. Pass
+`sourceAgent` on `prism_propose` so multi-harness proposals stay attributable,
+keep `AGENT_PROPOSAL_MODE=supervised` in the daemon environment, keep
+`WALLET_PRIVATE_KEY` out of MCP env allowlists, and never bind
+`AGENT_HTTP_PORT` on `0.0.0.0` (tunnel the loopback port). Supported patterns:
 
 - **Shipped Telegram bot:** `prism bot init` prints a placeholder `.env` and
   systemd snippet and probes the loopback `/health`; `prism bot run` long-polls

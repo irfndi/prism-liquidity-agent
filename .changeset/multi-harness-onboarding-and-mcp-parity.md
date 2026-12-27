@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": minor
+---
+
+Multi-harness onboarding and MCP diagnostic parity: `prism bot init --target mcp|http-agent|all` prints copy-paste MCP stdio config for Claude Code, Codex, OpenCode and pi, the loopback `/v1` + SSE + OpenAPI recipe for OpenBot/Hermes/GrokBot/Muse/OpenClaw/custom scripts (same-server OS-user/container isolation, SSH and Tailscale/WireGuard tunnels, a hard "never bind `AGENT_HTTP_PORT` on `0.0.0.0`" warning, and the multi-connection concurrency contract: several `prism mcp` servers + up to 16 SSE subscribers + one Telegram bot), and the combined bundle with `sourceAgent` attribution and `AGENT_PROPOSAL_MODE=supervised`; `--channel telegram|discord` stays backwards compatible and output never echoes a real secret. Two new read-only MCP tools: `prism_scan_diag` (production market-gate rejection histogram, top admitted pools with scores, triage ordering, bounded) and `prism_paper_drift` (SQLite-readonly paper-vs-live drift verdict, matched-pool deltas and DLMM Pro low-TVL audit). Docs and skill updated with the multi-harness/remote connection model and both tools.

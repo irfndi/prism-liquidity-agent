@@ -2,7 +2,7 @@
 
 Prism is local-first and never connects back to a chat service for commands or control. When you configure a local alert sink it does post one-way alerts directly to Telegram, Discord, Slack, or a generic webhook (see below). A **companion bot** is a separate process you own — Telegram, Discord, Slack, a dashboard, or an AI agent — that reads Prism locally and sends you useful updates. It never signs, never approves, and never needs a wallet key.
 
-This guide covers the read-only surfaces that ship **today**, including the versioned `/v1` HTTP API, the local SSE event stream, and the local-first BYO Telegram bot (`prism bot init|run|card`). Discord bot runtime, outbound HMAC webhooks, and chat-driven mutations remain planned in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027).
+This guide covers the read-only surfaces that ship **today**, including the versioned `/v1` HTTP API, the local SSE event stream, the local-first BYO Telegram bot (`prism bot init|run|card`), the MCP stdio server, and multi-harness onboarding for Claude Code, Codex, OpenCode, pi, OpenBot, Hermes, GrokBot, Muse, OpenClaw, and custom scripts. Discord bot runtime, outbound HMAC webhooks, and chat-driven mutations remain planned in [Issue #1027](https://github.com/irfndi/prism-liquidity-agent/issues/1027).
 
 ## What ships today
 
@@ -12,8 +12,9 @@ This guide covers the read-only surfaces that ship **today**, including the vers
 | Loopback HTTP | Set `AGENT_HTTP_PORT=18790` (default `0` = disabled) and restart the daemon. Then `curl http://127.0.0.1:18790/health`; also `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, `/agent-policy`. JSON routes are GET/HEAD only (the `/v1/events/stream` SSE stream is GET-only); writes return `405`. | low-latency polling and health checks without spawning a CLI per request |
 | Versioned read API | `GET /v1/summary`, `GET /v1/positions`, `GET /v1/scan/latest` on the same loopback port. Every envelope carries `schemaVersion: 1`. | stable bot-ready payloads (lanes, ranges, PnL, gates) without scraping logs or SQLite |
 | SSE event stream | `GET /v1/events/stream` (`text/event-stream`) on the same loopback port. Typed `position.*`, `safety_pause.*`, `scan.completed`, and `proposal.created` events with `Last-Event-ID` replay. | real-time open/close/OOR/pause alerts instead of polling diffs |
-| MCP | `prism mcp` over stdio. Read tools include `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy`, `prism_pending_proposals`, `prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`, `prism_report`; `prism_propose` writes only to the inert proposal queue, `prism_feedback` only returns a sanitized draft, and `prism_epoch_regression_file` only files an external GitHub report. There is deliberately **no approve tool**. Works with the daemon stopped and needs no wallet key. | MCP-capable agents (Claude Code, OpenCode, Codex, Gemini CLI, OpenClaw, Hermes, custom clients) |
+| MCP | `prism mcp` over stdio. Read tools include `prism_status`, `prism_positions`, `prism_decisions`, `prism_policy`, `prism_pending_proposals`, `prism_diagnostics`, `prism_health`, `prism_settlements`, `prism_managed_pools`, `prism_report`, `prism_scan_diag` (live market-gate rejection histogram + pool scores) and `prism_paper_drift` (paper-vs-live realism drift); `prism_propose` writes only to the inert proposal queue, `prism_feedback` only returns a sanitized draft, and `prism_epoch_regression_file` only files an external GitHub report. There is deliberately **no approve tool**. Works with the daemon stopped and needs no wallet key. | MCP-capable agents (Claude Code, OpenCode, Codex, pi, Gemini CLI, OpenClaw, Hermes, custom clients) |
 | Proposal queue | `prism propose --file proposal.json` (or stdin); inspect with `prism proposals`; a human runs `prism approve <proposalId>` or `prism reject <proposalId>`. Rows are inert until the daemon re-validates them next cycle. | explicit, human-approved actions only |
+| Multi-harness onboarding | `prism bot init --target mcp\|http-agent\|all` prints copy-paste MCP stdio config (Claude Code, Codex, OpenCode, pi) or the loopback `/v1` + SSE + OpenAPI recipe (OpenBot, Hermes, GrokBot, Muse, OpenClaw, scripts), plus SSH/Tailscale remote guidance. `--channel telegram\|discord` remains the legacy single-channel form. | wiring several harnesses and bots to one daemon without copying secrets |
 | Local-first BYO Telegram | `prism bot init` prints a placeholder `.env` + systemd snippet and probes `/health`; `prism bot run` long-polls Telegram with your own BotFather token and an explicit `TELEGRAM_ALLOWED_CHAT_IDS` allowlist; `prism bot card open\|pnl` renders deterministic cards from the loopback `/v1` API. | `/open`, `/scan`, `/status`, `/pnl`, `/help` plus SSE lifecycle alerts, with no Cloudflare Worker and no wallet key |
 
 `prism status --json` stdout is pure JSON (logs and banners go to stderr). Parse the JSON, never the human output. `prism scan-diag --json` runs a live market-gate scan against the live universe (network + RPC), so throttle and cache it — one `/scan` request per few minutes is plenty.
@@ -99,6 +100,64 @@ prism bot card pnl --period 30d --percent --hide-tip --api-url http://127.0.0.1:
 - **SSE alerts.** With the stream enabled (default), the bot subscribes to `GET /v1/events/stream`, reconnects with bounded backoff, forwards `Last-Event-ID`, and broadcasts `position.*`, `safety_pause.*`, and `proposal.created` alerts to the allowlisted chats. Delivery failures are logged (redacted) and never crash the poll loop.
 - **`/pnl` data.** The `/pnl` card reads the additive `GET /v1/summary?include=pnl` settled (priced, economic) closed-trade block (per-period closed count, win rate, realized USD/%, capital, fees, best/worst). A daemon that does not return that block produces an explicit "unavailable" message — never a fabricated zero card. `%` (or `percent`) hides every USD figure; `no-tip` hides the voluntary tip hint.
 
+### Multi-harness and remote bot connections
+
+One Prism daemon can be driven and watched by several harnesses and bots at the same time. Prism stays one-way: each harness spawns its own `prism mcp` process or reads the loopback API, and every write is an inert proposal row until a human approves it and the daemon re-validates it.
+
+```bash
+# Copy-paste MCP stdio config for Claude Code, Codex, OpenCode, and pi.
+prism bot init --target mcp
+
+# Loopback /v1 + SSE + OpenAPI recipe for OpenBot, Hermes, GrokBot, Muse,
+# OpenClaw, and custom scripts.
+prism bot init --target http-agent
+
+# Everything at once (MCP + HTTP/SSE + Telegram BYO bot + remote tunnel).
+prism bot init --target all --json
+
+# Legacy single-channel form, unchanged.
+prism bot init --channel telegram
+prism bot init --channel discord
+```
+
+`prism bot init` prints placeholders only: it never echoes a bot token, wallet key, or RPC URL. Passing both `--target` and `--channel` is refused instead of silently picking one.
+
+**MCP harnesses (Claude Code, Codex, OpenCode, pi).** The printed stdio config spawns `prism mcp`; each harness gets its own process while all of them share the same SQLite queue and read model:
+
+```json
+{
+  "mcpServers": {
+    "prism": {
+      "command": "prism",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Codex uses the equivalent `[mcp_servers.prism]` TOML section and OpenCode uses the `mcp` block printed by the command. Add `PRISM_CONFIG_DIR` / `PRISM_DATA_DIR` to the server env only when it should read a non-default profile (one config directory = one wallet/identity). Never put secrets in the snippet or argv.
+
+- **Attribution:** pass `sourceAgent` on `prism_propose` (`claude-code`, `codex`, `opencode`, `pi`, ...) so proposals from several harnesses stay distinguishable in the queue.
+- **Supervised writes:** set `AGENT_PROPOSAL_MODE=supervised` in the daemon environment; ENTER/REBALANCE then need a human `prism approve`, and the MCP server never needs a wallet key.
+- **Key isolation:** keep `WALLET_PRIVATE_KEY` out of every harness MCP env allowlist. For a hard boundary, run HTTP/remote bots as a separate OS user or container that cannot read `.env`, the keystore, or `prism.db`.
+- **Read-only diagnostics:** `prism_scan_diag` returns the live market-gate rejection histogram, top admitted pools and triage ordering; `prism_paper_drift` compares a paper profile database with the live ledger (verdict, matched-pool deltas, DLMM Pro low-TVL audit). Both are read-only and bounded.
+
+**HTTP / SSE agents (OpenBot, Hermes, GrokBot, Muse, OpenClaw, scripts).** Set `AGENT_HTTP_PORT=18790` on the daemon and restart it. The read-only API binds `127.0.0.1` only:
+
+```bash
+curl -s http://127.0.0.1:18790/health
+curl -s http://127.0.0.1:18790/v1/summary
+curl -s http://127.0.0.1:18790/v1/positions
+curl -s http://127.0.0.1:18790/v1/scan/latest
+```
+
+Every route is GET/HEAD-only (the SSE stream is GET-only) and writes return `405`. The command also prints the OpenAPI spec URL (`/v1/openapi.json`) for client generators; a build that predates the OpenAPI route returns 404, so fall back to the endpoint list.
+
+- **Same server, isolated user/container:** give the bot only the loopback API — no `.env`, wallet key, `prism` binary, MCP server, or filesystem access.
+- **Remote / cross-place:** keep the API on loopback and tunnel it. `ssh -N -L 18790:127.0.0.1:18790 <user>@<host>` (over plain SSH, or over Tailscale/WireGuard to the Prism host) makes the remote bot talk to `http://127.0.0.1:18790` locally.
+- **Never bind `AGENT_HTTP_PORT` on `0.0.0.0`**, port-forward it publicly, or put it behind an unauthenticated reverse proxy: the read API has no authentication.
+- **Concurrency:** several `prism mcp` stdio servers, up to 16 concurrent `/v1/events/stream` subscribers (beyond that the stream returns `503` with `sse_capacity_exceeded`), and one `prism bot run` Telegram process can all read the same daemon simultaneously. Only the daemon executes; bots never sign or approve.
+
 ### Push alerts are separate — and already shipped
 
 For one-way close, out-of-range, and safety-pause notifications, Prism's local alert sinks can push directly to Telegram, Discord, Slack, or a generic JSON webhook/ntfy without a Prism account. Configure the sink in the environment and verify delivery with `prism alert test --severity warning` (or the matching level for your `ALERT_MIN_SEVERITY`) and confirm the message arrives. `prism alert test` defaults to `info`; sinks silently skip severities below `ALERT_MIN_SEVERITY` while the command still prints `PASS`, and `--dry-run` only validates configuration without sending a request:
@@ -152,7 +211,7 @@ Copy this into Claude Code, OpenCode, Codex, Gemini CLI, OpenClaw, Hermes, or an
 
 > Read `docs/companion-bots.md` and `skills/prism/SKILL.md`. Build me a read-only Telegram companion bot for my local Prism daemon with `/status`, `/open`, `/scan`, and close/OOR alerts. Prefer the loopback `GET /v1/summary`, `GET /v1/positions`, and `GET /v1/scan/latest` JSON envelopes, and subscribe to `GET /v1/events/stream` (SSE) for `position.opened`/`position.closed`/`position.oor`/`safety_pause.*` alerts; fall back to `prism status --json --offline`, `prism portfolio --json`, `prism portfolio history --json`, and `prism scan-diag --json` (throttled to at most once every 5 minutes) when `AGENT_HTTP_PORT` is disabled. Never read or pass `WALLET_PRIVATE_KEY` or `.env` content, never call `prism approve`, redact RPC URLs and wallet addresses, and include a dry-run mode. Add tests for unknown commands, Prism being down, malformed JSON, SSE reconnects, and rate limits.
 
-The bot should refuse to start if it finds a wallet key in its environment, and should log only position ids and redacted values. Environment checks are not wallet isolation from a same-user `prism` invocation — see the security rules above; for strict isolation run it under a separate OS account with only the loopback HTTP API.
+The bot should refuse to start if it finds a wallet key in its environment, and should log only position ids and redacted values. Environment checks are not wallet isolation from a same-user `prism` invocation — see the security rules above; for strict isolation run it under a separate OS account with only the loopback HTTP API. For a mixed setup (a coding harness plus a chat/ops bot), start from `prism bot init --target all --json` and keep the printed placeholders — never paste real tokens, keys, or RPC URLs into a prompt.
 
 ## Planned (Issue #1027) — not shipped
 
