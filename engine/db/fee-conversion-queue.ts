@@ -7,7 +7,7 @@ import type {
   FeeConversionPendingRecord,
   FeeConversionPendingStatus,
 } from "../contracts/db-fee-conversion.js";
-import { queryAll, queryOne, runOne, tryDb } from "./context.js";
+import { hasColumn, queryAll, queryOne, runOne, tryDb } from "./context.js";
 
 /** Bounded retry budget before a stranded fee leg is terminalized. */
 const FEE_CONVERSION_DEFAULT_MAX_ATTEMPTS = 6;
@@ -38,6 +38,10 @@ interface FeeConversionPendingRow {
   readonly created_at: number;
   readonly updated_at: number;
   readonly next_retry_at: number;
+  readonly tx_signature: string | null;
+  readonly inflight_amount_atomic: string | null;
+  readonly claim_owner: string | null;
+  readonly claim_expires_at: number | null;
 }
 
 function parseStatus(value: string): FeeConversionPendingStatus {
@@ -60,6 +64,8 @@ function rowToRecord(row: FeeConversionPendingRow): FeeConversionPendingRecord {
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     nextRetryAt: Number(row.next_retry_at),
+    txSignature: row.tx_signature ?? null,
+    inflightAmountAtomic: row.inflight_amount_atomic ?? null,
   };
 }
 
@@ -173,8 +179,10 @@ function listDuePendingRows(
     db,
     `SELECT * FROM fee_conversion_pending
       WHERE status IN ('pending', 'partial') AND next_retry_at <= ?
+        AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= ?)
       ORDER BY next_retry_at ASC, created_at ASC, id ASC
       LIMIT ?`,
+    input.nowMs,
     input.nowMs,
     limit,
   );
@@ -288,7 +296,8 @@ function applyFailedAttempt(
   runOne(
     db,
     `UPDATE fee_conversion_pending
-        SET attempts = ?, last_error = ?, status = ?, updated_at = ?, next_retry_at = ?
+        SET attempts = ?, last_error = ?, status = ?, updated_at = ?, next_retry_at = ?,
+            claim_owner = NULL, claim_expires_at = NULL
       WHERE id = ?`,
     attempts,
     input.error,
@@ -317,7 +326,9 @@ function applyConvertedAttempt(
       db,
       `UPDATE fee_conversion_pending
           SET amount_atomic = '0', estimated_usd = 0, attempts = 0, last_error = NULL,
-              status = 'converted', updated_at = ?, next_retry_at = 0
+              status = 'converted', updated_at = ?, next_retry_at = 0,
+              claim_owner = NULL, claim_expires_at = NULL, tx_signature = NULL,
+              inflight_amount_atomic = NULL
         WHERE id = ?`,
       input.nowMs,
       row.id,
@@ -329,7 +340,9 @@ function applyConvertedAttempt(
     db,
     `UPDATE fee_conversion_pending
         SET amount_atomic = ?, estimated_usd = ?, attempts = 0, last_error = NULL,
-            status = 'partial', updated_at = ?, next_retry_at = ?
+            status = 'partial', updated_at = ?, next_retry_at = ?,
+            claim_owner = NULL, claim_expires_at = NULL, tx_signature = NULL,
+            inflight_amount_atomic = NULL
       WHERE id = ?`,
     remaining.toString(),
     remainingUsd,
@@ -345,12 +358,20 @@ function recordPendingAttempt(
     readonly id: string;
     readonly nowMs: number;
     readonly outcome: FeeConversionPendingAttemptOutcome;
+    readonly claimOwner?: string;
   },
 ): FeeConversionPendingRecord | null {
   return db.transaction((): FeeConversionPendingRecord | null => {
     const row = getPendingRow(db, input.id);
     if (row === null) return null;
     if (row.status !== "pending" && row.status !== "partial") return rowToRecord(row);
+    if (
+      input.claimOwner !== undefined &&
+      row.claim_owner !== null &&
+      row.claim_owner !== input.claimOwner
+    ) {
+      return rowToRecord(row);
+    }
     if (input.outcome.kind === "failed") {
       applyFailedAttempt(db, row, { nowMs: input.nowMs, error: input.outcome.error });
     } else {
@@ -401,6 +422,67 @@ export const feeConversionQueueMigration = {
   up: ensureFeeConversionPendingTable,
 } as const;
 
+function ensureFeeConversionInFlightColumns(db: Database): void {
+  const columns: ReadonlyArray<[string, string]> = [
+    ["tx_signature", "TEXT"],
+    ["inflight_amount_atomic", "TEXT"],
+    ["claim_owner", "TEXT"],
+    ["claim_expires_at", "INTEGER"],
+  ];
+  for (const [name, type] of columns) {
+    if (!hasColumn(db, "fee_conversion_pending", name)) {
+      db.exec(`ALTER TABLE fee_conversion_pending ADD COLUMN ${name} ${type}`);
+    }
+  }
+  const duplicateGroups = db
+    .query<{ position_id: string; pool_address: string; mint: string }, []>(
+      `SELECT position_id, pool_address, mint FROM fee_conversion_pending
+        WHERE status IN ('pending', 'partial')
+        GROUP BY position_id, pool_address, mint HAVING COUNT(*) > 1`,
+    )
+    .all();
+  for (const group of duplicateGroups) {
+    const rows = db
+      .query<
+        { id: string; amount_atomic: string; estimated_usd: number | null },
+        [string, string, string]
+      >(
+        `SELECT id, amount_atomic, estimated_usd FROM fee_conversion_pending
+          WHERE position_id = ? AND pool_address = ? AND mint = ?
+            AND status IN ('pending', 'partial')
+          ORDER BY created_at ASC, id ASC`,
+      )
+      .all(group.position_id, group.pool_address, group.mint);
+    const first = rows[0];
+    if (first === undefined) continue;
+    let total = 0n;
+    let usd: number | null = 0;
+    for (const row of rows) {
+      total += BigInt(row.amount_atomic);
+      usd = usd === null || row.estimated_usd === null ? null : usd + row.estimated_usd;
+    }
+    db.query(
+      "UPDATE fee_conversion_pending SET amount_atomic = ?, estimated_usd = ? WHERE id = ?",
+    ).run(total.toString(), usd, first.id);
+    for (const row of rows.slice(1)) {
+      db.query("DELETE FROM fee_conversion_pending WHERE id = ?").run(row.id);
+    }
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_fee_conversion_pending_active
+      ON fee_conversion_pending(position_id, pool_address, mint)
+      WHERE status IN ('pending', 'partial');
+    CREATE INDEX IF NOT EXISTS idx_fee_conversion_pending_claim
+      ON fee_conversion_pending(claim_expires_at);
+  `);
+}
+
+export const feeConversionInFlightMigration = {
+  version: 60,
+  name: "fee_conversion_pending_in_flight",
+  up: ensureFeeConversionInFlightColumns,
+} as const;
+
 /** Repository store composed into DbLive (and directly testable on a Database). */
 export function createFeeConversionQueueStore(db: Database) {
   return {
@@ -428,7 +510,67 @@ export function createFeeConversionQueueStore(db: Database) {
       readonly id: string;
       readonly nowMs: number;
       readonly outcome: FeeConversionPendingAttemptOutcome;
+      readonly claimOwner?: string;
     }): Effect.Effect<FeeConversionPendingRecord | null, Error> =>
       tryDb(() => recordPendingAttempt(db, input)),
+    claimFeeConversionPending: (input: {
+      readonly id: string;
+      readonly owner: string;
+      readonly nowMs: number;
+      readonly leaseExpiresAt: number;
+    }): Effect.Effect<boolean, Error> =>
+      tryDb(
+        () =>
+          runOne(
+            db,
+            `UPDATE fee_conversion_pending
+                SET claim_owner = ?, claim_expires_at = ?, updated_at = ?
+              WHERE id = ?
+                AND status IN ('pending', 'partial')
+                AND next_retry_at <= ?
+                AND (claim_owner IS NULL OR claim_expires_at IS NULL
+                     OR claim_expires_at <= ? OR claim_owner = ?)`,
+            input.owner,
+            input.leaseExpiresAt,
+            input.nowMs,
+            input.id,
+            input.nowMs,
+            input.nowMs,
+            input.owner,
+          ) > 0,
+      ),
+    releaseFeeConversionPendingClaim: (input: {
+      readonly id: string;
+      readonly owner: string;
+    }): Effect.Effect<void, Error> =>
+      tryDb(() => {
+        runOne(
+          db,
+          "UPDATE fee_conversion_pending SET claim_owner = NULL, claim_expires_at = NULL WHERE id = ? AND claim_owner = ?",
+          input.id,
+          input.owner,
+        );
+      }),
+    markFeeConversionPendingBroadcast: (input: {
+      readonly id: string;
+      readonly owner: string;
+      readonly signature: string;
+      readonly inflightAmountAtomic: string;
+      readonly nowMs: number;
+    }): Effect.Effect<boolean, Error> =>
+      tryDb(
+        () =>
+          runOne(
+            db,
+            `UPDATE fee_conversion_pending
+                SET tx_signature = ?, inflight_amount_atomic = ?, updated_at = ?
+              WHERE id = ? AND (claim_owner IS NULL OR claim_owner = ?)`,
+            input.signature,
+            input.inflightAmountAtomic,
+            input.nowMs,
+            input.id,
+            input.owner,
+          ) > 0,
+      ),
   };
 }
