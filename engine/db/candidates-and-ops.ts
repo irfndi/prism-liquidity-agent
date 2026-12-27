@@ -795,7 +795,13 @@ export function createCandidateOpsStore(
               ON CONFLICT(wallet_address, agent_instance_id) DO UPDATE SET
                 reason = excluded.reason,
                 triggered_at = excluded.triggered_at,
-                resolved_at = excluded.resolved_at`,
+                resolved_at = excluded.resolved_at
+              WHERE (excluded.resolved_at IS NOT NULL
+                     AND wallet_safety_pauses.resolved_at IS NULL)
+                 OR (excluded.resolved_at IS NULL
+                     AND excluded.triggered_at >= wallet_safety_pauses.triggered_at
+                     AND (wallet_safety_pauses.resolved_at IS NULL
+                          OR excluded.triggered_at > wallet_safety_pauses.resolved_at))`,
           pause.walletAddress,
           pause.agentInstanceId,
           pause.reason,
