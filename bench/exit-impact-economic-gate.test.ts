@@ -300,11 +300,11 @@ describe("measured exit-impact wired into [entry-net-gate] (launch/runner)", () 
     } as unknown as LivePoolFrame;
 
     const staticVerdict = await Effect.runPromise(
-      evaluateExpectedProfitGate(rt, frame, 50, undefined),
+      evaluateExpectedProfitGate(rt, frame, 50, undefined, false),
     );
     expect(staticVerdict.blocked).toBe(false);
     const measuredVerdict = await Effect.runPromise(
-      evaluateExpectedProfitGate(rt, frame, 50, 0.032),
+      evaluateExpectedProfitGate(rt, frame, 50, 0.032, false),
     );
     expect(measuredVerdict.blocked).toBe(true);
     if (measuredVerdict.blocked) {

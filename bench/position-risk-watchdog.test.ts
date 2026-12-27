@@ -13,7 +13,7 @@
  *   - fail-open on RPC errors (per pool, other held pools still evaluated);
  *   - normal scan cycles also get `[tremor-exit]` protection in paper mode.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import {
   DbService,
@@ -536,6 +536,241 @@ describe("position risk watchdog — protective exits on held paper positions", 
     expect(h.rt.trackedPositions.has("paper-fail-open-b")).toBe(false);
     expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
     expect(await Effect.runPromise(h.db.getSnapshotCount(POOL_B))).toBe(0);
+  });
+});
+
+describe("position risk watchdog — loss-cap fresh-observation confirmation", () => {
+  const confirmConfig = {
+    maxPositionLossPct: 0.1,
+    tremorExitMinDrops: 0,
+    takeProfitEnabled: false,
+    ilProtectionEnabled: false,
+  } as const;
+
+  // The confirmation counts only observations spaced past the adapter's 60 s
+  // mark cache, so these integration tests move wall-clock time between polls.
+  // Fake Date only (Effect scheduling stays on real microtasks).
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_700_000_000_000);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Live-identity row so an exact mark can be injected (paper marks are
+   *  range-clamped and cannot express a −11.6% vs −16% boundary precisely). */
+  function liveMarkPosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
+    return paperPosition({
+      positionId: POSITION_ID,
+      positionPubKey: "live-confirm-loss-cap-pubkey",
+      valueMarkKnown: true,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      highestValueUsd: 1_000,
+      ...overrides,
+    });
+  }
+
+  async function makeConfirmHarness(
+    confirmPolls: number,
+    initialMarkUsd: number,
+  ): Promise<{ readonly h: WatchdogHarness; setMark: (markUsd: number) => void }> {
+    let markUsd = initialMarkUsd;
+    const h = await makeHarness({
+      pools: { [POOL]: makePool({ address: POOL, currentPrice: 150 }) },
+      config: {
+        ...confirmConfig,
+        positionLossCapConfirmPolls: confirmPolls,
+        // Live identity so the injected mark is a real read mark and the close
+        // executes through executeLive (paper mode refuses live-pubkey rows).
+        paperTrading: false,
+        autonomousTokenMode: "live",
+      },
+      adapterOverrides: {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-live",
+        getPositionValueUsd: () => Effect.succeed(markUsd),
+      },
+    });
+    return { h, setMark: (next) => (markUsd = next) };
+  }
+
+  /** Live-mark harness whose valuation read can FAIL (null = unverified fallback). */
+  async function makeUnverifiedMarkHarness(
+    confirmPolls: number,
+    initialMarkUsd: number,
+    pool: PoolState,
+  ): Promise<{ readonly h: WatchdogHarness; setMark: (markUsd: number | null) => void }> {
+    let markUsd: number | null = initialMarkUsd;
+    const h = await makeHarness({
+      pools: { [POOL]: pool },
+      config: {
+        ...confirmConfig,
+        positionLossCapConfirmPolls: confirmPolls,
+        paperTrading: false,
+        autonomousTokenMode: "live",
+      },
+      adapterOverrides: {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-live",
+        getPositionValueUsd: () => Effect.succeed(markUsd),
+      },
+    });
+    return { h, setMark: (next) => (markUsd = next) };
+  }
+
+  it("requires two FRESH (>60 s apart) breach observations at confirmPolls 2", async () => {
+    const { h } = await makeConfirmHarness(2, 884); // −11.6% on a −10% cap
+    await seedPosition(h, liveMarkPosition());
+
+    const t0 = Date.now();
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+    expect(h.alerts).toHaveLength(0);
+    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+
+    // t=30 s: inside the 60 s mark cache — the poll may replay the SAME cached
+    // mark, so it must not count as a second observation and confirm an EXIT.
+    vi.setSystemTime(t0 + 30_000);
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+
+    // t=61 s: past the cache, a genuinely fresh breached read confirms.
+    vi.setSystemTime(t0 + 61_000);
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    const decision = h.decisions[0]!;
+    expect(decision.action).toBe("EXIT");
+    expect(decision.executed).toBe(true);
+    expect(decision.reasoning).toContain("[position-loss-cap]");
+    expect(decision.reasoning).toContain("[risk-watchdog]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row?.closedAt).not.toBeNull();
+  });
+
+  it("resets the streak on a healthy poll instead of confirming a stale breach", async () => {
+    const { h, setMark } = await makeConfirmHarness(2, 884);
+    await seedPosition(h, liveMarkPosition());
+
+    const t0 = Date.now();
+    await poll(h); // counted breach observation 1 — pending, no exit
+    expect(h.decisions).toHaveLength(0);
+
+    // t=30 s: −5% is back above the floor — a healthy poll resets immediately,
+    // even though it is inside the cache window.
+    vi.setSystemTime(t0 + 30_000);
+    setMark(950);
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+
+    // t=61 s: breach again — this is a NEW episode, so it needs its own fresh
+    // confirmation instead of landing the pre-reset observation.
+    vi.setSystemTime(t0 + 61_000);
+    setMark(884);
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+
+    // t=122 s: second fresh breach observation confirms.
+    vi.setSystemTime(t0 + 122_000);
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+  });
+
+  it("does not confirm from an unverified fallback mark, even a breached one", async () => {
+    // −11.6% verified at t=0; the $115.20 pool price makes the HODL fallback
+    // (≈$884) a BREACH but not a severe one, so only the confirmation gate —
+    // not the 1.5× bypass — decides whether the second poll exits.
+    const pool = makePool({ address: POOL, currentPrice: 115.2 });
+    const { h, setMark } = await makeUnverifiedMarkHarness(2, 884, pool);
+    await seedPosition(h, liveMarkPosition());
+
+    const t0 = Date.now();
+    await poll(h); // verified breach observation 1 — pending
+    expect(h.decisions).toHaveLength(0);
+
+    vi.setSystemTime(t0 + 61_000);
+    setMark(null); // live valuation read failed → unverified fallback substituted
+    await poll(h);
+    const pos = h.rt.trackedPositions.get(POSITION_ID);
+    expect(pos?.valueMarkKnown).toBe(false);
+    // The fallback estimate WAS below the −10% floor (≈$884 on $1,000), so an
+    // unguarded second observation would have confirmed the EXIT here.
+    expect(pos?.currentValueUsd ?? Number.NaN).toBeGreaterThan(850);
+    expect(pos?.currentValueUsd ?? Number.NaN).toBeLessThan(900);
+    expect(h.decisions).toHaveLength(0);
+    expect(h.rt.trackedPositions.size).toBe(1);
+
+    // t=122 s: a true verified breach confirms the PRESERVED streak.
+    vi.setSystemTime(t0 + 122_000);
+    setMark(884);
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+  });
+
+  it("does not let an unverified healthy fallback clear a pending breach streak", async () => {
+    // $150 pool price makes the HODL fallback read healthy (≈$1,000) while the
+    // live valuation read fails — it must neither reset nor count the streak.
+    const pool = makePool({ address: POOL, currentPrice: 150 });
+    const { h, setMark } = await makeUnverifiedMarkHarness(2, 884, pool);
+    await seedPosition(h, liveMarkPosition());
+
+    const t0 = Date.now();
+    await poll(h); // verified breach observation 1 — pending
+    expect(h.decisions).toHaveLength(0);
+
+    vi.setSystemTime(t0 + 30_000);
+    setMark(null);
+    await poll(h);
+    const pos = h.rt.trackedPositions.get(POSITION_ID);
+    expect(pos?.valueMarkKnown).toBe(false);
+    expect(pos?.currentValueUsd ?? 0).toBeGreaterThan(900);
+    expect(h.decisions).toHaveLength(0);
+
+    // t=61 s: the real verified breach is the second FRESH observation, so the
+    // pending t=0 streak still confirms (the fallback never cleared it).
+    vi.setSystemTime(t0 + 61_000);
+    setMark(884);
+    await poll(h);
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+  });
+
+  it("bypasses confirmation on a severe 1.5× crash (a rug never waits a poll)", async () => {
+    const { h } = await makeConfirmHarness(5, 840); // −16% ≥ 1.5 × 10% cap
+    await seedPosition(h, liveMarkPosition());
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    const decision = h.decisions[0]!;
+    expect(decision.action).toBe("EXIT");
+    expect(decision.executed).toBe(true);
+    expect(decision.reasoning).toContain("[position-loss-cap]");
+    expect(decision.reasoning).toContain("[risk-watchdog]");
+    expect(h.rt.trackedPositions.size).toBe(0);
+    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+    expect(row?.closedAt).not.toBeNull();
+  });
+
+  it("keeps the shipped single-poll behavior at confirmPolls 1", async () => {
+    const { h } = await makeConfirmHarness(1, 884);
+    await seedPosition(h, liveMarkPosition());
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(1);
+    expect(h.decisions[0]?.reasoning).toContain("[position-loss-cap]");
+    expect(h.rt.trackedPositions.size).toBe(0);
   });
 });
 

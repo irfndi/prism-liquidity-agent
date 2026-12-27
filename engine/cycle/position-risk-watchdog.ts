@@ -47,10 +47,13 @@ import {
   paperClmmMarkDetailsUsd,
 } from "../pnl.js";
 import {
+  confirmLossCapBreach,
   isPositionLossCapBreached,
+  isSeverePositionLossCapBreach,
   positionLossCapReasoning,
   positionLossFraction,
   resolveEffectiveMaxPositionLossPct,
+  type LossCapBreachState,
 } from "../position-loss-cap.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { EntryPrepService, type EntryPrepApi } from "../services.js";
@@ -83,6 +86,32 @@ import { executePaper } from "./paper-execution.js";
 import { classifyExitCooldownTrigger, shouldPaperExitGoLive } from "./program-policy.js";
 import { estimatePositionValue, quoteAdjustedHodlUsd } from "./position-mark.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+
+/**
+ * Per-runtime loss-cap breach observations for the opt-in confirmation
+ * (`POSITION_LOSS_CAP_CONFIRM_POLLS`). Keyed by runtime so the watchdog closure
+ * owns the state without widening `LiveProgramRuntime`; the map is collected
+ * with the runtime.
+ */
+const lossCapStreaksByRuntime = new WeakMap<LiveProgramRuntime, Map<string, LossCapBreachState>>();
+
+function lossCapStreaksFor(rt: LiveProgramRuntime): Map<string, LossCapBreachState> {
+  let streaks = lossCapStreaksByRuntime.get(rt);
+  if (streaks === undefined) {
+    streaks = new Map<string, LossCapBreachState>();
+    lossCapStreaksByRuntime.set(rt, streaks);
+  }
+  return streaks;
+}
+
+function pruneLossCapStreaks(
+  streaks: Map<string, LossCapBreachState>,
+  activeIds: ReadonlySet<string>,
+): void {
+  for (const positionId of streaks.keys()) {
+    if (!activeIds.has(positionId)) streaks.delete(positionId);
+  }
+}
 
 function effectiveBounds(pos: PositionRecord): {
   readonly lowerBinId: number;
@@ -409,6 +438,63 @@ function evaluateWatchdogIlDominance(
   return { ilUsd, hodlValueUsd, feesClaimedUsd };
 }
 
+/**
+ * Left-tail hard stop (capital protection wins over every other gate), with the
+ * opt-in fresh-observation confirmation. Returns the EXIT decision once the
+ * breach is confirmed (or severe); null while a breach is still pending.
+ */
+function evaluateWatchdogLossCap(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+): AgentDecision | null {
+  const lossInput = {
+    depositedUsd: pos.depositedUsd,
+    currentValueUsd: pos.currentValueUsd,
+    cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+    cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+    maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
+  };
+  const confirmPolls = rt.config.positionLossCapConfirmPolls ?? 1;
+  const breached = isPositionLossCapBreached(lossInput);
+  const severeBreach = isSeverePositionLossCapBreach(lossInput);
+  // Opt-in confirmation: a breach only fires after `confirmPolls` FRESH
+  // observations (spaced past the 60 s adapter mark cache), so a cached mark
+  // replay cannot double-count itself. Default 1 = exit on this poll. A deep
+  // crash at/over 1.5× the cap bypasses confirmation entirely.
+  //
+  // Once confirmation is armed, an UNVERIFIED fallback mark (the live valuation
+  // read returned null and a HODL/deposit estimate substituted) is not
+  // evidence: it may neither advance a pending streak into an EXIT nor reset
+  // one. The severe bypass still fires (a rug never waits), and confirmPolls 1
+  // keeps its shipped immediate behavior.
+  const unverifiedFallback = confirmPolls > 1 && pos.valueMarkKnown !== true;
+  const confirmation =
+    unverifiedFallback && !severeBreach
+      ? null
+      : confirmLossCapBreach(lossCapStreaksFor(rt), pos.positionId, {
+          breached,
+          confirmPolls,
+          nowMs: Date.now(),
+          severeBreach,
+        });
+  if (confirmation === null) return null;
+  if (confirmation.pending && confirmation.streak === 1) {
+    logger.info(
+      "[risk-watchdog] loss-cap breach awaiting a fresh confirming observation (past the 60 s mark cache)",
+      {
+        pool: pool.address,
+        position: pos.positionId,
+        streak: confirmation.streak,
+        confirmPolls,
+      },
+    );
+  }
+  return confirmation.fire
+    ? watchdogExitDecision(pool.address, pos.positionId, positionLossCapReasoning(lossInput))
+    : null;
+}
+
 function evaluateProtectiveExit(
   rt: LiveProgramRuntime,
   pos: PositionRecord,
@@ -417,20 +503,8 @@ function evaluateProtectiveExit(
 ): Effect.Effect<AgentDecision | null, never> {
   return Effect.gen(function* () {
     // 1. Left-tail hard stop (capital protection wins over every other gate).
-    const lossInput = {
-      depositedUsd: pos.depositedUsd,
-      currentValueUsd: pos.currentValueUsd,
-      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
-      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-      maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
-    };
-    if (isPositionLossCapBreached(lossInput)) {
-      return watchdogExitDecision(
-        pool.address,
-        pos.positionId,
-        positionLossCapReasoning(lossInput),
-      );
-    }
+    const lossCapDecision = evaluateWatchdogLossCap(rt, pos, pool);
+    if (lossCapDecision !== null) return lossCapDecision;
     // 2. Repeated-tremor bounce / re-break exit.
     if (tremorVerdict?.exit === true && tremorVerdict.reasoning !== null) {
       return watchdogExitDecision(pool.address, pos.positionId, tremorVerdict.reasoning);
@@ -889,6 +963,7 @@ function executeWatchdogExit(
       yield* sendWatchdogExitAlert(rt, pool, pos, decision);
       rt.trackedPositions.delete(pos.positionId);
       rt.tremorTracker.clear(pos.positionId);
+      lossCapStreaksFor(rt).delete(pos.positionId);
       rt.equityPeakSpikeCorroborator?.clear(pos.positionId);
       logger.info("[risk-watchdog] protective EXIT executed", {
         pool: decision.poolAddress,
@@ -1058,6 +1133,7 @@ function runHeldPositionRiskPoll(
       else list.push(pos);
     }
     rt.tremorTracker.prune(activeIds);
+    pruneLossCapStreaks(lossCapStreaksFor(rt), activeIds);
     pruneEquityPeakSpikeCandidates(rt, activeIds);
     if (positionsByPool.size === 0) return;
     const heldPools = [...positionsByPool.keys()];

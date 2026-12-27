@@ -441,6 +441,28 @@ export interface AppConfigCore {
    */
   readonly singleSidedMaxPositionLossPct?: number;
   /**
+   * Consecutive fast-watchdog observations a loss-cap breach must persist
+   * before the `[position-loss-cap]` EXIT fires
+   * (`POSITION_LOSS_CAP_CONFIRM_POLLS`, default 1 = immediate, the shipped
+   * behavior). `>= 2` confirms the breach across that many FRESH observations
+   * — each counted at least 61 s after the previous one, past the adapter's
+   * 60 s `getPositionValueUsd` mark cache, so a cached repeat cannot
+   * double-count; `2` therefore means two fresh observations >= 61 s apart,
+   * NOT two 30 s polls. A healthy poll resets the streak, and a drawdown at or
+   * over 1.5× the effective cap still exits on the first poll (rug bypass).
+   * Integer, clamped 1–10.
+   */
+  readonly positionLossCapConfirmPolls?: number;
+  /**
+   * Opt-in asymmetric payoff floor for the normal-lane `[expected-profit]`
+   * ENTER gate (`EXPECTED_PROFIT_MIN_RISK_REWARD_RATIO`, default 0 = off):
+   * the modeled expected net must cover `ratio × positionSizeUsd ×
+   * effectiveLossCapPct` (the dollars the stop can lose), where the effective
+   * cap is the single-sided cap for single-sided entries when it is > 0.
+   * Inert at 0 or with a zero/disabled loss cap. Clamped 0–5.
+   */
+  readonly expectedProfitMinRiskRewardRatio?: number;
+  /**
    * LP Upgrade 3 risk-budget ceiling (`RISK_BUDGET_MAX_TRADE_RISK_PCT`):
    * maximum fraction of account equity one position may lose at its stop,
    * priced over `stopLossPct + roundTripCostPct` (modeled swap/tx drag).

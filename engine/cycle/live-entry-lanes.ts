@@ -39,6 +39,7 @@ import {
   applyNormalEntryRangeFields,
   expectedProfitRangeHalfWidth,
   normalEntryRangeReasonSuffix,
+  resolveNormalEntrySingleSidedSide,
 } from "../paper-ledger.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
@@ -1546,6 +1547,16 @@ export function runEnterSlotPhase(
             const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
             const effectiveSupportRangePlan =
               belowSpotBidAskPlan === null ? supportRangePlan : null;
+            // The deposit shape execution will force, resolved from the SAME
+            // precedence the decision fields use: below-spot BidAsk wins, then
+            // the support-range band (two-sided), then the TA dip (which owns
+            // the shape — a support-spot dip with no forced leg is two-sided),
+            // then the TP-rearm dip when no TA dip exists. The economic gates
+            // price THAT shape's loss cap.
+            const normalEntrySingleSidedSide =
+              belowSpotBidAskPlan !== null
+                ? belowSpotBidAskPlan.forceSingleSided
+                : resolveNormalEntrySingleSidedSide(supportRangePlan, frame.poolTaDip, tpRearmPlan);
             const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth(supportRangePlan);
             if (belowSpotBidAskPlan !== null) {
               logger.info("[below-spot-bidask] normal-lane entry plan", {
@@ -1628,9 +1639,13 @@ export function runEnterSlotPhase(
               releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
               minSizeUsd: rt.entryFloorUsd(),
               checkExpectedProfit: (sizeUsd) =>
-                evaluateExpectedProfitGate(rt, frame, sizeUsd).pipe(
-                  Effect.map((result) => result.blocked),
-                ),
+                evaluateExpectedProfitGate(
+                  rt,
+                  frame,
+                  sizeUsd,
+                  undefined,
+                  normalEntrySingleSidedSide !== undefined,
+                ).pipe(Effect.map((result) => result.blocked)),
             });
             // Only a path that actually attempted a consultation may write
             // breaker metadata; a cache-only sizing pass did no provider I/O.

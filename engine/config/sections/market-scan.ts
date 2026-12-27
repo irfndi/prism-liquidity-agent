@@ -459,6 +459,24 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       1,
     );
+    // Opt-in confirmation for the fast watchdog's loss cap: 1 = immediate exit
+    // (shipped behavior); >= 2 requires that many breached FRESH observations
+    // — each counted at least 61 s after the previous one (past the adapter's
+    // 60 s mark cache), so cached mark replays cannot double-count; 2 = two
+    // fresh observations >= 61 s apart, NOT "two 30 s polls = 60 s". A drawdown
+    // at/over 1.5× the cap still exits on the first poll.
+    const positionLossCapConfirmPolls = Math.ceil(
+      yield* validatedNumber("POSITION_LOSS_CAP_CONFIRM_POLLS", 1, 1, 10),
+    );
+    // Opt-in asymmetric payoff floor for the normal-lane [expected-profit]
+    // gate: modeled expected net must cover ratio × (size × loss cap).
+    // 0 = off (zero behavior change).
+    const expectedProfitMinRiskRewardRatio = yield* validatedNumber(
+      "EXPECTED_PROFIT_MIN_RISK_REWARD_RATIO",
+      0,
+      0,
+      5,
+    );
     // LP Upgrade 3 (opt-in): risk-budget and fractional-Kelly entry sizing.
     // Risk budget caps every ticket so a stop-out costs at most this fraction
     // of equity (stop distance + modeled round-trip swap/tx drag). Kelly
@@ -792,6 +810,8 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       feeStarvationMinFeesUsd,
       maxPositionLossPct,
       singleSidedMaxPositionLossPct,
+      positionLossCapConfirmPolls,
+      expectedProfitMinRiskRewardRatio,
       riskBudgetMaxTradeRiskPct,
       kellySizingEnabled,
       kellyFractionMultiplier,

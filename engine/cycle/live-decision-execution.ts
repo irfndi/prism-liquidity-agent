@@ -555,7 +555,13 @@ export function installDecisionExecutionHelpers(
           const economic =
             decision.positionMode === "launch"
               ? yield* evaluateLaunchEntryNetGate(rt, frame, sizeUsd, impactPct)
-              : yield* evaluateExpectedProfitGate(rt, frame, sizeUsd, impactPct);
+              : yield* evaluateExpectedProfitGate(
+                  rt,
+                  frame,
+                  sizeUsd,
+                  impactPct,
+                  entrySingleSidedSide !== undefined,
+                );
           if (!economic.blocked) return false;
           yield* rt.memory
             .upsert({

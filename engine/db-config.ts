@@ -75,6 +75,12 @@ export interface DbConfigSpec {
   readonly max?: number;
   /** Reject a negative value instead of clamping it to `min` (0 = unlimited). */
   readonly rejectNegative?: boolean;
+  /**
+   * Normalize to an integer the way the env loader does (`Math.ceil`) after
+   * clamping, so a DB row resolves to the SAME runtime value its env form
+   * would (e.g. `POSITION_LOSS_CAP_CONFIRM_POLLS=2.7` → 3 in both layers).
+   */
+  readonly integer?: boolean;
   /** Fallback used only by the bin-step range cross-check (env > DB > default). */
   readonly default?: number;
 }
@@ -297,6 +303,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "expectedProfitHoldingMs",
     min: 0,
     max: 2_592_000_000,
+    default: 0,
+  },
+  {
+    envKey: "EXPECTED_PROFIT_MIN_RISK_REWARD_RATIO",
+    kind: "number",
+    field: "expectedProfitMinRiskRewardRatio",
+    min: 0,
+    max: 5,
     default: 0,
   },
   {
@@ -887,6 +901,15 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 1,
   },
   {
+    envKey: "POSITION_LOSS_CAP_CONFIRM_POLLS",
+    kind: "number",
+    field: "positionLossCapConfirmPolls",
+    min: 1,
+    max: 10,
+    default: 1,
+    integer: true,
+  },
+  {
     envKey: "POSITION_RISK_POLL_MS",
     kind: "number",
     field: "positionRiskPollMs",
@@ -1341,7 +1364,10 @@ export function parseDbConfigValue(
   const value = Number(trimmed);
   if (!Number.isFinite(value)) return null;
   if (spec.rejectNegative === true && value < 0) return null;
-  return clampDbConfigNumber(spec, value);
+  const clamped = clampDbConfigNumber(spec, value);
+  // Match the env loader's integer normalization (Math.ceil) so a DB row can
+  // never report a fractional count while enforcement rounds it up.
+  return spec.integer === true ? Math.ceil(clamped) : clamped;
 }
 
 /**

@@ -13,6 +13,7 @@ import {
   resolveEnterDailyFeesUsd,
 } from "../fee-capture.js";
 import { expectedProfitRangeHalfWidth } from "../paper-ledger.js";
+import { evaluateRiskRewardPayoff } from "../position-loss-cap.js";
 import { hasMeasuredFees } from "../types.js";
 import { effectiveEntrySwapCostPct } from "../exit-impact.js";
 import {
@@ -39,6 +40,37 @@ export type EntryEconomicGateResult =
   | { readonly blocked: true; readonly reason: string };
 
 const PASS: EntryEconomicGateResult = { blocked: false };
+
+/** Default loss cap when `MAX_POSITION_LOSS_PCT` is unset (mirrors position-loss-cap). */
+const DEFAULT_MAX_POSITION_LOSS_PCT = 0.35;
+
+interface EntryLossCapConfig {
+  readonly maxPositionLossPct?: number | undefined;
+  readonly singleSidedMaxPositionLossPct?: number | undefined;
+}
+
+/**
+ * The loss cap an entry will actually carry once open: the dedicated
+ * single-sided cap when execution will force a single-sided deposit and
+ * `SINGLE_SIDED_MAX_POSITION_LOSS_PCT > 0`, else the symmetric
+ * `MAX_POSITION_LOSS_PCT` (default 0.35). Mirrors
+ * `resolveEffectiveMaxPositionLossPct`; the caller supplies the EXECUTION-RESOLVED
+ * shape (not just the TA dip) so a TP-rearm single-sided Y entry, a below-spot
+ * BidAsk bid and a support-range band each price the cap the position will
+ * really enforce.
+ */
+function resolveEntryEffectiveLossCapPct(config: EntryLossCapConfig, singleSided: boolean): number {
+  const configuredBase = config.maxPositionLossPct;
+  const base =
+    configuredBase != null && Number.isFinite(configuredBase)
+      ? configuredBase
+      : DEFAULT_MAX_POSITION_LOSS_PCT;
+  const dedicated = config.singleSidedMaxPositionLossPct;
+  if (singleSided && dedicated != null && Number.isFinite(dedicated) && dedicated > 0) {
+    return dedicated;
+  }
+  return base;
+}
 
 function measuredExitSlippageNote(
   staticSwapCostPct: number,
@@ -265,12 +297,103 @@ export function evaluateLvrFeeHurdleGate(
   });
 }
 
-/** `[expected-profit]` for normal-lane entries (true = blocked). */
+function recordExpectedProfitReject(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  reason: string,
+  reasoning: string,
+): Effect.Effect<void, never> {
+  return rt.audit
+    .recordDecision({
+      timestamp: Date.now(),
+      cycleId: frame.cycleId,
+      poolAddress: frame.poolAddress,
+      action: "ENTER",
+      confidence: 0,
+      reasoning,
+      metrics: frame.metrics,
+      riskResult: {
+        approved: false,
+        reason,
+      },
+      executed: false,
+      paperTrading: rt.config.paperTrading,
+    })
+    .pipe(Effect.catch(() => Effect.void));
+}
+
+interface ExpectedProfitFloorInput {
+  readonly expectedNetUsd: number;
+  readonly positionSizeUsd: number;
+  readonly holdingDays: number;
+  readonly dailyFeesUsd: number;
+  readonly minNetUsd: number;
+  readonly slippageNote: string;
+  readonly effectiveLossCapPct: number;
+  readonly minRiskRewardRatio: number;
+}
+
+/**
+ * The two measured floors on the expected net, in priority order: the opt-in
+ * asymmetric payoff ratio first (it can be the stricter structural bound), then
+ * the derived one-round-trip minimum. Returns null when the entry clears both.
+ */
+function evaluateExpectedProfitFloor(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  input: ExpectedProfitFloorInput,
+): Effect.Effect<EntryEconomicGateResult | null, never> {
+  return Effect.gen(function* () {
+    const {
+      expectedNetUsd,
+      positionSizeUsd,
+      holdingDays,
+      dailyFeesUsd,
+      minNetUsd,
+      slippageNote,
+      effectiveLossCapPct,
+      minRiskRewardRatio,
+    } = input;
+    // Opt-in asymmetric payoff floor: the expected net must cover a multiple of
+    // the dollars the stop can actually lose. Inert at ratio 0 (shipped default)
+    // or with a disabled/zero loss cap, so the default path is byte-identical.
+    const payoff = evaluateRiskRewardPayoff({
+      expectedNetUsd,
+      positionSizeUsd,
+      effectiveLossCapPct,
+      minRiskRewardRatio,
+    });
+    if (payoff.blocked) {
+      const reason = `[expected-profit] [risk-reward] expected net $${expectedNetUsd.toFixed(2)} < required $${payoff.requiredNetUsd.toFixed(2)} (${minRiskRewardRatio.toFixed(2)} × stop risk $${payoff.stopRiskUsd.toFixed(2)} on $${positionSizeUsd.toFixed(0)} at ${(effectiveLossCapPct * 100).toFixed(0)}% loss cap)${slippageNote}`;
+      yield* recordExpectedProfitReject(
+        rt,
+        frame,
+        reason,
+        `[expected-profit] [risk-reward] expected net $${expectedNetUsd.toFixed(2)} below ${minRiskRewardRatio.toFixed(2)}× stop risk $${payoff.stopRiskUsd.toFixed(2)} = required $${payoff.requiredNetUsd.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (size $${positionSizeUsd.toFixed(0)}, ${(effectiveLossCapPct * 100).toFixed(0)}% loss cap)${slippageNote} — negative-asymmetry entry refused`,
+      );
+      return { blocked: true, reason };
+    }
+    if (expectedNetUsd > minNetUsd) return null;
+    const reason = `[expected-profit] net $${expectedNetUsd.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over holding period${slippageNote}`;
+    yield* recordExpectedProfitReject(
+      rt,
+      frame,
+      reason,
+      `[expected-profit] expected net $${expectedNetUsd.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (stable fees $${dailyFeesUsd.toFixed(2)}/day, size $${positionSizeUsd.toFixed(0)})${slippageNote} — fees do not cover entry/exit costs`,
+    );
+    return { blocked: true, reason };
+  });
+}
+
+/** `[expected-profit]` for normal-lane entries (true = blocked). `singleSided`
+ *  is the EXECUTION-RESOLVED deposit shape (below-spot BidAsk / TA dip /
+ *  TP-rearm), so the payoff floor prices the loss cap the position will carry. */
 export function evaluateExpectedProfitGate(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
   positionSizeUsd: number,
-  measuredExitSlippagePct?: number | null,
+  measuredExitSlippagePct: number | null | undefined,
+  singleSided: boolean,
 ): Effect.Effect<EntryEconomicGateResult, never> {
   return Effect.gen(function* () {
     if (!(positionSizeUsd > 0)) return PASS;
@@ -330,25 +453,19 @@ export function evaluateExpectedProfitGate(
       holdingDays,
     });
     const minNetUsd = derivedMinNetUsd.value;
-    if (expected == null || expected > minNetUsd) return PASS;
-    const reason = `[expected-profit] net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over holding period${slippageNote}`;
-    yield* rt.audit
-      .recordDecision({
-        timestamp: Date.now(),
-        cycleId: frame.cycleId,
-        poolAddress: frame.poolAddress,
-        action: "ENTER",
-        confidence: 0,
-        reasoning: `[expected-profit] expected net $${expected.toFixed(2)} <= min $${minNetUsd.toFixed(2)} over ${(holdingDays * 24).toFixed(1)}h holding period (stable fees $${dailyFeesUsd.toFixed(2)}/day, size $${positionSizeUsd.toFixed(0)})${slippageNote} — fees do not cover entry/exit costs`,
-        metrics: frame.metrics,
-        riskResult: {
-          approved: false,
-          reason,
-        },
-        executed: false,
-        paperTrading: rt.config.paperTrading,
-      })
-      .pipe(Effect.catch(() => Effect.void));
-    return { blocked: true, reason };
+    // Unmeasured fees fail open, exactly like before: the payoff ratio cannot
+    // vote on an expected net it does not have.
+    if (expected == null) return PASS;
+    const floorVerdict = yield* evaluateExpectedProfitFloor(rt, frame, {
+      expectedNetUsd: expected,
+      positionSizeUsd,
+      holdingDays,
+      dailyFeesUsd,
+      minNetUsd,
+      slippageNote,
+      effectiveLossCapPct: resolveEntryEffectiveLossCapPct(rt.config, singleSided),
+      minRiskRewardRatio: rt.config.expectedProfitMinRiskRewardRatio ?? 0,
+    });
+    return floorVerdict ?? PASS;
   });
 }
