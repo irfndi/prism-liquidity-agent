@@ -20,7 +20,7 @@ import {
   paperCloseCostsUsd,
 } from "../fee-capture.js";
 import { computeRealizedPnlUsd } from "../pnl.js";
-import { alignTickRange, tickFromPrice } from "../venue-math.js";
+import { alignTickRange, priceFromTick, tickFromPrice } from "../venue-math.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const CLMM_PAPER_CLOSE_COST_MODEL = {
@@ -79,6 +79,8 @@ interface ClmmPaperExitDecision {
   readonly reason: "stop-loss" | "take-profit" | "timebox";
   readonly realizedPnlUsd: number;
   readonly closeCostsUsd: number;
+  /** Live entry overhead debited in addition to close costs (0 for venues without it). */
+  readonly entryOverheadUsd: number;
 }
 
 interface ClmmPaperPositionBase {
@@ -108,6 +110,14 @@ export interface ClmmPaperObservationView {
   readonly feeAprPct: number | null;
   readonly poolAgeHours: number | null;
   readonly quotePriceUsd: number | null;
+  /**
+   * Measured conservative daily fees (minimum across the venue's fee windows).
+   * Present only when the provider published windowed prints; consumers that
+   * want honest measured accrual read it instead of the modeled `fees24hUsd`.
+   */
+  readonly stableDailyFeesUsd?: number | null;
+  /** Sort key for candidate ranking (measured stable APR when known). */
+  readonly rankAprPct?: number | null;
 }
 
 interface ClmmPaperObservationInput {
@@ -119,6 +129,8 @@ interface ClmmPaperObservationInput {
   readonly feeAprPct?: number | null | undefined;
   readonly poolAgeHours?: number | null | undefined;
   readonly quotePriceUsd?: number | null | undefined;
+  readonly stableDailyFeesUsd?: number | null | undefined;
+  readonly rankAprPct?: number | null | undefined;
 }
 
 interface ClmmPaperClosedSummary {
@@ -157,6 +169,35 @@ export interface ClmmPaperLaneAdapter<TObservation, TPosition extends ClmmPaperP
     now: number,
     makePositionId: (poolAddress: string) => string,
   ) => TPosition | null;
+  /**
+   * Lane-specific mark (`currentPrice` is a positive finite observation price).
+   * Omitted = the shared two-sided concentrated-LP mark. Position shapes the
+   * shared mark cannot represent (a below-market quote-only bid ladder) supply
+   * their own exact valuation here.
+   */
+  readonly markValueUsd?: (
+    position: TPosition,
+    view: ClmmPaperObservationView,
+    currentPrice: number,
+  ) => number;
+  /**
+   * Lane-specific in-range fee accrual. Omitted = the shared concentrated
+   * share (`computeClmmPaperFeeAccrual`). Honest lanes that refuse the
+   * concentration model supply a measured flat-share accrual here.
+   */
+  readonly feeAccrualUsd?: (
+    position: TPosition,
+    view: ClmmPaperObservationView,
+    config: ClmmPaperConfig,
+    currentPrice: number,
+    elapsedMs: number,
+  ) => number;
+  /**
+   * Live entry overhead debited from realized PnL at close (0 when omitted).
+   * Venues that pay a measurable entry cost (DLMM Pro rent/fees) report it
+   * here so paper closes experience the same cost hurdle as live.
+   */
+  readonly entryOverheadUsd?: (position: TPosition) => number;
 }
 
 interface ClmmPaperLaneInput<TObservation, TPosition extends ClmmPaperPositionBase> {
@@ -237,7 +278,9 @@ export function normalizeClmmPaperObservation(
 ): ClmmPaperObservationView {
   const priceNative = finitePositive(input.priceNative) ? input.priceNative : null;
   const quotePriceUsd = finitePositive(input.quotePriceUsd) ? input.quotePriceUsd : null;
-  return {
+  const stableDailyFeesUsd = finiteNonNegativeOrNull(input.stableDailyFeesUsd);
+  const rankAprPct = finiteNumberOrNull(input.rankAprPct);
+  const baseView: ClmmPaperObservationView = {
     poolAddress: input.poolAddress,
     priceNative,
     tvlUsd: finiteNonNegativeOrNull(input.tvlUsd),
@@ -247,6 +290,8 @@ export function normalizeClmmPaperObservation(
     poolAgeHours: finiteNonNegativeOrNull(input.poolAgeHours),
     quotePriceUsd,
   };
+  const withStable = stableDailyFeesUsd === null ? baseView : { ...baseView, stableDailyFeesUsd };
+  return rankAprPct === null ? withStable : { ...withStable, rankAprPct };
 }
 
 /**
@@ -315,6 +360,52 @@ export function computeClmmLpValueUsd(params: ClmmLpValueParams): number {
   return Number.isFinite(value) && value >= 0 ? value : depositedUsd;
 }
 
+interface ClmmSingleSidedYValueParams {
+  readonly depositedUsd: number;
+  readonly lowerPrice: number;
+  readonly upperPrice: number;
+  readonly currentPrice: number;
+  readonly entryQuotePriceUsd?: number | null | undefined;
+  readonly currentQuotePriceUsd?: number | null | undefined;
+}
+
+/**
+ * Exact mark for a 100% quote-token (Y) position spanning `[lower, upper]`,
+ * the shape a below-market single-sided-Y bid ladder starts in.
+ *
+ * At or above `upperPrice` the position is 100% Y (a quote-only bid waiting
+ * for a dip): value = deposited, zero IL, no fee-bearing inventory. Inside the
+ * range the standard CLMM curve converts Y into X as price falls; below
+ * `lowerPrice` the position is 100% X and takes the full downside. Values are
+ * normalized so the deposit (one unit of Y at the entry price) equals
+ * `depositedUsd`. Invalid inputs fall back to the cost basis.
+ */
+export function computeClmmSingleSidedYValueUsd(params: ClmmSingleSidedYValueParams): number {
+  const { depositedUsd, lowerPrice, upperPrice, currentPrice } = params;
+  if (
+    !allFinitePositive([depositedUsd, lowerPrice, upperPrice, currentPrice]) ||
+    lowerPrice >= upperPrice
+  ) {
+    return finiteNonNegative(depositedUsd);
+  }
+  const sqrtLower = Math.sqrt(lowerPrice);
+  const sqrtUpper = Math.sqrt(upperPrice);
+  const liquiditySpan = sqrtUpper - sqrtLower;
+  if (!(liquiditySpan > 0)) return finiteNonNegative(depositedUsd);
+  // One unit of liquidity holds exactly `liquiditySpan` quote tokens at the
+  // band's upper edge, so the per-deposit liquidity is 1/span and the mark is
+  // the standard value-per-liquidity formula normalized by that span.
+  const valuePerQuote = clmmValuePerLiquidity(currentPrice, lowerPrice, upperPrice) / liquiditySpan;
+  if (!Number.isFinite(valuePerQuote) || valuePerQuote < 0) {
+    return finiteNonNegative(depositedUsd);
+  }
+  const value =
+    depositedUsd *
+    valuePerQuote *
+    quoteUsdScale(params.entryQuotePriceUsd, params.currentQuotePriceUsd);
+  return Number.isFinite(value) && value >= 0 ? value : depositedUsd;
+}
+
 /**
  * Estimated share of pool fees captured while in range: proportional TVL
  * slice × range concentration, capped at `PAPER_ACCRUAL_MAX_CONCENTRATION`
@@ -358,6 +449,28 @@ export function isClmmPriceInRange(
   );
 }
 
+/**
+ * Tick-grid in-range predicate: the active tick is in range when
+ * `lower <= tick < upper` (upper EXCLUSIVE). A price exactly at the upper
+ * bound means the active tick sits at/above the band — the live position is
+ * out of range and earns nothing — so honest measured accrual uses this
+ * predicate, never the inclusive display predicate above.
+ */
+function isClmmPriceInRangeUpperExclusive(
+  currentPrice: number | null | undefined,
+  lowerPrice: number | null | undefined,
+  upperPrice: number | null | undefined,
+): boolean {
+  return (
+    finitePositive(currentPrice) &&
+    finitePositive(lowerPrice) &&
+    finitePositive(upperPrice) &&
+    lowerPrice < upperPrice &&
+    currentPrice >= lowerPrice &&
+    currentPrice < upperPrice
+  );
+}
+
 function hasValidAccrualWindow(params: ClmmPaperFeeAccrualParams): boolean {
   return (
     Number.isFinite(params.elapsedMs) &&
@@ -385,6 +498,30 @@ export function computeClmmPaperFeeAccrual(params: ClmmPaperFeeAccrualParams): n
   const windowMs = Math.min(params.elapsedMs, 2 * params.refreshIntervalMs);
   const share = computeClmmFeeShare(params);
   if (!(share > 0)) return 0;
+  const accrual = params.fees24hUsd * share * (windowMs / DAY_MS);
+  return Number.isFinite(accrual) && accrual > 0 ? accrual : 0;
+}
+
+/**
+ * The same in-range accrual at the honest flat TVL share
+ * (`min(positionSizeUsd / poolTvlUsd, 1)`) — no range-concentration multiplier.
+ * Used by lanes whose live counterpart pays measured per-bin fees rather than
+ * a fabricated concentrated share. Out-of-range, missing fee/TVL, or invalid
+ * elapsed windows accrue 0.
+ */
+export function computeClmmPaperFlatFeeAccrual(params: ClmmPaperFeeAccrualParams): number {
+  if (
+    !finitePositive(params.fees24hUsd) ||
+    !finitePositive(params.poolTvlUsd) ||
+    !finitePositive(params.positionSizeUsd) ||
+    !isClmmPriceInRangeUpperExclusive(params.currentPrice, params.lowerPrice, params.upperPrice) ||
+    !hasValidAccrualWindow(params)
+  ) {
+    return 0;
+  }
+  const share = Math.min(params.positionSizeUsd / params.poolTvlUsd, 1);
+  if (!(share > 0)) return 0;
+  const windowMs = Math.min(params.elapsedMs, 2 * params.refreshIntervalMs);
   const accrual = params.fees24hUsd * share * (windowMs / DAY_MS);
   return Number.isFinite(accrual) && accrual > 0 ? accrual : 0;
 }
@@ -464,6 +601,127 @@ export function alignedTickRangeForPriceBand(input: ClmmTickRangeInput): ClmmTic
   return { lowerTick: aligned.lowerTick, upperTick: aligned.upperTick };
 }
 
+/**
+ * DLMM Pro program tick bounds (`MIN_TICK_ID` / `MAX_TICK_ID` in the pinned
+ * SDK port). Mirrored here so a paper only-bid band can never claim a tick the
+ * live program would refuse.
+ */
+const DLMM_PRO_MIN_TICK_ID = -443_636;
+const DLMM_PRO_MAX_TICK_ID = 443_636;
+
+interface ClmmBelowMarketRangeInput {
+  readonly priceNative: number;
+  readonly currentTick: number;
+  readonly tickSpacing: number;
+  readonly halfWidthPct: number;
+  readonly decimalsX: number | null | undefined;
+  readonly decimalsY: number | null | undefined;
+}
+
+/** Spacing-aligned below-market band plus the human prices its ticks encode. */
+export interface ClmmBelowMarketRange {
+  readonly lowerTick: number;
+  readonly upperTick: number;
+  readonly lowerPrice: number;
+  readonly upperPrice: number;
+}
+
+function programAlignedTickBounds(
+  tickSpacing: number,
+): { readonly minTick: number; readonly maxTick: number } | null {
+  if (!Number.isSafeInteger(tickSpacing) || tickSpacing <= 0) return null;
+  const minTick = Math.ceil(DLMM_PRO_MIN_TICK_ID / tickSpacing) * tickSpacing;
+  const maxTick = Math.floor(DLMM_PRO_MAX_TICK_ID / tickSpacing) * tickSpacing;
+  return Number.isSafeInteger(minTick) && Number.isSafeInteger(maxTick)
+    ? { minTick, maxTick }
+    : null;
+}
+
+function alignedDownTick(tick: number, tickSpacing: number): number | null {
+  if (!Number.isSafeInteger(tick)) return null;
+  const aligned = Math.floor(tick / tickSpacing) * tickSpacing;
+  return Number.isSafeInteger(aligned) ? aligned : null;
+}
+
+function humanPriceFromTick(
+  tick: number,
+  decimalsX: number | null | undefined,
+  decimalsY: number | null | undefined,
+): number | null {
+  const atomic = priceFromTick(tick);
+  if (atomic === null) return null;
+  const scale = atomicPriceScale(decimalsX, decimalsY);
+  if (scale === null) return null;
+  const price = atomic * scale;
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+/**
+ * Spacing-aligned range STRICTLY BELOW the active tick, the geometry a
+ * SOL-funded single-sided quote (Y) bid ladder opens in — the same shape the
+ * live DLMM Pro cycle uses (`belowMarketSingleSidedYRange` in
+ * `engine/dlmm-pro-live-cycle.ts`, owned in parallel; keep the two in step).
+ *
+ * The upper bound is the last full spacing step below the active tick, so the
+ * position starts out-of-range ABOVE (100% quote, $0 fees) and only fills as
+ * price dips. The band keeps the straddling entry's full tick width, placed
+ * downward from that upper bound. Requires finite positive input, integer
+ * spacing/active tick, known decimals, and a valid tick band. Null otherwise.
+ */
+export function belowMarketQuoteRange(
+  input: ClmmBelowMarketRangeInput,
+): ClmmBelowMarketRange | null {
+  const ticks = belowMarketTickBounds(input);
+  if (ticks === null) return null;
+  const lowerPrice = humanPriceFromTick(ticks.lowerTick, input.decimalsX, input.decimalsY);
+  const upperPrice = humanPriceFromTick(ticks.upperTick, input.decimalsX, input.decimalsY);
+  if (lowerPrice === null || upperPrice === null || !(lowerPrice < upperPrice)) return null;
+  return { ...ticks, lowerPrice, upperPrice };
+}
+
+interface ClmmBelowMarketTickBounds {
+  readonly lowerTick: number;
+  readonly upperTick: number;
+}
+
+function alignedStraddleTicks(input: ClmmBelowMarketRangeInput): ClmmBelowMarketTickBounds | null {
+  const band = priceBandAround(input.priceNative, input.halfWidthPct);
+  if (band === null) return null;
+  return alignedTickRangeForPriceBand({
+    ...band,
+    tickSpacing: input.tickSpacing,
+    decimalsX: input.decimalsX,
+    decimalsY: input.decimalsY,
+  });
+}
+
+function belowMarketLowerTick(
+  upperTick: number,
+  widthTicks: number,
+  bounds: { readonly minTick: number; readonly maxTick: number },
+): number | null {
+  if (upperTick > bounds.maxTick || upperTick <= bounds.minTick) return null;
+  const lowerTick = Math.max(upperTick - widthTicks, bounds.minTick);
+  if (!Number.isSafeInteger(lowerTick) || !(lowerTick < upperTick)) return null;
+  return lowerTick;
+}
+
+function belowMarketTickBounds(input: ClmmBelowMarketRangeInput): ClmmBelowMarketTickBounds | null {
+  if (!Number.isSafeInteger(input.currentTick)) return null;
+  const bounds = programAlignedTickBounds(input.tickSpacing);
+  if (bounds === null) return null;
+  const activeAligned = alignedDownTick(input.currentTick, input.tickSpacing);
+  if (activeAligned === null) return null;
+  const straddle = alignedStraddleTicks(input);
+  if (straddle === null) return null;
+  const widthTicks = straddle.upperTick - straddle.lowerTick;
+  if (!Number.isSafeInteger(widthTicks) || widthTicks <= 0) return null;
+  const upperTick = activeAligned - input.tickSpacing;
+  const lowerTick = belowMarketLowerTick(upperTick, widthTicks, bounds);
+  if (lowerTick === null) return null;
+  return { lowerTick, upperTick };
+}
+
 /** Common admission floors for a normalized CLMM observation. */
 export function meetsClmmPaperMarketFloors(
   view: Pick<ClmmPaperObservationView, "tvlUsd" | "volume24hUsd" | "feeAprPct" | "poolAgeHours">,
@@ -481,15 +739,35 @@ export function meetsClmmPaperMarketFloors(
   );
 }
 
+interface ClmmPaperExitReasonInput {
+  readonly equityUsd: number;
+  readonly depositedUsd: number;
+  readonly ageMs: number;
+  readonly toleranceUsd: number;
+  readonly config: Pick<ClmmPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs">;
+}
+
+function clmmPaperExitReason(
+  input: ClmmPaperExitReasonInput,
+): ClmmPaperExitDecision["reason"] | null {
+  const stopLossThreshold = input.depositedUsd * (1 - input.config.stopLossPct);
+  const takeProfitThreshold = input.depositedUsd * (1 + input.config.takeProfitPct);
+  if (input.equityUsd <= stopLossThreshold + input.toleranceUsd) return "stop-loss";
+  if (input.equityUsd >= takeProfitThreshold - input.toleranceUsd) return "take-profit";
+  return input.ageMs >= input.config.maxHoldMs ? "timebox" : null;
+}
+
 /**
  * Paper exit decision for an existing open position using its already-updated
  * mark/fees. Precedence: stop-loss → take-profit → timebox. Realized PnL
- * subtracts the modeled paper close costs.
+ * subtracts the modeled paper close costs and any lane entry overhead
+ * (`entryOverheadUsd`, 0 for venues that charge none).
  */
 export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
   position: TPosition,
   now: number,
   config: Pick<ClmmPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs">,
+  entryOverheadUsd: number | null | undefined = 0,
 ): ClmmPaperExitDecision | null {
   if (position.closedAt !== null || !finitePositive(position.depositedUsd)) return null;
   if (!Number.isFinite(now) || !Number.isFinite(position.openedAt)) return null;
@@ -499,16 +777,7 @@ export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
   const ageMs = Math.max(now - position.openedAt, 0);
   const toleranceUsd =
     Number.EPSILON * 8 * Math.max(1, Math.abs(depositedUsd), Math.abs(equityUsd));
-  const stopLossThreshold = depositedUsd * (1 - config.stopLossPct);
-  const takeProfitThreshold = depositedUsd * (1 + config.takeProfitPct);
-  const reason: ClmmPaperExitDecision["reason"] | null =
-    equityUsd <= stopLossThreshold + toleranceUsd
-      ? "stop-loss"
-      : equityUsd >= takeProfitThreshold - toleranceUsd
-        ? "take-profit"
-        : ageMs >= config.maxHoldMs
-          ? "timebox"
-          : null;
+  const reason = clmmPaperExitReason({ equityUsd, depositedUsd, ageMs, toleranceUsd, config });
   if (reason === null) return null;
   const closeCostsUsd = paperCloseCostsUsd({
     positionSizeUsd: depositedUsd,
@@ -516,6 +785,7 @@ export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
     cumulativeGrossFeesUsd: finiteNonNegative(position.cumulativeFeesUsd),
     ...CLMM_PAPER_CLOSE_COST_MODEL,
   });
+  const overheadUsd = finitePositive(entryOverheadUsd) ? entryOverheadUsd : 0;
   const grossRealizedUsd = computeRealizedPnlUsd(
     finiteNonNegative(position.currentValueUsd),
     finiteNonNegative(position.cumulativeFeesUsd),
@@ -524,7 +794,8 @@ export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
   return {
     reason,
     closeCostsUsd,
-    realizedPnlUsd: grossRealizedUsd - closeCostsUsd,
+    entryOverheadUsd: overheadUsd,
+    realizedPnlUsd: grossRealizedUsd - closeCostsUsd - overheadUsd,
   };
 }
 
@@ -557,32 +828,51 @@ function buildClosedOutcome<TPosition extends ClmmPaperPositionBase>(
   };
 }
 
-function closeIfDue<TPosition extends ClmmPaperPositionBase>(
+function closeIfDue<TObservation, TPosition extends ClmmPaperPositionBase>(
   position: TPosition,
   now: number,
   config: ClmmPaperConfig,
+  adapter: ClmmPaperLaneAdapter<TObservation, TPosition>,
 ): UpdatedOpenPosition<TPosition> | null {
-  const exit = evaluateClmmPaperExit(position, now, config);
+  const exit = evaluateClmmPaperExit(
+    position,
+    now,
+    config,
+    adapter.entryOverheadUsd?.(position) ?? 0,
+  );
   return exit === null ? null : buildClosedOutcome(position, exit, now);
 }
 
-function updateOpenPosition<TObservation, TPosition extends ClmmPaperPositionBase>(
+function resolvePaperMarkUsd<TObservation, TPosition extends ClmmPaperPositionBase>(
   position: TPosition,
-  observation: TObservation | undefined,
-  view: ClmmPaperObservationView | null,
-  now: number,
+  view: ClmmPaperObservationView,
+  currentPrice: number,
+  adapter: ClmmPaperLaneAdapter<TObservation, TPosition>,
+): number {
+  const defaultMarkUsd = computeClmmLpValueUsd({
+    depositedUsd: position.depositedUsd,
+    entryPrice: position.entryPriceNative,
+    lowerPrice: position.lowerPrice,
+    upperPrice: position.upperPrice,
+    currentPrice,
+    entryQuotePriceUsd: position.entryQuotePriceUsd,
+    currentQuotePriceUsd: view.quotePriceUsd,
+  });
+  const laneMarkUsd = adapter.markValueUsd?.(position, view, currentPrice);
+  return laneMarkUsd !== undefined && Number.isFinite(laneMarkUsd) && laneMarkUsd >= 0
+    ? laneMarkUsd
+    : defaultMarkUsd;
+}
+
+function resolvePaperAccrualUsd<TObservation, TPosition extends ClmmPaperPositionBase>(
+  position: TPosition,
+  view: ClmmPaperObservationView,
   config: ClmmPaperConfig,
-): UpdatedOpenPosition<TPosition> | null {
-  if (position.closedAt !== null) return null;
-  const currentPrice = view?.priceNative ?? null;
-  if (observation === undefined || view === null || !finitePositive(currentPrice)) {
-    // A missing/unpriced observation must not disable exits forever: a
-    // paper position still timebox-closes at its last stored mark/fees so
-    // it cannot lock a slot and virtual cash indefinitely.
-    return closeIfDue(position, now, config);
-  }
-  const elapsedMs = Math.max(now - position.lastAccruedAt, 0);
-  const accrualUsd = computeClmmPaperFeeAccrual({
+  currentPrice: number,
+  elapsedMs: number,
+  adapter: ClmmPaperLaneAdapter<TObservation, TPosition>,
+): number {
+  const defaultAccrualUsd = computeClmmPaperFeeAccrual({
     fees24hUsd: view.fees24hUsd ?? 0,
     poolTvlUsd: view.tvlUsd ?? 0,
     positionSizeUsd: position.depositedUsd,
@@ -593,22 +883,50 @@ function updateOpenPosition<TObservation, TPosition extends ClmmPaperPositionBas
     elapsedMs,
     refreshIntervalMs: config.refreshIntervalMs,
   });
-  const currentValueUsd = computeClmmLpValueUsd({
-    depositedUsd: position.depositedUsd,
-    entryPrice: position.entryPriceNative,
-    lowerPrice: position.lowerPrice,
-    upperPrice: position.upperPrice,
+  const laneAccrualUsd = adapter.feeAccrualUsd?.(position, view, config, currentPrice, elapsedMs);
+  return laneAccrualUsd !== undefined && Number.isFinite(laneAccrualUsd)
+    ? Math.max(laneAccrualUsd, 0)
+    : defaultAccrualUsd;
+}
+
+function updateOpenPosition<TObservation, TPosition extends ClmmPaperPositionBase>(
+  position: TPosition,
+  observation: TObservation | undefined,
+  view: ClmmPaperObservationView | null,
+  now: number,
+  config: ClmmPaperConfig,
+  adapter: ClmmPaperLaneAdapter<TObservation, TPosition>,
+): UpdatedOpenPosition<TPosition> | null {
+  if (position.closedAt !== null) return null;
+  const currentPrice = view?.priceNative ?? null;
+  if (observation === undefined || view === null || !finitePositive(currentPrice)) {
+    // A missing/unpriced observation must not disable exits forever: a
+    // paper position still timebox-closes at its last stored mark/fees so
+    // it cannot lock a slot and virtual cash indefinitely.
+    return closeIfDue(position, now, config, adapter);
+  }
+  const elapsedMs = Math.max(now - position.lastAccruedAt, 0);
+  const accrualUsd = resolvePaperAccrualUsd(
+    position,
+    view,
+    config,
     currentPrice,
-    entryQuotePriceUsd: position.entryQuotePriceUsd,
-    currentQuotePriceUsd: view.quotePriceUsd,
-  });
+    elapsedMs,
+    adapter,
+  );
+  const currentValueUsd = resolvePaperMarkUsd(position, view, currentPrice, adapter);
   const updated: TPosition = {
     ...position,
     currentValueUsd,
     cumulativeFeesUsd: finiteNonNegative(position.cumulativeFeesUsd) + accrualUsd,
     lastAccruedAt: now,
   };
-  const exit = evaluateClmmPaperExit(updated, now, config);
+  const exit = evaluateClmmPaperExit(
+    updated,
+    now,
+    config,
+    adapter.entryOverheadUsd?.(updated) ?? 0,
+  );
   return exit === null ? { active: updated } : buildClosedOutcome(updated, exit, now);
 }
 
@@ -636,8 +954,12 @@ function rankCandidates<TObservation, TPosition extends ClmmPaperPositionBase>(
     .sort((a, b) => {
       const aView = adapter.viewObservation(a);
       const bView = adapter.viewObservation(b);
+      // The lane may publish a MEASURED stable APR sort key; the modeled
+      // admission APR remains the fallback (and the floor is evaluated on it).
+      const aRank = aView.rankAprPct ?? aView.feeAprPct ?? -1;
+      const bRank = bView.rankAprPct ?? bView.feeAprPct ?? -1;
       return (
-        (bView.feeAprPct ?? 0) - (aView.feeAprPct ?? 0) ||
+        bRank - aRank ||
         (bView.tvlUsd ?? 0) - (aView.tvlUsd ?? 0) ||
         aView.poolAddress.localeCompare(bView.poolAddress)
       );
@@ -684,7 +1006,7 @@ function advanceOpenPositionBook<TObservation, TPosition extends ClmmPaperPositi
     if (position.closedAt !== null) continue;
     const observation = observationByPool.get(position.poolAddress);
     const view = observation === undefined ? null : adapter.viewObservation(observation);
-    const updated = updateOpenPosition(position, observation, view, now, config);
+    const updated = updateOpenPosition(position, observation, view, now, config, adapter);
     if (updated === null) continue;
     if (updated.closed !== undefined && updated.closedSummary !== undefined) {
       closedPositions.push(updated.closed);

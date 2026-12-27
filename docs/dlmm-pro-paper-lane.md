@@ -34,62 +34,93 @@ mapping.
 ## Simulation model
 
 Deliberately small; documented assumptions are the honest limitations of a
-data-only prototype (no on-chain DLMM Pro position read):
+data-only prototype (no on-chain DLMM Pro position read). The 2026-12
+paper-vs-live audit (`FRONTIER-SOL` 15:08Z earned $0 live while paper booked
++$2.11; `TAPP-SOL` live lost ~16%; a $25 ticket pays ~0.005 SOL entry
+overhead live and $0 paper) drove the honest live-mirror changes below.
 
 - **Fail-closed access gate.** ENTER requires all of: venue
   `meteora-dlmm-pro`, positive native price and tick spacing, a safe-integer
   current tick, known token decimals, a non-null fee schedule,
-  `pool_config.is_activated === true`, the live action switches
-  (`add_liquidity_enabled`, `remove_liquidity_enabled`, `swap_enabled`) all
-  `true`, `actionsDisabled === false`, `circuitBreakerTripped === false`, a
-  known activation timestamp at or before now, and
-  `poolEnterEligibility.eligible === true`. The live payload has no activation
-  timestamp, so an activated pool is anchored at its `created_at`; the breaker
-  is cleared only by an explicit `is_activated` + `add_liquidity_enabled` +
-  `swap_enabled` all `true`, and anything absent or unknown stays unknown. A
-  blacklisted pool (`is_blacklisted: true`) is never eligible. Any unknown or
-  disabled state blocks entry — a pool that cannot be proven open never opens
-  a paper position.
-- **Scheduled-fee admission and accrual.** The fee APR floor is evaluated on
-  the time-weighted expected average fee percentage over the configured hold
+  `isActive === true`, `actionsDisabled === false`,
+  `circuitBreakerTripped === false`, a known activation timestamp at or before
+  now, and `poolEnterEligibility.eligible === true`. The provider's
+  `poolEnterEligibility` already folds the live action switches
+  (`add_liquidity_enabled`, `remove_liquidity_enabled`, `swap_enabled`) and
+  `is_activated`/blacklist state; anything absent or unknown blocks entry — a
+  pool that cannot be proven open never opens a paper position.
+- **Token-safety parity.** An explicitly blacklisted pool is refused, and a
+  non-SOL / non-stablecoin leg reported with a live freeze authority
+  (`freezeDisabled === false`) that the provider did not verify is refused.
+  SOL and the configured `STABLECOIN_MINTS` allowlist are exempt. Unknown
+  safety metadata fails open, exactly like the live cycle's screen.
+- **Scheduled-fee admission.** The fee APR floor is evaluated on the
+  time-weighted expected average fee percentage over the configured hold
   horizon (`DLMM_PRO_PAPER_HOLD_HORIZON_HOURS`, default 12h): expected fees =
   average fee% × measured 24h volume, expected fee APR = expected fees × 365 /
-  TVL. A transient cliff-fee print never qualifies a pool on its own. Paper
-  fees accrue from that same scheduled average, so a decaying pool's paper
-  income follows its schedule instead of a spike.
-- **Range:** entry constructs a percentage price band around the observed
-  native price: `[entry × (1 − halfWidth), entry × (1 + halfWidth)]`, default
-  ±15% (`DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT`). Tick-aligned bounds for the
-  band are recorded on the row when alignment succeeds; they do not drive the
-  mark.
-- **Mark value:** the shared constant-liquidity concentrated-LP mark for
-  `[lower, upper]`, normalized so the entry price values the position exactly
-  at `depositedUsd`; when both entry and current quote-token (tokenY) USD
-  prices are finite positive, the mark is scaled by
-  `currentQuoteUsd / entryQuoteUsd`, otherwise the native-price mark stands.
-  Invalid prices fall back to the deposited basis, never NaN.
-- **Fee accrual:** while `currentPrice` is inside the range, accrue
-  `scheduledFees24hUsd × share × elapsed / 24h`, where
-  `share = clamp((deposited / tvl) × concentration, 0, 1)`,
-  `concentration = clamp(2 / rangeSpanFraction, 1, 5)`, and elapsed is capped
-  at `2 × refreshIntervalMs` (same anti-lump guard as the other paper lanes).
-  Out-of-range, zero-fee, zero-TVL, and invalid windows accrue exactly 0. The
-  share is an estimate (no on-chain liquidity distribution), so treat fee
-  numbers as a prototype estimate, not measured capture.
-- **Admission filters (defaults):** the access gate above, TVL ≥ $20,000,
-  scheduled expected fee APR ≥ 50%, pool age ≥ 24h (unknown age fails closed);
-  ranked by scheduled fee APR desc (TVL desc, pool address asc tiebreak); one
-  open position per pool; max 3 open positions; entries stop when virtual cash
-  is exhausted.
+  TVL. A transient cliff-fee print never qualifies a pool on its own — live
+  admission uses the same scheduled metric.
+- **Candidate ordering.** Candidates are ordered by the measured stable
+  windowed fee APR when the API publishes fee windows
+  (`min(fees1h × 24, fees4h × 6, fees12h × 2, fees24h)`), exactly mirroring the
+  live `candidateOrder`; the scheduled expected APR is only the fallback when
+  no measured print is usable. A decayed 24h burst therefore cannot outrank a
+  genuinely hot pool.
+- **Entry geometry mirrors live execution.** A SOL-quoted pool (tokenY = the
+  SOL mint) opens the SAME below-market single-sided SOL bid the live cycle
+  opens: the band's upper tick is the last full spacing step below the active
+  tick and keeps the straddling entry's full tick width, so the position starts
+  OUT OF RANGE ABOVE — 100% SOL, `$0` fee income — and only fills as price
+  dips. Non-SOL-quoted pools keep live's two-sided straddle
+  `[entry × (1 − halfWidth), entry × (1 + halfWidth)]` (default ±15%,
+  `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT`); tick-aligned bounds are recorded on
+  the row in both shapes.
+- **Mark value.** A live-mirror below-market bid is valued with the exact
+  single-sided-Y CLMM curve: at/above the band it is worth exactly the deposit
+  (zero IL, zero fees); inside the band it converts SOL → token X as price
+  falls; below the band it is 100% token X and takes the full downside. Two-sided
+  rows keep the shared constant-liquidity mark normalized so the entry price
+  values the position exactly at `depositedUsd`. When both entry and current
+  quote-token USD prices are finite positive, either mark is scaled by
+  `currentQuoteUsd / entryQuoteUsd`. Invalid prices fall back to the deposited
+  basis, never NaN.
+- **Fee accrual: flat measured share, no concentration multiplier.** While the
+  active price is inside the band (tick-grid semantics: lower inclusive, upper
+  exclusive) the lane accrues `dailyFeesUsd × (depositedUsd / TVL) × elapsed /
+  24h`. There is deliberately NO range-concentration multiplier — the old
+  silent 5× inflated `$228.86` of modeled fees against `-$132.30` of price/IL
+  on the audited book. A live-mirror position uses the conservative measured
+  stable windowed daily fee when the API publishes windows; a legacy two-sided
+  row keeps the scheduled expected base. Elapsed is capped at
+  `2 × refreshIntervalMs`; out-of-range, zero fee/TVL, and invalid windows
+  accrue exactly 0.
+- **Entry overhead is real.** Every funded live DLMM Pro entry pays a measured
+  `~0.005 SOL` (rent/fees). Paper closes debit `0.005 SOL ×` the entry SOL
+  price (from `entryQuotePriceUsd` on a SOL-quoted row) or a finite `$0.30`
+  fallback when the SOL price is unavailable, in addition to the shared paper
+  close costs. A `$25` ticket therefore faces a real ~1–3% round-trip hurdle
+  instead of a free entry.
+- **Admission filters (defaults):** the access/safety gates above, TVL ≥
+  $20,000, scheduled expected fee APR ≥ 50%, pool age ≥ 24h (unknown age fails
+  closed); ordered by measured stable APR (scheduled APR fallback, TVL desc,
+  pool address asc tiebreak); one open position per pool; max 3 open positions;
+  entries stop when virtual cash is exhausted.
 - **Exit rules:** evaluated on equity (`currentValueUsd + cumulativeFeesUsd`)
   in priority order: stop-loss (`equity ≤ deposited × (1 − 15%)`),
   take-profit (`equity ≥ deposited × (1 + 10%)`), timebox (`age ≥ 12h`).
   Thresholds are inclusive with precision-aware comparisons. On exit,
-  `realizedPnlUsd = currentValue + fees − deposited − paperCloseCostsUsd`
-  (round-trip swaps 0.5% each leg, daily harvest $0.01, 5% fee conversion
-  haircut, $0.001/tx — the existing paper close-cost model). A missing pool
-  observation still evaluates exits at the stored mark/fees, so a timebox exit
-  fires on age alone and a dead pool cannot lock a slot/cash forever.
+  `realizedPnlUsd = currentValue + fees − deposited − paperCloseCostsUsd −
+  entryOverheadUsd` (round-trip swaps 0.5% each leg, daily harvest $0.01, 5%
+  fee conversion haircut, $0.001/tx — the existing paper close-cost model —
+  plus the live entry overhead above). A missing pool observation still
+  evaluates exits at the stored mark/fees, so a timebox exit fires on age alone
+  and a dead pool cannot lock a slot/cash forever.
+- **Legacy rows.** Rows written before the live-mirror change (two-sided
+  straddles at market) are detected by their recorded entry/upper ticks and
+  keep the shared two-sided mark and scheduled accrual base, so an existing
+  book stays readable. `prism dlmm-pro-paper reset` clears them; the
+  pre-change `+$` figures come from the inflated straddle model and are not
+  comparable to the honest book.
 - **Persistence/restart:** the engine loads all rows from
   `dlmm_pro_paper_positions` each refresh; open rows are marked/accrued/exited,
   then candidates are opened within remaining slots and virtual cash
@@ -153,8 +184,12 @@ data-only prototype (no on-chain DLMM Pro position read):
   on-chain position accounting/settlement, its own safety gates and formal
   invariants); removing the `PAPER_TRADING` guard must never be how it ships.
 - **No panic-exit/MEV modeling**, no multi-position per pool (today one open
-  per pool), and no compounding/scale-in. Scheduled-fee and range models are
-  approximations, not on-chain liquidity simulation.
+  per pool), and no compounding/scale-in. A live-mirror SOL bid re-anchors only
+  by exiting and re-entering (the paper book has no rebalance path); its mark
+  is the exact curve, but fill timing still comes from the observed price, not
+  an on-chain swap simulation. Non-SOL pools keep the two-sided straddle and
+  its scheduled fee model — those rows are less faithful than the SOL-quoted
+  live-mirror shape and should be read as a prototype estimate.
 - **Not comparable to Meteora PnL** until the paper lane accumulates its own
   cohort; it is a shadow book, not part of the primary portfolio or status
   totals.
@@ -184,13 +219,25 @@ The lane's gate/bookkeeping invariants are modeled in
   covered by JS regression tests.
 - Project check skill and coverage record:
   `.opencode/skills/verify-dlmm-pro-paper/SKILL.md`. Run:
-  `bun run verify:tla && bun run verify:lean && bun run test -- bench/pool-kind.test.ts bench/dlmm-pro-readonly.test.ts bench/dlmm-pro-paper-service.test.ts bench/dlmm-pro-paper-e2e.test.ts bench/venue-inspect.test.ts bench/migration-chain.test.ts bench/orca-paper-refresh-loop.test.ts bench/lean-parity.test.ts`.
+  `bun run verify:tla && bun run verify:lean && bun run test -- bench/pool-kind.test.ts bench/dlmm-pro-readonly.test.ts bench/dlmm-pro-paper-service.test.ts bench/dlmm-pro-paper-honesty.test.ts bench/clmm-paper-kernel.test.ts bench/dlmm-pro-paper-e2e.test.ts bench/venue-inspect.test.ts bench/migration-chain.test.ts bench/orca-paper-refresh-loop.test.ts bench/lean-parity.test.ts`.
 
 ## Tests
 
+- `bench/dlmm-pro-paper-honesty.test.ts` — the paper-vs-live incident suite:
+  SOL-quoted below-market geometry (out-of-range above, $0 fees on a flat/rally
+  `FRONTIER-SOL` case), exact single-sided-Y marks for a halfway dip, a full
+  fill at the lower edge (~16% loss with costs, the `TAPP-SOL` reproduction),
+  below-band full downside, stable-window fee accrual with no 5× inflation,
+  measured-APR ordering, blacklist/freeze parity, entry-overhead deduction
+  (including the $0.30 fallback), and legacy-row / shared-kernel invariants.
+- `bench/clmm-paper-kernel.test.ts` — pure kernel coverage for the below-market
+  tick geometry, the single-sided-Y curve, the flat accrual (upper-exclusive
+  in-range), the additive stable/rank view fields, and the pinned shared
+  two-sided mark / 5× concentration reference used by Raydium and Orca.
 - `bench/dlmm-pro-paper-service.test.ts` — pure admission/mark/accrual/exit
   tests over the shared kernel, including the fail-closed access matrix and
-  scheduled-fee horizon averaging/decay bounds.
+  scheduled-fee horizon averaging/decay bounds, plus the honest flat DLMM Pro
+  accrual and entry overhead.
 - `bench/dlmm-pro-readonly.test.ts` / `bench/dlmm-pro-market-service.test.ts`
   — scheduled-fee curve math, activation/circuit-breaker access gate, and the
   read-only provider.
