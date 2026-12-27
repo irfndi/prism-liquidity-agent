@@ -1,0 +1,23 @@
+Prism Status
+============
+  Instance:    live-01J8ZK
+  Mode:        live
+  Database:    /home/op/.prism/minimal.db
+  Positions:   0 active
+  Deposited:   $0.00
+  Current:     $0.00
+  Equity:      $0.00
+  Fees:        $0.00
+  Unrealized:  +$0.00 (0.00%)
+  Realized:    +$0.00
+  Net if closed: +$0.00 (estimate)
+  Proposals:   manual (0 pending, 0 approved)
+  Autonomous:  live (LiveWallet1111111111111111111111111111111111)
+  Capital:     deployed $0.00 (n/a), idle cash n/a, slots 0/5 (0.0%), largest position n/a
+  Last cycle:  never · skipped 0 · rpc429s 0 · failovers 0 · budget-refused 0
+  Candidates:  0
+  Operations:  0
+  Settlements: 0 (0 pending ≈ n/a (0 unpriced))
+  Safety pause: none
+
+  Recent decisions: 0

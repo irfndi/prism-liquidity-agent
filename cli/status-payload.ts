@@ -18,7 +18,7 @@ import {
 } from "../engine/systemone-report.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 
-export type SystemOneStatusJson = SystemOneStatusSummary & {
+type SystemOneStatusJson = SystemOneStatusSummary & {
   /** Persisted per-day local breaker/budget/limit refusals (never sent). */
   readonly localSkipsToday: number;
   readonly localSkipReasonsToday: Readonly<Record<string, number>>;

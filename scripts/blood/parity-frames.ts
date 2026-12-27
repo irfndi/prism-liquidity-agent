@@ -101,6 +101,20 @@ export const FRAME_FAMILIES: ReadonlyArray<FrameFamily> = [
     golden: (name) => `frame-${name}.txt`,
     fixtures: ["full", "empty", "color", "quiet"],
   },
+  {
+    id: "status",
+    subcommand: "status",
+    dir: join(PACKAGE_DIR, "golden/status"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "minimal", "message-full", "message-minimal"],
+  },
+  {
+    id: "pnl-audit",
+    subcommand: "pnl-audit",
+    dir: join(PACKAGE_DIR, "golden/pnl-audit"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "minimal"],
+  },
 ];
 
 export function frameDiffs(bin: string, family: FrameFamily): Diff[] {

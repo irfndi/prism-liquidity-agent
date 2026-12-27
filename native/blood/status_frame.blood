@@ -1,0 +1,1153 @@
+// The `prism status` human text and `--message` markdown summary, rendered by Blood.
+//
+// Both views are pure functions of the status frame document (`cli/status.ts`): the
+// `prism status --json` payload, the effective-wallet error, the settlement bucket
+// projection and the mode ("text" or "message"). There is no clock, no DB and no RPC
+// here — the payload is the whole input, which is what makes the two lanes comparable
+// line for line (docs/blood-migration.md).
+//
+// Number formatting follows the shared half-up rule: round half-up over the shortest
+// decimal text of the value, never JS `toFixed`'s binary tie rule.
+namespace status_frame
+
+@derive(std.Json)
+pub struct Proposals {
+    pub mode: str,
+    pub pending: f64,
+    pub approved: f64,
+}
+
+@derive(std.Json)
+pub struct Portfolio {
+    pub totalDepositedUsd: f64,
+    pub totalCurrentValueUsd: f64,
+    pub totalUnrealizedPnlUsd: f64,
+    pub totalUnrealizedPnlPct: f64,
+    pub totalFeesClaimedUsd: f64,
+    pub totalRewardsClaimedUsd: f64,
+    pub walletBalanceUsd: Option<f64>,
+    pub totalEquityUsd: f64,
+    pub walletKnown: bool,
+    pub realizedPnlUsd: f64,
+    pub netIfClosedUsd: f64,
+}
+
+@derive(std.Json)
+pub struct DeploymentPlan {
+    pub known: bool,
+    pub perTicketCapUsd: Option<f64>,
+    pub bindingConstraint: str,
+    pub structuralMaxDeployedUsd: Option<f64>,
+    pub structuralDeploymentPct: Option<f64>,
+    pub idleCashUnderCapsUsd: Option<f64>,
+    pub warnings: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct CapitalEfficiency {
+    pub deployedUsd: f64,
+    pub idleCashUsd: Option<f64>,
+    pub deploymentPct: Option<f64>,
+    pub slotsUsed: f64,
+    pub slotsMax: f64,
+    pub slotUtilizationPct: Option<f64>,
+    pub largestPositionSharePct: Option<f64>,
+    pub deploymentPlan: Option<DeploymentPlan>,
+}
+
+@derive(std.Json, Copy)
+pub struct SolEquity {
+    pub priceUsd: Option<f64>,
+    pub equitySol: Option<f64>,
+    pub dailyDrawdownPctSol: Option<f64>,
+    pub gateEnabled: bool,
+    pub maxDailyDrawdownPctSol: f64,
+}
+
+@derive(std.Json)
+pub struct PaperFidelity {
+    pub banner: str,
+}
+
+@derive(std.Json)
+pub struct Position {
+    pub poolName: str,
+    pub currentValueUsd: f64,
+    pub unrealizedPnlUsd: f64,
+    pub pendingClose: bool,
+}
+
+@derive(std.Json)
+pub struct Decision {
+    pub action: str,
+    pub poolAddress: str,
+    pub confidence: f64,
+}
+
+@derive(std.Json)
+pub struct Diagnostic {
+    pub code: str,
+    pub message: str,
+    pub recommendations: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct SafetyPause {
+    pub active: bool,
+    pub reason: str,
+    pub triggeredAt: str,
+}
+
+@derive(std.Json, Copy)
+pub struct Settlements {
+    pub pendingCount: f64,
+    pub pendingNotionalUsd: Option<f64>,
+    pub pendingUnpricedCount: f64,
+    pub totalCount: f64,
+    pub readFailed: bool,
+}
+
+@derive(std.Json)
+pub struct LastCycle {
+    pub timestamp: Option<str>,
+    pub budgetSkipped: f64,
+    pub rpc429s: f64,
+    pub rpcFailovers: f64,
+    pub rpcBudgetExhausted: f64,
+    pub rpcDegraded: bool,
+    pub staleAfterMs: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct MarketKnown {
+    pub solTrend: bool,
+    pub feeAltitude: bool,
+    pub herding: bool,
+    pub crash: bool,
+}
+
+@derive(std.Json)
+pub struct HistoryEntry {
+    pub at: str,
+    pub stage: str,
+}
+
+@derive(std.Json)
+pub struct MarketStage {
+    pub stage: str,
+    pub known: MarketKnown,
+    pub reasons: Vec<str>,
+    pub history: Vec<HistoryEntry>,
+}
+
+@derive(std.Json)
+pub struct Candidate {
+    pub id: str,
+}
+
+@derive(std.Json)
+pub struct Operation {
+    pub id: str,
+}
+
+@derive(std.Json)
+pub struct Autonomous {
+    pub mode: str,
+    pub walletAddress: Option<str>,
+    pub candidates: Vec<Candidate>,
+    pub operations: Vec<Operation>,
+}
+
+@derive(std.Json)
+pub struct EpochRegression {
+    pub tripped: bool,
+    pub epoch: Option<str>,
+    pub epochType: Option<str>,
+    pub metric: Option<str>,
+    pub delta: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct SystemOne {
+    pub enabled: bool,
+    pub provider: str,
+    pub model: str,
+    pub callsToday: f64,
+    pub estimatedSpendUsd: f64,
+    pub breakerOpen: Option<bool>,
+    pub localSkipsToday: f64,
+}
+
+@derive(std.Json)
+pub struct Payload {
+    pub instanceId: str,
+    pub paperTrading: bool,
+    pub dbPath: str,
+    pub positionsReadFailed: bool,
+    pub safetyPauseReadFailed: bool,
+    pub walletAddressError: Option<str>,
+    pub stale: bool,
+    pub proposals: Proposals,
+    pub portfolio: Portfolio,
+    pub capitalEfficiency: CapitalEfficiency,
+    pub solEquity: SolEquity,
+    pub paperFidelity: PaperFidelity,
+    pub positions: Vec<Position>,
+    pub recentDecisions: Vec<Decision>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub safetyPause: Option<SafetyPause>,
+    pub settlements: Settlements,
+    pub lastCycle: LastCycle,
+    pub marketStage: Option<MarketStage>,
+    pub autonomous: Autonomous,
+    pub currentEpochRegression: EpochRegression,
+    pub systemOne: SystemOne,
+}
+
+@derive(std.Json)
+pub struct OverdueEntry {
+    pub id: str,
+    pub status: str,
+    pub hours: f64,
+    pub error: Option<str>,
+}
+
+@derive(std.Json)
+pub struct TokenEntry {
+    pub poolAddress: str,
+    pub tokenMint: str,
+}
+
+@derive(std.Json)
+pub struct StrandedEntry {
+    pub poolAddress: str,
+    pub tokenMint: str,
+    pub valueUsd: f64,
+}
+
+@derive(std.Json)
+pub struct SettlementBuckets {
+    pub overdue: Vec<OverdueEntry>,
+    pub stranded: Vec<StrandedEntry>,
+    pub recovered: Vec<TokenEntry>,
+    pub unpriceable: Vec<TokenEntry>,
+    pub unavailable: Vec<TokenEntry>,
+    pub expiredUnresolved: Vec<TokenEntry>,
+}
+
+@derive(std.Json)
+pub struct Document {
+    pub mode: str,
+    pub walletError: Option<str>,
+    pub settlementBuckets: SettlementBuckets,
+    pub payload: Payload,
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else if digits == 3 {
+        1000
+    } else {
+        10000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let threshold = scale / 10
+        while threshold > 1 {
+            if out_frac < threshold {
+                out.push("0")
+            }
+            threshold = threshold / 10
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+fn u64_text(n: u64) -> str {
+    let out = ""
+    std.text.push_u64(mut out, n)
+    out
+}
+
+fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { 0.0 - x } else { x }
+}
+
+fn raw_number_text(x: f64) -> str {
+    let text = std.text.show(x)
+    if text.len() > 2 && text[text.len() - 2..text.len()] == ".0" {
+        let out = ""
+        out.push(text[0..text.len() - 2])
+        out
+    } else {
+        text
+    }
+}
+
+fn bool_text(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+fn usd(value: f64) -> str {
+    let out = "$"
+    out.push(fixed(value, 2))
+    out
+}
+
+fn usd_opt(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        usd(v)
+    } else {
+        "n/a"
+    }
+}
+
+fn pct_opt(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = fixed(v, 1)
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn head_text(text: str, width: u64) -> str {
+    let out = ""
+    if text.len() > width {
+        out.push(text[0..width])
+    } else {
+        out.push(text)
+    }
+    out
+}
+
+fn tail_text(text: str, width: u64) -> str {
+    let out = ""
+    if text.len() > width {
+        out.push(text[text.len() - width..text.len()])
+    } else {
+        out.push(text)
+    }
+    out
+}
+
+fn is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+fn trim_text(text: str) -> str {
+    let start: u64 = 0
+    while start < text.len() && is_space_byte(std.text.byte(text, start)) {
+        start = start + 1
+    }
+    let end: u64 = text.len()
+    while end > start && is_space_byte(std.text.byte(text, end - 1)) {
+        end = end - 1
+    }
+    let out = ""
+    out.push(text[start..end])
+    out
+}
+
+fn normalize_wallet_error(raw: str) -> str {
+    let stripped = if raw.len() > 0 && std.text.byte(raw, raw.len() - 1) == '.' {
+        let piece = ""
+        piece.push(raw[0..raw.len() - 1])
+        piece
+    } else {
+        raw.clone()
+    }
+    trim_text(stripped)
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn node_text(mode: str) -> str {
+    if mode == "paper" { "paper" } else { "live" }
+}
+
+fn pending_close_count(p: Payload) -> u64 {
+    let count: u64 = 0
+    for i in 0..p.positions.len() {
+        if p.positions[i].pendingClose {
+            count = count + 1
+        }
+    }
+    count
+}
+
+fn active_count(p: Payload) -> u64 {
+    p.positions.len() - pending_close_count(p)
+}
+
+fn is_entry_cap_diagnostic(d: Diagnostic) -> bool {
+    d.code != "cycle-stale" &&
+        d.code != "safety-pause-active" &&
+        d.code != "safety-pause-unreadable" &&
+        d.code != "settlements-unreadable" &&
+        d.code != "positions-unreadable"
+}
+
+fn diagnostic_warning(d: Diagnostic) -> str {
+    let out = ""
+    out.push(d.message)
+    out.push(" — options: ")
+    for i in 0..d.recommendations.len() {
+        if i > 0 {
+            out.push("; ")
+        }
+        out.push(d.recommendations[i])
+        out.push(" (needs user approval)")
+    }
+    out
+}
+
+fn option_or(value: Option<str>, fallback: str) -> str {
+    let out = ""
+    if value is .Some(v) {
+        out.push(v)
+    } else {
+        out.push(fallback)
+    }
+    out
+}
+
+fn regression_text(reg: EpochRegression) -> str {
+    let metric = option_or(reg.metric, "")
+    let delta = if reg.delta is .Some(d) { abs_f64(d) } else { 0.0 }
+    if metric == "winrate-drop" {
+        let out = "win rate down "
+        out.push(fixed(delta, 1))
+        out.push("pp")
+        out
+    } else if metric == "net-pnl-drop" {
+        let out = "net PnL down $"
+        out.push(fixed(delta, 2))
+        out
+    } else {
+        "regression"
+    }
+}
+
+fn alert_lines(mut out: str, p: Payload) {
+    if p.safetyPause is .Some(sp) {
+        if sp.active {
+            let line = "  ⚠ SAFETY PAUSE ACTIVE: "
+            line.push(sp.reason)
+            line.push(" (since ")
+            line.push(sp.triggeredAt)
+            line.push(")")
+            push_line(mut out, line)
+        }
+    }
+    if p.positionsReadFailed {
+        push_line(mut out, "  ⚠ POSITIONS UNREADABLE: position ledger read failed — exposure/realized PnL unknown, do not assume a flat book")
+    }
+    if p.proposals.pending > 0.0 {
+        let line = "  ⚠ Pending proposals: "
+        line.push(int_text(p.proposals.pending))
+        line.push(" (run 'prism proposals')")
+        push_line(mut out, line)
+    }
+    let pending_close = pending_close_count(p)
+    if pending_close > 0 {
+        let line = "  Pending EXIT: "
+        line.push(u64_text(pending_close))
+        line.push(" (chain verification, still counted as exposure)")
+        push_line(mut out, line)
+    }
+    if p.currentEpochRegression.tripped {
+        let line = "  ⚠ EPOCH REGRESSION ("
+        line.push(option_or(p.currentEpochRegression.epochType, "unknown"))
+        line.push(" epoch ")
+        line.push(option_or(p.currentEpochRegression.epoch, "?"))
+        line.push("): ")
+        line.push(regression_text(p.currentEpochRegression))
+        line.push(" — see 'prism report' or 'prism epoch-regression'")
+        push_line(mut out, line)
+    }
+}
+
+fn core_lines(mut out: str, p: Payload) {
+    let portfolio = p.portfolio
+    let active = active_count(p)
+    let line_instance = "  Instance:    "
+    line_instance.push(p.instanceId)
+    push_line(mut out, line_instance)
+    let line_mode = "  Mode:        "
+    line_mode.push(node_text(if p.paperTrading { "paper" } else { "live" }))
+    push_line(mut out, line_mode)
+    let line_db = "  Database:    "
+    line_db.push(p.dbPath)
+    push_line(mut out, line_db)
+    let line_positions = "  Positions:   "
+    line_positions.push(u64_text(active))
+    if p.positionsReadFailed {
+        line_positions.push(" active (UNKNOWN — ledger read failed)")
+    } else {
+        line_positions.push(" active")
+    }
+    push_line(mut out, line_positions)
+    let line_deposited = "  Deposited:   "
+    line_deposited.push(usd(portfolio.totalDepositedUsd))
+    push_line(mut out, line_deposited)
+    let line_current = "  Current:     "
+    line_current.push(usd(portfolio.totalCurrentValueUsd))
+    push_line(mut out, line_current)
+    if portfolio.walletKnown {
+        let line_wallet = "  Wallet:      "
+        let balance = if portfolio.walletBalanceUsd is .Some(v) { v } else { 0.0 }
+        line_wallet.push(usd(balance))
+        push_line(mut out, line_wallet)
+    }
+    let line_equity = "  Equity:      "
+    line_equity.push(usd(portfolio.totalEquityUsd))
+    push_line(mut out, line_equity)
+    let line_fees = "  Fees:        "
+    line_fees.push(usd(portfolio.totalFeesClaimedUsd))
+    push_line(mut out, line_fees)
+    if portfolio.totalRewardsClaimedUsd > 0.0 {
+        let line_rewards = "  Rewards:     "
+        line_rewards.push(usd(portfolio.totalRewardsClaimedUsd))
+        push_line(mut out, line_rewards)
+    }
+    let line_unrealized = "  Unrealized:  "
+    if portfolio.totalUnrealizedPnlUsd >= 0.0 {
+        line_unrealized.push("+")
+    }
+    line_unrealized.push(usd(portfolio.totalUnrealizedPnlUsd))
+    line_unrealized.push(" (")
+    line_unrealized.push(fixed(portfolio.totalUnrealizedPnlPct, 2))
+    line_unrealized.push("%)")
+    push_line(mut out, line_unrealized)
+    let line_realized = "  Realized:    "
+    if portfolio.realizedPnlUsd >= 0.0 {
+        line_realized.push("+")
+    }
+    line_realized.push(usd(portfolio.realizedPnlUsd))
+    push_line(mut out, line_realized)
+    let line_net = "  Net if closed: "
+    if portfolio.netIfClosedUsd >= 0.0 {
+        line_net.push("+")
+    }
+    line_net.push(usd(portfolio.netIfClosedUsd))
+    line_net.push(" (estimate)")
+    push_line(mut out, line_net)
+    let line_proposals = "  Proposals:   "
+    line_proposals.push(p.proposals.mode)
+    line_proposals.push(" (")
+    line_proposals.push(int_text(p.proposals.pending))
+    line_proposals.push(" pending, ")
+    line_proposals.push(int_text(p.proposals.approved))
+    line_proposals.push(" approved)")
+    push_line(mut out, line_proposals)
+    let line_autonomous = "  Autonomous:  "
+    line_autonomous.push(p.autonomous.mode)
+    line_autonomous.push(" (")
+    line_autonomous.push(option_or(p.autonomous.walletAddress, "paper"))
+    line_autonomous.push(")")
+    push_line(mut out, line_autonomous)
+}
+
+fn settlement_notional_text(s: Settlements) -> str {
+    if s.pendingNotionalUsd is .Some(v) {
+        usd(v)
+    } else {
+        let out = "n/a ("
+        out.push(int_text(s.pendingUnpricedCount))
+        out.push(" unpriced)")
+        out
+    }
+}
+
+fn settlement_status_text(s: Settlements) -> str {
+    if s.readFailed {
+        "unreadable (settlement state unknown)"
+    } else {
+        let out = int_text(s.totalCount)
+        out.push(" (")
+        out.push(int_text(s.pendingCount))
+        out.push(" pending ≈ ")
+        out.push(settlement_notional_text(s))
+        out.push(")")
+        out
+    }
+}
+
+fn safety_pause_text(p: Payload) -> str {
+    if p.safetyPauseReadFailed {
+        "unknown (read failed)"
+    } else if p.safetyPause is .Some(sp) {
+        let out = if sp.active { "ACTIVE (" } else { "resolved (" }
+        out.push(sp.reason)
+        out.push(")")
+        out
+    } else {
+        "none"
+    }
+}
+
+fn diagnostic_lines(mut out: str, doc: Document) {
+    let p = doc.payload
+    let eff = p.capitalEfficiency
+    let sol = p.solEquity
+    if sol.equitySol is .Some(v) {
+        let line = "  Equity (SOL): "
+        line.push(fixed(v, 4))
+        line.push(" SOL @ $")
+        let price = if sol.priceUsd is .Some(px) { px } else { 0.0 }
+        line.push(fixed(price, 2))
+        push_line(mut out, line)
+    }
+    if sol.dailyDrawdownPctSol is .Some(v) {
+        let line = "  Daily SOL drawdown: "
+        line.push(fixed(v, 2))
+        line.push("%")
+        if sol.gateEnabled {
+            line.push(" (gate ")
+            line.push(raw_number_text(sol.maxDailyDrawdownPctSol))
+            line.push("%)")
+        } else {
+            line.push(" (telemetry only)")
+        }
+        push_line(mut out, line)
+    }
+    let line_capital = "  Capital:     deployed "
+    line_capital.push(usd(eff.deployedUsd))
+    line_capital.push(" (")
+    line_capital.push(pct_opt(eff.deploymentPct))
+    line_capital.push("), idle cash ")
+    line_capital.push(usd_opt(eff.idleCashUsd))
+    line_capital.push(", slots ")
+    line_capital.push(int_text(eff.slotsUsed))
+    line_capital.push("/")
+    line_capital.push(int_text(eff.slotsMax))
+    line_capital.push(" (")
+    line_capital.push(pct_opt(eff.slotUtilizationPct))
+    line_capital.push("), largest position ")
+    line_capital.push(pct_opt(eff.largestPositionSharePct))
+    push_line(mut out, line_capital)
+    if eff.deploymentPlan is .Some(plan) {
+        if plan.known {
+            let line = "  Deployment plan: ticket cap "
+            line.push(usd_opt(plan.perTicketCapUsd))
+            line.push(" via ")
+            line.push(plan.bindingConstraint)
+            line.push(", max ")
+            line.push(usd_opt(plan.structuralMaxDeployedUsd))
+            line.push(" deployed at full slots (")
+            line.push(pct_opt(plan.structuralDeploymentPct))
+            line.push("), ")
+            line.push(usd_opt(plan.idleCashUnderCapsUsd))
+            line.push(" idle under caps")
+            push_line(mut out, line)
+            for i in 0..plan.warnings.len() {
+                let warning = "  Deployment:  WARNING — "
+                warning.push(plan.warnings[i])
+                push_line(mut out, warning)
+            }
+        }
+    }
+    if p.paperTrading {
+        let banner = "  "
+        banner.push(p.paperFidelity.banner)
+        push_line(mut out, banner)
+    }
+    if p.systemOne.enabled {
+        let breaker = if p.systemOne.breakerOpen is .Some(open) {
+            if open { "open" } else { "closed" }
+        } else {
+            "unknown"
+        }
+        let line = "  System One:  "
+        line.push(p.systemOne.provider)
+        line.push("/")
+        line.push(p.systemOne.model)
+        line.push(" — callsToday=")
+        line.push(int_text(p.systemOne.callsToday))
+        line.push(" spendToday=$")
+        line.push(fixed(p.systemOne.estimatedSpendUsd, 4))
+        line.push(" breaker=")
+        line.push(breaker)
+        line.push(" localSkipsToday=")
+        line.push(int_text(p.systemOne.localSkipsToday))
+        push_line(mut out, line)
+    }
+    if p.marketStage is .Some(ms) {
+        let line = "  Market stage: "
+        line.push(ms.stage)
+        line.push(" (known solTrend=")
+        line.push(bool_text(ms.known.solTrend))
+        line.push(" feeAltitude=")
+        line.push(bool_text(ms.known.feeAltitude))
+        line.push(" herding=")
+        line.push(bool_text(ms.known.herding))
+        line.push(" crash=")
+        line.push(bool_text(ms.known.crash))
+        line.push(")")
+        push_line(mut out, line)
+        if ms.reasons.len() > 0 {
+            let reasons = "    reasons: "
+            for i in 0..ms.reasons.len() {
+                if i > 0 {
+                    reasons.push(" | ")
+                }
+                reasons.push(ms.reasons[i])
+            }
+            push_line(mut out, reasons)
+        }
+        if ms.history.len() > 0 {
+            let recent = "    recent: "
+            let limit = if ms.history.len() > 6 { 6 } else { ms.history.len() }
+            for i in 0..limit {
+                if i > 0 {
+                    recent.push(", ")
+                }
+                recent.push(ms.history[i].at)
+                recent.push(" ")
+                recent.push(ms.history[i].stage)
+            }
+            push_line(mut out, recent)
+        }
+    }
+    let effective = if doc.walletError is .Some(err) {
+        normalize_wallet_error(err)
+    } else {
+        ""
+    }
+    if doc.walletError is .Some(err) {
+        let line = "  Wallet error: "
+        line.push(err)
+        push_line(mut out, line)
+    }
+    if p.walletAddressError is .Some(raw) {
+        let modeled = trim_text(raw)
+        if modeled != effective {
+            let line = "  Wallet error: "
+            line.push(modeled)
+            push_line(mut out, line)
+        }
+    }
+    for i in 0..p.diagnostics.len() {
+        let d = p.diagnostics[i]
+        if is_entry_cap_diagnostic(d) {
+            let line = "  Entry cap:   WARNING — "
+            line.push(diagnostic_warning(d))
+            push_line(mut out, line)
+        }
+    }
+    if p.stale {
+        let line = "  Heartbeat:   STALE (last cycle "
+        line.push(option_or(p.lastCycle.timestamp, "never"))
+        line.push("; threshold ")
+        line.push(fixed(p.lastCycle.staleAfterMs / 1000.0, 0))
+        line.push("s)")
+        push_line(mut out, line)
+    }
+    let last_cycle = "  Last cycle:  "
+    last_cycle.push(option_or(p.lastCycle.timestamp, "never"))
+    last_cycle.push(" · skipped ")
+    last_cycle.push(int_text(p.lastCycle.budgetSkipped))
+    last_cycle.push(" · rpc429s ")
+    last_cycle.push(int_text(p.lastCycle.rpc429s))
+    last_cycle.push(" · failovers ")
+    last_cycle.push(int_text(p.lastCycle.rpcFailovers))
+    last_cycle.push(" · budget-refused ")
+    last_cycle.push(int_text(p.lastCycle.rpcBudgetExhausted))
+    if p.lastCycle.rpcDegraded {
+        last_cycle.push(" · RPC DEGRADED")
+    }
+    push_line(mut out, last_cycle)
+    let candidates = "  Candidates:  "
+    candidates.push(u64_text(p.autonomous.candidates.len()))
+    push_line(mut out, candidates)
+    let operations = "  Operations:  "
+    operations.push(u64_text(p.autonomous.operations.len()))
+    push_line(mut out, operations)
+    let settlements = "  Settlements: "
+    settlements.push(settlement_status_text(p.settlements))
+    push_line(mut out, settlements)
+    let safety = "  Safety pause: "
+    safety.push(safety_pause_text(p))
+    push_line(mut out, safety)
+}
+
+fn terminal_mint(pool_address: str, token_mint: str) -> str {
+    let pool = if pool_address.len() == 0 { "?" } else { pool_address }
+    let out = head_text(pool, 8)
+    out.push("/")
+    out.push(head_text(token_mint, 8))
+    out
+}
+
+fn join_tokens(mut out: str, entries: Vec<TokenEntry>) {
+    for i in 0..entries.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(terminal_mint(entries[i].poolAddress, entries[i].tokenMint))
+    }
+}
+
+fn settlement_lines(mut out: str, buckets: SettlementBuckets) {
+    if buckets.overdue.len() > 0 {
+        let line = "  Overdue:     "
+        line.push(u64_text(buckets.overdue.len()))
+        line.push(" settlement(s) past the max-pending window and not final (")
+        let limit = if buckets.overdue.len() > 3 { 3 } else { buckets.overdue.len() }
+        for i in 0..limit {
+            if i > 0 {
+                line.push(", ")
+            }
+            let entry = buckets.overdue[i]
+            line.push(head_text(entry.id, 8))
+            line.push(" ")
+            line.push(entry.status)
+            line.push(" ")
+            line.push(fixed(entry.hours, 1))
+            line.push("h")
+            if entry.error is .Some(err) {
+                if err.len() > 0 {
+                    line.push(" (")
+                    line.push(err)
+                    line.push(")")
+                }
+            }
+        }
+        line.push(") — monitor for recovery")
+        push_line(mut out, line)
+    }
+    if buckets.stranded.len() > 0 {
+        let line = "  Stranded:    "
+        line.push(u64_text(buckets.stranded.len()))
+        line.push(" terminal settlement(s) with unspent balance (")
+        for i in 0..buckets.stranded.len() {
+            if i > 0 {
+                line.push(", ")
+            }
+            let entry = buckets.stranded[i]
+            line.push(terminal_mint(entry.poolAddress, entry.tokenMint))
+            line.push(" (")
+            line.push(usd(entry.valueUsd))
+            line.push(")")
+        }
+        line.push(") — see --json for details")
+        push_line(mut out, line)
+    }
+    if buckets.recovered.len() > 0 {
+        let line = "  Recovered:   "
+        line.push(u64_text(buckets.recovered.len()))
+        line.push(" terminal settlement(s) against a zero wallet balance — exhausted/phantom jobs, excluded from stranded capital (")
+        join_tokens(mut line, buckets.recovered)
+        line.push(")")
+        push_line(mut out, line)
+    }
+    if buckets.unpriceable.len() > 0 {
+        let line = "  Unpriceable: "
+        line.push(u64_text(buckets.unpriceable.len()))
+        line.push(" terminal settlement(s) with no USD price resolved at query time — cannot value, left in wallet (")
+        join_tokens(mut line, buckets.unpriceable)
+        line.push(")")
+        push_line(mut out, line)
+    }
+    if buckets.unavailable.len() > 0 {
+        let line = "  Unavailable: "
+        line.push(u64_text(buckets.unavailable.len()))
+        line.push(" terminal settlement(s) — price/decimals lookup unreachable, value unknown (")
+        join_tokens(mut line, buckets.unavailable)
+        line.push(") — retry later")
+        push_line(mut out, line)
+    }
+    if buckets.expiredUnresolved.len() > 0 {
+        let line = "  Expired unresolved: "
+        line.push(u64_text(buckets.expiredUnresolved.len()))
+        line.push(" terminal settlement(s) with a broadcast signature but no priced output (")
+        join_tokens(mut line, buckets.expiredUnresolved)
+        line.push(") — operator reconciliation required")
+        push_line(mut out, line)
+    }
+}
+
+fn recent_decision_lines(mut out: str, p: Payload) {
+    let header = "  Recent decisions: "
+    header.push(u64_text(p.recentDecisions.len()))
+    push_line(mut out, header)
+    let limit = if p.recentDecisions.len() > 5 { 5 } else { p.recentDecisions.len() }
+    for i in 0..limit {
+        let entry = p.recentDecisions[i]
+        let line = "    "
+        line.push(entry.action)
+        line.push(" ")
+        line.push(head_text(entry.poolAddress, 16))
+        line.push("... (")
+        line.push(fixed(entry.confidence, 2))
+        line.push(")")
+        push_line(mut out, line)
+    }
+}
+
+fn render_text(doc: Document) -> str {
+    let out = ""
+    push_line(mut out, "Prism Status")
+    push_line(mut out, "============")
+    alert_lines(mut out, doc.payload)
+    core_lines(mut out, doc.payload)
+    diagnostic_lines(mut out, doc)
+    push_line(mut out, "")
+    settlement_lines(mut out, doc.settlementBuckets)
+    recent_decision_lines(mut out, doc.payload)
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+fn message_alert_lines(mut out: str, p: Payload) {
+    if p.safetyPause is .Some(sp) {
+        if sp.active {
+            push_line(mut out, "")
+            let line = "⚠️ *SAFETY PAUSE ACTIVE*: "
+            line.push(sp.reason)
+            push_line(mut out, line)
+        }
+    }
+    if p.positionsReadFailed {
+        push_line(mut out, "")
+        push_line(mut out, "⚠️ *POSITIONS UNREADABLE*: position ledger read failed — exposure/PnL unknown")
+    }
+    if p.proposals.pending > 0.0 {
+        push_line(mut out, "")
+        let line = "⚠️ Pending proposals: "
+        line.push(int_text(p.proposals.pending))
+        line.push(" (run `prism proposals`)")
+        push_line(mut out, line)
+    }
+    let mut_first_conflict: i64 = -1
+    for i in 0..p.diagnostics.len() {
+        if mut_first_conflict < 0 && is_entry_cap_diagnostic(p.diagnostics[i]) {
+            mut_first_conflict = i.to_i64()
+        }
+    }
+    if mut_first_conflict >= 0 {
+        push_line(mut out, "")
+        let line = "⚠️ "
+        line.push(diagnostic_warning(p.diagnostics[mut_first_conflict.to_u64()]))
+        push_line(mut out, line)
+    }
+    if p.stale {
+        push_line(mut out, "")
+        let line = "⚠️ Engine heartbeat stale (last cycle "
+        line.push(option_or(p.lastCycle.timestamp, "never"))
+        line.push(")")
+        push_line(mut out, line)
+    }
+    if p.currentEpochRegression.tripped {
+        push_line(mut out, "")
+        let line = "⚠️ *EPOCH REGRESSION* ("
+        line.push(option_or(p.currentEpochRegression.epochType, "unknown"))
+        line.push(" epoch ")
+        line.push(option_or(p.currentEpochRegression.epoch, "?"))
+        line.push("): ")
+        line.push(regression_text(p.currentEpochRegression))
+        push_line(mut out, line)
+    }
+}
+
+fn message_summary_lines(mut out: str, p: Payload) {
+    let summary = p.portfolio
+    let active = active_count(p)
+    let pending_close = pending_close_count(p)
+    let first = "Positions: "
+    first.push(u64_text(active))
+    first.push(" active + ")
+    first.push(u64_text(pending_close))
+    first.push(" pending close")
+    push_line(mut out, first)
+    let deposited = "Deposited: "
+    deposited.push(usd(summary.totalDepositedUsd))
+    push_line(mut out, deposited)
+    let current = "Current:   "
+    current.push(usd(summary.totalCurrentValueUsd))
+    push_line(mut out, current)
+    if summary.walletKnown {
+        let wallet = "Wallet:    "
+        let balance = if summary.walletBalanceUsd is .Some(v) { v } else { 0.0 }
+        wallet.push(usd(balance))
+        push_line(mut out, wallet)
+    }
+    let equity = "Equity:    "
+    equity.push(usd(summary.totalEquityUsd))
+    push_line(mut out, equity)
+    let deployed = "Deployed:  "
+    deployed.push(pct_opt(p.capitalEfficiency.deploymentPct))
+    deployed.push(" (")
+    deployed.push(int_text(p.capitalEfficiency.slotsUsed))
+    deployed.push("/")
+    deployed.push(int_text(p.capitalEfficiency.slotsMax))
+    deployed.push(" slots)")
+    push_line(mut out, deployed)
+    let fees = "Fees:      "
+    fees.push(usd(summary.totalFeesClaimedUsd))
+    push_line(mut out, fees)
+    if summary.totalRewardsClaimedUsd > 0.0 {
+        let rewards = "Rewards:   "
+        rewards.push(usd(summary.totalRewardsClaimedUsd))
+        push_line(mut out, rewards)
+    }
+    let unrealized = "Unrealized: "
+    if summary.totalUnrealizedPnlUsd >= 0.0 {
+        unrealized.push("🟢 $")
+    } else {
+        unrealized.push("🔴 $")
+    }
+    unrealized.push(fixed(summary.totalUnrealizedPnlUsd, 2))
+    unrealized.push(" (")
+    unrealized.push(fixed(summary.totalUnrealizedPnlPct, 2))
+    unrealized.push("%)")
+    push_line(mut out, unrealized)
+    let realized = "Realized:  "
+    realized.push(usd(summary.realizedPnlUsd))
+    push_line(mut out, realized)
+    let proposals = "Proposals: "
+    proposals.push(p.proposals.mode)
+    proposals.push(" — ")
+    proposals.push(int_text(p.proposals.pending))
+    proposals.push(" pending / ")
+    proposals.push(int_text(p.proposals.approved))
+    proposals.push(" approved")
+    push_line(mut out, proposals)
+    if p.marketStage is .Some(ms) {
+        let stage = "Market stage: "
+        stage.push(ms.stage)
+        push_line(mut out, stage)
+    }
+}
+
+fn message_position_lines(mut out: str, p: Payload) {
+    let mut_any: bool = false
+    for i in 0..p.positions.len() {
+        let position = p.positions[i]
+        if !position.pendingClose {
+            mut_any = true
+            let line = if position.unrealizedPnlUsd >= 0.0 { "🟢 " } else { "🔴 " }
+            line.push(position.poolName)
+            line.push(": ")
+            line.push(usd(position.currentValueUsd))
+            line.push(" (")
+            if position.unrealizedPnlUsd >= 0.0 {
+                line.push("+")
+            }
+            line.push(usd(position.unrealizedPnlUsd))
+            line.push(")")
+            push_line(mut out, line)
+        }
+    }
+    if !mut_any {
+        push_line(mut out, "No open positions.")
+    }
+}
+
+fn message_decision_lines(mut out: str, p: Payload) {
+    if p.recentDecisions.len() == 0 {
+        push_line(mut out, "No recent decisions.")
+        return
+    }
+    let limit = if p.recentDecisions.len() > 3 { 3 } else { p.recentDecisions.len() }
+    for i in 0..limit {
+        let entry = p.recentDecisions[i]
+        let line = "• "
+        line.push(entry.action)
+        line.push(" ")
+        line.push(head_text(entry.poolAddress, 6))
+        line.push("...")
+        line.push(tail_text(entry.poolAddress, 4))
+        line.push(" — ")
+        line.push(fixed(entry.confidence * 100.0, 0))
+        line.push("% confidence")
+        push_line(mut out, line)
+    }
+}
+
+fn render_message(doc: Document) -> str {
+    let p = doc.payload
+    let out = ""
+    push_line(mut out, "🔺 *Prism Status*")
+    push_line(mut out, "")
+    let instance = "Instance: "
+    instance.push(p.instanceId)
+    push_line(mut out, instance)
+    let mode = "Mode: "
+    mode.push(node_text(if p.paperTrading { "paper" } else { "live" }))
+    push_line(mut out, mode)
+    message_alert_lines(mut out, p)
+    push_line(mut out, "")
+    message_summary_lines(mut out, p)
+    push_line(mut out, "")
+    push_line(mut out, "*Open positions*")
+    message_position_lines(mut out, p)
+    push_line(mut out, "")
+    push_line(mut out, "*Recent decisions*")
+    message_decision_lines(mut out, p)
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn render(doc: Document) -> str {
+    if doc.mode == "message" {
+        render_message(doc)
+    } else {
+        render_text(doc)
+    }
+}
+
+pub fn run(text: str) -> Option<str> {
+    let doc = try {
+        std.json.decode<Document>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(doc))
+}

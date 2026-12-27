@@ -87,7 +87,7 @@ describe("computeCapitalEfficiency", () => {
 });
 
 describe("capitalEfficiency status integration", () => {
-  it("surfaces deployed capital and slot utilization in status JSON and human output", async () => {
+  it("surfaces deployed capital and slot utilization in status JSON and fails honestly without the Blood renderer", async () => {
     testDirectory = mkdtempSync(join(tmpdir(), "prism-status-capital-efficiency-"));
     const dbPath = join(testDirectory, "prism.db");
     await Effect.runPromise(
@@ -118,6 +118,7 @@ describe("capitalEfficiency status integration", () => {
       MAX_OPEN_POSITIONS: "4",
       AUTO_UPDATE: "false",
       WALLET_PRIVATE_KEY: "",
+      PRISM_BLOOD_BIN: join(testDirectory, "missing-prism-blood-kernels"),
     });
 
     const jsonRun = Bun.spawnSync([process.execPath, CLI, "status", "--json"], {
@@ -157,12 +158,10 @@ describe("capitalEfficiency status integration", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    expect(humanRun.exitCode).toBe(0);
-    const human = decode(humanRun.stdout);
-    expect(human).toContain("Capital:");
-    expect(human).toContain("deployed $800.00");
-    expect(human).toContain("slots 2/4");
-    expect(human).toContain("Deployment plan: ticket cap $250.00 via tvl-fraction");
+    expect(humanRun.exitCode).toBe(1);
+    const humanError = decode(humanRun.stderr);
+    expect(humanError).toContain("prism status requires the Blood renderer binary");
+    expect(humanError).toContain("prism status --json");
   }, 120_000);
 });
 

@@ -6,8 +6,6 @@ import {
 } from "../engine/capital-deployment.js";
 import { computeEntrySizeUsd } from "../engine/entry-sizing.js";
 import { checkCapitalDeploymentConfig } from "../cli/doctor.js";
-import { capitalDeploymentStatusLines } from "../cli/status.js";
-import { computeCapitalEfficiency } from "../engine/capital-efficiency.js";
 
 /** Exercise the production entry point (`capitalDeploymentPlanFromConfig`,
  *  the surface harness/HTTP/doctor use); the core planner is module-private. */
@@ -357,32 +355,5 @@ describe("capital deployment doctor check", () => {
     });
     expect(result.status).toBe("pass");
     expect(result.message).toContain("Equity unknown to offline doctor");
-  });
-});
-
-describe("capital deployment status lines", () => {
-  it("renders a brief line and warnings for a known plan only", () => {
-    const known = computeCapitalEfficiency({
-      positions: [],
-      totalEquityUsd: 10_000,
-      walletBalanceUsd: 10_000,
-      walletKnown: true,
-      slotsMax: 5,
-    });
-    const withPlan = {
-      ...known,
-      deploymentPlan: computeCapitalDeploymentPlan(base({ maxPerPoolAllocationPct: 0.3 })),
-    };
-    const lines = capitalDeploymentStatusLines(withPlan);
-    expect(lines[0]).toContain("Deployment plan: ticket cap $250.00 via tvl-fraction");
-    expect(lines[0]).toContain("max $1250.00 deployed at full slots (12.5%)");
-    expect(lines.join("\n")).toContain("WARNING");
-
-    expect(capitalDeploymentStatusLines(known)).toEqual([]);
-    const unknown = {
-      ...known,
-      deploymentPlan: computeCapitalDeploymentPlan(base({ equityUsd: null })),
-    };
-    expect(capitalDeploymentStatusLines(unknown)).toEqual([]);
   });
 });

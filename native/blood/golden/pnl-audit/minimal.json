@@ -1,0 +1,30 @@
+{
+  "closedCount": 0,
+  "findings": [],
+  "counts": {
+    "ok": 0,
+    "drift": 0,
+    "unpriced": 0,
+    "rentUnaccounted": 0
+  },
+  "rentBackfill": [],
+  "reportedUsd": 0,
+  "adjustedUsd": 0,
+  "quarantined": {
+    "count": 0,
+    "byReason": {
+      "tx_history_backfill": 0,
+      "empty_reap": 0,
+      "zero_fill_unverified": 0,
+      "zero_deposit": 0
+    }
+  },
+  "applied": 0,
+  "overheadNullRate": {
+    "liveCloses": 0,
+    "unmeasured": 0,
+    "ratePct": null,
+    "alarm": false
+  },
+  "overheadRepair": null
+}

@@ -1,0 +1,124 @@
+{
+  "mode": "text",
+  "walletError": null,
+  "settlementBuckets": {
+    "overdue": [],
+    "stranded": [],
+    "recovered": [],
+    "unpriceable": [],
+    "unavailable": [],
+    "expiredUnresolved": []
+  },
+  "payload": {
+    "ok": true,
+    "instanceId": "live-01J8ZK",
+    "paperTrading": false,
+    "running": false,
+    "stale": false,
+    "dbPath": "/home/op/.prism/minimal.db",
+    "timestamp": "2026-12-27T06:00:00.000Z",
+    "proposals": {
+      "mode": "manual",
+      "pending": 0,
+      "approved": 0,
+      "pendingSummary": []
+    },
+    "portfolio": {
+      "totalDepositedUsd": 0,
+      "totalCurrentValueUsd": 0,
+      "totalUnrealizedPnlUsd": 0,
+      "totalUnrealizedPnlPct": 0,
+      "totalFeesClaimedUsd": 0,
+      "totalRewardsClaimedUsd": 0,
+      "positionCount": 0,
+      "walletBalanceUsd": null,
+      "totalEquityUsd": 0,
+      "walletKnown": false,
+      "realizedPnlUsd": 0,
+      "netIfClosedUsd": 0
+    },
+    "capitalEfficiency": {
+      "deployedUsd": 0,
+      "idleCashUsd": null,
+      "totalEquityUsd": 0,
+      "deploymentPct": null,
+      "slotsUsed": 0,
+      "slotsMax": 5,
+      "slotUtilizationPct": 0,
+      "largestPositionSharePct": null
+    },
+    "solEquity": {
+      "priceUsd": null,
+      "equitySol": null,
+      "baselineDay": null,
+      "baselineSol": null,
+      "dailyDrawdownPctSol": null,
+      "gateEnabled": false,
+      "maxDailyDrawdownPctSol": 0
+    },
+    "paperFidelity": {
+      "isParity": false,
+      "mode": "idealized-sandbox",
+      "banner": ""
+    },
+    "positions": [],
+    "recentDecisions": [],
+    "diagnostics": [],
+    "safetyPause": null,
+    "safetyPauseReadFailed": false,
+    "positionsReadFailed": false,
+    "walletAddressError": null,
+    "settlements": {
+      "pendingCount": 0,
+      "pendingNotionalUsd": null,
+      "pendingUnpricedCount": 0,
+      "totalCount": 0,
+      "readFailed": false
+    },
+    "lastCycle": {
+      "timestamp": null,
+      "timestampMs": null,
+      "budgetSkipped": 0,
+      "rpc429s": 0,
+      "rpcFailovers": 0,
+      "rpcBudgetExhausted": 0,
+      "rpcDegraded": false,
+      "stale": false,
+      "staleAfterMs": 900000,
+      "scanCount": null,
+      "source": "none"
+    },
+    "marketStage": null,
+    "managedPools": [],
+    "autonomous": {
+      "mode": "live",
+      "walletAddress": "LiveWallet1111111111111111111111111111111111",
+      "agentInstanceId": "live-01J8ZK",
+      "candidates": [],
+      "operations": [],
+      "settlements": [],
+      "safetyPause": null
+    },
+    "realizedPnlUsd": 0,
+    "netIfClosedUsd": 0,
+    "currentEpochRegression": {
+      "tripped": false,
+      "epoch": null,
+      "epochType": null,
+      "epochIndex": null,
+      "metric": null,
+      "delta": null,
+      "reasons": []
+    },
+    "systemOne": {
+      "enabled": false,
+      "provider": "openai",
+      "model": "gpt-4o-mini",
+      "callsToday": 0,
+      "estimatedSpendUsd": 0,
+      "breakerOpen": null,
+      "localSkipsToday": 0,
+      "localSkipReasonsToday": {}
+    }
+  }
+}

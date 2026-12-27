@@ -86,8 +86,9 @@ cannot render, the command exits 1 with an actionable message naming both
 repair paths and pointing at `prism watch`; the Solid dashboard was removed,
 so `--renderer blood` and `auto` both select Blood and any other name exits 1.
 The `prism scan-diag` report, the `prism backtest` summary, the `prism forensics`
-report, the `prism audit-replay` report, the `prism report` profitability text report and
-the human venue paper-book reports (`prism dlmm-pro-paper status|list|history`,
+report, the `prism audit-replay` report, the `prism report` profitability text report,
+the `prism status` human text and `--message` summary, the `prism audit-pnl` text report
+and the human venue paper-book reports (`prism dlmm-pro-paper status|list|history`,
 `prism orca-paper`, `prism raydium-paper`) use the same binary resolution order, but have
 no TypeScript text fallback:
 with no binary they exit with an actionable message and point at `--json`. OpenCode users
@@ -418,6 +419,11 @@ prism audit-replay --json
 Re-derive every closed position's realized PnL from its stored legs and flag
 drift or rent-unaccounted rows. Exits 1 on drift.
 
+The text report is rendered in Blood (`native/blood/pnl_audit_frame.blood`)
+from the audit frame document; `--json` emits the document unchanged and needs
+no Blood binary. With no binary, or one that cannot render, the text mode exits
+1 with an actionable message pointing at `--json`.
+
 ```bash
 prism audit-pnl
 prism audit-pnl --apply-rent-backfill   # void phantom rows to NULL, never to 0
@@ -731,7 +737,10 @@ markdown and prefilled URL) before submitting.
 `prism status --json --offline --limit 20` emits the shared DB-backed harness
 read model (instance/mode fingerprint, safety pause, pending proposals,
 settlements, lastCycle health, diagnostics, realized/net-if-closed PnL) with
-pure JSON stdout and zero RPC.
+pure JSON stdout and zero RPC. The human text and `--message` summary are
+rendered in Blood (`native/blood/status_frame.blood`) from the status frame
+document; `--json` needs no Blood binary, and text modes exit 1 with an
+actionable message pointing at `--json` when no binary resolves.
 
 ## Free public-data path
 

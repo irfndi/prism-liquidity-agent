@@ -1,0 +1,292 @@
+// The `prism audit-pnl` text report, rendered by Blood.
+//
+// The report is a pure function of the audit frame document (`cli/pnl-audit.ts`): the
+// closed-position audit counts, findings, quarantine summary, the overhead-null rate and
+// the optional overhead-repair summary. There is no clock, no DB and no RPC here — the
+// payload is the whole input, which is what makes the two lanes comparable line for line
+// (docs/blood-migration.md).
+//
+// Number formatting follows the shared half-up rule: round half-up over the shortest
+// decimal text of the value, never JS `toFixed`'s binary tie rule.
+namespace pnl_audit_frame
+
+@derive(std.Json)
+pub struct Finding {
+    pub positionId: str,
+    pub status: str,
+    pub reason: str,
+}
+
+@derive(std.Json, Copy)
+pub struct Counts {
+    pub ok: f64,
+    pub drift: f64,
+    pub unpriced: f64,
+    pub rentUnaccounted: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct QuarantineCounts {
+    pub tx_history_backfill: f64,
+    pub empty_reap: f64,
+    pub zero_fill_unverified: f64,
+    pub zero_deposit: f64,
+}
+
+@derive(std.Json, Copy)
+pub struct Quarantined {
+    pub count: f64,
+    pub byReason: QuarantineCounts,
+}
+
+@derive(std.Json, Copy)
+pub struct OverheadNullRate {
+    pub liveCloses: f64,
+    pub unmeasured: f64,
+    pub ratePct: Option<f64>,
+    pub alarm: bool,
+}
+
+@derive(std.Json)
+pub struct SkippedEntry {
+    pub positionId: str,
+    pub reason: str,
+}
+
+@derive(std.Json)
+pub struct OverheadRepair {
+    pub candidates: f64,
+    pub repairable: f64,
+    pub applied: f64,
+    pub skipped: Vec<SkippedEntry>,
+}
+
+@derive(std.Json)
+pub struct Document {
+    pub closedCount: f64,
+    pub findings: Vec<Finding>,
+    pub counts: Counts,
+    pub rentBackfill: Vec<str>,
+    pub reportedUsd: f64,
+    pub adjustedUsd: f64,
+    pub quarantined: Quarantined,
+    pub applied: f64,
+    pub overheadNullRate: OverheadNullRate,
+    pub overheadRepair: Option<OverheadRepair>,
+}
+
+/// `x` rounded half-up at `digits` decimals, as text without a sign.
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else if digits == 3 {
+        1000
+    } else {
+        10000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let threshold = scale / 10
+        while threshold > 1 {
+            if out_frac < threshold {
+                out.push("0")
+            }
+            threshold = threshold / 10
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+fn u64_text(n: u64) -> str {
+    let out = ""
+    std.text.push_u64(mut out, n)
+    out
+}
+
+fn money(value: f64) -> str {
+    let out = if value < 0.0 { "-$" } else { "$" }
+    let magnitude = if value < 0.0 { 0.0 - value } else { value }
+    out.push(fixed_abs(magnitude, 2))
+    out
+}
+
+fn pad_end(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn push_field(mut out: str, label: str, value: str) {
+    let line = pad_end(label, 22)
+    line.push(" ")
+    line.push(value)
+    push_line(mut out, line)
+}
+
+fn overhead_null_text(rate: OverheadNullRate) -> str {
+    if rate.ratePct is .Some(pct) {
+        let out = fixed(pct, 1)
+        out.push("% (")
+        out.push(int_text(rate.unmeasured))
+        out.push("/")
+        out.push(int_text(rate.liveCloses))
+        out.push(" live)")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn quarantine_json(q: QuarantineCounts) -> str {
+    let out = "{\"tx_history_backfill\":"
+    out.push(int_text(q.tx_history_backfill))
+    out.push(",\"empty_reap\":")
+    out.push(int_text(q.empty_reap))
+    out.push(",\"zero_fill_unverified\":")
+    out.push(int_text(q.zero_fill_unverified))
+    out.push(",\"zero_deposit\":")
+    out.push(int_text(q.zero_deposit))
+    out.push("}")
+    out
+}
+
+fn repair_lines(mut out: str, repair: OverheadRepair) {
+    let line = pad_end("overhead repair", 22)
+    line.push(" ")
+    line.push(int_text(repair.repairable))
+    line.push("/")
+    line.push(int_text(repair.candidates))
+    line.push(" repairable, ")
+    line.push(int_text(repair.applied))
+    line.push(" applied, ")
+    line.push(u64_text(repair.skipped.len()))
+    line.push(" skipped")
+    push_line(mut out, line)
+    let limit = if repair.skipped.len() > 10 { 10 } else { repair.skipped.len() }
+    for i in 0..limit {
+        let skipped = repair.skipped[i]
+        let row = "  skipped "
+        row.push(skipped.positionId)
+        row.push(": ")
+        row.push(skipped.reason)
+        push_line(mut out, row)
+    }
+}
+
+pub fn render(doc: Document) -> str {
+    let out = ""
+    push_field(mut out, "closed positions", int_text(doc.closedCount))
+    push_field(mut out, "identity ok", int_text(doc.counts.ok))
+    push_field(mut out, "drift", int_text(doc.counts.drift))
+    push_field(mut out, "unpriced (n/a)", int_text(doc.counts.unpriced))
+    push_field(mut out, "rent-unaccounted", int_text(doc.counts.rentUnaccounted))
+    let quarantine = int_text(doc.quarantined.count)
+    quarantine.push(" ")
+    quarantine.push(quarantine_json(doc.quarantined.byReason))
+    push_field(mut out, "quarantined (non-economic)", quarantine)
+    push_field(mut out, "overhead null (7d)", overhead_null_text(doc.overheadNullRate))
+    if doc.overheadNullRate.alarm {
+        push_line(mut out, "WARNING: recent live overhead-null rate exceeds 5% — run --apply-overhead-repair or audit the entry transactions")
+    }
+    push_field(mut out, "reported PnL", money(doc.reportedUsd))
+    push_field(mut out, "trusted-only PnL", money(doc.adjustedUsd))
+    push_field(mut out, "excluded (n/a+drift+rent)", money(doc.reportedUsd - doc.adjustedUsd))
+    if doc.rentBackfill.len() > 0 {
+        let value = u64_text(doc.rentBackfill.len())
+        value.push(" row(s)")
+        if doc.applied > 0.0 {
+            value.push(" voided")
+        } else {
+            value.push(" pending --apply-rent-backfill")
+        }
+        push_field(mut out, "rent backfill", value)
+    }
+    if doc.overheadRepair is .Some(repair) {
+        repair_lines(mut out, repair)
+    }
+    let drift_count: u64 = 0
+    for i in 0..doc.findings.len() {
+        if doc.findings[i].status == "drift" {
+            drift_count = drift_count + 1
+        }
+    }
+    if drift_count > 0 {
+        push_line(mut out, "")
+        push_line(mut out, "first drift findings")
+        let printed: u64 = 0
+        for i in 0..doc.findings.len() {
+            let finding = doc.findings[i]
+            if finding.status == "drift" && printed < 10 {
+                let row = "  "
+                row.push(finding.positionId)
+                row.push(": ")
+                row.push(finding.reason)
+                push_line(mut out, row)
+                printed = printed + 1
+            }
+        }
+    }
+    if doc.counts.drift > 0.0 {
+        push_line(mut out, "")
+        let fail = "FAIL: "
+        fail.push(int_text(doc.counts.drift))
+        fail.push(" position(s) do not satisfy realized = withdrawn + fees + rewards - deposit - costs")
+        push_line(mut out, fail)
+    }
+    let report = ""
+    report.push(out[0..out.len() - 1])
+    report
+}
+
+pub fn run(text: str) -> Option<str> {
+    let doc = try {
+        std.json.decode<Document>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(doc))
+}

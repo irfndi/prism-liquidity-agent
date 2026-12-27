@@ -1,0 +1,54 @@
+Prism Status
+============
+  ⚠ SAFETY PAUSE ACTIVE: daily drawdown limit reached (since 2026-12-27T05:00:00.000Z)
+  ⚠ Pending proposals: 2 (run 'prism proposals')
+  Pending EXIT: 1 (chain verification, still counted as exposure)
+  ⚠ EPOCH REGRESSION (version epoch v1.2.0): win rate down 8.5pp — see 'prism report' or 'prism epoch-regression'
+  Instance:    paper-01J8ZK
+  Mode:        paper
+  Database:    /home/op/.prism/prism.db
+  Positions:   1 active
+  Deposited:   $1000.00
+  Current:     $587.62
+  Wallet:      $420.50
+  Equity:      $1008.12
+  Fees:        $7.50
+  Rewards:     $1.25
+  Unrealized:  +$12.34 (2.15%)
+  Realized:    $-4.50
+  Net if closed: +$7.84 (estimate)
+  Proposals:   supervised (2 pending, 1 approved)
+  Autonomous:  paper (paper)
+  Equity (SOL): 12.5000 SOL @ $150.25
+  Daily SOL drawdown: 6.25% (gate 8%)
+  Capital:     deployed $800.00 (79.4%), idle cash $420.50, slots 2/5 (40.0%), largest position 53.6%
+  Deployment plan: ticket cap $250.00 via tvl-fraction, max $1250.00 deployed at full slots (12.5%), $8750.00 idle under caps
+  Deployment:  WARNING — MAX_ENTRY_SIZE_USD exceeds wallet balance
+  Deployment:  WARNING — ticket cap below MIN_ENTRY_SIZE_USD
+  Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)
+  System One:  openai/gpt-4o-mini — callsToday=3 spendToday=$0.0123 breaker=closed localSkipsToday=1
+  Market stage: chop (known solTrend=true feeAltitude=true herding=false crash=false)
+    reasons: fee altitude below floor | herding unmeasured
+    recent: 2026-12-26T04:40:00.000Z chop, 2026-12-25T04:40:00.000Z trend-up
+  Wallet error: Wallet key decode failed.
+  Wallet error: SDK load failed.
+  Entry cap:   WARNING — MAX_ENTRY_SIZE_USD exceeds wallet balance — options: lower MAX_ENTRY_SIZE_USD (needs user approval); reduce MAX_PER_POOL_ALLOCATION_PCT (needs user approval)
+  Heartbeat:   STALE (last cycle 2026-12-27T05:55:00.000Z; threshold 900s)
+  Last cycle:  2026-12-27T05:55:00.000Z · skipped 2 · rpc429s 3 · failovers 1 · budget-refused 0 · RPC DEGRADED
+  Candidates:  3
+  Operations:  1
+  Settlements: 4 (1 pending ≈ $45.50)
+  Safety pause: ACTIVE (daily drawdown limit reached)
+
+  Overdue:     2 settlement(s) past the max-pending window and not final (settle-1 pending 2.4h (RPC timeout), settle-a queued 1.5h) — monitor for recovery
+  Stranded:    1 terminal settlement(s) with unspent balance (PoolAAA1/MintAAA1 ($12.50)) — see --json for details
+  Recovered:   1 terminal settlement(s) against a zero wallet balance — exhausted/phantom jobs, excluded from stranded capital (?/MintBBB2)
+  Unpriceable: 1 terminal settlement(s) with no USD price resolved at query time — cannot value, left in wallet (PoolCCC3/MintCCC1)
+  Unavailable: 1 terminal settlement(s) — price/decimals lookup unreachable, value unknown (PoolDDD4/MintDDD1) — retry later
+  Expired unresolved: 1 terminal settlement(s) with a broadcast signature but no priced output (PoolEEE5/MintEEE1) — operator reconciliation required
+  Recent decisions: 7
+    ENTER PoolAAA111111111... (0.82)
+    HOLD PoolBBB222222222... (0.41)
+    EXIT PoolCCC333333333... (0.90)
+    SCAN PoolDDD444444444... (0.55)
+    ENTER PoolEEE555555555... (0.72)

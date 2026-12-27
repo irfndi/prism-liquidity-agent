@@ -17,6 +17,8 @@ import { renderVenuePaperReport } from "../cli/lib/venue-paper-render.js";
 import { renderDoctorReport, type DoctorReport } from "../cli/doctor.js";
 import { renderProposalPreviewCard } from "../cli/proposals.js";
 import { renderReportText } from "../cli/report.js";
+import { renderPnlAuditReport, type PnlAuditFrameDocument } from "../cli/pnl-audit.js";
+import { renderStatusFrame, type StatusFrameDocument } from "../cli/status.js";
 import { renderScanDiagReport, type ScanDiagReport } from "../cli/scan-diag.js";
 import { renderWatchDashboard, type WatchStatus } from "../cli/watch.js";
 import type { ReportAnalytics } from "../engine/report-analytics.js";
@@ -29,6 +31,8 @@ const FORENSICS_GOLDEN_DIR = join(ROOT, "native/blood/golden/forensics");
 const AUDIT_REPLAY_GOLDEN_DIR = join(ROOT, "native/blood/golden/audit-replay");
 const VENUE_PAPER_GOLDEN_DIR = join(ROOT, "native/blood/golden/venue-paper");
 const REPORT_GOLDEN_DIR = join(ROOT, "native/blood/golden/report");
+const STATUS_GOLDEN_DIR = join(ROOT, "native/blood/golden/status");
+const PNL_AUDIT_GOLDEN_DIR = join(ROOT, "native/blood/golden/pnl-audit");
 const DOCTOR_GOLDEN_DIR = join(ROOT, "native/blood/golden/doctor");
 const PROPOSALS_GOLDEN_DIR = join(ROOT, "native/blood/golden/proposals");
 const WATCH_GOLDEN_DIR = join(ROOT, "native/blood/golden/watch");
@@ -99,6 +103,282 @@ function reportWrapper(name: string): ReportWrapper {
   // SAFETY: <name>.json is a committed report renderer wrapper fixture (`{ report, charts }`).
   return JSON.parse(readFileSync(join(REPORT_GOLDEN_DIR, `${name}.json`), "utf8")) as ReportWrapper;
 }
+
+function statusDocument(name: string): StatusFrameDocument {
+  // SAFETY: <name>.json is a committed status renderer document fixture.
+  return JSON.parse(
+    readFileSync(join(STATUS_GOLDEN_DIR, `${name}.json`), "utf8"),
+  ) as StatusFrameDocument;
+}
+
+function pnlAuditDocument(name: string): PnlAuditFrameDocument {
+  // SAFETY: <name>.json is a committed pnl-audit renderer document fixture.
+  return JSON.parse(
+    readFileSync(join(PNL_AUDIT_GOLDEN_DIR, `${name}.json`), "utf8"),
+  ) as PnlAuditFrameDocument;
+}
+
+describe("scan-diag Blood render", () => {
+  const golden = readFileSync(join(SCAN_DIAG_GOLDEN_DIR, "frame-full.txt"), "utf8");
+
+  it("renders through the Blood binary when it resolves", () => {
+    const dir = tempDir("scan-diag-blood-");
+    const log = join(dir, "subcommand.txt");
+    const binary = fakeBinary(dir, join(SCAN_DIAG_GOLDEN_DIR, "frame-full.txt"), log);
+    const text = renderScanDiagReport(scanDiagReport(), { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(readFileSync(log, "utf8")).toBe("scan-diag");
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderScanDiagReport(scanDiagReport(), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism scan-diag requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism scan-diag --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("scan-diag-blood-fail-"));
+    expect(() => renderScanDiagReport(scanDiagReport(), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism scan-diag failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism scan-diag --json/s,
+    );
+  });
+});
+
+describe("backtest summary Blood render", () => {
+  const golden = readFileSync(join(SUMMARY_GOLDEN_DIR, "frame-full.txt"), "utf8");
+
+  it("renders through the Blood binary when it resolves", () => {
+    const dir = tempDir("backtest-summary-blood-");
+    const log = join(dir, "subcommand.txt");
+    const binary = fakeBinary(dir, join(SUMMARY_GOLDEN_DIR, "frame-full.txt"), log);
+    const text = renderBacktestSummary(backtestSummary(), { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(readFileSync(log, "utf8")).toBe("backtest-summary");
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderBacktestSummary(backtestSummary(), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism backtest requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism backtest --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("backtest-summary-blood-fail-"));
+    expect(() => renderBacktestSummary(backtestSummary(), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism backtest failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism backtest --json/s,
+    );
+  });
+});
+
+describe("forensics Blood render", () => {
+  const golden = readFileSync(join(FORENSICS_GOLDEN_DIR, "frame-full.txt"), "utf8");
+
+  it("renders through the Blood binary when it resolves", () => {
+    const dir = tempDir("forensics-blood-");
+    const log = join(dir, "subcommand.txt");
+    const binary = fakeBinary(dir, join(FORENSICS_GOLDEN_DIR, "frame-full.txt"), log);
+    const text = renderForensicsReport(forensicsDocument(), { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(readFileSync(log, "utf8")).toBe("forensics");
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderForensicsReport(forensicsDocument(), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism forensics requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism forensics --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("forensics-blood-fail-"));
+    expect(() => renderForensicsReport(forensicsDocument(), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism forensics failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism forensics --json/s,
+    );
+  });
+});
+
+describe("audit-replay Blood render", () => {
+  const golden = readFileSync(join(AUDIT_REPLAY_GOLDEN_DIR, "frame-full.txt"), "utf8");
+
+  it("renders through the Blood binary when it resolves", () => {
+    const dir = tempDir("audit-replay-blood-");
+    const log = join(dir, "subcommand.txt");
+    const binary = fakeBinary(dir, join(AUDIT_REPLAY_GOLDEN_DIR, "frame-full.txt"), log);
+    const text = renderAuditReplayReport(auditReplayOutput(), { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(readFileSync(log, "utf8")).toBe("audit-replay");
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderAuditReplayReport(auditReplayOutput(), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism audit-replay requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism audit-replay --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("audit-replay-blood-fail-"));
+    expect(() => renderAuditReplayReport(auditReplayOutput(), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism audit-replay failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism audit-replay --json/s,
+    );
+  });
+});
+
+describe("venue-paper Blood render", () => {
+  const golden = readFileSync(join(VENUE_PAPER_GOLDEN_DIR, "frame-full.txt"), "utf8");
+
+  it("renders through the Blood binary when it resolves", () => {
+    const dir = tempDir("venue-paper-blood-");
+    const log = join(dir, "subcommand.txt");
+    const binary = fakeBinary(dir, join(VENUE_PAPER_GOLDEN_DIR, "frame-full.txt"), log);
+    const text = renderVenuePaperReport("prism dlmm-pro-paper status", venuePaperDocument("full"), {
+      PRISM_BLOOD_BIN: binary,
+    });
+    expect(text).toBe(golden.replace(/\n$/, ""));
+    expect(readFileSync(log, "utf8")).toBe("venue-paper");
+  });
+
+  it("routes list, history and every venue through the one venue-paper subcommand", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["empty", "prism orca-paper"],
+      ["dlmm-pro-list", "prism dlmm-pro-paper list"],
+      ["dlmm-pro-history", "prism dlmm-pro-paper history"],
+      ["orca-summary", "prism orca-paper"],
+      ["raydium-summary", "prism raydium-paper"],
+    ];
+    for (const [name, command] of cases) {
+      const dir = tempDir(`venue-paper-${name}-`);
+      const log = join(dir, "subcommand.txt");
+      const goldenPath = join(VENUE_PAPER_GOLDEN_DIR, `frame-${name}.txt`);
+      const binary = fakeBinary(dir, goldenPath, log);
+      const text = renderVenuePaperReport(command, venuePaperDocument(name), {
+        PRISM_BLOOD_BIN: binary,
+      });
+      expect(`${text}\n`).toBe(readFileSync(goldenPath, "utf8"));
+      expect(readFileSync(log, "utf8")).toBe("venue-paper");
+    }
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderVenuePaperReport("prism dlmm-pro-paper status", venuePaperDocument("full"), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism dlmm-pro-paper status requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism dlmm-pro-paper status --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("venue-paper-blood-fail-"));
+    expect(() =>
+      renderVenuePaperReport("prism orca-paper", venuePaperDocument("orca-summary"), {
+        PRISM_BLOOD_BIN: binary,
+      }),
+    ).toThrow(
+      /prism orca-paper failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism orca-paper --json/s,
+    );
+  });
+});
+
+describe("report Blood render", () => {
+  function reportBinary(
+    dir: string,
+    goldenPath: string,
+    subcommandLog: string,
+    payloadLog: string,
+  ): string {
+    const path = join(dir, "prism-blood-kernels");
+    writeFileSync(
+      path,
+      `#!/bin/sh\nprintf '%s' "$1" > '${subcommandLog}'\ncat "$2" > '${payloadLog}'\ncat '${goldenPath}' > "$3"\n`,
+    );
+    chmodSync(path, 0o755);
+    return path;
+  }
+
+  it("renders the full and minimal goldens and forwards the charts flag", () => {
+    const full = reportWrapper("full");
+    const fullGolden = readFileSync(join(REPORT_GOLDEN_DIR, "frame-full.txt"), "utf8");
+    const dir = tempDir("report-blood-");
+    const log = join(dir, "subcommand.txt");
+    const payloadLog = join(dir, "payload.json");
+    const binary = reportBinary(dir, join(REPORT_GOLDEN_DIR, "frame-full.txt"), log, payloadLog);
+    const text = renderReportText(full.report, { charts: true }, { PRISM_BLOOD_BIN: binary });
+    expect(text).toBe(fullGolden.replace(/\n$/, ""));
+    expect(readFileSync(log, "utf8")).toBe("report");
+    // SAFETY: our own renderer wrapper JSON; a parse failure is a test failure.
+    const payload = JSON.parse(readFileSync(payloadLog, "utf8")) as {
+      readonly report: ReportAnalytics;
+      readonly charts: boolean;
+    };
+    expect(payload.charts).toBe(true);
+    expect(Object.keys(payload.report.performance.quarantinedByReason)).toEqual([
+      "tx_history_backfill",
+      "empty_reap",
+      "zero_fill_unverified",
+      "zero_deposit",
+    ]);
+
+    const minimal = reportWrapper("minimal");
+    const minimalGolden = readFileSync(join(REPORT_GOLDEN_DIR, "frame-minimal.txt"), "utf8");
+    const minimalDir = tempDir("report-blood-minimal-");
+    const minimalLog = join(minimalDir, "subcommand.txt");
+    const minimalPayloadLog = join(minimalDir, "payload.json");
+    const minimalBinary = reportBinary(
+      minimalDir,
+      join(REPORT_GOLDEN_DIR, "frame-minimal.txt"),
+      minimalLog,
+      minimalPayloadLog,
+    );
+    const minimalText = renderReportText(minimal.report, {}, { PRISM_BLOOD_BIN: minimalBinary });
+    expect(minimalText).toBe(minimalGolden.replace(/\n$/, ""));
+    expect(`${minimalText}\n`).toBe(minimalGolden);
+    expect(readFileSync(minimalLog, "utf8")).toBe("report");
+    // SAFETY: our own renderer wrapper JSON; a parse failure is a test failure.
+    const minimalPayload = JSON.parse(readFileSync(minimalPayloadLog, "utf8")) as {
+      readonly charts: boolean;
+    };
+    expect(minimalPayload.charts).toBe(false);
+  });
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderReportText(
+        reportWrapper("full").report,
+        { charts: true },
+        {
+          PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+        },
+      ),
+    ).toThrow(
+      /prism report requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism report --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("report-blood-fail-"));
+    expect(() =>
+      renderReportText(reportWrapper("full").report, { charts: true }, { PRISM_BLOOD_BIN: binary }),
+    ).toThrow(
+      /prism report failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism report --json/s,
+    );
+  });
+});
 
 describe("scan-diag Blood render", () => {
   const golden = readFileSync(join(SCAN_DIAG_GOLDEN_DIR, "frame-full.txt"), "utf8");
@@ -516,6 +796,70 @@ describe("watch Blood render", () => {
       renderWatchDashboard(wrapper.status, watchOpts(wrapper), { PRISM_BLOOD_BIN: binary }),
     ).toThrow(
       /prism watch failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism status --json --offline/s,
+    );
+  });
+});
+
+describe("status Blood render", () => {
+  for (const name of ["full", "minimal", "message-full", "message-minimal"]) {
+    it(`renders ${name} through the Blood binary when it resolves`, () => {
+      const dir = tempDir("status-blood-");
+      const log = join(dir, "subcommand.txt");
+      const goldenPath = join(STATUS_GOLDEN_DIR, `frame-${name}.txt`);
+      const binary = fakeBinary(dir, goldenPath, log);
+      const text = renderStatusFrame(statusDocument(name), { PRISM_BLOOD_BIN: binary });
+      expect(text).toBe(readFileSync(goldenPath, "utf8").replace(/\n$/, ""));
+      expect(readFileSync(log, "utf8")).toBe("status");
+    });
+  }
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderStatusFrame(statusDocument("full"), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism status requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism status --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("status-blood-fail-"));
+    expect(() => renderStatusFrame(statusDocument("full"), { PRISM_BLOOD_BIN: binary })).toThrow(
+      /prism status failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism status --json/s,
+    );
+  });
+});
+
+describe("pnl-audit Blood render", () => {
+  for (const name of ["full", "minimal"]) {
+    it(`renders ${name} through the Blood binary when it resolves`, () => {
+      const dir = tempDir("pnl-audit-blood-");
+      const log = join(dir, "subcommand.txt");
+      const goldenPath = join(PNL_AUDIT_GOLDEN_DIR, `frame-${name}.txt`);
+      const binary = fakeBinary(dir, goldenPath, log);
+      const text = renderPnlAuditReport(pnlAuditDocument(name), { PRISM_BLOOD_BIN: binary });
+      expect(text).toBe(readFileSync(goldenPath, "utf8").replace(/\n$/, ""));
+      expect(readFileSync(log, "utf8")).toBe("pnl-audit");
+    });
+  }
+
+  it("fails with an actionable message when no Blood binary resolves", () => {
+    expect(() =>
+      renderPnlAuditReport(pnlAuditDocument("full"), {
+        PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels",
+      }),
+    ).toThrow(
+      /prism audit-pnl requires the Blood renderer binary.*reinstall Prism.*lib\/prism-blood-kernels.*PRISM_BLOOD_BIN.*bun run scripts\/blood\/parity\.ts --build.*prism audit-pnl --json/s,
+    );
+  });
+
+  it("fails with an actionable message when the Blood binary cannot render", () => {
+    const binary = failingBinary(tempDir("pnl-audit-blood-fail-"));
+    expect(() =>
+      renderPnlAuditReport(pnlAuditDocument("full"), { PRISM_BLOOD_BIN: binary }),
+    ).toThrow(
+      /prism audit-pnl failed to render with the Blood binary.*reinstall Prism.*bun run scripts\/blood\/parity\.ts --build.*prism audit-pnl --json/s,
     );
   });
 });

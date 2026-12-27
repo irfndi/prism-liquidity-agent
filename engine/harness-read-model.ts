@@ -117,7 +117,7 @@ interface CompanionClosedPerformance {
   readonly periods: Readonly<Record<CompanionCardPeriod, CompanionClosedPerformancePeriod>>;
 }
 
-export interface HarnessSafetyPauseView {
+interface HarnessSafetyPauseView {
   readonly active: boolean;
   readonly reason: string;
   readonly triggeredAt: string;
@@ -176,7 +176,7 @@ interface HarnessLastCycle {
   readonly source: "heartbeat" | "audit" | "none";
 }
 
-export interface HarnessDiagnostic {
+interface HarnessDiagnostic {
   readonly code: string;
   readonly message: string;
   readonly recommendations: ReadonlyArray<string>;
