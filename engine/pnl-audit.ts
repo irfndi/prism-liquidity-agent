@@ -500,11 +500,25 @@ interface PositionDbRow {
   readonly repaired_flag: number | null;
 }
 
+/** Per-connection column-presence cache: schema is fixed once the DB is open
+ *  (migrations run at startup), so each PRAGMA table_info runs at most once. */
+const columnPresence = new WeakMap<Database, Map<string, boolean>>();
+
 /** Does a table carry this column? (Pre-migration databases do not.) */
 function columnExists(db: Database, table: string, column: string): boolean {
+  let cache = columnPresence.get(db);
+  if (cache === undefined) {
+    cache = new Map();
+    columnPresence.set(db, cache);
+  }
+  const key = `${table}.${column}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
   // SAFETY: PRAGMA table_info rows always carry a `name` TEXT column.
   const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  return rows.some((r) => r.name === column);
+  const exists = rows.some((r) => r.name === column);
+  cache.set(key, exists);
+  return exists;
 }
 
 function finiteAuditNumber(value: number | null | undefined): number | null {
