@@ -49,23 +49,13 @@ const storeFeedback = (
   input: FeedbackStoreInput,
 ): Effect.Effect<{ id: string; duplicate: boolean }, unknown> =>
   Effect.gen(function* () {
-    const existing = yield* Effect.tryPromise(() =>
+    // Atomic dedupe: the unique (user_id, agent_id, hash) index rejects a
+    // concurrent or retried insert in the same statement as the write, so two
+    // requests can never both store (and return distinct ids for) one hash.
+    const inserted = yield* Effect.tryPromise(() =>
       db
         .prepare(
-          `SELECT id FROM feedback
-           WHERE user_id = ? AND agent_id = ? AND hash = ?
-           ORDER BY reported_at DESC LIMIT 1`,
-        )
-        .bind(input.userId, input.agentId, input.hash)
-        .first(),
-    );
-    if (existing && typeof existing.id === "string") {
-      return { id: existing.id, duplicate: true };
-    }
-    yield* Effect.tryPromise(() =>
-      db
-        .prepare(
-          `INSERT INTO feedback (
+          `INSERT OR IGNORE INTO feedback (
             id, user_id, agent_id, category, severity, summary, details, related_files,
             context_json, prism_version, platform, install_method, runtime,
             hash, reported_at
@@ -90,7 +80,22 @@ const storeFeedback = (
         )
         .run(),
     );
-    return { id: input.id, duplicate: false };
+    const changes = (inserted as { meta?: { changes?: number } }).meta?.changes ?? 0;
+    if (changes > 0) return { id: input.id, duplicate: false };
+    const existing = yield* Effect.tryPromise(() =>
+      db
+        .prepare(
+          `SELECT id FROM feedback
+           WHERE user_id = ? AND agent_id = ? AND hash = ?
+           ORDER BY reported_at DESC LIMIT 1`,
+        )
+        .bind(input.userId, input.agentId, input.hash)
+        .first(),
+    );
+    if (existing && typeof existing.id === "string") {
+      return { id: existing.id, duplicate: true };
+    }
+    return { id: input.id, duplicate: true };
   });
 
 export function registerFeedbackRoutes(app: Hono<ApiHonoEnv>): void {
