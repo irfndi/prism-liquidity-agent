@@ -611,7 +611,6 @@ describe("live entry clamps planned and persisted funded bounds", () => {
       savePosition: () => Effect.void,
       savePositionEvent: () => Effect.void,
       setMetadata: () => Effect.void,
-      setMetadata: () => Effect.void,
     };
     return {
       trackedPositions,
