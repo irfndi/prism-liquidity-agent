@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.29.0
+
+### Minor Changes
+
+- 73a33d9: Render the `prism portfolio` text views in Blood (requires the Blood binary)
+
+  The `prism portfolio` text views (default positions + summary, `summary`, `history` and `--charts`) now render through the Blood binary (`native/blood/portfolio_frame.blood`, subcommand `portfolio`) and the legacy TypeScript text formatter is deleted. - **BREAKING:** `prism portfolio` text output now requires the Blood renderer binary. With no binary or a failing one it exits 1 with an actionable message pointing at `--json`, which stays byte-identical and needs no binary.
+
+- f70a5e0: Add opt-in live DLMM Pro capital-efficiency guards (all six new knobs default `0`, disabling the new gates and the range/hold/above-range overrides; measured stable-yield candidate ordering applies unconditionally whenever windowed fee data is present, falling back to `expectedFeeAprPct` when unmeasured)
+
+  - `DLMM_PRO_LIVE_RANGE_HALF_WIDTH_PCT` / `DLMM_PRO_LIVE_MAX_HOLD_HOURS` override the live range width and hold timebox (inheriting the paper values at `0`); a 3,200-tick band at 0.15 becomes 640 ticks at 0.03 on tick spacing 128.
+  - `DLMM_PRO_LIVE_MIN_BASE_FEE_PCT` / `DLMM_PRO_LIVE_MAX_TVL_USD` add measured base-fee and maximum-TVL admission floors (`[base-fee-floor]`, `[max-tvl]`).
+  - Stable multi-window measured-yield admission and candidate ordering (`engine/dlmm-pro-capital-efficiency.ts`): the MIN of the API's `fees.{1h,4h,12h,24h}` annualizations always ranks candidates (falling back to `expectedFeeAprPct` when unmeasured), and `DLMM_PRO_LIVE_OVERHEAD_PAYBACK_MULT` (when `> 0`) additionally rejects under-payback tickets (`[overhead-payback]`, fail-closed on unmeasured windows).
+  - `DLMM_PRO_LIVE_ABOVE_RANGE_GRACE_MS` tracks `outOfRangeAboveSinceMs` and recycles an above-range idle position with a new `above-range-idle` EXIT instead of waiting out the full timebox.
+
+- 7b12f4e: Retire the frozen Rust shadow host (`native/rust/`, `prismd`): delete the host and its tests/parity scripts, drop the `rust-host` CI/release jobs and `prismd` release asset, remove `systemd/prismd-shadow.service`, relocate the shared screener gold fixture to `bench/fixtures/`, and update the Blood migration docs.
+
+  BREAKING: the `prismd` release asset (`prismd-<version>-linux-x64` and its checksum) is no longer published; the Rust shadow host is deleted with no replacement binary.
+
+### Patch Changes
+
+- 45ed388: Add a persistent NDJSON worker mode to the Blood kernel host (`prism-blood-kernels serve`) plus the opt-in `PRISM_BLOOD_KERNEL_WORKER` TypeScript client with timeouts, crash restart, and in-process fallback. The flag is default-off and the existing TypeScript kernel math stays in place pending a canary soak.
+- 574fab1: Wire the opt-in Blood kernel worker into the cycle's `[ta-gate]` ENTER damper (`evaluateTaEnterBlocked`). With `PRISM_BLOOD_KERNEL_WORKER` unset the existing TypeScript predicate runs unchanged; with the flag enabled the persistent `prism-blood-kernels serve` worker evaluates the `exit-ta-guards` `ta_enter_blocked` kernel and falls back to TypeScript on any worker error or timeout. No TypeScript math is deleted.
+- 6a9c952: Render the `prism status` human text and `--message` summary (`native/blood/status_frame.blood`) and the `prism audit-pnl` text report (`native/blood/pnl_audit_frame.blood`) in Blood from their frame documents, deleting the TypeScript text formatters while leaving `--json` output byte-identical.
+- 7b481e8: Render `prism doctor`, the `prism propose --preview` card and the `prism watch` dashboard in Blood (`doctor_frame.blood`, `proposals_frame.blood`, `watch_frame.blood`) with committed golden frames; the old TypeScript text formatters are removed and the `--json` paths are unchanged.
+
 ## 0.28.3
 
 ### Patch Changes
