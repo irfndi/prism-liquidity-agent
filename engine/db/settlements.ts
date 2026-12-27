@@ -480,8 +480,6 @@ export function createSettlementStore(
                      OR settlement_jobs.output_usd IS NULL)
                 AND (settlement_jobs.status <> 'terminal'
                      OR excluded.status IN ('confirmed', 'terminal'))
-                AND (settlement_jobs.status <> 'submitted'
-                     OR excluded.status IN ('submitted', 'confirmed', 'terminal'))
                 AND (settlement_jobs.tx_signature IS NULL OR excluded.tx_signature IS NOT NULL)`,
             job.id,
             job.walletAddress,
