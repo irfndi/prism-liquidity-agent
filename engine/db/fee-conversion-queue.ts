@@ -424,9 +424,10 @@ export const feeConversionQueueMigration = {
 
 function ensureFeeConversionInFlightColumns(db: Database): void {
   const existing = new Set(
-    queryAll<{ name: string }>(db, "PRAGMA table_info(fee_conversion_pending)").map(
-      (row) => row.name,
-    ),
+    db
+      .query<{ name: string }, []>("PRAGMA table_info(fee_conversion_pending)")
+      .all()
+      .map((row) => row.name),
   );
   const columns: ReadonlyArray<[string, string]> = [
     ["tx_signature", "TEXT"],
@@ -439,23 +440,25 @@ function ensureFeeConversionInFlightColumns(db: Database): void {
       db.exec(`ALTER TABLE fee_conversion_pending ADD COLUMN ${name} ${type}`);
     }
   }
-  const duplicateGroups = queryAll<{ position_id: string; pool_address: string; mint: string }>(
-    db,
-    `SELECT position_id, pool_address, mint FROM fee_conversion_pending
-      WHERE status IN ('pending', 'partial')
-      GROUP BY position_id, pool_address, mint HAVING COUNT(*) > 1`,
-  );
+  const duplicateGroups = db
+    .query<{ position_id: string; pool_address: string; mint: string }, []>(
+      `SELECT position_id, pool_address, mint FROM fee_conversion_pending
+        WHERE status IN ('pending', 'partial')
+        GROUP BY position_id, pool_address, mint HAVING COUNT(*) > 1`,
+    )
+    .all();
   for (const group of duplicateGroups) {
-    const rows = queryAll<{ id: string; amount_atomic: string; estimated_usd: number | null }>(
-      db,
-      `SELECT id, amount_atomic, estimated_usd FROM fee_conversion_pending
-        WHERE position_id = ? AND pool_address = ? AND mint = ?
-          AND status IN ('pending', 'partial')
-        ORDER BY created_at ASC, id ASC`,
-      group.position_id,
-      group.pool_address,
-      group.mint,
-    );
+    const rows = db
+      .query<
+        { id: string; amount_atomic: string; estimated_usd: number | null },
+        [string, string, string]
+      >(
+        `SELECT id, amount_atomic, estimated_usd FROM fee_conversion_pending
+          WHERE position_id = ? AND pool_address = ? AND mint = ?
+            AND status IN ('pending', 'partial')
+          ORDER BY created_at ASC, id ASC`,
+      )
+      .all(group.position_id, group.pool_address, group.mint);
     const first = rows[0];
     if (first === undefined) continue;
     let total = 0n;
@@ -464,15 +467,11 @@ function ensureFeeConversionInFlightColumns(db: Database): void {
       total += BigInt(row.amount_atomic);
       usd = usd === null || row.estimated_usd === null ? null : usd + row.estimated_usd;
     }
-    runOne(
-      db,
+    db.query(
       "UPDATE fee_conversion_pending SET amount_atomic = ?, estimated_usd = ? WHERE id = ?",
-      total.toString(),
-      usd,
-      first.id,
-    );
+    ).run(total.toString(), usd, first.id);
     for (const row of rows.slice(1)) {
-      runOne(db, "DELETE FROM fee_conversion_pending WHERE id = ?", row.id);
+      db.query("DELETE FROM fee_conversion_pending WHERE id = ?").run(row.id);
     }
   }
   db.exec(`
