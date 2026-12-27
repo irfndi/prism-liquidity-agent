@@ -1,3 +1,5 @@
+const ACTIVE_ENTRY_OPERATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const SUBMITTED_ENTRY_OPERATION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 import {
   PACKET_DATA_SIZE,
   PublicKey,
@@ -1416,11 +1418,13 @@ export function createWalletAndPositions(
         const operations = yield* db.listExecutionOperations(walletAddress, agentInstanceId);
         for (const operation of operations) {
           if (operation.operationType !== "entry") continue;
+          const age = now - operation.updatedAt;
           const active =
-            operation.status === "planned" ||
-            operation.status === "prepared" ||
-            operation.status === "submitted" ||
-            operation.status === "retryable";
+            ((operation.status === "planned" ||
+              operation.status === "prepared" ||
+              operation.status === "retryable") &&
+              age <= ACTIVE_ENTRY_OPERATION_MAX_AGE_MS) ||
+            (operation.status === "submitted" && age <= SUBMITTED_ENTRY_OPERATION_MAX_AGE_MS);
           if (active) activeEntryMints.add(operation.tokenMint);
         }
         return {
