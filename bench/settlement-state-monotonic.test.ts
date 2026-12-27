@@ -43,7 +43,7 @@ async function run<T>(
   ) => Effect.Effect<T, Error, import("../engine/services.js").DbService>,
 ): Promise<T> {
   return Effect.runPromise(
-    asOwner(
+    asOwner<Effect.Effect<T, Error, never>>(
       Effect.gen(function* () {
         const db = yield* DbService;
         return yield* fn(db);
