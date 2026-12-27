@@ -607,6 +607,8 @@ function liveRecord(overrides: Partial<DlmmProLivePositionRecord> = {}): DlmmPro
     amountXAtomic: "125000000",
     amountYAtomic: "12500000",
     depositedUsd: 25,
+    currentValueUsd: null,
+    unclaimedFeesUsd: null,
     entryOverheadUsd: 0.05,
     openedAtMs: NOW - 60_000,
     peakEquityUsd: null,

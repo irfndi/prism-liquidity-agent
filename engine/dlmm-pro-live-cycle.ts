@@ -119,6 +119,15 @@ export interface DlmmProLivePositionRecord {
   readonly amountXAtomic: string;
   readonly amountYAtomic: string;
   readonly depositedUsd: number;
+  /**
+   * Last observed PRINCIPAL-ONLY USD mark (`getPositionValueUsd`; pending
+   * fees excluded). Null until the first successful mark read; portfolio
+   * equity consumers fall back to `depositedUsd` so a just-opened position
+   * still counts at cost, and an unreadable mark never emits NaN.
+   */
+  readonly currentValueUsd: number | null;
+  /** Last observed priced pending fees (`getClaimableFeesUsd`); null = unknown. */
+  readonly unclaimedFeesUsd: number | null;
   readonly entryOverheadUsd: number | null;
   readonly openedAtMs: number;
   /** Peak mark + pending fees equity observed while the mark was known. */
@@ -289,6 +298,13 @@ export interface DlmmProLiveCycleOutcome {
     readonly tokenXMint: string;
     readonly tokenYMint: string;
   }>;
+  /**
+   * FINAL open live book equity in USD (marks + priced pending fees, cost
+   * basis while a mark is unknown; 0 in paper mode). Published by the hook so
+   * the classic portfolio value counts open DLMM Pro capital instead of
+   * reading a funded position as a wallet drawdown.
+   */
+  readonly openEquityUsd: number;
 }
 
 type DlmmProLiveExitReason =
@@ -314,6 +330,13 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
 
 function finiteNonNegative(value: number): boolean {
   return Number.isFinite(value) && value >= 0;
+}
+
+/** Finite non-negative USD figure, or null for unknown/invalid/negative. */
+function finiteNonNegativeOrNull(value: number | null | undefined): number | null {
+  return value !== null && value !== undefined && Number.isFinite(value) && value >= 0
+    ? value
+    : null;
 }
 
 /**
@@ -347,6 +370,10 @@ function parseDlmmProLivePositionRecord(raw: string): DlmmProLivePositionRecord 
   const record = parsed as unknown as DlmmProLivePositionRecord;
   return {
     ...record,
+    // Rows written before the mark fields existed normalize to NULL rather
+    // than leaking `undefined` into equity arithmetic.
+    currentValueUsd: finiteNonNegativeOrNull(record.currentValueUsd),
+    unclaimedFeesUsd: finiteNonNegativeOrNull(record.unclaimedFeesUsd),
     pendingLimitOrderCleanup: record.pendingLimitOrderCleanup ?? null,
     priorClaimUnpriced: record.priorClaimUnpriced === true,
   };
@@ -474,6 +501,40 @@ function openRecords(
   records: ReadonlyArray<DlmmProLivePositionRecord>,
 ): ReadonlyArray<DlmmProLivePositionRecord> {
   return records.filter((record) => record.closedAtMs === null);
+}
+
+/**
+ * Total OPEN live DLMM Pro equity in USD, for the classic portfolio value
+ * (`wallet + classic open marks + this`) and therefore the daily drawdown.
+ *
+ * Each open row contributes its principal mark plus priced pending fees,
+ * falling back to the cost basis while the mark is unknown (immediately after
+ * an open, or an unreadable read). Non-finite/negative figures are treated as
+ * unknown, so this never emits NaN or subtracts a corrupt row.
+ *
+ * Paper mode returns 0: the DLMM Pro paper book is a separate virtual ledger
+ * that never spends real wallet SOL, so a paper profile must not fold
+ * persisted live rows into its classic equity (nor vice versa).
+ */
+export function dlmmProLiveOpenEquityUsd(
+  records: ReadonlyArray<DlmmProLivePositionRecord>,
+  paperTrading = false,
+): number {
+  if (paperTrading) return 0;
+  let total = 0;
+  for (const record of records) {
+    if (record.closedAtMs !== null) continue;
+    const markUsd = finiteNonNegativeOrNull(record.currentValueUsd);
+    if (markUsd !== null) {
+      total += markUsd + (finiteNonNegativeOrNull(record.unclaimedFeesUsd) ?? 0);
+      continue;
+    }
+    // Unknown mark (just opened, RPC miss): count the cost basis rather than
+    // zero, which would fabricate a drawdown equal to the whole position.
+    const basisUsd = finiteNonNegativeOrNull(record.depositedUsd);
+    if (basisUsd !== null) total += basisUsd;
+  }
+  return total;
 }
 
 function usablePrice(value: number | null | undefined): number | null {
@@ -1212,6 +1273,8 @@ function buildEntryRecord(input: {
     amountXAtomic: input.entered.amountXAtomic,
     amountYAtomic: input.entered.amountYAtomic,
     depositedUsd: executedDepositUsd(input.candidate, input.entered, input.ticketUsd),
+    currentValueUsd: null,
+    unclaimedFeesUsd: null,
     entryOverheadUsd: input.entered.entryOverheadUsd,
     openedAtMs: input.nowMs,
     peakEquityUsd: null,
@@ -1689,6 +1752,8 @@ export function runDlmmProLiveCycle(
             : Math.max(record.peakEquityUsd, equityUsd);
       const marked: DlmmProLivePositionRecord = {
         ...record,
+        currentValueUsd: finiteNonNegativeOrNull(valueUsd),
+        unclaimedFeesUsd: finiteNonNegativeOrNull(pendingFeesUsd),
         peakEquityUsd,
         lastReadFailedAtMs: null,
         consecutiveReadFailures: 0,
@@ -1760,6 +1825,7 @@ export function runDlmmProLiveCycle(
           tokenXMint: record.tokenXMint,
           tokenYMint: record.tokenYMint,
         })),
+        openEquityUsd: dlmmProLiveOpenEquityUsd(open, deps.config.gate.paperTrading === true),
       };
     }
     const ticketUsd = Math.min(deps.requestedSizeUsd, deps.config.maxSizeUsd);
@@ -1811,6 +1877,7 @@ export function runDlmmProLiveCycle(
         tokenXMint: record.tokenXMint,
         tokenYMint: record.tokenYMint,
       })),
+      openEquityUsd: dlmmProLiveOpenEquityUsd(open, deps.config.gate.paperTrading === true),
     };
   });
 }
@@ -1826,5 +1893,6 @@ export function skippedDlmmProLiveCycle(reason: string): DlmmProLiveCycleOutcome
     refusedEnters: [],
     warnings: [],
     openPositions: [],
+    openEquityUsd: 0,
   };
 }

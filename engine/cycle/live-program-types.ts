@@ -258,6 +258,15 @@ export interface LiveProgramRuntime {
     readonly tokenYMint: string;
   }> | null;
   /**
+   * Open live DLMM Pro book equity in USD (principal marks + priced pending
+   * fees, cost basis while a mark is unknown), refreshed by the live cycle
+   * hook every cycle. Added to the live portfolio value so moving wallet cash
+   * into a funded live position is equity-neutral instead of a fake drawdown.
+   * `0` = no verified open live book (or paper mode); an unreadable store read
+   * keeps the previous value rather than fabricating a drop.
+   */
+  dlmmProLiveOpenEquityUsd: number;
+  /**
    * Persisted deterministic safety exclusions (issue #591), keyed by pool
    * address and mirrored from the metadata table. Consulted to keep
    * positionless rejected pools out of the universe gate, scan set and
