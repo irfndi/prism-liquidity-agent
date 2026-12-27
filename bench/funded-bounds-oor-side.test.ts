@@ -470,6 +470,7 @@ function runPaperEnter(
   const db = {
     savePosition: () => Effect.void,
     savePositionEvent: () => Effect.void,
+    setMetadata: () => Effect.void,
   };
   const result = Effect.runSync(
     executePaper(
@@ -609,6 +610,8 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     const db = {
       savePosition: () => Effect.void,
       savePositionEvent: () => Effect.void,
+      setMetadata: () => Effect.void,
+      setMetadata: () => Effect.void,
     };
     return {
       trackedPositions,
