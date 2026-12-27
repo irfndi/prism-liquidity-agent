@@ -107,6 +107,12 @@ export interface DlmmProPoolDetails {
   readonly expectedFees24hUsd: number | null;
   /** Annualized fee APR pct from scheduled-average fees / TVL, null unknown. */
   readonly expectedFeeAprPct: number | null;
+  /** Measured per-pool base fee percent; absent/undefined = unknown. */
+  readonly baseFeePct?: number | null | undefined;
+  /** Raw windowed fee prints (`fees.{1h,4h,12h}`); absent/undefined = unmeasured. */
+  readonly fees1hUsd?: number | null | undefined;
+  readonly fees4hUsd?: number | null | undefined;
+  readonly fees12hUsd?: number | null | undefined;
   readonly poolCreatedAtMs: number | null;
 }
 

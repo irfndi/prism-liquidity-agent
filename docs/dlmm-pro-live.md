@@ -393,6 +393,50 @@ Until then the lane stays opt-in paper only (`DLMM_PRO_PAPER_ENABLED=true`
 **and** `PAPER_TRADING=true`), with the isolated ledger and reset-generation
 guard documented in `docs/dlmm-pro-paper-lane.md`.
 
+## Capital-efficiency knobs (live-only, default off)
+
+The live `Eurce6Gk…` (`TAPP/SOL`) audit (`$25` across 3,200 ticks = `−28.7%`,
+15× decayed 1h fee run-rate vs 24h APR, stuck out-of-range above earning
+`$0/hr` for 12h) produced six opt-in knobs. All default `0`, which disables the
+new gates and the range/timebox/above-range overrides: the live lane inherits
+the paper range and timebox exactly and every new admission gate stays off.
+One behavior is NOT knob-gated: candidate ordering by measured stable yield
+applies unconditionally whenever windowed fee data is present (falling back to
+`expectedFeeAprPct` when unmeasured), even with every knob at `0`. The knobs are
+hot-reloadable and DB-settable.
+
+- **Range/timebox overrides.** `DLMM_PRO_LIVE_RANGE_HALF_WIDTH_PCT` (0–0.5)
+  overrides `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT` for live ENTERs; `0.03` on
+  tick spacing 128 maps a 3,200-tick band to 640 ticks (5× tighter fee
+  concentration per dollar). `DLMM_PRO_LIVE_MAX_HOLD_HOURS` (0–168) overrides
+  `DLMM_PRO_PAPER_MAX_HOLD_HOURS` for the live timebox.
+- **Admission floors.** `DLMM_PRO_LIVE_MIN_BASE_FEE_PCT` (0–20) rejects an
+  unmeasured (`null`) or below-floor measured base fee with
+  `[base-fee-floor]`; `DLMM_PRO_LIVE_MAX_TVL_USD` (0–100M) rejects pools deeper
+  than the cap with `[max-tvl]` so a tiny ticket is not diluted.
+- **Stable measured-yield admission + ordering.** `engine/dlmm-pro-capital-efficiency.ts`
+  computes the MIN annualized daily rate across the DLMM Pro API's windowed
+  fees (`fees.{1h,4h,12h,24h}`), so a decayed 24h burst cannot admit a pool on
+  stale yield. **Ordering is unconditional**: candidates are always sorted by
+  measured stable fee APR whenever windowed fee data is present, falling back
+  to `expectedFeeAprPct` when unmeasured — so a decayed-yield pool ranks lower
+  even when every knob is `0`. **Admission rejection on measured fees** applies
+  only when `DLMM_PRO_LIVE_OVERHEAD_PAYBACK_MULT > 0`: the gate projects
+  `stableDailyFees × (ticket/TVL) × (maxHold/24h)` against
+  `roundTripCost × multiple` (entry overhead `0.005 SOL × live SOL price` +
+  close swap/tx costs, the known costs preserved above the `$0.35` floor when
+  SOL is unknown); unmeasured windows fail closed and an under-payback
+  candidate is rejected with `[overhead-payback]` naming projected vs required
+  fees and payback hours. At `0` admission still checks the pre-existing
+  `expectedFeeAprPct` floor, and measured ordering merely ranks decayed-yield
+  pools lower.
+- **Above-range idle EXIT.** `DLMM_PRO_LIVE_ABOVE_RANGE_GRACE_MS`
+  (0–86,400,000) stamps `outOfRangeAboveSinceMs` while the cleanly-read active
+  tick is above `upperTick` (resetting inside/below) and emits a
+  `above-range-idle` EXIT once the grace elapses, so an out-of-range-above SOL
+  bid earning `$0/hr` recycles instead of waiting out the full timebox. At
+  `0` no extra pool read is made and the prior stamp is carried unchanged.
+
 ## Tests
 
 - `bench/dlmm-pro-readonly.test.ts` — real captured payloads in

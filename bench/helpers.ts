@@ -514,6 +514,14 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     alertSlackWebhookUrl: "",
     alertWebhookUrl: "",
     alertWebhookToken: "",
+    // Pinned 0 (production default 0) so the live DLMM Pro capital-efficiency
+    // knobs stay inert for every existing program suite.
+    dlmmProLiveAboveRangeGraceMs: 0,
+    dlmmProLiveMaxHoldHours: 0,
+    dlmmProLiveMaxTvlUsd: 0,
+    dlmmProLiveMinBaseFeePct: 0,
+    dlmmProLiveOverheadPaybackMult: 0,
+    dlmmProLiveRangeHalfWidthPct: 0,
     ...overrides,
   };
 }

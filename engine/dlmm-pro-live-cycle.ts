@@ -40,6 +40,12 @@ import {
   type DlmmProLiveAdapter,
   type DlmmProLiveEntryIntent,
 } from "./dlmm-pro-live.js";
+import {
+  candidateOrder,
+  computeStableDailyFeesUsd,
+  evaluateOverheadPaybackGate,
+  nextAboveRangeSinceMs,
+} from "./dlmm-pro-capital-efficiency.js";
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
 import { checkPerTokenPositionCap } from "./per-token-position-cap.js";
 import { createLogger } from "./logger.js";
@@ -151,6 +157,11 @@ export interface DlmmProLivePositionRecord {
   readonly priorClaimUnpriced: boolean;
   readonly lastReadFailedAtMs: number | null;
   readonly consecutiveReadFailures: number;
+  /**
+   * First cycle the active tick sat strictly ABOVE `upperTick` (above-range
+   * idle); null when price is inside/below or the row predates this field.
+   */
+  readonly outOfRangeAboveSinceMs?: number | null;
   readonly closedAtMs: number | null;
   readonly closeReason: string | null;
   readonly realizedPnlUsd: number | null;
@@ -176,6 +187,13 @@ export interface DlmmProLiveEntryCandidate {
   readonly currentTick: number;
   readonly expectedFeeAprPct: number | null;
   readonly tvlUsd: number | null;
+  /** Raw windowed fee prints from the DLMM Pro API; absent = unmeasured. */
+  readonly fees1hUsd?: number | null;
+  readonly fees4hUsd?: number | null;
+  readonly fees12hUsd?: number | null;
+  readonly fees24hUsd?: number | null;
+  /** Measured per-pool base fee percent; absent = unknown. */
+  readonly baseFeePct?: number | null;
   readonly poolAgeHours: number | null;
   readonly isActivated: boolean | null;
   readonly actionsDisabled: boolean | null;
@@ -216,6 +234,18 @@ export interface DlmmProLiveCycleConfig {
   readonly trailingStopPct: number;
   readonly maxHoldMs: number;
   readonly rangeHalfWidthPct: number;
+  /**
+   * Opt-in live admission/capital-efficiency knobs; all default 0 (off),
+   * which disables the new gates and the range/timebox/above-range overrides.
+   * Measured stable-yield candidate ordering is unconditional whenever windowed
+   * fee data is present (falling back to `expectedFeeAprPct` when unmeasured),
+   * so candidates rank by measured yield even with every knob at 0.
+   */
+  readonly minBaseFeePct?: number;
+  readonly maxTvlUsd?: number;
+  readonly overheadPaybackMult?: number;
+  readonly estimatedRoundTripCostUsd?: number;
+  readonly aboveRangeGraceMs?: number;
   /** Integer 1..1000 applied to the non-base ENTER leg. */
   readonly slippageBps: number;
   /** Null disables the optional native limit-order unwind path. */
@@ -312,6 +342,7 @@ type DlmmProLiveExitReason =
   | "trailing-stop"
   | "take-profit"
   | "timebox"
+  | "above-range-idle"
   | "limit-unwind";
 
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: promise rejections are unknown by construction.
@@ -376,6 +407,7 @@ function parseDlmmProLivePositionRecord(raw: string): DlmmProLivePositionRecord 
     unclaimedFeesUsd: finiteNonNegativeOrNull(record.unclaimedFeesUsd),
     pendingLimitOrderCleanup: record.pendingLimitOrderCleanup ?? null,
     priorClaimUnpriced: record.priorClaimUnpriced === true,
+    outOfRangeAboveSinceMs: finiteNonNegativeOrNull(record.outOfRangeAboveSinceMs),
   };
 }
 /* oxlint-enable anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-unsafe-dictionary-type */
@@ -628,14 +660,6 @@ function belowMarketSingleSidedYRange(
   return lowerTick < upperTick ? { lowerTick, upperTick } : null;
 }
 
-function candidateOrder(a: DlmmProLiveEntryCandidate, b: DlmmProLiveEntryCandidate): number {
-  const apr = (b.expectedFeeAprPct ?? -1) - (a.expectedFeeAprPct ?? -1);
-  if (apr !== 0) return apr;
-  const tvl = (b.tvlUsd ?? -1) - (a.tvlUsd ?? -1);
-  if (tvl !== 0) return tvl;
-  return a.poolAddress.localeCompare(b.poolAddress);
-}
-
 function actionRefusal(candidate: DlmmProLiveEntryCandidate): string | null {
   const flags = candidate.actionFlags;
   if (flags !== null) {
@@ -688,6 +712,7 @@ function entryRefusal(
   candidate: DlmmProLiveEntryCandidate,
   open: ReadonlyArray<DlmmProLivePositionRecord>,
   exitedPools: ReadonlySet<string>,
+  ticketUsd: number,
 ): string | null {
   if (open.length >= deps.config.maxOpenPositions) {
     return `[canary-cap] live DLMM Pro book is full (${open.length}/${deps.config.maxOpenPositions})`;
@@ -713,6 +738,29 @@ function entryRefusal(
   }
   if (candidate.poolAgeHours === null || candidate.poolAgeHours < deps.config.minPoolAgeHours) {
     return `[admission] pool age ${candidate.poolAgeHours ?? "unknown"}h is below ${deps.config.minPoolAgeHours}h`;
+  }
+  const minBaseFeePct = deps.config.minBaseFeePct ?? 0;
+  if (minBaseFeePct > 0) {
+    const baseFeePct = candidate.baseFeePct ?? null;
+    if (baseFeePct === null || baseFeePct < minBaseFeePct) {
+      return `[base-fee-floor] base fee ${baseFeePct ?? "unknown"} is below ${minBaseFeePct}%`;
+    }
+  }
+  const maxTvlUsd = deps.config.maxTvlUsd ?? 0;
+  if (maxTvlUsd > 0 && (candidate.tvlUsd === null || candidate.tvlUsd > maxTvlUsd)) {
+    return `[max-tvl] TVL ${candidate.tvlUsd ?? "unknown"} is above ${maxTvlUsd} USD`;
+  }
+  const overheadPaybackMult = deps.config.overheadPaybackMult ?? 0;
+  if (overheadPaybackMult > 0) {
+    const verdict = evaluateOverheadPaybackGate({
+      stableDailyFeesUsd: computeStableDailyFeesUsd(candidate),
+      tvlUsd: candidate.tvlUsd,
+      ticketUsd,
+      maxHoldMs: deps.config.maxHoldMs,
+      estimatedRoundTripCostUsd: deps.config.estimatedRoundTripCostUsd ?? 0.35,
+      minPaybackMultiple: overheadPaybackMult,
+    });
+    if (!verdict.pass) return verdict.reason ?? "[overhead-payback] refused";
   }
   if (usablePrice(candidate.priceNative) === null) return "[geometry] price is unknown";
   if (!Number.isSafeInteger(candidate.tickSpacing) || candidate.tickSpacing <= 0) {
@@ -749,9 +797,11 @@ function equityOf(valueUsd: number | null, pendingFeesUsd: number | null): numbe
   return valueUsd + pendingFeesUsd;
 }
 
+// oxlint-disable-next-line complexity -- ordered exit reasons with the opt-in above-range grace branch.
 function decideExit(
   record: DlmmProLivePositionRecord,
   equityUsd: number | null,
+  currentTick: number | null,
   nowMs: number,
   config: DlmmProLiveCycleConfig,
 ): DlmmProLiveExitReason | null {
@@ -771,6 +821,16 @@ function decideExit(
     if (equityUsd >= deposited * (1 + config.takeProfitPct)) return "take-profit";
   }
   if (ageMs >= config.maxHoldMs) return "timebox";
+  const aboveRangeGraceMs = config.aboveRangeGraceMs ?? 0;
+  if (
+    aboveRangeGraceMs > 0 &&
+    currentTick !== null &&
+    Number.isSafeInteger(currentTick) &&
+    currentTick > record.upperTick
+  ) {
+    const since = record.outOfRangeAboveSinceMs ?? null;
+    if (since !== null && nowMs - since >= aboveRangeGraceMs) return "above-range-idle";
+  }
   return null;
 }
 
@@ -857,6 +917,7 @@ function closedRecord(input: {
     ...input.record,
     limitUnwind: null,
     pendingLimitOrderCleanup: input.pendingLimitOrderCleanup,
+    outOfRangeAboveSinceMs: null,
     closedAtMs: input.nowMs,
     closeReason: input.reason,
     realizedPnlUsd: realized,
@@ -1285,6 +1346,7 @@ function buildEntryRecord(input: {
     priorClaimUnpriced: false,
     lastReadFailedAtMs: null,
     consecutiveReadFailures: 0,
+    outOfRangeAboveSinceMs: null,
     closedAtMs: null,
     closeReason: null,
     realizedPnlUsd: null,
@@ -1737,6 +1799,17 @@ export function runDlmmProLiveCycle(
 
       acc.reconcile.present += 1;
       const read = reconcile.position;
+      // Above-range idle tracking is opt-in: with the grace knob at 0 no pool
+      // read is added and the persisted stamp (if any) is carried unchanged.
+      const aboveRangeGraceMs = deps.config.aboveRangeGraceMs ?? 0;
+      let currentTick: number | null = null;
+      if (aboveRangeGraceMs > 0) {
+        const pool = yield* attempt(() => deps.adapter.getPool(record.poolAddress)).pipe(
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        currentTick =
+          pool !== null && pool.liquidity.kind === "ticks" ? pool.liquidity.currentTick : null;
+      }
       const valueUsd = yield* attempt(() =>
         deps.adapter.getPositionValueUsd(record.reference),
       ).pipe(Effect.catch(() => Effect.succeed(null)));
@@ -1757,9 +1830,20 @@ export function runDlmmProLiveCycle(
         peakEquityUsd,
         lastReadFailedAtMs: null,
         consecutiveReadFailures: 0,
+        outOfRangeAboveSinceMs:
+          aboveRangeGraceMs > 0
+            ? nextAboveRangeSinceMs({
+                currentTick,
+                upperTick: record.upperTick,
+                priorSinceMs: record.outOfRangeAboveSinceMs ?? null,
+                nowMs: deps.nowMs,
+              })
+            : (record.outOfRangeAboveSinceMs ?? null),
       };
       const decided =
-        read.exitBlocked === true ? null : decideExit(marked, equityUsd, deps.nowMs, deps.config);
+        read.exitBlocked === true
+          ? null
+          : decideExit(marked, equityUsd, currentTick, deps.nowMs, deps.config);
       // A persisted unwind is managed on EVERY readable cycle, not only when a
       // fresh exit signal fires: its fill/timeout/cancel rules still apply
       // while equity sits between the profit and loss thresholds.
@@ -1830,7 +1914,8 @@ export function runDlmmProLiveCycle(
     }
     const ticketUsd = Math.min(deps.requestedSizeUsd, deps.config.maxSizeUsd);
     for (const candidate of [...deps.candidates].sort(candidateOrder)) {
-      const refusal = entryIntentBlock ?? entryRefusal(deps, candidate, open, exitedPools);
+      const refusal =
+        entryIntentBlock ?? entryRefusal(deps, candidate, open, exitedPools, ticketUsd);
       if (refusal !== null) {
         acc.refusedEnters.push({ poolAddress: candidate.poolAddress, reason: refusal });
         continue;
