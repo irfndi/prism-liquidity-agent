@@ -24,7 +24,6 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { program } from "../engine/program.js";
 import { DbService, type AdapterApi } from "../engine/services.js";
-import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 import { createDatabase } from "../engine/db.js";
 import {
   createFeeConversionQueueStore,
