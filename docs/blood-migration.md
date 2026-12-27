@@ -1278,6 +1278,50 @@ After the W16 addition (2026-12-26): **34,584 fixture rows across thirty-two
 kernel families** (33,802 + 782) plus the eight frame families; `blood test`
 256 tests pass, `blood lint` 0 findings, and `blood check` is clean.
 
+### W17 — Token-2022 mint safety screen kernels
+
+The Token-2022 mint screen (`engine/token2022-screen.ts`) is integer/boolean-exact:
+extension-type numbers, TLV byte lengths, decoded `config_unsafe` flags and the
+operator `allow_transfer_fee_tokens` opt-in are all integers/booleans with no
+floating-point intermediate. Its Lean twins already existed
+(`token2022_entry_rejects`, `token2022_tlv_rejects`, `token2022_screen_safe` in
+`native/lean/PrismFormal/Kernels.lean` with laws in `Laws.lean`), so this slice adds no
+Lean changes.
+
+- **`token2022`** (`native/blood/token2022_kernels.blood`) — `token2022_entry_rejects`
+  (PermanentDelegate/NonTransferable/TransferHook always reject; DefaultAccountState and
+  PausableConfig reject when their decoded payload flag is unsafe; TransferFeeConfig
+  rejects only when unsafe and the opt-in is off; MetadataPointer and TokenMetadata are
+  allowed; every unknown/unsupported kind fails closed), `token2022_tlv_rejects` (any
+  rejecting entry rejects the stream) and `token2022_screen_safe` (an undecodable account
+  is never safe; otherwise safe iff no entry rejects).
+- **Fixtures** `native/blood/fixtures/token2022-cases.json` (118 rows: 60 per-entry
+  kind × unsafe × opt-in rows across the Token-2022 extension type numbers (1..28) plus
+  unknown kinds 99/255, 48 multi-entry TLV rows, 10 screen rows including malformed short
+  and duplicate-TLV accounts) generated from the live `screenToken2022Mint` path over
+  raw mint buffers by `scripts/blood/gen-token2022-fixtures.ts` (shared projection in
+  `scripts/blood/token2022-projection.ts`); parity in
+  `scripts/blood/parity-token2022.ts`. The gate rebuilds the raw mint bytes and re-runs
+  the live screen on every check.
+- **What stays in TS.** Raw account decoding (`unpackMint`, TLV boundary/padding/duplicate
+  parsing), pubkey/authority extraction, extension-name and reject-reason strings, and the
+  `safe`/`decodable` host projection stay in `engine/token2022-screen.ts`; the kernel
+  covers the per-entry decision table and its whole-stream composition.
+- **Rejected under the float rule.** Hedge-shadow (`engine/hedge-model.ts`), SOL bid
+  close costs (`engine/sol-bid-research.ts`), adaptive range half-width
+  (`resolveRangeHalfWidth`), slot-aware entry sizing (`computeSlotAwareEntrySizeUsd`),
+  the support-range lifecycle stop percentages and the DLMM Pro fee schedule carry
+  floating-point USD/percentage intermediates; Jupiter V2 fee/probability arithmetic
+  also quantizes a float `feeBps` / `landingProbability` with `Math.round` before its
+  bigint math.
+- Negative control: dropping the TransferFeeConfig opt-in exemption
+  (`config_unsafe && !allow_transfer_fee` → `config_unsafe`) turned `verify:blood` red on
+  6 of 118 rows (exit 1); reverting returns green.
+
+After the W17 addition (2026-12-27): **34,702 fixture rows across thirty-three kernel
+families** (34,584 + 118) plus the eight frame families; `blood test` 264 tests pass,
+`blood lint` 0 findings, and `blood check` is clean.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
@@ -1287,10 +1331,10 @@ kernel families** (33,802 + 782) plus the eight frame families; `blood test`
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
   `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
-  `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `tui`,
+  `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 256 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 264 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -1315,6 +1359,7 @@ kernel families** (33,802 + 782) plus the eight frame families; `blood test`
   W16 controls add 8 (approval TTL boundary `<=` → `<`), 11 (sensitive-key gate
   dropped from `config-set`), 2 (win-rate half-up boundary) and 18 (card footer
   renamed) mismatches.
+  The W17 control adds 6 (transfer-fee opt-in exemption dropped) mismatches.
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.

@@ -4485,3 +4485,140 @@ test "W16 a percent-privacy pnl card carries no USD marker" (seed: u64, mut rand
         assert false
     }
 }
+
+// ─── Token-2022 mint safety screen ──────────────────────────────────────────
+
+priv fn t22_entry_flags(config_unsafe: bool, allow: bool) -> token2022_kernels.EntryFlags {
+    token2022_kernels.EntryFlags {
+        config_unsafe: config_unsafe,
+        allow_transfer_fee: allow,
+    }
+}
+
+priv fn t22_screen_flags(decodable: bool, allow: bool) -> token2022_kernels.ScreenFlags {
+    token2022_kernels.ScreenFlags {
+        decodable: decodable,
+        allow_transfer_fee: allow,
+    }
+}
+
+priv fn t22_entries(a_kind: u64, a_unsafe: bool, b_kind: Option<u64>, b_unsafe: bool)
+    -> Vec<token2022_kernels.EntrySpec> {
+    let list = Vec.new<token2022_kernels.EntrySpec>()
+    list.push(token2022_kernels.EntrySpec { kind: a_kind, config_unsafe: a_unsafe })
+    if b_kind is .Some(kind) {
+        list.push(token2022_kernels.EntrySpec { kind: kind, config_unsafe: b_unsafe })
+    }
+    list
+}
+
+test "token2022 always-reject extensions reject under every flag" {
+    for allow in 0..2 {
+        let flagged = allow == 1
+        assert token2022_kernels.token2022_entry_rejects(
+            token2022_kernels.T22_PERMANENT_DELEGATE, t22_entry_flags(false, flagged))
+        assert token2022_kernels.token2022_entry_rejects(
+            token2022_kernels.T22_PERMANENT_DELEGATE, t22_entry_flags(true, flagged))
+        assert token2022_kernels.token2022_entry_rejects(
+            token2022_kernels.T22_NON_TRANSFERABLE, t22_entry_flags(false, flagged))
+        assert token2022_kernels.token2022_entry_rejects(
+            token2022_kernels.T22_TRANSFER_HOOK, t22_entry_flags(true, flagged))
+    }
+}
+
+test "token2022 benign metadata extensions are always allowed" {
+    for unsafe in 0..2 {
+        for allow in 0..2 {
+            let u = unsafe == 1
+            let a = allow == 1
+            assert !token2022_kernels.token2022_entry_rejects(
+                token2022_kernels.T22_METADATA_POINTER, t22_entry_flags(u, a))
+            assert !token2022_kernels.token2022_entry_rejects(
+                token2022_kernels.T22_TOKEN_METADATA, t22_entry_flags(u, a))
+        }
+    }
+}
+
+test "token2022 transfer fee opt-in exempts only the fee payload" {
+    assert token2022_kernels.token2022_entry_rejects(
+        token2022_kernels.T22_TRANSFER_FEE_CONFIG, t22_entry_flags(true, false))
+    assert !token2022_kernels.token2022_entry_rejects(
+        token2022_kernels.T22_TRANSFER_FEE_CONFIG, t22_entry_flags(true, true))
+    assert !token2022_kernels.token2022_entry_rejects(
+        token2022_kernels.T22_TRANSFER_FEE_CONFIG, t22_entry_flags(false, false))
+    assert token2022_kernels.token2022_entry_rejects(
+        token2022_kernels.T22_DEFAULT_ACCOUNT_STATE, t22_entry_flags(true, true))
+    assert token2022_kernels.token2022_entry_rejects(
+        token2022_kernels.T22_PAUSABLE_CONFIG, t22_entry_flags(true, true))
+    assert !token2022_kernels.token2022_entry_rejects(
+        token2022_kernels.T22_DEFAULT_ACCOUNT_STATE, t22_entry_flags(false, false))
+    assert !token2022_kernels.token2022_entry_rejects(
+        token2022_kernels.T22_PAUSABLE_CONFIG, t22_entry_flags(false, false))
+}
+
+test "token2022 unknown and unsupported extensions fail closed" {
+    let k: u64 = 0
+    while k < 400 {
+        let supported =
+            k == token2022_kernels.T22_TRANSFER_FEE_CONFIG ||
+            k == token2022_kernels.T22_DEFAULT_ACCOUNT_STATE ||
+            k == token2022_kernels.T22_NON_TRANSFERABLE ||
+            k == token2022_kernels.T22_PERMANENT_DELEGATE ||
+            k == token2022_kernels.T22_TRANSFER_HOOK ||
+            k == token2022_kernels.T22_METADATA_POINTER ||
+            k == token2022_kernels.T22_TOKEN_METADATA ||
+            k == token2022_kernels.T22_PAUSABLE_CONFIG
+        let always_reject =
+            k == token2022_kernels.T22_NON_TRANSFERABLE ||
+            k == token2022_kernels.T22_PERMANENT_DELEGATE ||
+            k == token2022_kernels.T22_TRANSFER_HOOK
+        let conditional =
+            k == token2022_kernels.T22_TRANSFER_FEE_CONFIG ||
+            k == token2022_kernels.T22_DEFAULT_ACCOUNT_STATE ||
+            k == token2022_kernels.T22_PAUSABLE_CONFIG
+        assert token2022_kernels.token2022_entry_rejects(k, t22_entry_flags(false, true)) ==
+            !supported || always_reject
+        assert token2022_kernels.token2022_entry_rejects(k, t22_entry_flags(true, false)) ==
+            !supported || always_reject || conditional
+        k = k + 1
+    }
+}
+
+test "token2022 tlv rejects iff any entry rejects" {
+    let benign_plus_permanent = t22_entries(
+        token2022_kernels.T22_METADATA_POINTER, false,
+        .Some(token2022_kernels.T22_PERMANENT_DELEGATE), false)
+    assert token2022_kernels.token2022_tlv_rejects(benign_plus_permanent, true)
+    let benign_only = t22_entries(
+        token2022_kernels.T22_METADATA_POINTER, false,
+        .Some(token2022_kernels.T22_TOKEN_METADATA), false)
+    assert !token2022_kernels.token2022_tlv_rejects(benign_only, false)
+    let fee_only = t22_entries(token2022_kernels.T22_TRANSFER_FEE_CONFIG, true, .None, false)
+    assert token2022_kernels.token2022_tlv_rejects(fee_only, false)
+    assert !token2022_kernels.token2022_tlv_rejects(fee_only, true)
+}
+
+test "token2022 undecodable accounts are never safe" {
+    let benign = t22_entries(token2022_kernels.T22_METADATA_POINTER, false, .None, false)
+    assert !token2022_kernels.token2022_screen_safe(benign, t22_screen_flags(false, false))
+    assert !token2022_kernels.token2022_screen_safe(benign, t22_screen_flags(false, true))
+    let empty = Vec.new<token2022_kernels.EntrySpec>()
+    assert !token2022_kernels.token2022_screen_safe(empty, t22_screen_flags(false, false))
+    assert token2022_kernels.token2022_screen_safe(empty, t22_screen_flags(true, false))
+}
+
+test "token2022 tlv singles agree with the entry kernel" (seed: u64, mut random: std.Tape) {
+    let kind = random.pick(300)
+    let unsafe = random.pick(2) == 1
+    let allow = random.pick(2) == 1
+    let single = t22_entries(kind, unsafe, .None, false)
+    assert token2022_kernels.token2022_tlv_rejects(single, allow) ==
+        token2022_kernels.token2022_entry_rejects(kind, t22_entry_flags(unsafe, allow))
+}
+
+test "token2022 malformed payload decodes to none" {
+    match token2022_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
