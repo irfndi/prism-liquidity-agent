@@ -503,7 +503,6 @@
         "MCP_ERROR_ENVELOPE_CONTRACT": {}
       },
       "types": {
-        "EnvelopeFieldContract": {},
         "EnvelopeFieldType": {},
         "McpInputFieldContract": {},
         "McpToolName": {}

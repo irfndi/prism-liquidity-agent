@@ -16,10 +16,20 @@ import type { HarnessProposalSummary, HarnessReadModel } from "./harness-read-mo
 import { readHarnessReadModel } from "./harness-read-model.js";
 import { NO_EPOCH_REGRESSION } from "./deploy-epochs.js";
 import { getCurrentVersion } from "./version.js";
-import { getPrismDbPath } from "./paths.js";
+import { getPrismConfigDir, getPrismDbPath } from "./paths.js";
 import { computeCapitalEfficiency } from "./capital-efficiency.js";
 import { capitalDeploymentPlanFromConfig } from "./capital-deployment.js";
 import { HTTP_STATUS_STREAM_ENDPOINT } from "./harness-contracts.js";
+import { COMPANION_V1_ENDPOINTS } from "./companion-http-contracts.js";
+import {
+  buildNonSecretConfigSnapshot,
+  buildRedactedBugBundle,
+  extractGateTag,
+  scrubCompanionText,
+} from "./bug-bundle.js";
+import { buildCompanionOpenApiDocument } from "./companion-openapi.js";
+import { loadConfigTomlValues } from "./config-toml.js";
+import type { AgentProposal } from "./types.js";
 import {
   COMPANION_EVENT_MAX_CLIENTS,
   COMPANION_EVENT_SCHEMA_VERSION,
@@ -46,6 +56,26 @@ const SSE_QUEUE_HIGH_WATER_MARK = 64;
 const SCAN_LATEST_POOL_LIMIT = 20;
 const SCAN_TEXT_MAX_CHARS = 400;
 const MAX_GATE_TAGS = 8;
+const COMPANION_DEFAULT_LIMIT = 50;
+const COMPANION_MAX_LIMIT = 200;
+
+const DECISION_ACTIONS = new Set(["ENTER", "EXIT", "HOLD", "REBALANCE"]);
+const PROPOSAL_STATUS_FILTERS = new Set(["pending", "approved", "all"]);
+
+type ProposalStatusFilter = "pending" | "approved" | "all";
+
+function isProposalStatusFilter(value: string): value is ProposalStatusFilter {
+  return PROPOSAL_STATUS_FILTERS.has(value);
+}
+
+const SETTLEMENT_STATUS_KEYS = [
+  "pending",
+  "prepared",
+  "submitted",
+  "confirmed",
+  "retryable",
+  "terminal",
+] as const;
 
 const SSE_HEADERS = {
   "Content-Type": "text/event-stream; charset=utf-8",
@@ -256,6 +286,29 @@ function parseDecisionsLimit(rawLimit: string | null): number {
   return Math.min(Math.max(0, sane), 100);
 }
 
+/** Parse a companion v1 limit query param, clamped to [1, max]. */
+function parseCompanionLimit(
+  rawLimit: string | null,
+  fallback = COMPANION_DEFAULT_LIMIT,
+  max = COMPANION_MAX_LIMIT,
+): number {
+  const parsed = Number.parseInt(rawLimit ?? "", 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(1, parsed), max);
+}
+
+/** Status counts for the settlement diagnostic surface (all six statuses). */
+function emptySettlementStatusCounts(): Record<(typeof SETTLEMENT_STATUS_KEYS)[number], number> {
+  return {
+    pending: 0,
+    prepared: 0,
+    submitted: 0,
+    confirmed: 0,
+    retryable: 0,
+    terminal: 0,
+  };
+}
+
 /** Shared JSON error envelope: every non-2xx route response has the same shape. */
 function jsonErrorResponse(status: number, error: string, message: string): Response {
   return new Response(
@@ -332,6 +385,7 @@ const EMPTY_FALLBACK_PORTFOLIO = {
 export class HttpStatusServer {
   private server: ReturnType<typeof Bun.serve> | null = null;
   private readonly readModel: ReadModelProvider | undefined;
+  private readonly db: DbApi | undefined;
   /** Teardown hooks for open SSE streams (server shutdown closes them all). */
   private readonly sseClients = new Set<() => void>();
 
@@ -340,6 +394,7 @@ export class HttpStatusServer {
     private readonly state: AgentStateApi,
     deps: HttpStatusServerDeps = {},
   ) {
+    this.db = deps.db;
     if (deps.readModel !== undefined) {
       this.readModel = deps.readModel;
       return;
@@ -520,6 +575,256 @@ export class HttpStatusServer {
   ): Promise<HarnessReadModel> {
     if (this.readModel === undefined) throw new Error("read model unavailable");
     return this.resolveModel(snapshot, options);
+  }
+
+  /** GET /v1/openapi.json — static, secret-free OpenAPI 3.1.0 document. */
+  private v1OpenApiResponse(): Response {
+    return Response.json(buildCompanionOpenApiDocument({ version: getCurrentVersion() }));
+  }
+
+  /** Known non-secret config values (env > config.toml), scrubbed of URLs. */
+  private companionConfigSnapshot(): Record<string, string> {
+    let tomlValues: Record<string, string> = {};
+    try {
+      tomlValues = Object.fromEntries(loadConfigTomlValues(getPrismConfigDir()).values);
+    } catch {
+      tomlValues = {};
+    }
+    return buildNonSecretConfigSnapshot([process.env, tomlValues]);
+  }
+
+  /** GET /v1/config — redacted non-secret snapshot; never a secret/env-only key. */
+  private v1ConfigResponse(): Response {
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      redacted: true,
+      timestamp: new Date().toISOString(),
+      config: this.companionConfigSnapshot(),
+      runtime: {
+        paperTrading: this.config.paperTrading,
+        proposalMode: this.config.agentProposalMode,
+        marketScanEnabled: this.config.marketScanEnabled === true,
+        launchScanEnabled: this.config.launchScanEnabled === true,
+        hotWindowEnabled: this.config.hotWindowEnabled === true,
+        fallenAngelEnabled: this.config.fallenAngelEnabled === true,
+      },
+    });
+  }
+
+  /** GET /v1/capabilities — machine-readable route/lane discovery for bots. */
+  private async v1CapabilitiesResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.requireModel(snapshot, { decisionLimit: 1 });
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      readOnly: true,
+      version: getCurrentVersion(),
+      paperTrading: model.paperTrading,
+      proposalMode: model.proposals.mode,
+      safetyPauseActive: model.safetyPause?.active === true,
+      lanes: {
+        normal: true,
+        marketScan: this.config.marketScanEnabled === true,
+        launch: this.config.launchScanEnabled === true,
+        hotWindow: this.config.hotWindowEnabled === true,
+        fallenAngel: this.config.fallenAngelEnabled === true,
+      },
+      sse: {
+        maxClients: COMPANION_EVENT_MAX_CLIENTS,
+        activeClients: this.sseClients.size,
+      },
+      endpoints: [...COMPANION_V1_ENDPOINTS, HTTP_STATUS_STREAM_ENDPOINT],
+    });
+  }
+
+  /** GET /v1/decisions — recent audit rows with gate tags, bounded/filterable. */
+  private async v1DecisionsResponse(snapshot: PrismStateSnapshot, url: URL): Promise<Response> {
+    const rawAction = url.searchParams.get("action");
+    const action = rawAction === null ? null : rawAction.trim().toUpperCase();
+    if (action !== null && !DECISION_ACTIONS.has(action)) {
+      return jsonErrorResponse(
+        400,
+        "invalid_action",
+        "action must be one of ENTER, EXIT, HOLD, REBALANCE",
+      );
+    }
+    const pool = url.searchParams.get("pool");
+    const limit = parseCompanionLimit(url.searchParams.get("limit"));
+    const model = await this.requireModel(snapshot, { decisionLimit: COMPANION_MAX_LIMIT });
+    const filtered = model.recentDecisions.filter(
+      (decision) =>
+        (pool === null || decision.poolAddress === pool) &&
+        (action === null || decision.action.toUpperCase() === action),
+    );
+    const decisions = filtered.slice(0, limit).map((decision) => ({
+      timestamp: decision.timestamp,
+      cycleId: decision.cycleId,
+      action: decision.action,
+      pool: decision.pool,
+      poolAddress: decision.poolAddress,
+      confidence: finiteOrZero(decision.confidence),
+      reasoning: scrubCompanionText(decision.reasoning, SCAN_TEXT_MAX_CHARS),
+      executed: decision.executed,
+      paperTrading: decision.paperTrading,
+      positionId: decision.positionId,
+      error:
+        decision.error === null ? null : scrubCompanionText(decision.error, SCAN_TEXT_MAX_CHARS),
+      ruleIds: decision.ruleIds,
+      gateTag: extractGateTag(decision.reasoning),
+    }));
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      timestamp: new Date().toISOString(),
+      count: decisions.length,
+      filters: { limit, pool, action },
+      decisions,
+    });
+  }
+
+  /** GET /v1/proposals — status-filtered queue view with sourceAgent attribution. */
+  private async v1ProposalsResponse(snapshot: PrismStateSnapshot, url: URL): Promise<Response> {
+    const rawStatus = (url.searchParams.get("status") ?? "pending").trim().toLowerCase();
+    if (!isProposalStatusFilter(rawStatus)) {
+      return jsonErrorResponse(400, "invalid_status", "status must be pending, approved, or all");
+    }
+    const status = rawStatus;
+    const limit = parseCompanionLimit(url.searchParams.get("limit"));
+    const model = await this.requireModel(snapshot, { decisionLimit: 1 });
+    const now = Date.now();
+    const proposals =
+      this.db === undefined
+        ? model.proposals.pendingSummary
+            .filter((proposal) => status === "all" || proposal.status === status)
+            .slice(0, limit)
+            .map((proposal) => ({
+              proposalId: proposal.proposalId,
+              poolAddress: proposal.poolAddress,
+              action: proposal.action,
+              confidence: finiteOrZero(proposal.confidence),
+              source: proposal.source,
+              sourceAgent: proposal.sourceAgent ?? null,
+              status: proposal.status,
+              proposedAt: proposal.proposedAt,
+              expiresAt: proposal.expiresAt,
+              expired: Date.parse(proposal.expiresAt) < now,
+              positionSizeUsd: null,
+              reasoning: "",
+            }))
+        : this.mapDbProposals(
+            await Effect.runPromise(
+              this.db.listProposals(status === "all" ? undefined : { statuses: [status] }),
+            ),
+            limit,
+            now,
+          );
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      timestamp: new Date().toISOString(),
+      mode: model.proposals.mode,
+      count: proposals.length,
+      proposals,
+    });
+  }
+
+  private mapDbProposals(
+    rows: ReadonlyArray<AgentProposal>,
+    limit: number,
+    now: number,
+  ): ReadonlyArray<{
+    readonly proposalId: string;
+    readonly poolAddress: string;
+    readonly action: AgentProposal["action"];
+    readonly confidence: number;
+    readonly source: AgentProposal["source"];
+    readonly sourceAgent: string | null;
+    readonly status: AgentProposal["status"];
+    readonly proposedAt: string;
+    readonly expiresAt: string;
+    readonly expired: boolean;
+    readonly positionSizeUsd: number | null;
+    readonly reasoning: string;
+  }> {
+    return [...rows]
+      .sort((left, right) => right.proposedAt - left.proposedAt)
+      .slice(0, limit)
+      .map((proposal) => ({
+        proposalId: proposal.proposalId,
+        poolAddress: proposal.poolAddress,
+        action: proposal.action,
+        confidence: finiteOrZero(proposal.confidence),
+        source: proposal.source,
+        sourceAgent: proposal.sourceAgent ?? null,
+        status: proposal.status,
+        proposedAt: new Date(proposal.proposedAt).toISOString(),
+        expiresAt: new Date(proposal.expiresAt).toISOString(),
+        expired: proposal.expiresAt < now,
+        positionSizeUsd: proposal.positionSizeUsd ?? null,
+        reasoning: scrubCompanionText(proposal.reasoning, SCAN_TEXT_MAX_CHARS),
+      }));
+  }
+
+  /** GET /v1/settlements — status counts plus recent unresolved/retryable jobs. */
+  private async v1SettlementsResponse(snapshot: PrismStateSnapshot, url: URL): Promise<Response> {
+    const limit = parseCompanionLimit(url.searchParams.get("limit"));
+    const model = await this.requireModel(snapshot, { decisionLimit: 1 });
+    const jobs = model.autonomous.settlements;
+    const countsByStatus = emptySettlementStatusCounts();
+    for (const job of jobs) countsByStatus[job.status] += 1;
+    const recent = jobs
+      .filter((job) => job.status !== "confirmed" && job.status !== "terminal")
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+      .slice(0, limit)
+      .map((job) => ({
+        id: job.id,
+        positionId: job.positionId,
+        status: job.status,
+        attempts: job.attempts,
+        nextRetryAt: job.nextRetryAt,
+        expiresAt: job.expiresAt,
+        createdAt: job.createdAt,
+        error: job.error === null ? null : scrubCompanionText(job.error, SCAN_TEXT_MAX_CHARS),
+      }));
+    return Response.json({
+      schemaVersion: COMPANION_EVENT_SCHEMA_VERSION,
+      timestamp: new Date().toISOString(),
+      summary: model.settlements,
+      countsByStatus,
+      jobs: recent,
+    });
+  }
+
+  /** GET /v1/bug-bundle — one-call redacted diagnostic packet. */
+  private async v1BugBundleResponse(snapshot: PrismStateSnapshot): Promise<Response> {
+    const model = await this.requireModel(snapshot, { decisionLimit: COMPANION_MAX_LIMIT });
+    const closedCount =
+      this.db === undefined
+        ? null
+        : await Effect.runPromise(
+            this.db.getClosedPositions().pipe(
+              Effect.map((rows) => rows.length),
+              Effect.catch(() => Effect.succeed<number | null>(null)),
+            ),
+          );
+    return Response.json(
+      buildRedactedBugBundle({
+        version: getCurrentVersion(),
+        generatedAt: new Date().toISOString(),
+        paperTrading: model.paperTrading,
+        proposalMode: model.proposals.mode,
+        safetyPause: model.safetyPause,
+        nonSecretConfig: this.companionConfigSnapshot(),
+        decisions: model.recentDecisions,
+        settlements: {
+          summary: model.settlements,
+          jobs: model.autonomous.settlements,
+        },
+        ledger: {
+          openCount: model.positions.length,
+          closedCount,
+          realizedPnlUsd: model.realizedPnlUsd,
+          positionsReadFailed: model.positionsReadFailed,
+        },
+      }),
+    );
   }
 
   /**
@@ -808,7 +1113,7 @@ export class HttpStatusServer {
     }
     // Filter BEFORE slicing: a pool-filtered request must not be starved by
     // newer decisions from other pools. The read model fetches its bounded
-    // recent window (<=100); the pool filter applies inside that window.
+    // recent window (<=200); the pool filter applies inside that window.
     const model = await this.resolveModel(snapshot, { decisionLimit: 100 });
     const decisions =
       pool !== null
@@ -863,10 +1168,12 @@ export class HttpStatusServer {
   private staticEndpointResponse(url: URL, snapshot: PrismStateSnapshot): Response | null {
     if (url.pathname === "/config") return Response.json(sanitizeConfig(this.config));
     if (url.pathname === "/agent-policy") return Response.json(snapshot.agentPolicy);
+    if (url.pathname === "/v1/openapi.json") return this.v1OpenApiResponse();
+    if (url.pathname === "/v1/config") return this.v1ConfigResponse();
     return null;
   }
 
-  private async dynamicEndpointResponse(
+  private async legacyDynamicEndpointResponse(
     url: URL,
     snapshot: PrismStateSnapshot,
   ): Promise<Response | null> {
@@ -884,12 +1191,33 @@ export class HttpStatusServer {
     if (url.pathname === "/proposals") return this.proposalsResponse(snapshot);
     if (url.pathname === "/diagnostics") return this.diagnosticsResponse(snapshot);
     if (url.pathname === "/settlements") return this.settlementsResponse(snapshot);
+    return null;
+  }
+
+  private async companionDynamicEndpointResponse(
+    url: URL,
+    snapshot: PrismStateSnapshot,
+  ): Promise<Response | null> {
     if (url.pathname === "/v1/summary") {
       return this.v1SummaryResponse(snapshot, url.searchParams.get("include") === "pnl");
     }
     if (url.pathname === "/v1/positions") return this.v1PositionsResponse(snapshot);
     if (url.pathname === "/v1/scan/latest") return this.v1ScanLatestResponse(snapshot);
+    if (url.pathname === "/v1/capabilities") return this.v1CapabilitiesResponse(snapshot);
+    if (url.pathname === "/v1/decisions") return this.v1DecisionsResponse(snapshot, url);
+    if (url.pathname === "/v1/proposals") return this.v1ProposalsResponse(snapshot, url);
+    if (url.pathname === "/v1/settlements") return this.v1SettlementsResponse(snapshot, url);
+    if (url.pathname === "/v1/bug-bundle") return this.v1BugBundleResponse(snapshot);
     return null;
+  }
+
+  private async dynamicEndpointResponse(
+    url: URL,
+    snapshot: PrismStateSnapshot,
+  ): Promise<Response | null> {
+    const legacy = await this.legacyDynamicEndpointResponse(url, snapshot);
+    if (legacy !== null) return legacy;
+    return this.companionDynamicEndpointResponse(url, snapshot);
   }
 
   private async readEndpointResponse(

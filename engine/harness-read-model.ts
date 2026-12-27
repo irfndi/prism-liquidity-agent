@@ -20,6 +20,7 @@ import type {
   ExecutionOperationRecord,
   SafetyPauseRecord,
   SettlementJobRecord,
+  SettlementJobStatus,
   TokenCandidateRecord,
 } from "./types.js";
 import { diagnoseEntryCapConflicts, type EntryCapConflict } from "./config-conflicts.js";
@@ -285,7 +286,7 @@ interface HarnessOperationJson {
 interface HarnessSettlementJobJson {
   readonly id: string;
   readonly positionId: string;
-  readonly status: string;
+  readonly status: SettlementJobStatus;
   readonly poolAddress: string;
   readonly tokenMint: string;
   readonly amountAtomic: string;
@@ -1536,7 +1537,7 @@ export function readHarnessReadModel(
   return Effect.gen(function* () {
     const { db, config, dbPath } = input;
     const now = input.now ?? Date.now();
-    const decisionLimit = Math.max(1, Math.min(100, Math.trunc(input.decisionLimit ?? 20)));
+    const decisionLimit = Math.max(1, Math.min(200, Math.trunc(input.decisionLimit ?? 20)));
     const configDir = input.configDir ?? process.env.PRISM_CONFIG_DIR ?? getPrismUserConfigDir();
     const walletResolution = yield* failOpenPromise(
       "harness-read-model.deriveWalletAddress",
