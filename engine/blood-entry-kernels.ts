@@ -321,12 +321,12 @@ const downtrendOutputSchema = z
     return out;
   });
 
-function guardMicro(value: number | null | undefined): number {
-  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+function guardMicro(value: number | null | undefined): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return null;
   const micro = usdToMicroUsd(value);
-  if (micro === null) return 0;
+  if (micro === null || micro < 0n) return null;
   const safe = Number(micro);
-  return Number.isSafeInteger(safe) ? safe : 0;
+  return Number.isSafeInteger(safe) ? safe : null;
 }
 
 interface GuardBps {
@@ -339,29 +339,46 @@ function guardBps(value: number | null | undefined): GuardBps {
   return { known: bps !== null, bps: bps ?? 0 };
 }
 
+// oxlint-disable-next-line complexity -- representability guards keep non-integer-exact rows on the TS path.
 export function downtrendGuardRequest(
   key: string,
   rows: readonly DowntrendGuardRow[],
 ): BloodEntryKernelRequest<Record<string, number>> {
   const fallback: Record<string, number> = {};
   const combined: Array<Record<string, JsonValue>> = [];
+  const skipped = new Set<string>();
   for (const row of rows) {
     fallback[row.name] = evaluateDowntrendAndMcapGuard(row.input).verdict;
     const tokenValue =
       positiveFinite(row.input.tokenMcapUsd) ?? positiveFinite(row.input.tokenFdvUsd);
     const tokenKnown = tokenValue !== null;
-    const floorKnown = positiveFinite(row.input.minTokenMcapUsd) !== null;
+    const minFloor = positiveFinite(row.input.minTokenMcapUsd);
+    const floorKnown = minFloor !== null;
+    const tokenMicro = tokenKnown ? guardMicro(tokenValue) : 0;
+    const floorMicro = floorKnown ? guardMicro(minFloor) : 0;
+    if (tokenMicro === null || floorMicro === null) {
+      skipped.add(row.name);
+      continue;
+    }
     const drawdown = guardBps(row.input.drawdownFrom24hHighPct);
     const change24h = guardBps(row.input.priceChange24hPct);
     const change1h = guardBps(row.input.priceChange1hPct);
+    if (
+      !Number.isSafeInteger(drawdown.bps) ||
+      !Number.isSafeInteger(change24h.bps) ||
+      !Number.isSafeInteger(change1h.bps)
+    ) {
+      skipped.add(row.name);
+      continue;
+    }
     combined.push({
       name: row.name,
       is_major: row.input.isMajor,
       guard_enabled: row.input.deadCatBounceGuardEnabled !== false,
       token_known: tokenKnown,
-      token_mcap_micro: guardMicro(tokenValue),
+      token_mcap_micro: tokenMicro,
       floor_known: floorKnown,
-      min_mcap_micro: guardMicro(row.input.minTokenMcapUsd),
+      min_mcap_micro: floorMicro,
       drawdown_known: drawdown.known,
       drawdown_bps: drawdown.bps,
       change24h_known: change24h.known,
@@ -371,12 +388,20 @@ export function downtrendGuardRequest(
       expected_verdict: 0,
     });
   }
+  const schema =
+    skipped.size === 0
+      ? downtrendOutputSchema
+      : downtrendOutputSchema.transform((parsed) => {
+          const merged = { ...parsed };
+          for (const name of skipped) merged[name] = fallback[name] ?? 0;
+          return merged;
+        });
   return {
     key,
     task: {
       family: "downtrend-guard",
       args: { chart: [], mcap: [], combined },
-      schema: downtrendOutputSchema,
+      schema,
       fallback: () => fallback,
     },
     read: readKey<Record<string, number>>(key),
@@ -439,7 +464,7 @@ export function entryBandRequest(
   };
 }
 
-// ─── runner-guard (runner provenance) ───────────────────────────────────────
+// ─── runner-guards (runner provenance) ──────────────────────────────────────
 
 export interface RunnerProvenanceRow {
   readonly name: string;
@@ -476,7 +501,7 @@ export function runnerProvenanceRequest(
   return {
     key,
     task: {
-      family: "runner-guard",
+      family: "runner-guards",
       args: {
         runner_provenance: rows.map((row) => ({
           name: row.name,
@@ -594,7 +619,7 @@ export function minTicketRequest(
     const pct = row.input.minEntrySizePct ?? null;
     if (pct !== null && pct !== undefined && Number.isFinite(pct) && pct > 0) {
       const ppm = pct * 1_000_000;
-      if (Math.abs(ppm - Math.round(ppm)) > 1e-6) {
+      if (!Number.isInteger(ppm)) {
         skipped.add(row.name);
         continue;
       }

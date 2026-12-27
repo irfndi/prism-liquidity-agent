@@ -252,7 +252,7 @@ function faithfulResponder(
           ]),
         };
       }
-      if (item.family === "runner-guard") {
+      if (item.family === "runner-guards") {
         return {
           family: item.family,
           ok: true,
@@ -312,7 +312,7 @@ describe("Blood entry kernel batch", () => {
       "market-gate",
       "downtrend-guard",
       "entry-band",
-      "runner-guard",
+      "runner-guards",
       "sol-bid",
       "ticket-sizing",
     ]);
@@ -406,16 +406,19 @@ describe.skipIf(!hasBloodToolchain())("Blood entry kernel batch (real binary)", 
   });
 
   it("flag on matches TypeScript across representative fixtures in one batch", async () => {
+    resetBloodKernelShadowStats();
     const worker = new BloodKernelWorker({ binary });
     const requests = buildEntryRequests();
     try {
-      const result = await runBloodEntryBatch(requests, {
-        worker,
-        env: { [BLOOD_KERNEL_WORKER_FLAG]: "1" },
-      });
+      const env = { [BLOOD_KERNEL_WORKER_FLAG]: "1", [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+      const result = await runBloodEntryBatch(requests, { worker, env });
       for (const request of requests) {
         expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
       }
+      const stats = bloodKernelShadowStats(env);
+      expect(stats.calls).toBe(requests.length);
+      expect(stats.fallbacks).toBe(0);
+      expect(stats.mismatches).toBe(0);
       expect(worker.activePid).not.toBeNull();
       expect(worker.restarts).toBe(0);
     } finally {
