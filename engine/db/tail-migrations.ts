@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { hasTable } from "./context.js";
 
 /**
  * One fee_claims row per on-chain claim signature: position_id/sweep rows use
@@ -10,6 +11,7 @@ export const feeClaimsTxSignatureIndexMigration = {
   version: 59,
   name: "fee_claims_tx_signature_unique",
   up: (db: Database) => {
+    if (!hasTable(db, "fee_claims")) return;
     db.exec(`
       DELETE FROM fee_claims
        WHERE tx_signature IS NOT NULL AND tx_signature <> ''
