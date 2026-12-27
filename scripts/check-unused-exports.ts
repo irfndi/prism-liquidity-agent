@@ -130,7 +130,7 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
   ],
   [
     "engine/blood-kernels-worker.ts",
-    "opt-in Blood NDJSON kernel worker client (default-off behind PRISM_BLOOD_KERNEL_WORKER; wiring awaits canary soak)",
+    "opt-in Blood NDJSON kernel worker client (default-off behind PRISM_BLOOD_KERNEL_WORKER; wired into the [ta-gate] ENTER damper for the canary soak)",
   ],
   ["cli/index.ts", "CLI entry point (command registry)"],
 ]);

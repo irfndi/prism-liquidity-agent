@@ -14,6 +14,8 @@ import {
   runBloodKernelWithFallback,
 } from "../engine/blood-kernels-worker.js";
 import { poolScoreFinalCenti, poolScorePenaltyBps } from "../engine/pool-score.js";
+import { evaluateTaEnterBlocked } from "../engine/cycle/blood-ta-enter-guard.js";
+import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
@@ -113,6 +115,32 @@ async function buildTestBinary(): Promise<{ readonly binary: string; readonly di
   });
   return { binary, dir };
 }
+
+function signalOf(extendedTop: boolean, brokenSupport: boolean): TaSignal {
+  return {
+    percentB: extendedTop ? 1.2 : 0.4,
+    supertrendDirection: extendedTop ? "down" : "up",
+    supportPrice: brokenSupport ? null : 100,
+    brokenSupport,
+    atSupport: false,
+    athProximity: 0.8,
+    extendedTop,
+  };
+}
+
+const TA_ENTER_FIXTURES: ReadonlyArray<{
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly signal: TaSignal | null;
+}> = [
+  { name: "disabled-known-extended", enabled: false, signal: signalOf(true, false) },
+  { name: "disabled-null", enabled: false, signal: null },
+  { name: "calm", enabled: true, signal: signalOf(false, false) },
+  { name: "extended-top", enabled: true, signal: signalOf(true, false) },
+  { name: "broken-support", enabled: true, signal: signalOf(false, true) },
+  { name: "extended-top-and-broken", enabled: true, signal: signalOf(true, true) },
+  { name: "unknown-signal", enabled: true, signal: null },
+];
 
 describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
   let binary = "";
@@ -245,6 +273,41 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
         env: { [BLOOD_KERNEL_WORKER_FLAG]: "1" },
       });
       expect(workerError).toBe(fallbackRows);
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("wired TA enter guard flag off skips the worker and matches TypeScript", async () => {
+    const worker = createBloodKernelWorker({ binary });
+    try {
+      for (const fixture of TA_ENTER_FIXTURES) {
+        const result = await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, {
+          worker,
+          env: {},
+        });
+        expect(result, fixture.name).toBe(isTaEnterBlocked(fixture.enabled, fixture.signal));
+      }
+      expect(worker.activePid).toBeNull();
+      expect(worker.isRunning).toBe(false);
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("wired TA enter guard flag on matches TypeScript across representative fixtures", async () => {
+    const worker = createBloodKernelWorker({ binary });
+    const env = { [BLOOD_KERNEL_WORKER_FLAG]: "1" };
+    try {
+      for (const fixture of TA_ENTER_FIXTURES) {
+        const result = await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, {
+          worker,
+          env,
+        });
+        expect(result, fixture.name).toBe(isTaEnterBlocked(fixture.enabled, fixture.signal));
+      }
+      expect(worker.activePid).not.toBeNull();
+      expect(worker.restarts).toBe(0);
     } finally {
       worker.close();
     }

@@ -36,10 +36,11 @@ import {
   evaluateEnterCandidateVerdict,
   feeIlEnterFloorRejected,
 } from "./decide-pool.js";
-import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
+import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
+import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
 import { evaluateLvrFeeHurdleGate } from "./entry-economic-gates.js";
 import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
@@ -815,8 +816,12 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           if (rt.config.taGateEnabled === false) return false;
           if (skipTaSignalFetch()) return false;
           frame.poolTaSignal = yield* frame.loadTaSignal();
-          if (isTaEnterBlocked(true, frame.poolTaSignal)) {
-            const s = frame.poolTaSignal!;
+          const taSignal = frame.poolTaSignal;
+          const taEnterBlocked = yield* Effect.promise(() =>
+            evaluateTaEnterBlocked(true, taSignal),
+          );
+          if (taEnterBlocked && taSignal !== null) {
+            const s = taSignal;
             logger.info(
               `[ta-gate] Rejecting ENTER ${frame.poolAddress} — extendedTop=${s.extendedTop} brokenSupport=${s.brokenSupport}`,
             );
