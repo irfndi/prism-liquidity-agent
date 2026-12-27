@@ -575,11 +575,15 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       recentBlockhash: options?.recentBlockhash ?? (await port.getLatestBlockhash()),
     });
     transaction.add(...built.instructions);
-    if (extraSigner !== undefined) {
-      transaction.partialSign(extraSigner);
-    }
     const signer = options?.sovereignExit === true ? guardedExitSigner : guardedSigner;
     const signed = await Effect.runPromise(signer.signTransaction(transaction));
+    // The SDK requires ephemeral co-signers (a brand-new position-NFT mint) on
+    // the open transaction. Attach them AFTER the policy-guarded wallet
+    // signature so no signer implementation can replace the signature array and
+    // drop them; both signatures are present before the port serializes.
+    if (extraSigner !== undefined) {
+      signed.partialSign(extraSigner);
+    }
     return port.sendAndConfirmTransaction(signed);
   }
 

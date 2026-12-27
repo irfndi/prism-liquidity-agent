@@ -430,8 +430,11 @@ export async function executeDlmmProLimitUnwind(
       recentBlockhash: await deps.port.getLatestBlockhash(),
     });
     transaction.add(...built.instructions);
-    if (extraSigner !== undefined) transaction.partialSign(extraSigner);
     const signed = await Effect.runPromise(guardedSigner.signTransaction(transaction));
+    // A limit-order open creates a fresh NFT mint that must co-sign. Attach it
+    // AFTER the policy-guarded wallet signature so it cannot be dropped by a
+    // signer that replaces the signature array.
+    if (extraSigner !== undefined) signed.partialSign(extraSigner);
     return deps.port.sendAndConfirmTransaction(signed);
   }
 

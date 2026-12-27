@@ -315,6 +315,12 @@ function createFakeDlmmProPort(options: FakePortOptions = {}): FakeDlmmProPort {
     },
     async sendAndConfirmTransaction(transaction) {
       calls.push({ method: "sendAndConfirmTransaction", input: transaction });
+      // Deterministic signature gate: the adapter must hand a fully signed
+      // transaction to the port. `serialize` verifies every ed25519 signature
+      // against the message, reproducing production's
+      // "Missing signature for public key [...]" failure when an ephemeral
+      // co-signer is dropped.
+      transaction.serialize({ requireAllSignatures: true });
       return recordSend(transaction);
     },
     async getNativeSolLamports() {
@@ -1121,6 +1127,59 @@ describe("DLMM Pro live adapter signer integration", () => {
     const result = await adapter.openPosition(ENTER_REQUEST);
     expect(result.txSignatures).toHaveLength(2);
     expect(fake.sent).toHaveLength(2);
+  });
+
+  it("openPosition carries valid wallet AND ephemeral NFT-mint ed25519 signatures", async () => {
+    const fake = createFakeDlmmProPort();
+    const result = await makeAdapter(fake).openPosition(ENTER_REQUEST);
+    const openTransaction = fake.sent[0];
+    expect(openTransaction).toBeDefined();
+    if (openTransaction === undefined) return;
+    expect(result.reference.kind).toBe("position-nft");
+    if (result.reference.kind !== "position-nft" || result.reference.nftMint === null) return;
+    const nftMint = result.reference.nftMint;
+    // The SDK's openPosition mints a brand-new position NFT, so the transaction
+    // requires BOTH the operator wallet (fee payer) and the ephemeral NFT-mint
+    // keypair. No signature may be dropped.
+    expect(openTransaction.signatures.map(({ publicKey }) => publicKey.toBase58())).toEqual([
+      OWNER_KEYPAIR.publicKey.toBase58(),
+      nftMint,
+    ]);
+    for (const { signature } of openTransaction.signatures) {
+      expect(signature).not.toBeNull();
+    }
+    // Real ed25519 verification: `serialize` checks every signature against the
+    // compiled message before emitting wire bytes (`verifySignatures` does the
+    // same check without serializing).
+    expect(openTransaction.verifySignatures(true)).toBe(true);
+    expect(openTransaction.serialize({ requireAllSignatures: true }).length).toBeGreaterThan(0);
+  });
+
+  it("openMultiRangePosition carries valid wallet AND ephemeral NFT-mint ed25519 signatures", async () => {
+    const fake = createFakeDlmmProPort();
+    const result = await makeAdapter(fake).openMultiRangePosition({
+      poolAddress: FAKE_POOL,
+      ranges: TWO_RANGES,
+      sizeUsd: 150,
+      amountXAtomic: "1000000000",
+      amountYAtomic: "50000000",
+      base: "x",
+      slippageBps: 100,
+    });
+    const openTransaction = fake.sent[0];
+    expect(openTransaction).toBeDefined();
+    if (openTransaction === undefined) return;
+    expect(result.reference.kind).toBe("position-nft");
+    if (result.reference.kind !== "position-nft" || result.reference.nftMint === null) return;
+    expect(openTransaction.signatures.map(({ publicKey }) => publicKey.toBase58())).toEqual([
+      OWNER_KEYPAIR.publicKey.toBase58(),
+      result.reference.nftMint,
+    ]);
+    for (const { signature } of openTransaction.signatures) {
+      expect(signature).not.toBeNull();
+    }
+    expect(openTransaction.verifySignatures(true)).toBe(true);
+    expect(openTransaction.serialize({ requireAllSignatures: true }).length).toBeGreaterThan(0);
   });
 });
 

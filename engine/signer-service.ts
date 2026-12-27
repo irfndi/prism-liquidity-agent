@@ -51,7 +51,12 @@ function signTransactionWithKeypair(keypair: Keypair, transaction: SignableTrans
   if (isVersionedTransaction(transaction)) {
     transaction.sign([keypair]);
   } else {
-    transaction.sign(keypair);
+    // `Transaction.sign` REPLACES the signature array with the supplied
+    // signers, discarding co-signatures an SDK builder requires (e.g. the
+    // ephemeral position-NFT mint keypair a DLMM Pro open transaction must
+    // carry). `partialSign` merges the wallet signature into the existing set,
+    // so the policy guard can sign without destroying other required signers.
+    transaction.partialSign(keypair);
   }
 }
 
