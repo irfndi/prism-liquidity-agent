@@ -139,6 +139,13 @@ export interface LiveExecDeps {
   cycleSolPriceUsd?: number;
   entryStrategySpec: EntryStrategySpec;
   entryRangeHalfWidth?: number;
+  /**
+   * Measured non-major-leg market cap (USD) for the pool being entered, stamped
+   * once on the new position as `entry_mcap_usd` for the market-cap
+   * thesis-break stop. Only read on ENTER; absent/null = unknown (legacy /
+   * undatapi entries) and the stop fails open.
+   */
+  entryMcapUsd?: number | null | undefined;
   /** Explicit asymmetric bin bounds (support-range lane); overrides symmetric resolution. */
   entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | undefined;
   entryDipOffsetBins?: number;

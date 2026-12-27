@@ -220,6 +220,7 @@ function positionSettlementDefaults(overrides: Partial<PositionRecord>) {
         ? null
         : overrides.settlementDirectLegProceedsUsd,
     entrySolPriceUsd: overrides.entrySolPriceUsd ?? null,
+    entryMcapUsd: overrides.entryMcapUsd ?? null,
     realizedPnlSol: overrides.realizedPnlSol ?? null,
     cumulativeFeesClaimedSol: overrides.cumulativeFeesClaimedSol ?? null,
     cumulativeRewardsClaimedSol: overrides.cumulativeRewardsClaimedSol ?? null,
@@ -315,6 +316,10 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     watchlistPools: [],
     stopLossPct: 0.15,
     trailingStopPct: 0.1,
+    trailingTpActivationPct: 0,
+    trailingTpDropPct: 0,
+    thesisBreakMcapDropPct: 0,
+    thesisBreakMinHoldMin: 5,
     trailingStopConfirmCycles: 2,
     oorGracePeriodCycles: 3,
     feeClaimIntervalMs: 86_400_000,

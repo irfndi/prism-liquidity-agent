@@ -223,6 +223,8 @@ function runEvaluatePool(
       "poolStateFresh" in frame.entryGates ? frame.entryGates.poolStateFresh : true;
     frame.datapiStats = frame.entryGates.datapiStats;
     frame.datapiStatsObservedAtMs = frame.entryGates.datapiStatsObservedAtMs;
+    frame.datapiStatsPreservedDiscoveryFallback =
+      frame.entryGates.datapiStatsPreservedDiscoveryFallback;
     frame.poolFeeAprPct = frame.entryGates.poolFeeAprPct;
     frame.runnerAprOutlier = frame.entryGates.runnerAprOutlier;
     frame.isMarketRunner = frame.entryGates.isMarketRunner;

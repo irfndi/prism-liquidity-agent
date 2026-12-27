@@ -144,13 +144,14 @@ export function createPositionStore(db: Database): PositionStore {
               valuation_anchor_price_usd, valuation_anchor_bin_id, valuation_anchor_value_usd,
               valuation_anchor_quote_price_usd,
               entry_overhead_usd, entry_sol_price_usd, realized_pnl_sol,
+              entry_mcap_usd,
               settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd,
               settlement_direct_leg_atomics_json,
               entry_distribution, redistribution_anchor_bin_id,
               venue, position_kind, nft_mint, nft_token_account, lp_mint, lower_tick,
               upper_tick, tick_spacing, liquidity_atomic, locked_liquidity_atomic,
               exit_blocked_reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -224,6 +225,13 @@ export function createPositionStore(db: Database): PositionStore {
               entry_sol_price_usd = COALESCE(
                 excluded.entry_sol_price_usd,
                 positions.entry_sol_price_usd
+              ),
+              -- The entry-thesis market cap is stamped ONCE at ENTER; a
+              -- rebalance rebuilds the record from the position and must never
+              -- wipe the original thesis anchor.
+              entry_mcap_usd = COALESCE(
+                excluded.entry_mcap_usd,
+                positions.entry_mcap_usd
               ),
               realized_pnl_sol = COALESCE(positions.realized_pnl_sol, excluded.realized_pnl_sol),
               settlement_close_sol_proceeds_usd = COALESCE(
@@ -302,6 +310,7 @@ export function createPositionStore(db: Database): PositionStore {
           orNull(pos.entryOverheadUsd),
           orNull(pos.entrySolPriceUsd),
           orNull(pos.realizedPnlSol),
+          orNull(pos.entryMcapUsd),
           orNull(pos.settlementCloseSolProceedsUsd),
           orNull(pos.settlementDirectLegProceedsUsd),
           orNull(pos.settlementDirectLegAtomicsJson),

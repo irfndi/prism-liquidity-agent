@@ -72,6 +72,13 @@ import {
   DEFAULT_TREMOR_EXIT_DROP_PCT,
   DEFAULT_TREMOR_EXIT_MIN_DROPS,
 } from "../tremor-exit.js";
+import {
+  DEFAULT_THESIS_BREAK_CONFIRM_CYCLES,
+  DEFAULT_THESIS_BREAK_MIN_HOLD_MIN,
+  evaluateThesisBreakMcapStop,
+  resolveNonMajorLegMarketCapUsd,
+} from "../thesis-break.js";
+import { evaluateTrailingTakeProfit } from "../trailing-tp.js";
 import { staleReadForcedExitReasoning } from "../stale-position-read.js";
 import {
   TA_EXHAUSTION_MIN_POINTS,
@@ -989,6 +996,72 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     if (!isFeeStarved(starveInput)) return null;
     return frame.conf1PositionExit(pos, feeStarvationReasoning(starveInput));
   }
+  /**
+   * Current measured market cap for the pool's non-major leg. Only a fresh
+   * pool read whose Data API stats are a real detail print may vote: a
+   * preserved discovery row (failed detail refresh) or a null stats read
+   * yields null, so the thesis-break stop fails open on cached/unknown caps.
+   */
+  function currentPoolMcapUsd(): number | null {
+    if (!frame.poolStateFresh || frame.datapiStatsPreservedDiscoveryFallback === true) return null;
+    return resolveNonMajorLegMarketCapUsd({
+      tokenX: frame.pool.tokenX,
+      tokenY: frame.pool.tokenY,
+      stats: frame.datapiStats,
+      stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
+    });
+  }
+  /**
+   * Bounded per-position market-cap thesis-break streak map. Lazily created so
+   * the runtime init stays in this exit-evaluation module (scan-universe is at
+   * the file-size cap), and never shared with another contract.
+   */
+  function thesisBreakStreaks(): Map<string, number> {
+    return (rt.thesisBreakBreachCount ??= new Map<string, number>());
+  }
+  /**
+   * Market-cap thesis-break gate inputs. The threshold must be enabled, and a
+   * position without a measured ENTER stamp or a fresh measured current cap
+   * never votes (fail open).
+   */
+  function thesisBreakInputsFor(
+    pos: PositionRecord,
+  ): { entryMcapUsd: number; currentMcapUsd: number; dropPct: number } | null {
+    const dropPct = rt.config.thesisBreakMcapDropPct ?? 0;
+    if (!(Number.isFinite(dropPct) && dropPct > 0)) return null;
+    const entryMcapUsd = pos.entryMcapUsd ?? null;
+    if (entryMcapUsd === null) return null;
+    const currentMcapUsd = currentPoolMcapUsd();
+    if (currentMcapUsd === null) return null;
+    return { entryMcapUsd, currentMcapUsd, dropPct };
+  }
+  /**
+   * Market-cap thesis-break stop (opt-in): the pool's measured non-major-leg
+   * market cap fell `THESIS_BREAK_MCAP_DROP_PCT` below the ENTER stamp. The
+   * per-position breach streak requires consecutive confirming prints, so a
+   * one-tick Data API blip never forces a close. Unknown caps fail open.
+   */
+  function checkThesisBreakExit(pos: PositionRecord): AgentDecision | null {
+    const inputs = thesisBreakInputsFor(pos);
+    if (inputs === null) return null;
+    const streaks = thesisBreakStreaks();
+    const previous = streaks.get(pos.positionId) ?? 0;
+    const verdict = evaluateThesisBreakMcapStop({
+      ...inputs,
+      ageMs: Math.max(Date.now() - pos.timestamp, 0),
+      minHoldMs: (rt.config.thesisBreakMinHoldMin ?? DEFAULT_THESIS_BREAK_MIN_HOLD_MIN) * 60_000,
+      confirmCycles: DEFAULT_THESIS_BREAK_CONFIRM_CYCLES,
+      consecutiveBreaches: previous + 1,
+    });
+    const streak = verdict.breached ? previous + 1 : 0;
+    if (streak === 0) {
+      streaks.delete(pos.positionId);
+    } else {
+      setBoundedMap(streaks, pos.positionId, streak, MAX_WARNED_POOLS);
+    }
+    if (!verdict.exit || verdict.reasoning === null) return null;
+    return frame.conf1PositionExit(pos, verdict.reasoning);
+  }
   function checkDeterministicExits(
     pos: PositionRecord,
     faLifecycle: LifecycleExit | null,
@@ -1186,6 +1259,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         // tremors armed a bounce/re-break exit on the same mark basis.
         const tremorExit = maybeTremorExit(pos);
         if (tremorExit) return tremorExit;
+        // Market-cap thesis break (opt-in): a measured non-major-leg cap
+        // collapse invalidates the entry thesis. Unknown/cached caps fail open.
+        const thesisBreakExit = checkThesisBreakExit(pos);
+        if (thesisBreakExit) return thesisBreakExit;
         if (!isDustExit(rt.config.dustExitUsd, pos.currentValueUsd)) return null;
         // Dust cleanup: a position whose REAL mark fell below the dust
         // threshold is dead capital — reclaim the slot for a real position.
@@ -1451,6 +1528,33 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       } as const;
     });
   }
+  // Positive-PnL-floored trailing take-profit (opt-in): protects an armed
+  // peak's profit without ever closing at/below break-even. Mark-verified
+  // only — the peak is advanced solely by verified marks, and a stale/unknown
+  // mark neither triggers nor advances it. Launch positions keep their own
+  // lifecycle TP/drawdown, mirroring the generic trailing-stop exemption.
+  function trailingTpBand(): { activationPct: number; dropPct: number } | null {
+    const activationPct = rt.config.trailingTpActivationPct ?? 0;
+    const dropPct = rt.config.trailingTpDropPct ?? 0;
+    if (!(activationPct > 0) || !(dropPct > 0)) return null;
+    return { activationPct, dropPct };
+  }
+  function trailingTpEligible(pos: PositionRecord): boolean {
+    return pos.positionMode !== "launch" && pos.valueMarkKnown === true && !frame.isStaleRead(pos);
+  }
+  function checkTrailingTpExit(pos: PositionRecord): AgentDecision | null {
+    const band = trailingTpBand();
+    if (band === null || !trailingTpEligible(pos)) return null;
+    const verdict = evaluateTrailingTakeProfit({
+      depositedUsd: pos.depositedUsd,
+      currentEquityUsd: trailingEquityUsd(pos),
+      peakEquityUsd: pos.highestValueUsd ?? pos.depositedUsd,
+      ...band,
+      minNetUsd: rt.config.takeProfitMinNetUsd ?? 0,
+    });
+    if (!verdict.exit || verdict.reasoning === null) return null;
+    return frame.conf1PositionExit(pos, verdict.reasoning);
+  }
   // Trailing stop (profit protection): breach must persist across
   // consecutive cycles (#153) — a single noisy snapshot never fires.
   function checkTrailingStopExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
@@ -1502,6 +1606,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         (yield* frame.checkFeeDeathExit(pos)) ??
         (yield* frame.checkFeeIlExit(pos)) ??
         (yield* frame.checkYieldRegressionExit(pos)) ??
+        frame.checkTrailingTpExit(pos) ??
         (yield* frame.checkTrailingStopExit(pos))
       );
     });
@@ -1546,7 +1651,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // current observations; only mark-verified exits stay armed.
       const exitDecision = frame.poolStateFresh
         ? yield* frame.firstEconomicExit(pos)
-        : yield* frame.checkTrailingStopExit(pos);
+        : (frame.checkTrailingTpExit(pos) ?? (yield* frame.checkTrailingStopExit(pos)));
       return exitDecision ?? scaleIn;
     });
   }
@@ -1738,6 +1843,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       }
     });
   }
+  /** Drop thesis-break confirmation streaks for positions that left the book. */
+  function pruneThesisBreakStreaks(activePositionIds: ReadonlySet<string>): void {
+    for (const positionId of rt.thesisBreakBreachCount?.keys() ?? []) {
+      if (!activePositionIds.has(positionId)) rt.thesisBreakBreachCount?.delete(positionId);
+    }
+  }
   // Phase 1: per-position EXIT evaluation.
   function runPhase1ExitEvaluation(): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
@@ -1747,6 +1858,9 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       rt.tremorTracker.prune(activePositionIds);
       rt.equityPeakSpikeCorroborator?.prune(activePositionIds);
       pruneMakerUnwindWindows(rt, activePositionIds);
+      // Market-cap thesis-break confirmation streaks belong to open positions
+      // only: a closed row's streak must never leak into a future re-entry.
+      pruneThesisBreakStreaks(activePositionIds);
       // [rwa-market-closed] opt-in RWA guard: while the US equity session is
       // closed, every open position in an RWA pool exits at confidence 1.
       // Time/pool-mint based only (mark-independent), so a cached pool state
@@ -1801,6 +1915,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   frame.checkFeeDeathExit = checkFeeDeathExit;
   frame.checkFeeIlExit = checkFeeIlExit;
   frame.checkYieldRegressionExit = checkYieldRegressionExit;
+  frame.checkTrailingTpExit = checkTrailingTpExit;
   frame.checkTrailingStopExit = checkTrailingStopExit;
   frame.maybeScaleInRunnerForDecision = maybeScaleInRunnerForDecision;
   frame.firstEconomicExit = firstEconomicExit;

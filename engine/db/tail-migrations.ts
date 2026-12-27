@@ -28,6 +28,21 @@ export const feeClaimsTxSignatureIndexMigration = {
 } as const;
 
 /**
+ * Per-position market-cap thesis break: the ENTER-time non-major-leg market
+ * cap is stamped once and carried across rebalances (the upsert COALESCEs it),
+ * so the stop always compares against the original entry thesis. NULL means
+ * unknown (legacy rows, undatapi entries) and the stop fails open.
+ */
+export const positionsEntryMcapMigration = {
+  version: 62,
+  name: "positions_entry_mcap_usd",
+  up: (db: Database) => {
+    if (!hasTable(db, "positions") || hasColumn(db, "positions", "entry_mcap_usd")) return;
+    db.exec("ALTER TABLE positions ADD COLUMN entry_mcap_usd REAL");
+  },
+} as const;
+
+/**
  * One EXIT event per position: readers (actualization vs PnL audit) select the
  * first EXIT row and can disagree if a retry or concurrent close writes a
  * second one. Legacy duplicates are collapsed to the earliest row.

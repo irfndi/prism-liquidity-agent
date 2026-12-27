@@ -73,6 +73,7 @@ import {
 } from "../types.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
 import { isIlDominant, trailingEquityUsd } from "./launch-helpers.js";
+import { evaluateTrailingTakeProfit } from "../trailing-tp.js";
 import { executeLive } from "./live-rebalance-dispatch.js";
 import { executePaper } from "./paper-execution.js";
 import { classifyExitCooldownTrigger, shouldPaperExitGoLive } from "./program-policy.js";
@@ -351,6 +352,25 @@ function evaluateWatchdogTpTarget(
   return watchdogTpProfitReason(rt, pos, pool, targetPrice);
 }
 
+/** Positive-PnL-floored trailing take-profit verdict on the fast poll (opt-in).
+ *  Mark-verified only; the persisted equity peak carries across cycles. */
+function evaluateWatchdogTrailingTp(rt: LiveProgramRuntime, pos: PositionRecord): string | null {
+  const activationPct = rt.config.trailingTpActivationPct ?? 0;
+  const dropPct = rt.config.trailingTpDropPct ?? 0;
+  if (!(activationPct > 0) || !(dropPct > 0)) return null;
+  if (pos.positionMode === "launch") return null;
+  if (pos.valueMarkKnown !== true) return null;
+  const verdict = evaluateTrailingTakeProfit({
+    depositedUsd: pos.depositedUsd,
+    currentEquityUsd: trailingEquityUsd(pos),
+    peakEquityUsd: pos.highestValueUsd ?? pos.depositedUsd,
+    activationPct,
+    dropPct,
+    minNetUsd: rt.config.takeProfitMinNetUsd ?? 0,
+  });
+  return verdict.exit ? verdict.reasoning : null;
+}
+
 function evaluateWatchdogIlDominance(
   rt: LiveProgramRuntime,
   pos: PositionRecord,
@@ -439,6 +459,11 @@ function evaluateProtectiveExit(
     const tpReasoning = evaluateWatchdogTpTarget(rt, pos, pool);
     if (tpReasoning !== null) {
       return watchdogExitDecision(pool.address, pos.positionId, tpReasoning);
+    }
+    // 5. Positive-PnL-floored trailing take-profit (profit-only; never a loss).
+    const trailingTpReasoning = evaluateWatchdogTrailingTp(rt, pos);
+    if (trailingTpReasoning !== null) {
+      return watchdogExitDecision(pool.address, pos.positionId, trailingTpReasoning);
     }
     return null;
   });

@@ -454,12 +454,20 @@ interface LivePositionInput {
   /** Resolved deposit distribution actually executed (preserved through
    *  rebalances via the position record). */
   readonly entryStrategySpec?: EntryStrategySpec | undefined;
+  /** Measured non-major-leg market cap (USD) at ENTER for the market-cap
+   *  thesis-break stop. Unknown → NULL (fail open). */
+  readonly entryMcapUsd?: number | null | undefined;
 }
 
 /** Entry distribution for the live record: the executed spec wins, then the
  *  decision's lane-resolved spec, else null (legacy Spot fallback). */
 function liveEntryDistribution(input: LivePositionInput): EntryStrategySpec | null {
   return input.entryStrategySpec ?? input.decision.entryStrategySpec ?? null;
+}
+
+/** Nullable market-cap normalizer for the ENTER record (undefined → null). */
+function entryMcapOrNull(value: number | null | undefined): number | null {
+  return value ?? null;
 }
 
 /** Build the live ENTER PositionRecord from the adapter's executed deposit. */
@@ -499,6 +507,7 @@ function makeLivePositionRecord(input: LivePositionInput): PositionRecord {
     closedAt: null,
     realizedPnlUsd: null,
     entrySolPriceUsd: solPriceOrNull(input.entrySolPriceUsd),
+    entryMcapUsd: entryMcapOrNull(input.entryMcapUsd),
     realizedPnlSol: null,
     positionMode: decision.positionMode ?? null,
     tpLadderJson: decision.tpLadderJson ?? null,
@@ -923,6 +932,7 @@ function finalizeLiveEnterPosition(
       signalSnapshotId,
       entryOverheadUsd,
       entrySolPriceUsd: liveCycleSolPriceUsd(deps),
+      entryMcapUsd: deps.entryMcapUsd,
       entryStrategySpec,
     });
     deps.trackedPositions.set(pos.positionId, pos);

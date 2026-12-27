@@ -105,6 +105,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "pure integer-bps tremor step kernel + window/threshold constants (Lean/Blood parity surface)",
   ],
   [
+    "engine/trailing-tp.ts",
+    "pure positive-PnL-floored trailing take-profit kernel + hard profit-floor constant (wired by the exit evaluation and risk watchdog; parity/telemetry surface)",
+  ],
+  [
     "engine/maker-unwind.ts",
     "pure integer-exact normal-lane maker-unwind policy kernel awaiting live wiring (Lean/Blood parity surface)",
   ],

@@ -90,6 +90,9 @@ export interface PaperExecDeps {
    *  for per-flow event-time SOL valuation (v52). Absent/0 → per-flow SOL
    *  fields stay NULL and legacy fallback behavior applies. */
   cycleSolPriceUsd?: number;
+  /** Measured non-major-leg market cap (USD) stamped at paper ENTER for the
+   *  market-cap thesis-break stop. Absent/null = unknown (the stop fails open). */
+  entryMcapUsd?: number | null | undefined;
   /** Laddering: tight+wide split (OFF by default, paper-first). */
   ladderEnabled?: boolean;
   ladderTightMult?: number;
@@ -266,6 +269,9 @@ interface PaperPositionInput {
   readonly entrySolPriceUsd?: number | null | undefined;
   /** True when entrySolPriceUsd came from a validated dynamic cycle price. */
   readonly cumulativeFlowsSolTracked?: boolean | undefined;
+  /** Measured non-major-leg market cap (USD) stamped at ENTER for the
+   *  market-cap thesis-break stop. Unknown → NULL (fail open). */
+  readonly entryMcapUsd?: number | null | undefined;
 }
 
 /** Nullable-field normalizer: six lockstep `?? null` call sites below. */
@@ -539,6 +545,7 @@ export function buildPaperPositionRecord(input: PaperPositionInput): PositionRec
     closedAt: null,
     realizedPnlUsd: null,
     entrySolPriceUsd: solPriceOrNull(input.entrySolPriceUsd),
+    entryMcapUsd: orNull(input.entryMcapUsd),
     realizedPnlSol: null,
     positionMode: orNull(decision.positionMode),
     tpLadderJson: orNull(decision.tpLadderJson),
@@ -749,6 +756,7 @@ export function savePaperLadderLeg(
       signalSnapshotId,
       entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
       cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
+      entryMcapUsd: deps.entryMcapUsd,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));

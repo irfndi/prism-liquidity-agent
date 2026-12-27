@@ -184,6 +184,7 @@ function finalizePaperEnterPosition(
       paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
       entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
       cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
+      entryMcapUsd: deps.entryMcapUsd,
     });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));

@@ -1547,6 +1547,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         binArray,
         datapiStats,
         datapiStatsObservedAtMs,
+        datapiStatsPreservedDiscoveryFallback,
         poolFeeAprPct,
         runnerAprOutlier,
         isMarketRunner,

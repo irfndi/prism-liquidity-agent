@@ -1,6 +1,7 @@
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { MAX_RUNNER_CONFIRM_CYCLES } from "../../market-runner.js";
+import { DEFAULT_THESIS_BREAK_MIN_HOLD_MIN } from "../../thesis-break.js";
 import {
   DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
   DEFAULT_MARKET_STAGE_THIN_SIZE_MULT,
@@ -11,7 +12,10 @@ import {
 } from "../../market-stage-policy.js";
 import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
 import { cycleKnobDefinition, resolveCycleKnobResolution } from "../cycle-units.js";
+import { createLogger } from "../../logger.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
+
+const logger = createLogger("ConfigService");
 
 export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs: number) {
   const { validatedNumber, validatedBoolean, configKeyProvided, validatedEnum } = helpers;
@@ -542,6 +546,33 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0.05,
       1_000_000,
     );
+    // Opt-in positive-PnL-floored trailing take-profit. The trail is valid
+    // only with BOTH fractions positive and drop < activation; anything else
+    // stays inert (and warns once) rather than arming a degenerate trail.
+    const trailingTpActivationPct = yield* validatedNumber("TRAILING_TP_ACTIVATION_PCT", 0, 0, 5);
+    const trailingTpDropPct = yield* validatedNumber("TRAILING_TP_DROP_PCT", 0, 0, 2);
+    if (trailingTpActivationPct > 0 || trailingTpDropPct > 0) {
+      if (!(
+        trailingTpActivationPct > 0 &&
+        trailingTpDropPct > 0 &&
+        trailingTpDropPct < trailingTpActivationPct
+      )) {
+        logger.warn("TRAILING_TP_* misconfigured — trailing take-profit stays inert", {
+          trailingTpActivationPct,
+          trailingTpDropPct,
+          requirement: "TRAILING_TP_ACTIVATION_PCT > TRAILING_TP_DROP_PCT > 0",
+        });
+      }
+    }
+    // Opt-in market-cap thesis-break stop: 0 disables, and the minimum hold
+    // keeps the entry-tick mcap print from closing a fresh position.
+    const thesisBreakMcapDropPct = yield* validatedNumber("THESIS_BREAK_MCAP_DROP_PCT", 0, 0, 0.95);
+    const thesisBreakMinHoldMin = yield* validatedNumber(
+      "THESIS_BREAK_MIN_HOLD_MIN",
+      0,
+      DEFAULT_THESIS_BREAK_MIN_HOLD_MIN,
+      1_440,
+    );
     // TA-exhaustion EXIT policy (#237): the trigger is price-only, so its
     // threshold and hold floor are operator-tunable. The exit is always
     // profit-only (known non-negative projected P&L); losses are left to the
@@ -767,6 +798,10 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       takeProfitEnabled,
       takeProfitPct,
       takeProfitMinNetUsd,
+      trailingTpActivationPct,
+      trailingTpDropPct,
+      thesisBreakMcapDropPct,
+      thesisBreakMinHoldMin,
       taExhaustionEnabled,
       taExhaustionRsiThreshold,
       taExhaustionMinHoldMs,

@@ -138,6 +138,7 @@ export interface LivePoolFrame {
         binArray: BinArray;
         datapiStats: MeteoraPoolStats | null;
         datapiStatsObservedAtMs: number | null;
+        datapiStatsPreservedDiscoveryFallback: boolean;
         poolFeeAprPct: number;
         runnerAprOutlier: boolean;
         isMarketRunner: (addr: string) => boolean;
@@ -165,6 +166,10 @@ export interface LivePoolFrame {
   poolStateFresh: boolean;
   datapiStats: MeteoraPoolStats | null;
   datapiStatsObservedAtMs: number | null;
+  /** True when the Data API stats are a preserved DISCOVERY row (a failed
+   *  detail refresh reused the universe print), never a current detail read.
+   *  Freshness-sensitive consumers (thesis-break mcap) must treat it unknown. */
+  datapiStatsPreservedDiscoveryFallback: boolean;
   poolFeeAprPct: number;
   runnerAprOutlier: boolean;
   isMarketRunner: ((_addr: string) => false) | ((addr: string) => boolean);
@@ -285,6 +290,7 @@ export interface LivePoolFrame {
         binArray?: never;
         datapiStats?: never;
         datapiStatsObservedAtMs?: never;
+        datapiStatsPreservedDiscoveryFallback?: never;
         poolFeeAprPct?: never;
         runnerAprOutlier?: never;
         isMarketRunner?: never;
@@ -312,6 +318,7 @@ export interface LivePoolFrame {
         binArray: BinArray;
         datapiStats: MeteoraPoolStats | null;
         datapiStatsObservedAtMs: number | null;
+        datapiStatsPreservedDiscoveryFallback: boolean;
         poolFeeAprPct: number;
         runnerAprOutlier: boolean;
         isMarketRunner: (addr: string) => boolean;
@@ -375,6 +382,7 @@ export interface LivePoolFrame {
   checkFeeDeathExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeIlExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkYieldRegressionExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
+  checkTrailingTpExit: (pos: PositionRecord) => AgentDecision | null;
   checkTrailingStopExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   bonusStageByPosition: Map<string, BonusStageVerdict>;
   maybeScaleInRunnerForDecision: (
@@ -776,6 +784,7 @@ export interface LivePoolFrame {
         binArray?: never;
         datapiStats?: never;
         datapiStatsObservedAtMs?: never;
+        datapiStatsPreservedDiscoveryFallback?: never;
         poolFeeAprPct?: never;
         runnerAprOutlier?: never;
         isMarketRunner?: never;
@@ -803,6 +812,7 @@ export interface LivePoolFrame {
         binArray: BinArray;
         datapiStats: MeteoraPoolStats | null;
         datapiStatsObservedAtMs: number | null;
+        datapiStatsPreservedDiscoveryFallback: boolean;
         poolFeeAprPct: number;
         runnerAprOutlier: boolean;
         isMarketRunner: (addr: string) => boolean;

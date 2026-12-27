@@ -18,6 +18,7 @@ import {
 } from "./db/fee-conversion-queue.js";
 import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
 import { positionEventsExitUniqueMigration } from "./db/tail-migrations.js";
+import { positionsEntryMcapMigration } from "./db/tail-migrations.js";
 import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
 import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
 import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
@@ -1924,4 +1925,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   feeClaimsTxSignatureIndexMigration,
   feeConversionInFlightMigration,
   positionEventsExitUniqueMigration,
+  positionsEntryMcapMigration,
 ];
