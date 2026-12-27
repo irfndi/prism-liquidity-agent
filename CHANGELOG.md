@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.28.1
+
+### Patch Changes
+
+- 454fbcd: Add the SOL deep-bid paper lane guard Blood kernel family (`sol_bid_research_active`, `sol_bid_width_ok`, `sol_bid_entry_admitted`, `sol_bid_fill_evidence`) with fixtures generated from the live research-lane oracles, parity harness, negative control, and kernel tests.
+- 73c1fd4: Add the System One promotion gate Blood kernel family (`systemone_cohort_floor`, `systemone_promotion_ready`) with fixtures generated from the live promotion oracles, parity harness, negative control, and kernel tests.
+- 839e856: Fix live DLMM Pro ENTER recovery and cleanup:
+
+  - `closePosition` now closes zero-liquidity orphans (open landed, `addLiquidity` failed) by deriving `tickRanges` from every initialized slot instead of the empty funded set, so the SDK no longer throws `PoolError 6037`; `removeLiquidity` still runs only over funded slots.
+  - `cleanupEntryIntent` logs a redacted structured warning when the orphan close fails instead of silently returning `null`.
+  - `openPosition`/`openMultiRangePosition` wait (bounded polling, confirmed commitment) until the new position account is owned by the DLMM Pro program before sending `addLiquidity`, and retry once after a preflight-only `AccountOwnedByWrongProgram` (3007 / 0xbbf) simulation failure — never after a broadcast.
+
 ## 0.28.0
 
 ### Minor Changes
