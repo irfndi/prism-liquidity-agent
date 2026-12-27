@@ -475,7 +475,9 @@ export function createSettlementStore(
                 -- memory and the next cycle reloaded the stale timestamp.
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at
-              WHERE (settlement_jobs.status <> 'confirmed' OR excluded.status = 'confirmed')
+              WHERE (settlement_jobs.status <> 'confirmed'
+                     OR excluded.status = 'confirmed'
+                     OR settlement_jobs.output_usd IS NULL)
                 AND (settlement_jobs.status <> 'terminal'
                      OR excluded.status IN ('confirmed', 'terminal'))
                 AND (settlement_jobs.status <> 'submitted'
