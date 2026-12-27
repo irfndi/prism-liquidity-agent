@@ -5,7 +5,6 @@ import fs from "fs";
 import { createLogger } from "./logger.js";
 import { getEmbeddedVec0Path } from "./sqlite-vec-embedded.js";
 import {
-  appliedMigrationVersion,
   databaseSchemaMismatchError,
   ensurePositionEventsExitTimeIndex,
   hasColumn,
@@ -14,7 +13,7 @@ import {
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
 import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
-import { snapshotBeforeMigration } from "./db/pre-migration-snapshot.js";
+import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
 import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
 import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
 import type { SchemaVersionMismatchError } from "./harness-contracts.js";
@@ -291,15 +290,7 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   db.exec(`PRAGMA journal_size_limit = ${SQLITE_JOURNAL_SIZE_LIMIT};`);
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
-  const appliedVersion = appliedMigrationVersion(db);
-  if (appliedVersion > 0 && appliedVersion < MAX_SUPPORTED_DB_MIGRATION_VERSION) {
-    snapshotBeforeMigration({
-      db,
-      dbPath,
-      appliedVersion,
-      pendingVersion: MAX_SUPPORTED_DB_MIGRATION_VERSION,
-    });
-  }
+  snapshotBeforePendingMigrations(db, dbPath, MAX_SUPPORTED_DB_MIGRATION_VERSION);
   runMigrations(db, MIGRATIONS);
   verifyVecMemoryTable(db, vecLoaded);
   ensureVecMemoryKeysReady(db);

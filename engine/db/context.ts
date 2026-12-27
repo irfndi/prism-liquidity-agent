@@ -139,10 +139,20 @@ function readMaxAppliedMigrationVersion(
   }
 }
 
-/** Highest applied migration version (0 for a fresh/pre-migration database). */
-export function appliedMigrationVersion(db: Database): number {
+/**
+ * Highest applied migration version; `null` only for a fresh/pre-migration
+ * database. An unreadable version fails closed here so pending migrations can
+ * never run without the pre-migration snapshot gate.
+ */
+export function appliedMigrationVersion(db: Database): number | null {
   const version = readMaxAppliedMigrationVersion(db);
-  return version !== null && Number.isFinite(version) ? version : 0;
+  if (version === null) return null;
+  if (!Number.isFinite(version)) {
+    throw new Error(
+      "Database migration version could not be read; refusing to apply migrations without a restore point.",
+    );
+  }
+  return version;
 }
 
 export function databaseSchemaMismatchError(

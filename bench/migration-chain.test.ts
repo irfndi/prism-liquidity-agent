@@ -11,7 +11,7 @@
  * marks only version 1 applied; createDatabase runs the real runner for
  * v2..v42. Legacy rows are seeded pre-upgrade.
  */
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -281,7 +281,10 @@ describe("migration chain v1 → latest", () => {
     const snapshotNames = () =>
       readdirSync(tmpDir).filter((name) => name.startsWith("prism.db.pre-migration-"));
     expect(snapshotNames()).toHaveLength(1);
-    const snapshot = new Database(join(tmpDir, snapshotNames()[0] ?? ""), { readonly: true });
+    const snapshotPath = join(tmpDir, snapshotNames()[0] ?? "");
+    expect(statSync(snapshotPath).mode & 0o777).toBe(0o600);
+    expect(readdirSync(tmpDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    const snapshot = new Database(snapshotPath, { readonly: true });
     try {
       expect(snapshot.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
         v: 1,
