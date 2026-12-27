@@ -165,36 +165,49 @@ interface SqlStringLiteral {
   readonly text: string;
 }
 
+function skipComment(source: string, index: number): number | null {
+  const ch = source[index];
+  const next = source[index + 1];
+  if (ch === "/" && next === "/") {
+    const end = source.indexOf("\n", index);
+    return end === -1 ? source.length : end + 1;
+  }
+  if (ch === "/" && next === "*") {
+    const end = source.indexOf("*/", index + 2);
+    return end === -1 ? source.length : end + 2;
+  }
+  return null;
+}
+
+function skipQuoted(source: string, quoteIndex: number): number {
+  const quote = source[quoteIndex];
+  let i = quoteIndex + 1;
+  while (i < source.length) {
+    if (source[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (source[i] === quote) return i;
+    i += 1;
+  }
+  return source.length;
+}
+
 /** Every quoted/template string literal in a source file (comments excluded). */
 function extractStringLiterals(source: string): SqlStringLiteral[] {
   const literals: SqlStringLiteral[] = [];
   let i = 0;
   while (i < source.length) {
+    const skipped = skipComment(source, i);
+    if (skipped !== null) {
+      i = skipped;
+      continue;
+    }
     const ch = source[i];
-    const next = source[i + 1];
-    if (ch === "/" && next === "/") {
-      const end = source.indexOf("\n", i);
-      i = end === -1 ? source.length : end + 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      const end = source.indexOf("*/", i + 2);
-      i = end === -1 ? source.length : end + 2;
-      continue;
-    }
     if (ch === "`" || ch === '"' || ch === "'") {
-      const start = i + 1;
-      i += 1;
-      while (i < source.length) {
-        if (source[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (source[i] === ch) break;
-        i += 1;
-      }
-      literals.push({ index: start, text: source.slice(start, Math.min(i, source.length)) });
-      i += 1;
+      const end = skipQuoted(source, i);
+      literals.push({ index: i + 1, text: source.slice(i + 1, end) });
+      i = end + 1;
       continue;
     }
     i += 1;
@@ -204,19 +217,73 @@ function extractStringLiterals(source: string): SqlStringLiteral[] {
 
 function migrationVersionNear(source: string, index: number): number | null {
   const before = source.slice(0, index);
-  let match: RegExpExecArray | null = null;
-  for (const candidate of before.matchAll(/\bversion:\s*(\d+)/g))
-    match = candidate as RegExpExecArray;
-  if (match !== null) return Number(match[1]);
-  const after = source.slice(index);
-  const next = /\bversion:\s*(\d+)/.exec(after);
+  let latest: number | null = null;
+  for (const candidate of before.matchAll(/\bversion:\s*(\d+)/g)) {
+    latest = Number(candidate[1]);
+  }
+  if (latest !== null) return latest;
+  const next = /\bversion:\s*(\d+)/.exec(source.slice(index));
   return next === null ? null : Number(next[1]);
+}
+
+function destructiveKinds(text: string): string[] {
+  return DESTRUCTIVE_SQL_PATTERNS.filter(({ re }) => re.test(text)).map(({ kind }) => kind);
+}
+
+function indexMissingIfNotExists(text: string): boolean {
+  return /\bCREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(text) && !/\bIF\s+NOT\s+EXISTS\b/i.test(text);
+}
+
+function unguardedAddColumn(text: string, guardedAlter: boolean): boolean {
+  return !guardedAlter && /\bALTER\s+TABLE\b[^;]*\bADD\s+COLUMN\b/i.test(text);
 }
 
 export interface MigrationSqlSafetyIssue {
   readonly kind: string;
   readonly version: number | null;
   readonly detail: string;
+}
+
+function destructiveAllowed(version: number | null, allowWindow: string): boolean {
+  return (
+    allowWindow.includes(LEGACY_DESTRUCTIVE_ALLOWMARK) ||
+    (version !== null && version <= LAST_DESTRUCTIVE_MIGRATION_VERSION)
+  );
+}
+
+function inspectMigrationLiteral(
+  text: string,
+  version: number | null,
+  relPath: string,
+  allowDestructive: boolean,
+  guardedAlter: boolean,
+): MigrationSqlSafetyIssue[] {
+  const label = `migration v${version ?? "?"}`;
+  const issues: MigrationSqlSafetyIssue[] = [];
+  if (!allowDestructive) {
+    for (const kind of destructiveKinds(text)) {
+      issues.push({
+        kind,
+        version,
+        detail: `${relPath}: ${label} contains destructive SQL (${kind}); migrations must be additive-only (add a "${LEGACY_DESTRUCTIVE_ALLOWMARK} <reason>" comment if truly intended)`,
+      });
+    }
+  }
+  if (indexMissingIfNotExists(text)) {
+    issues.push({
+      kind: "CREATE INDEX without IF NOT EXISTS",
+      version,
+      detail: `${relPath}: ${label} creates an index without IF NOT EXISTS`,
+    });
+  }
+  if (unguardedAddColumn(text, guardedAlter)) {
+    issues.push({
+      kind: "ALTER TABLE ADD COLUMN without hasColumn guard",
+      version,
+      detail: `${relPath}: ${label} adds a column without a hasColumn(...) guard`,
+    });
+  }
+  return issues;
 }
 
 /** Scan one migration source file for destructive or non-idempotent SQL. */
@@ -227,35 +294,17 @@ export function scanMigrationSqlSafetySource(
   const issues: MigrationSqlSafetyIssue[] = [];
   const guardedAlter = /\bhasColumn\s*\(/.test(source);
   for (const literal of extractStringLiterals(source)) {
-    const text = literal.text;
     const version = migrationVersionNear(source, literal.index);
     const allowWindow = source.slice(Math.max(0, literal.index - 300), literal.index);
-    const allowedByMarker = allowWindow.includes(LEGACY_DESTRUCTIVE_ALLOWMARK);
-    for (const { kind, re } of DESTRUCTIVE_SQL_PATTERNS) {
-      if (!re.test(text)) continue;
-      if ((version !== null && version <= LAST_DESTRUCTIVE_MIGRATION_VERSION) || allowedByMarker) {
-        continue;
-      }
-      issues.push({
-        kind,
+    issues.push(
+      ...inspectMigrationLiteral(
+        literal.text,
         version,
-        detail: `${relPath}: migration v${version ?? "?"} contains destructive SQL (${kind}); migrations must be additive-only (add a "${LEGACY_DESTRUCTIVE_ALLOWMARK} <reason>" comment if truly intended)`,
-      });
-    }
-    if (/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(text) && !/\bIF\s+NOT\s+EXISTS\b/i.test(text)) {
-      issues.push({
-        kind: "CREATE INDEX without IF NOT EXISTS",
-        version,
-        detail: `${relPath}: migration v${version ?? "?"} creates an index without IF NOT EXISTS`,
-      });
-    }
-    if (/\bALTER\s+TABLE\b[^;]*\bADD\s+COLUMN\b/i.test(text) && !guardedAlter) {
-      issues.push({
-        kind: "ALTER TABLE ADD COLUMN without hasColumn guard",
-        version,
-        detail: `${relPath}: migration v${version ?? "?"} adds a column without a hasColumn(...) guard`,
-      });
-    }
+        relPath,
+        destructiveAllowed(version, allowWindow),
+        guardedAlter,
+      ),
+    );
   }
   return issues;
 }
