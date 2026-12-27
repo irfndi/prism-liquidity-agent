@@ -1,0 +1,10 @@
+closed positions       0
+identity ok            0
+drift                  0
+unpriced (n/a)         0
+rent-unaccounted       0
+quarantined (non-economic) 0 {"tx_history_backfill":0,"empty_reap":0,"zero_fill_unverified":0,"zero_deposit":0}
+overhead null (7d)     n/a
+reported PnL           $0.00
+trusted-only PnL       $0.00
+excluded (n/a+drift+rent) $0.00

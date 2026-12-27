@@ -1,0 +1,394 @@
+{
+  "mode": "text",
+  "walletError": "Wallet key decode failed.",
+  "settlementBuckets": {
+    "overdue": [
+      {
+        "id": "settle-1234567890abcdef",
+        "status": "pending",
+        "hours": 2.4,
+        "error": "RPC timeout"
+      },
+      {
+        "id": "settle-abcdef",
+        "status": "queued",
+        "hours": 1.5,
+        "error": null
+      }
+    ],
+    "stranded": [
+      {
+        "poolAddress": "PoolAAA111111111111111111111111111111111111",
+        "tokenMint": "MintAAA111111111111111111111111111111111111",
+        "valueUsd": 12.5
+      }
+    ],
+    "recovered": [
+      {
+        "poolAddress": "",
+        "tokenMint": "MintBBB222222222222222222222222222222222222"
+      }
+    ],
+    "unpriceable": [
+      {
+        "poolAddress": "PoolCCC333333333333333333333333333333333333",
+        "tokenMint": "MintCCC111111111111111111111111111111111111"
+      }
+    ],
+    "unavailable": [
+      {
+        "poolAddress": "PoolDDD444444444444444444444444444444444444",
+        "tokenMint": "MintDDD111111111111111111111111111111111111"
+      }
+    ],
+    "expiredUnresolved": [
+      {
+        "poolAddress": "PoolEEE555555555555555555555555555555555555",
+        "tokenMint": "MintEEE111111111111111111111111111111111111"
+      }
+    ]
+  },
+  "payload": {
+    "ok": true,
+    "instanceId": "paper-01J8ZK",
+    "paperTrading": true,
+    "running": true,
+    "stale": true,
+    "dbPath": "/home/op/.prism/prism.db",
+    "timestamp": "2026-12-27T06:00:00.000Z",
+    "proposals": {
+      "mode": "supervised",
+      "pending": 2,
+      "approved": 1,
+      "pendingSummary": []
+    },
+    "portfolio": {
+      "totalDepositedUsd": 1000,
+      "totalCurrentValueUsd": 587.62,
+      "totalUnrealizedPnlUsd": 12.34,
+      "totalUnrealizedPnlPct": 2.15,
+      "totalFeesClaimedUsd": 7.5,
+      "totalRewardsClaimedUsd": 1.25,
+      "positionCount": 2,
+      "walletBalanceUsd": 420.5,
+      "totalEquityUsd": 1008.12,
+      "walletKnown": true,
+      "realizedPnlUsd": -4.5,
+      "netIfClosedUsd": 7.84
+    },
+    "capitalEfficiency": {
+      "deployedUsd": 800,
+      "idleCashUsd": 420.5,
+      "totalEquityUsd": 1008.12,
+      "deploymentPct": 79.4,
+      "slotsUsed": 2,
+      "slotsMax": 5,
+      "slotUtilizationPct": 40,
+      "largestPositionSharePct": 53.6,
+      "deploymentPlan": {
+        "known": true,
+        "perTicketCapUsd": 250,
+        "bindingConstraint": "tvl-fraction",
+        "structuralMaxDeployedUsd": 1250,
+        "structuralDeploymentPct": 12.5,
+        "idleCashUnderCapsUsd": 8750,
+        "warnings": [
+          "MAX_ENTRY_SIZE_USD exceeds wallet balance",
+          "ticket cap below MIN_ENTRY_SIZE_USD"
+        ]
+      }
+    },
+    "solEquity": {
+      "priceUsd": 150.25,
+      "equitySol": 12.5,
+      "baselineDay": "2026-12-27",
+      "baselineSol": 13.33,
+      "dailyDrawdownPctSol": 6.25,
+      "gateEnabled": true,
+      "maxDailyDrawdownPctSol": 8
+    },
+    "paperFidelity": {
+      "isParity": true,
+      "mode": "live-parity",
+      "banner": "Paper fidelity: LIVE-PARITY (swap 0.50%, exit shortfall 50bps, rent lock 0.0450 SOL, live SOL price)"
+    },
+    "positions": [
+      {
+        "poolAddress": "PoolAAA111111111111111111111111111111111111",
+        "poolName": "SOL/USDC",
+        "tokenXSymbol": "SOL",
+        "tokenYSymbol": "USDC",
+        "positionId": "pos-1",
+        "positionPubKey": "Pubkey111111111111111111111111111111111111111",
+        "closePendingVerificationAt": null,
+        "pendingClose": false,
+        "depositedUsd": 300,
+        "currentValueUsd": 540.12,
+        "unrealizedPnlUsd": 9.87,
+        "unrealizedPnlPct": 1.86,
+        "entryPriceUsd": 150,
+        "feesClaimedUsd": 2.5,
+        "rewardsClaimedUsd": 0.25,
+        "hodlValueUsd": null,
+        "ilVsHodlUsd": null,
+        "timeInRangePct": null,
+        "feeAprPct": null,
+        "activeBinId": 100,
+        "currentActiveBinId": 101,
+        "lowerBinId": 90,
+        "upperBinId": 110,
+        "timestamp": 1766800000000,
+        "outOfRangeSince": null,
+        "age": "3h 12m"
+      },
+      {
+        "poolAddress": "PoolBBB222222222222222222222222222222222222",
+        "poolName": "CHEESE/SOL",
+        "tokenXSymbol": "CHEESE",
+        "tokenYSymbol": "SOL",
+        "positionId": "pos-2",
+        "positionPubKey": null,
+        "closePendingVerificationAt": null,
+        "pendingClose": true,
+        "depositedUsd": 100,
+        "currentValueUsd": 47.5,
+        "unrealizedPnlUsd": -2.41,
+        "unrealizedPnlPct": -4.83,
+        "entryPriceUsd": 10,
+        "feesClaimedUsd": 0,
+        "rewardsClaimedUsd": 0,
+        "hodlValueUsd": null,
+        "ilVsHodlUsd": null,
+        "timeInRangePct": null,
+        "feeAprPct": null,
+        "activeBinId": 100,
+        "currentActiveBinId": 101,
+        "lowerBinId": 90,
+        "upperBinId": 110,
+        "timestamp": 1766800000000,
+        "outOfRangeSince": null,
+        "age": "26m"
+      }
+    ],
+    "recentDecisions": [
+      {
+        "timestamp": "t7",
+        "cycleId": "c7",
+        "action": "ENTER",
+        "pool": "SOL/USDC",
+        "poolAddress": "PoolAAA111111111111111111111111111111111111",
+        "confidence": 0.82,
+        "reasoning": "",
+        "executed": true,
+        "paperTrading": true,
+        "positionId": "pos-1",
+        "error": null,
+        "ruleIds": []
+      },
+      {
+        "timestamp": "t6",
+        "cycleId": "c6",
+        "action": "HOLD",
+        "pool": "CHEESE/SOL",
+        "poolAddress": "PoolBBB222222222222222222222222222222222222",
+        "confidence": 0.41,
+        "reasoning": "",
+        "executed": false,
+        "paperTrading": true,
+        "positionId": "pos-2",
+        "error": null,
+        "ruleIds": []
+      },
+      {
+        "timestamp": "t5",
+        "cycleId": "c5",
+        "action": "EXIT",
+        "pool": "SAPLING/SOL",
+        "poolAddress": "PoolCCC333333333333333333333333333333333333",
+        "confidence": 0.9,
+        "reasoning": "",
+        "executed": false,
+        "paperTrading": true,
+        "positionId": null,
+        "error": null,
+        "ruleIds": []
+      },
+      {
+        "timestamp": "t4",
+        "cycleId": "c4",
+        "action": "SCAN",
+        "pool": "BONK/SOL",
+        "poolAddress": "PoolDDD444444444444444444444444444444444444",
+        "confidence": 0.55,
+        "reasoning": "",
+        "executed": false,
+        "paperTrading": true,
+        "positionId": null,
+        "error": null,
+        "ruleIds": []
+      },
+      {
+        "timestamp": "t3",
+        "cycleId": "c3",
+        "action": "ENTER",
+        "pool": "WIF/SOL",
+        "poolAddress": "PoolEEE555555555555555555555555555555555555",
+        "confidence": 0.72,
+        "reasoning": "",
+        "executed": true,
+        "paperTrading": true,
+        "positionId": null,
+        "error": null,
+        "ruleIds": []
+      },
+      {
+        "timestamp": "t2",
+        "cycleId": "c2",
+        "action": "HOLD",
+        "pool": "POPCAT/SOL",
+        "poolAddress": "PoolFFF666666666666666666666666666666666666",
+        "confidence": 0.66,
+        "reasoning": "",
+        "executed": false,
+        "paperTrading": true,
+        "positionId": null,
+        "error": null,
+        "ruleIds": []
+      },
+      {
+        "timestamp": "t1",
+        "cycleId": "c1",
+        "action": "EXIT",
+        "pool": "MEW/SOL",
+        "poolAddress": "PoolGGG777777777777777777777777777777777777",
+        "confidence": 0.63,
+        "reasoning": "",
+        "executed": false,
+        "paperTrading": true,
+        "positionId": null,
+        "error": null,
+        "ruleIds": []
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "cycle-stale",
+        "message": "heartbeat stale",
+        "recommendations": [
+          "restart"
+        ],
+        "severity": "warn"
+      },
+      {
+        "code": "entry-cap-conflict",
+        "message": "MAX_ENTRY_SIZE_USD exceeds wallet balance",
+        "recommendations": [
+          "lower MAX_ENTRY_SIZE_USD",
+          "reduce MAX_PER_POOL_ALLOCATION_PCT"
+        ],
+        "severity": "warn"
+      }
+    ],
+    "safetyPause": {
+      "active": true,
+      "reason": "daily drawdown limit reached",
+      "triggeredAt": "2026-12-27T05:00:00.000Z",
+      "resolvedAt": null
+    },
+    "safetyPauseReadFailed": false,
+    "positionsReadFailed": false,
+    "walletAddressError": "SDK load failed.",
+    "settlements": {
+      "pendingCount": 1,
+      "pendingNotionalUsd": 45.5,
+      "pendingUnpricedCount": 0,
+      "totalCount": 4,
+      "readFailed": false
+    },
+    "lastCycle": {
+      "timestamp": "2026-12-27T05:55:00.000Z",
+      "timestampMs": 1798264500000,
+      "budgetSkipped": 2,
+      "rpc429s": 3,
+      "rpcFailovers": 1,
+      "rpcBudgetExhausted": 0,
+      "rpcDegraded": true,
+      "stale": true,
+      "staleAfterMs": 900000,
+      "scanCount": 12,
+      "source": "heartbeat"
+    },
+    "marketStage": {
+      "stage": "chop",
+      "known": {
+        "solTrend": true,
+        "feeAltitude": true,
+        "herding": false,
+        "crash": false
+      },
+      "reasons": [
+        "fee altitude below floor",
+        "herding unmeasured"
+      ],
+      "history": [
+        {
+          "at": "2026-12-26T04:40:00.000Z",
+          "stage": "chop"
+        },
+        {
+          "at": "2026-12-25T04:40:00.000Z",
+          "stage": "trend-up"
+        }
+      ]
+    },
+    "managedPools": [],
+    "autonomous": {
+      "mode": "paper",
+      "walletAddress": null,
+      "agentInstanceId": "paper-01J8ZK",
+      "candidates": [
+        {
+          "id": "cand-1"
+        },
+        {
+          "id": "cand-2"
+        },
+        {
+          "id": "cand-3"
+        }
+      ],
+      "operations": [
+        {
+          "id": "op-1"
+        }
+      ],
+      "settlements": [],
+      "safetyPause": null
+    },
+    "realizedPnlUsd": -4.5,
+    "netIfClosedUsd": 7.84,
+    "currentEpochRegression": {
+      "tripped": true,
+      "epoch": "v1.2.0",
+      "epochType": "version",
+      "epochIndex": 2,
+      "metric": "winrate-drop",
+      "delta": -8.5,
+      "reasons": [
+        "winrate-drop"
+      ]
+    },
+    "systemOne": {
+      "enabled": true,
+      "provider": "openai",
+      "model": "gpt-4o-mini",
+      "callsToday": 3,
+      "estimatedSpendUsd": 0.0123,
+      "breakerOpen": false,
+      "localSkipsToday": 1,
+      "localSkipReasonsToday": {
+        "budget": 1
+      }
+    }
+  }
+}

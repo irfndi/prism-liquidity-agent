@@ -5108,3 +5108,288 @@ test "systemone malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// Status renderer laws: `status_frame.render` over the status frame document
+// (`native/blood/golden/status/frame-*.txt`, docs/blood-migration.md).
+
+fn status_proposals() -> status_frame.Proposals {
+    status_frame.Proposals { mode: "manual", pending: 0.0, approved: 0.0 }
+}
+
+fn status_portfolio() -> status_frame.Portfolio {
+    status_frame.Portfolio {
+        totalDepositedUsd: 0.0, totalCurrentValueUsd: 0.0, totalUnrealizedPnlUsd: 0.0,
+        totalUnrealizedPnlPct: 0.0, totalFeesClaimedUsd: 0.0, totalRewardsClaimedUsd: 0.0,
+        walletBalanceUsd: .None, totalEquityUsd: 0.0, walletKnown: false,
+        realizedPnlUsd: 0.0, netIfClosedUsd: 0.0,
+    }
+}
+
+fn status_capital() -> status_frame.CapitalEfficiency {
+    status_frame.CapitalEfficiency {
+        deployedUsd: 0.0, idleCashUsd: .None, deploymentPct: .None, slotsUsed: 0.0,
+        slotsMax: 5.0, slotUtilizationPct: .Some(0.0), largestPositionSharePct: .None,
+        deploymentPlan: .None,
+    }
+}
+
+fn status_sol() -> status_frame.SolEquity {
+    status_frame.SolEquity {
+        priceUsd: .None, equitySol: .None, dailyDrawdownPctSol: .None,
+        gateEnabled: false, maxDailyDrawdownPctSol: 0.0,
+    }
+}
+
+fn status_settlements() -> status_frame.Settlements {
+    status_frame.Settlements {
+        pendingCount: 0.0, pendingNotionalUsd: .None, pendingUnpricedCount: 0.0,
+        totalCount: 0.0, readFailed: false,
+    }
+}
+
+fn status_last_cycle() -> status_frame.LastCycle {
+    status_frame.LastCycle {
+        timestamp: .None, budgetSkipped: 0.0, rpc429s: 0.0, rpcFailovers: 0.0,
+        rpcBudgetExhausted: 0.0, rpcDegraded: false, staleAfterMs: 900000.0,
+    }
+}
+
+fn status_autonomous() -> status_frame.Autonomous {
+    status_frame.Autonomous {
+        mode: "live", walletAddress: .Some("Wallet111"),
+        candidates: Vec.new<status_frame.Candidate>(),
+        operations: Vec.new<status_frame.Operation>(),
+    }
+}
+
+fn status_system_one() -> status_frame.SystemOne {
+    status_frame.SystemOne {
+        enabled: false, provider: "openai", model: "gpt-4o-mini", callsToday: 0.0,
+        estimatedSpendUsd: 0.0, breakerOpen: .None, localSkipsToday: 0.0,
+    }
+}
+
+fn status_payload() -> status_frame.Payload {
+    status_frame.Payload {
+        instanceId: "live-01J8ZK", paperTrading: false, dbPath: "/home/op/.prism/prism.db",
+        positionsReadFailed: false, safetyPauseReadFailed: false,
+        walletAddressError: .None, stale: false,
+        proposals: status_proposals(), portfolio: status_portfolio(),
+        capitalEfficiency: status_capital(), solEquity: status_sol(),
+        paperFidelity: status_frame.PaperFidelity { banner: "" },
+        positions: Vec.new<status_frame.Position>(),
+        recentDecisions: Vec.new<status_frame.Decision>(),
+        diagnostics: Vec.new<status_frame.Diagnostic>(),
+        safetyPause: .None, settlements: status_settlements(),
+        lastCycle: status_last_cycle(), marketStage: .None,
+        autonomous: status_autonomous(),
+        currentEpochRegression: status_frame.EpochRegression {
+            tripped: false, epoch: .None, epochType: .None, metric: .None, delta: .None,
+        },
+        systemOne: status_system_one(),
+    }
+}
+
+fn status_buckets() -> status_frame.SettlementBuckets {
+    status_frame.SettlementBuckets {
+        overdue: Vec.new<status_frame.OverdueEntry>(),
+        stranded: Vec.new<status_frame.StrandedEntry>(),
+        recovered: Vec.new<status_frame.TokenEntry>(),
+        unpriceable: Vec.new<status_frame.TokenEntry>(),
+        unavailable: Vec.new<status_frame.TokenEntry>(),
+        expiredUnresolved: Vec.new<status_frame.TokenEntry>(),
+    }
+}
+
+fn status_document() -> status_frame.Document {
+    status_frame.Document {
+        mode: "text", walletError: .None, settlementBuckets: status_buckets(),
+        payload: status_payload(),
+    }
+}
+
+test "an empty status text prints the header, zero lines and no settlement lines" {
+    let text = status_frame.render(status_document())
+    assert has_text(text, "Prism Status\n============")
+    assert has_text(text, "  Positions:   0 active")
+    assert has_text(text, "  Settlements: 0 (0 pending ≈ n/a (0 unpriced))")
+    assert has_text(text, "  Safety pause: none")
+    assert has_text(text, "  Recent decisions: 0")
+    assert !has_text(text, "Overdue:")
+}
+
+test "status text formats warnings, market stage and settlement buckets" {
+    let doc = status_document()
+    doc.payload.paperTrading = true
+    doc.payload.stale = true
+    doc.payload.safetyPause = .Some(status_frame.SafetyPause {
+        active: true, reason: "drawdown", triggeredAt: "2026-12-27T05:00:00.000Z",
+    })
+    let diags = Vec.new<status_frame.Diagnostic>()
+    diags.push(status_frame.Diagnostic {
+        code: "entry-cap-conflict", message: "cap too high",
+        recommendations: ["lower cap"],
+    })
+    doc.payload.diagnostics = diags
+    doc.payload.marketStage = .Some(status_frame.MarketStage {
+        stage: "chop",
+        known: status_frame.MarketKnown {
+            solTrend: true, feeAltitude: false, herding: false, crash: false,
+        },
+        reasons: ["fee floor"],
+        history: Vec.new<status_frame.HistoryEntry>(),
+    })
+    let overdue = Vec.new<status_frame.OverdueEntry>()
+    overdue.push(status_frame.OverdueEntry {
+        id: "settle-1234567890", status: "pending", hours: 2.4, error: .Some("timeout"),
+    })
+    let stranded = Vec.new<status_frame.StrandedEntry>()
+    stranded.push(status_frame.StrandedEntry {
+        poolAddress: "PoolAAA111111", tokenMint: "MintAAA111111", valueUsd: 12.5,
+    })
+    let buckets = status_buckets()
+    buckets.overdue = overdue
+    buckets.stranded = stranded
+    doc.settlementBuckets = buckets
+    let text = status_frame.render(doc)
+    assert has_text(text, "  ⚠ SAFETY PAUSE ACTIVE: drawdown (since 2026-12-27T05:00:00.000Z)")
+    assert has_text(text, "  Entry cap:   WARNING — cap too high — options: lower cap (needs user approval)")
+    assert has_text(text, "  Heartbeat:   STALE (last cycle never; threshold 900s)")
+    assert has_text(text, "  Market stage: chop (known solTrend=true feeAltitude=false herding=false crash=false)")
+    assert has_text(text, "    reasons: fee floor")
+    assert has_text(text, "  Overdue:     1 settlement(s) past the max-pending window and not final (settle-1 pending 2.4h (timeout)) — monitor for recovery")
+    assert has_text(text, "  Stranded:    1 terminal settlement(s) with unspent balance (PoolAAA1/MintAAA1 ($12.50)) — see --json for details")
+    doc.payload.paperFidelity.banner = "Paper fidelity: LIVE-PARITY"
+    assert has_text(status_frame.render(doc), "  Paper fidelity: LIVE-PARITY")
+}
+
+test "status message renders markdown alerts, summary, positions and decisions" {
+    let doc = status_document()
+    doc.mode = "message"
+    doc.payload.paperTrading = true
+    doc.payload.portfolio.totalUnrealizedPnlUsd = 12.34
+    doc.payload.portfolio.totalUnrealizedPnlPct = 2.15
+    doc.payload.capitalEfficiency.deploymentPct = .Some(40.0)
+    doc.payload.capitalEfficiency.slotsUsed = 2.0
+    doc.payload.safetyPause = .Some(status_frame.SafetyPause {
+        active: true, reason: "drawdown", triggeredAt: "2026-12-27T05:00:00.000Z",
+    })
+    let positions = Vec.new<status_frame.Position>()
+    positions.push(status_frame.Position {
+        poolName: "SOL/USDC", currentValueUsd: 540.12, unrealizedPnlUsd: 9.87,
+        pendingClose: false,
+    })
+    positions.push(status_frame.Position {
+        poolName: "CHEESE/SOL", currentValueUsd: 47.5, unrealizedPnlUsd: 0.0 - 2.41,
+        pendingClose: true,
+    })
+    doc.payload.positions = positions
+    let decisions = Vec.new<status_frame.Decision>()
+    decisions.push(status_frame.Decision {
+        action: "ENTER", poolAddress: "PoolAAA111111111111", confidence: 0.82,
+    })
+    doc.payload.recentDecisions = decisions
+    let text = status_frame.render(doc)
+    assert has_text(text, "🔺 *Prism Status*")
+    assert has_text(text, "⚠️ *SAFETY PAUSE ACTIVE*: drawdown")
+    assert has_text(text, "Positions: 1 active + 1 pending close")
+    assert has_text(text, "Deployed:  40.0% (2/5 slots)")
+    assert has_text(text, "Unrealized: 🟢 $12.34 (2.15%)")
+    assert has_text(text, "🟢 SOL/USDC: $540.12 (+$9.87)")
+    assert has_text(text, "• ENTER PoolAA...1111 — 82% confidence")
+    assert !has_text(text, "CHEESE/SOL: $47.50")
+}
+
+test "a malformed status payload renders nothing" {
+    match status_frame.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
+
+// pnl-audit report laws: `pnl_audit_frame.render` over the audit frame document
+// (`native/blood/golden/pnl-audit/frame-*.txt`, docs/blood-migration.md).
+
+fn pnl_audit_quarantine() -> pnl_audit_frame.QuarantineCounts {
+    pnl_audit_frame.QuarantineCounts {
+        tx_history_backfill: 0.0, empty_reap: 0.0, zero_fill_unverified: 0.0, zero_deposit: 0.0,
+    }
+}
+
+fn pnl_audit_doc() -> pnl_audit_frame.Document {
+    pnl_audit_frame.Document {
+        closedCount: 0.0,
+        findings: Vec.new<pnl_audit_frame.Finding>(),
+        counts: pnl_audit_frame.Counts { ok: 0.0, drift: 0.0, unpriced: 0.0, rentUnaccounted: 0.0 },
+        rentBackfill: Vec.new<str>(),
+        reportedUsd: 0.0,
+        adjustedUsd: 0.0,
+        quarantined: pnl_audit_frame.Quarantined {
+            count: 0.0, byReason: pnl_audit_quarantine(),
+        },
+        applied: 0.0,
+        overheadNullRate: pnl_audit_frame.OverheadNullRate {
+            liveCloses: 0.0, unmeasured: 0.0, ratePct: .None, alarm: false,
+        },
+        overheadRepair: .None,
+    }
+}
+
+test "an empty pnl-audit report prints zero lines and no warnings" {
+    let text = pnl_audit_frame.render(pnl_audit_doc())
+    assert has_text(text, "closed positions       0")
+    assert has_text(text, "quarantined (non-economic) 0 {\"tx_history_backfill\":0,\"empty_reap\":0,\"zero_fill_unverified\":0,\"zero_deposit\":0}")
+    assert has_text(text, "overhead null (7d)     n/a")
+    assert has_text(text, "excluded (n/a+drift+rent) $0.00")
+    assert !has_text(text, "WARNING")
+    assert !has_text(text, "FAIL")
+}
+
+test "pnl-audit formats money, warnings, repair skips, drift findings and the fail line" {
+    let doc = pnl_audit_doc()
+    doc.closedCount = 7.0
+    doc.counts = pnl_audit_frame.Counts { ok: 3.0, drift: 2.0, unpriced: 1.0, rentUnaccounted: 1.0 }
+    doc.rentBackfill = ["pos-rent-1"]
+    doc.reportedUsd = 123.456
+    doc.adjustedUsd = 120.0
+    doc.applied = 1.0
+    doc.overheadNullRate = pnl_audit_frame.OverheadNullRate {
+        liveCloses: 8.0, unmeasured: 2.0, ratePct: .Some(25.0), alarm: true,
+    }
+    doc.overheadRepair = .Some(pnl_audit_frame.OverheadRepair {
+        candidates: 5.0, repairable: 3.0, applied: 1.0,
+        skipped: [
+            pnl_audit_frame.SkippedEntry {
+                positionId: "pos-skip-1", reason: "no matching ENTER transaction",
+            },
+        ],
+    })
+    let findings = Vec.new<pnl_audit_frame.Finding>()
+    findings.push(pnl_audit_frame.Finding {
+        positionId: "pos-drift-1", status: "drift",
+        reason: "reported 5.00 vs re-derived 3.75",
+    })
+    findings.push(pnl_audit_frame.Finding {
+        positionId: "pos-ok-1", status: "ok", reason: "identity ok",
+    })
+    doc.findings = findings
+    let text = pnl_audit_frame.render(doc)
+    assert has_text(text, "overhead null (7d)     25.0% (2/8 live)")
+    assert has_text(text, "WARNING: recent live overhead-null rate exceeds 5% — run --apply-overhead-repair or audit the entry transactions")
+    assert has_text(text, "rent backfill          1 row(s) voided")
+    assert has_text(text, "overhead repair        3/5 repairable, 1 applied, 1 skipped")
+    assert has_text(text, "  skipped pos-skip-1: no matching ENTER transaction")
+    assert has_text(text, "first drift findings\n  pos-drift-1: reported 5.00 vs re-derived 3.75")
+    assert !has_text(text, "pos-ok-1: identity ok")
+    assert has_text(text, "FAIL: 2 position(s) do not satisfy realized = withdrawn + fees + rewards - deposit - costs")
+    doc.applied = 0.0
+    let pending = pnl_audit_frame.render(doc)
+    assert has_text(pending, "rent backfill          1 row(s) pending --apply-rent-backfill")
+}
+
+test "a malformed pnl-audit payload renders nothing" {
+    match pnl_audit_frame.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

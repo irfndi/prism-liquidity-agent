@@ -249,7 +249,7 @@ async function seedAutonomousState(
 }
 
 describe("autonomous CLI operator surface", () => {
-  it("surfaces the min-ticket × allocation config conflict in status text and JSON", () => {
+  it("surfaces the min-ticket × allocation config conflict in status JSON and fails honestly without the Blood renderer", () => {
     testDirectory = mkdtempSync(join(tmpdir(), "prism-cli-entry-cap-status-"));
     const dbPath = join(testDirectory, "prism.db");
     const env = {
@@ -264,14 +264,12 @@ describe("autonomous CLI operator surface", () => {
       // first on a $61 book.
       MAX_ENTRY_SIZE_PCT: "0",
       MAX_PER_POOL_ALLOCATION_PCT: "0.4",
+      PRISM_BLOOD_BIN: join(testDirectory, "missing-prism-blood-kernels"),
     };
 
     const human = runCli(["status"], env);
-    expect(human.exitCode).toBe(0);
-    const text = decode(human.stdout);
-    expect(text).toContain("Entry cap:   WARNING");
-    expect(text).toContain("$24.44");
-    expect(text).toContain("needs user approval");
+    expect(human.exitCode).toBe(1);
+    expect(decode(human.stderr)).toContain("prism status requires the Blood renderer binary");
 
     const json = runCli(["status", "--json"], env);
     expect(json.exitCode).toBe(0);

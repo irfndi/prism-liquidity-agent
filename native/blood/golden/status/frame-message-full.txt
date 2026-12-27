@@ -1,0 +1,35 @@
+🔺 *Prism Status*
+
+Instance: paper-01J8ZK
+Mode: paper
+
+⚠️ *SAFETY PAUSE ACTIVE*: daily drawdown limit reached
+
+⚠️ Pending proposals: 2 (run `prism proposals`)
+
+⚠️ MAX_ENTRY_SIZE_USD exceeds wallet balance — options: lower MAX_ENTRY_SIZE_USD (needs user approval); reduce MAX_PER_POOL_ALLOCATION_PCT (needs user approval)
+
+⚠️ Engine heartbeat stale (last cycle 2026-12-27T05:55:00.000Z)
+
+⚠️ *EPOCH REGRESSION* (version epoch v1.2.0): win rate down 8.5pp
+
+Positions: 1 active + 1 pending close
+Deposited: $1000.00
+Current:   $587.62
+Wallet:    $420.50
+Equity:    $1008.12
+Deployed:  79.4% (2/5 slots)
+Fees:      $7.50
+Rewards:   $1.25
+Unrealized: 🟢 $12.34 (2.15%)
+Realized:  $-4.50
+Proposals: supervised — 2 pending / 1 approved
+Market stage: chop
+
+*Open positions*
+🟢 SOL/USDC: $540.12 (+$9.87)
+
+*Recent decisions*
+• ENTER PoolAA...1111 — 82% confidence
+• HOLD PoolBB...2222 — 41% confidence
+• EXIT PoolCC...3333 — 90% confidence

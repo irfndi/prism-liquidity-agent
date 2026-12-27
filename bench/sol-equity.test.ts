@@ -35,7 +35,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { makeDb, makePosition } from "./helpers.js";
 import { computeSummaryWithEquity } from "../cli/portfolio.js";
-import { buildSolEquityView, solDailyStatusLinesFor } from "../cli/status.js";
+import { buildSolEquityView } from "../cli/status.js";
 
 // ─── Seeded PRNG (mulberry32, same contract as fuzz-money.test.ts) ───────────
 
@@ -311,12 +311,6 @@ describe("CLI SOL equity display", () => {
     });
     expect(today.dailyDrawdownPctSol).toBeCloseTo(50, 12);
     expect(today.maxDailyDrawdownPctSol).toBe(0);
-    const lines = solDailyStatusLinesFor(today);
-    expect(lines).toHaveLength(2);
-    expect(lines[0]).toContain("5.0000 SOL");
-    expect(lines[1]).toContain("telemetry only");
-    expect(solDailyStatusLinesFor(stale)).toHaveLength(1);
-
     const walletFailed = buildSolEquityView({
       solPriceUsd: 200,
       totalEquitySol: 5,

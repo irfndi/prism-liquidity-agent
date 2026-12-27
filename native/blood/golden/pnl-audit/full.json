@@ -1,0 +1,82 @@
+{
+  "closedCount": 7,
+  "findings": [
+    {
+      "positionId": "pos-ok-1",
+      "status": "ok",
+      "reason": "identity ok"
+    },
+    {
+      "positionId": "pos-ok-2",
+      "status": "ok",
+      "reason": "identity ok"
+    },
+    {
+      "positionId": "pos-drift-1",
+      "status": "drift",
+      "reason": "reported 5.00 vs re-derived 3.75"
+    },
+    {
+      "positionId": "pos-drift-2",
+      "status": "drift",
+      "reason": "reported -1.00 vs re-derived -0.50"
+    },
+    {
+      "positionId": "pos-unpriced-1",
+      "status": "unpriced",
+      "reason": "withdrawn value unavailable"
+    },
+    {
+      "positionId": "pos-rent-1",
+      "status": "rent-unaccounted",
+      "reason": "missing measured entry overhead"
+    },
+    {
+      "positionId": "pos-ok-3",
+      "status": "ok",
+      "reason": "identity ok"
+    }
+  ],
+  "counts": {
+    "ok": 3,
+    "drift": 2,
+    "unpriced": 1,
+    "rentUnaccounted": 1
+  },
+  "rentBackfill": [
+    "pos-rent-1"
+  ],
+  "reportedUsd": 123.456,
+  "adjustedUsd": 120,
+  "quarantined": {
+    "count": 2,
+    "byReason": {
+      "tx_history_backfill": 1,
+      "empty_reap": 1,
+      "zero_fill_unverified": 0,
+      "zero_deposit": 0
+    }
+  },
+  "applied": 1,
+  "overheadNullRate": {
+    "liveCloses": 8,
+    "unmeasured": 2,
+    "ratePct": 25,
+    "alarm": true
+  },
+  "overheadRepair": {
+    "candidates": 5,
+    "repairable": 3,
+    "applied": 1,
+    "skipped": [
+      {
+        "positionId": "pos-skip-1",
+        "reason": "no matching ENTER transaction"
+      },
+      {
+        "positionId": "pos-skip-2",
+        "reason": "ambiguous wallet delta"
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+🔺 *Prism Status*
+
+Instance: live-01J8ZK
+Mode: live
+
+Positions: 0 active + 0 pending close
+Deposited: $0.00
+Current:   $0.00
+Equity:    $0.00
+Deployed:  n/a (0/5 slots)
+Fees:      $0.00
+Unrealized: 🟢 $0.00 (0.00%)
+Realized:  $0.00
+Proposals: manual — 0 pending / 0 approved
+
+*Open positions*
+No open positions.
+
+*Recent decisions*
+No recent decisions.

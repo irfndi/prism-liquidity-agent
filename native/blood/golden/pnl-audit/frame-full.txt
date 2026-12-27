@@ -1,0 +1,21 @@
+closed positions       7
+identity ok            3
+drift                  2
+unpriced (n/a)         1
+rent-unaccounted       1
+quarantined (non-economic) 2 {"tx_history_backfill":1,"empty_reap":1,"zero_fill_unverified":0,"zero_deposit":0}
+overhead null (7d)     25.0% (2/8 live)
+WARNING: recent live overhead-null rate exceeds 5% — run --apply-overhead-repair or audit the entry transactions
+reported PnL           $123.46
+trusted-only PnL       $120.00
+excluded (n/a+drift+rent) $3.46
+rent backfill          1 row(s) voided
+overhead repair        3/5 repairable, 1 applied, 2 skipped
+  skipped pos-skip-1: no matching ENTER transaction
+  skipped pos-skip-2: ambiguous wallet delta
+
+first drift findings
+  pos-drift-1: reported 5.00 vs re-derived 3.75
+  pos-drift-2: reported -1.00 vs re-derived -0.50
+
+FAIL: 2 position(s) do not satisfy realized = withdrawn + fees + rewards - deposit - costs

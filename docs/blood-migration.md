@@ -130,8 +130,9 @@ through read-only returned slices refused; external `@derive` grants and raw
 `blood lint --json` shape changes; `Self`/primitive type names rejected; `http.Pool` /
 `FetchRequest` removed; `pkg/ui` moved to `pkg/motion`/`pkg/color`/`pkg/gpu`; cache format
 37, was 36) does not touch this single-package kernel tree — and parity stayed at 100%:
-all 32 kernel families (15,000 fixture rows) plus all eight text renderers (TUI, scan-diag,
-backtest-summary, forensics, audit-replay, venue-paper, report and companion-card) agree,
+all 32 kernel families (15,000 fixture rows) plus all ten text renderers (TUI, scan-diag,
+backtest-summary, forensics, audit-replay, venue-paper, report, companion-card, status and
+pnl-audit) agree,
 and `blood check`, `blood test` (256 tests) and `blood lint` (0 findings) are clean on
 0.0.24.
 
@@ -1562,6 +1563,17 @@ exist in `Kernels.lean`.
 After the W24 addition (2026-12-27): **35,682 fixture rows across forty kernel
 families** (35,539 + 23 + 120) plus the eight frame families; `blood test` 299 tests pass,
 `blood lint` 0 findings, and `blood check` is clean.
+
+After the status and pnl-audit renderers (2026-12-27): **35,682 fixture rows across forty kernel families** (35,539 + 23 + 120) plus the ten frame families; `blood test` 306 tests pass,
+`blood lint` 0 findings, and `blood check` is clean. `native/blood/status_frame.blood`
+renders both the `prism status` human text and its `--message` markdown summary from the
+status frame document (`mode`, effective-wallet error, settlement buckets and the
+`--json` payload), with goldens `native/blood/golden/status/frame-{full,minimal,message-full,message-minimal}.txt`;
+`native/blood/pnl_audit_frame.blood` renders the `prism audit-pnl` text report from the
+audit frame document, with goldens `native/blood/golden/pnl-audit/frame-{full,minimal}.txt`.
+Both were captured from the retired TypeScript formatters, which are deleted;
+`cli/status.ts` and `cli/pnl-audit.ts` call `requireBloodFrame` and their `--json` paths
+stay untouched and binary-free.
 
 ### The gate and its shape
 

@@ -188,8 +188,7 @@
     },
     "cli/status.ts": {
       "types": {
-        "StatusJsonOutput": {},
-        "SystemOneStatusJson": {}
+        "StatusJsonOutput": {}
       }
     },
     "cli/systemone.ts": {

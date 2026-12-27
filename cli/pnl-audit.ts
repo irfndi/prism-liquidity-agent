@@ -14,6 +14,7 @@ import {
   type OverheadRepairReport,
 } from "../engine/overhead-repair.js";
 import { productionReconcileChain, resolveReconcileWallet } from "./forensics.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -46,70 +47,94 @@ function parseArgs(argv: readonly string[]): Args {
   return { dbPath: dbPath ?? getPrismDbPath(), apply, repairOverhead, json };
 }
 
-function money(value: number): string {
-  const sign = value < 0 ? "-" : "";
-  return `${sign}$${Math.abs(value).toFixed(2)}`;
+export interface PnlAuditFrameDocument {
+  readonly closedCount: number;
+  readonly findings: ReadonlyArray<{
+    readonly positionId: string;
+    readonly status: PnlAudit["findings"][number]["status"];
+    readonly reason: string;
+  }>;
+  readonly counts: {
+    readonly ok: number;
+    readonly drift: number;
+    readonly unpriced: number;
+    readonly rentUnaccounted: number;
+  };
+  readonly rentBackfill: ReadonlyArray<string>;
+  readonly reportedUsd: number;
+  readonly adjustedUsd: number;
+  readonly quarantined: {
+    readonly count: number;
+    readonly byReason: PnlAudit["quarantined"]["byReason"];
+  };
+  readonly applied: number;
+  readonly overheadNullRate: ReturnType<typeof overheadNullRate>;
+  readonly overheadRepair: {
+    readonly candidates: number;
+    readonly repairable: number;
+    readonly applied: number;
+    readonly skipped: ReadonlyArray<{ readonly positionId: string; readonly reason: string }>;
+  } | null;
 }
 
-function formatOverheadNull(rate: ReturnType<typeof overheadNullRate>): string {
-  return rate.ratePct === null
-    ? "n/a"
-    : `${rate.ratePct.toFixed(1)}% (${rate.unmeasured}/${rate.liveCloses} live)`;
-}
-
-function printRepairSection(repair: OverheadRepairReport): void {
-  console.log(
-    `${"overhead repair".padEnd(22)} ${repair.repairable}/${repair.candidates} repairable, ${repair.applied} applied, ${repair.skipped.length} skipped`,
-  );
-  for (const entry of repair.skipped.slice(0, 10)) {
-    console.log(`  skipped ${entry.positionId}: ${entry.reason}`);
-  }
-}
-
-function printReport(
+function toPnlAuditFrameDocument(
   audit: PnlAudit,
   applied: number,
   rate: ReturnType<typeof overheadNullRate>,
-  repair: OverheadRepairReport | null,
-): void {
-  const line = (label: string, value: string) => console.log(`${label.padEnd(22)} ${value}`);
-  line("closed positions", String(audit.closedCount));
-  line("identity ok", String(audit.counts.ok));
-  line("drift", String(audit.counts.drift));
-  line("unpriced (n/a)", String(audit.counts.unpriced));
-  line("rent-unaccounted", String(audit.counts["rent-unaccounted"]));
-  line(
-    "quarantined (non-economic)",
-    `${audit.quarantined.count} ${JSON.stringify(audit.quarantined.byReason)}`,
+  overheadRepair: OverheadRepairReport | null,
+): PnlAuditFrameDocument {
+  return {
+    closedCount: audit.closedCount,
+    findings: audit.findings.map((finding) => ({
+      positionId: finding.positionId,
+      status: finding.status,
+      reason: finding.reason,
+    })),
+    counts: {
+      ok: audit.counts.ok,
+      drift: audit.counts.drift,
+      unpriced: audit.counts.unpriced,
+      rentUnaccounted: audit.counts["rent-unaccounted"],
+    },
+    rentBackfill: audit.rentBackfill,
+    reportedUsd: audit.reportedUsd,
+    adjustedUsd: audit.adjustedUsd,
+    quarantined: {
+      count: audit.quarantined.count,
+      byReason: audit.quarantined.byReason,
+    },
+    applied,
+    overheadNullRate: rate,
+    overheadRepair:
+      overheadRepair === null
+        ? null
+        : {
+            candidates: overheadRepair.candidates,
+            repairable: overheadRepair.repairable,
+            applied: overheadRepair.applied,
+            skipped: overheadRepair.skipped.map((entry) => ({
+              positionId: entry.positionId,
+              reason: entry.reason,
+            })),
+          },
+  };
+}
+
+/**
+ * The human report: rendered in Blood (`native/blood/pnl_audit_frame.blood`) from the
+ * audit frame document. Missing or failing Blood binaries fail with an actionable message.
+ */
+export function renderPnlAuditReport(
+  document: PnlAuditFrameDocument,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return requireBloodFrame(
+    "prism audit-pnl",
+    "pnl-audit",
+    JSON.stringify(document),
+    "Run `prism audit-pnl --json` to emit the JSON document without the renderer.",
+    env,
   );
-  line("overhead null (7d)", formatOverheadNull(rate));
-  if (rate.alarm) {
-    console.log(
-      `WARNING: recent live overhead-null rate exceeds 5% — run --apply-overhead-repair or audit the entry transactions`,
-    );
-  }
-  line("reported PnL", money(audit.reportedUsd));
-  line("trusted-only PnL", money(audit.adjustedUsd));
-  // Everything the report flagged: unpriced, drift and rent-unaccounted. The
-  // trusted total above contains ONLY rows that re-derived and had provenance.
-  line("excluded (n/a+drift+rent)", money(audit.reportedUsd - audit.adjustedUsd));
-  if (audit.rentBackfill.length > 0) {
-    line(
-      "rent backfill",
-      `${audit.rentBackfill.length} row(s)${applied > 0 ? " voided" : " pending --apply-rent-backfill"}`,
-    );
-  }
-  if (repair !== null) printRepairSection(repair);
-  const drift = audit.findings.filter((f) => f.status === "drift").slice(0, 10);
-  if (drift.length > 0) {
-    console.log("\nfirst drift findings");
-    for (const f of drift) console.log(`  ${f.positionId}: ${f.reason}`);
-  }
-  if (audit.counts.drift > 0) {
-    console.log(
-      `\nFAIL: ${audit.counts.drift} position(s) do not satisfy realized = withdrawn + fees + rewards - deposit - costs`,
-    );
-  }
 }
 
 async function runOverheadRepair(db: Database): Promise<OverheadRepairReport> {
@@ -138,7 +163,9 @@ function emitAuditOutput(
   json: boolean,
 ): void {
   if (!json) {
-    printReport(audit, applied, rate, overheadRepair);
+    console.log(
+      renderPnlAuditReport(toPnlAuditFrameDocument(audit, applied, rate, overheadRepair)),
+    );
     return;
   }
   const payload =
