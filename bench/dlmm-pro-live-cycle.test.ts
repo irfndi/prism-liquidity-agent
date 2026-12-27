@@ -1066,6 +1066,15 @@ describe("DLMM Pro live cycle: EXIT sovereignty and settlement", () => {
     expect(store.rows[0]?.closedAtMs).toBe(NOW);
     expect(store.rows[0]?.closeReason).toBe("stop-loss");
     expect(store.rows[0]?.realizedPnlSol).not.toBeNull();
+    // Auditable close components: gross = $20 token legs + $0.30 rent refund,
+    // direct leg = the native SOL subset, close costs = the modeled $0 the
+    // adapter was debited, signatures = the measured close txs.
+    expect(store.rows[0]).toMatchObject({
+      grossWithdrawnUsd: expect.closeTo(20.3, 6),
+      directLegProceedsUsd: expect.closeTo(0.3, 6),
+      closeCostsUsd: 0,
+    });
+    expect(store.rows[0]?.closeTxSignatures).toEqual(expect.any(Array));
   });
 
   it("never soft-closes on an unreadable read and marks the row read-failed", async () => {
@@ -1095,6 +1104,11 @@ describe("DLMM Pro live cycle: EXIT sovereignty and settlement", () => {
     expect(store.rows[0]?.closedAtMs).toBe(NOW);
     expect(store.rows[0]?.realizedPnlUsd).toBeNull();
     expect(store.rows[0]?.realizedPnlSol).toBeNull();
+    // No local close was measured: never fabricate close components.
+    expect(store.rows[0]?.grossWithdrawnUsd).toBeNull();
+    expect(store.rows[0]?.directLegProceedsUsd).toBeNull();
+    expect(store.rows[0]?.closeCostsUsd).toBeNull();
+    expect(store.rows[0]?.closeTxSignatures).toBeNull();
     expect(fake.callsTo("buildClosePosition")).toHaveLength(0);
   });
 
@@ -1540,8 +1554,9 @@ describe("DLMM Pro live cycle: completed claims across failed close retries", ()
     expect(second.exits).toHaveLength(1);
     expect(second.exits[0]?.reason).toBe("stop-loss");
     expect(store.rows[0]?.closedAtMs).toBe(NOW);
-    // $20 gross - $0.05 overhead + $0.0021 prior fees - $25 basis.
-    expect(store.rows[0]?.realizedPnlUsd).toBeCloseTo(-5.0479, 4);
+    // $20 gross + $0.30 rent refund - $0.05 overhead + $0.0021 prior fees
+    // - $25 basis - $0 modeled close costs.
+    expect(store.rows[0]?.realizedPnlUsd).toBeCloseTo(-4.7479, 4);
     expect(store.rows[0]?.realizedPnlSol).not.toBeNull();
   });
 });
@@ -2241,8 +2256,9 @@ describe("DLMM Pro live cycle: rewards outside the measured withdrawal", () => {
     const outcome = await run({ store, adapter: makeAdapter(fake), fake, candidates: [] });
     expect(outcome.exits).toHaveLength(1);
     expect(outcome.exits[0]?.reason).toBe("stop-loss");
-    // $20 withdrawn - $0.05 overhead - $25 basis = -$5.05, plus $1 outside.
-    expect(store.rows[0]?.realizedPnlUsd).toBeCloseTo(-4.05, 4);
+    // $20 withdrawn + $0.30 rent refund - $0.05 overhead - $25 basis = -$4.75,
+    // plus the $1 outside reward credited exactly once.
+    expect(store.rows[0]?.realizedPnlUsd).toBeCloseTo(-3.75, 4);
     expect(store.rows[0]?.realizedPnlSol).not.toBeNull();
   });
 

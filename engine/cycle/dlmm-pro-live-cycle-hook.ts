@@ -27,6 +27,7 @@ import {
   estimateDlmmProRoundTripCostUsd,
   resolveLiveMaxHoldMs,
   resolveLiveRangeHalfWidthPct,
+  takeProfitBelowRoundTripCost,
 } from "../dlmm-pro-capital-efficiency.js";
 import {
   createMetadataDlmmProLiveEntryIntentStore,
@@ -226,6 +227,14 @@ function candidateFromObservation(
 }
 
 const EMPTY_OBSERVATIONS: ReadonlyArray<DlmmProPoolObservation> = [];
+
+/**
+ * TP targets already warned as below their round-trip cost. Value-keyed so a
+ * profile change re-warns while a steady misconfiguration logs once, not once
+ * per scan cycle.
+ */
+const warnedTakeProfitHurdles = new Set<string>();
+const MAX_WARNED_TAKE_PROFIT_HURDLES = 16;
 
 function uniqueMints(values: ReadonlyArray<string>): string[] {
   return [...new Set(values)];
@@ -460,6 +469,39 @@ export function runDlmmProLiveCycleHook(
     const maxSizeUsd = config.dlmmProLiveMaxSizeUsd ?? 25;
     const requestedSizeUsd = config.dlmmProPaperEntrySizeUsd ?? maxSizeUsd;
     const roundTripTicketUsd = Math.min(requestedSizeUsd, maxSizeUsd);
+    const takeProfitPct = config.dlmmProPaperTakeProfitPct ?? 0.1;
+    const estimatedRoundTripCostUsd = estimateDlmmProRoundTripCostUsd({
+      solPriceUsd,
+      ticketUsd: roundTripTicketUsd,
+      swapCostPct: config.runnerSwapCostPct ?? 0,
+      txCostUsd: config.harvestTxCostUsdEst ?? 0.001,
+    });
+    // TP cost hurdle: a target that does not clear the modeled round trip
+    // sells winners net of costs, but it is still the right EXIT once reached.
+    // Warn (value-keyed, redacted detail) without blocking capital protection.
+    const tpHurdle = takeProfitBelowRoundTripCost({
+      takeProfitPct,
+      estimatedRoundTripCostUsd,
+      ticketUsd: roundTripTicketUsd,
+    });
+    if (tpHurdle.belowCost && tpHurdle.roundTripCostPct !== null) {
+      const hurdleKey = `${takeProfitPct}|${roundTripTicketUsd}|${estimatedRoundTripCostUsd}`;
+      if (
+        !warnedTakeProfitHurdles.has(hurdleKey) &&
+        warnedTakeProfitHurdles.size < MAX_WARNED_TAKE_PROFIT_HURDLES
+      ) {
+        warnedTakeProfitHurdles.add(hurdleKey);
+        logger.warn(
+          "DLMM Pro take-profit target is below the estimated round-trip cost; a TP exit cannot pay for itself",
+          {
+            takeProfitPct,
+            roundTripCostPct: Number((tpHurdle.roundTripCostPct * 100).toFixed(2)),
+            ticketUsd: roundTripTicketUsd,
+            estimatedRoundTripCostUsd,
+          },
+        );
+      }
+    }
     const outcome = yield* runDlmmProLiveCycle({
       nowMs: Date.now(),
       config: {
@@ -471,7 +513,7 @@ export function runDlmmProLiveCycleHook(
         minTvlUsd: config.dlmmProPaperMinTvlUsd ?? 20_000,
         minFeeAprPct: config.dlmmProPaperMinFeeAprPct ?? 50,
         minPoolAgeHours: config.dlmmProPaperMinPoolAgeHours ?? 24,
-        takeProfitPct: config.dlmmProPaperTakeProfitPct ?? 0.1,
+        takeProfitPct,
         stopLossPct: config.dlmmProPaperStopLossPct ?? 0.15,
         trailingStopPct: config.trailingStopPct ?? 0,
         maxHoldMs: resolveLiveMaxHoldMs(
@@ -485,12 +527,7 @@ export function runDlmmProLiveCycleHook(
         minBaseFeePct: config.dlmmProLiveMinBaseFeePct ?? 0,
         maxTvlUsd: config.dlmmProLiveMaxTvlUsd ?? 0,
         overheadPaybackMult: config.dlmmProLiveOverheadPaybackMult ?? 0,
-        estimatedRoundTripCostUsd: estimateDlmmProRoundTripCostUsd({
-          solPriceUsd,
-          ticketUsd: roundTripTicketUsd,
-          swapCostPct: config.runnerSwapCostPct ?? 0,
-          txCostUsd: config.harvestTxCostUsdEst ?? 0.001,
-        }),
+        estimatedRoundTripCostUsd,
         aboveRangeGraceMs: config.dlmmProLiveAboveRangeGraceMs ?? 0,
         slippageBps: 100,
         limitUnwind: {

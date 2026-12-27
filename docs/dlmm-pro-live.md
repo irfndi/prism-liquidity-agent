@@ -274,10 +274,28 @@ construction or venue action.
   remain fully gated.
 - **Both-legs-or-NULL settlement.** Realized USD comes from the adapter's
   measured wallet-delta withdrawal minus measured entry overhead, prior
-  fees/rewards and modeled close costs. Realized SOL is derived from the SAME
-  identity at the entry and exit SOL prices. An unpriceable withdrawn leg,
-  unknown entry overhead, or missing SOL price records `null` — never `$0`,
-  never the last mark.
+  fees/rewards and modeled close costs. The withdrawal is composed from the
+  priced pool-leg deltas **plus the native-SOL delta** (unwrapped SOL principal
+  and same-mint rewards, position/bin rent refund, minus exit fees). Native
+  lamports and the X/Y SPL balances are disjoint accounts, so a SOL pool leg is
+  counted once; stablecoin legs already sit inside the token-leg deltas and the
+  persisted `directLegProceedsUsd` (native SOL + stable legs) is audited for
+  settlement composition, never added on top of the gross. Dropping the native
+  leg booked a 100%-SOL canary close (field 2026-12-27 `7nafFDet…`: `$25.00`
+  deposited, zero token leg, `$25.13` native SOL) as `-$25.00` and lost the
+  SOL/rent side of mixed closes (`Eurce6Gk…`: `-$5.21` booked vs ~`-$4.01` of
+  chain truth). An empty (zero-atomic) leg is worth `$0` and needs no quote, so
+  a 100%-SOL close never goes NULL because the empty memecoin has no price.
+  Closed rows persist `grossWithdrawnUsd`, `directLegProceedsUsd`,
+  `closeCostsUsd` and `closeTxSignatures` (nullable; legacy rows read cleanly).
+  Realized SOL is derived from the SAME identity at the entry and exit SOL
+  prices. An unpriceable used leg, unknown entry overhead, or missing SOL price
+  records `null` — never `$0`, never the last mark.
+- **Take-profit cost hurdle (advisory).** A TP target at or below the modeled
+  round-trip cost (`~entry overhead + swap + both transactions`, e.g. 1% on a
+  `$25` ticket against `$0.43` = 1.72%) cannot pay for itself; the hook logs one
+  redacted warning per distinct target/ticket/cost tuple. The TP EXIT itself
+  stays capital-positive and is never blocked or downgraded.
 - **Native limit-order unwind, optional.** An existing native Ask (created by
   an operator/plugin path) is evaluated on EVERY readable cycle — fill,
   timeout and cancel rules apply even when no new exit signal fires. A loss

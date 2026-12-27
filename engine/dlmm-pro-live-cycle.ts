@@ -36,6 +36,10 @@ import * as Effect from "effect/Effect";
 import { SOL_MINT } from "./constants.js";
 import type { DbApi } from "./contracts/db.js";
 import {
+  closeTxSignaturesOrNull,
+  computeDlmmProCloseAccounting,
+} from "./dlmm-pro-close-accounting.js";
+import {
   DlmmProCloseProgressError,
   type DlmmProLiveAdapter,
   type DlmmProLiveEntryIntent,
@@ -49,7 +53,6 @@ import {
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
 import { checkPerTokenPositionCap } from "./per-token-position-cap.js";
 import { createLogger } from "./logger.js";
-import { computeRealizedPnlSol } from "./pnl.js";
 import { PolicyGuardedSigner, type Signer } from "./signer-policy.js";
 import {
   executeDlmmProLimitUnwind,
@@ -65,7 +68,6 @@ import type {
 import { alignedTickRangeForPriceBand, priceBandAround } from "./venues/clmm-paper-kernel.js";
 import {
   priceAtomicLegUsd,
-  type VenueClaimedReward,
   type VenueEnterResult,
   type VenueExitResult,
   type VenueLiveGateInput,
@@ -166,6 +168,17 @@ export interface DlmmProLivePositionRecord {
   readonly closeReason: string | null;
   readonly realizedPnlUsd: number | null;
   readonly realizedPnlSol: number | null;
+  /**
+   * Auditable close components. Optional/nullable because legacy persisted
+   * rows predate them; a reconciled-absent close leaves them all null.
+   * `grossWithdrawnUsd` is TOTAL gross proceeds (pool legs + native SOL delta),
+   * `directLegProceedsUsd` the settlement-composition subset of it, and
+   * `closeCostsUsd` the modeled close cost debited from realized.
+   */
+  readonly grossWithdrawnUsd?: number | null;
+  readonly directLegProceedsUsd?: number | null;
+  readonly closeCostsUsd?: number | null;
+  readonly closeTxSignatures?: ReadonlyArray<string> | null;
 }
 
 export interface DlmmProLivePositionStore {
@@ -405,6 +418,12 @@ function parseDlmmProLivePositionRecord(raw: string): DlmmProLivePositionRecord 
     // than leaking `undefined` into equity arithmetic.
     currentValueUsd: finiteNonNegativeOrNull(record.currentValueUsd),
     unclaimedFeesUsd: finiteNonNegativeOrNull(record.unclaimedFeesUsd),
+    // Close-audit components are optional on legacy closed rows: normalize
+    // them to NULL so every consumer reads a stable shape.
+    grossWithdrawnUsd: finiteNonNegativeOrNull(record.grossWithdrawnUsd),
+    directLegProceedsUsd: finiteNonNegativeOrNull(record.directLegProceedsUsd),
+    closeCostsUsd: finiteNonNegativeOrNull(record.closeCostsUsd),
+    closeTxSignatures: closeTxSignaturesOrNull(record.closeTxSignatures),
     pendingLimitOrderCleanup: record.pendingLimitOrderCleanup ?? null,
     priorClaimUnpriced: record.priorClaimUnpriced === true,
     outOfRangeAboveSinceMs: finiteNonNegativeOrNull(record.outOfRangeAboveSinceMs),
@@ -856,36 +875,11 @@ type ExitExecution =
     }
   | { readonly kind: "failed"; readonly error: Error; readonly record: DlmmProLivePositionRecord };
 
-/**
- * Rewards the adapter's realized value does NOT measure. The close's wallet
- * baseline is taken before the claim and covers only the pool legs plus native
- * SOL; a reward mint outside those mints is omitted from `realizedPnlUsd` even
- * though it left the position. Add every such swept reward exactly once, and
- * make the value unknown (NULL) when any of them is unpriceable.
- */
-function outsideSweptRewardsUsd(
-  record: DlmmProLivePositionRecord,
-  swept: ReadonlyArray<VenueClaimedReward>,
-) {
-  const measuredMints = new Set([record.tokenXMint, record.tokenYMint, SOL_MINT]);
-  let extraUsd = 0;
-  let unpriced = false;
-  for (const reward of swept) {
-    // Already inside the measured pool-leg / SOL wallet deltas.
-    if (measuredMints.has(reward.mint)) continue;
-    if (reward.amountUsd === null || !Number.isFinite(reward.amountUsd)) {
-      unpriced = true;
-      continue;
-    }
-    extraUsd += reward.amountUsd;
-  }
-  return { extraUsd, unpriced };
-}
-
 function closedRecord(input: {
   readonly record: DlmmProLivePositionRecord;
   readonly reason: string;
   readonly exit: VenueExitResult;
+  readonly closeCostsUsd: number | null;
   readonly nowMs: number;
   readonly exitSolPriceUsd: number | null;
   /**
@@ -895,24 +889,6 @@ function closedRecord(input: {
    */
   readonly pendingLimitOrderCleanup: DlmmProLiveLimitOrderCleanup | null;
 }): DlmmProLivePositionRecord {
-  // An unpriceable/ambiguous completed claim makes the booked proceeds
-  // incomplete: record realized NULL (both-legs-or-NULL), never an understated
-  // figure that would suppress or inflate later accounting. The same rule
-  // covers outside-mint rewards: include the priced ones exactly once, and
-  // NULL the whole value when one cannot be priced.
-  const outsideRewards = outsideSweptRewardsUsd(input.record, input.exit.sweptRewards);
-  const measuredRealized = input.exit.realizedPnlUsd;
-  const realized =
-    input.record.priorClaimUnpriced || outsideRewards.unpriced || measuredRealized === null
-      ? null
-      : measuredRealized + outsideRewards.extraUsd;
-  const proceedsUsd = realized === null ? null : realized + input.record.depositedUsd;
-  const realizedPnlSol = computeRealizedPnlSol({
-    proceedsUsd,
-    basisUsd: input.record.depositedUsd,
-    entrySolPriceUsd: input.record.entrySolPriceUsd,
-    exitSolPriceUsd: input.exitSolPriceUsd,
-  });
   return {
     ...input.record,
     limitUnwind: null,
@@ -920,8 +896,18 @@ function closedRecord(input: {
     outOfRangeAboveSinceMs: null,
     closedAtMs: input.nowMs,
     closeReason: input.reason,
-    realizedPnlUsd: realized,
-    realizedPnlSol,
+    ...computeDlmmProCloseAccounting({
+      depositedUsd: input.record.depositedUsd,
+      entrySolPriceUsd: input.record.entrySolPriceUsd,
+      exitSolPriceUsd: input.exitSolPriceUsd,
+      tokenXMint: input.record.tokenXMint,
+      tokenYMint: input.record.tokenYMint,
+      priorFeesUsd: input.record.priorFeesUsd,
+      priorRewardsUsd: input.record.priorRewardsUsd,
+      priorClaimUnpriced: input.record.priorClaimUnpriced,
+      closeCostsUsd: input.closeCostsUsd,
+      exit: input.exit,
+    }),
   };
 }
 
@@ -965,26 +951,35 @@ function closeCostsFor(deps: DlmmProLiveCycleDeps, record: DlmmProLivePositionRe
   return deps.estimateCloseCostsUsd(record, deps.nowMs);
 }
 
+/** One measured market close: the venue result plus the modeled close cost it debited. */
+interface MeasuredMarketExit {
+  readonly exit: VenueExitResult;
+  readonly closeCostsUsd: number;
+}
+
 function rawMarketExit(
   deps: DlmmProLiveCycleDeps,
   record: DlmmProLivePositionRecord,
-): Promise<VenueExitResult> {
-  return deps.adapter.closePosition({
-    reference: record.reference,
-    entryOverheadUsd: record.entryOverheadUsd,
-    depositedUsd: record.depositedUsd,
-    priorFeesUsd: record.priorFeesUsd,
-    priorRewardsUsd: record.priorRewardsUsd,
-    closeCostsUsd: closeCostsFor(deps, record),
-    amountMinXAtomic: "0",
-    amountMinYAtomic: "0",
-  });
+): Promise<MeasuredMarketExit> {
+  const closeCostsUsd = closeCostsFor(deps, record);
+  return deps.adapter
+    .closePosition({
+      reference: record.reference,
+      entryOverheadUsd: record.entryOverheadUsd,
+      depositedUsd: record.depositedUsd,
+      priorFeesUsd: record.priorFeesUsd,
+      priorRewardsUsd: record.priorRewardsUsd,
+      closeCostsUsd,
+      amountMinXAtomic: "0",
+      amountMinYAtomic: "0",
+    })
+    .then((exit) => ({ exit, closeCostsUsd }));
 }
 
 function marketExit(
   deps: DlmmProLiveCycleDeps,
   record: DlmmProLivePositionRecord,
-): Effect.Effect<VenueExitResult, Error> {
+): Effect.Effect<MeasuredMarketExit, Error> {
   return attempt(() => rawMarketExit(deps, record));
 }
 // oxlint-disable-next-line complexity -- optional maker-unwind projection from the on-chain pool read.
@@ -1035,11 +1030,11 @@ function makerUnwindInput(
 
 interface LimitExecutionResult {
   readonly execution: Awaited<ReturnType<typeof executeDlmmProLimitUnwind>>;
-  readonly marketExitResult: VenueExitResult | null;
+  readonly marketExitResult: MeasuredMarketExit | null;
 }
 
 interface ExitResultHolder {
-  value: VenueExitResult | null;
+  value: MeasuredMarketExit | null;
 }
 
 function runLimitUnwind(
@@ -1057,9 +1052,9 @@ function runLimitUnwind(
   return attempt(async () => {
     const holder: ExitResultHolder = { value: null };
     const marketExitCallback = async (_reason: string): Promise<VenueSideEffectResult> => {
-      const exit = await rawMarketExit(deps, record);
-      holder.value = exit;
-      return { txSignatures: exit.txSignatures };
+      const measured = await rawMarketExit(deps, record);
+      holder.value = measured;
+      return { txSignatures: measured.exit.txSignatures };
     };
     const execution = await executeDlmmProLimitUnwind(
       {
@@ -1111,11 +1106,12 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
   // updated record rather than the pre-exit snapshot.
   const directMarketFor = (base: DlmmProLivePositionRecord): Effect.Effect<ExitExecution, never> =>
     marketExit(deps, base).pipe(
-      Effect.map((exit): ExitExecution => {
+      Effect.map((measured): ExitExecution => {
         const closed = closedRecord({
           record: base,
           reason,
-          exit,
+          exit: measured.exit,
+          closeCostsUsd: measured.closeCostsUsd,
           nowMs: input.nowMs,
           exitSolPriceUsd: deps.solPriceUsd,
           // The LP closed, but any native order that could not be confirmed
@@ -1132,7 +1128,7 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
             reason,
             realizedPnlUsd: closed.realizedPnlUsd,
             realizedPnlSol: closed.realizedPnlSol,
-            txSignatures: exit.txSignatures,
+            txSignatures: measured.exit.txSignatures,
             limitOrder: "none",
           },
         };
@@ -1243,7 +1239,8 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
     const closed = closedRecord({
       record,
       reason,
-      exit: execution.marketExitResult,
+      exit: execution.marketExitResult.exit,
+      closeCostsUsd: execution.marketExitResult.closeCostsUsd,
       nowMs: input.nowMs,
       exitSolPriceUsd: deps.solPriceUsd,
       // The executor confirmed cancel + close before the market exit.
@@ -1772,12 +1769,17 @@ export function runDlmmProLiveCycle(
           ...record,
           limitUnwind: null,
           // Chain truth closed the LP; a native order still owes its own
-          // cancel/close and must keep a persisted cleanup reference.
+          // cancel/close and must keep a persisted cleanup reference. No local
+          // close was measured, so every close-audit component stays NULL.
           pendingLimitOrderCleanup: cleanupForMarketFallback(record, deps.nowMs),
           closedAtMs: deps.nowMs,
           closeReason: "reconciled-absent",
           realizedPnlUsd: null,
           realizedPnlSol: null,
+          grossWithdrawnUsd: null,
+          directLegProceedsUsd: null,
+          closeCostsUsd: null,
+          closeTxSignatures: null,
           lastReadFailedAtMs: null,
           consecutiveReadFailures: 0,
         };
