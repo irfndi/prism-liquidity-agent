@@ -116,8 +116,15 @@ import {
 import { quoteAdjustedHodlUsd } from "./position-mark.js";
 import {
   evaluateMakerUnwindWiring,
+  evaluateMakerUnwindWiringKernel,
   makerUnwindFactsForPosition,
 } from "./live-rebalance-evaluation.js";
+import {
+  bloodExitKernelsActive,
+  evaluateTremorExitKernel,
+  evaluateTremorExitTs,
+} from "./blood-exit-pipeline.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
 import {
@@ -935,7 +942,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     return frame.conf1PositionExit(pos, positionLossCapReasoning(lossInput));
   }
   /** Repeated-tremor bounce/re-break EXIT (runs right after loss-cap). */
-  function maybeTremorExit(pos: PositionRecord): AgentDecision | null {
+  function tremorExitInput(pos: PositionRecord) {
     const lossFraction = positionLossFraction({
       depositedUsd: pos.depositedUsd,
       currentValueUsd: pos.currentValueUsd,
@@ -943,13 +950,35 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
     });
     if (lossFraction === null) return null;
-    const verdict = rt.tremorTracker.evaluate(pos.positionId, -lossFraction, Date.now(), {
-      minDrops: rt.config.tremorExitMinDrops ?? DEFAULT_TREMOR_EXIT_MIN_DROPS,
-      dropPct: rt.config.tremorExitDropPct ?? DEFAULT_TREMOR_EXIT_DROP_PCT,
-      bouncePct: rt.config.tremorExitBouncePct ?? DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
-    });
+    return {
+      positionId: pos.positionId,
+      state: rt.tremorTracker.get(pos.positionId),
+      pnlPct: -lossFraction,
+      nowMs: Date.now(),
+      config: {
+        minDrops: rt.config.tremorExitMinDrops ?? DEFAULT_TREMOR_EXIT_MIN_DROPS,
+        dropPct: rt.config.tremorExitDropPct ?? DEFAULT_TREMOR_EXIT_DROP_PCT,
+        bouncePct: rt.config.tremorExitBouncePct ?? DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
+      },
+    };
+  }
+  function tremorDecisionFrom(
+    pos: PositionRecord,
+    verdict: ReturnType<typeof evaluateTremorExitTs>,
+  ) {
+    rt.tremorTracker.commit(pos.positionId, verdict);
     if (!verdict.exit || verdict.reasoning === null) return null;
     return frame.conf1PositionExit(pos, verdict.reasoning);
+  }
+  async function maybeTremorExit(pos: PositionRecord): Promise<AgentDecision | null> {
+    const input = tremorExitInput(pos);
+    if (input === null) return null;
+    return tremorDecisionFrom(pos, await evaluateTremorExitKernel(input));
+  }
+  function maybeTremorExitTs(pos: PositionRecord): AgentDecision | null {
+    const input = tremorExitInput(pos);
+    if (input === null) return null;
+    return tremorDecisionFrom(pos, evaluateTremorExitTs(input));
   }
   /**
    * Active maker-unwind window (opt-in normal lane): its own hard stops force
@@ -957,16 +986,20 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
    * deterministic exit, so `[position-loss-cap]`, `[tremor-exit]`,
    * `[il-dominance]` and W15 `[depeg]`/`[liquidity-drain]` always win.
    */
-  function makerUnwindActiveStopExit(pos: PositionRecord): AgentDecision | null {
+  function makerUnwindActiveFacts(pos: PositionRecord) {
     if (rt.config.makerUnwindEnabled !== true) return null;
     const tracker = rt.makerUnwindStartedAtMs;
     if (tracker === undefined || !tracker.has(pos.positionId)) return null;
     // Price-dependent verdicts need a fresh pool read; the stale-read hard
     // limit above stays the mark-independent backstop during an outage.
     if (!frame.poolStateFresh || frame.isStaleRead(pos)) return null;
-    const verdict = evaluateMakerUnwindWiring(
-      makerUnwindFactsForPosition(rt, frame, pos, Date.now()),
-    );
+    return { tracker, facts: makerUnwindFactsForPosition(rt, frame, pos, Date.now()) };
+  }
+  function makerUnwindStopDecision(
+    pos: PositionRecord,
+    tracker: NonNullable<LiveProgramRuntime["makerUnwindStartedAtMs"]>,
+    verdict: ReturnType<typeof evaluateMakerUnwindWiring>,
+  ): AgentDecision | null {
     if (verdict.action === "force-exit") {
       tracker.delete(pos.positionId);
       return verdict.decision;
@@ -975,6 +1008,20 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     // window and let normal lane logic resume.
     if (verdict.action === "clear") tracker.delete(pos.positionId);
     return null;
+  }
+  async function makerUnwindActiveStopExit(pos: PositionRecord): Promise<AgentDecision | null> {
+    const active = makerUnwindActiveFacts(pos);
+    if (active === null) return null;
+    const facts = active.facts;
+    const verdict = bloodExitKernelsActive()
+      ? await evaluateMakerUnwindWiringKernel(facts, { pool: frame.poolAddress })
+      : evaluateMakerUnwindWiring(facts);
+    return makerUnwindStopDecision(pos, active.tracker, verdict);
+  }
+  function makerUnwindActiveStopExitTs(pos: PositionRecord): AgentDecision | null {
+    const active = makerUnwindActiveFacts(pos);
+    if (active === null) return null;
+    return makerUnwindStopDecision(pos, active.tracker, evaluateMakerUnwindWiring(active.facts));
   }
   function maybeMaxPositionAgeExit(pos: PositionRecord): AgentDecision | null {
     const ageInput = {
@@ -1246,33 +1293,39 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // Both are simple synchronous checks with no alert/memory side
       // effects, so combining them doesn't change externally-observable
       // ordering vs the alerting exits (IL-dominance above, TVL-drop below).
-      function checkLossCapOrDustExit(): AgentDecision | null {
-        // Both legs price the mark (loss cap + dust cleanup): a stale
-        // blind mark neither breaches the cap nor reads as dust.
-        if (frame.isStaleRead(pos)) return null;
-        // A cached pool + fallback mark cannot prove a loss-cap breach or
-        // dust; only a fresh on-chain value mark stays authoritative.
-        if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
-        const lossCapExit = frame.maybePositionLossCapExit(pos);
-        if (lossCapExit) return lossCapExit;
-        // [tremor-exit] right after [position-loss-cap]: repeated flash-dump
-        // tremors armed a bounce/re-break exit on the same mark basis.
-        const tremorExit = maybeTremorExit(pos);
-        if (tremorExit) return tremorExit;
-        // Market-cap thesis break (opt-in): a measured non-major-leg cap
-        // collapse invalidates the entry thesis. Unknown/cached caps fail open.
-        const thesisBreakExit = checkThesisBreakExit(pos);
-        if (thesisBreakExit) return thesisBreakExit;
-        if (!isDustExit(rt.config.dustExitUsd, pos.currentValueUsd)) return null;
-        // Dust cleanup: a position whose REAL mark fell below the dust
-        // threshold is dead capital — reclaim the slot for a real position.
-        // Shadow mode records it; live mode closes it.
-        return frame.conf1PositionExit(
-          pos,
-          buildDustExitReasoning(pos.currentValueUsd, rt.config.dustExitUsd),
-        );
+      function checkLossCapOrDustExit(): Effect.Effect<AgentDecision | null, never> {
+        return Effect.gen(function* () {
+          // Both legs price the mark (loss cap + dust cleanup): a stale
+          // blind mark neither breaches the cap nor reads as dust.
+          if (frame.isStaleRead(pos)) return null;
+          // A cached pool + fallback mark cannot prove a loss-cap breach or
+          // dust; only a fresh on-chain value mark stays authoritative.
+          if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
+          const lossCapExit = frame.maybePositionLossCapExit(pos);
+          if (lossCapExit) return lossCapExit;
+          // [tremor-exit] right after [position-loss-cap]: repeated flash-dump
+          // tremors armed a bounce/re-break exit on the same mark basis.
+          const tremorExit = yield* failOpenPromise(
+            "live-exit.tremorExit",
+            () => maybeTremorExit(pos),
+            () => maybeTremorExitTs(pos),
+          );
+          if (tremorExit) return tremorExit;
+          // Market-cap thesis break (opt-in): a measured non-major-leg cap
+          // collapse invalidates the entry thesis. Unknown/cached caps fail open.
+          const thesisBreakExit = checkThesisBreakExit(pos);
+          if (thesisBreakExit) return thesisBreakExit;
+          if (!isDustExit(rt.config.dustExitUsd, pos.currentValueUsd)) return null;
+          // Dust cleanup: a position whose REAL mark fell below the dust
+          // threshold is dead capital — reclaim the slot for a real position.
+          // Shadow mode records it; live mode closes it.
+          return frame.conf1PositionExit(
+            pos,
+            buildDustExitReasoning(pos.currentValueUsd, rt.config.dustExitUsd),
+          );
+        });
       }
-      const lossCapOrDustExit = checkLossCapOrDustExit();
+      const lossCapOrDustExit = yield* checkLossCapOrDustExit();
       if (lossCapOrDustExit) return lossCapOrDustExit;
       // Age exits grouped (max-age → starvation) to keep the generator
       // under the complexity ceiling; both are synchronous, order
@@ -1777,23 +1830,32 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
    * Phase-1 decision application: an emitted decision wins; otherwise an
    * active maker-unwind window's own hard stops may force the taker exit.
    */
-  function applyPositionExitDecision(pos: PositionRecord, decision: AgentDecision | null): void {
-    if (decision !== null) {
-      frame.rawDecisions.push(decision);
-      if (decision.action === "EXIT") {
-        frame.poolExitFired = true;
-        // Close/exit supersedes any active maker-unwind window.
-        rt.makerUnwindStartedAtMs?.delete(pos.positionId);
+  function applyPositionExitDecision(
+    pos: PositionRecord,
+    decision: AgentDecision | null,
+  ): Effect.Effect<void, never> {
+    return Effect.gen(function* () {
+      if (decision !== null) {
+        frame.rawDecisions.push(decision);
+        if (decision.action === "EXIT") {
+          frame.poolExitFired = true;
+          // Close/exit supersedes any active maker-unwind window.
+          rt.makerUnwindStartedAtMs?.delete(pos.positionId);
+        }
+        return;
       }
-      return;
-    }
-    // Active maker-unwind hard stops (timeout / loss floor / downtrend break)
-    // — evaluated only after every deterministic exit above.
-    const makerUnwindStop = makerUnwindActiveStopExit(pos);
-    if (makerUnwindStop !== null) {
-      frame.rawDecisions.push(makerUnwindStop);
-      frame.poolExitFired = true;
-    }
+      // Active maker-unwind hard stops (timeout / loss floor / downtrend break)
+      // — evaluated only after every deterministic exit above.
+      const makerUnwindStop = yield* failOpenPromise(
+        "live-exit.makerUnwind",
+        () => makerUnwindActiveStopExit(pos),
+        () => makerUnwindActiveStopExitTs(pos),
+      );
+      if (makerUnwindStop !== null) {
+        frame.rawDecisions.push(makerUnwindStop);
+        frame.poolExitFired = true;
+      }
+    });
   }
   /**
    * Below-market single-sided-SOL hot bid: re-arm the generic chain's
@@ -1888,7 +1950,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           stateExits.bonusStage,
           stateExits.supportRangeLifecycle,
         );
-        applyPositionExitDecision(pos, decision);
+        yield* applyPositionExitDecision(pos, decision);
       }
     });
   }

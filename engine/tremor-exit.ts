@@ -88,7 +88,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function normalizeConfig(config: TremorExitConfig): {
+export function normalizeTremorExitConfig(config: TremorExitConfig): {
   readonly minDrops: number;
   readonly dropBps: number;
   readonly severeDropBps: number;
@@ -150,7 +150,7 @@ function advanceTremorState(
   prior: TremorPositionState,
   pnlBps: number,
   nowMs: number,
-  config: NonNullable<ReturnType<typeof normalizeConfig>>,
+  config: NonNullable<ReturnType<typeof normalizeTremorExitConfig>>,
 ) {
   const { timestamps, severeHitAtMs: priorSevereHitAtMs } = pruneTremorState(prior, nowMs);
   let inDip = prior.inDip;
@@ -184,7 +184,7 @@ function tremorExitReason(
   pnlBps: number,
   tremorCount: number,
   hasRecoveredSinceArm: boolean,
-  config: NonNullable<ReturnType<typeof normalizeConfig>>,
+  config: NonNullable<ReturnType<typeof normalizeTremorExitConfig>>,
 ): TremorExitReason | null {
   if (!armed) return null;
   if (pnlBps >= config.bounceExitBps) return "bounce";
@@ -216,7 +216,7 @@ export function evaluateTremorStep(input: TremorStepInput): TremorExitVerdict {
       reasoning: null,
     };
   }
-  const config = normalizeConfig(input.config);
+  const config = normalizeTremorExitConfig(input.config);
   const pnlBps = Math.round(input.pnlPct * 10_000);
   if (config === null) {
     return {
@@ -293,6 +293,13 @@ export class TremorTracker {
       setBoundedMap(this.states, positionId, verdict.state, MAX_TRACKED_TREMOR_POSITIONS);
     }
     return verdict;
+  }
+
+  /** Persist a verdict computed elsewhere (the Blood-wired path). */
+  commit(positionId: string, verdict: TremorExitVerdict): void {
+    if (verdict.valid) {
+      setBoundedMap(this.states, positionId, verdict.state, MAX_TRACKED_TREMOR_POSITIONS);
+    }
   }
 
   clear(positionId: string): void {

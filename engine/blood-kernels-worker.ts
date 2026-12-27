@@ -777,3 +777,144 @@ function positiveDuration(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback;
   return Math.floor(value);
 }
+
+export interface BloodKernelBatchSpec<T> {
+  readonly family: string;
+  readonly args: JsonValue;
+  readonly schema: z.ZodType<T>;
+  readonly fallback: () => T;
+}
+
+export interface BloodKernelBatchFallbackOptions {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly pool?: string | undefined;
+  readonly nowMs?: (() => number) | undefined;
+  readonly warn?: ((line: string) => void) | undefined;
+  readonly mismatchLogIntervalMs?: number | undefined;
+}
+
+/**
+ * Dispatch several kernel specs in one NDJSON batch round-trip. With both
+ * flags off every spec's TypeScript fallback returns without touching the
+ * worker. With the shadow flag on each item is compared against its oracle and
+ * the TypeScript value is returned on mismatch or per-item failure; with only
+ * the worker flag on the Blood value is returned and any failed item falls
+ * back independently.
+ */
+function resolveShadowOutcome<T>(
+  spec: BloodKernelBatchSpec<T>,
+  outcome: BloodKernelBatchOutcome | undefined,
+  options: BloodKernelBatchFallbackOptions,
+  workerEnabled: boolean,
+): T {
+  if (outcome === undefined || !outcome.ok) {
+    shadowState.fallbacks += 1;
+    return spec.fallback();
+  }
+  const compareOptions: BloodKernelWithFallbackOptions<T> = {
+    family: spec.family,
+    args: spec.args,
+    schema: spec.schema,
+    fallback: spec.fallback,
+    pool: options.pool,
+    nowMs: options.nowMs,
+    warn: options.warn,
+    mismatchLogIntervalMs: options.mismatchLogIntervalMs,
+  };
+  return compareShadowResult(compareOptions, outcome.result, workerEnabled);
+}
+
+function resolveWorkerOutcome<T>(
+  spec: BloodKernelBatchSpec<T>,
+  outcome: BloodKernelBatchOutcome | undefined,
+): T {
+  if (outcome === undefined || !outcome.ok) return spec.fallback();
+  try {
+    return parseBloodResult(outcome.result, spec.schema);
+  } catch {
+    return spec.fallback();
+  }
+}
+
+function resolveBatchOutcome<T>(
+  spec: BloodKernelBatchSpec<T>,
+  outcome: BloodKernelBatchOutcome | undefined,
+  options: BloodKernelBatchFallbackOptions,
+  workerEnabled: boolean,
+  shadowEnabled: boolean,
+): T {
+  return shadowEnabled
+    ? resolveShadowOutcome(spec, outcome, options, workerEnabled)
+    : resolveWorkerOutcome(spec, outcome);
+}
+
+interface BloodKernelBatchMode {
+  readonly workerEnabled: boolean;
+  readonly shadowEnabled: boolean;
+  readonly worker: BloodKernelWorker | null;
+}
+
+function beginBatch(options: BloodKernelBatchFallbackOptions): BloodKernelBatchMode {
+  const env = options.env ?? process.env;
+  return {
+    workerEnabled: bloodKernelWorkerEnabled(env),
+    shadowEnabled: bloodKernelShadowEnabled(env),
+    worker: options.worker ?? sharedWorkerFor(env),
+  };
+}
+
+function noteBatchStart(count: number, shadowEnabled: boolean): void {
+  if (shadowEnabled) shadowState.calls += count;
+}
+
+function noteBatchFallbacks(count: number, shadowEnabled: boolean): void {
+  if (shadowEnabled) shadowState.fallbacks += count;
+}
+
+function noteBatchRestarts(worker: BloodKernelWorker, shadowEnabled: boolean): void {
+  if (shadowEnabled) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+}
+
+function noteBatchLatency(started: number, shadowEnabled: boolean): void {
+  if (shadowEnabled) recordLatency(performance.now() - started);
+}
+
+async function tryRequestBatch(
+  worker: BloodKernelWorker,
+  specs: readonly BloodKernelBatchSpec<unknown>[],
+): Promise<readonly BloodKernelBatchOutcome[] | null> {
+  try {
+    return await worker.requestBatch(
+      specs.map((spec) => ({ family: spec.family, args: spec.args })),
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function runBloodKernelBatchWithFallback(
+  specs: readonly BloodKernelBatchSpec<unknown>[],
+  options: BloodKernelBatchFallbackOptions = {},
+): Promise<unknown[]> {
+  const { workerEnabled, shadowEnabled, worker } = beginBatch(options);
+  const fallbacks = () => specs.map((spec) => spec.fallback());
+  if (!workerEnabled && !shadowEnabled) return fallbacks();
+  if (specs.length === 0) return fallbacks();
+  noteBatchStart(specs.length, shadowEnabled);
+  if (worker === null) {
+    noteBatchFallbacks(specs.length, shadowEnabled);
+    return fallbacks();
+  }
+  const started = performance.now();
+  const outcomes = await tryRequestBatch(worker, specs);
+  noteBatchRestarts(worker, shadowEnabled);
+  if (outcomes === null) {
+    noteBatchFallbacks(specs.length, shadowEnabled);
+    return fallbacks();
+  }
+  noteBatchLatency(started, shadowEnabled);
+  return specs.map((spec, index) =>
+    resolveBatchOutcome(spec, outcomes[index], options, workerEnabled, shadowEnabled),
+  );
+}
