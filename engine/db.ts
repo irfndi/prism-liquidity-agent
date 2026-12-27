@@ -260,9 +260,43 @@ export function runDbLifecycleMaintenance(db: Database): void {
   }
 }
 
+/** Finish a restore that crashed between staging, displacement, and install. */
+function recoverInterruptedRestore(dbPath: string): void {
+  const markerPath = `${dbPath}.restore-in-progress.json`;
+  if (!fs.existsSync(markerPath)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(markerPath, "utf-8")) as {
+      staging?: unknown;
+      targetPath?: unknown;
+    };
+    const staging = typeof parsed.staging === "string" ? parsed.staging : null;
+    const target =
+      typeof parsed.targetPath === "string" && parsed.targetPath.length > 0
+        ? parsed.targetPath
+        : dbPath;
+    if (staging !== null && fs.existsSync(staging)) {
+      if (fs.existsSync(target)) {
+        fs.renameSync(target, `${target}.pre-restore-recovered-${Date.now()}`);
+      }
+      fs.renameSync(staging, target);
+      logger.warn("Recovered interrupted database restore from staged copy", {
+        target,
+        staging,
+      });
+    }
+    fs.rmSync(markerPath, { force: true });
+  } catch (error) {
+    logger.warn("Interrupted restore marker could not be reconciled", {
+      markerPath,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export function createDatabase(dbPath = "./prism.db"): Database {
   setupCustomSQLite();
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+  recoverInterruptedRestore(dbPath);
   ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
   // Connection setting, not a database write: set BEFORE the forward-safety
