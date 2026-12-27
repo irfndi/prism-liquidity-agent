@@ -5,6 +5,11 @@ import {
   COMPANION_V1_ENVELOPE_CONTRACTS,
   COMPANION_V1_NEW_ENDPOINTS,
 } from "./companion-http-contracts.js";
+import type {
+  EnvelopeFieldContract,
+  EnvelopeFieldType,
+  HarnessEnvelopeContract,
+} from "./contracts/harness-envelope.js";
 
 /**
  * Frozen multi-harness envelope contracts (M2 prep).
@@ -99,32 +104,6 @@ export function assertCompatibleDbSchemaVersion(
 }
 
 // ─── Envelope contract descriptors + runtime validator ──────────────────────
-
-export type EnvelopeFieldType = "string" | "number" | "boolean" | "object" | "array" | "null";
-
-export interface EnvelopeFieldContract {
-  readonly type: EnvelopeFieldType;
-  readonly nullable?: boolean | undefined;
-  readonly optional?: boolean | undefined;
-  readonly literal?: string | number | boolean | null | undefined;
-  /** Allowed string values (validated for string fields). */
-  readonly enum?: ReadonlyArray<string> | undefined;
-  /** Inclusive numeric bounds (validated for number fields). */
-  readonly minimum?: number | undefined;
-  readonly maximum?: number | undefined;
-  /** Require an integer value (counts). */
-  readonly integer?: boolean | undefined;
-  readonly fields?: Readonly<Record<string, EnvelopeFieldContract>> | undefined;
-  readonly items?: EnvelopeFieldContract | undefined;
-}
-
-export interface HarnessEnvelopeContract {
-  readonly name: string;
-  readonly fields: Readonly<Record<string, EnvelopeFieldContract>>;
-  /** When set, the envelope's top-level `schemaVersion` must equal this value. */
-  readonly schemaVersion?: number | undefined;
-  readonly forbidFields?: ReadonlyArray<string> | undefined;
-}
 
 export interface EnvelopeValidationResult {
   readonly ok: boolean;

@@ -1,4 +1,7 @@
-import type { EnvelopeFieldContract, HarnessEnvelopeContract } from "./harness-contracts.js";
+import type {
+  EnvelopeFieldContract,
+  HarnessEnvelopeContract,
+} from "./contracts/harness-envelope.js";
 
 /**
  * Frozen schema-version-1 contracts for the companion diagnostic surface.
