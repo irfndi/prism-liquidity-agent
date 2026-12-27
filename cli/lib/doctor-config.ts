@@ -83,7 +83,7 @@ export function checkConfigWarnings(
   );
 }
 
-export interface EntryCapDoctorConfig {
+interface EntryCapDoctorConfig {
   readonly paperTrading: boolean;
   readonly paperPortfolioUsd: number;
   readonly entrySizeFloorUsd?: number | undefined;
@@ -179,7 +179,7 @@ export function checkEntryCapConfig(config: EntryCapDoctorConfig): DoctorCheck {
   return entryCapPassCheck(config, effectiveMinTicket, equityUsd);
 }
 
-export interface CapitalDeploymentDoctorConfig {
+interface CapitalDeploymentDoctorConfig {
   readonly paperTrading: boolean;
   readonly paperPortfolioUsd: number;
   readonly maxOpenPositions?: number | undefined;
@@ -269,7 +269,7 @@ export function checkCapitalDeploymentConfig(config: CapitalDeploymentDoctorConf
   );
 }
 
-export interface UnknownKeysByLayer {
+interface UnknownKeysByLayer {
   readonly layer: string;
   readonly keys: ReadonlyArray<string>;
 }

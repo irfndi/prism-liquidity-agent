@@ -145,7 +145,7 @@ export interface AuditReplayOutput {
   readonly report: ReturnType<typeof computeFidelityCalibration>;
 }
 
-export async function buildAuditReplayOutput(input: {
+async function buildAuditReplayOutput(input: {
   readonly dbPath: string;
   readonly days: number;
   readonly nowMs?: number;

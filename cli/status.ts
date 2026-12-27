@@ -10,7 +10,6 @@ import { buildCliDbConfigLayer, resolveCliDbPath } from "./runtime.js";
 import { requireBloodFrame } from "../engine/blood-binary.js";
 
 export { buildSolEquityView } from "../engine/harness-read-model.js";
-export type { StatusJsonOutput } from "./status-payload.js";
 
 /** Overall bound for the live wallet + SOL reads on the online status path. */
 const LIVE_WALLET_READ_TIMEOUT_MS = 1_500;

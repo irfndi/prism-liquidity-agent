@@ -22,12 +22,12 @@ import {
 // persisted token-metadata cache: a stored symbol that equals its mint's
 // prefix is replaced by a known real symbol for that mint when one exists.
 
-export interface PoolTokenMints {
+interface PoolTokenMints {
   readonly tokenXMint?: string | undefined;
   readonly tokenYMint?: string | undefined;
 }
 
-export interface SymbolEnrichment {
+interface SymbolEnrichment {
   readonly poolMints: ReadonlyMap<string, PoolTokenMints>;
   readonly mintSymbols: ReadonlyMap<string, string>;
 }

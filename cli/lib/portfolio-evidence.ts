@@ -81,7 +81,7 @@ export function exitReasonFromMetadata(metadataJson: string | null | undefined):
 }
 
 /** Exit economics from an EXIT event's metadata (spot gross + modeled costs). */
-export interface ExitEconomics {
+interface ExitEconomics {
   readonly grossWithdrawnUsd: number | null;
   readonly modeledCostsUsd: number | null;
   /** Exit-sweep fees credited after realized (subset of cumulative fees). */

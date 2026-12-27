@@ -25,7 +25,7 @@ export interface ShadowHedgePositionSummary {
   readonly lastUpdatedAtMs: number | null;
 }
 
-export function shadowHedgePositionSummary(state: HedgeShadowState): ShadowHedgePositionSummary {
+function shadowHedgePositionSummary(state: HedgeShadowState): ShadowHedgePositionSummary {
   return {
     currentShortQty: state.currentShortQty,
     avgEntryPriceUsd: state.avgEntryPriceUsd,

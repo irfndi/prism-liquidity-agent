@@ -927,6 +927,28 @@ ported to one Blood frame and deleted:
   with no binary or a binary that cannot render, the text mode exits 1 with an actionable
   message pointing at `--json`, which needs no binary.
 
+### Stage 4g — CLI renderer cleanup audit
+
+An audit of the ten Blood-rendered CLI views confirmed no TypeScript text-formatting fallback
+remains in their production render paths:
+
+- `prism status`, `prism audit-pnl`, `prism portfolio`, `prism doctor`, `prism propose`
+  preview (`proposals`), `prism watch`, `prism report`, `prism forensics`, `prism audit-replay`
+  and the venue paper-book views all render through `requireBloodFrame` against their frozen
+  goldens (`scripts/blood/parity-frames.ts`).
+- Dead internal exports and stale re-exports in those modules were removed and their
+  `.knip-suppressions.json` entries deleted (`cli/doctor.ts` / `cli/lib/doctor-*.ts`,
+  `cli/portfolio.ts` / `cli/lib/portfolio-*.ts`, `cli/audit-replay.ts`, `cli/status.ts`,
+  `cli/watch.ts`).
+
+Two live TypeScript text paths remain in the production path and were deliberately kept:
+
+- `prism report` appends the fee-efficiency lines (`formatReportFeeEfficiencyLines`,
+  `cli/report.ts`) and the market-stage lines (`formatMarketStageStatusLines`,
+  `cli/report.ts`) after the Blood frame, plus the `--charts` tip.
+- `prism forensics --paper-drift` renders through `renderPaperDriftReport`
+  (`cli/forensics.ts` → `engine/paper-drift.ts`).
+
 ### W8 — core policy-guard and runner-guard integer families
 
 Two cohesive kernel families port the high-safety remaining Lean→Blood guards:

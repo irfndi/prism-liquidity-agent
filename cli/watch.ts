@@ -23,7 +23,7 @@ interface UnknownRecord {
   readonly [key: string]: JsonValue;
 }
 
-export interface WatchPosition {
+interface WatchPosition {
   readonly poolName: string;
   readonly currentValueUsd: number;
   readonly unrealizedPnlUsd: number;
@@ -33,7 +33,7 @@ export interface WatchPosition {
   readonly pendingClose: boolean;
 }
 
-export interface WatchDecision {
+interface WatchDecision {
   readonly action: string;
   readonly pool: string;
   readonly confidence: number;

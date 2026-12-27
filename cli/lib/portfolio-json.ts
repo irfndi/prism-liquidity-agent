@@ -22,7 +22,7 @@ import {
   type ShadowHedgeExitSummary,
 } from "./portfolio-evidence.js";
 
-export interface HistoryJsonOutput {
+interface HistoryJsonOutput {
   positions: Array<{
     poolAddress: string;
     poolName: string;
@@ -109,7 +109,7 @@ function historyPositionRow(
   return row;
 }
 
-export interface PortfolioJsonOutput {
+interface PortfolioJsonOutput {
   positions: Array<{
     poolAddress: string;
     poolName: string;

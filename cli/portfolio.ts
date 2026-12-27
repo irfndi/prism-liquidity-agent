@@ -27,18 +27,12 @@ import { latestPrices, readHistoryEvidence } from "./lib/portfolio-history.js";
 export {
   displaySymbolFor,
   enrichPositionSymbols,
-  enrichPositions,
   readPositionsWithPending,
-  type PoolTokenMints,
-  type SymbolEnrichment,
 } from "./lib/portfolio-symbols.js";
 export {
   computeSummary,
   computeSummaryWithEquity,
   readShadowHedgeStates,
-  shadowHedgePositionSummary,
-  type PortfolioSummary,
-  type ShadowHedgePositionSummary,
 } from "./lib/portfolio-state.js";
 export {
   computeClosedTradeStats,
@@ -50,15 +44,7 @@ export {
   foldHistoryEvents,
   groupClosedTradeUnits,
   shadowHedgeExitFromMetadata,
-  type ClosedTradeStats,
-  type ClosedTradeUnit,
-  type EnterEvidence,
-  type ExitEconomics,
-  type ExitEconomicsMetadata,
   type HistoryEventView,
-  type HistoryEvidenceContext,
-  type PoolReconciliation,
-  type ShadowHedgeExitSummary,
 } from "./lib/portfolio-evidence.js";
 export {
   buildHistoryDocument,
@@ -66,12 +52,7 @@ export {
   renderPortfolioReport,
   type PortfolioDocument,
 } from "./lib/portfolio-render.js";
-export {
-  toHistoryJsonOutput,
-  toJsonOutput,
-  type HistoryJsonOutput,
-  type PortfolioJsonOutput,
-} from "./lib/portfolio-json.js";
+export { toHistoryJsonOutput, toJsonOutput } from "./lib/portfolio-json.js";
 
 export const portfolioCommand = new Command("portfolio")
   .description("View portfolio positions and P&L")
