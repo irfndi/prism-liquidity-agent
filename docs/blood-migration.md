@@ -11,18 +11,17 @@ Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
 
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
-Blood shadow-oracle parity lane covers its integer decision surface (38 kernel
-families, 8 frame families, 35,539 fixture rows after W22/#1129), and nothing in
+Blood shadow-oracle parity lane covers its integer decision surface (40 kernel
+families, 10 frame families, 35,682 fixture rows after W24), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
 shared screener gold fixture moved to `bench/fixtures/`.
 
-Coverage note: five Lean kernels the Rust host shelled have no Blood family yet
-— `drift_rejects`, `clamp_thr` (called as `lean::clamp_fee_il`), `evolve_thr`,
-`fee_known`, and `accrual_allowed`. `clamp_thr` and `evolve_thr` are
-float-dependent in production and stay TS/Lean; the rest stay Lean and TS, and
-new integer kernels go TS → Lean → Blood only.
+Coverage note: after W24 (`strategy-guards`), the only Lean kernels the Rust host
+shelled with no Blood family are `clamp_thr` (called as `lean::clamp_fee_il`) and
+`evolve_thr`; both are float-dependent in production and stay TS/Lean. New
+integer kernels go TS → Lean → Blood only.
 
 **Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
 back-compat before 1.0. Until Blood reaches `1.0` stable, always track and
@@ -248,9 +247,8 @@ Each stage is independently revertible and does not start until the previous gat
    Rust host was deleted once the Blood kernel/frame parity lane covered its integer decision
    surface and no production caller remained. No dedicated Blood shadow-host executable was
    built; the Blood parity oracle (`native/blood/prism_kernels.blood` + `verify:blood`) took
-   over the verification role. The uncovered Lean kernels (`drift_rejects`, `clamp_thr`,
-   `evolve_thr`, `fee_known`, `accrual_allowed`) stay in Lean/TS; `clamp_thr` and
-   `evolve_thr` stay TS/Lean because they are float-dependent in production.
+   over the verification role. The remaining uncovered Lean kernels (`clamp_thr`,
+   `evolve_thr`) stay TS/Lean because they are float-dependent in production.
 4. **Stage 3 — terminal UI (`cli/tui.ts`, `cli/tui-command.ts`).** A pure presentation
    surface reading the same state; a rendering diff plus a keyboard-interaction test is the
    gate. It has no money paths, which is why it comes before tooling that touches the ledger.
@@ -1578,7 +1576,7 @@ families** (35,539 + 23) plus the eight frame families; `blood test` 295 tests p
 ### W24 — prismd strategy guard kernels (drift, fee-known, paper accrual)
 
 The first group of `prismd` shadow-oracle gaps closes three boolean/integer
-kernels that `native/rust/src/main.rs` calls through its `lean::*` bridge
+kernels that the retired Rust host called through its `lean::*` bridge
 (`drift_rejects`, `fee_known`, `accrual_allowed`). Their Lean twins already
 exist in `Kernels.lean`.
 
@@ -1818,11 +1816,10 @@ on the strength of this protocol alone.
 
 ## Next stage: what the Rust host retirement leaves open
 
-**Rust host (`native/rust/`) — retired (#890).** The frozen shadow host is deleted. Five Lean
-kernels it called have no Blood family yet (`drift_rejects`, `clamp_thr`, `evolve_thr`,
-`fee_known`, `accrual_allowed`); `clamp_thr` and `evolve_thr` stay TS/Lean as float-dependent
-production logic and the rest stay Lean/TS. The reasons a replacement Blood host would not
-have been viable remain documented policy:
+**Rust host (`native/rust/`) — retired (#890).** The frozen shadow host is deleted. Two Lean
+kernels it called still have no Blood family (`clamp_thr`, `evolve_thr`); both stay TS/Lean as
+float-dependent production logic. The reasons a replacement Blood host would not have been
+viable remain documented policy:
 1. *RPC credentials.* `pkg/http/tls` is unaudited and the ownership checker has known gaps:
    keys, signing and RPC auth stay in TS, and a credential-holding sidecar would be a different
    architecture, not a port.
