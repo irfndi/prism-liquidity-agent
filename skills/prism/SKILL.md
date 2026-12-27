@@ -1,6 +1,6 @@
 ---
 name: prism
-version: "0.27.1"
+version: "0.28.0"
 description: >
   Operate Prism, an autonomous Solana DLMM liquidity agent for Meteora pools,
   through its CLI-first harness contract (prism propose / approve queue and
