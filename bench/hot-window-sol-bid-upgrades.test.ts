@@ -18,7 +18,6 @@ import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-serv
 import type { PositionRecord } from "../engine/db-service.js";
 import {
   evaluateHotWindowSolBidExit,
-  hotWindowSolBidOorExit,
   resolveHotWindowSolBidBand,
 } from "../engine/hot-window-sol-bid.js";
 import {
@@ -338,9 +337,9 @@ describe("evaluateHotWindowSolBidExit runaway reset", () => {
     expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100, filled: true })).toBe(
       "oor",
     );
-    // Existing boolean helper stays green for every legacy fact shape.
-    expect(hotWindowSolBidOorExit({ ...runaway, activeBinId: 5_100 })).toBe(true);
-    expect(hotWindowSolBidOorExit({ ...runaway, activeBinId: 5_019 })).toBe(false);
+    // The unfilled runaway verdict stays a reset above the threshold.
+    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100 })).toBe("runaway");
+    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_019 })).toBeNull();
   });
 
   it("holds in-range and unknown reads", () => {

@@ -388,11 +388,3 @@ export function evaluateHotWindowSolBidExit(
   if (ratio === null) return null;
   return ratio >= facts.runawayPct ? "runaway" : null;
 }
-
-/**
- * Boolean OOR verdict preserved for existing callers/tests: true for every
- * non-null verdict (including the runaway reset, which is still an exit).
- */
-export function hotWindowSolBidOorExit(facts: HotWindowSolBidExitFacts): boolean {
-  return evaluateHotWindowSolBidExit(facts) !== null;
-}
