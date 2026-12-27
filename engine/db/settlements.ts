@@ -279,6 +279,7 @@ type SettlementStore = Pick<
   | "claimSettlementJob"
   | "releaseSettlementJobClaim"
   | "saveSettlementJob"
+  | "createSettlementJob"
   | "getSettlementJob"
   | "listSettlementJobs"
 >;
@@ -489,6 +490,45 @@ export function createSettlementStore(
             job.createdAt,
             job.updatedAt,
           ),
+        // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+        catch: (error) => error as Error,
+      }),
+
+    createSettlementJob: (job) =>
+      Effect.try({
+        try: () =>
+          runOne(
+            db,
+            `INSERT OR IGNORE INTO settlement_jobs (
+                id, wallet_address, agent_instance_id, position_id, pool_address,
+                token_mint, amount_atomic, destination_asset, status, attempts,
+                next_retry_at, tx_signature, confirmed_output_atomic, output_usd,
+                execution_cost_usd, finalized_at, realized_pnl_usd,
+                chunk_remainder_atomic, expires_at, error, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            job.id,
+            job.walletAddress,
+            job.agentInstanceId,
+            job.positionId,
+            job.poolAddress,
+            job.tokenMint,
+            job.amountAtomic,
+            job.destinationAsset,
+            job.status,
+            job.attempts,
+            job.nextRetryAt,
+            job.txSignature,
+            job.confirmedOutputAtomic ?? null,
+            job.outputUsd ?? null,
+            job.executionCostUsd ?? null,
+            job.finalizedAt ?? null,
+            job.realizedPnlUsd ?? null,
+            job.chunkRemainderAtomic ?? null,
+            job.expiresAt,
+            job.error,
+            job.createdAt,
+            job.updatedAt,
+          ) > 0,
         // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
         catch: (error) => error as Error,
       }),
