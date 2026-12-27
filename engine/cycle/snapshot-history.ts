@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import type { SnapshotSeriesRow } from "../contracts/db-snapshots.js";
-import type { PoolSnapshot } from "../types.js";
+import type { PoolSnapshot, SnapshotAnchor } from "../types.js";
 
 /** The two snapshot-history reads `capturePoolSnapshot` depends on. */
 export interface SnapshotHistorySource {
@@ -10,7 +10,7 @@ export interface SnapshotHistorySource {
         startMs: number,
         endMs: number,
         recentLimit?: number,
-      ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>)
+      ) => Effect.Effect<ReadonlyArray<SnapshotAnchor>, Error>)
     | undefined;
   readonly getLightSnapshots: (
     poolAddress: string,
@@ -72,11 +72,11 @@ export function readPreviousSnapshots(
   startMs: number,
   endMs: number,
   anchorLookback: number,
-): Effect.Effect<ReadonlyArray<PoolSnapshot>> {
-  const read =
-    db.getSnapshotPriceAnchors !== undefined
-      ? db.getSnapshotPriceAnchors(poolAddress, startMs, endMs, anchorLookback)
-      : db.getLightSnapshots(poolAddress, startMs, endMs);
+): Effect.Effect<ReadonlyArray<SnapshotAnchor>> {
+  const read: Effect.Effect<ReadonlyArray<SnapshotAnchor>, Error> = db.getSnapshotPriceAnchors !==
+  undefined
+    ? db.getSnapshotPriceAnchors(poolAddress, startMs, endMs, anchorLookback)
+    : db.getLightSnapshots(poolAddress, startMs, endMs);
   return read.pipe(
     Effect.catch(() => {
       const empty: ReadonlyArray<PoolSnapshot> = [];

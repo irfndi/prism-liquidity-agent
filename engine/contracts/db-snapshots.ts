@@ -1,5 +1,5 @@
 import type * as Effect from "effect/Effect";
-import type { PoolSnapshot, RaydiumPoolSnapshot, StatsSource } from "../types.js";
+import type { PoolSnapshot, RaydiumPoolSnapshot, SnapshotAnchor, StatsSource } from "../types.js";
 
 /** Narrow projection for TA/hot-volume series reads (timestamp/price/volume/source). */
 export interface SnapshotSeriesRow {
@@ -46,7 +46,7 @@ export interface DbSnapshotsApi {
     startMs: number,
     endMs: number,
     recentLimit?: number,
-  ) => Effect.Effect<ReadonlyArray<PoolSnapshot>, Error>;
+  ) => Effect.Effect<ReadonlyArray<SnapshotAnchor>, Error>;
 
   /** True when any snapshot for the pool in [sinceMs, untilMs] has its
    *  active bin inside [lowerBinId, upperBinId] (paper in-range observation). */
