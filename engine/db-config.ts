@@ -280,7 +280,7 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "poolPnlKillSwitchMaxConsecLosses",
     min: 0,
     max: 100,
-    default: 0,
+    default: 2,
   },
   {
     envKey: "POOL_PNL_KILL_SWITCH_MIN_LOSS_USD",
