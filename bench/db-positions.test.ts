@@ -404,3 +404,32 @@ describe("DbService — positions", () => {
     );
   });
 });
+
+describe("position_events EXIT uniqueness", () => {
+  it("keeps only the first EXIT event for a position", () => {
+    const layer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const baseEvent = {
+          poolAddress: "pool-exit-unique",
+          positionPubKey: "pos-exit-unique",
+          positionId: "pos-exit-unique",
+          event: "EXIT" as const,
+          valueUsd: 100,
+          feesUsd: null,
+          price: 1,
+          metadata: null,
+          createdAt: 1000,
+        };
+        yield* db.savePositionEvent({ ...baseEvent, id: "exit-1" });
+        yield* db
+          .savePositionEvent({ ...baseEvent, id: "exit-2", createdAt: 2000 })
+          .pipe(Effect.catch(() => Effect.void));
+        const events = yield* db.getPositionEventsByPosition("pos-exit-unique");
+        expect(events.filter((e) => e.event === "EXIT")).toHaveLength(1);
+      }),
+      layer,
+    );
+  });
+});
