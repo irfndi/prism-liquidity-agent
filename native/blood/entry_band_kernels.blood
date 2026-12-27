@@ -148,7 +148,6 @@ pub struct EntryBandCase {
     pub half_width: u64,
     pub expected_min_dip_offset: i64,
     pub expected_fits: bool,
-    pub expected_guard_accepts: bool,
     pub expected_clamped: i64,
 }
 
