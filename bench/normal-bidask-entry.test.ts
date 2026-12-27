@@ -3,6 +3,7 @@
  * resolver math + guard compatibility + paper/live execution wiring.
  */
 import { describe, expect, it } from "vitest";
+import { pendingEnterMetadataKey } from "../engine/pending-enter-context.js";
 import * as Effect from "effect/Effect";
 import { resolveEntryGatePlan } from "../engine/cycle/entry-geometry.js";
 import { executePaper } from "../engine/cycle/paper-execution.js";
@@ -295,6 +296,110 @@ describe("normal below-spot BidAsk wiring", () => {
     });
   });
 
+  it("writes the pending ENTER intent before broadcast and clears it after save", () => {
+    const resolved = plan();
+    const trackedPositions = new Map<string, PositionRecord>();
+    const metadata = new Map<string, string>();
+    let intentSeenDuringBroadcast = false;
+    const adapter = makeAdapter(
+      {},
+      {
+        hasWallet: () => true,
+        getWalletAddress: () => "mock-wallet",
+        getNativeSolBalance: () => Effect.succeed(1_000_000_000n),
+        enterPosition: (
+          _pool,
+          _lower,
+          _upper,
+          size,
+          options?: {
+            onPositionIntent?: (pubkey: string) => Effect.Effect<void, never>;
+          },
+        ) =>
+          Effect.gen(function* () {
+            yield* options?.onPositionIntent?.("intent-pos-pubkey") ?? Effect.void;
+            intentSeenDuringBroadcast = metadata.has(pendingEnterMetadataKey("intent-pos-pubkey"));
+            return {
+              positionPubKey: "intent-pos-pubkey",
+              txSignature: "tx-intent",
+              depositMode: "single-sided-y" as const,
+              amountXUsd: 0,
+              amountYUsd: size,
+              entryOverheadUsd: 0,
+            };
+          }),
+      },
+    );
+    const db = {
+      savePosition: () => Effect.void,
+      savePositionEvent: () => Effect.void,
+      setMetadata: (key: string, value: string) =>
+        Effect.sync(() => {
+          metadata.set(key, value);
+        }),
+      getMetadata: (key: string) => Effect.succeed(metadata.get(key) ?? null),
+    };
+    const revenueConfigSvc: RevenueConfigApi = {
+      getConfig: () =>
+        Effect.succeed({
+          tier: "free",
+          platformFeeRate: 0,
+          revenueShareEnabled: false,
+          revenueShareOperatorPct: 0,
+          feeWalletAddress: "",
+        }),
+      refreshConfig: () =>
+        Effect.succeed({
+          tier: "free",
+          platformFeeRate: 0,
+          revenueShareEnabled: false,
+          revenueShareOperatorPct: 0,
+          feeWalletAddress: "",
+        }),
+    };
+    const decision: AgentDecision = {
+      action: "ENTER",
+      poolAddress: POOL,
+      confidence: 0.8,
+      reasoning: "below-spot bidask live",
+      positionSizeUsd: 1_000,
+      entryBelowSpotBidAsk: resolved,
+      entryStrategySpec: "bidask",
+      entrySingleSidedSide: "y",
+    };
+    const deps = {
+      runnerSwapCostPct: 0,
+      feeCaptureHarvestCostUsd: 0,
+      rugExitLossPct: 0.5,
+      rugTokenBlockMs: 604_800_000,
+      stablecoinMints: new Set<string>(),
+      harvestGate: TEST_HARVEST_GATE,
+      adapter,
+      // SAFETY: the explicit plan bounds short-circuit resolveEntryRangeForExecution,
+      // so the strategy service is never consulted.
+      strategy: {} as StrategyApi,
+      // SAFETY: the fixture stubs every DbApi member the live ENTER touches.
+      db: db as never,
+      revenueConfigSvc,
+      trackedPositions,
+      entryPrep: { prepareEntryTokens: () => Effect.succeed(undefined) },
+      solPriceUsd: 150,
+      entryStrategySpec: "spot" as const,
+    };
+    const result = Effect.runSync(
+      executeLive(deps, decision, {
+        activeBinId: ACTIVE,
+        binStep: 100,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+        currentPrice: 150,
+      }),
+    );
+    expect(result.executed).toBe(true);
+    expect(intentSeenDuringBroadcast).toBe(true);
+    expect(metadata.get(pendingEnterMetadataKey("intent-pos-pubkey"))).toBe("");
+  });
+
   it("live execution submits the explicit below-spot band with BidAsk + forced single-sided-Y", () => {
     const resolved = plan();
     const trackedPositions = new Map<string, PositionRecord>();
@@ -331,6 +436,8 @@ describe("normal below-spot BidAsk wiring", () => {
     const db = {
       savePosition: () => Effect.void,
       savePositionEvent: () => Effect.void,
+      setMetadata: () => Effect.void,
+      getMetadata: () => Effect.succeed(null),
     };
     const revenueConfigSvc: RevenueConfigApi = {
       getConfig: () =>
@@ -398,7 +505,11 @@ describe("normal below-spot BidAsk wiring", () => {
     expect(called).toEqual({
       lower: resolved.lowerBinId,
       upper: resolved.upperBinId,
-      options: { strategySpec: "bidask", forceSingleSided: "y" },
+      options: {
+        strategySpec: "bidask",
+        forceSingleSided: "y",
+        onPositionIntent: expect.any(Function),
+      },
     });
     expect(prepOnlySide).toBe("y");
     const pos = trackedPositions.get("live-bidask-pos")!;

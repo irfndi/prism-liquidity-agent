@@ -441,6 +441,12 @@ export interface AdapterExecutionApi {
        *  need "x". The adapter refuses a range whose active bin cannot fill
        *  that leg (on-chain zero-fill). */
       forceSingleSided?: EntrySingleSidedSide;
+      /**
+       * Durable intent hook invoked with the freshly generated position
+       * pubkey BEFORE the entry transaction is broadcast, so a crash after
+       * broadcast still reconciles the position with its real cost basis.
+       */
+      onPositionIntent?: (positionPubKey: string) => Effect.Effect<void, never>;
     },
   ) => Effect.Effect<
     {
