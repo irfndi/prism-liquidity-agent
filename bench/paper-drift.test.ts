@@ -938,6 +938,9 @@ describe("paper-vs-live realism drift calibration", () => {
     const paperDir = join(tempDir(), "paper-profile");
     mkdirSync(paperDir, { recursive: true });
     const movedDb = join(paperDir, "prism.db");
+    const source = new Database(paperDb);
+    source.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    source.close();
     const copy = readFileSync(paperDb);
     writeFileSync(movedDb, copy);
     const dirRun = runCli([

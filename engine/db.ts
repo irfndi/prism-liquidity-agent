@@ -12,8 +12,11 @@ import {
 } from "./db/context.js";
 import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-indexes.js";
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
+import {
+  feeConversionInFlightMigration,
+  feeConversionQueueMigration,
+} from "./db/fee-conversion-queue.js";
 import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
-import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
 import { positionEventsExitUniqueMigration } from "./db/tail-migrations.js";
 import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
 import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
@@ -23,7 +26,6 @@ import { runMigrations, type Migration } from "./db/run-migrations.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
-// One-shot process-wide SQLite switch; later callers skip candidate probing.
 let customSQLiteConfigured = false;
 
 /** Actionable remediation for sqlite-vec load failures (runtime + `prism doctor`). */
@@ -1920,5 +1922,6 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   { version: 57, name: "vec_memory_shadow_index", up: ensureVecMemoryKeysIndex },
   feeConversionQueueMigration,
   feeClaimsTxSignatureIndexMigration,
+  feeConversionInFlightMigration,
   positionEventsExitUniqueMigration,
 ];

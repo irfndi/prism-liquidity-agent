@@ -14,8 +14,8 @@ import {
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-const SHA_LINUX = "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a";
-const SHA_MACOS = "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355";
+const SHA_LINUX = "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94";
+const SHA_MACOS = "092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7";
 
 describe("parsePinnedBloodVersion", () => {
   it("extracts BLOOD_PIN from a workflow env block", () => {

@@ -33,7 +33,7 @@ export const feeClaimsTxSignatureIndexMigration = {
  * second one. Legacy duplicates are collapsed to the earliest row.
  */
 export const positionEventsExitUniqueMigration = {
-  version: 60,
+  version: 61,
   name: "position_events_exit_unique",
   up: (db: Database) => {
     if (

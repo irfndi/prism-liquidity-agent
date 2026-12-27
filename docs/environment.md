@@ -169,6 +169,7 @@ All **strategy entry screens** in this section are **opt-in and ENTER-only by co
 | `HOLDER_CLUSTER_MAX_TOP10_PCT` | `60` | Block above this top-10 holder concentration (percent). |
 | `HOLDER_CLUSTER_MAX_INSIDER_PCT` | `20` | Block above this insider-tagged holder share (percent). |
 | `HOLDER_CLUSTER_MAX_SINGLE_OWNER_PCT` | `15` | Block above this largest single-owner CLUSTER share (percent; many wallets, one owner). |
+| `MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT` | `0` | Single-block whale-to-pool dump-impact ENTER gate (requires `HOLDER_CLUSTER_SCREENING_ENABLED`; audited `[whale-dump-impact]`). Uses the worse of RugCheck's `singleOwnerPct` / `insiderPct` and the constant-product closed form `1 − (1 + s/p)^−2`, where `p = (poolTvlUsd / 2) / tokenMarketCapUsd` is the pool's base-token reserve share of supply. Value is a drop FRACTION in `0..0.99` (e.g. `0.55` = 55%); `0` disables enforcement and returns metrics for telemetry only. Unknown market cap / RugCheck inputs fail open. |
 | `HOLDER_CLUSTER_MIN_LP_PROVIDERS` | `8` | Block below this LP-provider count when the ticket is material to pool TVL. |
 | `HOLDER_CLUSTER_TICKET_TVL_PCT` | `0.02` | Ticket/TVL ratio above which the LP-provider checks bind (2%); smaller tickets cannot be dumped on by the LP set. |
 | `HOLDER_CLUSTER_STRICT_LANES` | *(empty)* | Comma-separated managed lanes (`launch`, `market`) where UNKNOWN holder facts block ENTER instead of failing open. Empty = fail open everywhere. |

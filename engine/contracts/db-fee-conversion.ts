@@ -18,6 +18,10 @@ export interface FeeConversionPendingRecord {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly nextRetryAt: number;
+  /** Broadcast swap signature persisted before output resolution (crash recovery). */
+  readonly txSignature?: string | null;
+  /** Chunk amount sent under `txSignature`. */
+  readonly inflightAmountAtomic?: string | null;
 }
 
 export type FeeConversionPendingAttemptOutcome =
@@ -54,5 +58,26 @@ export interface DbFeeConversionApi {
     readonly id: string;
     readonly nowMs: number;
     readonly outcome: FeeConversionPendingAttemptOutcome;
+    readonly claimOwner?: string;
   }) => Effect.Effect<FeeConversionPendingRecord | null, Error>;
+
+  readonly claimFeeConversionPending?: (input: {
+    readonly id: string;
+    readonly owner: string;
+    readonly nowMs: number;
+    readonly leaseExpiresAt: number;
+  }) => Effect.Effect<boolean, Error>;
+
+  readonly releaseFeeConversionPendingClaim?: (input: {
+    readonly id: string;
+    readonly owner: string;
+  }) => Effect.Effect<void, Error>;
+
+  readonly markFeeConversionPendingBroadcast?: (input: {
+    readonly id: string;
+    readonly owner: string;
+    readonly signature: string;
+    readonly inflightAmountAtomic: string;
+    readonly nowMs: number;
+  }) => Effect.Effect<boolean, Error>;
 }
