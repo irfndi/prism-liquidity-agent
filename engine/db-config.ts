@@ -935,6 +935,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 15,
   },
   {
+    envKey: "MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT",
+    kind: "number",
+    field: "maxSingleHolderDumpImpactPct",
+    min: 0,
+    max: 0.99,
+    default: 0,
+  },
+  {
     envKey: "HOLDER_CLUSTER_MIN_LP_PROVIDERS",
     kind: "number",
     field: "holderClusterMinLpProviders",

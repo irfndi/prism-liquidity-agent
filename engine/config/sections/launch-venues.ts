@@ -2,6 +2,10 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { DYNAMIC_FEE_REGIME_MAX_HISTORY } from "../../cycle/dynamic-fee-regime.js";
 import { dlmmProLive } from "../../dlmm-pro-live.js";
+import {
+  MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT_DEFAULT,
+  MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT_MAX,
+} from "../../whale-impact-gate.js";
 import { resolveRaydiumLiveEnabled } from "../warnings.js";
 import { parseLaneList } from "../parse.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
@@ -289,6 +293,14 @@ export function loadLaunchVenuesSection(
       15,
       100,
     );
+    // Single-block whale-to-pool dump impact (ENTER-only): 0 disables, 0.99
+    // caps the allowed drop fraction below a certain crash.
+    const maxSingleHolderDumpImpactPct = yield* validatedNumber(
+      "MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT",
+      0,
+      MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT_DEFAULT,
+      MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT_MAX,
+    );
     const holderClusterMinLpProviders = Math.floor(
       yield* validatedNumber("HOLDER_CLUSTER_MIN_LP_PROVIDERS", 0, 8, 10_000),
     );
@@ -421,6 +433,7 @@ export function loadLaunchVenuesSection(
         holderClusterMaxTop10Pct,
         holderClusterMaxInsiderPct,
         holderClusterMaxSingleOwnerPct,
+        maxSingleHolderDumpImpactPct,
         holderClusterMinLpProviders,
         holderClusterTicketTvlPct,
         holderClusterStrictLanes,

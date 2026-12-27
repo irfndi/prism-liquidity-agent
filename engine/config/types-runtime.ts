@@ -221,6 +221,8 @@ export interface AppConfigRuntime {
   readonly holderClusterMaxTop10Pct?: number;
   readonly holderClusterMaxInsiderPct?: number;
   readonly holderClusterMaxSingleOwnerPct?: number;
+  /** Single-block whale dump-impact ENTER limit (drop FRACTION, 0 disables). */
+  readonly maxSingleHolderDumpImpactPct?: number;
   readonly holderClusterMinLpProviders?: number;
   readonly holderClusterTicketTvlPct?: number;
   /** Lanes where unknown holder facts block ENTER (default: none). */
