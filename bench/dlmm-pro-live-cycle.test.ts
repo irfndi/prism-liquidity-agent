@@ -87,6 +87,8 @@ interface FakePortOptions {
   readonly failOpenSend?: boolean;
   /** Throw when the final close tx is sent, AFTER a successful liquidity removal. */
   readonly failCloseSend?: boolean;
+  /** Throw from `buildClosePosition` (entry-intent cleanup failure test). */
+  readonly failCloseBuild?: boolean;
 }
 
 interface FakePort {
@@ -313,6 +315,9 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     async getLatestBlockhash() {
       return "11111111111111111111111111111111";
     },
+    async waitForPositionAccount() {
+      return true;
+    },
     async sendAndConfirmTransaction(transaction) {
       calls.push({ method: "sendAndConfirmTransaction", input: transaction });
       const code = transaction.instructions[0]?.data[0] ?? 0;
@@ -368,6 +373,9 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     },
     async buildClosePosition(input) {
       calls.push({ method: "buildClosePosition", input });
+      if (options.failCloseBuild === true) {
+        throw new Error("close build failed: https://rpc.example/?api-key=supersecret123");
+      }
       return {
         remove:
           BigInt(input.position.liquidityAtomic) > 0n
@@ -1577,6 +1585,72 @@ describe("DLMM Pro live cycle: recoverable entry intents", () => {
     expect(outcome.enters).toHaveLength(0);
     expect(outcome.refusedEnters[0]?.reason).toContain("entry intent could not be persisted");
     expect(fake.sent).toHaveLength(0);
+  });
+
+  it("closes and clears a zero-liquidity orphan intent instead of blocking ENTER forever", async () => {
+    const intents = memoryIntents([intentFor()]);
+    const fake = createFakePort({
+      position: positionRead({
+        slots: [
+          {
+            index: 0,
+            tickLowerId: -1000,
+            tickUpperId: 1000,
+            liquidityAtomic: "0",
+            feeXAtomic: "0",
+            feeYAtomic: "0",
+          },
+        ],
+        liquidityAtomic: "0",
+        principalXAtomic: "0",
+        principalYAtomic: "0",
+      }),
+    });
+    const store = memoryStore();
+    const outcome = await run({
+      store,
+      adapter: makeAdapter(fake),
+      fake,
+      entryIntents: intents,
+      candidates: [],
+    });
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(1);
+    // Only the close tx: a zero-liquidity orphan has nothing to remove/claim.
+    expect(fake.sent).toHaveLength(1);
+    expect(intents.rows).toHaveLength(0);
+    expect(store.rows).toHaveLength(0);
+    expect(
+      outcome.warnings.some((line) => line.includes("[entry-intent] recovered unfinished entry")),
+    ).toBe(true);
+    expect(outcome.refusedEnters.every((row) => !row.reason.includes("[entry-intent]"))).toBe(true);
+  });
+
+  it("logs a redacted warning when the orphan close fails instead of swallowing it", async () => {
+    const intents = memoryIntents([intentFor()]);
+    const fake = createFakePort({ failCloseBuild: true });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const outcome = await run({
+        store: memoryStore(),
+        adapter: makeAdapter(fake),
+        fake,
+        entryIntents: intents,
+      });
+      expect(intents.rows).toHaveLength(1);
+      expect(outcome.enters).toHaveLength(0);
+      expect(outcome.refusedEnters[0]?.reason).toContain("[entry-intent]");
+      const logged = warnSpy.mock.calls.find((args) =>
+        String(args[0]).includes("failed to close orphaned entry intent position"),
+      );
+      expect(logged).toBeDefined();
+      const rendered = JSON.stringify(logged);
+      expect(rendered).toContain(FAKE_POSITION);
+      expect(rendered).toContain("close build failed");
+      expect(rendered).toContain("[REDACTED]");
+      expect(rendered).not.toContain("supersecret123");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("closes a persisted partial entry and blocks ENTER while it stays unresolved", async () => {

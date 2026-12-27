@@ -587,6 +587,70 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
     return port.sendAndConfirmTransaction(signed);
   }
 
+  /**
+   * The open transaction can confirm before the RPC node serves the new
+   * position account as DLMM-Pro-owned. Sending `addLiquidity` inside that
+   * window fails preflight with `AccountOwnedByWrongProgram` (3007 / 0xbbf) and
+   * strands a zero-liquidity orphan, so never submit it until the account is
+   * program-owned at confirmed commitment.
+   */
+  async function awaitPositionAccountVisible(
+    positionAddress: string,
+    action: string,
+  ): Promise<void> {
+    let visible: boolean;
+    try {
+      visible = await port.waitForPositionAccount(positionAddress);
+    } catch (error) {
+      throw new Error(
+        `[dlmm-pro-live] ${action} failed: position account visibility check failed for ` +
+          `${positionAddress} (${formatError(error)})`,
+      );
+    }
+    if (!visible) {
+      throw new Error(
+        `[dlmm-pro-live] ${action}: position ${positionAddress} did not become visible to the ` +
+          `DLMM Pro program before the add-liquidity window expired; addLiquidity was not submitted`,
+      );
+    }
+  }
+
+  /**
+   * True only for a PREFLIGHT simulation failure caused by a position account
+   * the node still reports as owned by another program. A broadcast/landed
+   * transaction can never match (the preflight marker is required), so the
+   * single retry can never double-add liquidity.
+   */
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: catch bindings are unknown by construction and narrowed only for classification.
+  function isPositionVisibilityPreflightError(error: unknown): boolean {
+    const message = formatError(error);
+    return (
+      /simulation failed|preflight/i.test(message) &&
+      /accountownedbywrongprogram|0xbbf\b|\b3007\b/i.test(message)
+    );
+  }
+
+  async function sendAddLiquidity(
+    add: DlmmProBuiltTransaction,
+    positionAddress: string,
+    action: string,
+  ): Promise<string> {
+    await awaitPositionAccountVisible(positionAddress, action);
+    try {
+      return await sendBuilt(add);
+    } catch (error) {
+      if (!isPositionVisibilityPreflightError(error)) throw error;
+      // The failed attempt was rejected at preflight (never broadcast), so one
+      // retry after the account is visible again is safe and never a double-add.
+      try {
+        await awaitPositionAccountVisible(positionAddress, action);
+      } catch {
+        throw error;
+      }
+      return sendBuilt(add);
+    }
+  }
+
   async function pricePoolLegs(
     pool: DlmmProPoolRead,
     amountXAtomic: string | null,
@@ -982,7 +1046,7 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       }
       let addSignature: string;
       try {
-        addSignature = await sendBuilt(plan.add);
+        addSignature = await sendAddLiquidity(plan.add, plan.positionAddress, "openPosition");
       } catch (error) {
         throw new Error(
           `[dlmm-pro-live] openPosition created position ${plan.positionAddress} (tx ${openSignature}) ` +
@@ -1099,7 +1163,11 @@ function buildAdapter(deps: DlmmProLiveDeps): DlmmProLiveAdapter {
       }
       let addSignature: string;
       try {
-        addSignature = await sendBuilt(plan.add);
+        addSignature = await sendAddLiquidity(
+          plan.add,
+          plan.positionAddress,
+          "openMultiRangePosition",
+        );
       } catch (error) {
         throw new Error(
           `[dlmm-pro-live] openMultiRangePosition created position ${plan.positionAddress} (tx ${openSignature}) ` +
