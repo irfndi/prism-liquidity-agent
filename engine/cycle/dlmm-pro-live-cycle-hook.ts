@@ -26,6 +26,7 @@ import { safetyPauseBlockReason } from "../autonomous/safety-pauses.js";
 import {
   createMetadataDlmmProLiveEntryIntentStore,
   createMetadataDlmmProLivePositionStore,
+  dlmmProLiveOpenEquityUsd,
   runDlmmProLiveCycle,
   skippedDlmmProLiveCycle,
   type DlmmProLiveCycleOutcome,
@@ -141,6 +142,13 @@ export interface DlmmProLiveCycleHookInput {
    * stays in place rather than masquerading as an empty book.
    */
   readonly onOpenExposure: (legs: ReadonlyArray<DlmmProLiveExposureLegs>) => void;
+  /**
+   * Publish the VERIFIED open book's equity in USD (0 in paper mode). Optional
+   * so existing fixtures keep working; production wires it to the runtime so
+   * the classic portfolio value counts open DLMM Pro capital and a funded
+   * live entry is not read as a wallet drawdown.
+   */
+  readonly onOpenEquityUsd?: ((equityUsd: number) => void) | undefined;
 }
 
 /** Narrow the live runtime to the hook's inputs at the call site. */
@@ -158,6 +166,9 @@ export function dlmmProLiveCycleHookInput(runtime: LiveProgramRuntime): DlmmProL
     ),
     onOpenExposure: (legs) => {
       runtime.dlmmProLiveOpenLegs = legs;
+    },
+    onOpenEquityUsd: (equityUsd) => {
+      runtime.dlmmProLiveOpenEquityUsd = equityUsd;
     },
   };
 }
@@ -235,6 +246,7 @@ export function runDlmmProLiveCycleHook(
         .filter((record) => record.closedAtMs === null)
         .map((record) => ({ tokenXMint: record.tokenXMint, tokenYMint: record.tokenYMint })),
     );
+    input.onOpenEquityUsd?.(dlmmProLiveOpenEquityUsd(records, input.config.paperTrading === true));
   };
   // Partial progress (a failed/mid-cycle coordinator error) may have changed
   // the book: republish the persisted rows. A failed re-read keeps the previous
@@ -249,6 +261,7 @@ export function runDlmmProLiveCycleHook(
     const liveEnabled = config.dlmmProLiveEnabled === true;
     if ((!liveEnabled || config.paperTrading === true) && emptyBookCache.get(config) === true) {
       input.onOpenExposure([]);
+      input.onOpenEquityUsd?.(0);
       return null;
     }
     const persisted = yield* store.list().pipe(
@@ -497,8 +510,11 @@ export function runDlmmProLiveCycleHook(
     // Publish the FINAL book now that the coordinator has opened/closed/
     // reconciled: a same-cycle DLMM Pro ENTER must be immediately visible to
     // the classic MAX_POSITIONS_PER_TOKEN gate later in this cycle, and a
-    // closed position must drop out of the snapshot.
+    // closed position must drop out of the snapshot. The equity figure keeps
+    // a funded open position inside classic portfolio value in the SAME cycle
+    // (the wallet read later excludes the just-deposited SOL).
     input.onOpenExposure(outcome.openPositions);
+    input.onOpenEquityUsd?.(outcome.openEquityUsd);
     logCycleEnterFailures(outcome.refusedEnters);
     const activity = outcome.exits.length + outcome.enters.length;
     if (activity > 0 || outcome.warnings.length > 0) {

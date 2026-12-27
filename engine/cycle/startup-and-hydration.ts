@@ -873,6 +873,10 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // previous value); until one exists, the classic MAX_POSITIONS_PER_TOKEN
     // gate refuses ENTER fail-closed while DLMM_PRO_LIVE_ENABLED is on.
     rt.dlmmProLiveOpenLegs = null;
+    // Open live DLMM Pro equity is 0 until the hook's first verified book read;
+    // the hook refreshes it at the top of every cycle, BEFORE wallet reconcile
+    // and pool evaluation, so a funded position never reads as a wallet drop.
+    rt.dlmmProLiveOpenEquityUsd = 0;
     rt.staleReadThresholds = {
       staleMs: rt.config.positionStaleReadMs ?? 300_000,
       staleExitMs: rt.config.positionStaleExitMs ?? 1_800_000,

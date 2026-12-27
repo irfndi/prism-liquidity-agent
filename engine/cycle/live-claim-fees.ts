@@ -486,6 +486,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
             rt.paperCashUsd,
             rt.lastWalletBalanceUsd,
             openPositionsForHeadroom,
+            rt.dlmmProLiveOpenEquityUsd,
           );
           return compoundAllocationHeadroomUsd({
             portfolioValueUsd,

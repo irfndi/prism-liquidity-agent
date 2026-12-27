@@ -466,6 +466,7 @@ function runEvaluatePool(
       rt.paperCashUsd + rt.paperRentLockedUsd,
       frame.walletBalanceUsd,
       frame.openPositions,
+      rt.dlmmProLiveOpenEquityUsd,
     );
     frame.dayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
     frame.dayKey = new Date(frame.dayStart).toISOString().slice(0, 10);
@@ -618,6 +619,7 @@ function runEvaluatePool(
       rt.paperCashUsd + rt.paperRentLockedUsd,
       frame.postWalletBalanceUsd,
       frame.postOpenPositions,
+      rt.dlmmProLiveOpenEquityUsd,
     );
     if (rt.config.paperTrading || rt.cycleWalletValuationMeasured) {
       rt.dailyDrawdownPct = computeDailyDrawdownPct(

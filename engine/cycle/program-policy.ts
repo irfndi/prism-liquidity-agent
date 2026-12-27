@@ -375,11 +375,22 @@ export function resolveRedeployPortfolioValueUsd(
   paperCashUsd: number,
   lastWalletBalanceUsd: number,
   openPositions: ReadonlyArray<{ readonly currentValueUsd: number }>,
+  /**
+   * Open live DLMM Pro book equity (principal marks + priced pending fees).
+   * Live-only: those rows live in metadata, not `trackedPositions`, so without
+   * this a funded live position reads as a wallet drawdown. Paper mode never
+   * folds them in (the DLMM Pro paper ledger is separate virtual cash).
+   */
+  dlmmProLiveOpenEquityUsd = 0,
 ): number {
   const openValueUsd = openPositions.reduce((sum, pos) => sum + pos.currentValueUsd, 0);
   if (paperTrading) return paperCashUsd + openValueUsd;
   if (!hasWallet) return paperCashUsd;
-  return lastWalletBalanceUsd + openValueUsd;
+  const liveDlmmProUsd =
+    Number.isFinite(dlmmProLiveOpenEquityUsd) && dlmmProLiveOpenEquityUsd > 0
+      ? dlmmProLiveOpenEquityUsd
+      : 0;
+  return lastWalletBalanceUsd + openValueUsd + liveDlmmProUsd;
 }
 
 /** Routable mints from probe results (positional parallel arrays). */
