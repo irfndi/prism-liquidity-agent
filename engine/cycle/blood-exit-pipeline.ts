@@ -44,10 +44,11 @@ import {
 import type { JsonValue } from "../types.js";
 import type { PoolCooldown } from "../types.js";
 
+// Native family names from `native/blood/prism_kernels.blood` (`FAMILIES`).
 const KERNEL_FAMILY = {
   lowYield: "low-yield",
   tremorExit: "tremor-exit",
-  risk: "risk",
+  risk: "cooldown",
   cooldownWin: "cooldown-win",
   shortfall: "shortfall",
   makerUnwind: "maker-unwind",
@@ -989,6 +990,9 @@ export async function evaluateShortfallBlocksKernel(
   ) {
     return input.fallback;
   }
+  const u64Max = (1n << 64n) - 1n;
+  if (BigInt(input.maxBps) * spot > u64Max) return input.fallback;
+  if (spot > quoted && (spot - quoted) * 10_000n > u64Max) return input.fallback;
   const args: JsonValue = {
     cases: [
       {
