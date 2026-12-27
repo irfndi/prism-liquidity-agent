@@ -636,8 +636,19 @@ export function createCandidateOpsStore(
         try: () => {
           runOne(
             db,
-            `INSERT OR REPLACE INTO pool_cooldowns (pool_address, cooldown_until, reason, consecutive_oor_exits)
-                 VALUES (?, ?, ?, ?)`,
+            `INSERT INTO pool_cooldowns (pool_address, cooldown_until, reason, consecutive_oor_exits)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(pool_address) DO UPDATE SET
+                   cooldown_until = MAX(pool_cooldowns.cooldown_until, excluded.cooldown_until),
+                   reason = CASE
+                     WHEN excluded.cooldown_until >= pool_cooldowns.cooldown_until
+                       THEN excluded.reason
+                     ELSE pool_cooldowns.reason
+                   END,
+                   consecutive_oor_exits = MAX(
+                     pool_cooldowns.consecutive_oor_exits,
+                     excluded.consecutive_oor_exits
+                   )`,
             cooldown.poolAddress,
             cooldown.cooldownUntil,
             cooldown.reason,
@@ -738,11 +749,17 @@ export function createCandidateOpsStore(
                 pool_address = excluded.pool_address,
                 token_mint = excluded.token_mint,
                 operation_type = excluded.operation_type,
-                status = excluded.status,
+                status = CASE
+                  WHEN execution_operations.status = 'confirmed' THEN 'confirmed'
+                  ELSE excluded.status
+                END,
                 amount_atomic = excluded.amount_atomic,
-                tx_signature = excluded.tx_signature,
-                error = excluded.error,
-                updated_at = excluded.updated_at`,
+                tx_signature = COALESCE(excluded.tx_signature, execution_operations.tx_signature),
+                error = CASE
+                  WHEN execution_operations.status = 'confirmed' THEN execution_operations.error
+                  ELSE excluded.error
+                END,
+                updated_at = MAX(execution_operations.updated_at, excluded.updated_at)`,
           operation.id,
           operation.walletAddress,
           operation.agentInstanceId,
