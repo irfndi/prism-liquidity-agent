@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import type { AlertApi, EngineAlert } from "../engine/services.js";
-import {
-  announceSafetyPauseTransition,
-  safetyPauseAlert,
-} from "../engine/cycle/safety-pause-alerts.js";
+import { announceSafetyPauseTransition } from "../engine/cycle/safety-pause-alerts.js";
 
 describe("safety pause alerts", () => {
   it("sends a critical alert on arm and resolve transitions once", async () => {
@@ -40,17 +37,26 @@ describe("safety pause alerts", () => {
     });
   });
 
-  it("builds the alert payload from the transition", () => {
-    const alert = safetyPauseAlert({
-      kind: "triggered",
-      reason: "settlement_overdue",
-      triggeredAt: 10,
-      resolvedAt: null,
-    });
-    expect(alert.type).toBe("safety_pause");
-    expect(alert.severity).toBe("critical");
-    expect(alert.message).toContain("settlement_overdue");
-    expect(alert.data).toEqual({
+  it("builds the alert payload from the transition", async () => {
+    const alerts: EngineAlert[] = [];
+    const alertSvc: AlertApi = {
+      sendAlert: (alert) =>
+        Effect.sync(() => {
+          alerts.push(alert);
+        }),
+      recordFeeClaim: () => Effect.void,
+    };
+    await Effect.runPromise(
+      announceSafetyPauseTransition(alertSvc, {
+        reason: "settlement_overdue",
+        triggeredAt: 10,
+        resolvedAt: null,
+      }),
+    );
+    expect(alerts[0]?.type).toBe("safety_pause");
+    expect(alerts[0]?.severity).toBe("critical");
+    expect(alerts[0]?.message).toContain("settlement_overdue");
+    expect(alerts[0]?.data).toEqual({
       transition: "triggered",
       reason: "settlement_overdue",
       triggeredAt: 10,

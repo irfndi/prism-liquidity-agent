@@ -6,7 +6,7 @@ import {
 } from "../companion-events.js";
 import type { AlertApi, EngineAlert } from "../services.js";
 
-export function safetyPauseAlert(transition: SafetyPauseTransition): EngineAlert {
+function safetyPauseAlert(transition: SafetyPauseTransition): EngineAlert {
   const armed = transition.kind === "triggered";
   return {
     type: "safety_pause",
