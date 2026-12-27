@@ -462,7 +462,10 @@ describe("executeLive", () => {
 
     expect(result.executed).toBe(true);
     expect(enterPositionSpy).toHaveBeenCalledTimes(1);
-    expect(enterPositionSpy.mock.calls[0]![4]).toEqual({ strategySpec: "curve" });
+    expect(enterPositionSpy.mock.calls[0]![4]).toEqual({
+      strategySpec: "curve",
+      onPositionIntent: expect.any(Function),
+    });
   });
 
   it("records single-sided entry legs and metadata from the adapter result", () => {
