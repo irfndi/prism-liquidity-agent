@@ -283,6 +283,7 @@ export type AlertType =
   | "liquidity_drain"
   | "il_dominance"
   | "epoch_regression"
+  | "safety_pause"
   | "settlement_failed"
   | "test";
 
