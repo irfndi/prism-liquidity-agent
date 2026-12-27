@@ -4576,10 +4576,10 @@ test "token2022 unknown and unsupported extensions fail closed" {
             k == token2022_kernels.T22_TRANSFER_FEE_CONFIG ||
             k == token2022_kernels.T22_DEFAULT_ACCOUNT_STATE ||
             k == token2022_kernels.T22_PAUSABLE_CONFIG
-        assert token2022_kernels.token2022_entry_rejects(k, t22_entry_flags(false, true)) ==
-            !supported || always_reject
-        assert token2022_kernels.token2022_entry_rejects(k, t22_entry_flags(true, false)) ==
-            !supported || always_reject || conditional
+        assert (token2022_kernels.token2022_entry_rejects(k, t22_entry_flags(false, true))) ==
+            (!supported || always_reject)
+        assert (token2022_kernels.token2022_entry_rejects(k, t22_entry_flags(true, false))) ==
+            (!supported || always_reject || conditional)
         k = k + 1
     }
 }
