@@ -31,7 +31,10 @@ import {
   usdMicroLessThan,
   usdToMicroUsd,
 } from "./fixed-usd.js";
-import { hotWindowSolBidOorExit, type HotWindowSolBidExitFacts } from "./hot-window-sol-bid.js";
+import {
+  evaluateHotWindowSolBidExit,
+  type HotWindowSolBidExitFacts,
+} from "./hot-window-sol-bid.js";
 
 export interface HotWindowConfig {
   enabled: boolean;
@@ -73,6 +76,12 @@ export interface HotWindowConfig {
    *  (derived from rolling-24h snapshot deltas). This mirrors the manual
    *  "vol/menit > 50k AND vol/5m > 200k" hot-runner rule. */
   shortWindowVolume?: HotWindowShortWindowVolumeConfig | undefined;
+  /** Minimum measured per-pool BASE fee percent (Data API `base_fee_pct`)
+   *  for a hot entry. `0`/absent = off (existing behavior unchanged).
+   *  Empirical PMetaTrader study (478 positions): 1% base-fee pools were
+   *  break-even, >=2% cleared and 5% returned ~27x more, so when armed the
+   *  floor fails CLOSED on an unmeasured base fee. */
+  minBaseFeePct?: number | undefined;
 }
 
 interface HotWindowShortWindowVolumeConfig {
@@ -229,6 +238,9 @@ interface HotWindowEnterInput {
   volume1mUsd?: number | null | undefined;
   /** Estimated volume traded over the last 5 minutes (USD), null when unknown. */
   volume5mUsd?: number | null | undefined;
+  /** Measured per-pool BASE fee percent (Data API `base_fee_pct` preferred,
+   *  else the on-chain pool base fee). Null/absent = unmeasured. */
+  baseFeePct?: number | null | undefined;
 }
 
 export interface HotWindowEnterResult {
@@ -449,6 +461,25 @@ function hasEntrySignal(input: HotWindowEnterInput): boolean {
   );
 }
 
+/**
+ * Base-fee tier floor (opt-in). `minBaseFeePct` unset/0 skips the whole check
+ * (byte-identical existing behavior); when armed, an unmeasured base fee fails
+ * closed and a measured fee below the floor is rejected with the actual and
+ * required rates named in the audit reason.
+ */
+function baseFeeFloorRejection(input: HotWindowEnterInput): string | null {
+  const minBaseFeePct = input.config.minBaseFeePct;
+  if (minBaseFeePct === undefined || !(minBaseFeePct > 0)) return null;
+  const baseFeePct = input.baseFeePct;
+  if (baseFeePct === null || baseFeePct === undefined || !Number.isFinite(baseFeePct)) {
+    return `base fee unknown (${String(baseFeePct)}) < required ${minBaseFeePct}% — failing closed`;
+  }
+  if (baseFeePct < minBaseFeePct) {
+    return `base fee ${baseFeePct}% < required ${minBaseFeePct}%`;
+  }
+  return null;
+}
+
 function areDepthConfigFieldsValid(config: HotWindowConfig): boolean {
   return (
     Number.isFinite(config.minPoolTvlUsd) &&
@@ -462,6 +493,10 @@ export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnt
   const c = input.config;
   if (!c.enabled) {
     return { qualify: false, sizeUsd: 0, rejectReason: "hot-window disabled" };
+  }
+  const baseFeeRejection = baseFeeFloorRejection(input);
+  if (baseFeeRejection !== null) {
+    return { qualify: false, sizeUsd: 0, rejectReason: baseFeeRejection };
   }
   if (!hasEntrySignal(input)) {
     return { qualify: false, sizeUsd: 0, rejectReason: describeMissingSignal(input) };
@@ -508,37 +543,40 @@ interface HotWindowExitInput {
 
 interface HotWindowExitResult {
   exit: boolean;
-  reason?: "timebox" | "oor" | "halt";
+  reason?: "timebox" | "oor" | "runaway" | "halt";
 }
 
 /**
  * OOR verdict: the lane's default symmetric position exits on ANY out-of-range
  * reading (fees stopped, IL bleeding — never twiddle a hot position OOR). A
  * below-market SOL bid defers to its geometric verdict instead (an unfilled
- * bid is out of range by construction and must keep resting).
+ * bid is out of range by construction and must keep resting), which also
+ * carries the opt-in unfilled upside `runaway` reset.
  */
-function hotWindowOorExit(input: HotWindowExitInput): boolean {
-  if (input.belowMarketBid !== undefined) return hotWindowSolBidOorExit(input.belowMarketBid);
-  return input.outOfRangeSince !== null;
+function hotWindowOorReason(input: HotWindowExitInput): "oor" | "runaway" | null {
+  if (input.belowMarketBid !== undefined) return evaluateHotWindowSolBidExit(input.belowMarketBid);
+  return input.outOfRangeSince !== null ? "oor" : null;
 }
 
 /**
  * A held hot position exits when: it is out of range (fees stopped and IL is
- * bleeding — exit immediately, never twiddle a hot position OOR), or it has
- * been held past the short timebox (a hot window does not last), or the daily
- * loss halt is armed. Fail-closed: an unknown age (non-finite) exits.
+ * bleeding — exit immediately, never twiddle a hot position OOR), an unfilled
+ * bid was left behind by a configured runaway rally, or it has been held past
+ * the short timebox (a hot window does not last), or the daily loss halt is
+ * armed. Fail-closed: an unknown age (non-finite) exits.
  *
  * The daily-loss halt and the timebox stay sovereign for every hot entry —
- * including a below-market SOL bid, whose only difference is the OOR verdict
- * (see `hotWindowOorExit`).
+ * including a below-market SOL bid, whose only difference is the geometric
+ * OOR verdict (see `hotWindowOorReason`).
  */
 export function evaluateHotWindowExit(input: HotWindowExitInput): HotWindowExitResult {
   const c = input.config;
   if (input.halted) {
     return { exit: true, reason: "halt" };
   }
-  if (hotWindowOorExit(input)) {
-    return { exit: true, reason: "oor" };
+  const oorReason = hotWindowOorReason(input);
+  if (oorReason !== null) {
+    return { exit: true, reason: oorReason };
   }
   if (!Number.isFinite(input.ageMs) || input.ageMs >= c.holdMaxMs) {
     return { exit: true, reason: "timebox" };

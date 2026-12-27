@@ -64,6 +64,11 @@ export interface AppConfigRuntime {
   /** Data-API `fee_tvl_ratio` 1h floor (%/h) that counts as "printing now".
    *  Default 1.0. Measured fees only. */
   readonly hotWindowPrintingRatio1h?: number;
+  /** Minimum measured per-pool base fee percent (Data API `base_fee_pct`) for
+   *  a hot entry (0 = off; bounded 0..20). Empirical PMetaTrader study: 1%
+   *  base-fee pools were break-even, >=2% cleared, 5% returned ~27x more.
+   *  Fails closed on an unmeasured base fee when armed. */
+  readonly hotWindowMinBaseFeePct?: number;
   /** Min share (entry / pool tvl) for an economic hold. Default 0.005 (0.5%). */
   readonly hotWindowMinSharePct?: number;
   /** Max share — never whale a small pool. Default 0.05 (5%). */
@@ -102,6 +107,21 @@ export interface AppConfigRuntime {
    *  needs 68 bin offsets (fits the 70-bin cap), at binStep 50 it needs 135
    *  and the ENTER is refused. */
   readonly hotWindowSolBidDepthPct?: number;
+  /** Requested top-edge drop from the active bin for the SOL bid, as a
+   *  FRACTION (0.08 == the band's upper edge >= -8% below spot; bounded
+   *  0..0.75; default 0 = the original activeBinId-2 edge). Must stay below
+   *  `hotWindowSolBidDepthPct`; a wider request skips the ENTER with a
+   *  `[hot-window-sol-bid]` reason (never silently clamped). */
+  readonly hotWindowSolBidTopOffsetPct?: number;
+  /** Unfilled upside runaway reset for the SOL bid, as a PRICE fraction
+   *  (0.22 == close and re-center an UNFILLED bid once price rallies +22%
+   *  above the entry anchor; bounded 0..5; default 0 = disabled). Uses the
+   *  entry/re-anchor valuation bin, never the per-cycle active bin. */
+  readonly hotWindowSolBidRunawayPct?: number;
+  /** Default true: a SOL bid blown through its lower edge stops immediately.
+   *  false holds a below-range dip through the timebox/daily halt/loss cap
+   *  (the empirical LAMPORT recovery case). */
+  readonly hotWindowSolBidExitOnBelowRange?: boolean;
   /** Bid-ask flip-up lane: on an OOR-below bid-ask position, withdraw the token
    *  bag and re-list bid-ask asks above market. Default false. */
   readonly bidaskFlipEnabled?: boolean;

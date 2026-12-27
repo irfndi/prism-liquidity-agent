@@ -92,16 +92,31 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
    * wholly below market, so a booked fee or a persisted snapshot whose active
    * bin sat inside `[lower, upper]` since entry proves price reached the bid
    * (a gap-down that recovers above the band before the next scan still
-   * counts). Both facts survive restarts. Fail-open to `false`: an unreadable
-   * history leaves the bid unfilled — the timebox still bounds the position,
-   * so unknown never fabricates an OOR exit.
+   * counts). Both facts survive restarts.
+   *
+   * When the configurable below-range HOLD is on (`exitOnBelowRange: false`),
+   * a snapshot strictly BELOW `lowerBinId` also proves the bid was crossed:
+   * a gap-through to below the band that later bounces above `upperBinId` is
+   * a FILLED-and-recovered dip (the LAMPORT case), and without the widened
+   * lower bound the above-band reading would look "still resting" forever.
+   * The default (`true`) keeps the original strict in-band read byte-identical
+   * — a below-band read already stops out on that path. DLMM bin ids are
+   * int32-bounded, so `Number.MIN_SAFE_INTEGER` covers every possible bin.
+   *
+   * Fail-open to `false`: an unreadable history leaves the bid unfilled — the
+   * timebox still bounds the position, so unknown never fabricates an exit.
    */
-  function hotBidFilled(pos: PositionRecord, nowMs: number): Effect.Effect<boolean, never> {
+  function hotBidFilled(
+    pos: PositionRecord,
+    nowMs: number,
+    exitOnBelowRange: boolean,
+  ): Effect.Effect<boolean, never> {
     if (pos.cumulativeFeesClaimedUsd > 0) return Effect.succeed(true);
     const since = Math.max(pos.timestamp, pos.lastRebalanceAt > 0 ? pos.lastRebalanceAt + 1 : 0);
     if (!Number.isFinite(since) || since > nowMs) return Effect.succeed(false);
+    const lowerBinId = exitOnBelowRange ? pos.lowerBinId : Number.MIN_SAFE_INTEGER;
     return rt.db
-      .existsSnapshotInBinRange(pos.poolAddress, since, nowMs, pos.lowerBinId, pos.upperBinId)
+      .existsSnapshotInBinRange(pos.poolAddress, since, nowMs, lowerBinId, pos.upperBinId)
       .pipe(Effect.catch(() => Effect.succeed(false)));
   }
   /** Exit decision for one held hot position (null = keep holding). */
@@ -151,12 +166,27 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
         // verdict is geometric (see evaluateHotWindowExit), and the fill
         // evidence decides whether an above-band reading is "still resting"
         // or "filled and recovered".
+        //
+        // ANCHOR CHOICE (verified in code): `valuation_anchor_bin_id` is the
+        // persisted OPEN / last-re-anchor bin — seeded at ENTER for live
+        // (`buildLivePositionRecord`) and paper (`paper-ledger`), COALESCEd by
+        // the positions upsert (a NULL save can never clear it) and re-stamped
+        // only by a rebalance. The `active_bin_id` column is a full-replace
+        // value: it is the entry bin for legacy rows (the only anchor they
+        // have) but adoption/current-bin paths write it with whatever bin they
+        // saw, so it is a FALLBACK only. For a legacy row without an anchor
+        // the fallback equals the current bin → ratio 0 → runaway fails open
+        // instead of fabricating an exit.
         const belowMarketBid = isHotWindowSolBidPosition(pos)
           ? {
               activeBinId: pool.activeBinId,
               lowerBinId: pos.lowerBinId,
               upperBinId: pos.upperBinId,
-              filled: yield* hotBidFilled(pos, nowMs),
+              filled: yield* hotBidFilled(pos, nowMs, hotCfg.solBidExitOnBelowRange),
+              binStep: pool.binStep,
+              entryActiveBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
+              runawayPct: hotCfg.solBidRunawayPct,
+              exitOnBelowRange: hotCfg.solBidExitOnBelowRange,
             }
           : undefined;
         const exit = hotWindowPositionExit({
@@ -347,6 +377,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
         volume24hUsd: measuredVolume24h,
         volume1mUsd: shortVolumes.volume1mUsd,
         volume5mUsd: shortVolumes.volume5mUsd,
+        baseFeePct: datapiStats?.baseFeePct ?? pool.baseFeePct ?? null,
       });
       if (enterEval.qualify) {
         return resolveHotWindowBidEnter({
@@ -402,6 +433,9 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
       dailyLossHaltUsd: rt.config.hotWindowDailyLossHaltUsd ?? 3,
       maxOpen: rt.config.hotWindowMaxOpen ?? 2,
       lossReentryBlockMs: rt.config.hotWindowReentryBlockMs ?? 3_600_000,
+      minBaseFeePct: rt.config.hotWindowMinBaseFeePct ?? 0,
+      solBidRunawayPct: rt.config.hotWindowSolBidRunawayPct ?? 0,
+      solBidExitOnBelowRange: rt.config.hotWindowSolBidExitOnBelowRange !== false,
       volumeSpike: buildHotWindowVolumeSpike(
         rt.config.flashVolumeTriggerEnabled,
         rt.config.flashBaselineWindow,

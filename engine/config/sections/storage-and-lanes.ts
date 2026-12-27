@@ -143,6 +143,9 @@ export function loadStorageAndLanesSection(
       1,
       50,
     );
+    // Base-fee tier floor (percent; 0 = off). Empirical PMetaTrader study:
+    // 1% base-fee pools were break-even, >=2% cleared and 5% returned ~27x more.
+    const hotWindowMinBaseFeePct = yield* validatedNumber("HOT_WINDOW_MIN_BASE_FEE_PCT", 0, 0, 20);
     const hotWindowMinSharePct = yield* validatedNumber(
       "HOT_WINDOW_MIN_SHARE_PCT",
       0.001,
@@ -212,6 +215,25 @@ export function loadStorageAndLanesSection(
       HOT_WINDOW_SOL_BID_DEFAULT_DEPTH_PCT,
       HOT_WINDOW_SOL_BID_MAX_DEPTH_PCT,
     );
+    // Top-edge empty gap and the unfilled-runaway reset (both fractions; 0 =
+    // the lane's original geometry/timebox behavior). `exitOnBelowRange`
+    // defaults true = the original immediate lower-edge stop.
+    const hotWindowSolBidTopOffsetPct = yield* validatedNumber(
+      "HOT_WINDOW_SOL_BID_TOP_OFFSET_PCT",
+      0,
+      0,
+      0.75,
+    );
+    const hotWindowSolBidRunawayPct = yield* validatedNumber(
+      "HOT_WINDOW_SOL_BID_RUNAWAY_PCT",
+      0,
+      0,
+      5,
+    );
+    const hotWindowSolBidExitOnBelowRange = yield* validatedBoolean(
+      "HOT_WINDOW_SOL_BID_EXIT_ON_BELOW_RANGE",
+      true,
+    );
 
     // ── Bid-ask flip-up / bonus-stage / TP re-arm lanes ─────────────────────
     const bidaskFlipEnabled = yield* validatedBoolean("BIDASK_FLIP_ENABLED", false);
@@ -272,6 +294,7 @@ export function loadStorageAndLanesSection(
         hotWindowMaxPoolTvlUsd,
         hotWindowMinPoolTvlUsd,
         hotWindowPrintingRatio1h,
+        hotWindowMinBaseFeePct,
         hotWindowMinSharePct,
         hotWindowMaxSharePct,
         hotWindowHoldMaxMs,
@@ -284,6 +307,9 @@ export function loadStorageAndLanesSection(
         hotWindowMinVolume5mUsd,
         hotWindowSingleSidedSolEnabled,
         hotWindowSolBidDepthPct,
+        hotWindowSolBidTopOffsetPct,
+        hotWindowSolBidRunawayPct,
+        hotWindowSolBidExitOnBelowRange,
         bidaskFlipEnabled,
         bidaskFlipHalfWidthBins,
         bidaskFlipGapBins,
