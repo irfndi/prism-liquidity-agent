@@ -254,14 +254,6 @@ pub struct CaseFile {
     pub cases: Vec<VerdictCase>,
 }
 
-fn push_bool(mut out: std.bytes.Bytes, value: bool) {
-    if value {
-        out.push_str("true")
-    } else {
-        out.push_str("false")
-    }
-}
-
 fn emit_gas_row(c: GasCase, first: bool, mut out: std.bytes.Bytes) {
     if !first {
         out.push_str(",")

@@ -530,10 +530,6 @@ fn fixed(x: f64, digits: u64) -> str {
     }
 }
 
-fn int_text(x: f64) -> str {
-    fixed(x, 0)
-}
-
 /// JavaScript `${number}` text: shortest decimal without a trailing `.0`.
 fn number_text(x: f64) -> str {
     let text = std.text.show(x)

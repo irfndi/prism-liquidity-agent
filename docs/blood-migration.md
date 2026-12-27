@@ -1318,6 +1318,26 @@ kernel families** (33,802 + 782) plus the eight frame families; `blood test`
 - `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
   every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
   upstream-drift canary. It cannot turn `main` red.
+- **Static analysis (`bun run blood:bandage`).** The
+  [`anveld-dev/bandage`](https://github.com/anveld-dev/bandage) analyzer (dead code, duplication,
+  architecture, complexity) runs over `native/blood/` as an ADVISORY lane beside the parity
+  gate. `scripts/blood/bandage.ts` pins release **0.2.0** with its reviewed SHA-256 per asset
+  (linux-x86_64 `43d508a6…`, linux-arm64 `54ad7697…`, macos-arm64 `f8d305d0…`; never `latest`),
+  resolves `PRISM_BANDAGE_BIN` → `~/.cache/prism-bandage/v0.2.0/bandage` → `bandage` on `PATH`,
+  and forwards bandage's own subcommands and flags (`dead-code`, `duplication`, `architecture`,
+  `complexity`, `explain`, `trace`, `--format json|sarif|github`). `--install` (or
+  `PRISM_BANDAGE_DOWNLOAD=1`) downloads the pinned asset and refuses to extract unless the
+  digest matches; with no binary and no download request the command prints a SKIP and exits 0.
+  The CI job installs the same pinned artifact, verifies the linux-x86_64 digest and runs it with
+  `continue-on-error: true`, so it is information, never a gate. On 2026-12-27 the run agreed
+  with `blood lint --dead` exactly: three dead definitions (`maker_unwind_kernels.push_bool`,
+  `report.int_text`, `tui_frame.COLUMNS`), since deleted with parity re-verified; the remaining
+  findings are duplication (7.6% of lines: the number-format/fixture-decode boilerplate every
+  kernel file carries and three copies of the frame `pad_start`/`pad_end` helpers), two dispatch
+  functions over the complexity limit (`prism_kernels.run_family` 41, `policy_guard_kernels.run`
+  30), and duplicate-function reports for deliberately per-namespace kernels
+  (`stop_loss_breached` vs `trailing_drawdown_breached`, exit-impact vs settlement-shortfall,
+  `pct_capped_micro` vs `entry_cap_micro`). Nothing under `engine/` or `native/lean/` changed.
 
 The TS seams this gates are the live functions, exported rather than duplicated:
 `poolScorePenaltyBps` / `poolScoreFinalCenti` in `engine/pool-score.ts` (renamed from the

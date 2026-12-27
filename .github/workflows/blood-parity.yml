@@ -188,6 +188,26 @@ jobs:
           BLOOD_PARITY_REQUIRED: "1"
         run: bun run scripts/blood/parity.ts --build
 
+      - name: Bandage static analysis (advisory)
+        continue-on-error: true
+        # Dead code, duplication, architecture and complexity over native/blood/.
+        # Advisory beside the parity gate, never a merge requirement. Pinned to the
+        # reviewed v0.2.0 artifact and digest — never `latest` — and the same pin
+        # lives in scripts/blood/bandage.ts; bench/blood-bandage.test.ts fails if
+        # the two drift apart.
+        env:
+          BANDAGE_PIN: 0.2.0
+          BANDAGE_SHA256: 43d508a6e057efebcef180f60c52d5eec6c434164974324547af03bab940138d
+        run: |
+          set -euo pipefail
+          archive="bandage-linux-x86_64.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/anveld-dev/bandage/releases/download/v${BANDAGE_PIN}/${archive}"
+          echo "${BANDAGE_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p bandage-bin
+          tar -xzf "$archive" -C bandage-bin bandage
+          PRISM_BANDAGE_BIN="$PWD/bandage-bin/bandage" bun run blood:bandage --format github --color never
+
       - name: Summarize
         if: always()
         run: |
