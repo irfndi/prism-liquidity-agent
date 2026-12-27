@@ -128,12 +128,32 @@ export function createSwaps(
     | { readonly ok: true; readonly addresses: ReadonlyArray<PublicKey> }
     | { readonly ok: false; readonly kind: "unresolved" | "decode"; readonly cause?: unknown };
 
-  function resolveAddressLookupTable(tableKey: PublicKey): Effect.Effect<LookupTableResolution> {
+  function maxLookupIndex(lookup: {
+    readonly writableIndexes: ReadonlyArray<number>;
+    readonly readonlyIndexes: ReadonlyArray<number>;
+  }): number {
+    let max = -1;
+    for (const index of lookup.writableIndexes) max = Math.max(max, index);
+    for (const index of lookup.readonlyIndexes) max = Math.max(max, index);
+    return max;
+  }
+
+  function resolveAddressLookupTable(
+    tableKey: PublicKey,
+    maxRequiredIndex: number,
+  ): Effect.Effect<LookupTableResolution> {
     return Effect.gen(function* () {
       const cacheKey = tableKey.toBase58();
       const now = Date.now();
       const cached = altAddressCache.get(cacheKey);
-      if (cached !== undefined && now - cached.fetchedAt <= ALT_ADDRESS_CACHE_TTL_MS) {
+      // A table is append-only: a cached snapshot that already covers every
+      // index this transaction reads stays valid, but a shorter snapshot may
+      // predate an extension and must be refetched inside the TTL.
+      if (
+        cached !== undefined &&
+        now - cached.fetchedAt <= ALT_ADDRESS_CACHE_TTL_MS &&
+        cached.addresses.length > maxRequiredIndex
+      ) {
         return { ok: true, addresses: cached.addresses };
       }
       const infoResult = yield* Effect.result(rpcCall((conn) => conn.getAccountInfo(tableKey)));
@@ -643,7 +663,7 @@ export function createSwaps(
       if (versioned.message.version === 0) {
         for (const lookup of versioned.message.addressTableLookups) {
           const tableKey = lookup.accountKey;
-          const resolution = yield* resolveAddressLookupTable(tableKey);
+          const resolution = yield* resolveAddressLookupTable(tableKey, maxLookupIndex(lookup));
           if (!resolution.ok) {
             return yield* Effect.fail(
               swapValidationError(
@@ -802,7 +822,7 @@ export function createSwaps(
       const writable: string[] = [];
       const readonly: string[] = [];
       for (const lookup of message.addressTableLookups) {
-        const resolution = yield* resolveAddressLookupTable(lookup.accountKey);
+        const resolution = yield* resolveAddressLookupTable(lookup.accountKey, maxLookupIndex(lookup));
         if (!resolution.ok) return keys;
         const addresses = resolution.addresses;
         for (const index of lookup.writableIndexes) {
