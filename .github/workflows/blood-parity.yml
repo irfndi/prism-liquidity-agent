@@ -74,6 +74,7 @@ on:
       - "engine/volatility-units.ts"
       - "engine/volume-auth-floor.ts"
       - "engine/version-policy.ts"
+      - "engine/sol-bid-research.ts"
       - "engine/venues/clmm-paper-kernel.ts"
   workflow_dispatch:
   schedule:
@@ -186,6 +187,7 @@ jobs:
           bun run scripts/blood/gen-version-policy-fixtures.ts
           bun run scripts/blood/gen-copy-signal-fixtures.ts
           bun run scripts/blood/gen-clmm-paper-fixtures.ts
+          bun run scripts/blood/gen-sol-bid-fixtures.ts
           bun run scripts/blood/gen-companion-card-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 

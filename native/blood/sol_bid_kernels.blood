@@ -1,0 +1,180 @@
+// SOL deep-bid paper research lane integer/boolean kernels (sol-bid family).
+//
+// Three oracles must agree:
+// - TS oracles: `solBidResearchActive`, `solBidWidthFeasible` and
+//   `solBidObservationIsFilled` in `engine/sol-bid-research.ts`; the entry
+//   admission rule mirrors `resolveRunnerBandGeometry` in
+//   `engine/cycle/entry-geometry.ts` (research lane blocks an infeasible band)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `sol_bid_research_active`, `sol_bid_width_ok`, `sol_bid_entry_admitted`,
+//   `sol_bid_fill_evidence`
+// - this file
+//
+// The close-cost kernel `sol_bid_close_cost_c` remains TS-only because
+// `solBidPaperCloseCostsUsd` carries floating-point USD intermediates.
+namespace sol_bid_kernels
+
+@derive(Copy)
+pub struct LaneFlags {
+    pub enabled: bool,
+    pub paper: bool,
+}
+
+pub fn sol_bid_research_active(flags: LaneFlags) -> bool {
+    flags.enabled && flags.paper
+}
+
+pub fn sol_bid_width_ok(required: u64, max_width: u64) -> bool {
+    required > 0 && required <= max_width
+}
+
+@derive(Copy)
+pub struct EntryFlags {
+    pub research_active: bool,
+    pub band_ok: bool,
+}
+
+pub fn sol_bid_entry_admitted(flags: EntryFlags) -> bool {
+    !flags.research_active || flags.band_ok
+}
+
+@derive(Copy)
+pub struct FillFlags {
+    pub in_band: bool,
+    pub fees_positive: bool,
+    pub observed: bool,
+}
+
+pub fn sol_bid_fill_evidence(flags: FillFlags) -> bool {
+    flags.in_band || flags.fees_positive || flags.observed
+}
+
+@derive(std.Json)
+pub struct LaneCase {
+    pub name: str,
+    pub enabled: bool,
+    pub paper: bool,
+    pub expected_runs: bool,
+}
+
+@derive(std.Json)
+pub struct WidthCase {
+    pub name: str,
+    pub required: u64,
+    pub max_width: u64,
+    pub expected_ok: bool,
+}
+
+@derive(std.Json)
+pub struct EntryCase {
+    pub name: str,
+    pub enabled: bool,
+    pub paper: bool,
+    pub required: u64,
+    pub max_width: u64,
+    pub research_active: bool,
+    pub band_ok: bool,
+    pub expected_admitted: bool,
+}
+
+@derive(std.Json)
+pub struct FillCase {
+    pub name: str,
+    pub in_band: bool,
+    pub fees_positive: bool,
+    pub observed: bool,
+    pub expected_filled: bool,
+}
+
+@derive(std.Json)
+pub struct SolBidFile {
+    pub lane: Vec<LaneCase>,
+    pub width: Vec<WidthCase>,
+    pub entry: Vec<EntryCase>,
+    pub fill: Vec<FillCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_bool(family: str, name: str, verdict: bool, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    push_bool(mut out, verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<SolBidFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.lane.len() {
+        let c = file.lane[i]
+        emit_bool(
+            "sol_bid_paper_runs",
+            c.name,
+            sol_bid_research_active(LaneFlags { enabled: c.enabled, paper: c.paper }),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.width.len() {
+        let c = file.width[i]
+        emit_bool(
+            "sol_bid_width",
+            c.name,
+            sol_bid_width_ok(c.required, c.max_width),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.entry.len() {
+        let c = file.entry[i]
+        emit_bool(
+            "sol_bid_entry",
+            c.name,
+            sol_bid_entry_admitted(EntryFlags {
+                research_active: c.research_active,
+                band_ok: c.band_ok,
+            }),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.fill.len() {
+        let c = file.fill[i]
+        emit_bool(
+            "sol_bid_fill",
+            c.name,
+            sol_bid_fill_evidence(FillFlags {
+                in_band: c.in_band,
+                fees_positive: c.fees_positive,
+                observed: c.observed,
+            }),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

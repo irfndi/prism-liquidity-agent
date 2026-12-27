@@ -82,6 +82,7 @@ import { txPriority } from "./parity-tx-priority.js";
 import { versionPolicy } from "./parity-version-policy.js";
 import { copySignal } from "./parity-copy-signal.js";
 import { clmmPaper } from "./parity-clmm-paper.js";
+import { solBid } from "./parity-sol-bid.js";
 import { companionCardFrameDiffs, companionCardGoldenDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1889,6 +1890,7 @@ const FAMILIES = [
   versionPolicy,
   copySignal,
   clmmPaper,
+  solBid,
 ];
 
 function hasBlood(): boolean {
