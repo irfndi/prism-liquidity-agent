@@ -1,5 +1,4 @@
 import type { Database } from "bun:sqlite";
-import { feeConversionQueueMigration } from "./fee-conversion-queue.js";
 
 /**
  * One fee_claims row per on-chain claim signature: position_id/sweep rows use
@@ -7,7 +6,7 @@ import { feeConversionQueueMigration } from "./fee-conversion-queue.js";
  * being double-counted by PnL reads. Duplicate legacy rows are collapsed to the
  * earliest row before the unique partial index is created.
  */
-const feeClaimsTxSignatureIndexMigration = {
+export const feeClaimsTxSignatureIndexMigration = {
   version: 59,
   name: "fee_claims_tx_signature_unique",
   up: (db: Database) => {
@@ -25,9 +24,3 @@ const feeClaimsTxSignatureIndexMigration = {
     `);
   },
 } as const;
-
-/** Tail migration list kept outside db.ts (file-size ratchet). */
-export const dbTailMigrations = [
-  feeConversionQueueMigration,
-  feeClaimsTxSignatureIndexMigration,
-] as const;
