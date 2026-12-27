@@ -510,6 +510,9 @@ export function createEntryPosition(
         );
 
         const positionKeypair = new Keypair();
+        if (options?.onPositionIntent !== undefined) {
+          yield* options.onPositionIntent(positionKeypair.publicKey.toBase58());
+        }
 
         const tx = yield* Effect.tryPromise(() =>
           dlmm.initializePositionAndAddLiquidityByStrategy({

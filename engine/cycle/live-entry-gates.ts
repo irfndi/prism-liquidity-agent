@@ -10,6 +10,7 @@ import {
   isWithinUtcSessionWindow,
 } from "../entry-session-gate.js";
 import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
+import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
@@ -40,6 +41,7 @@ import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
+import { evaluateLvrFeeHurdleGate } from "./entry-economic-gates.js";
 import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
 import * as Effect from "effect/Effect";
 import type { ChurnEntry } from "../churn-guard.js";
@@ -633,6 +635,11 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         entrySizeActiveBinDepthFraction > 0
           ? yield* resolveActiveBandDepthUsd(rt, frame, frame.rangeHalfWidth)
           : null;
+      const lpSizingCaps = resolveLpEntrySizingCaps({
+        config: rt.config,
+        equityUsd: frame.portfolioValueUsd,
+        kellyInputs: frame.cycle.kellySizeInputs ?? null,
+      });
       const faProposedSizeUsd = computeEntrySizeUsd({
         walletBalanceUsd: frame.walletBalanceUsd,
         tvlUsd: frame.pool.tvlUsd,
@@ -642,6 +649,8 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         tvlFraction: rt.config.entrySizeTvlFraction,
         activeBandDepthUsd,
         entrySizeActiveBinDepthFraction,
+        riskBudget: lpSizingCaps.riskBudget,
+        fractionalKelly: lpSizingCaps.fractionalKelly,
       });
       if (faProposedSizeUsd < rt.entryFloorUsd()) {
         yield* rt.audit
@@ -1068,6 +1077,14 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       }
 
       if (yield* checkFeeVolatilityGate()) return true;
+
+      // [lvr-gate] continuous concentrated-liquidity LVR hurdle: a tight band's
+      // curvature makes continuous arbitrage bleed σ²/8 × the concentration
+      // factor per day even on a flat window. Rejects only when the MEASURED
+      // (datapi) fee yield cannot cover that LVR at MIN_FEE_TO_LVR_RATIO.
+      // Shipped default 0 returns before measuring; modeled fees / unknown
+      // volatility / unusable model inputs fail open.
+      if ((yield* evaluateLvrFeeHurdleGate(rt, frame)).blocked) return true;
       return false;
     });
   }

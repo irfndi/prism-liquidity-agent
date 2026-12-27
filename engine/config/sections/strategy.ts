@@ -122,6 +122,10 @@ export function loadStrategySection(
     // is bounded by the MAX_REBALANCE_RANGE_BINS half-cap, and clamps to [0,50].
     // 0 disables the floor (pre-Wave flat bin-count behavior).
     const minRangeHalfWidthPct = yield* validatedNumber("MIN_RANGE_HALF_WIDTH_PCT", 0, 5, 50);
+    // [lvr-gate] ENTER floor: measured daily fee yield / concentrated LVR.
+    // 0 disables (the shipped default keeps the pre-gate behavior); >0 needs
+    // MEASURED (datapi) fees and a measured volatility series, else fails open.
+    const minFeeToLvrRatio = yield* validatedNumber("MIN_FEE_TO_LVR_RATIO", 0, 0, 20);
 
     // ─── Opt-in support-anchored asymmetric range (paper-first A/B) ───────────
     const supportRangeEnabled = yield* validatedBoolean("SUPPORT_RANGE_ENABLED", false);
@@ -814,6 +818,7 @@ export function loadStrategySection(
       entryRangeHalfWidthBins,
       volatilityAdaptiveRanges,
       minRangeHalfWidthPct,
+      minFeeToLvrRatio,
       supportRangeEnabled,
       supportRangeDefaultLowerPct,
       supportRangeExtendedLowerPct,

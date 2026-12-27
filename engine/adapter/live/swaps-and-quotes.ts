@@ -795,10 +795,16 @@ export function createSwaps(
       prunePreparedState(preparedAt);
       preparedTransactions.set(signed.transactionBase64, preparedAt);
       trimOldestCacheEntries(preparedTransactions, 5000);
+      const preparedSignature = signedTransactionSignature(
+        signed.transactionFormat === "legacy"
+          ? Transaction.from(Buffer.from(signed.transactionBase64, "base64"))
+          : VersionedTransaction.deserialize(Buffer.from(signed.transactionBase64, "base64")),
+      );
       return {
         quote,
         ...signed,
         preparedAt,
+        ...(preparedSignature !== null ? { preparedSignature } : undefined),
         ...(lastValidBlockHeight !== undefined ? { lastValidBlockHeight } : undefined),
       };
     });
@@ -1188,11 +1194,19 @@ export function createSwaps(
     }).pipe(Effect.map((quote) => quote.rawQuote));
   }
 
-  function executeValidatedQuote(quote: SwapQuote): Effect.Effect<string, Error> {
+  function executeValidatedQuote(
+    quote: SwapQuote,
+    onBroadcast?: (signature: string) => Effect.Effect<void, never>,
+  ): Effect.Effect<string, Error> {
     return Effect.gen(function* () {
       const prepared = yield* prepareSwap(quote);
       yield* simulateSwap(prepared);
-      return yield* submitSwap(prepared);
+      return yield* submitSwap(
+        prepared,
+        onBroadcast === undefined
+          ? undefined
+          : (signature) => onBroadcast(signature).pipe(Effect.catch(() => Effect.void)),
+      );
     });
   }
 
@@ -1233,6 +1247,7 @@ export function createSwaps(
     outputMint: string,
     amountAtomic: bigint,
     quoteData?: JsonValue,
+    onBroadcast?: (signature: string) => Effect.Effect<void, never>,
   ): Effect.Effect<string, Error> {
     return Effect.gen(function* () {
       const rawQuote = quoteData ?? (yield* quoteSwapToken(inputMint, outputMint, amountAtomic));
@@ -1254,7 +1269,7 @@ export function createSwaps(
           }),
         );
       }
-      return yield* executeValidatedQuote(quote);
+      return yield* executeValidatedQuote(quote, onBroadcast);
     });
   }
   return {

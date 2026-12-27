@@ -860,6 +860,7 @@ function makePaperDb() {
       Effect.sync(() => {
         calls.saved.push(pos);
       }),
+    setMetadata: () => Effect.void,
     savePositionEvent: (evt: DbEventRow) =>
       Effect.sync(() => {
         calls.events.push(evt);

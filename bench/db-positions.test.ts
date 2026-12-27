@@ -403,4 +403,75 @@ describe("DbService — positions", () => {
       layer,
     );
   });
+
+  it("does not resurrect a closed position from a stale open snapshot", () => {
+    const layer = makeLayer();
+    const pos = makePosition({ positionId: "paper-closed", poolAddress: "pool-closed" });
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        yield* db.closePosition(pos.positionId, 12.5, 0.25);
+        yield* db.savePosition({ ...pos, currentValueUsd: 77 });
+        const retrieved = yield* db.getPosition(pos.positionId);
+        expect(retrieved!.closedAt).not.toBeNull();
+        expect(retrieved!.realizedPnlUsd).toBeCloseTo(12.5, 6);
+        expect(retrieved!.realizedPnlSol).toBeCloseTo(0.25, 6);
+      }),
+      layer,
+    );
+  });
+
+  it("refuses to mark a closed position pending verification", () => {
+    const layer = makeLayer();
+    const pos = makePosition({
+      positionId: "paper-closed-pending",
+      poolAddress: "pool-closed-pending",
+    });
+
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(pos);
+        yield* db.closePosition(pos.positionId, -1);
+        const marked = yield* db.markClosePendingVerification(pos.positionId, 123).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+        expect(marked).toBe(false);
+        expect(yield* db.getPendingCloseVerificationPositions()).toEqual([]);
+      }),
+      layer,
+    );
+  });
+});
+
+describe("position_events EXIT uniqueness", () => {
+  it("keeps only the first EXIT event for a position", () => {
+    const layer = DbLive(":memory:");
+    run(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const baseEvent = {
+          poolAddress: "pool-exit-unique",
+          positionPubKey: "pos-exit-unique",
+          positionId: "pos-exit-unique",
+          event: "EXIT" as const,
+          valueUsd: 100,
+          feesUsd: null,
+          price: 1,
+          metadata: null,
+          createdAt: 1000,
+        };
+        yield* db.savePositionEvent({ ...baseEvent, id: "exit-1" });
+        yield* db
+          .savePositionEvent({ ...baseEvent, id: "exit-2", createdAt: 2000 })
+          .pipe(Effect.catch(() => Effect.void));
+        const events = yield* db.getPositionEventsByPosition("pos-exit-unique");
+        expect(events.filter((e) => e.event === "EXIT")).toHaveLength(1);
+      }),
+      layer,
+    );
+  });
 });

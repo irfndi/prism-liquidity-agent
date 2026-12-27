@@ -52,6 +52,10 @@ export interface TxHistoryDb {
   deleteMetadata?: (key: string) => Promise<void>;
   savePosition: (pos: PositionRecord) => Promise<void>;
   savePositionEvent: (event: TxHistoryPositionEvent) => Promise<void>;
+  /** Existing events for a position; enables repairing a partial backfill. */
+  getPositionEventsByPosition?: (
+    positionId: string,
+  ) => Promise<ReadonlyArray<{ readonly event: string }>>;
 }
 
 export interface TxHistoryPoolInfo {

@@ -545,7 +545,7 @@ export function createCandidateOpsStore(
       tryDb(() => {
         runOne(
           db,
-          `INSERT INTO fee_claims (
+          `INSERT OR IGNORE INTO fee_claims (
                 id, pool_address, position_pubkey, fee_x, fee_y,
                 platform_fee_x, platform_fee_y, net_fee_x, net_fee_y,
                 operator_fee_x, operator_fee_y,
@@ -636,8 +636,19 @@ export function createCandidateOpsStore(
         try: () => {
           runOne(
             db,
-            `INSERT OR REPLACE INTO pool_cooldowns (pool_address, cooldown_until, reason, consecutive_oor_exits)
-                 VALUES (?, ?, ?, ?)`,
+            `INSERT INTO pool_cooldowns (pool_address, cooldown_until, reason, consecutive_oor_exits)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(pool_address) DO UPDATE SET
+                   cooldown_until = MAX(pool_cooldowns.cooldown_until, excluded.cooldown_until),
+                   reason = CASE
+                     WHEN excluded.cooldown_until >= pool_cooldowns.cooldown_until
+                       THEN excluded.reason
+                     ELSE pool_cooldowns.reason
+                   END,
+                   consecutive_oor_exits = MAX(
+                     pool_cooldowns.consecutive_oor_exits,
+                     excluded.consecutive_oor_exits
+                   )`,
             cooldown.poolAddress,
             cooldown.cooldownUntil,
             cooldown.reason,
@@ -738,11 +749,17 @@ export function createCandidateOpsStore(
                 pool_address = excluded.pool_address,
                 token_mint = excluded.token_mint,
                 operation_type = excluded.operation_type,
-                status = excluded.status,
+                status = CASE
+                  WHEN execution_operations.status = 'confirmed' THEN 'confirmed'
+                  ELSE excluded.status
+                END,
                 amount_atomic = excluded.amount_atomic,
-                tx_signature = excluded.tx_signature,
-                error = excluded.error,
-                updated_at = excluded.updated_at`,
+                tx_signature = COALESCE(excluded.tx_signature, execution_operations.tx_signature),
+                error = CASE
+                  WHEN execution_operations.status = 'confirmed' THEN execution_operations.error
+                  ELSE excluded.error
+                END,
+                updated_at = MAX(execution_operations.updated_at, excluded.updated_at)`,
           operation.id,
           operation.walletAddress,
           operation.agentInstanceId,
@@ -795,7 +812,13 @@ export function createCandidateOpsStore(
               ON CONFLICT(wallet_address, agent_instance_id) DO UPDATE SET
                 reason = excluded.reason,
                 triggered_at = excluded.triggered_at,
-                resolved_at = excluded.resolved_at`,
+                resolved_at = excluded.resolved_at
+              WHERE (excluded.resolved_at IS NOT NULL
+                     AND wallet_safety_pauses.resolved_at IS NULL)
+                 OR (excluded.resolved_at IS NULL
+                     AND excluded.triggered_at >= wallet_safety_pauses.triggered_at
+                     AND (wallet_safety_pauses.resolved_at IS NULL
+                          OR excluded.triggered_at > wallet_safety_pauses.resolved_at))`,
           pause.walletAddress,
           pause.agentInstanceId,
           pause.reason,

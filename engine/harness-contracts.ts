@@ -28,7 +28,20 @@ export const HARNESS_ENVELOPE_SCHEMA_VERSION = 1;
  * with the last entry of `MIGRATIONS` in `engine/db.ts` (the golden contract
  * suite asserts a fresh database's max `_migrations` version equals this).
  */
-export const MAX_SUPPORTED_DB_MIGRATION_VERSION = 58;
+export const MAX_SUPPORTED_DB_MIGRATION_VERSION = 61;
+
+/**
+ * Typed error raised when the schema guard cannot read `_migrations` because
+ * another connection kept SQLite locked past the retry budget. Distinct from
+ * `SchemaVersionMismatchError`: the database is contended, not newer, so the
+ * caller should retry instead of upgrading Prism.
+ */
+export class DatabaseBusyError extends Schema.TaggedError<
+  DatabaseBusyError,
+  { readonly brand: unique symbol }
+>()("DatabaseBusyError", {
+  message: Schema.String,
+}) {}
 
 /** Typed error raised when a DB was migrated by a newer Prism binary. */
 export class SchemaVersionMismatchError extends Schema.TaggedError<

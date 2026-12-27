@@ -21,8 +21,9 @@ function run(config: Partial<LiveProgramRuntime["config"]>, rows: ReadonlyArray<
   const limits: number[] = [];
   const db: DbApi = makeDb({
     getClosedPnlObservations: (query) => {
-      const perPoolLimit = query?.perPoolLimit ?? 0;
-      const poolAddresses = query?.poolAddresses ?? [];
+      if (query === undefined) return Effect.succeed(rows);
+      const perPoolLimit = query.perPoolLimit ?? 0;
+      const poolAddresses = query.poolAddresses ?? [];
       limits.push(perPoolLimit);
       return Effect.succeed(
         rows.filter((r) => poolAddresses.includes(r.poolAddress)).slice(0, perPoolLimit),
@@ -64,6 +65,39 @@ describe("closed-ledger bounded read", () => {
   it("skips the read when no consumer is armed", async () => {
     const { limits, res } = await run({}, [row("r1", 1, 1)]);
     expect(limits).toEqual([]);
+    expect(res.available).toBe(false);
+  });
+
+  it("computes fractional-Kelly inputs from the global ledger only when enabled", async () => {
+    const rows = [row("w", 30, 3), row("l", -10, 2), row("u", null, 1)];
+    const off = await run({}, rows);
+    expect(off.res.kellyInputs).toBeNull();
+    // Disabled Kelly never touches the global read path beyond the per-pool
+    // window the kill switches already need.
+    expect(off.limits).toEqual([]);
+
+    const on = await run({ kellySizingEnabled: true }, rows);
+    expect(on.res.kellyInputs).toEqual({
+      sampleCount: 2,
+      winRate: 0.5,
+      avgWinPct: 0.3,
+      avgLossPct: 0.1,
+    });
+  });
+
+  it("fails open to null Kelly inputs when the global ledger read fails", async () => {
+    const db: DbApi = makeDb({
+      getClosedPnlObservations: () => Effect.fail(new Error("ledger unavailable")),
+    });
+    const res = await Effect.runPromise(
+      readClosedLedgerForCycle({
+        db,
+        // SAFETY: the read plan only inspects the Kelly switch here.
+        config: { kellySizingEnabled: true } as LiveProgramRuntime["config"],
+        poolsToScan: ["A"],
+      }),
+    );
+    expect(res.kellyInputs).toBeNull();
     expect(res.available).toBe(false);
   });
 });

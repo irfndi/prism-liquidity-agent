@@ -276,12 +276,18 @@ export type AlertType =
   | "position_out_of_range"
   | "range_warning"
   | "exit_executed"
+  | "exit_failed"
   | "risk_rejection"
   | "fee_milestone"
   | "stablecoin_depeg"
   | "liquidity_drain"
   | "il_dominance"
   | "epoch_regression"
+  | "engine_cycle_failed"
+  | "engine_heartbeat_stale"
+  | "safety_pause"
+  | "settlement_failed"
+  | "pnl_audit"
   | "test";
 
 export type AlertSeverity = "info" | "warning" | "critical";

@@ -1,5 +1,6 @@
 import type { VenueId } from "./venue.js";
 import type { PoolKind } from "./pool-kind.js";
+import type { LedgerKellyInputs } from "./lp-position-sizing.js";
 
 export type AutonomousTokenMode = "off" | "shadow" | "canary" | "live";
 
@@ -859,7 +860,7 @@ export interface AgentProposal extends AgentDecision {
   readonly sourceAgent?: string;
   readonly originalAction?: ActionType;
   readonly originalConfidence?: number;
-  readonly status: "pending" | "approved" | "rejected";
+  readonly status: "pending" | "approved" | "executing" | "rejected";
 }
 
 export interface AgentPolicySnapshot {
@@ -932,6 +933,12 @@ export interface AgentCycle {
    * cycle — auto-lifts on recovery.
    */
   rollingRealizedPnlHalted: boolean;
+  /**
+   * Opt-in fractional-Kelly inputs (`KELLY_SIZING_ENABLED`): closed-ledger
+   * stats read once at cycle start. Null/unset means Kelly sizing is off or
+   * the ledger read failed — sizing stays at the full multiplier.
+   */
+  readonly kellySizeInputs?: LedgerKellyInputs | null;
 }
 
 // ─── Backtest ─────────────────────────────────────────────────────────────────

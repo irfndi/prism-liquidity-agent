@@ -20,7 +20,6 @@ import {
   resolveFundedBinBounds,
 } from "../entry-range-guard.js";
 import {
-  persist,
   persistMetadataIfSupported,
   resolveEntryRangeForExecution,
   type DecisionExecutionResult,
@@ -30,7 +29,11 @@ import {
   strategyIdOf,
   supportRangeEventFields,
 } from "../paper-ledger.js";
-import { type PendingEnterContext } from "../pending-enter-context.js";
+import {
+  forgetUnpersistedPendingEnter,
+  pendingEnterMetadataKey,
+  type PendingEnterContext,
+} from "../pending-enter-context.js";
 import { solPriceOrNull } from "../pnl.js";
 import {
   type AdapterApi,
@@ -249,7 +252,10 @@ function persistRollbackSettlements(
       receipts,
       now,
     })) {
-      yield* deps.db.saveSettlementJob(job).pipe(
+      const write = deps.db.createSettlementJob
+        ? deps.db.createSettlementJob(job)
+        : deps.db.saveSettlementJob(job).pipe(Effect.as(true));
+      yield* write.pipe(
         Effect.catch(() =>
           Effect.sync(() => {
             settlementPersisted = false;
@@ -585,6 +591,21 @@ function resolveExecutedEntryBounds(input: {
   return funded;
 }
 
+function requirePendingEnterContextPersisted(
+  db: DbApi,
+  context: PendingEnterContext,
+): Effect.Effect<void, Error> {
+  return rememberPendingEnterContextDurably(db, context).pipe(
+    Effect.flatMap((persisted) =>
+      persisted
+        ? Effect.void
+        : Effect.fail(
+            new Error("pending ENTER intent could not be persisted; aborting before broadcast"),
+          ),
+    ),
+  );
+}
+
 /**
  * Adapter ENTER attempt with success/error settlement (never throws: the
  * caller branches on result nullability).
@@ -602,6 +623,7 @@ function enterPositionAttempt(
   positionSizeUsd: number,
   entryStrategySpec: EntryStrategySpec,
   entrySingleSidedSide: EntrySingleSidedSide | undefined,
+  onPositionIntent: (positionPubKey: string) => Effect.Effect<void, Error>,
 ): Effect.Effect<
   {
     result: EnterPositionResult | null;
@@ -616,6 +638,7 @@ function enterPositionAttempt(
       ...(entrySingleSidedSide !== undefined
         ? { forceSingleSided: entrySingleSidedSide }
         : undefined),
+      onPositionIntent,
     })
     .pipe(
       Effect.tap((r) =>
@@ -727,6 +750,20 @@ function markEntryOperationSubmitted(
       updatedAt: Date.now(),
     })
     .pipe(Effect.catch(() => Effect.void));
+}
+
+/** Clear a pending-ENTER intent once its position row is durably saved. */
+function clearPendingEnterContext(
+  db: LiveExecDeps["db"],
+  positionPubKey: string | null,
+): Effect.Effect<void, never> {
+  if (positionPubKey === null) return Effect.void;
+  return Effect.gen(function* () {
+    yield* db
+      .setMetadata(pendingEnterMetadataKey(positionPubKey), "")
+      .pipe(Effect.catch(() => Effect.void));
+    forgetUnpersistedPendingEnter(positionPubKey);
+  });
 }
 
 /** Persist an UNRESOLVED ENTER as pending verification (never roll it back). */
@@ -889,7 +926,18 @@ function finalizeLiveEnterPosition(
       entryStrategySpec,
     });
     deps.trackedPositions.set(pos.positionId, pos);
-    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    const saved = yield* deps.db.savePosition(pos).pipe(
+      Effect.as(true),
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          logger.warn(
+            `savePosition ${pos.positionId} failed (${err instanceof Error ? err.message : String(err)}) — pending ENTER context retained for reconcile`,
+          );
+          return false;
+        }),
+      ),
+    );
+    if (saved) yield* clearPendingEnterContext(deps.db, pos.positionPubKey);
     // G7 yield-regression baseline: the entry-time fee APR, recorded for
     // non-launch positions (launch has its own lifecycle).
     yield* recordYieldBaseline(deps.db, pos, deps.entryAprPct);
@@ -985,6 +1033,7 @@ export function executeLiveEnterPosition(
   preparation: EntryPreparationOutcome | null,
   entryOperation: ExecutionOperationRecord | null,
 ): Effect.Effect<DecisionExecutionResult, never> {
+  // oxlint-disable-next-line complexity -- live entry orchestration stays in one effect.
   return Effect.gen(function* () {
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
     const entryPlan = resolveLiveEntryPlan(
@@ -1011,8 +1060,35 @@ export function executeLiveEnterPosition(
     });
     if (!plannedBounds.ok) {
       logger.error(plannedBounds.error, { pool: decision.poolAddress });
+      if (deps.autonomous && entryOperation) {
+        yield* failPlannedEntryOp(deps.db, entryOperation, plannedBounds.error);
+      }
       return { executed: false, error: plannedBounds.error };
     }
+    const contextForPubKey = (positionPubKey: string) =>
+      pendingEnterContextForUnresolved({
+        unresolved: { signature: null, positionPubKey },
+        decision,
+        pool,
+        lowerBinId: plannedBounds.lowerBinId,
+        upperBinId: plannedBounds.upperBinId,
+        entryDipOffsetBins: entryPlan.dipOffsetBins,
+        launchRunner: deps.launchRunner === true,
+        entrySolPriceUsd: solPriceOrNull(liveCycleSolPriceUsd(deps)),
+        entryStrategySpec: entryPlan.strategySpec,
+        signalTimestamp,
+        signalSnapshotId,
+      });
+    // Write the pending-ENTER intent durably BEFORE the entry broadcast: a
+    // crash after the on-chain entry confirms but before savePosition must
+    // still reconcile as our own position with its real basis.
+    let intentPubKey: string | null = null;
+    const onPositionIntent = (positionPubKey: string) =>
+      Effect.gen(function* () {
+        intentPubKey = positionPubKey;
+        const context = contextForPubKey(positionPubKey);
+        if (context !== null) yield* requirePendingEnterContextPersisted(deps.db, context);
+      });
     const enterResult = yield* enterPositionAttempt(
       deps.adapter,
       decision.poolAddress,
@@ -1021,8 +1097,14 @@ export function executeLiveEnterPosition(
       positionSizeUsd,
       entryPlan.strategySpec,
       entryPlan.singleSidedSide,
+      onPositionIntent,
     );
     if (!enterResult.result) {
+      if (enterResult.unresolved === null && intentPubKey !== null) {
+        // Definite pre-broadcast failure: the intent never corresponds to an
+        // on-chain position, so do not leave it for reconcile.
+        yield* clearPendingEnterContext(deps.db, intentPubKey);
+      }
       // Only a known position identity can be matched by reconcile later.
       const pendingEnterContext = pendingEnterContextForUnresolved({
         unresolved: enterResult.unresolved,
@@ -1059,6 +1141,21 @@ export function executeLiveEnterPosition(
         pool: decision.poolAddress,
         position: enterResult.result.positionPubKey,
       });
+      if (entryOperation) {
+        // The on-chain position exists: record it as submitted (never
+        // failed, which would make it look abandoned and eligible for
+        // cleanup) so the ledger carries the real signature.
+        yield* deps.db
+          .saveExecutionOperation({
+            ...entryOperation,
+            positionId: enterResult.result.positionPubKey,
+            status: "submitted",
+            txSignature: enterResult.result.txSignature,
+            error: executedBounds.error,
+            updatedAt: Date.now(),
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
       deps.reconcileRequestedPools?.add(decision.poolAddress);
       return { executed: false, error: executedBounds.error };
     }

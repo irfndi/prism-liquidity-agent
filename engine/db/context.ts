@@ -4,6 +4,7 @@ import type { RaydiumVenue } from "../types.js";
 import type { VenueId } from "../venue.js";
 import {
   assertCompatibleDbSchemaVersion,
+  DatabaseBusyError,
   dbSchemaCompatibilityError,
   MAX_SUPPORTED_DB_MIGRATION_VERSION,
   type SchemaVersionMismatchError,
@@ -97,34 +98,69 @@ const TRANSIENT_DB_READ_ERROR = /database (?:table )?is locked|SQLITE_BUSY|SQLIT
 
 const MIGRATION_VERSION_READ_ATTEMPTS = 3;
 
-function readMaxAppliedMigrationVersion(db: Database): number | null {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      const row = queryOne<{ v: number | null }>(db, "SELECT MAX(version) AS v FROM _migrations");
-      if (row === null || row.v === null || row.v === undefined) return null;
-      // A corrupt/non-numeric version flows through as NaN so the compatibility
-      // check fails closed ("could not be compared") instead of treating the DB
-      // as fresh.
-      return Number(row.v);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (/no such table:\s*(?:main\.)?_migrations\b/i.test(message)) return null;
-      // A locked database is retried rather than reported as an unreadable
-      // schema: the connection's busy_timeout does the waiting, and each retry
-      // re-reads once that wait has elapsed.
-      if (TRANSIENT_DB_READ_ERROR.test(message) && attempt < MIGRATION_VERSION_READ_ATTEMPTS) {
-        continue;
-      }
-      // `_migrations` exists but its metadata is unreadable (e.g. no `version`
-      // column) or SQLite failed the read. Fail closed before any PRAGMA writes.
-      return Number.NaN;
-    }
+type MigrationVersionRead =
+  | { readonly value: number | null }
+  | { readonly failure: "missing" | "unreadable" | "locked" };
+
+function readMigrationVersionOnce(db: Database): MigrationVersionRead {
+  try {
+    const row = queryOne<{ v: number | null }>(db, "SELECT MAX(version) AS v FROM _migrations");
+    if (row === null || row.v === null || row.v === undefined) return { value: null };
+    // A corrupt/non-numeric version flows through as NaN so the compatibility
+    // check fails closed ("could not be compared") instead of treating the DB
+    // as fresh.
+    return { value: Number(row.v) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table:\s*(?:main\.)?_migrations\b/i.test(message)) return { failure: "missing" };
+    if (TRANSIENT_DB_READ_ERROR.test(message)) return { failure: "locked" };
+    return { failure: "unreadable" };
   }
 }
 
-export function databaseSchemaMismatchError(db: Database): SchemaVersionMismatchError | null {
+function readMaxAppliedMigrationVersion(
+  db: Database,
+  attempts: number = MIGRATION_VERSION_READ_ATTEMPTS,
+): number | null {
+  for (let attempt = 1; ; attempt += 1) {
+    const read = readMigrationVersionOnce(db);
+    if ("value" in read) return read.value;
+    if (read.failure === "missing") return null;
+    if (read.failure === "unreadable") return Number.NaN;
+    // A locked database is contended, not migrated by a newer binary: retry
+    // (busy_timeout does the waiting), then report a distinct busy error so
+    // the caller retries instead of upgrading.
+    if (attempt < attempts) continue;
+    throw new DatabaseBusyError({
+      message:
+        "Database is busy: another Prism process held a SQLite lock past the retry budget. " +
+        "This is lock contention, not a schema mismatch — stop the other process or retry.",
+    });
+  }
+}
+
+/**
+ * Highest applied migration version; `null` only for a fresh/pre-migration
+ * database. An unreadable version fails closed here so pending migrations can
+ * never run without the pre-migration snapshot gate.
+ */
+export function appliedMigrationVersion(db: Database): number | null {
+  const version = readMaxAppliedMigrationVersion(db);
+  if (version === null) return null;
+  if (!Number.isFinite(version)) {
+    throw new Error(
+      "Database migration version could not be read; refusing to apply migrations without a restore point.",
+    );
+  }
+  return version;
+}
+
+export function databaseSchemaMismatchError(
+  db: Database,
+  attempts: number = MIGRATION_VERSION_READ_ATTEMPTS,
+): SchemaVersionMismatchError | null {
   return dbSchemaCompatibilityError(
-    readMaxAppliedMigrationVersion(db),
+    readMaxAppliedMigrationVersion(db, attempts),
     MAX_SUPPORTED_DB_MIGRATION_VERSION,
   );
 }

@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { buildAlertSinks, dispatchAlert } from "../engine/alert-sinks.js";
+import { buildAlertSinks, dispatchAlert, hasDeliveredAlertOutcome } from "../engine/alert-sinks.js";
 import { AlertLive } from "../engine/alert-service.js";
 import { AlertService, type EngineAlert } from "../engine/services.js";
 import { ConfigService } from "../engine/config-service.js";
@@ -207,10 +207,20 @@ describe("local-first alert sinks", () => {
       const sinks = buildAlertSinks({
         settings: { alertWebhookUrl: "https://hooks.example/alerts", alertMinSeverity: "critical" },
       });
-      await dispatchAlert(sinks, { ...ALERT, severity: "warning" });
+      const filtered = await dispatchAlert(sinks, { ...ALERT, severity: "warning" });
       expect(requests).toHaveLength(0);
-      await dispatchAlert(sinks, ALERT);
+      expect(filtered).toEqual([
+        {
+          kind: "webhook",
+          ok: true,
+          skipped: true,
+          skipReason: "severity warning below ALERT_MIN_SEVERITY critical",
+        },
+      ]);
+      expect(hasDeliveredAlertOutcome(filtered)).toBe(false);
+      const delivered = await dispatchAlert(sinks, ALERT);
       expect(requests).toHaveLength(1);
+      expect(hasDeliveredAlertOutcome(delivered)).toBe(true);
     } finally {
       restore();
     }

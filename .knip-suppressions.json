@@ -417,8 +417,7 @@
     },
     "engine/cycle/holder-cluster-gate.ts": {
       "types": {
-        "HolderClusterLegResult": {},
-        "HolderClusterPoolFacts": {}
+        "HolderClusterLegResult": {}
       }
     },
     "engine/cycle/live-program-model.ts": {
@@ -593,11 +592,6 @@
         "LpScoreWindow": {},
         "ReportLpScoreWindowBlock": {},
         "ReportLpScoreWindowLabel": {}
-      }
-    },
-    "engine/market-gate.ts": {
-      "exports": {
-        "SOL_MINT": {}
       }
     },
     "engine/orca-market-service.ts": {

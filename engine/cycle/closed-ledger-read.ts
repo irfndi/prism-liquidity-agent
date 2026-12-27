@@ -5,6 +5,7 @@
  */
 import * as Effect from "effect/Effect";
 import type { DbApi } from "../contracts/db.js";
+import { computeLedgerKellyInputs, type LedgerKellyInputs } from "../lp-position-sizing.js";
 import type { PoolPnlObservation } from "../pool-pnl-kill-switch.js";
 import { systemOneTargetReady } from "./systemone-runtime.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
@@ -112,6 +113,27 @@ export function readClosedLedgerForCycle(args: {
   {
     readonly rows: ReadonlyArray<PoolPnlObservation>;
     readonly available: boolean;
+    /** Opt-in fractional-Kelly stats read from the same cycle boundary. */
+    readonly kellyInputs: LedgerKellyInputs | null;
+  },
+  never
+> {
+  return Effect.gen(function* () {
+    const ledger = yield* readClosedRowsForCycle(args);
+    const kellyInputs =
+      args.config.kellySizingEnabled === true ? yield* readKellyLedgerInputs(args.db) : null;
+    return { ...ledger, kellyInputs };
+  });
+}
+
+function readClosedRowsForCycle(args: {
+  readonly db: DbApi;
+  readonly config: LiveProgramRuntime["config"];
+  readonly poolsToScan: ReadonlyArray<string>;
+}): Effect.Effect<
+  {
+    readonly rows: ReadonlyArray<PoolPnlObservation>;
+    readonly available: boolean;
   },
   never
 > {
@@ -161,5 +183,30 @@ export function readClosedLedgerForCycle(args: {
   }).pipe(
     Effect.map((rows) => ({ rows, available: true })),
     Effect.catch(() => Effect.succeed({ rows: [], available: false })),
+  );
+}
+
+/**
+ * Closed-ledger Kelly inputs for opt-in fractional-Kelly entry sizing
+ * (`KELLY_SIZING_ENABLED`). Reads the whole closed book once per cycle — the
+ * Kelly sample is global, not per scanned pool — through the projected read
+ * when the DB layer offers it. Fail-open: a read failure (or a legacy layer
+ * without the projected method AND a failing full read) yields null, which
+ * leaves sizing at the full multiplier for that cycle rather than fabricating
+ * a cold or negative edge.
+ */
+function readKellyLedgerInputs(db: DbApi): Effect.Effect<LedgerKellyInputs | null, never> {
+  const projected = db.getClosedPnlObservations;
+  const read = projected !== undefined ? projected() : db.getClosedPositions();
+  return read.pipe(
+    Effect.map((rows) =>
+      computeLedgerKellyInputs(
+        rows.map((row) => ({
+          realizedPnlUsd: row.realizedPnlUsd,
+          depositedUsd: row.depositedUsd,
+        })),
+      ),
+    ),
+    Effect.catch(() => Effect.succeed(null)),
   );
 }

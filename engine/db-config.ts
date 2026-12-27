@@ -87,6 +87,9 @@ export interface DbConfigSpec {
 const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   { envKey: "MIN_POOL_TVL_USD", kind: "number", field: "minPoolTvlUsd", min: 0 },
   { envKey: "MIN_FEE_IL_RATIO", kind: "number", field: "minFeeIlRatio", min: 0 },
+  // [lvr-gate] fee-to-LVR hurdle: 0 disables; bounded to the same 0..20 range
+  // the env loader clamps to.
+  { envKey: "MIN_FEE_TO_LVR_RATIO", kind: "number", field: "minFeeToLvrRatio", min: 0, max: 20 },
   { envKey: "TVL_DROP_EXIT_PCT", kind: "number", field: "tvlDropExitPct", min: 0, max: 1 },
   { envKey: "VOLUME_AUTH_THRESHOLD", kind: "number", field: "volumeAuthThreshold", min: 0, max: 1 },
   { envKey: "MIN_BIN_UTILIZATION", kind: "number", field: "minBinUtilization", min: 0, max: 1 },
@@ -200,6 +203,23 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 100000,
     default: 0,
   },
+  {
+    envKey: "RISK_BUDGET_MAX_TRADE_RISK_PCT",
+    kind: "number",
+    field: "riskBudgetMaxTradeRiskPct",
+    min: 0,
+    max: 0.25,
+    default: 0,
+  },
+  { envKey: "KELLY_SIZING_ENABLED", kind: "boolean", field: "kellySizingEnabled" },
+  {
+    envKey: "KELLY_FRACTION_MULTIPLIER",
+    kind: "number",
+    field: "kellyFractionMultiplier",
+    min: 0.05,
+    max: 0.5,
+    default: 0.25,
+  },
   { envKey: "EXIT_IMPACT_ENABLED", kind: "boolean", field: "exitImpactEnabled" },
   {
     envKey: "EXIT_IMPACT_MAX_PCT",
@@ -280,7 +300,7 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "poolPnlKillSwitchMaxConsecLosses",
     min: 0,
     max: 100,
-    default: 0,
+    default: 2,
   },
   {
     envKey: "POOL_PNL_KILL_SWITCH_MIN_LOSS_USD",
@@ -933,6 +953,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 0,
     max: 100,
     default: 15,
+  },
+  {
+    envKey: "MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT",
+    kind: "number",
+    field: "maxSingleHolderDumpImpactPct",
+    min: 0,
+    max: 0.99,
+    default: 0,
   },
   {
     envKey: "HOLDER_CLUSTER_MIN_LP_PROVIDERS",

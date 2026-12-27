@@ -685,7 +685,7 @@ function persistExitSettlement(
   now: number,
 ): Effect.Effect<boolean, never> {
   const job: SettlementJobRecord = {
-    id: randomUUID(),
+    id: `exit:${pos.positionId}:${item.mint}:${item.amountAtomic}`,
     walletAddress: autonomous.walletAddress,
     agentInstanceId: autonomous.agentInstanceId,
     positionId: pos.positionId,
@@ -707,10 +707,9 @@ function persistExitSettlement(
     createdAt: now,
     updatedAt: now,
   };
-  return deps.db.saveSettlementJob(job).pipe(
-    Effect.as(true),
-    Effect.catch(() => Effect.succeed(false)),
-  );
+  const create = deps.db.createSettlementJob;
+  const write = create ? create(job) : deps.db.saveSettlementJob(job).pipe(Effect.as(true));
+  return write.pipe(Effect.catch(() => Effect.succeed(false)));
 }
 
 /** Flag a settlement-persistence failure for reconcile (never blocks the exit). */

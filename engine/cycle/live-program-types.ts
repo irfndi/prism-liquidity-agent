@@ -37,6 +37,7 @@ import type { MarketHerdingAssessment, MarketStageResult } from "../market-stage
 import type { OrcaPoolObservation } from "../orca-market-service.js";
 import type { evaluateOrcaPaperLane } from "../orca-paper-service.js";
 import type { DecisionExecPool } from "../paper-ledger.js";
+import type { LedgerKellyInputs } from "../lp-position-sizing.js";
 import type { PoolPnlObservation } from "../pool-pnl-kill-switch.js";
 import type { PositionRangeStats } from "../range-stats.js";
 import type { RaydiumPoolObservation } from "../raydium-market-service.js";
@@ -668,6 +669,7 @@ export interface LiveProgramRuntime {
     {
       readonly rows: ReadonlyArray<PoolPnlObservation>;
       readonly available: boolean;
+      readonly kellyInputs: LedgerKellyInputs | null;
     },
     never
   >;

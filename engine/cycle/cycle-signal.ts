@@ -57,3 +57,5 @@ function emitCycleComplete(cycle: CycleCompletion): void {
     }
   }
 }
+
+export { announceSafetyPauseTransition } from "./safety-pause-alerts.js";

@@ -1236,6 +1236,44 @@ describe("runTxHistorySweep", () => {
     expect(outcome.closed.every((p) => p.realizedPnlUsd === null)).toBe(true);
   });
 
+  it("repairs a partially backfilled row on the next sweep instead of skipping it", async () => {
+    const dbLayer = DbLive(":memory:");
+    const chain = makeChain();
+    const outcome = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const bridge: TxHistoryDb = {
+            getPosition: (id) => Effect.runPromise(db.getPosition(id)),
+            getMetadata: (key) => Effect.runPromise(db.getMetadata(key)),
+            setMetadata: (key, value) => Effect.runPromise(db.setMetadata(key, value)),
+            savePosition: (pos) => Effect.runPromise(db.savePosition(pos)),
+            savePositionEvent: (event) => Effect.runPromise(db.savePositionEvent(event)),
+            getPositionEventsByPosition: (positionId) =>
+              Effect.runPromise(db.getPositionEventsByPosition(positionId)),
+          };
+          yield* Effect.promise(() => runTxHistorySweep(sweepDeps(bridge, chain)));
+          // Simulate a crash after savePosition before the events landed.
+          // SAFETY: DbLive's `db.db` is the bun:sqlite handle for this raw test cleanup.
+          const raw = db.db as { run: (sql: string) => void };
+          raw.run("DELETE FROM position_events WHERE event IN ('ENTER', 'EXIT')");
+          yield* db.deleteMetadata(TX_HISTORY_LAST_SIGNATURE_KEY);
+          const repaired = yield* Effect.promise(() => runTxHistorySweep(sweepDeps(bridge, chain)));
+          const closed = yield* db.getClosedPositions();
+          const events = [
+            ...(yield* db.getPositionEvents(POOL)),
+            ...(yield* db.getPositionEvents(POOL2)),
+          ];
+          return { repaired, closed, events };
+        }),
+        dbLayer,
+      ),
+    );
+    expect(outcome.closed).toHaveLength(2);
+    expect(outcome.events.filter((e) => e.event === "ENTER")).toHaveLength(2);
+    expect(outcome.events.filter((e) => e.event === "EXIT")).toHaveLength(2);
+  });
+
   it("pages forward from the watermark with until instead of before", async () => {
     const db = new FakeDb();
     const NEW_SIG = "sig-newer";

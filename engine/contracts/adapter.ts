@@ -321,6 +321,7 @@ export interface AdapterSwapsApi {
     outputMint: string,
     amountAtomic: bigint,
     quoteData?: JsonValue,
+    onBroadcast?: (signature: string) => Effect.Effect<void, never>,
   ) => Effect.Effect<string, Error>;
 
   readonly quoteSwap?: (request: SwapRequest) => Effect.Effect<SwapQuote, Error>;
@@ -441,6 +442,12 @@ export interface AdapterExecutionApi {
        *  need "x". The adapter refuses a range whose active bin cannot fill
        *  that leg (on-chain zero-fill). */
       forceSingleSided?: EntrySingleSidedSide;
+      /**
+       * Durable intent hook invoked with the freshly generated position
+       * pubkey BEFORE the entry transaction is broadcast, so a crash after
+       * broadcast still reconciles the position with its real cost basis.
+       */
+      onPositionIntent?: (positionPubKey: string) => Effect.Effect<void, Error>;
     },
   ) => Effect.Effect<
     {
@@ -706,6 +713,8 @@ export interface AdapterClaimsApi {
     readonly mint: string;
     readonly amountAtomic: bigint;
     readonly destination: "accumulate-quote" | "accumulate-sol";
+    /** Called with the broadcast swap signature before output resolution. */
+    readonly onBroadcast?: (signature: string) => Effect.Effect<void, never>;
   }) => Effect.Effect<
     {
       readonly mint: string;
@@ -718,6 +727,16 @@ export interface AdapterClaimsApi {
     },
     Error
   >;
+
+  /**
+   * Confirmed output amount for an already-broadcast swap signature, used by
+   * the fee-conversion retry queue to resolve a crashed broadcast without
+   * re-selling the same tokens.
+   */
+  readonly getConfirmedSwapTokenOutput?: (
+    signature: string,
+    mint: string,
+  ) => Effect.Effect<bigint | null, never>;
 
   /**
    * Claim LM farm rewards for a position via the SDK's claimAllLMRewards

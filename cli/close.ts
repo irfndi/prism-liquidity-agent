@@ -16,6 +16,7 @@ import { creditSweptRewards, unpricedPricing } from "../engine/cycle/settlement-
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { createLogger } from "../engine/logger.js";
+import { activeDaemonLock } from "./lockfile.js";
 import { buildCliPortfolioLayer } from "./runtime-adapter.js";
 import { resolveCliDbPath } from "./runtime.js";
 
@@ -606,6 +607,14 @@ closeCommand.action(async function (this: Command, positionId: string) {
       const adapter = yield* AdapterService;
       const config = yield* ConfigService;
 
+      const activeLock = activeDaemonLock();
+      if (activeLock !== null) {
+        console.error(
+          `✗ Refusing to close manually while prism dev is running (PID ${activeLock.pid}). Stop the daemon first.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
       const pos = yield* resolvePosition(db, positionId);
       if (!pos) {
         console.error(`✗ Position not found: ${positionId}`);
@@ -627,9 +636,25 @@ closeCommand.action(async function (this: Command, positionId: string) {
       // Same accounting as the autonomous EXIT: the stored entry overhead must
       // be passed, or the rent refund inside the measured withdrawal is booked
       // as profit on a manual close too.
-      const result = yield* adapter.exitPosition(pos.poolAddress, pos.positionPubKey, {
-        entryOverheadUsd: pos.entryOverheadUsd ?? undefined,
-      });
+      // Durable pre-close marker: a crash after the on-chain exit but before
+      // closePosition leaves the row pending verification for reconcile.
+      yield* db
+        .markClosePendingVerification(pos.positionId, Date.now())
+        .pipe(Effect.catch(() => Effect.void));
+      const result = yield* adapter
+        .exitPosition(pos.poolAddress, pos.positionPubKey, {
+          entryOverheadUsd: pos.entryOverheadUsd ?? undefined,
+        })
+        .pipe(
+          Effect.catch((err) =>
+            Effect.gen(function* () {
+              yield* db
+                .clearClosePendingVerification(pos.positionId)
+                .pipe(Effect.catch(() => Effect.void));
+              return yield* Effect.fail(err);
+            }),
+          ),
+        );
 
       const exitSolPriceUsd = yield* readLiveExitSolPriceUsd(adapter);
       const accounting = manualCloseAccounting(pos, result, {

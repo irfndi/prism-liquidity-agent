@@ -450,6 +450,24 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       1,
     );
+    // LP Upgrade 3 (opt-in): risk-budget and fractional-Kelly entry sizing.
+    // Risk budget caps every ticket so a stop-out costs at most this fraction
+    // of equity (stop distance + modeled round-trip swap/tx drag). Kelly
+    // scales tickets by a conservative fraction of full Kelly once the closed
+    // ledger has enough priced trades. Both default OFF.
+    const riskBudgetMaxTradeRiskPct = yield* validatedNumber(
+      "RISK_BUDGET_MAX_TRADE_RISK_PCT",
+      0,
+      0,
+      0.25,
+    );
+    const kellySizingEnabled = yield* validatedBoolean("KELLY_SIZING_ENABLED", false);
+    const kellyFractionMultiplier = yield* validatedNumber(
+      "KELLY_FRACTION_MULTIPLIER",
+      0.05,
+      0.25,
+      0.5,
+    );
     // Stale-read guard (2026-12-14): a blind fallback mark must never vote on
     // mark-projection exits. 5 min stale / 30 min forced exit; 0 disables.
     const positionStaleReadMs = yield* validatedNumber(
@@ -733,6 +751,9 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       feeStarvationMinFeesUsd,
       maxPositionLossPct,
       singleSidedMaxPositionLossPct,
+      riskBudgetMaxTradeRiskPct,
+      kellySizingEnabled,
+      kellyFractionMultiplier,
       positionStaleReadMs,
       positionStaleExitMs,
       marketScanMaxNegativeDriftBins,
