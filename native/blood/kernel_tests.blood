@@ -4924,3 +4924,57 @@ test "clmm-paper malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+test "sol-bid lane runs only when enabled and paper" {
+    let mask: u64 = 0
+    while mask < 4 {
+        let enabled = mask % 2 == 1
+        let paper = (mask / 2) % 2 == 1
+        assert sol_bid_kernels.sol_bid_research_active(
+            sol_bid_kernels.LaneFlags { enabled: enabled, paper: paper }) == (enabled && paper)
+        mask = mask + 1
+    }
+}
+
+test "sol-bid width requires a positive bin count within the cap" {
+    assert sol_bid_kernels.sol_bid_width_ok(1, 70)
+    assert sol_bid_kernels.sol_bid_width_ok(70, 70)
+    assert !sol_bid_kernels.sol_bid_width_ok(0, 70)
+    assert !sol_bid_kernels.sol_bid_width_ok(71, 70)
+    assert !sol_bid_kernels.sol_bid_width_ok(3, 2)
+    assert !sol_bid_kernels.sol_bid_width_ok(0, 0)
+}
+
+test "sol-bid entry admission blocks only when research is active with an infeasible band" {
+    let mask: u64 = 0
+    while mask < 4 {
+        let research = mask % 2 == 1
+        let band_ok = (mask / 2) % 2 == 1
+        let admitted = sol_bid_kernels.sol_bid_entry_admitted(
+            sol_bid_kernels.EntryFlags { research_active: research, band_ok: band_ok })
+        assert admitted == (!research || band_ok)
+        mask = mask + 1
+    }
+}
+
+test "sol-bid fill evidence is the disjunction of all three signals" {
+    let mask: u64 = 0
+    while mask < 8 {
+        let in_band = mask % 2 == 1
+        let fees = (mask / 2) % 2 == 1
+        let observed = (mask / 4) % 2 == 1
+        let filled = sol_bid_kernels.sol_bid_fill_evidence(
+            sol_bid_kernels.FillFlags {
+                in_band: in_band, fees_positive: fees, observed: observed,
+            })
+        assert filled == (in_band || fees || observed)
+        mask = mask + 1
+    }
+}
+
+test "sol-bid malformed payload decodes to none" {
+    match sol_bid_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

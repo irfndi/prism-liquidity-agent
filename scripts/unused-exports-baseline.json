@@ -178,7 +178,6 @@
     "engine/shutdown-drain.ts::awaitCycleDrain",
     "engine/sibling-pool.ts::pairRouteShare",
     "engine/sol-bid-research.ts::isSolBidOnchainFeasible",
-    "engine/sol-bid-research.ts::solBidWidthFeasible",
     "engine/stale-position-read.ts::effectiveStaleExitMs",
     "engine/strategy-service.ts::ADAPTIVE_RANGE_MAX_MULTIPLIER",
     "engine/strategy-service.ts::ADAPTIVE_RANGE_MIN_MULTIPLIER",
