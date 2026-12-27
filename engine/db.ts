@@ -14,6 +14,9 @@ import { positionsClosedLedgerIndexesMigration } from "./db/positions-ledger-ind
 import { ensureVecMemoryKeysIndex, ensureVecMemoryKeysReady } from "./db/vec-memory-keys.js";
 import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
 import { feeConversionQueueMigration } from "./db/fee-conversion-queue.js";
+import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
+import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
 import type { SchemaVersionMismatchError } from "./harness-contracts.js";
 import { runMigrations, type Migration } from "./db/run-migrations.js";
 
@@ -204,32 +207,6 @@ function verifyVecMemoryTable(db: Database, vecLoaded: boolean): void {
 /** WAL ceiling (32 MiB): retained pages are reused instead of letting the WAL grow unbounded. */
 export const SQLITE_JOURNAL_SIZE_LIMIT = 32 * 1024 * 1024;
 
-function chmodDbFiles(dbPath: string): void {
-  // Storage lifecycle/privacy (AX-T): DB + WAL/SHM hold decisions and token
-  // metadata; on multi-user boxes they must not be world-readable (sqlite
-  // creates them 644 under a default umask). Best-effort, never fatal.
-  if (dbPath === ":memory:") return;
-  for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-    try {
-      fs.chmodSync(p, 0o600);
-    } catch {
-      // File may not exist yet (wal/shm) or fs may not support modes.
-    }
-  }
-}
-
-/** Pre-create the DB path with 0600 so there is no world-readable window. */
-function ensurePrivateDbFile(dbPath: string): void {
-  if (dbPath === ":memory:") return;
-  try {
-    const fd = fs.openSync(dbPath, "a", 0o600);
-    fs.closeSync(fd);
-    fs.chmodSync(dbPath, 0o600);
-  } catch {
-    // Best-effort: database open will surface real errors.
-  }
-}
-
 /**
  * Periodic SQLite lifecycle maintenance after retention runs:
  * `PRAGMA optimize`, `PRAGMA incremental_vacuum(200)` when the database uses
@@ -292,6 +269,7 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   db.exec(`PRAGMA journal_size_limit = ${SQLITE_JOURNAL_SIZE_LIMIT};`);
   chmodDbFiles(dbPath);
   const vecLoaded = tryLoadVecExtension(db);
+  snapshotBeforePendingMigrations(db, dbPath, MAX_SUPPORTED_DB_MIGRATION_VERSION);
   runMigrations(db, MIGRATIONS);
   verifyVecMemoryTable(db, vecLoaded);
   ensureVecMemoryKeysReady(db);
