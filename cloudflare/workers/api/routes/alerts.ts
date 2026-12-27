@@ -15,6 +15,7 @@ const VALID_ALERT_TYPES = new Set([
   "liquidity_drain",
   "il_dominance",
   "daemon_offline",
+  "settlement_failed",
 ]);
 const VALID_ALERT_SEVERITIES = new Set(["info", "warning", "critical"]);
 const MAX_ALERT_MESSAGE_LENGTH = 1000;

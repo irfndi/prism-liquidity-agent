@@ -584,6 +584,7 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   stablecoin_depeg: "Stablecoin Depeg",
   liquidity_drain: "Liquidity Drain",
   il_dominance: "IL Dominance",
+  settlement_failed: "Settlement failed",
 };
 
 function shortenAddress(address: string): string {

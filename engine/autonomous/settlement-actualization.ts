@@ -322,7 +322,30 @@ function finiteActualizationResidual(input: {
  * Reads the position's events (fail-open to none) only when the diff
  * already clears the threshold.
  */
+function skipSettlementActualization(
+  input: SettlementProcessorInput,
+  position: ActualizationPosition,
+  nonDirectWithdrawnUsd: number | null,
+  groupGrossSaleUsd: number,
+  bookedUsd: number,
+): null {
+  logger.warn(
+    "[settlement-actualization-skipped] group job sales cover too little of withdrawn non-direct leg; keeping booked spot realized",
+    { position: position.positionId, nonDirectWithdrawnUsd, groupGrossSaleUsd, bookedUsd },
+  );
+  if (nonDirectWithdrawnUsd !== null) {
+    input.onActualizationSkipped?.({
+      positionId: position.positionId,
+      nonDirectWithdrawnUsd,
+      groupGrossSaleUsd,
+      bookedUsd,
+    });
+  }
+  return null;
+}
+
 function planSettlementActualization(
+  input: SettlementProcessorInput,
   position: ActualizationPosition,
   settlementRealizedPnlUsd: number | null,
   exitSolPriceUsd: number | null | undefined,
@@ -344,11 +367,13 @@ function planSettlementActualization(
   if (withdrawnNetUsd === null) return null;
   const nonDirectWithdrawnUsd = nonDirectWithdrawnUsdForActualization(position, withdrawnNetUsd);
   if (!hasGroupSaleCoverage(nonDirectWithdrawnUsd, groupGrossSaleUsd)) {
-    logger.warn(
-      "[settlement-actualization-skipped] group job sales cover too little of withdrawn non-direct leg; keeping booked spot realized",
-      { position: position.positionId, nonDirectWithdrawnUsd, groupGrossSaleUsd, bookedUsd },
+    return skipSettlementActualization(
+      input,
+      position,
+      nonDirectWithdrawnUsd,
+      groupGrossSaleUsd,
+      bookedUsd,
     );
-    return null;
   }
   const residualModeledCostsUsd = finiteActualizationResidual({
     withdrawnNetUsd,
@@ -740,6 +765,7 @@ function resolveFinalizeRealized(
   // price — otherwise a delayed settlement sale makes SOL PnL diverge from USD.
   const exitSolPriceUsd = firstExitSolPriceUsd(events) ?? input.solPriceUsd ?? null;
   const settlementActualization = planSettlementActualization(
+    input,
     position,
     settlementRealizedPnlUsd,
     exitSolPriceUsd,
