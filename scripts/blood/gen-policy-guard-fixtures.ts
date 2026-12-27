@@ -542,25 +542,78 @@ buildRebalanceDirection();
 buildRedistributionDue();
 buildEntryRange();
 
+function dedupeBySignature<T>(rows: readonly T[], signature: (row: T) => string): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = signature(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 const fixture = {
-  cooldown_floor: cooldownFloor,
-  depth_cap: depthCap,
-  lane_cap: laneCap,
+  cooldown_floor: dedupeBySignature(cooldownFloor, (r) =>
+    JSON.stringify([
+      r.expected_ms === r.trigger_ms,
+      r.expected_ms === r.min_reentry_ms,
+      r.trigger_ms === 0,
+      r.min_reentry_ms === 0,
+      r.expected_ms,
+    ]),
+  ),
+  depth_cap: dedupeBySignature(depthCap, (r) =>
+    JSON.stringify([
+      r.expected_cents === r.raw_cents,
+      r.cap_bps === 0,
+      r.depth_cents === 0,
+      r.raw_cents === 0,
+      r.expected_cents,
+    ]),
+  ),
+  lane_cap: dedupeBySignature(laneCap, (r) =>
+    JSON.stringify([
+      r.lane_cap <= 0,
+      r.open_count < r.lane_cap,
+      r.open_count === r.lane_cap,
+      r.expected_allows,
+    ]),
+  ),
   supervised_hold: supervisedHold,
-  rebalance_direction: rebalanceDirection,
-  redistribution_due: redistributionDueRows,
-  entry_range: entryRange,
+  rebalance_direction: dedupeBySignature(rebalanceDirection, (r) =>
+    JSON.stringify([r.direction, Math.sign(r.delta_bins), r.delta_bins === 0, r.expected_ok]),
+  ),
+  redistribution_due: dedupeBySignature(redistributionDueRows, (r) =>
+    JSON.stringify([
+      r.trigger_bins <= 0,
+      r.active_bin < r.lower_bin,
+      r.active_bin > r.upper_bin,
+      Math.abs(r.active_bin - r.anchor_bin) >= r.trigger_bins,
+      r.expected_due,
+    ]),
+  ),
+  entry_range: dedupeBySignature(entryRange, (r) =>
+    JSON.stringify([
+      r.mode,
+      r.active_bin < r.lower_bin,
+      r.active_bin > r.upper_bin,
+      r.active_bin === r.lower_bin,
+      r.active_bin === r.upper_bin,
+      r.upper_bin >= r.lower_bin,
+      r.expected_ok,
+    ]),
+  ),
 };
 
 writeFileSync(FIXTURE_PATH, `${JSON.stringify(fixture, null, 2)}\n`);
 const total =
-  cooldownFloor.length +
-  depthCap.length +
-  laneCap.length +
-  supervisedHold.length +
-  rebalanceDirection.length +
-  redistributionDueRows.length +
-  entryRange.length;
+  fixture.cooldown_floor.length +
+  fixture.depth_cap.length +
+  fixture.lane_cap.length +
+  fixture.supervised_hold.length +
+  fixture.rebalance_direction.length +
+  fixture.redistribution_due.length +
+  fixture.entry_range.length;
 process.stdout.write(
-  `policy-guards fixture: ${total} rows (cooldown=${cooldownFloor.length}, depth=${depthCap.length}, lane=${laneCap.length}, supervised=${supervisedHold.length}, rebalance=${rebalanceDirection.length}, redistribution=${redistributionDueRows.length}, entry-range=${entryRange.length})\n`,
+  `policy-guards fixture: ${total} rows (cooldown=${fixture.cooldown_floor.length}, depth=${fixture.depth_cap.length}, lane=${fixture.lane_cap.length}, supervised=${fixture.supervised_hold.length}, rebalance=${fixture.rebalance_direction.length}, redistribution=${fixture.redistribution_due.length}, entry-range=${fixture.entry_range.length})\n`,
 );
