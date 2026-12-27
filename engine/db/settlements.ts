@@ -293,8 +293,8 @@ function stampFinalizedSettlementJobs(
   },
 ): void {
   const sql = input.refinalize
-    ? "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed'"
-    : "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed' AND finalized_at IS NULL";
+    ? "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status IN ('confirmed', 'terminal')"
+    : "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status IN ('confirmed', 'terminal') AND finalized_at IS NULL";
   for (const jobId of input.jobIds) {
     const changed = runOne(db, sql, input.finalizedAt, input.realizedPnlUsd, jobId);
     if (changed === 0) {
