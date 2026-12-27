@@ -84,6 +84,7 @@ import { copySignal } from "./parity-copy-signal.js";
 import { clmmPaper } from "./parity-clmm-paper.js";
 import { solBid } from "./parity-sol-bid.js";
 import { strategyGuard } from "./parity-strategy-guard.js";
+import { systemOne } from "./parity-systemone.js";
 import { companionCardFrameDiffs, companionCardGoldenDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1893,6 +1894,7 @@ const FAMILIES = [
   clmmPaper,
   solBid,
   strategyGuard,
+  systemOne,
 ];
 
 function hasBlood(): boolean {

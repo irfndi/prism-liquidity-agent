@@ -5017,3 +5017,94 @@ test "strategy-guards malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+test "systemone cohort floor is max(10, ceil(minSamples / 2))" {
+    let n: u64 = 0
+    while n < 200 {
+        let floor = systemone_kernels.systemone_cohort_floor(n)
+        let half = (n + 1) / 2
+        let expected = if half > 10 { half } else { 10 }
+        assert floor == expected
+        n = n + 1
+    }
+}
+
+test "systemone promotion requires all checks and both cohort floors" {
+    let values = systemone_kernels.PromotionValues {
+        total: 20, high: 10, low: 10, min_samples: 20,
+    }
+    let checks = systemone_kernels.PromotionChecks {
+        avg_lift: true, high_avg_pos: true, win_rate_nonneg: true, pf_lift: true,
+        calibration: true, brier_beats: true, single_provider: true,
+    }
+    assert systemone_kernels.systemone_promotion_ready(values, checks)
+    assert !systemone_kernels.systemone_promotion_ready(
+        systemone_kernels.PromotionValues { total: 19, high: 10, low: 9, min_samples: 20 }, checks)
+    assert !systemone_kernels.systemone_promotion_ready(
+        systemone_kernels.PromotionValues { total: 30, high: 1, low: 29, min_samples: 30 }, checks)
+    assert !systemone_kernels.systemone_promotion_ready(
+        values,
+        systemone_kernels.PromotionChecks {
+            avg_lift: true, high_avg_pos: true, win_rate_nonneg: true, pf_lift: true,
+            calibration: true, brier_beats: false, single_provider: true,
+        })
+}
+
+test "systemone promotion fails closed on every boolean check" {
+    let values = systemone_kernels.PromotionValues {
+        total: 20, high: 10, low: 10, min_samples: 20,
+    }
+    let checks = systemone_kernels.PromotionChecks {
+        avg_lift: true, high_avg_pos: true, win_rate_nonneg: true, pf_lift: true,
+        calibration: true, brier_beats: true, single_provider: true,
+    }
+    assert !systemone_kernels.systemone_promotion_ready(values,
+        systemone_kernels.PromotionChecks {
+            avg_lift: false, high_avg_pos: checks.high_avg_pos,
+            win_rate_nonneg: checks.win_rate_nonneg, pf_lift: checks.pf_lift,
+            calibration: checks.calibration, brier_beats: checks.brier_beats,
+            single_provider: checks.single_provider,
+        })
+    assert !systemone_kernels.systemone_promotion_ready(values,
+        systemone_kernels.PromotionChecks {
+            avg_lift: checks.avg_lift, high_avg_pos: false,
+            win_rate_nonneg: checks.win_rate_nonneg, pf_lift: checks.pf_lift,
+            calibration: checks.calibration, brier_beats: checks.brier_beats,
+            single_provider: checks.single_provider,
+        })
+    assert !systemone_kernels.systemone_promotion_ready(values,
+        systemone_kernels.PromotionChecks {
+            avg_lift: checks.avg_lift, high_avg_pos: checks.high_avg_pos,
+            win_rate_nonneg: false, pf_lift: checks.pf_lift,
+            calibration: checks.calibration, brier_beats: checks.brier_beats,
+            single_provider: checks.single_provider,
+        })
+    assert !systemone_kernels.systemone_promotion_ready(values,
+        systemone_kernels.PromotionChecks {
+            avg_lift: checks.avg_lift, high_avg_pos: checks.high_avg_pos,
+            win_rate_nonneg: checks.win_rate_nonneg, pf_lift: false,
+            calibration: checks.calibration, brier_beats: checks.brier_beats,
+            single_provider: checks.single_provider,
+        })
+    assert !systemone_kernels.systemone_promotion_ready(values,
+        systemone_kernels.PromotionChecks {
+            avg_lift: checks.avg_lift, high_avg_pos: checks.high_avg_pos,
+            win_rate_nonneg: checks.win_rate_nonneg, pf_lift: checks.pf_lift,
+            calibration: false, brier_beats: checks.brier_beats,
+            single_provider: checks.single_provider,
+        })
+    assert !systemone_kernels.systemone_promotion_ready(values,
+        systemone_kernels.PromotionChecks {
+            avg_lift: checks.avg_lift, high_avg_pos: checks.high_avg_pos,
+            win_rate_nonneg: checks.win_rate_nonneg, pf_lift: checks.pf_lift,
+            calibration: checks.calibration, brier_beats: checks.brier_beats,
+            single_provider: false,
+        })
+}
+
+test "systemone malformed payload decodes to none" {
+    match systemone_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}
