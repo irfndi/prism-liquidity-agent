@@ -353,13 +353,26 @@ export function createSettlementStore(
               }
             }
             for (const jobId of input.jobIds) {
-              runOne(
-                db,
-                "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ?",
-                input.finalizedAt,
-                input.realizedPnlUsd,
-                jobId,
-              );
+              const changed = input.refinalize
+                ? runOne(
+                    db,
+                    "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed'",
+                    input.finalizedAt,
+                    input.realizedPnlUsd,
+                    jobId,
+                  )
+                : runOne(
+                    db,
+                    "UPDATE settlement_jobs SET finalized_at = ?, realized_pnl_usd = ? WHERE id = ? AND status = 'confirmed' AND finalized_at IS NULL",
+                    input.finalizedAt,
+                    input.realizedPnlUsd,
+                    jobId,
+                  );
+              if (changed === 0) {
+                throw new Error(
+                  `finalizeSettlementGroup latch: settlement job ${jobId} is not an unfinalized confirmed job`,
+                );
+              }
             }
             // Finalization re-stamps observed labels when the initial close
             // raced ahead of snapshot capture (idempotent: first stamp wins).
@@ -451,8 +464,6 @@ export function createSettlementStore(
                 confirmed_output_atomic = excluded.confirmed_output_atomic,
                 output_usd = excluded.output_usd,
                 execution_cost_usd = excluded.execution_cost_usd,
-                finalized_at = excluded.finalized_at,
-                realized_pnl_usd = excluded.realized_pnl_usd,
                 chunk_remainder_atomic = excluded.chunk_remainder_atomic,
                 expires_at = excluded.expires_at,
                 error = excluded.error,
@@ -463,9 +474,12 @@ export function createSettlementStore(
                 -- memory and the next cycle reloaded the stale timestamp.
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at
-              WHERE settlement_jobs.status != 'confirmed'
-                 OR excluded.status = 'confirmed'
-                 OR settlement_jobs.output_usd IS NULL`,
+              WHERE (settlement_jobs.status <> 'confirmed' OR excluded.status = 'confirmed')
+                AND (settlement_jobs.status <> 'terminal'
+                     OR excluded.status IN ('confirmed', 'terminal'))
+                AND (settlement_jobs.status <> 'submitted'
+                     OR excluded.status IN ('submitted', 'confirmed', 'terminal'))
+                AND (settlement_jobs.tx_signature IS NULL OR excluded.tx_signature IS NOT NULL)`,
             job.id,
             job.walletAddress,
             job.agentInstanceId,
