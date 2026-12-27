@@ -1,3 +1,4 @@
+import { loadPaperCashLedger } from "./cycle/paper-execution.js";
 import { closedWinRatePct } from "./closed-trade-stats.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -1467,12 +1468,31 @@ function readClosedPerformance(
   );
 }
 
+function readHarnessPaperCashUsd(
+  db: DbApi,
+  config: AppConfig,
+  positions: ReadonlyArray<PositionRecord>,
+): Effect.Effect<number | null, never> {
+  if (!config.paperTrading) return Effect.succeed(null);
+  return loadPaperCashLedger(db, config.paperPortfolioUsd, positions).pipe(
+    Effect.map((ledger) => ledger.cashUsd),
+    Effect.catch((error) => {
+      logger.warn("harness paper cash ledger read failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return Effect.succeed(null);
+    }),
+  );
+}
+
 function capitalEfficiencyWithPlan(args: {
   readonly config: AppConfig;
   readonly positions: CapitalEfficiencyInput["positions"];
   readonly totalEquityUsd: number;
   readonly walletBalanceUsd: number | null;
   readonly walletKnown: boolean;
+  /** Engine paper-cash ledger (seed + realized − committed − rent); null = read failed/not paper. */
+  readonly paperCashUsd?: number | null | undefined;
 }): CapitalEfficiency {
   const base = computeCapitalEfficiency({
     positions: args.positions,
@@ -1492,7 +1512,7 @@ function capitalEfficiencyWithPlan(args: {
     args.walletKnown && args.walletBalanceUsd !== null
       ? args.walletBalanceUsd
       : args.config.paperTrading
-        ? Math.max(0, args.config.paperPortfolioUsd - base.deployedUsd)
+        ? (args.paperCashUsd ?? Math.max(0, args.config.paperPortfolioUsd - base.deployedUsd))
         : null;
   return {
     ...base,
@@ -1598,12 +1618,14 @@ export function readHarnessReadModel(
       ),
       ...configHealthDiagnostics(inspectConfigVersion(configDir), pendingConfigChanges),
     ];
+    const paperCashUsd = yield* readHarnessPaperCashUsd(db, config, positions);
     const capitalEfficiency = capitalEfficiencyWithPlan({
       config,
       positions,
       totalEquityUsd: summary.totalEquityUsd,
       walletBalanceUsd: summary.walletBalanceUsd,
       walletKnown: summary.walletKnown,
+      paperCashUsd,
     });
     const paperFidelity = isPaperParityProfile(config);
     const analytics =
