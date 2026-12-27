@@ -1,0 +1,606 @@
+// CLMM paper lane policy kernels (clmm-paper family).
+//
+// Three oracles must agree:
+// - TS oracles: `isRaydiumPaperCandidate`, `isOrcaPaperCandidate`,
+//   `evaluateClmmPaperExit` (re-exported as `evaluateRaydiumPaperExit` /
+//   `evaluateOrcaPaperExit`) and `paperCloseCostsUsd` in
+//   `engine/venues/clmm-paper-kernel.ts` / `engine/fee-capture.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `raydium_paper_runs`, `raydium_candidate_admitted`, `raydium_exit_reason`,
+//   `raydium_sl_hit`, `raydium_exit_c`, `raydium_close_costs_c`,
+//   `raydium_realized_gain_c`, `raydium_realized_loss_c` and their `orca_*`
+//   mirror
+// - this file
+//
+// Host projections: money in cents, fee APR in hundredths of a percent, age in
+// hundredths of an hour; exit thresholds in bps; flags are the TS
+// finitePositive/usable projections. Exit reason codes: 0 = no exit, 1 =
+// stop-loss, 2 = take-profit, 3 = timebox.
+namespace clmm_paper_kernels
+
+pub const EXIT_NONE: u64 = 0
+pub const EXIT_STOP_LOSS: u64 = 1
+pub const EXIT_TAKE_PROFIT: u64 = 2
+pub const EXIT_TIMEBOX: u64 = 3
+
+@derive(Copy)
+pub struct LaneFlags {
+    pub enabled: bool,
+    pub paper: bool,
+}
+
+pub fn raydium_paper_runs(flags: LaneFlags) -> bool {
+    flags.enabled && flags.paper
+}
+
+pub fn orca_paper_runs(flags: LaneFlags) -> bool {
+    flags.enabled && flags.paper
+}
+
+@derive(Copy)
+pub struct ClmmFloors {
+    pub tvl_floor: u64,
+    pub fee_apr_floor: u64,
+    pub age_floor: u64,
+}
+
+@derive(Copy)
+pub struct RaydiumAdmissionFlags {
+    pub is_venue: bool,
+    pub price_pos: bool,
+    pub tick_pos: bool,
+    pub fee_rate_pos: bool,
+    pub volume_pos: bool,
+    pub fee_apr_known: bool,
+    pub age_known: bool,
+}
+
+pub fn raydium_candidate_admitted(
+    flags: RaydiumAdmissionFlags,
+    tvl: u64,
+    fee_apr: u64,
+    age: u64,
+    floors: ClmmFloors,
+) -> bool {
+    flags.is_venue &&
+        flags.price_pos &&
+        flags.tick_pos &&
+        flags.fee_rate_pos &&
+        flags.volume_pos &&
+        flags.fee_apr_known &&
+        flags.age_known &&
+        floors.tvl_floor <= tvl &&
+        floors.fee_apr_floor <= fee_apr &&
+        floors.age_floor <= age
+}
+
+@derive(Copy)
+pub struct OrcaAdmissionFlags {
+    pub is_venue: bool,
+    pub price_pos: bool,
+    pub tick_pos: bool,
+    pub tick_known: bool,
+    pub fee_rate_pos: bool,
+    pub decimals_known: bool,
+    pub liq_pos: bool,
+    pub safe: bool,
+    pub volume_pos: bool,
+    pub fee_apr_known: bool,
+    pub age_known: bool,
+}
+
+pub fn orca_candidate_admitted(
+    flags: OrcaAdmissionFlags,
+    tvl: u64,
+    fee_apr: u64,
+    age: u64,
+    floors: ClmmFloors,
+) -> bool {
+    flags.is_venue &&
+        flags.price_pos &&
+        flags.tick_pos &&
+        flags.tick_known &&
+        flags.fee_rate_pos &&
+        flags.decimals_known &&
+        flags.liq_pos &&
+        flags.safe &&
+        flags.volume_pos &&
+        flags.fee_apr_known &&
+        flags.age_known &&
+        floors.tvl_floor <= tvl &&
+        floors.fee_apr_floor <= fee_apr &&
+        floors.age_floor <= age
+}
+
+@derive(Copy)
+pub struct ExitHits {
+    pub closed: bool,
+    pub sl_hit: bool,
+    pub tp_hit: bool,
+    pub time_hit: bool,
+}
+
+pub fn raydium_exit_reason(hits: ExitHits) -> u64 {
+    if hits.closed {
+        EXIT_NONE
+    } else if hits.sl_hit {
+        EXIT_STOP_LOSS
+    } else if hits.tp_hit {
+        EXIT_TAKE_PROFIT
+    } else if hits.time_hit {
+        EXIT_TIMEBOX
+    } else {
+        EXIT_NONE
+    }
+}
+
+pub fn orca_exit_reason(hits: ExitHits) -> u64 {
+    raydium_exit_reason(hits)
+}
+
+pub fn raydium_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
+    stop_bps <= 10000 && equity_c * 10000 <= deposited_c * (10000 - stop_bps)
+}
+
+pub fn orca_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
+    raydium_sl_hit(equity_c, deposited_c, stop_bps)
+}
+
+priv fn clmm_exit_c(
+    closed: bool,
+    equity_c: u64,
+    deposited_c: u64,
+    stop_bps: u64,
+    tp_bps: u64,
+    age_ms: u64,
+    max_hold_ms: u64,
+    sl_hit: bool,
+) -> u64 {
+    if deposited_c == 0 {
+        EXIT_NONE
+    } else {
+        raydium_exit_reason(ExitHits {
+            closed: closed,
+            sl_hit: sl_hit,
+            tp_hit: deposited_c * (10000 + tp_bps) <= equity_c * 10000,
+            time_hit: max_hold_ms <= age_ms,
+        })
+    }
+}
+
+pub fn raydium_exit_c(
+    closed: bool,
+    equity_c: u64,
+    deposited_c: u64,
+    stop_bps: u64,
+    tp_bps: u64,
+    age_ms: u64,
+    max_hold_ms: u64,
+) -> u64 {
+    clmm_exit_c(
+        closed,
+        equity_c,
+        deposited_c,
+        stop_bps,
+        tp_bps,
+        age_ms,
+        max_hold_ms,
+        raydium_sl_hit(equity_c, deposited_c, stop_bps),
+    )
+}
+
+pub fn orca_exit_c(
+    closed: bool,
+    equity_c: u64,
+    deposited_c: u64,
+    stop_bps: u64,
+    tp_bps: u64,
+    age_ms: u64,
+    max_hold_ms: u64,
+) -> u64 {
+    clmm_exit_c(
+        closed,
+        equity_c,
+        deposited_c,
+        stop_bps,
+        tp_bps,
+        age_ms,
+        max_hold_ms,
+        orca_sl_hit(equity_c, deposited_c, stop_bps),
+    )
+}
+
+priv fn clmm_close_costs_c(
+    size_c: u64,
+    fees_c: u64,
+    age_hundredths: u64,
+    harvest_c: u64,
+    swap_bps: u64,
+    conversion_bps: u64,
+    tx_milli_c: u64,
+) -> u64 {
+    if size_c == 0 {
+        0
+    } else {
+        ((2 * swap_bps * size_c) / 10000 + (2 * tx_milli_c) / 1000) +
+            ((harvest_c * age_hundredths) / 100 + (conversion_bps * fees_c) / 10000)
+    }
+}
+
+pub fn raydium_close_costs_c(
+    size_c: u64,
+    fees_c: u64,
+    age_hundredths: u64,
+    harvest_c: u64,
+    swap_bps: u64,
+    conversion_bps: u64,
+    tx_milli_c: u64,
+) -> u64 {
+    clmm_close_costs_c(
+        size_c,
+        fees_c,
+        age_hundredths,
+        harvest_c,
+        swap_bps,
+        conversion_bps,
+        tx_milli_c,
+    )
+}
+
+pub fn orca_close_costs_c(
+    size_c: u64,
+    fees_c: u64,
+    age_hundredths: u64,
+    harvest_c: u64,
+    swap_bps: u64,
+    conversion_bps: u64,
+    tx_milli_c: u64,
+) -> u64 {
+    clmm_close_costs_c(
+        size_c,
+        fees_c,
+        age_hundredths,
+        harvest_c,
+        swap_bps,
+        conversion_bps,
+        tx_milli_c,
+    )
+}
+
+pub fn raydium_realized_gain_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+    let income = value_c + fees_c
+    let outgo = close_c + deposit_c
+    if income > outgo { income - outgo } else { 0 }
+}
+
+pub fn raydium_realized_loss_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+    let income = value_c + fees_c
+    let outgo = close_c + deposit_c
+    if outgo > income { outgo - income } else { 0 }
+}
+
+pub fn orca_realized_gain_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+    raydium_realized_gain_c(value_c, fees_c, close_c, deposit_c)
+}
+
+pub fn orca_realized_loss_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+    raydium_realized_loss_c(value_c, fees_c, close_c, deposit_c)
+}
+
+@derive(std.Json)
+pub struct LaneCase {
+    pub name: str,
+    pub enabled: bool,
+    pub paper: bool,
+    pub expected_runs: bool,
+}
+
+@derive(std.Json)
+pub struct RaydiumCandidateCase {
+    pub name: str,
+    pub is_venue: bool,
+    pub price_pos: bool,
+    pub tick_pos: bool,
+    pub fee_rate_pos: bool,
+    pub volume_pos: bool,
+    pub fee_apr_known: bool,
+    pub age_known: bool,
+    pub tvl: u64,
+    pub fee_apr: u64,
+    pub age: u64,
+    pub tvl_floor: u64,
+    pub fee_apr_floor: u64,
+    pub age_floor: u64,
+    pub expected_admitted: bool,
+}
+
+@derive(std.Json)
+pub struct OrcaCandidateCase {
+    pub name: str,
+    pub is_venue: bool,
+    pub price_pos: bool,
+    pub tick_pos: bool,
+    pub tick_known: bool,
+    pub fee_rate_pos: bool,
+    pub decimals_known: bool,
+    pub liq_pos: bool,
+    pub safe: bool,
+    pub volume_pos: bool,
+    pub fee_apr_known: bool,
+    pub age_known: bool,
+    pub tvl: u64,
+    pub fee_apr: u64,
+    pub age: u64,
+    pub tvl_floor: u64,
+    pub fee_apr_floor: u64,
+    pub age_floor: u64,
+    pub expected_admitted: bool,
+}
+
+@derive(std.Json)
+pub struct ExitCase {
+    pub name: str,
+    pub closed: bool,
+    pub value_c: u64,
+    pub fees_c: u64,
+    pub equity_c: u64,
+    pub deposited_c: u64,
+    pub stop_bps: u64,
+    pub tp_bps: u64,
+    pub age_ms: u64,
+    pub max_hold_ms: u64,
+    pub expected_exit_code: u64,
+}
+
+@derive(std.Json)
+pub struct CloseCostsCase {
+    pub name: str,
+    pub size_c: u64,
+    pub fees_c: u64,
+    pub age_hundredths: u64,
+    pub harvest_c: u64,
+    pub swap_bps: u64,
+    pub conversion_bps: u64,
+    pub tx_milli_c: u64,
+    pub expected_costs_c: u64,
+}
+
+@derive(std.Json)
+pub struct RealizedCase {
+    pub name: str,
+    pub value_c: u64,
+    pub fees_c: u64,
+    pub close_c: u64,
+    pub deposit_c: u64,
+    pub expected_gain_c: u64,
+    pub expected_loss_c: u64,
+}
+
+@derive(std.Json)
+pub struct ClmmPaperFile {
+    pub raydium_paper_runs: Vec<LaneCase>,
+    pub raydium_candidates: Vec<RaydiumCandidateCase>,
+    pub raydium_exits: Vec<ExitCase>,
+    pub raydium_close_costs: Vec<CloseCostsCase>,
+    pub raydium_realized: Vec<RealizedCase>,
+    pub orca_paper_runs: Vec<LaneCase>,
+    pub orca_candidates: Vec<OrcaCandidateCase>,
+    pub orca_exits: Vec<ExitCase>,
+    pub orca_close_costs: Vec<CloseCostsCase>,
+    pub orca_realized: Vec<RealizedCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_bool(family: str, name: str, verdict: bool, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    push_bool(mut out, verdict)
+    out.push_str("}")
+}
+
+priv fn emit_number(family: str, name: str, verdict: u64, first: bool, mut out: std.bytes.Bytes) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    out.push_str(",\"verdict\":")
+    out.push_u64(verdict)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<ClmmPaperFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.raydium_paper_runs.len() {
+        let c = file.raydium_paper_runs[i]
+        emit_bool(
+            "raydium_paper_runs",
+            c.name,
+            raydium_paper_runs(LaneFlags { enabled: c.enabled, paper: c.paper }),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.raydium_candidates.len() {
+        let c = file.raydium_candidates[i]
+        let admitted = raydium_candidate_admitted(
+            RaydiumAdmissionFlags {
+                is_venue: c.is_venue,
+                price_pos: c.price_pos,
+                tick_pos: c.tick_pos,
+                fee_rate_pos: c.fee_rate_pos,
+                volume_pos: c.volume_pos,
+                fee_apr_known: c.fee_apr_known,
+                age_known: c.age_known,
+            },
+            c.tvl,
+            c.fee_apr,
+            c.age,
+            ClmmFloors {
+                tvl_floor: c.tvl_floor,
+                fee_apr_floor: c.fee_apr_floor,
+                age_floor: c.age_floor,
+            },
+        )
+        emit_bool("raydium_candidates", c.name, admitted, first, mut out)
+        first = false
+    }
+    for i in 0..file.raydium_exits.len() {
+        let c = file.raydium_exits[i]
+        let code = raydium_exit_c(
+            c.closed,
+            c.equity_c,
+            c.deposited_c,
+            c.stop_bps,
+            c.tp_bps,
+            c.age_ms,
+            c.max_hold_ms,
+        )
+        emit_number("raydium_exits", c.name, code, first, mut out)
+        first = false
+    }
+    for i in 0..file.raydium_close_costs.len() {
+        let c = file.raydium_close_costs[i]
+        let costs = raydium_close_costs_c(
+            c.size_c,
+            c.fees_c,
+            c.age_hundredths,
+            c.harvest_c,
+            c.swap_bps,
+            c.conversion_bps,
+            c.tx_milli_c,
+        )
+        emit_number("raydium_close_costs", c.name, costs, first, mut out)
+        first = false
+    }
+    for i in 0..file.raydium_realized.len() {
+        let c = file.raydium_realized[i]
+        emit_number(
+            "raydium_realized_gain",
+            c.name,
+            raydium_realized_gain_c(c.value_c, c.fees_c, c.close_c, c.deposit_c),
+            first,
+            mut out,
+        )
+        first = false
+        emit_number(
+            "raydium_realized_loss",
+            c.name,
+            raydium_realized_loss_c(c.value_c, c.fees_c, c.close_c, c.deposit_c),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.orca_paper_runs.len() {
+        let c = file.orca_paper_runs[i]
+        emit_bool(
+            "orca_paper_runs",
+            c.name,
+            orca_paper_runs(LaneFlags { enabled: c.enabled, paper: c.paper }),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.orca_candidates.len() {
+        let c = file.orca_candidates[i]
+        let admitted = orca_candidate_admitted(
+            OrcaAdmissionFlags {
+                is_venue: c.is_venue,
+                price_pos: c.price_pos,
+                tick_pos: c.tick_pos,
+                tick_known: c.tick_known,
+                fee_rate_pos: c.fee_rate_pos,
+                decimals_known: c.decimals_known,
+                liq_pos: c.liq_pos,
+                safe: c.safe,
+                volume_pos: c.volume_pos,
+                fee_apr_known: c.fee_apr_known,
+                age_known: c.age_known,
+            },
+            c.tvl,
+            c.fee_apr,
+            c.age,
+            ClmmFloors {
+                tvl_floor: c.tvl_floor,
+                fee_apr_floor: c.fee_apr_floor,
+                age_floor: c.age_floor,
+            },
+        )
+        emit_bool("orca_candidates", c.name, admitted, first, mut out)
+        first = false
+    }
+    for i in 0..file.orca_exits.len() {
+        let c = file.orca_exits[i]
+        let code = orca_exit_c(
+            c.closed,
+            c.equity_c,
+            c.deposited_c,
+            c.stop_bps,
+            c.tp_bps,
+            c.age_ms,
+            c.max_hold_ms,
+        )
+        emit_number("orca_exits", c.name, code, first, mut out)
+        first = false
+    }
+    for i in 0..file.orca_close_costs.len() {
+        let c = file.orca_close_costs[i]
+        let costs = orca_close_costs_c(
+            c.size_c,
+            c.fees_c,
+            c.age_hundredths,
+            c.harvest_c,
+            c.swap_bps,
+            c.conversion_bps,
+            c.tx_milli_c,
+        )
+        emit_number("orca_close_costs", c.name, costs, first, mut out)
+        first = false
+    }
+    for i in 0..file.orca_realized.len() {
+        let c = file.orca_realized[i]
+        emit_number(
+            "orca_realized_gain",
+            c.name,
+            orca_realized_gain_c(c.value_c, c.fees_c, c.close_c, c.deposit_c),
+            first,
+            mut out,
+        )
+        first = false
+        emit_number(
+            "orca_realized_loss",
+            c.name,
+            orca_realized_loss_c(c.value_c, c.fees_c, c.close_c, c.deposit_c),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
