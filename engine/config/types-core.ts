@@ -438,6 +438,26 @@ export interface AppConfigCore {
    */
   readonly singleSidedMaxPositionLossPct?: number;
   /**
+   * LP Upgrade 3 risk-budget ceiling (`RISK_BUDGET_MAX_TRADE_RISK_PCT`):
+   * maximum fraction of account equity one position may lose at its stop,
+   * priced over `stopLossPct + roundTripCostPct` (modeled swap/tx drag).
+   * Tickets are capped at `equity x riskPct / (stop + cost)` and can only
+   * shrink — never above the configured `MAX_ENTRY_SIZE_USD`. 0 = off.
+   */
+  readonly riskBudgetMaxTradeRiskPct?: number;
+  /**
+   * LP Upgrade 3 fractional-Kelly sizing (`KELLY_SIZING_ENABLED`, default
+   * false): scale each ticket by a conservative fraction of the closed-ledger
+   * Kelly edge, gated by a 20-priced-trade minimum sample. The multiplier is
+   * bounded to [0.25, 1] and never inflates a ticket.
+   */
+  readonly kellySizingEnabled?: boolean;
+  /**
+   * Kelly fraction of full Kelly (`KELLY_FRACTION_MULTIPLIER`, default 0.25,
+   * clamped 0.05–0.5). Full Kelly is deliberately unreachable.
+   */
+  readonly kellyFractionMultiplier?: number;
+  /**
    * Stale-read guard (2026-12-14): ms of consecutive failed live
    * position-value reads before the mark counts as stale — mark-projection
    * EXITs (TA-exhaustion, trailing stop, loss-cap) are suppressed, adds on

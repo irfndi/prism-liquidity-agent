@@ -11,6 +11,12 @@ import {
   usdToMicroUsdScaled,
 } from "./fixed-usd.js";
 import { assertValidEntrySizeOutput } from "./invariants.js";
+import {
+  computeFractionalKellyScale,
+  computeRiskBudgetSizeUsd,
+  type FractionalKellyInput,
+  type RiskBudgetInput,
+} from "./lp-position-sizing.js";
 
 /** Fraction of the wallet balance the conservative entry size may use. */
 export const ENTRY_SIZE_WALLET_FRACTION = 0.5;
@@ -270,6 +276,29 @@ function validFraction(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value) && value > 0;
 }
 
+/**
+ * Opt-in LP Upgrade 3 ceilings: a risk-budget cap (max equity loss at the
+ * stop) followed by fractional-Kelly scaling from the closed ledger. Both are
+ * strict MIN-style caps — they can only shrink a ticket — and both are absent
+ * by default, so a caller that omits them gets byte-identical sizing.
+ */
+function applyLpSizingCaps(args: {
+  readonly sizeUsd: number;
+  readonly riskBudget?: RiskBudgetInput | null | undefined;
+  readonly fractionalKelly?: FractionalKellyInput | null | undefined;
+}): number {
+  let sizeUsd = args.sizeUsd;
+  if (args.riskBudget != null) {
+    const budget = computeRiskBudgetSizeUsd(args.riskBudget);
+    if (budget !== null) sizeUsd = Math.min(sizeUsd, budget.maxSizeUsd);
+  }
+  if (args.fractionalKelly != null) {
+    const kelly = computeFractionalKellyScale(args.fractionalKelly);
+    if (kelly.sizeMultiplier < 1) sizeUsd *= kelly.sizeMultiplier;
+  }
+  return Math.max(0, sizeUsd);
+}
+
 interface EntrySizeInput {
   readonly walletBalanceUsd: number;
   readonly tvlUsd: number;
@@ -286,6 +315,10 @@ interface EntrySizeInput {
   readonly activeBandDepthUsd?: number | null | undefined;
   /** Override for ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION (default 0.15; 0 = off). */
   readonly entrySizeActiveBinDepthFraction?: number | undefined;
+  /** Opt-in risk-budget ceiling (`RISK_BUDGET_MAX_TRADE_RISK_PCT`). */
+  readonly riskBudget?: RiskBudgetInput | null | undefined;
+  /** Opt-in fractional-Kelly scaling (`KELLY_SIZING_ENABLED`). */
+  readonly fractionalKelly?: FractionalKellyInput | null | undefined;
 }
 
 /**
@@ -325,7 +358,11 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   // (a misconfigured micro profile) must never return above the hard cap —
   // the result stays capped and lets `[min-ticket]` skip it fail-closed.
   const floorUsd = Math.min(input.floorUsd ?? ENTRY_SIZE_FLOOR_USD, maxPositionSize);
-  const sizeUsd = Math.max(maxPositionSize, floorUsd, 0);
+  const sizeUsd = applyLpSizingCaps({
+    sizeUsd: Math.max(maxPositionSize, floorUsd, 0),
+    riskBudget: input.riskBudget,
+    fractionalKelly: input.fractionalKelly,
+  });
   assertValidEntrySizeOutput(sizeUsd, maxSizeUsd, { fn: "computeEntrySizeUsd" });
   return sizeUsd;
 }
@@ -368,6 +405,10 @@ interface SlotAwareEntrySizeInput {
   readonly activeBandDepthUsd?: number | null | undefined;
   /** Override for ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION (default 0.15; 0 = off). */
   readonly entrySizeActiveBinDepthFraction?: number | undefined;
+  /** Opt-in risk-budget ceiling (`RISK_BUDGET_MAX_TRADE_RISK_PCT`). */
+  readonly riskBudget?: RiskBudgetInput | null | undefined;
+  /** Opt-in fractional-Kelly scaling (`KELLY_SIZING_ENABLED`). */
+  readonly fractionalKelly?: FractionalKellyInput | null | undefined;
 }
 
 function finiteNonNegativeOrInfinity(value: number | null | undefined): number {
@@ -486,7 +527,11 @@ function resolveSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
 }
 
 export function computeSlotAwareEntrySizeUsd(input: SlotAwareEntrySizeInput): number {
-  const sizeUsd = resolveSlotAwareEntrySizeUsd(input);
+  const sizeUsd = applyLpSizingCaps({
+    sizeUsd: resolveSlotAwareEntrySizeUsd(input),
+    riskBudget: input.riskBudget,
+    fractionalKelly: input.fractionalKelly,
+  });
   assertValidEntrySizeOutput(sizeUsd, slotAwareEntryCapUsd(input), {
     fn: "computeSlotAwareEntrySizeUsd",
   });
