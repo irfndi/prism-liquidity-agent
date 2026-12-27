@@ -236,32 +236,13 @@ function ensurePrivateDbFile(dbPath: string): void {
  * INCREMENTAL auto_vacuum, and a passive WAL checkpoint. Best-effort — a
  * maintenance failure must never break the scan cycle.
  */
-export function runDbLifecycleMaintenance(db: Database): void {
-  try {
-    db.exec("PRAGMA optimize;");
-  } catch {
-    // Best-effort optimizer statistics/query-plan refresh.
-  }
-  try {
-    // SAFETY: PRAGMA auto_vacuum returns a single row with an `auto_vacuum` integer column.
-    const row = db.query("PRAGMA auto_vacuum").get() as { readonly auto_vacuum: number } | null;
-    const autoVacuum = row === null ? 0 : Number(row.auto_vacuum ?? 0);
-    if (autoVacuum === 2) {
-      db.exec("PRAGMA incremental_vacuum(200);");
-    }
-  } catch {
-    // Best-effort incremental page reclaim.
-  }
-  try {
-    db.exec("PRAGMA wal_checkpoint(PASSIVE);");
-  } catch {
-    // Best-effort WAL checkpoint.
-  }
-}
+import { recoverInterruptedRestore } from "./db/restore-recovery.js";
+export { runDbLifecycleMaintenance } from "./db/restore-recovery.js";
 
 export function createDatabase(dbPath = "./prism.db"): Database {
   setupCustomSQLite();
   fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+  recoverInterruptedRestore(dbPath);
   ensurePrivateDbFile(dbPath);
   const db = new Database(dbPath);
   // Connection setting, not a database write: set BEFORE the forward-safety

@@ -710,16 +710,22 @@ function verifyArtifact(database: DatabaseBackupEntry, artifactPath: string): Ar
 function displaceExisting(targetPath: string, now: number): string | null {
   if (!existsSync(targetPath)) return null;
   const displacedTo = `${targetPath}.pre-restore-${now}`;
-  renameSync(targetPath, displacedTo);
-  // The old -wal/-shm belong to the displaced file. Leaving them beside the
-  // restored one would replay the old WAL onto a new page set — silent
-  // corruption.
+  // Move the WAL pair FIRST: the old -wal/-shm belong to the displaced file,
+  // and leaving them beside a restored database would replay the old WAL onto
+  // a new page set — silent corruption. A crash between these renames is
+  // reconciled by the restore marker in createDatabase.
   for (const suffix of ["-wal", "-shm"]) {
     if (existsSync(`${targetPath}${suffix}`)) {
       renameSync(`${targetPath}${suffix}`, `${displacedTo}${suffix}`);
     }
   }
+  renameSync(targetPath, displacedTo);
   return displacedTo;
+}
+
+/** Marker path read by createDatabase to finish/clean up a crashed restore. */
+function restoreInProgressMarkerPath(targetPath: string): string {
+  return `${targetPath}.restore-in-progress.json`;
 }
 
 /** Write one artifact to its target after re-verifying the staged copy. */
@@ -756,8 +762,15 @@ function installArtifact(
     return { entry: null, problems };
   }
 
-  const displacedTo = displaceExisting(targetPath, now);
-  renameSync(staging, targetPath);
+  const markerPath = restoreInProgressMarkerPath(targetPath);
+  writeFileSync(markerPath, JSON.stringify({ staging, targetPath, at: now }), { mode: 0o600 });
+  let displacedTo: string | null = null;
+  try {
+    displacedTo = displaceExisting(targetPath, now);
+    renameSync(staging, targetPath);
+  } finally {
+    rmSync(markerPath, { force: true });
+  }
   return {
     entry: {
       artifact: database.artifact,
