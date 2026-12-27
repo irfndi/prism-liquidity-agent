@@ -760,22 +760,22 @@
   "fee_known": [
     {
       "name": "datapi",
-      "datapi": true,
+      "provenance": "datapi",
       "expected_known": true
     },
     {
       "name": "geckoterminal",
-      "datapi": false,
+      "provenance": "geckoterminal",
       "expected_known": false
     },
     {
       "name": "heuristic",
-      "datapi": false,
+      "provenance": "heuristic",
       "expected_known": false
     },
     {
       "name": "unknown",
-      "datapi": false,
+      "provenance": "unknown",
       "expected_known": false
     }
   ],

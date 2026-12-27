@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { driftGateRejected } from "../../engine/strategy-service.js";
 import { hasMeasuredFees } from "../../engine/types.js";
+import { paperFeeAccrualAllowed } from "../../engine/cycle/live-pool-valuation.js";
 
 type Diff = string;
 
@@ -19,7 +20,7 @@ const driftCase = z.object({
 
 const feeKnownCase = z.object({
   name: z.string(),
-  datapi: z.boolean(),
+  provenance: z.enum(["datapi", "geckoterminal", "heuristic", "unknown"]),
   expected_known: z.boolean(),
 });
 
@@ -57,14 +58,18 @@ function checkDriftRow(c: DriftCase): Diff[] {
 }
 
 function checkFeeKnownRow(c: FeeKnownCase): Diff[] {
-  const want = hasMeasuredFees({ provenance: c.datapi ? "datapi" : "geckoterminal" });
+  const want = hasMeasuredFees({ provenance: c.provenance });
   return want === c.expected_known
     ? []
     : [`${c.name}.expected_known: TS now ${want}, fixture ${c.expected_known}`];
 }
 
 function checkAccrualRow(c: AccrualCase): Diff[] {
-  const want = c.paper && !c.onchain && c.datapi;
+  const want = paperFeeAccrualAllowed(
+    c.paper,
+    c.onchain ? "onchain" : null,
+    c.datapi ? "datapi" : "geckoterminal",
+  );
   return want === c.expected_allowed
     ? []
     : [`${c.name}.expected_allowed: TS now ${want}, fixture ${c.expected_allowed}`];

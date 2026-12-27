@@ -45,7 +45,7 @@ pub struct DriftCase {
 @derive(std.Json)
 pub struct FeeKnownCase {
     pub name: str,
-    pub datapi: bool,
+    pub provenance: str,
     pub expected_known: bool,
 }
 
@@ -106,7 +106,7 @@ pub fn run(text: str) -> Option<str> {
     }
     for i in 0..file.fee_known.len() {
         let c = file.fee_known[i]
-        emit_bool("fee_known", c.name, fee_known(c.datapi), first, mut out)
+        emit_bool("fee_known", c.name, fee_known(c.provenance == "datapi"), first, mut out)
         first = false
     }
     for i in 0..file.accrual.len() {

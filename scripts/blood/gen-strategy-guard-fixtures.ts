@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { driftGateRejected } from "../../engine/strategy-service.js";
 import { hasMeasuredFees, type StatsProvenance } from "../../engine/types.js";
+import { paperFeeAccrualAllowed } from "../../engine/cycle/live-pool-valuation.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -35,16 +36,16 @@ for (const neg of [false, true]) {
   }
 }
 
-const feeKnownSources: ReadonlyArray<readonly [string, StatsProvenance, boolean]> = [
-  ["datapi", "datapi", true],
-  ["geckoterminal", "geckoterminal", false],
-  ["heuristic", "heuristic", false],
-  ["unknown", "unknown", false],
+const feeKnownSources: ReadonlyArray<readonly [string, StatsProvenance]> = [
+  ["datapi", "datapi"],
+  ["geckoterminal", "geckoterminal"],
+  ["heuristic", "heuristic"],
+  ["unknown", "unknown"],
 ];
 
-const fee_known = feeKnownSources.map(([name, provenance, datapi]) => ({
+const fee_known = feeKnownSources.map(([name, provenance]) => ({
   name,
-  datapi,
+  provenance,
   expected_known: hasMeasuredFees({ provenance }),
 }));
 
@@ -55,7 +56,11 @@ const accrual = [false, true].flatMap((paper) =>
       paper,
       onchain,
       datapi,
-      expected_allowed: paper && !onchain && datapi,
+      expected_allowed: paperFeeAccrualAllowed(
+        paper,
+        onchain ? "onchain" : null,
+        datapi ? "datapi" : "geckoterminal",
+      ),
     })),
   ),
 );
