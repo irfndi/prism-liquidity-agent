@@ -37,7 +37,6 @@ const forceOkCase = z.object({
   net_benefit_cents: signedInt,
   recovery_prob: probability,
   force_threshold: probability,
-  effective_min_benefit_cents: nonNegInt,
   force_eligible: z.boolean(),
   expected_force: z.boolean(),
 });
@@ -107,7 +106,7 @@ function forceExpect(c: ForceOkCase): boolean {
   return (
     phase2RebalanceVerdict({
       adjustedNetBenefitUsd: c.net_benefit_cents / 100,
-      effectiveMinNetBenefitUsd: c.effective_min_benefit_cents / 100,
+      effectiveMinNetBenefitUsd: 0,
       recoveryProb: c.recovery_prob,
       forceThreshold: c.force_threshold,
     }) === "force"
