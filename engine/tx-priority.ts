@@ -6,6 +6,7 @@ import {
   type VersionedMessage,
 } from "@solana/web3.js";
 import type { JsonValue } from "./types.js";
+import { clampedPriorityFeeKernel } from "./blood-policy-kernels.js";
 
 /** Default hard cap on total priority fee per transaction: 0.0001 SOL. */
 const DEFAULT_MAX_PRIORITY_FEE_LAMPORTS = 100_000;
@@ -580,28 +581,29 @@ interface ClampedPriorityFee {
   readonly clamped: boolean;
 }
 
-function clampEstimate(
+async function clampEstimate(
   rawMicroLamports: number,
   params: DynamicPriorityFeeParams,
-): ClampedPriorityFee {
+): Promise<ClampedPriorityFee> {
   const requested = Math.max(0, Math.round(rawMicroLamports));
-  const clamped = cappedPriorityFeeMicroLamports({
+  const result = await clampedPriorityFeeKernel({
     computeUnitLimit: params.computeUnitLimit,
     microLamports: requested,
     maxFeeLamports: params.maxFeeLamports ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
   });
+  const clamped: number | bigint = result.microLamports;
   return { microLamports: clamped, clamped: Number(clamped) < requested };
 }
 
-function fallbackEstimate(
+async function fallbackEstimate(
   params: DynamicPriorityFeeParams,
   reason: string,
-): DynamicPriorityFeeEstimate {
+): Promise<DynamicPriorityFeeEstimate> {
   const fallback = Math.max(
     0,
     Math.floor(params.fallbackMicroLamports ?? DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS),
   );
-  const { microLamports, clamped } = clampEstimate(fallback, params);
+  const { microLamports, clamped } = await clampEstimate(fallback, params);
   return {
     microLamports,
     rawMicroLamports: fallback,
@@ -613,11 +615,11 @@ function fallbackEstimate(
   };
 }
 
-function estimateFromCache(
+async function estimateFromCache(
   cached: CachedPriorityFeeEstimate,
   params: DynamicPriorityFeeParams,
-): DynamicPriorityFeeEstimate {
-  const { microLamports, clamped } = clampEstimate(cached.rawMicroLamports, params);
+): Promise<DynamicPriorityFeeEstimate> {
+  const { microLamports, clamped } = await clampEstimate(cached.rawMicroLamports, params);
   return {
     microLamports,
     rawMicroLamports: cached.rawMicroLamports,
@@ -629,11 +631,11 @@ function estimateFromCache(
   };
 }
 
-function estimateFromRaw(
+async function estimateFromRaw(
   raw: RawPriorityFeeEstimate,
   params: DynamicPriorityFeeParams,
-): DynamicPriorityFeeEstimate {
-  const { microLamports, clamped } = clampEstimate(raw.rawMicroLamports, params);
+): Promise<DynamicPriorityFeeEstimate> {
+  const { microLamports, clamped } = await clampEstimate(raw.rawMicroLamports, params);
   return {
     microLamports,
     rawMicroLamports: raw.rawMicroLamports,
@@ -654,7 +656,7 @@ async function resolveWithCache(
 ): Promise<DynamicPriorityFeeEstimate> {
   const key = estimateCacheKey(params, provider);
   const cached = cachedEstimate(key, nowMs);
-  if (cached !== null) return estimateFromCache(cached, params);
+  if (cached !== null) return await estimateFromCache(cached, params);
   try {
     const raw = await fetchProviderEstimate(
       params,
@@ -662,12 +664,12 @@ async function resolveWithCache(
       percentile,
       params.fetchImpl ?? defaultPriorityFeeRpcFetcher,
     );
-    if (raw === null) return fallbackEstimate(params, "no usable samples");
+    if (raw === null) return await fallbackEstimate(params, "no usable samples");
     storeEstimate(key, raw, nowMs, ttlMs);
-    return estimateFromRaw(raw, params);
+    return await estimateFromRaw(raw, params);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "priority-fee rpc failed";
-    return fallbackEstimate(params, reason);
+    return await fallbackEstimate(params, reason);
   }
 }
 
@@ -696,7 +698,7 @@ export async function resolveDynamicPriorityFeeEstimate(
   params: DynamicPriorityFeeParams,
 ): Promise<DynamicPriorityFeeEstimate> {
   if (params.rpcUrl.trim().length === 0) {
-    return fallbackEstimate(params, "no rpc url");
+    return await fallbackEstimate(params, "no rpc url");
   }
   const nowMs = params.nowMs ?? Date.now();
   const ttlMs = params.ttlMs ?? DEFAULT_PRIORITY_FEE_CACHE_TTL_MS;

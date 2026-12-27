@@ -79,6 +79,8 @@ import {
 } from "../universe-safety-exclusion.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
+import { paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
 import type { MeteoraPoolStats } from "../services.js";
@@ -759,9 +761,19 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           // did not read this cycle. Skip before the stamp so the next
           // fresh cycle accrues from the stored timestamp (capped 2x).
           if (!markInputsFresh) return;
-          if (
-            !paperFeeAccrualAllowed(rt.config.paperTrading, pos.positionPubKey, pool.statsSource)
-          ) {
+          const accrualAllowed = yield* failOpenPromise(
+            "live-valuation.paper-accrual-blood",
+            () =>
+              paperFeeAccrualAllowedKernel(
+                rt.config.paperTrading,
+                pos.positionPubKey,
+                pool.statsSource,
+                { pool: frame.poolAddress },
+              ),
+            () =>
+              paperFeeAccrualAllowed(rt.config.paperTrading, pos.positionPubKey, pool.statsSource),
+          );
+          if (!accrualAllowed) {
             return;
           }
           const now = Date.now();

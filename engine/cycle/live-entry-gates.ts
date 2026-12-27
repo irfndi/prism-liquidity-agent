@@ -14,6 +14,7 @@ import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
+import { evaluatePerPoolAllocationKernel } from "../blood-policy-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import {
   feeVolatilityVerdict,
@@ -688,7 +689,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           .pipe(Effect.catch(() => Effect.void));
         return true;
       }
-      const faAllocation = evaluatePerPoolAllocation({
+      const faAllocationInput = {
         proposedDepositUsd: faProposedSizeUsd,
         portfolioValueUsd: frame.portfolioValueUsd,
         openPositions: frame.openPositions,
@@ -696,7 +697,12 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         maxOpenPositions: rt.effectiveMaxOpenPositions(),
         poolAddress: frame.poolAddress,
         maxPositionsPerPool: rt.config.maxPositionsPerPool,
-      });
+      };
+      const faAllocation = yield* failOpenPromise(
+        "live-entry.fa-allocation-blood",
+        () => evaluatePerPoolAllocationKernel(faAllocationInput, { pool: frame.poolAddress }),
+        () => evaluatePerPoolAllocation(faAllocationInput),
+      );
       if (!faAllocation.approved) {
         logger.info(
           `[fa-alloc-gate] Skipping FA ENTER ${frame.poolAddress} — ${faAllocation.reason}`,

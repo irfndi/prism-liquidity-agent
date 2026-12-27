@@ -9,7 +9,6 @@ import {
 } from "./companion-cards.js";
 import {
   COMPANION_COMMAND_CODES,
-  authorizeCompanionCommand,
   companionCommandCode,
   type CompanionGuardVerdict,
 } from "./companion-guard.js";
@@ -20,6 +19,7 @@ import type {
   CompanionLane,
 } from "./companion-events.js";
 import type { JsonValue } from "./types.js";
+import { authorizeCompanionCommandKernel } from "./blood-policy-kernels.js";
 
 /**
  * Channel-agnostic companion bot router (Telegram / Discord / Slack / CLI).
@@ -1361,7 +1361,7 @@ export function createCompanionBotRouter(options: CompanionBotRouterOptions): Co
       // `/help` is a local transport command, but it still passes through the
       // guard as a read so an unallowlisted chat cannot discover the surface.
       const guardCommand = parsed.command === "help" ? "status" : parsed.command;
-      const decision = authorizeCompanionCommand({
+      const decision = await authorizeCompanionCommandKernel({
         chatId: String(request.chatId),
         allowlistedChatIds,
         command: guardCommand,

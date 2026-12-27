@@ -7,6 +7,8 @@ import { resolveMarketScanConfig } from "../../market-gate.js";
 import { collectWashRows } from "../entry-planning.js";
 import { scoreWashEvidence, type WashEvidence } from "../../wash-forensics.js";
 import { screenToken2022Mint } from "../../token2022-screen.js";
+import { screenToken2022MintKernel } from "../../blood-policy-kernels.js";
+import { failOpenPromise } from "../../promise-seam.js";
 import { AdapterError, DiscoverPoolsError, underlyingErrorMessage } from "../../errors.js";
 import {
   buildMeteoraDiscoveryPageUrl,
@@ -230,25 +232,10 @@ export function createMarketAndPool(
   type MintScreenOutcome =
     | { readonly ok: true; readonly entry: MintAuthoritiesResult }
     | { readonly ok: false; readonly error: Error };
-  function screenMintAccount(
+  function mintScreenOutcomeOf(
     mintAddress: string,
-    mintPubkey: PublicKey,
-    info: AccountInfo<Buffer> | null | undefined,
+    screen: ReturnType<typeof screenToken2022Mint>,
   ): MintScreenOutcome {
-    if (info === null || info === undefined) {
-      return {
-        ok: false,
-        error: new Error(`Mint account ${mintAddress} returned incomplete authority data`),
-      };
-    }
-    // SAFETY: base64 RPC account data returns Buffer at runtime (verified live); slicedBytes also handles the [b64,enc] tuple shape.
-    const bytes = slicedBytes(info.data as Buffer);
-    const screen = screenToken2022Mint({
-      owner: info.owner,
-      data: bytes,
-      mintAddress: mintPubkey,
-      options: { allowTransferFeeTokens: config.allowTransferFeeTokens === true },
-    });
     if (!screen.decodable) {
       return {
         ok: false,
@@ -270,6 +257,49 @@ export function createMarketAndPool(
       },
     };
   }
+  function screenMintAccountInput(
+    mintPubkey: PublicKey,
+    info: AccountInfo<Buffer> | null | undefined,
+  ): Parameters<typeof screenToken2022Mint>[0] | null {
+    if (info === null || info === undefined) return null;
+    // SAFETY: base64 RPC account data returns Buffer at runtime (verified live); slicedBytes also handles the [b64,enc] tuple shape.
+    const bytes = slicedBytes(info.data as Buffer);
+    return {
+      owner: info.owner,
+      data: bytes,
+      mintAddress: mintPubkey,
+      options: { allowTransferFeeTokens: config.allowTransferFeeTokens === true },
+    };
+  }
+  function screenMintAccount(
+    mintAddress: string,
+    mintPubkey: PublicKey,
+    info: AccountInfo<Buffer> | null | undefined,
+  ): MintScreenOutcome {
+    const input = screenMintAccountInput(mintPubkey, info);
+    if (input === null) {
+      return {
+        ok: false,
+        error: new Error(`Mint account ${mintAddress} returned incomplete authority data`),
+      };
+    }
+    return mintScreenOutcomeOf(mintAddress, screenToken2022Mint(input));
+  }
+  async function screenMintAccountKernel(
+    mintAddress: string,
+    mintPubkey: PublicKey,
+    info: AccountInfo<Buffer> | null | undefined,
+  ): Promise<MintScreenOutcome> {
+    const input = screenMintAccountInput(mintPubkey, info);
+    if (input === null) {
+      return {
+        ok: false,
+        error: new Error(`Mint account ${mintAddress} returned incomplete authority data`),
+      };
+    }
+    const screen = await screenToken2022MintKernel(input, { pool: mintAddress });
+    return mintScreenOutcomeOf(mintAddress, screen);
+  }
 
   function getMintAuthorities(mintAddress: string): Effect.Effect<MintAuthoritiesResult, Error> {
     return Effect.gen(function* () {
@@ -286,10 +316,11 @@ export function createMarketAndPool(
         // 82-byte base header and MUST be decoded deterministically from raw
         // bytes (never trusted from a summarized jsonParsed payload).
         const infos = yield* rpcCall((conn) => conn.getMultipleAccountsInfo([mintPubkey]));
-        const outcome = screenMintAccount(
-          mintAddress,
-          mintPubkey,
-          infos.length === 1 ? infos[0] : null,
+        const outcome = yield* failOpenPromise(
+          "adapter.mint-screen-blood",
+          () =>
+            screenMintAccountKernel(mintAddress, mintPubkey, infos.length === 1 ? infos[0] : null),
+          () => screenMintAccount(mintAddress, mintPubkey, infos.length === 1 ? infos[0] : null),
         );
         if (!outcome.ok) return yield* Effect.fail(outcome.error);
         return cacheMintAuthorities(mintAddress, outcome.entry);
@@ -343,10 +374,11 @@ export function createMarketAndPool(
         }
         for (let index = 0; index < chunk.length; index += 1) {
           const item = chunk[index]!;
-          const outcome = screenMintAccount(
-            item.mintAddress,
-            item.mintPubkey,
-            batch.infos.length === chunk.length ? batch.infos[index] : null,
+          const info = batch.infos.length === chunk.length ? batch.infos[index] : null;
+          const outcome = yield* failOpenPromise(
+            "adapter.mint-screen-prefetch-blood",
+            () => screenMintAccountKernel(item.mintAddress, item.mintPubkey, info),
+            () => screenMintAccount(item.mintAddress, item.mintPubkey, info),
           );
           if (outcome.ok) cacheMintAuthorities(item.mintAddress, outcome.entry);
           else recordMintAuthoritiesFailure(item.mintAddress, outcome.error);

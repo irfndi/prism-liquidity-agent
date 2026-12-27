@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import type { RiskWalletReserveOverrides } from "./contracts/strategy-and-risk.js";
 import * as Layer from "effect/Layer";
 import { RiskService, type RiskApi, type RiskContext, type RiskResult } from "./services.js";
 import { ConfigService, type AppConfig } from "./config-service.js";
@@ -223,10 +224,12 @@ export interface RiskConfig {
   readonly entrySizeFloorUsd?: number | undefined;
 }
 
+// oxlint-disable-next-line complexity -- ordered risk gate chain with kernel overrides.
 export function evaluateRisk(
   riskConfig: RiskConfig,
   decision: AgentDecision,
   ctx: RiskContext,
+  walletReserve?: RiskWalletReserveOverrides,
 ): RiskResult {
   // 1. EXIT always approved — capital protection must not be gated on
   // confidence: a high CONFIDENCE_THRESHOLD would otherwise block
@@ -249,13 +252,13 @@ export function evaluateRisk(
   const tokenCapRejection = checkPerTokenPositionCapGate(riskConfig, decision, ctx);
   if (tokenCapRejection !== null) return tokenCapRejection;
 
-  const drawdownRejection = checkDrawdownGate(decision, ctx);
+  const drawdownRejection = checkDrawdownGate(decision, ctx, walletReserve?.drawdownExceeded);
   if (drawdownRejection !== null) return drawdownRejection;
 
   const stopLossRejection = checkStopLossGate(riskConfig, decision, ctx);
   if (stopLossRejection !== null) return stopLossRejection;
 
-  const sizeRejection = checkPositionSizeGate(riskConfig, decision, ctx);
+  const sizeRejection = checkPositionSizeGate(riskConfig, decision, ctx, walletReserve);
   if (sizeRejection !== null) return assertApprovedEnterSize(decision, sizeRejection);
 
   const rangeRejection = checkRebalanceRangeGate(riskConfig, decision, ctx);
@@ -429,7 +432,11 @@ function checkPerTokenPositionCapGate(
 }
 
 // 4. Drawdown check
-function checkDrawdownGate(decision: AgentDecision, ctx: RiskContext): RiskResult | null {
+function checkDrawdownGate(
+  decision: AgentDecision,
+  ctx: RiskContext,
+  drawdownExceededOverride?: boolean,
+): RiskResult | null {
   if (!deploysFreshCapital(decision)) {
     return null;
   }
@@ -439,7 +446,10 @@ function checkDrawdownGate(decision: AgentDecision, ctx: RiskContext): RiskResul
       reason: "Portfolio drawdown data is not finite — pausing new entries",
     };
   }
-  if (portfolioDrawdownExceeded(ctx.portfolioValueUsd, ctx.recentPnlUsd)) {
+  if (
+    drawdownExceededOverride ??
+    portfolioDrawdownExceeded(ctx.portfolioValueUsd, ctx.recentPnlUsd)
+  ) {
     const drawdownPct = Math.abs(ctx.recentPnlUsd) / ctx.portfolioValueUsd;
     return {
       approved: false,
@@ -488,10 +498,12 @@ function checkStopLossGate(
 // 6. Position size validation — the cap is the configured per-pool
 // allocation (single source of truth: MAX_PER_POOL_ALLOCATION_PCT) minus
 // the pool's existing aggregate exposure across all its positions.
+// oxlint-disable-next-line complexity -- ordered size-gate rejection branches.
 function checkPositionSizeGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
   ctx: RiskContext,
+  walletReserve?: RiskWalletReserveOverrides,
 ): RiskResult | null {
   if (decision.action !== "ENTER") {
     return null;
@@ -549,6 +561,7 @@ function checkPositionSizeGate(
     };
   }
   if (
+    walletReserve?.withinAllocationCap ??
     withinAllocationCap(
       decision.positionSizeUsd,
       ctx.portfolioValueUsd,
@@ -558,11 +571,9 @@ function checkPositionSizeGate(
   ) {
     return null;
   }
-  const adjustedSizeUsd = allocationHeadroomUsd(
-    ctx.portfolioValueUsd,
-    capPct,
-    existingPoolExposureUsd,
-  );
+  const adjustedSizeUsd =
+    walletReserve?.allocationHeadroomUsd ??
+    allocationHeadroomUsd(ctx.portfolioValueUsd, capPct, existingPoolExposureUsd);
   if (adjustedSizeUsd <= 0) {
     return {
       approved: false,
@@ -1027,8 +1038,12 @@ export const RiskLive = (riskConfig: RiskConfig) =>
   Layer.succeed(
     RiskService,
     RiskService.of({
-      evaluate(decision: AgentDecision, ctx: RiskContext): RiskResult {
-        return evaluateRisk(riskConfig, decision, ctx);
+      evaluate(
+        decision: AgentDecision,
+        ctx: RiskContext,
+        walletReserve?: RiskWalletReserveOverrides,
+      ): RiskResult {
+        return evaluateRisk(riskConfig, decision, ctx, walletReserve);
       },
     } satisfies RiskApi),
   );
@@ -1061,8 +1076,12 @@ export const RiskLiveFromConfig: Layer.Layer<RiskService, never, ConfigService> 
   Effect.gen(function* () {
     const config = yield* ConfigService;
     return RiskService.of({
-      evaluate(decision: AgentDecision, ctx: RiskContext): RiskResult {
-        return evaluateRisk(riskConfigFromAppConfig(config), decision, ctx);
+      evaluate(
+        decision: AgentDecision,
+        ctx: RiskContext,
+        walletReserve?: RiskWalletReserveOverrides,
+      ): RiskResult {
+        return evaluateRisk(riskConfigFromAppConfig(config), decision, ctx, walletReserve);
       },
     } satisfies RiskApi);
   }),

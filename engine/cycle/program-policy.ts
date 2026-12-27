@@ -1075,12 +1075,12 @@ export function driftHardFloorReason(
   runner: boolean,
   netDriftBins: number,
   maxNegativeDriftBins: number | undefined,
+  driftRejectedOverride?: boolean,
 ): string | null {
-  if (
-    !inLaunchScan &&
-    !runner &&
-    driftGateRejected(netDriftBins, maxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS)
-  ) {
+  const rejected =
+    driftRejectedOverride ??
+    driftGateRejected(netDriftBins, maxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS);
+  if (!inLaunchScan && !runner && rejected) {
     return `[drift-gate] net drift ${netDriftBins} < ${maxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS}`;
   }
   return null;

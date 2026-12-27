@@ -87,6 +87,22 @@ interface SystemOneReportOptions {
    * verdict rows themselves.
    */
   readonly closedPositionsInWindow?: number | undefined;
+  /** Internal: lets the async Blood wiring capture the promotion inputs in one pass. */
+  readonly capturePromotionInputs?:
+    | ((input: {
+        readonly total: number;
+        readonly high: number;
+        readonly low: number;
+        readonly minSamples: number;
+        readonly avgPnlLift: boolean;
+        readonly positiveHighAvgPnl: boolean;
+        readonly winRateNonNegative: boolean;
+        readonly profitFactorLift: boolean;
+        readonly calibrationAvailable: boolean;
+        readonly brierBeatsBaseRate: boolean;
+        readonly singleProviderModel: boolean;
+      }) => void)
+    | undefined;
 }
 
 /** Provider/model restriction applied by the SQL loaders and the pure builder. */
@@ -593,6 +609,7 @@ function pfComparable(cohort: SystemOneExpectancyCohort): number {
 export function buildSystemOneReport(
   rows: ReadonlyArray<SystemOneReportVerdictRow>,
   options: SystemOneReportOptions,
+  decisions?: { readonly cohortFloor: number; readonly promotionReady: boolean },
 ): SystemOneReport {
   // Provider/model filter scopes EVERY aggregate below (verdicts, coverage,
   // calibration, expectancy, spend) plus reservation attribution, so a
@@ -738,7 +755,7 @@ export function buildSystemOneReport(
   const avgPnlUsdDelta =
     high.avgPnlUsd !== null && low.avgPnlUsd !== null ? high.avgPnlUsd - low.avgPnlUsd : null;
   const minSamplesMet = closed.length >= options.minSamples;
-  const perCohortFloor = systemOneCohortFloor(options.minSamples);
+  const perCohortFloor = decisions?.cohortFloor ?? systemOneCohortFloor(options.minSamples);
   const perCohortMinSamples = high.count >= perCohortFloor && low.count >= perCohortFloor;
   const bothCohortsPresent = high.count > 0 && low.count > 0;
   const positiveHighNetPnl = high.count > 0 && high.netPnlUsd > 0;
@@ -872,22 +889,24 @@ export function buildSystemOneReport(
   const unattributedSpendUsd = reservations
     .filter((row) => !scopedBillableRequestIds.has(row.requestId))
     .reduce((sum, row) => sum + reservationCostUsd(row), 0);
+  const promotionInput = {
+    total: closed.length,
+    high: high.count,
+    low: low.count,
+    minSamples: options.minSamples,
+    avgPnlLift,
+    positiveHighAvgPnl,
+    winRateNonNegative,
+    profitFactorLift,
+    calibrationAvailable,
+    brierBeatsBaseRate,
+    singleProviderModel,
+  } as const;
+  options.capturePromotionInputs?.(promotionInput);
   const readyForPromotion =
     positiveHighNetPnl &&
     bothCohortsPresent &&
-    systemOnePromotionReady({
-      total: closed.length,
-      high: high.count,
-      low: low.count,
-      minSamples: options.minSamples,
-      avgPnlLift,
-      positiveHighAvgPnl,
-      winRateNonNegative,
-      profitFactorLift,
-      calibrationAvailable,
-      brierBeatsBaseRate,
-      singleProviderModel,
-    });
+    (decisions?.promotionReady ?? systemOnePromotionReady(promotionInput));
   return {
     generatedAt: new Date(options.nowMs).toISOString(),
     windowDays: options.days,

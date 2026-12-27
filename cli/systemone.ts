@@ -11,7 +11,6 @@ import {
   SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
 } from "../engine/systemone-contract.js";
 import {
-  buildSystemOneReport,
   checkSystemOneReportSchema,
   readClosedPositionsInWindow,
   readSystemOneReportReservations,
@@ -24,6 +23,7 @@ import {
   type SystemOneReport,
 } from "../engine/systemone-report.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
+import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
 
 const DESCRIPTION = "Inspect System One shadow judgments and outcome report";
 
@@ -239,7 +239,7 @@ export const reportCommand = new Command("report")
   .option("-d, --db <path>", "SQLite database path")
   .action(
     // oxlint-disable-next-line complexity -- option defaults + schema guard + report/format/error envelope.
-    (options: {
+    async (options: {
       readonly json?: boolean;
       readonly days?: number;
       readonly minSamples?: number;
@@ -281,7 +281,7 @@ export const reportCommand = new Command("report")
           return;
         }
         const configured = resolveConfiguredProviderModel(dbPath);
-        const report = buildSystemOneReport(rows, {
+        const report = await buildSystemOneReportKernel(rows, {
           days,
           minSamples,
           threshold,

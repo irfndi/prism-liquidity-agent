@@ -2019,3 +2019,24 @@ Skipped in phase 2B because their production inputs are not integer-exact:
 - `exit-impact` — an ENTER skip gate (`engine/cycle/live-decision-execution.ts`), not the exit pipeline, and its `EXIT_IMPACT_MAX_PCT` ceiling is a fractional-basis-point comparison at 1e-7 fraction units (`engine/exit-impact.ts`) while the Blood `exit_impact_blocks` kernel takes an integer `max_bps`.
 
 The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches.
+
+**Wired call sites — phase 2C policy / ops / companion guards (`PRISM_BLOOD_KERNEL_WORKER=1`, shadow `PRISM_BLOOD_KERNEL_SHADOW=1`).** The policy, companion, wallet-reserve, priority-fee, strategy, systemone, version-policy and Token-2022 guard surface now dispatches its already-ported integer kernel families through one batched NDJSON request per evaluation, with the TypeScript computation kept as fallback and shadow oracle (`engine/blood-policy-kernels.ts`). Native family names are verified against `native/blood/prism_kernels.blood` (`FAMILIES`): `policy-guards`, `companion-guard`, `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy` and `token2022`.
+
+- `policy-guards` — `lane_cap_allows` at the normal-lane cap (`engine/cycle/live-entry-lanes.ts`), `should_hold_for_supervised_approval` at the supervised hold (`engine/cycle/live-decision-risk.ts`), and `rebalance_direction_ok` at the directional rebalance gate (`engine/cycle/live-rebalance-evaluation.ts`), all integer-exact counts/bins/booleans with non-integer host inputs failing open to TS.
+- `companion-guard` — `authorizeCompanionCommand` in the companion bot router (`engine/companion-bot-router.ts`) projects the frozen command code/key class/confirmation fields to integer/boolean inputs; missing or non-integer confirmation timings project to the fail-closed expired state.
+- `wallet-reserve` — the portfolio drawdown, per-pool allocation fit/headroom and size-gate decisions (`engine/cycle/live-decision-risk.ts` via `evaluateRisk` overrides), the per-pool allocation gate in both ENTER lanes (`engine/cycle/live-entry-lanes.ts`, `engine/cycle/live-entry-gates.ts`), and the SOL-entry lamport estimate (`checkEnterSolReserve`) dispatch on the shared micro-USD / lamport grid.
+- `tx-priority` — the async dynamic priority-fee estimator clamp (`resolveDynamicPriorityFeeEstimate` → `clampEstimate` in `engine/tx-priority.ts`) dispatches `priority_fee_micro_lamports`/`priority_fee_lamports` on integer lamports/CU; the synchronous static instruction builder (`selectedPriorityFeeInstruction`) stays TS.
+- `strategy-guards` — `drift_rejects` at the proposal ENTER hard floor (`engine/cycle/live-decision-risk.ts` + `driftHardFloorReason` override) and `accrual_allowed` at paper fee accrual (`engine/cycle/live-pool-valuation.ts`).
+- `systemone` — `systemone_cohort_floor` and `systemone_promotion_ready` through `buildSystemOneReportKernel` (`cli/systemone.ts`), which captures the promotion inputs in one report pass and feeds the kernel decisions into the report.
+- `version-policy` — `version_policy_blocks_action` at the shared enter-only version gate (`engine/cycle/live-decision-risk.ts`).
+- `token2022` — `token2022_screen_safe` at the adapter raw-mint screen (`engine/adapter/live/market-and-pool.ts`, both the per-mint fetch and the batch prefetch path) over the exact integer extension-kind/config-unsafe projection.
+
+Skipped subkernels (production input is not integer-exact or the production decision is synchronous pure provenance):
+
+- `policy-guards` `active_depth_cap_cents` — production `activeBandDepthCapUsd` multiplies float USD by a float fraction; the kernel's whole-cent/bps grid is a fixture projection, not the production value.
+- `policy-guards` `entry_range_compatible` — the production `resolveEntryRangeSupport` also owns deposit-leg orientation, the empty-bin margin and slippage semantics; the kernel only models the side-orientation predicate.
+- `strategy-guards` `fee_known` — production `hasMeasuredFees` is a synchronous provenance predicate consumed across the metrics pipeline; it stays TypeScript.
+- `version-policy` `blocks_enter` state conjunction — `evaluateVersionPolicy` computes the fail-open state from signed policy bytes/cache verification; only the action gate dispatches through the kernel.
+- `companion-guard` non-integer timing inputs — projected to the fail-closed expired state rather than passed as invalid u64/i64 values.
+
+The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches. `bench/blood-policy-kernels.test.ts` covers flag-off identity (no worker spawn), flag-on parity over all eight families with the real Blood binary and calls/mismatches/fallbacks counters, shadow mismatch returning TS, and worker-failure fallback.
