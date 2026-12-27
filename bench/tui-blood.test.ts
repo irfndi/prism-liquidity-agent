@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "../engine/services.js";
-import { requireBloodBinary } from "../cli/blood-binary.js";
+import { requireBloodBinary } from "../engine/blood-binary.js";
 import {
   bloodFrame,
   nextFrame,

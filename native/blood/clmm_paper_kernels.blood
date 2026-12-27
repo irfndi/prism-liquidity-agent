@@ -134,10 +134,6 @@ pub fn raydium_exit_reason(hits: ExitHits) -> u64 {
     }
 }
 
-pub fn orca_exit_reason(hits: ExitHits) -> u64 {
-    raydium_exit_reason(hits)
-}
-
 pub fn raydium_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
     stop_bps <= 10000 && equity_c * 10000 <= deposited_c * (10000 - stop_bps)
 }

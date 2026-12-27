@@ -507,6 +507,12 @@ describe("prism bot CLI", () => {
   it("renders /open and /pnl cards from the loopback /v1 API", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-bot-card-"));
     const env = isolatedEnv(home);
+    const framePath = path.join(home, "card-frame.txt");
+    const bloodBin = path.join(home, "prism-blood-kernels");
+    fs.writeFileSync(framePath, "PRISM · PNL CARD · 7D\nrealized +8.00%\nPowered by Prism\n");
+    fs.writeFileSync(bloodBin, `#!/bin/sh\ncat '${framePath}' > "$3"\n`);
+    fs.chmodSync(bloodBin, 0o755);
+    env.PRISM_BLOOD_BIN = bloodBin;
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",

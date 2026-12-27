@@ -1,4 +1,4 @@
-import { requireBloodFrame } from "../blood-binary.js";
+import { requireBloodFrame } from "../../engine/blood-binary.js";
 
 type VenuePaperKind = "summary" | "list" | "history";
 

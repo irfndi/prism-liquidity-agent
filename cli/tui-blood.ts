@@ -1,5 +1,5 @@
 import type { WatchStatus } from "./watch.js";
-import { BLOOD_BINARY_ACTIONS, bloodFrameText } from "./blood-binary.js";
+import { BLOOD_BINARY_ACTIONS, bloodFrameText } from "../engine/blood-binary.js";
 
 /**
  * The Blood-rendered `prism tui` dashboard (`native/blood/tui_frame.blood`, gated
@@ -7,7 +7,7 @@ import { BLOOD_BINARY_ACTIONS, bloodFrameText } from "./blood-binary.js";
  * `prism status --json` payload: no credentials, no database, no state.
  *
  * Blood is the only TUI renderer since Stage 5: the Solid dashboard was deleted.
- * Binary resolution (see `cli/blood-binary.ts`): `PRISM_BLOOD_BIN` -> bundled
+ * Binary resolution (see `engine/blood-binary.ts`): `PRISM_BLOOD_BIN` -> bundled
  * `lib/prism-blood-kernels` -> `PATH` -> `native/blood/.out` parity build.
  */
 

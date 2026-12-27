@@ -29,7 +29,7 @@ import {
   type SyntheticSettlementSummary,
 } from "../engine/synthetic-settlements.js";
 import { readPaperDriftReport, renderPaperDriftReport } from "../engine/paper-drift.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

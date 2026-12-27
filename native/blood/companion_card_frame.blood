@@ -17,13 +17,14 @@
 //     "best_trade_cents": 4210, "worst_trade_cents": -1820
 //   }
 //
-// The TypeScript reference renderer is `engine/companion-cards.ts`
-// (`renderCompanionCard`); the committed goldens under
-// `native/blood/fixtures/companion-card-*.golden.txt` are rendered from it.
-// USD is integer cents and percentages are integer basis points, so the two
-// lanes are byte-comparable. `percent` privacy mode hides every USD figure
-// (the frame then contains no `$`); `hide_tip_hint` removes the voluntary tip
-// line. The tip destination is deliberately NOT part of the card.
+// This frame is the only card renderer: `engine/companion-cards.ts`
+// (`renderCompanionCard`) flattens the validated document and renders through
+// it; the committed goldens under `native/blood/fixtures/companion-card-*.golden.txt`
+// are the layout contract. USD is integer cents and percentages are integer
+// basis points, so the frame has no float formatting, locale grouping or
+// clock. `percent` privacy mode hides every USD figure (the frame then
+// contains no `$`); `hide_tip_hint` removes the voluntary tip line. The tip
+// destination is deliberately NOT part of the card.
 namespace companion_card
 
 const SEPARATOR: str = "----------------------------------------"

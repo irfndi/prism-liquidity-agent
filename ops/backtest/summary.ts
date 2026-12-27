@@ -5,7 +5,7 @@
  * `native/blood/backtest_summary_frame.blood`; the summary document stays the seam a
  * second renderer consumes (docs/blood-migration.md, "Stage 4").
  */
-import { requireBloodFrame } from "../../cli/blood-binary.js";
+import { requireBloodFrame } from "../../engine/blood-binary.js";
 import type { BacktestConfigReport, BacktestPoolReport, WalkForwardBacktest } from "./types.js";
 
 interface BacktestSummaryCi {

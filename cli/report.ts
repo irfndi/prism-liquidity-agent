@@ -19,7 +19,7 @@ import {
 import type { PositionRecord } from "../engine/db/position-types.js";
 import * as harnessContracts from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
-import { requireBloodFrame } from "./blood-binary.js";
+import { requireBloodFrame } from "../engine/blood-binary.js";
 import { buildCliPortfolioLayer } from "./runtime-adapter.js";
 import { isJsonCliInvocation } from "./runtime.js";
 
