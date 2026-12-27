@@ -18,7 +18,7 @@ Telegram remains optional.
 | ------- | ----------- | --------- | ----- |
 | CLI proposal queue | `prism propose`, `prism proposals`, `prism approve`, `prism reject` | Harness/human → Prism (write) | Canonical write path. Always one JSON envelope on stdout; exit 0 = ok, 1 = failure with a `code` field. |
 | Config history | `prism config history --json` | Prism → harness (read) | Strategy/config change timeline (when/what changed, Prism + config version, pending restart) for regression analysis alongside `prism report --json` `strategyTimeline`. |
-| MCP server | `prism mcp` (stdio) | Harness → Prism (read + propose) | Official SDK, DB-backed. Works with the daemon stopped; no wallet key needed. **No approve tool** — approval is CLI-only. |
+| MCP server | `prism mcp` (stdio) | Harness → Prism (read + propose) | Official SDK, DB-backed. Works with the daemon stopped; no wallet key needed. Read tools include `prism_scan_diag` (live market-gate rejection histogram, top pools, triage) and `prism_paper_drift` (paper-vs-live realism drift). **No approve tool** — approval is CLI-only. |
 | HTTP status API | `AGENT_HTTP_PORT` (loopback; JSON routes GET/HEAD, SSE GET-only) | Prism → harness (read) | `/health`, `/status`, `/positions`, `/decisions`, `/proposals`, `/diagnostics`, `/settlements`, `/config`, `/agent-policy`, plus the versioned companion surface `/v1/summary`, `/v1/positions`, `/v1/scan/latest` (JSON, `schemaVersion: 1`) and the `/v1/events/stream` SSE stream. The JSON routes accept GET/HEAD; the SSE stream is GET-only (`HEAD` returns `405`). Writes → 405. |
 | Incident close | `prism close <positionId>` | Human/harness → Prism (write) | Direct on-chain EXIT + ledger close, bypasses the queue entirely. |
 | Skill | `skills/prism/SKILL.md` | Harness config | Operating contract for CLI-first harnesses (also linked at `.agents/skills/prism`). |
@@ -26,6 +26,56 @@ Telegram remains optional.
 The acpx install guide is maintained independently at
 `.agents/skills/prism-install.md`; update that file directly when changing
 acpx installation guidance.
+
+## Multi-harness and remote connections
+
+Several harnesses and bots can share one Prism daemon at the same time. Prism
+still never connects back: every harness spawns its own `prism mcp` process or
+reads the loopback API, and every write is an inert proposal row until a human
+approves it and the daemon re-validates it. `prism bot init` prints the
+copy-paste recipes (placeholders only — no token, wallet key, or RPC URL is
+ever echoed):
+
+```bash
+prism bot init --target mcp          # stdio config: Claude Code, Codex, OpenCode, pi
+prism bot init --target http-agent   # loopback /v1 + SSE + OpenAPI: OpenBot, Hermes, GrokBot, Muse, OpenClaw, scripts
+prism bot init --target all --json   # combined MCP + HTTP/SSE + Telegram BYO bot + remote tunnel
+prism bot init --channel telegram    # legacy single-channel form (unchanged)
+prism bot init --channel discord
+```
+
+- **Attribution:** pass `sourceAgent` on `prism_propose` (`claude-code`,
+  `codex`, `opencode`, `pi`, `hermes`, `openbot`, `muse`, ...) so proposals
+  from different harnesses stay distinguishable. Re-proposing the same pool
+  still replaces only the pending row; a human-approved row can never be
+  silently cancelled.
+- **Supervised writes:** set `AGENT_PROPOSAL_MODE=supervised` in the daemon
+  environment (the MCP process does not need it). ENTER/REBALANCE then require
+  `prism approve`; the MCP server has no approve tool and needs no wallet key.
+- **Key isolation:** keep `WALLET_PRIVATE_KEY` out of harness MCP env
+  allowlists. A bot that only reads HTTP should run as a separate OS user or
+  container with no `.env`, keystore, `prism.db`, `prism` binary, or MCP server.
+- **Remote:** keep `AGENT_HTTP_PORT` on loopback and forward it, e.g.
+  `ssh -N -L 18790:127.0.0.1:18790 <user>@<host>` (plain SSH or over
+  Tailscale/WireGuard). Never bind the API on `0.0.0.0`, port-forward it
+  publicly, or put it behind an unauthenticated proxy — it has no
+  authentication.
+- **Concurrency:** multiple `prism mcp` servers, up to 16 concurrent
+  `/v1/events/stream` SSE subscribers, and one `prism bot run` Telegram
+  process can read the same daemon simultaneously. Only the daemon executes.
+
+The two read-only diagnostic MCP tools:
+
+- **`prism_scan_diag`** (`pages` 1–10, `top` 1–50, both optional) — runs the
+  production market gate against the live Meteora universe (Data-API discovery,
+  no wallet) and returns the rejection histogram (which filter closed the
+  door), the top admitted pools with pool scores, and the diagnostic triage
+  ordering. It never writes decisions, proposals, positions, or config.
+- **`prism_paper_drift`** (`paperDbPath` required; optional `liveDbPath`,
+  `windowDays` default 7, `top` 1–50) — reads the paper profile database and
+  the live ledger with SQLite `readonly` and returns the bounded realism-drift
+  verdict, matched-pool deltas, and the DLMM Pro paper low-TVL audit. Advisory
+  only: it never mutates config or execution.
 
 ## Frozen envelope contracts (1.x compatibility)
 
@@ -167,7 +217,7 @@ For status questions and dashboards, never write proposals:
 
 ```bash
 prism status --json --offline --limit 20
-prism mcp   # read-only: status/positions/decisions/policy/pending_proposals/diagnostics/health/settlements/managed_pools
+prism mcp   # read-only: status/positions/decisions/policy/pending_proposals/diagnostics/health/settlements/managed_pools/report/scan_diag/paper_drift
 curl http://127.0.0.1:18790/status   # when AGENT_HTTP_PORT is set (same unified read model)
 ```
 

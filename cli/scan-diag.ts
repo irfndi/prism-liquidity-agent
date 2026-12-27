@@ -254,6 +254,75 @@ function printScanDiagReport(report: ScanDiagReport): void {
   console.log(renderScanDiagReport(report));
 }
 
+export interface ScanDiagRunOptions {
+  /** Universe pages of 1000 (1-10; default 3). */
+  readonly pages?: number | undefined;
+  /** How many admitted pools to list (0-50; default 10). */
+  readonly top?: number | undefined;
+}
+
+function clampScanDiagPages(raw: number | undefined): number {
+  return Math.min(Math.max(Number(raw ?? 3) || 3, 1), 10);
+}
+
+function clampScanDiagTop(raw: number | undefined): number {
+  return Math.min(Math.max(Number(raw ?? 10) || 10, 0), 50);
+}
+
+/**
+ * Run the live diagnostic once and return the `--json` document. Shared by the
+ * CLI command and the read-only MCP tool so both produce the same report from
+ * the same production gate (`gateAndRankMarketPools` + `resolveMarketScanConfig`).
+ * Read-only: it fetches the universe, reads held-pool addresses and config, and
+ * never writes a decision, proposal, position or config value.
+ */
+export async function runScanDiagReport(options: ScanDiagRunOptions = {}): Promise<ScanDiagReport> {
+  const pages = clampScanDiagPages(options.pages);
+  const top = clampScanDiagTop(options.top);
+  const loadAll = async () => ({
+    appConfig: await loadAppConfig(),
+    universe: await loadUniverse(pages),
+    heldPoolAddresses: await loadHeldPoolAddresses(),
+  });
+  const { appConfig, universe, heldPoolAddresses } = await withConsoleOnStderr(loadAll);
+  const gateConfig = gateConfigFrom(appConfig);
+  const { ranked, rejected } = gateAndRankMarketPools(universe, gateConfig);
+  // #709: score admitted pools from the already-fetched universe rows
+  // (zero extra RPC) and order the diagnostic triage held > watchlist >
+  // score. Diagnostic only — admission/ranking above is unchanged.
+  const nowMs = Date.now();
+  const poolScores = new Map<string, PoolScoreResult>();
+  for (const r of ranked) {
+    poolScores.set(
+      r.pool.address,
+      computePoolScore(poolScoreInputFromDiscoveredPool(r.pool, { nowMs })),
+    );
+  }
+  const triage = triagePoolCandidates(
+    ranked.map((r) => ({
+      poolAddress: r.pool.address,
+      score: poolScores.get(r.pool.address)?.score ?? null,
+    })),
+    {
+      heldPoolAddresses,
+      watchlistPoolAddresses: appConfig.watchlistPools,
+      limit: top > 0 ? top : undefined,
+      explorationQuota: top >= 3 ? 1 : 0,
+    },
+  );
+  const result: DiagResult = {
+    universe: universe.length,
+    admitted: ranked.length,
+    gateConfig,
+    histogram: summarizeRejections(rejected),
+    ranked,
+    top,
+    poolScores,
+    triage,
+  };
+  return buildScanDiagReport(result);
+}
+
 export function registerScanDiagCommand(program: Command): void {
   program
     .command("scan-diag")
@@ -264,52 +333,11 @@ export function registerScanDiagCommand(program: Command): void {
     .option("-t, --top <n>", "How many admitted pools to list", "10")
     .option("-j, --json", "Emit JSON")
     .action(async (options: { pages?: string; top?: string; json?: boolean }) => {
-      const pages = Math.min(Math.max(Number(options.pages ?? 3) || 3, 1), 10);
-      const top = Math.min(Math.max(Number(options.top ?? 10) || 10, 0), 50);
-      const loadAll = async () => ({
-        appConfig: await loadAppConfig(),
-        universe: await loadUniverse(pages),
-        heldPoolAddresses: await loadHeldPoolAddresses(),
+      const report = await runScanDiagReport({
+        pages: options.pages === undefined ? undefined : Number(options.pages),
+        top: options.top === undefined ? undefined : Number(options.top),
       });
-      const { appConfig, universe, heldPoolAddresses } =
-        options.json === true ? await withConsoleOnStderr(loadAll) : await loadAll();
-      const gateConfig = gateConfigFrom(appConfig);
-      const { ranked, rejected } = gateAndRankMarketPools(universe, gateConfig);
-      // #709: score admitted pools from the already-fetched universe rows
-      // (zero extra RPC) and order the diagnostic triage held > watchlist >
-      // score. Diagnostic only — admission/ranking above is unchanged.
-      const nowMs = Date.now();
-      const poolScores = new Map<string, PoolScoreResult>();
-      for (const r of ranked) {
-        poolScores.set(
-          r.pool.address,
-          computePoolScore(poolScoreInputFromDiscoveredPool(r.pool, { nowMs })),
-        );
-      }
-      const triage = triagePoolCandidates(
-        ranked.map((r) => ({
-          poolAddress: r.pool.address,
-          score: poolScores.get(r.pool.address)?.score ?? null,
-        })),
-        {
-          heldPoolAddresses,
-          watchlistPoolAddresses: appConfig.watchlistPools,
-          limit: top > 0 ? top : undefined,
-          explorationQuota: top >= 3 ? 1 : 0,
-        },
-      );
-      const result: DiagResult = {
-        universe: universe.length,
-        admitted: ranked.length,
-        gateConfig,
-        histogram: summarizeRejections(rejected),
-        ranked,
-        top,
-        poolScores,
-        triage,
-      };
-      const report = buildScanDiagReport(result);
-      if (options.json) {
+      if (options.json === true) {
         console.log(JSON.stringify(report, null, 2));
         return;
       }

@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { randomUUID } from "crypto";
+import { basename } from "node:path";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { DbService, type AuditApi, type DbApi, type JsonValue } from "../engine/services.js";
 import { AuditService } from "../engine/services.js";
@@ -32,6 +33,7 @@ import {
   isGithubFeedbackCategory,
   type GithubFeedbackCategory,
 } from "../engine/github-feedback.js";
+import { readPaperDriftReport } from "../engine/paper-drift.js";
 import { buildCliAuditLayer, resolveCliConfigDir, resolveCliDbPath } from "./runtime.js";
 
 /**
@@ -63,6 +65,37 @@ function jsonOf<T>(value: T): JsonValue {
 function jsonRecordOf<T>(value: T): { readonly [key: string]: JsonValue } {
   // SAFETY: the callers pass plain read-model records whose JSON round-trip is an object graph.
   return JSON.parse(JSON.stringify(value ?? null)) as { readonly [key: string]: JsonValue };
+}
+
+function isJsonObjectValue(value: JsonValue): value is { readonly [key: string]: JsonValue } {
+  return value !== null && Object.prototype.toString.call(value) === "[object Object]";
+}
+
+/** Redact credential substrings inside every JSON string leaf. */
+function redactJsonLeaves(value: JsonValue): JsonValue {
+  if (Object.prototype.toString.call(value) === "[object String]") {
+    // SAFETY: the runtime tag check above establishes a JSON string value.
+    return redactSecrets(value as string);
+  }
+  if (Array.isArray(value)) return value.map(redactJsonLeaves);
+  if (isJsonObjectValue(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, redactJsonLeaves(entry)]),
+    );
+  }
+  return value;
+}
+
+/**
+ * JSON round-trip with credential redaction for diagnostic payloads assembled
+ * from live inputs (universe rows, rejection examples, drift reasons). Leaves
+ * are redacted individually so a credential URL in a string cannot corrupt the
+ * serialized JSON document. The frozen response contracts only see the result.
+ */
+function redactedJsonOf<T>(value: T): JsonValue {
+  // SAFETY: JSON.stringify emits a JSON document, so JSON.parse yields a JsonValue graph.
+  const raw = JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
+  return redactJsonLeaves(raw);
 }
 
 function buildProposeRaw(input: ProposeInput): string {
@@ -125,9 +158,18 @@ function remediationForCode(code: string): string {
       return "Inspect pending proposals and reject stale rows, or raise AGENT_PROPOSAL_MAX_QUEUE_SIZE.";
     case "db_unreadable":
       return "Check SQLITE_DB_PATH / PRISM_DATA_DIR and run `prism doctor --json`.";
+    case "scan_diag_failed":
+      return "Check the daemon config and Data-API/RPC reachability with `prism doctor --json`, then retry; `prism scan-diag --json` in a shell surfaces the same error.";
+    case "paper_drift_unreadable":
+      return "Pass an existing Prism SQLite file (or a data directory containing prism.db) as paperDbPath, and optionally liveDbPath for another profile; both databases are opened SQLite-readonly.";
     default:
       return "Inspect `prism doctor --json` and the tool error message.";
   }
+}
+
+interface ScanDiagRequest {
+  pages?: number;
+  top?: number;
 }
 
 interface ProposeInput {
@@ -754,6 +796,90 @@ async function main(): Promise<void> {
           "db_unreadable",
           mcpErrorMessage(err instanceof Error ? err : null),
           remediationForCode("db_unreadable"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_scan_diag",
+    {
+      title: "Prism scan diagnostics",
+      description:
+        "Read-only live market-scan diagnostics: fetch the Meteora universe with the production discovery pipeline, run the exact market admission gate, and return the rejection histogram (which filter closed the door), the top admitted pools with pool scores, and the diagnostic triage ordering. Bounded (pages 1-10, top 1-50); never mutates state, never approves, never executes.",
+      inputSchema: {
+        pages: z.number().int().min(1).max(10).optional(),
+        top: z.number().int().min(1).max(50).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ pages, top }) => {
+      try {
+        // Lazy: the scan path pulls the live adapter graph, so `prism mcp`
+        // stays DB-only at spawn for harnesses that never call this tool.
+        const { runScanDiagReport } = await import("./scan-diag.js");
+        const request: ScanDiagRequest = {};
+        if (pages !== undefined) request.pages = pages;
+        if (top !== undefined) request.top = top;
+        const report = await runScanDiagReport(request);
+        return jsonResult({
+          ok: true,
+          instanceId: ctx.instanceId,
+          paperTrading: ctx.config.paperTrading,
+          report: redactedJsonOf(report),
+        });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "scan_diag_failed",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("scan_diag_failed"),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "prism_paper_drift",
+    {
+      title: "Prism paper-vs-live drift",
+      description:
+        "Read-only paper-vs-live realism drift report: compares a PAPER profile SQLite database against the live ledger over a trailing window (default 7 days) and returns the bounded drift verdict, matched-pool deltas and the DLMM Pro paper low-TVL audit. Both databases are opened SQLite-readonly and nothing is written. Advisory only: it never changes config, execution or sizing.",
+      inputSchema: {
+        paperDbPath: z.string().min(1).max(4096),
+        liveDbPath: z.string().min(1).max(4096).optional(),
+        windowDays: z.number().int().min(1).max(365).optional(),
+        top: z.number().int().min(1).max(50).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ paperDbPath, liveDbPath, windowDays, top }) => {
+      const resolvedLiveDbPath = liveDbPath ?? ctx.dbPath;
+      const resolvedWindowDays = windowDays ?? 7;
+      try {
+        const base = {
+          paperDbPath,
+          liveDbPath: resolvedLiveDbPath,
+          windowDays: resolvedWindowDays,
+        };
+        const report = readPaperDriftReport(top === undefined ? base : { ...base, top });
+        return jsonResult({
+          ok: true,
+          instanceId: ctx.instanceId,
+          paperTrading: ctx.config.paperTrading,
+          sources: {
+            paper: basename(paperDbPath),
+            live: basename(resolvedLiveDbPath),
+          },
+          windowDays: resolvedWindowDays,
+          report: redactedJsonOf(report),
+        });
+      } catch (err) {
+        return structuredErrorResult(
+          ctx,
+          "paper_drift_unreadable",
+          mcpErrorMessage(err instanceof Error ? err : null),
+          remediationForCode("paper_drift_unreadable"),
         );
       }
     },
