@@ -639,9 +639,21 @@ describe("KNOWN_CONFIG_KEYS registry", () => {
       expect(KNOWN_CONFIG_KEYS).toContain(key);
       expect(isSecretConfigKey(key)).toBe(false);
     }
-    const enabledIndex = KNOWN_CONFIG_KEYS.indexOf("DLMM_PRO_LIVE_ENABLED");
-    expect(KNOWN_CONFIG_KEYS[enabledIndex + 1]).toBe("DLMM_PRO_LIVE_MAX_OPEN_POSITIONS");
-    expect(KNOWN_CONFIG_KEYS[enabledIndex + 2]).toBe("DLMM_PRO_LIVE_MAX_SIZE_USD");
+    // New live knobs are inserted alphabetically into the shared registry, so
+    // assert the lane's live keys form one sorted block with the canary caps
+    // inside it rather than pinning fixed offsets from DLMM_PRO_LIVE_ENABLED.
+    const liveKeys = KNOWN_CONFIG_KEYS.filter((key) => key.startsWith("DLMM_PRO_LIVE_"));
+    expect(liveKeys).toEqual([...liveKeys].sort());
+    expect(liveKeys).toContain("DLMM_PRO_LIVE_ENABLED");
+    const firstLiveIndex = KNOWN_CONFIG_KEYS.indexOf(liveKeys[0] ?? "");
+    expect(KNOWN_CONFIG_KEYS.slice(firstLiveIndex, firstLiveIndex + liveKeys.length)).toEqual(
+      liveKeys,
+    );
+    const enabledIndex = liveKeys.indexOf("DLMM_PRO_LIVE_ENABLED");
+    const maxOpenIndex = liveKeys.indexOf("DLMM_PRO_LIVE_MAX_OPEN_POSITIONS");
+    const maxSizeIndex = liveKeys.indexOf("DLMM_PRO_LIVE_MAX_SIZE_USD");
+    expect(maxOpenIndex).toBeGreaterThan(enabledIndex);
+    expect(maxSizeIndex).toBeGreaterThan(maxOpenIndex);
     const defaults = await loadConfig();
     expect(defaults.dlmmProLiveMaxSizeUsd).toBe(25);
     expect(defaults.dlmmProLiveMaxOpenPositions).toBe(1);
