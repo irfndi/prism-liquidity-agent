@@ -109,6 +109,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "pure integer-exact normal-lane maker-unwind policy kernel awaiting live wiring (Lean/Blood parity surface)",
   ],
   [
+    "engine/whale-impact-gate.ts",
+    "pure single-block whale-to-pool dump-impact kernel; the wired verdict composer is imported by the holder-cluster gate, while the raw metrics function stays a direct test/telemetry surface",
+  ],
+  [
     "engine/companion-guard.ts",
     "pure fail-closed companion chat command-guard kernel (Lean/Blood parity surface)",
   ],

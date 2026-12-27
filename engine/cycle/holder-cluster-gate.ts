@@ -11,6 +11,10 @@ import {
   type HolderClusterConfig,
   type HolderClusterVerdict,
 } from "../holder-cluster.js";
+import {
+  evaluateWhalePoolImpact,
+  MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT_DEFAULT,
+} from "../whale-impact-gate.js";
 
 /**
  * Holder-cluster / thin-LP ENTER screen (wires `engine/holder-cluster.ts` and
@@ -38,6 +42,8 @@ export interface HolderClusterGateConfig {
   readonly maxTop10HolderPct?: number | undefined;
   readonly maxInsiderPct?: number | undefined;
   readonly maxSingleOwnerPct?: number | undefined;
+  /** Single-block dump-impact limit as a drop FRACTION; 0 disables. */
+  readonly maxSingleHolderDumpImpactPct?: number | undefined;
   readonly minLpProviders?: number | undefined;
   readonly ticketTvlPct?: number | undefined;
   readonly strictLanes?: ReadonlyArray<string> | undefined;
@@ -49,6 +55,7 @@ export interface HolderClusterConfigSource {
   readonly holderClusterMaxTop10Pct?: number | undefined;
   readonly holderClusterMaxInsiderPct?: number | undefined;
   readonly holderClusterMaxSingleOwnerPct?: number | undefined;
+  readonly maxSingleHolderDumpImpactPct?: number | undefined;
   readonly holderClusterMinLpProviders?: number | undefined;
   readonly holderClusterTicketTvlPct?: number | undefined;
   readonly holderClusterStrictLanes?: ReadonlyArray<string> | undefined;
@@ -64,6 +71,8 @@ export function holderClusterGateConfig(
     maxInsiderPct: source.holderClusterMaxInsiderPct ?? HOLDER_CLUSTER_DEFAULT_MAX_INSIDER_PCT,
     maxSingleOwnerPct:
       source.holderClusterMaxSingleOwnerPct ?? HOLDER_CLUSTER_DEFAULT_MAX_SINGLE_OWNER_PCT,
+    maxSingleHolderDumpImpactPct:
+      source.maxSingleHolderDumpImpactPct ?? MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT_DEFAULT,
     minLpProviders: source.holderClusterMinLpProviders ?? HOLDER_CLUSTER_DEFAULT_MIN_LP_PROVIDERS,
     ticketTvlPct: source.holderClusterTicketTvlPct ?? HOLDER_CLUSTER_DEFAULT_TICKET_TVL_PCT,
     strictLanes: source.holderClusterStrictLanes ?? [],
@@ -76,6 +85,12 @@ export interface HolderClusterPoolFacts {
   readonly tokenXSymbol?: string | undefined;
   readonly tokenYSymbol?: string | undefined;
   readonly tvlUsd: number;
+  /**
+   * Base-token market cap for the screened non-major leg, USD. When BOTH legs
+   * are non-major callers pass the worst-case (larger) leg mcap: a thinner
+   * pool relative to mcap yields the larger dump impact. Unknown stays null.
+   */
+  readonly marketCapUsd?: number | null | undefined;
 }
 
 export interface HolderClusterGateInput {
@@ -157,6 +172,36 @@ function legReason(leg: HolderClusterLegResult): string {
 }
 
 /**
+ * Merge the single-block dump-impact screen into a leg verdict. Disabled
+ * (threshold 0 / absent) returns the untouched verdict so existing behavior is
+ * byte-identical. Unknown mcap / RugCheck inputs fail open inside
+ * `evaluateWhalePoolImpact`.
+ */
+function withWhaleImpact(
+  verdict: HolderClusterVerdict,
+  report: RugCheckReport | null,
+  input: HolderClusterGateInput,
+): HolderClusterVerdict {
+  const threshold =
+    input.config.maxSingleHolderDumpImpactPct ?? MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT_DEFAULT;
+  if (!(threshold > 0)) return verdict;
+  const whale = evaluateWhalePoolImpact({
+    singleOwnerPct: report?.singleOwnerPct,
+    insiderPct: report?.insiderPct,
+    poolTvlUsd: input.pool.tvlUsd,
+    tokenMarketCapUsd: input.pool.marketCapUsd,
+    maxDumpImpactPct: threshold,
+  });
+  if (whale.allowed) return verdict;
+  return {
+    ...verdict,
+    blockEnter: true,
+    reason: verdict.blockers.length > 0 ? `${verdict.reason}; ${whale.reasoning}` : whale.reasoning,
+    blockers: [...verdict.blockers, whale.reasoning],
+  };
+}
+
+/**
  * Combine per-leg verdicts: the pool is blocked when ANY screened leg blocks,
  * and the reason names only the blocking legs. With no blocker the first leg
  * (pool order) is reported so single-leg callers keep their old shape.
@@ -194,16 +239,20 @@ export async function evaluateHolderClusterGate(
     legs.push({
       mint: screenedMint,
       label: screenedLabel(input, screenedMint),
-      verdict: holderClusterVerdict(
+      verdict: withWhaleImpact(
+        holderClusterVerdict(
+          report,
+          {
+            mcapUsd: null,
+            ticketUsd: input.ticketUsd,
+            poolTvlUsd: input.pool.tvlUsd,
+            isMajorPair: false,
+            lane: input.lane,
+          },
+          holderClusterVerdictConfig(input.config),
+        ),
         report,
-        {
-          mcapUsd: null,
-          ticketUsd: input.ticketUsd,
-          poolTvlUsd: input.pool.tvlUsd,
-          isMajorPair: false,
-          lane: input.lane,
-        },
-        holderClusterVerdictConfig(input.config),
+        input,
       ),
     });
   }

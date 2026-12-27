@@ -63,7 +63,9 @@ import {
 } from "./program-policy.js";
 import { readPreviousSnapshots } from "./snapshot-history.js";
 import * as Effect from "effect/Effect";
+import type { DiscoveredPool } from "../contracts/adapter-types.js";
 import type { DexscreenerPoolStats } from "../dexscreener-service.js";
+
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { MeteoraDatapiObservation, MeteoraPoolStats } from "../services.js";
 import type { TokenRiskSignal } from "../token-risk-service.js";
@@ -1241,6 +1243,34 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       };
     });
   }
+  function positiveMarketCap(value: number | undefined): number | null {
+    return value !== undefined && Number.isFinite(value) && value > 0 ? value : null;
+  }
+  function legMarketCap(discovered: DiscoveredPool, mint: string): number | null {
+    if (discovered.tokenX === mint) return positiveMarketCap(discovered.tokenXMarketCapUsd);
+    if (discovered.tokenY === mint) return positiveMarketCap(discovered.tokenYMarketCapUsd);
+    return null;
+  }
+  /**
+   * Worst-case base-token market cap for the holder screen, from the Data API
+   * discovered row (market or launch radar). Major legs are excluded: a
+   * memecoin/SOL pool's dump risk is the memecoin's mcap, never SOL's. With
+   * both legs non-major the LARGER mcap is returned — a thinner pool relative
+   * to mcap produces the larger single-block dump impact. Unknown → null
+   * (the whale-impact gate stays fail-open).
+   */
+  function holderClusterMarketCapUsd(poolAddress: string, pool: PoolState): number | null {
+    const discovered =
+      rt.marketRankedByAddress.get(poolAddress)?.pool ??
+      rt.launchRankedByAddress.get(poolAddress)?.pool;
+    if (discovered === undefined) return null;
+    const stablecoins = rt.config.stablecoinMints ?? new Set<string>();
+    const caps = [pool.tokenX, pool.tokenY]
+      .filter((mint) => !isStableOrSol(mint, stablecoins))
+      .map((mint) => legMarketCap(discovered, mint))
+      .filter((cap): cap is number => cap !== null);
+    return caps.length > 0 ? Math.max(...caps) : null;
+  }
   /**
    * Holder-cluster ENTER screen after the blacklist/freeze gates. The ticket
    * used for the LP-provider materiality test is the configured MAX entry size
@@ -1271,6 +1301,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
           tokenXSymbol: pool.tokenXSymbol,
           tokenYSymbol: pool.tokenYSymbol,
           tvlUsd: pool.tvlUsd,
+          marketCapUsd: holderClusterMarketCapUsd(poolAddress, pool),
         },
         stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
         ticketUsd: rt.maxEntrySizeUsdFor(rt.currentEquityUsd()),
