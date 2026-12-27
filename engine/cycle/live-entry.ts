@@ -591,6 +591,21 @@ function resolveExecutedEntryBounds(input: {
   return funded;
 }
 
+function requirePendingEnterContextPersisted(
+  db: DbApi,
+  context: PendingEnterContext,
+): Effect.Effect<void, Error> {
+  return rememberPendingEnterContextDurably(db, context).pipe(
+    Effect.flatMap((persisted) =>
+      persisted
+        ? Effect.void
+        : Effect.fail(
+            new Error("pending ENTER intent could not be persisted; aborting before broadcast"),
+          ),
+    ),
+  );
+}
+
 /**
  * Adapter ENTER attempt with success/error settlement (never throws: the
  * caller branches on result nullability).
@@ -1018,6 +1033,7 @@ export function executeLiveEnterPosition(
   preparation: EntryPreparationOutcome | null,
   entryOperation: ExecutionOperationRecord | null,
 ): Effect.Effect<DecisionExecutionResult, never> {
+  // oxlint-disable-next-line complexity -- live entry orchestration stays in one effect.
   return Effect.gen(function* () {
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
     const entryPlan = resolveLiveEntryPlan(
@@ -1071,11 +1087,7 @@ export function executeLiveEnterPosition(
       Effect.gen(function* () {
         intentPubKey = positionPubKey;
         const context = contextForPubKey(positionPubKey);
-        if (context !== null && !(yield* rememberPendingEnterContextDurably(deps.db, context))) {
-          return yield* Effect.fail(
-            new Error("pending ENTER intent could not be persisted; aborting before broadcast"),
-          );
-        }
+        if (context !== null) yield* requirePendingEnterContextPersisted(deps.db, context);
       });
     const enterResult = yield* enterPositionAttempt(
       deps.adapter,
