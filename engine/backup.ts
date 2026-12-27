@@ -724,7 +724,7 @@ function displaceExisting(targetPath: string, now: number): string | null {
 }
 
 /** Marker path read by createDatabase to finish/clean up a crashed restore. */
-export function restoreInProgressMarkerPath(targetPath: string): string {
+function restoreInProgressMarkerPath(targetPath: string): string {
   return `${targetPath}.restore-in-progress.json`;
 }
 
