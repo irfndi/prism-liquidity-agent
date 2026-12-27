@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { AppConfig } from "./config-service.js";
+import { SOL_MINT } from "./constants.js";
+import { computeStableDailyFeesUsd } from "./dlmm-pro-capital-efficiency.js";
 import type { DlmmProPoolObservation } from "./dlmm-pro-market-service.js";
 import type { DlmmProPaperPositionRecord } from "./types.js";
 import { expectedAverageFeePctFromNow, feePctAtTime } from "./venues/dlmm-pro-readonly.js";
 import {
   alignedTickRangeForPriceBand,
+  belowMarketQuoteRange,
+  computeClmmLpValueUsd,
+  computeClmmPaperFlatFeeAccrual,
+  computeClmmSingleSidedYValueUsd,
   evaluateClmmPaperLane,
   finitePositive,
   meetsClmmPaperMarketFloors,
@@ -32,11 +38,22 @@ import { feeAprPctFrom24h } from "./venues/readonly-http.js";
  *   and a blacklisted pool is never enter-eligible. This mirrors the Lean
  *   `dlmm_pro_access_open` kernel exactly: `breakerTripped === null` and
  *   `activationTimeMs === null` reject.
+ * - Token-safety parity with live: an explicitly blacklisted pool is refused,
+ *   and a freeze-enabled leg whose provider record is not verified is refused
+ *   (SOL and the configured stablecoin allowlist stay exempt). Unknown safety
+ *   metadata fails open, exactly like the live screen.
  * - Scheduled-fee admission: the fee APR floor is evaluated on the
  *   time-weighted `expectedAverageFeePct` over the configured hold horizon
- *   (fee% × measured 24h volume / TVL), NEVER on a transient cliff-fee print.
- * - Fees accrue from that same scheduled average fee × real volume, so a
- *   decaying pool's paper income follows its schedule instead of a spike.
+ *   (fee% × measured 24h volume / TVL), NEVER on a transient cliff-fee print,
+ *   matching the live admission gate. Candidates are ORDERED by the measured
+ *   stable windowed fee APR when the API publishes 1h/4h/12h/24h prints
+ *   (mirroring the live `candidateOrder`), falling back to the scheduled APR.
+ * - Geometry/accounting mirror live execution: a SOL-quoted pool (tokenY =
+ *   SOL) opens the same below-market single-sided SOL bid the live cycle
+ *   opens (out of range above at entry, $0 fees until price dips). Paper fees
+ *   accrue at the honest flat `deposited / TVL` share (no concentration
+ *   multiplier) from the conservative stable windowed daily fee when present,
+ *   and the live `~0.005 SOL` entry overhead is debited from realized PnL.
  *
  * Pure simulation — no wallet/tx/ledger side effects; rows persist only to
  * the isolated `dlmm_pro_paper_positions` table via `DbService`.
@@ -45,6 +62,12 @@ import { feeAprPctFrom24h } from "./venues/readonly-http.js";
 export type DlmmProPaperConfig = ClmmPaperConfig & {
   /** Hold horizon over which the scheduled fee average is evaluated (ms). */
   readonly holdHorizonMs: number;
+  /**
+   * Allowlisted stablecoin mints exempt from the freeze screen (same list the
+   * live cycle passes). Optional so existing callers/tests keep compiling;
+   * absent = only SOL is exempt.
+   */
+  readonly stablecoinMints?: ReadonlySet<string>;
 };
 
 export type DlmmProPaperLaneChanges = ClmmPaperLaneChanges<DlmmProPaperPositionRecord>;
@@ -78,7 +101,11 @@ export function dlmmProPaperConfigFrom(
     maxHoldHours: config.dlmmProPaperMaxHoldHours,
   });
   const holdHorizonHours = config.dlmmProPaperHoldHorizonHours ?? 12;
-  return { ...resolved, holdHorizonMs: holdHorizonHours * 3_600_000 };
+  return {
+    ...resolved,
+    holdHorizonMs: holdHorizonHours * 3_600_000,
+    stablecoinMints: config.stablecoinMints,
+  };
 }
 
 interface ScheduledFeeMetrics {
@@ -117,21 +144,53 @@ function scheduledFeeMetrics(
   };
 }
 
+/**
+ * Conservative measured daily fee rate from the API's windowed prints
+ * (`min(fees1h × 24, fees4h × 6, fees12h × 2, fees24h)`) — the shared live
+ * helper, so paper ordering and accrual cannot drift from live. Null when no
+ * window is usable; a 24h burst that already decayed is rejected by the
+ * shorter windows.
+ */
+function stableWindowedDailyFeesUsd(observation: DlmmProPoolObservation): number | null {
+  return computeStableDailyFeesUsd({
+    fees1hUsd: observation.fees1hUsd ?? null,
+    fees4hUsd: observation.fees4hUsd ?? null,
+    fees12hUsd: observation.fees12hUsd ?? null,
+    fees24hUsd: observation.fees24hUsd,
+  });
+}
+
+function stableFeeAprPct(stableDailyFeesUsd: number | null, tvlUsd: number | null): number | null {
+  if (stableDailyFeesUsd === null || !finitePositive(tvlUsd)) return null;
+  const aprPct = (stableDailyFeesUsd / tvlUsd) * 365 * 100;
+  return Number.isFinite(aprPct) && aprPct >= 0 ? aprPct : null;
+}
+
 function dlmmProObservationView(
   observation: DlmmProPoolObservation,
   holdHorizonMs: number,
   nowMs: number,
 ): ClmmPaperObservationView {
   const metrics = scheduledFeeMetrics(observation, holdHorizonMs, nowMs);
+  const stableDailyFeesUsd = stableWindowedDailyFeesUsd(observation);
+  const rankAprPct =
+    stableFeeAprPct(stableDailyFeesUsd, observation.tvlUsd) ??
+    metrics.expectedFeeAprPct ??
+    undefined;
   return normalizeClmmPaperObservation({
     poolAddress: observation.poolAddress,
     priceNative: observation.priceNative,
     tvlUsd: observation.tvlUsd,
+    // The scheduled expected fees stay the view's accrual base for legacy
+    // two-sided rows; the honest measured base travels separately so only
+    // live-mirror positions read it.
     fees24hUsd: metrics.expectedFees24hUsd,
     volume24hUsd: observation.volume24hUsd,
     feeAprPct: metrics.expectedFeeAprPct,
     poolAgeHours: observation.poolAgeHours,
     quotePriceUsd: observation.tokenYPriceUsd,
+    stableDailyFeesUsd: stableDailyFeesUsd ?? undefined,
+    rankAprPct,
   });
 }
 
@@ -163,12 +222,50 @@ function hasValidDlmmProAdmission(observation: DlmmProPoolObservation, nowMs: nu
   return hasBasicPoolFields(observation) && hasOpenAccessState(observation, nowMs);
 }
 
+/**
+ * Token-safety screen mirroring the live cycle's `freezeRefusal`: an explicit
+ * blacklist rejects, and a non-SOL / non-stablecoin leg with a live freeze
+ * authority that the provider did not verify rejects. Unknown metadata fails
+ * open (the live screen only rejects on explicit evidence).
+ */
+function safetyAllowsEntry(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+): boolean {
+  const safety = observation.safety;
+  if (safety === undefined) return true;
+  if (safety.blacklisted === true) return false;
+  const stablecoinMints = config.stablecoinMints;
+  const legs: ReadonlyArray<{
+    readonly mint: string;
+    readonly freezeDisabled: boolean | null;
+    readonly verified: boolean | null;
+  }> = [
+    {
+      mint: observation.tokenX.mint,
+      freezeDisabled: safety.freezeDisabledX,
+      verified: safety.verifiedX,
+    },
+    {
+      mint: observation.tokenY.mint,
+      freezeDisabled: safety.freezeDisabledY,
+      verified: safety.verifiedY,
+    },
+  ];
+  for (const leg of legs) {
+    if (leg.mint === SOL_MINT || stablecoinMints?.has(leg.mint) === true) continue;
+    if (leg.freezeDisabled === false && leg.verified !== true) return false;
+  }
+  return true;
+}
+
 function isDlmmProPaperCandidate(
   observation: DlmmProPoolObservation,
   config: DlmmProPaperConfig,
   nowMs: number,
 ): boolean {
   if (!hasValidDlmmProAdmission(observation, nowMs)) return false;
+  if (!safetyAllowsEntry(observation, config)) return false;
   return meetsClmmPaperMarketFloors(
     dlmmProObservationView(observation, config.holdHorizonMs, nowMs),
     config,
@@ -188,6 +285,108 @@ function alignedTicksForBand(
   });
 }
 
+interface DlmmProPaperEntryGeometry {
+  readonly lowerPrice: number;
+  readonly upperPrice: number;
+  readonly lowerTick: number | null;
+  readonly upperTick: number | null;
+}
+
+/**
+ * The two-sided straddle live opens on non-SOL-quoted pools: a symmetric price
+ * band around the active price, tick-aligned when the grid allows.
+ */
+function straddleEntryGeometry(
+  observation: DlmmProPoolObservation,
+  price: number,
+  rangeHalfWidthPct: number,
+): DlmmProPaperEntryGeometry | null {
+  const band = priceBandAround(price, rangeHalfWidthPct);
+  if (band === null) return null;
+  const alignedTicks = alignedTicksForBand(observation, band);
+  return {
+    lowerPrice: band.lowerPrice,
+    upperPrice: band.upperPrice,
+    lowerTick: alignedTicks?.lowerTick ?? null,
+    upperTick: alignedTicks?.upperTick ?? null,
+  };
+}
+
+/**
+ * The below-market single-sided SOL bid live opens on SOL-quoted pools:
+ * strictly below the active tick, recording the exact live ticks and the
+ * human prices they encode. Null when the grid/decimals make the live band
+ * impossible (live refuses ENTER in the same cases).
+ */
+function liveMirrorEntryGeometry(
+  observation: DlmmProPoolObservation,
+  price: number,
+  rangeHalfWidthPct: number,
+): DlmmProPaperEntryGeometry | null {
+  const currentTick = observation.currentTick;
+  const tickSpacing = observation.tickSpacing;
+  if (currentTick === null || !Number.isSafeInteger(currentTick)) return null;
+  if (!finitePositive(tickSpacing)) return null;
+  const range = belowMarketQuoteRange({
+    priceNative: price,
+    currentTick,
+    tickSpacing,
+    halfWidthPct: rangeHalfWidthPct,
+    decimalsX: observation.tokenX.decimals,
+    decimalsY: observation.tokenY.decimals,
+  });
+  if (range === null) return null;
+  return {
+    lowerPrice: range.lowerPrice,
+    upperPrice: range.upperPrice,
+    lowerTick: range.lowerTick,
+    upperTick: range.upperTick,
+  };
+}
+
+/**
+ * A live-mirror position is a SOL-quoted band opened strictly BELOW the
+ * recorded entry tick (`entryTick` is the active tick at ENTER). Legacy rows
+ * (the earlier two-sided straddle at market) fail this predicate and keep the
+ * shared mark, so existing books stay readable until reset.
+ */
+function isLiveMirrorSingleSidedY(position: DlmmProPaperPositionRecord): boolean {
+  return (
+    position.tokenYMint === SOL_MINT &&
+    position.entryTick !== null &&
+    position.lowerTick !== null &&
+    position.upperTick !== null &&
+    Number.isSafeInteger(position.entryTick) &&
+    Number.isSafeInteger(position.lowerTick) &&
+    Number.isSafeInteger(position.upperTick) &&
+    position.lowerTick < position.upperTick &&
+    position.upperTick < position.entryTick
+  );
+}
+
+/** Measured entry overhead live pays on every funded DLMM Pro entry. */
+const DLMM_PRO_PAPER_ENTRY_OVERHEAD_SOL = 0.005;
+/** Finite fallback (~0.005 SOL at a typical SOL price) when SOL is unpriceable. */
+const DLMM_PRO_PAPER_ENTRY_OVERHEAD_FALLBACK_USD = 0.3;
+
+/**
+ * Live entry overhead in USD. A SOL-quoted position stores the entry SOL
+ * price on `entryQuotePriceUsd`; elsewhere the SOL price is unavailable to the
+ * paper row, so the finite `$0.30` fallback applies (never a fabricated SOL
+ * price).
+ */
+function dlmmProPaperEntryOverheadUsd(position: DlmmProPaperPositionRecord): number {
+  const entrySolPriceUsd =
+    position.tokenYMint === SOL_MINT && finitePositive(position.entryQuotePriceUsd)
+      ? position.entryQuotePriceUsd
+      : null;
+  if (entrySolPriceUsd === null) return DLMM_PRO_PAPER_ENTRY_OVERHEAD_FALLBACK_USD;
+  const overheadUsd = DLMM_PRO_PAPER_ENTRY_OVERHEAD_SOL * entrySolPriceUsd;
+  return Number.isFinite(overheadUsd) && overheadUsd > 0
+    ? overheadUsd
+    : DLMM_PRO_PAPER_ENTRY_OVERHEAD_FALLBACK_USD;
+}
+
 function entryFeeRatePpm(feePctNow: number | null): number | null {
   return feePctNow !== null && Number.isFinite(feePctNow) ? Math.round(feePctNow * 10_000) : null;
 }
@@ -202,10 +401,14 @@ function buildDlmmProPaperPosition(
 ): DlmmProPaperPositionRecord | null {
   const price = view.priceNative;
   if (!finitePositive(price) || !finitePositive(config.entrySizeUsd)) return null;
-  const band = priceBandAround(price, config.rangeHalfWidthPct);
-  if (band === null) return null;
-  const { lowerPrice, upperPrice } = band;
-  const alignedTicks = alignedTicksForBand(observation, band);
+  // SOL-quoted pools mirror live's single-sided below-market SOL bid; every
+  // other pool keeps live's two-sided straddle at market.
+  const geometry =
+    observation.tokenY.mint === SOL_MINT
+      ? liveMirrorEntryGeometry(observation, price, config.rangeHalfWidthPct)
+      : straddleEntryGeometry(observation, price, config.rangeHalfWidthPct);
+  if (geometry === null) return null;
+  const { lowerPrice, upperPrice, lowerTick, upperTick } = geometry;
   const metrics = scheduledFeeMetrics(observation, holdHorizonMs, now);
   const feePctNow = feePctAtTime(observation.feeSchedule, observation.activationTimeMs, now);
   return {
@@ -222,8 +425,8 @@ function buildDlmmProPaperPosition(
     entryPriceNative: price,
     entryQuotePriceUsd: view.quotePriceUsd,
     entryTick: observation.currentTick,
-    lowerTick: alignedTicks?.lowerTick ?? null,
-    upperTick: alignedTicks?.upperTick ?? null,
+    lowerTick,
+    upperTick,
     tickSpacing: finitePositive(observation.tickSpacing) ? observation.tickSpacing : null,
     lowerPrice,
     upperPrice,
@@ -240,6 +443,66 @@ function buildDlmmProPaperPosition(
     closeReason: null,
     realizedPnlUsd: null,
   };
+}
+
+/**
+ * Lane mark: a live-mirror below-market quote-only bid is valued with the
+ * exact single-sided-Y curve (100% SOL above the band, full X downside below
+ * it); legacy two-sided rows keep the shared concentrated-LP mark.
+ */
+function dlmmProPaperMarkValueUsd(
+  position: DlmmProPaperPositionRecord,
+  view: ClmmPaperObservationView,
+  currentPrice: number,
+): number {
+  if (isLiveMirrorSingleSidedY(position)) {
+    return computeClmmSingleSidedYValueUsd({
+      depositedUsd: position.depositedUsd,
+      lowerPrice: position.lowerPrice,
+      upperPrice: position.upperPrice,
+      currentPrice,
+      entryQuotePriceUsd: position.entryQuotePriceUsd,
+      currentQuotePriceUsd: view.quotePriceUsd,
+    });
+  }
+  return computeClmmLpValueUsd({
+    depositedUsd: position.depositedUsd,
+    entryPrice: position.entryPriceNative,
+    lowerPrice: position.lowerPrice,
+    upperPrice: position.upperPrice,
+    currentPrice,
+    entryQuotePriceUsd: position.entryQuotePriceUsd,
+    currentQuotePriceUsd: view.quotePriceUsd,
+  });
+}
+
+/**
+ * Lane accrual: the honest flat TVL share (no concentration multiplier),
+ * strictly in range. A live-mirror position books the measured stable windowed
+ * daily fee when the API publishes windows; legacy rows keep the scheduled
+ * expected base.
+ */
+function dlmmProPaperFeeAccrualUsd(
+  position: DlmmProPaperPositionRecord,
+  view: ClmmPaperObservationView,
+  config: ClmmPaperConfig,
+  currentPrice: number,
+  elapsedMs: number,
+): number {
+  const feesDailyUsd = isLiveMirrorSingleSidedY(position)
+    ? (view.stableDailyFeesUsd ?? view.fees24hUsd ?? 0)
+    : (view.fees24hUsd ?? 0);
+  return computeClmmPaperFlatFeeAccrual({
+    fees24hUsd: feesDailyUsd,
+    poolTvlUsd: view.tvlUsd ?? 0,
+    positionSizeUsd: position.depositedUsd,
+    entryPrice: position.entryPriceNative,
+    lowerPrice: position.lowerPrice,
+    upperPrice: position.upperPrice,
+    currentPrice,
+    elapsedMs,
+    refreshIntervalMs: config.refreshIntervalMs,
+  });
 }
 
 function defaultPositionId(poolAddress: string): string {
@@ -270,6 +533,9 @@ export function evaluateDlmmProPaperLane(
         now,
         makePositionId,
       ),
+    markValueUsd: dlmmProPaperMarkValueUsd,
+    feeAccrualUsd: dlmmProPaperFeeAccrualUsd,
+    entryOverheadUsd: dlmmProPaperEntryOverheadUsd,
   };
   return evaluateClmmPaperLane({
     now: input.now,

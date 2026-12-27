@@ -146,6 +146,7 @@ describe("dlmmProPaperConfigFrom", () => {
       stopLossPct: 0.12,
       maxHoldMs: 8 * 3_600_000,
       holdHorizonMs: 6 * 3_600_000,
+      stablecoinMints: base.stablecoinMints,
     });
     const defaults = dlmmProPaperConfigFrom(defaultAppConfig(), 60_000);
     expect(defaults.holdHorizonMs).toBe(12 * 3_600_000);
@@ -378,9 +379,10 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     expect(marked.activeUpdates).toHaveLength(1);
     const active = marked.activeUpdates[0]!;
     expect(active.currentValueUsd).toBeGreaterThan(100);
-    // Expected fees = 1% × $100k = $1000/day (raw fees24hUsd ignored).
-    // share = (100/500k) × 5 = 0.001; one-minute accrual = 0.0006944.
-    const expectedAccrual = FIXED_EXPECTED_FEES * 0.001 * (60_000 / 86_400_000);
+    // Expected fees = 1% × $100k = $1000/day (raw fees24hUsd ignored for the
+    // legacy two-sided row). DLMM Pro accrues the honest flat TVL share —
+    // (100/500k) = 0.0002, no 5× concentration — for one minute.
+    const expectedAccrual = FIXED_EXPECTED_FEES * (100 / 500_000) * (60_000 / 86_400_000);
     expect(active.cumulativeFeesUsd).toBeCloseTo(expectedAccrual, 10);
     expect(active.lastAccruedAt).toBe(OBSERVED_AT);
 
@@ -461,7 +463,13 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     });
     expect(expectedCosts).toBeGreaterThan(0);
     expect(timedOut.closed[0]?.closeCostsUsd).toBeCloseTo(expectedCosts, 10);
-    expect(timedOut.closed[0]?.realizedPnlUsd).toBeCloseTo(104 + 1.5 - 100 - expectedCosts, 10);
+    // Live entry overhead (0.005 SOL): this row is not SOL-quoted, so the
+    // paper lane applies the finite $0.30 fallback rather than a fake SOL price.
+    const entryOverheadUsd = 0.3;
+    expect(timedOut.closed[0]?.realizedPnlUsd).toBeCloseTo(
+      104 + 1.5 - 100 - expectedCosts - entryOverheadUsd,
+      10,
+    );
     expect(timedOut.closedPositions[0]?.realizedPnlUsd).toBeCloseTo(
       timedOut.closed[0]?.realizedPnlUsd ?? Number.NaN,
       10,
