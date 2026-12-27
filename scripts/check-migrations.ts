@@ -18,7 +18,7 @@
  * Exit codes: 0 = ok, 1 = validation or collision failure.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { codeOnly } from "./check-unused-exports.js";
@@ -144,6 +144,140 @@ export function parseCurrentMigrationVersions(repoRoot: string = REPO_ROOT): num
   return versions;
 }
 
+/**
+ * Destructive SQL in a migration breaks the additive-only rollout contract:
+ * an old binary sharing the database during an overlap window would crash or
+ * read a shape it does not understand. The last destructive migration is v18;
+ * anything stricter must be explicitly reviewed.
+ */
+const LAST_DESTRUCTIVE_MIGRATION_VERSION = 18;
+const LEGACY_DESTRUCTIVE_ALLOWMARK = "additive-guard: allow";
+
+const DESTRUCTIVE_SQL_PATTERNS: ReadonlyArray<{ readonly kind: string; readonly re: RegExp }> = [
+  { kind: "DROP TABLE", re: /\bDROP\s+TABLE\b/i },
+  { kind: "DROP COLUMN", re: /\bALTER\s+TABLE\b[^;]*\bDROP\s+COLUMN\b/i },
+  { kind: "RENAME", re: /\bALTER\s+TABLE\b[^;]*\bRENAME\b|\bRENAME\s+COLUMN\b/i },
+  { kind: "ALTER COLUMN", re: /\bALTER\s+TABLE\b[^;]*\bALTER\s+COLUMN\b/i },
+];
+
+interface SqlStringLiteral {
+  readonly index: number;
+  readonly text: string;
+}
+
+/** Every quoted/template string literal in a source file (comments excluded). */
+function extractStringLiterals(source: string): SqlStringLiteral[] {
+  const literals: SqlStringLiteral[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      const end = source.indexOf("\n", i);
+      i = end === -1 ? source.length : end + 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === "`" || ch === '"' || ch === "'") {
+      const start = i + 1;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === ch) break;
+        i += 1;
+      }
+      literals.push({ index: start, text: source.slice(start, Math.min(i, source.length)) });
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return literals;
+}
+
+function migrationVersionNear(source: string, index: number): number | null {
+  const before = source.slice(0, index);
+  let match: RegExpExecArray | null = null;
+  for (const candidate of before.matchAll(/\bversion:\s*(\d+)/g))
+    match = candidate as RegExpExecArray;
+  if (match !== null) return Number(match[1]);
+  const after = source.slice(index);
+  const next = /\bversion:\s*(\d+)/.exec(after);
+  return next === null ? null : Number(next[1]);
+}
+
+export interface MigrationSqlSafetyIssue {
+  readonly kind: string;
+  readonly version: number | null;
+  readonly detail: string;
+}
+
+/** Scan one migration source file for destructive or non-idempotent SQL. */
+export function scanMigrationSqlSafetySource(
+  source: string,
+  relPath: string,
+): MigrationSqlSafetyIssue[] {
+  const issues: MigrationSqlSafetyIssue[] = [];
+  const guardedAlter = /\bhasColumn\s*\(/.test(source);
+  for (const literal of extractStringLiterals(source)) {
+    const text = literal.text;
+    const version = migrationVersionNear(source, literal.index);
+    const allowWindow = source.slice(Math.max(0, literal.index - 300), literal.index);
+    const allowedByMarker = allowWindow.includes(LEGACY_DESTRUCTIVE_ALLOWMARK);
+    for (const { kind, re } of DESTRUCTIVE_SQL_PATTERNS) {
+      if (!re.test(text)) continue;
+      if ((version !== null && version <= LAST_DESTRUCTIVE_MIGRATION_VERSION) || allowedByMarker) {
+        continue;
+      }
+      issues.push({
+        kind,
+        version,
+        detail: `${relPath}: migration v${version ?? "?"} contains destructive SQL (${kind}); migrations must be additive-only (add a "${LEGACY_DESTRUCTIVE_ALLOWMARK} <reason>" comment if truly intended)`,
+      });
+    }
+    if (/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(text) && !/\bIF\s+NOT\s+EXISTS\b/i.test(text)) {
+      issues.push({
+        kind: "CREATE INDEX without IF NOT EXISTS",
+        version,
+        detail: `${relPath}: migration v${version ?? "?"} creates an index without IF NOT EXISTS`,
+      });
+    }
+    if (/\bALTER\s+TABLE\b[^;]*\bADD\s+COLUMN\b/i.test(text) && !guardedAlter) {
+      issues.push({
+        kind: "ALTER TABLE ADD COLUMN without hasColumn guard",
+        version,
+        detail: `${relPath}: migration v${version ?? "?"} adds a column without a hasColumn(...) guard`,
+      });
+    }
+  }
+  return issues;
+}
+
+/** Verify the live migration sources stay additive-only. */
+export function scanMigrationSqlSafety(repoRoot: string = REPO_ROOT): MigrationSqlSafetyIssue[] {
+  const files = [
+    join(repoRoot, "engine", "db.ts"),
+    ...readdirSync(join(repoRoot, "engine", "db"))
+      .filter((name) => name.endsWith(".ts"))
+      .sort()
+      .map((name) => join(repoRoot, "engine", "db", name)),
+  ];
+  const issues: MigrationSqlSafetyIssue[] = [];
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    const relPath = file.slice(repoRoot.length + 1);
+    issues.push(...scanMigrationSqlSafetySource(source, relPath));
+  }
+  return issues;
+}
+
 /** `MAX_SUPPORTED_DB_MIGRATION_VERSION` from `engine/harness-contracts.ts`. */
 export function parseMaxSupportedDbMigrationVersion(repoRoot: string = REPO_ROOT): number {
   const source = readFileSync(join(repoRoot, "engine", "harness-contracts.ts"), "utf8");
@@ -243,6 +377,7 @@ function main(): number {
     );
   }
   errors.push(...baseVersionErrors(REPO_ROOT));
+  for (const issue of scanMigrationSqlSafety(REPO_ROOT)) errors.push(issue.detail);
   if (errors.length > 0) {
     for (const error of errors) console.error(`error: ${error}`);
     return 1;
