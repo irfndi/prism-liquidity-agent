@@ -8,8 +8,14 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("../scripts/blood/gpu-batch.ts", import.meta.url));
 
 function runCli(args: string[]) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) => key !== "PRISM_BLOOD_BIN" && key !== "PRISM_BLOOD_GPU",
+    ),
+  );
   return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: ROOT,
+    env,
     encoding: "utf8",
     timeout: 180_000,
   });
