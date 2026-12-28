@@ -3,15 +3,19 @@
 // `scripts/blood/gen-companion-guard-fixtures.ts` writes the fixture rows and
 // `scripts/blood/parity-companion-guard.ts` re-derives every projected value
 // and expected verdict on each gate run, so the fixture cannot drift from the
-// TypeScript oracle (`engine/companion-guard.ts`).
+// frozen TypeScript oracle (`scripts/blood/oracle-companion-guard.ts`; the
+// production twin was retired in Phase 4 batch 13 when the family went Blood
+// primary).
 import {
-  authorizeCompanionCommand,
   classifyCompanionConfigKey,
   companionCommandCode,
-  evaluateCompanionCommandGuard,
   type CompanionGuardDecision,
   type CompanionGuardVerdict,
 } from "../../engine/companion-guard.js";
+import {
+  authorizeCompanionCommand,
+  evaluateCompanionCommandGuard,
+} from "./oracle-companion-guard.js";
 
 export interface CompanionGuardCaseInput {
   readonly name: string;

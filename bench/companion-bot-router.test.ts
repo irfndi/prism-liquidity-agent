@@ -4,6 +4,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildOpenCardDocumentFromPositions,
   buildPnlCardDocumentFromSummary,
@@ -260,6 +261,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const BLOOD_SHIM = fileURLToPath(new URL("./fixtures/blood-ta-enter-shim.ts", import.meta.url));
+
 /** A stand-in Blood binary: logs the subcommand, copies the payload, writes a fixed frame. */
 function installFakeBlood(frameText: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-companion-router-blood-"));
@@ -268,9 +271,12 @@ function installFakeBlood(frameText: string) {
   const payloadPath = path.join(dir, "payload.json");
   const framePath = path.join(dir, "frame.txt");
   fs.writeFileSync(framePath, frameText);
+  // The router authorizes through the Blood-primary companion-guard family, so
+  // the `serve` kernel worker delegates to the shared test shim while the card
+  // render subcommand still reports the captured frame.
   fs.writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s' "$1" > '${subcommandLog}'\ncp "$2" '${payloadPath}'\ncat '${framePath}' > "$3"\n`,
+    `#!/bin/sh\nif [ "$1" = "serve" ]; then exec '${BLOOD_SHIM}' serve; fi\nprintf '%s' "$1" > '${subcommandLog}'\ncp "$2" '${payloadPath}'\ncat '${framePath}' > "$3"\n`,
   );
   fs.chmodSync(bin, 0o755);
   vi.stubEnv("PRISM_BLOOD_BIN", bin);

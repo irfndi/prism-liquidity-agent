@@ -3,17 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { BloodKernelWorker } from "../engine/blood-kernels-worker.js";
+import { authorizeCompanionCommandKernel } from "../engine/blood-policy-kernels.js";
 import {
   COMPANION_APPROVAL_COMMANDS,
   COMPANION_COMMANDS,
   COMPANION_COMMAND_CODES,
   COMPANION_GUARD_VERDICT_CODES,
   COMPANION_HARD_BLOCKED_CONFIG_KEYS,
-  authorizeCompanionCommand,
   classifyCompanionConfigKey,
   companionCommandCode,
   companionCommandName,
-  evaluateCompanionCommandGuard,
   type CompanionCommand,
   type CompanionCommandRequest,
 } from "../engine/companion-guard.js";
@@ -26,6 +26,7 @@ import {
 } from "../engine/companion-cards.js";
 import { companionGuard } from "../scripts/blood/parity-companion-guard.js";
 import { COMPANION_CARD_CASES } from "../scripts/blood/parity-companion-card.js";
+import { evaluateCompanionCommandGuard } from "../scripts/blood/oracle-companion-guard.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const NOW = 1_760_000_000_000;
@@ -101,9 +102,9 @@ function baseRequest(overrides: Partial<CompanionCommandRequest> = {}): Companio
 }
 
 describe("companion command guard: chat allowlist", () => {
-  it("denies every command for an unallowlisted chat, including reads", () => {
+  it("denies every command for an unallowlisted chat, including reads", async () => {
     for (const command of ALL_COMMANDS) {
-      const decision = authorizeCompanionCommand(
+      const decision = await authorizeCompanionCommandKernel(
         baseRequest({ chatId: "999999", command, mutationsEnabled: true, confirmed: true }),
       );
       expect(decision.verdict, command).toBe("unallowlisted-chat");
@@ -112,27 +113,29 @@ describe("companion command guard: chat allowlist", () => {
     }
   });
 
-  it("never treats an empty or whitespace chat id as allowlisted", () => {
+  it("never treats an empty or whitespace chat id as allowlisted", async () => {
     for (const chatId of ["", "   "]) {
-      const decision = authorizeCompanionCommand(
+      const decision = await authorizeCompanionCommandKernel(
         baseRequest({ chatId, allowlistedChatIds: ["", "   "] }),
       );
       expect(decision.verdict, JSON.stringify(chatId)).toBe("unallowlisted-chat");
     }
   });
 
-  it("requires an exact allowlist match (no prefix match)", () => {
-    expect(authorizeCompanionCommand(baseRequest({ chatId: "4242420" })).verdict).toBe(
-      "unallowlisted-chat",
+  it("requires an exact allowlist match (no prefix match)", async () => {
+    expect(
+      (await authorizeCompanionCommandKernel(baseRequest({ chatId: "4242420" }))).verdict,
+    ).toBe("unallowlisted-chat");
+    expect((await authorizeCompanionCommandKernel(baseRequest({ chatId: "1001" }))).verdict).toBe(
+      "allowed-read",
     );
-    expect(authorizeCompanionCommand(baseRequest({ chatId: "1001" })).verdict).toBe("allowed-read");
   });
 });
 
 describe("companion command guard: read-only default", () => {
-  it("allows every read command for an allowlisted chat", () => {
+  it("allows every read command for an allowlisted chat", async () => {
     for (const command of READ_COMMANDS) {
-      const decision = authorizeCompanionCommand(baseRequest({ command }));
+      const decision = await authorizeCompanionCommandKernel(baseRequest({ command }));
       expect(decision.verdict, command).toBe("allowed-read");
       expect(decision.commandClass).toBe("read");
       expect(decision.allowed).toBe(true);
@@ -140,9 +143,9 @@ describe("companion command guard: read-only default", () => {
     }
   });
 
-  it("denies every mutation command while mutations are disabled", () => {
+  it("denies every mutation command while mutations are disabled", async () => {
     for (const command of MUTATION_COMMANDS) {
-      const decision = authorizeCompanionCommand(
+      const decision = await authorizeCompanionCommandKernel(
         baseRequest({ command, mutationsEnabled: false, confirmed: true }),
       );
       expect(decision.verdict, command).toBe("mutations-disabled");
@@ -151,12 +154,14 @@ describe("companion command guard: read-only default", () => {
     }
   });
 
-  it("allows non-approval mutations once mutations are enabled", () => {
+  it("allows non-approval mutations once mutations are enabled", async () => {
     for (const command of ["propose", "pause", "resume"] as const) {
-      const decision = authorizeCompanionCommand(baseRequest({ command, mutationsEnabled: true }));
+      const decision = await authorizeCompanionCommandKernel(
+        baseRequest({ command, mutationsEnabled: true }),
+      );
       expect(decision.verdict, command).toBe("allowed-mutation");
     }
-    const safeConfig = authorizeCompanionCommand(
+    const safeConfig = await authorizeCompanionCommandKernel(
       baseRequest({
         command: "config-set",
         mutationsEnabled: true,
@@ -168,10 +173,10 @@ describe("companion command guard: read-only default", () => {
 });
 
 describe("companion command guard: sensitive config keys", () => {
-  it("classifies the named hard-blocked keys as blocked even with mutations enabled", () => {
+  it("classifies the named hard-blocked keys as blocked even with mutations enabled", async () => {
     for (const key of COMPANION_HARD_BLOCKED_CONFIG_KEYS) {
       expect(classifyCompanionConfigKey(key), key).toBe("blocked-sensitive");
-      const decision = authorizeCompanionCommand(
+      const decision = await authorizeCompanionCommandKernel(
         baseRequest({ command: "config-set", mutationsEnabled: true, configKey: key }),
       );
       expect(decision.verdict, key).toBe("sensitive-key-blocked");
@@ -207,8 +212,8 @@ describe("companion command guard: sensitive config keys", () => {
     }
   });
 
-  it("denies a blocked key even when the chat is allowlisted and confirmed", () => {
-    const decision = authorizeCompanionCommand(
+  it("denies a blocked key even when the chat is allowlisted and confirmed", async () => {
+    const decision = await authorizeCompanionCommandKernel(
       baseRequest({
         command: "config-set",
         mutationsEnabled: true,
@@ -219,8 +224,8 @@ describe("companion command guard: sensitive config keys", () => {
     expect(decision.verdict).toBe("sensitive-key-blocked");
   });
 
-  it("ignores the config key for non-config-set commands", () => {
-    const decision = authorizeCompanionCommand(
+  it("ignores the config key for non-config-set commands", async () => {
+    const decision = await authorizeCompanionCommandKernel(
       baseRequest({ command: "propose", mutationsEnabled: true, configKey: "WALLET_PRIVATE_KEY" }),
     );
     expect(decision.verdict).toBe("allowed-mutation");
@@ -228,9 +233,9 @@ describe("companion command guard: sensitive config keys", () => {
 });
 
 describe("companion command guard: confirmation and expiry", () => {
-  it("requires a confirmation for approve/reject/close when fresh and unconfirmed", () => {
+  it("requires a confirmation for approve/reject/close when fresh and unconfirmed", async () => {
     for (const command of COMPANION_APPROVAL_COMMANDS) {
-      const decision = authorizeCompanionCommand(
+      const decision = await authorizeCompanionCommandKernel(
         baseRequest({ command, mutationsEnabled: true, confirmed: false }),
       );
       expect(decision.verdict, command).toBe("confirmation-required");
@@ -239,23 +244,23 @@ describe("companion command guard: confirmation and expiry", () => {
     }
   });
 
-  it("allows a confirmed, fresh approval", () => {
+  it("allows a confirmed, fresh approval", async () => {
     for (const command of COMPANION_APPROVAL_COMMANDS) {
-      const decision = authorizeCompanionCommand(
+      const decision = await authorizeCompanionCommandKernel(
         baseRequest({ command, mutationsEnabled: true, confirmed: true }),
       );
       expect(decision.verdict, command).toBe("allowed-mutation");
     }
   });
 
-  it("denies an expired confirmation even when confirmed", () => {
+  it("denies an expired confirmation even when confirmed", async () => {
     for (const command of COMPANION_APPROVAL_COMMANDS) {
       for (const expiry of [
         { nowMs: EXPIRES + 1, expiresAtMs: EXPIRES, ttlMs: TTL },
         { nowMs: NOW, expiresAtMs: EXPIRES, ttlMs: 0 },
         { nowMs: NOW, expiresAtMs: EXPIRES, ttlMs: -1 },
       ]) {
-        const decision = authorizeCompanionCommand(
+        const decision = await authorizeCompanionCommandKernel(
           baseRequest({ command, mutationsEnabled: true, confirmed: true, ...expiry }),
         );
         expect(decision.verdict, `${command} ${JSON.stringify(expiry)}`).toBe(
@@ -266,8 +271,8 @@ describe("companion command guard: confirmation and expiry", () => {
     }
   });
 
-  it("keeps a deadline exactly at now fresh", () => {
-    const decision = authorizeCompanionCommand(
+  it("keeps a deadline exactly at now fresh", async () => {
+    const decision = await authorizeCompanionCommandKernel(
       baseRequest({
         command: "approve",
         mutationsEnabled: true,
@@ -279,8 +284,8 @@ describe("companion command guard: confirmation and expiry", () => {
     expect(decision.verdict).toBe("allowed-mutation");
   });
 
-  it("fails closed as expired when the confirmation clock fields are missing", () => {
-    const decision = authorizeCompanionCommand({
+  it("fails closed as expired when the confirmation clock fields are missing", async () => {
+    const decision = await authorizeCompanionCommandKernel({
       chatId: ALLOWED_CHAT,
       allowlistedChatIds: [ALLOWED_CHAT],
       command: "approve",
@@ -291,8 +296,8 @@ describe("companion command guard: confirmation and expiry", () => {
     expect(decision.verdict).toBe("confirmation-expired");
   });
 
-  it("does not require a confirmation for non-approval mutations", () => {
-    const decision = authorizeCompanionCommand(
+  it("does not require a confirmation for non-approval mutations", async () => {
+    const decision = await authorizeCompanionCommandKernel(
       baseRequest({ command: "pause", mutationsEnabled: true, confirmed: false }),
     );
     expect(decision.verdict).toBe("allowed-mutation");
@@ -362,8 +367,19 @@ describe("companion command guard: command table", () => {
   });
 });
 
+describe("companion guard Blood primary", () => {
+  it("fails closed to a denied command when the Blood worker is unavailable", async () => {
+    const worker = new BloodKernelWorker({ binary: null });
+    const decision = await authorizeCompanionCommandKernel(baseRequest(), { worker, env: {} });
+    expect(decision.verdict).toBe("unknown-command");
+    expect(decision.code).toBe(COMPANION_GUARD_VERDICT_CODES["unknown-command"]);
+    expect(decision.allowed).toBe(false);
+    expect(decision.requiresConfirmation).toBe(false);
+  });
+});
+
 describe("companion guard fixture parity", () => {
-  it("re-derives every fixture row from the TS oracle", () => {
+  it("re-derives every fixture row from the frozen oracle", () => {
     const text = readFileSync(
       join(ROOT, "native/blood/fixtures/companion-guard-cases.json"),
       "utf8",

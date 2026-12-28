@@ -34,10 +34,8 @@ import {
   WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
   WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
 } from "../engine/blood-policy-kernels.js";
-import {
-  authorizeCompanionCommand,
-  type CompanionCommandRequest,
-} from "../engine/companion-guard.js";
+import type { CompanionCommandRequest } from "../engine/companion-guard.js";
+import { authorizeCompanionCommand } from "../scripts/blood/oracle-companion-guard.js";
 import {
   replayAllocationHeadroomUsd as allocationHeadroomUsd,
   replayEstimateEntrySolLamports as estimateEntrySolLamports,
@@ -405,6 +403,7 @@ function expectedFromTs() {
 function expectedPrimaryFailure() {
   return {
     ...expectedFromTs(),
+    companions: COMPANION_REQUESTS.map(() => "unknown-command"),
     risks: RISK_INPUTS.map(() => ({ ...WALLET_RESERVE_FAIL_CLOSED_DECISIONS })),
     perPool: PER_POOL_INPUTS.map(() => ({ ...WALLET_RESERVE_FAIL_CLOSED_ALLOCATION })),
     solEntries: SOL_INPUTS.map(() => WALLET_RESERVE_FAIL_CLOSED_LAMPORTS),
@@ -497,9 +496,15 @@ describe("Blood policy / ops / companion kernel wiring", () => {
     const result = await runAllFamilies({ worker, env: {} });
     expect(result).toEqual(expectedPrimaryFailure());
     const families = worker.batches.flat().map((item) => item.family);
-    expect(families).toHaveLength(24);
+    expect(families).toHaveLength(28);
     expect(new Set(families)).toEqual(
-      new Set(["wallet-reserve", "tx-priority", "strategy-guards", "version-policy"]),
+      new Set([
+        "companion-guard",
+        "wallet-reserve",
+        "tx-priority",
+        "strategy-guards",
+        "version-policy",
+      ]),
     );
     expect(worker.singles).toHaveLength(1);
     expect(worker.singles[0]?.family).toBe("systemone");
@@ -687,6 +692,114 @@ describe("Blood-primary policy-guards gates", () => {
     expect(await laneCapAllowsKernel(Number.NaN, 3, { worker, env: {} })).toBe(true);
     expect(await rebalanceDirectionOkKernel("up", Number.NaN, { worker, env: {} })).toBe(true);
     expect(worker.calls).toHaveLength(0);
+  });
+});
+
+const companionGuardArgsSchema = z.object({
+  cases: z
+    .array(
+      z.object({
+        name: z.string(),
+        chat_allowlisted: z.boolean(),
+        command_code: z.number().int(),
+        mutations_enabled: z.boolean(),
+        sensitive_key: z.boolean(),
+        confirmed: z.boolean(),
+        now_ms: z.number().int(),
+        expires_at_ms: z.number().int(),
+        ttl_ms: z.number().int(),
+      }),
+    )
+    .default([]),
+});
+
+function companionGuardPrimaryAnswer(family: string, rawArgs: JsonValue): string {
+  if (family !== "companion-guard") throw new Error(`unexpected family ${family}`);
+  const args = companionGuardArgsSchema.parse(rawArgs);
+  // oxlint-disable-next-line complexity -- test-only mirror of the frozen companion-guard kernel.
+  const rows = args.cases.map((c) => {
+    const approval = c.command_code === 10 || c.command_code === 11 || c.command_code === 12;
+    let verdict = 1;
+    if (!c.chat_allowlisted) verdict = 3;
+    else if (c.command_code >= 1 && c.command_code <= 8) verdict = 0;
+    else if (!(c.command_code >= 9 && c.command_code <= 15)) verdict = 7;
+    else if (!c.mutations_enabled) verdict = 4;
+    else if (c.command_code === 15 && c.sensitive_key) verdict = 5;
+    else if (approval && (c.ttl_ms <= 0 || c.now_ms > c.expires_at_ms)) verdict = 6;
+    else if (approval && !c.confirmed) verdict = 2;
+    return { name: c.name, verdict };
+  });
+  return JSON.stringify(rows);
+}
+
+describe("Blood-primary companion-guard", () => {
+  const request = (overrides: Partial<CompanionCommandRequest> = {}): CompanionCommandRequest => ({
+    chatId: "42",
+    allowlistedChatIds: ["42"],
+    command: "status",
+    mutationsEnabled: false,
+    nowMs: 1_000_000,
+    ...overrides,
+  });
+
+  it("dispatches through the worker with the opt-in flags off", async () => {
+    const worker = new RecordingWorker();
+    worker.response = (items) =>
+      items.map((item) => ({
+        family: item.family,
+        ok: true,
+        result: companionGuardPrimaryAnswer(item.family, item.args),
+      }));
+    expect((await authorizeCompanionCommandKernel(request(), { worker, env: {} })).verdict).toBe(
+      "allowed-read",
+    );
+    expect(
+      (
+        await authorizeCompanionCommandKernel(
+          request({
+            command: "approve",
+            mutationsEnabled: true,
+            confirmed: true,
+            expiresAtMs: 2_000_000,
+            ttlMs: 1_000,
+          }),
+          { worker, env: {} },
+        )
+      ).verdict,
+    ).toBe("allowed-mutation");
+    expect(
+      (
+        await authorizeCompanionCommandKernel(
+          request({
+            command: "config-set",
+            mutationsEnabled: true,
+            configKey: "WALLET_PRIVATE_KEY",
+          }),
+          { worker, env: {} },
+        )
+      ).verdict,
+    ).toBe("sensitive-key-blocked");
+    expect(worker.calls).toHaveLength(3);
+    for (const batch of worker.calls) {
+      expect(batch.map((item) => item.family)).toEqual(["companion-guard"]);
+    }
+  });
+
+  it("fails closed when the worker is unavailable or malformed", async () => {
+    const failing = new RecordingWorker();
+    const denied = await authorizeCompanionCommandKernel(request(), { worker: failing, env: {} });
+    expect(denied.verdict).toBe("unknown-command");
+    expect(denied.allowed).toBe(false);
+
+    const malformed = new RecordingWorker();
+    malformed.response = (items) =>
+      items.map((item) => ({ family: item.family, ok: true, result: "[]" }));
+    const malformedDecision = await authorizeCompanionCommandKernel(request(), {
+      worker: malformed,
+      env: {},
+    });
+    expect(malformedDecision.verdict).toBe("unknown-command");
+    expect(malformedDecision.allowed).toBe(false);
   });
 });
 
