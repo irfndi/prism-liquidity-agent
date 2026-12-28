@@ -143,68 +143,72 @@ const configUnitsArgSchema = z.object({
   ),
 });
 
-export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
-  if (family === "fee-il") {
-    const { cases } = z.object({ cases: z.array(feeIlCaseArgSchema) }).parse(args);
-    return JSON.stringify(
-      cases.map((c) => {
-        const input: FeeIlExactInput = {
-          feesNano: BigInt(c.fees_nano),
-          tvlNano: BigInt(c.tvl_nano),
-          ratioPpt: BigInt(c.ratio_ppt),
-          elapsedMs: BigInt(c.elapsed_ms),
-          concPpb: BigInt(c.conc_ppb),
-          hasDrift: c.has_drift,
-          binStep: BigInt(c.bin_step),
-        };
-        return {
-          name: c.name,
-          exitFires: feeIlExactExitFires(input, {
-            feesMeasured: c.fees_measured,
-            mature: c.mature,
-            binUtilizationKnown: c.bin_utilization_known,
-          }),
-          enterBlocked: feeIlExactEnterBlocked(
-            input,
-            c.il_protection_enabled,
-            c.fees_measured,
-            BigInt(c.min_fee_il_ppb),
-          ),
-          candidatePasses: feeIlExactCandidateFeeLegPasses(
-            input,
-            c.fees_measured,
-            BigInt(c.candidate_threshold_ppb),
-          ),
-        };
-      }),
-    );
-  }
-  if (family === "config-units") {
-    const { volatility, cycles } = configUnitsArgSchema.parse(args);
-    const rows: unknown[] = [];
-    for (const c of volatility) {
-      const price = volatilityPriceBpsMilliOracle(c.stddev_milli_bins, c.bin_step_bps);
-      if (price === null) throw new Error(`config-units oracle rejected ${c.name}`);
-      rows.push({
-        family: "volatility",
+function oracleFeeIlOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(feeIlCaseArgSchema) }).parse(args);
+  return JSON.stringify(
+    cases.map((c) => {
+      const input: FeeIlExactInput = {
+        feesNano: BigInt(c.fees_nano),
+        tvlNano: BigInt(c.tvl_nano),
+        ratioPpt: BigInt(c.ratio_ppt),
+        elapsedMs: BigInt(c.elapsed_ms),
+        concPpb: BigInt(c.conc_ppb),
+        hasDrift: c.has_drift,
+        binStep: BigInt(c.bin_step),
+      };
+      return {
         name: c.name,
-        price_bps_milli: price,
-        high: isHighVolatilityPriceBpsMilliOracle(
-          c.stddev_milli_bins,
-          c.bin_step_bps,
-          c.threshold_bps,
+        exitFires: feeIlExactExitFires(input, {
+          feesMeasured: c.fees_measured,
+          mature: c.mature,
+          binUtilizationKnown: c.bin_utilization_known,
+        }),
+        enterBlocked: feeIlExactEnterBlocked(
+          input,
+          c.il_protection_enabled,
+          c.fees_measured,
+          BigInt(c.min_fee_il_ppb),
         ),
-      });
-    }
-    for (const c of cycles) {
-      rows.push({
-        family: "cycles",
-        name: c.name,
-        effective_cycles: effectiveCyclesForDurationOracle(c.duration_ms, c.cycle_ms),
-      });
-    }
-    return JSON.stringify(rows);
+        candidatePasses: feeIlExactCandidateFeeLegPasses(
+          input,
+          c.fees_measured,
+          BigInt(c.candidate_threshold_ppb),
+        ),
+      };
+    }),
+  );
+}
+
+function oracleConfigUnitsOutput(args: JsonValue): string {
+  const { volatility, cycles } = configUnitsArgSchema.parse(args);
+  const rows: unknown[] = [];
+  for (const c of volatility) {
+    const price = volatilityPriceBpsMilliOracle(c.stddev_milli_bins, c.bin_step_bps);
+    if (price === null) throw new Error(`config-units oracle rejected ${c.name}`);
+    rows.push({
+      family: "volatility",
+      name: c.name,
+      price_bps_milli: price,
+      high: isHighVolatilityPriceBpsMilliOracle(
+        c.stddev_milli_bins,
+        c.bin_step_bps,
+        c.threshold_bps,
+      ),
+    });
   }
+  for (const c of cycles) {
+    rows.push({
+      family: "cycles",
+      name: c.name,
+      effective_cycles: effectiveCyclesForDurationOracle(c.duration_ms, c.cycle_ms),
+    });
+  }
+  return JSON.stringify(rows);
+}
+
+export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
+  if (family === "fee-il") return oracleFeeIlOutput(args);
+  if (family === "config-units") return oracleConfigUnitsOutput(args);
   if (family === "capital") {
     const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
     return JSON.stringify(cases.map((c) => capitalKernelRow(c)));
