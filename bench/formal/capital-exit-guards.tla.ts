@@ -16,7 +16,7 @@
 import {
   replayStopLossBreached as stopLossBreached,
   replayTrailingDrawdownBreached as trailingDrawdownBreached,
-} from "../../engine/capital-exit-replay.js";
+} from "../../ops/backtest/replay/capital-exit.js";
 
 type Mode = "init" | "stop" | "trail";
 

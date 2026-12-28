@@ -4,7 +4,7 @@ import { fitEntrySizeToSolBudget, freeEntrySolLamports } from "../engine/entry-s
 import {
   replayEstimateEntrySolLamports as estimateEntrySolLamports,
   replayUsdToLamports as usdToLamports,
-} from "../engine/wallet-reserve-replay.js";
+} from "../ops/backtest/replay/wallet-reserve.js";
 import { MIN_SOL_FOR_ENTRY_LAMPORTS } from "../engine/constants.js";
 
 const NUM_RUNS = 200;

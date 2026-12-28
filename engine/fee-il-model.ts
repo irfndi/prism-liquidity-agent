@@ -5,7 +5,7 @@
  * values round to nano-USD, the clamped price ratio to pico-units, the
  * concentration multiplier to ppb. The decision math itself lives in the
  * Blood `fee-il` kernel family (Phase 4 primary) and, for the synchronous
- * offline replay core, in the frozen `engine/fee-il-replay.ts` copy.
+ * offline replay core, in the frozen `ops/backtest/replay/fee-il.ts` copy.
  *
  * The float `PoolMetrics.feeIlRatio` stays TypeScript for ranking/display
  * (weighted score, confidence, audit rows) — it is a projection, never a

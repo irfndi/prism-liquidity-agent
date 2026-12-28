@@ -71,7 +71,7 @@ export interface StrategyApi {
   readonly checkVolumeAuthenticity: (
     pool: PoolState,
     feesMeasured: boolean,
-    feeRateBand?: { readonly ceilingBps: number; readonly outlier: boolean },
+    feeRateBand: { readonly ceilingBps: number; readonly outlier: boolean } | undefined,
   ) => {
     score: number;
     scoreMilli?: number;
@@ -233,24 +233,24 @@ export interface RiskWalletReserveOverrides {
 
 /** Blood `capital` kernel stop-loss verdict for the risk gate. */
 export interface RiskCapitalExitOverrides {
-  readonly stopLossBreached?: boolean | undefined;
+  readonly stopLossBreached: boolean;
   /** Blood `exit-ta-guards` `capital_exit`: EXIT approval precedence. */
-  readonly exitPriorityApproved?: boolean | undefined;
+  readonly exitPriorityApproved: boolean;
 }
 
 /** Blood `ops-market-guards` kernel verdicts for risk gates 2a and 3a. */
 export interface RiskOpsGuardOverrides {
-  readonly haltBlocksEnter?: boolean | undefined;
-  readonly poolCountBlocksEnter?: boolean | undefined;
+  readonly haltBlocksEnter: boolean;
+  readonly poolCountBlocksEnter: boolean;
 }
 
 export interface RiskApi {
   readonly evaluate: (
     decision: AgentDecision,
     ctx: RiskContext,
-    walletReserve?: RiskWalletReserveOverrides,
-    capitalExit?: RiskCapitalExitOverrides,
-    opsGuards?: RiskOpsGuardOverrides,
+    walletReserve: RiskWalletReserveOverrides,
+    capitalExit: RiskCapitalExitOverrides,
+    opsGuards: RiskOpsGuardOverrides,
   ) => RiskResult;
 }
 

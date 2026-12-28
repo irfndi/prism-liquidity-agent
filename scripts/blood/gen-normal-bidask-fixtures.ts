@@ -20,7 +20,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../../engine/entry-range-guard.js";
-import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../../engine/normal-bidask-replay.js";
+import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../../ops/backtest/replay/normal-bidask.js";
 import { dipOffsetBinsForPct } from "../../engine/strategy-service.js";
 
 const FIXTURE_PATH = join(

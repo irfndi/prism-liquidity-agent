@@ -31,7 +31,7 @@ import {
   nyseEarlyCloseKeysForYear,
   nyseHolidayKeysForYear,
 } from "../engine/market-hours.js";
-import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../engine/ops-market-guards-replay.js";
+import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../ops/backtest/replay/ops-market-guards.js";
 import {
   applyConfigTomlLayer,
   configTomlPath,

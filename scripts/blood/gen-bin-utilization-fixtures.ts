@@ -9,6 +9,7 @@
 //
 // Regenerate with: bun run scripts/blood/gen-bin-utilization-fixtures.ts
 
+import { replayVolumeAuthFeeBandForPool } from "../../ops/backtest/replay/ops-market-guards.js";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -213,7 +214,14 @@ function addPoolCase(
   stocked: number,
   thresholds: readonly number[],
 ): void {
-  const metrics = DLMMStrategy.computeMetrics(POOL_STATS, poolBinArray(stocked, 40), 0);
+  const metrics = DLMMStrategy.computeMetrics(
+    POOL_STATS,
+    poolBinArray(stocked, 40),
+    0,
+    undefined,
+    false,
+    replayVolumeAuthFeeBandForPool(POOL_STATS),
+  );
   for (const threshold of thresholds) {
     addRow(
       rows,
@@ -230,7 +238,14 @@ function poolCases(rows: Row[]): void {
   for (const stocked of [0, 1, 12, 16, 17, 39, 40]) {
     addPoolCase(rows, `pool-stocked-${stocked}-of-40`, stocked, [0.3, 0.4]);
   }
-  const emptyMetrics = DLMMStrategy.computeMetrics(POOL_STATS, poolBinArray(0, 0), 0);
+  const emptyMetrics = DLMMStrategy.computeMetrics(
+    POOL_STATS,
+    poolBinArray(0, 0),
+    0,
+    undefined,
+    false,
+    replayVolumeAuthFeeBandForPool(POOL_STATS),
+  );
   addRow(
     rows,
     "pool-no-bins-unknown",

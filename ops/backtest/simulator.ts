@@ -4,7 +4,8 @@
  * with the live paper cost model. Per-pool and portfolio-free by design.
  */
 import { trailingEquityUsd } from "../../engine/cycle/launch-helpers.js";
-import { evaluateReplayPool } from "../../engine/cycle/evaluate-pool.js";
+import { evaluateReplayPool } from "./replay/evaluate-pool.js";
+import type { ReplayEvaluationInput, ReplayPosition } from "./replay/evaluate-pool.js";
 import { dynamicMinEntrySizeUsd, isBelowMinTicket } from "../../engine/entry-sizing.js";
 import {
   DEFAULT_PAPER_PRIORITY_FEE_USD,
@@ -15,12 +16,13 @@ import {
 } from "../../engine/execution-reality.js";
 import { exitReasonTag } from "../../engine/exit-reason.js";
 import { measureFeeDecayFees1h } from "../../engine/fee-decay-exit.js";
-import { replayUpdateFeeDecayPeak } from "../../engine/fee-decay-replay.js";
+import { replayUpdateFeeDecayPeak } from "./replay/fee-decay.js";
+import { replayVolumeAuthFeeBandForPool } from "./replay/ops-market-guards.js";
 import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
 import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
 import { createLogger } from "../../engine/logger.js";
 import { clmmPositionValue } from "../../engine/pnl.js";
-import { replayStatsSourceComparable } from "../../engine/provenance-replay.js";
+import { replayStatsSourceComparable } from "./replay/provenance.js";
 import { snapshotPriceDrift } from "../../engine/scan-set.js";
 import { DLMMStrategy } from "../../engine/strategy-service.js";
 import { hasMeasuredVolume } from "../../engine/types.js";
@@ -449,7 +451,7 @@ export function runBacktestFromTicks(
   // Build the replay kernel's view of the open position: range-aware CLMM
   // valuation (LP value + the HODL benchmark buried in the same model) so the
   // IL-dominance fast EXIT can mark real IL. Undefined when no position.
-  function buildReplayPosition(tick: HistoryTick, inRange: boolean) {
+  function buildReplayPosition(tick: HistoryTick, inRange: boolean): ReplayPosition | undefined {
     if (!hasPosition) return undefined;
     const val = clmmPositionValue({
       sizeUsd: positionSizeUsd,
@@ -659,7 +661,7 @@ export function runBacktestFromTicks(
               effectiveHalfWidth,
             })
           : undefined,
-    });
+    } satisfies ReplayEvaluationInput);
   }
 
   /**
@@ -722,6 +724,14 @@ export function runBacktestFromTicks(
       { currentPrice: anchorTick!.pool.currentPrice, timestamp: anchorTick!.pool.timestamp },
     ];
     const previousTick = i > 0 ? ticks[i - 1]! : undefined;
+    const previousStatsComparable = replayStatsSourceComparable(
+      { source: tick.pool.statsSource, provider: tick.pool.statsProvider },
+      {
+        source: tickStatsSource(previousTick),
+        provider: previousTickStatsProvider(previousTick),
+      },
+    );
+    const feeRateBand = replayVolumeAuthFeeBandForPool(tick.pool);
     const metrics = strategy.computeMetrics(
       tick.pool,
       tick.binArray,
@@ -735,13 +745,8 @@ export function runBacktestFromTicks(
       // Producer-aware comparability (v53): the live path refuses to compare
       // two secondary providers' TVL via the Blood provenance kernel, so this
       // frozen offline replay copy refuses the same pair.
-      replayStatsSourceComparable(
-        { source: tick.pool.statsSource, provider: tick.pool.statsProvider },
-        {
-          source: tickStatsSource(previousTick),
-          provider: previousTickStatsProvider(previousTick),
-        },
-      ),
+      previousStatsComparable,
+      feeRateBand,
     );
 
     if (skipTickForHotEnterOrPrefilter(tick, metrics)) continue;
@@ -840,7 +845,7 @@ export function runBacktestFromTicks(
       // sweeps reported stop exits as free.
       const ilUsd =
         replayPosition !== undefined
-          ? Math.max(0, replayPosition.hodlValueUsd - replayPosition.currentValueUsd)
+          ? Math.max(0, (replayPosition.hodlValueUsd ?? 0) - replayPosition.currentValueUsd)
           : 0;
       totalIl += ilUsd;
       // AX-P: feed the hot daily-loss halt ledger (live sums closed hot rows).

@@ -8,9 +8,9 @@
  * this frozen copy. The committed fixture table and the `normal-bidask`
  * parity entry pin it against Blood.
  */
-import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "./entry-range-guard.js";
-import { dipOffsetBinsForPct } from "./strategy-service.js";
-import type { BelowSpotBidAskPlan } from "./types.js";
+import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../../../engine/entry-range-guard.js";
+import { dipOffsetBinsForPct } from "../../../engine/strategy-service.js";
+import type { BelowSpotBidAskPlan } from "../../../engine/types.js";
 
 const DEFAULT_NORMAL_BIDASK_MIN_BAND_BINS = 60;
 

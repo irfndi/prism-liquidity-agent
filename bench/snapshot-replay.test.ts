@@ -1,10 +1,12 @@
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, it, expect } from "vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BinArray, PoolSnapshot, PoolState } from "../engine/types.js";
-import { DLMMStrategy } from "../engine/strategy-service.js";
+import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../engine/strategy-service.js";
+import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
 import type { BacktestResult } from "../engine/types.js";
 
 function run<T, E, R>(effect: Effect.Effect<T, E, R>, layer: Layer.Layer<R, never, never>): T {
@@ -337,7 +339,14 @@ function replaySnapshots(snaps: ReadonlyArray<PoolSnapshot>, cfg: ReplayConfig):
   for (let i = 0; i < snaps.length; i++) {
     const s = snaps[i]!;
     const pool = snapshotPoolState(s);
-    DLMMStrategy.computeMetrics(pool, s.binArray, previousTvl);
+    DLMMStrategy.computeMetrics(
+      pool,
+      s.binArray,
+      previousTvl,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     const inRange = s.activeBinId >= lower && s.activeBinId <= upper;
     const feesThisTick = feesForTick(s.fees24hUsd, inRange);
     totalFees += feesThisTick;
@@ -466,7 +475,11 @@ describe("snapshot statsSource trust model on replay", () => {
         const pool = replayPool({ ...outlierFees, statsSource: restored!.statsSource });
         // …so the measured-fee-rate component fires (mirrors the backtest gate:
         // checkVolumeAuthenticity(pool, statsSource === "datapi")).
-        const auth = DLMMStrategy.checkVolumeAuthenticity(pool, pool.statsSource === "datapi");
+        const auth = DLMMStrategy.checkVolumeAuthenticity(
+          pool,
+          pool.statsSource === "datapi",
+          replayVolumeAuthFeeBand(pool.statsSource === "datapi", volumeAuthFeeRateBandFacts(pool)),
+        );
         expect(auth.flags.some((f: string) => f.includes("outlier"))).toBe(true);
         expect(auth.score).toBeCloseTo(0.5, 5);
         expect(DLMMStrategy.passesPreFilter(pool, auth.score, 0.5, 50_000, 0.7, 0.3)).toBe(false);
@@ -488,7 +501,11 @@ describe("snapshot statsSource trust model on replay", () => {
         );
         expect(restored!.statsSource).toBe("heuristic");
         const pool = replayPool({ ...outlierFees, statsSource: restored!.statsSource });
-        const auth = DLMMStrategy.checkVolumeAuthenticity(pool, pool.statsSource === "datapi");
+        const auth = DLMMStrategy.checkVolumeAuthenticity(
+          pool,
+          pool.statsSource === "datapi",
+          replayVolumeAuthFeeBand(pool.statsSource === "datapi", volumeAuthFeeRateBandFacts(pool)),
+        );
         // Fee-rate penalty NOT applied: outlier fee rate cannot push a healthy
         // pool under the prefilter when the source is unknown (deterministic).
         expect(auth.flags.some((f: string) => f.includes("outlier"))).toBe(false);
@@ -501,7 +518,11 @@ describe("snapshot statsSource trust model on replay", () => {
 
   it("a synthetic tick is classified 'heuristic' (not 'datapi'), keeping the fee-rate gate off", () => {
     const pool = replayPool({ ...outlierFees, statsSource: "heuristic" });
-    const auth = DLMMStrategy.checkVolumeAuthenticity(pool, pool.statsSource === "datapi");
+    const auth = DLMMStrategy.checkVolumeAuthenticity(
+      pool,
+      pool.statsSource === "datapi",
+      replayVolumeAuthFeeBand(pool.statsSource === "datapi", volumeAuthFeeRateBandFacts(pool)),
+    );
     expect(auth.flags.some((f: string) => f.includes("outlier"))).toBe(false);
     expect(DLMMStrategy.passesPreFilter(pool, auth.score, 0.5, 50_000, 0.7, 0.3)).toBe(true);
   });

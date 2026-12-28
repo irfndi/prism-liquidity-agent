@@ -16,7 +16,7 @@ import {
   normalBelowSpotBidAskEnabled,
   normalBelowSpotBidAskReasonSuffix,
 } from "../engine/normal-bidask-entry.js";
-import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-replay.js";
+import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../ops/backtest/replay/normal-bidask.js";
 import { executeLive } from "../engine/program.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { RevenueConfigApi, StrategyApi } from "../engine/services.js";

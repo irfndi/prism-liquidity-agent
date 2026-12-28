@@ -15,20 +15,10 @@ import type {
   RebalanceParams,
 } from "./types.js";
 import { shouldHoldForRecovery } from "./strategy-service.js";
-import { replayStopLossBreached } from "./capital-exit-replay.js";
-import { replayHaltBlocksEnter, replayPoolCountBlocksEnter } from "./ops-market-guards-replay.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
 import { usdMicroLessThan, usdToMicroUsd } from "./fixed-usd.js";
-import {
-  replayAllocationCapUsd,
-  replayAllocationHeadroomUsd,
-  replayEvaluatePerPoolAllocation,
-  replayPortfolioDrawdownExceeded,
-  replayWithinAllocationCap,
-  type ReplayPerPoolAllocationResult,
-} from "./wallet-reserve-replay.js";
 
 /** Finite guard for gate 6 inputs (size/portfolio/exposure/cap/floor). */
 function positionSizeDataFinite(
@@ -91,16 +81,16 @@ export function evaluateRisk(
   riskConfig: RiskConfig,
   decision: AgentDecision,
   ctx: RiskContext,
-  walletReserve?: RiskWalletReserveOverrides,
-  capitalExit?: RiskCapitalExitOverrides,
-  opsGuards?: RiskOpsGuardOverrides,
+  walletReserve: RiskWalletReserveOverrides,
+  capitalExit: RiskCapitalExitOverrides,
+  opsGuards: RiskOpsGuardOverrides,
 ): RiskResult {
   // 1. EXIT always approved — capital protection must not be gated on
   // confidence: a high CONFIDENCE_THRESHOLD would otherwise block
   // capital-protection exits. The live path supplies the Blood
   // `exit-ta-guards` `capital_exit` verdict; sync callers without an
   // override keep the action check.
-  if (capitalExit?.exitPriorityApproved ?? decision.action === "EXIT") {
+  if (capitalExit.exitPriorityApproved) {
     return { approved: true, reason: "EXIT approved: capital protection" };
   }
 
@@ -109,7 +99,7 @@ export function evaluateRisk(
   const confidenceRejection = checkConfidenceGate(riskConfig, decision);
   if (confidenceRejection !== null) return confidenceRejection;
 
-  const haltRejection = checkRollingPnlHaltGate(decision, ctx, opsGuards);
+  const haltRejection = checkRollingPnlHaltGate(decision, opsGuards);
   if (haltRejection !== null) return haltRejection;
 
   const poolCapRejection = checkPerPoolPositionCapGate(riskConfig, decision, ctx, opsGuards);
@@ -118,7 +108,7 @@ export function evaluateRisk(
   const tokenCapRejection = checkPerTokenPositionCapGate(riskConfig, decision, ctx);
   if (tokenCapRejection !== null) return tokenCapRejection;
 
-  const drawdownRejection = checkDrawdownGate(decision, ctx, walletReserve?.drawdownExceeded);
+  const drawdownRejection = checkDrawdownGate(decision, ctx, walletReserve.drawdownExceeded);
   if (drawdownRejection !== null) return drawdownRejection;
 
   const stopLossRejection = checkStopLossGate(riskConfig, decision, ctx, capitalExit);
@@ -193,13 +183,10 @@ function deploysFreshCapital(decision: AgentDecision): boolean {
 // halts.
 function checkRollingPnlHaltGate(
   decision: AgentDecision,
-  ctx: RiskContext,
-  opsGuards?: RiskOpsGuardOverrides,
+  opsGuards: RiskOpsGuardOverrides,
 ): RiskResult | null {
   if (!deploysFreshCapital(decision)) return null;
-  const blocked =
-    opsGuards?.haltBlocksEnter ??
-    replayHaltBlocksEnter(true, ctx.rollingRealizedPnlHalted === true);
+  const blocked = opsGuards.haltBlocksEnter;
   if (blocked) {
     return {
       approved: false,
@@ -238,21 +225,14 @@ function checkPerPoolPositionCapGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
   ctx: RiskContext,
-  opsGuards?: RiskOpsGuardOverrides,
+  opsGuards: RiskOpsGuardOverrides,
 ): RiskResult | null {
   const poolAddress = decision.poolAddress;
   if (decision.action !== "ENTER" || !poolAddress) {
     return null;
   }
   const poolPositions = ctx.openPositions.filter((p) => p.poolAddress === poolAddress);
-  const blocked =
-    opsGuards?.poolCountBlocksEnter ??
-    replayPoolCountBlocksEnter(
-      decision.action === "ENTER",
-      Boolean(poolAddress),
-      poolPositions.length,
-      riskConfig.maxPositionsPerPool,
-    );
+  const blocked = opsGuards.poolCountBlocksEnter;
   if (blocked) {
     return {
       approved: false,
@@ -320,7 +300,7 @@ function checkPerTokenPositionCapGate(
 function checkDrawdownGate(
   decision: AgentDecision,
   ctx: RiskContext,
-  drawdownExceededOverride?: boolean,
+  drawdownExceededOverride: boolean,
 ): RiskResult | null {
   if (!deploysFreshCapital(decision)) {
     return null;
@@ -331,10 +311,7 @@ function checkDrawdownGate(
       reason: "Portfolio drawdown data is not finite — pausing new entries",
     };
   }
-  if (
-    drawdownExceededOverride ??
-    replayPortfolioDrawdownExceeded(ctx.portfolioValueUsd, ctx.recentPnlUsd)
-  ) {
+  if (drawdownExceededOverride) {
     const drawdownPct = Math.abs(ctx.recentPnlUsd) / ctx.portfolioValueUsd;
     return {
       approved: false,
@@ -369,19 +346,13 @@ function checkStopLossGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
   ctx: RiskContext,
-  capitalExit?: RiskCapitalExitOverrides,
+  capitalExit: RiskCapitalExitOverrides,
 ): RiskResult | null {
   const pos = stopLossGateTarget(decision, ctx);
   if (pos === null) {
     return null;
   }
-  const breached =
-    capitalExit?.stopLossBreached ??
-    replayStopLossBreached({
-      currentValueUsd: pos.currentValueUsd,
-      depositedUsd: pos.depositedUsd,
-      stopLossPct: riskConfig.stopLossPct,
-    });
+  const breached = capitalExit.stopLossBreached;
   if (breached) {
     const lossPct = (pos.currentValueUsd - pos.depositedUsd) / pos.depositedUsd;
     return {
@@ -400,7 +371,7 @@ function checkPositionSizeGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
   ctx: RiskContext,
-  walletReserve?: RiskWalletReserveOverrides,
+  walletReserve: RiskWalletReserveOverrides,
 ): RiskResult | null {
   if (decision.action !== "ENTER") {
     return null;
@@ -457,20 +428,10 @@ function checkPositionSizeGate(
       reason: "Position size or portfolio data is not finite — refusing entry",
     };
   }
-  if (
-    walletReserve?.withinAllocationCap ??
-    replayWithinAllocationCap(
-      decision.positionSizeUsd,
-      ctx.portfolioValueUsd,
-      capPct,
-      existingPoolExposureUsd,
-    )
-  ) {
+  if (walletReserve.withinAllocationCap) {
     return null;
   }
-  const adjustedSizeUsd =
-    walletReserve?.allocationHeadroomUsd ??
-    replayAllocationHeadroomUsd(ctx.portfolioValueUsd, capPct, existingPoolExposureUsd);
+  const adjustedSizeUsd = walletReserve.allocationHeadroomUsd;
   if (adjustedSizeUsd <= 0) {
     return {
       approved: false,
@@ -643,7 +604,7 @@ function buildAgentValidatedDecision(
 export interface ProposalWalletReserveDecisions {
   readonly agentMaxSizeUsd: number;
   readonly perPoolCapUsd: number;
-  readonly allocation?: ReplayPerPoolAllocationResult | undefined;
+  readonly allocation?: PerPoolAllocationResult | undefined;
   readonly unavailable?: boolean | undefined;
 }
 
@@ -651,7 +612,7 @@ export function evaluateAgentProposal(
   proposal: AgentProposal,
   ctx: RiskContext,
   config: AppConfig,
-  walletReserve?: ProposalWalletReserveDecisions,
+  walletReserve: ProposalWalletReserveDecisions | undefined,
 ): ProposalValidationResult {
   // Gates run in order; the first rejection wins.
   const structural = checkProposalStructuralGates(proposal, ctx);
@@ -660,7 +621,7 @@ export function evaluateAgentProposal(
   const confidence = checkProposalConfidenceGate(proposal, ctx, config);
   if (confidence !== null) return { valid: false, reason: confidence };
 
-  const sizing = resolveProposalPositionSize(proposal, ctx, config, walletReserve);
+  const sizing = resolveProposalPositionSize(proposal, ctx, walletReserve);
   if (!sizing.approved) return { valid: false, reason: sizing.reason };
 
   const rebalance = checkProposalRebalanceRangeGate(proposal, ctx, config);
@@ -834,8 +795,7 @@ function checkExitProposalPositionGate(proposal: AgentProposal, ctx: RiskContext
 function resolveProposalPositionSize(
   proposal: AgentProposal,
   ctx: RiskContext,
-  config: AppConfig,
-  walletReserve?: ProposalWalletReserveDecisions,
+  walletReserve: ProposalWalletReserveDecisions | undefined,
 ): ProposalSizeResult {
   const enterReason = checkEnterProposalSizeGate(proposal);
   if (enterReason !== null) return { approved: false, reason: enterReason };
@@ -847,31 +807,23 @@ function resolveProposalPositionSize(
   if (!Number.isFinite(proposal.positionSizeUsd) || proposal.positionSizeUsd < 0) {
     return { approved: false, reason: "positionSizeUsd must be a finite non-negative number" };
   }
-  if (walletReserve?.unavailable === true) {
+  if (walletReserve === undefined || walletReserve.unavailable === true) {
     return {
       approved: false,
-      reason: "[wallet-reserve] Blood kernel unavailable — refusing proposal",
+      reason: "[wallet-reserve] Blood kernel decisions are required — refusing proposal",
     };
   }
-  const agentMaxSizeUsd =
-    walletReserve?.agentMaxSizeUsd ??
-    replayAllocationCapUsd(ctx.portfolioValueUsd, config.agentProposalMaxPositionSizePct);
-  const perPoolCapUsd =
-    walletReserve?.perPoolCapUsd ??
-    replayAllocationCapUsd(ctx.portfolioValueUsd, config.maxPerPoolAllocationPct);
+  const agentMaxSizeUsd = walletReserve.agentMaxSizeUsd;
+  const perPoolCapUsd = walletReserve.perPoolCapUsd;
   const cappedSizeUsd = Math.min(proposal.positionSizeUsd, agentMaxSizeUsd, perPoolCapUsd);
   if (proposal.action === "ENTER") {
-    const allocationResult =
-      walletReserve?.allocation ??
-      replayEvaluatePerPoolAllocation({
-        proposedDepositUsd: cappedSizeUsd,
-        portfolioValueUsd: ctx.portfolioValueUsd,
-        openPositions: ctx.openPositions,
-        maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
-        maxOpenPositions: ctx.maxOpenPositions ?? config.maxOpenPositions,
-        poolAddress: proposal.poolAddress,
-        maxPositionsPerPool: config.maxPositionsPerPool,
-      });
+    const allocationResult = walletReserve.allocation;
+    if (allocationResult === undefined) {
+      return {
+        approved: false,
+        reason: "[wallet-reserve] Blood per-pool allocation verdict is required — refusing ENTER",
+      };
+    }
     if (!allocationResult.approved) {
       return { approved: false, reason: allocationResult.reason };
     }
@@ -957,9 +909,9 @@ export const RiskLive = (riskConfig: RiskConfig) =>
       evaluate(
         decision: AgentDecision,
         ctx: RiskContext,
-        walletReserve?: RiskWalletReserveOverrides,
-        capitalExit?: RiskCapitalExitOverrides,
-        opsGuards?: RiskOpsGuardOverrides,
+        walletReserve: RiskWalletReserveOverrides,
+        capitalExit: RiskCapitalExitOverrides,
+        opsGuards: RiskOpsGuardOverrides,
       ): RiskResult {
         return evaluateRisk(riskConfig, decision, ctx, walletReserve, capitalExit, opsGuards);
       },
@@ -997,9 +949,9 @@ export const RiskLiveFromConfig: Layer.Layer<RiskService, never, ConfigService> 
       evaluate(
         decision: AgentDecision,
         ctx: RiskContext,
-        walletReserve?: RiskWalletReserveOverrides,
-        capitalExit?: RiskCapitalExitOverrides,
-        opsGuards?: RiskOpsGuardOverrides,
+        walletReserve: RiskWalletReserveOverrides,
+        capitalExit: RiskCapitalExitOverrides,
+        opsGuards: RiskOpsGuardOverrides,
       ): RiskResult {
         return evaluateRisk(
           riskConfigFromAppConfig(config),

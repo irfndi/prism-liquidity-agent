@@ -22,7 +22,7 @@
  * The decision predicates mirror `fee_decay_fires` / `fee_decay_peak` in
  * native/lean/PrismFormal/Kernels.lean (money in cents, threshold in bps) and
  * dispatch through the Blood primary path (`engine/cycle/fee-decay-kernels.ts`).
- * The synchronous offline replay copy lives in `engine/fee-decay-replay.ts`.
+ * The synchronous offline replay copy lives in `ops/backtest/replay/fee-decay.ts`.
  */
 import type { PoolState } from "./types.js";
 

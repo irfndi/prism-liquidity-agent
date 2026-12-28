@@ -964,6 +964,9 @@ describe("SIGHUP hot-reload planning", () => {
               recentPnlUsd: 0,
               poolAddress: "TestPool111111111111111111111111111111111111",
             },
+            { drawdownExceeded: false, withinAllocationCap: true, allocationHeadroomUsd: 5_000 },
+            { stopLossBreached: false, exitPriorityApproved: false },
+            { haltBlocksEnter: false, poolCountBlocksEnter: false },
           );
         }).pipe(Effect.provide(layer)),
       );

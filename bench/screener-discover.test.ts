@@ -9,7 +9,12 @@ import {
 } from "../engine/config-service.js";
 import { AdapterService, ScreenerService } from "../engine/services.js";
 import { AdapterLive } from "../engine/adapter-service.js";
-import { StrategyLive, DLMMStrategy } from "../engine/strategy-service.js";
+import {
+  StrategyLive,
+  DLMMStrategy,
+  volumeAuthFeeRateBandFacts,
+} from "../engine/strategy-service.js";
+import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { ScreenerLive } from "../engine/screener-service.js";
@@ -544,10 +549,15 @@ describe("checkVolumeAuthenticity gold (wave 101)", () => {
       // SAFETY: the vector carries exactly the three PoolState scalars
       // checkVolumeAuthenticity reads (tvl/volume/fees); the engine's own
       // strategy.test.ts builds partial PoolStates the same way.
-      score: DLMMStrategy.checkVolumeAuthenticity(
-        { tvlUsd: v.tvl, volume24hUsd: v.volume, fees24hUsd: v.fees } as never,
-        v.measured,
-      ).score,
+      score: (() => {
+        // SAFETY: the vector carries exactly the three PoolState scalars read here.
+        const pool = { tvlUsd: v.tvl, volume24hUsd: v.volume, fees24hUsd: v.fees } as never;
+        return DLMMStrategy.checkVolumeAuthenticity(
+          pool,
+          v.measured,
+          replayVolumeAuthFeeBand(v.measured, volumeAuthFeeRateBandFacts(pool)),
+        ).score;
+      })(),
     }));
     if (WRITE_GOLD) {
       const target = loadGold();

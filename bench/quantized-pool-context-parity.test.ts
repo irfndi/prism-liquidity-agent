@@ -8,6 +8,7 @@
  *   - the recorded live decision agrees with the pure `decidePool` verdict
  *     computed from the same edge-quantized context
  */
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ import type { BoundaryServices } from "../engine/replay/layer.js";
 import { enrichPoolWithDatapi } from "../engine/meteora-datapi-service.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import { riskConfigFromAppConfig } from "../engine/risk-service.js";
-import { decidePool } from "../engine/cycle/decide-pool.js";
+import { decidePool } from "../ops/backtest/replay/decide-pool.js";
 import {
   buildQuantizedAccountFacts,
   buildQuantizedDecisionPolicy,
@@ -201,7 +202,14 @@ function scenarioMetrics(poolOverrides: Partial<ReturnType<typeof makePool>> = {
       fees24hUsd: pool.fees24hUsd,
     }),
   );
-  return DLMMStrategy.computeMetrics(enriched, makeBinArray(5_000, 20), 0);
+  return DLMMStrategy.computeMetrics(
+    enriched,
+    makeBinArray(5_000, 20),
+    0,
+    undefined,
+    false,
+    replayVolumeAuthFeeBandForPool(enriched),
+  );
 }
 
 function quantizedContext(

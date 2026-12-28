@@ -5,7 +5,7 @@ import {
   trailingRealizedPnlSumUsd,
   type ClosedRealizedPnlEntry,
 } from "../engine/pnl-halt.js";
-import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../engine/ops-market-guards-replay.js";
+import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../ops/backtest/replay/ops-market-guards.js";
 
 function rollingRealizedPnlHalted(
   realizedValues: ReadonlyArray<number | null | undefined>,
@@ -28,7 +28,10 @@ function rollingRealizedPnlHaltedSolFromCloses(
   const sum = trailingRealizedPnlSumSol(closes, window, options);
   return sum !== null && sum < thresholdSol;
 }
-import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
+import {
+  evaluateRiskReplay as evaluateRisk,
+  type RiskConfig,
+} from "../ops/backtest/replay/risk.js";
 import type { AgentDecision, Position } from "../engine/types.js";
 import type { RiskContext } from "../engine/services.js";
 

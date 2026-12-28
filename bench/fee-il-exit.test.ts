@@ -1,10 +1,10 @@
 /**
  * The fee/IL EXIT floor is ONE rule: the Blood `fee-il` kernel family (primary
- * on live paths; frozen `engine/fee-il-replay.ts` copy for the synchronous
+ * on live paths; frozen `ops/backtest/replay/fee-il.ts` copy for the synchronous
  * replay core), and every lane that can fire it must agree with it.
  *
  * Background (architecture review, item 1): the floor used to be written three
- * times — `engine/cycle/evaluate-pool.ts` (replay),
+ * times — `ops/backtest/replay/evaluate-pool.ts` (replay),
  * `engine/cycle/live-exit-evaluation.ts` (live) and
  * `engine/launch-position.ts` (launch lifecycle) — and the launch copy silently
  * dropped the `binUtilizationKnown` veto the other two carry. With the bin
@@ -24,7 +24,7 @@
 import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { evaluateReplayPool, type ReplayPosition } from "../engine/cycle/evaluate-pool.js";
+import { evaluateReplayPool, type ReplayPosition } from "../ops/backtest/replay/evaluate-pool.js";
 import {
   FEE_IL_EXIT_FLOOR,
   feeIlExactExitFires,
@@ -323,7 +323,7 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
 
 describe("fee/IL EXIT — no lane may restate the floor", () => {
   const ROOT = path.resolve(import.meta.dirname, "..");
-  const OWNER = path.join("engine", "fee-il-replay.ts");
+  const OWNER = path.join("ops", "backtest", "replay", "fee-il.ts");
   /** A fee/IL floor comparison written outside the shared module. */
   const PRIVATE_FLOOR = /\bfeeIlRatio\s*<\s*(?:0?\.5\b|FEE_IL_EXIT_FLOOR\b)/;
 
@@ -356,9 +356,9 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
   it("wires live lanes through the Blood primary and replay through the frozen copy", () => {
     // Replay core keeps the frozen integer copy; live dispatch goes through
     // the Blood `fee-il` kernel with the frozen copy only as the document.
-    expect(readFileSync(path.join(ROOT, "engine", "cycle", "decide-pool.ts"), "utf8")).toContain(
-      "replayFeeIlExitFires(",
-    );
+    expect(
+      readFileSync(path.join(ROOT, "ops", "backtest", "replay", "decide-pool.ts"), "utf8"),
+    ).toContain("replayFeeIlExitFires(");
     expect(
       readFileSync(path.join(ROOT, "engine", "cycle", "live-exit-evaluation.ts"), "utf8"),
     ).toContain("evaluateLiveFeeIlExit(");
@@ -368,9 +368,9 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
     expect(
       readFileSync(path.join(ROOT, "engine", "cycle", "live-exit-evaluation.ts"), "utf8"),
     ).toContain("evaluateFeeIlExit(");
-    expect(readFileSync(path.join(ROOT, "engine", "cycle", "evaluate-pool.ts"), "utf8")).toContain(
-      "decidePool(",
-    );
+    expect(
+      readFileSync(path.join(ROOT, "ops", "backtest", "replay", "evaluate-pool.ts"), "utf8"),
+    ).toContain("decidePool(");
     expect(
       readFileSync(path.join(ROOT, "engine", "blood-launch-exit-kernels.ts"), "utf8"),
     ).toContain("feeIlExitFires");

@@ -5,12 +5,12 @@
  * computation (no TypeScript twin there). The offline replay core
  * (`engine/cycle/decide-pool.ts` → `decidePool` / `evaluateReplayPool`) is
  * synchronous and cannot await the worker, so it keeps this exact integer
- * copy — the same pattern as `engine/capital-exit-replay.ts`. The live path
+ * copy — the same pattern as `ops/backtest/replay/capital-exit.ts`. The live path
  * never calls this module; it mirrors the fixed-point model in
  * `native/blood/fee_il_kernels.blood` and the frozen fixture
  * `native/blood/fixtures/fee-il-cases.json` is the contract.
  */
-import type { FeeIlModelFacts } from "./types.js";
+import type { FeeIlModelFacts } from "../../../engine/types.js";
 
 const PPM = 1_000_000n;
 const PPB = 1_000_000_000n;

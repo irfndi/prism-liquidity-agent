@@ -1,7 +1,7 @@
 // Generates the Blood parity fixture table for the wallet/reserve integer
 // comparison kernels (`native/blood/wallet_reserve_kernels.blood`).
 //
-// Frozen oracle: `engine/wallet-reserve-replay.ts` (synchronous offline replay
+// Frozen oracle: `ops/backtest/replay/wallet-reserve.ts` (synchronous offline replay
 // copy of the retired wallet-reserve TS helpers) — the exact micro-USD /
 // lamport compares the F11 gates used before phase 4 batch 11 made this
 // family Blood primary. Expected values are the frozen oracle's verdicts, so
@@ -21,7 +21,7 @@ import {
   replaySizeGateVerdict as sizeGateVerdict,
   replayUsdToLamports as usdToLamports,
   replayWithinAllocationCap as withinAllocationCap,
-} from "../../engine/wallet-reserve-replay.js";
+} from "../../ops/backtest/replay/wallet-reserve.js";
 import { microUsdToUsd, usdToMicroUsd } from "../../engine/fixed-usd.js";
 import type { Position } from "../../engine/types.js";
 

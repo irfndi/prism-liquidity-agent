@@ -10,8 +10,13 @@
  * fixture tables and the `ops-market-guards` parity entry pin it against
  * Blood.
  */
-import { isUsEquityMarketOpen } from "./market-hours.js";
-import { trailingRealizedPnlSumUsd, type ClosedRealizedPnlEntry } from "./pnl-halt.js";
+import { isUsEquityMarketOpen } from "../../../engine/market-hours.js";
+import {
+  trailingRealizedPnlSumUsd,
+  type ClosedRealizedPnlEntry,
+} from "../../../engine/pnl-halt.js";
+import { volumeAuthFeeRateBandFacts } from "../../../engine/strategy-service.js";
+import type { PoolState } from "../../../engine/types.js";
 
 interface ReplayHaltOptions {
   readonly sinceClosedAtMs?: number | null | undefined;
@@ -196,4 +201,12 @@ export function replayVolumeAuthFeeBand(
       facts.dynamicBps,
     ),
   };
+}
+
+/** Frozen fee-rate band verdict for one pool, projected like the live edge. */
+export function replayVolumeAuthFeeBandForPool(
+  pool: PoolState,
+  measured = pool.statsSource === "datapi",
+): ReplayVolumeAuthFeeBandResult {
+  return replayVolumeAuthFeeBand(measured, volumeAuthFeeRateBandFacts(pool));
 }

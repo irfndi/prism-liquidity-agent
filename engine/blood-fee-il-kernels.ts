@@ -6,7 +6,7 @@
  * The gates dispatch through the shared primary batch path
  * (`runBloodKernelBatchPrimary`) regardless of the opt-in worker/shadow flags
  * and carry no TypeScript twin on the live paths (the synchronous offline
- * replay core keeps the frozen `engine/fee-il-replay.ts` copy). The float
+ * replay core keeps the frozen `ops/backtest/replay/fee-il.ts` copy). The float
  * projection into the integer model stays TypeScript at the ingestion edge
  * (`engine/fee-il-model.ts`).
  *

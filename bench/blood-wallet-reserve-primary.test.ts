@@ -28,7 +28,7 @@ import {
   replayEstimateEntrySolLamports,
   replayPortfolioDrawdownExceeded,
   replayWithinAllocationCap,
-} from "../engine/wallet-reserve-replay.js";
+} from "../ops/backtest/replay/wallet-reserve.js";
 
 const SHIM = fileURLToPath(new URL("./fixtures/blood-ta-enter-shim.ts", import.meta.url));
 

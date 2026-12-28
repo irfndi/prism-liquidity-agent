@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
-import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
+import {
+  evaluateRiskReplay as evaluateRisk,
+  type RiskConfig,
+} from "../ops/backtest/replay/risk.js";
 import type { AgentDecision, ActionType, Position } from "../engine/types.js";
 
 const NUM_RUNS = 200;

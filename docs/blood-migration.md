@@ -802,7 +802,7 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   F1; Blood primary in Phase 4 batch 18): the EXIT floor (0.5), the `[fee-il-gate]` ENTER
   floor and the ×1.5 candidate leg over the fixed-point model (`engine/fee-il-model.ts`
   projection; frozen oracle `scripts/blood/oracle-fee-il.ts`, replay copy
-  `engine/fee-il-replay.ts`). Inputs are integer nano-USD fees/TVL,
+  `ops/backtest/replay/fee-il.ts`). Inputs are integer nano-USD fees/TVL,
   pico price ratio, ppb concentration/thresholds; the comparison is an exact integer
   cross-multiply after squaring the IL into `(r−1)²/((1+r)(1+√r)²)` (no `sqrt` approximation on
   the decision path). The model quantizes at the ingestion edge and agrees with the float
@@ -915,7 +915,7 @@ The two capital-protection EXIT comparisons moved to integers first and then to 
   (USD readings quantized once into 1e-12-USD integer units, thresholds into integer bps).
   The decision predicates (`stopLossBreached`, `trailingDrawdownBreached`) retired from
   production in Phase 4 batch 17 when the `capital` family became Blood primary; the
-  synchronous offline replay oracle lives in `engine/capital-exit-replay.ts`. Short-circuit
+  synchronous offline replay oracle lives in `ops/backtest/replay/capital-exit.ts`. Short-circuit
   semantics are unchanged (missing/non-positive deposit is blind; a missing peak falls
   back to the deposit; a non-positive peak reads zero drawdown). The float ratio is kept
   for display only.
@@ -946,7 +946,7 @@ families** (1,629 + 324) plus the three frame families; `blood test` 90 tests pa
   human-readable `[fee-decay]` reasoning. The live decision predicate and peak
   update are Blood primary (`engine/cycle/fee-decay-kernels.ts`); the retired
   synchronous replay copy (`replayFeeDecayFires` / `replayUpdateFeeDecayPeak`)
-  lives in `engine/fee-decay-replay.ts` for the offline replay core and
+  lives in `ops/backtest/replay/fee-decay.ts` for the offline replay core and
   backtest simulator.
 - `native/blood/fee_decay_kernels.blood` — `fee_decay_peak` (measured cents
   raise the peak monotonically, unmeasured preserves it) and `fee_decay_fires`
@@ -1923,7 +1923,7 @@ the live paths and the committed fixtures/parity/tests preserved.
   `halt_blocks_enter` and `pool_count_blocks_enter` back the live risk gates
   2a/3a through `RiskOpsGuardOverrides` (the online path dispatches the kernel
   before `evaluateRisk`; the pure synchronous `decidePool` replay keeps the
-  frozen `engine/ops-market-guards-replay.ts` fallback),
+  frozen `ops/backtest/replay/ops-market-guards.ts` fallback),
   `halt_armed_since` backs the once-per-cycle rolling realized-PnL halt
   signal, `rwa_market_hours_blocks_enter` / `rwa_market_hours_exits` back the
   RWA market-hours ENTER/EXIT gate helpers,
@@ -1943,7 +1943,7 @@ the live paths and the committed fixtures/parity/tests preserved.
   `engine/market-hours.ts`, `engine/strategy-service.ts`, and
   `engine/autonomous/settlement-execution.ts` / `settlement-retry.ts`; the
   frozen synchronous replay oracle lives in
-  `engine/ops-market-guards-replay.ts` for the pure replay core, fixture
+  `ops/backtest/replay/ops-market-guards.ts` for the pure replay core, fixture
   generator and parity gate.
   **Failure policy per gate:** rolling-PnL halt risk gate fails CLOSED
   (block new capital); per-pool cap risk gate fails CLOSED (refuse ENTER);
@@ -1964,7 +1964,7 @@ the live paths and the committed fixtures/parity/tests preserved.
   quantization of `binStep` to milli-bins and `dipOffsetPct` to
   micro-fractions. The mirrored TS resolver is deleted from
   `engine/normal-bidask-entry.ts`; the frozen synchronous replay oracle
-  lives in `engine/normal-bidask-replay.ts` for the fixture generator,
+  lives in `ops/backtest/replay/normal-bidask.ts` for the fixture generator,
   parity gate, deterministic tear simulation and pure unit tests.
   **Failure policy:** fail SAFE to centered planning (null) when the kernel
   is unavailable or the inputs are out of the integer grid — never fabricate
@@ -2629,7 +2629,7 @@ Skipped float/semantics subkernels stay TS: `active_depth_cap_cents` (production
 
 Failure policy (worker/absent) — **fail closed per gate**: missing binary, worker crash/timeout, malformed/wrong-schema response, typed kernel error, or an input the integer grid cannot represent applies the gate's policy with a rate-limited `blood_kernel_primary_fallback` warning. Drawdown/allocation/size overrides return `{ drawdownExceeded: true, withinAllocationCap: false, allocationHeadroomUsd: 0 }` (block fresh capital); the per-pool allocation gate returns `{ approved: false, adjustedDepositUsd: 0 }` (refuse the ENTER); the SOL entry estimate returns a fail-closed lamports sentinel above any plausible budget so the entry is skipped and the resize returns `null`; proposal sizing returns `unavailable: true` and refuses the proposal. These gates cap fresh capital, so an unavailable kernel must never admit a larger entry than the exact integer decision would.
 
-Skipped parts (documented, stay TS): host projections (`usdToMicroUsd` rounding to integer micro-USD, percent rounding to integer ppm, counts/booleans); human-readable rejection reason strings; the float-dependent SOL-budget resize search bounds (`maxAffordableEntryUsd`, whole-dollar search, micro-USD size compares); and the pure synchronous offline replay core (`decidePool` / offline backtest and synchronous `evaluateAgentProposal` fallback) which cannot await the worker and reads the frozen synchronous compare copy in `engine/wallet-reserve-replay.ts` (the live path never calls it). Frozen oracle kept: `native/blood/fixtures/wallet-reserve-cases.json`, `scripts/blood/gen-wallet-reserve-fixtures.ts`, `scripts/blood/parity-wallet-reserve.ts`, `bench/wallet-reserve-exact.test.ts`, and the new `bench/blood-wallet-reserve-primary.test.ts` (primary dispatch with flags off, kernel verdicts, and each fail-closed path).
+Skipped parts (documented, stay TS): host projections (`usdToMicroUsd` rounding to integer micro-USD, percent rounding to integer ppm, counts/booleans); human-readable rejection reason strings; the float-dependent SOL-budget resize search bounds (`maxAffordableEntryUsd`, whole-dollar search, micro-USD size compares); and the pure synchronous offline replay core (`decidePool` / offline backtest and synchronous `evaluateAgentProposal` fallback) which cannot await the worker and reads the frozen synchronous compare copy in `ops/backtest/replay/wallet-reserve.ts` (the live path never calls it). Frozen oracle kept: `native/blood/fixtures/wallet-reserve-cases.json`, `scripts/blood/gen-wallet-reserve-fixtures.ts`, `scripts/blood/parity-wallet-reserve.ts`, `bench/wallet-reserve-exact.test.ts`, and the new `bench/blood-wallet-reserve-primary.test.ts` (primary dispatch with flags off, kernel verdicts, and each fail-closed path).
 
 **Phase 4 batch 4 — `ticket-sizing` Blood-primary.** The effective min-ticket skip (`belowEnterMinTicketEffect` in `engine/cycle/entry-min-ticket.ts`) now dispatches the `ticket-sizing` kernel as the primary implementation: the persistent worker is used regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`, and `minTicketRequest` carries no TypeScript oracle. The duplicated TypeScript predicate (`belowEffectiveMinTicket` in `engine/entry-sizing.ts`) is deleted; an off-ppm-grid `MIN_ENTRY_SIZE_PCT` (a production input the integer kernel cannot represent exactly) stays on the exact TypeScript cross-multiply path. Remaining callers migrated before the deletion: the runner/normal rotation ticket checks in `engine/cycle/live-entry-lanes.ts` (now awaited as Effect lanes), replay `engine/cycle/decide-pool.ts`, and the offline `engine/book-economics-experiment.ts` now use the integer effective-min threshold helpers instead of the deleted predicate. Worker-absent failure policy: keep the gate alive through the existing integer effective-min helpers (`effectiveEntryMinTicketUsd` + `usdBelowUsdThreshold`, including the extra capital-policy floor) and fail OPEN when the size/floor is absent or non-finite, with a rate-limited `blood_kernel_primary_fallback` warning; off-ppm-grid percentage inputs still decide on the exact TypeScript path. The frozen oracle stays: `native/blood/fixtures/ticket-sizing-cases.json`, the `ticket-sizing` leg of `scripts/blood/parity.ts` (now compares Blood against the committed expected values rather than a deleted TS predicate), `scripts/blood/gen-ticket-sizing-fixtures.ts` and `bench/ticket-sizing-exact.test.ts`; `bench/blood-entry-kernels.test.ts` covers primary dispatch with both flags off, the worker-absent fail-closed policy, and the off-grid TS path.
 
@@ -2695,7 +2695,7 @@ twin on the live paths.
   `evaluateLiveTrailingStopExit` (same module), called by `checkTrailingStopExit` in
   `engine/cycle/live-exit-evaluation.ts`. The synchronous offline replay core
   (`decidePool` / `evaluate-pool.ts` / direct `evaluateRisk` tests) keeps the exact BigInt
-  comparison copy in `engine/capital-exit-replay.ts`; the live path never calls it.
+  comparison copy in `ops/backtest/replay/capital-exit.ts`; the live path never calls it.
 - **Failure policy, `capital-exit`:** stop-loss risk gate **fail CLOSED** — a worker/crash/
   malformed response or an out-of-domain leg (negative/non-finite mark, >u64 1e-12-USD
   value, >10000 bps) treats the position as breached, so the protective HOLD/REBALANCE
@@ -2741,7 +2741,7 @@ response or an out-of-domain row returns `fires: false` with the previous peak
 preserved (never liquidate a position on an unavailable kernel, never lower the
 observed peak). The retired TS predicates (`feeDecayExitFires`,
 `updateFeeDecayPeak`, `trackFeeDecayPeak`) moved to the synchronous replay copy
-`engine/fee-decay-replay.ts` / were deleted from production; `decidePool` and the
+`ops/backtest/replay/fee-decay.ts` / were deleted from production; `decidePool` and the
 offline backtest simulator read the replay copy. Host projections (measured USD
 conversion, normal-lane predicate, reasoning string) stay TypeScript. Note: the
 `[fee-decay]` reasoning now reports the peak from the kernel's cent state.
@@ -2763,7 +2763,7 @@ live paths.
   the `[fee-il-gate]` ENTER floor and the candidate ×1.5 leg
   (`engine/cycle/live-entry-gates.ts`, with the kernel verdict threaded into
   `evaluateCandidateGates` via `CandidateGateKernelDecisions.feeIlPasses`). The synchronous
-  offline replay core keeps the exact integer copy in `engine/fee-il-replay.ts` (the live
+  offline replay core keeps the exact integer copy in `ops/backtest/replay/fee-il.ts` (the live
   path never calls it), matching the `capital-exit-replay.ts` pattern.
 - **Failure policy, `fee-il`:** the EXIT gate fails **SAFE** (`fires: false` — an unavailable
   kernel never liquidates a position); the `[fee-il-gate]` ENTER floor fails **CLOSED**
@@ -2847,7 +2847,7 @@ TypeScript twin on the live paths.
   (`checkTaExhaustionExit` in `engine/cycle/live-exit-evaluation.ts`). The retired TS twins
   are `taExhaustionEffectiveMinNetUsd`, `taExhaustionPnlGateSatisfied` and
   `maybeTaExhaustionExit` (`engine/ta-exhaustion.ts`); the synchronous offline replay core
-  keeps exact copies in `engine/ta-profit-floor-replay.ts` (`decidePool` only). Failure
+  keeps exact copies in `ops/backtest/replay/ta-profit-floor.ts` (`decidePool` only). Failure
   policy: **fail SAFE** — worker absence, crash/timeout, malformed response or an
   out-of-domain cents/bps operand returns no exit, so an unavailable kernel never
   liquidates a position. USD-to-cents and `minNetPct`-to-bps quantization and the TA
@@ -3025,7 +3025,7 @@ fixture-covered comparator/provenance families are now Blood primary with no Typ
   the `provenance` source-tag→integer encoding and the `statsProvider` string-equality check stay
   TypeScript projection (the kernel compares source ids only). `hasMeasuredVolume`/`hasMeasuredFees`
   stay synchronous metrics-provenance projections consumed across the pipeline. The offline
-  backtest simulator keeps the frozen synchronous copy `engine/provenance-replay.ts` because the
+  backtest simulator keeps the frozen synchronous copy `ops/backtest/replay/provenance.ts` because the
   simulator loop is synchronous by design; no live path imports it.
 - **Failure policy per gate:** `epoch` is advisory diagnostics and fails SAFE to the no-signal
   value (window false, bucket -1, precedence false preserving input order, lookback null,
@@ -3365,3 +3365,35 @@ and `risk` cooldown ladder stay untouched.
   normalization and clock/window labels; pool grouping by address and
   reason/cooldown strings. The kernel itself receives only integer-exact
   bins, ms, micro-USD, ppm, hours, counts and ids.
+
+**Post-wave slice 7 — production replay fallbacks removed (2026-12-29).** The
+frozen synchronous TypeScript replay copies no longer live in `engine/*-replay.ts`
+and production modules no longer fall back to them on omitted kernel verdicts.
+- **Required overrides (fail loudly):** `evaluateRisk` and `evaluateAgentProposal`
+  (`engine/risk-service.ts`) require their Blood verdict parameters/decisions
+  (`RiskWalletReserveOverrides`, `RiskCapitalExitOverrides`,
+  `RiskOpsGuardOverrides`, and `ProposalWalletReserveDecisions`) instead of
+  falling back to `?? replay*` math; `RiskApi.evaluate` and `RiskLive` /
+  `RiskLiveFromConfig` carry the same required signature. `evaluateAgentProposal`
+  fails closed with `[wallet-reserve]` reasons when the decisions or per-pool
+  allocation verdict are missing. `DLMMStrategy.checkVolumeAuthenticity` and
+  `computeMetrics` (`engine/strategy-service.ts`) require the Blood fee-rate band
+  when measured fees and positive volume make it applicable and throw an explicit
+  error otherwise. The shared quantized gates in `engine/cycle/decide-pool.ts`
+  (`feeIlEnterFloorRejected`, `evaluateEnterCandidateVerdict`,
+  `evaluateVolumeAuthExit`, `evaluateFeeIlExit`, `evaluateTrailingStopExit`)
+  require their kernel verdict arguments; live callers pass the `failOpenPromise`
+  verdicts directly (trailing-stop early exits pass `{ breached: false }`
+  explicitly because the gate returns before reading it).
+- **Offline-only math relocated:** the eight frozen replay modules plus the
+  synchronous `decidePool` / `evaluateReplayPool` core and replay risk/proposal
+  helpers now live under `ops/backtest/replay/` (`capital-exit.ts`, `fee-decay.ts`,
+  `fee-il.ts`, `normal-bidask.ts`, `ops-market-guards.ts`, `provenance.ts`,
+  `ta-profit-floor.ts`, `wallet-reserve.ts`, `decide-pool.ts`, `evaluate-pool.ts`,
+  `risk.ts`). The offline backtest simulator, fixture generators, parity scripts
+  and deterministic unit tests import them from that path and pass replay verdicts
+  explicitly (`evaluateRiskReplay`, `evaluateAgentProposalReplay`). No engine
+  production module imports them.
+- **Kept frozen:** committed Blood fixtures, Lean parity vectors, parity gates and
+  the Blood primary dispatch paths are untouched; live behavior is unchanged
+  because every live caller already supplied the Blood verdicts or fails closed.

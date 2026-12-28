@@ -279,8 +279,6 @@
     "engine/bonus-stage.ts::BonusStageFacts",
     "engine/copy-signal-feed.ts::CopySignalObservation",
     "engine/copy-signal-feed.ts::HealthVerdict",
-    "engine/cycle/evaluate-pool.ts::ReplayEvaluationInput",
-    "engine/cycle/evaluate-pool.ts::ReplayPosition",
     "engine/cycle/snapshot-history.ts::SnapshotHistorySource",
     "engine/datapi-position-service.ts::FetchImpl",
     "engine/defillama-service.ts::DefillamaFetchLike",

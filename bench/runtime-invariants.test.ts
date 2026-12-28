@@ -19,7 +19,10 @@ import {
   assertValidPositionRecord,
   assertValidSettlementInput,
 } from "../engine/invariants.js";
-import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
+import {
+  evaluateRiskReplay as evaluateRisk,
+  type RiskConfig,
+} from "../ops/backtest/replay/risk.js";
 import { makePosition } from "./helpers.js";
 
 function expectViolation(run: () => void): InvariantViolationError {

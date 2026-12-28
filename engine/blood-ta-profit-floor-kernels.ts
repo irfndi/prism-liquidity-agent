@@ -2,7 +2,7 @@
  * Blood-primary `ta-profit-floor` floor + gate evaluation.
  *
  * Integer operands (USD cents, `minNetPct` bps) project at the edge; the
- * synchronous offline replay copy lives in `engine/ta-profit-floor-replay.ts`.
+ * synchronous offline replay copy lives in `ops/backtest/replay/ta-profit-floor.ts`.
  * Worker absence, crash/timeout, malformed response or an out-of-domain
  * operand fails SAFE (`available: false`, `passes: false`) so an unavailable
  * kernel never liquidates a position.

@@ -1,3 +1,4 @@
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, it, expect } from "vitest";
 import {
   weightedEntryScore,
@@ -122,25 +123,53 @@ describe("weightedEntryScore farm contribution", () => {
 describe("DLMMStrategy.computeMetrics farm surface", () => {
   it("(v) surfaces farmAprPct when the pool has a farm", () => {
     const pool = makePool({ hasFarm: true, farmAprPct: 245.9, statsSource: "datapi" });
-    const metrics = DLMMStrategy.computeMetrics(pool, makeBinArray(), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeBinArray(),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     expect(metrics.farmAprPct).toBeCloseTo(245.9, 8);
   });
 
   it("(v) reports null farmAprPct for non-farm pools", () => {
     const pool = makePool({ hasFarm: false, farmAprPct: null, statsSource: "datapi" });
-    const metrics = DLMMStrategy.computeMetrics(pool, makeBinArray(), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeBinArray(),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     expect(metrics.farmAprPct).toBeNull();
   });
 
   it("(v) reports null farmAprPct when farm status is unknown (heuristic stats)", () => {
     const pool = makePool();
-    const metrics = DLMMStrategy.computeMetrics(pool, makeBinArray(), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeBinArray(),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     expect(metrics.farmAprPct).toBeNull();
   });
 
   it("(v) farm pool with missing APR reports 0 (farm known, APR unknown)", () => {
     const pool = makePool({ hasFarm: true, farmAprPct: null, statsSource: "datapi" });
-    const metrics = DLMMStrategy.computeMetrics(pool, makeBinArray(), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeBinArray(),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     expect(metrics.farmAprPct).toBe(0);
   });
 });

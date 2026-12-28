@@ -2,6 +2,7 @@
  * replay admits (the paper DB stores bins:[] for every row — the old replay
  * rejected every tick), rejections carry live-vocabulary tags, and the result
  * reports the admit/reject census + winrate by exit reason. */
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import fs from "fs";
@@ -141,6 +142,7 @@ describe("backtest replay fidelity", () => {
         previous.pool.tvlUsd,
         undefined,
         acrossComparable,
+        replayVolumeAuthFeeBandForPool(current.pool),
       );
       expect(acrossProvider.tvlVelocity).toBe(0);
       // The same -44% through ONE producer is still the real move the exit and
@@ -156,6 +158,7 @@ describe("backtest replay fidelity", () => {
         previous.pool.tvlUsd,
         undefined,
         oneProviderComparable,
+        replayVolumeAuthFeeBandForPool(oneProviderPool),
       );
       expect(oneProvider.tvlVelocity).toBeCloseTo(-0.44, 10);
     });

@@ -4,14 +4,17 @@
  * float decisions at every boundary, and unmeasured provenance stays
  * fail-closed on the ENTER path.
  */
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import {
   DLMMStrategy,
   evaluateCandidateGates,
   preFilterFailures,
+  volumeAuthFeeRateBandFacts,
 } from "../engine/strategy-service.js";
 import { hasMeasuredVolume } from "../engine/types.js";
 import { volumeAuthFloorMilli, volumeAuthMilliOf } from "../engine/volume-auth-floor.js";
+import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
 
 // Frozen oracle predicates (the production comparison is the Blood kernel).
 const volumeAuthMeetsFloor = (authMilli: number, floorMilli: number): boolean =>
@@ -132,21 +135,30 @@ describe("integer floor on the production path", () => {
       ["zero-tvl", { tvlUsd: 0 }, 0],
     ];
     for (const [name, overrides, expected] of tiers) {
-      const result = DLMMStrategy.checkVolumeAuthenticity(makePool(overrides), true);
+      const pool = makePool(overrides);
+      const result = DLMMStrategy.checkVolumeAuthenticity(
+        pool,
+        true,
+        replayVolumeAuthFeeBand(true, volumeAuthFeeRateBandFacts(pool)),
+      );
       const scoreMilli = result.scoreMilli ?? Math.round(result.score * 1000);
       expect(scoreMilli, name).toBe(expected);
       expect(result.score, name).toBe(scoreMilli / 1000);
     }
+    const metricsPool = makePool({
+      statsSource: "datapi",
+      tvlUsd: 100_000,
+      volume24hUsd: 100_000,
+      fees24hUsd: 4_700,
+      baseFeeRate: 0.02,
+    });
     const metrics = DLMMStrategy.computeMetrics(
-      makePool({
-        statsSource: "datapi",
-        tvlUsd: 100_000,
-        volume24hUsd: 100_000,
-        fees24hUsd: 4_700,
-        baseFeeRate: 0.02,
-      }),
+      metricsPool,
       makeBinArray(),
       0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBand(true, volumeAuthFeeRateBandFacts(metricsPool)),
     );
     expect(metrics.volumeAuthenticityMilli).toBe(800);
   });
@@ -226,7 +238,14 @@ describe("unmeasured and heuristic provenance stays fail-closed", () => {
 
   it("a heuristic metrics print cannot qualify ENTER (volumeAuthKnown false)", () => {
     const pool = makePool({ statsSource: "heuristic", tvlUsd: 100_000, volume24hUsd: 30_000 });
-    const metrics = DLMMStrategy.computeMetrics(pool, makeBinArray(), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeBinArray(),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     expect(hasMeasuredVolume(metrics)).toBe(false);
     expect(metrics.volumeAuthenticityMilli).toBe(1000);
     const verdict = evaluateCandidateGates(

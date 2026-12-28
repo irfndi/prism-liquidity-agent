@@ -15,9 +15,9 @@ import {
 import {
   replayFeeDecayFires as feeDecayExitFires,
   replayUpdateFeeDecayPeak as updateFeeDecayPeak,
-} from "../engine/fee-decay-replay.js";
+} from "../ops/backtest/replay/fee-decay.js";
 import { classifyExitCooldownTrigger } from "../engine/cycle/program-policy.js";
-import { evaluateReplayPool, type ReplayPosition } from "../engine/cycle/evaluate-pool.js";
+import { evaluateReplayPool, type ReplayPosition } from "../ops/backtest/replay/evaluate-pool.js";
 import { runBacktestFromTicks, snapshotsToTicks, type BacktestConfig } from "../ops/backtest.js";
 import type { PoolMetrics, PoolSnapshot } from "../engine/types.js";
 import {

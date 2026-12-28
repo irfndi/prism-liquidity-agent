@@ -1,3 +1,4 @@
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, it, expect } from "vitest";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import type { BinArray } from "../engine/types.js";
@@ -138,7 +139,14 @@ describe("24h-anchored drift discriminates WITHOUT per-cycle whipsaw", () => {
 describe("bin utilization with explicit unknown state", () => {
   it("(iv-a) concentrated real liquidity yields binUtilization < 1", () => {
     const pool = makePool();
-    const metrics = DLMMStrategy.computeMetrics(pool, makeConcentratedBinArray(), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeConcentratedBinArray(),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     expect(metrics.binUtilization).toBeLessThan(1);
     expect(metrics.binUtilization).toBeCloseTo(3 / 41, 5);
     expect(metrics.binUtilizationKnown).toBe(true);
@@ -146,7 +154,14 @@ describe("bin utilization with explicit unknown state", () => {
 
   it("(iv-b) fabricated bin reserves surface as unknown — never 1.0", () => {
     const pool = makePool();
-    const metrics = DLMMStrategy.computeMetrics(pool, makeFabricatedBinArray(), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeFabricatedBinArray(),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     expect(metrics.binUtilization).not.toBe(1.0);
     expect(metrics.binUtilizationKnown).toBe(false);
   });
