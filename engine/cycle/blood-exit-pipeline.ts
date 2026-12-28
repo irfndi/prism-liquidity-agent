@@ -1,17 +1,18 @@
 /**
  * Blood-backed wiring for the exit / risk / cooldown pipeline kernels.
  *
- * Every family is dispatched through the persistent batched worker
- * (`PRISM_BLOOD_KERNEL_WORKER=1`) with the shadow comparison mode
- * (`PRISM_BLOOD_KERNEL_SHADOW=1`). With both flags off the existing TypeScript
- * kernels run unchanged; any worker error, timeout, unparseable item, or
+ * Cooldown/risk/shortfall families are dispatched through the persistent
+ * batched worker (`PRISM_BLOOD_KERNEL_WORKER=1`) with the shadow comparison
+ * mode (`PRISM_BLOOD_KERNEL_SHADOW=1`); with both flags off their TypeScript
+ * kernels run unchanged, and any worker error, timeout, unparseable item, or
  * shadow mismatch falls back to the TypeScript oracle. One batch round-trip
- * carries all kernels needed for a cooldown arm.
+ * carries all kernels needed for a cooldown arm. `tremor-exit` (Phase 4 batch
+ * 7) and `maker-unwind` (Phase 4 batch 8) are Blood primary instead: they
+ * always dispatch through `runBloodKernelPrimary` with no TypeScript twin and
+ * own their fail-safe outcome.
  */
 import { z } from "zod";
 import {
-  bloodKernelShadowEnabled,
-  bloodKernelWorkerEnabled,
   runBloodKernelBatchWithFallback,
   runBloodKernelPrimary,
   type BloodKernelWorker,
@@ -27,7 +28,6 @@ import {
 } from "../cooldown.js";
 import { usdToMicroUsdScaledCeil, usdToMicroUsdScaledFloor } from "../fixed-usd.js";
 import {
-  evaluateMakerUnwind,
   resolveMakerUnwindConfig,
   type MakerUnwindConfig,
   type MakerUnwindInput,
@@ -55,12 +55,6 @@ const KERNEL_FAMILY = {
   shortfall: "shortfall",
   makerUnwind: "maker-unwind",
 } as const;
-
-export function bloodExitKernelsActive(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): boolean {
-  return bloodKernelWorkerEnabled(env) || bloodKernelShadowEnabled(env);
-}
 
 export interface ExitKernelDeps {
   readonly worker?: BloodKernelWorker | undefined;
@@ -785,8 +779,8 @@ const makerUnwindVerdictRowSchema = z
       z.object({
         family: z.literal("verdict"),
         name: z.string(),
-        action: z.number().int(),
-        reason: z.number().int(),
+        action: z.number().int().min(0).max(2),
+        reason: z.number().int().min(0).max(9),
         lowerBinId: z.number().int(),
         upperBinId: z.number().int(),
         edgeBps: z.number().int(),
@@ -834,50 +828,11 @@ const FORCE_REASONS = [
   "invalid-input",
 ] as const;
 
-function makerUnwindReasonCode(reason: string): number {
-  const index = FORCE_REASONS.findIndex((entry) => entry === reason);
-  return index <= 0 ? 9 : index;
-}
-
 function makerUnwindOorCode(side: MakerUnwindOorSide): number {
   if (side === "below") return 0;
   if (side === "above") return 1;
   if (side === "in") return 2;
   return 3;
-}
-
-function makerUnwindDecisionOfVerdict(verdict: MakerUnwindVerdict): MakerUnwindKernelDecision {
-  if (verdict.action === "force-taker-exit") {
-    return {
-      action: 0,
-      reason: makerUnwindReasonCode(verdict.reason),
-      lowerBinId: 0,
-      upperBinId: 0,
-      edgeBps: 0,
-      timeoutAtMs: 0,
-      remainingMs: 0,
-    };
-  }
-  if (verdict.action === "place-maker-unwind") {
-    return {
-      action: 1,
-      reason: 0,
-      lowerBinId: verdict.lowerBinId,
-      upperBinId: verdict.upperBinId,
-      edgeBps: verdict.expectedEdgeBps,
-      timeoutAtMs: verdict.timeoutAtMs,
-      remainingMs: 0,
-    };
-  }
-  return {
-    action: 2,
-    reason: 0,
-    lowerBinId: 0,
-    upperBinId: 0,
-    edgeBps: 0,
-    timeoutAtMs: 0,
-    remainingMs: verdict.remainingMs,
-  };
 }
 
 function makerUnwindVerdictOfDecision(decision: MakerUnwindKernelDecision): MakerUnwindVerdict {
@@ -900,18 +855,26 @@ function makerUnwindVerdictOfDecision(decision: MakerUnwindKernelDecision): Make
   return { action: "hold-maker-unwind", remainingMs: decision.remainingMs };
 }
 
-export async function evaluateMakerUnwindKernel(
+/**
+ * Failure / invalid-input verdict: force the taker exit. The Blood kernel is
+ * the primary and only computation; an unwind that cannot be computed must not
+ * be synthesized from a missing verdict, so neither placement nor an active
+ * hold is ever emitted without a kernel answer.
+ */
+function makerUnwindFailSafeVerdict(): MakerUnwindVerdict {
+  return { action: "force-taker-exit", reason: "invalid-input" };
+}
+
+function makerUnwindKernelArgs(
   input: MakerUnwindInput,
-  configOverrides: Partial<MakerUnwindConfig> | undefined,
-  deps: ExitKernelDeps = {},
-): Promise<MakerUnwindVerdict> {
-  const fallback = evaluateMakerUnwind(input, configOverrides);
-  const config = resolveMakerUnwindConfig(configOverrides);
+  config: MakerUnwindConfig,
+): JsonValue | null {
   const sizeMicro = usdToMicroUsdScaledFloor(input.positionSizeUsd, 1);
   const gasMicro = usdToMicroUsdScaledCeil(input.relistGasCostUsd, 1);
-  if (sizeMicro === null || gasMicro === null) return fallback;
+  if (sizeMicro === null || gasMicro === null) return null;
+  if (sizeMicro <= 0n || gasMicro < 0n) return null;
   if (sizeMicro > BigInt(Number.MAX_SAFE_INTEGER) || gasMicro > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return fallback;
+    return null;
   }
   const startedKnown = input.unwindStartedAtMs !== null;
   const integers = [
@@ -930,8 +893,8 @@ export async function evaluateMakerUnwindKernel(
     input.nowMs,
     input.unwindStartedAtMs ?? 0,
   ];
-  if (!integers.every(safeInt)) return fallback;
-  const args: JsonValue = {
+  if (!integers.every(safeInt)) return null;
+  return {
     gas: [],
     cases: [
       {
@@ -968,14 +931,30 @@ export async function evaluateMakerUnwindKernel(
       },
     ],
   };
-  const item: ExitKernelItem<MakerUnwindKernelDecision> = {
+}
+
+export async function evaluateMakerUnwindKernel(
+  input: MakerUnwindInput,
+  configOverrides: Partial<MakerUnwindConfig> | undefined,
+  deps: ExitKernelDeps = {},
+): Promise<MakerUnwindVerdict> {
+  const config = resolveMakerUnwindConfig(configOverrides);
+  const args = makerUnwindKernelArgs(input, config);
+  if (args === null) return makerUnwindFailSafeVerdict();
+  const outcome = await runBloodKernelPrimary<MakerUnwindKernelDecision>({
     family: KERNEL_FAMILY.makerUnwind,
     args,
     schema: makerUnwindVerdictRowSchema,
-    fallback: () => makerUnwindDecisionOfVerdict(fallback),
-  };
-  const [decision] = await runExitKernelBatch([item] as const, deps);
-  return makerUnwindVerdictOfDecision(decision);
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[maker-unwind] Blood maker-unwind unavailable (${outcome.code}: ${outcome.message}) — fail-safe: force taker exit (invalid-input) so no unwind is synthesized from a missing verdict`,
+    );
+    return makerUnwindFailSafeVerdict();
+  }
+  return makerUnwindVerdictOfDecision(outcome.value);
 }
 
 // ─── shortfall (settlement sale-impact guard, Phase 4 batch 9 primary) ─────

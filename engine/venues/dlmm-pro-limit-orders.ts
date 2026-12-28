@@ -31,12 +31,12 @@
 import { Effect } from "effect";
 import type { Keypair } from "@solana/web3.js";
 import {
-  evaluateMakerUnwind,
   resolveMakerUnwindConfig,
   type MakerUnwindConfig,
   type MakerUnwindForceExitReason,
   type MakerUnwindInput,
 } from "../maker-unwind.js";
+import { evaluateMakerUnwindKernel, type ExitKernelDeps } from "../cycle/blood-exit-pipeline.js";
 import { PolicyGuardedSigner, type Signer } from "../signer-policy.js";
 import {
   evaluateVenueLiveGate,
@@ -248,8 +248,9 @@ function planPlacement(
 }
 
 /**
- * Pure planner: `evaluateMakerUnwind` (no duplicated policy math) + DLMM Pro
- * ask geometry.
+ * Planner: Blood `maker-unwind` kernel verdict (the primary and only policy
+ * computation; an unavailable/malformed Blood result fails safe to a taker
+ * exit, never a synthesized unwind) + DLMM Pro ask geometry.
  *
  * Exit sovereignty: a loss cap, timeout, downside break, quote/stable X leg,
  * missing Token X, malformed input or disabled policy always wins. If an
@@ -261,13 +262,14 @@ function planPlacement(
  * filled order, an inconsistent/missing order, or unusable geometry falls
  * back to an explicit market exit — never a parked limit order.
  */
-export function planDlmmProLimitUnwind(
+export async function planDlmmProLimitUnwind(
   policyInput: MakerUnwindInput,
   poolRead: PoolFacts,
   options: DlmmProLimitUnwindOptions,
   configOverrides?: Partial<MakerUnwindConfig>,
-): DlmmProLimitUnwindPlan {
-  const verdict = evaluateMakerUnwind(policyInput, configOverrides);
+  deps: ExitKernelDeps = {},
+): Promise<DlmmProLimitUnwindPlan> {
+  const verdict = await evaluateMakerUnwindKernel(policyInput, configOverrides, deps);
   const order = options.existingOrder;
   const activeOrder = order !== null && !order.cancelled;
 

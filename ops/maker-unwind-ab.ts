@@ -3,8 +3,8 @@
  * Maker-unwind A/B — deterministic offline benchmark.
  *
  * Compares an immediate taker swap exit (Arm A) against the normal-lane
- * maker-unwind policy (`evaluateMakerUnwind`, Arm B: single-sided Ask BidAsk
- * relist above the active bin with timeout + loss-cap fallback) over canonical
+ * maker-unwind policy (Blood `maker-unwind` kernel, Arm B: single-sided Ask
+ * BidAsk relist above the active bin with timeout + loss-cap fallback) over canonical
  * post-OOR-fill price trajectories in four regimes:
  *
  *   - post-dip-bounce: price bounces through the ask range and fills the unwind
@@ -21,11 +21,14 @@
  */
 import {
   DEFAULT_MAKER_UNWIND_CONFIG,
-  evaluateMakerUnwind,
   resolveMakerUnwindConfig,
   type MakerUnwindConfig,
   type MakerUnwindInput,
 } from "../engine/maker-unwind.js";
+import {
+  evaluateMakerUnwindKernel,
+  type ExitKernelDeps,
+} from "../engine/cycle/blood-exit-pipeline.js";
 
 export type MakerUnwindAbRegime =
   | "post-dip-bounce"
@@ -44,6 +47,8 @@ export interface MakerUnwindAbOptions {
   readonly activeBinId?: number | undefined;
   readonly stepIntervalMs?: number | undefined;
   readonly recentDriftLookbackSteps?: number | undefined;
+  /** Optional Blood worker deps (tests pass a built worker; default shared). */
+  readonly kernelDeps?: ExitKernelDeps | undefined;
 }
 
 export interface MakerUnwindAbArmMetrics {
@@ -417,8 +422,12 @@ function observationAtStep(
   return { priceBps, markPnlBps, recentDriftBps };
 }
 
-/** Arm B: evaluateMakerUnwind Ask BidAsk relist with hard fallback to taker exit. */
-function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOutcome {
+/** Arm B: Blood maker-unwind Ask BidAsk relist with hard fallback to taker exit. */
+async function simulateMakerUnwind(
+  path: CanonicalPath,
+  model: ResolvedModel,
+  kernelDeps: ExitKernelDeps | undefined,
+): Promise<PathOutcome> {
   const { config } = model;
   const initialState: UnwindSimState = {
     filled: [],
@@ -432,7 +441,7 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
 
   // t=0 placement decision — evaluated before allocating bin arrays so an
   // invalid widthBins (e.g. Infinity) returns the policy's invalid-input exit.
-  const initialVerdict = evaluateMakerUnwind(
+  const initialVerdict = await evaluateMakerUnwindKernel(
     makeSimInput(model, initialState, {
       nowMs: 0,
       unrealizedPnlBps: 0,
@@ -440,6 +449,7 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
       lossCapBreached: false,
     }),
     config,
+    kernelDeps,
   );
   if (initialVerdict.action !== "place-maker-unwind") {
     return finalizeOutcome(model, {
@@ -475,7 +485,7 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
       const timeoutAtMs = state.unwindStartedAtMs + config.maxTimeoutMs;
       if (timeoutAtMs < nowMs) {
         const lastObservation = observationAtStep(path, model, state, step - 1);
-        const timeoutVerdict = evaluateMakerUnwind(
+        const timeoutVerdict = await evaluateMakerUnwindKernel(
           makeSimInput(model, state, {
             nowMs: timeoutAtMs,
             unrealizedPnlBps: lastObservation.markPnlBps,
@@ -483,6 +493,7 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
             lossCapBreached: lastObservation.markPnlBps <= config.maxLossBps,
           }),
           config,
+          kernelDeps,
         );
         return exitAtMark(
           model,
@@ -495,7 +506,7 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
     }
 
     const observation = observationAtStep(path, model, state, step);
-    const verdict = evaluateMakerUnwind(
+    const verdict = await evaluateMakerUnwindKernel(
       makeSimInput(model, state, {
         nowMs,
         unrealizedPnlBps: observation.markPnlBps,
@@ -503,6 +514,7 @@ function simulateMakerUnwind(path: CanonicalPath, model: ResolvedModel): PathOut
         lossCapBreached: observation.markPnlBps <= config.maxLossBps,
       }),
       config,
+      kernelDeps,
     );
 
     if (verdict.action === "force-taker-exit") {
@@ -562,10 +574,14 @@ function aggregateOutcomes(
 
 /**
  * Run the deterministic maker-unwind A/B benchmark. Pure and repeatable:
- * identical options produce identical JSON.
+ * identical options produce identical JSON. Policy verdicts come from the
+ * Blood `maker-unwind` kernel (the retired TS oracle has no twin).
  */
-export function runMakerUnwindAbBenchmark(options?: MakerUnwindAbOptions): MakerUnwindAbResult {
+export async function runMakerUnwindAbBenchmark(
+  options?: MakerUnwindAbOptions,
+): Promise<MakerUnwindAbResult> {
   const model = resolveModel(options);
+  const kernelDeps = options?.kernelDeps;
   const grossFeesUsdPerPath = (model.positionSizeUsd * model.grossFeesBps) / 10_000;
   const allTaker: PathOutcome[] = [];
   const allMaker: PathOutcome[] = [];
@@ -573,7 +589,10 @@ export function runMakerUnwindAbBenchmark(options?: MakerUnwindAbOptions): Maker
 
   for (const regime of CANONICAL_REGIMES) {
     const takerOutcomes = regime.paths.map(() => simulateTakerExit(model));
-    const makerOutcomes = regime.paths.map((path) => simulateMakerUnwind(path, model));
+    const makerOutcomes: PathOutcome[] = [];
+    for (const path of regime.paths) {
+      makerOutcomes.push(await simulateMakerUnwind(path, model, kernelDeps));
+    }
     allTaker.push(...takerOutcomes);
     allMaker.push(...makerOutcomes);
     const takerExit = aggregateOutcomes(takerOutcomes, grossFeesUsdPerPath);
@@ -613,7 +632,7 @@ export function runMakerUnwindAbBenchmark(options?: MakerUnwindAbOptions): Maker
     },
     regimes,
     aggregate,
-    note: "Deterministic canonical trajectories — not live evidence. Arm A is an immediate taker swap exit paying estimatedTakerImpactBps; Arm B is evaluateMakerUnwind Ask BidAsk unwind with SDK ascending Ask weights, compounded bin prices, and timeout/loss-cap fallback. feeRetentionPct = (gross LP fees + maker fees - taker impact - gas) / gross LP fees; netPnlUsd also includes price PnL during the unwind. The loss cap is a mark trigger; exit taker impact and gas apply on top.",
+    note: "Deterministic canonical trajectories — not live evidence. Arm A is an immediate taker swap exit paying estimatedTakerImpactBps; Arm B is the Blood maker-unwind kernel Ask BidAsk unwind with SDK ascending Ask weights, compounded bin prices, and timeout/loss-cap fallback. feeRetentionPct = (gross LP fees + maker fees - taker impact - gas) / gross LP fees; netPnlUsd also includes price PnL during the unwind. The loss cap is a mark trigger; exit taker impact and gas apply on top.",
   };
 }
 
@@ -678,7 +697,7 @@ function printHuman(result: MakerUnwindAbResult): void {
 }
 
 if (import.meta.main) {
-  const result = runMakerUnwindAbBenchmark();
+  const result = await runMakerUnwindAbBenchmark();
   if (process.argv.includes("--json")) {
     console.log(JSON.stringify(result, null, 2));
   } else {

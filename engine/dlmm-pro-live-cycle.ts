@@ -1165,14 +1165,23 @@ function executeExit(input: ExitExecutionInput): Effect.Effect<ExitExecution, ne
     } else {
       const makerInput = limitExitMode(deps, input, pool);
       if (makerInput === null) return yield* directMarket;
-      plan = planDlmmProLimitUnwind(
-        makerInput,
-        pool,
-        {
-          amountXAtomic: record.amountXAtomic,
-          existingOrder: record.limitUnwind?.order ?? null,
-        },
-        limit.overrides,
+      plan = yield* attempt(() =>
+        planDlmmProLimitUnwind(
+          makerInput,
+          pool,
+          {
+            amountXAtomic: record.amountXAtomic,
+            existingOrder: record.limitUnwind?.order ?? null,
+          },
+          limit.overrides,
+        ),
+      ).pipe(
+        Effect.catch(() =>
+          Effect.succeed<DlmmProLimitUnwindPlan>({
+            kind: "fallback-market-exit",
+            reason: "invalid-input",
+          }),
+        ),
       );
     }
     if (plan.kind === "place-limit-order") {

@@ -2131,7 +2131,7 @@ gap is the reason.
 - `risk` — the OOR cooldown ladder, escalation counter (`nextOorExitCount`), cooldown horizon/count merge, and consecutive-loss streak inputs shared by the live arm (`engine/cycle/live-pool-signals.ts`, `engine/cycle/position-risk-watchdog.ts`).
 - `cooldown-win` — win-aware re-entry cooldown (`resolveReentryCooldownMs`) for the generic post-exit throttle in the same two arm sites.
 - `shortfall` — settlement sale-impact guard in `engine/autonomous/settlement-execution.ts` (1e-12 USD BigInt legs + integer bps cap). The Blood kernel became the primary computation in Phase 4 batch 9 (see below); settlement submission itself stays in TypeScript.
-- `maker-unwind` — `evaluateMakerUnwind` / `evaluateMakerUnwindWiring` in `engine/cycle/live-exit-evaluation.ts` and `engine/cycle/live-rebalance-evaluation.ts` (micro-USD gas quantization identical to the TS kernel, integer bps/bins/ms).
+- `maker-unwind` — `evaluateMakerUnwindWiring` in `engine/cycle/live-exit-evaluation.ts` and `engine/cycle/live-rebalance-evaluation.ts` (micro-USD gas quantization identical to the TS kernel, integer bps/bins/ms). Flipped to Blood primary in Phase 4 batch 8 below; the TS policy oracle and its fallbacks are deleted.
 
 Skipped in phase 2B because their production inputs are not integer-exact:
 
@@ -2139,7 +2139,7 @@ Skipped in phase 2B because their production inputs are not integer-exact:
 - `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compare float USD values; the Blood kernel floors inputs to whole cents, so the projected comparison is not the production comparison.
 - `exit-impact` — an ENTER skip gate (`engine/cycle/live-decision-execution.ts`), not the exit pipeline, and its `EXIT_IMPACT_MAX_PCT` ceiling is a fractional-basis-point comparison at 1e-7 fraction units (`engine/exit-impact.ts`) while the Blood `exit_impact_blocks` kernel takes an integer `max_bps`.
 
-The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches, except `tremor-exit`, flipped to Blood primary in Phase 4 batch 7 below.
+The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches, except `tremor-exit` (Phase 4 batch 7) and `maker-unwind` (Phase 4 batch 8), both flipped to Blood primary below.
 
 **Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
 `engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both
@@ -2273,6 +2273,50 @@ The `market-gate` and `downtrend-guard` families are now **primary**: the market
 - **Callers migrated:** `engine/cycle/scan-universe.ts` (through `gateAndRankMarketPoolsWithKernels`) and `cli/scan-diag.ts` now both use the primary Blood admission path; `gateAndRankMarketPools` requires the kernel decision maps (no optional fallback). Bench tests drive the same production batch builder through a frozen oracle helper (`bench/market-gate-oracle-decisions.ts`).
 - **Parity oracle kept:** the retired TS compares live on as the frozen parity/test oracle in `scripts/blood/oracle-market-gate.ts` and `scripts/blood/oracle-downtrend-guard.ts` for fixture generation (`scripts/blood/gen-*-fixtures.ts`), `scripts/blood/parity.ts` / `parity-downtrend-guard.ts`, and the boundary/exactness test suites. The committed fixture tables are unchanged.
 - **Worker-absent failure policy (fail closed):** Blood is the sole implementation for these families, so an absent binary, a worker transport error/timeout, a typed item error, an unparseable result, or a missing per-pool/kernel decision rejects the admission instead of falling back to floating point. At the snapshot level the primary tasks fall back to an empty decision map (the shared dispatch logs the unavailable fallback), so `gateAndRankMarketPoolsWithKernels` admits nothing and records every pool as `[blood-kernel-unavailable] ... — admission failed closed`; a pool missing only a fee/turnover/downtrend decision gets the same fail-closed rejection. `bench/market-gate-blood-primary.test.ts` pins the policy, including reason formatting by verdict code.
+
+**Phase 4 batch 8 — `maker-unwind` Blood primary.** `evaluateMakerUnwindKernel`
+in `engine/cycle/blood-exit-pipeline.ts` is now the only maker-unwind policy
+computation. It dispatches the `maker-unwind` kernel through
+`runBloodKernelPrimary` (`engine/blood-kernels-worker.ts`): the persistent
+worker is always used regardless of `PRISM_BLOOD_KERNEL_WORKER` /
+`PRISM_BLOOD_KERNEL_SHADOW`, and there is no TypeScript twin. The duplicated
+`evaluateMakerUnwind` / `makerUnwindGasCostBps` policy oracle in
+`engine/maker-unwind.ts` is deleted (the module keeps the config, defaults and
+verdict types), along with the `evaluateMakerUnwindWiringKernel` /
+`makerUnwindActiveStopExitTs` fallback paths and the old worker-flag condition
+in `engine/cycle/live-exit-evaluation.ts`. All remaining callers were migrated
+to the kernel before the deletion: the maker-unwind exit/rebalance wiring
+(`engine/cycle/live-rebalance-evaluation.ts`, `engine/cycle/live-exit-evaluation.ts`),
+the DLMM Pro limit-order planner (`engine/venues/dlmm-pro-limit-orders.ts`,
+now async and awaited in `engine/dlmm-pro-live-cycle.ts` with a
+fallback-market-exit fail-safe), and the offline A/B benchmark
+(`ops/maker-unwind-ab.ts`, now async). The committed
+`native/blood/fixtures/maker-unwind-cases.json` (89 gas + 687 verdict rows) and
+`scripts/blood/parity-maker-unwind.ts` are the frozen oracle; the projection in
+`scripts/blood/maker-unwind-projection.ts` now only re-derives the raw-USD →
+micro-USD host operands, and `scripts/blood/gen-maker-unwind-fixtures.ts` no
+longer recomputes expectations. The Lean twin tests in
+`bench/lean-parity.test.ts` read the same frozen fixture.
+
+**Failure policy (worker-absent) — fail-safe force-taker-exit.** When
+maker-unwind cannot answer — missing Blood binary, worker crash, request
+timeout, malformed JSON, a schema-invalid response, or non-integer /
+non-quantizable inputs — `evaluateMakerUnwindKernel` logs a warning naming the
+family/error and returns `{ action: "force-taker-exit", reason: "invalid-input" }`.
+A maker unwind is an optional relist that must never be synthesized from a
+missing verdict: no placement and no active-window hold is emitted without a
+kernel answer, and the wiring treats the lost premise by clearing the tracked
+window so normal-lane exit logic resumes (the DLMM Pro planner cancels an open
+order or falls back to market exit). Primary evaluations increment the same
+per-family counters as the soak path (failures count as `fallbacks`), so
+`GET /v1/capabilities` → `bloodKernel` and `bun run blood:probe` keep reporting
+the family. Float-dependent host inputs stay in TypeScript: the raw USD →
+micro-USD quantization (`usdToMicroUsdScaledFloor` / `usdToMicroUsdScaledCeil`)
+and the DLMM Pro tick-band geometry are not part of the integer kernel.
+`bench/maker-unwind.test.ts`, `bench/blood-exit-pipeline.test.ts`,
+`bench/live-maker-unwind.test.ts`, `bench/dlmm-pro-limit-orders.test.ts` and
+`bench/lean-parity.test.ts` cover the kernel verdicts, frozen fixtures and each
+failure path.
 
 ## Robinhood Chain family (new chain scope, no wiring)
 
