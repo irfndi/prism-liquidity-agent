@@ -66,7 +66,7 @@ import {
   type VolumeAuthDecision,
 } from "../blood-entry-kernels.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
-import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
+import { logger, poolCooldownKernelFailures, poolCooldownWriteFailures } from "./cycle-support.js";
 import { evaluateLvrFeeHurdleGate } from "./entry-economic-gates.js";
 import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
 import * as Effect from "effect/Effect";
@@ -316,7 +316,10 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   // block new ENTERs (a DB read outage cannot safely admit them).
   function checkEnterCooldownGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
-    if (poolCooldownWriteFailures.has(frame.poolAddress)) {
+    if (
+      poolCooldownWriteFailures.has(frame.poolAddress) ||
+      poolCooldownKernelFailures.has(frame.poolAddress)
+    ) {
       // The arm write failed this process: the persisted read would look
       // off-cooldown, so reject the ENTER rather than re-enter a tripped pool.
       return rt.audit

@@ -4,14 +4,15 @@
  * `cooldown`, `low-yield` and `cooldown-win` are Blood-only since phase 4
  * batch 6, so a missing binary, worker crash/timeout, typed per-item error or
  * unparseable result cannot fall back to a TypeScript duration. The policy is
- * fail-closed: latch the pool in `poolCooldownWriteFailures` (the existing
- * ENTER-block gate, the same latch a failed cooldown read/write uses), log a
+ * fail-closed: latch the pool in `poolCooldownKernelFailures` (kept separate
+ * from the write-failure latch so unrelated cooldown cleanup cannot clear it),
+ * log a
  * warning, and return no arm so nothing is guessed or persisted. New ENTERs on
  * that pool stay rejected until a merged cooldown arm persists.
  */
 import * as Effect from "effect/Effect";
 import type { PoolCooldown } from "../types.js";
-import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
+import { logger, poolCooldownKernelFailures } from "./cycle-support.js";
 
 export function armCooldownFailClosed(
   seam: string,
@@ -25,7 +26,7 @@ export function armCooldownFailClosed(
   }).pipe(
     Effect.map((arm) => ({ ok: true as const, arm })),
     Effect.catch((error) => {
-      poolCooldownWriteFailures.add(targetPoolAddress);
+      poolCooldownKernelFailures.add(targetPoolAddress);
       logger.warn(
         `[cooldown-gate] Blood cooldown kernel unavailable — ${seam} arm deferred, ENTER blocked fail-closed until a merged arm persists`,
         { pool: targetPoolAddress, error: error.message },

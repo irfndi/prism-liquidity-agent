@@ -31,7 +31,10 @@ import {
   type CooldownArmKernelInput,
 } from "../engine/cycle/blood-exit-pipeline.js";
 import { armCooldownFailClosed } from "../engine/cycle/cooldown-arm-fail-closed.js";
-import { poolCooldownWriteFailures } from "../engine/cycle/cycle-support.js";
+import {
+  poolCooldownKernelFailures,
+  poolCooldownWriteFailures,
+} from "../engine/cycle/cycle-support.js";
 import type { TremorPositionState } from "../engine/tremor-exit.js";
 import type { JsonValue, PoolCooldown } from "../engine/types.js";
 import * as Effect from "effect/Effect";
@@ -616,6 +619,7 @@ describe("Blood exit pipeline wiring (primary cooldown / flags off / fallback / 
   it("caller failure policy: worker-absent latches ENTER fail-closed and skips the arm", async () => {
     const pool = "pool-cooldown-fail-closed";
     poolCooldownWriteFailures.delete(pool);
+    poolCooldownKernelFailures.delete(pool);
     try {
       const failed = await Effect.runPromise(
         armCooldownFailClosed("test-seam", pool, () =>
@@ -623,8 +627,9 @@ describe("Blood exit pipeline wiring (primary cooldown / flags off / fallback / 
         ),
       );
       expect(failed).toBeNull();
-      expect(poolCooldownWriteFailures.has(pool)).toBe(true);
-      poolCooldownWriteFailures.delete(pool);
+      expect(poolCooldownKernelFailures.has(pool)).toBe(true);
+      expect(poolCooldownWriteFailures.has(pool)).toBe(false);
+      poolCooldownKernelFailures.delete(pool);
       const arm: PoolCooldown = {
         poolAddress: pool,
         cooldownUntil: 1_000,
@@ -641,8 +646,10 @@ describe("Blood exit pipeline wiring (primary cooldown / flags off / fallback / 
       );
       expect(mapped).toEqual(arm);
       expect(poolCooldownWriteFailures.has(pool)).toBe(false);
+      expect(poolCooldownKernelFailures.has(pool)).toBe(false);
     } finally {
       poolCooldownWriteFailures.delete(pool);
+      poolCooldownKernelFailures.delete(pool);
     }
   });
 

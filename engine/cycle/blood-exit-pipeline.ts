@@ -85,9 +85,21 @@ function nonNegRoundedInt(value: number): number {
   return Math.min(Number.MAX_SAFE_INTEGER, Math.round(value));
 }
 
+function nonNegCeilInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(value));
+}
+
 function ppmOfPct(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
   return nonNegRoundedInt(value * 1_000_000);
+}
+
+function lowYieldDurationsIntegral(config: ExitCooldownConfig): boolean {
+  return (
+    Number.isSafeInteger(config.oorCooldownMs) &&
+    Number.isSafeInteger(config.feeDensityCooldownMinMs)
+  );
 }
 
 function lowYieldKernelItem(input: {
@@ -101,7 +113,8 @@ function lowYieldKernelItem(input: {
     cases: [
       {
         name: "exit-low-yield",
-        enabled: input.config.feeDensityCooldowns === true,
+        enabled:
+          input.config.feeDensityCooldowns === true && lowYieldDurationsIntegral(input.config),
         density_known: densityKnown,
         density_ppm: densityPpm,
         oor_ms: nonNegInt(input.config.oorCooldownMs),
@@ -181,7 +194,7 @@ function riskCooldownKernelItem(input: {
         consecutive_oor_exits: nonNegInt(input.existingOorCount),
         oor_ms: nonNegInt(input.config.oorCooldownMs),
         repeat_ms: nonNegInt(input.config.repeatOorCooldownMs),
-        max_exits: nonNegInt(input.config.maxOorCooldownExits),
+        max_exits: nonNegCeilInt(input.config.maxOorCooldownExits),
         merge_existing_until: nonNegInt(input.mergeExistingUntil),
         merge_candidate_until: nonNegInt(input.mergeCandidateUntil),
         merge_existing_count: nonNegInt(input.mergeExistingCount),
@@ -363,7 +376,9 @@ export async function computeCooldownArmKernel(
   let index = 0;
   let lowYieldDuration = 0;
   if (plan.hasLowYield) {
-    lowYieldDuration = numberResult(results, index);
+    lowYieldDuration = lowYieldDurationsIntegral(input.config)
+      ? numberResult(results, index)
+      : input.config.oorCooldownMs;
     index += 1;
   }
   const riskRow = riskRowResult(results, index);

@@ -24,6 +24,7 @@ import {
   MAX_CANDIDATE_CACHE_ENTRIES,
   MAX_ENTRY_BACKOFF_ENTRIES,
   logger,
+  poolCooldownKernelFailures,
   poolCooldownWriteFailures,
 } from "./cycle-support.js";
 import {
@@ -169,6 +170,7 @@ export function installDecisionExecutionHelpers(
           return;
         }
         poolCooldownWriteFailures.delete(pendingCooldown.poolAddress);
+        poolCooldownKernelFailures.delete(pendingCooldown.poolAddress);
       }
     });
   }

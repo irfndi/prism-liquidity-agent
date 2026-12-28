@@ -780,10 +780,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
 
       const inputs = resolveExitCooldownArmInputs(exitDecision, position);
       const willArm =
-        inputs.cooldownTrigger !== null ||
-        inputs.minReentryMs > 0 ||
-        inputs.winReentryCooldownMs > 0 ||
-        inputs.heavyLossMs > 0;
+        inputs.cooldownTrigger !== null || inputs.minReentryMs > 0 || inputs.heavyLossMs > 0;
       const existingRead = yield* readExistingCooldownForArm(targetPoolAddress, willArm);
       if (existingRead.tag !== "read") return null;
       const existingCooldown = existingRead.cooldown;

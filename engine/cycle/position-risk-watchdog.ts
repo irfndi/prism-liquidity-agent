@@ -73,7 +73,7 @@ import {
   poolQuotePriceUsd,
   type PoolCooldown,
 } from "../types.js";
-import { logger, poolCooldownWriteFailures } from "./cycle-support.js";
+import { logger, poolCooldownKernelFailures, poolCooldownWriteFailures } from "./cycle-support.js";
 import { isIlDominant, trailingEquityUsd } from "./launch-helpers.js";
 import { evaluateTrailingTakeProfit } from "../trailing-tp.js";
 import { executeLive } from "./live-rebalance-dispatch.js";
@@ -685,6 +685,7 @@ function persistWatchdogCooldown(
       Effect.sync(() => {
         if (persisted) {
           poolCooldownWriteFailures.delete(targetPoolAddress);
+          poolCooldownKernelFailures.delete(targetPoolAddress);
           return;
         }
         poolCooldownWriteFailures.add(targetPoolAddress);
@@ -713,12 +714,7 @@ function armWatchdogExitCooldown(
     const realizedPnlUsd = pos.realizedPnlUsd ?? null;
     if (yield* maybeArmWatchdogTpRearm(rt, decision, realizedPnlUsd)) return;
     const inputs = resolveWatchdogCooldownInputs(rt, decision, pos, realizedPnlUsd);
-    if (
-      inputs.cooldownTrigger === null &&
-      inputs.minReentryMs <= 0 &&
-      inputs.winReentryCooldownMs <= 0 &&
-      inputs.heavyLossMs <= 0
-    ) {
+    if (inputs.cooldownTrigger === null && inputs.minReentryMs <= 0 && inputs.heavyLossMs <= 0) {
       return;
     }
     const existingRead = yield* readWatchdogExistingCooldown(rt, targetPoolAddress);
