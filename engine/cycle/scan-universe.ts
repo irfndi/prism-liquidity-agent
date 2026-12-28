@@ -1862,7 +1862,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           }),
         ),
       );
-      yield* Effect.forkChild(refresh, { startImmediately: true });
+      yield* Effect.forkDetach(refresh);
     });
   rt.rejectCandidatesForPool = rejectCandidatesForPool;
   rt.loadUniverseSafetyExclusions = loadUniverseSafetyExclusions;

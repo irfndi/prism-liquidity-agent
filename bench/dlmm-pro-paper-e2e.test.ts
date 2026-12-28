@@ -148,6 +148,27 @@ function makePaperPosition(
   };
 }
 
+function waitForPaperRows(
+  db: {
+    readonly getDlmmProPaperPositions: () => Effect.Effect<
+      ReadonlyArray<DlmmProPaperPositionRecord>,
+      Error
+    >;
+  },
+  done: (rows: ReadonlyArray<DlmmProPaperPositionRecord>) => boolean,
+  timeoutMs = 5_000,
+): Effect.Effect<ReadonlyArray<DlmmProPaperPositionRecord>, Error> {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    let rows = yield* db.getDlmmProPaperPositions();
+    while (!done(rows) && Date.now() < deadline) {
+      yield* Effect.sleep(25);
+      rows = yield* db.getDlmmProPaperPositions();
+    }
+    return rows;
+  });
+}
+
 const PAPER_CONFIG_OVERRIDES = {
   dlmmProPaperEnabled: true,
   dlmmProPaperPortfolioUsd: 1_000,
@@ -290,7 +311,7 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
             const audit = yield* AuditService;
             yield* runProgramCycle(program, { fallbackMs: 5_000 });
             return {
-              paperRows: yield* db.getDlmmProPaperPositions(),
+              paperRows: yield* waitForPaperRows(db, (rows) => rows.length === 1),
               meteoraPositions: (yield* db.getAllPositions()).filter(
                 (position) => position.poolAddress === PRO_POOL,
               ),
@@ -349,7 +370,8 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
         Effect.provide(
           Effect.gen(function* () {
             yield* runProgramCycle(program, { fallbackMs: 5_000 });
-            return yield* (yield* DbService).getDlmmProPaperPositions();
+            const db = yield* DbService;
+            return yield* waitForPaperRows(db, (rows) => rows.length === 1);
           }),
           layer,
         ),
@@ -407,7 +429,8 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
           Effect.provide(
             Effect.gen(function* () {
               yield* runProgramCycle(program, { fallbackMs: 10_000 });
-              return yield* (yield* DbService).getDlmmProPaperPositions();
+              const db = yield* DbService;
+              return yield* waitForPaperRows(db, (rows) => rows.length === 1);
             }),
             layer,
           ),
@@ -542,7 +565,7 @@ describe("engine DLMM Pro paper lane E2E (isolated, paper-only)", () => {
               }),
             );
             yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
-            return yield* db.getDlmmProPaperPositions();
+            return yield* waitForPaperRows(db, (rows) => rows[0]?.closeReason === "timebox");
           }),
           layer,
         ),
