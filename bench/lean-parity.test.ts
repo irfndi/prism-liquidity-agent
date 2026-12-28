@@ -323,7 +323,7 @@ import {
   evaluateVersionPolicy,
   type EvaluateVersionPolicyInput,
 } from "../engine/version-policy.js";
-import { resolveMarketStageEntryPolicy } from "../engine/market-stage-policy.js";
+import { resolveMarketStageEntryPolicyOracle as resolveMarketStageEntryPolicy } from "../scripts/blood/oracle-market-stage.js";
 import type { MarketStage } from "../engine/market-stage.js";
 import {
   compareV2AgainstV1Route,
@@ -1208,7 +1208,7 @@ describeIf("lean parity", () => {
     }
   });
 
-  it("pool-score penalty tiers + final clamp match pool_score_penalty_bps/pool_score_final", () => {
+  it("pool-score penalty tiers + final clamp match pool_score_penalty_bps/pool_score_final", async () => {
     const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
     const dayMs = 24 * 60 * 60 * 1000;
     const vectors: ReadonlyArray<{ name: string; input: PoolScoreInput }> = [
@@ -1311,7 +1311,7 @@ describeIf("lean parity", () => {
       },
     ];
     for (const vector of vectors) {
-      const ts = computePoolScore(vector.input);
+      const ts = await computePoolScore(vector.input);
       const tvl = vector.input.tvlUsd ?? 0;
       const volume = vector.input.volume24hUsd ?? 0;
       const depthKnown = tvl > 0;
@@ -1328,11 +1328,11 @@ describeIf("lean parity", () => {
     }
   });
 
-  it("pool-score final clamp matches pool_score_final", () => {
+  it("pool-score final clamp matches pool_score_final", async () => {
     const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
     const dayMs = 24 * 60 * 60 * 1000;
     // Final clamp parity on a ready (all-components-known) pool.
-    const ready = computePoolScore({
+    const ready = await computePoolScore({
       tvlUsd: 1_000_000,
       volume24hUsd: 1_000_000,
       fees24hUsd: 5_000,

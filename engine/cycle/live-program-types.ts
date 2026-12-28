@@ -556,8 +556,8 @@ export interface LiveProgramRuntime {
    *  claimed pool itself. Rebuilt with the scan set; cleared per pool as it is
    *  evaluated (see engine/cycle/runner-slot-claim.ts). */
   runnerSlotClaims: Map<string, RunnerSlotClaim>;
-  rebuildPoolsToScan: () => void;
-  refreshPoolsToScan: (reconcileResult: PositionReconcileResult) => void;
+  rebuildPoolsToScan: () => Promise<void>;
+  refreshPoolsToScan: (reconcileResult: PositionReconcileResult) => Promise<void>;
   refreshAutonomousCandidates: (scanOrdinal: number) => Effect.Effect<void, never>;
   refreshFallenAngelCandidates: (_scanOrdinal: number) => Effect.Effect<void, never>;
   startupReconcile: Fiber.Fiber<PositionReconcileResult, never>;

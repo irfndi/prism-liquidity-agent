@@ -20,7 +20,11 @@ import {
 } from "../risk-service.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { effectiveMarketMinFeeApr } from "../market-gate.js";
-import { applyMarketStageSizeMult, resolveMarketStageEntryPolicy } from "../market-stage-policy.js";
+import {
+  applyMarketStageSizeMult,
+  type MarketStagePolicyDecision,
+} from "../market-stage-policy.js";
+import { resolveMarketStageEntryPolicyKernel } from "../blood-market-stage-kernels.js";
 import { estimateRecoveryProbability } from "../strategy-service.js";
 import { resolveStoredVersionPolicy } from "../version-policy.js";
 import {
@@ -767,13 +771,26 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // Market-stage ENTER-only posture (Issue #574 Slice 3): crash blocks new
       // ENTERs (all lanes); thin raises the measured market fee-APR floor and
       // scales ENTER size down. Disabled/unknown/growth/reversal are no-ops.
-      function currentMarketStagePolicy(): ReturnType<typeof resolveMarketStageEntryPolicy> {
-        return resolveMarketStageEntryPolicy({
+      function currentMarketStagePolicy(): Promise<MarketStagePolicyDecision> {
+        return resolveMarketStageEntryPolicyKernel({
           enabled: rt.config.marketStagePolicyEnabled === true,
           stage: rt.marketStageResult.stage,
           feeFloorMult: rt.config.marketStageThinFeeFloorMult,
           sizeMult: rt.config.marketStageThinSizeMult,
         });
+      }
+
+      function currentMarketStagePolicyEffect(): Effect.Effect<MarketStagePolicyDecision, never> {
+        return Effect.tryPromise(() => currentMarketStagePolicy()).pipe(
+          Effect.catch(() =>
+            Effect.succeed<MarketStagePolicyDecision>({
+              action: "none",
+              blockEnter: false,
+              feeFloorMult: 1,
+              sizeMult: 1,
+            }),
+          ),
+        );
       }
 
       function skipMarketStageEnter(
@@ -813,7 +830,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       function checkMarketStageCrashBlock(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
-          const policy = currentMarketStagePolicy();
+          const policy = yield* currentMarketStagePolicyEffect();
           if (!policy.blockEnter) return null;
           const reason = `[market-stage] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true — new ENTERs blocked (entry-only; EXIT/REBALANCE unaffected)`;
           logger.warn("Enter skipped by market-stage crash block", {
@@ -830,7 +847,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       function checkMarketStageThinFeeFloor(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
-          const policy = currentMarketStagePolicy();
+          const policy = yield* currentMarketStagePolicyEffect();
           if (policy.action !== "throttle" || policy.feeFloorMult <= 1) return null;
           // Measured datapi fees only — modeled/heuristic fees fail open here.
           if (!hasMeasuredFees(frame.metrics) || !Number.isFinite(frame.poolFeeAprPct)) {
@@ -1104,7 +1121,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       function applyMarketStageThinSize(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
-          const policy = currentMarketStagePolicy();
+          const policy = yield* currentMarketStagePolicyEffect();
           if (policy.action !== "throttle" || policy.sizeMult >= 1) return null;
           const currentSize = decision.positionSizeUsd;
           if (currentSize === undefined || !(currentSize > 0)) return null;

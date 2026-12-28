@@ -363,7 +363,7 @@ export async function runScanDiagReport(
     for (const r of ranked) {
       poolScores.set(
         r.pool.address,
-        computePoolScore(poolScoreInputFromDiscoveredPool(r.pool, { nowMs })),
+        await computePoolScore(poolScoreInputFromDiscoveredPool(r.pool, { nowMs }), { worker }),
       );
     }
     const triage = triagePoolCandidates(

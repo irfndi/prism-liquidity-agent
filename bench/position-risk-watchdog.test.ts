@@ -1078,7 +1078,7 @@ async function observeLifecycle(options: {
     marketScanPools: new Set<string>(),
     autonomousCandidatePoolAddresses: new Set<string>(),
     reconcileRequestedPools: new Set<string>(),
-    refreshPoolsToScan: () => {},
+    refreshPoolsToScan: async () => {},
     maybeScheduleTxHistoryBackfill: () => Effect.void,
     claimAllFees: () => Effect.void,
     removeShutdownListeners: () => {},

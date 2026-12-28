@@ -124,7 +124,7 @@ describe("scan-diag composition over the synthetic universe", () => {
     expect(viaExplicit).toEqual(viaResolved);
   });
 
-  it("scores every admitted pool and never defers a held pool to exploration", () => {
+  it("scores every admitted pool and never defers a held pool to exploration", async () => {
     const universe = syntheticUniverse();
     const { ranked } = gateAndRankMarketPoolsOracle(
       universe,
@@ -133,10 +133,15 @@ describe("scan-diag composition over the synthetic universe", () => {
     expect(ranked.length).toBeGreaterThan(0);
 
     const scores = new Map(
-      ranked.map((entry) => [
-        entry.pool.address,
-        computePoolScore(poolScoreInputFromDiscoveredPool(entry.pool)),
-      ]),
+      await Promise.all(
+        ranked.map(
+          async (entry) =>
+            [
+              entry.pool.address,
+              await computePoolScore(poolScoreInputFromDiscoveredPool(entry.pool)),
+            ] as const,
+        ),
+      ),
     );
     for (const [address, score] of scores) {
       // A NaN score would sort arbitrarily in the triage ordering and put a

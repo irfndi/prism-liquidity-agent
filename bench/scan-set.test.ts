@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { DiscoveredPool } from "../engine/contracts/adapter-types.js";
 import {
   buildActiveScanSet,
+  computeScanSetPoolScores,
   expectedPoolsAfterBudgetSkips,
   isKnownFallingKnife,
   mergePoolSet,
@@ -490,13 +491,17 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
     };
   }
 
-  function scanSetWithDiscovered(args: {
+  async function scanSetWithDiscovered(args: {
     readonly approved?: ReadonlyArray<string>;
     readonly market: ReadonlyArray<string>;
     readonly held?: ReadonlyArray<string>;
     readonly discovered: ReadonlyMap<string, DiscoveredPool>;
     readonly feeAprByPool?: ReadonlyMap<string, { feeAprPct: number; measured: boolean }>;
-  }): Array<string> {
+  }): Promise<Array<string>> {
+    const { poolScoresByAddress } = await computeScanSetPoolScores(
+      [[...args.discovered.values()].map((pool) => ({ pool }))],
+      NOW_MS,
+    );
     return buildActiveScanSet({
       approvedPoolAddresses: args.approved ?? [],
       marketScanPools: new Set(args.market),
@@ -506,7 +511,7 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
       heldPoolAddresses: new Set(args.held ?? []),
       feeAprByPool: args.feeAprByPool,
       discoveredPoolsByAddress: args.discovered,
-      nowMs: NOW_MS,
+      poolScoresByAddress,
     });
   }
 
@@ -525,11 +530,11 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
     createdAtMs: NOW_MS - 30 * DAY_MS,
   });
 
-  it("outranks a draining-TVL high-APR trap pool with a healthier composite-scored pool", () => {
+  it("outranks a draining-TVL high-APR trap pool with a healthier composite-scored pool", async () => {
     const rawTrapApr = (trap.fees24hUsd * 365 * 100) / trap.tvlUsd;
     const rawHealthyApr = (healthy.fees24hUsd * 365 * 100) / healthy.tvlUsd;
     expect(rawTrapApr).toBeGreaterThan(rawHealthyApr * 10_000);
-    const order = scanSetWithDiscovered({
+    const order = await scanSetWithDiscovered({
       market: [
         "Trap1111111111111111111111111111111111111",
         "Healthy1111111111111111111111111111111111",
@@ -548,8 +553,8 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
     expect(order).toEqual([healthy.address, trap.address]);
   });
 
-  it("keeps explicit configured/pinned pools ahead of scored discovered candidates", () => {
-    const order = scanSetWithDiscovered({
+  it("keeps explicit configured/pinned pools ahead of scored discovered candidates", async () => {
+    const order = await scanSetWithDiscovered({
       approved: ["PinnedPool1111111111111111111111111111111"],
       market: [
         "Trap1111111111111111111111111111111111111",
@@ -567,7 +572,7 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
     ]);
   });
 
-  it("breaks equal composite scores by feeAprPct then poolAddress deterministically", () => {
+  it("breaks equal composite scores by feeAprPct then poolAddress deterministically", async () => {
     const poolA = discoveredPool("PoolA1111111111111111111111111111111111111");
     const poolB = discoveredPool("PoolB1111111111111111111111111111111111111");
     const discovered = new Map([
@@ -577,14 +582,14 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
     // Same score and same discovered fee APR: address ascending, independent of
     // the input discovery order.
     expect(
-      scanSetWithDiscovered({
+      await scanSetWithDiscovered({
         market: [poolB.address, poolA.address],
         discovered,
       }),
     ).toEqual([poolA.address, poolB.address]);
     // Equal score, different measured fee APR: higher APR first.
     expect(
-      scanSetWithDiscovered({
+      await scanSetWithDiscovered({
         market: [poolA.address, poolB.address],
         discovered,
         feeAprByPool: new Map([
@@ -595,7 +600,7 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
     ).toEqual([poolB.address, poolA.address]);
   });
 
-  it("ranks an unscored discovered row after every scored pool even with a huge measured APR", () => {
+  it("ranks an unscored discovered row after every scored pool even with a huge measured APR", async () => {
     const unscored: DiscoveredPool = {
       address: "Unscored1111111111111111111111111111111111",
       tvlUsd: 0,
@@ -606,7 +611,7 @@ describe("candidate-tail ordering by composite pool score (Blood-ported pool-sco
       tokenX: "So11111111111111111111111111111111111111112",
       tokenY: "TokenY1111111111111111111111111111111111111",
     };
-    const order = scanSetWithDiscovered({
+    const order = await scanSetWithDiscovered({
       market: [unscored.address, healthy.address],
       discovered: new Map([
         [healthy.address, healthy],

@@ -1,12 +1,13 @@
 // Parity family: market-stage ENTER posture kernels (W12).
 //
-// TS oracle helpers are imported from the live market-stage policy module;
+// TS expectations come from the frozen fixture-authoring oracle copy (the
+// live posture twin was retired when the family became Blood primary);
 // fixtures come from `scripts/blood/gen-market-stage-fixtures.ts`. Extracted
 // from parity.ts to keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import type { MarketStage } from "../../engine/market-stage.js";
-import { resolveMarketStageEntryPolicy } from "../../engine/market-stage-policy.js";
+import { resolveMarketStageEntryPolicyOracle } from "./oracle-market-stage.js";
 
 const nonNegInt = z.number().int().nonnegative();
 
@@ -67,7 +68,7 @@ function stageForCode(code: number): MarketStage {
 
 function marketStageExpect(c: MarketStageCase): MarketStageExpectation {
   const stage = stageForCode(c.stage_code);
-  const decision = resolveMarketStageEntryPolicy({
+  const decision = resolveMarketStageEntryPolicyOracle({
     enabled: c.enabled,
     stage,
     feeFloorMult: c.fee_floor_mult_bps / 10_000,

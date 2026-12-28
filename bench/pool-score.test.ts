@@ -36,8 +36,8 @@ function healthyInput(overrides: Partial<PoolScoreInput> = {}): PoolScoreInput {
 }
 
 describe("computePoolScore — healthy certified pool", () => {
-  it("scores every supplied component and renormalizes the unknown LP-activity component out", () => {
-    const result = computePoolScore(healthyInput());
+  it("scores every supplied component and renormalizes the unknown LP-activity component out", async () => {
+    const result = await computePoolScore(healthyInput());
     expect(result.modelVersion).toBe("prism-pool-score-v1");
     expect(result.official).toBe(false);
     expect(result.status).toBe("provisional"); // lpActivity unknown (no snapshots)
@@ -68,8 +68,8 @@ describe("computePoolScore — healthy certified pool", () => {
     expect(result.score).toBeCloseTo(weighted, 1);
   });
 
-  it("is ready only when all four components are known", () => {
-    const result = computePoolScore(
+  it("is ready only when all four components are known", async () => {
+    const result = await computePoolScore(
       healthyInput({
         snapshots: [
           { timestampMs: NOW_MS - 2 * 60 * 60 * 1000, tvlUsd: 1_000_000 },
@@ -82,22 +82,22 @@ describe("computePoolScore — healthy certified pool", () => {
     expect(result.components.lpActivity).not.toBeNull();
   });
 
-  it("is deterministic and snapshot-order invariant", () => {
+  it("is deterministic and snapshot-order invariant", async () => {
     const snapshots = [
       { timestampMs: NOW_MS - 3 * 60 * 60 * 1000, tvlUsd: 900_000 },
       { timestampMs: NOW_MS - 2 * 60 * 60 * 1000, tvlUsd: 950_000 },
       { timestampMs: NOW_MS - 60 * 60 * 1000, tvlUsd: 1_000_000 },
     ];
-    const forward = computePoolScore(healthyInput({ snapshots }));
-    const reversed = computePoolScore(healthyInput({ snapshots: [...snapshots].reverse() }));
+    const forward = await computePoolScore(healthyInput({ snapshots }));
+    const reversed = await computePoolScore(healthyInput({ snapshots: [...snapshots].reverse() }));
     expect(reversed).toEqual(forward);
-    expect(computePoolScore(healthyInput({ snapshots }))).toEqual(forward);
+    expect(await computePoolScore(healthyInput({ snapshots }))).toEqual(forward);
   });
 });
 
 describe("computePoolScore — unknown data is never fabricated", () => {
-  it("returns insufficient_data with no score when nothing is known", () => {
-    const result = computePoolScore({ statsSource: "datapi" });
+  it("returns insufficient_data with no score when nothing is known", async () => {
+    const result = await computePoolScore({ statsSource: "datapi" });
     expect(result.score).toBeNull();
     expect(result.status).toBe("insufficient_data");
     expect(result.components).toEqual({
@@ -112,8 +112,8 @@ describe("computePoolScore — unknown data is never fabricated", () => {
     expect(result.penalties).not.toContain("low-tvl-high-volume");
   });
 
-  it("treats non-finite and negative inputs as unknown, not zero", () => {
-    const result = computePoolScore({
+  it("treats non-finite and negative inputs as unknown, not zero", async () => {
+    const result = await computePoolScore({
       tvlUsd: Number.NaN,
       volume24hUsd: -5,
       fees24hUsd: Number.POSITIVE_INFINITY,
@@ -124,8 +124,8 @@ describe("computePoolScore — unknown data is never fabricated", () => {
     expect(result.known.binUtilization).toBe(false);
   });
 
-  it("never scores modeled (non-datapi) fees, but still scores measured trading/liquidity", () => {
-    const result = computePoolScore(
+  it("never scores modeled (non-datapi) fees, but still scores measured trading/liquidity", async () => {
+    const result = await computePoolScore(
       healthyInput({ statsSource: "geckoterminal", feesMeasured: undefined }),
     );
     expect(result.components.lpFees).toBeNull();
@@ -138,8 +138,8 @@ describe("computePoolScore — unknown data is never fabricated", () => {
     expect(result.knownWeight).toBeCloseTo(0.5, 10);
   });
 
-  it("labels gross-fee fallback honestly when protocol fees are not plumbed", () => {
-    const result = computePoolScore(healthyInput({ protocolFeeWindowsUsd: undefined }));
+  it("labels gross-fee fallback honestly when protocol fees are not plumbed", async () => {
+    const result = await computePoolScore(healthyInput({ protocolFeeWindowsUsd: undefined }));
     expect(result.known.lpFees).toBe(true);
     expect(result.known.protocolFees).toBe(false);
     expect(result.metrics.lpFeesSource).toBe("gross-fees-protocol-unknown");
@@ -147,10 +147,10 @@ describe("computePoolScore — unknown data is never fabricated", () => {
     expect(result.metrics.lpFeeDailyPctStable).toBeCloseTo(0.5, 3);
   });
 
-  it("marks tx counts unknown unless the caller supplies them, and never fetches", () => {
-    const withoutTx = computePoolScore(healthyInput());
+  it("marks tx counts unknown unless the caller supplies them, and never fetches", async () => {
+    const withoutTx = await computePoolScore(healthyInput());
     expect(withoutTx.known.txCounts).toBe(false);
-    const withTx = computePoolScore(
+    const withTx = await computePoolScore(
       healthyInput({ recentTxCount: 2_000, recentUniqueTraders: 400 }),
     );
     expect(withTx.known.txCounts).toBe(true);
@@ -161,8 +161,8 @@ describe("computePoolScore — unknown data is never fabricated", () => {
 });
 
 describe("computePoolScore — LP activity proxy", () => {
-  it("scores a price-deflated TVL trend blended with bin utilization", () => {
-    const result = computePoolScore(
+  it("scores a price-deflated TVL trend blended with bin utilization", async () => {
+    const result = await computePoolScore(
       healthyInput({
         snapshots: [
           {
@@ -187,8 +187,8 @@ describe("computePoolScore — LP activity proxy", () => {
     expect(result.components.lpActivity).toBeCloseTo(68, 6);
   });
 
-  it("nets price moves out: TVL doubling with price doubling is flat LP activity", () => {
-    const result = computePoolScore(
+  it("nets price moves out: TVL doubling with price doubling is flat LP activity", async () => {
+    const result = await computePoolScore(
       healthyInput({
         snapshots: [
           { timestampMs: NOW_MS - 2 * 60 * 60 * 1000, tvlUsd: 1_000_000, currentPriceUsd: 2 },
@@ -200,15 +200,15 @@ describe("computePoolScore — LP activity proxy", () => {
     expect(result.components.lpActivity).toBeCloseTo(50, 6);
   });
 
-  it("is unknown below two snapshots or a 15m span, with a history penalty only when history was supplied", () => {
-    const one = computePoolScore(
+  it("is unknown below two snapshots or a 15m span, with a history penalty only when history was supplied", async () => {
+    const one = await computePoolScore(
       healthyInput({ snapshots: [{ timestampMs: NOW_MS - 60_000, tvlUsd: 1_000_000 }] }),
     );
     expect(one.known.lpActivity).toBe(false);
     expect(one.penalties).toContain("insufficient-snapshot-history");
     expect(one.penaltyBps).toBe(9000);
 
-    const shortSpan = computePoolScore(
+    const shortSpan = await computePoolScore(
       healthyInput({
         snapshots: [
           { timestampMs: NOW_MS - 5 * 60_000, tvlUsd: 1_000_000 },
@@ -218,15 +218,15 @@ describe("computePoolScore — LP activity proxy", () => {
     );
     expect(shortSpan.known.lpActivity).toBe(false);
 
-    const absent = computePoolScore(healthyInput({ snapshots: undefined }));
+    const absent = await computePoolScore(healthyInput({ snapshots: undefined }));
     expect(absent.known.lpActivity).toBe(false);
     expect(absent.penalties).not.toContain("insufficient-snapshot-history");
   });
 });
 
 describe("computePoolScore — LP fee stability and anti-outlier (#710 alignment)", () => {
-  it("damps a one-window fee spike via min/harmonic stability instead of crowning it", () => {
-    const result = computePoolScore({
+  it("damps a one-window fee spike via min/harmonic stability instead of crowning it", async () => {
+    const result = await computePoolScore({
       tvlUsd: 1_000_000,
       volume24hUsd: 500_000,
       fees24hUsd: 1_000,
@@ -239,8 +239,8 @@ describe("computePoolScore — LP fee stability and anti-outlier (#710 alignment
     expect(result.components.lpFees ?? 100).toBeLessThan(35);
   });
 
-  it("does not penalize a SOLC/SOL-style high-fee pool inside its configured fee band", () => {
-    const result = computePoolScore({
+  it("does not penalize a SOLC/SOL-style high-fee pool inside its configured fee band", async () => {
+    const result = await computePoolScore({
       tvlUsd: 2_000_000,
       volume24hUsd: 100_000,
       fees24hUsd: 3_190, // 319 bps fee rate
@@ -256,8 +256,8 @@ describe("computePoolScore — LP fee stability and anti-outlier (#710 alignment
     expect(result.penaltyBps).toBe(10_000);
   });
 
-  it("penalizes a fee rate above the configured ceiling (6000 bps tier)", () => {
-    const result = computePoolScore({
+  it("penalizes a fee rate above the configured ceiling (6000 bps tier)", async () => {
+    const result = await computePoolScore({
       tvlUsd: 2_000_000,
       volume24hUsd: 100_000,
       fees24hUsd: 4_700, // 470 bps > 469 bps ceiling
@@ -272,8 +272,8 @@ describe("computePoolScore — LP fee stability and anti-outlier (#710 alignment
     expect(result.penaltyBps).toBe(6000);
   });
 
-  it("falls back to the legacy 2% ceiling when fee config is unknown", () => {
-    const result = computePoolScore({
+  it("falls back to the legacy 2% ceiling when fee config is unknown", async () => {
+    const result = await computePoolScore({
       tvlUsd: 1_000_000,
       volume24hUsd: 10_000,
       fees24hUsd: 250, // 250 bps
@@ -285,8 +285,8 @@ describe("computePoolScore — LP fee stability and anti-outlier (#710 alignment
 });
 
 describe("computePoolScore — anti-wash / anti-thin penalties", () => {
-  it("scores a thin QUOTA-like pool ($43 TVL, huge turnover) low despite saturating ratios", () => {
-    const result = computePoolScore({
+  it("scores a thin QUOTA-like pool ($43 TVL, huge turnover) low despite saturating ratios", async () => {
+    const result = await computePoolScore({
       tvlUsd: 43,
       volume24hUsd: 200_000,
       fees24hUsd: 4_000,
@@ -302,8 +302,8 @@ describe("computePoolScore — anti-wash / anti-thin penalties", () => {
     expect(result.score ?? 100).toBeLessThan(25);
   });
 
-  it("tiers turnover outliers (5-10x damped, >10x halved)", () => {
-    const elevated = computePoolScore(
+  it("tiers turnover outliers (5-10x damped, >10x halved)", async () => {
+    const elevated = await computePoolScore(
       healthyInput({
         volume24hUsd: 6_000_000,
         volumeWindowsUsd: { "24h": 6_000_000 },
@@ -316,7 +316,7 @@ describe("computePoolScore — anti-wash / anti-thin penalties", () => {
     expect(elevated.penalties).toContain("volume-turnover-outlier");
     expect(elevated.penaltyBps).toBe(7500);
 
-    const extreme = computePoolScore(
+    const extreme = await computePoolScore(
       healthyInput({
         volume24hUsd: 20_000_000,
         volumeWindowsUsd: { "24h": 20_000_000 },
@@ -329,22 +329,24 @@ describe("computePoolScore — anti-wash / anti-thin penalties", () => {
     expect(extreme.penaltyBps).toBe(5000);
   });
 
-  it("penalizes young pools only when age is known", () => {
-    const young = computePoolScore(healthyInput({ createdAtMs: NOW_MS - 30 * 60_000 }));
+  it("penalizes young pools only when age is known", async () => {
+    const young = await computePoolScore(healthyInput({ createdAtMs: NOW_MS - 30 * 60_000 }));
     expect(young.known.age).toBe(true);
     expect(young.metrics.ageHours).toBe(0);
     expect(young.penalties).toContain("young-pool");
     expect(young.penaltyBps).toBe(7000);
 
-    const dayOld = computePoolScore(healthyInput({ createdAtMs: NOW_MS - 12 * 60 * 60_000 }));
+    const dayOld = await computePoolScore(healthyInput({ createdAtMs: NOW_MS - 12 * 60 * 60_000 }));
     expect(dayOld.penaltyBps).toBe(8500);
 
-    const unknownAge = computePoolScore(healthyInput({ createdAtMs: undefined, nowMs: undefined }));
+    const unknownAge = await computePoolScore(
+      healthyInput({ createdAtMs: undefined, nowMs: undefined }),
+    );
     expect(unknownAge.known.age).toBe(false);
     expect(unknownAge.penalties).not.toContain("young-pool");
   });
 
-  it("keeps every score clamped to [0, 100] over a deterministic pseudo-random sweep", () => {
+  it("keeps every score clamped to [0, 100] over a deterministic pseudo-random sweep", async () => {
     let seed = 0x1234_5678;
     const next = () => {
       seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
@@ -352,7 +354,7 @@ describe("computePoolScore — anti-wash / anti-thin penalties", () => {
     };
     const penaltyTiers = new Set([2500, 5000, 6000, 7000, 7500, 8500, 9000, 10_000]);
     for (let i = 0; i < 250; i++) {
-      const result = computePoolScore({
+      const result = await computePoolScore({
         tvlUsd: next() * 2_000_000,
         volume24hUsd: next() * 5_000_000,
         fees24hUsd: next() * 20_000,
@@ -399,14 +401,14 @@ describe("poolScoreInputFromDiscoveredPool + discovery plumbing (payload -> scor
     createdAtMs: NOW_MS - 7 * DAY_MS,
   };
 
-  it("scores a discovered universe row with protocol-subtracted LP fees", () => {
-    const result = scoreDiscovered(discovered, NOW_MS);
+  it("scores a discovered universe row with protocol-subtracted LP fees", async () => {
+    const result = await scoreDiscovered(discovered, NOW_MS);
     expect(result.poolAddress).toBe(discovered.address);
     expect(result.metrics.lpFeesSource).toBe("fees-minus-protocol");
     expect(result.score).not.toBeNull();
   });
 
-  it("carries fee/protocol-fee USD windows from the raw Data API payload with no extra fetch", () => {
+  it("carries fee/protocol-fee USD windows from the raw Data API payload with no extra fetch", async () => {
     const window = (value: number, scale = 1) => ({
       "30m": value * 0.02 * scale,
       "1h": value * 0.04 * scale,
@@ -483,7 +485,7 @@ describe("poolScoreInputFromDiscoveredPool + discovery plumbing (payload -> scor
     const mapped = toDiscoveredPool(payload);
     expect(mapped.feeWindowsUsd?.["24h"]).toBe(5_000);
     expect(mapped.protocolFeeWindowsUsd?.["24h"]).toBe(500);
-    const scored = scoreDiscovered(mapped, NOW_MS);
+    const scored = await scoreDiscovered(mapped, NOW_MS);
     expect(scored.metrics.lpFeesSource).toBe("fees-minus-protocol");
     expect(scored.metrics.lpFeeDailyPctStable).toBeCloseTo(0.45, 2);
   });
@@ -492,7 +494,7 @@ describe("poolScoreInputFromDiscoveredPool + discovery plumbing (payload -> scor
 describe("triagePoolCandidates — held/watchlist first, score, exploration", () => {
   const candidate = (poolAddress: string, score: number | null) => ({ poolAddress, score });
 
-  it("never skips held or watchlist pools, even over the limit and with the worst scores", () => {
+  it("never skips held or watchlist pools, even over the limit and with the worst scores", async () => {
     const result = triagePoolCandidates(
       [candidate("held", 0), candidate("watched", 1), candidate("hot", 100), candidate("warm", 90)],
       { heldPoolAddresses: ["held"], watchlistPoolAddresses: ["watched"], limit: 1 },
@@ -504,7 +506,7 @@ describe("triagePoolCandidates — held/watchlist first, score, exploration", ()
     expect(result.watchlistCount).toBe(1);
   });
 
-  it("orders held before watchlist before scored new pools, unknown-scores last", () => {
+  it("orders held before watchlist before scored new pools, unknown-scores last", async () => {
     const result = triagePoolCandidates(
       [
         candidate("new-low", 10),
@@ -525,7 +527,7 @@ describe("triagePoolCandidates — held/watchlist first, score, exploration", ()
     expect(result.deferred).toEqual([]);
   });
 
-  it("reserves exploration slots for unknown-score pools under a limit", () => {
+  it("reserves exploration slots for unknown-score pools under a limit", async () => {
     const result = triagePoolCandidates(
       [
         candidate("a", 90),
@@ -542,7 +544,7 @@ describe("triagePoolCandidates — held/watchlist first, score, exploration", ()
     expect(result.deferred.map((entry) => entry.poolAddress)).toEqual(["c", "d"]);
   });
 
-  it("without an exploration quota, unknown-score pools defer under the limit", () => {
+  it("without an exploration quota, unknown-score pools defer under the limit", async () => {
     const result = triagePoolCandidates(
       [candidate("a", 90), candidate("b", 80), candidate("mystery", null)],
       { limit: 2 },
@@ -551,7 +553,7 @@ describe("triagePoolCandidates — held/watchlist first, score, exploration", ()
     expect(result.deferred.map((entry) => entry.poolAddress)).toEqual(["mystery"]);
   });
 
-  it("is permutation-invariant and deterministic on ties", () => {
+  it("is permutation-invariant and deterministic on ties", async () => {
     const base = [
       candidate("p1", 50),
       candidate("p2", 50),
@@ -574,7 +576,7 @@ describe("triagePoolCandidates — held/watchlist first, score, exploration", ()
     expect(expected.selected.map((entry) => entry.poolAddress)).toContain("p1");
   });
 
-  it("dedupes repeat addresses and ignores held/watchlist addresses not in the candidate set", () => {
+  it("dedupes repeat addresses and ignores held/watchlist addresses not in the candidate set", async () => {
     const result = triagePoolCandidates(
       [candidate("dup", 10), candidate("dup", 99), candidate("other", 50)],
       { heldPoolAddresses: ["absent-held"], watchlistPoolAddresses: ["absent-watched"] },
@@ -584,7 +586,7 @@ describe("triagePoolCandidates — held/watchlist first, score, exploration", ()
     expect(result.watchlistCount).toBe(0);
   });
 
-  it("held wins over watchlist when a pool is in both sets", () => {
+  it("held wins over watchlist when a pool is in both sets", async () => {
     const result = triagePoolCandidates([candidate("both", 42)], {
       heldPoolAddresses: ["both"],
       watchlistPoolAddresses: ["both"],

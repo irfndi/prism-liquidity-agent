@@ -1294,7 +1294,8 @@ function startupReconcileAndExpose(rt: LiveProgramRuntime): Effect.Effect<boolea
     // fiber resumed; never start the HTTP server (or anything else) on the way
     // down. Mirrors the post-initial-scan guard below.
     if (rt.shuttingDown) return false;
-    rt.refreshPoolsToScan(rt.initialReconcileResult);
+    const refreshPools = rt.refreshPoolsToScan(rt.initialReconcileResult);
+    yield* Effect.tryPromise(() => refreshPools).pipe(Effect.catch(() => Effect.void));
     // Seed the HTTP read snapshot so held pools are visible immediately after
     // startup (not just after the first scan cycle).
     yield* rt.agentState

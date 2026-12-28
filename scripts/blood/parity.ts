@@ -31,7 +31,7 @@ import {
   nextOorExitCount,
   computeCooldownForExit,
 } from "../../engine/cooldown.js";
-import { poolScoreFinalCenti, poolScorePenaltyBps } from "../../engine/pool-score.js";
+import { poolScoreFinalCentiOracle, poolScorePenaltyBpsOracle } from "./oracle-pool-score.js";
 import { findConsecutiveLossTrips } from "../../engine/pool-pnl-kill-switch.js";
 import {
   hasCompatibleMeasuredStatsSource,
@@ -158,7 +158,7 @@ type PenaltyCase = z.infer<typeof penaltyCase>;
 type PenaltyRow = z.infer<typeof penaltyRow>;
 
 function penaltyExpect(c: PenaltyCase) {
-  const bps = poolScorePenaltyBps({
+  const bps = poolScorePenaltyBpsOracle({
     depthUsd: c.depth_known ? c.depth_usd : null,
     turnoverMilli: c.turnover_milli,
     volume24hUsd: c.volume24h_usd,
@@ -168,7 +168,7 @@ function penaltyExpect(c: PenaltyCase) {
     snapshotsProvided: c.snapshots_provided,
     validSnapshotCount: c.valid_snapshots,
   }).bps;
-  return { penaltyBps: bps, finalCenti: poolScoreFinalCenti(c.weighted_centi, bps) };
+  return { penaltyBps: bps, finalCenti: poolScoreFinalCentiOracle(c.weighted_centi, bps) };
 }
 
 const poolScore = {

@@ -21,8 +21,8 @@ import {
   DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
   DEFAULT_MARKET_STAGE_THIN_SIZE_MULT,
   applyMarketStageSizeMult,
-  resolveMarketStageEntryPolicy,
 } from "../engine/market-stage-policy.js";
+import { resolveMarketStageEntryPolicyKernel as resolveMarketStageEntryPolicy } from "../engine/blood-market-stage-kernels.js";
 import {
   MARKET_STAGE_AUDIT_POOL,
   MARKET_STAGE_FEE_ALTITUDE_METADATA_KEY,
@@ -184,9 +184,9 @@ afterEach(() => {
 // ─── Pure policy ────────────────────────────────────────────────────────────
 
 describe("market-stage entry policy (pure)", () => {
-  it("defaults OFF and unknown/growth/reversal are no-ops", () => {
+  it("defaults OFF and unknown/growth/reversal are no-ops", async () => {
     for (const stage of STAGES) {
-      expect(resolveMarketStageEntryPolicy({ enabled: false, stage })).toEqual({
+      expect(await resolveMarketStageEntryPolicy({ enabled: false, stage })).toEqual({
         action: "none",
         blockEnter: false,
         feeFloorMult: 1,
@@ -194,7 +194,7 @@ describe("market-stage entry policy (pure)", () => {
       });
     }
     for (const stage of ["unknown", "growth", "reversal"] as const) {
-      expect(resolveMarketStageEntryPolicy({ enabled: true, stage })).toEqual({
+      expect(await resolveMarketStageEntryPolicy({ enabled: true, stage })).toEqual({
         action: "none",
         blockEnter: false,
         feeFloorMult: 1,
@@ -203,15 +203,15 @@ describe("market-stage entry policy (pure)", () => {
     }
   });
 
-  it("crash blocks ENTER only and thin throttles with clamped multipliers", () => {
-    expect(resolveMarketStageEntryPolicy({ enabled: true, stage: "crash" })).toEqual({
+  it("crash blocks ENTER only and thin throttles with clamped multipliers", async () => {
+    expect(await resolveMarketStageEntryPolicy({ enabled: true, stage: "crash" })).toEqual({
       action: "block",
       blockEnter: true,
       feeFloorMult: 1,
       sizeMult: 1,
     });
     expect(
-      resolveMarketStageEntryPolicy({
+      await resolveMarketStageEntryPolicy({
         enabled: true,
         stage: "thin",
         feeFloorMult: 2,
@@ -219,7 +219,7 @@ describe("market-stage entry policy (pure)", () => {
       }),
     ).toEqual({ action: "throttle", blockEnter: false, feeFloorMult: 2, sizeMult: 0.5 });
     expect(
-      resolveMarketStageEntryPolicy({
+      await resolveMarketStageEntryPolicy({
         enabled: true,
         stage: "thin",
         feeFloorMult: 99,
@@ -227,7 +227,7 @@ describe("market-stage entry policy (pure)", () => {
       }),
     ).toEqual({ action: "throttle", blockEnter: false, feeFloorMult: 10, sizeMult: 0.05 });
     expect(
-      resolveMarketStageEntryPolicy({
+      await resolveMarketStageEntryPolicy({
         enabled: true,
         stage: "thin",
         feeFloorMult: 0.1,
@@ -236,9 +236,9 @@ describe("market-stage entry policy (pure)", () => {
     ).toEqual({ action: "throttle", blockEnter: false, feeFloorMult: 1, sizeMult: 1 });
   });
 
-  it("resolves defaults and size scaling never increases", () => {
+  it("resolves defaults and size scaling never increases", async () => {
     expect(
-      resolveMarketStageEntryPolicy({
+      await resolveMarketStageEntryPolicy({
         enabled: false,
         stage: "crash",
         feeFloorMult: undefined,
@@ -251,7 +251,7 @@ describe("market-stage entry policy (pure)", () => {
       sizeMult: 1,
     });
     expect(
-      resolveMarketStageEntryPolicy({
+      await resolveMarketStageEntryPolicy({
         enabled: true,
         stage: "thin",
         feeFloorMult: DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
@@ -266,13 +266,13 @@ describe("market-stage entry policy (pure)", () => {
 
   it("holds fail-open/block/throttle invariants over arbitrary configs", async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.boolean(),
         fc.constantFrom(...STAGES),
         fc.double({ min: -10, max: 100, noNaN: true }),
         fc.double({ min: -10, max: 100, noNaN: true }),
-        (enabled, stage, feeFloorMult, sizeMult) => {
-          const decision = resolveMarketStageEntryPolicy({
+        async (enabled, stage, feeFloorMult, sizeMult) => {
+          const decision = await resolveMarketStageEntryPolicy({
             enabled,
             stage,
             feeFloorMult,

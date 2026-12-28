@@ -29,6 +29,13 @@
  *   configured fee rate.
  */
 import type { DiscoveredPool } from "./contracts/adapter-types.js";
+import {
+  evaluatePoolScoreKernel,
+  evaluatePoolScoreKernelBatch,
+  type PoolScoreKernelDeps,
+  type PoolScoreKernelInput,
+  type PoolScoreKernelVerdict,
+} from "./blood-pool-score-kernels.js";
 import { feeMomentumFactor } from "./fee-capture.js";
 
 const POOL_SCORE_MODEL_VERSION = "prism-pool-score-v1";
@@ -603,86 +610,24 @@ function liquidityScore(depthUsd: number | null, binUtilization: number | null):
   return binUtilization === null ? logScore : 0.7 * logScore + 0.3 * binUtilization * 100;
 }
 
-// ─── Penalties (integer bps tiers; Lean twin computes the same tiers) ───────
+// ─── Penalties (integer bps tiers; Blood `pool-score` family is primary) ────
 
-export interface PenaltyInput {
-  /** Null = depth unknown: no thin/wash tier fires (unknown is not thin). */
-  readonly depthUsd: number | null;
-  readonly turnoverMilli: number;
-  readonly volume24hUsd: number;
-  readonly feeRateBps: number | null;
-  readonly feeRateCeilingBps: number;
-  readonly ageHours: number | null;
-  readonly snapshotsProvided: boolean;
-  readonly validSnapshotCount: number;
-}
-
-interface PenaltyTier {
-  readonly bps: number;
-  readonly flag: string;
-}
-
-export interface PenaltyResult {
-  readonly bps: number;
-  readonly flags: ReadonlyArray<string>;
-}
-
-function thinTier(depthUsd: number | null): PenaltyTier | null {
-  if (depthUsd === null) return null;
-  if (depthUsd < 1000) return { bps: 2500, flag: "thin-tvl" };
-  if (depthUsd < 5000) return { bps: 7500, flag: "thin-tvl" };
-  return null;
-}
-
-function turnoverTier(turnoverMilli: number): PenaltyTier | null {
-  if (turnoverMilli > 10_000) return { bps: 5000, flag: "volume-turnover-outlier" };
-  if (turnoverMilli > 5_000) return { bps: 7500, flag: "volume-turnover-outlier" };
-  return null;
-}
-
-function feeRateTier(feeRateBps: number | null, ceilingBps: number): PenaltyTier | null {
-  if (feeRateBps === null) return null;
-  return feeRateBps < 2 || feeRateBps > ceilingBps ? { bps: 6000, flag: "fee-rate-outlier" } : null;
-}
-
-function washTier(depthUsd: number | null, volume24hUsd: number): PenaltyTier | null {
-  if (depthUsd === null) return null;
-  return depthUsd < 5000 && volume24hUsd > 100_000
-    ? { bps: 5000, flag: "low-tvl-high-volume" }
-    : null;
-}
-
-function youngTier(ageHours: number | null): PenaltyTier | null {
-  if (ageHours === null) return null;
-  if (ageHours < 1) return { bps: 7000, flag: "young-pool" };
-  if (ageHours < 24) return { bps: 8500, flag: "young-pool" };
-  return null;
-}
-
-function historyTier(provided: boolean, validCount: number): PenaltyTier | null {
-  return provided && validCount < 2 ? { bps: 9000, flag: "insufficient-snapshot-history" } : null;
-}
-
-function collectTiers(params: PenaltyInput): PenaltyTier[] {
-  const candidates = [
-    thinTier(params.depthUsd),
-    turnoverTier(params.turnoverMilli),
-    feeRateTier(params.feeRateBps, params.feeRateCeilingBps),
-    washTier(params.depthUsd, params.volume24hUsd),
-    youngTier(params.ageHours),
-    historyTier(params.snapshotsProvided, params.validSnapshotCount),
+function penaltyFlagsFor(params: PoolScoreKernelInput): ReadonlyArray<string> {
+  const candidates: ReadonlyArray<readonly [boolean, string]> = [
+    [params.depthKnown && params.depthUsd < 5000, "thin-tvl"],
+    [params.turnoverMilli > 5_000, "volume-turnover-outlier"],
+    [
+      params.feesMeasured && (params.feeBps < 2 || params.feeBps > params.feeCeilingBps),
+      "fee-rate-outlier",
+    ],
+    [
+      params.depthKnown && params.depthUsd < 5000 && params.volume24hUsd > 100_000,
+      "low-tvl-high-volume",
+    ],
+    [params.ageKnown && params.ageHours < 24, "young-pool"],
+    [params.snapshotsProvided && params.validSnapshots < 2, "insufficient-snapshot-history"],
   ];
-  return candidates.filter((tier): tier is PenaltyTier => tier !== null);
-}
-
-// Exported as the third-oracle seam: `native/blood/prism_kernels.blood` ports this
-// function 1:1 and `scripts/blood/parity.ts` diffs the two over a committed fixture
-// table. Renaming or reordering a tier changes the Blood port's contract too.
-export function poolScorePenaltyBps(params: PenaltyInput): PenaltyResult {
-  const tiers = collectTiers(params);
-  const bps = tiers.reduce((worst, tier) => Math.min(worst, tier.bps), PENALTY_NONE_BPS);
-  const flags = [...new Set(tiers.map((tier) => tier.flag))];
-  return { bps, flags };
+  return candidates.filter(([fired]) => fired).map(([, flag]) => flag);
 }
 
 function ageHoursOf(input: PoolScoreInput): number | null {
@@ -756,35 +701,40 @@ interface PenaltiesParams {
   readonly ageHours: number | null;
 }
 
-function penaltiesOf(params: PenaltiesParams): PenaltyResult {
-  return poolScorePenaltyBps({
-    depthUsd: params.depthUsd,
-    turnoverMilli: turnoverMilliOf(params.input, params.tvlUsd, params.trading.turnover24h),
-    volume24hUsd: finiteNonNegativeOrNull(params.input.volume24hUsd) ?? 0,
-    feeRateBps: params.fees.feeRateBps,
-    feeRateCeilingBps: params.fees.feeRateCeilingBps,
-    ageHours: params.ageHours,
+function nonNegativeIntOrZero(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function penaltyRowOf(params: PenaltiesParams, weightedCenti: number): PoolScoreKernelInput {
+  const depthKnown = params.depthUsd !== null;
+  const volume24hUsd = nonNegativeIntOrZero(
+    finiteNonNegativeOrNull(params.input.volume24hUsd) ?? 0,
+  );
+  const feeBps = params.fees.feeRateBps;
+  return {
+    depthKnown,
+    depthUsd: depthKnown ? nonNegativeIntOrZero(params.depthUsd) : 0,
+    turnoverMilli: nonNegativeIntOrZero(
+      turnoverMilliOf(params.input, params.tvlUsd, params.trading.turnover24h),
+    ),
+    feeBps: feeBps === null ? 0 : nonNegativeIntOrZero(feeBps),
+    feeCeilingBps: nonNegativeIntOrZero(params.fees.feeRateCeilingBps),
+    feesMeasured: feeBps !== null,
+    ageKnown: params.ageHours !== null,
+    ageHours: params.ageHours === null ? 0 : nonNegativeIntOrZero(params.ageHours),
     snapshotsProvided: params.input.snapshots != null,
-    validSnapshotCount: params.lp.snapshotCount,
-  });
+    validSnapshots: nonNegativeIntOrZero(params.lp.snapshotCount),
+    volume24hUsd,
+    weightedCenti,
+  };
 }
 
-/**
- * Integer-centi final clamp: floor(weightedCenti * penaltyBps / 10000), capped at
- * 10000 (= 100.00). Mirrors Lean `pool_score_final` exactly and is ported 1:1 by
- * `native/blood/prism_kernels.blood`.
- */
-export function poolScoreFinalCenti(weightedCenti: number, penaltyBps: number): number {
-  return Math.min(10_000, Math.floor((weightedCenti * penaltyBps) / 10_000));
-}
-
-interface FinalScore {
-  readonly score: number | null;
-  readonly status: PoolScoreResult["status"];
+interface WeightedScore {
+  readonly weightedCenti: number | null;
   readonly knownWeightSum: number;
 }
 
-function finalScoreOf(components: PoolScoreComponents, penaltyBps: number): FinalScore {
+function weightedScoreOf(components: PoolScoreComponents): WeightedScore {
   const parts: WeightedPart[] = [];
   pushPart(parts, components.tradingActivity, WEIGHTS.tradingActivity);
   pushPart(parts, components.lpActivity, WEIGHTS.lpActivity);
@@ -793,13 +743,26 @@ function finalScoreOf(components: PoolScoreComponents, penaltyBps: number): Fina
   const knownWeightSum = parts.reduce((sum, part) => sum + part.weight, 0);
   const weighted = weightedAverage(parts);
   if (weighted === null || !(knownWeightSum > 0)) {
-    return { score: null, status: "insufficient_data", knownWeightSum };
+    return { weightedCenti: null, knownWeightSum };
   }
-  const finalCenti = poolScoreFinalCenti(Math.round(weighted * 100), penaltyBps);
+  return { weightedCenti: Math.round(weighted * 100), knownWeightSum };
+}
+
+interface FinalScore {
+  readonly score: number | null;
+  readonly status: PoolScoreResult["status"];
+}
+
+function finalScoreOf(
+  weighted: WeightedScore,
+  verdict: { readonly finalCenti: number } | null,
+): FinalScore {
+  if (verdict === null || weighted.weightedCenti === null) {
+    return { score: null, status: "insufficient_data" };
+  }
   return {
-    score: round2(finalCenti / 100),
-    status: knownWeightSum >= 1 - 1e-9 ? "ready" : "provisional",
-    knownWeightSum,
+    score: round2(verdict.finalCenti / 100),
+    status: weighted.knownWeightSum >= 1 - 1e-9 ? "ready" : "provisional",
   };
 }
 
@@ -834,11 +797,27 @@ function buildMetrics(params: MetricsParams): PoolScoreMetrics {
 
 /**
  * Compute the internal pool momentum score from caller-held certified data.
- * Pure: no IO, no wall-clock reads (`nowMs` is an explicit input). Unknown
- * components renormalize out; modeled fees never score; the returned
- * `known`/`knownWeight` state exactly what data existed.
+ * Pure computation (no IO, no wall-clock reads — `nowMs` is an explicit
+ * input), dispatching the integer-exact penalty ladder and final centi clamp
+ * to the Blood `pool-score` kernel. Unknown components renormalize out; modeled
+ * fees never score; the returned `known`/`knownWeight` state exactly what data
+ * existed. A missing kernel fails CLOSED to an unscored result (`score: null`,
+ * `status: "insufficient_data"`) rather than fabricating a score.
  */
-export function computePoolScore(input: PoolScoreInput): PoolScoreResult {
+interface PreparedPoolScore {
+  readonly input: PoolScoreInput;
+  readonly depthUsd: number | null;
+  readonly trading: TradingActivity;
+  readonly fees: LpFees;
+  readonly lp: LpActivity;
+  readonly ageHours: number | null;
+  readonly components: PoolScoreComponents;
+  readonly known: PoolScoreKnown;
+  readonly weighted: WeightedScore;
+  readonly penaltyRow: PoolScoreKernelInput;
+}
+
+function preparePoolScore(input: PoolScoreInput): PreparedPoolScore {
   const tvlUsd = finitePositiveOrNull(input.tvlUsd);
   const depthUsd = tvlUsd ?? finitePositiveOrNull(input.reserveUsd);
   const feesMeasured = input.feesMeasured ?? input.statsSource === "datapi";
@@ -850,8 +829,21 @@ export function computePoolScore(input: PoolScoreInput): PoolScoreResult {
   const components = buildComponents(trading, lp, fees, liquidity);
   const ageHours = ageHoursOf(input);
   const known = buildKnown({ components, fees, trading, lp, binUtilization, ageHours });
-  const penalties = penaltiesOf({ input, depthUsd, tvlUsd, trading, fees, lp, ageHours });
-  const final = finalScoreOf(components, penalties.bps);
+  const weighted = weightedScoreOf(components);
+  const penaltyRow = penaltyRowOf(
+    { input, depthUsd, tvlUsd, trading, fees, lp, ageHours },
+    weighted.weightedCenti ?? 0,
+  );
+  return { input, depthUsd, trading, fees, lp, ageHours, components, known, weighted, penaltyRow };
+}
+
+function finishPoolScore(
+  prepared: PreparedPoolScore,
+  verdict: PoolScoreKernelVerdict | null,
+): PoolScoreResult {
+  const { input, depthUsd, trading, fees, lp, ageHours, components, known, weighted, penaltyRow } =
+    prepared;
+  const final = finalScoreOf(weighted, verdict);
   return {
     modelVersion: POOL_SCORE_MODEL_VERSION,
     official: false,
@@ -861,12 +853,47 @@ export function computePoolScore(input: PoolScoreInput): PoolScoreResult {
     score: final.score,
     components,
     known,
-    knownWeight: round4(final.knownWeightSum),
-    penalties: penalties.flags,
-    penaltyBps: penalties.bps,
+    knownWeight: round4(weighted.knownWeightSum),
+    penalties: penaltyFlagsFor(penaltyRow),
+    penaltyBps: verdict?.penaltyBps ?? PENALTY_NONE_BPS,
     metrics: buildMetrics({ depthUsd, trading, fees, lp, ageHours }),
     windowsUsed: { fee: fees.windowsUsed, volume: presentWindows(input.volumeWindowsUsd) },
   };
+}
+
+/**
+ * Compute the internal pool momentum score from caller-held certified data.
+ * Pure computation (no IO, no wall-clock reads — `nowMs` is an explicit
+ * input), dispatching the integer-exact penalty ladder and final centi clamp
+ * to the Blood `pool-score` kernel. Unknown components renormalize out; modeled
+ * fees never score; the returned `known`/`knownWeight` state exactly what data
+ * existed. A missing kernel fails CLOSED to an unscored result (`score: null`,
+ * `status: "insufficient_data"`) rather than fabricating a score.
+ */
+export async function computePoolScore(
+  input: PoolScoreInput,
+  deps: PoolScoreKernelDeps = {},
+): Promise<PoolScoreResult> {
+  const prepared = preparePoolScore(input);
+  const verdict = await evaluatePoolScoreKernel(prepared.penaltyRow, deps);
+  return finishPoolScore(prepared, verdict);
+}
+
+/**
+ * Batched `computePoolScore` for callers scoring many pools in one pass (the
+ * active scan-set rebuild): one Blood `pool-score` round-trip for every row.
+ */
+export async function computePoolScores(
+  inputs: ReadonlyArray<PoolScoreInput>,
+  deps: PoolScoreKernelDeps = {},
+): Promise<Array<PoolScoreResult>> {
+  if (inputs.length === 0) return [];
+  const prepared = inputs.map(preparePoolScore);
+  const verdicts = await evaluatePoolScoreKernelBatch(
+    prepared.map((item) => item.penaltyRow),
+    deps,
+  );
+  return prepared.map((item, index) => finishPoolScore(item, verdicts[index] ?? null));
 }
 
 export interface PoolScoreDiscoveredExtras {

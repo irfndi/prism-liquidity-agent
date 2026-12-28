@@ -2,7 +2,7 @@
 // kernels (`native/blood/market_stage_kernels.blood`).
 //
 // Oracles:
-// - `resolveMarketStageEntryPolicy` in `engine/market-stage-policy.ts`
+// - frozen oracle `scripts/blood/oracle-market-stage.ts` (mirrors the retired TS posture twin)
 // - stage/action codes in `engine/market-stage.ts`
 //
 // Expected values are the TS oracle's verdicts on the integer bps grid (fee
@@ -17,7 +17,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { MarketStage } from "../../engine/market-stage.js";
-import { resolveMarketStageEntryPolicy } from "../../engine/market-stage-policy.js";
+import { resolveMarketStageEntryPolicyOracle } from "./oracle-market-stage.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -65,7 +65,7 @@ function addCase(
   sizeMultBps: number,
 ): void {
   const stage = stageForCode(stageCode);
-  const decision = resolveMarketStageEntryPolicy({
+  const decision = resolveMarketStageEntryPolicyOracle({
     enabled,
     stage,
     feeFloorMult: feeFloorMultBps / 10_000,

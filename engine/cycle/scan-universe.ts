@@ -42,7 +42,7 @@ import {
 } from "../raydium-paper-service.js";
 import { isDefinitiveUnroutableQuoteError, routeProbeAmountAtomic } from "../route-probe.js";
 import { getCachedRugCheckReport } from "../rugcheck-service.js";
-import { buildActiveScanSet, buildDiscoveredPoolsByAddress } from "../scan-set.js";
+import { buildActiveScanSet, computeScanSetPoolScores } from "../scan-set.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import {
   DlmmProPaperPositionRecord,
@@ -592,13 +592,16 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   };
   rt.runnerAdmittedPoolSet = (): ReadonlySet<string> => rt.runnerAdmittedPoolsCache;
   // Rebuild the active scan set via the pure buildActiveScanSet helper
-  // (engine/scan-set.ts): watchlist snapshot + market top-K + eligible
-  // autonomous candidates + fallen-angel candidates + launch pools + every
-  // held pool, discovered candidates ranked by the Blood-ported pool score
-  // from the already-fetched universe rows (zero extra RPC).
-  rt.rebuildPoolsToScan = (): void => {
+  // (engine/scan-set.ts): watchlist snapshot + market top-K + eligible candidates
+  // + fallen-angel/launch pools + every held pool, discovered candidates ranked
+  // by the Blood-primary pool score from the already-fetched rows (zero extra RPC).
+  rt.rebuildPoolsToScan = async (): Promise<void> => {
     const heldPools = new Set<string>();
     for (const pos of rt.trackedPositions.values()) heldPools.add(pos.poolAddress);
+    const scanPoolScores = await computeScanSetPoolScores(
+      [rt.marketRankedByAddress.values(), rt.launchRankedByAddress.values()],
+      Date.now(),
+    );
     const scanSet = buildActiveScanSet({
       approvedPoolAddresses: rt.approvedPoolAddresses,
       marketScanPools: rt.marketScanPools,
@@ -607,11 +610,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       launchScanPools: rt.launchScanPools,
       heldPoolAddresses: heldPools,
       feeAprByPool: rt.poolFeeAprByAddress,
-      discoveredPoolsByAddress: buildDiscoveredPoolsByAddress([
-        rt.marketRankedByAddress.values(),
-        rt.launchRankedByAddress.values(),
-      ]),
-      nowMs: Date.now(),
+      ...scanPoolScores,
       pendingTail: rt.positionlessPendingTail,
     });
     // Issue #591: positionless pools under an active deterministic safety
@@ -640,9 +639,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       refreshedLaunchPools: rt.launchRankedByAddress,
     });
   };
-  rt.refreshPoolsToScan = (reconcileResult: PositionReconcileResult) => {
+  rt.refreshPoolsToScan = async (reconcileResult: PositionReconcileResult): Promise<void> => {
     rt.unresolvedPoolAddresses = new Set(reconcileResult.unresolvedPoolAddresses);
-    rt.rebuildPoolsToScan();
+    await rt.rebuildPoolsToScan();
   };
   rt.refreshAutonomousCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
