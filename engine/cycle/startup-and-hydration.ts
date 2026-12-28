@@ -344,6 +344,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
             yield* interruptOrcaPaperRefreshLoop(rt.raydiumPaperRefreshFiber);
             yield* interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshFiber);
             yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshFiber);
+            yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshTaskFiber);
           }),
         // Compute the status INSIDE the callback: the drain may have closed a
         // position after this handler was installed, so both the count and the
@@ -836,6 +837,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.raydiumPaperRefreshFiber = null;
     rt.orcaPaperRefreshFiber = null;
     rt.dlmmProPaperRefreshFiber = null;
+    rt.dlmmProPaperRefreshTaskFiber = null;
     process.on("SIGINT", rt.onSigint);
     process.on("SIGTERM", rt.onSigterm);
     // Realized lifetime time-in-range counters (metadata-persisted); hydrated

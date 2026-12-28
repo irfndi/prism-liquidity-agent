@@ -937,6 +937,62 @@ function clmmPaperBoolVerdictSchema(family: string): z.ZodType<boolean> {
 const DLMM_PRO_CANDIDATE_VERDICT_SCHEMA = clmmPaperBoolVerdictSchema("dlmm_pro_candidates");
 const DLMM_PRO_MAX_HOLD_VERDICT_SCHEMA = clmmPaperBoolVerdictSchema("dlmm_pro_max_hold");
 
+/** Numeric comparisons whose float values may not survive integer projection. */
+// oxlint-disable-next-line complexity -- explicit one-to-one comparison of every projected numeric boundary.
+function dlmmProCandidateProjectionMatchesExact(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+  nowMs: number,
+  projection: DlmmProCandidateKernelProjection,
+): boolean {
+  const view = dlmmProObservationView(observation, config.holdHorizonMs, nowMs, config);
+  const exactTvl = view.tvlUsd !== null && view.tvlUsd >= config.minTvlUsd;
+  const projectedTvl = projection.tvl_known && projection.min_tvl_cents <= projection.tvl_cents;
+  const exactFeeApr = view.feeAprPct !== null && view.feeAprPct >= config.minFeeAprPct;
+  const projectedFeeApr =
+    projection.fee_apr_known && projection.min_fee_apr_hundredths <= projection.fee_apr_hundredths;
+  const exactMinAge = view.poolAgeHours !== null && view.poolAgeHours >= config.minPoolAgeHours;
+  const projectedMinAge =
+    projection.age_known && projection.min_pool_age_seconds <= projection.age_seconds;
+  const exactMaxAge = poolAgeWithinCeiling(observation, config.maxPoolAgeHours);
+  const projectedMaxAge =
+    projection.max_pool_age_seconds === 0 ||
+    (projection.age_known && projection.age_seconds <= projection.max_pool_age_seconds);
+  const exactVolume30m = meetsOptionalFloor(observation.volume30mUsd, config.minVolume30mUsd);
+  const projectedVolume30m =
+    projection.min_volume30m_cents === 0 ||
+    (projection.volume30m_known && projection.min_volume30m_cents <= projection.volume30m_cents);
+  const exactFeeTvl30m = meetsOptionalFloor(observation.feeTvlRatio30mPct, config.minFeeTvl30mPct);
+  const projectedFeeTvl30m =
+    projection.min_fee_tvl30m_ppm === 0 ||
+    (projection.fee_tvl30m_known && projection.min_fee_tvl30m_ppm <= projection.fee_tvl30m_ppm);
+  const exactFeeTvl1h = meetsOptionalFloor(observation.feeTvlRatio1hPct, config.minFeeTvl1hPct);
+  const projectedFeeTvl1h =
+    projection.min_fee_tvl1h_ppm === 0 ||
+    (projection.fee_tvl1h_known && projection.min_fee_tvl1h_ppm <= projection.fee_tvl1h_ppm);
+  const exactBaseFee = meetsOptionalFloor(observation.baseFeePct, config.minBaseFeePct);
+  const projectedBaseFee =
+    projection.min_base_fee_ppm === 0 ||
+    (projection.base_fee_known && projection.min_base_fee_ppm <= projection.base_fee_ppm);
+  const exactActivation =
+    projection.activation_known &&
+    observation.activationTimeMs !== null &&
+    nowMs >= observation.activationTimeMs;
+  const projectedActivation =
+    projection.activation_known && projection.activation_ms <= projection.now_ms;
+  return (
+    exactTvl === projectedTvl &&
+    exactFeeApr === projectedFeeApr &&
+    exactMinAge === projectedMinAge &&
+    exactMaxAge === projectedMaxAge &&
+    exactVolume30m === projectedVolume30m &&
+    exactFeeTvl30m === projectedFeeTvl30m &&
+    exactFeeTvl1h === projectedFeeTvl1h &&
+    exactBaseFee === projectedBaseFee &&
+    exactActivation === projectedActivation
+  );
+}
+
 /**
  * DLMM Pro paper candidate admission, Blood primary (`clmm-paper` family's
  * `dlmm_pro_candidate_admitted`) with the local TS predicate as the documented
@@ -950,18 +1006,26 @@ async function evaluateDlmmProPaperCandidatesKernel(
 ): Promise<ReadonlyMap<string, boolean>> {
   const unique = new Map<string, DlmmProPoolObservation>();
   for (const observation of observations) {
-    if (!unique.has(observation.poolAddress)) unique.set(observation.poolAddress, observation);
+    unique.set(observation.poolAddress, observation);
   }
   const entries = [...unique.values()];
   if (entries.length === 0) return new Map();
-  const tasks = entries.map((observation) => ({
+  const projected = entries.map((observation) => {
+    const projection = projectDlmmProCandidateKernel(observation, config, nowMs);
+    return {
+      observation,
+      projection,
+      exact: dlmmProCandidateProjectionMatchesExact(observation, config, nowMs, projection),
+    };
+  });
+  const tasks = projected.map(({ observation, projection }) => ({
     family: CLMM_PAPER_KERNEL_FAMILY,
     args: {
       ...CLMM_PAPER_EMPTY_DOC,
       dlmm_pro_candidates: [
         {
           name: observation.poolAddress,
-          ...projectDlmmProCandidateKernel(observation, config, nowMs),
+          ...projection,
           expected_admitted: false,
         },
       ],
@@ -976,12 +1040,10 @@ async function evaluateDlmmProPaperCandidatesKernel(
   });
   const parsedResults = z.array(z.boolean()).safeParse(results);
   const verdicts = new Map<string, boolean>();
-  entries.forEach((observation, index) => {
+  projected.forEach(({ observation, exact }, index) => {
     const verdict = parsedResults.success ? parsedResults.data[index] : undefined;
-    verdicts.set(
-      observation.poolAddress,
-      verdict ?? isDlmmProPaperCandidate(observation, config, nowMs),
-    );
+    const local = isDlmmProPaperCandidate(observation, config, nowMs);
+    verdicts.set(observation.poolAddress, exact && verdict !== undefined ? verdict : local);
   });
   return verdicts;
 }
@@ -1004,6 +1066,10 @@ async function evaluateDlmmProPaperMaxHoldKernel(
   );
   if (entries.length === 0) return due;
   const maxHoldMs = Math.max(0, Math.round(config.maxHoldMs));
+  const projectionMatches = entries.map((position) => {
+    const exactAgeMs = Math.max(now - position.openedAt, 0);
+    return exactAgeMs >= config.maxHoldMs === Math.max(0, Math.round(exactAgeMs)) >= maxHoldMs;
+  });
   const tasks = entries.map((position) => {
     const ageMs = Math.max(0, Math.round(now - position.openedAt));
     return {
@@ -1031,9 +1097,10 @@ async function evaluateDlmmProPaperMaxHoldKernel(
   const parsedResults = z.array(z.boolean()).safeParse(results);
   entries.forEach((position, index) => {
     const verdict = parsedResults.success ? parsedResults.data[index] : undefined;
+    const local = Math.max(now - position.openedAt, 0) >= config.maxHoldMs;
     due.set(
       position.positionId,
-      verdict ?? Math.max(now - position.openedAt, 0) >= config.maxHoldMs,
+      projectionMatches[index] === true && verdict !== undefined ? verdict : local,
     );
   });
   return due;

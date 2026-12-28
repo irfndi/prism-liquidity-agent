@@ -1377,6 +1377,7 @@ private def runKernel : String → List String → Option String
           tvlKnown volumePos feeKnown ageKnown now activation tvl feeApr age tvlFloor
           feeAprFloor ageFloor)
   | "clmm_dlmm_pro_candidate_admitted", args => do
+      if args.length != 44 then none
       let venue ← parseNatArg args 0
       let is_venue ← parseBoolArg args 1
       let price_pos ← parseBoolArg args 2

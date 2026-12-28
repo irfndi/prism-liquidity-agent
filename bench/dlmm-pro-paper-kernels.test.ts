@@ -198,6 +198,56 @@ describe("DLMM Pro paper Blood-primary predicates", () => {
     expect(lane.closed[0]?.reason).toBe("timebox");
   });
 
+  it("preserves exact float boundary comparisons over the kernel projection", async () => {
+    const worker = new VerdictWorker(true, true);
+    const belowVolumeFloor = await runWithKernels(
+      {
+        now: DLMM_PRO_NOW,
+        config: dlmmProConfig({ minVolume30mUsd: 20_000 }),
+        positions: [],
+        observations: [dlmmProObservation({ volume30mUsd: 19_999.999 })],
+      },
+      { worker },
+    );
+    expect(belowVolumeFloor.openedPositions).toEqual([]);
+
+    const shortOfMaxHold = await runWithKernels(
+      {
+        now: DLMM_PRO_NOW,
+        config: dlmmProConfig({ maxHoldMs: 1_800_000.36 }),
+        positions: [position({ openedAt: DLMM_PRO_NOW - 1_800_000 })],
+        observations: [],
+      },
+      { worker },
+    );
+    expect(shortOfMaxHold.closed).toEqual([]);
+  });
+
+  it("uses the last duplicate observation for both admission and position creation", async () => {
+    const healthy = dlmmProObservation();
+    const inactive = dlmmProObservation({ isActive: false });
+    const rejectedLast = await runWithKernels(
+      {
+        now: DLMM_PRO_NOW,
+        config: dlmmProConfig(),
+        positions: [],
+        observations: [healthy, inactive],
+      },
+      { worker: new FailingWorker() },
+    );
+    expect(rejectedLast.openedPositions).toEqual([]);
+    const healthyLast = await runWithKernels(
+      {
+        now: DLMM_PRO_NOW,
+        config: dlmmProConfig(),
+        positions: [],
+        observations: [inactive, healthy],
+      },
+      { worker: new FailingWorker() },
+    );
+    expect(healthyLast.openedPositions).toHaveLength(1);
+  });
+
   it("projects unknown optional fields to __known=false so armed floors fail closed", () => {
     const projection = projectDlmmProCandidateKernel(
       dlmmProObservation({ volume30mUsd: null, feeTvlRatio30mPct: null, baseFeePct: null }),
