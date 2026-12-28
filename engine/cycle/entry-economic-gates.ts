@@ -13,7 +13,7 @@ import {
   resolveEnterDailyFeesUsd,
 } from "../fee-capture.js";
 import { expectedProfitRangeHalfWidth } from "../paper-ledger.js";
-import { evaluateRiskRewardPayoff } from "../position-loss-cap.js";
+import { evaluateRiskRewardPayoff, type MaxPositionLossPctConfig } from "../position-loss-cap.js";
 import { hasMeasuredFees, type BelowSpotBidAskPlan } from "../types.js";
 import { effectiveEntrySwapCostPct } from "../exit-impact.js";
 import {
@@ -44,11 +44,6 @@ const PASS: EntryEconomicGateResult = { blocked: false };
 /** Default loss cap when `MAX_POSITION_LOSS_PCT` is unset (mirrors position-loss-cap). */
 const DEFAULT_MAX_POSITION_LOSS_PCT = 0.35;
 
-interface EntryLossCapConfig {
-  readonly maxPositionLossPct?: number | undefined;
-  readonly singleSidedMaxPositionLossPct?: number | undefined;
-}
-
 /**
  * The loss cap an entry will actually carry once open: the dedicated
  * single-sided cap when execution will force a single-sided deposit and
@@ -59,7 +54,10 @@ interface EntryLossCapConfig {
  * BidAsk bid and a support-range band each price the cap the position will
  * really enforce.
  */
-function resolveEntryEffectiveLossCapPct(config: EntryLossCapConfig, singleSided: boolean): number {
+function resolveEntryEffectiveLossCapPct(
+  config: MaxPositionLossPctConfig,
+  singleSided: boolean,
+): number {
   const configuredBase = config.maxPositionLossPct;
   const base =
     configuredBase != null && Number.isFinite(configuredBase)

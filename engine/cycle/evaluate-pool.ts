@@ -96,7 +96,7 @@ export interface ReplayEvaluationInput {
    * Bear-lane TA ENTER damper verdict (live [ta-gate]): true only when the
    * live signal was known AND (extended top OR broken support). Absent =
    * no block (fail-open cold start, like live). Drivers that replay the
-   * bear lane compute it via assessTaSignal + isTaEnterBlocked.
+   * bear lane compute it via assessTaSignal + the Blood `ta_enter_blocked` kernel.
    */
   readonly taEnterBlocked?: boolean | undefined;
   /**

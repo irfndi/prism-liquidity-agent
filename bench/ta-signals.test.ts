@@ -3,7 +3,6 @@ import {
   assessTaSignal,
   computeSupertrendDirection,
   fibonacciSupportPrice,
-  isTaEnterBlocked,
   isTaProfitLock,
   resolveTaEntryDip,
   TA_SIGNAL_MIN_POINTS,
@@ -134,38 +133,6 @@ describe("assessTaSignal", () => {
     expect(known!.athProximity).toBeCloseTo(139 / 140, 5);
     const unknown = assessTaSignal({ closes });
     expect(unknown!.athProximity).toBeNull();
-  });
-});
-
-describe("isTaEnterBlocked (Lean ta_enter_blocked twin)", () => {
-  const base = {
-    percentB: 0.5,
-    supertrendDirection: "up" as const,
-    supportPrice: 90,
-    brokenSupport: false,
-    atSupport: false,
-    athProximity: null,
-    extendedTop: false,
-  };
-
-  it("never blocks when disabled", () => {
-    expect(isTaEnterBlocked(false, { ...base, extendedTop: true })).toBe(false);
-  });
-
-  it("never blocks on unknown signal (cold start)", () => {
-    expect(isTaEnterBlocked(true, null)).toBe(false);
-  });
-
-  it("blocks the extended top", () => {
-    expect(isTaEnterBlocked(true, { ...base, extendedTop: true })).toBe(true);
-  });
-
-  it("blocks broken support", () => {
-    expect(isTaEnterBlocked(true, { ...base, brokenSupport: true })).toBe(true);
-  });
-
-  it("allows a calm mid-range pool", () => {
-    expect(isTaEnterBlocked(true, base)).toBe(false);
   });
 });
 

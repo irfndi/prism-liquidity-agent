@@ -16,7 +16,6 @@
 // in docs/blood-migration.md.
 namespace fee_il_kernels
 
-const PPM: u64 = 1_000_000
 const PPB: u64 = 1_000_000_000
 const PPT: u64 = 1_000_000_000_000
 const FEMTO: u64 = 1_000_000_000_000_000
@@ -158,8 +157,8 @@ pub fn daily_il_femto(m: FeeIlModel, has_drift: bool) -> u64 {
     if m.elapsed_ms == 0 {
         return DAILY_IL_CAP
     }
-    let cyc_micro = mul_div(86_400_000, PPM, m.elapsed_ms)
-    mul_div_capped(il_conc, cyc_micro, PPM, DAILY_IL_CAP)
+    let cyc_micro = mul_div(86_400_000, units.PPM, m.elapsed_ms)
+    mul_div_capped(il_conc, cyc_micro, units.PPM, DAILY_IL_CAP)
 }
 
 /// Compare the capped fee/IL ratio against `threshold_ppb`: -1 below, 0 equal, 1 above.

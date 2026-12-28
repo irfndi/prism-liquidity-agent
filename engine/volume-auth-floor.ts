@@ -1,13 +1,14 @@
 /**
- * Integer-milli volume-authenticity comparisons (F6 in docs/money-float-audit.md).
+ * Integer-milli volume-authenticity input projections (F6 in
+ * docs/money-float-audit.md).
  *
- * `checkVolumeAuthenticity` accumulates its score in integer milli-units; the
- * gates compare that integer against the configured floor without dividing
- * the score first. The floor conversion is exact against the previous float
- * comparison: it returns the smallest integer milli score for which
- * `scoreMilli / 1000 >= threshold` holds in IEEE-754 doubles, so the integer
- * decision equals the float decision for every reachable score and every
- * double threshold.
+ * `checkVolumeAuthenticity` accumulates its score in integer milli-units and
+ * the gates feed that integer plus the projected floor to the `volume-auth`
+ * Blood kernel, which is the primary comparison implementation. The floor
+ * conversion is exact against the float comparison: it returns the smallest
+ * integer milli score for which `scoreMilli / 1000 >= threshold` holds in
+ * IEEE-754 doubles, so the integer decision equals the float decision for
+ * every reachable score and every double threshold.
  */
 
 import type { PoolMetrics } from "./types.js";
@@ -21,16 +22,6 @@ export function volumeAuthFloorMilli(threshold: number): number {
   while (milli > 0 && (milli - 1) / 1000 >= threshold) milli -= 1;
   while (milli / 1000 < threshold) milli += 1;
   return milli;
-}
-
-/** Inclusive floor compare: a score AT the floor passes. */
-export function volumeAuthMeetsFloor(authMilli: number, floorMilli: number): boolean {
-  return authMilli >= floorMilli;
-}
-
-/** Strict exit/pre-filter compare: a score strictly below the floor trips. */
-export function volumeAuthBelowFloor(authMilli: number, floorMilli: number): boolean {
-  return authMilli < floorMilli;
 }
 
 /** Integer milli score carried on metrics; legacy/hydrated metrics fall back

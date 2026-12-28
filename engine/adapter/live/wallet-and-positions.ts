@@ -231,26 +231,6 @@ export function createWalletAndPositions(
     // web3 returns account.data as a Buffer for base64+sliced reads at
     // runtime, but its typings widen it to ParsedAccountData; normalize
     // both shapes defensively (Buffer subarray vs [base64, "base64"]).
-    interface PositionHeadRow {
-      readonly pubkey: PublicKey;
-      readonly poolAddress: string;
-      /** Decoded only on the ownerless (pool-wide) crawl; undefined otherwise. */
-      readonly owner?: string | undefined;
-    }
-
-    interface PositionHeadRead {
-      readonly slot: number;
-      readonly rows: ReadonlyArray<PositionHeadRow>;
-    }
-
-    interface PositionSliceRow {
-      readonly pubkey: string;
-      readonly poolAddress: string;
-      readonly owner: string | null;
-      readonly lowerBinId: number | null;
-      readonly upperBinId: number | null;
-    }
-
     // Wallet-wide position discovery is read by three paths in the same scan
     // cycle: reconcilePositions (getAllWalletPositions), per-pool external-close
     // reconcile (getWalletPositionHeads), and the ATA rent-reclaim exclusion
@@ -1152,19 +1132,6 @@ export function createWalletAndPositions(
         }
         return last;
       });
-    }
-
-    interface DeltaMint {
-      readonly mint: string;
-      readonly decimals: number;
-    }
-
-    interface WalletDeltaSnapshot {
-      readonly held: ReadonlyMap<
-        string,
-        { readonly amountAtomic: bigint; readonly decimals: number }
-      > | null;
-      readonly nativeSol: bigint | null;
     }
 
     /**

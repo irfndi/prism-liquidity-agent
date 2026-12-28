@@ -11,12 +11,12 @@
 
 import { GAS_RESERVE_LAMPORTS, SOL_MINT } from "./constants.js";
 import {
-  belowEffectiveMinTicket,
   computeEntrySizeUsd,
   computeSlotAwareEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   effectiveEntryMinTicketUsd,
 } from "./entry-sizing.js";
+import { usdBelowUsdThreshold } from "./fixed-usd.js";
 import {
   DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
   decomposePnl,
@@ -497,15 +497,7 @@ function simulateArm(arm: ArmConfig): SmallBookArmResult {
             cap,
             walletBalanceUsd,
           );
-    if (
-      !(sizeUsd > 0) ||
-      belowEffectiveMinTicket(sizeUsd, {
-        entrySizeFloorUsd: BOOK.entrySizeFloorUsd,
-        minEntrySizeUsd: arm.minEntrySizeUsd,
-        minEntrySizePct: BOOK.minEntrySizePct,
-        equityUsd,
-      })
-    ) {
+    if (!(sizeUsd > 0) || usdBelowUsdThreshold(sizeUsd, undefined, effectiveMinTicket)) {
       tradesSkippedMinTicket += 1;
       return false;
     }

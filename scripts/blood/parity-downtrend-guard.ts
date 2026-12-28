@@ -3,6 +3,7 @@
 // TS oracles are imported from the live downtrend-entry-guard module; fixtures
 // come from `scripts/blood/gen-downtrend-guard-fixtures.ts`. Extracted from
 // parity.ts to keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   downtrendGuardVerdictBps,
@@ -15,8 +16,6 @@ import {
   projectCombinedGuard,
   type BpsProjection,
 } from "./downtrend-guard-projection.js";
-
-type Diff = string;
 
 const signedInt = z.number().int();
 const nullablePct = z.number().nullable();

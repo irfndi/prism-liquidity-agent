@@ -75,7 +75,9 @@ export interface JupiterClientMetrics {
   readonly lanes: Readonly<Record<JupiterLane, JupiterLaneMetrics>>;
 }
 
-type MutableBucketMetrics = { requests: number; rateLimited429s: number; breakerTrips: number };
+type MutableBucketMetrics = {
+  -readonly [K in keyof JupiterBucketMetrics]: JupiterBucketMetrics[K];
+};
 type BucketMetricsState = Record<JupiterEndpointBucket, MutableBucketMetrics>;
 
 function freshBucketMetrics(): BucketMetricsState {

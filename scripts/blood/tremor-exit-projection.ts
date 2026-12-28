@@ -2,17 +2,14 @@
 // (`scripts/blood/gen-tremor-exit-fixtures.ts` and
 // `scripts/blood/parity-tremor-exit.ts`).
 //
-// Mirrors `normalizeConfig` in `engine/tremor-exit.ts` on the integer-bps
-// grid: the fixture stores both the raw float config fields (for the TS
-// oracle staleness check) and the normalized integer config the Blood kernel
-// consumes. Every expected value is the TS `evaluateTremorStep` verdict.
+// The TypeScript `evaluateTremorStep` oracle was retired in Phase 4 batch 7.
+// The committed `native/blood/fixtures/tremor-exit-cases.json` expected values
+// are the frozen oracle; this projection still mirrors `normalizeConfig` in
+// `engine/tremor-exit.ts` on the integer-bps grid so the raw float config and
+// the normalized integer config the Blood kernel consumes stay consistent.
 import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
   DEFAULT_TREMOR_EXIT_DROP_PCT,
-  evaluateTremorStep,
-  type TremorExitConfig,
-  type TremorExitVerdict,
-  type TremorPositionState,
 } from "../../engine/tremor-exit.js";
 
 export const TREMOR_WINDOW_MS = 45 * 60_000;
@@ -93,79 +90,6 @@ export function normalizeTremorConfig(config: {
   };
 }
 
-export function rawTsConfig(row: {
-  readonly min_drops_raw: number | null;
-  readonly drop_pct: number | null;
-  readonly bounce_pct: number | null;
-}): TremorExitConfig {
-  return {
-    minDrops: row.min_drops_raw === null ? Number.NaN : row.min_drops_raw,
-    dropPct: row.drop_pct === null ? Number.NaN : row.drop_pct,
-    bouncePct: row.bounce_pct === null ? Number.NaN : row.bounce_pct,
-  };
-}
-
-export function normalizedTsConfig(normalized: NormalizedTremorConfig): TremorExitConfig {
-  return {
-    minDrops: normalized.min_drops,
-    dropPct: -normalized.drop_bps / 10_000,
-    bouncePct: -normalized.bounce_exit_bps / 10_000,
-  };
-}
-
-export function priorStateOf(row: {
-  readonly prior_timestamps_ms: readonly number[];
-  readonly prior_in_dip: boolean;
-  readonly prior_severe_known: boolean;
-  readonly prior_severe_hit_at_ms: number;
-  readonly prior_has_recovered_since_arm: boolean;
-}): TremorPositionState {
-  return {
-    tremorTimestampsMs: [...row.prior_timestamps_ms],
-    inDip: row.prior_in_dip,
-    severeHitAtMs: row.prior_severe_known ? row.prior_severe_hit_at_ms : null,
-    hasRecoveredSinceArm: row.prior_has_recovered_since_arm,
-  };
-}
-
-function pnlPctOfRow(row: Pick<TremorCaseRow, "invalid_input" | "pnl_bps">): number {
-  return row.invalid_input === "pnl" ? Number.NaN : row.pnl_bps / 10_000;
-}
-
-function nowMsOfRow(row: Pick<TremorCaseRow, "invalid_input" | "now_ms">): number {
-  return row.invalid_input === "now" ? Number.NaN : row.now_ms;
-}
-
-export function tsVerdictForRow(
-  row: Pick<
-    TremorCaseRow,
-    | "invalid_input"
-    | "min_drops_raw"
-    | "drop_pct"
-    | "bounce_pct"
-    | "pnl_bps"
-    | "now_ms"
-    | "prior_timestamps_ms"
-    | "prior_in_dip"
-    | "prior_severe_known"
-    | "prior_severe_hit_at_ms"
-    | "prior_has_recovered_since_arm"
-  >,
-): TremorExitVerdict {
-  return evaluateTremorStep({
-    state: priorStateOf(row),
-    pnlPct: pnlPctOfRow(row),
-    nowMs: nowMsOfRow(row),
-    config: rawTsConfig(row),
-  });
-}
-
-export function reasonCode(reason: "bounce" | "rebreak" | null): number {
-  if (reason === "bounce") return 1;
-  if (reason === "rebreak") return 2;
-  return 0;
-}
-
 export interface TremorExpectation {
   readonly valid: boolean;
   readonly config: NormalizedTremorConfig;
@@ -180,7 +104,7 @@ export interface TremorExpectation {
   readonly nextHasRecoveredSinceArm: boolean;
 }
 
-const DISABLED_CONFIG: NormalizedTremorConfig = {
+export const DISABLED_TREMOR_CONFIG: NormalizedTremorConfig = {
   min_drops: 0,
   drop_bps: 0,
   severe_drop_bps: 0,
@@ -189,64 +113,24 @@ const DISABLED_CONFIG: NormalizedTremorConfig = {
   rebreak_bps: 0,
 };
 
-function assertNormalizedMatches(
-  row: Parameters<typeof tsVerdictForRow>[0],
-  normalized: NormalizedTremorConfig,
-  verdict: TremorExitVerdict,
-): void {
-  const reconstructed = evaluateTremorStep({
-    state: priorStateOf(row),
-    pnlPct: pnlPctOfRow(row),
-    nowMs: nowMsOfRow(row),
-    config: normalizedTsConfig(normalized),
-  });
-  const sameVerdict =
-    reconstructed.exit === verdict.exit &&
-    reconstructed.reason === verdict.reason &&
-    reconstructed.tremorCount === verdict.tremorCount &&
-    reconstructed.armed === verdict.armed &&
-    JSON.stringify(reconstructed.state) === JSON.stringify(verdict.state);
-  if (!sameVerdict) {
-    throw new Error(
-      `tremor normalized config disagrees with raw config for ${JSON.stringify(row)}`,
-    );
-  }
-}
-
-export function tremorExpectation(
-  row: Pick<
-    TremorCaseRow,
-    | "invalid_input"
-    | "min_drops_raw"
-    | "drop_pct"
-    | "bounce_pct"
-    | "pnl_bps"
-    | "now_ms"
-    | "prior_timestamps_ms"
-    | "prior_in_dip"
-    | "prior_severe_known"
-    | "prior_severe_hit_at_ms"
-    | "prior_has_recovered_since_arm"
-  >,
-): TremorExpectation {
+/** Frozen fixture expectation for one case (no TypeScript oracle recompute). */
+export function tremorExpectation(row: TremorCaseRow): TremorExpectation {
   const normalized = normalizeTremorConfig({
     minDrops: row.min_drops_raw,
     dropPct: row.drop_pct,
     bouncePct: row.bounce_pct,
   });
-  const verdict = tsVerdictForRow(row);
-  if (normalized !== null) assertNormalizedMatches(row, normalized, verdict);
   return {
-    valid: verdict.valid,
-    config: normalized ?? DISABLED_CONFIG,
-    exit: verdict.exit,
-    reason: reasonCode(verdict.reason),
-    tremorCount: verdict.tremorCount,
-    armed: verdict.armed,
-    nextTimestampsMs: verdict.state.tremorTimestampsMs,
-    nextInDip: verdict.state.inDip,
-    nextSevereKnown: verdict.state.severeHitAtMs !== null,
-    nextSevereHitAtMs: verdict.state.severeHitAtMs ?? 0,
-    nextHasRecoveredSinceArm: verdict.state.hasRecoveredSinceArm,
+    valid: row.valid,
+    config: normalized ?? DISABLED_TREMOR_CONFIG,
+    exit: row.expected_exit,
+    reason: row.expected_reason,
+    tremorCount: row.expected_tremor_count,
+    armed: row.expected_armed,
+    nextTimestampsMs: row.expected_next_timestamps_ms,
+    nextInDip: row.expected_next_in_dip,
+    nextSevereKnown: row.expected_next_severe_known,
+    nextSevereHitAtMs: row.expected_next_severe_hit_at_ms,
+    nextHasRecoveredSinceArm: row.expected_next_has_recovered_since_arm,
   };
 }

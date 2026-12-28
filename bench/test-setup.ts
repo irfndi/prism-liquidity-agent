@@ -1,7 +1,9 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { fileURLToPath } from "url";
 import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
+import { bloodBinaryPath } from "../engine/blood-binary-path.js";
 
 // Program-cycle tests do not stub GeckoTerminal OHLCV (they rely on the live
 // request failing fast and the caller failing open). The shared keyless pacer
@@ -19,4 +21,14 @@ setGeckoRequestIntervalMsForTest(0);
 if (!process.env.PRISM_LOGS_DIR) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `prism-test-logs-${process.pid}-`));
   process.env.PRISM_LOGS_DIR = dir;
+}
+
+// The `[ta-gate]` ENTER damper is Blood-primary; test shards run without the
+// Blood toolchain, so point PRISM_BLOOD_BIN at a serve-protocol shim that
+// answers the frozen `ta_enter_blocked` kernel when no real binary resolves.
+// Tests that exercise worker failure paths pass their own env/worker.
+if (!process.env.PRISM_BLOOD_BIN && bloodBinaryPath(process.env) === null) {
+  const shim = fileURLToPath(new URL("./fixtures/blood-ta-enter-shim.ts", import.meta.url));
+  fs.chmodSync(shim, 0o755);
+  process.env.PRISM_BLOOD_BIN = shim;
 }

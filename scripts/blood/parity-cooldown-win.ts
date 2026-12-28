@@ -3,10 +3,9 @@
 // The TS oracle helpers are imported from the live cooldown module; fixtures
 // come from `scripts/blood/gen-cooldown-win-fixtures.ts`. Extracted from
 // parity.ts to keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { isWinReentryEligible, resolveReentryCooldownMs } from "../../engine/cooldown.js";
-
-type Diff = string;
 
 const cooldownWinCase = z.object({
   name: z.string(),

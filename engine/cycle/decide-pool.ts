@@ -31,7 +31,6 @@
 import { trailingDrawdownBreached } from "../capital-exit-guards.js";
 import { ENTRY_SIZE_CAP_USD } from "../entry-sizing.js";
 import {
-  belowEffectiveMinTicket,
   computeEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
@@ -71,8 +70,8 @@ import {
   type PoolState,
   type SignalWeights,
 } from "../types.js";
-import { volumeAuthBelowFloor } from "../volume-auth-floor.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
+import { driftGateRejectedFromFacts } from "../pool-facts.js";
 import {
   bpsToFraction,
   bpsToPercent,
@@ -240,11 +239,10 @@ export function feeIlEnterFloorRejected(context: QuantizedPoolContext): boolean 
   return pool.feeIlRatioPpm < policy.feeIlHardFloorPpm;
 }
 
-/** [drift-gate] quantized integer-bin drift floor (strict `<`). */
+/** [drift-gate] bps drift floor over the venue-normalized PoolFacts. */
 export function driftEnterGateRejected(context: QuantizedPoolContext): boolean {
   const { pool, policy } = context;
-  if (pool.netDriftBins === null || policy.maxNegativeDriftBins === null) return true;
-  return pool.netDriftBins < policy.maxNegativeDriftBins;
+  return driftGateRejectedFromFacts(pool.facts, policy.maxNegativeDriftBins);
 }
 
 // oxlint-disable-next-line complexity -- candidate gate argument projection onto the shared quantized oracle.
@@ -380,8 +378,19 @@ function economicExitMature(
   });
 }
 
-/** [volume-authenticity] EXIT over quantized milli units. */
-export function evaluateVolumeAuthExit(context: QuantizedPoolContext): ExitGateVerdict {
+/** Kernel decision consumed by the [volume-authenticity] EXIT predicate. */
+export interface VolumeAuthExitKernelDecision {
+  readonly fires: boolean;
+}
+
+/** [volume-authenticity] EXIT over quantized milli units. The Blood
+ *  `volume-auth` kernel is primary; the synchronous (replay) fallback compares
+ *  the exact milli rates against the projected threshold. */
+// oxlint-disable-next-line complexity -- optional primary kernel decision adds one branch.
+export function evaluateVolumeAuthExit(
+  context: QuantizedPoolContext,
+  kernel?: VolumeAuthExitKernelDecision,
+): ExitGateVerdict {
   const tag = "volume-authenticity";
   const { pool, policy, position } = context;
   if (position === null) return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
@@ -389,7 +398,12 @@ export function evaluateVolumeAuthExit(context: QuantizedPoolContext): ExitGateV
     return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
   }
   if (policy.volumeAuthThresholdMilli === null) return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
-  if (!volumeAuthBelowFloor(pool.volumeAuthMilli, policy.volumeAuthThresholdMilli)) {
+  const fires =
+    kernel !== undefined
+      ? kernel.fires
+      : (milliToRate(pool.volumeAuthMilli) ?? Number.NaN) <
+        (milliToRate(policy.volumeAuthThresholdMilli) ?? Number.NaN);
+  if (!fires) {
     return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
   }
   if (policy.holdBiasEnabled && !position.outOfRange) {
@@ -912,11 +926,7 @@ function replayMinTicketReject(
     minEntrySizeUsd,
     minEntrySizePct,
   });
-  return belowEffectiveMinTicket(proposedSizeUsd, {
-    minEntrySizeUsd,
-    minEntrySizePct,
-    equityUsd,
-  })
+  return proposedSizeUsd > 0 && usdBelowUsdThreshold(proposedSizeUsd, undefined, effectiveMin)
     ? {
         tag: "[min-ticket]",
         reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < minimum ticket $${effectiveMin.toFixed(2)} — skipped, not raised`,

@@ -191,19 +191,7 @@ function readNumberCandidates(
 }
 
 /** Mutable construction shape for {@link OpenPosition} (readonly on the public type). */
-interface MutableOpenPosition {
-  poolAddress: string;
-  positionId: string;
-  tokenX?: string;
-  tokenY?: string;
-  lowerBin?: number;
-  upperBin?: number;
-  currentBin?: number;
-  depositedUsd?: number;
-  valueUsd?: number;
-  pnlUsd?: number;
-  createdAt?: number;
-}
+type MutableOpenPosition = { -readonly [K in keyof OpenPosition]: OpenPosition[K] };
 
 /** Optional numeric fields of a position, each with its upstream key drift. */
 type PositionNumberField =

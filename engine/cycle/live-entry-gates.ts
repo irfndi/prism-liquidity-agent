@@ -47,7 +47,7 @@ import {
   feeIlEnterFloorRejected,
 } from "./decide-pool.js";
 import type { CandidateGateKernelDecisions } from "../strategy-service.js";
-import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
+import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
@@ -848,7 +848,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           const taEnterBlocked = yield* failOpenPromise(
             "cycle.ta-enter-guard",
             () => evaluateTaEnterBlocked(true, taSignal, { pool: frame.poolAddress }),
-            () => isTaEnterBlocked(true, taSignal),
+            () => true,
           );
           if (taEnterBlocked && taSignal !== null) {
             const s = taSignal;
@@ -1281,7 +1281,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         () => runBloodEntryBatch(requests, { pool: frame.poolAddress }),
         () => null,
       );
-      let candidateKernel: CandidateGateKernelDecisions | undefined;
+      let candidateKernel: CandidateGateKernelDecisions;
       if (batchResult !== null) {
         const volume: VolumeAuthDecision | undefined =
           volumeReq === null ? undefined : volumeReq.read(batchResult)["candidate"];
@@ -1305,6 +1305,12 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             halfWidth: runnerHalfWidth,
             fits: band["runner-band"] ?? false,
           },
+        };
+      } else {
+        // Primary kernels unavailable: fail closed (deny candidacy).
+        candidateKernel = {
+          volumeAuthPasses: volumeReq === null ? undefined : false,
+          binUtilizationPasses: binReq === null ? undefined : false,
         };
       }
       // Candidate gates + weighted score come from the unified pure core over

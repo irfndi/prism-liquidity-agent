@@ -4,7 +4,7 @@ import type { PnlAudit } from "../pnl-audit.js";
 import type { JsonValue } from "../types.js";
 
 /** One position-lifecycle event row (`position_events`). */
-interface PositionEventRow {
+export interface PositionEventRow {
   readonly id: string;
   readonly poolAddress: string;
   readonly positionPubKey: string | null;

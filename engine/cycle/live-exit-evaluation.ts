@@ -18,9 +18,9 @@ import {
   evaluateFeeDecayExit,
   evaluateFeeIlExit,
   evaluateTrailingStopExit,
-  evaluateVolumeAuthExit,
   evaluateYieldRegressionExit,
 } from "./decide-pool.js";
+import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
 import {
   buildQuantizedDecisionPolicy,
   buildQuantizedPoolContext,
@@ -73,6 +73,7 @@ import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
   DEFAULT_TREMOR_EXIT_DROP_PCT,
   DEFAULT_TREMOR_EXIT_MIN_DROPS,
+  type TremorExitVerdict,
 } from "../tremor-exit.js";
 import {
   DEFAULT_THESIS_BREAK_CONFIRM_CYCLES,
@@ -121,11 +122,7 @@ import {
   evaluateMakerUnwindWiringKernel,
   makerUnwindFactsForPosition,
 } from "./live-rebalance-evaluation.js";
-import {
-  bloodExitKernelsActive,
-  evaluateTremorExitKernel,
-  evaluateTremorExitTs,
-} from "./blood-exit-pipeline.js";
+import { bloodExitKernelsActive, evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
@@ -964,10 +961,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       },
     };
   }
-  function tremorDecisionFrom(
-    pos: PositionRecord,
-    verdict: ReturnType<typeof evaluateTremorExitTs>,
-  ) {
+  function tremorDecisionFrom(pos: PositionRecord, verdict: TremorExitVerdict) {
     rt.tremorTracker.commit(pos.positionId, verdict);
     if (!verdict.exit || verdict.reasoning === null) return null;
     return frame.conf1PositionExit(pos, verdict.reasoning);
@@ -976,11 +970,6 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     const input = tremorExitInput(pos);
     if (input === null) return null;
     return tremorDecisionFrom(pos, await evaluateTremorExitKernel(input));
-  }
-  function maybeTremorExitTs(pos: PositionRecord): AgentDecision | null {
-    const input = tremorExitInput(pos);
-    if (input === null) return null;
-    return tremorDecisionFrom(pos, evaluateTremorExitTs(input));
   }
   /**
    * Active maker-unwind window (opt-in normal lane): its own hard stops force
@@ -1318,7 +1307,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           const tremorExit = yield* failOpenPromise(
             "live-exit.tremorExit",
             () => maybeTremorExit(pos),
-            () => maybeTremorExitTs(pos),
+            () => null,
           );
           if (tremorExit) return tremorExit;
           // Market-cap thesis break (opt-in): a measured non-major-leg cap
@@ -1416,24 +1405,24 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // Volume-authenticity EXIT (fee-trend signal, not capital danger):
   // hold-bias suppresses it for in-range positions still harvesting.
   function checkVolumeAuthExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    const verdict = evaluateVolumeAuthExit(liveExitContextFor(pos));
-    if (!verdict.fires) return Effect.succeed(null);
-    // Hold-bias (HOLD_BIAS_ENABLED): the volume-authenticity EXIT is a
-    // fee-TREND signal — under hold-bias an in-range position keeps
-    // collecting fees instead of being recycled through spread cost.
-    if (verdict.suppressedByHoldBias) {
-      logger.info(
-        `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
-      );
-      return Effect.succeed(null);
-    }
-    return Effect.succeed({
-      action: "EXIT",
-      poolAddress: frame.poolAddress,
-      positionId: pos.positionId,
-      confidence: 0.8,
-      reasoning: verdict.reasoning ?? "",
-    } as const);
+    return Effect.gen(function* () {
+      const context = liveExitContextFor(pos);
+      const verdict = yield* evaluateLiveVolumeAuthExit(context, frame.poolAddress);
+      if (!verdict.fires) return null;
+      if (verdict.suppressedByHoldBias) {
+        logger.info(
+          `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
+        );
+        return null;
+      }
+      return {
+        action: "EXIT",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.8,
+        reasoning: verdict.reasoning ?? "",
+      } as const;
+    });
   }
   // Fee/IL EXIT (immature positions exempt — the ratio is near-zero before
   // fees accrue): hold-bias suppresses in-range wobbles above -10%.

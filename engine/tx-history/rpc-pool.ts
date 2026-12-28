@@ -169,12 +169,7 @@ function isEndpointCapabilityJsonRpcCode(code: number): boolean {
   return code === -32601 || code === -32015;
 }
 
-interface MutableRawInstruction {
-  programId: string;
-  accounts: readonly string[];
-  dataBase58?: string;
-  parsedType?: string;
-}
+type MutableRawInstruction = { -readonly [K in keyof RawInstruction]: RawInstruction[K] };
 
 function accountKeyToString(key: AccountKeyJson): string {
   return Schema.is(Schema.String)(key) ? key : key.pubkey;
@@ -285,15 +280,9 @@ export function normalizeDecodedTransaction(
   return transaction;
 }
 
-interface MutableRawWalletTransaction {
-  signature: string;
-  blockTimeSec: number | null;
-  instructions: readonly RawInstruction[];
-  tokenDeltas?: readonly SerializedTokenDelta[] | undefined;
-  nativeDeltaLamports?: string | undefined;
-  feeLamports?: string | undefined;
-  failed?: boolean | undefined;
-}
+type MutableRawWalletTransaction = {
+  -readonly [K in keyof RawWalletTransaction]: RawWalletTransaction[K];
+};
 
 /**
  * Wallet native-lamport delta from `meta.pre/postBalances` (paired by the

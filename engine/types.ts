@@ -883,14 +883,6 @@ export interface ProposalValidationResult {
   readonly adjustedDecision?: AgentDecision;
 }
 
-// ─── Risk ─────────────────────────────────────────────────────────────────────
-
-export interface RiskResult {
-  approved: boolean;
-  reason: string;
-  adjustedSizeUsd?: number;
-}
-
 // ─── Memory ──────────────────────────────────────────────────────────────────
 
 export type MemoryCategory = "pattern" | "warning" | "outcome";
@@ -1240,6 +1232,20 @@ export interface EntryPreparationReceipt {
   /** On-chain tx fee (meta.fee, incl. priority) in USD; null = unreadable. */
   readonly feeUsd?: number | null;
 }
+
+/** Required receipt view persisted in ENTER metadata (unpriced USD fields materialized as null). */
+export type EntryPreparationReceiptView = Required<
+  Pick<
+    EntryPreparationReceipt,
+    | "inputMint"
+    | "inputAmountAtomic"
+    | "acquiredAmountAtomic"
+    | "txSignature"
+    | "inputUsd"
+    | "acquiredUsd"
+    | "feeUsd"
+  >
+>;
 
 export interface EntryPreparationOutcome {
   readonly status: "complete" | "partial";

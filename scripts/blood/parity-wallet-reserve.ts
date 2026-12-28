@@ -3,6 +3,7 @@
 // The TS oracle helpers are imported from the live modules; fixtures come from
 // `scripts/blood/gen-wallet-reserve-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   allocationCapUsd,
@@ -15,8 +16,6 @@ import {
 import { estimateEntrySolLamports, usdToLamports } from "../../engine/entry-sol-budget.js";
 import { microUsdToUsd, usdToMicroUsd } from "../../engine/fixed-usd.js";
 import type { Position } from "../../engine/types.js";
-
-type Diff = string;
 
 // ─── Family: wallet/reserve compares (integer-exact F11) ────────────────────
 

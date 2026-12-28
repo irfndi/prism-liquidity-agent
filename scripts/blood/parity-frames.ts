@@ -4,6 +4,7 @@
 // are diffed against the committed goldens (the goldens are the contracts; the
 // TypeScript formatters and their golden harnesses were deleted in Stage 5).
 
+import type { Diff } from "./parity-types.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,8 +13,6 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
-
-type Diff = string;
 
 export interface FrameFamily {
   readonly id: string;

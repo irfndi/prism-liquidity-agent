@@ -9,6 +9,7 @@ import {
   type CacheEntry,
 } from "../../token-metadata-cache.js";
 import { SOL_MINT, USDC_MINT } from "../../constants.js";
+import type { TokenMeta } from "../../token-metadata-cache.js";
 import { createLogger } from "../../logger.js";
 import { fetchDefillamaCoins, type DefillamaCoinData } from "../../defillama-service.js";
 import { getDexscreenerTokenPrices } from "../../dexscreener-service.js";
@@ -22,7 +23,7 @@ import {
 } from "../types-and-constants.js";
 import { retryEffectWithBackoff } from "../../adapter-retry.js";
 import { combineAbortSignals } from "../../wire-meter.js";
-import type { TokenMetadataHint } from "../../services.js";
+import type { TokenMetadataHint, TokenPriceEvidence } from "../../services.js";
 import type { AdapterRuntimeContext } from "./context.js";
 
 /**
@@ -44,13 +45,6 @@ export const KNOWN_MINT_DECIMALS: KnownMintDecimals = new Map([
 ]);
 
 const logger = createLogger("adapter-service");
-
-export interface TokenMeta {
-  readonly symbol: string;
-  readonly decimals: number;
-  readonly priceUsd?: number;
-  readonly priceFetchedAt?: number;
-}
 
 type MutableTokenMeta = { -readonly [K in keyof TokenMeta]: TokenMeta[K] };
 
@@ -74,13 +68,6 @@ export interface HeliusAssetResponse {
 interface HeliusAssetBatchResponse {
   readonly result?: JsonValue;
   readonly error?: { readonly code?: number; readonly message?: string };
-}
-
-export interface TokenPriceEvidence {
-  readonly mint: string;
-  readonly priceUsd: number;
-  readonly observedAt: number;
-  readonly fallbackUsed: false;
 }
 
 export interface PricesRuntime {

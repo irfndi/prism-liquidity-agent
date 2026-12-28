@@ -118,13 +118,7 @@ const bunRuntime = (globalThis as { readonly Bun?: { readonly version?: string }
 const runningOnBun = bunRuntime !== undefined;
 
 /** Owner contract for the mutable build of a FeedbackContext. */
-interface MutableFeedbackContext {
-  prismVersion: string;
-  installMethod: string;
-  platform: string;
-  runtime: string;
-  nodeVersion?: string;
-}
+type MutableFeedbackContext = { -readonly [K in keyof FeedbackContext]: FeedbackContext[K] };
 
 function buildContext(): FeedbackContext {
   const ctx: MutableFeedbackContext = {

@@ -4,6 +4,7 @@
 // via the shared projection in `scripts/blood/maker-unwind-projection.ts`;
 // fixtures come from `scripts/blood/gen-maker-unwind-fixtures.ts`. Extracted
 // from parity.ts to keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   makerUnwindExpectation,
@@ -11,8 +12,6 @@ import {
   projectMakerUnwindRow,
   type MakerUnwindCaseRow,
 } from "./maker-unwind-projection.js";
-
-type Diff = string;
 
 const signedInt = z.number().int();
 const nonNegInt = z.number().int().nonnegative();

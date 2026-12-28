@@ -4,6 +4,7 @@
 // `authorizeCompanionCommand` re-checked) via the shared projection in
 // `scripts/blood/companion-guard-projection.ts`; fixtures come from
 // `scripts/blood/gen-companion-guard-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   COMPANION_GUARD_VERDICT_CODES,
@@ -14,8 +15,6 @@ import {
   companionGuardExpectation,
   projectCompanionGuardRow,
 } from "./companion-guard-projection.js";
-
-type Diff = string;
 
 const verdictNames = [
   "allowed-read",

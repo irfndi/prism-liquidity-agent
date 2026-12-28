@@ -4,12 +4,11 @@
 // entry-range guard and strategy-service; fixtures come from
 // `scripts/blood/gen-normal-bidask-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../../engine/entry-range-guard.js";
 import { resolveNormalBelowSpotBidAskPlan } from "../../engine/normal-bidask-entry.js";
 import { dipOffsetBinsForPct } from "../../engine/strategy-service.js";
-
-type Diff = string;
 
 const nonNegInt = z.number().int().nonnegative();
 const signedInt = z.number().int();

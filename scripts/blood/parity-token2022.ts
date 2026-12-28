@@ -4,6 +4,7 @@
 // `engine/token2022-screen.ts`, driven through the shared raw-mint projection
 // in `scripts/blood/token2022-projection.ts`; fixtures come from
 // `scripts/blood/gen-token2022-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   decodeToken2022Entries,
@@ -13,8 +14,6 @@ import {
   type Token2022BytesVariant,
   type Token2022EntrySpec,
 } from "./token2022-projection.js";
-
-type Diff = string;
 
 const entrySpec = z.object({
   kind: z.number().int().min(0).max(65_535),

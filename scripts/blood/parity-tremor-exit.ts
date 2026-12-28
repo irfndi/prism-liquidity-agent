@@ -1,13 +1,17 @@
 // Parity family: repeated-tremor bounce-exit kernels (W14).
 //
-// TS oracle is `evaluateTremorStep` via the shared projection in
-// `scripts/blood/tremor-exit-projection.ts`; fixtures come from
-// `scripts/blood/gen-tremor-exit-fixtures.ts`. Extracted from parity.ts to
-// keep that gate file under the repository file-size cap.
+// The TypeScript `evaluateTremorStep` oracle was retired in Phase 4 batch 7;
+// the shipped fixture expected values are the frozen oracle and the shared
+// projection in `scripts/blood/tremor-exit-projection.ts` only checks the
+// normalized integer config the Blood kernel consumes.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { TREMOR_WINDOW_MS, tremorExpectation } from "./tremor-exit-projection.js";
-
-type Diff = string;
+import {
+  DISABLED_TREMOR_CONFIG,
+  TREMOR_WINDOW_MS,
+  normalizeTremorConfig,
+  tremorExpectation,
+} from "./tremor-exit-projection.js";
 
 const nonNegInt = z.number().int().nonnegative();
 const signedInt = z.number().int();
@@ -71,42 +75,26 @@ function sameList(a: ReadonlyArray<number>, b: ReadonlyArray<number>): boolean {
 function checkFixtureText(f: TremorFixture): Diff[] {
   const stale: Diff[] = [];
   for (const c of f.cases) {
-    const want = tremorExpectation(c);
+    const normalized = normalizeTremorConfig({
+      minDrops: c.min_drops_raw,
+      dropPct: c.drop_pct,
+      bouncePct: c.bounce_pct,
+    });
+    const config = normalized ?? DISABLED_TREMOR_CONFIG;
     const checks: ReadonlyArray<readonly [string, unknown, unknown]> = [
-      ["valid", want.valid, c.valid],
+      ["valid", normalized !== null && c.invalid_input === "none", c.valid],
       ["window_ms", TREMOR_WINDOW_MS, c.window_ms],
-      ["min_drops", want.config.min_drops, c.min_drops],
-      ["drop_bps", want.config.drop_bps, c.drop_bps],
-      ["severe_drop_bps", want.config.severe_drop_bps, c.severe_drop_bps],
-      ["rearm_bps", want.config.rearm_bps, c.rearm_bps],
-      ["bounce_exit_bps", want.config.bounce_exit_bps, c.bounce_exit_bps],
-      ["rebreak_bps", want.config.rebreak_bps, c.rebreak_bps],
-      ["expected_exit", want.exit, c.expected_exit],
-      ["expected_reason", want.reason, c.expected_reason],
-      ["expected_tremor_count", want.tremorCount, c.expected_tremor_count],
-      ["expected_armed", want.armed, c.expected_armed],
-      ["expected_next_in_dip", want.nextInDip, c.expected_next_in_dip],
-      ["expected_next_severe_known", want.nextSevereKnown, c.expected_next_severe_known],
-      [
-        "expected_next_has_recovered_since_arm",
-        want.nextHasRecoveredSinceArm,
-        c.expected_next_has_recovered_since_arm,
-      ],
+      ["min_drops", config.min_drops, c.min_drops],
+      ["drop_bps", config.drop_bps, c.drop_bps],
+      ["severe_drop_bps", config.severe_drop_bps, c.severe_drop_bps],
+      ["rearm_bps", config.rearm_bps, c.rearm_bps],
+      ["bounce_exit_bps", config.bounce_exit_bps, c.bounce_exit_bps],
+      ["rebreak_bps", config.rebreak_bps, c.rebreak_bps],
     ];
     for (const [field, now, stored] of checks) {
       if (now !== stored) {
-        stale.push(`${c.name}.${field}: TS now ${String(now)}, fixture ${String(stored)}`);
+        stale.push(`${c.name}.${field}: projection now ${String(now)}, fixture ${String(stored)}`);
       }
-    }
-    if (!sameList(want.nextTimestampsMs, c.expected_next_timestamps_ms)) {
-      stale.push(
-        `${c.name}.expected_next_timestamps_ms: TS now [${want.nextTimestampsMs.join(",")}], fixture [${c.expected_next_timestamps_ms.join(",")}]`,
-      );
-    }
-    if (want.nextSevereKnown && want.nextSevereHitAtMs !== c.expected_next_severe_hit_at_ms) {
-      stale.push(
-        `${c.name}.expected_next_severe_hit_at_ms: TS now ${want.nextSevereHitAtMs}, fixture ${c.expected_next_severe_hit_at_ms}`,
-      );
     }
   }
   return stale;
@@ -141,12 +129,12 @@ function compareRows(f: TremorFixture, rows: ReadonlyArray<TremorRow>): Diff[] {
     ];
     for (const [field, blood, ts] of checks) {
       if (blood !== ts) {
-        diffs.push(`${c.name}.${field}: blood ${String(blood)} ts ${String(ts)}`);
+        diffs.push(`${c.name}.${field}: blood ${String(blood)} expected ${String(ts)}`);
       }
     }
     if (!sameList(got.next_timestamps_ms, want.nextTimestampsMs)) {
       diffs.push(
-        `${c.name}.next_timestamps_ms: blood [${got.next_timestamps_ms.join(",")}] ts [${want.nextTimestampsMs.join(",")}]`,
+        `${c.name}.next_timestamps_ms: blood [${got.next_timestamps_ms.join(",")}] expected [${want.nextTimestampsMs.join(",")}]`,
       );
     }
   }

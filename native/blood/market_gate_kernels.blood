@@ -15,7 +15,6 @@
 // product split so no intermediate u64 overflow can flip a decision.
 namespace market_gate_kernels
 
-const PPM: u64 = 1_000_000
 const APR_FACTOR: u64 = 365_000_000
 
 @derive(Copy)
@@ -66,7 +65,7 @@ pub fn turnover_below(volume_micro: u64, tvl_micro: u64, min_turnover_ppm: u64) 
     if tvl_micro == 0 {
         return false
     }
-    wide_less(mul_wide(volume_micro, PPM), mul_wide(min_turnover_ppm, tvl_micro))
+    wide_less(mul_wide(volume_micro, units.PPM), mul_wide(min_turnover_ppm, tvl_micro))
 }
 
 /// Exact turnover wash-ceiling compare: `volume / tvl > maxTurnover`.
@@ -74,7 +73,7 @@ pub fn turnover_above(volume_micro: u64, tvl_micro: u64, max_turnover_ppm: u64) 
     if tvl_micro == 0 {
         return false
     }
-    wide_greater(mul_wide(volume_micro, PPM), mul_wide(max_turnover_ppm, tvl_micro))
+    wide_greater(mul_wide(volume_micro, units.PPM), mul_wide(max_turnover_ppm, tvl_micro))
 }
 
 @derive(std.Json)

@@ -11,11 +11,19 @@ import {
   evaluateCandidateGates,
   preFilterFailures,
 } from "../engine/strategy-service.js";
-import {
-  binUtilizationAboveBps,
-  binUtilizationBelowBps,
-  binUtilizationThresholdBps,
-} from "../engine/bin-utilization.js";
+import { binUtilizationThresholdBps } from "../engine/bin-utilization.js";
+
+// Frozen oracle predicates (the production comparison is the Blood kernel).
+const binUtilizationBelowBps = (
+  activeCount: number,
+  totalBins: number,
+  thresholdBps: number,
+): boolean => totalBins > 0 && activeCount * 10_000 < thresholdBps * totalBins;
+const binUtilizationAboveBps = (
+  activeCount: number,
+  totalBins: number,
+  thresholdBps: number,
+): boolean => totalBins > 0 && activeCount * 10_000 > thresholdBps * totalBins;
 import type { BacktestConfig } from "../ops/backtest.js";
 import { runBacktestFromTicks, snapshotsToTicks } from "../ops/backtest.js";
 import type { BinArray, PoolSnapshot } from "../engine/types.js";
@@ -199,10 +207,14 @@ describe("integer counts on the production path", () => {
 
   it("evaluateCandidateGates uses counts, strict > 0.4, and fails closed on unknown", () => {
     const base = [true, 5, 1.2, true, 0.9, 0.85, true, 0.4, 200_000, 25_000, 900] as const;
-    const atBoundary = evaluateCandidateGates(...base, 2, 5);
+    const atBoundary = evaluateCandidateGates(...base, 2, 5, undefined, undefined, undefined, {
+      binUtilizationPasses: false,
+    });
     expect(atBoundary.passed).toBe(false);
     expect(atBoundary.failures.map((f) => f.leg)).toContain("binUtilization");
-    const above = evaluateCandidateGates(...base, 3, 5);
+    const above = evaluateCandidateGates(...base, 3, 5, undefined, undefined, undefined, {
+      binUtilizationPasses: true,
+    });
     expect(above.passed).toBe(true);
     const unknown = evaluateCandidateGates(
       true,
@@ -229,7 +241,15 @@ describe("integer counts on the production path", () => {
       [5, 10],
       [10, 10],
     ] as const) {
-      const withCounts = evaluateCandidateGates(...base, active, total).passed;
+      const withCounts = evaluateCandidateGates(
+        ...base,
+        active,
+        total,
+        undefined,
+        undefined,
+        undefined,
+        { binUtilizationPasses: active * 10_000 > 4000 * total },
+      ).passed;
       const withFloat = evaluateCandidateGates(
         true,
         5,

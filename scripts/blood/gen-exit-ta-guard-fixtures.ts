@@ -8,7 +8,8 @@
 // - `isTaExhausted` / `taExhaustionNetPnlUsd` / `taExhaustionReasoning` /
 //   `taExhaustionPnlGateSatisfied` / `taExhaustionVote` /
 //   `maybeTaExhaustionExit` / `taExhaustionSignals` in `engine/ta-exhaustion.ts`
-// - `isTaEnterBlocked` in `engine/ta-signals.ts`
+// - `ta_enter_blocked`: frozen fixture oracle (TS predicate retired in Phase 4; the
+//   committed expected values are now pinned by `scripts/blood/parity-exit-ta-guards.ts`)
 // - `resolveExitMaturityMs` / `resolveTaMaturityFloorMs` in
 //   `engine/hold-policy.ts`
 // - `exit_order` is a pure precedence spec (not wired into
@@ -36,8 +37,13 @@ import {
   taExhaustionSignals,
   taExhaustionVote,
 } from "../../engine/ta-exhaustion.js";
-import { isTaEnterBlocked, type TaSignal } from "../../engine/ta-signals.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
+import {
+  cashflowIncomeCents,
+  cashflowNetCents,
+  cashflowOutgoCents,
+  type Cashflow,
+} from "./exit-ta-guard-projection.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -231,15 +237,7 @@ interface TaVoteRow {
   readonly pnl_ok: boolean;
   readonly expected_vote: boolean;
 }
-interface TaMaturityRtRow {
-  readonly name: string;
-  readonly accrued_c: number;
-  readonly roundtrip_c: number;
-  readonly age_h: number;
-  readonly fallback_h: number;
-  readonly expected_h: number;
-}
-interface TaMaturityDynamicRow {
+interface TaMaturityRow {
   readonly name: string;
   readonly accrued_c: number;
   readonly roundtrip_c: number;
@@ -298,8 +296,8 @@ const taPnlGate: TaPnlGateRow[] = [];
 const taHoldOk: TaHoldOkRow[] = [];
 const taRsiTrips: TaRsiTripsRow[] = [];
 const taVote: TaVoteRow[] = [];
-const taMaturityRt: TaMaturityRtRow[] = [];
-const taMaturityDynamic: TaMaturityDynamicRow[] = [];
+const taMaturityRt: TaMaturityRow[] = [];
+const taMaturityDynamic: TaMaturityRow[] = [];
 const taMaturityGe: TaMaturityGeRow[] = [];
 const taMaturityH: TaMaturityHRow[] = [];
 const taSignedLoss: TaSignedLossRow[] = [];
@@ -519,19 +517,6 @@ function buildTaExhausted(): void {
 
 // ─── ta_enter_blocked ────────────────────────────────────────────────────────
 
-function taSignal(known: boolean, top: boolean, broken: boolean): TaSignal | null {
-  if (!known) return null;
-  return {
-    percentB: 0.5,
-    supertrendDirection: "up",
-    supportPrice: 100,
-    brokenSupport: broken,
-    atSupport: false,
-    athProximity: 0.8,
-    extendedTop: top,
-  };
-}
-
 function addTaEnterBlocked(
   name: string,
   enabled: boolean,
@@ -539,10 +524,9 @@ function addTaEnterBlocked(
   top: boolean,
   broken: boolean,
 ): void {
-  const expected = isTaEnterBlocked(enabled, taSignal(known, top, broken));
-  if (expected !== (enabled && known && (top || broken))) {
-    throw new Error(`isTaEnterBlocked drifted for ${name}`);
-  }
+  // Frozen oracle: the TS predicate was retired in Phase 4 batch 1 and Blood
+  // parity (`parity-exit-ta-guards.ts`) now pins these expected values.
+  const expected = enabled && known && (top || broken);
   taEnterBlockedRows.push({
     name,
     enabled,
@@ -573,74 +557,6 @@ function buildTaEnterBlocked(): void {
 
 // ─── TA projected P&L accounting (income/outgo/gain/loss) ────────────────────
 
-interface TaCashflow {
-  readonly mark_c: number;
-  readonly fees_c: number;
-  readonly rewards_c: number;
-  readonly pending_fees_c: number;
-  readonly pending_rewards_c: number;
-  readonly deposit_c: number;
-  readonly rebalance_c: number;
-  readonly close_c: number;
-}
-
-function tsTaNetCents(c: TaCashflow): number {
-  const net = taExhaustionNetPnlUsd({
-    depositedUsd: c.deposit_c / 100,
-    currentValueUsd: c.mark_c / 100,
-    cumulativeFeesClaimedUsd: c.fees_c / 100,
-    cumulativeRewardsClaimedUsd: c.rewards_c / 100,
-    pendingFeesUsd: c.pending_fees_c / 100,
-    pendingRewardsUsd: c.pending_rewards_c / 100,
-    rebalanceCostsUsd: c.rebalance_c / 100,
-    markKnown: true,
-    entryOverheadKnown: true,
-    transferFeeKnown: true,
-    ageMs: 0,
-    paperTrading: true,
-    closeCostsUsd: c.close_c / 100,
-  });
-  return Math.round(net * 100);
-}
-
-function tsTaIncomeCents(c: TaCashflow): number {
-  const net = taExhaustionNetPnlUsd({
-    depositedUsd: 0,
-    currentValueUsd: c.mark_c / 100,
-    cumulativeFeesClaimedUsd: c.fees_c / 100,
-    cumulativeRewardsClaimedUsd: c.rewards_c / 100,
-    pendingFeesUsd: c.pending_fees_c / 100,
-    pendingRewardsUsd: c.pending_rewards_c / 100,
-    rebalanceCostsUsd: 0,
-    markKnown: true,
-    entryOverheadKnown: true,
-    transferFeeKnown: true,
-    ageMs: 0,
-    paperTrading: true,
-    closeCostsUsd: 0,
-  });
-  return Math.round(net * 100);
-}
-
-function tsTaOutgoCents(c: TaCashflow): number {
-  const net = taExhaustionNetPnlUsd({
-    depositedUsd: c.deposit_c / 100,
-    currentValueUsd: 0,
-    cumulativeFeesClaimedUsd: 0,
-    cumulativeRewardsClaimedUsd: 0,
-    pendingFeesUsd: 0,
-    pendingRewardsUsd: 0,
-    rebalanceCostsUsd: c.rebalance_c / 100,
-    markKnown: true,
-    entryOverheadKnown: true,
-    transferFeeKnown: true,
-    ageMs: 0,
-    paperTrading: true,
-    closeCostsUsd: c.close_c / 100,
-  });
-  return Math.round(0 - net * 100);
-}
-
 function addTaIncome(
   name: string,
   markC: number,
@@ -649,7 +565,7 @@ function addTaIncome(
   pendingFeesC: number,
   pendingRewardsC: number,
 ): void {
-  const c: TaCashflow = {
+  const c: Cashflow = {
     mark_c: safeInt(markC, `${name}.mark_c`),
     fees_c: safeInt(feesC, `${name}.fees_c`),
     rewards_c: safeInt(rewardsC, `${name}.rewards_c`),
@@ -660,7 +576,7 @@ function addTaIncome(
     close_c: 0,
   };
   const sum = c.mark_c + c.fees_c + c.rewards_c + c.pending_fees_c + c.pending_rewards_c;
-  const ts = tsTaIncomeCents(c);
+  const ts = cashflowIncomeCents(c);
   if (ts !== sum) throw new Error(`ta_income TS projection drifted for ${name}: ${ts} vs ${sum}`);
   taIncome.push({
     name,
@@ -674,7 +590,7 @@ function addTaIncome(
 }
 
 function addTaOutgo(name: string, depositC: number, rebalanceC: number, closeC: number): void {
-  const c: TaCashflow = {
+  const c: Cashflow = {
     mark_c: 0,
     fees_c: 0,
     rewards_c: 0,
@@ -685,7 +601,7 @@ function addTaOutgo(name: string, depositC: number, rebalanceC: number, closeC: 
     close_c: safeInt(closeC, `${name}.close_c`),
   };
   const sum = c.deposit_c + c.rebalance_c + c.close_c;
-  const ts = tsTaOutgoCents(c);
+  const ts = cashflowOutgoCents(c);
   if (ts !== sum) throw new Error(`ta_outgo TS projection drifted for ${name}: ${ts} vs ${sum}`);
   taOutgo.push({
     name,
@@ -696,8 +612,8 @@ function addTaOutgo(name: string, depositC: number, rebalanceC: number, closeC: 
   });
 }
 
-function addTaPnl(name: string, c: TaCashflow): void {
-  const cents = tsTaNetCents(c);
+function addTaPnl(name: string, c: Cashflow): void {
+  const cents = cashflowNetCents(c);
   const gain = Math.max(0, cents);
   const loss = Math.max(0, -cents);
   const income = c.mark_c + c.fees_c + c.rewards_c + c.pending_fees_c + c.pending_rewards_c;
@@ -874,7 +790,7 @@ function buildTaAccounting(): void {
 
   const rand = seeded(0x7ac0);
   for (let i = 0; i < 60; i += 1) {
-    const cash: TaCashflow = {
+    const cash: Cashflow = {
       mark_c: Math.floor(rand() * 2_000_000),
       fees_c: Math.floor(rand() * 50_000),
       rewards_c: Math.floor(rand() * 20_000),

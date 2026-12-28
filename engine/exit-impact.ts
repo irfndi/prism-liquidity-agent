@@ -52,7 +52,8 @@ import * as Cause from "effect/Cause";
 import { SwapValidationError } from "./errors.js";
 import { positivePriceOrNull } from "./types.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
-import type { AdapterApi, SwapQuote } from "./services.js";
+import type { AdapterApi } from "./services.js";
+import { venueById, type VenueId } from "./venue.js";
 
 /** Lanes the exit-impact probe applies to. Everything else never probes. */
 type ExitImpactLane = "hot-window" | "launch" | "normal" | "normal-bidask";
@@ -368,6 +369,8 @@ interface ExitImpactQuoteDeps {
   readonly quoteSwap: AdapterApi["quoteSwap"];
   readonly getTokenDecimals: AdapterApi["getTokenDecimals"];
   readonly maxSwapSlippageBps: number;
+  /** Venue whose descriptor owns the exit quote (default Meteora DLMM). */
+  readonly venue?: VenueId | undefined;
 }
 
 type ExitImpactProbeOutcome =
@@ -536,7 +539,7 @@ function succeedNull<A>(): Effect.Effect<A | null, never> {
 /** Classify a quoted output against the spot leg: exact integer compare on
  *  the fixed legs, with the display impact computed alongside. */
 function classifyExitImpactQuote(
-  quote: SwapQuote,
+  quote: { readonly outAmountAtomic: bigint },
   buyDecimals: number,
   probe: ExitImpactProbe,
   buyPriceUsd: number,
@@ -576,26 +579,40 @@ export function probeExitImpactQuote(
       .getTokenDecimals(probe.sellMint)
       .pipe(Effect.catchCause(() => succeedNull<number>()));
     if (sellDecimals === null) return unavailable("sell-leg decimals unavailable");
+    const buyDecimals = yield* deps
+      .getTokenDecimals(probe.buyMint)
+      .pipe(Effect.catchCause(() => succeedNull<number>()));
+    if (buyDecimals === null) return unavailable("buy-leg decimals unavailable");
     const amountAtomic = routeProbeAmountAtomic(
       probe.sellPriceUsd,
       sellDecimals,
       probe.sellAmountUsd,
     );
     if (amountAtomic <= 0n) return unavailable("worst-case sell amount rounds to zero atomic");
-    const quoteResult = yield* quoteSwap({
-      inputMint: probe.sellMint,
-      outputMint: probe.buyMint,
-      amountAtomic,
-      slippageBps: deps.maxSwapSlippageBps,
-      // Diagnostic measurement, never execution: the adapter must return the
-      // real quote even when its impact exceeds the execution hard cap.
-      forMeasurementOnly: true,
-    }).pipe(
-      Effect.map((quote) => ({ ok: true as const, quote })),
-      Effect.catchCause((cause) =>
-        Effect.succeed({ ok: false as const, error: Cause.squash(cause) }),
-      ),
-    );
+    const venue = venueById(deps.venue ?? "meteora-dlmm");
+    const quoteResult = yield* venue
+      .quoteExit(
+        { quoteSwap },
+        {
+          inputMint: probe.sellMint,
+          outputMint: probe.buyMint,
+          inputAmountAtomic: amountAtomic,
+          inputDecimals: sellDecimals,
+          outputDecimals: buyDecimals,
+          inputPriceUsd: probe.sellPriceUsd,
+          outputPriceUsd: buyPriceUsd,
+          slippageBps: deps.maxSwapSlippageBps,
+          // Diagnostic measurement, never execution: the adapter must return
+          // the real quote even when its impact exceeds the execution cap.
+          forMeasurementOnly: true,
+        },
+      )
+      .pipe(
+        Effect.map((quote) => ({ ok: true as const, quote })),
+        Effect.catchCause((cause) =>
+          Effect.succeed({ ok: false as const, error: Cause.squash(cause) }),
+        ),
+      );
     if (!quoteResult.ok) {
       const detail = describeCause(quoteResult.error);
       // Defense in depth: an adapter that ignores forMeasurementOnly refuses
@@ -611,11 +628,12 @@ export function probeExitImpactQuote(
       }
       return unavailable(`Jupiter sell quote failed: ${detail}`);
     }
-    const quote: SwapQuote = quoteResult.quote;
-    const buyDecimals = yield* deps
-      .getTokenDecimals(probe.buyMint)
-      .pipe(Effect.catchCause(() => succeedNull<number>()));
-    if (buyDecimals === null) return unavailable("buy-leg decimals unavailable");
-    return classifyExitImpactQuote(quote, buyDecimals, probe, buyPriceUsd, maxPct);
+    return classifyExitImpactQuote(
+      { outAmountAtomic: quoteResult.quote.outputAmountAtomic },
+      buyDecimals,
+      probe,
+      buyPriceUsd,
+      maxPct,
+    );
   }).pipe(Effect.catchCause((cause) => Effect.succeed(unavailable(describeCause(cause)))));
 }

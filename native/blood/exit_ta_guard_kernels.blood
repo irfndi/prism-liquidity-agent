@@ -4,7 +4,8 @@
 // - TS oracles: `engine/ta-exhaustion.ts` (`isTaExhausted`,
 //   `taExhaustionSignals`, `taExhaustionNetPnlUsd`, `taExhaustionReasoning`,
 //   `taExhaustionPnlGateSatisfied`, `maybeTaExhaustionExit`),
-//   `engine/ta-signals.ts` (`isTaEnterBlocked`),
+//   (the `ta_enter_blocked` TS predicate was retired in Phase 4 batch 1;
+//   its committed fixture expectations are the frozen oracle),
 //   `engine/hold-policy.ts` (`resolveExitMaturityMs`, `resolveTaMaturityFloorMs`),
 //   `engine/position-loss-cap.ts` (`isPositionLossCapBreached`),
 //   `engine/cycle/program-policy.ts` (`isDustExit`),
@@ -470,17 +471,7 @@ pub struct TaVoteCase {
 }
 
 @derive(std.Json)
-pub struct TaMaturityRtCase {
-    pub name: str,
-    pub accrued_c: u64,
-    pub roundtrip_c: u64,
-    pub age_h: u64,
-    pub fallback_h: u64,
-    pub expected_h: u64,
-}
-
-@derive(std.Json)
-pub struct TaMaturityDynamicCase {
+pub struct TaMaturityCase {
     pub name: str,
     pub accrued_c: u64,
     pub roundtrip_c: u64,
@@ -549,8 +540,8 @@ pub struct ExitTaGuardFile {
     pub ta_hold_ok: Vec<TaHoldOkCase>,
     pub ta_rsi_trips: Vec<TaRsiTripsCase>,
     pub ta_vote: Vec<TaVoteCase>,
-    pub ta_maturity_rt: Vec<TaMaturityRtCase>,
-    pub ta_maturity_dynamic: Vec<TaMaturityDynamicCase>,
+    pub ta_maturity_rt: Vec<TaMaturityCase>,
+    pub ta_maturity_dynamic: Vec<TaMaturityCase>,
     pub ta_maturity_ge: Vec<TaMaturityGeCase>,
     pub ta_maturity_h: Vec<TaMaturityHCase>,
     pub ta_signed_loss: Vec<TaSignedLossCase>,
@@ -752,7 +743,7 @@ priv fn emit_ta_vote_row(c: TaVoteCase, mut out: std.bytes.Bytes, first: bool) -
     next
 }
 
-priv fn emit_ta_maturity_rt_row(c: TaMaturityRtCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+priv fn emit_ta_maturity_rt_row(c: TaMaturityCase, mut out: std.bytes.Bytes, first: bool) -> bool {
     let next = begin_row(mut out, first, "ta_maturity_rt", c.name)
     out.push_str(",\"hours\":")
     out.push_u64(ta_maturity_rt_h(c.accrued_c, c.roundtrip_c, c.age_h, c.fallback_h))
@@ -760,7 +751,7 @@ priv fn emit_ta_maturity_rt_row(c: TaMaturityRtCase, mut out: std.bytes.Bytes, f
     next
 }
 
-priv fn emit_ta_maturity_dynamic_row(c: TaMaturityDynamicCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+priv fn emit_ta_maturity_dynamic_row(c: TaMaturityCase, mut out: std.bytes.Bytes, first: bool) -> bool {
     let next = begin_row(mut out, first, "ta_maturity_dynamic", c.name)
     out.push_str(",\"hours\":")
     out.push_u64(ta_maturity_dynamic_h(c.accrued_c, c.roundtrip_c, c.age_h, c.fallback_h))

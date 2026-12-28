@@ -3,11 +3,10 @@
 // TS oracle helpers are imported from the live market-stage policy module;
 // fixtures come from `scripts/blood/gen-market-stage-fixtures.ts`. Extracted
 // from parity.ts to keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import type { MarketStage } from "../../engine/market-stage.js";
 import { resolveMarketStageEntryPolicy } from "../../engine/market-stage-policy.js";
-
-type Diff = string;
 
 const nonNegInt = z.number().int().nonnegative();
 

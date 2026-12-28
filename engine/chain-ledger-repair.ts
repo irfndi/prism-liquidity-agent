@@ -36,6 +36,7 @@
  */
 
 import type { Database } from "bun:sqlite";
+import type { EntryPreparationReceiptView } from "./types.js";
 import * as Schema from "effect/Schema";
 import { SOL_MINT } from "./constants.js";
 import type { WalletTransactionDelta } from "./helius-transactions.js";
@@ -146,22 +147,12 @@ const ExitMetadataSchema = Schema.Struct({
   chainLedgerRepaired: Schema.optional(Schema.Union([Schema.Number, Schema.Boolean, Schema.Null])),
 });
 
-interface PrepReceiptView {
-  readonly inputMint: string;
-  readonly inputAmountAtomic: bigint;
-  readonly acquiredAmountAtomic: bigint;
-  readonly txSignature: string;
-  readonly inputUsd: number | null;
-  readonly acquiredUsd: number | null;
-  readonly feeUsd: number | null;
-}
-
 interface EnterMetadataView {
   readonly kind: string | null;
   readonly txSignature: string | null;
   readonly txSignatures: readonly string[];
   readonly claimSignatures: readonly string[];
-  readonly prepReceipts: readonly PrepReceiptView[];
+  readonly prepReceipts: readonly EntryPreparationReceiptView[];
 }
 
 interface ExitMetadataView {
@@ -213,7 +204,7 @@ function nonEmptyOrNull(value: string | null | undefined): string | null {
   return value != null && value.length > 0 ? value : null;
 }
 
-function toPrepReceiptView(receipt: {
+function toEntryPreparationReceiptView(receipt: {
   readonly inputMint: string;
   readonly inputAmountAtomic: string;
   readonly acquiredAmountAtomic: string;
@@ -221,7 +212,7 @@ function toPrepReceiptView(receipt: {
   readonly inputUsd?: number | null | undefined;
   readonly acquiredUsd?: number | null | undefined;
   readonly feeUsd?: number | null | undefined;
-}): PrepReceiptView | null {
+}): EntryPreparationReceiptView | null {
   const inputAmountAtomic = parseAtomicString(receipt.inputAmountAtomic);
   const acquiredAmountAtomic = parseAtomicString(receipt.acquiredAmountAtomic);
   if (
@@ -246,9 +237,9 @@ function parseEnterMetadata(raw: string | null): EnterMetadataView | null {
   if (raw === null || raw.length === 0) return null;
   const parsed = decodeEnterMetadataJson(raw);
   if (parsed === null) return null;
-  const receipts: PrepReceiptView[] = [];
+  const receipts: EntryPreparationReceiptView[] = [];
   for (const receipt of parsed.prepReceipts ?? []) {
-    const view = toPrepReceiptView(receipt);
+    const view = toEntryPreparationReceiptView(receipt);
     if (view === null) return null;
     receipts.push(view);
   }
@@ -539,7 +530,7 @@ function finiteNonNegative(value: number | null): number | null {
   return value !== null && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function prepReceiptSlippageUsd(receipt: PrepReceiptView): number | null {
+function prepReceiptSlippageUsd(receipt: EntryPreparationReceiptView): number | null {
   if (receipt.inputAmountAtomic > 0n && receipt.acquiredAmountAtomic === 0n) return null;
   if (receipt.inputUsd === null || receipt.acquiredUsd === null) return null;
   return Math.max(0, receipt.inputUsd - receipt.acquiredUsd);
@@ -547,7 +538,7 @@ function prepReceiptSlippageUsd(receipt: PrepReceiptView): number | null {
 
 // oxlint-disable-next-line complexity -- fail-closed guard chain: every missing leg must skip, splitting further would scatter the evidence checks.
 function prepReceiptFeeUsd(
-  receipt: PrepReceiptView,
+  receipt: EntryPreparationReceiptView,
   deltas: ReadonlyMap<string, WalletTransactionDelta>,
   entrySolPriceUsd: number | null,
 ): number | null {

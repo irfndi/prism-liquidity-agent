@@ -8,9 +8,11 @@
  * `runBloodEntryBatch` — one NDJSON round-trip through the persistent worker
  * instead of one per kernel.
  *
- * Flags stay default-off: with `PRISM_BLOOD_KERNEL_WORKER` and
- * `PRISM_BLOOD_KERNEL_SHADOW` unset, the worker is never spawned and every
- * helper returns the exact TypeScript decision.
+ * Most families stay opt-in behind `PRISM_BLOOD_KERNEL_WORKER` /
+ * `PRISM_BLOOD_KERNEL_SHADOW`. The volume-auth and bin-utilization requests
+ * are primary: their Blood kernels always dispatch, and when the worker or
+ * binary is unavailable they return a documented fail-closed decision instead
+ * of a TypeScript oracle.
  */
 import { z } from "zod";
 import {
@@ -18,16 +20,14 @@ import {
   type BloodKernelBatchFallbackTask,
   type BloodKernelWorker,
 } from "./blood-kernels-worker.js";
-import { binUtilizationAboveBps, binUtilizationBelowBps } from "./bin-utilization.js";
 import {
   evaluateDowntrendAndMcapGuard,
   fractionToBps,
   type DowntrendAndMcapGuardInput,
 } from "./downtrend-entry-guard.js";
 import { fitsBelowMarketBand } from "./entry-range-guard.js";
-import { belowEffectiveMinTicket, type MinTicketFloorInput } from "./entry-sizing.js";
-import { usdToMicroUsd } from "./fixed-usd.js";
-import { volumeAuthBelowFloor, volumeAuthMeetsFloor } from "./volume-auth-floor.js";
+import { effectiveEntryMinTicketUsd, type MinTicketFloorInput } from "./entry-sizing.js";
+import { usdBelowUsdThreshold, usdToMicroUsd } from "./fixed-usd.js";
 import type { JsonValue } from "./types.js";
 
 export interface BloodEntryBatchDeps {
@@ -97,16 +97,24 @@ const volumeAuthOutputSchema = z
     return out;
   });
 
+export interface VolumeAuthRequestOptions {
+  /**
+   * Decision returned when the primary kernel is unavailable. Gate call paths
+   * fail closed (`fires: true` rejects the pool/exit candidate); the exit
+   * predicate passes `false` so a missing kernel never liquidates a position.
+   */
+  readonly unavailableFires?: boolean | undefined;
+}
+
 export function volumeAuthRequest(
   key: string,
   rows: readonly VolumeAuthRow[],
+  options: VolumeAuthRequestOptions = {},
 ): BloodEntryKernelRequest<Record<string, VolumeAuthDecision>> {
+  const unavailableFires = options.unavailableFires ?? true;
   const fallback: Record<string, VolumeAuthDecision> = {};
   for (const row of rows) {
-    fallback[row.name] = {
-      passes: row.measured && volumeAuthMeetsFloor(row.authMilli, row.floorMilli),
-      fires: row.measured && volumeAuthBelowFloor(row.authMilli, row.floorMilli),
-    };
+    fallback[row.name] = { passes: false, fires: unavailableFires };
   }
   const args: JsonValue = {
     cases: rows.map((row) => ({
@@ -126,6 +134,7 @@ export function volumeAuthRequest(
       args,
       schema: volumeAuthOutputSchema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, VolumeAuthDecision>>(key),
   };
@@ -160,12 +169,7 @@ export function binUtilizationRequest(
 ): BloodEntryKernelRequest<Record<string, BinUtilizationDecision>> {
   const fallback: Record<string, BinUtilizationDecision> = {};
   for (const row of rows) {
-    fallback[row.name] = {
-      below:
-        row.binKnown && binUtilizationBelowBps(row.activeCount, row.totalBins, row.thresholdBps),
-      above:
-        row.binKnown && binUtilizationAboveBps(row.activeCount, row.totalBins, row.thresholdBps),
-    };
+    fallback[row.name] = { below: true, above: false };
   }
   const args: JsonValue = {
     cases: rows.map((row) => ({
@@ -186,6 +190,7 @@ export function binUtilizationRequest(
       args,
       schema: binUtilizationOutputSchema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, BinUtilizationDecision>>(key),
   };
@@ -607,6 +612,36 @@ function ppmOf(value: number | null | undefined): number {
   return Math.round(value * 1_000_000);
 }
 
+function nonNegativeFinite(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/**
+ * Worker-absent failure policy for the ticket-sizing kernel: keep the gate
+ * alive on the existing integer effective-min threshold helpers
+ * (`effectiveEntryMinTicketUsd` + `usdBelowUsdThreshold`) instead of the
+ * retired exact predicate, and fail OPEN when the inputs are absent/non-finite
+ * or the floor is disabled. The worker logs a rate-limited
+ * `blood_kernel_primary_fallback` warning whenever this policy is used.
+ */
+export function minTicketFailurePolicy(
+  sizeUsd: number | undefined,
+  input: MinTicketFloorInput,
+): boolean {
+  if (sizeUsd === undefined || !Number.isFinite(sizeUsd) || sizeUsd <= 0) return false;
+  const threshold = Math.max(
+    effectiveEntryMinTicketUsd({
+      entrySizeFloorUsd: input.entrySizeFloorUsd,
+      minEntrySizeUsd: input.minEntrySizeUsd,
+      minEntrySizePct: input.minEntrySizePct,
+      equityUsd: input.equityUsd,
+    }),
+    nonNegativeFinite(input.extraFloorUsd),
+  );
+  if (!Number.isFinite(threshold) || threshold <= 0) return false;
+  return usdBelowUsdThreshold(sizeUsd, undefined, threshold);
+}
+
 export function minTicketRequest(
   key: string,
   rows: readonly MinTicketRow[],
@@ -615,7 +650,7 @@ export function minTicketRequest(
   const cases: Array<Record<string, JsonValue>> = [];
   const skipped = new Set<string>();
   for (const row of rows) {
-    fallback[row.name] = belowEffectiveMinTicket(row.sizeUsd, row.input);
+    fallback[row.name] = minTicketFailurePolicy(row.sizeUsd, row.input);
     const pct = row.input.minEntrySizePct ?? null;
     if (pct !== null && pct !== undefined && Number.isFinite(pct) && pct > 0) {
       const ppm = pct * 1_000_000;
@@ -666,6 +701,7 @@ export function minTicketRequest(
       args: { cases },
       schema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, boolean>>(key),
   };

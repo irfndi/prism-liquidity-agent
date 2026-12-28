@@ -10,7 +10,7 @@ import { MARK_FRESH_OBSERVATION_GAP_MS } from "./pnl.js";
 
 const DEFAULT_MAX_POSITION_LOSS_PCT = 0.35;
 
-interface MaxPositionLossPctConfig {
+export interface MaxPositionLossPctConfig {
   readonly maxPositionLossPct?: number | undefined;
   readonly singleSidedMaxPositionLossPct?: number | undefined;
 }

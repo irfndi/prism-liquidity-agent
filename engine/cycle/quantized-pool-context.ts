@@ -54,6 +54,8 @@ import {
   type LaneId,
 } from "../strategy-service.js";
 import type { TaExhaustionPolicy } from "../ta-exhaustion.js";
+import type { VenueId } from "../venue.js";
+import { projectPoolFacts, type PoolFacts } from "../pool-facts.js";
 
 /** 1 ppm = 1e-6 of a dimensionless rate. */
 const PPM_SCALE = 1_000_000;
@@ -214,6 +216,10 @@ interface QuantizedPoolKnownFlags {
 
 export interface QuantizedPoolFacts {
   readonly address: string;
+  /** Venue identity the normalized `facts` projection was built for. */
+  readonly venue: VenueId;
+  /** Venue-normalized bps/integer facts gates read (bin fields capability-gated). */
+  readonly facts: PoolFacts;
   readonly statsSource: StatsSource | "unknown";
   readonly provenance: StatsProvenance;
   readonly tvlMicro: bigint | null;
@@ -394,6 +400,8 @@ export interface QuantizedPoolContext {
 // ─── Input shapes ───────────────────────────────────────────────────────────
 
 export interface QuantizedPoolFactsInput {
+  /** Venue descriptor id; defaults to the historical Meteora DLMM venue. */
+  readonly venue?: VenueId | undefined;
   readonly poolAddress: string;
   readonly pool: PoolState;
   readonly metrics: PoolMetrics;
@@ -555,6 +563,7 @@ const EMPTY_ACCOUNT: QuantizedAccountFacts = deepFreeze({
 // oxlint-disable-next-line complexity -- single boundary mapping of hydrated pool/metrics fields onto the frozen ABI.
 export function buildQuantizedPoolFacts(input: QuantizedPoolFactsInput): QuantizedPoolFacts {
   const { pool, metrics } = input;
+  const venue: VenueId = input.venue ?? "meteora-dlmm";
   const provenance = metrics.provenance;
   const statsSource: StatsSource | "unknown" = pool.statsSource ?? "unknown";
   const tvlMicro = usdFieldToMicroUsd(pool.tvlUsd, pool.tvlUsdMicro);
@@ -588,8 +597,18 @@ export function buildQuantizedPoolFacts(input: QuantizedPoolFactsInput): Quantiz
   }
   const feesMeasured = hasMeasuredFees(metrics);
   const volumeMeasured = hasMeasuredVolume(metrics);
+  const facts = projectPoolFacts({
+    venue,
+    currentPrice: pool.currentPrice,
+    binStep,
+    activeBinId,
+    netDriftBins,
+    binUtilizationPpm,
+  });
   return deepFreeze({
     address: input.poolAddress,
+    venue,
+    facts,
     statsSource,
     provenance,
     tvlMicro,
@@ -597,13 +616,13 @@ export function buildQuantizedPoolFacts(input: QuantizedPoolFactsInput): Quantiz
     fees24hMicro,
     feeIlRatioPpm,
     volumeAuthMilli,
-    binUtilizationPpm,
+    binUtilizationPpm: facts.binUtilizationPpm,
     binUtilizationActive,
     binUtilizationTotal,
     tvlVelocityPpm,
-    netDriftBins,
-    binStep,
-    activeBinId,
+    netDriftBins: facts.netDriftBins,
+    binStep: facts.binStep,
+    activeBinId: facts.activeBinId,
     farmAprPctBps,
     feeAprPctBps,
     known: {
@@ -612,8 +631,8 @@ export function buildQuantizedPoolFacts(input: QuantizedPoolFactsInput): Quantiz
       volumeMeasured,
       feeIlRatio: feesMeasured && feeIlRatioPpm !== null,
       volumeAuth: volumeMeasured && volumeAuthMilli !== null,
-      binUtilization: metrics.binUtilizationKnown === true,
-      drift: netDriftBins !== null,
+      binUtilization: metrics.binUtilizationKnown === true && facts.binUtilizationPpm !== null,
+      drift: facts.netDriftBins !== null,
     },
   });
 }

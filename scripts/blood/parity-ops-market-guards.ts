@@ -3,6 +3,7 @@
 // The TS oracle helpers are imported from the live modules; fixtures come from
 // `scripts/blood/gen-ops-market-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { evaluateRisk, type RiskConfig } from "../../engine/risk-service.js";
 import type { RiskContext } from "../../engine/services.js";
@@ -28,8 +29,7 @@ import {
   isTransientSettlementError,
   retryableJob,
 } from "../../engine/autonomous/settlement-retry.js";
-
-type Diff = string;
+import { outcomeName } from "./ops-market-guard-projection.js";
 
 const POOL = "OpsMarketGuardPool111111111111111111111111111";
 const RWA_MINT = "RwaMint1111111111111111111111111111111111111";
@@ -381,15 +381,6 @@ function feeOutlierExpect(c: FeeOutlierCase): boolean {
     throw new Error(`volume_auth_fee_outlier pure/production drift at ${c.name}`);
   }
   return pure;
-}
-
-type ProbeOutcomeName = "failed" | "breaching" | "withinCap";
-
-function outcomeName(code: number): ProbeOutcomeName | null {
-  if (code === 0) return "failed";
-  if (code === 1) return "breaching";
-  if (code === 2) return "withinCap";
-  return null;
 }
 
 function probeAuxExpect(c: ProbeAuxCase): number | null {

@@ -113,34 +113,11 @@ export interface FollowerCopySignalV2Candidate {
   readonly reason: string;
 }
 
-interface MutableCandidate {
-  action: CopySignalV2Action | null;
-  confidence: number;
-  poolAddress: string | null;
-  effectiveCapUsd: number;
-  maxEntrySizeUsd: number;
-  weight: number;
-  range?: CopySignalV2Range;
-  shape?: CopySignalV2Distribution;
-  localExitSovereign: boolean;
-  reason: string;
-}
+type MutableCandidate = {
+  -readonly [K in keyof FollowerCopySignalV2Candidate]: FollowerCopySignalV2Candidate[K];
+};
 
-interface MutableSignalPayload {
-  schemaVersion: typeof COPY_SIGNAL_V2_SCHEMA_VERSION;
-  feedId: string;
-  seq: number;
-  creatorHandle: string;
-  creatorWallet: string;
-  poolAddress: string;
-  action: CopySignalV2Action;
-  confidence: number;
-  range?: CopySignalV2Range;
-  shape?: CopySignalV2Distribution;
-  weight?: number;
-  observedAt: number;
-  expiresAt: number;
-}
+type MutableSignalPayload = { -readonly [K in keyof CopySignalV2Payload]: CopySignalV2Payload[K] };
 
 const COPY_SIGNAL_V2_SIGNING_DOMAIN = "prism-copy-signal-v2:";
 export const DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS = 60_000;

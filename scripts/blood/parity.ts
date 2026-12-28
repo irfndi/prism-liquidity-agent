@@ -18,6 +18,7 @@
 //   BLOOD_BIN=/path/to/prism-blood-kernels   use an existing binary
 //   BLOOD_PARITY_REQUIRED=1                  skip becomes a failure
 
+import type { Diff } from "./parity-types.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,23 +44,10 @@ import {
   settlementLegsFixedUsd,
   settlementProbeChunk,
   settlementProbeRemainder,
-  settlementShortfallBlocks,
 } from "../../engine/autonomous/settlement-execution.js";
-import {
-  volumeAuthBelowFloor,
-  volumeAuthFloorMilli,
-  volumeAuthMeetsFloor,
-} from "../../engine/volume-auth-floor.js";
-import {
-  binUtilizationAboveBps,
-  binUtilizationBelowBps,
-  binUtilizationThresholdBps,
-} from "../../engine/bin-utilization.js";
-import {
-  belowEffectiveMinTicket,
-  dynamicLaneMaxUsd,
-  dynamicMaxEntrySizeUsd,
-} from "../../engine/entry-sizing.js";
+import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
+import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
+import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing.js";
 import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
 import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
@@ -126,8 +114,6 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
 const BUILT_BIN = join(PACKAGE_DIR, ".out/prism-blood-kernels");
 const required = process.env.BLOOD_PARITY_REQUIRED === "1";
-
-type Diff = string;
 
 /** Runs the family's subcommand over its fixture and returns the raw output text. */
 function bloodOutput(bin: string, family: string, fixture: string): string {
@@ -667,23 +653,23 @@ type ShortfallRow = z.infer<typeof shortfallRow>;
 interface ShortfallExpectation {
   readonly spotFixed: number;
   readonly quotedFixed: number;
-  readonly blocked: boolean;
 }
 
+// The TypeScript `settlementShortfallBlocks` predicate was retired in Phase 4
+// batch 9; the fixture's committed `expectedBlocked` values are the frozen
+// oracle, with the projection legs still checked against `settlementLegsFixedUsd`.
 function shortfallExpect(c: ShortfallCase): ShortfallExpectation {
-  const input = {
+  const legs = settlementLegsFixedUsd({
     amountAtomic: BigInt(c.amount_atomic),
     decimals: c.decimals,
     inputPriceUsd: c.input_price_usd,
     outAmountAtomic: BigInt(c.out_amount_atomic),
     solPriceUsd: c.sol_price_usd,
-  };
-  const legs = settlementLegsFixedUsd(input);
+  });
   const priced = legs.spot !== null && legs.quoted !== null;
   return {
     spotFixed: priced ? Number(legs.spot) : 0,
     quotedFixed: priced ? Number(legs.quoted) : 0,
-    blocked: settlementShortfallBlocks({ ...input, maxBps: c.max_bps }),
   };
 }
 
@@ -702,9 +688,6 @@ const shortfall = {
       if (want.quotedFixed !== c.quoted_fixed) {
         stale.push(`${c.name}.quotedFixed: TS now ${want.quotedFixed}, fixture ${c.quoted_fixed}`);
       }
-      if (want.blocked !== c.expectedBlocked) {
-        stale.push(`${c.name}.blocked: TS now ${want.blocked}, fixture ${c.expectedBlocked}`);
-      }
     }
     return stale;
   },
@@ -717,10 +700,9 @@ const shortfall = {
     return cases.flatMap((c, i) => {
       const got: ShortfallRow | undefined = rows.data[i];
       if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
-      const want = shortfallExpect(c);
-      return got.blocked === want.blocked
+      return got.blocked === c.expectedBlocked
         ? []
-        : [`${c.name}.blocked: blood ${String(got.blocked)} ts ${String(want.blocked)}`];
+        : [`${c.name}.blocked: blood ${String(got.blocked)} expected ${String(c.expectedBlocked)}`];
     });
   },
 };
@@ -753,11 +735,13 @@ interface VolumeAuthExpectation {
 }
 
 function volumeAuthExpect(c: VolumeAuthCase): VolumeAuthExpectation {
+  // The expected verdict is frozen in the fixture now that the primary
+  // comparison is the Blood kernel; only the floor projection is recomputed.
   const floorMilli = volumeAuthFloorMilli(c.threshold);
   return {
     floorMilli,
-    pass: c.measured && volumeAuthMeetsFloor(c.auth_milli, floorMilli),
-    fires: c.measured && volumeAuthBelowFloor(c.auth_milli, floorMilli),
+    pass: c.expected_pass,
+    fires: c.expected_fires,
   };
 }
 
@@ -773,11 +757,11 @@ const volumeAuth = {
       if (want.floorMilli !== c.floor_milli) {
         stale.push(`${c.name}.floorMilli: TS now ${want.floorMilli}, fixture ${c.floor_milli}`);
       }
-      if (want.pass !== c.expected_pass) {
-        stale.push(`${c.name}.expectedPass: TS now ${want.pass}, fixture ${c.expected_pass}`);
+      if (!c.measured && (c.expected_pass || c.expected_fires)) {
+        stale.push(`${c.name}: unmeasured case must not pass or fire`);
       }
-      if (want.fires !== c.expected_fires) {
-        stale.push(`${c.name}.expectedFires: TS now ${want.fires}, fixture ${c.expected_fires}`);
+      if (c.measured && c.expected_pass === c.expected_fires) {
+        stale.push(`${c.name}: measured pass/fires must be strict complements`);
       }
     }
     return stale;
@@ -831,11 +815,13 @@ interface BinUtilizationExpectation {
 }
 
 function binUtilizationExpect(c: BinUtilizationCase): BinUtilizationExpectation {
+  // The expected verdict is frozen in the fixture now that the primary
+  // comparison is the Blood kernel; only the bps projection is recomputed.
   const thresholdBps = binUtilizationThresholdBps(c.threshold);
   return {
     thresholdBps,
-    below: c.bin_known && binUtilizationBelowBps(c.active_count, c.total_bins, thresholdBps),
-    above: c.bin_known && binUtilizationAboveBps(c.active_count, c.total_bins, thresholdBps),
+    below: c.expected_below,
+    above: c.expected_above,
   };
 }
 
@@ -855,11 +841,11 @@ const binUtilization = {
           `${c.name}.thresholdBps: TS now ${want.thresholdBps}, fixture ${c.threshold_bps}`,
         );
       }
-      if (want.below !== c.expected_below) {
-        stale.push(`${c.name}.expectedBelow: TS now ${want.below}, fixture ${c.expected_below}`);
+      if (!c.bin_known && (c.expected_below || c.expected_above)) {
+        stale.push(`${c.name}: unknown bin provenance must not compare`);
       }
-      if (want.above !== c.expected_above) {
-        stale.push(`${c.name}.expectedAbove: TS now ${want.above}, fixture ${c.expected_above}`);
+      if (c.expected_below && c.expected_above) {
+        stale.push(`${c.name}: below/above are mutually exclusive`);
       }
     }
     return stale;
@@ -1113,24 +1099,15 @@ interface TicketSizingExpectation {
 
 function ticketSizingExpect(c: TicketSizingCase): TicketSizingExpectation {
   const sizeUsd = c.size_micro / 1_000_000;
-  const floorUsd = c.floor_micro / 1_000_000;
-  const staticMinUsd = c.static_min_micro / 1_000_000;
   const staticMaxUsd = c.static_max_micro / 1_000_000;
   const laneStaticUsd = c.lane_static_micro / 1_000_000;
   const equityUsd = c.equity_micro / 1_000_000;
-  const minPct = c.min_pct_ppm / 1_000_000;
   const maxPct = c.max_pct_ppm / 1_000_000;
   const lanePct = c.lane_pct_ppm / 1_000_000;
-  const belowFixed = belowEffectiveMinTicket(sizeUsd, {
-    entrySizeFloorUsd: floorUsd,
-    minEntrySizeUsd: staticMinUsd,
-  });
-  const belowTicket = belowEffectiveMinTicket(sizeUsd, {
-    entrySizeFloorUsd: floorUsd,
-    minEntrySizeUsd: staticMinUsd,
-    minEntrySizePct: minPct,
-    equityUsd,
-  });
+  // The min-ticket skip is Blood-primary now: the committed fixture's
+  // expected values are the frozen oracle (no TS recompute).
+  const belowFixed = c.expected_below_fixed_min;
+  const belowTicket = c.expected_below_min_ticket;
   const capped = applyEntryPercentageCeiling(sizeUsd, equityUsd, maxPct);
   const cappedMicro = usdToMicroUsd(capped) ?? 0n;
   const maxCap = dynamicMaxEntrySizeUsd({
@@ -1160,9 +1137,9 @@ const ticketSizing = {
     const stale: Diff[] = [];
     for (const c of parsed.data.cases) {
       const want = ticketSizingExpect(c);
+      // belowFixed/belowTicket are frozen fixture expectations (the TS oracle
+      // is deleted); only the still-TypeScript cap/ceiling math is recomputed.
       const bools: ReadonlyArray<readonly [string, boolean, boolean]> = [
-        ["belowFixed", want.belowFixed, c.expected_below_fixed_min],
-        ["belowTicket", want.belowTicket, c.expected_below_min_ticket],
         ["clamped", want.clamped, c.expected_clamped],
       ];
       for (const [label, got, stored] of bools) {
