@@ -26,7 +26,6 @@ import {
   MIN_FEE_IL_EVOLVED_MIN,
   MIN_FEE_IL_EVOLVED_MAX,
   MAX_FEE_IL_RATIO,
-  laneCapAllows,
   weightedEntryScore,
   resolveRangeHalfWidth,
   baselineHalfWidthForBinStep,
@@ -91,11 +90,7 @@ import {
   needsHotWindowStatsRefresh,
 } from "../engine/hot-window.js";
 import { resolveUniversePageSize } from "../engine/market-gate.js";
-import {
-  applyEntryPercentageCeiling,
-  ledgerPricingUnresolved,
-  shouldHoldForSupervisedApproval,
-} from "../engine/program.js";
+import { applyEntryPercentageCeiling, ledgerPricingUnresolved } from "../engine/program.js";
 import {
   MIN_ENTRY_EMPTY_BIN_MARGIN,
   classifyOorSide,
@@ -134,7 +129,6 @@ import { feeDecayExitFires, updateFeeDecayPeak } from "../engine/fee-decay-exit.
 import {
   adjustedRebalanceBenefitUsd,
   phase2RebalanceVerdict,
-  rebalanceDirectionOk,
   redistributionDue,
 } from "../engine/rebalance-policy.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
@@ -375,6 +369,38 @@ import { tokenBlockRowBlocksEnter } from "../engine/execution-helpers.js";
 const CANDIDATE_MIN_VOLUME_AUTH = 0.8;
 
 const LEAN = isLeanAvailable();
+
+// Policy-guard expectations are frozen in the committed Blood fixture
+// (`lane_cap_allows`, `supervised_hold`, `rebalance_direction_ok` were flipped
+// to Blood primary in Phase 4 batch 10; their TS twins are retired).
+// SAFETY: the committed policy-guard fixture schema matches the three arrays
+// asserted below (validated by scripts/blood/parity-policy-guards.ts).
+const POLICY_GUARD_FIXTURE = JSON.parse(
+  readFileSync(
+    new URL("../native/blood/fixtures/policy-guard-cases.json", import.meta.url),
+    "utf8",
+  ),
+) as {
+  readonly lane_cap: ReadonlyArray<{
+    readonly name: string;
+    readonly open_count: number;
+    readonly lane_cap: number;
+    readonly expected_allows: boolean;
+  }>;
+  readonly supervised_hold: ReadonlyArray<{
+    readonly name: string;
+    readonly mode: "autonomous" | "supervised";
+    readonly approved_applied: boolean;
+    readonly action: "ENTER" | "REBALANCE" | "EXIT" | "HOLD";
+    readonly expected_holds: boolean;
+  }>;
+  readonly rebalance_direction: ReadonlyArray<{
+    readonly name: string;
+    readonly direction: "both" | "up" | "down";
+    readonly delta_bins: number;
+    readonly expected_ok: boolean;
+  }>;
+};
 const describeIf = LEAN ? describe : describe.skip;
 
 // TS mirror of private feeIlHardFloorReason (program.ts:4695): blocks iff
@@ -2094,17 +2120,9 @@ describeIf("lean parity", () => {
     }
 
     // AX-I: normal-lane cap frontier (cap 0 = unlimited).
-    const laneVectors = [
-      { open: 99, cap: 0 },
-      { open: 2, cap: 3 },
-      { open: 3, cap: 3 },
-      { open: 5, cap: 3 },
-      { open: 0, cap: 1 },
-    ] as const;
-    for (const v of laneVectors) {
-      const ts = laneCapAllows(v.open, v.cap);
-      const lean = runLeanBool(`K.lane_cap_allows(${v.open}n, ${v.cap}n)`);
-      expect(lean).toBe(ts);
+    for (const v of POLICY_GUARD_FIXTURE.lane_cap) {
+      const lean = runLeanBool(`K.lane_cap_allows(${v.open_count}n, ${v.lane_cap}n)`);
+      expect(lean, v.name).toBe(v.expected_allows);
     }
 
     // AX-N: bear-market TA ENTER damper frontier (kernel existed, parity orphaned).
@@ -3951,23 +3969,18 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
     }
   });
 
-  it("directional rebalance kernel matches rebalanceDirectionOk across the grid", () => {
-    const dirs = [
-      ["both", 0],
-      ["up", 1],
-      ["down", 2],
-    ] as const;
-    const deltas = [-2, -1, 0, 1, 2];
-    for (const [direction, dirCode] of dirs) {
-      for (const delta of deltas) {
-        const ts = rebalanceDirectionOk(direction, delta);
-        const lean = runLeanBool(`K.rebalanceDirectionOk(${dirCode}n, ${delta}n)`);
-        expect(lean).toBe(ts);
-      }
+  it("directional rebalance kernel matches the frozen policy-guard fixture", () => {
+    const dirCodes: Readonly<Record<"both" | "up" | "down", number>> = {
+      both: 0,
+      up: 1,
+      down: 2,
+    };
+    for (const v of POLICY_GUARD_FIXTURE.rebalance_direction) {
+      const lean = runLeanBool(
+        `K.rebalanceDirectionOk(${dirCodes[v.direction]}n, ${v.delta_bins}n)`,
+      );
+      expect(lean, v.name).toBe(v.expected_ok);
     }
-    // Non-finite delta fails open in TS (host guard); the Nat/Int kernel has
-    // no NaN representation.
-    expect(rebalanceDirectionOk("up", Number.NaN)).toBe(true);
   });
 
   it("reshape kernel matches redistributionDue on absolute anchor-relative drift", () => {
@@ -5141,16 +5154,12 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
     }
   });
 
-  it("supervisedHold matches shouldHoldForSupervisedApproval across modes/actions", () => {
-    const modes = ["autonomous", "supervised"] as const;
-    const actions = ["ENTER", "REBALANCE", "EXIT", "HOLD"] as const;
-    for (const mode of modes) {
-      for (const approved of [false, true]) {
-        for (const action of actions) {
-          const ts = shouldHoldForSupervisedApproval(mode, approved, action);
-          expect(runLeanBool(`K.supervisedHold("${mode}", ${lb(approved)}, "${action}")`)).toBe(ts);
-        }
-      }
+  it("supervisedHold matches the frozen policy-guard fixture across modes/actions", () => {
+    for (const v of POLICY_GUARD_FIXTURE.supervised_hold) {
+      expect(
+        runLeanBool(`K.supervisedHold("${v.mode}", ${lb(v.approved_applied)}, "${v.action}")`),
+        v.name,
+      ).toBe(v.expected_holds);
     }
   });
 

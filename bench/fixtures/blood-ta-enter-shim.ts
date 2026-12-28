@@ -3,9 +3,10 @@
  * Test-only stand-in for `prism-blood-kernels serve` when the real binary is
  * unavailable (CI test shards carry no Blood toolchain). It answers the
  * Blood-primary families used by tests from their frozen integer laws
- * (`exit-ta-guards` / `ta_enter_blocked`, `shortfall`, `volume-auth`,
- * `bin-utilization`) over both single and batch NDJSON lines, and rejects
- * every other family (those stay behind the opt-in worker flag in tests).
+ * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards` lane cap / supervised
+ * hold / rebalance direction, `shortfall`, `volume-auth`, `bin-utilization`)
+ * over both single and batch NDJSON lines, and rejects every other family
+ * (those stay behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 
@@ -76,6 +77,49 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       name: c.name,
       blocks: c.enabled && c.known && (c.extended_top || c.broken_support),
     }));
+    return { family, ok: true, result: JSON.stringify(rows) };
+  }
+  if (family === "policy-guards") {
+    const args = parseArgs<{
+      lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
+      supervised_hold?: Array<{
+        name: string;
+        mode: string;
+        approved_applied: boolean;
+        action: string;
+      }>;
+      rebalance_direction?: Array<{ name: string; direction: string; delta_bins: number }>;
+    }>(rawArgs);
+    const rows: unknown[] = [];
+    for (const c of args.lane_cap ?? []) {
+      rows.push({
+        family: "lane_cap",
+        name: c.name,
+        allows: c.lane_cap <= 0 || c.open_count < c.lane_cap,
+      });
+    }
+    for (const c of args.supervised_hold ?? []) {
+      rows.push({
+        family: "supervised_hold",
+        name: c.name,
+        holds:
+          c.mode === "supervised" &&
+          !c.approved_applied &&
+          (c.action === "ENTER" || c.action === "REBALANCE"),
+      });
+    }
+    for (const c of args.rebalance_direction ?? []) {
+      rows.push({
+        family: "rebalance_direction",
+        name: c.name,
+        ok:
+          c.direction === "up"
+            ? c.delta_bins >= 0
+            : c.direction === "down"
+              ? c.delta_bins <= 0
+              : true,
+      });
+    }
     return { family, ok: true, result: JSON.stringify(rows) };
   }
   if (family === "shortfall") {

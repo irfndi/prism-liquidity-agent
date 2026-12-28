@@ -7,12 +7,18 @@
  * kernels run unchanged; any worker error, timeout, unparseable item, or
  * shadow mismatch falls back to the TypeScript oracle. Native family names
  * match `native/blood/prism_kernels.blood` (`FAMILIES`) verbatim.
+ *
+ * The policy-guards pre-entry gates (lane cap, supervised hold, rebalance
+ * direction) are Blood primary (Phase 4 batch 10): they dispatch through
+ * `runBloodKernelPrimary` regardless of the opt-in flags and carry no
+ * TypeScript twin.
  */
 import { z } from "zod";
 import {
   bloodKernelShadowEnabled,
   bloodKernelWorkerEnabled,
   runBloodKernelBatchWithFallback,
+  runBloodKernelPrimary,
   type BloodKernelWorker,
 } from "./blood-kernels-worker.js";
 import {
@@ -27,7 +33,8 @@ import {
 import { microUsdToUsd, usdToMicroUsd } from "./fixed-usd.js";
 import { estimateEntrySolLamports } from "./entry-sol-budget.js";
 import { MIN_SOL_FOR_ENTRY_LAMPORTS, SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "./constants.js";
-import { rebalanceDirectionOk, type RebalanceDirection } from "./rebalance-policy.js";
+import type { RebalanceDirection } from "./rebalance-policy.js";
+import { createLogger } from "./logger.js";
 import {
   allocationHeadroomUsd,
   evaluatePerPoolAllocation,
@@ -37,13 +44,13 @@ import {
 } from "./risk-service.js";
 import type { RiskWalletReserveOverrides } from "./contracts/strategy-and-risk.js";
 import type { ActionType, JsonValue } from "./types.js";
-import { laneCapAllows } from "./strategy-service.js";
-import { shouldHoldForSupervisedApproval } from "./cycle/proposal-dispatch.js";
 import { driftGateRejected } from "./strategy-service.js";
 import { systemOneCohortFloor, systemOnePromotionReady } from "./systemone-promotion.js";
 import { buildSystemOneReport } from "./systemone-report.js";
 import { screenToken2022Mint } from "./token2022-screen.js";
 import { versionPolicyBlocksAction, type VersionPolicyEvaluation } from "./version-policy.js";
+
+const logger = createLogger("blood-policy-kernels");
 
 const KERNEL_FAMILY = {
   policyGuards: "policy-guards",
@@ -143,32 +150,43 @@ function policyGuardArgs(overrides: {
 const laneCapRowSchema = z
   .array(z.object({ family: z.literal("lane_cap"), name: z.string(), allows: z.boolean() }))
   .length(1)
-  .transform((rows) => rows[0]?.allows ?? false);
+  .transform((rows) => rows[0]?.allows ?? true);
 
+/**
+ * Normal-lane open-position cap (`lane_cap_allows`), Blood primary.
+ * Failure policy: fail open (allow the ENTER) when the kernel is unavailable
+ * or the inputs are out of domain; the global MAX_OPEN_POSITIONS and risk
+ * gates still bound exposure, and a Blood outage must not freeze the lane.
+ */
 export async function laneCapAllowsKernel(
   openCount: number,
   cap: number,
   deps: PolicyKernelDeps = {},
 ): Promise<boolean> {
-  const fallback = laneCapAllows(openCount, cap);
-  if (!safeNonNegInt(openCount) || !safeNonNegInt(cap)) return fallback;
-  const args = policyGuardArgs({
-    laneCap: [
-      { name: "policy-lane-cap", open_count: openCount, lane_cap: cap, expected_allows: fallback },
-    ],
+  if (!safeNonNegInt(openCount) || !safeNonNegInt(cap)) {
+    logger.warn(
+      `[policy-guards] lane_cap_allows non-integer input (open=${String(openCount)}, cap=${String(cap)}) — fail-open: ENTER allowed`,
+    );
+    return true;
+  }
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: KERNEL_FAMILY.policyGuards,
+    args: policyGuardArgs({
+      laneCap: [
+        { name: "policy-lane-cap", open_count: openCount, lane_cap: cap, expected_allows: true },
+      ],
+    }),
+    schema: laneCapRowSchema,
+    worker: deps.worker,
+    env: deps.env,
   });
-  const [allows] = await runPolicyKernelBatch(
-    [
-      {
-        family: KERNEL_FAMILY.policyGuards,
-        args,
-        schema: laneCapRowSchema,
-        fallback: () => fallback,
-      },
-    ] as const,
-    deps,
-  );
-  return allows;
+  if (!outcome.ok) {
+    logger.warn(
+      `[policy-guards] Blood lane_cap_allows unavailable (${outcome.code}: ${outcome.message}) — fail-open: ENTER allowed`,
+    );
+    return true;
+  }
+  return outcome.value;
 }
 
 const supervisedHoldRowSchema = z
@@ -176,36 +194,42 @@ const supervisedHoldRowSchema = z
   .length(1)
   .transform((rows) => rows[0]?.holds ?? false);
 
+/**
+ * Supervised-mode approval hold (`should_hold_for_supervised_approval`), Blood
+ * primary. Failure policy: fail open (do not hold) when the kernel is
+ * unavailable; deterministic EXIT/HOLD decisions are never held, and the
+ * gate's blocking shape follows the entry-gate convention.
+ */
 export async function shouldHoldForSupervisedApprovalKernel(
   mode: "autonomous" | "supervised",
   approvedApplied: boolean,
   action: ActionType,
   deps: PolicyKernelDeps = {},
 ): Promise<boolean> {
-  const fallback = shouldHoldForSupervisedApproval(mode, approvedApplied, action);
-  const args = policyGuardArgs({
-    supervisedHold: [
-      {
-        name: "policy-supervised-hold",
-        mode,
-        approved_applied: approvedApplied,
-        action,
-        expected_holds: fallback,
-      },
-    ],
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: KERNEL_FAMILY.policyGuards,
+    args: policyGuardArgs({
+      supervisedHold: [
+        {
+          name: "policy-supervised-hold",
+          mode,
+          approved_applied: approvedApplied,
+          action,
+          expected_holds: false,
+        },
+      ],
+    }),
+    schema: supervisedHoldRowSchema,
+    worker: deps.worker,
+    env: deps.env,
   });
-  const [holds] = await runPolicyKernelBatch(
-    [
-      {
-        family: KERNEL_FAMILY.policyGuards,
-        args,
-        schema: supervisedHoldRowSchema,
-        fallback: () => fallback,
-      },
-    ] as const,
-    deps,
-  );
-  return holds;
+  if (!outcome.ok) {
+    logger.warn(
+      `[policy-guards] Blood supervised_hold unavailable (${outcome.code}: ${outcome.message}) — fail-open: decision not held`,
+    );
+    return false;
+  }
+  return outcome.value;
 }
 
 const rebalanceDirectionRowSchema = z
@@ -213,35 +237,49 @@ const rebalanceDirectionRowSchema = z
   .length(1)
   .transform((rows) => rows[0]?.ok ?? true);
 
+/**
+ * Directional rebalance gate (`rebalance_direction_ok`), Blood primary.
+ * Failure policy: fail open (allow the rebalance) when the kernel is
+ * unavailable; rebalances are not a protective exit, so a Blood outage must
+ * not freeze recovery paths.
+ */
 export async function rebalanceDirectionOkKernel(
   direction: RebalanceDirection,
   deltaBins: number,
   deps: PolicyKernelDeps = {},
 ): Promise<boolean> {
-  const fallback = rebalanceDirectionOk(direction, deltaBins);
-  if (!safeInt(deltaBins)) return fallback;
-  const args = policyGuardArgs({
-    rebalanceDirection: [
-      {
-        name: "policy-rebalance-direction",
-        direction,
-        delta_bins: deltaBins,
-        expected_ok: fallback,
-      },
-    ],
+  if (!Number.isFinite(deltaBins)) {
+    logger.warn(
+      `[policy-guards] rebalance_direction_ok non-finite delta (${String(deltaBins)}) — fail-open: rebalance allowed`,
+    );
+    return true;
+  }
+  // The kernel decision depends only on the sign of the delta; an odd-width
+  // pair of bin centers yields a half-bin delta, projected to its exact sign.
+  const deltaProjection = Number.isSafeInteger(deltaBins) ? deltaBins : Math.sign(deltaBins);
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: KERNEL_FAMILY.policyGuards,
+    args: policyGuardArgs({
+      rebalanceDirection: [
+        {
+          name: "policy-rebalance-direction",
+          direction,
+          delta_bins: deltaProjection,
+          expected_ok: true,
+        },
+      ],
+    }),
+    schema: rebalanceDirectionRowSchema,
+    worker: deps.worker,
+    env: deps.env,
   });
-  const [ok] = await runPolicyKernelBatch(
-    [
-      {
-        family: KERNEL_FAMILY.policyGuards,
-        args,
-        schema: rebalanceDirectionRowSchema,
-        fallback: () => fallback,
-      },
-    ] as const,
-    deps,
-  );
-  return ok;
+  if (!outcome.ok) {
+    logger.warn(
+      `[policy-guards] Blood rebalance_direction_ok unavailable (${outcome.code}: ${outcome.message}) — fail-open: rebalance allowed`,
+    );
+    return true;
+  }
+  return outcome.value;
 }
 
 // ─── companion-guard ─────────────────────────────────────────────────────────

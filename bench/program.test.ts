@@ -15,8 +15,8 @@ import {
   isProposalStale,
   decisionChangesExecutableBehavior,
   recordAppliedProposalRiskDenial,
-  shouldHoldForSupervisedApproval,
 } from "../engine/program.js";
+import { shouldHoldForSupervisedApprovalKernel } from "../engine/blood-policy-kernels.js";
 import { resolveEnterDailyFeesUsd } from "../engine/fee-capture.js";
 import type { AgentDecision } from "../engine/types.js";
 import { EntryPrepError } from "../engine/errors.js";
@@ -1146,26 +1146,30 @@ describe("isProposalStale", () => {
 });
 
 describe("shouldHoldForSupervisedApproval", () => {
-  it("holds ENTER and REBALANCE in supervised mode without an approved proposal", () => {
-    expect(shouldHoldForSupervisedApproval("supervised", false, "ENTER")).toBe(true);
-    expect(shouldHoldForSupervisedApproval("supervised", false, "REBALANCE")).toBe(true);
+  it("holds ENTER and REBALANCE in supervised mode without an approved proposal", async () => {
+    expect(await shouldHoldForSupervisedApprovalKernel("supervised", false, "ENTER")).toBe(true);
+    expect(await shouldHoldForSupervisedApprovalKernel("supervised", false, "REBALANCE")).toBe(
+      true,
+    );
   });
 
-  it("does not hold deterministic EXITs — the engine keeps final safety authority", () => {
-    expect(shouldHoldForSupervisedApproval("supervised", false, "EXIT")).toBe(false);
+  it("does not hold deterministic EXITs — the engine keeps final safety authority", async () => {
+    expect(await shouldHoldForSupervisedApprovalKernel("supervised", false, "EXIT")).toBe(false);
   });
 
-  it("does not hold HOLD decisions", () => {
-    expect(shouldHoldForSupervisedApproval("supervised", false, "HOLD")).toBe(false);
+  it("does not hold HOLD decisions", async () => {
+    expect(await shouldHoldForSupervisedApprovalKernel("supervised", false, "HOLD")).toBe(false);
   });
 
-  it("does not hold when an approved queued proposal was applied", () => {
-    expect(shouldHoldForSupervisedApproval("supervised", true, "ENTER")).toBe(false);
+  it("does not hold when an approved queued proposal was applied", async () => {
+    expect(await shouldHoldForSupervisedApprovalKernel("supervised", true, "ENTER")).toBe(false);
   });
 
-  it("never holds in autonomous mode (proposals stored, never applied)", () => {
-    expect(shouldHoldForSupervisedApproval("autonomous", false, "ENTER")).toBe(false);
-    expect(shouldHoldForSupervisedApproval("autonomous", false, "REBALANCE")).toBe(false);
+  it("never holds in autonomous mode (proposals stored, never applied)", async () => {
+    expect(await shouldHoldForSupervisedApprovalKernel("autonomous", false, "ENTER")).toBe(false);
+    expect(await shouldHoldForSupervisedApprovalKernel("autonomous", false, "REBALANCE")).toBe(
+      false,
+    );
   });
 });
 

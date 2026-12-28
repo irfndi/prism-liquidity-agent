@@ -62,7 +62,6 @@ export {
   recordAppliedProposalRiskDenial,
   resolveNormalEnterSize,
   retryBlockedProposalConsumption,
-  shouldHoldForSupervisedApproval,
   unconsumedBlockedProposalSet,
 } from "./cycle/proposal-dispatch.js";
 export type { NormalEnterSize, NormalEnterSizeInput } from "./cycle/proposal-dispatch.js";
