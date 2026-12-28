@@ -89,6 +89,7 @@ import { loadStrategySection } from "./config/sections/strategy.js";
 import { loadMarketScanSection } from "./config/sections/market-scan.js";
 import { loadLaunchVenuesSection } from "./config/sections/launch-venues.js";
 import { loadStorageAndLanesSection } from "./config/sections/storage-and-lanes.js";
+import { deriveLadderSlots } from "./config/derived-policy.js";
 
 export type { AppConfig } from "./config/types.js";
 export { ENV_ONLY_KEYS, isEnvOnlyConfigKey } from "./config/fields.js";
@@ -781,6 +782,21 @@ export function applyCapitalTierDefaults(
   return next;
 }
 
+/**
+ * Fill Tier 1 derived defaults (`docs/config-layers.md` §3) for keys no
+ * explicit layer set. T1-7: `lanes.ladder` derives `MAX_POSITIONS_PER_POOL = 2`
+ * when the operator did not pin it; explicit values always win.
+ */
+function applyTier1DerivedDefaults(
+  cfg: AppConfig,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): AppConfig {
+  if (cfg.ladderEnabled !== true || !envValueUnset("MAX_POSITIONS_PER_POOL", env)) return cfg;
+  const derived = deriveLadderSlots(true);
+  if (cfg.maxPositionsPerPool >= derived) return cfg;
+  return { ...cfg, maxPositionsPerPool: derived };
+}
+
 const configLoadHelpers: ConfigLoadHelpers = {
   registerConfigDefault,
   validatedNumber,
@@ -861,7 +877,11 @@ const loadConfig = Effect.gen(function* () {
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
   const resolved = clampEntryVolumeAuthFloor(
-    applyDbOverridesIfPresent(applyCapitalTierDefaults(cfg, env), isTest, env),
+    applyDbOverridesIfPresent(
+      applyTier1DerivedDefaults(applyCapitalTierDefaults(cfg, env), env),
+      isTest,
+      env,
+    ),
   );
   // Credentials are checked against the EFFECTIVE target (after the sidecar),
   // so a DB-selected provider is neither falsely warned nor skipped.

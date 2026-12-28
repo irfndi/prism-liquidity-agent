@@ -1,0 +1,21 @@
+/**
+ * Tier 1 derived policy helpers (`docs/config-layers.md` §3).
+ *
+ * Each helper is a pure, integer-exact formula over Tier 0 switches with a
+ * static fallback. Callers apply it only when no explicit layer set the key,
+ * so an operator override always wins.
+ */
+
+/** Provenance rule id for T1-7 (two-venue sizing and ladder topology). */
+export const LADDER_SLOTS_RULE = "T1-7";
+
+/** Provenance formula string for T1-7. */
+export const LADDER_SLOTS_FORMULA = "max(operator_value, lanes.ladder ? 2 : 1)";
+
+/**
+ * `MAX_POSITIONS_PER_POOL` for an unset operator value: two ladder legs when
+ * `lanes.ladder` is on, else the loader's one-slot static fallback.
+ */
+export function deriveLadderSlots(ladderEnabled: boolean): number {
+  return ladderEnabled ? 2 : 1;
+}
