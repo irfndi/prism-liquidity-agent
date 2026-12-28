@@ -54,6 +54,8 @@ export type VenueLiquidityState =
       readonly tickSpacing: number;
       /** Q64.64 sqrt price as a decimal string, when the source exposes it. */
       readonly sqrtPriceX64: string | null;
+      /** Q64.96 sqrt price as a decimal string (EVM CLMM pools), when exposed. */
+      readonly sqrtPriceX96?: string | null | undefined;
       /** Active in-range liquidity as a decimal string, when exposed. */
       readonly activeLiquidity: string | null;
       readonly feeTierPpm: number | null;

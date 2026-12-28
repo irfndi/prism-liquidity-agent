@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import type { Database, SQLQueryBindings, Statement } from "bun:sqlite";
 import type { RaydiumVenue } from "../types.js";
-import type { VenueId } from "../venue.js";
+import type { VenueChainId, VenueId } from "../venue.js";
 import {
   assertCompatibleDbSchemaVersion,
   DatabaseBusyError,
@@ -333,6 +333,12 @@ export function writeBooleanColumn(value: boolean | null | undefined): number | 
  * legacy row and reads as "meteora-dlmm" (the historical sole venue); any
  * unrecognized stored value fails closed instead of pretending to be DLMM.
  */
+/** Narrow a stored chain id to the known chain tags; legacy/NULL reads as "solana". */
+export function parseVenueChainId(value: SqlValue | undefined): VenueChainId {
+  if (value === "solana" || value === "robinhood") return value;
+  return "solana";
+}
+
 export function parseVenueId(value: SqlValue | undefined): VenueId {
   if (value == null || value === "") return "meteora-dlmm";
   switch (value) {
@@ -342,6 +348,7 @@ export function parseVenueId(value: SqlValue | undefined): VenueId {
     case "raydium-cpmm":
     case "raydium-clmm":
     case "orca-whirlpool":
+    case "robinhood-evm":
       return value;
     default:
       throw new Error(`Unknown venue id in database: ${String(value)}`);

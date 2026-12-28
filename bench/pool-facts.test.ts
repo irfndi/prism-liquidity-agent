@@ -47,7 +47,7 @@ describe("PoolFacts capability projection per venue", () => {
       });
       const isBins = venue.pricingModel === "bins";
       const isTicks = venue.pricingModel === "concentrated-ticks";
-      expect(facts.chainId).toBe("solana");
+      expect(facts.chainId).toBe(venueById(venue.id).chainId);
       expect(facts.ranged).toBe(venue.ranged);
       expect(facts.spacingBps).toBe(isBins ? 100 : isTicks ? 60 : null);
       expect(facts.activeBinId).toBe(isBins ? 101 : null);
@@ -100,7 +100,7 @@ describe("PoolFacts bps range / OOR / drift", () => {
     expect(below.oorSide).toBe("below");
   });
 
-  it("uses ticks × tickSpacing for tick venues and price ratios when prices are given", () => {
+  it("uses tick-price ratios for tick venues and price ratios when prices are given", () => {
     const ticks = projectPoolFacts({
       venue: "orca-whirlpool",
       currentTick: 1_008,
@@ -110,8 +110,30 @@ describe("PoolFacts bps range / OOR / drift", () => {
     });
     expect(ticks.inRange).toBe(false);
     expect(ticks.oorSide).toBe("above");
-    expect(ticks.lowerEdgeDistanceBps).toBe(864);
-    expect(ticks.upperEdgeDistanceBps).toBe(-64);
+    expect(ticks.lowerEdgeDistanceBps).toBe(109);
+    expect(ticks.upperEdgeDistanceBps).toBe(-8);
+
+    const atUpper = projectPoolFacts({
+      venue: "orca-whirlpool",
+      currentTick: 1_000,
+      lowerTick: 900,
+      upperTick: 1_000,
+      tickSpacing: 8,
+    });
+    expect(atUpper.inRange).toBe(false);
+    expect(atUpper.oorSide).toBe("above");
+
+    const symmetric = projectPoolFacts({
+      venue: "robinhood-evm",
+      currentTick: 0,
+      lowerTick: -60,
+      upperTick: 60,
+      tickSpacing: 60,
+    });
+    expect(symmetric.inRange).toBe(true);
+    expect(symmetric.lowerEdgeDistanceBps).toBe(60);
+    expect(symmetric.upperEdgeDistanceBps).toBe(60);
+    expect(symmetric.rangeWidthBps).toBe(121);
 
     const price = projectPoolFacts({
       venue: "meteora-dlmm-pro",

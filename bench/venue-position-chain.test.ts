@@ -24,6 +24,24 @@ describe("position writes thread chainId from the venue descriptor", () => {
           .query("SELECT venue, chain_id FROM positions WHERE position_id = 'venue-chain-test'")
           .get(),
       ).toEqual({ venue: "raydium-clmm", chain_id: venueById("raydium-clmm").chainId });
+      const robinhood = {
+        ...makePosition({
+          positionId: "venue-chain-robinhood-test",
+          lowerBinId: 0,
+          upperBinId: 10,
+        }),
+        venue: "robinhood-evm" as const,
+        chainId: "robinhood" as const,
+      };
+      Effect.runSync(store.savePosition(robinhood));
+      const loaded = Effect.runSync(store.getPosition("venue-chain-robinhood-test"));
+      expect(loaded?.chainId).toBe("robinhood");
+      Effect.runSync(store.savePosition(loaded!));
+      expect(
+        db
+          .query("SELECT chain_id FROM positions WHERE position_id = 'venue-chain-robinhood-test'")
+          .get(),
+      ).toEqual({ chain_id: "robinhood" });
     } finally {
       db.close();
     }

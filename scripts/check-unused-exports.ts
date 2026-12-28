@@ -137,6 +137,14 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "engine/venue.ts",
     "single venue descriptor registry — deliberate protocol-constant / capability surface kept for fail-closed readers and parity tests",
   ],
+  [
+    "engine/chains/robinhood.ts",
+    "read-only Robinhood Chain EVM chain descriptor/context awaiting engine wiring (test/parity surface)",
+  ],
+  [
+    "engine/venues/robinhood-evm-readonly.ts",
+    "read-only Robinhood Chain EVM pool adapter behind the read-only VenueAdapter subset awaiting engine wiring (test/parity surface)",
+  ],
 ]);
 
 /**

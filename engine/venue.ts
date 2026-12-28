@@ -1,7 +1,8 @@
 /**
  * Venue descriptor registry — the single source of truth for venue identity.
  *
- * One entry per Solana LP venue carries its chain, program ID, pool kind,
+ * One entry per LP venue carries its chain, program ID (or chain-seam venue
+ * identifier for an EVM venue), pool kind,
  * capability flags, execution-mode spec and quoting entry point. Legacy
  * capability/spec readers (`VENUE_CAPABILITIES`, `venueById`,
  * `venueByProgramId`, `VENUE_REGISTRY`, `getVenueSpec`, `listVenues`) are
@@ -31,12 +32,13 @@ export type VenueId =
   | "raydium-amm-v4"
   | "raydium-cpmm"
   | "raydium-clmm"
-  | "orca-whirlpool";
+  | "orca-whirlpool"
+  | "robinhood-evm";
 
-export type VenueChainId = "solana";
+export type VenueChainId = "solana" | "robinhood";
 
 /** Swap/quote entry point used for this venue's swap legs. */
-type VenueQuotingEntryPoint = "jupiter";
+type VenueQuotingEntryPoint = "jupiter" | "evm";
 
 /**
  * Minimal structural swap-quote seam a venue quotes through. `AdapterApi`'s
@@ -504,6 +506,27 @@ const BASE_VENUE_DESCRIPTORS: ReadonlyArray<VenueDescriptorBase> = [
       dataSources: ["damm-v2-datapi", "meteora-datapi", "dexscreener", "solana-rpc", "jupiter"],
     },
   },
+  {
+    id: "robinhood-evm",
+    label: "Robinhood Chain EVM",
+    chainId: "robinhood",
+    // EVM pools are addressed by contract address, not a Solana program id.
+    // The field carries the read-only chain-seam venue identifier so the
+    // descriptor lookup stays total; EVM routing never resolves by program id.
+    programId: "robinhood-evm",
+    poolKind: "clmm-ticks",
+    quotingEntryPoint: "evm",
+    pricingModel: "concentrated-ticks",
+    positionModel: "position-nft",
+    feeAccounting: "claimable-fees",
+    ranged: true,
+    atomicRebalance: false,
+    supportsLockOrVesting: false,
+    hasClaimableRewards: false,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+    execution: null,
+  },
 ];
 
 const VENUE_DESCRIPTORS: ReadonlyArray<VenueDescriptor> = BASE_VENUE_DESCRIPTORS.map((base) => ({
@@ -522,6 +545,7 @@ const BY_ID: Readonly<Record<VenueId, VenueDescriptor>> = {
   "raydium-clmm": VENUE_DESCRIPTORS[4]!,
   "orca-whirlpool": VENUE_DESCRIPTORS[5]!,
   "meteora-damm-v2": VENUE_DESCRIPTORS[6]!,
+  "robinhood-evm": VENUE_DESCRIPTORS[7]!,
 };
 
 const BY_PROGRAM_ID: ReadonlyMap<string, VenueDescriptor> = new Map(
