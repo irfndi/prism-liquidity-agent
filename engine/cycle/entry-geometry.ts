@@ -263,6 +263,20 @@ export function resolveRunnerEntryGeometry(
         "[sol-bid-range] Blood sol-bid kernel decision unavailable — refusing runner entry geometry",
     };
   }
+  const entryAdmitted = decisions?.solBidEntryAdmitted;
+  if (entryAdmitted === undefined) {
+    return {
+      ok: false,
+      reason:
+        "[sol-bid-range] Blood sol-bid entry kernel decision unavailable — refusing runner entry geometry",
+    };
+  }
+  if (!entryAdmitted) {
+    return {
+      ok: false,
+      reason: "[sol-bid-range] Blood sol-bid entry kernel refused the band geometry",
+    };
+  }
   const ladder = researchActive ? null : resolveRunnerSellLadderPlan(config, activeBinId, true);
   if (ladder?.applied === true && ladder.lowerBinId !== null && ladder.upperBinId !== null) {
     return {

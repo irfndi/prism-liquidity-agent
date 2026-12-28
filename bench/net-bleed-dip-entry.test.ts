@@ -21,11 +21,8 @@ import { program } from "../engine/program.js";
 import { positionRangeStatsMetadataKey } from "../engine/range-stats.js";
 import { AuditService, DbService } from "../engine/services.js";
 import { computePositionSignedNetDailyPct } from "../engine/cycle/program-policy.js";
-import {
-  isNetBleedCandidate,
-  isNetBleedInRange,
-  netBleedFires,
-} from "../engine/cycle/launch-helpers.js";
+import { isNetBleedCandidate, netBleedFires } from "../engine/cycle/launch-helpers.js";
+import { frozenIsNetBleedInRange as isNetBleedInRange } from "../scripts/blood/oracle-runner-guards.js";
 import type { AppConfig } from "../engine/config-service.js";
 import {
   asOwner,

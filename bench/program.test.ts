@@ -285,13 +285,13 @@ describe("executeLive", () => {
     };
   }
 
-  it("calls prepareEntryTokens on a live ENTER decision", () => {
+  it("calls prepareEntryTokens on a live ENTER decision", async () => {
     const poolAddress = "TestPool111111111111111111111111111111111111";
     const positionSizeUsd = 1234;
 
     const prepareSpy = vi.fn().mockReturnValue(Effect.void);
 
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(
         {
           runnerSwapCostPct: 0,
@@ -333,7 +333,7 @@ describe("executeLive", () => {
     expect(prepareSpy).toHaveBeenCalledWith(poolAddress, positionSizeUsd, undefined);
   });
 
-  it("skips enterPosition when prepareEntryTokens fails", () => {
+  it("skips enterPosition when prepareEntryTokens fails", async () => {
     const poolAddress = "TestPool111111111111111111111111111111111111";
     const positionSizeUsd = 1234;
 
@@ -352,7 +352,7 @@ describe("executeLive", () => {
       enterPosition: enterPositionSpy,
     };
 
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(
         {
           runnerSwapCostPct: 0,
@@ -402,7 +402,7 @@ describe("executeLive", () => {
     expect(enterPositionSpy).not.toHaveBeenCalled();
   });
 
-  it("passes the resolved entry strategy shape to the adapter", () => {
+  it("passes the resolved entry strategy shape to the adapter", async () => {
     const poolAddress = "TestPool111111111111111111111111111111111111";
     const positionSizeUsd = 1234;
 
@@ -424,7 +424,7 @@ describe("executeLive", () => {
         }),
     );
 
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(
         {
           runnerSwapCostPct: 0,
@@ -468,7 +468,7 @@ describe("executeLive", () => {
     });
   });
 
-  it("records single-sided entry legs and metadata from the adapter result", () => {
+  it("records single-sided entry legs and metadata from the adapter result", async () => {
     const poolAddress = "TestPool111111111111111111111111111111111111";
     const positionSizeUsd = 1234;
 
@@ -476,7 +476,7 @@ describe("executeLive", () => {
     const db: DbApi = { ...makeDb(), savePositionEvent: savePositionEventSpy };
     const trackedPositions = new Map();
 
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(
         {
           runnerSwapCostPct: 0,
@@ -543,7 +543,7 @@ describe("executeLive", () => {
     expect(enterEvent?.metadata?.["strategySpec"]).toBe("spot");
   });
 
-  it("adds priced prep costs to entry overhead and poisons to null on a null feeUsd receipt", () => {
+  it("adds priced prep costs to entry overhead and poisons to null on a null feeUsd receipt", async () => {
     const poolAddress = "TestPool111111111111111111111111111111111111";
     const positionSizeUsd = 1234;
     const receiptBase = {
@@ -563,7 +563,7 @@ describe("executeLive", () => {
       const savePositionEventSpy = vi.fn().mockReturnValue(Effect.void);
       const trackedPositions = new Map();
       const db: DbApi = { ...makeDb(), savePositionEvent: savePositionEventSpy };
-      const result = Effect.runSync(
+      const result = await Effect.runPromise(
         executeLive(
           {
             runnerSwapCostPct: 0,
@@ -634,7 +634,7 @@ describe("executeLive", () => {
 });
 
 describe("executePaper paper/live parity", () => {
-  it("paper ENTER derives the range from strategy.recommendBinRange like live", () => {
+  it("paper ENTER derives the range from strategy.recommendBinRange like live", async () => {
     const poolAddress = "TestPool111111111111111111111111111111111111";
     const recommendBinRangeSpy = vi.fn(
       (activeBinId: number, _binStep: number, halfWidthOverride?: number) => ({
@@ -659,7 +659,7 @@ describe("executePaper paper/live parity", () => {
     });
     const trackedPositions = new Map();
 
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         {
           rugExitLossPct: 0.5,
@@ -706,7 +706,7 @@ describe("executePaper paper/live parity", () => {
     expect(pos?.upperBinId).toBe(5000 + 34);
   });
 
-  it("paper ladder ENTER returns both created position ids for audit attribution", () => {
+  it("paper ladder ENTER returns both created position ids for audit attribution", async () => {
     const strategy: StrategyApi = {
       computeMetrics: () => {
         throw new Error("not used");
@@ -728,7 +728,7 @@ describe("executePaper paper/live parity", () => {
       setMetadata: () => Effect.void,
     });
     const trackedPositions = new Map();
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         {
           rugExitLossPct: 0.5,
@@ -770,7 +770,7 @@ describe("executePaper paper/live parity", () => {
     expect(new Set(result.positionIds)).toEqual(new Set(trackedPositions.keys()));
   });
 
-  it("paper ENTER passes the runner dip offset into the range (reaches execution)", () => {
+  it("paper ENTER passes the runner dip offset into the range (reaches execution)", async () => {
     const poolAddress = "TestPool222222222222222222222222222222222222";
     const recommendBinRangeSpy = vi.fn(
       (activeBinId: number, _binStep: number, halfWidthOverride?: number, dip?: number) => ({
@@ -794,7 +794,7 @@ describe("executePaper paper/live parity", () => {
     });
     const trackedPositions = new Map();
 
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         {
           rugExitLossPct: 0.5,
@@ -862,7 +862,7 @@ describe("executePaper paper/live parity", () => {
     expect(pos?.launchRunnerAnchorPrice).toBeNull();
   });
 
-  it("paper ENTER seeds launch-runner fields only with dispatcher runner provenance", () => {
+  it("paper ENTER seeds launch-runner fields only with dispatcher runner provenance", async () => {
     const poolAddress = "TestPoolRunnerSeed11111111111111111111111111";
     const strategy: StrategyApi = {
       computeMetrics: () => {
@@ -887,7 +887,7 @@ describe("executePaper paper/live parity", () => {
       savePositionEvent: () => Effect.void,
     });
     const trackedPositions = new Map();
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         {
           rugExitLossPct: 0.5,
@@ -940,7 +940,7 @@ describe("executePaper paper/live parity", () => {
     expect(pos?.launchRunnerAnchorPrice).toBe(150);
   });
 
-  it("paper runner scale-in credits the top-up to tokenY for a below-market band (issue #600)", () => {
+  it("paper runner scale-in credits the top-up to tokenY for a below-market band (issue #600)", async () => {
     const poolAddress = "TestPool333333333333333333333333333333333333";
     const strategy: StrategyApi = {
       computeMetrics: () => {
@@ -970,7 +970,7 @@ describe("executePaper paper/live parity", () => {
       upperBinId: 4882,
     });
     const trackedPositions = new Map([[position.positionId, position]]);
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         {
           rugExitLossPct: 0.5,
@@ -1079,7 +1079,7 @@ describe("estimatePositionValue", () => {
     };
   }
 
-  it("revalues the entry legs at the current price (HODL mark)", () => {
+  it("revalues the entry legs at the current price (HODL mark)", async () => {
     // 500 X-leg at entry price 150; price unchanged → 500 + 500 = 1000.
     expect(estimatePositionValue(makePos(), makePool(150))).toBe(1000);
     // Price +10% → X leg 550 + Y leg 500 = 1050.
@@ -1088,18 +1088,18 @@ describe("estimatePositionValue", () => {
     expect(estimatePositionValue(makePos(), makePool(135))).toBe(950);
   });
 
-  it("falls back to the cost basis when entry legs are unknown", () => {
+  it("falls back to the cost basis when entry legs are unknown", async () => {
     // Pre-v16 rows have NULL entry legs: never fabricate a drawdown.
     const pos = makePos({ entryPriceUsd: null, entryAmountXUsd: null, entryAmountYUsd: null });
     expect(estimatePositionValue(pos, makePool(120))).toBe(1000);
   });
 
-  it("falls back to the cost basis when the price is not positive", () => {
+  it("falls back to the cost basis when the price is not positive", async () => {
     expect(estimatePositionValue(makePos(), makePool(0))).toBe(1000);
     expect(estimatePositionValue(makePos(), makePool(Number.NaN))).toBe(1000);
   });
 
-  it("never drops below the cost basis via bin drift (no phantom drawdown)", () => {
+  it("never drops below the cost basis via bin drift (no phantom drawdown)", async () => {
     // The old drift heuristic returned 500 here ("value halved") even though
     // the pool price barely moved; the HODL mark only moves with price.
     const pos = makePos({ depositedUsd: 41.63, entryAmountXUsd: 20.82, entryAmountYUsd: 20.82 });
@@ -1126,19 +1126,19 @@ describe("isProposalStale", () => {
     };
   }
 
-  it("returns false when both staleMs and expiresAt are in the future", () => {
+  it("returns false when both staleMs and expiresAt are in the future", async () => {
     const now = 1000;
     const proposal = makeProposal(0, 2000);
     expect(isProposalStale(proposal, 5000, now)).toBe(false);
   });
 
-  it("returns true when past the configured staleMs", () => {
+  it("returns true when past the configured staleMs", async () => {
     const now = 6000;
     const proposal = makeProposal(0, 2000);
     expect(isProposalStale(proposal, 5000, now)).toBe(true);
   });
 
-  it("returns true when past the explicit expiresAt even if within staleMs", () => {
+  it("returns true when past the explicit expiresAt even if within staleMs", async () => {
     const now = 1500;
     const proposal = makeProposal(0, 1000);
     expect(isProposalStale(proposal, 10_000, now)).toBe(true);
@@ -1473,18 +1473,18 @@ describe("decisionChangesExecutableBehavior", () => {
     ...overrides,
   });
 
-  it("is false for pure preserve-original echoes", () => {
+  it("is false for pure preserve-original echoes", async () => {
     expect(decisionChangesExecutableBehavior(base(), base({ reasoning: "advisor" }))).toBe(false);
   });
 
-  it("is true when action or confidence changes", () => {
+  it("is true when action or confidence changes", async () => {
     expect(
       decisionChangesExecutableBehavior(base(), base({ action: "EXIT", confidence: 0.5 })),
     ).toBe(true);
     expect(decisionChangesExecutableBehavior(base(), base({ confidence: 0.9 }))).toBe(true);
   });
 
-  it("is true when positionSizeUsd appears, disappears, or changes", () => {
+  it("is true when positionSizeUsd appears, disappears, or changes", async () => {
     expect(decisionChangesExecutableBehavior(base(), base({ positionSizeUsd: 1_000 }))).toBe(true);
     expect(decisionChangesExecutableBehavior(base({ positionSizeUsd: 1_000 }), base())).toBe(true);
     expect(
@@ -1501,7 +1501,7 @@ describe("decisionChangesExecutableBehavior", () => {
     ).toBe(false);
   });
 
-  it("is true when rebalanceParams appear, disappear, or change bin ids", () => {
+  it("is true when rebalanceParams appear, disappear, or change bin ids", async () => {
     const params = { newLowerBinId: 100, newUpperBinId: 110, slippageBps: 0 };
     expect(decisionChangesExecutableBehavior(base(), base({ rebalanceParams: params }))).toBe(true);
     expect(decisionChangesExecutableBehavior(base({ rebalanceParams: params }), base())).toBe(true);
@@ -1513,7 +1513,7 @@ describe("decisionChangesExecutableBehavior", () => {
     ).toBe(true);
   });
 
-  it("ignores slippage-only differences, mirroring rebalanceParamsEqual", () => {
+  it("ignores slippage-only differences, mirroring rebalanceParamsEqual", async () => {
     expect(
       decisionChangesExecutableBehavior(
         base({
@@ -1526,7 +1526,7 @@ describe("decisionChangesExecutableBehavior", () => {
     ).toBe(false);
   });
 
-  it("treats a confidence nudge across the gate threshold as a behavior change", () => {
+  it("treats a confidence nudge across the gate threshold as a behavior change", async () => {
     expect(
       decisionChangesExecutableBehavior(
         base({ confidence: 0.652 }),
@@ -1584,7 +1584,7 @@ describe("recordAppliedProposalRiskDenial", () => {
 });
 
 describe("buildPositionSnapshots", () => {
-  it("maps tracked positions to agent state snapshots", () => {
+  it("maps tracked positions to agent state snapshots", async () => {
     const now = 1_000_000;
     const positions = [
       {
@@ -1682,13 +1682,13 @@ describe("buildPositionSnapshots", () => {
     }
   });
 
-  it("returns an empty array when no positions are tracked", () => {
+  it("returns an empty array when no positions are tracked", async () => {
     expect(buildPositionSnapshots([])).toEqual([]);
   });
 });
 
 describe("resolveEnterDailyFeesUsd", () => {
-  it("returns the minimum across windows (a measured zero flows through)", () => {
+  it("returns the minimum across windows (a measured zero flows through)", async () => {
     // A measured zero in any window is known-negative economics, not
     // missing data — the gate must see the 0, never a null bypass.
     expect(
@@ -1701,7 +1701,7 @@ describe("resolveEnterDailyFeesUsd", () => {
     ).toBe(0);
   });
 
-  it("falls back to datapi fees24h when windows are absent", () => {
+  it("falls back to datapi fees24h when windows are absent", async () => {
     expect(
       resolveEnterDailyFeesUsd(
         { feeTvlRatio1h: null, feeTvlRatio12h: null, feeTvlRatio24h: null },
@@ -1712,7 +1712,7 @@ describe("resolveEnterDailyFeesUsd", () => {
     ).toBe(300);
   });
 
-  it("fails open (null) for non-datapi sources without windows", () => {
+  it("fails open (null) for non-datapi sources without windows", async () => {
     expect(
       resolveEnterDailyFeesUsd(
         { feeTvlRatio1h: null, feeTvlRatio12h: null, feeTvlRatio24h: null },

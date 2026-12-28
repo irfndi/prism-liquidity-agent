@@ -155,32 +155,6 @@ export function resolveSolBidBand(input: {
   };
 }
 
-interface SolBidFillFacts {
-  readonly activeBinId: number | null | undefined;
-  readonly upperBinId: number | null | undefined;
-  readonly cumulativeFeesClaimedUsd: number | null | undefined;
-  /** Positive paper snapshot evidence of an in-range scan since the anchor. */
-  readonly inRangeObservedSinceAnchor: boolean;
-}
-
-/**
- * Paper fill evidence for a SOL deep-bid position. Entry always starts with
- * the band wholly below market, so any later active bin at or below the upper
- * edge proves price crossed into the band (including a gap-down below the
- * lower edge). Positive booked fees or a recorded in-range snapshot prove a
- * prior cross-touch after recovery. Unknown/invalid inputs fail closed.
- */
-export function solBidObservationIsFilled(facts: SolBidFillFacts): boolean {
-  if (facts.inRangeObservedSinceAnchor === true) return true;
-  const fees = facts.cumulativeFeesClaimedUsd;
-  if (fees != null && Number.isFinite(fees) && fees > 0) return true;
-  const active = facts.activeBinId;
-  const upper = facts.upperBinId;
-  if (active == null || upper == null) return false;
-  if (!Number.isFinite(active) || !Number.isFinite(upper)) return false;
-  return active <= upper;
-}
-
 interface SolBidPaperCloseCostsInput {
   readonly positionSizeUsd: number;
   readonly ageDays: number;

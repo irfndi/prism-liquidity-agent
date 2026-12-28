@@ -8,6 +8,7 @@
 export interface BloodEntryKernelDecisions {
   readonly runnerProvenance?: { readonly launch: boolean; readonly notLaunch: boolean } | undefined;
   readonly solBidResearchActive?: boolean | undefined;
+  readonly solBidEntryAdmitted?: boolean | undefined;
   readonly entryBand?:
     | { readonly dipOffset: number; readonly halfWidth: number; readonly fits: boolean }
     | undefined;

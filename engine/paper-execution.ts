@@ -32,12 +32,8 @@ import {
   resolveHedgeMarkPriceUsd,
   type HedgeShadowState,
 } from "./hedge-model.js";
-import {
-  isLaunchRunnerPosition,
-  isScaleInRebalance,
-  scaleInBandLeg,
-  scaleInTopUpLegUsd,
-} from "./launch-position.js";
+import { isLaunchRunnerPosition, isScaleInRebalance } from "./launch-position.js";
+import { scaleInBandKernel, scaleInTopUpLegUsdKernel } from "./blood-entry-kernels.js";
 import {
   applyCompoundToCostBasis,
   computeRealizedPnlSol,
@@ -628,7 +624,7 @@ function isPaperRunnerScaleIn(
   return isLaunchRunnerPosition(position) && params.topUp !== undefined && topUpUsd > 0;
 }
 
-function buildPaperRebalancedPosition(
+async function buildPaperRebalancedPosition(
   current: PositionRecord,
   scaled: {
     readonly depositedUsd: number;
@@ -638,11 +634,11 @@ function buildPaperRebalancedPosition(
   params: RebalanceParams,
   pool: PaperExecPool,
   topUpUsd: number,
-): PositionRecord {
+): Promise<PositionRecord> {
   const runnerScaleIn = isLaunchRunnerPosition(current) && isScaleInRebalance(params);
   const legUsd = runnerScaleIn
-    ? scaleInTopUpLegUsd(
-        scaleInBandLeg({
+    ? await scaleInTopUpLegUsdKernel(
+        await scaleInBandKernel({
           activeBinId: pool.activeBinId,
           newLowerBinId: params.newLowerBinId,
           newUpperBinId: params.newUpperBinId,
@@ -749,7 +745,9 @@ export function executePaperRebalance(
       highestValueUsd: current.highestValueUsd,
       compoundedFeesUsd: topUpUsd,
     });
-    const updated = buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd);
+    const updated = yield* Effect.promise(() =>
+      buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd),
+    );
     deps.trackedPositions.set(updated.positionId, updated);
     yield* persist(`savePosition ${updated.positionId}`, deps.db.savePosition(updated));
     // Range-establishing rebalance resets realized lifetime in-range counters.

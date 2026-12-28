@@ -341,26 +341,6 @@ export function isLaunchRunnerPosition(input: {
   return input.launchRunner === true && input.positionMode === "launch";
 }
 
-/** Which leg(s) fund a target band under the SDK strategy builder
- *  (favorXInActiveBin=false): a band wholly at/below the active bin
- *  (`maxDeltaId <= 0`) deposits Y only, a band wholly above it
- *  (`minDeltaId > 0`) deposits X only, anything spanning the active bin
- *  deposits both legs. */
-export type ScaleInBandLeg = "x" | "y" | "both";
-
-export function scaleInBandLeg(input: {
-  readonly activeBinId: number;
-  readonly newLowerBinId: number;
-  readonly newUpperBinId: number;
-}): ScaleInBandLeg {
-  if (input.newUpperBinId <= input.activeBinId) return "y";
-  if (input.newLowerBinId > input.activeBinId) return "x";
-  return "both";
-}
-
-/** USD split of a scale-in top-up across the leg(s) that fund the target
- *  band: single-leg bands take the whole top-up in that leg; a two-sided
- *  (centered) band splits it evenly. */
 /**
  * True when a REBALANCE is a runner scale-in band move — emitted by the
  * scale-in trigger — whether or not the capital policy allowed the top-up.
@@ -373,10 +353,4 @@ export function isScaleInRebalance(
 ): boolean {
   if (params === undefined) return false;
   return params.topUp !== undefined || params.launchScaleIn === true;
-}
-
-export function scaleInTopUpLegUsd(leg: ScaleInBandLeg, topUpUsd: number) {
-  if (leg === "x") return { xUsd: topUpUsd, yUsd: 0 };
-  if (leg === "y") return { xUsd: 0, yUsd: topUpUsd };
-  return { xUsd: topUpUsd / 2, yUsd: topUpUsd / 2 };
 }

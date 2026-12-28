@@ -190,7 +190,7 @@ function runEffect<T>(
 // ─── DB layer: per-position identity ─────────────────────────────────────────
 
 describe("multi-position DB layer", () => {
-  it("stores two positions on the same pool keyed by position identity", () => {
+  it("stores two positions on the same pool keyed by position identity", async () => {
     const layer = DbLive(":memory:");
     const result = runEffect(
       Effect.gen(function* () {
@@ -210,7 +210,7 @@ describe("multi-position DB layer", () => {
     expect(result.every((p) => p.poolAddress === POOL)).toBe(true);
   });
 
-  it("upserts per position id — saving position A again leaves position B untouched", () => {
+  it("upserts per position id — saving position A again leaves position B untouched", async () => {
     const layer = DbLive(":memory:");
     const result = runEffect(
       Effect.gen(function* () {
@@ -235,7 +235,7 @@ describe("multi-position DB layer", () => {
     expect(result.b?.currentValueUsd).toBe(800);
   });
 
-  it("getPosition looks up by position id, not pool address", () => {
+  it("getPosition looks up by position id, not pool address", async () => {
     const layer = DbLive(":memory:");
     const result = runEffect(
       Effect.gen(function* () {
@@ -251,7 +251,7 @@ describe("multi-position DB layer", () => {
     expect(result.byPool).toBeNull();
   });
 
-  it("closePosition(A) soft-closes only A — B stays fully intact (W4 accounting)", () => {
+  it("closePosition(A) soft-closes only A — B stays fully intact (W4 accounting)", async () => {
     const layer = DbLive(":memory:");
     const result = runEffect(
       Effect.gen(function* () {
@@ -293,7 +293,7 @@ describe("multi-position DB layer", () => {
     expect(result.b?.closedAt).toBeNull();
   });
 
-  it("markPaperExited targets a single position on a shared pool", () => {
+  it("markPaperExited targets a single position on a shared pool", async () => {
     const layer = DbLive(":memory:");
     const result = runEffect(
       Effect.gen(function* () {
@@ -311,7 +311,7 @@ describe("multi-position DB layer", () => {
     expect(result.paperExited.map((p) => p.positionId)).toEqual(["pos-A"]);
   });
 
-  it("deletePosition removes only the targeted position", () => {
+  it("deletePosition removes only the targeted position", async () => {
     const layer = DbLive(":memory:");
     const result = runEffect(
       Effect.gen(function* () {
@@ -326,7 +326,7 @@ describe("multi-position DB layer", () => {
     expect(result.map((p) => p.positionId)).toEqual(["pos-B"]);
   });
 
-  it("position events carry the position identity", () => {
+  it("position events carry the position identity", async () => {
     const layer = DbLive(":memory:");
     const result = runEffect(
       Effect.gen(function* () {
@@ -377,7 +377,7 @@ describe("migration v18 (multi-position)", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("re-keys existing single-position rows: live rows by pubkey, paper rows get synthetic ids", () => {
+  it("re-keys existing single-position rows: live rows by pubkey, paper rows get synthetic ids", async () => {
     const dbPath = join(tmpDir, "legacy.db");
 
     // Seed a pre-v18 database: positions keyed by pool_address (v17 shape).
@@ -527,7 +527,7 @@ describe("evaluateRisk — multi-position gate", () => {
     positionSizeUsd: size,
   });
 
-  it("allows a second ENTER on a held pool when under the per-pool position cap", () => {
+  it("allows a second ENTER on a held pool when under the per-pool position cap", async () => {
     const result = evaluateRisk(
       riskConfig,
       enter(),
@@ -542,7 +542,7 @@ describe("evaluateRisk — multi-position gate", () => {
   describe("per-pool admission default (MAX_POSITIONS_PER_POOL = 1)", () => {
     const conservative: RiskConfig = { ...riskConfig, maxPositionsPerPool: 1 };
 
-    it("refuses a second ENTER on a held pool and names the held position", () => {
+    it("refuses a second ENTER on a held pool and names the held position", async () => {
       const result = evaluateRisk(
         conservative,
         enter(),
@@ -554,7 +554,7 @@ describe("evaluateRisk — multi-position gate", () => {
       expect(result.reason).toMatch(/position cap/i);
     });
 
-    it("allows an ENTER on a different pool while another pool is held", () => {
+    it("allows an ENTER on a different pool while another pool is held", async () => {
       const otherPool = "PoolMulti2222222222222222222222222222222222";
       const result = evaluateRisk(
         conservative,
@@ -567,12 +567,12 @@ describe("evaluateRisk — multi-position gate", () => {
       expect(result.approved).toBe(true);
     });
 
-    it("leaves a positionless pool unaffected", () => {
+    it("leaves a positionless pool unaffected", async () => {
       const result = evaluateRisk(conservative, enter(), riskCtx({ openPositions: [] }));
       expect(result.approved).toBe(true);
     });
 
-    it("does not catch REBALANCE — the guard is an ENTER admission policy", () => {
+    it("does not catch REBALANCE — the guard is an ENTER admission policy", async () => {
       const result = evaluateRisk(
         conservative,
         {
@@ -588,7 +588,7 @@ describe("evaluateRisk — multi-position gate", () => {
       expect(result.reason ?? "").not.toContain("[pool-held]");
     });
 
-    it("MAX_POSITIONS_PER_POOL=2 restores stacking on a held pool", () => {
+    it("MAX_POSITIONS_PER_POOL=2 restores stacking on a held pool", async () => {
       expect(riskConfig.maxPositionsPerPool).toBe(2);
       const result = evaluateRisk(
         riskConfig,
@@ -599,13 +599,13 @@ describe("evaluateRisk — multi-position gate", () => {
     });
   });
 
-  it("ships MAX_POSITIONS_PER_POOL = 1 in every capital tier", () => {
+  it("ships MAX_POSITIONS_PER_POOL = 1 in every capital tier", async () => {
     for (const tier of ["micro", "standard", "large"] as const) {
       expect(CAPITAL_TIER_SIZING[tier].maxPositionsPerPool).toBe(1);
     }
   });
 
-  it("rejects a third ENTER when the pool is at the position cap (cap=2)", () => {
+  it("rejects a third ENTER when the pool is at the position cap (cap=2)", async () => {
     const result = evaluateRisk(
       riskConfig,
       enter(),
@@ -679,7 +679,7 @@ describe("evaluatePerPoolAllocation — aggregate per-pool exposure", () => {
     poolAddress: POOL,
   };
 
-  it("approves a second position on the same pool under count and exposure caps", () => {
+  it("approves a second position on the same pool under count and exposure caps", async () => {
     const result = evaluatePerPoolAllocation({
       ...base,
       proposedDepositUsd: 500,
@@ -689,7 +689,7 @@ describe("evaluatePerPoolAllocation — aggregate per-pool exposure", () => {
     expect(result.adjustedDepositUsd).toBe(500);
   });
 
-  it("rejects when the pool is at the per-pool position count cap", () => {
+  it("rejects when the pool is at the per-pool position count cap", async () => {
     const result = evaluatePerPoolAllocation({
       ...base,
       proposedDepositUsd: 500,
@@ -699,7 +699,7 @@ describe("evaluatePerPoolAllocation — aggregate per-pool exposure", () => {
     expect(result.reason).toMatch(/position cap/i);
   });
 
-  it("caps the deposit to the remaining per-pool exposure headroom", () => {
+  it("caps the deposit to the remaining per-pool exposure headroom", async () => {
     const result = evaluatePerPoolAllocation({
       ...base,
       proposedDepositUsd: 1000,
@@ -709,7 +709,7 @@ describe("evaluatePerPoolAllocation — aggregate per-pool exposure", () => {
     expect(result.adjustedDepositUsd).toBe(500);
   });
 
-  it("rejects when existing pool exposure alone fills the cap", () => {
+  it("rejects when existing pool exposure alone fills the cap", async () => {
     const result = evaluatePerPoolAllocation({
       ...base,
       proposedDepositUsd: 500,
@@ -719,7 +719,7 @@ describe("evaluatePerPoolAllocation — aggregate per-pool exposure", () => {
     expect(result.adjustedDepositUsd).toBe(0);
   });
 
-  it("still enforces the portfolio-wide open-position cap", () => {
+  it("still enforces the portfolio-wide open-position cap", async () => {
     const result = evaluatePerPoolAllocation({
       ...base,
       maxOpenPositions: 2,
@@ -733,7 +733,7 @@ describe("evaluatePerPoolAllocation — aggregate per-pool exposure", () => {
     expect(result.reason).toMatch(/Max open positions/);
   });
 
-  it("scales to high-frequency rotation: 20-position cap admits the 20th and rejects the 21st", () => {
+  it("scales to high-frequency rotation: 20-position cap admits the 20th and rejects the 21st", async () => {
     const highCountBase = { ...base, maxOpenPositions: 20 };
     const nineteenPositions = Array.from({ length: 19 }, (_, i) =>
       makeRiskPosition(`Pool${i}`, `pos-${i}`, 100),
@@ -771,7 +771,7 @@ describe("evaluateAgentProposal — multi-position", () => {
     positionSizeUsd: size,
   });
 
-  it("accepts an ENTER proposal on an already-held pool under the position cap", () => {
+  it("accepts an ENTER proposal on an already-held pool under the position cap", async () => {
     const result = evaluateAgentProposal(
       enterProposal(),
       riskCtx({ openPositions: [makeRiskPosition(POOL, "pos-A", 1000)] }),
@@ -781,7 +781,7 @@ describe("evaluateAgentProposal — multi-position", () => {
     expect(result.adjustedDecision?.action).toBe("ENTER");
   });
 
-  it("rejects an ENTER proposal when the pool is at the position cap", () => {
+  it("rejects an ENTER proposal when the pool is at the position cap", async () => {
     const result = evaluateAgentProposal(
       enterProposal(),
       riskCtx({
@@ -912,12 +912,12 @@ function enterDecision(size: number): AgentDecision {
 }
 
 describe("executePaper — two positions on one pool", () => {
-  it("tracks both ENTERs as independent positions with distinct synthetic ids", () => {
+  it("tracks both ENTERs as independent positions with distinct synthetic ids", async () => {
     const { db } = makePaperDb();
     const trackedPositions = new Map<string, PositionRecord>();
     const strategy = makePaperStrategy();
 
-    Effect.runSync(
+    await Effect.runPromise(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
@@ -937,7 +937,7 @@ describe("executePaper — two positions on one pool", () => {
         paperPool,
       ),
     );
-    Effect.runSync(
+    await Effect.runPromise(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
@@ -968,12 +968,12 @@ describe("executePaper — two positions on one pool", () => {
     expect(sizes).toEqual([800, 1000]);
   });
 
-  it("EXIT on position A leaves position B fully intact", () => {
+  it("EXIT on position A leaves position B fully intact", async () => {
     const { db, calls } = makePaperDb();
     const trackedPositions = new Map<string, PositionRecord>();
     const strategy = makePaperStrategy();
 
-    Effect.runSync(
+    await Effect.runPromise(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
@@ -993,7 +993,7 @@ describe("executePaper — two positions on one pool", () => {
         paperPool,
       ),
     );
-    Effect.runSync(
+    await Effect.runPromise(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
@@ -1027,7 +1027,7 @@ describe("executePaper — two positions on one pool", () => {
       confidence: 0.8,
       reasoning: "trailing stop test",
     };
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
@@ -1068,13 +1068,13 @@ describe("executePaper — two positions on one pool", () => {
     expect(eventsB.map((e) => e.event)).toEqual(["ENTER"]);
   });
 
-  it("REBALANCE reshapes only the targeted position", () => {
+  it("REBALANCE reshapes only the targeted position", async () => {
     const { db } = makePaperDb();
     const trackedPositions = new Map<string, PositionRecord>();
     const strategy = makePaperStrategy();
 
     for (const size of [1000, 800]) {
-      Effect.runSync(
+      await Effect.runPromise(
         executePaper(
           // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
           {
@@ -1105,7 +1105,7 @@ describe("executePaper — two positions on one pool", () => {
       reasoning: "test",
       rebalanceParams: { newLowerBinId: 4950, newUpperBinId: 5050, slippageBps: 50 },
     };
-    Effect.runSync(
+    await Effect.runPromise(
       executePaper(
         // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
         {
@@ -1167,7 +1167,7 @@ function makeLiveAdapter() {
 }
 
 describe("executeLive — two positions on one pool", () => {
-  it("keys positions by their on-chain position pubkey and exits them independently", () => {
+  it("keys positions by their on-chain position pubkey and exits them independently", async () => {
     const { adapter, calls } = makeLiveAdapter();
     const { db, calls: dbCalls } = makePaperDb();
     const trackedPositions = new Map<string, PositionRecord>();
@@ -1203,8 +1203,8 @@ describe("executeLive — two positions on one pool", () => {
       entryStrategySpec: "spot" as const,
     };
 
-    Effect.runSync(executeLive(deps, enterDecision(1000), paperPool));
-    Effect.runSync(executeLive(deps, enterDecision(800), paperPool));
+    await Effect.runPromise(executeLive(deps, enterDecision(1000), paperPool));
+    await Effect.runPromise(executeLive(deps, enterDecision(800), paperPool));
 
     expect(trackedPositions.size).toBe(2);
     expect(trackedPositions.has("live-pos-A")).toBe(true);
@@ -1217,7 +1217,7 @@ describe("executeLive — two positions on one pool", () => {
       confidence: 0.85,
       reasoning: "capital protection",
     };
-    const result = Effect.runSync(executeLive(deps, exitA, paperPool));
+    const result = await Effect.runPromise(executeLive(deps, exitA, paperPool));
 
     expect(result.executed).toBe(true);
     // The on-chain exit used A's pubkey — never B's.
@@ -1228,7 +1228,7 @@ describe("executeLive — two positions on one pool", () => {
     expect(dbCalls.closed).toHaveLength(1);
     expect(dbCalls.closed[0]!.id).toBe("live-pos-A");
   });
-  it("skips an EXIT whose explicit target is not tracked", () => {
+  it("skips an EXIT whose explicit target is not tracked", async () => {
     const { adapter, calls } = makeLiveAdapter();
     const { db } = makePaperDb();
     const trackedPositions = new Map<string, PositionRecord>();
@@ -1243,7 +1243,7 @@ describe("executeLive — two positions on one pool", () => {
         }),
       refreshConfig: () => Effect.void,
     };
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(
         {
           runnerSwapCostPct: 0,
@@ -1322,7 +1322,7 @@ const noopMemory = {
 };
 
 describe("reconcilePositions — multiple positions per pool", () => {
-  it("keeps both positions when both are still on-chain", () => {
+  it("keeps both positions when both are still on-chain", async () => {
     const layer = DbLive(":memory:");
     const tracked = new Map<string, PositionRecord>();
     const posA = makePos({ positionId: "pk-A", positionPubKey: "pk-A" });
@@ -1351,7 +1351,7 @@ describe("reconcilePositions — multiple positions per pool", () => {
     expect(result).toHaveLength(2);
   });
 
-  it("removes only the externally-closed position and keeps its sibling", () => {
+  it("removes only the externally-closed position and keeps its sibling", async () => {
     const layer = DbLive(":memory:");
     const tracked = new Map<string, PositionRecord>();
     const posA = makePos({ positionId: "pk-A", positionPubKey: "pk-A" });
@@ -1412,7 +1412,7 @@ describe("reconcilePositions — multiple positions per pool", () => {
     expect(tracked.get("pk-B")?.upperBinId).toBe(5020);
   });
 
-  it("discovers a second on-chain position on an already-tracked pool", () => {
+  it("discovers a second on-chain position on an already-tracked pool", async () => {
     const layer = DbLive(":memory:");
     const tracked = new Map<string, PositionRecord>();
     const posA = makePos({ positionId: "pk-A", positionPubKey: "pk-A" });
@@ -1525,7 +1525,7 @@ describe("per-position alert cooldowns", () => {
 // ─── CLI: multiple positions per pool in outputs ─────────────────────────────
 
 describe("CLI portfolio — multiple positions per pool", () => {
-  it("lists each position individually with its identity and aggregates totals", () => {
+  it("lists each position individually with its identity and aggregates totals", async () => {
     const positions = [
       makePos({ positionId: "pos-A", depositedUsd: 1000, currentValueUsd: 1100 }),
       makePos({ positionId: "pos-B", depositedUsd: 800, currentValueUsd: 750 }),

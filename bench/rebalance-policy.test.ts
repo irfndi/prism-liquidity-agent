@@ -8,12 +8,12 @@ import { describe, it, expect } from "vitest";
 import {
   crystallizedIlUsd,
   planRedistribution,
-  redistributionDue,
 } from "../engine/rebalance-policy.js";
 import {
   adjustedRebalanceBenefitCentsKernel,
   rebalanceVerdictKernel,
 } from "../engine/blood-rebalance-force-kernels.js";
+import { redistributionDue } from "../scripts/blood/oracle-policy-guards.js";
 import { rebalanceDirectionOkKernel } from "../engine/blood-policy-kernels.js";
 
 describe("rebalance verdict force-threshold off switch (Blood primary)", () => {
@@ -169,6 +169,7 @@ describe("planRedistribution", () => {
     lowerBinId: 100,
     upperBinId: 168,
     triggerBins: 10,
+    due: true,
     intervalSatisfied: true,
     flipBufferBins: 0,
   };

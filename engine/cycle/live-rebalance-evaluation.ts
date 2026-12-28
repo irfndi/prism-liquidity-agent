@@ -37,6 +37,7 @@ import {
   rebalanceVerdictKernel,
   type RebalanceVerdict,
 } from "../blood-rebalance-force-kernels.js";
+import { redistributionDueKernel } from "../blood-policy-gates.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import { DEFAULT_TREMOR_EXIT_MIN_DROPS, TREMOR_EXIT_WINDOW_MS } from "../tremor-exit.js";
 import {
@@ -56,8 +57,8 @@ import {
   solBidFillAnchorKey,
   solBidFillMarkerMatches,
   solBidFillMetadataKey,
-  solBidObservationIsFilled,
 } from "../sol-bid-research.js";
+import { netBleedInRangeKernel, solBidFillKernel } from "../blood-entry-kernels.js";
 import { staleReadHoldReasoning } from "../stale-position-read.js";
 import {
   capExitBeforeVolatility,
@@ -85,7 +86,6 @@ import { evaluateUpwardRebalanceOverextensionGate } from "./upward-rebalance-ove
 import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   isNetBleedCandidate,
-  isNetBleedInRange,
   netBleedFires,
   resolveNetBleedMinAgeMs,
   resolveRunnerHalfWidth,
@@ -667,7 +667,11 @@ export function installRebalanceEvaluationHelpers(
       // $0 IL and $0 fee bleed and is owned by chase-up/relist + launch exits;
       // below-range (active < lower: 100% X) is directional risk owned by the
       // launch drawdown / loss-cap / OOR exits. Neither can fee-velocity bleed.
-      const inRange = isNetBleedInRange(frame.pool.activeBinId, pos.lowerBinId, pos.upperBinId);
+      const inRange = yield* failOpenPromise(
+        "cycle.net-bleed-range-blood",
+        () => netBleedInRangeKernel(frame.pool.activeBinId, pos.lowerBinId, pos.upperBinId),
+        () => false,
+      );
       if (!inRange) return { bleed: false, reason: "" };
       // Genuine realized observation only — never fall back to empirical pool
       // time-in-range for [net-bleed]. An unfilled bid never observed in range
@@ -1371,12 +1375,17 @@ export function installRebalanceEvaluationHelpers(
                 pos.upperBinId,
               )
               .pipe(Effect.catch(() => Effect.succeed(false)));
-      const observed = solBidObservationIsFilled({
-        activeBinId: frame.pool.activeBinId,
-        upperBinId: pos.upperBinId,
-        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
-        inRangeObservedSinceAnchor: inRangeObserved,
-      });
+      const observed = yield* failOpenPromise(
+        "cycle.sol-bid-fill-blood",
+        () =>
+          solBidFillKernel({
+            activeBinId: frame.pool.activeBinId,
+            upperBinId: pos.upperBinId,
+            cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+            inRangeObservedSinceAnchor: inRangeObserved,
+          }),
+        () => false,
+      );
       if (observed) {
         yield* persistMetadataIfSupported(rt.db, markerKey, solBidFillAnchorKey(pos));
       }
@@ -1583,32 +1592,43 @@ export function installRebalanceEvaluationHelpers(
     pos: PositionRecord,
     isRunnerPosition: boolean,
     timeSinceRebal: number,
-  ): AgentDecision | null {
-    if (isRunnerPosition) return null;
+  ): Effect.Effect<AgentDecision | null, never> {
+    if (isRunnerPosition) return Effect.succeed(null);
     const triggerBins = rt.config.redistributionTriggerBins ?? 0;
-    const plan = planRedistribution({
-      activeBinId: frame.pool.activeBinId,
-      anchorBinId: redistributionAnchorBinId(pos),
-      lowerBinId: pos.lowerBinId,
-      upperBinId: pos.upperBinId,
-      triggerBins,
-      intervalSatisfied: timeSinceRebal >= (rt.config.redistributionMinIntervalMs ?? 3_600_000),
-      flipBufferBins: rt.config.redistributionFlipBufferBins ?? 0,
+    const anchorBinId = redistributionAnchorBinId(pos);
+    return Effect.promise(async () => {
+      const due = await redistributionDueKernel({
+        activeBinId: frame.pool.activeBinId,
+        anchorBinId,
+        lowerBinId: pos.lowerBinId,
+        upperBinId: pos.upperBinId,
+        triggerBins,
+      });
+      const plan = planRedistribution({
+        activeBinId: frame.pool.activeBinId,
+        anchorBinId,
+        lowerBinId: pos.lowerBinId,
+        upperBinId: pos.upperBinId,
+        triggerBins,
+        due,
+        intervalSatisfied: timeSinceRebal >= (rt.config.redistributionMinIntervalMs ?? 3_600_000),
+        flipBufferBins: rt.config.redistributionFlipBufferBins ?? 0,
+      });
+      if (plan === null) return null;
+      return {
+        action: "REBALANCE",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.9,
+        reasoning: `[redistribution] active bin drifted ${plan.driftBins} bins from anchor (trigger ${triggerBins}) — redistributing inside existing range${plan.flipped ? " (edge flip to bidask)" : ""}`,
+        rebalanceParams: {
+          newLowerBinId: pos.lowerBinId,
+          newUpperBinId: pos.upperBinId,
+          slippageBps: rt.config.maxSwapSlippageBps ?? 50,
+          strategySpec: plan.distribution ?? preservedEntryDistribution(pos),
+        },
+      } as const;
     });
-    if (plan === null) return null;
-    return {
-      action: "REBALANCE",
-      poolAddress: frame.poolAddress,
-      positionId: pos.positionId,
-      confidence: 0.9,
-      reasoning: `[redistribution] active bin drifted ${plan.driftBins} bins from anchor (trigger ${triggerBins}) — redistributing inside existing range${plan.flipped ? " (edge flip to bidask)" : ""}`,
-      rebalanceParams: {
-        newLowerBinId: pos.lowerBinId,
-        newUpperBinId: pos.upperBinId,
-        slippageBps: rt.config.maxSwapSlippageBps ?? 50,
-        strategySpec: plan.distribution ?? preservedEntryDistribution(pos),
-      },
-    } as const;
   }
   /** Generic Phase-2 rebalance gate (runner positions excluded — their
    *  chase/relist/scale-in lanes own them). */
@@ -1888,7 +1908,7 @@ export function installRebalanceEvaluationHelpers(
       // Redistribution (in-range) before range-moving rebalance:
       // while price is still inside the range, fixing the distribution
       // is strictly less invasive than moving the bounds.
-      const redistributionDecision = frame.maybeRedistributePosition(
+      const redistributionDecision = yield* frame.maybeRedistributePosition(
         pos,
         isRunnerPosition,
         timeSinceRebal,

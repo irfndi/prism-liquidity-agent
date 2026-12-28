@@ -476,22 +476,26 @@ export function resolveEntryFundedBounds(input: {
   readonly forcedSide?: EntrySingleSidedSide | undefined;
   readonly poolAddress: string;
 }): Effect.Effect<{ readonly lowerBinId: number; readonly upperBinId: number }, AdapterError> {
-  const funded = resolveFundedBinBounds(
-    input.lowerBinId,
-    input.upperBinId,
-    input.activeBinId,
-    input.depositMode,
-    input.forcedSide,
-  );
-  if (!funded.ok) {
-    return Effect.fail(
-      new AdapterError({
-        message: `[entry-range-guard] ${funded.reason} — refusing to open an unfunded ${input.depositMode} band for pool ${input.poolAddress}`,
-        poolAddress: input.poolAddress,
-      }),
+  return Effect.gen(function* () {
+    const funded = yield* Effect.promise(() =>
+      resolveFundedBinBounds(
+        input.lowerBinId,
+        input.upperBinId,
+        input.activeBinId,
+        input.depositMode,
+        input.forcedSide,
+      ),
     );
-  }
-  return Effect.succeed({ lowerBinId: funded.lowerBinId, upperBinId: funded.upperBinId });
+    if (!funded.ok) {
+      return yield* Effect.fail(
+        new AdapterError({
+          message: `[entry-range-guard] ${funded.reason} — refusing to open an unfunded ${input.depositMode} band for pool ${input.poolAddress}`,
+          poolAddress: input.poolAddress,
+        }),
+      );
+    }
+    return { lowerBinId: funded.lowerBinId, upperBinId: funded.upperBinId };
+  });
 }
 
 /**

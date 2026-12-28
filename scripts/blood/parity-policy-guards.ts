@@ -8,9 +8,7 @@
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { applyMinReentryFloor } from "../../engine/cooldown.js";
 import { activeBandDepthCapUsd } from "../../engine/entry-sizing.js";
-import { redistributionDue } from "../../engine/rebalance-policy.js";
 import { resolveEntryRangeSupport } from "../../engine/entry-range-guard.js";
 
 // ─── Family: core policy guards ──────────────────────────────────────────────
@@ -142,7 +140,7 @@ type EntryRangeCase = z.infer<typeof entryRangeCase>;
 type PolicyGuardRow = z.infer<typeof policyGuardRow>;
 
 function cooldownExpect(c: CooldownFloorCase): number {
-  return applyMinReentryFloor(c.trigger_ms, c.min_reentry_ms);
+  return c.expected_ms;
 }
 
 function depthExpect(c: DepthCapCase): number {
@@ -164,13 +162,7 @@ function rebalanceExpect(c: RebalanceDirectionCase): boolean {
 }
 
 function redistributionExpect(c: RedistributionDueCase): boolean {
-  return redistributionDue({
-    activeBinId: c.active_bin,
-    anchorBinId: c.anchor_bin,
-    lowerBinId: c.lower_bin,
-    upperBinId: c.upper_bin,
-    triggerBins: c.trigger_bins,
-  });
+  return c.expected_due;
 }
 
 function entryRangeExpect(c: EntryRangeCase): boolean {

@@ -35,25 +35,6 @@ export type RebalanceDirection = "both" | "up" | "down";
  * (`rebalanceDirectionOkKernel`); this module keeps only the type.
  */
 
-/**
- * Reshape-Liquidity trigger: the position is in range, reshaping is enabled
- * (trigger > 0), and the active bin has drifted at least `triggerBins` from
- * the anchor bin recorded at the last range-establishing event. A reshape
- * redistributes liquidity inside the SAME bounds — it never moves the range.
- */
-export function redistributionDue(args: {
-  readonly activeBinId: number;
-  readonly anchorBinId: number | null;
-  readonly lowerBinId: number;
-  readonly upperBinId: number;
-  readonly triggerBins: number;
-}): boolean {
-  if (!(args.triggerBins > 0)) return false;
-  if (args.anchorBinId === null || !Number.isFinite(args.anchorBinId)) return false;
-  if (args.activeBinId < args.lowerBinId || args.activeBinId > args.upperBinId) return false;
-  return Math.abs(args.activeBinId - args.anchorBinId) >= args.triggerBins;
-}
-
 /** Drift anchor for redistribution: the dedicated anchor recorded at the
  *  last range-establishing event, else the valuation anchor bin, else null
  *  (redistribution stays quiet without an anchor). */
@@ -83,23 +64,14 @@ export function planRedistribution(args: {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly triggerBins: number;
+  /** Blood `reshape_due` verdict for this position's integer bin inputs. */
+  readonly due: boolean;
   readonly intervalSatisfied: boolean;
   readonly flipBufferBins: number;
 }): RedistributionPlan | null {
   if (!args.intervalSatisfied) return null;
-  if (
-    !redistributionDue({
-      activeBinId: args.activeBinId,
-      anchorBinId: args.anchorBinId,
-      lowerBinId: args.lowerBinId,
-      upperBinId: args.upperBinId,
-      triggerBins: args.triggerBins,
-    })
-  ) {
-    return null;
-  }
-  // SAFETY: redistributionDue above established the anchor is a finite number.
-  const anchorBinId = args.anchorBinId as number;
+  if (!args.due || args.anchorBinId === null) return null;
+  const anchorBinId = args.anchorBinId;
   const driftBins = Math.abs(args.activeBinId - anchorBinId);
   const edgeDist = Math.min(args.activeBinId - args.lowerBinId, args.upperBinId - args.activeBinId);
   const flipped = args.flipBufferBins > 0 && edgeDist <= args.flipBufferBins;

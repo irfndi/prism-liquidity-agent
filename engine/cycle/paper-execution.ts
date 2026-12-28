@@ -49,17 +49,18 @@ function paperFundingError(reason: string, poolAddress: string): string {
   return `[entry-range-guard] ${reason} — refusing to open an unfunded paper band for pool ${poolAddress}`;
 }
 
-function paperEntryBoundsForRange(input: {
+async function paperEntryBoundsForRange(input: {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly activeBinId: number;
   readonly fullSizeUsd: number;
   readonly entrySingleSidedSide: PaperExecDeps["entrySingleSidedSide"];
   readonly poolAddress: string;
-}):
+}): Promise<
   | { readonly ok: true; readonly lowerBinId: number; readonly upperBinId: number }
-  | { readonly ok: false; readonly error: string } {
-  const funding = resolvePaperEntryFundingGeometry({
+  | { readonly ok: false; readonly error: string }
+> {
+  const funding = await resolvePaperEntryFundingGeometry({
     lowerBinId: input.lowerBinId,
     upperBinId: input.upperBinId,
     activeBinId: input.activeBinId,
@@ -109,14 +110,16 @@ function executePaperLadderEnter(
       readonly label: "tight" | "wide";
     }> = [];
     for (const [range, label] of [[tightRange, "tight"] as const, [wideRange, "wide"] as const]) {
-      const bounds = paperEntryBoundsForRange({
-        lowerBinId: range.lowerBinId,
-        upperBinId: range.upperBinId,
-        activeBinId: pool.activeBinId,
-        fullSizeUsd: halfSize,
-        entrySingleSidedSide: singleSidedSide,
-        poolAddress: decision.poolAddress,
-      });
+      const bounds = yield* Effect.promise(() =>
+        paperEntryBoundsForRange({
+          lowerBinId: range.lowerBinId,
+          upperBinId: range.upperBinId,
+          activeBinId: pool.activeBinId,
+          fullSizeUsd: halfSize,
+          entrySingleSidedSide: singleSidedSide,
+          poolAddress: decision.poolAddress,
+        }),
+      );
       if (!bounds.ok) return { executed: false, error: bounds.error };
       legs.push({ range: bounds, label });
     }
@@ -166,26 +169,28 @@ function finalizePaperEnterPosition(
   const { deps, decision, pool, entryStrategySpec, liveExited, recommended, entrySingleSidedSide } =
     args;
   return Effect.gen(function* () {
-    const pos = buildPaperPositionRecord({
-      decision,
-      pool,
-      positionId: args.paperPositionId,
-      positionPubKey: liveExited ? liveExited.positionPubKey : null,
-      depositedUsd: args.positionSizeUsd,
-      fullSizeUsd: args.positionSizeUsd,
-      activeBinId: pool.activeBinId,
-      lowerBinId: recommended.lowerBinId,
-      upperBinId: recommended.upperBinId,
-      entryStrategySpec,
-      launchRunner: deps.launchRunner,
-      entrySingleSidedSide,
-      signalTimestamp: args.signalTimestamp,
-      signalSnapshotId: args.signalSnapshotId,
-      paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
-      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
-      cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
-      entryMcapUsd: deps.entryMcapUsd,
-    });
+    const pos = yield* Effect.promise(() =>
+      buildPaperPositionRecord({
+        decision,
+        pool,
+        positionId: args.paperPositionId,
+        positionPubKey: liveExited ? liveExited.positionPubKey : null,
+        depositedUsd: args.positionSizeUsd,
+        fullSizeUsd: args.positionSizeUsd,
+        activeBinId: pool.activeBinId,
+        lowerBinId: recommended.lowerBinId,
+        upperBinId: recommended.upperBinId,
+        entryStrategySpec,
+        launchRunner: deps.launchRunner,
+        entrySingleSidedSide,
+        signalTimestamp: args.signalTimestamp,
+        signalSnapshotId: args.signalSnapshotId,
+        paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
+        entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
+        cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
+        entryMcapUsd: deps.entryMcapUsd,
+      }),
+    );
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     emitPositionOpenedEvent(pos, "paper");
@@ -318,14 +323,16 @@ function executePaperEnter(
       deps.entryDipOffsetBins,
     );
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
-    const bounds = paperEntryBoundsForRange({
-      lowerBinId: recommended.lowerBinId,
-      upperBinId: recommended.upperBinId,
-      activeBinId: pool.activeBinId,
-      fullSizeUsd: positionSizeUsd,
-      entrySingleSidedSide: entryPlan.singleSidedSide,
-      poolAddress: decision.poolAddress,
-    });
+    const bounds = yield* Effect.promise(() =>
+      paperEntryBoundsForRange({
+        lowerBinId: recommended.lowerBinId,
+        upperBinId: recommended.upperBinId,
+        activeBinId: pool.activeBinId,
+        fullSizeUsd: positionSizeUsd,
+        entrySingleSidedSide: entryPlan.singleSidedSide,
+        poolAddress: decision.poolAddress,
+      }),
+    );
     if (!bounds.ok) {
       return { executed: false, error: bounds.error };
     }

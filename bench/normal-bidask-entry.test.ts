@@ -54,7 +54,7 @@ function plan(
 }
 
 describe("normalBelowSpotBidAskEnabled", () => {
-  it("is opt-in only: disabled by default and for any value other than true", () => {
+  it("is opt-in only: disabled by default and for any value other than true", async () => {
     expect(normalBelowSpotBidAskEnabled({})).toBe(false);
     expect(normalBelowSpotBidAskEnabled({ NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED: "1" })).toBe(
       false,
@@ -69,7 +69,7 @@ describe("normalBelowSpotBidAskEnabled", () => {
 });
 
 describe("resolveNormalBelowSpotBidAskPlan", () => {
-  it("returns a below-spot quote-only BidAsk plan that satisfies forcedYSupport", () => {
+  it("returns a below-spot quote-only BidAsk plan that satisfies forcedYSupport", async () => {
     const resolved = plan();
     expect(resolved.strategySpec).toBe("bidask");
     expect(resolved.forceSingleSided).toBe("y");
@@ -90,7 +90,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
     ).toEqual({ ok: true, maxActiveBinSlippageBins: resolved.dipOffsetBins });
     // PR #887 funded-bounds accounting leaves the strictly-below band untouched.
     expect(
-      resolveFundedBinBounds(
+      await resolveFundedBinBounds(
         resolved.lowerBinId,
         resolved.upperBinId,
         ACTIVE,
@@ -105,7 +105,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
     expect(normalBelowSpotBidAskReasonSuffix(resolved)).toContain("below-spot-bidask:y");
   });
 
-  it("keeps the full-span width, floored at 60 bins, and clamps to maxBins - 1", () => {
+  it("keeps the full-span width, floored at 60 bins, and clamps to maxBins - 1", async () => {
     // The live losing cohort was <60 bins: half=34 + 8% dip must keep 60.
     const live = plan({ halfWidthBins: 34, dipOffsetPct: 0.08, maxBins: 70 });
     expect(live.dipOffsetBins).toBe(8);
@@ -149,7 +149,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
     expect(smallCap.upperBinId - smallCap.lowerBinId + 1).toBe(19);
   });
 
-  it("keeps the upper edge strictly below market for a zero dip and tiny bin steps", () => {
+  it("keeps the upper edge strictly below market for a zero dip and tiny bin steps", async () => {
     const flush = plan({ dipOffsetPct: 0, halfWidthBins: 20, maxBins: 70 });
     expect(flush.dipOffsetBins).toBe(1);
     expect(flush.upperBinId).toBe(ACTIVE - 2);
@@ -163,7 +163,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
     }
   });
 
-  it("keeps the forced-Y margin contract across a sweep of valid geometries", () => {
+  it("keeps the forced-Y margin contract across a sweep of valid geometries", async () => {
     for (const binStep of [1, 4, 10, 25, 100, 200, 250]) {
       for (const dipOffsetPct of [0.001, 0.01, 0.03, 0.05, 0.12, 0.25]) {
         for (const halfWidthBins of [1, 5, 15, 25, 60, 120]) {
@@ -198,7 +198,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
     }
   });
 
-  it("falls back to null for disabled, major, and invalid inputs", () => {
+  it("falls back to null for disabled, major, and invalid inputs", async () => {
     const base = {
       activeBinId: ACTIVE,
       binStep: 100,
@@ -225,7 +225,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
 });
 
 describe("normal below-spot BidAsk wiring", () => {
-  it("resolveEntryGatePlan screens the explicit plan band, not the centered range", () => {
+  it("resolveEntryGatePlan screens the explicit plan band, not the centered range", async () => {
     const resolved = plan();
     const decision: AgentDecision = {
       action: "ENTER",
@@ -255,7 +255,7 @@ describe("normal below-spot BidAsk wiring", () => {
     expect(gatePlan.plan.halfWidthBins).toBe((resolved.upperBinId - resolved.lowerBinId) / 2);
   });
 
-  it("paper execution opens the explicit below-spot band as BidAsk single-sided-Y", () => {
+  it("paper execution opens the explicit below-spot band as BidAsk single-sided-Y", async () => {
     const resolved = plan();
     const trackedPositions = new Map<string, PositionRecord>();
     const eventMetadata: Array<{
@@ -301,7 +301,7 @@ describe("normal below-spot BidAsk wiring", () => {
       entryStrategySpec: "bidask",
       entrySingleSidedSide: "y",
     };
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         {
           rugExitLossPct: 0.5,
@@ -344,7 +344,7 @@ describe("normal below-spot BidAsk wiring", () => {
     });
   });
 
-  it("writes the pending ENTER intent before broadcast and clears it after save", () => {
+  it("writes the pending ENTER intent before broadcast and clears it after save", async () => {
     const resolved = plan();
     const trackedPositions = new Map<string, PositionRecord>();
     const metadata = new Map<string, string>();
@@ -434,7 +434,7 @@ describe("normal below-spot BidAsk wiring", () => {
       solPriceUsd: 150,
       entryStrategySpec: "spot" as const,
     };
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(deps, decision, {
         activeBinId: ACTIVE,
         binStep: 100,
@@ -448,7 +448,7 @@ describe("normal below-spot BidAsk wiring", () => {
     expect(metadata.get(pendingEnterMetadataKey("intent-pos-pubkey"))).toBe("");
   });
 
-  it("live execution submits the explicit below-spot band with BidAsk + forced single-sided-Y", () => {
+  it("live execution submits the explicit below-spot band with BidAsk + forced single-sided-Y", async () => {
     const resolved = plan();
     const trackedPositions = new Map<string, PositionRecord>();
     let called: {
@@ -540,7 +540,7 @@ describe("normal below-spot BidAsk wiring", () => {
       solPriceUsd: 150,
       entryStrategySpec: "spot" as const,
     };
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(deps, decision, {
         activeBinId: ACTIVE,
         binStep: 100,

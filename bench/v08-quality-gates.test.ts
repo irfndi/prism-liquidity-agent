@@ -77,6 +77,7 @@ function runnerKernelDecisions(
   );
   return {
     solBidResearchActive: config.solBidResearchEnabled === true && config.paperTrading === true,
+    solBidEntryAdmitted: true,
     entryBand: { dipOffset, halfWidth, fits: true },
   };
 }

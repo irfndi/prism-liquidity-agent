@@ -119,18 +119,21 @@ function safeNonNegInt(value: number): boolean {
 
 function policyGuardArgs(overrides: {
   readonly cooldownFloor?: JsonValue;
+  readonly depthCap?: JsonValue;
   readonly laneCap?: JsonValue;
   readonly supervisedHold?: JsonValue;
   readonly rebalanceDirection?: JsonValue;
+  readonly redistributionDue?: JsonValue;
+  readonly entryRange?: JsonValue;
 }): JsonValue {
   return {
     cooldown_floor: overrides.cooldownFloor ?? [],
-    depth_cap: [],
+    depth_cap: overrides.depthCap ?? [],
     lane_cap: overrides.laneCap ?? [],
     supervised_hold: overrides.supervisedHold ?? [],
     rebalance_direction: overrides.rebalanceDirection ?? [],
-    redistribution_due: [],
-    entry_range: [],
+    redistribution_due: overrides.redistributionDue ?? [],
+    entry_range: overrides.entryRange ?? [],
   };
 }
 
@@ -779,24 +782,36 @@ function versionPolicyActionCode(action: string): number {
   }
 }
 
-const versionPolicyRowSchema = z
-  .array(z.object({ family: z.literal("blocks_action"), name: z.string(), verdict: z.boolean() }))
-  .length(1)
-  .transform((rows) => rows[0]?.verdict ?? false);
+const versionPolicyBatchSchema = z
+  .array(
+    z.object({
+      family: z.enum(["blocks_action", "blocks_enter"]),
+      name: z.string(),
+      verdict: z.boolean(),
+    }),
+  )
+  .transform((rows) => {
+    const action = rows.find((row) => row.family === "blocks_action")?.verdict ?? false;
+    const enter = rows.find((row) => row.family === "blocks_enter")?.verdict ?? false;
+    return { action, enter };
+  });
 
 /**
  * Blood-primary version-policy ENTER-only action gate. Dispatches the
- * `version-policy` `blocks_action` kernel regardless of the opt-in worker or
- * shadow flags. Worker-unavailable failure policy: fail OPEN (do not block
- * ENTER), matching the module's documented trust model that no policy
- * verification outage may halt trading; only ENTER can ever be blocked.
+ * `version-policy` `blocks_enter` state conjunction (when the evaluation
+ * carries its projected state flags) and `blocks_action` kernel in one batch
+ * regardless of the opt-in worker or shadow flags. Worker-unavailable failure
+ * policy: fail OPEN (do not block ENTER), matching the module's documented
+ * trust model that no policy verification outage may halt trading; only ENTER
+ * can ever be blocked.
  */
 export async function versionPolicyBlocksActionKernel(
   action: string,
-  evaluation: Pick<VersionPolicyEvaluation, "blocksEnter">,
+  evaluation: Pick<VersionPolicyEvaluation, "blocksEnter" | "enterGate">,
   deps: PolicyKernelDeps = {},
 ): Promise<boolean> {
   const actionCode = versionPolicyActionCode(action);
+  const gate = evaluation.enterGate;
   const args: JsonValue = {
     blocks_action: [
       {
@@ -807,21 +822,45 @@ export async function versionPolicyBlocksActionKernel(
         expected_blocked: false,
       },
     ],
-    blocks_enter: [],
+    blocks_enter:
+      gate === undefined
+        ? []
+        : [
+            {
+              name: "version-enter-state",
+              enabled: gate.enabled,
+              override_flag: gate.override,
+              valid: gate.valid,
+              fresh: gate.fresh,
+              verified: gate.verified,
+              in_grace: gate.inGrace,
+              version_below: gate.versionBelow,
+              expected_blocks_enter: false,
+            },
+          ],
   };
-  const [blocked] = await runPolicyKernelBatch(
+  const [result] = await runPolicyKernelBatch(
     [
       {
         family: KERNEL_FAMILY.versionPolicy,
         args,
-        schema: versionPolicyRowSchema,
-        fallback: () => false,
+        schema: versionPolicyBatchSchema,
+        fallback: () => ({ action: false, enter: false }),
         primary: true,
       },
     ] as const,
     deps,
   );
-  return blocked;
+  if (
+    gate !== undefined &&
+    result.action !== evaluation.blocksEnter &&
+    result.enter !== evaluation.blocksEnter
+  ) {
+    logger.warn(
+      `[version-policy] Blood blocks_enter/blocks_action mismatch (enter=${String(result.enter)}, action=${String(result.action)}) — keeping the action verdict`,
+    );
+  }
+  return gate === undefined ? result.action : result.enter && actionCode === 1;
 }
 
 // ─── token2022 (raw-mint safety screen, Phase 4 batch 14 primary) ───────────

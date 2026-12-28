@@ -17,13 +17,13 @@ import {
   type BloodKernelBatchOutcome,
 } from "../engine/blood-kernels-worker.js";
 import {
-  applyMinReentryFloor,
   computeCooldownForExit,
   isWinReentryEligible,
   mergePoolCooldown,
   nextOorExitCount,
   type ExitCooldownConfig,
 } from "../engine/cooldown.js";
+import { applyMinReentryFloor } from "../scripts/blood/oracle-policy-guards.js";
 import {
   computeCooldownArmKernel,
   evaluateMakerUnwindKernel,
