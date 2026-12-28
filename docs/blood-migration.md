@@ -50,12 +50,13 @@ primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
 additions, and the batch-24 `probe`/`robinhood`/`robinhood-permissions`
 additions are primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (2).** Every family below has committed
+**Fixture-covered but unwired kernel families (3).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
 | `provenance` | 19 |
+| `trailing-tp` | 426 |
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
 output columns are not consumed by any production call site.
@@ -935,6 +936,37 @@ families** (1,629 + 324) plus the three frame families; `blood test` 90 tests pa
   named laws and the complete gate conjunction. Negative control: relaxing the
   strict threshold to `<=` (or dropping the hold-bias gate) turns the gate red
   on fixture rows; reverting returns green.
+
+### Positive-PnL-floored trailing take-profit kernels
+
+- `engine/trailing-tp.ts` — the live `evaluateTrailingTakeProfit` predicate
+  (opt-in `TRAILING_TP_ACTIVATION_PCT` + `TRAILING_TP_DROP_PCT`, called by the
+  cycle exit evaluation and the 30 s position-risk watchdog) operates on float
+  USD / fraction inputs with a hard `+0.1%` profit floor. **Kept as TS**: the
+  call site is not integer-exact, so the new family ships fixture-covered and
+  unwired rather than becoming Blood primary. Wiring requires quantizing the
+  verdict's inputs at the ingestion edge first (`depositedUsd`,
+  `currentEquityUsd`, `peakEquityUsd` → cents; `activationPct`/`dropPct` →
+  basis points; hard floor = 10 bps).
+- `native/blood/trailing_tp_kernels.blood` — `trailing_tp_armed` (the
+  effective peak, current or persisted peak equity, reaches `activation_bps`
+  over the deposited basis) and `trailing_tp_fires` (usable basis, known net
+  floor, valid band `0 < drop_bps < activation_bps`, armed peak, current
+  equity at or above the 10 bps profit floor, retraced to
+  `max(floor, peak_pnl − drop)` with equality firing, and net PnL cents at or
+  above `min_net_cents`). All threshold comparisons are integer cross-products
+  with a 64×64 → 128-bit split. Lean twins: `trailing_tp_armed` /
+  `trailing_tp_fires` in `native/lean/PrismFormal/Kernels.lean` (laws in
+  `Laws.lean`, probes in `native/lean/Main.lean`).
+- Fixtures: `native/blood/fixtures/trailing-tp-cases.json` (426 cases from
+  `scripts/blood/gen-trailing-tp-fixtures.ts`: the Lean pins, gate/band
+  matrix, activation and trail-trigger boundaries ±1 cent, profit-floor
+  boundaries, min-net boundaries and a seeded 160-row sweep). Parity:
+  `scripts/blood/parity-trailing-tp.ts` (frozen expected columns from
+  `scripts/blood/oracle-trailing-tp.ts`). Lean parity: every fixture row
+  replays against the compiled Lean kernels in `bench/lean-parity.test.ts`;
+  `native/blood/kernel_tests.blood` replays the named laws, the complete gate
+  conjunction and a randomized sweep.
 
 After the fee/IL addition (F1): **2,194 fixture rows across eleven kernel families**
 (1,953 + 241) plus the three frame families; `blood test` 96 tests pass, `blood lint` 0
@@ -2763,6 +2795,7 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `capital` (stop-loss + trailing drawdown) | `capital-exit-cases.json` | `capital-exit-replay.ts` (frozen replay copy) + `oracle-capital-exit.ts` | `gen-capital-fixtures.ts` |
 | `tvl-threshold` | `tvl-threshold-cases.json` | `parity.ts` frozen expected columns + `oracle-tvl-threshold.ts` | `gen-tvl-threshold-fixtures.ts` |
 | `fee-decay` | `fee-decay-cases.json` | `fee-decay-replay.ts` (frozen replay copy) + `oracle-fee-decay.ts` + `parity-fee-decay.ts` | `gen-fee-decay-fixtures.ts` |
+| `trailing-tp` | `trailing-tp-cases.json` | `oracle-trailing-tp.ts` + `parity-trailing-tp.ts` | `gen-trailing-tp-fixtures.ts` |
 | `fee-il` | `fee-il-cases.json` | `fee-il-replay.ts` (frozen replay copy) + `oracle-fee-il.ts` + `parity.ts` | `gen-fee-il-fixtures.ts` |
 | `config-units` | `config-units-cases.json` | `oracle-config-units.ts` + `parity-config-units.ts` | `gen-config-units-fixtures.ts` |
 | `copy-signal` | `copy-signal-cases.json` | `oracle-copy-signal.ts` + `parity-copy-signal.ts` | `gen-copy-signal-fixtures.ts` |

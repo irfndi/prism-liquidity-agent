@@ -586,6 +586,42 @@ def fee_decay_fires
     !(hold_bias && in_range_non_underwater) &&
     decide (current_cents * 10000 < peak_cents * decay_bps)
 
+/-! ## Positive-PnL-floored trailing take-profit -/
+
+/-- Hard profit floor in basis points (`TRAILING_TP_MIN_PROFIT_FLOOR_PCT`
+= 0.001 = 10 bps): the trail never fires at or below break-even. -/
+def trailing_tp_floor_bps : Nat := 10
+
+/-- Armed iff the effective peak (current or persisted peak equity, the peak
+always counting the verified current observation) is at or above the
+activation threshold over the deposited basis. -/
+def trailing_tp_armed
+    (deposited_c current_c peak_c activation_bps : Nat) : Bool :=
+  decide (deposited_c * (10000 + activation_bps) ≤ max current_c peak_c * 10000)
+
+/-- Complete trailing take-profit EXIT predicate (`evaluateTrailingTakeProfit`
+in `engine/trailing-tp.ts`) over integer cents/bps: usable basis, known net
+floor, a valid trail band (`0 < drop_bps < activation_bps`), armed peak,
+current equity at or above the 10 bps profit floor, retraced to the trail
+trigger `max(floor, peak_pnl - drop)` (equality fires) and net PnL in cents at
+or above `min_net_cents`. -/
+def trailing_tp_fires
+    (basis_usable min_net_known : Bool)
+    (deposited_c current_c peak_c activation_bps drop_bps min_net_cents : Nat) : Bool :=
+  let band_valid :=
+    decide (0 < activation_bps) && decide (0 < drop_bps) && decide (drop_bps < activation_bps)
+  let peak_eff := max current_c peak_c
+  let armed := decide (deposited_c * (10000 + activation_bps) ≤ peak_eff * 10000)
+  let at_floor :=
+    decide (deposited_c * (10000 + trailing_tp_floor_bps) ≤ current_c * 10000)
+  let below_floor :=
+    decide (current_c * 10000 ≤ deposited_c * (10000 + trailing_tp_floor_bps))
+  let trail_hit :=
+    decide (current_c * 10000 + deposited_c * drop_bps ≤ peak_eff * 10000)
+  let net_ok := decide (deposited_c + min_net_cents ≤ current_c)
+  basis_usable && min_net_known && band_valid && armed && at_floor &&
+    (below_floor || trail_hit) && net_ok
+
 /-! ## Launch stale out-of-range no-fee EXIT -/
 
 /-- Complete launch stale out-of-range no-fee exit predicate

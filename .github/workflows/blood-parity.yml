@@ -195,6 +195,7 @@ jobs:
           bun run scripts/blood/gen-systemone-fixtures.ts
           bun run scripts/blood/gen-robinhood-fixtures.ts
           bun run scripts/blood/gen-robinhood-permissions-fixtures.ts
+          bun run scripts/blood/gen-trailing-tp-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint
