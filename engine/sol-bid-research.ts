@@ -66,11 +66,37 @@ function isFinitePositive(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
 
-/** Band-width feasibility: a positive required bin count within the cap. */
-function solBidWidthFeasible(requiredBinCount: number, maxWidthBins: number): boolean {
-  return (
-    Number.isInteger(requiredBinCount) && requiredBinCount > 0 && maxWidthBins >= requiredBinCount
-  );
+/**
+ * Band-width feasibility decision, supplied by the Blood `sol-bid` `width`
+ * kernel on the production path (`solBidWidthOkKernel`). The retired TS
+ * predicate lives only in the frozen parity oracle.
+ */
+export type SolBidWidthCheck = (requiredBinCount: number, maxWidthBins: number) => boolean;
+
+export interface SolBidBandCandidate {
+  readonly maxWidthBins: number;
+  readonly requiredBinCount: number;
+  readonly binCount: number;
+}
+
+/**
+ * Pure float geometry input to the Blood `width` decision: the bin count the
+ * requested depth needs at this bin step (null on malformed input). The host
+ * dispatches the kernel with this candidate and passes the verdict into
+ * `resolveSolBidBand`.
+ */
+export function solBidBandCandidate(input: {
+  readonly binStep: number;
+  readonly depthPct: number;
+  readonly maxWidthBins?: number | undefined;
+}): SolBidBandCandidate | null {
+  const maxWidthBins = input.maxWidthBins ?? MAX_SINGLE_POSITION_WIDTH_BINS;
+  if (!isValidBandInput(input, maxWidthBins)) return null;
+  const step = 1 + input.binStep / 10_000;
+  if (!(step > 1)) return null;
+  const requiredBinCount = Math.ceil(-Math.log(1 - input.depthPct) / Math.log(step));
+  if (!Number.isFinite(requiredBinCount) || requiredBinCount < 1) return null;
+  return { maxWidthBins, requiredBinCount, binCount: oddRequiredBins(requiredBinCount) };
 }
 
 /**
@@ -120,11 +146,14 @@ function oddRequiredBins(requiredBinCount: number): number {
   return Math.max(3, odd);
 }
 
-export function resolveSolBidBand(input: {
-  readonly binStep: number;
-  readonly depthPct: number;
-  readonly maxWidthBins?: number | undefined;
-}): SolBidBandResult {
+export function resolveSolBidBand(
+  input: {
+    readonly binStep: number;
+    readonly depthPct: number;
+    readonly maxWidthBins?: number | undefined;
+  },
+  widthCheck: SolBidWidthCheck,
+): SolBidBandResult {
   const maxWidthBins = input.maxWidthBins ?? MAX_SINGLE_POSITION_WIDTH_BINS;
   if (!isValidBandInput(input, maxWidthBins)) return invalidBand(maxWidthBins);
   const step = 1 + input.binStep / 10_000;
@@ -134,7 +163,7 @@ export function resolveSolBidBand(input: {
     return invalidBand(maxWidthBins);
   }
   const binCount = oddRequiredBins(requiredBinCount);
-  if (!solBidWidthFeasible(binCount, maxWidthBins)) {
+  if (!widthCheck(binCount, maxWidthBins)) {
     return widthExceededBand(requiredBinCount, maxWidthBins);
   }
   const coveredDropPct = 1 - Math.pow(step, -binCount);

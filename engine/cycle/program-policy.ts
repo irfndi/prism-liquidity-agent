@@ -11,13 +11,9 @@ import { type AppConfig } from "../config-service.js";
 import { PositionRecord } from "../db-service.js";
 import { type DepegLiquiditySignals } from "../depeg-liquidity-detector.js";
 import { isEntryFundingConditionError } from "../entry-backoff.js";
+import { entryPercentageCeilingUsdKernel } from "../blood-entry-kernels.js";
 import { dynamicMaxEntrySizeUsd, dynamicMinEntrySizeUsd } from "../entry-sizing.js";
-import {
-  compareUsdMicroTimes,
-  microUsdToUsd,
-  usdToMicroUsd,
-  usdToMicroUsdScaled,
-} from "../fixed-usd.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { feeDensityPpmPerDay, type ExitCooldownTrigger } from "../cooldown.js";
 import { taggedExitReason } from "../exit-reason.js";
 import {
@@ -776,49 +772,30 @@ export function walletRefreshFailureBlocksEntries(decision: AgentDecision): bool
  * Global percentage ceiling for every ENTER lane. The static USD ceiling is
  * conservative-lane-only (docs/environment.md); the percentage cap is the
  * cross-lane growth control.
+ *
+ * Blood-primary: the cap is the `ticket-sizing` `pct_capped_micro` kernel
+ * (no TypeScript twin). Worker-unavailable failure policy: keep the uncapped
+ * size, matching the retired host guard for non-representable inputs; the
+ * downstream min-ticket and capital-policy gates still bound the ticket.
  */
-function percentageCeilingActive(
-  sizeUsd: number,
-  equityUsd: number,
-  maxEntrySizePct: number | undefined,
-): maxEntrySizePct is number {
-  return (
-    Number.isFinite(sizeUsd) &&
-    maxEntrySizePct !== undefined &&
-    Number.isFinite(maxEntrySizePct) &&
-    maxEntrySizePct > 0 &&
-    Number.isFinite(equityUsd) &&
-    equityUsd > 0
-  );
-}
-
-export function applyEntryPercentageCeiling(
-  sizeUsd: number,
-  equityUsd: number,
-  maxEntrySizePct: number | undefined,
-): number {
-  if (!percentageCeilingActive(sizeUsd, equityUsd, maxEntrySizePct)) return sizeUsd;
-  const sizeMicro = usdToMicroUsd(sizeUsd);
-  const equityMicro = usdToMicroUsd(equityUsd);
-  const capMicro = usdToMicroUsdScaled(equityUsd, maxEntrySizePct);
-  if (sizeMicro === null || equityMicro === null || capMicro === null) return sizeUsd;
-  if (compareUsdMicroTimes(equityMicro, maxEntrySizePct, sizeMicro) !== -1) return sizeUsd;
-  const cappedUsd = microUsdToUsd(capMicro < sizeMicro ? capMicro : sizeMicro);
-  return cappedUsd < sizeUsd ? cappedUsd : sizeUsd;
-}
-
 export function capEntrySizeToPercentageCeiling(
   decision: AgentDecision,
   equityUsd: number,
   maxEntrySizePct: number | undefined,
-): void {
-  if (decision.action !== "ENTER") return;
-  const sizeUsd = decision.positionSizeUsd;
-  if (sizeUsd === undefined) return;
-  const cappedSizeUsd = applyEntryPercentageCeiling(sizeUsd, equityUsd, maxEntrySizePct);
-  if (cappedSizeUsd === sizeUsd) return;
-  decision.positionSizeUsd = cappedSizeUsd;
-  decision.reasoning += ` (size capped to dynamic max $${cappedSizeUsd.toFixed(2)})`;
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    if (decision.action !== "ENTER") return;
+    const sizeUsd = decision.positionSizeUsd;
+    if (sizeUsd === undefined) return;
+    const cappedSizeUsd = yield* failOpenPromise(
+      "policy.percentage-ceiling-blood",
+      () => entryPercentageCeilingUsdKernel(sizeUsd, equityUsd, maxEntrySizePct),
+      () => sizeUsd,
+    );
+    if (cappedSizeUsd === sizeUsd) return;
+    decision.positionSizeUsd = cappedSizeUsd;
+    decision.reasoning += ` (size capped to dynamic max $${cappedSizeUsd.toFixed(2)})`;
+  });
 }
 
 /** Diagnostic suffix appended when a skipped min-ticket ENTER is caused by

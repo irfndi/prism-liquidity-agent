@@ -23,6 +23,7 @@ import {
   TVL_THRESHOLD_FAILURE_DECISION,
   tvlThresholdRequest,
 } from "../blood-entry-kernels.js";
+import { classifyOorSideKernel } from "../blood-entry-subkernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { isHotWindowSolBidPosition, type HotWindowSolBidExitFacts } from "../hot-window-sol-bid.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
@@ -194,6 +195,11 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
               entryActiveBinId: pos.valuationAnchorBinId ?? pos.activeBinId,
               runawayPct: hotCfg.solBidRunawayPct,
               exitOnBelowRange: hotCfg.solBidExitOnBelowRange,
+              oorSide: yield* failOpenPromise(
+                "hot-window.oor-side",
+                () => classifyOorSideKernel(pos.lowerBinId, pos.upperBinId, pool.activeBinId),
+                () => null,
+              ),
             }
           : undefined;
         const exit = hotWindowPositionExit({

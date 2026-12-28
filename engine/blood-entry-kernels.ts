@@ -284,17 +284,33 @@ export interface DowntrendGuardRow {
   readonly input: DowntrendAndMcapGuardInput;
 }
 
+export interface DowntrendGuardDecision {
+  readonly combined: number;
+  readonly chart: number;
+  readonly mcap: number;
+}
+
 const downtrendOutputSchema = z
   .array(
     z.object({
-      family: z.string(),
+      family: z.enum(["chart", "mcap", "combined"]),
       name: z.string(),
       verdict: z.number().int(),
     }),
   )
   .transform((rows) => {
-    const out: Record<string, number> = {};
-    for (const row of rows) out[row.name] = row.verdict;
+    const partial: Record<string, { chart?: number; mcap?: number; combined?: number }> = {};
+    for (const row of rows) {
+      const entry = (partial[row.name] ??= {});
+      entry[row.family] = row.verdict;
+    }
+    const out: Record<string, DowntrendGuardDecision> = {};
+    for (const [name, entry] of Object.entries(partial)) {
+      if (entry.chart === undefined || entry.mcap === undefined || entry.combined === undefined) {
+        continue;
+      }
+      out[name] = { combined: entry.combined, chart: entry.chart, mcap: entry.mcap };
+    }
     return out;
   });
 
@@ -320,7 +336,9 @@ function guardBps(value: number | null | undefined): GuardBps {
 export function downtrendGuardRequest(
   key: string,
   rows: readonly DowntrendGuardRow[],
-): BloodEntryKernelRequest<Record<string, number>> {
+): BloodEntryKernelRequest<Record<string, DowntrendGuardDecision>> {
+  const chart: Array<Record<string, JsonValue>> = [];
+  const mcap: Array<Record<string, JsonValue>> = [];
   const combined: Array<Record<string, JsonValue>> = [];
   for (const row of rows) {
     const tokenValue =
@@ -341,10 +359,30 @@ export function downtrendGuardRequest(
     ) {
       continue;
     }
+    const guardEnabled = row.input.deadCatBounceGuardEnabled !== false;
+    chart.push({
+      name: row.name,
+      guard_enabled: guardEnabled,
+      drawdown_known: drawdown.known,
+      drawdown_bps: drawdown.bps,
+      change24h_known: change24h.known,
+      change24h_bps: change24h.bps,
+      change1h_known: change1h.known,
+      change1h_bps: change1h.bps,
+      expected_verdict: 0,
+    });
+    mcap.push({
+      name: row.name,
+      token_known: tokenKnown,
+      token_mcap_micro: tokenMicro,
+      floor_known: floorKnown,
+      min_mcap_micro: floorMicro,
+      expected_verdict: 0,
+    });
     combined.push({
       name: row.name,
       is_major: row.input.isMajor,
-      guard_enabled: row.input.deadCatBounceGuardEnabled !== false,
+      guard_enabled: guardEnabled,
       token_known: tokenKnown,
       token_mcap_micro: tokenMicro,
       floor_known: floorKnown,
@@ -362,12 +400,12 @@ export function downtrendGuardRequest(
     key,
     task: {
       family: "downtrend-guard",
-      args: { chart: [], mcap: [], combined },
+      args: { chart, mcap, combined },
       schema: downtrendOutputSchema,
       fallback: () => ({}),
       primary: true,
     },
-    read: readKey<Record<string, number>>(key),
+    read: readKey<Record<string, DowntrendGuardDecision>>(key),
   };
 }
 
@@ -983,20 +1021,66 @@ export interface MinTicketRow {
   readonly name: string;
   readonly sizeUsd: number | undefined;
   readonly input: MinTicketFloorInput;
+  /** Optional ticket-cap inputs (ticket-sizing cap outputs). */
+  readonly staticMaxUsd?: number | undefined;
+  readonly maxEntrySizePct?: number | null | undefined;
+  readonly laneStaticUsd?: number | null | undefined;
+  readonly lanePct?: number | null | undefined;
+}
+
+export interface TicketSizingDecision {
+  readonly belowFixed: boolean;
+  readonly belowMinTicket: boolean;
+  /** `pct_capped_micro`: min(size, round(equity × max_pct)). */
+  readonly cappedMicro: number;
+  readonly clamped: boolean;
+  /** `entry_cap_micro`: min(static max, round(equity × max_pct)). */
+  readonly maxCapMicro: number;
+  /** `entry_cap_micro` for a lane-specific static cap and pct. */
+  readonly laneCapMicro: number;
 }
 
 const ticketSizingOutputSchema = z
   .array(
     z.object({
       name: z.string(),
+      below_fixed: z.boolean(),
       below_min_ticket: z.boolean(),
+      capped_micro: z.number().int().nonnegative(),
+      clamped: z.boolean(),
+      max_cap_micro: z.number().int().nonnegative(),
+      lane_cap_micro: z.number().int().nonnegative(),
     }),
   )
   .transform((rows) => {
-    const out: Record<string, boolean> = {};
-    for (const row of rows) out[row.name] = row.below_min_ticket;
+    const out: Record<string, TicketSizingDecision> = {};
+    for (const row of rows) {
+      out[row.name] = {
+        belowFixed: row.below_fixed,
+        belowMinTicket: row.below_min_ticket,
+        cappedMicro: row.capped_micro,
+        clamped: row.clamped,
+        maxCapMicro: row.max_cap_micro,
+        laneCapMicro: row.lane_cap_micro,
+      };
+    }
     return out;
   });
+
+function ticketSizingFailureDecision(
+  sizeUsd: number | undefined,
+  input: MinTicketFloorInput,
+): TicketSizingDecision {
+  const below = minTicketFailurePolicy(sizeUsd, input);
+  return {
+    belowFixed: below,
+    belowMinTicket: below,
+    cappedMicro: microOrZero(sizeUsd),
+    clamped: false,
+    maxCapMicro: 0,
+    laneCapMicro: 0,
+  };
+}
 
 function microOrZero(value: number | null | undefined): number {
   if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return 0;
@@ -1441,12 +1525,12 @@ export function tvlThresholdRequest(
 export function minTicketRequest(
   key: string,
   rows: readonly MinTicketRow[],
-): BloodEntryKernelRequest<Record<string, boolean>> {
-  const fallback: Record<string, boolean> = {};
+): BloodEntryKernelRequest<Record<string, TicketSizingDecision>> {
+  const fallback: Record<string, TicketSizingDecision> = {};
   const cases: Array<Record<string, JsonValue>> = [];
   const skipped = new Set<string>();
   for (const row of rows) {
-    fallback[row.name] = minTicketFailurePolicy(row.sizeUsd, row.input);
+    fallback[row.name] = ticketSizingFailureDecision(row.sizeUsd, row.input);
     const pct = row.input.minEntrySizePct ?? null;
     if (pct !== null && pct !== undefined && Number.isFinite(pct) && pct > 0) {
       const ppm = pct * 1_000_000;
@@ -1468,12 +1552,12 @@ export function minTicketRequest(
       size_micro: sizeMicro,
       floor_micro: floorMicro,
       static_min_micro: 0,
-      static_max_micro: 0,
-      lane_static_micro: 0,
+      static_max_micro: microOrZero(row.staticMaxUsd),
+      lane_static_micro: microOrZero(row.laneStaticUsd),
       equity_micro: equityMicro,
       min_pct_ppm: minPctPpm,
-      max_pct_ppm: 0,
-      lane_pct_ppm: 0,
+      max_pct_ppm: ppmOf(row.maxEntrySizePct),
+      lane_pct_ppm: ppmOf(row.lanePct),
       expected_below_fixed_min: false,
       expected_below_min_ticket: false,
       expected_capped_micro: 0,
@@ -1487,7 +1571,10 @@ export function minTicketRequest(
       ? ticketSizingOutputSchema
       : ticketSizingOutputSchema.transform((parsed) => {
           const merged = { ...parsed };
-          for (const name of skipped) merged[name] = fallback[name] ?? false;
+          for (const name of skipped) {
+            const decision = fallback[name];
+            if (decision !== undefined) merged[name] = decision;
+          }
           return merged;
         });
   return {
@@ -1499,8 +1586,49 @@ export function minTicketRequest(
       fallback: () => fallback,
       primary: true,
     },
-    read: readKey<Record<string, boolean>>(key),
+    read: readKey<Record<string, TicketSizingDecision>>(key),
   };
+}
+
+/**
+ * Blood-primary percentage entry ceiling (`ticket-sizing` `pct_capped_micro`):
+ * caps a ticket at `min(size, round(equity × maxEntrySizePct))`. Non-positive
+ * or non-finite inputs leave the size untouched exactly like the retired host
+ * guard; an unavailable kernel fails safe to the uncapped input size (the
+ * downstream min-ticket and risk gates still bound the ticket).
+ */
+function percentageCeilingActive(
+  sizeUsd: number,
+  equityUsd: number,
+  maxEntrySizePct: number | null | undefined,
+): maxEntrySizePct is number {
+  return (
+    Number.isFinite(sizeUsd) &&
+    Number.isFinite(equityUsd) &&
+    sizeUsd > 0 &&
+    equityUsd > 0 &&
+    maxEntrySizePct !== null &&
+    maxEntrySizePct !== undefined &&
+    Number.isFinite(maxEntrySizePct) &&
+    maxEntrySizePct > 0
+  );
+}
+
+export async function entryPercentageCeilingUsdKernel(
+  sizeUsd: number,
+  equityUsd: number,
+  maxEntrySizePct: number | null | undefined,
+  deps: BloodEntryBatchDeps = {},
+): Promise<number> {
+  if (!percentageCeilingActive(sizeUsd, equityUsd, maxEntrySizePct)) return sizeUsd;
+  const request = minTicketRequest("pct-ceiling", [
+    { name: "cap", sizeUsd, input: { equityUsd }, maxEntrySizePct },
+  ]);
+  const result = await runBloodEntryBatch([request], deps);
+  const decision = request.read(result)["cap"];
+  if (decision === undefined || !decision.clamped) return sizeUsd;
+  const capped = Number(BigInt(decision.cappedMicro)) / 1_000_000;
+  return Number.isFinite(capped) && capped < sizeUsd ? capped : sizeUsd;
 }
 
 // ─── falling-knife (normal-lane cold-ring ENTER guard) ──────────────────────

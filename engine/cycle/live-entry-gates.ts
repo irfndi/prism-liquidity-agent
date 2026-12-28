@@ -57,7 +57,11 @@ import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
-import { resolveSolBidBand, SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
+import {
+  resolveSolBidBand,
+  solBidBandCandidate,
+  SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
+} from "../sol-bid-research.js";
 import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
 import {
   evaluateFeeIlCandidateLegKernel,
@@ -77,6 +81,7 @@ import {
   type TvlThresholdDecision,
   type VolumeAuthDecision,
 } from "../blood-entry-kernels.js";
+import { solBidWidthOkKernel } from "../blood-entry-subkernels.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
 import { logger, poolCooldownKernelFailures, poolCooldownWriteFailures } from "./cycle-support.js";
 import { evaluateLvrFeeHurdleGate } from "./entry-economic-gates.js";
@@ -141,12 +146,29 @@ export function loadBloodEntryGeometryKernelDecisions(
     ]);
     const solBidConfigEnabled =
       rt.config.solBidResearchEnabled === true && rt.config.paperTrading === true;
+    const solBidInput = {
+      binStep: frame.pool.binStep,
+      depthPct: rt.config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
+      maxWidthBins: Math.max(3, Math.floor(rt.config.maxRebalanceRangeBins ?? 200) + 1),
+    };
+    const solBidCandidate = solBidConfigEnabled ? solBidBandCandidate(solBidInput) : null;
+    const solBidWidthOk =
+      solBidCandidate === null
+        ? false
+        : yield* failOpenPromise(
+            "cycle.sol-bid-width-blood",
+            () => solBidWidthOkKernel(solBidCandidate.binCount, solBidCandidate.maxWidthBins),
+            () => false,
+          );
     const solBidBand = solBidConfigEnabled
-      ? resolveSolBidBand({
-          binStep: frame.pool.binStep,
-          depthPct: rt.config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
-          maxWidthBins: Math.max(3, Math.floor(rt.config.maxRebalanceRangeBins ?? 200) + 1),
-        })
+      ? resolveSolBidBand(
+          solBidInput,
+          (requiredBinCount, cap) =>
+            solBidCandidate !== null &&
+            solBidCandidate.binCount === requiredBinCount &&
+            solBidCandidate.maxWidthBins === cap &&
+            solBidWidthOk,
+        )
       : null;
     const solBidEntryReq = solBidEntryRequest("sol-bid-entry", [
       {
@@ -187,6 +209,14 @@ export function loadBloodEntryGeometryKernelDecisions(
       },
       solBidResearchActive: solBid["lane"] === true,
       solBidEntryAdmitted: solBidEntry["entry"] === true,
+      solBidWidth:
+        solBidCandidate === null
+          ? undefined
+          : {
+              binCount: solBidCandidate.binCount,
+              maxWidthBins: solBidCandidate.maxWidthBins,
+              ok: solBidWidthOk,
+            },
       entryBand: {
         dipOffset: runnerDipOffset,
         halfWidth: runnerHalfWidth,

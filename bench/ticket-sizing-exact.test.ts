@@ -17,7 +17,7 @@ import {
   isBelowMinTicket,
 } from "../engine/entry-sizing.js";
 import ticketSizingFixture from "../native/blood/fixtures/ticket-sizing-cases.json";
-import { applyEntryPercentageCeiling } from "../engine/cycle/program-policy.js";
+import { frozenApplyEntryPercentageCeiling as applyEntryPercentageCeiling } from "../scripts/blood/oracle-ticket-sizing.js";
 import { applyMintAuthorityRunnerCap } from "../engine/launch-position.js";
 import { usdToMicroUsd } from "../engine/fixed-usd.js";
 

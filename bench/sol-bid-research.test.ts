@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
-import { frozenSolBidObservationIsFilled as solBidObservationIsFilled } from "../scripts/blood/oracle-sol-bid.js";
+import {
+  frozenSolBidObservationIsFilled as solBidObservationIsFilled,
+  frozenSolBidWidthFeasible,
+} from "../scripts/blood/oracle-sol-bid.js";
 import { ConfigLive, ConfigService, clearConfigWarnings } from "../engine/config-service.js";
 import {
   SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT,
@@ -26,7 +29,7 @@ async function loadConfig() {
 
 describe("resolveSolBidBand (deep flat SOL bid geometry)", () => {
   it("places a 71% depth band wholly below market at binStep 200", () => {
-    const band = resolveSolBidBand({ binStep: 200, depthPct: 0.71 });
+    const band = resolveSolBidBand({ binStep: 200, depthPct: 0.71 }, frozenSolBidWidthFeasible);
     expect(band.feasible).toBe(true);
     if (!band.feasible) return;
     // ln(0.29)/ln(1.02)=62.18 -> ceil 63 (already odd).
@@ -44,7 +47,10 @@ describe("resolveSolBidBand (deep flat SOL bid geometry)", () => {
   });
 
   it("allows the paper risk-cap width but records live single-position infeasibility", () => {
-    const band = resolveSolBidBand({ binStep: 100, depthPct: 0.71, maxWidthBins: 201 });
+    const band = resolveSolBidBand(
+      { binStep: 100, depthPct: 0.71, maxWidthBins: 201 },
+      frozenSolBidWidthFeasible,
+    );
     expect(band.feasible).toBe(true);
     if (!band.feasible) return;
     expect(band.binCount).toBe(125);
@@ -55,13 +61,19 @@ describe("resolveSolBidBand (deep flat SOL bid geometry)", () => {
   });
 
   it("rejects widths beyond the configured cap instead of shrinking silently", () => {
-    const band = resolveSolBidBand({ binStep: 50, depthPct: 0.71, maxWidthBins: 201 });
+    const band = resolveSolBidBand(
+      { binStep: 50, depthPct: 0.71, maxWidthBins: 201 },
+      frozenSolBidWidthFeasible,
+    );
     expect(band.feasible).toBe(false);
     if (band.feasible) return;
     expect(band.reason).toBe("width-exceeded");
     expect(band.requiredBinCount).toBeGreaterThan(201);
     // The default cap is the on-chain single-position width (70 -> max odd 69).
-    const defaultCap = resolveSolBidBand({ binStep: 100, depthPct: 0.71 });
+    const defaultCap = resolveSolBidBand(
+      { binStep: 100, depthPct: 0.71 },
+      frozenSolBidWidthFeasible,
+    );
     expect(defaultCap.feasible).toBe(false);
   });
 
@@ -73,12 +85,12 @@ describe("resolveSolBidBand (deep flat SOL bid geometry)", () => {
       { binStep: 100, depthPct: 1 },
       { binStep: 100, depthPct: 0.5, maxWidthBins: 2 },
     ]) {
-      const result = resolveSolBidBand(input);
+      const result = resolveSolBidBand(input, frozenSolBidWidthFeasible);
       expect(result.feasible).toBe(false);
       if (!result.feasible) expect(result.reason).toBe("invalid-input");
     }
     // Tiny depth at a coarse binStep still yields at least a 3-bin range.
-    const tiny = resolveSolBidBand({ binStep: 100, depthPct: 0.0001 });
+    const tiny = resolveSolBidBand({ binStep: 100, depthPct: 0.0001 }, frozenSolBidWidthFeasible);
     expect(tiny.feasible).toBe(true);
     if (tiny.feasible) expect(tiny.binCount).toBe(3);
   });
@@ -93,7 +105,10 @@ describe("resolveSolBidBand (deep flat SOL bid geometry)", () => {
       const binStep = 1 + Math.floor(rand() * 2000);
       const depthPct = 0.01 + rand() * 0.97;
       const maxWidthBins = 3 + Math.floor(rand() * 199);
-      const result = resolveSolBidBand({ binStep, depthPct, maxWidthBins });
+      const result = resolveSolBidBand(
+        { binStep, depthPct, maxWidthBins },
+        frozenSolBidWidthFeasible,
+      );
       if (!result.feasible) {
         expect(["invalid-input", "width-exceeded"]).toContain(result.reason);
         continue;

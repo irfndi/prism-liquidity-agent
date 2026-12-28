@@ -42,6 +42,7 @@ import {
   resolveNormalEntrySingleSidedSide,
 } from "../paper-ledger.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
+import { entryPercentageCeilingUsdKernel } from "../blood-entry-kernels.js";
 import {
   evaluatePerPoolAllocationKernel,
   laneCapAllowsKernel,
@@ -69,7 +70,6 @@ import { logger, numberOrDefault } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import {
-  applyEntryPercentageCeiling,
   incumbentNetAprByPositionId,
   resolveLegRiskReason,
   resolveNormalEnterTpLadder,
@@ -696,12 +696,19 @@ export function runEnterSlotPhase(
               // funded, and net yield per dollar falls with size (the harvest
               // cost is fixed). Clamping first keeps the floor evaluated
               // against the size that is actually deployed.
+              const launchCeilingPct = rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd);
+              const launchSizeCappedUsd = yield* failOpenPromise(
+                "launch.percentage-ceiling-blood",
+                () =>
+                  entryPercentageCeilingUsdKernel(
+                    launchAllocation.adjustedDepositUsd,
+                    frame.portfolioValueUsd,
+                    launchCeilingPct,
+                  ),
+                () => launchAllocation.adjustedDepositUsd,
+              );
               const finalLaunchSizeUsd = Math.min(
-                applyEntryPercentageCeiling(
-                  launchAllocation.adjustedDepositUsd,
-                  frame.portfolioValueUsd,
-                  rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd),
-                ),
+                launchSizeCappedUsd,
                 capitalTicketCeilingUsd(rt, frame.portfolioValueUsd),
               );
               if ((yield* evaluateLaunchEntryNetGate(rt, frame, finalLaunchSizeUsd)).blocked) {

@@ -20,6 +20,7 @@ import {
   evaluateHotWindowSolBidExit,
   resolveHotWindowSolBidBand,
 } from "../engine/hot-window-sol-bid.js";
+import { frozenClassifyOorSide } from "../scripts/blood/oracle-entry-band.js";
 import {
   evaluateHotWindowEnter,
   evaluateHotWindowExit,
@@ -59,6 +60,13 @@ const baseCfg: HotWindowConfig = {
 };
 
 // ─── 1. Base-fee tier floor ─────────────────────────────────────────────────
+
+function evalBid(facts: Parameters<typeof evaluateHotWindowSolBidExit>[0]) {
+  return evaluateHotWindowSolBidExit({
+    ...facts,
+    oorSide: frozenClassifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId),
+  });
+}
 
 describe("evaluateHotWindowEnter base-fee floor", () => {
   const enter = (input: {
@@ -302,49 +310,39 @@ describe("evaluateHotWindowSolBidExit runaway reset", () => {
 
   it("closes an unfilled bid at +22% but holds it at +21%", () => {
     // 1.01^20 - 1 = +22.02%; 1.01^19 - 1 = +20.81%.
-    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_020 })).toBe("runaway");
-    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_019 })).toBeNull();
+    expect(evalBid({ ...runaway, activeBinId: 5_020 })).toBe("runaway");
+    expect(evalBid({ ...runaway, activeBinId: 5_019 })).toBeNull();
   });
 
   it("is off when runawayPct is 0/absent (bid rests above its band)", () => {
     for (const runawayPct of [0, undefined]) {
-      expect(
-        evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100, runawayPct }),
-      ).toBeNull();
+      expect(evalBid({ ...runaway, activeBinId: 5_100, runawayPct })).toBeNull();
     }
   });
 
   it("fails open when the entry anchor or binStep is missing/invalid", () => {
     expect(
-      evaluateHotWindowSolBidExit({
+      evalBid({
         ...runaway,
         activeBinId: 5_100,
         entryActiveBinId: null,
       }),
     ).toBeNull();
-    expect(
-      evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100, binStep: undefined }),
-    ).toBeNull();
-    expect(
-      evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100, binStep: Number.NaN }),
-    ).toBeNull();
-    expect(
-      evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100, entryActiveBinId: 5_000.5 }),
-    ).toBeNull();
+    expect(evalBid({ ...runaway, activeBinId: 5_100, binStep: undefined })).toBeNull();
+    expect(evalBid({ ...runaway, activeBinId: 5_100, binStep: Number.NaN })).toBeNull();
+    expect(evalBid({ ...runaway, activeBinId: 5_100, entryActiveBinId: 5_000.5 })).toBeNull();
   });
 
   it("still books a filled-and-recovered bag as oor, never runaway", () => {
-    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100, filled: true })).toBe(
-      "oor",
-    );
+    expect(evalBid({ ...runaway, activeBinId: 5_100, filled: true })).toBe("oor");
     // The unfilled runaway verdict stays a reset above the threshold.
-    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_100 })).toBe("runaway");
-    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 5_019 })).toBeNull();
+    expect(evalBid({ ...runaway, activeBinId: 5_100 })).toBe("runaway");
+    expect(evalBid({ ...runaway, activeBinId: 5_019 })).toBeNull();
   });
 
   it("holds in-range and unknown reads", () => {
-    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: 4_990 })).toBeNull();
-    expect(evaluateHotWindowSolBidExit({ ...runaway, activeBinId: Number.NaN })).toBeNull();
+    expect(evalBid({ ...runaway, activeBinId: 4_990 })).toBeNull();
+    expect(evalBid({ ...runaway, activeBinId: Number.NaN })).toBeNull();
   });
 });
 
@@ -361,6 +359,7 @@ describe("evaluateHotWindowExit configurable below-range stop", () => {
       ...band,
       activeBinId: overrides.activeBinId,
       filled: overrides.filled ?? false,
+      oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, overrides.activeBinId),
     };
     const belowMarketBid =
       overrides.exitOnBelowRange === undefined
@@ -426,6 +425,7 @@ describe("evaluateHotWindowExit configurable below-range stop", () => {
         binStep: 100,
         entryActiveBinId: 5_000,
         runawayPct: 0.22,
+        oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, 5_020),
       },
     });
     expect(exit).toEqual({ exit: true, reason: "runaway" });

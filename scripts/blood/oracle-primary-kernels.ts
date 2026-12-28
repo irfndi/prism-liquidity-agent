@@ -667,13 +667,58 @@ function oracleMarketGateOutput(args: JsonValue): string {
   return JSON.stringify(rows);
 }
 
+const guardChartArgSchema = z.object({
+  name: z.string(),
+  guard_enabled: z.boolean(),
+  drawdown_known: z.boolean(),
+  drawdown_bps: z.number(),
+  change24h_known: z.boolean(),
+  change24h_bps: z.number(),
+  change1h_known: z.boolean(),
+  change1h_bps: z.number(),
+});
+
+const guardMcapArgSchema = z.object({
+  name: z.string(),
+  token_known: z.boolean(),
+  token_mcap_micro: z.number(),
+  floor_known: z.boolean(),
+  min_mcap_micro: z.number(),
+});
+
 function oracleDowntrendGuardOutput(args: JsonValue): string {
-  const { combined } = z.object({ combined: z.array(guardCombinedArgSchema) }).parse(args);
-  const rows = combined.map((row) => ({
-    family: "combined",
-    name: row.name,
-    verdict: combinedVerdict(row),
-  }));
+  const { chart, mcap, combined } = z
+    .object({
+      chart: z.array(guardChartArgSchema).default([]),
+      mcap: z.array(guardMcapArgSchema).default([]),
+      combined: z.array(guardCombinedArgSchema).default([]),
+    })
+    .parse(args);
+  const rows = [
+    ...chart.map((row) => ({
+      family: "chart",
+      name: row.name,
+      verdict: downtrendGuardVerdictBps(
+        row.drawdown_known ? row.drawdown_bps : null,
+        row.change24h_known ? row.change24h_bps : null,
+        row.change1h_known ? row.change1h_bps : null,
+        row.guard_enabled,
+      ),
+    })),
+    ...mcap.map((row) => ({
+      family: "mcap",
+      name: row.name,
+      verdict: mcapFloorVerdictMicro(
+        row.token_known ? BigInt(row.token_mcap_micro) : null,
+        row.floor_known ? BigInt(row.min_mcap_micro) : null,
+      ),
+    })),
+    ...combined.map((row) => ({
+      family: "combined",
+      name: row.name,
+      verdict: combinedVerdict(row),
+    })),
+  ];
   return JSON.stringify(rows);
 }
 

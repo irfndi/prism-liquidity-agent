@@ -97,9 +97,7 @@ export function belowEnterMinTicketEffect(
       () => runBloodEntryBatch([request], { ...deps, pool: frame.poolAddress }),
       () => null,
     );
-    return (
-      (result === null ? undefined : request.read(result)["entry"]) ??
-      minTicketFailurePolicy(sizeUsd, input)
-    );
+    const decision = result === null ? undefined : request.read(result)["entry"];
+    return decision?.belowMinTicket ?? minTicketFailurePolicy(sizeUsd, input);
   });
 }

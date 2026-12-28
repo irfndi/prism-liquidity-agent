@@ -40,8 +40,8 @@
 import { SOL_MINT } from "./constants.js";
 import {
   MIN_ENTRY_EMPTY_BIN_MARGIN,
-  classifyOorSide,
   entryDepositModeFromLegs,
+  type OorSide,
 } from "./entry-range-guard.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./strategy-service.js";
 import type { BelowSpotBidAskPlan, EntryStrategySpec } from "./types.js";
@@ -323,6 +323,12 @@ export interface HotWindowSolBidExitFacts {
    * inside the timebox). Default `true` = the original immediate stop.
    */
   readonly exitOnBelowRange?: boolean | undefined;
+  /**
+   * Blood `entry-band` `oor_side` verdict for `[lowerBinId, upperBinId]` at
+   * `activeBinId` (the host resolves it at the async seam; absent = unknown,
+   * which never fabricates an exit).
+   */
+  readonly oorSide?: OorSide | undefined;
 }
 
 export type HotWindowSolBidExitVerdict = "oor" | "runaway";
@@ -376,7 +382,7 @@ function binAppreciationRatio(facts: HotWindowSolBidExitFacts): number | null {
 export function evaluateHotWindowSolBidExit(
   facts: HotWindowSolBidExitFacts,
 ): HotWindowSolBidExitVerdict | null {
-  const side = classifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId);
+  const side = facts.oorSide ?? null;
   if (side === "below") return facts.exitOnBelowRange === false ? null : "oor";
   if (side !== "above") return null;
   // A filled bid that recovered above the band is a round-trip SALE: the

@@ -94,14 +94,17 @@ import {
   needsHotWindowStatsRefresh,
 } from "../engine/hot-window.js";
 import { resolveUniversePageSize } from "../engine/market-gate.js";
-import { applyEntryPercentageCeiling, ledgerPricingUnresolved } from "../engine/program.js";
+import { ledgerPricingUnresolved } from "../engine/program.js";
+import { frozenApplyEntryPercentageCeiling as applyEntryPercentageCeiling } from "../scripts/blood/oracle-ticket-sizing.js";
 import {
   MIN_ENTRY_EMPTY_BIN_MARGIN,
-  classifyOorSide,
   minDipOffsetBins,
   resolveEntryRangeSupport,
 } from "../engine/entry-range-guard.js";
-import { frozenResolveFundedBinBoundsClamped } from "../scripts/blood/oracle-entry-band.js";
+import {
+  frozenClassifyOorSide as classifyOorSide,
+  frozenResolveFundedBinBoundsClamped,
+} from "../scripts/blood/oracle-entry-band.js";
 import { trailingRealizedPnlSumUsd } from "../engine/pnl-halt.js";
 import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../engine/ops-market-guards-replay.js";
 import {
@@ -4921,7 +4924,7 @@ describeIf("lean parity sol-bid research lane", () => {
     for (const [enabled, paper] of gateVectors) {
       const researchActive = solBidResearchActive(enabled, paper);
       for (const bandInput of bandCases) {
-        const bandOk = resolveSolBidBand(bandInput).feasible;
+        const bandOk = resolveSolBidBand(bandInput, frozenSolBidWidthFeasible).feasible;
         const args = `${solBidBoolLit(researchActive)}, ${solBidBoolLit(bandOk)}`;
         expect(runLeanBool(`K.sol_bid_entry_admitted(${args})`)).toBe(!researchActive || bandOk);
       }

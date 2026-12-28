@@ -951,7 +951,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // Percentage ceiling is a GLOBAL ENTER cap: normal, launch,
       // hot-window and fallen-angel all pass through here. The static USD
       // ceiling remains conservative-lane-only.
-      capEntrySizeToPercentageCeiling(
+      yield* capEntrySizeToPercentageCeiling(
         decision,
         frame.portfolioValueUsd,
         rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd),

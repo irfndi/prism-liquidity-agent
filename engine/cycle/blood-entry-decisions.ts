@@ -9,6 +9,10 @@ export interface BloodEntryKernelDecisions {
   readonly runnerProvenance?: { readonly launch: boolean; readonly notLaunch: boolean } | undefined;
   readonly solBidResearchActive?: boolean | undefined;
   readonly solBidEntryAdmitted?: boolean | undefined;
+  /** Blood `sol-bid` `width` verdict for the research band candidate. */
+  readonly solBidWidth?:
+    | { readonly binCount: number; readonly maxWidthBins: number; readonly ok: boolean }
+    | undefined;
   readonly entryBand?:
     | { readonly dipOffset: number; readonly halfWidth: number; readonly fits: boolean }
     | undefined;
