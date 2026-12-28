@@ -8,6 +8,7 @@
 // The TS oracle helpers are imported from the live guard module; fixtures come
 // from `scripts/blood/gen-entry-band-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   classifyOorSide,
@@ -17,8 +18,6 @@ import {
   resolveFundedBinBoundsClamped,
 } from "../../engine/entry-range-guard.js";
 import type { EntryDepositMode, EntrySingleSidedSide } from "../../engine/types.js";
-
-type Diff = string;
 
 const ACTIVE_BIN_ID = 5_000;
 

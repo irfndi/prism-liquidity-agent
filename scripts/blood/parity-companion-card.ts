@@ -5,14 +5,13 @@
 // deleted with the Blood-only takeover, so the goldens are the contract.
 //
 // Fixtures and goldens live in `native/blood/fixtures/companion-card-*`.
+import type { Diff } from "./parity-types.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-
-type Diff = string;
 
 const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../native/blood/fixtures");
 

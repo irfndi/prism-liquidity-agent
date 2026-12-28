@@ -2162,3 +2162,36 @@ kernel candidates, integer-width policy and TS adapter seams are in
   (registered in `scripts/blood/parity.ts` and the Blood parity workflow).
 - Boundary and negative-control tests live in `native/blood/kernel_tests.blood`.
   No engine, CLI, adapter or Solana path changed.
+
+## Blood type de-duplication audit (2026-12-28)
+
+Structurally duplicated declarations in the Blood lane and its TypeScript
+projections were consolidated without changing any kernel behaviour or fixture
+rows.
+
+Shared structs live in `native/blood/shared_types.blood` (the `prism status
+--json` watch view `WatchPosition`/`WatchDecision`/`WatchStatus` shared by
+`tui_frame` and `watch_frame`, and the ledger `QuarantineCounts` shared by
+`report_frame`, `forensics_frame` and `pnl_audit_frame`). The shared one-million
+unit `units.PPM` lives in `native/blood/units.blood` instead of five kernel
+files. Within single families the exact duplicates are gone: the CLMM paper
+kernel's `OrcaAdmissionFlags` alias is now `ClmmAdmissionFlags`, the exit/TA
+maturity fixture row is one `TaMaturityCase` for the static and dynamic sweeps,
+the report's `FabriqDimensions` is the single `LpDimensions` struct (both mirror
+the TS `LpScoreDimensions` contract), and `venue_paper_frame` uses `Dec` for
+`RoundedSig`.
+
+Kept separate because the shape is coincidental and the concepts differ:
+`LaneFlags`/`LaneCase` in `clmm_paper_kernels` vs `sol_bid_kernels`,
+`TaPnlGateMinFlags` vs `TaRelativeGateFlags`, `Candidate` vs `Operation` in
+`status_frame`, the action/reason code sets of the copy-signal, policy, market-stage,
+maker-unwind and tremor-exit state machines,
+`FallingKnifeFlags`/`FallingKnifeCase` across the falling-knife and runner-guard
+families, `EntryFlags`/`EntryCase` across sol-bid and token2022, and every
+family's `CaseFile` fixture envelope.
+
+The TypeScript projections share one `Diff` type
+(`scripts/blood/parity-types.ts`), the probe-outcome mapping
+(`scripts/blood/ops-market-guard-projection.ts`), and the TA cash-flow
+projection (`scripts/blood/exit-ta-guard-projection.ts`); the clock-guard
+generator reuses one `TaMaturityRow` interface for both maturity sweeps.

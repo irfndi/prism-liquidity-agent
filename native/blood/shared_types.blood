@@ -1,0 +1,58 @@
+// Contract structs shared by more than one Blood module.
+//
+// Each struct mirrors a TypeScript payload contract consumed by several
+// frames or families: the `prism status --json` watch view (`WatchStatus` in
+// `cli/watch.ts`) renders in both the TUI and watch frames, and the ledger
+// quarantine-reason counts (`Record<QuarantineReason, number>` in
+// `engine/ledger-classification.ts`) feed the report, forensics and pnl-audit
+// frames. Declaring them once keeps every consumer's JSON decoding identical
+// without coupling the kernel families that own the documents.
+namespace shared_types
+
+@derive(std.Json)
+pub struct WatchPosition {
+    pub poolName: str,
+    pub currentValueUsd: f64,
+    pub unrealizedPnlUsd: f64,
+    pub unrealizedPnlPct: f64,
+    pub age: str,
+    pub outOfRange: bool,
+    pub pendingClose: bool,
+}
+
+@derive(std.Json)
+pub struct WatchDecision {
+    pub action: str,
+    pub pool: str,
+    pub confidence: f64,
+    pub executed: bool,
+}
+
+@derive(std.Json)
+pub struct WatchStatus {
+    pub running: bool,
+    pub dbPath: str,
+    pub instanceId: str,
+    pub paperTrading: bool,
+    pub totalUnrealizedPnlUsd: f64,
+    pub totalUnrealizedPnlPct: f64,
+    pub realizedPnlUsd: f64,
+    pub netIfClosedUsd: f64,
+    pub safetyPaused: bool,
+    pub safetyPauseReason: str,
+    pub pendingProposals: u64,
+    pub approvedProposals: u64,
+    pub pendingSettlements: u64,
+    pub lastCycleAt: Option<str>,
+    pub stale: bool,
+    pub positions: Vec<WatchPosition>,
+    pub recentDecisions: Vec<WatchDecision>,
+}
+
+@derive(std.Json, Copy)
+pub struct QuarantineCounts {
+    pub tx_history_backfill: f64,
+    pub empty_reap: f64,
+    pub zero_fill_unverified: f64,
+    pub zero_deposit: f64,
+}

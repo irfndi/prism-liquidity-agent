@@ -4,10 +4,9 @@
 // paired worst-case lamports are the exact BigInt floor
 // `floor(computeUnitLimit * price / 1e6)` from the same module's contract.
 // Fixtures come from `scripts/blood/gen-tx-priority-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { cappedPriorityFeeMicroLamports } from "../../engine/tx-priority.js";
-
-type Diff = string;
 
 const priorityCase = z.object({
   name: z.string(),

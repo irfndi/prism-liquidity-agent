@@ -11,46 +11,6 @@
 // shortest decimal text of the value, never JS `toFixed`'s binary tie rule.
 namespace watch_frame
 
-@derive(std.Json)
-pub struct WatchPosition {
-    pub poolName: str,
-    pub currentValueUsd: f64,
-    pub unrealizedPnlUsd: f64,
-    pub unrealizedPnlPct: f64,
-    pub age: str,
-    pub outOfRange: bool,
-    pub pendingClose: bool,
-}
-
-@derive(std.Json)
-pub struct WatchDecision {
-    pub action: str,
-    pub pool: str,
-    pub confidence: f64,
-    pub executed: bool,
-}
-
-@derive(std.Json)
-pub struct WatchStatus {
-    pub running: bool,
-    pub dbPath: str,
-    pub instanceId: str,
-    pub paperTrading: bool,
-    pub totalUnrealizedPnlUsd: f64,
-    pub totalUnrealizedPnlPct: f64,
-    pub realizedPnlUsd: f64,
-    pub netIfClosedUsd: f64,
-    pub safetyPaused: bool,
-    pub safetyPauseReason: str,
-    pub pendingProposals: u64,
-    pub approvedProposals: u64,
-    pub pendingSettlements: u64,
-    pub lastCycleAt: Option<str>,
-    pub stale: bool,
-    pub positions: Vec<WatchPosition>,
-    pub recentDecisions: Vec<WatchDecision>,
-}
-
 @derive(std.Json, Copy)
 pub struct Opts {
     pub color: bool,
@@ -62,7 +22,7 @@ pub struct Opts {
 
 @derive(std.Json)
 pub struct Document {
-    pub status: Option<WatchStatus>,
+    pub status: Option<shared_types.WatchStatus>,
     pub opts: Opts,
 }
 
@@ -217,7 +177,7 @@ fn ansi(codes: str) -> str {
     out
 }
 
-fn push_position(mut out: str, p: WatchPosition, color: bool) {
+fn push_position(mut out: str, p: shared_types.WatchPosition, color: bool) {
     let line = "  "
     line.push(p.poolName)
     line.push("  $")
@@ -248,7 +208,7 @@ fn push_position(mut out: str, p: WatchPosition, color: bool) {
     push_line(mut out, line)
 }
 
-fn push_decision(mut out: str, d: WatchDecision) {
+fn push_decision(mut out: str, d: shared_types.WatchDecision) {
     let line = "  "
     line.push(d.action)
     line.push(" ")

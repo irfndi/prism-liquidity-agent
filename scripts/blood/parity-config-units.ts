@@ -4,14 +4,13 @@
 // TS oracle helpers are imported from the live modules; fixtures come from
 // `scripts/blood/gen-config-units-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   isHighVolatilityPriceBpsMilli,
   volatilityPriceBpsMilli,
 } from "../../engine/volatility-units.js";
 import { effectiveCyclesForDuration } from "../../engine/config/cycle-units.js";
-
-type Diff = string;
 
 const nonNegInt = z.number().int().nonnegative();
 

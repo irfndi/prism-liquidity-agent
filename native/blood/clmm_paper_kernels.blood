@@ -83,21 +83,6 @@ pub struct RaydiumAdmissionFlags {
     pub age_known: bool,
 }
 
-@derive(Copy)
-pub struct OrcaAdmissionFlags {
-    pub is_venue: bool,
-    pub price_pos: bool,
-    pub tick_pos: bool,
-    pub tick_known: bool,
-    pub fee_rate_pos: bool,
-    pub decimals_known: bool,
-    pub liq_pos: bool,
-    pub safe: bool,
-    pub volume_pos: bool,
-    pub fee_apr_known: bool,
-    pub age_known: bool,
-}
-
 priv fn venue_guards_ok(venue: u64, flags: ClmmAdmissionFlags) -> bool {
     if venue == VENUE_ORCA {
         flags.tick_known && flags.decimals_known && flags.liq_pos && flags.safe
@@ -157,7 +142,7 @@ pub fn raydium_candidate_admitted(
 }
 
 pub fn orca_candidate_admitted(
-    flags: OrcaAdmissionFlags,
+    flags: ClmmAdmissionFlags,
     tvl: u64,
     fee_apr: u64,
     age: u64,
@@ -639,7 +624,7 @@ pub fn run(text: str) -> Option<str> {
     for i in 0..file.orca_candidates.len() {
         let c = file.orca_candidates[i]
         let admitted = orca_candidate_admitted(
-            OrcaAdmissionFlags {
+            ClmmAdmissionFlags {
                 is_venue: c.is_venue,
                 price_pos: c.price_pos,
                 tick_pos: c.tick_pos,

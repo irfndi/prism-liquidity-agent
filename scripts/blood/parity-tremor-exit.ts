@@ -1,9 +1,10 @@
 // Parity family: repeated-tremor bounce-exit kernels (W14).
 //
 // The TypeScript `evaluateTremorStep` oracle was retired in Phase 4 batch 7;
-// the committed fixture expected values are the frozen oracle and the shared
+// the shipped fixture expected values are the frozen oracle and the shared
 // projection in `scripts/blood/tremor-exit-projection.ts` only checks the
 // normalized integer config the Blood kernel consumes.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   DISABLED_TREMOR_CONFIG,
@@ -11,8 +12,6 @@ import {
   normalizeTremorConfig,
   tremorExpectation,
 } from "./tremor-exit-projection.js";
-
-type Diff = string;
 
 const nonNegInt = z.number().int().nonnegative();
 const signedInt = z.number().int();

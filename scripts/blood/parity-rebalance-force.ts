@@ -3,13 +3,12 @@
 // The TS oracle helpers are imported from the live rebalance-policy module;
 // fixtures come from `scripts/blood/gen-rebalance-force-fixtures.ts`. Extracted
 // from parity.ts to keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   adjustedRebalanceBenefitUsd,
   phase2RebalanceVerdict,
 } from "../../engine/rebalance-policy.js";
-
-type Diff = string;
 
 const signedInt = z.number().int();
 const nonNegInt = z.number().int().nonnegative();

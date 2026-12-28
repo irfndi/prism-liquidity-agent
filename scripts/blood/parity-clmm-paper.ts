@@ -3,6 +3,7 @@
 // TS oracles are `isRaydiumPaperCandidate`, `isOrcaPaperCandidate`,
 // `evaluateClmmPaperExit`, `paperCloseCostsUsd` and `computeRealizedPnlUsd`;
 // fixtures come from `scripts/blood/gen-clmm-paper-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import type {
   OrcaPoolObservation,
@@ -13,8 +14,6 @@ import { isOrcaPaperCandidate } from "../../engine/orca-paper-service.js";
 import { computeRealizedPnlUsd } from "../../engine/pnl.js";
 import { isRaydiumPaperCandidate } from "../../engine/raydium-paper-service.js";
 import { evaluateClmmPaperExit } from "../../engine/venues/clmm-paper-kernel.js";
-
-type Diff = string;
 
 const NOW = 2_000_000;
 

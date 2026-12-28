@@ -3,12 +3,11 @@
 // TS oracles are `driftGateRejected`, `hasMeasuredFees`, and the paper
 // fee-accrual guard in `engine/cycle/live-pool-valuation.ts`; fixtures come
 // from `scripts/blood/gen-strategy-guard-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { driftGateRejected } from "../../engine/strategy-service.js";
 import { hasMeasuredFees } from "../../engine/types.js";
 import { paperFeeAccrualAllowed } from "../../engine/cycle/live-pool-valuation.js";
-
-type Diff = string;
 
 const driftCase = z.object({
   name: z.string(),

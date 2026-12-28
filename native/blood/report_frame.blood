@@ -14,14 +14,6 @@
 namespace report
 
 @derive(std.Json, Copy)
-pub struct QuarantineCounts {
-    pub tx_history_backfill: f64,
-    pub empty_reap: f64,
-    pub zero_fill_unverified: f64,
-    pub zero_deposit: f64,
-}
-
-@derive(std.Json, Copy)
 pub struct Coverage {
     pub indexedPools: f64,
     pub omittedPools: f64,
@@ -194,15 +186,6 @@ pub struct Levers {
     pub usd: LeverReport,
 }
 
-@derive(std.Json)
-pub struct FabriqDimensions {
-    pub profitEarned: Option<f64>,
-    pub capitalEfficiency: Option<f64>,
-    pub feeEfficiency: Option<f64>,
-    pub consistency: Option<f64>,
-    pub lossControl: Option<f64>,
-}
-
 @derive(std.Json, Copy)
 pub struct FabriqSnapshotCoverage {
     pub positionsScored: Option<f64>,
@@ -221,7 +204,7 @@ pub struct FabriqActiveSummary {
 pub struct FabriqSnapshot {
     pub source: str,
     pub officialScore: Option<f64>,
-    pub dimensions: FabriqDimensions,
+    pub dimensions: LpDimensions,
     pub coverage: Option<FabriqSnapshotCoverage>,
     pub activeSummary: Option<FabriqActiveSummary>,
 }
@@ -416,7 +399,7 @@ pub struct EconomicAccounting {
 @derive(std.Json, Copy)
 pub struct Performance {
     pub quarantinedTrades: f64,
-    pub quarantinedByReason: QuarantineCounts,
+    pub quarantinedByReason: shared_types.QuarantineCounts,
 }
 
 @derive(std.Json)
