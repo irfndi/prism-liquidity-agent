@@ -54,10 +54,12 @@ import {
 } from "./report-analytics.js";
 import { classifyLedgerRow } from "./ledger-classification.js";
 import type { CompanionCardPeriod } from "./companion-cards.js";
+import type { CompanionPnlPeriod } from "./companion-bot-router.js";
 import { isPaperParityProfile } from "./execution-reality.js";
 import { activeDaemonLock } from "./lock-record.js";
 import { inspectConfigVersion, type ConfigVersionStatus } from "./config/version-status.js";
 import { readConfigHistory } from "./config-history.js";
+import type { RecentAuditSummary } from "./contracts/db-audit-memory.js";
 import { readCurrentEpochRegressionStatus } from "./epoch-regression.js";
 import type { CurrentEpochRegression } from "./deploy-epochs.js";
 import { companionLaneFor, type CompanionLane } from "./companion-events.js";
@@ -100,21 +102,9 @@ interface HarnessReadModelInput {
   readonly includeClosedPerformance?: boolean | undefined;
 }
 
-/** One companion-card period of settled (priced, economic) closed trades. */
-interface CompanionClosedPerformancePeriod {
-  readonly closedPositions: number;
-  readonly winRatePct: number;
-  readonly realizedPnlUsd: number;
-  readonly realizedPnlPct: number;
-  readonly capitalDeployedUsd: number;
-  readonly feesEarnedUsd: number;
-  readonly bestTradeUsd: number;
-  readonly worstTradeUsd: number;
-}
-
 /** Closed-trade performance keyed by the companion-card periods. */
 interface CompanionClosedPerformance {
-  readonly periods: Readonly<Record<CompanionCardPeriod, CompanionClosedPerformancePeriod>>;
+  readonly periods: Readonly<Record<CompanionCardPeriod, CompanionPnlPeriod>>;
 }
 
 interface HarnessSafetyPauseView {
@@ -1221,22 +1211,8 @@ function buildManagedPools(
     .sort((a, b) => a.poolAddress.localeCompare(b.poolAddress));
 }
 
-interface RawAuditRow {
-  readonly timestamp: number;
-  readonly cycleId: string;
-  readonly poolAddress: string;
-  readonly action: string;
-  readonly confidence: number;
-  readonly reasoning: string;
-  readonly executed: boolean;
-  readonly paperTrading: boolean;
-  readonly error: string | null;
-  readonly ruleIdsJson: string | null;
-  readonly positionId: string | null;
-}
-
 interface CycleState {
-  readonly auditRows: ReadonlyArray<RawAuditRow>;
+  readonly auditRows: ReadonlyArray<RecentAuditSummary>;
   readonly lastCycle: HarnessLastCycle;
   readonly health: ReturnType<typeof parseCycleHealth>;
   readonly marketStage: MarketStageStatusView | null;
@@ -1308,7 +1284,7 @@ function readCycleState(
         ? db.getRecentAuditSummaries(decisionLimit)
         : db.getRecentAudit(decisionLimit);
     const auditRows = yield* auditRead.pipe(
-      Effect.catch(() => Effect.succeed<ReadonlyArray<RawAuditRow>>([])),
+      Effect.catch(() => Effect.succeed<ReadonlyArray<RecentAuditSummary>>([])),
     );
     const latestDecisionTs =
       auditRows.length > 0 ? Number(auditRows[0]?.timestamp ?? 0) || null : null;
@@ -1412,7 +1388,7 @@ function closedPerformancePeriod(
   rows: ReadonlyArray<PositionRecord>,
   lookbackMs: number | null,
   now: number,
-): CompanionClosedPerformancePeriod {
+): CompanionPnlPeriod {
   const cutoff = lookbackMs === null ? null : now - lookbackMs;
   let closedPositions = 0;
   let wins = 0;

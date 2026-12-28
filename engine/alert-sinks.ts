@@ -102,15 +102,6 @@ interface WebhookAlertPayload {
   readonly metadata: WebhookAlertMetadata;
 }
 
-interface CloudAlertBody {
-  type: AlertType;
-  severity: AlertSeverity;
-  message: string;
-  poolAddress?: string;
-  positionId?: string;
-  data?: JsonValue;
-}
-
 const SEVERITY_RANK: Readonly<Record<AlertSeverity, number>> = {
   info: 0,
   warning: 1,
@@ -169,8 +160,8 @@ function buildWebhookPayload(alert: EngineAlert, nowMs: number): WebhookAlertPay
   };
 }
 
-function buildCloudAlertBody(alert: EngineAlert): CloudAlertBody {
-  const body: CloudAlertBody = {
+function buildCloudAlertBody(alert: EngineAlert): EngineAlert {
+  const body: { -readonly [K in keyof EngineAlert]: EngineAlert[K] } = {
     type: alert.type,
     severity: alert.severity,
     message: alert.message,

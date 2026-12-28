@@ -66,23 +66,7 @@ function emptyResult(status: TxHistorySweepStatus, reason?: string): TxHistorySw
   return result;
 }
 
-interface MutableSweepResult {
-  status: TxHistorySweepStatus;
-  reason?: string;
-  signaturesSeen: number;
-  candidates: number;
-  inserted: number;
-  skippedKnown: number;
-  skippedPolicy: number;
-  skippedTombstone: number;
-  skippedPruned: number;
-  skippedUndecodable: number;
-  skippedUnresolved: number;
-  unresolved: number;
-  closeOnly: number;
-  watermarkAdvanced: boolean;
-  newestSignature: string | null;
-}
+type MutableSweepResult = { -readonly [K in keyof TxHistorySweepResult]: TxHistorySweepResult[K] };
 
 // ─── Sweep: signature paging ─────────────────────────────────────────────────
 

@@ -317,11 +317,7 @@ export function positionRangeStatsMetadataKey(positionId: string): string {
   return `${POSITION_RANGE_STATS_KEY_PREFIX}${positionId}`;
 }
 
-interface PositionRangeStatsJson {
-  readonly inRangeMs?: number;
-  readonly trackedRangeMs?: number;
-  readonly lastObservedAtMs?: number;
-}
+type PositionRangeStatsJson = Partial<PositionRangeStats>;
 
 function nonNegativeStatsValue(value: number | undefined): number | null {
   return value !== undefined && Number.isFinite(value) && value >= 0 ? value : null;

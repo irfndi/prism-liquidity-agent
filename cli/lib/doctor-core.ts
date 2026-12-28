@@ -32,13 +32,7 @@ export interface DoctorOptions {
   skipNetwork?: boolean;
 }
 
-interface DoctorCheckDraft {
-  name: string;
-  status: DoctorStatus;
-  message: string;
-  fixed?: boolean;
-  manual?: boolean;
-}
+type DoctorCheckDraft = { -readonly [K in keyof DoctorCheck]: DoctorCheck[K] };
 
 export function check(
   name: string,

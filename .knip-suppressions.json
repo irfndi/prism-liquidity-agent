@@ -161,8 +161,7 @@
     },
     "engine/adapter/live/prices-and-metadata.ts": {
       "types": {
-        "HeliusAssetResponse": {},
-        "TokenPriceEvidence": {}
+        "HeliusAssetResponse": {}
       }
     },
     "engine/adapter/live/program-accounts.ts": {
@@ -292,11 +291,6 @@
         "DiscoveredWindow": {},
         "FeeConversionLegResult": {},
         "WalletValuationSnapshot": {}
-      }
-    },
-    "engine/contracts/db-audit-memory.ts": {
-      "types": {
-        "RecentAuditSummary": {}
       }
     },
     "engine/contracts/db-proposals.ts": {
@@ -739,8 +733,7 @@
         "PortfolioSnapshot": {},
         "RevenueLogRequest": {},
         "RevenueLogResponse": {},
-        "RevenueStatsResponse": {},
-        "RiskResult": {}
+        "RevenueStatsResponse": {}
       }
     },
     "engine/update-utils.ts": {

@@ -35,6 +35,7 @@ import {
   withinAllocationCap,
   type PerPoolAllocationResult,
 } from "./risk-service.js";
+import type { RiskWalletReserveOverrides } from "./contracts/strategy-and-risk.js";
 import type { ActionType, JsonValue } from "./types.js";
 import { laneCapAllows } from "./strategy-service.js";
 import { shouldHoldForSupervisedApproval } from "./cycle/proposal-dispatch.js";
@@ -493,11 +494,7 @@ export interface RiskWalletReserveInput {
   readonly existingExposureUsd: number;
 }
 
-export interface RiskWalletReserveDecisions {
-  readonly drawdownExceeded: boolean;
-  readonly withinAllocationCap: boolean;
-  readonly allocationHeadroomUsd: number;
-}
+export type RiskWalletReserveDecisions = RiskWalletReserveOverrides;
 
 export async function resolveRiskWalletReserveKernel(
   input: RiskWalletReserveInput,
