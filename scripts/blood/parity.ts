@@ -34,6 +34,7 @@ import {
 import { poolScoreFinalCentiOracle, poolScorePenaltyBpsOracle } from "./oracle-pool-score.js";
 import { findConsecutiveLossTrips } from "../../engine/pool-pnl-kill-switch.js";
 import type { StatsSource } from "../../engine/types.js";
+import { frozenConsecCodes } from "./oracle-small-predicates.js";
 import {
   hasCompatibleMeasuredStatsSourceOracle as hasCompatibleMeasuredStatsSource,
   isMeasuredStatsSourceOracle as isMeasuredStatsSource,
@@ -56,6 +57,7 @@ import { cooldownWin } from "./parity-cooldown-win.js";
 import { feeDecay } from "./parity-fee-decay.js";
 import { trailingTp } from "./parity-trailing-tp.js";
 import { launchExit } from "./parity-launch-exit.js";
+import { smallPredicates } from "./parity-small-predicates.js";
 import { rebalanceForce } from "./parity-rebalance-force.js";
 import { configUnits } from "./parity-config-units.js";
 import { marketStage } from "./parity-market-stage.js";
@@ -260,19 +262,10 @@ interface CooldownExpectation {
   readonly trips: boolean;
 }
 
-/** Observed ledger codes -> the realized values the live detector reads. */
-function observationsOf(c: CooldownCase) {
-  return c.observations.map((code, i) => ({
-    positionId: `pos-${1_000 + i}`,
-    poolAddress: "MainPool111111111111111111111111111111111",
-    realizedPnlUsd: code === 0 ? null : code === 1 ? -1 : 0,
-  }));
-}
-
-/** Largest `maxConsecLosses` the live detector still trips on = the priced-loss streak. */
-function streakOf(observations: ReturnType<typeof observationsOf>): number {
-  for (let limit = observations.length + 1; limit >= 1; limit -= 1) {
-    if (findConsecutiveLossTrips(observations, { maxConsecLosses: limit }).length > 0) return limit;
+/** Frozen priced-loss streak for the cooldown fixture's coded observations. */
+function streakOf(codes: ReadonlyArray<number>): number {
+  for (let limit = codes.length + 1; limit >= 1; limit -= 1) {
+    if (frozenConsecCodes(codes, limit).trip) return limit;
   }
   return 0;
 }
@@ -292,7 +285,6 @@ function cooldownExpect(c: CooldownCase): CooldownExpectation {
       consecutiveOorExits: c.merge_candidate_count,
     },
   );
-  const observations = observationsOf(c);
   return {
     cooldownMs: computeCooldownForExit({
       trigger: c.is_oor ? "oor" : "low-yield",
@@ -312,8 +304,8 @@ function cooldownExpect(c: CooldownCase): CooldownExpectation {
     mergeUntil: merged.cooldownUntil,
     mergeOorCount: merged.consecutiveOorExits,
     mergeKeepsExistingReason: merged.reason === "oor",
-    streak: streakOf(observations),
-    trips: findConsecutiveLossTrips(observations, { maxConsecLosses: c.max_losses }).length > 0,
+    streak: streakOf(c.observations),
+    trips: frozenConsecCodes(c.observations, c.max_losses).trip,
   };
 }
 
@@ -1768,6 +1760,7 @@ const FAMILIES = [
   feeDecay,
   trailingTp,
   launchExit,
+  smallPredicates,
 ];
 
 function hasBlood(): boolean {

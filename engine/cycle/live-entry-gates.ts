@@ -469,10 +469,16 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       endHourUtc: rt.config.entryUtcSessionEndHour ?? 8,
     };
     const now = Date.now();
-    if (!isWithinUtcSessionWindow(now, window)) return Effect.succeed(false);
-    const windowText = formatUtcSessionWindow(window);
-    const clockText = formatUtcClock(now);
     return Effect.gen(function* () {
+      // Fail closed: an unavailable kernel blocks ENTER (fallback true).
+      const inWindow = yield* failOpenPromise(
+        "cycle.enter-utc-session-blood",
+        () => isWithinUtcSessionWindow(now, window),
+        () => true,
+      );
+      if (!inWindow) return false;
+      const windowText = formatUtcSessionWindow(window);
+      const clockText = formatUtcClock(now);
       logger.info(
         `[utc-session-gate] Skipping ENTER ${frame.poolAddress} — ${clockText} inside ${windowText} window`,
       );

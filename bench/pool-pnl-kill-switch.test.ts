@@ -12,7 +12,7 @@ import { makeDb } from "./helpers.js";
 const config = { minClosedPositions: 3, thresholdUsd: -15 };
 
 describe("pool PnL kill switch", () => {
-  it("trips only when the latest N known closes net below the threshold", () => {
+  it("trips only when the latest N known closes net below the threshold", async () => {
     const trips = findPoolPnlKillSwitchTrips(
       [
         { positionId: "a3", poolAddress: "A", realizedPnlUsd: -8 },
@@ -35,7 +35,7 @@ describe("pool PnL kill switch", () => {
     ]);
   });
 
-  it("requires N known realized closes and ignores unknown values", () => {
+  it("requires N known realized closes and ignores unknown values", async () => {
     expect(
       findPoolPnlKillSwitchTrips(
         [
@@ -48,7 +48,7 @@ describe("pool PnL kill switch", () => {
     ).toEqual([]);
   });
 
-  it("uses only the trailing window, not older losses", () => {
+  it("uses only the trailing window, not older losses", async () => {
     expect(
       findPoolPnlKillSwitchTrips(
         [
@@ -71,8 +71,8 @@ describe("consecutive-loss breaker (AX-X)", () => {
     realizedPnlUsd,
   });
 
-  it("trips after N consecutive priced losses, newest-first", () => {
-    const trips = findConsecutiveLossTrips(
+  it("trips after N consecutive priced losses, newest-first", async () => {
+    const trips = await findConsecutiveLossTrips(
       [loss("a3"), loss("a2"), loss("a1"), loss("b1", "B", -50)],
       consec,
     );
@@ -87,15 +87,18 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ]);
   });
 
-  it("a priced win (or flat) resets the streak", () => {
+  it("a priced win (or flat) resets the streak", async () => {
     expect(
-      findConsecutiveLossTrips([loss("a4"), loss("a3", "A", 1), loss("a2"), loss("a1")], consec),
+      await findConsecutiveLossTrips(
+        [loss("a4"), loss("a3", "A", 1), loss("a2"), loss("a1")],
+        consec,
+      ),
     ).toEqual([]);
-    expect(findConsecutiveLossTrips([loss("a3"), loss("a2", "A", 0), loss("a1")], consec)).toEqual(
-      [],
-    );
+    expect(
+      await findConsecutiveLossTrips([loss("a3"), loss("a2", "A", 0), loss("a1")], consec),
+    ).toEqual([]);
     // Streak longer than N still reports the full streak.
-    const trips = findConsecutiveLossTrips(
+    const trips = await findConsecutiveLossTrips(
       [loss("a4"), loss("a3"), loss("a2"), loss("a1")],
       consec,
     );
@@ -110,8 +113,8 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ]);
   });
 
-  it("NULL realized neither counts nor breaks the streak (valued-only invariant)", () => {
-    const trips = findConsecutiveLossTrips(
+  it("NULL realized neither counts nor breaks the streak (valued-only invariant)", async () => {
+    const trips = await findConsecutiveLossTrips(
       [loss("a4"), loss("a3", "A", null), loss("a2"), loss("a1")],
       consec,
     );
@@ -126,18 +129,18 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ]);
     // Non-finite values are equally invisible.
     expect(
-      findConsecutiveLossTrips([loss("a3"), loss("a2", "A", Number.NaN), loss("a1")], consec),
+      await findConsecutiveLossTrips([loss("a3"), loss("a2", "A", Number.NaN), loss("a1")], consec),
     ).toEqual([]);
   });
 
-  it("is off at maxConsecLosses 0 (and below)", () => {
+  it("is off at maxConsecLosses 0 (and below)", async () => {
     const feed = [loss("a3"), loss("a2"), loss("a1")];
-    expect(findConsecutiveLossTrips(feed, { maxConsecLosses: 0 })).toEqual([]);
-    expect(findConsecutiveLossTrips(feed, { maxConsecLosses: -2 })).toEqual([]);
+    expect(await findConsecutiveLossTrips(feed, { maxConsecLosses: 0 })).toEqual([]);
+    expect(await findConsecutiveLossTrips(feed, { maxConsecLosses: -2 })).toEqual([]);
   });
 
-  it("groups interleaved pools independently", () => {
-    const trips = findConsecutiveLossTrips(
+  it("groups interleaved pools independently", async () => {
+    const trips = await findConsecutiveLossTrips(
       [loss("a2"), loss("b2", "B"), loss("a1"), loss("b1", "B", 5), loss("a0")],
       { maxConsecLosses: 2 },
     );
@@ -152,7 +155,7 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ]);
   });
 
-  it("ignores immaterial scratch losses (neither counts nor breaks the streak)", () => {
+  it("ignores immaterial scratch losses (neither counts nor breaks the streak)", async () => {
     const scratch = (positionId: string, realizedPnlUsd: number, depositedUsd: number) => ({
       positionId,
       poolAddress: "A",
@@ -161,15 +164,18 @@ describe("consecutive-loss breaker (AX-X)", () => {
     });
     // $0.04 on $40 is below BOTH the $0.50 absolute floor and the 1% floor.
     expect(
-      findConsecutiveLossTrips(
+      await findConsecutiveLossTrips(
         [scratch("s3", -0.04, 40), scratch("s2", -0.03, 40), scratch("s1", -0.08, 40)],
         { maxConsecLosses: 2 },
       ),
     ).toEqual([]);
     // Skipped scratch closes do not break a real streak either.
-    const trips = findConsecutiveLossTrips([loss("a3"), scratch("s2", -0.04, 40), loss("a1")], {
-      maxConsecLosses: 2,
-    });
+    const trips = await findConsecutiveLossTrips(
+      [loss("a3"), scratch("s2", -0.04, 40), loss("a1")],
+      {
+        maxConsecLosses: 2,
+      },
+    );
     expect(trips).toEqual([
       {
         poolAddress: "A",
@@ -181,9 +187,9 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ]);
   });
 
-  it("materiality is OR across absolute USD and percentage-of-deposit floors", () => {
+  it("materiality is OR across absolute USD and percentage-of-deposit floors", async () => {
     // $0.25 on $20 = 1.25% >= 1%: material by percentage even below $0.50.
-    const pctMaterial = findConsecutiveLossTrips(
+    const pctMaterial = await findConsecutiveLossTrips(
       [
         { positionId: "p2", poolAddress: "A", realizedPnlUsd: -0.25, depositedUsd: 20 },
         { positionId: "p1", poolAddress: "A", realizedPnlUsd: -0.25, depositedUsd: 20 },
@@ -200,7 +206,7 @@ describe("consecutive-loss breaker (AX-X)", () => {
       },
     ]);
     // $0.60 on $1,000 = 0.06% < 1% but >= $0.50: material by absolute USD.
-    const absMaterial = findConsecutiveLossTrips(
+    const absMaterial = await findConsecutiveLossTrips(
       [
         { positionId: "d2", poolAddress: "A", realizedPnlUsd: -0.6, depositedUsd: 1000 },
         { positionId: "d1", poolAddress: "A", realizedPnlUsd: -0.6, depositedUsd: 1000 },
@@ -210,7 +216,7 @@ describe("consecutive-loss breaker (AX-X)", () => {
     expect(absMaterial).toHaveLength(1);
     // Boundary is inclusive on both legs.
     expect(
-      findConsecutiveLossTrips(
+      await findConsecutiveLossTrips(
         [
           { positionId: "b2", poolAddress: "A", realizedPnlUsd: -0.5, depositedUsd: 1000 },
           { positionId: "b1", poolAddress: "A", realizedPnlUsd: -0.5, depositedUsd: 1000 },
@@ -219,7 +225,7 @@ describe("consecutive-loss breaker (AX-X)", () => {
       ),
     ).toHaveLength(1);
     expect(
-      findConsecutiveLossTrips(
+      await findConsecutiveLossTrips(
         [
           { positionId: "c2", poolAddress: "A", realizedPnlUsd: -0.1, depositedUsd: 10 },
           { positionId: "c1", poolAddress: "A", realizedPnlUsd: -0.1, depositedUsd: 10 },
@@ -229,8 +235,8 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ).toHaveLength(1);
   });
 
-  it("both floors 0 restores count-every-negative-close mode", () => {
-    const trips = findConsecutiveLossTrips(
+  it("both floors 0 restores count-every-negative-close mode", async () => {
+    const trips = await findConsecutiveLossTrips(
       [
         { positionId: "z2", poolAddress: "A", realizedPnlUsd: -0.01 },
         { positionId: "z1", poolAddress: "A", realizedPnlUsd: -0.01 },
@@ -248,9 +254,9 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ]);
   });
 
-  it("percentage-only mode ignores losses without a known positive deposit", () => {
+  it("percentage-only mode ignores losses without a known positive deposit", async () => {
     expect(
-      findConsecutiveLossTrips(
+      await findConsecutiveLossTrips(
         [
           { positionId: "n2", poolAddress: "A", realizedPnlUsd: -0.5 },
           { positionId: "n1", poolAddress: "A", realizedPnlUsd: -0.5 },
@@ -259,7 +265,7 @@ describe("consecutive-loss breaker (AX-X)", () => {
       ),
     ).toEqual([]);
     expect(
-      findConsecutiveLossTrips(
+      await findConsecutiveLossTrips(
         [
           { positionId: "d2", poolAddress: "A", realizedPnlUsd: -0.5, depositedUsd: 0 },
           { positionId: "d1", poolAddress: "A", realizedPnlUsd: -0.5, depositedUsd: -10 },
@@ -269,8 +275,8 @@ describe("consecutive-loss breaker (AX-X)", () => {
     ).toEqual([]);
   });
 
-  it("reports the newest material losing close timestamp", () => {
-    const trips = findConsecutiveLossTrips(
+  it("reports the newest material losing close timestamp", async () => {
+    const trips = await findConsecutiveLossTrips(
       [
         { positionId: "t2", poolAddress: "A", realizedPnlUsd: -2, closedAt: 2_000 },
         { positionId: "t1", poolAddress: "A", realizedPnlUsd: -2, closedAt: 1_000 },
@@ -280,7 +286,7 @@ describe("consecutive-loss breaker (AX-X)", () => {
     expect(trips[0]?.latestLossClosedAt).toBe(2_000);
     // Missing/zero/NaN timestamps report null (legacy callers fall back to now).
     for (const closedAt of [undefined, null, 0, -5, Number.NaN]) {
-      const legacy = findConsecutiveLossTrips(
+      const legacy = await findConsecutiveLossTrips(
         [
           { positionId: "l2", poolAddress: "A", realizedPnlUsd: -2, closedAt },
           { positionId: "l1", poolAddress: "A", realizedPnlUsd: -2, closedAt },

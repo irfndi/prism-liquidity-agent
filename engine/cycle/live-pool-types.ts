@@ -371,8 +371,6 @@ export interface LivePoolFrame {
   ) => Effect.Effect<AgentDecision | null, never>;
   conf1PositionExit: (pos: PositionRecord, reasoning: string) => AgentDecision;
   maybePositionLossCapExit: (pos: PositionRecord) => AgentDecision | null;
-  maybeMaxPositionAgeExit: (pos: PositionRecord) => AgentDecision | null;
-  maybeFeeStarvationExit: (pos: PositionRecord) => AgentDecision | null;
   checkDeterministicExits: (
     pos: PositionRecord,
     faLifecycle: LifecycleExit | null,

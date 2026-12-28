@@ -1799,7 +1799,9 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       rt.systemOneCycleCachedConsults.clear();
       const closedLedgerForCycle = yield* rt.readClosedLedgerForCycle();
       const systemOneLossStreaks = closedLedgerForCycle.available
-        ? consecutiveLossStreaksByPool(closedLedgerForCycle.rows)
+        ? yield* Effect.tryPromise(() =>
+            consecutiveLossStreaksByPool(closedLedgerForCycle.rows),
+          ).pipe(Effect.catch(() => Effect.succeed(new Map<string, number>())))
         : null;
       const cycleRealizedPnlHalted = yield* rt.evaluateCycleRealizedPnlHalt();
       yield* rt.runPoolPnlKillSwitch(closedLedgerForCycle.rows);

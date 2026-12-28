@@ -20,7 +20,6 @@ import { replayHaltBlocksEnter, replayPoolCountBlocksEnter } from "./ops-market-
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
-import { checkPerTokenPositionCap } from "./per-token-position-cap.js";
 import { usdMicroLessThan, usdToMicroUsd } from "./fixed-usd.js";
 import {
   replayAllocationCapUsd,
@@ -304,12 +303,14 @@ function checkPerTokenPositionCapGate(
   if (exposureKnownRejection !== null) {
     return exposureKnownRejection;
   }
-  const verdict = checkPerTokenPositionCap({
-    candidateTokenMints: ctx.candidateTokenMints ?? [],
-    openPositions: [...ctx.openPositions, ...(ctx.externalTokenExposure ?? [])],
-    maxPositionsPerToken,
-    stablecoinMints: riskConfig.stablecoinMints,
-  });
+  const verdict = ctx.tokenCapVerdict;
+  if (verdict === undefined) {
+    return {
+      approved: false,
+      reason:
+        "[token-position-cap] per-token cap verdict unavailable — refusing ENTER while the cap cannot be verified",
+    };
+  }
   return verdict.allowed ? null : { approved: false, reason: verdict.reason };
 }
 

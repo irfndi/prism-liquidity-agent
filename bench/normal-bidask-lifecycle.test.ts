@@ -82,7 +82,7 @@ function restingPosition(overrides: Partial<PositionRecord> = {}): PositionRecor
 // ─── Pure resting-bid lifecycle ─────────────────────────────────────────────
 
 describe("normal-bidask resting-bid lifecycle predicates", () => {
-  it("withholds Phase 2 recentering only while the active bin is above the band", () => {
+  it("withholds Phase 2 recentering only while the active bin is above the band", async () => {
     const pos = restingPosition();
     expect(shouldSkipGenericRebalanceForNormalBidAsk(pos, UPPER + 1)).toBe(true);
     expect(shouldSkipGenericRebalanceForNormalBidAsk(pos, UPPER)).toBe(false);
@@ -96,7 +96,7 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
     expect(shouldSkipGenericRebalanceForNormalBidAsk(pos, Number.NaN)).toBe(false);
   });
 
-  it("runaway exits only an UNFILLED bid past the configured price ceiling", () => {
+  it("runaway exits only an UNFILLED bid past the configured price ceiling", async () => {
     const config = { normalBidaskRunawayPct: 15, normalBidaskMaxHoldHours: 0 };
     const base = {
       config,
@@ -106,25 +106,25 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
       everInRange: false,
     };
     // 2 bins above the upper edge at binStep 100 = +2.02% < 15%.
-    expect(normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 2 })).toBeNull();
+    expect(await normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 2 })).toBeNull();
     // 15 bins = +16.1% >= 15%.
-    const runaway = normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 15 });
+    const runaway = await normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 15 });
     expect(runaway).toContain("[normal-bidask-runaway]");
     expect(runaway).toContain("16.1%");
     // A filled bid that recovered above is NOT runaway-exited.
     expect(
-      normalBidAskAboveRangeExitReason({
+      await normalBidAskAboveRangeExitReason({
         ...base,
         activeBinId: UPPER + 15,
         pos: restingPosition({ cumulativeFeesClaimedUsd: 0.5 }),
       }),
     ).toBeNull();
     // In range / below range never runaway-exit.
-    expect(normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER })).toBeNull();
-    expect(normalBidAskAboveRangeExitReason({ ...base, activeBinId: LOWER - 1 })).toBeNull();
+    expect(await normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER })).toBeNull();
+    expect(await normalBidAskAboveRangeExitReason({ ...base, activeBinId: LOWER - 1 })).toBeNull();
     // Disabled default is inert even far above the band.
     expect(
-      normalBidAskAboveRangeExitReason({
+      await normalBidAskAboveRangeExitReason({
         ...base,
         config: { normalBidaskRunawayPct: 0, normalBidaskMaxHoldHours: 0 },
         activeBinId: UPPER + 50,
@@ -132,7 +132,7 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
     ).toBeNull();
   });
 
-  it("timeboxes only an UNFILLED bid older than the configured hours", () => {
+  it("timeboxes only an UNFILLED bid older than the configured hours", async () => {
     const config = { normalBidaskRunawayPct: 0, normalBidaskMaxHoldHours: 6 };
     const nowMs = Date.now();
     const base = {
@@ -142,7 +142,7 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
       nowMs,
       everInRange: false,
     };
-    const timebox = normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 1 });
+    const timebox = await normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 1 });
     expect(timebox).toContain("[normal-bidask-timebox]");
     expect(timebox).toContain("7.0h");
     // Younger than the limit stays resting.
@@ -150,17 +150,17 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
       ...base,
       pos: restingPosition({ timestamp: nowMs - 5 * 3_600_000 }),
     };
-    expect(normalBidAskAboveRangeExitReason({ ...young, activeBinId: UPPER + 1 })).toBeNull();
+    expect(await normalBidAskAboveRangeExitReason({ ...young, activeBinId: UPPER + 1 })).toBeNull();
     // A filled bid (booked fees or observed in-range time) is never timeboxed.
     expect(
-      normalBidAskAboveRangeExitReason({
+      await normalBidAskAboveRangeExitReason({
         ...base,
         everInRange: true,
         activeBinId: UPPER + 1,
       }),
     ).toBeNull();
     expect(
-      normalBidAskAboveRangeExitReason({
+      await normalBidAskAboveRangeExitReason({
         ...base,
         pos: restingPosition({
           timestamp: nowMs - 7 * 3_600_000,
@@ -171,7 +171,7 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
     ).toBeNull();
   });
 
-  it("never lets the OOR-above profit lock close an UNFILLED resting bid", () => {
+  it("never lets the OOR-above profit lock close an UNFILLED resting bid", async () => {
     const config = {
       normalBidaskRunawayPct: 0,
       normalBidaskMaxHoldHours: 0,
@@ -186,11 +186,11 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
       nowMs: Date.now(),
       everInRange: false,
     };
-    expect(normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 1 })).toBeNull();
+    expect(await normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 1 })).toBeNull();
     // A filled bid keeps the existing profit lock (and the composite returns it).
     const filled = restingPosition({ cumulativeFeesClaimedUsd: 1 });
     expect(
-      normalBidAskAboveRangeExitReason({
+      await normalBidAskAboveRangeExitReason({
         ...base,
         pos: filled,
         everInRange: true,
@@ -198,7 +198,7 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
       }),
     ).toContain("[oor-above-profit-lock]");
   });
-  it("delegates non-normal-bidask rows to the existing profit lock unchanged", () => {
+  it("delegates non-normal-bidask rows to the existing profit lock unchanged", async () => {
     const config = {
       normalBidaskRunawayPct: 15,
       normalBidaskMaxHoldHours: 6,
@@ -207,7 +207,7 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
     };
     const pos = restingPosition({ positionMode: null });
     expect(
-      normalBidAskAboveRangeExitReason({
+      await normalBidAskAboveRangeExitReason({
         config,
         pos,
         binStep: BIN_STEP,
@@ -515,7 +515,7 @@ async function loadConfig(): Promise<AppConfig> {
 }
 
 describe("normal-bidask config registration", () => {
-  it("registers every key as known, non-secret, config.toml-admissible and hot-reloadable", () => {
+  it("registers every key as known, non-secret, config.toml-admissible and hot-reloadable", async () => {
     const block = KNOWN_CONFIG_KEYS.filter(
       (key) => key.startsWith("NORMAL_BIDASK_") || key === "NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED",
     );
@@ -547,7 +547,7 @@ describe("normal-bidask config registration", () => {
     expect(clamped.normalBidaskMinBandBins).toBe(69);
   });
 
-  it("normalizes DB overrides with the env loader's integer semantics", () => {
+  it("normalizes DB overrides with the env loader's integer semantics", async () => {
     const spec = findDbConfigSpec("NORMAL_BIDASK_MIN_BAND_BINS");
     expect(spec).toBeDefined();
     if (spec === undefined) return;
@@ -683,7 +683,7 @@ describe("[expected-profit] normal-bidask geometry", () => {
     expect(withPlan.blocked).toBe(true);
   });
 
-  it("keeps the resolved live 60-bin plan in the >=60 winning cohort", () => {
+  it("keeps the resolved live 60-bin plan in the >=60 winning cohort", async () => {
     const plan = resolveNormalBelowSpotBidAskPlan({
       activeBinId: ACTIVE,
       binStep: BIN_STEP,

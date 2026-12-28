@@ -1,3 +1,16 @@
+import { z } from "zod";
+import { runBloodKernelPrimary, type BloodKernelWorker } from "./blood-kernels-worker.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("small-predicates");
+
+const FAMILY = "small-predicates";
+
+interface ConsecLossDeps {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
 /**
  * Pool-level realized-PnL kill switch.
  *
@@ -117,46 +130,162 @@ function knownRealized(observation: PoolPnlObservation): number | null {
   return value;
 }
 
-/**
- * Measured consecutive priced-losing-close streak for one pool, newest-first.
- * Unknown/NULL closes are skipped (neither count nor break); a priced non-loss
- * (win or flat ≥ 0) ends the streak. Returns 0 when no losing close leads the
- * pool's known history.
- */
-export function consecutiveLossStreakForPool(
+const consecRowSchema = z.array(
+  z.object({
+    family: z.literal("consec_loss"),
+    name: z.string(),
+    streak: z.number().int().nonnegative(),
+    trip: z.boolean(),
+    counted_indices: z.array(z.number().int().nonnegative()),
+    sum_loss_micro: z.number().int().nonnegative(),
+    latest_loss_closed_at_ms: z.number().int().nonnegative(),
+  }),
+);
+
+interface ConsecKernelPoolRow {
+  readonly name: string;
+  readonly streak: number;
+  readonly trip: boolean;
+  readonly countedIndices: ReadonlyArray<number>;
+  readonly sumLossMicro: number;
+  readonly latestLossClosedAtMs: number;
+}
+
+function usdMicro(value: number | null | undefined): number {
+  if (value === null || value === undefined || !Number.isFinite(value)) return 0;
+  const micro = Math.round(Math.abs(value) * 1_000_000);
+  return Number.isSafeInteger(micro) ? micro : 0;
+}
+
+function positiveUsdMicro(value: number | null | undefined): number {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  const micro = Math.round(value * 1_000_000);
+  return Number.isSafeInteger(micro) ? micro : 0;
+}
+
+function positiveClosedAtMs(value: number | null | undefined): number {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  const floored = Math.floor(value);
+  return Number.isSafeInteger(floored) ? floored : 0;
+}
+
+function observationCases(observations: ReadonlyArray<PoolPnlObservation>) {
+  return observations.map((observation) => {
+    const value = knownRealized(observation);
+    const isLoss = value !== null && value < 0;
+    return {
+      known: value !== null,
+      is_loss: isLoss,
+      loss_micro: isLoss ? usdMicro(value) : 0,
+      deposited_micro: positiveUsdMicro(observation.depositedUsd),
+      closed_at_ms: positiveClosedAtMs(observation.closedAt),
+    };
+  });
+}
+
+function groupObservationsByPool(
   observations: ReadonlyArray<PoolPnlObservation>,
-  poolAddress: string,
-): number {
-  let streak = 0;
+): Map<string, PoolPnlObservation[]> {
+  const byPool = new Map<string, PoolPnlObservation[]>();
   for (const observation of observations) {
-    if (observation.poolAddress !== poolAddress) continue;
-    const realized = knownRealized(observation);
-    if (realized === null) continue;
-    if (realized >= 0) break;
-    streak += 1;
+    const list = byPool.get(observation.poolAddress);
+    if (list) {
+      list.push(observation);
+    } else {
+      byPool.set(observation.poolAddress, [observation]);
+    }
   }
-  return streak;
+  return byPool;
+}
+
+/**
+ * Per-pool streak kernel dispatch. `pools` preserves first-appearance order;
+ * each case's observations stay in caller order (newest first). Worker-
+ * unavailable failure policy: fail SAFE (no streaks/trips) — an outage never
+ * fabricates a cooldown arm.
+ */
+async function runConsecLossKernel(
+  pools: ReadonlyArray<{
+    readonly poolAddress: string;
+    readonly observations: ReadonlyArray<PoolPnlObservation>;
+  }>,
+  args: {
+    readonly maxConsecLosses: number;
+    readonly minLossMicro: number;
+    readonly minLossPctPpm: number;
+  },
+  deps: ConsecLossDeps,
+): Promise<ReadonlyArray<ConsecKernelPoolRow> | null> {
+  const named = pools.map((pool) => pool.poolAddress);
+  const observed = pools.map((pool) => observationCases(pool.observations));
+  const outcome = await runBloodKernelPrimary<ReadonlyArray<ConsecKernelPoolRow>>({
+    family: FAMILY,
+    args: {
+      max_age: [],
+      fee_starved: [],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: pools.map((pool, index) => ({
+        name: pool.poolAddress,
+        max_consec_losses: args.maxConsecLosses,
+        min_loss_micro: args.minLossMicro,
+        min_loss_pct_ppm: args.minLossPctPpm,
+        observations: observed[index] ?? [],
+        expected_streak: 0,
+        expected_trip: false,
+        expected_sum_loss_micro: 0,
+        expected_latest_loss_closed_at_ms: 0,
+        expected_counted_indices: [],
+      })),
+    },
+    schema: consecRowSchema.transform((rows) =>
+      rows.map((row) => ({
+        name: row.name,
+        streak: row.streak,
+        trip: row.trip,
+        countedIndices: row.counted_indices,
+        sumLossMicro: row.sum_loss_micro,
+        latestLossClosedAtMs: row.latest_loss_closed_at_ms,
+      })),
+    ),
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood consec_loss unavailable (${outcome.code}: ${outcome.message}) — fail-safe: no streak/trip`,
+    );
+    return null;
+  }
+  return outcome.value.map((row, index) => ({ ...row, name: named[index] ?? row.name }));
 }
 
 /**
  * Measured consecutive priced-losing-close streak per pool for a newest-first
- * ledger. Unknown/NULL closes are skipped (neither count nor break); a priced
- * non-loss (win or flat ≥ 0) ends the streak.
+ * ledger, Blood primary (`small-predicates` `consec_loss`). Unknown closes are
+ * skipped; a priced non-loss ends the streak. Worker-unavailable policy: fail
+ * SAFE (empty map).
  */
-export function consecutiveLossStreaksByPool(
+export async function consecutiveLossStreaksByPool(
   observations: ReadonlyArray<PoolPnlObservation>,
-): ReadonlyMap<string, number> {
+  deps: ConsecLossDeps = {},
+): Promise<ReadonlyMap<string, number>> {
   const streaks = new Map<string, number>();
-  const finished = new Set<string>();
-  for (const observation of observations) {
-    if (finished.has(observation.poolAddress)) continue;
-    const realized = knownRealized(observation);
-    if (realized === null) continue;
-    if (realized >= 0) {
-      finished.add(observation.poolAddress);
-      continue;
-    }
-    streaks.set(observation.poolAddress, (streaks.get(observation.poolAddress) ?? 0) + 1);
+  if (observations.length === 0) return streaks;
+  const byPool = groupObservationsByPool(observations);
+  const pools = [...byPool.entries()].map(([poolAddress, poolObservations]) => ({
+    poolAddress,
+    observations: poolObservations,
+  }));
+  const rows = await runConsecLossKernel(
+    pools,
+    { maxConsecLosses: 1, minLossMicro: 0, minLossPctPpm: 0 },
+    deps,
+  );
+  if (rows === null) return streaks;
+  for (const row of rows) {
+    if (row.streak > 0) streaks.set(row.name, row.streak);
   }
   return streaks;
 }
@@ -178,105 +307,64 @@ function resolveConsecutiveLossFloors(config: ConsecutiveLossConfig): Materialit
   return { minLossUsd, minLossPct };
 }
 
-function clearsPercentageFloor(
-  observation: PoolPnlObservation,
-  magnitude: number,
-  minLossPct: number,
-): boolean {
-  if (!(minLossPct > 0)) return false;
-  const depositedUsd = observation.depositedUsd;
-  if (depositedUsd === null || depositedUsd === undefined) return false;
-  if (!Number.isFinite(depositedUsd) || depositedUsd <= 0) return false;
-  return magnitude / depositedUsd >= minLossPct;
-}
-
-/**
- * Materiality predicate for one priced negative close.
- *
- * - Both floors 0 = backward-compatible zero-floor mode: every negative close
- *   is material.
- * - Otherwise a loss is material when its magnitude clears the absolute USD
- *   floor (when enabled) OR clears the percentage-of-deposit floor (when
- *   enabled and `depositedUsd` is known and positive). The OR is deliberate:
- *   $0.50 catches real dollar losses on large tickets, while 1% catches real
- *   percentage losses on small tickets where $0.25 matters. A scratch loss
- *   below BOTH floors is immaterial and is skipped by the streak (it neither
- *   increments nor breaks it, matching the Lean `consec_streak` code-0 rule).
- */
-function isMaterialConsecutiveLoss(
-  realizedPnlUsd: number,
-  observation: PoolPnlObservation,
-  floors: MaterialityFloors,
-): boolean {
-  if (realizedPnlUsd >= 0) return false;
-  if (floors.minLossUsd === 0 && floors.minLossPct === 0) return true;
-  const magnitude = Math.abs(realizedPnlUsd);
-  return (
-    (floors.minLossUsd > 0 && magnitude >= floors.minLossUsd) ||
-    clearsPercentageFloor(observation, magnitude, floors.minLossPct)
-  );
-}
-
-function knownClosedAt(observation: PoolPnlObservation | undefined): number | null {
-  const value = observation?.closedAt;
-  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return null;
-  return value;
-}
-
 /**
  * AX-X per-pool consecutive-loss breaker (separate counter from the
  * trailing-sum trip above; same newest-first observation order and the
- * same valued-only invariant). Unknown/non-finite realized values are
- * skipped BEFORE the streak is counted — matching the trailing-sum rule, a
- * NULL close neither counts toward the streak nor breaks it. A priced
- * non-loss (win or flat >= 0) resets the streak. A negative close below the
- * materiality floor (`minLossUsd` OR `minLossPct` of `depositedUsd`; both
- * floors 0 = count every negative) is also skipped, neither counting nor
- * breaking the streak. Trips when the newest priced closes form a material
- * losing streak of at least `maxConsecLosses`; `maxConsecLosses <= 0`
- * disables the breaker. Realized losses only: a fabricated/mark value can
- * never trip it.
+ * same valued-only invariant), Blood primary (`small-predicates` `consec_loss`).
+ * Unknown/non-finite realized values are skipped BEFORE the streak is counted;
+ * a priced non-loss resets; a negative close below the materiality floor
+ * (`minLossUsd` OR `minLossPct` of `depositedUsd`; both floors 0 = count every
+ * negative) is skipped. Trips when the streak reaches `maxConsecLosses`;
+ * `maxConsecLosses <= 0` disables. Worker-unavailable failure policy: fail
+ * SAFE (no trips / no cooldown arm).
  */
-export function findConsecutiveLossTrips(
+// oxlint-disable-next-line complexity -- ordered trip reconstruction with kernel failure policy.
+export async function findConsecutiveLossTrips(
   observations: ReadonlyArray<PoolPnlObservation>,
   config: ConsecutiveLossConfig,
-): ReadonlyArray<ConsecutiveLossTrip> {
+  deps: ConsecLossDeps = {},
+): Promise<ReadonlyArray<ConsecutiveLossTrip>> {
   const maxConsecLosses = Math.floor(config.maxConsecLosses);
   if (!(maxConsecLosses > 0)) return [];
+  if (!Number.isSafeInteger(maxConsecLosses)) return [];
   const floors = resolveConsecutiveLossFloors(config);
-
-  const byPool = new Map<string, PoolPnlObservation[]>();
-  for (const observation of observations) {
-    const list = byPool.get(observation.poolAddress);
-    if (list) {
-      list.push(observation);
-    } else {
-      byPool.set(observation.poolAddress, [observation]);
-    }
+  const minLossMicro = Math.round(floors.minLossUsd * 1_000_000);
+  const minLossPctPpm = Math.round(floors.minLossPct * 1_000_000);
+  if (
+    !Number.isSafeInteger(minLossMicro) ||
+    !Number.isSafeInteger(minLossPctPpm) ||
+    minLossMicro < 0 ||
+    minLossPctPpm < 0
+  ) {
+    return [];
   }
-
+  if (observations.length === 0) return [];
+  const byPool = groupObservationsByPool(observations);
+  const pools = [...byPool.entries()].map(([poolAddress, poolObservations]) => ({
+    poolAddress,
+    observations: poolObservations,
+  }));
+  const rows = await runConsecLossKernel(
+    pools,
+    { maxConsecLosses, minLossMicro, minLossPctPpm },
+    deps,
+  );
+  if (rows === null) return [];
   const trips: ConsecutiveLossTrip[] = [];
-  for (const [poolAddress, poolObservations] of byPool) {
-    const streak: PoolPnlObservation[] = [];
-    let streakPnlUsd = 0;
-    for (const observation of poolObservations) {
-      const realized = knownRealized(observation);
-      if (realized === null) continue;
-      if (realized >= 0) break;
-      if (!isMaterialConsecutiveLoss(realized, observation, floors)) continue;
-      streak.push(observation);
-      streakPnlUsd += realized;
-    }
-    if (streak.length >= maxConsecLosses) {
-      trips.push({
-        poolAddress,
-        positionIds: streak.map((observation) => observation.positionId),
-        realizedPnlUsd: streakPnlUsd,
-        streakLength: streak.length,
-        latestLossClosedAt: knownClosedAt(streak[0]),
-      });
-    }
+  for (let index = 0; index < pools.length; index += 1) {
+    const pool = pools[index];
+    const row = rows[index];
+    if (pool === undefined || row === undefined || !row.trip) continue;
+    const poolObservations = pool.observations;
+    trips.push({
+      poolAddress: pool.poolAddress,
+      positionIds: row.countedIndices
+        .map((observationIndex) => poolObservations[observationIndex]?.positionId)
+        .filter((id): id is string => id !== undefined),
+      realizedPnlUsd: -(row.sumLossMicro / 1_000_000),
+      streakLength: row.streak,
+      latestLossClosedAt: row.latestLossClosedAtMs > 0 ? row.latestLossClosedAtMs : null,
+    });
   }
-
   return trips;
 }

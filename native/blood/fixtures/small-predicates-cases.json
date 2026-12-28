@@ -1,0 +1,1176 @@
+{
+  "max_age": [
+    {
+      "name": "at-backstop",
+      "is_launch": false,
+      "age_ms": 604800000,
+      "max_age_ms": 604800000,
+      "expected_breached": true
+    },
+    {
+      "name": "below-by-1ms",
+      "is_launch": false,
+      "age_ms": 604799999,
+      "max_age_ms": 604800000,
+      "expected_breached": false
+    },
+    {
+      "name": "above",
+      "is_launch": false,
+      "age_ms": 1123200000,
+      "max_age_ms": 604800000,
+      "expected_breached": true
+    },
+    {
+      "name": "launch-exempt",
+      "is_launch": true,
+      "age_ms": 2592000000,
+      "max_age_ms": 604800000,
+      "expected_breached": false
+    },
+    {
+      "name": "disabled-zero",
+      "is_launch": false,
+      "age_ms": 2592000000,
+      "max_age_ms": 0,
+      "expected_breached": false
+    },
+    {
+      "name": "zero-age",
+      "is_launch": false,
+      "age_ms": 0,
+      "max_age_ms": 604800000,
+      "expected_breached": false
+    },
+    {
+      "name": "huge-age",
+      "is_launch": false,
+      "age_ms": 31536000000,
+      "max_age_ms": 604800000,
+      "expected_breached": true
+    }
+  ],
+  "fee_starved": [
+    {
+      "name": "at-age-zero-fees",
+      "age_ms": 259200000,
+      "fees_micro": 0,
+      "rewards_micro": 0,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": true
+    },
+    {
+      "name": "age-below-by-1ms",
+      "age_ms": 259199999,
+      "fees_micro": 0,
+      "rewards_micro": 0,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": false
+    },
+    {
+      "name": "disabled-zero",
+      "age_ms": 1080000000,
+      "fees_micro": 0,
+      "rewards_micro": 0,
+      "starve_age_ms": 0,
+      "starve_fees_micro": 1000000,
+      "expected_starved": false
+    },
+    {
+      "name": "fees-at-floor",
+      "age_ms": 259200000,
+      "fees_micro": 1000000,
+      "rewards_micro": 0,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": false
+    },
+    {
+      "name": "fees-below-floor",
+      "age_ms": 259200000,
+      "fees_micro": 999999,
+      "rewards_micro": 0,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": true
+    },
+    {
+      "name": "rewards-counted",
+      "age_ms": 259200000,
+      "fees_micro": 0,
+      "rewards_micro": 1000000,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": false
+    },
+    {
+      "name": "combined-below",
+      "age_ms": 259200000,
+      "fees_micro": 400000,
+      "rewards_micro": 599999,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": true
+    },
+    {
+      "name": "combined-at",
+      "age_ms": 259200000,
+      "fees_micro": 400000,
+      "rewards_micro": 600000,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": false
+    },
+    {
+      "name": "zero-floor-never-starved",
+      "age_ms": 259200000,
+      "fees_micro": 0,
+      "rewards_micro": 0,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 0,
+      "expected_starved": false
+    },
+    {
+      "name": "forever-survivor",
+      "age_ms": 820800000,
+      "fees_micro": 170000,
+      "rewards_micro": 0,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": true
+    },
+    {
+      "name": "old-earner",
+      "age_ms": 720000000,
+      "fees_micro": 4130000,
+      "rewards_micro": 0,
+      "starve_age_ms": 259200000,
+      "starve_fees_micro": 1000000,
+      "expected_starved": false
+    }
+  ],
+  "single_sided_oor": [
+    {
+      "name": "matured-exit",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": true,
+      "expected_exit": true
+    },
+    {
+      "name": "short-grace-floored",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999940000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 1,
+      "expected_above": true,
+      "expected_exit": false
+    },
+    {
+      "name": "five-minute-floor-exact",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999700000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 1,
+      "expected_above": true,
+      "expected_exit": true
+    },
+    {
+      "name": "below-grace",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999700001,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": true,
+      "expected_exit": false
+    },
+    {
+      "name": "configured-longer-grace",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400001,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 600000,
+      "expected_above": true,
+      "expected_exit": false
+    },
+    {
+      "name": "configured-longer-grace-met",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 600000,
+      "expected_above": true,
+      "expected_exit": true
+    },
+    {
+      "name": "at-upper",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 4998,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": false,
+      "expected_exit": false
+    },
+    {
+      "name": "below-upper",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 4997,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": false,
+      "expected_exit": false
+    },
+    {
+      "name": "disabled",
+      "enabled": false,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": false,
+      "expected_exit": false
+    },
+    {
+      "name": "two-sided",
+      "enabled": true,
+      "is_single_sided_y": false,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": false,
+      "expected_exit": false
+    },
+    {
+      "name": "since-unknown",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": false,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": true,
+      "expected_exit": false
+    },
+    {
+      "name": "now-before-since",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 1000000000001,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": true,
+      "expected_exit": false
+    },
+    {
+      "name": "negative-bins",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": -5,
+      "upper_bin": -10,
+      "oor_since_ms": 999999400000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 300000,
+      "expected_above": true,
+      "expected_exit": true
+    },
+    {
+      "name": "zero-grace-matured",
+      "enabled": true,
+      "is_single_sided_y": true,
+      "oor_since_known": true,
+      "active_bin": 5000,
+      "upper_bin": 4998,
+      "oor_since_ms": 999999700000,
+      "now_ms": 1000000000000,
+      "configured_grace_ms": 0,
+      "expected_above": true,
+      "expected_exit": true
+    }
+  ],
+  "per_token_cap": [
+    {
+      "name": "cap-1-blocks",
+      "cap": 1,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": false,
+      "expected_blocked_id": 11,
+      "expected_open_count": 1
+    },
+    {
+      "name": "cap-2-allows",
+      "cap": 2,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": true,
+      "expected_blocked_id": 0,
+      "expected_open_count": 0
+    },
+    {
+      "name": "cap-0-disabled",
+      "cap": 0,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": true,
+      "expected_blocked_id": 0,
+      "expected_open_count": 0
+    },
+    {
+      "name": "majors-only-none-candidate",
+      "cap": 1,
+      "candidate_ids": [
+        0,
+        0
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": true,
+      "expected_blocked_id": 0,
+      "expected_open_count": 0
+    },
+    {
+      "name": "missing-open-mints",
+      "cap": 1,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        0
+      ],
+      "open_y": [
+        0
+      ],
+      "expected_allowed": true,
+      "expected_blocked_id": 0,
+      "expected_open_count": 0
+    },
+    {
+      "name": "token-on-y-leg",
+      "cap": 1,
+      "candidate_ids": [
+        1
+      ],
+      "open_x": [
+        99
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": false,
+      "expected_blocked_id": 1,
+      "expected_open_count": 1
+    },
+    {
+      "name": "token-on-x-or-y-either-leg",
+      "cap": 1,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        11
+      ],
+      "expected_allowed": false,
+      "expected_blocked_id": 11,
+      "expected_open_count": 1
+    },
+    {
+      "name": "dedupe-preserves-first",
+      "cap": 1,
+      "candidate_ids": [
+        11,
+        11,
+        1
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": false,
+      "expected_blocked_id": 11,
+      "expected_open_count": 1
+    },
+    {
+      "name": "first-blocked-in-slot-order",
+      "cap": 1,
+      "candidate_ids": [
+        22,
+        11
+      ],
+      "open_x": [
+        22,
+        11
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": false,
+      "expected_blocked_id": 22,
+      "expected_open_count": 1
+    },
+    {
+      "name": "second-candidate-blocks",
+      "cap": 1,
+      "candidate_ids": [
+        22,
+        11
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        1,
+        11
+      ],
+      "expected_allowed": false,
+      "expected_blocked_id": 11,
+      "expected_open_count": 1
+    },
+    {
+      "name": "empty-book-allows",
+      "cap": 1,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [],
+      "open_y": [],
+      "expected_allowed": true,
+      "expected_blocked_id": 0,
+      "expected_open_count": 0
+    },
+    {
+      "name": "legacy-unknown-row-never-matches",
+      "cap": 1,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        0
+      ],
+      "open_y": [
+        0
+      ],
+      "expected_allowed": true,
+      "expected_blocked_id": 0,
+      "expected_open_count": 0
+    },
+    {
+      "name": "cap-3-count-two-allows",
+      "cap": 3,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        11
+      ],
+      "open_y": [
+        1
+      ],
+      "expected_allowed": true,
+      "expected_blocked_id": 0,
+      "expected_open_count": 0
+    },
+    {
+      "name": "cap-2-count-3-blocks",
+      "cap": 2,
+      "candidate_ids": [
+        11,
+        1
+      ],
+      "open_x": [
+        11,
+        11,
+        11
+      ],
+      "open_y": [
+        1,
+        0,
+        0
+      ],
+      "expected_allowed": false,
+      "expected_blocked_id": 11,
+      "expected_open_count": 3
+    }
+  ],
+  "session_window": [
+    {
+      "name": "inside-default",
+      "now_ms": 11820000,
+      "start_hour": 0,
+      "end_hour": 8,
+      "expected_in_window": true
+    },
+    {
+      "name": "at-start",
+      "now_ms": 0,
+      "start_hour": 0,
+      "end_hour": 8,
+      "expected_in_window": true
+    },
+    {
+      "name": "at-end",
+      "now_ms": 28800000,
+      "start_hour": 0,
+      "end_hour": 8,
+      "expected_in_window": false
+    },
+    {
+      "name": "before-start",
+      "now_ms": 86340000,
+      "start_hour": 0,
+      "end_hour": 8,
+      "expected_in_window": false
+    },
+    {
+      "name": "wrap-inside-late",
+      "now_ms": 82800000,
+      "start_hour": 22,
+      "end_hour": 6,
+      "expected_in_window": true
+    },
+    {
+      "name": "wrap-inside-early",
+      "now_ms": 7200000,
+      "start_hour": 22,
+      "end_hour": 6,
+      "expected_in_window": true
+    },
+    {
+      "name": "wrap-outside",
+      "now_ms": 21600000,
+      "start_hour": 22,
+      "end_hour": 6,
+      "expected_in_window": false
+    },
+    {
+      "name": "wrap-outside-mid",
+      "now_ms": 50400000,
+      "start_hour": 22,
+      "end_hour": 6,
+      "expected_in_window": false
+    },
+    {
+      "name": "empty-window",
+      "now_ms": 11820000,
+      "start_hour": 4,
+      "end_hour": 4,
+      "expected_in_window": false
+    },
+    {
+      "name": "end-24-runs-midnight",
+      "now_ms": 84600000,
+      "start_hour": 20,
+      "end_hour": 24,
+      "expected_in_window": true
+    },
+    {
+      "name": "end-24-before-start",
+      "now_ms": 1800000,
+      "start_hour": 20,
+      "end_hour": 24,
+      "expected_in_window": false
+    },
+    {
+      "name": "clamp-start-99",
+      "now_ms": 82800000,
+      "start_hour": 99,
+      "end_hour": 24,
+      "expected_in_window": true
+    },
+    {
+      "name": "clamp-end-99",
+      "now_ms": 0,
+      "start_hour": 0,
+      "end_hour": 99,
+      "expected_in_window": true
+    },
+    {
+      "name": "multi-day-mod",
+      "now_ms": 277200000,
+      "start_hour": 0,
+      "end_hour": 8,
+      "expected_in_window": true
+    },
+    {
+      "name": "minute-before-hour",
+      "now_ms": 28740000,
+      "start_hour": 0,
+      "end_hour": 8,
+      "expected_in_window": true
+    }
+  ],
+  "consec_loss": [
+    {
+      "name": "three-priced-losses",
+      "max_consec_losses": 3,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 0,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 3000
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 2000
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 1000
+        }
+      ],
+      "expected_streak": 3,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 6000000,
+      "expected_latest_loss_closed_at_ms": 3000,
+      "expected_counted_indices": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "name": "win-resets",
+      "max_consec_losses": 3,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 0,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": false,
+          "loss_micro": 0,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 1,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 2000000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0
+      ]
+    },
+    {
+      "name": "flat-resets",
+      "max_consec_losses": 2,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 0,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": false,
+          "loss_micro": 0,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 1,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 2000000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0
+      ]
+    },
+    {
+      "name": "unknown-skipped",
+      "max_consec_losses": 3,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 0,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 3000
+        },
+        {
+          "known": false,
+          "is_loss": false,
+          "loss_micro": 0,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 1000
+        }
+      ],
+      "expected_streak": 2,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 4000000,
+      "expected_latest_loss_closed_at_ms": 3000,
+      "expected_counted_indices": [
+        0,
+        2
+      ]
+    },
+    {
+      "name": "off-zero-max",
+      "max_consec_losses": 0,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 0,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 2,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 4000000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "default-floors-abs-material",
+      "max_consec_losses": 2,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 100000000,
+          "closed_at_ms": 4000
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 100000000,
+          "closed_at_ms": 3000
+        }
+      ],
+      "expected_streak": 2,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 4000000,
+      "expected_latest_loss_closed_at_ms": 4000,
+      "expected_counted_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "scratch-below-both-skipped",
+      "max_consec_losses": 2,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 40000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 30000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 80000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 0,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 0,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": []
+    },
+    {
+      "name": "scratch-between-real-losses-skipped",
+      "max_consec_losses": 2,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 40000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 2,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 4000000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0,
+        2
+      ]
+    },
+    {
+      "name": "pct-floor-catches-small-ticket",
+      "max_consec_losses": 1,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 250000,
+          "deposited_micro": 20000000,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 1,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 250000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0
+      ]
+    },
+    {
+      "name": "pct-floor-exact",
+      "max_consec_losses": 1,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 200000,
+          "deposited_micro": 20000000,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 1,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 200000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0
+      ]
+    },
+    {
+      "name": "pct-floor-unknown-deposit",
+      "max_consec_losses": 1,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 400000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 0,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 0,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": []
+    },
+    {
+      "name": "zero-deposit-no-percent",
+      "max_consec_losses": 1,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 400000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 0,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 0,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": []
+    },
+    {
+      "name": "all-scratch-zero",
+      "max_consec_losses": 1,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 100000,
+          "deposited_micro": 100000000,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 0,
+      "expected_trip": false,
+      "expected_sum_loss_micro": 0,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": []
+    },
+    {
+      "name": "streak-longer-than-max",
+      "max_consec_losses": 2,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 0,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 4,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 8000000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "name": "latest-closed-tracks-newest-material",
+      "max_consec_losses": 2,
+      "min_loss_micro": 500000,
+      "min_loss_pct_ppm": 10000,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 40000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 9000
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 8000
+        },
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 40000000,
+          "closed_at_ms": 7000
+        }
+      ],
+      "expected_streak": 2,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 4000000,
+      "expected_latest_loss_closed_at_ms": 8000,
+      "expected_counted_indices": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "latest-closed-zero-when-missing",
+      "max_consec_losses": 1,
+      "min_loss_micro": 0,
+      "min_loss_pct_ppm": 0,
+      "observations": [
+        {
+          "known": true,
+          "is_loss": true,
+          "loss_micro": 2000000,
+          "deposited_micro": 0,
+          "closed_at_ms": 0
+        }
+      ],
+      "expected_streak": 1,
+      "expected_trip": true,
+      "expected_sum_loss_micro": 2000000,
+      "expected_latest_loss_closed_at_ms": 0,
+      "expected_counted_indices": [
+        0
+      ]
+    }
+  ]
+}

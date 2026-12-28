@@ -94,6 +94,33 @@ function makeEnter(poolAddress: string, overrides: Partial<AgentDecision> = {}):
   };
 }
 
+async function evaluateRiskWithTokenCap(
+  riskConfig: RiskConfig,
+  decision: AgentDecision,
+  ctx: RiskContext,
+): Promise<ReturnType<typeof evaluateRisk>> {
+  const cap = riskConfig.maxPositionsPerToken ?? 0;
+  if (decision.action !== "ENTER" || !(cap > 0)) {
+    return evaluateRisk(riskConfig, decision, ctx);
+  }
+  if (ctx.externalTokenExposureRequired === true && ctx.externalTokenExposure === null) {
+    return evaluateRisk(riskConfig, decision, ctx);
+  }
+  const verdict = await checkPerTokenPositionCap({
+    candidateTokenMints: ctx.candidateTokenMints ?? [],
+    openPositions: [...ctx.openPositions, ...(ctx.externalTokenExposure ?? [])],
+    maxPositionsPerToken: cap,
+    stablecoinMints: riskConfig.stablecoinMints,
+  });
+  return evaluateRisk(riskConfig, decision, { ...ctx, tokenCapVerdict: verdict });
+}
+
+async function tokenCapAllows(
+  input: Parameters<typeof checkPerTokenPositionCap>[0],
+): Promise<boolean> {
+  return (await checkPerTokenPositionCap(input)).allowed;
+}
+
 async function loadConfig() {
   return Effect.runPromise(
     Effect.provide(
@@ -137,7 +164,7 @@ describe("MAX_POSITIONS_PER_TOKEN config registration", () => {
 });
 
 describe("MAX_POSITIONS_PER_TOKEN is a tuning knob, never a credential", () => {
-  it("classifies the per-token cap as non-secret and config.toml/DB-admissible", () => {
+  it("classifies the per-token cap as non-secret and config.toml/DB-admissible", async () => {
     // Regression: `SECRET_KEY_RE` anchors `TOKEN` as a credential suffix, so
     // the Solana per-token risk cap was rejected as env-only in config.toml
     // and redacted as `***` by `prism config show`.
@@ -171,7 +198,7 @@ describe("MAX_POSITIONS_PER_TOKEN is a tuning knob, never a credential", () => {
     }
   });
 
-  it("keeps every shipped credential-shaped _TOKEN key secret/env-only", () => {
+  it("keeps every shipped credential-shaped _TOKEN key secret/env-only", async () => {
     const tokenKeys = KNOWN_CONFIG_KEYS.filter((key) => key.endsWith("_TOKEN"));
     expect(tokenKeys).toContain("MAX_POSITIONS_PER_TOKEN");
     for (const key of tokenKeys) {
@@ -203,7 +230,7 @@ describe("MAX_POSITIONS_PER_TOKEN is a tuning knob, never a credential", () => {
     }
   });
 
-  it("shows the config.toml value in `prism config show`, not `***`", () => {
+  it("shows the config.toml value in `prism config show`, not `***`", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-per-token-show-"));
     const configDir = path.join(home, ".config", "prism");
     fs.mkdirSync(configDir, { recursive: true });
@@ -244,7 +271,7 @@ describe("MAX_POSITIONS_PER_TOKEN is a tuning knob, never a credential", () => {
 });
 
 describe("checkPerTokenPositionCap (pure helper)", () => {
-  it("allows immediately when the cap is 0 or non-finite", () => {
+  it("allows immediately when the cap is 0 or non-finite", async () => {
     const openPositions = [
       makeOpenPosition({
         id: "p1",
@@ -255,17 +282,17 @@ describe("checkPerTokenPositionCap (pure helper)", () => {
     ];
     for (const cap of [0, -1, Number.NaN]) {
       expect(
-        checkPerTokenPositionCap({
+        await tokenCapAllows({
           candidateTokenMints: [TOKEN_A, SOL_MINT],
           openPositions,
           maxPositionsPerToken: cap,
           stablecoinMints: STABLECOINS,
-        }).allowed,
+        }),
       ).toBe(true);
     }
   });
 
-  it("never caps SOL or allowlisted stablecoin legs", () => {
+  it("never caps SOL or allowlisted stablecoin legs", async () => {
     const openPositions = [
       makeOpenPosition({
         id: "p1",
@@ -287,17 +314,17 @@ describe("checkPerTokenPositionCap (pure helper)", () => {
       [USDC_MINT, EURC_MINT],
     ] as const) {
       expect(
-        checkPerTokenPositionCap({
+        await tokenCapAllows({
           candidateTokenMints: [...candidate],
           openPositions,
           maxPositionsPerToken: 1,
           stablecoinMints: STABLECOINS,
-        }).allowed,
+        }),
       ).toBe(true);
     }
   });
 
-  it("counts a token on either leg and fails safe on missing mints", () => {
+  it("counts a token on either leg and fails safe on missing mints", async () => {
     const openPositions = [
       makeOpenPosition({
         id: "p1",
@@ -314,7 +341,7 @@ describe("checkPerTokenPositionCap (pure helper)", () => {
       // Legacy row: leg mints never persisted — unknown, so it cannot match.
       makeOpenPosition({ id: "legacy", poolAddress: "pool-3" }),
     ];
-    const verdict = checkPerTokenPositionCap({
+    const verdict = await checkPerTokenPositionCap({
       candidateTokenMints: [TOKEN_A, SOL_MINT],
       openPositions,
       maxPositionsPerToken: 2,
@@ -327,27 +354,27 @@ describe("checkPerTokenPositionCap (pure helper)", () => {
 
     // Missing candidate mints and missing open-position mints never crash or block.
     expect(
-      checkPerTokenPositionCap({
+      await tokenCapAllows({
         candidateTokenMints: [TOKEN_A, SOL_MINT],
         openPositions: [makeOpenPosition({ id: "legacy", poolAddress: "pool-3" })],
         maxPositionsPerToken: 1,
         stablecoinMints: STABLECOINS,
-      }).allowed,
+      }),
     ).toBe(true);
     expect(
-      checkPerTokenPositionCap({
+      await tokenCapAllows({
         candidateTokenMints: [null, undefined],
         openPositions: openPositions.slice(0, 2),
         maxPositionsPerToken: 1,
         stablecoinMints: STABLECOINS,
-      }).allowed,
+      }),
     ).toBe(true);
   });
 });
 
 describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
-  it("default 0 (off) allows multiple pools sharing one meme token", () => {
-    const result = evaluateRisk(
+  it("default 0 (off) allows multiple pools sharing one meme token", async () => {
+    const result = await evaluateRiskWithTokenCap(
       riskConfigFor(0),
       makeEnter("pool-3"),
       makeCtx({
@@ -370,8 +397,8 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(result.approved).toBe(true);
   });
 
-  it("cap 1 blocks a second TOKEN/SOL pool (different bin step) with a [token-position-cap] audit tag", () => {
-    const result = evaluateRisk(
+  it("cap 1 blocks a second TOKEN/SOL pool (different bin step) with a [token-position-cap] audit tag", async () => {
+    const result = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-2"),
       makeCtx({
@@ -392,8 +419,8 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(result.reason).toContain("(1/1 open)");
   });
 
-  it("cap 1 blocks TOKEN/USDC when TOKEN/SOL is already open", () => {
-    const result = evaluateRisk(
+  it("cap 1 blocks TOKEN/USDC when TOKEN/SOL is already open", async () => {
+    const result = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-2"),
       makeCtx({
@@ -414,10 +441,10 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(result.reason).toContain("(1/1 open)");
   });
 
-  it("counts open live DLMM Pro legs as cross-lane exposure under the same cap", () => {
+  it("counts open live DLMM Pro legs as cross-lane exposure under the same cap", async () => {
     // A live DLMM Pro position on TOKEN/SOL must block a classic TOKEN/USDC
     // entry: the DLMM Pro book lives in metadata and is exposed read-only.
-    const blocked = evaluateRisk(
+    const blocked = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-2"),
       makeCtx({
@@ -432,7 +459,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
 
     // Caps-only: exposure on another token never blocks this candidate, and
     // majors (SOL/stablecoins) on the external row never count.
-    const allowed = evaluateRisk(
+    const allowed = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-3"),
       makeCtx({
@@ -444,12 +471,12 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(allowed.approved).toBe(true);
   });
 
-  it("fails cap-controlled ENTERs closed while the enabled lane's exposure is unreadable", () => {
+  it("fails cap-controlled ENTERs closed while the enabled lane's exposure is unreadable", async () => {
     // UNKNOWN (null) external exposure is not a verified-empty book: with the
     // live lane enabled and the cap armed, the gate cannot prove the cap, so
     // ENTER is refused fail-closed (the startup/hydration state after a failed
     // persisted-book read is exactly this null).
-    const blocked = evaluateRisk(
+    const blocked = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-2"),
       makeCtx({
@@ -464,7 +491,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(blocked.reason).toContain("unreadable or not yet hydrated");
 
     // A verified-EMPTY external book is a known state and admits normally.
-    const verifiedEmpty = evaluateRisk(
+    const verifiedEmpty = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-2"),
       makeCtx({
@@ -477,10 +504,10 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(verifiedEmpty.approved).toBe(true);
   });
 
-  it("keeps a disabled live lane zero-impact on unknown exposure and on EXIT", () => {
+  it("keeps a disabled live lane zero-impact on unknown exposure and on EXIT", async () => {
     // DLMM_PRO_LIVE_ENABLED=false: an un-hydrated snapshot (null) must not block
     // classic entries at all.
-    const disabledLane = evaluateRisk(
+    const disabledLane = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-2"),
       makeCtx({
@@ -493,7 +520,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(disabledLane.approved).toBe(true);
 
     // EXIT never reaches the per-token cap gate even with unknown exposure.
-    const exit = evaluateRisk(
+    const exit = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       { ...makeEnter("pool-2"), action: "EXIT" },
       makeCtx({
@@ -506,8 +533,8 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(exit.approved).toBe(true);
   });
 
-  it("cap 2 allows the second pool of a token and blocks the third", () => {
-    const accepted = evaluateRisk(
+  it("cap 2 allows the second pool of a token and blocks the third", async () => {
+    const accepted = await evaluateRiskWithTokenCap(
       riskConfigFor(2),
       makeEnter("pool-2"),
       makeCtx({
@@ -524,7 +551,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     );
     expect(accepted.approved).toBe(true);
 
-    const blocked = evaluateRisk(
+    const blocked = await evaluateRiskWithTokenCap(
       riskConfigFor(2),
       makeEnter("pool-3"),
       makeCtx({
@@ -550,7 +577,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(blocked.reason).toContain("(2/2 open)");
   });
 
-  it("never counts majors: TOKEN_A/SOL + TOKEN_B/SOL + TOKEN_C/USDC all enter under cap 1", () => {
+  it("never counts majors: TOKEN_A/SOL + TOKEN_B/SOL + TOKEN_C/USDC all enter under cap 1", async () => {
     const ctxBase = makeCtx({
       poolAddress: "pool-c",
       candidateTokenMints: [TOKEN_C, USDC_MINT],
@@ -569,7 +596,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
         }),
       ],
     });
-    const result = evaluateRisk(riskConfigFor(1), makeEnter("pool-c"), ctxBase);
+    const result = await evaluateRiskWithTokenCap(riskConfigFor(1), makeEnter("pool-c"), ctxBase);
     expect(result.approved).toBe(true);
 
     // A stablecoin quote leg (EURC configured) is equally exempt: a held
@@ -586,10 +613,12 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
         }),
       ],
     });
-    expect(evaluateRisk(riskConfigFor(1), makeEnter("pool-eurc"), eurcCtx).approved).toBe(true);
+    expect(
+      (await evaluateRiskWithTokenCap(riskConfigFor(1), makeEnter("pool-eurc"), eurcCtx)).approved,
+    ).toBe(true);
   });
 
-  it("counts positions opened earlier in the same cycle (trackedPositions refresh)", () => {
+  it("counts positions opened earlier in the same cycle (trackedPositions refresh)", async () => {
     // The live loop refreshes frame.openPositions from trackedPositions at
     // each pool boundary, so a position opened this cycle by an earlier pool
     // is already in the array a later pool's risk evaluation reads.
@@ -602,15 +631,17 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
       }),
     ];
     expect(
-      evaluateRisk(
-        riskConfigFor(1),
-        makeEnter("pool-2"),
-        makeCtx({ poolAddress: "pool-2", openPositions }),
+      (
+        await evaluateRiskWithTokenCap(
+          riskConfigFor(1),
+          makeEnter("pool-2"),
+          makeCtx({ poolAddress: "pool-2", openPositions }),
+        )
       ).approved,
     ).toBe(false);
   });
 
-  it("is enforced for every ENTER lane (normal, hot-window, launch, fallen-angel, legacy idle-redeploy)", () => {
+  it("is enforced for every ENTER lane (normal, hot-window, launch, fallen-angel, legacy idle-redeploy)", async () => {
     // Every lane emits an AgentDecision through the single risk.evaluate
     // funnel (engine/cycle/live-decision-risk.ts). positionMode is the only
     // lane provenance the gate sees. The idle-redeploy lane was retired
@@ -632,7 +663,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
       }),
     ];
     for (const [lane, overrides] of lanes) {
-      const result = evaluateRisk(
+      const result = await evaluateRiskWithTokenCap(
         riskConfigFor(1),
         makeEnter("pool-2", overrides),
         makeCtx({ poolAddress: "pool-2", openPositions }),
@@ -642,7 +673,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     }
   });
 
-  it("never blocks EXIT or REBALANCE (capital protection and position management stay free)", () => {
+  it("never blocks EXIT or REBALANCE (capital protection and position management stay free)", async () => {
     const riskConfig = riskConfigFor(1);
     const openPositions = [
       makeOpenPosition({
@@ -660,7 +691,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     ];
     const ctx = makeCtx({ poolAddress: "pool-2", openPositions });
 
-    const exit = evaluateRisk(
+    const exit = await evaluateRiskWithTokenCap(
       riskConfig,
       {
         action: "EXIT",
@@ -673,7 +704,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     );
     expect(exit.approved).toBe(true);
 
-    const rebalance = evaluateRisk(
+    const rebalance = await evaluateRiskWithTokenCap(
       riskConfig,
       {
         action: "REBALANCE",
@@ -689,7 +720,7 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
 
     // A scale-in top-up spends fresh capital but is still a REBALANCE of an
     // existing position — the per-token ENTER cap must not block it.
-    const scaleIn = evaluateRisk(
+    const scaleIn = await evaluateRiskWithTokenCap(
       riskConfig,
       {
         action: "REBALANCE",
@@ -711,8 +742,8 @@ describe("MAX_POSITIONS_PER_TOKEN ENTER gate", () => {
     expect(scaleIn.approved).toBe(true);
   });
 
-  it("allows major-pair candidates regardless of the cap", () => {
-    const result = evaluateRisk(
+  it("allows major-pair candidates regardless of the cap", async () => {
+    const result = await evaluateRiskWithTokenCap(
       riskConfigFor(1),
       makeEnter("pool-major"),
       makeCtx({

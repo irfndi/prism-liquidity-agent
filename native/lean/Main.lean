@@ -493,6 +493,41 @@ private def runKernel : String → List String → Option String
         toString
           (trailing_tp_fires basisUsable minNetKnown deposited current peak activation drop
             minNet)
+  | "max_position_age_breached", [a, b, c] => do
+      let isLaunch ← parseBool a
+      let age ← parseNat b
+      let maxAge ← parseNat c
+      return toString (max_position_age_breached isLaunch age maxAge)
+  | "fee_starved", [a, b, c, d, e] => do
+      let age ← parseNat a
+      let fees ← parseNat b
+      let rewards ← parseNat c
+      let starveAge ← parseNat d
+      let starveFees ← parseNat e
+      return toString (fee_starved age fees rewards starveAge starveFees)
+  | "single_sided_oor_above_shape", [a, b, c, d] => do
+      let enabled ← parseBool a
+      let isY ← parseBool b
+      let active ← parseSigned c
+      let upper ← parseSigned d
+      return toString (single_sided_oor_above_shape enabled isY active upper)
+  | "single_sided_oor_above_exit", [a, b, c, d, e, f, g, h] => do
+      let enabled ← parseBool a
+      let isY ← parseBool b
+      let sinceKnown ← parseBool c
+      let active ← parseSigned d
+      let upper ← parseSigned e
+      let since ← parseNat f
+      let now ← parseNat g
+      let grace ← parseNat h
+      return
+        toString
+          (single_sided_oor_above_exit enabled isY sinceKnown active upper since now grace)
+  | "utc_session_window_contains", [a, b, c] => do
+      let now ← parseNat a
+      let startHour ← parseNat b
+      let endHour ← parseNat c
+      return toString (utc_session_window_contains now startHour endHour)
   | "launch_stale_no_fee_fires", [a, b, c, d, e, f, g] => do
       let outOfRange ← parseBool a
       let feesFresh ← parseBool b

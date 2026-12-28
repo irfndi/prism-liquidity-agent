@@ -54,7 +54,7 @@ The persisted per-pool cooldown path:
   the newest material losing close — `min(now + cooldownMs, latestLossClosedAt +
   cooldownMs)` — and a close already older than `cooldownMs` (`latestLossClosedAt
   + cooldownMs <= now`) skips the arm entirely. This prevents widening the
-  breaker or lowering `MAX_CONSEC_LOSSES` from retroactively banning a pool
+  breaker or lowering `POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES` from retroactively banning a pool
   from week-old historical closes; missing/zero `closedAt` (legacy callers)
   safely falls back to `now`.
 - Exit cooldown writes (OOR / low-yield / re-entry churn throttle) use the

@@ -8,6 +8,12 @@
  * gate wiring lives in `cycle/live-entry-gates.ts`.
  */
 
+import { z } from "zod";
+import { runBloodKernelPrimary, type BloodKernelWorker } from "./blood-kernels-worker.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("small-predicates");
+
 export interface UtcSessionWindow {
   readonly startHourUtc: number;
   readonly endHourUtc: number;
@@ -24,22 +30,74 @@ function normalizeUtcSessionWindow(startHourUtc: number, endHourUtc: number): Ut
   return { startHourUtc: start, endHourUtc: end };
 }
 
+export interface UtcSessionDeps {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+const FAMILY = "small-predicates";
+
+const sessionRowSchema = z
+  .array(
+    z.object({
+      family: z.literal("session_window"),
+      name: z.string(),
+      in_window: z.boolean(),
+    }),
+  )
+  .length(1)
+  .transform((rows) => rows[0]?.in_window ?? false);
+
 /**
- * True when the UTC hour of `nowMs` falls inside `[startHourUtc, endHourUtc)`.
- * A window crossing midnight (start > end, e.g. 22 -> 6) wraps. An empty
- * window (start === end) never blocks; end = 24 runs to midnight.
+ * True when the UTC hour of `nowMs` falls inside `[startHourUtc, endHourUtc)`,
+ * Blood primary (`small-predicates` `session_window`). A window crossing
+ * midnight (start > end, e.g. 22 -> 6) wraps; an empty window never blocks;
+ * end = 24 runs to midnight. Worker-unavailable failure policy: fail CLOSED
+ * (return true so an enabled session gate blocks ENTER rather than admitting
+ * capital into a window it cannot verify).
  */
-export function isWithinUtcSessionWindow(nowMs: number, window: UtcSessionWindow): boolean {
+export async function isWithinUtcSessionWindow(
+  nowMs: number,
+  window: UtcSessionWindow,
+  deps: UtcSessionDeps = {},
+): Promise<boolean> {
   if (!Number.isFinite(nowMs)) return false;
   const { startHourUtc: start, endHourUtc: end } = normalizeUtcSessionWindow(
     window.startHourUtc,
     window.endHourUtc,
   );
   if (start === end) return false;
-  const hour = Math.floor((((nowMs % 86_400_000) + 86_400_000) % 86_400_000) / HOUR_MS);
-  if (end === 24) return hour >= start;
-  if (start < end) return hour >= start && hour < end;
-  return hour >= start || hour < end;
+  const now = Math.floor(nowMs);
+  if (!Number.isSafeInteger(now) || now < 0) return false;
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: FAMILY,
+    args: {
+      max_age: [],
+      fee_starved: [],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [
+        {
+          name: "session-window",
+          now_ms: now,
+          start_hour: start,
+          end_hour: end,
+          expected_in_window: false,
+        },
+      ],
+      consec_loss: [],
+    },
+    schema: sessionRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood session_window unavailable (${outcome.code}: ${outcome.message}) — fail-closed: treating as in-window`,
+    );
+    return true;
+  }
+  return outcome.value;
 }
 
 function pad2(value: number): string {

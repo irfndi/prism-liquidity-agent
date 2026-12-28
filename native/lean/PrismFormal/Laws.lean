@@ -7074,3 +7074,64 @@ theorem robinhood_transfer_restriction_pins :
     robinhood_transfer_restriction_allows true false false false false true true false = false ∧
     robinhood_transfer_restriction_allows true false false false false true false true = false := by
   decide
+
+/-! ## Small decision predicates (small-predicates family) -/
+
+theorem small_predicates_pins :
+    max_position_age_breached false 604800000 604800000 = true ∧
+    max_position_age_breached false 604799999 604800000 = false ∧
+    max_position_age_breached true 604800000 604800000 = false ∧
+    max_position_age_breached false 604800000 0 = false ∧
+    fee_starved 259200000 0 0 259200000 1000000 = true ∧
+    fee_starved 259199999 0 0 259200000 1000000 = false ∧
+    fee_starved 259200000 1000000 0 259200000 1000000 = false ∧
+    fee_starved 259200000 400000 599999 259200000 1000000 = true ∧
+    fee_starved 259200000 400000 600000 259200000 1000000 = false ∧
+    single_sided_oor_above_shape true true 5000 4998 = true ∧
+    single_sided_oor_above_shape true true 4998 4998 = false ∧
+    single_sided_oor_above_shape false true 5000 4998 = false ∧
+    single_sided_oor_above_exit true true true 5000 4998 1000000 1600000 1 = true ∧
+    single_sided_oor_above_exit true true true 5000 4998 1300000 1600000 1 = true ∧
+    single_sided_oor_above_exit true true true 5000 4998 1300001 1600000 1 = false ∧
+    single_sided_oor_above_exit true true false 5000 4998 1000000 1600000 1 = false ∧
+    per_token_cap_allows 1 [11, 1] [11] [1] = false ∧
+    per_token_cap_allows 2 [11, 1] [11] [1] = true ∧
+    per_token_cap_allows 0 [11, 1] [11] [1] = true ∧
+    per_token_cap_blocked_id 1 [11, 11, 1] [11] [1] = 11 ∧
+    per_token_cap_blocked_id 1 [0, 0] [11] [1] = 0 ∧
+    utc_session_window_contains 11820000 0 8 = true ∧
+    utc_session_window_contains 28800000 0 8 = false ∧
+    utc_session_window_contains 82800000 22 6 = true ∧
+    utc_session_window_contains 50400000 22 6 = false ∧
+    utc_session_window_contains 0 4 4 = false ∧
+    consec_loss_trip 3 0 0 [
+      ⟨true, true, 2000000, 0, 3000⟩,
+      ⟨true, true, 2000000, 0, 2000⟩,
+      ⟨true, true, 2000000, 0, 1000⟩
+    ] = true ∧
+    consec_loss_streak 0 0 [
+      ⟨true, true, 2000000, 0, 0⟩,
+      ⟨false, false, 0, 0, 0⟩,
+      ⟨true, true, 2000000, 0, 0⟩
+    ] = 2 ∧
+    consec_loss_trip 2 500000 10000 [
+      ⟨true, true, 40000, 40000000, 0⟩,
+      ⟨true, true, 30000, 40000000, 0⟩
+    ] = false ∧
+    consec_loss_trip 1 500000 10000 [
+      ⟨true, true, 250000, 20000000, 0⟩
+    ] = true := by
+  decide
+
+theorem small_predicates_consec_non_loss_resets (rest : List ConsecObservation) :
+    consec_loss_streak 0 0 (⟨true, false, 0, 0, 0⟩ :: rest) = 0 := by
+  simp [consec_loss_streak]
+
+theorem small_predicates_consec_unknown_skips (rest : List ConsecObservation) :
+    consec_loss_streak 0 0 (⟨false, false, 0, 0, 0⟩ :: rest) =
+      consec_loss_streak 0 0 rest := by
+  simp [consec_loss_streak]
+
+theorem small_predicates_consec_zero_max_quiet (obs : List ConsecObservation) :
+    consec_loss_trip 0 0 0 obs = false := by
+  simp [consec_loss_trip]

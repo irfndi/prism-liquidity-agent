@@ -3108,3 +3108,113 @@ def robinhood_transfer_restriction_allows
       transfer_agent_blocked jurisdiction_blocked : Bool) : Bool :=
   known && !paused && !frozen && !blacklisted && !transfer_agent_blocked &&
     !jurisdiction_blocked && (!whitelist_required || whitelisted)
+
+/-! ## Small decision predicates (small-predicates family) -/
+
+/-- Hard position-age backstop: enabled positive max age, non-launch, age at or
+over the limit. Mirrors Blood `max_position_age_breached`. -/
+def max_position_age_breached (is_launch : Bool) (age_ms max_age_ms : Nat) : Bool :=
+  !is_launch && decide (0 < max_age_ms) && decide (max_age_ms ≤ age_ms)
+
+/-- Fee starvation: at/over the age floor AND combined fees + rewards below the
+shortfall floor (micro-USD). Mirrors Blood `fee_starved`. -/
+def fee_starved
+    (age_ms fees_micro rewards_micro starve_age_ms starve_fees_micro : Nat) : Bool :=
+  decide (0 < starve_age_ms) && decide (starve_age_ms ≤ age_ms) &&
+    decide (fees_micro + rewards_micro < starve_fees_micro)
+
+/-- Single-sided-Y position strictly above its upper bin (chase-withhold shape).
+Mirrors Blood `single_sided_oor_above_shape`. -/
+def single_sided_oor_above_shape
+    (enabled is_single_sided_y : Bool) (active_bin upper_bin : Int) : Bool :=
+  enabled && is_single_sided_y && decide (upper_bin < active_bin)
+
+/-- Single-sided OOR-above profit lock: the shape plus a known matured OOR stint
+with the 5-minute grace floor. Mirrors Blood `single_sided_oor_above_exit`. -/
+def single_sided_oor_above_exit
+    (enabled is_single_sided_y oor_since_known : Bool)
+    (active_bin upper_bin : Int)
+    (oor_since_ms now_ms configured_grace_ms : Nat) : Bool :=
+  single_sided_oor_above_shape enabled is_single_sided_y active_bin upper_bin &&
+    oor_since_known && decide (oor_since_ms ≤ now_ms) &&
+    decide (max 300000 configured_grace_ms ≤ now_ms - oor_since_ms)
+
+/-- Open position count for one token id over paired open-position legs. -/
+def count_open_for (id : Nat) (open_x open_y : List Nat) : Nat :=
+  ((open_x.zip open_y).filter fun pair => pair.1 == id || pair.2 == id).length
+
+/-- Candidate ids deduped in first-appearance order, ignoring the 0 sentinel. -/
+def dedupe_candidate_ids (ids : List Nat) : List Nat :=
+  ids.foldl
+    (fun acc id =>
+      if id == 0 || acc.contains id then acc else acc ++ [id])
+    []
+
+/-- First capped candidate id (0 = none). Mirrors Blood
+`per_token_cap_blocked_id`. -/
+def per_token_cap_blocked_id
+    (cap : Nat) (candidate_ids open_x open_y : List Nat) : Nat :=
+  let rec firstBlocking (ids : List Nat) : Nat :=
+    match ids with
+    | [] => 0
+    | id :: rest =>
+        if cap ≤ count_open_for id open_x open_y then id else firstBlocking rest
+  if cap == 0 then 0 else firstBlocking (dedupe_candidate_ids candidate_ids)
+
+/-- Per-token cap allows when no candidate id is blocked. Mirrors Blood
+`per_token_cap_allows`. -/
+def per_token_cap_allows
+    (cap : Nat) (candidate_ids open_x open_y : List Nat) : Bool :=
+  per_token_cap_blocked_id cap candidate_ids open_x open_y == 0
+
+/-- UTC session window containment: hour of day inside clamped `[start, end)`;
+equal endpoints are empty, end 24 runs to midnight, start > end wraps.
+Mirrors Blood `utc_session_window_contains`. -/
+def utc_session_window_contains (now_ms start_hour end_hour : Nat) : Bool :=
+  let win_start := min start_hour 23
+  let win_end := min end_hour 24
+  if win_start == win_end then false
+  else
+    let hour := (now_ms % 86400000) / 3600000
+    if win_end == 24 then decide (win_start ≤ hour)
+    else if win_start < win_end then decide (win_start ≤ hour) && decide (hour < win_end)
+    else decide (win_start ≤ hour) || decide (hour < win_end)
+
+structure ConsecObservation where
+  known : Bool
+  is_loss : Bool
+  loss_micro : Nat
+  deposited_micro : Nat
+  closed_at_ms : Nat
+
+/-- Loss materiality: both floors zero counts every negative; otherwise the
+absolute micro-USD floor OR the deposited ppm percentage floor. Mirrors Blood
+`loss_is_material`. -/
+def consec_loss_material
+    (o : ConsecObservation) (min_loss_micro min_loss_pct_ppm : Nat) : Bool :=
+  if min_loss_micro == 0 && min_loss_pct_ppm == 0 then true
+  else if 0 < min_loss_micro && min_loss_micro ≤ o.loss_micro then true
+  else if 0 < min_loss_pct_ppm && 0 < o.deposited_micro then
+    decide (o.deposited_micro * min_loss_pct_ppm ≤ o.loss_micro * 1000000)
+  else false
+
+/-- Newest-first priced material losing streak: unknown skipped, priced
+non-loss breaks, immaterial scratch skipped. Mirrors Blood
+`consec_loss_streak`. -/
+def consec_loss_streak
+    (min_loss_micro min_loss_pct_ppm : Nat) : List ConsecObservation → Nat
+  | [] => 0
+  | o :: rest =>
+      if !o.known then consec_loss_streak min_loss_micro min_loss_pct_ppm rest
+      else if !o.is_loss then 0
+      else if consec_loss_material o min_loss_micro min_loss_pct_ppm then
+        1 + consec_loss_streak min_loss_micro min_loss_pct_ppm rest
+      else consec_loss_streak min_loss_micro min_loss_pct_ppm rest
+
+/-- Consecutive-loss trip: max 0 disables; trips at/over the max. Mirrors Blood
+`consec_loss_trip`. -/
+def consec_loss_trip
+    (max_losses min_loss_micro min_loss_pct_ppm : Nat)
+    (observations : List ConsecObservation) : Bool :=
+  decide (0 < max_losses) &&
+    decide (max_losses ≤ consec_loss_streak min_loss_micro min_loss_pct_ppm observations)

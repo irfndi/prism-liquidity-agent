@@ -2028,6 +2028,84 @@ describeIf("lean parity", () => {
       expect(Number(reason), `${c.name} reason`).toBe(c.expected_reason);
     }
   });
+  it("small-predicates kernels match the frozen fixture rows and the Lean twins", () => {
+    interface MaxAgeRow {
+      name: string;
+      is_launch: boolean;
+      age_ms: number;
+      max_age_ms: number;
+      expected_breached: boolean;
+    }
+    interface FeeRow {
+      name: string;
+      age_ms: number;
+      fees_micro: number;
+      rewards_micro: number;
+      starve_age_ms: number;
+      starve_fees_micro: number;
+      expected_starved: boolean;
+    }
+    interface SidedRow {
+      name: string;
+      enabled: boolean;
+      is_single_sided_y: boolean;
+      oor_since_known: boolean;
+      active_bin: number;
+      upper_bin: number;
+      oor_since_ms: number;
+      now_ms: number;
+      configured_grace_ms: number;
+      expected_above: boolean;
+      expected_exit: boolean;
+    }
+    interface SessionRow {
+      name: string;
+      now_ms: number;
+      start_hour: number;
+      end_hour: number;
+      expected_in_window: boolean;
+    }
+    // SAFETY: the committed fixture is generated with this exact case shape; malformed rows fail below.
+    const fixtures = JSON.parse(
+      readFileSync(
+        new URL("../native/blood/fixtures/small-predicates-cases.json", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      readonly max_age: ReadonlyArray<MaxAgeRow>;
+      readonly fee_starved: ReadonlyArray<FeeRow>;
+      readonly single_sided_oor: ReadonlyArray<SidedRow>;
+      readonly session_window: ReadonlyArray<SessionRow>;
+    };
+    for (const c of fixtures.max_age) {
+      const got = runLeanBool(
+        `K.max_position_age_breached(${leanBool(c.is_launch)}, ${c.age_ms}n, ${c.max_age_ms}n)`,
+      );
+      expect(got, `${c.name} breached`).toBe(c.expected_breached);
+    }
+    for (const c of fixtures.fee_starved) {
+      const got = runLeanBool(
+        `K.fee_starved(${c.age_ms}n, ${c.fees_micro}n, ${c.rewards_micro}n, ${c.starve_age_ms}n, ${c.starve_fees_micro}n)`,
+      );
+      expect(got, `${c.name} starved`).toBe(c.expected_starved);
+    }
+    for (const c of fixtures.single_sided_oor) {
+      const above = runLeanBool(
+        `K.single_sided_oor_above_shape(${leanBool(c.enabled)}, ${leanBool(c.is_single_sided_y)}, ${c.active_bin}, ${c.upper_bin})`,
+      );
+      expect(above, `${c.name} above`).toBe(c.expected_above);
+      const exit = runLeanBool(
+        `K.single_sided_oor_above_exit(${leanBool(c.enabled)}, ${leanBool(c.is_single_sided_y)}, ${leanBool(c.oor_since_known)}, ${c.active_bin}, ${c.upper_bin}, ${c.oor_since_ms}n, ${c.now_ms}n, ${c.configured_grace_ms}n)`,
+      );
+      expect(exit, `${c.name} exit`).toBe(c.expected_exit);
+    }
+    for (const c of fixtures.session_window) {
+      const got = runLeanBool(
+        `K.utc_session_window_contains(${c.now_ms}n, ${c.start_hour}n, ${c.end_hour}n)`,
+      );
+      expect(got, `${c.name} in_window`).toBe(c.expected_in_window);
+    }
+  });
 
   it("expected-profit frontier bridges to the real expectedEnterProfitUsd (BR10)", () => {
     // gross = expected + roundTrip (fee-capture:510 formula replicated);
@@ -3732,7 +3810,7 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     },
   ];
 
-  it("consecutive-loss kernel matches findConsecutiveLossTrips incl. NULL + materiality handling", () => {
+  it("consecutive-loss kernel matches findConsecutiveLossTrips incl. NULL + materiality handling", async () => {
     for (const v of axxConsecVectors) {
       const observations = v.realized.map((realizedPnlUsd, i) => ({
         positionId: `axx-${i}`,
@@ -3740,7 +3818,7 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
         realizedPnlUsd,
         depositedUsd: v.depositedUsd,
       }));
-      const trips = findConsecutiveLossTrips(observations, {
+      const trips = await findConsecutiveLossTrips(observations, {
         maxConsecLosses: v.maxConsecLosses,
         minLossUsd: v.minLossUsd,
         minLossPct: v.minLossPct,

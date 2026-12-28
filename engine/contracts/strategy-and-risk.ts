@@ -137,6 +137,16 @@ export class MemoryService extends Context.Service<MemoryService, MemoryApi>()("
 
 // ─── Risk Service ────────────────────────────────────────────────────────────
 
+type RiskTokenCapVerdict =
+  | { readonly allowed: true }
+  | {
+      readonly allowed: false;
+      readonly mint: string;
+      readonly openCount: number;
+      readonly maxPositionsPerToken: number;
+      readonly reason: string;
+    };
+
 export interface RiskContext {
   readonly openPositions: ReadonlyArray<Position>;
   readonly portfolioValueUsd: number;
@@ -194,6 +204,13 @@ export interface RiskContext {
       }>
     | null
     | undefined;
+  /**
+   * Precomputed Blood `small-predicates` per-token-cap verdict for this ENTER
+   * (or a fail-closed rejection when the kernel is unavailable). The live
+   * path dispatches the kernel before `evaluateRisk`; a missing verdict with
+   * the cap enabled fails closed rather than trusting host-side matching.
+   */
+  readonly tokenCapVerdict?: RiskTokenCapVerdict | undefined;
   /**
    * True when the external lane is enabled (`DLMM_PRO_LIVE_ENABLED`). A
    * disabled lane leaves an unknown external book zero-impact; an enabled lane

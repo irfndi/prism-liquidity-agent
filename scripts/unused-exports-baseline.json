@@ -127,7 +127,6 @@
     "engine/pool-kind.ts::RAYDIUM_CLMM_PROGRAM_ID",
     "engine/pool-kind.ts::classifySolanaPoolKind",
     "engine/pool-kind.ts::isTickPoolKind",
-    "engine/pool-pnl-kill-switch.ts::consecutiveLossStreakForPool",
     "engine/position-layout.ts::POSITION_LB_PAIR_OFFSET",
     "engine/position-layout.ts::POSITION_LIQUIDITY_SHARES_OFFSET",
     "engine/position-layout.ts::POSITION_LOWER_BIN_OFFSET",

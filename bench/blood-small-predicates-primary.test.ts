@@ -1,0 +1,224 @@
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { describe, expect, it } from "vitest";
+import { isFeeStarved, isMaxPositionAgeBreached } from "../engine/max-position-age.js";
+import {
+  shouldWithholdSingleSidedOorAboveChase,
+  singleSidedOorAboveExitReason,
+} from "../engine/single-sided-oor-exit.js";
+import { checkPerTokenPositionCap } from "../engine/per-token-position-cap.js";
+import { isWithinUtcSessionWindow } from "../engine/entry-session-gate.js";
+import {
+  consecutiveLossStreaksByPool,
+  findConsecutiveLossTrips,
+} from "../engine/pool-pnl-kill-switch.js";
+
+const MISSING_BIN_ENV = {
+  ...process.env,
+  PRISM_BLOOD_BIN: join(tmpdir(), "definitely-missing-small-predicates-bin"),
+};
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+describe("small-predicates Blood primary", () => {
+  it("dispatches max-age and fee-starvation predicates", async () => {
+    expect(
+      await isMaxPositionAgeBreached({
+        positionMode: null,
+        ageMs: 7 * DAY_MS,
+        maxAgeMs: 7 * DAY_MS,
+      }),
+    ).toBe(true);
+    expect(
+      await isMaxPositionAgeBreached({
+        positionMode: "launch",
+        ageMs: 30 * DAY_MS,
+        maxAgeMs: 7 * DAY_MS,
+      }),
+    ).toBe(false);
+    expect(
+      await isFeeStarved({
+        ageMs: 72 * HOUR_MS,
+        cumulativeFeesUsd: 0.17,
+        cumulativeRewardsUsd: 0,
+        starveAgeMs: 72 * HOUR_MS,
+        starveFeesUsd: 1,
+      }),
+    ).toBe(true);
+    expect(
+      await isFeeStarved({
+        ageMs: 72 * HOUR_MS,
+        cumulativeFeesUsd: 4.13,
+        cumulativeRewardsUsd: 0,
+        starveAgeMs: 72 * HOUR_MS,
+        starveFeesUsd: 1,
+      }),
+    ).toBe(false);
+  });
+
+  it("dispatches the single-sided OOR-above profit lock and chase guard", async () => {
+    const now = 1_000_000_000_000;
+    const config = { singleSidedOorAboveExitEnabled: true, oorGracePeriodMs: 300_000 };
+    const position = {
+      entryAmountXUsd: 0,
+      entryAmountYUsd: 1_000,
+      upperBinId: 4_998,
+      outOfRangeSince: now - 10 * 60_000,
+    };
+    const reason = await singleSidedOorAboveExitReason(config, position, 5_000, now);
+    expect(reason).toContain("[oor-above-profit-lock]");
+    expect(await shouldWithholdSingleSidedOorAboveChase(config, position, 5_000)).toBe(true);
+    expect(await shouldWithholdSingleSidedOorAboveChase(config, position, 4_950)).toBe(false);
+  });
+
+  it("dispatches the per-token cap", async () => {
+    const open = [
+      { tokenXMint: "A", tokenYMint: "SOL" },
+      { tokenXMint: "USDC", tokenYMint: "A" },
+    ];
+    const blocked = await checkPerTokenPositionCap({
+      candidateTokenMints: ["A", "SOL"],
+      openPositions: open,
+      maxPositionsPerToken: 2,
+      stablecoinMints: new Set(["USDC"]),
+    });
+    expect(blocked.allowed).toBe(false);
+    if (blocked.allowed) throw new Error("expected rejection");
+    expect(blocked.mint).toBe("A");
+    expect(blocked.openCount).toBe(2);
+    expect(
+      (
+        await checkPerTokenPositionCap({
+          candidateTokenMints: ["A", "SOL"],
+          openPositions: open,
+          maxPositionsPerToken: 3,
+          stablecoinMints: new Set(["USDC"]),
+        })
+      ).allowed,
+    ).toBe(true);
+  });
+
+  it("dispatches the UTC session window", async () => {
+    const window = { startHourUtc: 0, endHourUtc: 8 };
+    const inside = Date.UTC(2026, 11, 28, 3, 17);
+    const outside = Date.UTC(2026, 11, 28, 12, 0);
+    expect(await isWithinUtcSessionWindow(inside, window)).toBe(true);
+    expect(await isWithinUtcSessionWindow(outside, window)).toBe(false);
+    expect(
+      await isWithinUtcSessionWindow(Date.UTC(2026, 11, 28, 23), {
+        startHourUtc: 22,
+        endHourUtc: 6,
+      }),
+    ).toBe(true);
+  });
+
+  it("dispatches the consecutive-loss streak and materiality-aware trips", async () => {
+    const observations = [
+      { positionId: "p3", poolAddress: "A", realizedPnlUsd: -2, closedAt: 3_000 },
+      { positionId: "p2", poolAddress: "A", realizedPnlUsd: -0.04, depositedUsd: 40 },
+      { positionId: "p1", poolAddress: "A", realizedPnlUsd: null },
+      { positionId: "p0", poolAddress: "A", realizedPnlUsd: -2, closedAt: 1_000 },
+    ];
+    const trips = await findConsecutiveLossTrips(observations, { maxConsecLosses: 2 });
+    expect(trips).toHaveLength(1);
+    expect(trips[0]).toMatchObject({
+      poolAddress: "A",
+      positionIds: ["p3", "p0"],
+      realizedPnlUsd: -4,
+      streakLength: 2,
+      latestLossClosedAt: 3_000,
+    });
+    const streaks = await consecutiveLossStreaksByPool([
+      { positionId: "s2", poolAddress: "B", realizedPnlUsd: -1 },
+      { positionId: "s1", poolAddress: "B", realizedPnlUsd: -1 },
+      { positionId: "s0", poolAddress: "B", realizedPnlUsd: 0.5 },
+    ]);
+    expect(streaks.get("B")).toBe(2);
+  });
+
+  it("applies each gate's documented worker-absent failure policy", async () => {
+    const deps = { env: MISSING_BIN_ENV };
+    // EXIT predicates fail SAFE (no fabricated close).
+    expect(
+      await isMaxPositionAgeBreached(
+        { positionMode: null, ageMs: 30 * DAY_MS, maxAgeMs: DAY_MS },
+        deps,
+      ),
+    ).toBe(false);
+    expect(
+      await isFeeStarved(
+        {
+          ageMs: 72 * HOUR_MS,
+          cumulativeFeesUsd: 0,
+          cumulativeRewardsUsd: 0,
+          starveAgeMs: 72 * HOUR_MS,
+          starveFeesUsd: 1,
+        },
+        deps,
+      ),
+    ).toBe(false);
+    const now = 1_000_000_000_000;
+    expect(
+      await singleSidedOorAboveExitReason(
+        { singleSidedOorAboveExitEnabled: true, oorGracePeriodMs: 300_000 },
+        {
+          entryAmountXUsd: 0,
+          entryAmountYUsd: 1_000,
+          upperBinId: 4_998,
+          outOfRangeSince: now - HOUR_MS,
+        },
+        5_000,
+        now,
+        deps,
+      ),
+    ).toBeNull();
+    expect(
+      await shouldWithholdSingleSidedOorAboveChase(
+        { singleSidedOorAboveExitEnabled: true, oorGracePeriodMs: 300_000 },
+        {
+          entryAmountXUsd: 0,
+          entryAmountYUsd: 1_000,
+          upperBinId: 4_998,
+          outOfRangeSince: now - HOUR_MS,
+        },
+        5_000,
+        deps,
+      ),
+    ).toBe(false);
+    // ENTER caps fail CLOSED.
+    const blocked = await checkPerTokenPositionCap(
+      {
+        candidateTokenMints: ["A", "SOL"],
+        openPositions: [{ tokenXMint: "A", tokenYMint: "SOL" }],
+        maxPositionsPerToken: 1,
+      },
+      deps,
+    );
+    expect(blocked.allowed).toBe(false);
+    // The enabled session gate treats an outage as in-window (blocks ENTER).
+    expect(
+      await isWithinUtcSessionWindow(
+        Date.UTC(2026, 11, 28, 12, 0),
+        { startHourUtc: 0, endHourUtc: 8 },
+        deps,
+      ),
+    ).toBe(true);
+    // Cooldown arming fails SAFE (no fabricated arm).
+    expect(
+      await findConsecutiveLossTrips(
+        [{ positionId: "p1", poolAddress: "A", realizedPnlUsd: -2 }],
+        { maxConsecLosses: 1 },
+        deps,
+      ),
+    ).toEqual([]);
+    expect(
+      (
+        await consecutiveLossStreaksByPool(
+          [{ positionId: "p1", poolAddress: "A", realizedPnlUsd: -2 }],
+          deps,
+        )
+      ).size,
+    ).toBe(0);
+  });
+});

@@ -51,7 +51,8 @@ import {
   nextAboveRangeSinceMs,
 } from "./dlmm-pro-capital-efficiency.js";
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
-import { checkPerTokenPositionCap } from "./per-token-position-cap.js";
+import { checkPerTokenCapRefusal } from "./per-token-position-cap.js";
+import { failOpenPromise } from "./promise-seam.js";
 import { createLogger } from "./logger.js";
 import { PolicyGuardedSigner, type Signer } from "./signer-policy.js";
 import {
@@ -792,19 +793,6 @@ function entryRefusal(
   if (atomicFromUsd(1, candidate.tokenYDecimals, candidate.tokenYPriceUsd) === null) {
     return "[pricing] token Y is unpriceable";
   }
-  const tokenCap = checkPerTokenPositionCap({
-    candidateTokenMints: [candidate.tokenXMint, candidate.tokenYMint],
-    openPositions: [
-      ...deps.existingOpenPositions,
-      ...open.map((record) => ({
-        tokenXMint: record.tokenXMint,
-        tokenYMint: record.tokenYMint,
-      })),
-    ],
-    maxPositionsPerToken: deps.config.maxPositionsPerToken,
-    stablecoinMints: deps.config.stablecoinMints,
-  });
-  if (!tokenCap.allowed) return tokenCap.reason;
   return null;
 }
 
@@ -1929,6 +1917,21 @@ export function runDlmmProLiveCycle(
         entryIntentBlock ?? entryRefusal(deps, candidate, open, exitedPools, ticketUsd);
       if (refusal !== null) {
         acc.refusedEnters.push({ poolAddress: candidate.poolAddress, reason: refusal });
+        continue;
+      }
+      const tokenCapRefusal = yield* failOpenPromise(
+        "dlmm-pro-live.token-cap-blood",
+        () =>
+          checkPerTokenCapRefusal({
+            candidateTokenMints: [candidate.tokenXMint, candidate.tokenYMint],
+            openPositions: [...deps.existingOpenPositions, ...open],
+            maxPositionsPerToken: deps.config.maxPositionsPerToken,
+            stablecoinMints: deps.config.stablecoinMints,
+          }),
+        () => "[token-position-cap] Blood per-token cap kernel unavailable — refusing ENTER",
+      );
+      if (tokenCapRefusal !== null) {
+        acc.refusedEnters.push({ poolAddress: candidate.poolAddress, reason: tokenCapRefusal });
         continue;
       }
       const entered = yield* runEnter(deps, candidate, ticketUsd).pipe(
