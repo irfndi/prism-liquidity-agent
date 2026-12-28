@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
+import { fitEntrySizeToSolBudget, freeEntrySolLamports } from "../engine/entry-sol-budget.js";
 import {
-  estimateEntrySolLamports,
-  fitEntrySizeToSolBudget,
-  freeEntrySolLamports,
-  usdToLamports,
-} from "../engine/entry-sol-budget.js";
+  replayEstimateEntrySolLamports as estimateEntrySolLamports,
+  replayUsdToLamports as usdToLamports,
+} from "../engine/wallet-reserve-replay.js";
 import { MIN_SOL_FOR_ENTRY_LAMPORTS } from "../engine/constants.js";
 
 const NUM_RUNS = 200;
@@ -121,8 +120,8 @@ describe("property: fitEntrySizeToSolBudget", () => {
 
   it("only returns sizes that actually fit, and never exceeds the request", async () => {
     await fc.assert(
-      fc.property(arb, (v) => {
-        const fitted = fitEntrySizeToSolBudget(v);
+      fc.property(arb, async (v) => {
+        const fitted = await fitEntrySizeToSolBudget(v);
         if (fitted === null) return;
         expect(fitted).toBeLessThanOrEqual(v.desiredSizeUsd);
         if (v.desiredSizeUsd >= v.minSizeUsd) {
@@ -144,7 +143,7 @@ describe("property: fitEntrySizeToSolBudget", () => {
 
   it("is maximal: returns the desired size when it fits, null when even the floor cannot", async () => {
     await fc.assert(
-      fc.property(arb, (v) => {
+      fc.property(arb, async (v) => {
         const desiredFits =
           estimateEntrySolLamports({
             positionSizeUsd: v.desiredSizeUsd,
@@ -153,7 +152,7 @@ describe("property: fitEntrySizeToSolBudget", () => {
             solFunded: v.solFunded,
           }) <= v.freeSolLamports;
         if (desiredFits) {
-          expect(fitEntrySizeToSolBudget(v)).toBe(v.desiredSizeUsd);
+          expect(await fitEntrySizeToSolBudget(v)).toBe(v.desiredSizeUsd);
           return;
         }
         const floorFits =
@@ -166,7 +165,7 @@ describe("property: fitEntrySizeToSolBudget", () => {
           }) <= v.freeSolLamports;
         // If the smallest submittable size fits, refusing the entry would waste
         // a qualifying pool; the shrink search must find it.
-        if (floorFits) expect(fitEntrySizeToSolBudget(v)).not.toBeNull();
+        if (floorFits) expect(await fitEntrySizeToSolBudget(v)).not.toBeNull();
       }),
       { numRuns: NUM_RUNS },
     );

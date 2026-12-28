@@ -1,11 +1,16 @@
 // Wallet/reserve integer comparison kernels (money-float audit F11).
 //
-// Three oracles must agree:
-// - TS oracle: `portfolioDrawdownExceeded` / `allocationCapUsd` /
-//   `allocationHeadroomUsd` / `withinAllocationCap` in `engine/risk-service.ts`
-//   and `usdToLamports` / `estimateEntrySolLamports` in
-//   `engine/entry-sol-budget.ts` (the production gates compare micro-USD and
-//   exact lamports)
+// Production implementation: phase 4 batch 11 flipped the wallet-reserve
+// family to Blood primary. `engine/blood-policy-kernels.ts` dispatches this
+// kernel unconditionally (no TypeScript fallback) and `engine/risk-service.ts`
+// / `engine/entry-sol-budget.ts` keep only host projections and reason text.
+// The synchronous replay copy in `engine/wallet-reserve-replay.ts` and the
+// committed fixture table pin parity:
+// - Replay oracle: `engine/wallet-reserve-replay.ts` (`replayPortfolioDrawdownExceeded` /
+//   `replayAllocationCapUsd` / `replayAllocationHeadroomUsd` /
+//   `replayWithinAllocationCap` / `replayUsdToLamports` /
+//   `replayEstimateEntrySolLamports`) — synchronous offline replay only, never
+//   on the live path (the production gates compare micro-USD and exact lamports)
 // - Lean twin: `alloc_headroom_c`, `alloc_approved_c`, `alloc_adjusted_c`,
 //   `size_gate_c` and `size_gate_adjusted_c` in
 //   `native/lean/PrismFormal/Kernels.lean` (unit-generic Nat arithmetic; the

@@ -30,6 +30,9 @@ import {
   screenToken2022MintsKernel,
   shouldHoldForSupervisedApprovalKernel,
   versionPolicyBlocksActionKernel,
+  WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
+  WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
+  WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
 } from "../engine/blood-policy-kernels.js";
 import {
   authorizeCompanionCommand,
@@ -38,12 +41,12 @@ import {
 import { driftGateRejected } from "../engine/strategy-service.js";
 import { paperFeeAccrualAllowed } from "../engine/cycle/live-pool-valuation.js";
 import {
-  evaluatePerPoolAllocation,
-  portfolioDrawdownExceeded,
-  withinAllocationCap,
-  allocationHeadroomUsd,
-} from "../engine/risk-service.js";
-import { estimateEntrySolLamports } from "../engine/entry-sol-budget.js";
+  replayAllocationHeadroomUsd as allocationHeadroomUsd,
+  replayEstimateEntrySolLamports as estimateEntrySolLamports,
+  replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation,
+  replayPortfolioDrawdownExceeded as portfolioDrawdownExceeded,
+  replayWithinAllocationCap as withinAllocationCap,
+} from "../engine/wallet-reserve-replay.js";
 import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
 import {
   buildSystemOneReport,
@@ -373,6 +376,15 @@ function expectedFromTs() {
   };
 }
 
+function expectedPrimaryFailure() {
+  return {
+    ...expectedFromTs(),
+    risks: RISK_INPUTS.map(() => ({ ...WALLET_RESERVE_FAIL_CLOSED_DECISIONS })),
+    perPool: PER_POOL_INPUTS.map(() => ({ ...WALLET_RESERVE_FAIL_CLOSED_ALLOCATION })),
+    solEntries: SOL_INPUTS.map(() => WALLET_RESERVE_FAIL_CLOSED_LAMPORTS),
+  };
+}
+
 function familyCount(): number {
   // 4 companion + 3 risk + 2 per-pool + 2 SOL + 3 tx-priority + 4 drift
   // + 4 accrual + 1 systemone + 4 version = 27.
@@ -380,20 +392,32 @@ function familyCount(): number {
 }
 
 describe("Blood policy / ops / companion kernel wiring", () => {
-  it("dispatches the primary systemone gate with both flags off and leaves the rest in-process", async () => {
+  it("dispatches the primary systemone gate with both flags off while wallet-reserve fails closed", async () => {
     const worker = new PrimaryWorker();
     worker.response = systemOnePrimaryAnswer;
     const result = await runAllFamilies({ worker, env: {} });
-    expect(result).toEqual(expectedFromTs());
+    expect(result).toEqual(expectedPrimaryFailure());
     expect(worker.calls).toHaveLength(1);
     expect(worker.calls[0]?.family).toBe("systemone");
     expect(worker.isRunning).toBe(false);
   });
 
-  it("falls back to TypeScript when the worker fails", async () => {
+  it("flag off keeps opt-in families on TypeScript but wallet-reserve always dispatches primary", async () => {
+    const worker = new RecordingWorker();
+    const result = await runAllFamilies({ worker, env: {} });
+    expect(result).toEqual(expectedPrimaryFailure());
+    const primaryCalls = RISK_INPUTS.length + PER_POOL_INPUTS.length + SOL_INPUTS.length;
+    expect(worker.calls).toHaveLength(primaryCalls);
+    for (const batch of worker.calls) {
+      expect(batch.every((item) => item.family === "wallet-reserve")).toBe(true);
+    }
+    expect(worker.isRunning).toBe(false);
+  });
+
+  it("falls back to the typeScript oracle for opt-in families and fail-closed for primary wallet-reserve", async () => {
     const worker = new FailingWorker();
     const result = await runAllFamilies({ worker, env: WORKER_ENV });
-    expect(result).toEqual(expectedFromTs());
+    expect(result).toEqual(expectedPrimaryFailure());
   });
 
   it("shadow mismatch returns the TypeScript value and records the mismatch", async () => {

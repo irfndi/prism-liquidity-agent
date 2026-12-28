@@ -42,8 +42,11 @@ import {
   resolveNormalEntrySingleSidedSide,
 } from "../paper-ledger.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
-import { evaluatePerPoolAllocation } from "../risk-service.js";
-import { evaluatePerPoolAllocationKernel, laneCapAllowsKernel } from "../blood-policy-kernels.js";
+import {
+  evaluatePerPoolAllocationKernel,
+  laneCapAllowsKernel,
+  WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
+} from "../blood-policy-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { isKnownFallingKnife } from "../scan-set.js";
 import { SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
@@ -645,7 +648,7 @@ export function runEnterSlotPhase(
                 evaluatePerPoolAllocationKernel(launchAllocationInput, {
                   pool: frame.poolAddress,
                 }),
-              () => evaluatePerPoolAllocation(launchAllocationInput),
+              () => WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
             );
             if (!launchAllocation.approved) {
               logger.info(
@@ -1514,7 +1517,7 @@ export function runEnterSlotPhase(
           const allocation = yield* failOpenPromise(
             "live-entry.allocation-blood",
             () => evaluatePerPoolAllocationKernel(allocationInput, { pool: frame.poolAddress }),
-            () => evaluatePerPoolAllocation(allocationInput),
+            () => WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
           );
           if (!allocation.approved) {
             logger.info(`[alloc-gate] Skipping ENTER ${frame.poolAddress} — ${allocation.reason}`);

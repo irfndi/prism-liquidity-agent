@@ -8,11 +8,7 @@ import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-tradi
 import { PositionRecord } from "../db-service.js";
 import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
 import { activeBandDepthCapUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
-import {
-  resolveCycleSolPriceUsd,
-  estimateEntrySolLamports,
-  hasNativeSolLeg,
-} from "../entry-sol-budget.js";
+import { resolveCycleSolPriceUsd, hasNativeSolLeg } from "../entry-sol-budget.js";
 import { positionsForPool, proposalConsumedState } from "../execution-helpers.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
@@ -72,9 +68,12 @@ import { resizeEnterToFreeSol } from "./sol-budget.js";
 import {
   driftGateRejectedKernel,
   estimateEntrySolLamportsKernel,
+  prepareProposalWalletReserveKernel,
   resolveRiskWalletReserveKernel,
   shouldHoldForSupervisedApprovalKernel,
   versionPolicyBlocksActionKernel,
+  WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
+  WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
 } from "../blood-policy-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS, driftGateRejected } from "../strategy-service.js";
@@ -113,7 +112,10 @@ function resolveDecisionRiskResult(
     if (decision.action === "HOLD") {
       return { approved: true, reason: "HOLD — no execution; risk gates skipped" };
     }
-    if (decision.action !== "ENTER" || decision.positionSizeUsd === undefined) {
+    const deploysFreshCapital =
+      decision.action === "ENTER" ||
+      (decision.action === "REBALANCE" && decision.rebalanceParams?.topUp !== undefined);
+    if (!deploysFreshCapital) {
       return rt.risk.evaluate(decision, riskCtx);
     }
     const exposureUsd = riskCtx.openPositions
@@ -133,7 +135,7 @@ function resolveDecisionRiskResult(
           },
           { pool: decision.poolAddress },
         ),
-      () => undefined,
+      () => WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
     );
     return rt.risk.evaluate(decision, riskCtx, overrides);
   });
@@ -316,6 +318,29 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         decision.action,
         decision.confidence,
       );
+      const proposalWalletReserve = yield* failOpenPromise(
+        "cycle.proposal.wallet-reserve-blood",
+        () =>
+          prepareProposalWalletReserveKernel(
+            {
+              portfolioValueUsd: frame.portfolioValueUsd,
+              agentProposalMaxPositionSizePct: rt.config.agentProposalMaxPositionSizePct,
+              maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
+              proposedDepositUsd: proposalToEvaluate.positionSizeUsd,
+              action: proposalToEvaluate.action,
+              poolAddress: proposalToEvaluate.poolAddress,
+              openPositions: frame.openPositions.map((position) => ({
+                id: position.id,
+                poolAddress: position.poolAddress,
+                currentValueUsd: position.currentValueUsd,
+              })),
+              maxOpenPositions: rt.config.maxOpenPositions,
+              maxPositionsPerPool: rt.config.maxPositionsPerPool,
+            },
+            { pool: frame.poolAddress },
+          ),
+        () => ({ agentMaxSizeUsd: 0, perPoolCapUsd: 0, unavailable: true }),
+      );
       let validation = evaluateAgentProposal(
         proposalToEvaluate,
         {
@@ -328,6 +353,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           candidateTokenMints: [frame.pool.tokenX, frame.pool.tokenY],
         },
         rt.config,
+        proposalWalletReserve,
       );
 
       // Re-run deterministic capital-protection gates for agent REBALANCE
@@ -1270,7 +1296,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           const neededLamports = yield* failOpenPromise(
             "cycle.sol-reserve-blood",
             () => estimateEntrySolLamportsKernel(estimateInput, { pool: frame.poolAddress }),
-            () => estimateEntrySolLamports(estimateInput),
+            () => WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
           );
           if (rt.entrySolBudgetKnown && neededLamports <= rt.entrySolBudgetLamports) {
             // Budget is reserved by the execution tail AFTER the
@@ -1286,7 +1312,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           // floor). Downstream risk/allocation caps re-run on the smaller
           // size, and the exact estimate is re-checked inside the fit.
           const resized = rt.entrySolBudgetKnown
-            ? resizeEnterToFreeSol({
+            ? yield* resizeEnterToFreeSol({
                 desiredSizeUsd: entrySizeUsd,
                 freeSolLamports: rt.entrySolBudgetLamports,
                 solPriceUsd: rt.entrySolPriceUsd,

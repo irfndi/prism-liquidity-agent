@@ -13,8 +13,11 @@ import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../
 import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
-import { evaluatePerPoolAllocation } from "../risk-service.js";
-import { evaluatePerPoolAllocationKernel, laneCapAllowsKernel } from "../blood-policy-kernels.js";
+import {
+  evaluatePerPoolAllocationKernel,
+  laneCapAllowsKernel,
+  WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
+} from "../blood-policy-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import {
   feeVolatilityVerdict,
@@ -796,7 +799,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       const faAllocation = yield* failOpenPromise(
         "live-entry.fa-allocation-blood",
         () => evaluatePerPoolAllocationKernel(faAllocationInput, { pool: frame.poolAddress }),
-        () => evaluatePerPoolAllocation(faAllocationInput),
+        () => WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
       );
       if (!faAllocation.approved) {
         logger.info(

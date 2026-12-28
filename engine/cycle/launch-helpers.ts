@@ -10,7 +10,8 @@
 import type { PoolState } from "../types.js";
 import { isAprSelfOutlier } from "../regime-gate.js";
 import type { VolumeSpikeResult } from "../hot-window.js";
-import { estimateEntrySolLamports } from "../entry-sol-budget.js";
+import * as Effect from "effect/Effect";
+import { estimateEntrySolLamportsKernel } from "../wallet-reserve-kernels.js";
 
 /** Measured-APR self-outlier flag for runner classification. */
 export function resolveRunnerAprOutlier(
@@ -89,21 +90,31 @@ export function buildHotEnterReasoning(
   return `[hot-window${trigger}, depth $${tvlUsd.toFixed(0)}, size $${sizeUsd.toFixed(0)}, trips ${tripsToday}/${maxTripsPerDay}`;
 }
 
-/** SOL cost of a runner scale-in top-up (0 outside SOL-funded mode). */
+/**
+ * SOL cost of a runner scale-in top-up (0 outside SOL-funded mode). Blood
+ * `wallet-reserve` kernel primary; worker/projection unavailability fails
+ * CLOSED to `WALLET_RESERVE_FAIL_CLOSED_LAMPORTS` so the top-up cannot
+ * reserve against an unknown cost.
+ */
 export function resolveScaleInSolCost(
   solFundedEntryMode: boolean,
   topUpUsd: number,
   solPriceUsd: number,
   poolHasSolLeg: boolean,
-): bigint {
-  return solFundedEntryMode
-    ? estimateEntrySolLamports({
+  deps: Parameters<typeof estimateEntrySolLamportsKernel>[1] = {},
+): Effect.Effect<bigint, never> {
+  if (!solFundedEntryMode) return Effect.succeed(0n);
+  return Effect.promise(() =>
+    estimateEntrySolLamportsKernel(
+      {
         positionSizeUsd: topUpUsd,
         solPriceUsd,
         poolHasSolLeg,
         solFunded: true,
-      })
-    : 0n;
+      },
+      deps,
+    ),
+  );
 }
 
 /** Scale-in trigger inputs with operator defaults. */

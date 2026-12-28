@@ -1,11 +1,11 @@
 // Generates the Blood parity fixture table for the wallet/reserve integer
 // comparison kernels (`native/blood/wallet_reserve_kernels.blood`).
 //
-// Oracle: `engine/risk-service.ts` (`portfolioDrawdownExceeded`,
-// `allocationCapUsd`, `allocationHeadroomUsd`, `withinAllocationCap`) and
-// `engine/entry-sol-budget.ts` (`usdToLamports`, `estimateEntrySolLamports`)
-// — the exact micro-USD / lamport helpers the F11 gates call. Expected values
-// are the TS oracle's verdicts, so the fixture cannot drift from it.
+// Frozen oracle: `engine/wallet-reserve-replay.ts` (synchronous offline replay
+// copy of the retired wallet-reserve TS helpers) — the exact micro-USD /
+// lamport compares the F11 gates used before phase 4 batch 11 made this
+// family Blood primary. Expected values are the frozen oracle's verdicts, so
+// the fixture cannot drift from it.
 //
 // Regenerate with: bun run scripts/blood/gen-wallet-reserve-fixtures.ts
 
@@ -13,14 +13,15 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  allocationCapUsd,
-  allocationHeadroomUsd,
-  evaluatePerPoolAllocation,
-  portfolioDrawdownExceeded,
-  sizeGateVerdict,
-  withinAllocationCap,
-} from "../../engine/risk-service.js";
-import { estimateEntrySolLamports, usdToLamports } from "../../engine/entry-sol-budget.js";
+  replayAllocationCapUsd as allocationCapUsd,
+  replayAllocationHeadroomUsd as allocationHeadroomUsd,
+  replayEstimateEntrySolLamports as estimateEntrySolLamports,
+  replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation,
+  replayPortfolioDrawdownExceeded as portfolioDrawdownExceeded,
+  replaySizeGateVerdict as sizeGateVerdict,
+  replayUsdToLamports as usdToLamports,
+  replayWithinAllocationCap as withinAllocationCap,
+} from "../../engine/wallet-reserve-replay.js";
 import { microUsdToUsd, usdToMicroUsd } from "../../engine/fixed-usd.js";
 import type { Position } from "../../engine/types.js";
 

@@ -7,16 +7,18 @@ import {
 } from "../engine/constants.js";
 import {
   effectiveSolPriceUsd,
-  estimateEntrySolLamports,
   fitEntrySizeToSolBudget,
   freeEntrySolLamports,
   hasNativeSolLeg,
   resolveCycleSolPriceUsd,
-  usdToLamports,
 } from "../engine/entry-sol-budget.js";
+import {
+  replayEstimateEntrySolLamports as estimateEntrySolLamports,
+  replayUsdToLamports as usdToLamports,
+} from "../engine/wallet-reserve-replay.js";
 
 describe("effectiveSolPriceUsd", () => {
-  it("uses dynamic cycle prices only, else 0 (fail closed) — never a static config price", () => {
+  it("uses dynamic cycle prices only, else 0 (fail closed) — never a static config price", async () => {
     // Both inputs are DYNAMIC prices: the budget-slot live price wins,
     // then the full live cycle price.
     expect(effectiveSolPriceUsd(58, 150)).toBe(58);
@@ -30,7 +32,7 @@ describe("effectiveSolPriceUsd", () => {
 });
 
 describe("resolveCycleSolPriceUsd", () => {
-  it("live mode ignores the paper fixture fallback entirely", () => {
+  it("live mode ignores the paper fixture fallback entirely", async () => {
     // Even with a $150 paper fixture configured, a live cycle with no
     // dynamic price resolves to 0 (fail closed), never $150.
     expect(
@@ -51,7 +53,7 @@ describe("resolveCycleSolPriceUsd", () => {
     ).toBe(57);
   });
 
-  it("paper mode falls back to the explicit paper fixture only when no dynamic price resolved", () => {
+  it("paper mode falls back to the explicit paper fixture only when no dynamic price resolved", async () => {
     expect(
       resolveCycleSolPriceUsd({
         paperTrading: true,
@@ -73,7 +75,7 @@ describe("resolveCycleSolPriceUsd", () => {
 });
 
 describe("estimateEntrySolLamports", () => {
-  it("covers the full entry with SOL in solFunded mode (worst case) plus overhead and wSOL wrap", () => {
+  it("covers the full entry with SOL in solFunded mode (worst case) plus overhead and wSOL wrap", async () => {
     // $27 entry at $270/SOL ≈ 0.101 SOL; + 0.18 overhead + 0.05 wrap buffer.
     expect(
       estimateEntrySolLamports({
@@ -85,7 +87,7 @@ describe("estimateEntrySolLamports", () => {
     ).toBe(MIN_SOL_FOR_ENTRY_LAMPORTS + 101_000_000n + SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS);
   });
 
-  it("skips the wSOL wrap buffer for SOL-funded pools without a SOL leg", () => {
+  it("skips the wSOL wrap buffer for SOL-funded pools without a SOL leg", async () => {
     expect(
       estimateEntrySolLamports({
         positionSizeUsd: 27,
@@ -96,7 +98,7 @@ describe("estimateEntrySolLamports", () => {
     ).toBe(MIN_SOL_FOR_ENTRY_LAMPORTS + 101_000_000n);
   });
 
-  it("counts only the SOL leg (half the entry) when not solFunded", () => {
+  it("counts only the SOL leg (half the entry) when not solFunded", async () => {
     expect(
       estimateEntrySolLamports({
         positionSizeUsd: 27,
@@ -107,7 +109,7 @@ describe("estimateEntrySolLamports", () => {
     ).toBe(MIN_SOL_FOR_ENTRY_LAMPORTS + 50_500_000n + SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS);
   });
 
-  it("is just the overhead for non-SOL pools outside solFunded mode", () => {
+  it("is just the overhead for non-SOL pools outside solFunded mode", async () => {
     expect(
       estimateEntrySolLamports({
         positionSizeUsd: 27,
@@ -118,7 +120,7 @@ describe("estimateEntrySolLamports", () => {
     ).toBe(MIN_SOL_FOR_ENTRY_LAMPORTS);
   });
 
-  it("never falls below the per-entry SOL floor (0.18) even for a zero-size entry", () => {
+  it("never falls below the per-entry SOL floor (0.18) even for a zero-size entry", async () => {
     expect(
       estimateEntrySolLamports({
         positionSizeUsd: 0,
@@ -129,7 +131,7 @@ describe("estimateEntrySolLamports", () => {
     ).toBe(MIN_SOL_FOR_ENTRY_LAMPORTS);
   });
 
-  it("fails closed to overhead when the SOL price is unknown", () => {
+  it("fails closed to overhead when the SOL price is unknown", async () => {
     expect(
       estimateEntrySolLamports({
         positionSizeUsd: 27,
@@ -140,7 +142,7 @@ describe("estimateEntrySolLamports", () => {
     ).toBe(MIN_SOL_FOR_ENTRY_LAMPORTS + SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS);
   });
 
-  it("honors micro-profile floor/wrap overrides instead of the constants", () => {
+  it("honors micro-profile floor/wrap overrides instead of the constants", async () => {
     // $5 at $60/SOL solFunded: leg = ceil(5 × 1.01 / 60 × 1e9) = 84_166_667.
     expect(
       estimateEntrySolLamports({
@@ -164,7 +166,7 @@ describe("estimateEntrySolLamports", () => {
     ).toBeGreaterThan(280_000_000n);
   });
 
-  it("estimates grow with the position size (10x size, solFunded, SOL-leg pool)", () => {
+  it("estimates grow with the position size (10x size, solFunded, SOL-leg pool)", async () => {
     const small = estimateEntrySolLamports({
       positionSizeUsd: 27,
       solPriceUsd: 270,
@@ -190,16 +192,20 @@ describe("fitEntrySizeToSolBudget", () => {
     minSizeUsd: 10,
   } as const;
 
-  it("keeps the desired size when it fits", () => {
+  it("keeps the desired size when it fits", async () => {
     expect(
-      fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 20, freeSolLamports: 2_000_000_000n }),
+      await fitEntrySizeToSolBudget({
+        ...base,
+        desiredSizeUsd: 20,
+        freeSolLamports: 2_000_000_000n,
+      }),
     ).toBe(20);
   });
 
-  it("shrinks to the largest whole-dollar size the free SOL can fund", () => {
+  it("shrinks to the largest whole-dollar size the free SOL can fund", async () => {
     // fixed 0.23 SOL; 1.07 SOL left ≈ $107 → $105 entry after the 1.01 buffer.
     expect(
-      fitEntrySizeToSolBudget({
+      await fitEntrySizeToSolBudget({
         ...base,
         desiredSizeUsd: 500,
         freeSolLamports: 1_300_000_000n,
@@ -207,14 +213,18 @@ describe("fitEntrySizeToSolBudget", () => {
     ).toBe(105);
   });
 
-  it("returns null when even the floor does not fit", () => {
+  it("returns null when even the floor does not fit", async () => {
     expect(
-      fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 500, freeSolLamports: 240_000_000n }),
+      await fitEntrySizeToSolBudget({
+        ...base,
+        desiredSizeUsd: 500,
+        freeSolLamports: 240_000_000n,
+      }),
     ).toBeNull();
   });
 
-  it("never returns a size below the floor or above the desired size", () => {
-    const fitted = fitEntrySizeToSolBudget({
+  it("never returns a size below the floor or above the desired size", async () => {
+    const fitted = await fitEntrySizeToSolBudget({
       ...base,
       desiredSizeUsd: 12,
       freeSolLamports: 400_000_000n,
@@ -224,38 +234,48 @@ describe("fitEntrySizeToSolBudget", () => {
     expect(fitted).toBeLessThanOrEqual(12);
   });
 
-  it("returns null for unusable inputs (price, floor, free SOL)", () => {
+  it("returns null for unusable inputs (price, floor, free SOL)", async () => {
     expect(
-      fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 20, solPriceUsd: 0, freeSolLamports: 1n }),
+      await fitEntrySizeToSolBudget({
+        ...base,
+        desiredSizeUsd: 20,
+        solPriceUsd: 0,
+        freeSolLamports: 1n,
+      }),
     ).toBeNull();
     expect(
-      fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 20, minSizeUsd: 0, freeSolLamports: 1n }),
+      await fitEntrySizeToSolBudget({
+        ...base,
+        desiredSizeUsd: 20,
+        minSizeUsd: 0,
+        freeSolLamports: 1n,
+      }),
     ).toBeNull();
     expect(
-      fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 20, freeSolLamports: 0n }),
+      await fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 20, freeSolLamports: 0n }),
     ).toBeNull();
   });
 });
 
 describe("freeEntrySolLamports", () => {
-  it("reserves the gas reserve for the rest of the cycle", () => {
+  it("reserves the gas reserve for the rest of the cycle", async () => {
     expect(freeEntrySolLamports(100_000_000n)).toBe(80_000_000n);
   });
 
-  it("is zero when the balance cannot cover the gas reserve", () => {
+  it("is zero when the balance cannot cover the gas reserve", async () => {
     expect(freeEntrySolLamports(GAS_RESERVE_LAMPORTS)).toBe(0n);
     expect(freeEntrySolLamports(0n)).toBe(0n);
   });
 });
 
 describe("micro-profile overrides", () => {
-  it("freeEntrySolLamports honors a custom gas reserve", () => {
+  it("freeEntrySolLamports honors a custom gas reserve", async () => {
     expect(freeEntrySolLamports(280_000_000n, 20_000_000n)).toBe(260_000_000n);
     expect(freeEntrySolLamports(280_000_000n, 100_000_000n)).toBe(180_000_000n);
     expect(freeEntrySolLamports(50_000_000n, 100_000_000n)).toBe(0n);
   });
 
-  it("fitEntrySizeToSolBudget fits a $5 micro entry at a 0.28 SOL wallet with lowered floors", () => {
+  it("fitEntrySizeToSolBudget fits a $5 micro entry at a 0.28 SOL wallet with lowered floors", async () => {
     const base = {
       solPriceUsd: 60,
       poolHasSolLeg: true,
@@ -264,10 +284,10 @@ describe("micro-profile overrides", () => {
       minSizeUsd: 5,
     };
     // Default floors: even the $5 minimum does not fit (0.18+0.05+0.084 > free).
-    expect(fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 5 })).toBeNull();
+    expect(await fitEntrySizeToSolBudget({ ...base, desiredSizeUsd: 5 })).toBeNull();
     // Micro floors (0.08 min + 0.05 wrap): $5 fits with headroom to spare.
     expect(
-      fitEntrySizeToSolBudget({
+      await fitEntrySizeToSolBudget({
         ...base,
         desiredSizeUsd: 5,
         minEntryLamports: 80_000_000n,
@@ -278,27 +298,27 @@ describe("micro-profile overrides", () => {
 });
 
 describe("hasNativeSolLeg", () => {
-  it("is true when either leg is native SOL", () => {
+  it("is true when either leg is native SOL", async () => {
     expect(hasNativeSolLeg({ tokenX: SOL_MINT, tokenY: "other" })).toBe(true);
     expect(hasNativeSolLeg({ tokenX: "other", tokenY: SOL_MINT })).toBe(true);
   });
 
-  it("is false for wSOL or non-SOL pairs", () => {
+  it("is false for wSOL or non-SOL pairs", async () => {
     expect(hasNativeSolLeg({ tokenX: "wSOL-mint", tokenY: "other" })).toBe(false);
     expect(hasNativeSolLeg({ tokenX: null, tokenY: null })).toBe(false);
   });
 });
 
 describe("usdToLamports", () => {
-  it("converts USD to lamports at the SOL price", () => {
+  it("converts USD to lamports at the SOL price", async () => {
     expect(usdToLamports(1, 100)).toBe(10_000_000n);
   });
 
-  it("rounds up so the estimate never under-counts", () => {
+  it("rounds up so the estimate never under-counts", async () => {
     expect(usdToLamports(0.01, 270)).toBe(37_038n); // 37037.037… → ceil
   });
 
-  it("is zero for non-positive prices or amounts", () => {
+  it("is zero for non-positive prices or amounts", async () => {
     expect(usdToLamports(1, 0)).toBe(0n);
     expect(usdToLamports(0, 100)).toBe(0n);
     expect(usdToLamports(Number.NaN, 100)).toBe(0n);

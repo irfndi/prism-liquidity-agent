@@ -1,19 +1,22 @@
 // Parity family: wallet/reserve compares (money-float audit F11).
 //
-// The TS oracle helpers are imported from the live modules; fixtures come from
+// Phase 4 batch 11 made wallet-reserve Blood primary; the retired TS compare
+// helpers are imported from the frozen replay oracle
+// (`engine/wallet-reserve-replay.ts`) and fixtures come from
 // `scripts/blood/gen-wallet-reserve-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
-  allocationCapUsd,
-  allocationHeadroomUsd,
-  evaluatePerPoolAllocation,
-  portfolioDrawdownExceeded,
-  sizeGateVerdict,
-  withinAllocationCap,
-} from "../../engine/risk-service.js";
-import { estimateEntrySolLamports, usdToLamports } from "../../engine/entry-sol-budget.js";
+  replayAllocationCapUsd as allocationCapUsd,
+  replayAllocationHeadroomUsd as allocationHeadroomUsd,
+  replayEstimateEntrySolLamports as estimateEntrySolLamports,
+  replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation,
+  replayPortfolioDrawdownExceeded as portfolioDrawdownExceeded,
+  replaySizeGateVerdict as sizeGateVerdict,
+  replayUsdToLamports as usdToLamports,
+  replayWithinAllocationCap as withinAllocationCap,
+} from "../../engine/wallet-reserve-replay.js";
 import { microUsdToUsd, usdToMicroUsd } from "../../engine/fixed-usd.js";
 import type { Position } from "../../engine/types.js";
 
