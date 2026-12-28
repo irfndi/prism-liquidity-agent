@@ -1,28 +1,28 @@
-// Generates the Blood parity fixture table for the Token-2022 mint screen
-// kernels (`native/blood/token2022_kernels.blood`).
+// Frozen Blood parity fixture table for the Token-2022 mint screen kernels
+// (`native/blood/token2022_kernels.blood`).
 //
-// Oracle: `screenToken2022Mint` in `engine/token2022-screen.ts` over raw mint
-// bytes built from the compact extension-entry contract (see
-// `scripts/blood/token2022-projection.ts`). The fixture stores the decoded
-// entry specs plus the TS screen verdict; the parity gate rebuilds the bytes
-// and re-runs the live screen on every check.
+// The TypeScript `screenToken2022Mint` oracle was retired in Phase 4 batch 14;
+// the committed fixture expected values are the frozen oracle. This script
+// rebuilds the raw mint bytes from the compact extension-entry contract,
+// re-validates the frozen expectations through the frozen law in
+// `scripts/blood/token2022-projection.ts`, and rewrites the fixture in place.
 //
-// Regenerate with: bun run scripts/blood/gen-token2022-fixtures.ts
+// Run with: bun run scripts/blood/gen-token2022-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   T22_EXTENSION_KINDS,
-  TOKEN2022_OWNER,
   decodeToken2022Entries,
+  frozenToken2022EntryRejects,
+  frozenToken2022ScreenSafe,
+  frozenToken2022TlvRejects,
   token2022BytesFor,
   token2022MintBytes,
-  token2022Screen,
   type Token2022BytesVariant,
   type Token2022EntrySpec,
 } from "./token2022-projection.js";
-import { screenToken2022Mint } from "../../engine/token2022-screen.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -73,14 +73,12 @@ function addEntryRow(kind: number, unsafe: boolean, allow: boolean): void {
   const decoded = decodeToken2022Entries(built);
   const first = decoded[0];
   if (first === undefined) throw new Error(`no TLV entry decoded for kind ${kind}`);
-  const result = token2022Screen([first], allow);
-  if (!result.decodable) throw new Error(`entry case kind ${kind} must be decodable`);
   entries.push({
     name: `kind-${kind}-unsafe-${unsafe ? 1 : 0}-allow-${allow ? 1 : 0}`,
     kind: first.kind,
     config_unsafe: first.config_unsafe,
     allow_transfer_fee: allow,
-    expected_rejects: !result.safe,
+    expected_rejects: frozenToken2022EntryRejects(first.kind, first.config_unsafe, allow),
   });
 }
 
@@ -96,17 +94,11 @@ for (const kind of ENTRY_KINDS) {
 function addTlvRow(name: string, specs: ReadonlyArray<Token2022EntrySpec>, allow: boolean): void {
   const built = token2022MintBytes(specs);
   const decoded = decodeToken2022Entries(built);
-  const result = screenToken2022Mint({
-    owner: TOKEN2022_OWNER,
-    data: built,
-    options: { allowTransferFeeTokens: allow },
-  });
-  if (!result.decodable) throw new Error(`tlv case ${name} must be decodable`);
   tlv.push({
     name: `${name}-allow-${allow ? 1 : 0}`,
     entries: decoded,
     allow_transfer_fee: allow,
-    expected_rejects: !result.safe,
+    expected_rejects: frozenToken2022TlvRejects(decoded, allow),
   });
 }
 
@@ -192,19 +184,15 @@ function addScreenRow(
   variant: Token2022BytesVariant,
 ): void {
   const built = token2022BytesFor(specs, variant);
-  const result = screenToken2022Mint({
-    owner: TOKEN2022_OWNER,
-    data: built,
-    options: { allowTransferFeeTokens: allow },
-  });
-  const decoded = result.decodable ? decodeToken2022Entries(built) : [];
+  const decodable = variant === null;
+  const decoded = decodable ? decodeToken2022Entries(built) : [];
   screen.push({
     name: `${name}-allow-${allow ? 1 : 0}`,
-    decodable: result.decodable,
+    decodable,
     entries: decoded,
     allow_transfer_fee: allow,
     bytes_variant: variant,
-    expected_safe: result.safe,
+    expected_safe: frozenToken2022ScreenSafe(specs, allow, variant),
   });
 }
 

@@ -12,6 +12,10 @@
  * direction) are Blood primary (Phase 4 batch 10): they dispatch through
  * `runBloodKernelPrimary` regardless of the opt-in flags and carry no
  * TypeScript twin.
+ *
+ * The `token2022` raw-mint safety screen is Blood primary (Phase 4 batch 14):
+ * it dispatches through the worker regardless of the opt-in flags and carries
+ * no TypeScript twin (see `screenToken2022MintsKernel`).
  */
 import { z } from "zod";
 import {
@@ -47,10 +51,13 @@ import type { ActionType, JsonValue } from "./types.js";
 import { driftGateRejected } from "./strategy-service.js";
 import { systemOneCohortFloor, systemOnePromotionReady } from "./systemone-promotion.js";
 import { buildSystemOneReport } from "./systemone-report.js";
-import { screenToken2022Mint } from "./token2022-screen.js";
+import {
+  decodeToken2022Mint,
+  type Token2022MintProjection,
+  type Token2022ScreenInput,
+  type Token2022ScreenResult,
+} from "./token2022-screen.js";
 import { versionPolicyBlocksAction, type VersionPolicyEvaluation } from "./version-policy.js";
-
-const logger = createLogger("blood-policy-kernels");
 
 const KERNEL_FAMILY = {
   policyGuards: "policy-guards",
@@ -80,6 +87,12 @@ interface PolicyKernelItem<T> {
   readonly args: JsonValue;
   readonly schema: z.ZodType<T>;
   readonly fallback: () => T;
+  /**
+   * Blood-primary family: dispatch through the worker regardless of the
+   * opt-in worker/shadow flags, using `fallback` as the worker-absent failure
+   * policy instead of a TypeScript oracle.
+   */
+  readonly primary?: boolean | undefined;
 }
 
 async function runPolicyKernelBatch<T extends readonly PolicyKernelItem<unknown>[]>(
@@ -93,6 +106,7 @@ async function runPolicyKernelBatch<T extends readonly PolicyKernelItem<unknown>
       args: item.args,
       schema: item.schema,
       fallback: item.fallback,
+      primary: item.primary,
     })),
     { worker: deps.worker, env: deps.env, pool: deps.pool },
   );
@@ -1087,160 +1101,197 @@ export async function versionPolicyBlocksActionKernel(
   return blocked;
 }
 
-// ─── token2022 ───────────────────────────────────────────────────────────────
+// ─── token2022 (raw-mint safety screen, Phase 4 batch 14 primary) ───────────
 
-type Token2022MintInput = Parameters<typeof screenToken2022Mint>[0];
+type Token2022MintInput = Token2022ScreenInput;
 
-interface Token2022EntrySpec {
-  readonly kind: number;
-  readonly configUnsafe: boolean;
-}
-
-// oxlint-disable-next-line complexity -- per-extension config-unsafe projection
-function token2022ConfigUnsafe(kind: number, data: Uint8Array): boolean {
-  if (kind === 6) {
-    return data.length < 1 || data[0] !== 1;
-  }
-  if (kind === 26) {
-    if (data.length < 33) return true;
-    for (let index = 0; index < 32; index += 1) {
-      if (data[index] !== 0) return true;
-    }
-    return data[32] !== 0;
-  }
-  if (kind === 1) {
-    if (data.length < 108) return true;
-    for (let index = 0; index < 32; index += 1) {
-      if (data[index] !== 0) return true;
-    }
-    const view = new DataView(data.buffer, data.byteOffset, data.length);
-    return (
-      view.getUint16(88, true) > 0 ||
-      view.getUint16(106, true) > 0 ||
-      view.getBigUint64(80, true) > 0n ||
-      view.getBigUint64(98, true) > 0n
-    );
-  }
-  return false;
-}
-
-function parseToken2022Entries(data: Uint8Array): Token2022EntrySpec[] | null {
-  if (data.length < 166) return [];
-  const entries: Token2022EntrySpec[] = [];
-  let offset = 166;
-  while (offset + 4 <= data.length) {
-    const view = new DataView(data.buffer, data.byteOffset + offset, data.length - offset);
-    const kind = view.getUint16(0, true);
-    const length = view.getUint16(2, true);
-    if (kind === 0 && length === 0) {
-      offset += 4;
-      continue;
-    }
-    if (offset + 4 + length > data.length) return null;
-    const entryData = data.subarray(offset + 4, offset + 4 + length);
-    entries.push({ kind, configUnsafe: token2022ConfigUnsafe(kind, entryData) });
-    offset += 4 + length;
-  }
-  return entries;
-}
-
-interface Token2022KernelScreenRow {
-  readonly name: string;
-  readonly decodable: boolean;
-  readonly entries: ReadonlyArray<{ readonly kind: number; readonly configUnsafe: boolean }>;
-  readonly allowTransferFee: boolean;
-  readonly fallbackSafe: boolean;
-}
-
-function token2022KernelRow(
-  name: string,
-  input: Token2022MintInput,
-  fallback: ReturnType<typeof screenToken2022Mint>,
-): Token2022KernelScreenRow | null {
-  if (!fallback.decodable) {
-    return {
-      name,
-      decodable: false,
-      entries: [],
-      allowTransferFee: input.options?.allowTransferFeeTokens === true,
-      fallbackSafe: fallback.safe,
-    };
-  }
-  if (fallback.program === "token") return null;
-  if (fallback.extensions.length === 0 && !fallback.safe) return null;
-  if (!(input.data instanceof Uint8Array)) return null;
-  const entries = parseToken2022Entries(input.data);
-  if (entries === null) return null;
+function token2022TerminalResult(
+  projection: Token2022MintProjection,
+): Token2022ScreenResult | null {
+  if (projection.terminal === null) return null;
   return {
-    name,
-    decodable: true,
-    entries,
-    allowTransferFee: input.options?.allowTransferFeeTokens === true,
-    fallbackSafe: fallback.safe,
+    decodable: projection.terminal.decodable,
+    safe: projection.terminal.safe,
+    program: projection.program,
+    mintAuthority: projection.mintAuthority,
+    freezeAuthority: projection.freezeAuthority,
+    transferFeeEnabled: projection.transferFeeEnabled,
+    rejectReasons: projection.terminal.rejectReasons,
+    extensions: projection.extensions,
+  };
+}
+
+/**
+ * Worker-absent failure policy for the Token-2022 safety screen: FAIL CLOSED.
+ * No mint is declared safe without a kernel verdict, and the unavailable
+ * verdict is carried through the existing "screen decode failed" channel so the
+ * adapter reports a transient failure (live ENTER fails closed, paper skips,
+ * nothing is persisted to the universe safety-exclusion ledger) instead of
+ * permanently excluding healthy mints or admitting an unvetted one.
+ */
+function token2022UnavailableResult(
+  projection: Token2022MintProjection,
+  code: string,
+  message: string,
+): Token2022ScreenResult {
+  return {
+    decodable: false,
+    safe: false,
+    program: projection.program,
+    mintAuthority: projection.mintAuthority,
+    freezeAuthority: projection.freezeAuthority,
+    transferFeeEnabled: projection.transferFeeEnabled,
+    rejectReasons: [
+      `Token-2022 safety screen kernel unavailable (${code}: ${message}) — failing closed`,
+    ],
+    extensions: projection.extensions,
   };
 }
 
 const token2022BatchSchema = z
-  .array(z.object({ family: z.literal("screen"), name: z.string(), verdict: z.boolean() }))
+  .array(
+    z.object({
+      family: z.enum(["entry", "tlv", "screen"]),
+      name: z.string(),
+      verdict: z.boolean(),
+    }),
+  )
   .transform((rows) => {
     const out: Record<string, boolean> = {};
-    for (const row of rows) out[row.name] = row.verdict;
+    for (const row of rows) out[`${row.family}:${row.name}`] = row.verdict;
     return out;
   });
+
+interface Token2022PendingMint {
+  readonly index: number;
+  readonly projection: Token2022MintProjection;
+}
+
+interface Token2022KernelArgs {
+  readonly entries: JsonValue[];
+  readonly screen: JsonValue[];
+}
+
+function token2022KernelArgs(pending: ReadonlyArray<Token2022PendingMint>): Token2022KernelArgs {
+  const entries: JsonValue[] = [];
+  const screen: JsonValue[] = [];
+  for (const { index, projection } of pending) {
+    projection.entries.forEach((entry, entryIndex) => {
+      entries.push({
+        name: `mint-${index}-entry-${entryIndex}`,
+        kind: entry.kind,
+        config_unsafe: entry.configUnsafe,
+        allow_transfer_fee: projection.allowTransferFee,
+        expected_rejects: false,
+      });
+    });
+    screen.push({
+      name: `mint-${index}`,
+      decodable: true,
+      entries: projection.entries.map((entry) => ({
+        kind: entry.kind,
+        config_unsafe: entry.configUnsafe,
+      })),
+      allow_transfer_fee: projection.allowTransferFee,
+      expected_safe: false,
+    });
+  }
+  return { entries, screen };
+}
+
+function token2022ScreenFromVerdicts(
+  index: number,
+  projection: Token2022MintProjection,
+  verdicts: Readonly<Record<string, boolean>>,
+  pool: string,
+): Token2022ScreenResult {
+  const safe = verdicts[`screen:mint-${index}`];
+  if (safe === undefined) {
+    logger.warn(
+      `[token2022] Blood screen kernel returned no verdict (${pool}) — fail-closed: mint unsafe`,
+    );
+    return token2022UnavailableResult(projection, "no_verdict", "kernel returned no screen row");
+  }
+  const rejectReasons: string[] = [];
+  for (const [entryIndex, entry] of projection.entries.entries()) {
+    const rejected = verdicts[`entry:mint-${index}-entry-${entryIndex}`];
+    if (rejected === undefined) {
+      logger.warn(
+        `[token2022] Blood screen kernel returned a partial entry verdict set (${pool}) — fail-closed: mint unsafe`,
+      );
+      return token2022UnavailableResult(
+        projection,
+        "malformed_result",
+        "kernel returned a partial entry verdict set",
+      );
+    }
+    if (rejected) rejectReasons.push(...entry.rejectReasons);
+  }
+  return {
+    decodable: true,
+    safe,
+    program: projection.program,
+    mintAuthority: projection.mintAuthority,
+    freezeAuthority: projection.freezeAuthority,
+    transferFeeEnabled: projection.transferFeeEnabled,
+    rejectReasons: safe
+      ? []
+      : rejectReasons.length > 0
+        ? rejectReasons
+        : ["Token-2022 mint failed the safety screen"],
+    extensions: projection.extensions,
+  };
+}
 
 export async function screenToken2022MintsKernel(
   inputs: ReadonlyArray<Token2022MintInput>,
   deps: PolicyKernelDeps = {},
-): Promise<Array<ReturnType<typeof screenToken2022Mint>>> {
-  const fallbacks = inputs.map((input) => screenToken2022Mint(input));
-  const pinned = fallbacks.map((fallback) => fallback);
-  const rows: Token2022KernelScreenRow[] = [];
-  inputs.forEach((input, index) => {
-    const row = token2022KernelRow(`mint-${index}`, input, fallbacks[index]!);
-    if (row !== null) rows.push(row);
-  });
-  if (rows.length === 0) return pinned;
-  const args: JsonValue = {
-    entries: [],
-    tlv: [],
-    screen: rows.map((row) => ({
-      name: row.name,
-      decodable: row.decodable,
-      entries: row.entries.map((entry) => ({
-        kind: entry.kind,
-        config_unsafe: entry.configUnsafe,
-      })),
-      allow_transfer_fee: row.allowTransferFee,
-      expected_safe: row.fallbackSafe,
-    })),
-  };
-  const fallbackMap: Record<string, boolean> = {};
-  for (const row of rows) fallbackMap[row.name] = row.fallbackSafe;
-  const [safeMap] = await runPolicyKernelBatch(
-    [
-      {
-        family: KERNEL_FAMILY.token2022,
-        args,
-        schema: token2022BatchSchema,
-        fallback: () => fallbackMap,
-      },
-    ] as const,
-    deps,
+): Promise<Token2022ScreenResult[]> {
+  const projections = inputs.map((input) => decodeToken2022Mint(input));
+  const results: Array<Token2022ScreenResult | undefined> = projections.map(
+    (projection) => token2022TerminalResult(projection) ?? undefined,
   );
-  const rowNames = new Map<string, number>();
-  rows.forEach((row, index) => rowNames.set(row.name, index));
-  return fallbacks.map((fallback, index) => {
-    const row = rowNames.get(`mint-${index}`);
-    if (row === undefined) return fallback;
-    const safe = safeMap[`mint-${index}`];
-    return safe === undefined ? fallback : { ...fallback, safe };
+  const pending: Token2022PendingMint[] = [];
+  projections.forEach((projection, index) => {
+    if (projection.terminal === null) pending.push({ index, projection });
   });
+  if (pending.length > 0) {
+    const kernelArgs = token2022KernelArgs(pending);
+    const [verdicts] = await runPolicyKernelBatch(
+      [
+        {
+          family: KERNEL_FAMILY.token2022,
+          args: { entries: kernelArgs.entries, tlv: [], screen: kernelArgs.screen },
+          schema: token2022BatchSchema,
+          fallback: (): Record<string, boolean> => ({}),
+          primary: true,
+        },
+      ] as const,
+      deps,
+    );
+    for (const { index, projection } of pending) {
+      results[index] = token2022ScreenFromVerdicts(
+        index,
+        projection,
+        verdicts,
+        deps.pool ?? "unknown",
+      );
+    }
+  }
+  return results.map(
+    (result, index) =>
+      result ??
+      token2022UnavailableResult(projections[index]!, "no_result", "screen result missing"),
+  );
 }
 
 export async function screenToken2022MintKernel(
   input: Token2022MintInput,
   deps: PolicyKernelDeps = {},
-): Promise<ReturnType<typeof screenToken2022Mint>> {
+): Promise<Token2022ScreenResult> {
   const [result] = await screenToken2022MintsKernel([input], deps);
-  return result ?? screenToken2022Mint(input);
+  return (
+    result ??
+    token2022UnavailableResult(decodeToken2022Mint(input), "no_result", "screen result missing")
+  );
 }

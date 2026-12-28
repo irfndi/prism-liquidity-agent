@@ -4,7 +4,8 @@
  * unavailable (CI test shards carry no Blood toolchain). It answers the
  * Blood-primary families used by tests from their frozen integer laws
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
- * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`)
+ * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
+ * `token2022`)
  * over both single and batch NDJSON lines, and rejects every other family
  * (those stay behind the opt-in worker flag in tests).
  */
@@ -58,6 +59,29 @@ interface SolBidLaneCase {
   name: string;
   enabled: boolean;
   paper: boolean;
+}
+
+interface Token2022EntrySpec {
+  kind: number;
+  config_unsafe: boolean;
+}
+
+interface Token2022EntryCase extends Token2022EntrySpec {
+  name: string;
+  allow_transfer_fee: boolean;
+}
+
+interface Token2022TlvCase {
+  name: string;
+  entries?: Token2022EntrySpec[];
+  allow_transfer_fee: boolean;
+}
+
+interface Token2022ScreenCase {
+  name: string;
+  decodable: boolean;
+  entries?: Token2022EntrySpec[];
+  allow_transfer_fee: boolean;
 }
 
 interface ServeRequest {
@@ -202,6 +226,43 @@ function solBidAnswer(family: string, rawArgs: string | undefined): ServeResult 
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+/** Frozen copy of the retired Token-2022 per-entry reject law. */
+function token2022EntryRejects(kind: number, configUnsafe: boolean, allow: boolean): boolean {
+  if (kind === 1) return configUnsafe && !allow;
+  if (kind === 6 || kind === 26) return configUnsafe;
+  if (kind === 9 || kind === 12 || kind === 14) return true;
+  if (kind === 18 || kind === 19) return false;
+  return true;
+}
+
+function token2022TlvRejects(entries: Token2022EntrySpec[], allow: boolean): boolean {
+  return entries.some((entry) => token2022EntryRejects(entry.kind, entry.config_unsafe, allow));
+}
+
+function token2022Answer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{
+    entries?: Token2022EntryCase[];
+    tlv?: Token2022TlvCase[];
+    screen?: Token2022ScreenCase[];
+  }>(rawArgs);
+  const entryRows = (args.entries ?? []).map((c) => ({
+    family: "entry",
+    name: c.name,
+    verdict: token2022EntryRejects(c.kind, c.config_unsafe, c.allow_transfer_fee),
+  }));
+  const tlvRows = (args.tlv ?? []).map((c) => ({
+    family: "tlv",
+    name: c.name,
+    verdict: token2022TlvRejects(c.entries ?? [], c.allow_transfer_fee),
+  }));
+  const screenRows = (args.screen ?? []).map((c) => ({
+    family: "screen",
+    name: c.name,
+    verdict: c.decodable && !token2022TlvRejects(c.entries ?? [], c.allow_transfer_fee),
+  }));
+  return { family, ok: true, result: JSON.stringify([...entryRows, ...tlvRows, ...screenRows]) };
+}
+
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
     case "exit-ta-guards":
@@ -220,6 +281,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return runnerGuardsAnswer(family, rawArgs);
     case "sol-bid":
       return solBidAnswer(family, rawArgs);
+    case "token2022":
+      return token2022Answer(family, rawArgs);
     default:
       return {
         family,

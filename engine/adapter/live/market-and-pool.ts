@@ -6,7 +6,7 @@ import { resolveHeliusEnhancedHost } from "../../helius-host.js";
 import { resolveMarketScanConfig } from "../../market-gate.js";
 import { collectWashRows } from "../entry-planning.js";
 import { scoreWashEvidence, type WashEvidence } from "../../wash-forensics.js";
-import { screenToken2022Mint } from "../../token2022-screen.js";
+import type { Token2022ScreenResult } from "../../token2022-screen.js";
 import {
   screenToken2022MintKernel,
   screenToken2022MintsKernel,
@@ -237,7 +237,7 @@ export function createMarketAndPool(
     | { readonly ok: false; readonly error: Error };
   function mintScreenOutcomeOf(
     mintAddress: string,
-    screen: ReturnType<typeof screenToken2022Mint>,
+    screen: Token2022ScreenResult,
   ): MintScreenOutcome {
     if (!screen.decodable) {
       return {
@@ -263,7 +263,7 @@ export function createMarketAndPool(
   function screenMintAccountInput(
     mintPubkey: PublicKey,
     info: AccountInfo<Buffer> | null | undefined,
-  ): Parameters<typeof screenToken2022Mint>[0] | null {
+  ): Parameters<typeof screenToken2022MintKernel>[0] | null {
     if (info === null || info === undefined) return null;
     // SAFETY: base64 RPC account data returns Buffer at runtime (verified live); slicedBytes also handles the [b64,enc] tuple shape.
     const bytes = slicedBytes(info.data as Buffer);
@@ -276,7 +276,7 @@ export function createMarketAndPool(
   }
   function screenMintAccountOutcomeFor(
     mintAddress: string,
-    screen: ReturnType<typeof screenToken2022Mint> | undefined,
+    screen: Token2022ScreenResult | undefined,
     hadInput: boolean,
   ): MintScreenOutcome {
     if (!hadInput) {
@@ -293,19 +293,13 @@ export function createMarketAndPool(
     }
     return mintScreenOutcomeOf(mintAddress, screen);
   }
-  function screenMintAccount(
-    mintAddress: string,
-    mintPubkey: PublicKey,
-    info: AccountInfo<Buffer> | null | undefined,
-  ): MintScreenOutcome {
-    const input = screenMintAccountInput(mintPubkey, info);
-    if (input === null) {
-      return {
-        ok: false,
-        error: new Error(`Mint account ${mintAddress} returned incomplete authority data`),
-      };
-    }
-    return mintScreenOutcomeOf(mintAddress, screenToken2022Mint(input));
+  function screenKernelUnavailableOutcome(mintAddress: string): MintScreenOutcome {
+    return {
+      ok: false,
+      error: new Error(
+        `Mint account ${mintAddress} raw safety screen unavailable — failing closed`,
+      ),
+    };
   }
   async function screenMintAccountKernel(
     mintAddress: string,
@@ -342,7 +336,7 @@ export function createMarketAndPool(
           "adapter.mint-screen-blood",
           () =>
             screenMintAccountKernel(mintAddress, mintPubkey, infos.length === 1 ? infos[0] : null),
-          () => screenMintAccount(mintAddress, mintPubkey, infos.length === 1 ? infos[0] : null),
+          () => screenKernelUnavailableOutcome(mintAddress),
         );
         if (!outcome.ok) return yield* Effect.fail(outcome.error);
         return cacheMintAuthorities(mintAddress, outcome.entry);
@@ -406,9 +400,9 @@ export function createMarketAndPool(
         const batches = yield* failOpenPromise(
           "adapter.mint-screen-prefetch-blood",
           () => screenToken2022MintsKernel(present.map((entry) => entry.input)),
-          () => present.map((entry) => screenToken2022Mint(entry.input)),
+          () => [],
         );
-        const screenByIndex = new Map<number, ReturnType<typeof screenToken2022Mint>>();
+        const screenByIndex = new Map<number, Token2022ScreenResult>();
         present.forEach((entry, position) => {
           const screen = batches[position];
           if (screen !== undefined) screenByIndex.set(entry.index, screen);
