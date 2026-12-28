@@ -3005,3 +3005,27 @@ def companion_cmd_guard
       companion_guard_allowed_mutation
   else
     companion_guard_unknown_command
+
+/-- Robinhood Chain id guard: only mainnet (4663) and testnet (46630) are
+accepted; any other id fails closed. Mirrors Blood `chain_id_ok`. -/
+def robinhood_chain_id_ok (chain_id : Nat) : Bool :=
+  chain_id = 4663 || chain_id = 46630
+
+/-- Robinhood descriptor guard: the network code selects the expected EIP-155
+chain id, ETH stays 18 decimals and stock tokens stay 18-decimal ERC-20s.
+Unknown network codes fail closed. Mirrors Blood `descriptor_ok`. -/
+def robinhood_descriptor_ok
+    (network_code eip155_chain_id native_decimals stock_token_decimals : Nat) : Bool :=
+  (network_code = 0 || network_code = 1) &&
+    eip155_chain_id = (if network_code = 0 then 4663 else 46630) &&
+    native_decimals = 18 &&
+    stock_token_decimals = 18
+
+/-- Token transfer-restriction screen over host-decoded flags: fail closed on
+unknown or restricted tokens; a required allowlist must explicitly list the
+token. Mirrors Blood `transfer_restriction_allows`. -/
+def robinhood_transfer_restriction_allows
+    (known paused frozen blacklisted whitelist_required whitelisted
+      transfer_agent_blocked jurisdiction_blocked : Bool) : Bool :=
+  known && !paused && !frozen && !blacklisted && !transfer_agent_blocked &&
+    !jurisdiction_blocked && (!whitelist_required || whitelisted)
