@@ -975,9 +975,6 @@ function positiveDuration(value: number | undefined, fallback: number): number {
 
 /** One kernel evaluation inside a batched fallback request. */
 export interface BloodKernelBatchFallbackTask<T> {
-  readonly family: string;
-  readonly args: JsonValue;
-  readonly schema: z.ZodType<T>;
   readonly fallback: () => T;
   /**
    * Blood-primary family: dispatch through the worker regardless of the

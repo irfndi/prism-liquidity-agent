@@ -1,5 +1,8 @@
 import { assessRunnerPool, type RunnerPresetConfig } from "./runner-preset.js";
-import { evaluateDowntrendAndMcapGuard } from "./downtrend-entry-guard.js";
+import {
+  downtrendGuardRejectReason,
+  type DowntrendAndMcapGuardInput,
+} from "./downtrend-entry-guard.js";
 import {
   downtrendGuardRequest,
   marketGateRequest,
@@ -210,71 +213,19 @@ export function turnoverThresholdPpm(turnover: number): number {
   return Math.round(turnover * 1_000_000);
 }
 
-/** Exact `fees24h × 365 × 100 / tvl < minFeeApr` over micro-USD operands and
- *  the ppm threshold: `feesMicro × 365 × 1e6 < minAprPpm × tvlMicro`. Callers
- *  guarantee quantized operands with `tvlMicro > 0`. */
-export function feeAprBelowFloorMicro(
-  feesMicro: bigint,
-  tvlMicro: bigint,
-  minAprPpm: number,
-): boolean {
-  return feesMicro * 365n * 1_000_000n < BigInt(minAprPpm) * tvlMicro;
-}
-
-/** Exact `volume24h / tvl < minTurnover` over micro-USD operands and the ppm
- *  threshold: `volumeMicro × 1e6 < minTurnoverPpm × tvlMicro`. */
-export function turnoverBelowFloorMicro(
-  volumeMicro: bigint,
-  tvlMicro: bigint,
-  minTurnoverPpm: number,
-): boolean {
-  return volumeMicro * 1_000_000n < BigInt(minTurnoverPpm) * tvlMicro;
-}
-
-/** Exact `volume24h / tvl > maxTurnover` (wash ceiling) over micro-USD
- *  operands and the ppm threshold: `volumeMicro × 1e6 > maxTurnoverPpm × tvlMicro`. */
-export function turnoverAboveCeilingMicro(
-  volumeMicro: bigint,
-  tvlMicro: bigint,
-  maxTurnoverPpm: number,
-): boolean {
-  return volumeMicro * 1_000_000n > BigInt(maxTurnoverPpm) * tvlMicro;
-}
-
 /** Quantized TVL micro-USD for the fee/turnover gates; null when the pool's
- *  TVL is unusable (non-finite or quantizes to zero) so the caller can fall
- *  back to the legacy float compare. */
+ *  TVL is unusable (non-finite or quantizes to zero) so no kernel row can be
+ *  built and the admission check fails closed. */
 function poolTvlMicroForRatio(pool: DiscoveredPool): bigint | null {
   const micro = usdFieldToMicroUsd(pool.tvlUsd, pool.tvlUsdMicro);
   return micro !== null && micro > 0n ? micro : null;
 }
 
-/** Integer-exact fee-APR floor decision for a USD fee figure; null when an
- *  operand or threshold cannot be quantized (caller keeps the float compare). */
-function feeAprBelowMin(pool: DiscoveredPool, feesUsd: number, minAprPct: number): boolean | null {
-  if (!Number.isFinite(minAprPct)) return null;
-  const feesMicro = usdToMicroUsd(feesUsd);
-  const tvlMicro = poolTvlMicroForRatio(pool);
-  if (feesMicro === null || tvlMicro === null) return null;
-  return feeAprBelowFloorMicro(feesMicro, tvlMicro, feeAprThresholdPpm(minAprPct));
-}
-
-/** Integer-exact turnover floor decision; null when non-quantizable. */
-function turnoverBelowMin(pool: DiscoveredPool, minTurnover: number): boolean | null {
-  if (!Number.isFinite(minTurnover)) return null;
-  const volumeMicro = usdToMicroUsd(pool.volume24hUsd);
-  const tvlMicro = poolTvlMicroForRatio(pool);
-  if (volumeMicro === null || tvlMicro === null) return null;
-  return turnoverBelowFloorMicro(volumeMicro, tvlMicro, turnoverThresholdPpm(minTurnover));
-}
-
-/** Integer-exact turnover ceiling decision; null when non-quantizable. */
-function turnoverAboveMax(pool: DiscoveredPool, maxTurnover: number): boolean | null {
-  if (!Number.isFinite(maxTurnover)) return null;
-  const volumeMicro = usdToMicroUsd(pool.volume24hUsd);
-  const tvlMicro = poolTvlMicroForRatio(pool);
-  if (volumeMicro === null || tvlMicro === null) return null;
-  return turnoverAboveCeilingMicro(volumeMicro, tvlMicro, turnoverThresholdPpm(maxTurnover));
+/** Explicit fail-closed rejection reason for a missing/unavailable Blood
+ *  kernel decision (worker absent, binary missing, worker error, or an input
+ *  outside the kernel's integer grid). */
+export function bloodKernelUnavailableReason(detail: string): string {
+  return `[blood-kernel-unavailable] ${detail} — admission failed closed`;
 }
 
 /**
@@ -484,7 +435,7 @@ function formatStableAprFloorReject(
 function marketFeeRejectReason(
   pool: DiscoveredPool,
   config: MarketGateConfig,
-  decisions?: MarketGateKernelDecisions,
+  decisions: MarketGateKernelDecisions,
 ): string | null {
   if (hasNo24hFees(pool)) {
     return "no 24h fees";
@@ -500,12 +451,11 @@ function marketFeeRejectReason(
   const minApr = effectiveMarketMinFeeApr(pool, config);
   const majorUplift =
     minApr > config.minFeeApr && isMajorPair(pool.tokenX, pool.tokenY, config.stablecoinMints);
-  const kernelFeeBelow = decisions?.feeAprBelow.get(`${pool.address}|fee24h`);
-  if (
-    kernelFeeBelow !== undefined
-      ? kernelFeeBelow
-      : (feeAprBelowMin(pool, pool.fees24hUsd, minApr) ?? feeAprPct < minApr)
-  ) {
+  const kernelFeeBelow = decisions.feeAprBelow.get(`${pool.address}|fee24h`);
+  if (kernelFeeBelow === undefined) {
+    return bloodKernelUnavailableReason(`fee-APR decision missing for ${pool.address}`);
+  }
+  if (kernelFeeBelow) {
     return formatFeeAprFloorReject(feeAprPct, minApr, majorUplift);
   }
   return stableAprFloorRejectReason(pool, minApr, majorUplift, decisions);
@@ -520,17 +470,16 @@ function stableAprFloorRejectReason(
   pool: DiscoveredPool,
   minApr: number,
   majorUplift: boolean,
-  decisions?: MarketGateKernelDecisions,
+  decisions: MarketGateKernelDecisions,
 ): string | null {
   const stable = stableDailyFeesUsd(pool.feeYieldWindows, pool.tvlUsd);
   if (stable === null || usableFeeWindows(pool.feeYieldWindows) < 2) return null;
   const stableAprPct = (stable * 365 * 100) / pool.tvlUsd;
-  const kernelStableBelow = decisions?.feeAprBelow.get(`${pool.address}|stable`);
-  if (
-    kernelStableBelow !== undefined
-      ? kernelStableBelow
-      : (feeAprBelowMin(pool, stable, minApr) ?? stableAprPct < minApr)
-  ) {
+  const kernelStableBelow = decisions.feeAprBelow.get(`${pool.address}|stable`);
+  if (kernelStableBelow === undefined) {
+    return bloodKernelUnavailableReason(`stable fee-APR decision missing for ${pool.address}`);
+  }
+  if (kernelStableBelow) {
     return formatStableAprFloorReject(stableAprPct, minApr, majorUplift);
   }
   return null;
@@ -566,11 +515,10 @@ function usableFeeWindows(windows: DiscoveredPool["feeYieldWindows"]): number {
   return count;
 }
 
-// oxlint-disable-next-line complexity -- optional batched turnover decision adds one branch pair.
 function marketVolumeRejectReason(
   pool: DiscoveredPool,
   config: MarketGateConfig,
-  decisions?: MarketGateKernelDecisions,
+  decisions: MarketGateKernelDecisions,
 ): string | null {
   if (hasNo24hVolume(pool)) {
     return "no 24h volume";
@@ -580,21 +528,14 @@ function marketVolumeRejectReason(
     return `volume24h $${pool.volume24hUsd.toFixed(0)} < $${minVol.toFixed(0)} (absolute floor)`;
   }
   const volumeTurnover = pool.volume24hUsd / pool.tvlUsd;
-  const kernelTurnover = decisions?.turnover.get(`${pool.address}|turnover`);
-  if (
-    kernelTurnover !== undefined
-      ? kernelTurnover.below
-      : (turnoverBelowMin(pool, config.minVolumeTurnover) ??
-        volumeTurnover < config.minVolumeTurnover)
-  ) {
+  const kernelTurnover = decisions.turnover.get(`${pool.address}|turnover`);
+  if (kernelTurnover === undefined) {
+    return bloodKernelUnavailableReason(`turnover decision missing for ${pool.address}`);
+  }
+  if (Number.isFinite(config.minVolumeTurnover) && kernelTurnover.below) {
     return `volume turnover ${volumeTurnover.toFixed(2)} < ${config.minVolumeTurnover}`;
   }
-  if (
-    kernelTurnover !== undefined
-      ? kernelTurnover.above
-      : (turnoverAboveMax(pool, config.maxVolumeTurnover) ??
-        volumeTurnover > config.maxVolumeTurnover)
-  ) {
+  if (Number.isFinite(config.maxVolumeTurnover) && kernelTurnover.above) {
     return `volume turnover ${volumeTurnover.toFixed(1)} > ${config.maxVolumeTurnover} (wash)`;
   }
   return null;
@@ -626,7 +567,7 @@ function poolKindRejectReason(pool: DiscoveredPool): string | null {
 function marketScaleRejectReason(
   pool: DiscoveredPool,
   config: MarketGateConfig,
-  decisions?: MarketGateKernelDecisions,
+  decisions: MarketGateKernelDecisions,
 ): string | null {
   if (isBelowMarketTvlFloor(pool, config)) {
     return `tvl ${pool.tvlUsd} < ${config.minTvlUsd}`;
@@ -649,7 +590,7 @@ function marketScaleRejectReason(
 function marketActivityRejectReason(
   pool: DiscoveredPool,
   config: MarketGateConfig,
-  decisions?: MarketGateKernelDecisions,
+  decisions: MarketGateKernelDecisions,
 ): string | null {
   const feeReason = marketFeeRejectReason(pool, config, decisions);
   if (feeReason !== null) {
@@ -669,7 +610,7 @@ function marketActivityRejectReason(
 function marketAdmissionReject(
   pool: DiscoveredPool,
   config: MarketGateConfig,
-  decisions?: MarketGateKernelDecisions,
+  decisions: MarketGateKernelDecisions,
 ): string | null {
   return (
     poolKindRejectReason(pool) ??
@@ -775,7 +716,7 @@ function resolveLegDrawdownFrom24hHighPct(
  * `[mcap-floor]`, `[macro-downtrend]` or `[dead-cat-bounce]` tag.
  */
 interface MarketGuardLeg {
-  readonly input: Parameters<typeof evaluateDowntrendAndMcapGuard>[0];
+  readonly input: DowntrendAndMcapGuardInput;
 }
 
 function marketGuardLegs(pool: DiscoveredPool, config: MarketGateConfig): MarketGuardLeg[] {
@@ -825,23 +766,21 @@ function marketGuardLegs(pool: DiscoveredPool, config: MarketGateConfig): Market
   return out;
 }
 
-// oxlint-disable-next-line complexity -- optional batched guard verdict adds one branch.
 function marketDowntrendAndMcapRejectReason(
   pool: DiscoveredPool,
   config: MarketGateConfig,
-  decisions?: MarketGateKernelDecisions,
+  decisions: MarketGateKernelDecisions,
 ): string | null {
   const legs = marketGuardLegs(pool, config);
   for (let i = 0; i < legs.length; i += 1) {
     const leg = legs[i];
     if (leg === undefined) continue;
-    const kernelVerdict = decisions?.downtrendVerdicts.get(`${pool.address}|leg${i}`);
-    if (kernelVerdict !== undefined && kernelVerdict === 0) continue;
-    const verdict = evaluateDowntrendAndMcapGuard(leg.input);
-    if (kernelVerdict !== undefined && kernelVerdict !== 0) {
-      return verdict.reason ?? `[downtrend-guard] leg rejected (verdict ${kernelVerdict})`;
+    const kernelVerdict = decisions.downtrendVerdicts.get(`${pool.address}|leg${i}`);
+    if (kernelVerdict === undefined) {
+      return bloodKernelUnavailableReason(`downtrend-guard decision missing for ${pool.address}`);
     }
-    if (!verdict.allowed && verdict.reason !== null) return verdict.reason;
+    const reason = downtrendGuardRejectReason(leg.input, kernelVerdict);
+    if (reason !== null) return reason;
   }
   return null;
 }
@@ -1050,8 +989,12 @@ export function buildMarketGateKernelBatch(
     if (tvlMicro === null) continue;
     const feesMicro = usdToMicroUsd(pool.fees24hUsd);
     const minAprPpm = feeAprThresholdPpm(effectiveMarketMinFeeApr(pool, config));
-    const minTurnoverPpm = turnoverThresholdPpm(config.minVolumeTurnover);
-    const maxTurnoverPpm = turnoverThresholdPpm(config.maxVolumeTurnover);
+    const minTurnoverPpm = Number.isFinite(config.minVolumeTurnover)
+      ? turnoverThresholdPpm(config.minVolumeTurnover)
+      : 0;
+    const maxTurnoverPpm = Number.isFinite(config.maxVolumeTurnover)
+      ? turnoverThresholdPpm(config.maxVolumeTurnover)
+      : 0;
     if (feesMicro !== null && feesMicro >= 0n) {
       gateRows.push({
         name: `${pool.address}|fee24h`,
@@ -1132,7 +1075,7 @@ export function buildMarketGateKernelBatch(
 export function gateAndRankMarketPools(
   pools: ReadonlyArray<DiscoveredPool>,
   config: MarketGateConfig,
-  kernelDecisions?: MarketGateKernelDecisions,
+  kernelDecisions: MarketGateKernelDecisions,
 ): MarketGateResult {
   const candidates: RankedCandidate[] = [];
   const rejected: Array<MarketRejection> = [];

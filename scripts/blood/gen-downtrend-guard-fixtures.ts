@@ -3,7 +3,7 @@
 //
 // Oracles:
 // - `downtrendGuardVerdictBps`, `mcapFloorVerdictMicro` and
-//   `evaluateDowntrendAndMcapGuard` in `engine/downtrend-entry-guard.ts`
+//   `evaluateDowntrendAndMcapGuard` in `scripts/blood/oracle-downtrend-guard.ts`
 // - `fractionToBps` in `engine/downtrend-entry-guard.ts`
 // - `usdToMicroUsd` in `engine/fixed-usd.ts`
 //
@@ -25,11 +25,13 @@ import {
   DOWNTREND_GUARD_MCAP_FLOOR,
   MACRO_DOWNTREND_CHANGE24H_MAX_BPS,
   MACRO_DOWNTREND_DRAWDOWN_MIN_BPS,
+  fractionToBps,
+} from "../../engine/downtrend-entry-guard.js";
+import {
   downtrendGuardVerdictBps,
   evaluateDowntrendAndMcapGuard,
-  fractionToBps,
   mcapFloorVerdictMicro,
-} from "../../engine/downtrend-entry-guard.js";
+} from "./oracle-downtrend-guard.js";
 import { projectBps, projectCombinedGuard } from "./downtrend-guard-projection.js";
 
 const FIXTURE_PATH = join(

@@ -1,26 +1,25 @@
 // Generates the Blood parity fixture table for the market-gate fee-APR and
 // turnover integer comparison kernels (`native/blood/market_gate_kernels.blood`).
 //
-// Oracle: `engine/market-gate.ts` (`feeAprBelowFloorMicro`,
-// `turnoverBelowFloorMicro`, `turnoverAboveCeilingMicro`,
-// `feeAprThresholdPpm`, `turnoverThresholdPpm`) — the exact micro-USD /
-// integer-ppm compares the market gate's admission path calls (money-float
-// audit F12). Expected values are the TS oracle's verdicts, so the fixture
-// cannot drift from it.
+// Oracle: `scripts/blood/oracle-market-gate.ts` (`feeAprBelowFloorMicro`,
+// `turnoverBelowFloorMicro`, `turnoverAboveCeilingMicro`) plus the projection
+// thresholds in `engine/market-gate.ts` — the exact micro-USD / integer-ppm
+// compares the market gate's admission path now dispatches to Blood
+// (money-float audit F12). Expected values are the frozen TS oracle's
+// verdicts, so the fixture cannot drift from it.
 //
 // Regenerate with: bun run scripts/blood/gen-market-gate-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { feeAprThresholdPpm, turnoverThresholdPpm } from "../../engine/market-gate.js";
+import { usdToMicroUsd } from "../../engine/fixed-usd.js";
 import {
   feeAprBelowFloorMicro,
-  feeAprThresholdPpm,
   turnoverAboveCeilingMicro,
   turnoverBelowFloorMicro,
-  turnoverThresholdPpm,
-} from "../../engine/market-gate.js";
-import { usdToMicroUsd } from "../../engine/fixed-usd.js";
+} from "./oracle-market-gate.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

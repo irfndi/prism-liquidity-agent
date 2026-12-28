@@ -26,7 +26,7 @@ import {
   volumeAuthRequest,
   type BloodEntryKernelRequest,
 } from "../engine/blood-entry-kernels.js";
-import { evaluateDowntrendAndMcapGuard } from "../engine/downtrend-entry-guard.js";
+import { evaluateDowntrendAndMcapGuard } from "../scripts/blood/oracle-downtrend-guard.js";
 import { belowEnterMinTicketEffect } from "../engine/cycle/entry-min-ticket.js";
 import * as Effect from "effect/Effect";
 
@@ -82,7 +82,7 @@ function buildEntryRequests(): Array<BloodEntryKernelRequest<unknown>> {
         minTurnoverPpm: 100_000,
         maxTurnoverPpm: 5_000_000,
       },
-    ])!,
+    ]),
     downtrendGuardRequest("downtrend-guard", [
       {
         name: "leg-0",
@@ -300,6 +300,8 @@ describe("Blood entry kernel batch", () => {
           rich: { below: true, above: false },
           unknown: { below: true, above: false },
         });
+      } else if (request.key === "market-gate" || request.key === "downtrend-guard") {
+        expect(request.read(result)).toEqual({});
       } else {
         const expected = isGeometryPrimary(request)
           ? geometryFailClosed(request)
@@ -374,6 +376,8 @@ describe("Blood entry kernel batch", () => {
           rich: { below: true, above: false },
           unknown: { below: true, above: false },
         });
+      } else if (request.key === "market-gate" || request.key === "downtrend-guard") {
+        expect(request.read(result)).toEqual({});
       } else {
         const expected =
           request.key === "min-ticket"
@@ -414,17 +418,13 @@ describe("Blood entry kernel batch", () => {
               ]),
             };
           }
-          if (item.family === "market-gate") {
+          if (item.family === "entry-band") {
             return {
               family: item.family,
               ok: true,
               result: JSON.stringify([
-                {
-                  name: "pool-a",
-                  fee_apr_below: true,
-                  turnover_below: false,
-                  turnover_above: true,
-                },
+                { family: "band", name: "fits", fits: false },
+                { family: "band", name: "too-shallow", fits: true },
               ]),
             };
           }
@@ -443,7 +443,7 @@ describe("Blood entry kernel batch", () => {
     expect(bloodKernelShadowStats({})).toMatchObject({
       calls: 8,
       mismatches: 1,
-      lastMismatchFamily: "market-gate",
+      lastMismatchFamily: "entry-band",
     });
     const mismatchWarnings = warnings.filter((line) => {
       // SAFETY: warning lines are JSON.stringify objects emitted by the worker.
@@ -455,10 +455,10 @@ describe("Blood entry kernel batch", () => {
     const parsed = JSON.parse(mismatchWarnings[0] ?? "{}") as Record<string, unknown>;
     expect(parsed).toMatchObject({
       event: "blood_kernel_shadow_mismatch",
-      family: "market-gate",
+      family: "entry-band",
       pool: "pool-mismatch",
     });
-    expect(JSON.stringify(parsed)).not.toContain("fees_micro");
+    expect(JSON.stringify(parsed)).not.toContain("dip_offset");
   });
 });
 

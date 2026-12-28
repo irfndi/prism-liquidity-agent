@@ -3,17 +3,18 @@
  * Batched Blood kernel access for the entry / screening / sizing pipeline.
  *
  * Each helper builds the integer-exact input document for one kernel family
- * and pairs it with the TypeScript oracle as the fallback. Callers collect
- * the requests they need for one pool-cycle and dispatch them together with
- * `runBloodEntryBatch` — one NDJSON round-trip through the persistent worker
- * instead of one per kernel.
+ * and dispatches through `runBloodEntryBatch`. Not-yet-primary helpers pair
+ * it with the TypeScript oracle as the fallback; primary helpers mark the
+ * task `primary: true` and use the fallback only as their worker-unavailable
+ * failure policy.
  *
  * Most families stay opt-in behind `PRISM_BLOOD_KERNEL_WORKER` /
- * `PRISM_BLOOD_KERNEL_SHADOW`. The volume-auth, bin-utilization, `entry-band`,
- * `runner-guards` (runner provenance) and `sol-bid` (research-lane active)
- * helpers are Blood primary: they always dispatch, carry no TS oracle, and
- * fall back on worker absence or failure to their documented fail-closed
- * policy value.
+ * `PRISM_BLOOD_KERNEL_SHADOW`. The volume-auth, bin-utilization, entry-band,
+ * runner-guards, sol-bid, market-gate and downtrend-guard helpers are Blood
+ * primary: they always dispatch, carry no TS oracle, and fall back on worker
+ * absence or failure to their documented fail-closed policy value (the market
+ * gate / downtrend guard use an empty decision map that the gate rejects as
+ * `[blood-kernel-unavailable]`).
  */
 import { z } from "zod";
 import {
@@ -21,11 +22,7 @@ import {
   type BloodKernelBatchFallbackTask,
   type BloodKernelWorker,
 } from "./blood-kernels-worker.js";
-import {
-  evaluateDowntrendAndMcapGuard,
-  fractionToBps,
-  type DowntrendAndMcapGuardInput,
-} from "./downtrend-entry-guard.js";
+import { fractionToBps, type DowntrendAndMcapGuardInput } from "./downtrend-entry-guard.js";
 import { effectiveEntryMinTicketUsd, type MinTicketFloorInput } from "./entry-sizing.js";
 import { usdBelowUsdThreshold, usdToMicroUsd } from "./fixed-usd.js";
 import type { JsonValue } from "./types.js";
@@ -236,22 +233,6 @@ const marketGateOutputSchema = z
     return out;
   });
 
-function feeAprFallback(feesMicro: bigint, tvlMicro: bigint, minAprPpm: number): boolean {
-  return feesMicro * 365n * 1_000_000n < BigInt(minAprPpm) * tvlMicro;
-}
-
-function turnoverFallback(volumeMicro: bigint, tvlMicro: bigint, minTurnoverPpm: number): boolean {
-  return volumeMicro * 1_000_000n < BigInt(minTurnoverPpm) * tvlMicro;
-}
-
-function turnoverCeilingFallback(
-  volumeMicro: bigint,
-  tvlMicro: bigint,
-  maxTurnoverPpm: number,
-): boolean {
-  return volumeMicro * 1_000_000n > BigInt(maxTurnoverPpm) * tvlMicro;
-}
-
 function u64(value: bigint): number | null {
   if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
   return Number(value);
@@ -260,26 +241,13 @@ function u64(value: bigint): number | null {
 export function marketGateRequest(
   key: string,
   rows: readonly MarketGateRow[],
-): BloodEntryKernelRequest<Record<string, MarketGateDecision>> | null {
+): BloodEntryKernelRequest<Record<string, MarketGateDecision>> {
   const cases: Array<Record<string, JsonValue>> = [];
-  const fallback: Record<string, MarketGateDecision> = {};
   for (const row of rows) {
     const feesMicro = u64(row.feesMicro);
     const volumeMicro = u64(row.volumeMicro);
     const tvlMicro = u64(row.tvlMicro);
-    if (feesMicro === null || volumeMicro === null || tvlMicro === null) {
-      fallback[row.name] = {
-        feeAprBelow: feeAprFallback(row.feesMicro, row.tvlMicro, row.minAprPpm),
-        turnoverBelow: turnoverFallback(row.volumeMicro, row.tvlMicro, row.minTurnoverPpm),
-        turnoverAbove: turnoverCeilingFallback(row.volumeMicro, row.tvlMicro, row.maxTurnoverPpm),
-      };
-      continue;
-    }
-    fallback[row.name] = {
-      feeAprBelow: feeAprFallback(row.feesMicro, row.tvlMicro, row.minAprPpm),
-      turnoverBelow: turnoverFallback(row.volumeMicro, row.tvlMicro, row.minTurnoverPpm),
-      turnoverAbove: turnoverCeilingFallback(row.volumeMicro, row.tvlMicro, row.maxTurnoverPpm),
-    };
+    if (feesMicro === null || volumeMicro === null || tvlMicro === null) continue;
     cases.push({
       name: row.name,
       fees_micro: feesMicro,
@@ -293,14 +261,14 @@ export function marketGateRequest(
       expected_turnover_above: false,
     });
   }
-  if (cases.length !== rows.length) return null;
   return {
     key,
     task: {
       family: "market-gate",
       args: { cases },
       schema: marketGateOutputSchema,
-      fallback: () => fallback,
+      fallback: () => ({}),
+      primary: true,
     },
     read: readKey<Record<string, MarketGateDecision>>(key),
   };
@@ -345,16 +313,13 @@ function guardBps(value: number | null | undefined): GuardBps {
   return { known: bps !== null, bps: bps ?? 0 };
 }
 
-// oxlint-disable-next-line complexity -- representability guards keep non-integer-exact rows on the TS path.
+// oxlint-disable-next-line complexity -- representability guards keep non-integer-exact rows off the primary batch.
 export function downtrendGuardRequest(
   key: string,
   rows: readonly DowntrendGuardRow[],
 ): BloodEntryKernelRequest<Record<string, number>> {
-  const fallback: Record<string, number> = {};
   const combined: Array<Record<string, JsonValue>> = [];
-  const skipped = new Set<string>();
   for (const row of rows) {
-    fallback[row.name] = evaluateDowntrendAndMcapGuard(row.input).verdict;
     const tokenValue =
       positiveFinite(row.input.tokenMcapUsd) ?? positiveFinite(row.input.tokenFdvUsd);
     const tokenKnown = tokenValue !== null;
@@ -362,10 +327,7 @@ export function downtrendGuardRequest(
     const floorKnown = minFloor !== null;
     const tokenMicro = tokenKnown ? guardMicro(tokenValue) : 0;
     const floorMicro = floorKnown ? guardMicro(minFloor) : 0;
-    if (tokenMicro === null || floorMicro === null) {
-      skipped.add(row.name);
-      continue;
-    }
+    if (tokenMicro === null || floorMicro === null) continue;
     const drawdown = guardBps(row.input.drawdownFrom24hHighPct);
     const change24h = guardBps(row.input.priceChange24hPct);
     const change1h = guardBps(row.input.priceChange1hPct);
@@ -374,7 +336,6 @@ export function downtrendGuardRequest(
       !Number.isSafeInteger(change24h.bps) ||
       !Number.isSafeInteger(change1h.bps)
     ) {
-      skipped.add(row.name);
       continue;
     }
     combined.push({
@@ -394,21 +355,14 @@ export function downtrendGuardRequest(
       expected_verdict: 0,
     });
   }
-  const schema =
-    skipped.size === 0
-      ? downtrendOutputSchema
-      : downtrendOutputSchema.transform((parsed) => {
-          const merged = { ...parsed };
-          for (const name of skipped) merged[name] = fallback[name] ?? 0;
-          return merged;
-        });
   return {
     key,
     task: {
       family: "downtrend-guard",
       args: { chart: [], mcap: [], combined },
-      schema,
-      fallback: () => fallback,
+      schema: downtrendOutputSchema,
+      fallback: () => ({}),
+      primary: true,
     },
     read: readKey<Record<string, number>>(key),
   };

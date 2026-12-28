@@ -6,6 +6,7 @@
  * and the documented half-micro-USD rounding band where the two can differ.
  */
 import { describe, expect, it } from "vitest";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
@@ -20,7 +21,7 @@ import {
   hotWindowEmptyDepthBandReason,
   type HotWindowConfig,
 } from "../engine/hot-window.js";
-import { gateAndRankMarketPools, type MarketGateConfig } from "../engine/market-gate.js";
+import type { MarketGateConfig } from "../engine/market-gate.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
 /** Deterministic seeded generator (mulberry32). */
@@ -390,7 +391,7 @@ describe("market-gate TVL floor/ceiling sweep", () => {
   }
 
   function admitted(tvlUsd: number): boolean {
-    return gateAndRankMarketPools([discoveredPool(tvlUsd)], config).ranked.length === 1;
+    return gateAndRankMarketPoolsOracle([discoveredPool(tvlUsd)], config).ranked.length === 1;
   }
 
   it("agrees with the float floor and ceiling across the range", () => {

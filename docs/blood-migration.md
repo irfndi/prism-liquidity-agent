@@ -846,8 +846,9 @@ After the market-gate addition (F12): **5,018 fixture rows across fifteen kernel
 findings. The `market-gate` family ports the fee-APR and turnover strict cross-multiplies over
 micro-USD operands and integer-ppm thresholds (`native/blood/market_gate_kernels.blood`,
 fixtures from `scripts/blood/gen-market-gate-fixtures.ts`), matching
-`feeAprBelowFloorMicro`, `turnoverBelowFloorMicro` and `turnoverAboveCeilingMicro` in
-`engine/market-gate.ts` (no Lean twin exists for these compares); the negative control
+`feeAprBelowFloorMicro`, `turnoverBelowFloorMicro` and `turnoverAboveCeilingMicro` (moved in
+phase 4 batch 5 to the frozen parity oracle `scripts/blood/oracle-market-gate.ts`; no Lean twin
+exists for these compares); the negative control
 (inclusive fee-APR floor compare) turns 8 of 1,033 rows red, and the inclusive turnover
 floor/ceiling controls each turn 45 rows red.
 
@@ -2257,6 +2258,15 @@ TypeScript decode projection of the decoded config (not a screen decision).
 **Phase 4 batch 15 — `systemone` promotion gate Blood primary.** The System One promotion gate (`buildSystemOneReportKernel` in `engine/blood-policy-kernels.ts`) now evaluates the `systemone` family's `systemone_cohort_floor` and `systemone_promotion_ready` kernels as the PRIMARY computation through `runBloodKernelPrimary`: the persistent worker is always invoked regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW` and there is no TypeScript twin. The mirrored TypeScript helpers (`systemOneCohortFloor` and `systemOnePromotionReady`) and their module are deleted; `buildSystemOneReport` now takes the kernel decisions as a required argument, and every caller (CLI report, probe, System One report tests) migrated to the kernel. The committed fixture `native/blood/fixtures/systemone-cases.json`, `scripts/blood/gen-systemone-fixtures.ts` (frozen fixture-authoring copies), `scripts/blood/parity-systemone.ts` and the Lean twins remain as the frozen oracle.
 
 Failure policy per gate (missing binary, worker crash/timeout, malformed response, schema-invalid result, or inputs outside the integer domain): worker-absent `systemone_promotion_ready` fails CLOSED (`false` — an unverified gate never promotes System One), and `systemone_cohort_floor` fails CONSERVATIVE to an unattainable floor (`Number.MAX_SAFE_INTEGER` — `perCohortMinSamples` stays false, never lowering the per-cohort bar). Skipped float-dependent parts stay TypeScript: the report's per-check metric arithmetic (PnL, win-rate, profit-factor, Brier/calibration comparisons), `deriveObservedEventLabels` ratios, shadow stress-halve sizing, the API gate/rate-limit/budget state and SQLite persistence.
+
+## Phase 4 batch 5 — market-gate and downtrend-guard primary
+
+The `market-gate` and `downtrend-guard` families are now **primary**: the market-scan admission compares and the non-major leg guard call the Blood kernel worker directly through `runBloodKernelBatchPrimary` / `runBloodPrimaryBatch` in `engine/blood-entry-kernels.ts`. The `PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW` flags no longer gate these two families (they still gate the remaining not-yet-primary families).
+
+- **Deleted production TS math:** `feeAprBelowFloorMicro`, `turnoverBelowFloorMicro`, and `turnoverAboveCeilingMicro` plus the float/quantized fallback branches (`feeAprBelowMin` / `turnoverBelowMin` / `turnoverAboveMax`) left `engine/market-gate.ts`; `downtrendGuardVerdictBps`, `mcapFloorVerdictMicro`, and `evaluateDowntrendAndMcapGuard` left `engine/downtrend-entry-guard.ts` (which now keeps only the frozen constants, the `fractionToBps` projection, and the `downtrendGuardRejectReason` verdict→reason formatter). The eager fallback closures in `blood-entry-kernels.ts` are gone.
+- **Callers migrated:** `engine/cycle/scan-universe.ts` (through `gateAndRankMarketPoolsWithKernels`) and `cli/scan-diag.ts` now both use the primary Blood admission path; `gateAndRankMarketPools` requires the kernel decision maps (no optional fallback). Bench tests drive the same production batch builder through a frozen oracle helper (`bench/market-gate-oracle-decisions.ts`).
+- **Parity oracle kept:** the retired TS compares live on as the frozen parity/test oracle in `scripts/blood/oracle-market-gate.ts` and `scripts/blood/oracle-downtrend-guard.ts` for fixture generation (`scripts/blood/gen-*-fixtures.ts`), `scripts/blood/parity.ts` / `parity-downtrend-guard.ts`, and the boundary/exactness test suites. The committed fixture tables are unchanged.
+- **Worker-absent failure policy (fail closed):** Blood is the sole implementation for these families, so an absent binary, a worker transport error/timeout, a typed item error, an unparseable result, or a missing per-pool/kernel decision rejects the admission instead of falling back to floating point. At the snapshot level `gateAndRankMarketPoolsWithKernels` admits nothing and records every pool as `[blood-kernel-unavailable] ... — admission failed closed`; a pool missing only a fee/turnover/downtrend decision gets the same fail-closed rejection. `bench/market-gate-blood-primary.test.ts` pins the policy, including reason formatting by verdict code.
 
 ## Robinhood Chain family (new chain scope, no wiring)
 

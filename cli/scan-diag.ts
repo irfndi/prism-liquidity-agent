@@ -4,12 +4,9 @@ import * as Layer from "effect/Layer";
 import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import { DbLive } from "../engine/db-service.js";
-import {
-  gateAndRankMarketPools,
-  resolveMarketScanConfig,
-  summarizeRejections,
-} from "../engine/market-gate.js";
-import type { MarketGateConfig, MarketPoolRank } from "../engine/market-gate.js";
+import { gateAndRankMarketPoolsWithKernels } from "../engine/cycle/market-gate-kernel-batch.js";
+import { resolveMarketScanConfig, summarizeRejections } from "../engine/market-gate.js";
+import type { MarketGateConfig, MarketGateResult, MarketPoolRank } from "../engine/market-gate.js";
 import {
   computePoolScore,
   poolScoreInputFromDiscoveredPool,
@@ -296,16 +293,35 @@ function clampScanDiagTop(raw: number | undefined): number {
  * projection can be exercised without the live Meteora universe; the CLI and
  * the MCP tool always use the defaults.
  */
+type ScanDiagAppConfig = Awaited<ReturnType<typeof loadAppConfig>>;
+
 interface ScanDiagLoaders {
   readonly loadAppConfig: () => ReturnType<typeof loadAppConfig>;
   readonly loadUniverse: typeof loadUniverse;
   readonly loadHeldPoolAddresses: () => ReturnType<typeof loadHeldPoolAddresses>;
+  /** Blood-primary admission gate (injectable for tests; defaults to production). */
+  readonly gate?:
+    | ((
+        universe: ReadonlyArray<DiscoveredPool>,
+        appConfig: ScanDiagAppConfig,
+        now: number,
+      ) => Promise<MarketGateResult>)
+    | undefined;
+}
+
+async function defaultScanDiagGate(
+  universe: ReadonlyArray<DiscoveredPool>,
+  appConfig: ScanDiagAppConfig,
+  now: number,
+): Promise<MarketGateResult> {
+  return Effect.runPromise(gateAndRankMarketPoolsWithKernels(universe, appConfig, new Map(), now));
 }
 
 const defaultScanDiagLoaders: ScanDiagLoaders = {
   loadAppConfig,
   loadUniverse,
   loadHeldPoolAddresses,
+  gate: defaultScanDiagGate,
 };
 
 /**
@@ -328,11 +344,15 @@ export async function runScanDiagReport(
   });
   const { appConfig, universe, heldPoolAddresses } = await withConsoleOnStderr(loadAll);
   const gateConfig = gateConfigFrom(appConfig);
-  const { ranked, rejected } = gateAndRankMarketPools(universe, gateConfig);
+  const nowMs = Date.now();
+  const { ranked, rejected } = await (loaders.gate ?? defaultScanDiagGate)(
+    universe,
+    appConfig,
+    nowMs,
+  );
   // #709: score admitted pools from the already-fetched universe rows
   // (zero extra RPC) and order the diagnostic triage held > watchlist >
   // score. Diagnostic only — admission/ranking above is unchanged.
-  const nowMs = Date.now();
   const poolScores = new Map<string, PoolScoreResult>();
   for (const r of ranked) {
     poolScores.set(

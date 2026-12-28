@@ -241,18 +241,22 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
     );
   },
   "market-gate": async (deps) => {
-    const request = marketGateRequest("probe-market-gate", [
-      {
-        name: "pool-a",
-        feesMicro: 1_000_000n,
-        volumeMicro: 5_000_000n,
-        tvlMicro: 100_000_000n,
-        minAprPpm: 100_000,
-        minTurnoverPpm: 100_000,
-        maxTurnoverPpm: 5_000_000,
-      },
-    ]);
-    if (request !== null) await runBloodEntryBatch([request], deps);
+    await runBloodEntryBatch(
+      [
+        marketGateRequest("probe-market-gate", [
+          {
+            name: "pool-a",
+            feesMicro: 1_000_000n,
+            volumeMicro: 5_000_000n,
+            tvlMicro: 100_000_000n,
+            minAprPpm: 100_000,
+            minTurnoverPpm: 100_000,
+            maxTurnoverPpm: 5_000_000,
+          },
+        ]),
+      ],
+      deps,
+    );
   },
   "downtrend-guard": async (deps) => {
     await runBloodEntryBatch(
@@ -466,7 +470,12 @@ export async function probeBloodKernelFamilies(
   const deps: KernelDeps = { worker: options.worker, env };
   const baseline = bloodKernelShadowStats(env).families;
   for (const family of selected) {
-    await FAMILY_EXERCISES[family](deps);
+    try {
+      await FAMILY_EXERCISES[family](deps);
+    } catch {
+      // Primary families throw on worker failure; the soak counters above
+      // already recorded the fallback, and the report marks the family not ok.
+    }
   }
   const stats = bloodKernelShadowStats(env);
   const families = selected.map((family) =>

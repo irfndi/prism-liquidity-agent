@@ -13,12 +13,9 @@
  *     those buckets — a lost row makes the operator fix the wrong knob.
  */
 import { describe, expect, it } from "vitest";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
 import * as fc from "fast-check";
-import {
-  gateAndRankMarketPools,
-  summarizeRejections,
-  type MarketGateConfig,
-} from "../engine/market-gate.js";
+import { summarizeRejections, type MarketGateConfig } from "../engine/market-gate.js";
 import type { DiscoveredPool } from "../engine/services.js";
 import { discoveredPool, SOL_MINT, USDC_MINT } from "./fixtures/synthetic-universe.js";
 
@@ -66,7 +63,9 @@ function admittedAddresses(
   pools: ReadonlyArray<DiscoveredPool>,
   cfg: MarketGateConfig,
 ): Set<string> {
-  return new Set(gateAndRankMarketPools(pools, cfg).ranked.map((entry) => entry.pool.address));
+  return new Set(
+    gateAndRankMarketPoolsOracle(pools, cfg).ranked.map((entry) => entry.pool.address),
+  );
 }
 
 describe("property: admission is monotone in every threshold", () => {
@@ -143,7 +142,7 @@ describe("property: an admitted pool satisfies its own gate", () => {
     await fc.assert(
       fc.property(fc.array(poolArb, { minLength: 1, maxLength: 8 }), (pools) => {
         const cfg = config();
-        const { ranked } = gateAndRankMarketPools(pools, cfg);
+        const { ranked } = gateAndRankMarketPoolsOracle(pools, cfg);
         for (const entry of ranked) {
           const pool = entry.pool;
           // Rank and verdict are computed from the same row: a pool that shows
@@ -165,7 +164,7 @@ describe("property: an admitted pool satisfies its own gate", () => {
   it("emits a finite, non-increasing rank score (no NaN sort order)", async () => {
     await fc.assert(
       fc.property(fc.array(poolArb, { minLength: 1, maxLength: 8 }), (pools) => {
-        const { ranked } = gateAndRankMarketPools(pools, config());
+        const { ranked } = gateAndRankMarketPoolsOracle(pools, config());
         let previous = Number.POSITIVE_INFINITY;
         for (const entry of ranked) {
           // A NaN score makes `sort` return an arbitrary order, so the TOP_K
@@ -185,7 +184,7 @@ describe("property: the rejection histogram is a partition", () => {
     await fc.assert(
       fc.property(fc.array(poolArb, { minLength: 1, maxLength: 8 }), (pools) => {
         const cfg = config();
-        const { ranked, rejected } = gateAndRankMarketPools(pools, cfg);
+        const { ranked, rejected } = gateAndRankMarketPoolsOracle(pools, cfg);
         expect(ranked.length + rejected.length).toBe(pools.length);
 
         const histogram = summarizeRejections(rejected);
@@ -217,7 +216,7 @@ describe("property: the TVL ceiling and floor cannot both be ignored", () => {
         fc.double({ min: 1_000, max: 5_000_000, noNaN: true }),
         (tvl, ceiling) => {
           const pool = discoveredPool({ address: "CeilPool", tvlUsd: tvl, volume24hUsd: tvl });
-          const { ranked } = gateAndRankMarketPools([pool], config({ maxTvlUsd: ceiling }));
+          const { ranked } = gateAndRankMarketPoolsOracle([pool], config({ maxTvlUsd: ceiling }));
           // An upper cap read as a floor (or dropped entirely) sends capital to
           // the >$500k pools that box data shows churning at breakeven.
           if (tvl > ceiling) expect(ranked).toHaveLength(0);
