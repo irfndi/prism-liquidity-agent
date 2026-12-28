@@ -1,10 +1,9 @@
 // Generates the Blood parity fixture table for the settlement dyadic-probe kernel family
 // (`native/blood/probe_kernels.blood`).
 //
-// Oracle: `engine/autonomous/settlement-execution.ts` — `settlementProbeChunk`,
-// `settlementProbeRemainder`, `isUsableProbeChunk` and `SETTLEMENT_IMPACT_PROBE_DIVISORS`,
-// the same functions the settlement sale walks when the full-size quote breaches the
-// shortfall cap. The probed sizes are atomic token units; the TS side uses BigInt and the
+// Oracle: the frozen reference in `./probe-spec.ts`, the same math the Blood
+// kernel owns for the settlement sale dyadic probe ladder (the engine-side
+// TypeScript mirror was retired when `probe` became Blood primary). The probed sizes are atomic token units; the TS side uses BigInt and the
 // kernel takes u64, which is exact for any balance a wallet can hold.
 //
 // Regenerate with: bun run scripts/blood/gen-probe-fixtures.ts
@@ -17,7 +16,7 @@ import {
   isUsableProbeChunk,
   settlementProbeChunk,
   settlementProbeRemainder,
-} from "../../engine/autonomous/settlement-execution.js";
+} from "./probe-spec.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

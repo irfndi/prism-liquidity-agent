@@ -1,11 +1,13 @@
 # Robinhood Chain scope and Blood kernel spec
 
-Status: **scope + `robinhood` pure-kernel family + read-only EVM chain seam.**
-The TS read-only seam (chain descriptor, `ChainContext`, JSON-RPC context,
-EVM CLMM pool read, `PoolFacts` normalization and a read-only venue adapter)
-landed; there is still no signing, transaction construction, submission,
-engine execution wiring or ledger migration. Existing Solana paths are
-unchanged.
+Status: **scope + `robinhood` and `robinhood-permissions` pure-kernel families
++ read-only EVM chain seam wired to the Blood-primary descriptor guard.** The TS
+read-only seam (chain descriptor, `ChainContext`, JSON-RPC context, EVM CLMM
+pool read, `PoolFacts` normalization and a read-only venue adapter) landed and
+the adapter now evaluates the Blood `robinhood-permissions` descriptor guard
+before every pool read (fail-closed to null). There is still no signing,
+transaction construction, submission, engine execution wiring or ledger
+migration. Existing Solana paths are unchanged.
 
 Facts this scope is built on:
 
@@ -179,8 +181,43 @@ Kernels:
 - `market_session_open(nowUtcSecs, openUtcSecs, closeUtcSecs, venueAlwaysOpen)`
 
 The stock-token decimals descriptor (`STOCK_TOKEN_DECIMALS = 18`) is pinned in
-the family and covered by tests; chain IDs `4663` / `46630` remain part of the
-TypeScript chain descriptor until the descriptor-check family lands.
+the family and covered by tests; chain IDs `4663` / `46630` are also pinned by
+the `robinhood-permissions` descriptor guard below.
+
+### Second family: `robinhood-permissions` (Blood primary)
+
+Files:
+
+- `native/blood/robinhood_permissions_kernels.blood` — pure descriptor guard
+  and transfer-restriction screen plus fixture runner.
+- `native/blood/prism_kernels.blood` — `robinhood-permissions` subcommand.
+- `native/blood/fixtures/robinhood-permissions-cases.json` — 10 descriptor +
+  12 permission golden rows (22 rows).
+- `scripts/blood/gen-robinhood-permissions-fixtures.ts` and
+  `scripts/blood/parity-robinhood-permissions.ts` — fixture generator and
+  parity gate over the independent BigInt reference in `robinhood-spec.ts`.
+- `engine/blood-robinhood-kernels.ts` — shared Blood-primary client for both
+  `robinhood` and `robinhood-permissions` (persistent worker, no TS twin).
+
+Kernels:
+
+- `chain_id_ok(chainId)` — accepts mainnet `4663` or testnet `46630` only.
+- `descriptor_ok(networkCode, eip155ChainId, nativeDecimals, stockTokenDecimals)`
+  — the network code selects the expected chain id, ETH stays 18 decimals and
+  stock tokens stay 18-decimal ERC-20s; unknown network codes fail closed.
+- `transfer_restriction_allows(known, paused, frozen, blacklisted,
+  whitelistRequired, whitelisted, transferAgentBlocked, jurisdictionBlocked)` —
+  fail closed on unknown or restricted tokens; an allowlist must explicitly
+  list the token.
+
+The read-only EVM adapter calls `robinhoodDescriptorGuardKernel` before every
+pool read and returns null when the kernel is unavailable or the descriptor is
+invalid. The fee/stock/session kernels are exposed through
+`engine/blood-robinhood-kernels.ts` for the future quote/transaction path;
+RPC/TLS/auth, nonce/gas estimation, transaction construction, signing,
+submission and the SQLite ledger remain TypeScript. Token restriction flag
+decoding is not yet implemented in the read-only adapter, so `safety` fields
+remain null and downstream gates fail closed.
 
 Negative control: the kernel tests include off-by-one boundary cases (one wei
 over the fee cap, one second before/at session close, inverted and empty
@@ -249,13 +286,14 @@ null-metric outcome (`bench/robinhood-chain-seam.test.ts`).
 
 ## 7. Recommended next slice
 
-1. **Permission/descriptor kernel family** (`robinhood_permissions` or extend
-   `robinhood`): chain-constant descriptor checks and transfer-restriction
-   predicates. These remain pure, need no RPC adapter, and are the highest-risk
-   safety surface for tokenized Stock Tokens.
-2. **Wire the read-only adapter** into the venue inspector / a read-only CLI
+1. **Wire the read-only adapter** into the venue inspector / a read-only CLI
    path once a concrete Robinhood DEX pool contract and RPC provider are
-   selected, and add the venue quote source (still read-only).
+   selected, and add the venue quote source (still read-only); the Blood
+   descriptor guard is already on the pool-read path.
+2. **Permission flag decoding**: read transfer-restriction flags in the TS
+   metadata reader and feed them to the already-wired
+   `robinhoodTokenTransferAllowedKernel`, so `safety` metadata stops being
+   null.
 3. **Robinhood DEX liquidity gates**: pool/TVL/utilization kernels once a
    concrete venue quote source is selected — with TVL/volume/fees still
    unavailable from chain RPC unless a vetted indexer is added.

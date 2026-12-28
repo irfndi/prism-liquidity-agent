@@ -27,6 +27,7 @@ import {
 } from "./settlement-retry.js";
 import { evaluateShortfallBlocksKernel } from "../cycle/blood-exit-pipeline.js";
 import { resolveDyadicSaleProbeKernel } from "../blood-ops-market-guards-kernels.js";
+import { evaluateSettlementProbePlanKernel } from "../blood-probe-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 
 const logger = createLogger("autonomous-runtime");
@@ -185,19 +186,6 @@ function settlementVenueQuoteLegs(input: {
   });
 }
 
-/** Probe divisors after the full quote: 1/2, 1/4, then the 1/8 dust floor. */
-export const SETTLEMENT_IMPACT_PROBE_DIVISORS = [2, 4, 8] as const;
-
-/** Dyadic probe chunk: floor-division of the sale amount (`amount / divisor`). */
-export function settlementProbeChunk(amountAtomic: bigint, divisor: number): bigint {
-  return amountAtomic / BigInt(divisor);
-}
-
-/** Re-queued remainder after a dyadic chunk; `chunk + remainder === amount`. */
-export function settlementProbeRemainder(amountAtomic: bigint, chunkAtomic: bigint): bigint {
-  return amountAtomic - chunkAtomic;
-}
-
 /** Guard threshold in percent, or null when the guard is off for this caller. */
 function settlementImpactThresholdPct(input: SettlementProcessorInput): number | null {
   const raw = input.settlementMaxImpactPct;
@@ -207,6 +195,7 @@ function settlementImpactThresholdPct(input: SettlementProcessorInput): number |
 
 interface SettlementSaleProbe {
   readonly chunkAtomic: bigint;
+  readonly remainderAtomic: bigint;
   readonly quote: SwapQuote;
   readonly venueQuote: VenueQuote<SwapQuote>;
   readonly partial: boolean;
@@ -262,15 +251,6 @@ function makeSettlementQuoter(
  * propagates (the caller maps it to the existing retryable semantics — a
  * pinned fail-closed on unquotable sizes, amounts untouched).
  */
-/** A dyadic probe chunk is usable only when it strictly shrinks the sale. */
-export function isUsableProbeChunk(
-  chunkAtomic: bigint,
-  amountAtomic: bigint,
-  previous: bigint,
-): boolean {
-  return chunkAtomic > 0n && chunkAtomic < amountAtomic && chunkAtomic !== previous;
-}
-
 type DyadicProbeOutcome = "failed" | "breaching" | "withinCap";
 
 interface DyadicProbeAttempt<T> {
@@ -305,6 +285,7 @@ function fullSizeSaleProbe(
       return {
         probe: {
           chunkAtomic: amountAtomic,
+          remainderAtomic: 0n,
           quote: full.quote.swap,
           venueQuote: full.quote,
           partial: false,
@@ -317,6 +298,7 @@ function fullSizeSaleProbe(
       return {
         probe: {
           chunkAtomic: amountAtomic,
+          remainderAtomic: 0n,
           quote: full.quote.swap,
           venueQuote: full.quote,
           partial: false,
@@ -347,11 +329,15 @@ function dyadicSaleProbe(
   return Effect.gen(function* () {
     let lastError: Error | null = initialError;
     const attempts: Array<DyadicProbeAttempt<SettlementSaleProbe>> = [];
-    let previousChunk = amountAtomic;
-    for (const divisor of SETTLEMENT_IMPACT_PROBE_DIVISORS) {
-      const chunkAtomic = settlementProbeChunk(amountAtomic, divisor);
-      if (!isUsableProbeChunk(chunkAtomic, amountAtomic, previousChunk)) continue;
-      previousChunk = chunkAtomic;
+    const plan = yield* Effect.promise(() => evaluateSettlementProbePlanKernel(amountAtomic, {}));
+    if (plan === null) {
+      logger.warn(
+        "[settlement-impact-chunk] Blood probe plan unavailable; failing sale attempt closed",
+      );
+      return yield* Effect.fail(new Error("settlement probe kernel unavailable"));
+    }
+    for (const entry of plan) {
+      const chunkAtomic = entry.chunkAtomic;
       const attempt = yield* quoteAt(chunkAtomic, input.maxSwapSlippageBps);
       if ("error" in attempt) {
         lastError = attempt.error;
@@ -360,6 +346,7 @@ function dyadicSaleProbe(
       }
       const probe: SettlementSaleProbe = {
         chunkAtomic,
+        remainderAtomic: entry.remainderAtomic,
         quote: attempt.quote.swap,
         venueQuote: attempt.quote,
         partial: true,
@@ -465,10 +452,9 @@ function resolveSettlementSaleChunk(
 function queueSettlementChunkRemainder(
   input: SettlementProcessorInput,
   job: SettlementJobRecord,
-  amountAtomic: bigint,
   sale: SettlementSaleProbe,
 ): Effect.Effect<boolean, never> {
-  const remainderAtomic = settlementProbeRemainder(amountAtomic, sale.chunkAtomic);
+  const remainderAtomic = sale.remainderAtomic;
   const remainder = buildSettlementRemainderJob(job, remainderAtomic, input.now);
   logger.info("[settlement-impact-chunk] partial sale within impact cap; remainder re-queued", {
     jobId: job.id,
@@ -587,16 +573,13 @@ function quoteAndSubmitSettlement(
         input.now,
       );
       if (sale.partial && sale.chunkAtomic < amountAtomic) {
-        const queued = yield* queueSettlementChunkRemainder(input, job, amountAtomic, sale);
+        const queued = yield* queueSettlementChunkRemainder(input, job, sale);
         if (!queued) {
           return {
             ...confirmed,
             status: "retryable" as const,
             nextRetryAt: nextSettlementRetryAt(input.now, confirmed.attempts),
-            chunkRemainderAtomic: settlementProbeRemainder(
-              amountAtomic,
-              sale.chunkAtomic,
-            ).toString(),
+            chunkRemainderAtomic: sale.remainderAtomic.toString(),
             error: "settlement chunk remainder persist failed — group held unconfirmed for retry",
             updatedAt: input.now,
           };

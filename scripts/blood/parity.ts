@@ -38,13 +38,13 @@ import {
   isMeasuredStatsSource,
   type StatsSource,
 } from "../../engine/types.js";
+import { settlementLegsFixedUsd } from "../../engine/autonomous/settlement-execution.js";
 import {
   SETTLEMENT_IMPACT_PROBE_DIVISORS,
   isUsableProbeChunk,
-  settlementLegsFixedUsd,
   settlementProbeChunk,
   settlementProbeRemainder,
-} from "../../engine/autonomous/settlement-execution.js";
+} from "./probe-spec.js";
 import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
 import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing.js";
@@ -69,6 +69,7 @@ import { makerUnwind } from "./parity-maker-unwind.js";
 import { companionGuard } from "./parity-companion-guard.js";
 import { token2022 } from "./parity-token2022.js";
 import { robinhood } from "./parity-robinhood.js";
+import { robinhoodPermissions } from "./parity-robinhood-permissions.js";
 import { txPriority } from "./parity-tx-priority.js";
 import { versionPolicy } from "./parity-version-policy.js";
 import { copySignal } from "./parity-copy-signal.js";
@@ -1767,6 +1768,7 @@ const FAMILIES = [
   strategyGuard,
   systemOne,
   robinhood,
+  robinhoodPermissions,
   feeDecay,
 ];
 

@@ -1644,7 +1644,7 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 Effect.catch(() => Effect.void),
               );
             });
-          const chunks = feeConversionProbeChunks(totalAtomic);
+          const chunks = yield* Effect.promise(() => feeConversionProbeChunks(totalAtomic));
           let lastError = "fee conversion retry failed";
           for (const chunk of chunks) {
             const attempt = yield* convert({

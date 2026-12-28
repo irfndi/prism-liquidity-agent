@@ -98,3 +98,50 @@ export function marketSessionOpen(
   if (venueAlwaysOpen) return true;
   return equitySessionOpen(nowUtcSecs, openUtcSecs, closeUtcSecs);
 }
+
+export function robinhoodChainIdOk(chainId: bigint): boolean {
+  return (
+    chainId === BigInt(ROBINHOOD_MAINNET_CHAIN_ID) || chainId === BigInt(ROBINHOOD_TESTNET_CHAIN_ID)
+  );
+}
+
+export function robinhoodDescriptorOk(
+  networkCode: number,
+  eip155ChainId: bigint,
+  nativeDecimals: number,
+  stockTokenDecimals: number,
+): boolean {
+  if (networkCode !== 0 && networkCode !== 1) return false;
+  const expected = networkCode === 0 ? ROBINHOOD_MAINNET_CHAIN_ID : ROBINHOOD_TESTNET_CHAIN_ID;
+  return (
+    eip155ChainId === BigInt(expected) &&
+    nativeDecimals === 18 &&
+    stockTokenDecimals === STOCK_TOKEN_DECIMALS
+  );
+}
+
+export interface RobinhoodPermissionFlags {
+  readonly known: boolean;
+  readonly paused: boolean;
+  readonly frozen: boolean;
+  readonly blacklisted: boolean;
+  readonly whitelistRequired: boolean;
+  readonly whitelisted: boolean;
+  readonly transferAgentBlocked: boolean;
+  readonly jurisdictionBlocked: boolean;
+}
+
+export function robinhoodTransferRestrictionAllows(flags: RobinhoodPermissionFlags): boolean {
+  if (
+    !flags.known ||
+    flags.paused ||
+    flags.frozen ||
+    flags.blacklisted ||
+    flags.transferAgentBlocked ||
+    flags.jurisdictionBlocked
+  ) {
+    return false;
+  }
+  if (flags.whitelistRequired) return flags.whitelisted;
+  return true;
+}

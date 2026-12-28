@@ -39,11 +39,15 @@ import type {
   VenuePoolToken,
 } from "../venue-model.js";
 import {
+  ROBINHOOD_MAINNET_CHAIN_ID,
+  ROBINHOOD_STOCK_TOKEN_DECIMALS,
+  ROBINHOOD_TESTNET_CHAIN_ID,
   createRobinhoodEvmChainContext,
   parseEvmAddress,
   type EvmRpcFetch,
   type RobinhoodNetwork,
 } from "../chains/robinhood.js";
+import { robinhoodDescriptorGuardKernel } from "../blood-robinhood-kernels.js";
 
 const ROBINHOOD_EVM_VENUE_ID = "robinhood-evm" as const;
 
@@ -258,6 +262,20 @@ async function readRobinhoodEvmPool(
 ): Promise<RobinhoodEvmPoolRead | null> {
   const pool = parseEvmAddress(poolAddress);
   if (pool === null) return null;
+  const network =
+    chain.eip155ChainId === ROBINHOOD_MAINNET_CHAIN_ID
+      ? "mainnet"
+      : chain.eip155ChainId === ROBINHOOD_TESTNET_CHAIN_ID
+        ? "testnet"
+        : null;
+  if (network === null) return null;
+  const descriptorOk = await robinhoodDescriptorGuardKernel({
+    network,
+    eip155ChainId: chain.eip155ChainId,
+    nativeAssetDecimals: chain.nativeAsset.decimals,
+    stockTokenDecimals: ROBINHOOD_STOCK_TOKEN_DECIMALS,
+  });
+  if (!descriptorOk) return null;
   const [token0Hex, token1Hex, feeHex, tickSpacingHex, slot0Hex, liquidityHex] = await Promise.all([
     chain.call(pool, SELECTORS.token0),
     chain.call(pool, SELECTORS.token1),
