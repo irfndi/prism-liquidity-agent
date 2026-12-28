@@ -516,6 +516,7 @@ interface BloodKernelShadowState {
   latencies: number[];
   latencyCursor: number;
   families: Map<string, BloodKernelFamilyShadowState>;
+  generation: number;
   lastLogAtMs: Map<string, number>;
   suppressedSinceLog: Map<string, number>;
 }
@@ -532,6 +533,7 @@ const shadowState: BloodKernelShadowState = {
   latencies: [],
   latencyCursor: 0,
   families: new Map(),
+  generation: 0,
   lastLogAtMs: new Map(),
   suppressedSinceLog: new Map(),
 };
@@ -574,6 +576,7 @@ export function resetBloodKernelShadowStats(): void {
   shadowState.latencies = [];
   shadowState.latencyCursor = 0;
   shadowState.families.clear();
+  shadowState.generation += 1;
   shadowState.lastLogAtMs.clear();
   shadowState.suppressedSinceLog.clear();
 }
@@ -766,14 +769,18 @@ function compareShadowResult<T>(
   options: BloodKernelWithFallbackOptions<T>,
   raw: string,
   workerEnabled: boolean,
+  generation: number,
 ): T {
   const tsValue = options.fallback();
+  const current = shadowState.generation === generation;
   let bloodValue: T;
   try {
     bloodValue = parseBloodResult(raw, options.schema);
   } catch {
-    shadowState.fallbacks += 1;
-    familyShadowState(options.family).fallbacks += 1;
+    if (current) {
+      shadowState.fallbacks += 1;
+      familyShadowState(options.family).fallbacks += 1;
+    }
     return tsValue;
   }
   const bloodText = normalizeForCompare(bloodValue);
@@ -782,12 +789,14 @@ function compareShadowResult<T>(
     return workerEnabled ? bloodValue : tsValue;
   }
   const nowMs = options.nowMs?.() ?? Date.now();
-  shadowState.mismatches += 1;
-  shadowState.lastMismatchFamily = options.family;
-  shadowState.lastMismatchAtMs = nowMs;
-  const familyState = familyShadowState(options.family);
-  familyState.mismatches += 1;
-  familyState.lastMismatchAtMs = nowMs;
+  if (current) {
+    shadowState.mismatches += 1;
+    shadowState.lastMismatchFamily = options.family;
+    shadowState.lastMismatchAtMs = nowMs;
+    const familyState = familyShadowState(options.family);
+    familyState.mismatches += 1;
+    familyState.lastMismatchAtMs = nowMs;
+  }
   logShadowMismatch(options, digestJson(bloodText), digestJson(oracleText), nowMs);
   return tsValue;
 }
@@ -797,6 +806,7 @@ async function runShadowComparison<T>(
   workerEnabled: boolean,
   worker: BloodKernelWorker | null,
 ): Promise<T> {
+  const generation = shadowState.generation;
   shadowState.calls += 1;
   familyShadowState(options.family).calls += 1;
   if (worker === null) {
@@ -811,14 +821,17 @@ async function runShadowComparison<T>(
   } catch {
     raw = null;
   }
-  shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+  const current = shadowState.generation === generation;
+  if (current) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
   if (raw === null) {
-    shadowState.fallbacks += 1;
-    familyShadowState(options.family).fallbacks += 1;
+    if (current) {
+      shadowState.fallbacks += 1;
+      familyShadowState(options.family).fallbacks += 1;
+    }
     return options.fallback();
   }
-  recordLatency(options.family, performance.now() - started);
-  return compareShadowResult(options, raw, workerEnabled);
+  if (current) recordLatency(options.family, performance.now() - started);
+  return compareShadowResult(options, raw, workerEnabled, generation);
 }
 
 async function runWorkerOrFallback<T>(
@@ -907,6 +920,7 @@ export async function runBloodKernelBatchWithFallback(
     return tasks.map((task) => task.fallback());
   }
 
+  const generation = shadowState.generation;
   const started = performance.now();
   let outcomes: readonly BloodKernelBatchOutcome[] | null = null;
   try {
@@ -916,9 +930,12 @@ export async function runBloodKernelBatchWithFallback(
   } catch {
     outcomes = null;
   }
-  if (shadowEnabled) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+  const current = shadowState.generation === generation;
+  if (shadowEnabled && current) {
+    shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+  }
   if (outcomes === null) {
-    if (shadowEnabled) {
+    if (shadowEnabled && current) {
       shadowState.fallbacks += tasks.length;
       for (const task of tasks) familyShadowState(task.family).fallbacks += 1;
     }
@@ -938,37 +955,46 @@ export async function runBloodKernelBatchWithFallback(
     });
   }
 
-  shadowState.calls += tasks.length;
-  for (const task of tasks) familyShadowState(task.family).calls += 1;
-  const elapsed = performance.now() - started;
-  recordAggregateLatency(elapsed);
-  for (const task of tasks) recordFamilyLatency(task.family, elapsed);
+  if (current) {
+    shadowState.calls += tasks.length;
+    for (const task of tasks) familyShadowState(task.family).calls += 1;
+    const elapsed = performance.now() - started;
+    recordAggregateLatency(elapsed);
+    for (const task of tasks) recordFamilyLatency(task.family, elapsed);
+  }
+  // oxlint-disable-next-line complexity -- per-item outcome, decode, and reset-generation checks.
   return tasks.map((task, index) => {
     const outcome = results[index];
     const tsValue = task.fallback();
     if (outcome === undefined || !outcome.ok) {
-      shadowState.fallbacks += 1;
-      familyShadowState(task.family).fallbacks += 1;
+      if (current) {
+        shadowState.fallbacks += 1;
+        familyShadowState(task.family).fallbacks += 1;
+      }
       return tsValue;
     }
     let bloodValue: unknown;
     try {
       bloodValue = parseBloodResult(outcome.result, task.schema);
     } catch {
-      shadowState.fallbacks += 1;
-      familyShadowState(task.family).fallbacks += 1;
+      if (current) {
+        shadowState.fallbacks += 1;
+        familyShadowState(task.family).fallbacks += 1;
+      }
       return tsValue;
     }
     const bloodText = normalizeForCompare(bloodValue);
     const oracleText = normalizeForCompare(tsValue);
     if (bloodText === oracleText) return workerEnabled ? bloodValue : tsValue;
     const nowMs = options.nowMs?.() ?? Date.now();
-    shadowState.mismatches += 1;
-    shadowState.lastMismatchFamily = task.family;
-    shadowState.lastMismatchAtMs = nowMs;
-    const familyState = familyShadowState(task.family);
-    familyState.mismatches += 1;
-    familyState.lastMismatchAtMs = nowMs;
+    if (current) {
+      shadowState.mismatches += 1;
+      shadowState.lastMismatchFamily = task.family;
+      shadowState.lastMismatchAtMs = nowMs;
+      const familyState = familyShadowState(task.family);
+      familyState.mismatches += 1;
+      familyState.lastMismatchAtMs = nowMs;
+    }
     logShadowMismatch(
       {
         family: task.family,

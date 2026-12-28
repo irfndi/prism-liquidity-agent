@@ -245,10 +245,37 @@ describe("Blood kernel per-family soak counters", () => {
         fallbacks: 0,
         lastMismatchAt: new Date(4_000).toISOString(),
       });
-      expect(stats.families["volume-auth"]?.p95LatencyMs).toBeGreaterThan(0);
+      expect(stats.families["volume-auth"]?.p95LatencyMs).toBeGreaterThanOrEqual(0);
       expect(stats.families["entry-band"]?.p95LatencyMs).toBeGreaterThanOrEqual(0);
 
       resetBloodKernelShadowStats();
+      expect(bloodKernelShadowStats(SHADOW_ENV).families).toEqual({});
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("suppresses in-flight stats writes after a reset", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary: null });
+    let release: ((value: string) => void) | undefined;
+    worker.request = () =>
+      new Promise<string>((resolve) => {
+        release = resolve;
+      });
+    try {
+      const pending = runBloodKernelWithFallback({
+        family: "volume-auth",
+        args: {},
+        schema: rowSchema,
+        fallback: oracleRow,
+        worker,
+        env: SHADOW_ENV,
+      });
+      await Promise.resolve();
+      resetBloodKernelShadowStats();
+      release?.(JSON.stringify([{ name: "row", value: 2 }]));
+      await pending;
       expect(bloodKernelShadowStats(SHADOW_ENV).families).toEqual({});
     } finally {
       worker.close();

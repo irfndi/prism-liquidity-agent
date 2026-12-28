@@ -8,6 +8,7 @@
  * Usage:
  *   bun run blood:probe [--json] [--family <name>]...
  */
+import { createBloodKernelWorker } from "../../engine/blood-kernels-worker.js";
 import {
   PROBED_BLOOD_KERNEL_FAMILIES,
   probeBloodKernelFamilies,
@@ -49,9 +50,16 @@ async function main(): Promise<void> {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(2);
   }
-  const report = await probeBloodKernelFamilies({
-    families: families ?? undefined,
-  });
+  const worker = createBloodKernelWorker();
+  let report;
+  try {
+    report = await probeBloodKernelFamilies({
+      worker,
+      families: families ?? undefined,
+    });
+  } finally {
+    worker.close();
+  }
   if (argv.includes("--json")) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else {

@@ -421,13 +421,15 @@ function isProbedFamily(family: string): family is ProbedBloodKernelFamily {
   return PROBED_BLOOD_KERNEL_FAMILIES.some((known) => known === family);
 }
 
+// oxlint-disable-next-line complexity -- baseline-delta projection of one family's counters.
 function probeFamilyReport(
   family: string,
-  stat: BloodKernelFamilyStats | undefined,
+  before: BloodKernelFamilyStats | undefined,
+  after: BloodKernelFamilyStats | undefined,
 ): BloodKernelProbeFamilyReport {
-  const calls = stat === undefined ? 0 : stat.calls;
-  const mismatches = stat === undefined ? 0 : stat.mismatches;
-  const fallbacks = stat === undefined ? 0 : stat.fallbacks;
+  const calls = Math.max(0, (after?.calls ?? 0) - (before?.calls ?? 0));
+  const mismatches = Math.max(0, (after?.mismatches ?? 0) - (before?.mismatches ?? 0));
+  const fallbacks = Math.max(0, (after?.fallbacks ?? 0) - (before?.fallbacks ?? 0));
   return {
     family,
     executed: calls > 0,
@@ -435,8 +437,9 @@ function probeFamilyReport(
     calls,
     mismatches,
     fallbacks,
-    lastMismatchAt: stat === undefined ? null : stat.lastMismatchAt,
-    p95LatencyMs: stat === undefined ? 0 : stat.p95LatencyMs,
+    lastMismatchAt: mismatches > 0 && after !== undefined ? after.lastMismatchAt : null,
+    // The p95 window is process-wide for the family, not a per-probe delta.
+    p95LatencyMs: after?.p95LatencyMs ?? 0,
   };
 }
 
@@ -457,11 +460,14 @@ export async function probeBloodKernelFamilies(
   const requested: readonly string[] = options.families ?? PROBED_BLOOD_KERNEL_FAMILIES;
   const selected = PROBED_BLOOD_KERNEL_FAMILIES.filter((family) => requested.includes(family));
   const deps: KernelDeps = { worker: options.worker, env };
+  const baseline = bloodKernelShadowStats(env).families;
   for (const family of selected) {
     if (isProbedFamily(family)) await FAMILY_EXERCISES[family](deps);
   }
   const stats = bloodKernelShadowStats(env);
-  const families = selected.map((family) => probeFamilyReport(family, stats.families[family]));
+  const families = selected.map((family) =>
+    probeFamilyReport(family, baseline[family], stats.families[family]),
+  );
   return {
     ok: families.length > 0 && families.every((family) => family.executed && family.agreed),
     workerEnabled: stats.workerEnabled,
