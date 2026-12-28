@@ -121,7 +121,7 @@ describe("tx-priority hard-capped priority fees", () => {
           }
           const maxAllowed = Math.floor((maxFeeLamports * 1_000_000) / computeUnitLimit);
           if (maxAllowed === 0) {
-            expect(price).toBeNull();
+            expect(price).toBe(0);
             return;
           }
           expect(price).not.toBeNull();

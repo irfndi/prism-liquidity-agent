@@ -455,6 +455,16 @@ describe("dynamic fee cache transitions and application", () => {
     expect(decodedPrice(dynamicZero!.data)).toBe(0);
   });
 
+  it("returns an explicit zero-price instruction when the enabled static clamp yields zero", async () => {
+    const instruction = await selectedPriorityFeeInstruction(
+      200_000,
+      selection({ microLamports: 1_000, maxFeeLamports: 0 }),
+    );
+    expect(instruction).toBeDefined();
+    expect(instruction!.programId.equals(ComputeBudgetProgram.programId)).toBe(true);
+    expect(decodedPrice(instruction!.data)).toBe(0);
+  });
+
   it("applies the dynamic estimate to a compiled versioned transaction", async () => {
     // Regression: the compiled path used the static-only price and returned
     // early when both statics were zero, so a cached estimate never reached

@@ -73,7 +73,10 @@ export interface PriorityFeeSelection {
  * price cannot stay active when the estimate (or the lamport cap) says zero.
  * Without the explicit instruction the prior price would survive silently.
  * The static path keeps its disabled semantics: a zero static price adds no
- * instruction and leaves the transaction unchanged.
+ * instruction and leaves the transaction unchanged. An enabled static policy
+ * whose Blood clamp returns zero (including the worker-failure failure policy)
+ * returns an explicit zero-price instruction so a transaction-supplied price
+ * is replaced rather than retained.
  */
 export async function selectedPriorityFeeInstruction(
   computeUnitLimit: number,
@@ -87,16 +90,19 @@ export async function selectedPriorityFeeInstruction(
     });
     return capped[0] ?? ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 });
   }
-  if (selection.microLamports <= 0 && selection.exitMicroLamports <= 0) return undefined;
-  return (
-    await buildCappedPriorityFeeInstructions({
-      computeUnitLimit,
-      microLamports: selection.microLamports,
-      maxFeeLamports: selection.maxFeeLamports,
-      isExit: selection.isExit === true,
-      exitMicroLamports: selection.exitMicroLamports,
-    })
-  )[0];
+  const staticRequested =
+    selection.isExit === true && selection.exitMicroLamports > 0
+      ? selection.exitMicroLamports
+      : selection.microLamports;
+  if (staticRequested <= 0) return undefined;
+  const staticInstruction = await buildCappedPriorityFeeInstructions({
+    computeUnitLimit,
+    microLamports: selection.microLamports,
+    maxFeeLamports: selection.maxFeeLamports,
+    isExit: selection.isExit === true,
+    exitMicroLamports: selection.exitMicroLamports,
+  });
+  return staticInstruction[0] ?? ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 });
 }
 
 /**
