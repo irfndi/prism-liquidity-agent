@@ -53,7 +53,7 @@ describe("venue descriptor quoting (quoteEnter / quoteExit per venue)", () => {
       expect(quote.venue).toBe(venue.id);
       expect(quote.chainId).toBe(descriptor.chainId);
       expect(quote.direction).toBe("exit");
-      expect(quote.quotingEntryPoint).toBe("jupiter");
+      expect(quote.quotingEntryPoint).toBe(descriptor.quotingEntryPoint);
       expect(quote.outputAmountAtomic).toBe(12_000_000n);
       expect(quote.spotValueUsd).toBeCloseTo(2, 10);
       expect(quote.quotedOutputUsd).toBeCloseTo(1.8, 10);

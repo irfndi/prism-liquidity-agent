@@ -342,6 +342,7 @@ export function parseVenueId(value: SqlValue | undefined): VenueId {
     case "raydium-cpmm":
     case "raydium-clmm":
     case "orca-whirlpool":
+    case "robinhood-evm":
       return value;
     default:
       throw new Error(`Unknown venue id in database: ${String(value)}`);

@@ -129,6 +129,20 @@ const EXPECTED_CAPABILITIES = {
     hasBinUtilization: false,
     safetySource: "onchain-and-token-risk-only",
   },
+  "robinhood-evm": {
+    id: "robinhood-evm",
+    label: "Robinhood Chain EVM",
+    programId: "robinhood-evm",
+    pricingModel: "concentrated-ticks",
+    positionModel: "position-nft",
+    feeAccounting: "claimable-fees",
+    ranged: true,
+    atomicRebalance: false,
+    supportsLockOrVesting: false,
+    hasClaimableRewards: false,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+  },
 } satisfies Record<VenueId, CapabilitySnapshot>;
 
 const CAPABILITY_KEYS = [
@@ -154,6 +168,7 @@ const EXPECTED_CAPABILITY_IDS: ReadonlyArray<VenueId> = [
   "raydium-clmm",
   "orca-whirlpool",
   "meteora-damm-v2",
+  "robinhood-evm",
 ];
 
 const EXPECTED_REGISTRY_FIELDS = [
@@ -175,9 +190,9 @@ const EXPECTED_REGISTRY_FIELDS = [
 ] as const;
 
 describe("unified venue descriptor parity", () => {
-  it("matches the legacy capability table field-for-field for all seven venues", () => {
+  it("matches the legacy capability table field-for-field for all eight venues", () => {
     const capabilitiesById = new Map(VENUE_CAPABILITIES.map((venue) => [venue.id, venue]));
-    expect(capabilitiesById.size).toBe(7);
+    expect(capabilitiesById.size).toBe(8);
     for (const id of EXPECTED_CAPABILITY_IDS) {
       const expected = EXPECTED_CAPABILITIES[id];
       const descriptor = venueById(id);
@@ -185,8 +200,14 @@ describe("unified venue descriptor parity", () => {
       for (const key of CAPABILITY_KEYS) {
         expect(descriptor[key]).toEqual(expected[key]);
       }
-      expect(descriptor.chainId).toBe("solana");
-      expect(descriptor.quotingEntryPoint).toBe("jupiter");
+      if (id === "robinhood-evm") {
+        expect(descriptor.chainId).toBe("robinhood");
+        expect(descriptor.quotingEntryPoint).toBe("evm");
+        expect(descriptor.execution).toBeNull();
+      } else {
+        expect(descriptor.chainId).toBe("solana");
+        expect(descriptor.quotingEntryPoint).toBe("jupiter");
+      }
       expect(venueByProgramId(expected.programId)).toBe(descriptor);
     }
   });

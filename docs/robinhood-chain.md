@@ -1,8 +1,11 @@
 # Robinhood Chain scope and Blood kernel spec
 
-Status: **scope + first pure-kernel family drafted (`robinhood`).** There is no
-EVM adapter, engine wiring, signing, RPC, or ledger migration in this slice.
-Existing Solana paths are unchanged.
+Status: **scope + `robinhood` pure-kernel family + read-only EVM chain seam.**
+The TS read-only seam (chain descriptor, `ChainContext`, JSON-RPC context,
+EVM CLMM pool read, `PoolFacts` normalization and a read-only venue adapter)
+landed; there is still no signing, transaction construction, submission,
+engine execution wiring or ledger migration. Existing Solana paths are
+unchanged.
 
 Facts this scope is built on:
 
@@ -105,18 +108,31 @@ The kernels are unusable without an adapter seam. The TS side owns:
 
 1. **Chain descriptor** — `chainId` (`4663`/`46630`), name, RPC endpoints,
    native gas token (`ETH`, 18 decimals), explorer and the stock-token list.
-   The descriptor is checked before any mode is enabled.
+   The descriptor is checked before any mode is enabled. *Landed read-only:*
+   `engine/chains/robinhood.ts` carries the network/chain-id/native-asset/
+   stock-token-decimals descriptor and reads `ROBINHOOD_RPC_URL`; the
+   stock-token address list and explorer URL await the venue metadata slice
+   and are never fabricated.
 2. **EVM RPC adapter** — typed methods for `eth_chainId`, latest block
    `baseFeePerGas`, `eth_getTransactionCount`, `eth_estimateGas`,
    `eth_sendRawTransaction` and receipt reads, with pacing, provider failover
-   and breaker behavior matching the existing adapter architecture.
+   and breaker behavior matching the existing adapter architecture. *Landed
+   read-only:* `evm_chainId`, latest-block `baseFeePerGas` and `eth_call`
+   through `engine/chain-context.ts` + `engine/chains/robinhood.ts`; nonce,
+   gas estimation for a transaction, submission and receipts stay future TS
+   work behind the same ownership line.
 3. **EIP-1559 fee source** — supplies `baseFeePerGas`, a priority-fee
    suggestion and the caller's fee budget in wei as decimal strings. It may
    call the `robinhood` kernel checks before constructing a transaction.
+   *Landed read-only:* `readBaseFeePerGasWei()` returns an exact wei bigint;
+   priority-fee suggestion and transaction construction are not in this slice.
 4. **Stock-token metadata and quote source** — decimals, lot size in base
    units, minimum/tradable amounts, plus a quote source for the DEX venue
    (pool liquidity, price, estimated fill). The adapter converts amounts to
    decimal strings; the kernel decides whole lots and lot remainders.
+   *Landed read-only:* the EVM adapter reads token `decimals()`/`symbol()`,
+   pool `slot0()`/`liquidity()`/`fee()`/`tickSpacing()` and normalizes them
+   into `VenuePoolSnapshot` + `PoolFacts`; no swap quote source yet.
 5. **Trading calendar input** — the host computes US equity session boundaries
    in UTC seconds (with DST and holidays) and the venue kind; holidays can be
    encoded as a closed/empty window. The kernel does not read a clock or a
@@ -128,9 +144,8 @@ The kernels are unusable without an adapter seam. The TS side owns:
    that sends fixture-shaped payloads, maps outputs back to typed results and
    records decisions in the audit trail. The SQLite ledger needs a `chain_id`
    column (and position identity must include the chain) before any position
-   is persisted.
-
-No part of this seam is implemented in this slice.
+   is persisted. (The `chain_id` identity column landed in migration v63; no
+   Robinhood position rows are written in this read-only slice.)
 
 ## 5. First family: `robinhood`
 
@@ -180,15 +195,67 @@ bun run verify:blood robinhood      # with blood on PATH or BLOOD_BIN set
 bun run blood:bandage
 ```
 
-## 6. Recommended next slice
+## 6. Read-only EVM chain seam (landed)
+
+Files:
+
+- `engine/chain-context.ts` — `ChainContext`, `EvmReadOnlyChainContext`,
+  `VenueReadOnlyAdapter` (the read-only subset of `VenueExecutionAdapter`:
+  `venue` + `getPool`, plus `readPoolFacts`). No signer, nonce/gas mutation,
+  transaction construction or submission method exists on the interface.
+- `engine/chains/robinhood.ts` — Robinhood Chain descriptor (chain ids
+  `4663`/`46630`, native ETH 18 decimals, stock-token decimals 18, ledger chain
+  tag `"robinhood"`), EVM address boundary, and a read-only JSON-RPC context
+  that verifies `eth_chainId` before any read. The RPC URL is resolved from
+  `ROBINHOOD_RPC_URL` (or the explicit option); no endpoint is invented.
+- `engine/venues/robinhood-evm-readonly.ts` — the `"robinhood-evm"` venue
+  descriptor's read-only adapter. It reads a standard Uniswap-v3-style CLMM
+  pool (`token0`, `token1`, `fee`, `tickSpacing`, `slot0`, `liquidity`) plus
+  ERC-20 `decimals`/`symbol` via `eth_call`, and normalizes the result into
+  `VenuePoolSnapshot` and `PoolFacts`.
+- `engine/venue.ts` — the `"robinhood-evm"` descriptor is capability-only
+  (`execution: null`, chain `"robinhood"`, concentrated-tick semantics,
+  `quotingEntryPoint: "evm"`); it is never added to the Solana execution
+  registry.
+
+### Fields Robinhood Chain RPC does not expose (all explicitly `null`)
+
+Plain chain RPC has no indexer, so these metrics are `null`, never zero:
+
+- **TVL USD, 24h volume, 24h fees, APR, token USD prices** —
+  `tvlUsd`/`volume24hUsd`/`fees24hUsd`/`aprPct`/`token.priceUsd` are null and
+  `statsSource` is `"unknown"`. The engine's measured-volume/measured-fee
+  signals therefore stay unmeasured and ENTER gates fail closed.
+- **Safe metadata** — `blacklisted`/`verifiedX`/`verifiedY`/`freezeDisabledX`/
+  `freezeDisabledY`/`hasWarning` stay null until the permission family
+  decodes the token restriction flags; triage emits the safety-incomplete
+  warning.
+- **Net drift** — `PoolFacts.netDriftBps` is null (no snapshot history in this
+  slice) and `driftGateRejectedFromFacts` rejects unknown drift, so the drift
+  ENTER gate fails closed.
+- **Bin geometry and utilization** — active/lower/upper bin, bin step, drift
+  bins and bin utilization are null because the descriptor is a
+  concentrated-tick venue and declares `hasBinUtilization: false`.
+- **Position range** — `PoolFacts.inRange` and edge distances stay null unless
+  a caller supplies the position tick range to `readPoolFacts(poolAddress,
+  { lowerTick, upperTick })`; the read alone never guesses a range.
+- **Safety/limits** — no swap quote, no position/NFT read, no transaction
+  path and no execution-mode approval exist in this slice; the venue is
+  capability-only read surface.
+
+Reads fail closed to null on invalid address, chain-id mismatch, HTTP/RPC
+error, timeout or malformed payload. Tests pin the normalization and every
+null-metric outcome (`bench/robinhood-chain-seam.test.ts`).
+
+## 7. Recommended next slice
 
 1. **Permission/descriptor kernel family** (`robinhood_permissions` or extend
    `robinhood`): chain-constant descriptor checks and transfer-restriction
    predicates. These remain pure, need no RPC adapter, and are the highest-risk
    safety surface for tokenized Stock Tokens.
-2. **TS read-only adapter seam**: chain descriptor, read-only EVM RPC client
-   (chain ID, block base fee, token metadata/decimals, quote source) and the
-   SQLite `chain_id` migration, with the `robinhood` kernels dispatched in
-   shadow mode. No signing or submission in that slice.
+2. **Wire the read-only adapter** into the venue inspector / a read-only CLI
+   path once a concrete Robinhood DEX pool contract and RPC provider are
+   selected, and add the venue quote source (still read-only).
 3. **Robinhood DEX liquidity gates**: pool/TVL/utilization kernels once a
-   concrete venue quote source is selected.
+   concrete venue quote source is selected — with TVL/volume/fees still
+   unavailable from chain RPC unless a vetted indexer is added.

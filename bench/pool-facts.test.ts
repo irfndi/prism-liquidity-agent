@@ -47,7 +47,7 @@ describe("PoolFacts capability projection per venue", () => {
       });
       const isBins = venue.pricingModel === "bins";
       const isTicks = venue.pricingModel === "concentrated-ticks";
-      expect(facts.chainId).toBe("solana");
+      expect(facts.chainId).toBe(venueById(venue.id).chainId);
       expect(facts.ranged).toBe(venue.ranged);
       expect(facts.spacingBps).toBe(isBins ? 100 : isTicks ? 60 : null);
       expect(facts.activeBinId).toBe(isBins ? 101 : null);

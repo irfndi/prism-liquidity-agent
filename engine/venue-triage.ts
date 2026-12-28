@@ -63,6 +63,8 @@ function poolKindForVenue(venue: VenueId): PoolKind {
     case "raydium-cpmm":
     case "meteora-damm-v2":
       return "cpmm";
+    case "robinhood-evm":
+      return "uniswap_v3";
   }
 }
 
@@ -81,10 +83,11 @@ function binsWarnings(liquidity: Extract<VenueLiquidityState, { kind: "bins" }>)
 }
 
 function tickWarnings(liquidity: Extract<VenueLiquidityState, { kind: "ticks" }>): string[] {
-  if (liquidity.sqrtPriceX64 === null) {
+  const sqrtPrice = liquidity.sqrtPriceX96 ?? liquidity.sqrtPriceX64;
+  if (sqrtPrice === null || sqrtPrice === undefined) {
     return ["tick pool sqrt price missing — mark unavailable"];
   }
-  return parseAtomicOrNull(liquidity.sqrtPriceX64) === null
+  return parseAtomicOrNull(sqrtPrice) === null
     ? ["tick pool sqrt price is not a valid integer string — mark unavailable"]
     : [];
 }
