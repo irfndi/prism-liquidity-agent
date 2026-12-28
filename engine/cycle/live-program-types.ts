@@ -547,7 +547,7 @@ export interface LiveProgramRuntime {
   launchPeakFees1h: Map<string, number>;
   /** In-memory per-position peak measured 1h fees (USD) for the normal-lane
    *  [fee-decay] exit; seeded on the first post-entry datapi observation. */
-  feeDecayPeakFees1h: Map<string, number>;
+  feeDecayPeakCents: Map<string, number>;
   runnerAdmittedPoolsCache: ReadonlySet<string>;
   runnerAdmittedPoolSet: () => ReadonlySet<string>;
   /** Open launch/runner slot claims this cycle (measured APR at or above the

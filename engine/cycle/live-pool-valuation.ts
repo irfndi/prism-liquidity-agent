@@ -1166,14 +1166,14 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
   // Normal-lane fee-decay peak pruning: drop entries for closed positions or
   // rows outside the normal lane (launch/hot-window own their lifecycles).
   function pruneFeeDecayPeaks(): void {
-    for (const pid of rt.feeDecayPeakFees1h.keys()) {
+    for (const pid of rt.feeDecayPeakCents.keys()) {
       const tracked = rt.trackedPositions.get(pid);
       if (
         tracked === undefined ||
         tracked.closedAt !== null ||
         !isFeeDecayNormalLane(tracked.positionMode)
       ) {
-        rt.feeDecayPeakFees1h.delete(pid);
+        rt.feeDecayPeakCents.delete(pid);
       }
     }
   }

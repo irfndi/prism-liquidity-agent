@@ -4,6 +4,7 @@
 import { z } from "zod";
 import type { JsonValue } from "../../engine/types.js";
 import { capitalKernelRow } from "./oracle-capital-exit.js";
+import { feeDecayKernelRow } from "./oracle-fee-decay.js";
 import {
   feeAprBelowFloorMicro,
   turnoverAboveCeilingMicro,
@@ -68,6 +69,22 @@ const capitalCaseArgSchema = z.object({
   trailing_bps: z.number(),
 });
 
+const feeDecayArgSchema = z.object({
+  name: z.string(),
+  enabled: z.boolean(),
+  normal_lane: z.boolean(),
+  measured: z.boolean(),
+  hold_bias: z.boolean(),
+  in_range_non_underwater: z.boolean(),
+  age_ms: z.number().int().nonnegative(),
+  min_age_ms: z.number().int().nonnegative(),
+  prev_peak_cents: z.number().int().nonnegative(),
+  current_cents: z.number().int().nonnegative(),
+  decay_bps: z.number().int().nonnegative(),
+  expected_peak_cents: z.number().int().nonnegative(),
+  expected_fires: z.boolean(),
+});
+
 const tvlThresholdArgSchema = z.object({
   name: z.string(),
   tvl_micro: z.number(),
@@ -84,6 +101,10 @@ export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): 
   if (family === "capital") {
     const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
     return JSON.stringify(cases.map((c) => capitalKernelRow(c)));
+  }
+  if (family === "fee-decay") {
+    const { cases } = z.object({ cases: z.array(feeDecayArgSchema) }).parse(args);
+    return JSON.stringify(cases.map((c) => feeDecayKernelRow(c)));
   }
   if (family === "tvl-threshold") {
     const { cases } = z.object({ cases: z.array(tvlThresholdArgSchema) }).parse(args);

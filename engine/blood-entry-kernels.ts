@@ -729,6 +729,110 @@ export function capitalExitRequest(
   };
 }
 
+// ─── fee-decay (normal-lane 1h fee-decay EXIT) ──────────────────────────────
+
+export interface FeeDecayRow {
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly normalLane: boolean;
+  readonly measured: boolean;
+  readonly holdBias: boolean;
+  readonly inRangeNonUnderwater: boolean;
+  readonly ageMs: number;
+  readonly minAgeMs: number;
+  readonly prevPeakCents: number;
+  readonly currentCents: number;
+  readonly decayBps: number;
+}
+
+export interface FeeDecayDecision {
+  readonly peakCents: number;
+  readonly fires: boolean;
+}
+
+const feeDecayOutputSchema = z
+  .array(
+    z.object({
+      name: z.string(),
+      peakCents: z.number().int().nonnegative(),
+      fires: z.boolean(),
+    }),
+  )
+  .transform((rows) => {
+    const out: Record<string, FeeDecayDecision> = {};
+    for (const row of rows) {
+      out[row.name] = { peakCents: row.peakCents, fires: row.fires };
+    }
+    return out;
+  });
+
+const FEE_DECAY_U64_MAX = 18_446_744_073_709_551_615n;
+
+function feeDecayU64(value: number): number | null {
+  if (!Number.isFinite(value) || value < 0 || Math.trunc(value) !== value) return null;
+  if (value > Number.MAX_SAFE_INTEGER) return null;
+  if (BigInt(value) > FEE_DECAY_U64_MAX) return null;
+  return value;
+}
+
+/**
+ * Batched Blood `fee-decay` dispatch for the normal-lane 1h fee-decay EXIT
+ * (peak update in cents + strict decay predicate in cents/bps). Worker
+ * unavailable or an out-of-domain row applies the fail-SAFE policy: no exit
+ * and the previous peak preserved (never liquidate a position, never lower
+ * the observed peak).
+ */
+export function feeDecayRequest(
+  key: string,
+  rows: readonly FeeDecayRow[],
+): BloodEntryKernelRequest<Record<string, FeeDecayDecision>> {
+  const rowFallback: Record<string, FeeDecayDecision> = {};
+  const cases: Array<Record<string, JsonValue>> = [];
+  for (const row of rows) {
+    rowFallback[row.name] = { peakCents: row.prevPeakCents, fires: false };
+    const ageMs = feeDecayU64(row.ageMs);
+    const minAgeMs = feeDecayU64(row.minAgeMs);
+    const prevPeak = feeDecayU64(row.prevPeakCents);
+    const current = feeDecayU64(row.currentCents);
+    const decayBps = feeDecayU64(row.decayBps);
+    if (
+      ageMs === null ||
+      minAgeMs === null ||
+      prevPeak === null ||
+      current === null ||
+      decayBps === null
+    ) {
+      continue;
+    }
+    cases.push({
+      name: row.name,
+      enabled: row.enabled,
+      normal_lane: row.normalLane,
+      measured: row.measured,
+      hold_bias: row.holdBias,
+      in_range_non_underwater: row.inRangeNonUnderwater,
+      age_ms: ageMs,
+      min_age_ms: minAgeMs,
+      prev_peak_cents: prevPeak,
+      current_cents: current,
+      decay_bps: decayBps,
+      expected_peak_cents: 0,
+      expected_fires: false,
+    });
+  }
+  return {
+    key,
+    task: {
+      family: "fee-decay",
+      args: { cases },
+      schema: feeDecayOutputSchema.transform((parsed) => ({ ...rowFallback, ...parsed })),
+      fallback: () => ({}),
+      primary: true,
+    },
+    read: readKey<Record<string, FeeDecayDecision>>(key),
+  };
+}
+
 // ─── tvl-threshold (micro-USD floor / share / depth-band compares) ──────────
 
 export interface TvlThresholdRow {

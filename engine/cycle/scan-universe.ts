@@ -1985,7 +1985,7 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     // volume-decay exit (restart resets; the time-box backstops the gap).
     rt.launchPeakFees1h = new Map<string, number>();
     // Normal-lane fee-decay peak (seeded on first post-entry observation).
-    rt.feeDecayPeakFees1h = new Map<string, number>();
+    rt.feeDecayPeakCents = new Map<string, number>();
     // Runner-classification admission scope: pools admitted to the scan set via
     // ANY managed path (watchlist / market top-K / autonomous candidates /
     // launch radar) — the same set the ENTER unmanaged-pool guard accepts.

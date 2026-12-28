@@ -36,11 +36,8 @@ import {
   dynamicMinEntrySizeUsd,
 } from "../entry-sizing.js";
 import { taggedExitReason } from "../exit-reason.js";
-import {
-  describeFeeDecayExit,
-  feeDecayExitFires,
-  isFeeDecayNormalLane,
-} from "../fee-decay-exit.js";
+import { describeFeeDecayExit, isFeeDecayNormalLane } from "../fee-decay-exit.js";
+import { replayFeeDecayFires } from "../fee-decay-replay.js";
 import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
 import { expectedEnterProfitUsd } from "../fee-capture.js";
 import { usdBelowUsdThreshold } from "../fixed-usd.js";
@@ -424,7 +421,7 @@ export function evaluateVolumeAuthExit(
 
 /** [fee-decay] normal-lane 1h-fee decay EXIT over quantized micro/ppm inputs. */
 // oxlint-disable-next-line complexity -- quantized fee-decay input projection onto the shared predicate.
-export function evaluateFeeDecayExit(context: QuantizedPoolContext): ExitGateVerdict {
+function evaluateFeeDecayExit(context: QuantizedPoolContext): ExitGateVerdict {
   const tag = "fee-decay";
   const { policy, position } = context;
   if (position === null) return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
@@ -437,7 +434,7 @@ export function evaluateFeeDecayExit(context: QuantizedPoolContext): ExitGateVer
     position.currentValueMicro !== null &&
     position.depositedMicro !== null &&
     position.currentValueMicro * 10n >= position.depositedMicro * 9n;
-  const fires = feeDecayExitFires({
+  const fires = replayFeeDecayFires({
     enabled: true,
     normalLane: isFeeDecayNormalLane(position.positionMode),
     ageMs,
