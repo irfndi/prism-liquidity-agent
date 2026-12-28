@@ -67,7 +67,7 @@ function isFinitePositive(value: number): boolean {
 }
 
 /** Band-width feasibility: a positive required bin count within the cap. */
-export function solBidWidthFeasible(requiredBinCount: number, maxWidthBins: number): boolean {
+function solBidWidthFeasible(requiredBinCount: number, maxWidthBins: number): boolean {
   return (
     Number.isInteger(requiredBinCount) && requiredBinCount > 0 && maxWidthBins >= requiredBinCount
   );

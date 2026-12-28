@@ -1,9 +1,11 @@
 // Generates the Blood parity fixture table for the SOL deep-bid paper lane
 // guard kernels (`native/blood/sol_bid_kernels.blood`).
 //
-// Oracles:
-// - `solBidResearchActive`, `solBidWidthFeasible` and
-//   `solBidObservationIsFilled` in `engine/sol-bid-research.ts`
+// Oracles: frozen fixture-authoring copies in `scripts/blood/oracle-sol-bid.ts`
+// (`frozenSolBidResearchActive`, `frozenSolBidWidthFeasible`,
+// `frozenSolBidObservationIsFilled`). The SOL deep-bid lane guards are Blood
+// primary since Phase 4 batch 3 and the committed fixture table is the
+// frozen contract.
 //
 // Regenerate with: bun run scripts/blood/gen-sol-bid-fixtures.ts
 
@@ -11,10 +13,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  solBidObservationIsFilled,
-  solBidResearchActive,
-  solBidWidthFeasible,
-} from "../../engine/sol-bid-research.js";
+  frozenSolBidObservationIsFilled,
+  frozenSolBidResearchActive,
+  frozenSolBidWidthFeasible,
+} from "./oracle-sol-bid.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -26,7 +28,7 @@ const lane = [false, true].flatMap((enabled) =>
     name: `enabled_${enabled}_paper_${paper}`,
     enabled,
     paper,
-    expected_runs: solBidResearchActive(enabled, paper),
+    expected_runs: frozenSolBidResearchActive(enabled, paper),
   })),
 );
 
@@ -49,7 +51,7 @@ const width = widthVectors.map(([required, maxWidth]) => ({
   name: `required_${required}_max_${maxWidth}`,
   required,
   max_width: maxWidth,
-  expected_ok: solBidWidthFeasible(required, maxWidth),
+  expected_ok: frozenSolBidWidthFeasible(required, maxWidth),
 }));
 
 const entryInputs = [
@@ -63,8 +65,8 @@ const entryInputs = [
 ] as const;
 
 const entry = entryInputs.map((v) => {
-  const researchActive = solBidResearchActive(v.enabled, v.paper);
-  const bandOk = solBidWidthFeasible(v.required, v.maxWidth);
+  const researchActive = frozenSolBidResearchActive(v.enabled, v.paper);
+  const bandOk = frozenSolBidWidthFeasible(v.required, v.maxWidth);
   return {
     name: `enabled_${v.enabled}_paper_${v.paper}_required_${v.required}_max_${v.maxWidth}`,
     enabled: v.enabled,
@@ -88,7 +90,7 @@ const fillFlags = [false, true].flatMap((inBand) =>
 );
 
 const fill = fillFlags.map((flags) => {
-  const expected = solBidObservationIsFilled({
+  const expected = frozenSolBidObservationIsFilled({
     activeBinId: flags.in_band ? 0 : 10,
     upperBinId: 0,
     cumulativeFeesClaimedUsd: flags.fees_positive ? 1 : 0,

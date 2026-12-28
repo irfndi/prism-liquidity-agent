@@ -1,21 +1,27 @@
 // Generates the Blood parity fixture table for the runner-guard integer
 // kernels (`native/blood/runner_guard_kernels.blood`).
 //
-// Oracles:
+// Oracles (frozen fixture-authoring copies in `scripts/blood/oracle-runner-guards.ts`,
+// since the runner-guard family is Blood primary from Phase 4 batch 3):
 // - frozen runner-provenance truth table (`mode && launch && (inLaunchScan || runner)`)
-// - `scaleInBandLeg` / `scaleInTopUpLegUsd` in `engine/launch-position.ts`
-// - `isNetBleedInRange` in `engine/cycle/launch-helpers.ts`
-// - `isKnownFallingKnife` / `FALLING_KNIFE_DROP_PCT` in `engine/scan-set.ts`
-// Expected values are the oracle verdicts, so the fixture cannot drift.
+// - `frozenScaleInBandLeg` / `frozenScaleInTopUpLegUsd`
+// - `frozenIsNetBleedInRange`
+// - `frozenIsKnownFallingKnife` / `FROZEN_FALLING_KNIFE_DROP_PCT`
+// Expected values are the frozen oracle verdicts; the committed fixture table
+// is the contract.
 //
 // Regenerate with: bun run scripts/blood/gen-runner-guard-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { scaleInBandLeg, scaleInTopUpLegUsd } from "../../engine/launch-position.js";
-import { isNetBleedInRange } from "../../engine/cycle/launch-helpers.js";
-import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../../engine/scan-set.js";
+import {
+  FROZEN_FALLING_KNIFE_DROP_PCT,
+  frozenIsKnownFallingKnife,
+  frozenIsNetBleedInRange,
+  frozenScaleInBandLeg,
+  frozenScaleInTopUpLegUsd,
+} from "./oracle-runner-guards.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -138,7 +144,7 @@ function addScaleInBand(name: string, activeBin: number, lowerBin: number, upper
   const active = safeInt(activeBin, `${name}.active_bin`);
   const lower = safeInt(lowerBin, `${name}.lower_bin`);
   const upper = safeInt(upperBin, `${name}.upper_bin`);
-  const leg = scaleInBandLeg({
+  const leg = frozenScaleInBandLeg({
     activeBinId: active,
     newLowerBinId: lower,
     newUpperBinId: upper,
@@ -204,7 +210,7 @@ function addScaleInTopup(name: string, side: number, topCents: number): void {
   if (legName === undefined) {
     throw new Error(`top-up fixture ${name} has invalid side: ${side}`);
   }
-  const ts = scaleInTopUpLegUsd(legName, top / 100);
+  const ts = frozenScaleInTopUpLegUsd(legName, top / 100);
   const x = safeInt(Math.round(ts.xUsd * 100), `${name}.expected_x_cents`);
   const y = safeInt(Math.round(ts.yUsd * 100), `${name}.expected_y_cents`);
   if (x + y !== top) {
@@ -252,7 +258,7 @@ function addNetBleedRange(
     active_bin: active,
     lower_bin: lower,
     upper_bin: upper,
-    expected_in_range: isNetBleedInRange(active, lower, upper),
+    expected_in_range: frozenIsNetBleedInRange(active, lower, upper),
   });
 }
 
@@ -299,13 +305,13 @@ function addFallingKnife(
   driftKnown: boolean,
   hasNonMajor: boolean,
   changePct: number | null,
-  dropFloorPct: number = FALLING_KNIFE_DROP_PCT,
+  dropFloorPct: number = FROZEN_FALLING_KNIFE_DROP_PCT,
 ): void {
   const changeKnown = changePct !== null && Number.isFinite(changePct);
   const changeNeg = changeKnown && changePct < 0;
   const changeMag = changeKnown ? Math.round(Math.abs(changePct) * 10_000) : 0;
   const floorMag = Math.round(dropFloorPct * 10_000);
-  const expected = isKnownFallingKnife({
+  const expected = frozenIsKnownFallingKnife({
     driftKnown,
     changePct,
     hasNonMajorLeg: hasNonMajor,
@@ -336,7 +342,7 @@ function bit(value: boolean): number {
 function addFallingKnifeVectors(): void {
   // Vectors from the Lean parity suite (`isKnownFallingKnife` boundaries).
   addFallingKnife("vector-drop-beyond-floor", false, true, -0.3);
-  addFallingKnife("vector-at-floor-boundary", false, true, -FALLING_KNIFE_DROP_PCT);
+  addFallingKnife("vector-at-floor-boundary", false, true, -FROZEN_FALLING_KNIFE_DROP_PCT);
   addFallingKnife("vector-one-grid-over-floor", false, true, -0.2501);
   addFallingKnife("vector-one-grid-under-floor", false, true, -0.2499);
   addFallingKnife("vector-no-non-major", false, false, -0.5);

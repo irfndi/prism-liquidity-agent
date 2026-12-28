@@ -355,10 +355,10 @@ export function resolveFundedBinBounds(
  *
  * `resolveFundedBinBounds` is this clamp plus the normal-entry width policy.
  * Legacy-position reconciliation uses this clamp because a pre-funding-bounds
- * row never owned the bins a stretch would invent. Native parity oracles keep
- * tracking this function until the kernels model the width policy.
+ * row never owned the bins a stretch would invent. The Blood parity oracle
+ * keeps a frozen fixture-authoring copy in `scripts/blood/oracle-entry-band.ts`.
  */
-export function resolveFundedBinBoundsClamped(
+function resolveFundedBinBoundsClamped(
   lowerBinId: number,
   upperBinId: number,
   activeBinId: number,
