@@ -21,8 +21,6 @@ namespace copy_signal_kernels
 
 pub const ACTION_NONE: u64 = 0
 pub const ACTION_ENTER: u64 = 1
-pub const ACTION_HOLD: u64 = 2
-pub const ACTION_REBALANCE: u64 = 3
 pub const ACTION_EXIT: u64 = 4
 pub const BLIZZ_DO_NOT_COPY: u64 = 4
 

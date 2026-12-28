@@ -60,9 +60,9 @@ describe("canary workflow triggers", () => {
     expect(build).toContain(`BLOOD_PIN: ${releasePin}`);
     expect(build).toContain(`BLOOD_INSTALL_SHA256: ${releaseInstallSha}`);
     for (const archive of [
-      "blood-0.0.25-linux-x86_64.tar.gz",
-      "blood-0.0.25-linux-arm64.tar.gz",
-      "blood-0.0.25-macos-arm64.tar.gz",
+      "blood-0.0.26-linux-x86_64.tar.gz",
+      "blood-0.0.26-linux-arm64.tar.gz",
+      "blood-0.0.26-macos-arm64.tar.gz",
     ]) {
       expect(release).toContain(archive);
       expect(build).toContain(archive);
