@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   breakEvenHoldMs,
+  economicExitMatureAt,
   resolveExitMaturityMs,
   resolveTaMaturityFloorMs,
   yieldRegressionFires,
 } from "../engine/hold-policy.js";
+import { deriveRebalanceIntervalMs } from "../engine/derived-money-path.js";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -214,5 +216,53 @@ describe("yieldRegressionFires", () => {
     expect(yieldRegressionFires({ entryAprPct: 500, currentAprPct: -1, regressionPct: 0 })).toBe(
       false,
     );
+  });
+});
+
+// §10.3: exit and rebalance share one break-even identity but are separate
+// gates — an economic exit must never be blocked by the rebalance dwell.
+describe("§10.3 exit-vs-rebalance ordering invariant", () => {
+  const CLOSE_COSTS = { swapCostPct: 0.005, harvestCostUsd: 0.01, txCostUsd: 0.001 } as const;
+
+  it("economic exit maturity can be satisfied while the rebalance dwell is not", () => {
+    const ageMs = 13 * HOUR;
+    const accruedFeesUsd = 25; // ~$46/day on the $1,000 ticket
+    const roundTripCostUsd = 5;
+    const dwell = deriveRebalanceIntervalMs({
+      roundTripCostUsd,
+      feeRateUsdPerMs: accruedFeesUsd / ageMs,
+      configuredMs: DAY,
+    });
+    expect(dwell.value).toBe(DAY);
+    expect(ageMs).toBeLessThan(dwell.value);
+
+    expect(
+      economicExitMatureAt({
+        ageMs,
+        accruedFeesUsd,
+        positionSizeUsd: 1_000,
+        costs: CLOSE_COSTS,
+        fallbackMs: 12 * HOUR,
+      }),
+    ).toBe(true);
+  });
+
+  it("exit maturity and rebalance dwell read the same break-even identity", () => {
+    const ageMs = 2 * DAY;
+    const accruedFeesUsd = 25;
+    const roundTripCostUsd = 5;
+    const exitMaturity = resolveExitMaturityMs({
+      ageMs,
+      accruedFeesUsd,
+      roundTripCostUsd,
+      fallbackMs: 12 * HOUR,
+    });
+    const dwell = deriveRebalanceIntervalMs({
+      roundTripCostUsd,
+      feeRateUsdPerMs: accruedFeesUsd / ageMs,
+      configuredMs: HOUR,
+    });
+    expect(exitMaturity).toBeCloseTo((5 / (25 / 2)) * DAY, -3);
+    expect(dwell.value).toBeCloseTo(exitMaturity, -3);
   });
 });

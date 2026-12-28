@@ -11,6 +11,7 @@ import {
   MIN_MARKET_STAGE_THIN_SIZE_MULT,
 } from "../../market-stage-policy.js";
 import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
+import { LAUNCH_SCAN_TOP_K_MAX } from "../limits.js";
 import { cycleKnobDefinition, resolveCycleKnobResolution } from "../cycle-units.js";
 import { createLogger } from "../../logger.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
@@ -756,7 +757,12 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       10_000,
       120_000,
     );
-    const launchScanTopK = yield* validatedNumber("LAUNCH_SCAN_TOP_K", 1, 30, 200);
+    const launchScanTopK = yield* validatedNumber(
+      "LAUNCH_SCAN_TOP_K",
+      1,
+      LAUNCH_SCAN_TOP_K_MAX,
+      LAUNCH_SCAN_TOP_K_MAX,
+    );
     const launchScanUniverseSize = yield* validatedNumber(
       "LAUNCH_SCAN_UNIVERSE_SIZE",
       1,

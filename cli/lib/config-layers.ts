@@ -57,8 +57,11 @@ import {
 import { inspectConfigVersion } from "../../engine/config/version-status.js";
 import {
   deriveLadderSlots,
+  deriveMinEntrySizePct,
   LADDER_SLOTS_FORMULA,
   LADDER_SLOTS_RULE,
+  MIN_TICKET_PCT_FORMULA,
+  MIN_TICKET_PCT_RULE,
 } from "../../engine/config/derived-policy.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
@@ -410,8 +413,33 @@ function derivedLadderSlotsFor(key: string, layers: ConfigLayerMaps): DerivedCyc
   };
 }
 
+/**
+ * Tier 1 T1-2: `MIN_ENTRY_SIZE_PCT` derives 0.001 when Tier 0 (`prism.toml`)
+ * is active and no layer pinned the key. Explicit values return null.
+ */
+function derivedMinTicketPctFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  if (key !== "MIN_ENTRY_SIZE_PCT") return null;
+  const explicit = normalizedLayerValue(key, resolveConfigKeySource(key, layers).value);
+  if (explicit !== null) return null;
+  const tier0Active = (layers.prismToml?.size ?? 0) > 0 || (layers.preset?.size ?? 0) > 0;
+  if (!tier0Active) return null;
+  return {
+    display: String(deriveMinEntrySizePct(true)),
+    derivation: {
+      rule: MIN_TICKET_PCT_RULE,
+      formula: MIN_TICKET_PCT_FORMULA,
+      inputs: { tier0Active: true },
+      fallback: false,
+    },
+  };
+}
+
 function derivedValueFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
-  return derivedCycleFor(key, layers) ?? derivedLadderSlotsFor(key, layers);
+  return (
+    derivedCycleFor(key, layers) ??
+    derivedLadderSlotsFor(key, layers) ??
+    derivedMinTicketPctFor(key, layers)
+  );
 }
 
 // oxlint-disable-next-line complexity -- one branch per provenance layer + resolved/default/derived/tier fallback.
@@ -569,6 +597,10 @@ export function buildShowRows(
   for (const definition of CYCLE_KNOB_DEFINITIONS) universe.add(definition.cyclesKey);
   // T1-7 ladder topology is part of the effective config when lanes.ladder is on.
   if (layerBoolean("LADDER_ENABLED", layers, false)) universe.add("MAX_POSITIONS_PER_POOL");
+  // T1-2 min-ticket percentage floor is derived when Tier 0 is active.
+  if ((built.prismToml?.size ?? 0) > 0 || (built.preset?.size ?? 0) > 0) {
+    universe.add("MIN_ENTRY_SIZE_PCT");
+  }
   return [...universe]
     .sort()
     .map((key) => showRowFor(key, layers, tier, presetName, includeProvenance));

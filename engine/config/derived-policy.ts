@@ -6,6 +6,28 @@
  * so an operator override always wins.
  */
 
+/** Provenance rule id for T1-2 (derived min-ticket percentage floor). */
+export const MIN_TICKET_PCT_RULE = "T1-2";
+
+/** Provenance formula string for T1-2. */
+export const MIN_TICKET_PCT_FORMULA =
+  "max(ENTRY_SIZE_FLOOR_USD, MIN_ENTRY_SIZE_USD, equity * 0.001); default MIN_ENTRY_SIZE_PCT = 0.001";
+
+/**
+ * Derived equity-share floor for `MIN_ENTRY_SIZE_PCT` when Tier 0 is active
+ * (`prism.toml` present) and the operator did not pin the key. The loader's
+ * legacy default stays 0 (off) so profiles without Tier 0 are byte-identical.
+ */
+const DERIVED_MIN_ENTRY_SIZE_PCT = 0.001;
+
+/**
+ * `MIN_ENTRY_SIZE_PCT` for an unset operator value: 0.001 of equity when Tier 0
+ * is active, else the loader's 0 (off) static fallback.
+ */
+export function deriveMinEntrySizePct(tier0Active: boolean): number {
+  return tier0Active ? DERIVED_MIN_ENTRY_SIZE_PCT : 0;
+}
+
 /** Provenance rule id for T1-7 (two-venue sizing and ladder topology). */
 export const LADDER_SLOTS_RULE = "T1-7";
 

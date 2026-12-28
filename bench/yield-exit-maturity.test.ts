@@ -27,7 +27,10 @@ interface DecisionRow {
   executed: boolean;
 }
 
-function makeConfigOverrides(opts: { minYieldExitAgeMs?: number }): Partial<AppConfig> {
+function makeConfigOverrides(opts: {
+  minYieldExitAgeMs?: number;
+  minRebalanceIntervalMs?: number;
+}): Partial<AppConfig> {
   let overrides: Partial<AppConfig> = {
     paperTrading: false,
     scanIntervalMs: 300,
@@ -36,10 +39,18 @@ function makeConfigOverrides(opts: { minYieldExitAgeMs?: number }): Partial<AppC
   if (opts.minYieldExitAgeMs !== undefined) {
     overrides = { ...overrides, minYieldExitAgeMs: opts.minYieldExitAgeMs };
   }
+  if (opts.minRebalanceIntervalMs !== undefined) {
+    overrides = { ...overrides, minRebalanceIntervalMs: opts.minRebalanceIntervalMs };
+  }
   return overrides;
 }
 
-function makeLayer(opts: { positionAgeMs: number; minYieldExitAgeMs?: number }) {
+function makeLayer(opts: {
+  positionAgeMs: number;
+  minYieldExitAgeMs?: number;
+  minRebalanceIntervalMs?: number;
+  lastRebalanceAt?: number;
+}) {
   return makeTestLayer({
     adapter: makeAdapter(
       { [POOL]: makePool({ address: POOL, tvlUsd: 100_000, fees24hUsd: 300 }) },
@@ -58,7 +69,12 @@ function makeLayer(opts: { positionAgeMs: number; minYieldExitAgeMs?: number }) 
 }
 
 async function runCycle(
-  opts: { positionAgeMs: number; minYieldExitAgeMs?: number },
+  opts: {
+    positionAgeMs: number;
+    minYieldExitAgeMs?: number;
+    minRebalanceIntervalMs?: number;
+    lastRebalanceAt?: number;
+  },
   done: (decisions: ReadonlyArray<DecisionRow>) => boolean = (decisions) => decisions.length > 0,
 ) {
   const layer = makeLayer(opts);
@@ -96,6 +112,9 @@ async function runCycle(
         timestamp: Date.now() - opts.positionAgeMs,
         depositedUsd: 1_000,
         currentValueUsd: 1_000,
+        ...(opts.lastRebalanceAt !== undefined
+          ? { lastRebalanceAt: opts.lastRebalanceAt }
+          : undefined),
       }),
     );
     // Decision-driven wait: a fixed sleep races the scan loop under parallel
@@ -146,6 +165,24 @@ describe("economic-exit maturity gate", () => {
     );
     const feeIlExit = decisions.find((d) => d.reasoning.includes("Fee/IL ratio"));
     expect(feeIlExit, "explicitly zero age floor restores legacy behavior").toBeDefined();
+  }, 15_000);
+
+  it("§10.3 exit-vs-rebalance ordering: a mature economic exit is never blocked by the rebalance dwell", async () => {
+    // The rebalance dwell (T1-5) can be far longer than the exit maturity
+    // (T1-3) at the same measured fee rate. Capital protection owns its own
+    // gate: an EXIT must fire even when MIN_REBALANCE_INTERVAL_MS is unmet.
+    const decisions = await runCycle(
+      {
+        positionAgeMs: 13 * 3_600_000,
+        minRebalanceIntervalMs: 7 * 24 * 3_600_000,
+        lastRebalanceAt: Date.now(),
+      },
+      (rows) => rows.some((d) => d.reasoning.includes("Fee/IL ratio")),
+    );
+    const feeIlExit = decisions.find((d) => d.reasoning.includes("Fee/IL ratio"));
+    expect(feeIlExit, "exit must not be gated by the rebalance dwell").toBeDefined();
+    expect(feeIlExit?.action).toBe("EXIT");
+    expect(feeIlExit?.reasoning.startsWith("[fee-il]")).toBe(true);
   }, 15_000);
 
   it("capital-protection exits stay age-free (trailing stop fires on an immature position)", async () => {
