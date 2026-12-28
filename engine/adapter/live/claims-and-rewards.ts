@@ -622,7 +622,7 @@ export function createClaimsAndRewards(
         );
         tx.feePayer = wallet!.publicKey;
         tx.recentBlockhash = blockhash;
-        applyLegacyTransactionGuards(tx, false, false);
+        yield* Effect.promise(() => applyLegacyTransactionGuards(tx, false, false));
         tx.sign(wallet!);
         const signature = yield* sendRawTransaction(tx.serialize(), {
           skipPreflight: false,
@@ -786,7 +786,7 @@ export function createClaimsAndRewards(
             recentBlockhash: blockhash,
           });
           tx.add(...sdkTx.instructions);
-          applyLegacyTransactionGuards(tx, false, false);
+          yield* Effect.promise(() => applyLegacyTransactionGuards(tx, false, false));
           const wireSize = legacyTransactionWireSizeOrNull(tx);
           if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
             const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);
@@ -819,7 +819,7 @@ export function createClaimsAndRewards(
               recentBlockhash: blockhash,
             });
             tx.add(...transferInstructions);
-            applyLegacyTransactionGuards(tx, false, true);
+            yield* Effect.promise(() => applyLegacyTransactionGuards(tx, false, true));
             const wireSize = legacyTransactionWireSizeOrNull(tx);
             if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
               const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);

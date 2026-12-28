@@ -64,26 +64,34 @@ function feeSelection(overrides: Partial<PriorityFeeSelection> = {}): PriorityFe
 }
 
 /** Decoded price of the one instruction the shared selector returns. */
-function selectedPrice(
+async function selectedPrice(
   computeUnitLimit: number,
   overrides: Partial<PriorityFeeSelection> = {},
-): number | null {
-  const instruction = selectedPriorityFeeInstruction(computeUnitLimit, feeSelection(overrides));
+): Promise<number | null> {
+  const instruction = await selectedPriorityFeeInstruction(
+    computeUnitLimit,
+    feeSelection(overrides),
+  );
   if (instruction === undefined) return null;
   return Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(instruction).microLamports);
 }
 
 describe("tx-priority hard-capped priority fees", () => {
-  it("adds no instruction when priority fees are disabled (default inert)", () => {
-    expect(selectedPriorityFeeInstruction(200_000, feeSelection())).toBeUndefined();
+  it("adds no instruction when priority fees are disabled (default inert)", async () => {
+    expect(await selectedPriorityFeeInstruction(200_000, feeSelection())).toBeUndefined();
     expect(
-      selectedPriorityFeeInstruction(200_000, feeSelection({ isExit: true, exitMicroLamports: 0 })),
+      await selectedPriorityFeeInstruction(
+        200_000,
+        feeSelection({ isExit: true, exitMicroLamports: 0 }),
+      ),
     ).toBeUndefined();
   });
 
-  it("clamps an absurdly huge microLamports request to the hard lamport cap", () => {
+  it("clamps an absurdly huge microLamports request to the hard lamport cap", async () => {
     const computeUnitLimit = 200_000;
-    const price = selectedPrice(computeUnitLimit, { microLamports: Number.MAX_SAFE_INTEGER });
+    const price = await selectedPrice(computeUnitLimit, {
+      microLamports: Number.MAX_SAFE_INTEGER,
+    });
     expect(price).not.toBeNull();
     expect(price!).toBeGreaterThan(0);
     expect((computeUnitLimit * price!) / 1_000_000).toBeLessThanOrEqual(MAX_PRIORITY_FEE_LAMPORTS);
@@ -91,22 +99,22 @@ describe("tx-priority hard-capped priority fees", () => {
     expect(price).toBe(500_000);
   });
 
-  it("uses exitMicroLamports for exits and falls back to the general price otherwise", () => {
-    expect(selectedPrice(100_000, { isExit: true, exitMicroLamports: 50_000 })).toBe(50_000);
-    expect(selectedPrice(100_000, { isExit: false, exitMicroLamports: 50_000 })).toBeNull();
+  it("uses exitMicroLamports for exits and falls back to the general price otherwise", async () => {
+    expect(await selectedPrice(100_000, { isExit: true, exitMicroLamports: 50_000 })).toBe(50_000);
+    expect(await selectedPrice(100_000, { isExit: false, exitMicroLamports: 50_000 })).toBeNull();
     expect(
-      selectedPrice(100_000, { isExit: true, exitMicroLamports: 0, microLamports: 25_000 }),
+      await selectedPrice(100_000, { isExit: true, exitMicroLamports: 0, microLamports: 25_000 }),
     ).toBe(25_000);
   });
 
   it("never exceeds maxFeeLamports for arbitrary inputs (fast-check)", async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.integer({ min: 1, max: 1_400_000 }),
         fc.integer({ min: 0, max: Number.MAX_SAFE_INTEGER }),
         fc.integer({ min: 1, max: 1_000_000_000 }),
-        (computeUnitLimit, microLamports, maxFeeLamports) => {
-          const price = selectedPrice(computeUnitLimit, { microLamports, maxFeeLamports });
+        async (computeUnitLimit, microLamports, maxFeeLamports) => {
+          const price = await selectedPrice(computeUnitLimit, { microLamports, maxFeeLamports });
           if (microLamports === 0) {
             expect(price).toBeNull();
             return;

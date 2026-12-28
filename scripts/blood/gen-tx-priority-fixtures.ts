@@ -1,18 +1,28 @@
 // Generates the Blood parity fixture table for the transaction priority-fee
 // kernels (`native/blood/tx_priority_kernels.blood`).
 //
-// Oracles:
-// - `cappedPriorityFeeMicroLamports` in `engine/tx-priority.ts` (BigInt-exact)
-// - the paired worst-case fee `floor(computeUnitLimit * price / 1e6)` from the
-//   same module's contract, computed here in BigInt and checked against the
-//   configured lamport cap
+// Frozen oracle: the `tx-priority` family is Blood-primary and the TypeScript
+// twin `cappedPriorityFeeMicroLamports` was retired (Phase 4 batch 12). The
+// committed fixture is the frozen contract; this generator keeps the
+// fixture-authoring BigInt copy of the price clamp and the paired worst-case
+// fee `floor(computeUnitLimit * price / 1e6)`, checked against the cap.
 //
 // Regenerate with: bun run scripts/blood/gen-tx-priority-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cappedPriorityFeeMicroLamports } from "../../engine/tx-priority.js";
+/** Frozen fixture-authoring copy of the retired priority-fee clamp. */
+function frozenPriorityFeeMicroLamports(
+  cuLimit: number,
+  maxFee: number,
+  requested: number,
+): number {
+  if (cuLimit <= 0) return 0;
+  const allowed = (BigInt(maxFee) * 1_000_000n) / BigInt(cuLimit);
+  const requestedBig = BigInt(requested);
+  return Number(requestedBig < allowed ? requestedBig : allowed);
+}
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -35,13 +45,7 @@ function addRow(name: string, cuLimit: number, maxFee: number, requested: number
   const key = `${cuLimit}|${maxFee}|${requested}`;
   if (seen.has(key)) return;
   seen.add(key);
-  const micro = Number(
-    cappedPriorityFeeMicroLamports({
-      computeUnitLimit: cuLimit,
-      maxFeeLamports: maxFee,
-      microLamports: requested,
-    }),
-  );
+  const micro = frozenPriorityFeeMicroLamports(cuLimit, maxFee, requested);
   const lamports = Number((BigInt(cuLimit) * BigInt(micro)) / 1_000_000n);
   if (BigInt(lamports) > BigInt(maxFee)) {
     throw new Error(`worst-case fee ${lamports} exceeds cap ${maxFee} for ${name}`);

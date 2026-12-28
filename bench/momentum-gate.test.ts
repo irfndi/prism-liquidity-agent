@@ -8,11 +8,11 @@ import * as Effect from "effect/Effect";
 import {
   weightedEntryScore,
   entryMomentumBoost,
-  driftGateRejected,
   normalEntryConfidence,
   entryConfidenceForMetrics,
   laneConfidenceFromMetrics,
 } from "../engine/strategy-service.js";
+import { driftGateRejectedKernel } from "../engine/blood-policy-kernels.js";
 import { program } from "../engine/program.js";
 import { makeTestLayer, makeAdapter, makeDatapiStats, makePool, asOwner } from "./helpers.js";
 import { AuditService, DbService } from "../engine/services.js";
@@ -140,16 +140,16 @@ describe("entryMomentumBoost (pure)", () => {
   });
 });
 
-describe("driftGateRejected (pure)", () => {
-  it("strict <: below the floor rejects, at-floor enters", () => {
-    expect(driftGateRejected(-10, -8)).toBe(true);
-    expect(driftGateRejected(-8, -8)).toBe(false);
-    expect(driftGateRejected(0, -8)).toBe(false);
+describe("driftGateRejectedKernel (Blood primary)", () => {
+  it("strict <: below the floor rejects, at-floor enters", async () => {
+    expect(await driftGateRejectedKernel(-10, -8)).toBe(true);
+    expect(await driftGateRejectedKernel(-8, -8)).toBe(false);
+    expect(await driftGateRejectedKernel(0, -8)).toBe(false);
   });
 
-  it("custom floor", () => {
-    expect(driftGateRejected(-5, -4)).toBe(true);
-    expect(driftGateRejected(-3, -4)).toBe(false);
+  it("custom floor", async () => {
+    expect(await driftGateRejectedKernel(-5, -4)).toBe(true);
+    expect(await driftGateRejectedKernel(-3, -4)).toBe(false);
   });
 });
 

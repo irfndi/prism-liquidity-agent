@@ -2,7 +2,8 @@
 // kernels (`native/blood/version_policy_kernels.blood`).
 //
 // Oracles:
-// - `versionPolicyBlocksAction` in `engine/version-policy.ts`
+// - frozen fixture-authoring copy of the retired `versionPolicyBlocksAction`
+//   predicate (the `version-policy` family is Blood-primary; Phase 4 batch 12)
 // - `evaluateVersionPolicy` in `engine/version-policy.ts` over all 128 state
 //   combinations of the fail-open gate conjunction
 //
@@ -13,9 +14,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   evaluateVersionPolicy,
-  versionPolicyBlocksAction,
   type EvaluateVersionPolicyInput,
 } from "../../engine/version-policy.js";
+
+/** Frozen fixture-authoring copy of the retired action-block predicate. */
+function frozenVersionPolicyBlocksAction(action: string, blocksEnter: boolean): boolean {
+  return action === "ENTER" && blocksEnter;
+}
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -101,7 +106,7 @@ for (const [code, action] of ACTIONS) {
       action,
       action_code: code,
       blocks_enter: blocksEnter,
-      expected_blocked: versionPolicyBlocksAction(action, { blocksEnter }),
+      expected_blocked: frozenVersionPolicyBlocksAction(action, blocksEnter),
     });
   }
 }
@@ -113,7 +118,7 @@ for (const code of [0, 9, 255]) {
       action,
       action_code: code,
       blocks_enter: blocksEnter,
-      expected_blocked: versionPolicyBlocksAction(action, { blocksEnter }),
+      expected_blocked: frozenVersionPolicyBlocksAction(action, blocksEnter),
     });
   }
 }

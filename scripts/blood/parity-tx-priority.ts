@@ -1,12 +1,13 @@
 // Parity family: transaction priority-fee kernels.
 //
-// TS oracle is `cappedPriorityFeeMicroLamports` in `engine/tx-priority.ts`; the
-// paired worst-case lamports are the exact BigInt floor
-// `floor(computeUnitLimit * price / 1e6)` from the same module's contract.
+// The `tx-priority` family is Blood-primary and the TypeScript twin
+// `cappedPriorityFeeMicroLamports` was retired (Phase 4 batch 12): the
+// committed fixture's expected values are the frozen oracle. `checkFixture`
+// validates the fixture invariants (the paired worst-case lamport fee and the
+// hard cap), and `compare` diffs Blood against the committed expected rows.
 // Fixtures come from `scripts/blood/gen-tx-priority-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { cappedPriorityFeeMicroLamports } from "../../engine/tx-priority.js";
 
 const priorityCase = z.object({
   name: z.string(),
@@ -29,41 +30,19 @@ type PriorityCase = z.infer<typeof priorityCase>;
 type TxPriorityFixture = z.infer<typeof txPriorityFixture>;
 type TxPriorityRow = z.infer<typeof txPriorityRow>;
 
-interface Expectation {
-  readonly micro: number;
-  readonly lamports: number;
-}
-
-function expectRow(c: PriorityCase): Expectation {
-  const micro = Number(
-    cappedPriorityFeeMicroLamports({
-      computeUnitLimit: c.cu_limit,
-      maxFeeLamports: c.max_fee,
-      microLamports: c.requested,
-    }),
-  );
-  const lamports = Number((BigInt(c.cu_limit) * BigInt(micro)) / 1_000_000n);
-  return { micro, lamports };
-}
-
 function checkRow(c: PriorityCase): Diff[] {
-  const want = expectRow(c);
   const diffs: Diff[] = [];
-  if (want.micro !== c.expected_micro_lamports) {
+  const lamports = Number((BigInt(c.cu_limit) * BigInt(c.expected_micro_lamports)) / 1_000_000n);
+  if (lamports !== c.expected_lamports) {
+    diffs.push(`${c.name}.expected_lamports: fixture ${c.expected_lamports}, derived ${lamports}`);
+  }
+  if (c.expected_micro_lamports > c.requested) {
     diffs.push(
-      `${c.name}.expected_micro_lamports: TS now ${want.micro}, fixture ${c.expected_micro_lamports}`,
+      `${c.name}.cap: clamped ${c.expected_micro_lamports} exceeds requested ${c.requested}`,
     );
   }
-  if (want.lamports !== c.expected_lamports) {
-    diffs.push(
-      `${c.name}.expected_lamports: TS now ${want.lamports}, fixture ${c.expected_lamports}`,
-    );
-  }
-  if (want.micro > c.requested) {
-    diffs.push(`${c.name}.cap: clamped ${want.micro} exceeds requested ${c.requested}`);
-  }
-  if (want.lamports > c.max_fee) {
-    diffs.push(`${c.name}.cap: lamports ${want.lamports} exceeds max_fee ${c.max_fee}`);
+  if (c.expected_lamports > c.max_fee) {
+    diffs.push(`${c.name}.cap: lamports ${c.expected_lamports} exceeds max_fee ${c.max_fee}`);
   }
   return diffs;
 }
@@ -80,12 +59,13 @@ function compareRows(f: TxPriorityFixture, rows: ReadonlyArray<TxPriorityRow>): 
       diffs.push(`${c.name}: row ${index} is ${got?.name}`);
       continue;
     }
-    const want = expectRow(c);
-    if (got.micro_lamports !== want.micro) {
-      diffs.push(`${c.name}.micro_lamports: blood ${got.micro_lamports} ts ${want.micro}`);
+    if (got.micro_lamports !== c.expected_micro_lamports) {
+      diffs.push(
+        `${c.name}.micro_lamports: blood ${got.micro_lamports} fixture ${c.expected_micro_lamports}`,
+      );
     }
-    if (got.lamports !== want.lamports) {
-      diffs.push(`${c.name}.lamports: blood ${got.lamports} ts ${want.lamports}`);
+    if (got.lamports !== c.expected_lamports) {
+      diffs.push(`${c.name}.lamports: blood ${got.lamports} fixture ${c.expected_lamports}`);
     }
   }
   return diffs;

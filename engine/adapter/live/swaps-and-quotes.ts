@@ -628,7 +628,7 @@ export function createSwaps(
             ),
           );
         }
-        applyLegacyTransactionGuards(legacy, false, true);
+        yield* Effect.promise(() => applyLegacyTransactionGuards(legacy, false, true));
         // Re-verify the exact bytes about to be signed (guards may have
         // rewritten the ComputeBudget price) under the configured
         // priority-fee ceiling.
@@ -719,7 +719,7 @@ export function createSwaps(
           ),
         );
       }
-      const guardedVersioned = yield* Effect.try({
+      const guardedVersioned = yield* Effect.tryPromise({
         try: () =>
           applyVersionedTransactionGuards(versioned, false, true, {
             outboundGuardsEnabled,

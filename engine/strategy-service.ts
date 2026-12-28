@@ -1657,17 +1657,6 @@ export function entryMomentumBoost(
 }
 
 /**
- * [drift-gate] predicate: a NORMAL/market-lane ENTER is rejected when the
- * pool's net active-bin drift sits below the configured floor (strict <, so
- * an exactly-at-floor pool still enters). Runner and launch-lane pools are
- * exempt at the call site — the dip-ladder fills ON dips and young launch
- * pools have no bin history to drift.
- */
-export function driftGateRejected(netDriftBins: number, maxNegativeDriftBins: number): boolean {
-  return netDriftBins < maxNegativeDriftBins;
-}
-
-/**
  * Normal/market-lane ENTER confidence: the static fee/IL base confidence
  * (min(0.5 + feeIlRatio * 0.05, 0.85)) plus a bounded momentum boost for
  * positive drift (negative → 0), still capped at 0.85. Runner/launch lanes

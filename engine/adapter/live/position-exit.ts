@@ -179,10 +179,10 @@ export function createExitPosition(
           const { blockhash, lastValidBlockHeight } = yield* rpcCall((conn) =>
             conn.getLatestBlockhash(),
           );
+          tx.feePayer = wallet!.publicKey;
+          tx.recentBlockhash = blockhash;
+          yield* Effect.promise(() => applyLegacyTransactionGuards(tx, true, true));
           const serialized = yield* Effect.try(() => {
-            tx.feePayer = wallet!.publicKey;
-            tx.recentBlockhash = blockhash;
-            applyLegacyTransactionGuards(tx, true, true);
             tx.sign(wallet!);
             return tx.serialize();
           });

@@ -37,7 +37,6 @@ import {
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   DEFAULT_MOMENTUM_CONF_BOOST,
   DEFAULT_MOMENTUM_REFERENCE_BINS,
-  driftGateRejected,
   entryConfidenceForMetrics,
 } from "../strategy-service.js";
 import { type TokenRiskSignal } from "../token-risk-service.js";
@@ -1069,18 +1068,19 @@ export function feeIlHardFloorReason(
   return null;
 }
 
-/** Drift leg of the proposal hard floor (null = pass). */
+/**
+ * Drift leg of the proposal hard floor (null = pass). The caller supplies the
+ * Blood-primary `drift_rejects` verdict; when the kernel is unavailable its
+ * fail-closed failure policy supplies `true` (reject).
+ */
 export function driftHardFloorReason(
   inLaunchScan: boolean,
   runner: boolean,
   netDriftBins: number,
   maxNegativeDriftBins: number | undefined,
-  driftRejectedOverride?: boolean,
+  driftRejected: boolean,
 ): string | null {
-  const rejected =
-    driftRejectedOverride ??
-    driftGateRejected(netDriftBins, maxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS);
-  if (!inLaunchScan && !runner && rejected) {
+  if (!inLaunchScan && !runner && driftRejected) {
     return `[drift-gate] net drift ${netDriftBins} < ${maxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS}`;
   }
   return null;

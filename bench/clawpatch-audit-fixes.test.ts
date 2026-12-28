@@ -652,7 +652,7 @@ describe("wallet, copy-signal, paper, entry and tx-history regressions", () => {
     expect(parseJupiterV2OrderResponse({ ...raw, taker: null }, { taker }).ok).toBe(false);
   });
 
-  it("prices compiled priority fees against the largest compute-unit limit", () => {
+  it("prices compiled priority fees against the largest compute-unit limit", async () => {
     const payer = Keypair.generate();
     const programKey = Keypair.generate().publicKey;
     const limit = (units: number) => {
@@ -677,7 +677,7 @@ describe("wallet, copy-signal, paper, entry and tx-history regressions", () => {
       addressTableLookups: [],
     });
     const tx = new VersionedTransaction(message, [new Uint8Array(64)]);
-    const guarded = applyVersionedTransactionGuards(tx, false, false, {
+    const guarded = await applyVersionedTransactionGuards(tx, false, false, {
       outboundGuardsEnabled: true,
       jitoDontFrontEnabled: false,
       priorityFee: {

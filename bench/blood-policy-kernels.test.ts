@@ -38,8 +38,6 @@ import {
   authorizeCompanionCommand,
   type CompanionCommandRequest,
 } from "../engine/companion-guard.js";
-import { driftGateRejected } from "../engine/strategy-service.js";
-import { paperFeeAccrualAllowed } from "../engine/cycle/live-pool-valuation.js";
 import {
   replayAllocationHeadroomUsd as allocationHeadroomUsd,
   replayEstimateEntrySolLamports as estimateEntrySolLamports,
@@ -47,12 +45,10 @@ import {
   replayPortfolioDrawdownExceeded as portfolioDrawdownExceeded,
   replayWithinAllocationCap as withinAllocationCap,
 } from "../engine/wallet-reserve-replay.js";
-import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
 import {
   buildSystemOneReport,
   type SystemOneReportVerdictRow,
 } from "../engine/systemone-report.js";
-import { versionPolicyBlocksAction } from "../engine/version-policy.js";
 import {
   TOKEN2022_OWNER,
   frozenToken2022EntryRejects,
@@ -84,6 +80,29 @@ class RecordingWorker extends BloodKernelWorker {
 
 class FailingWorker extends BloodKernelWorker {
   override requestBatch(): Promise<BloodKernelBatchOutcome[]> {
+    return Promise.reject(new Error("simulated worker failure"));
+  }
+}
+
+class CombinedPrimaryWorker extends BloodKernelWorker {
+  readonly batches: Array<ReadonlyArray<BloodKernelBatchItem>> = [];
+  readonly singles: Array<{ family: string; args: JsonValue }> = [];
+  batchResponse: ((items: ReadonlyArray<BloodKernelBatchItem>) => BloodKernelBatchOutcome[]) | null =
+    null;
+  singleResponse: ((family: string, args: JsonValue) => string) | null = null;
+  constructor() {
+    super({ binary: null });
+  }
+  override requestBatch(
+    items: readonly BloodKernelBatchItem[],
+  ): Promise<BloodKernelBatchOutcome[]> {
+    this.batches.push([...items]);
+    if (this.batchResponse !== null) return Promise.resolve(this.batchResponse(items));
+    return Promise.reject(new Error("simulated worker failure"));
+  }
+  override request(family: string, args: JsonValue): Promise<string> {
+    this.singles.push({ family, args });
+    if (this.singleResponse !== null) return Promise.resolve(this.singleResponse(family, args));
     return Promise.reject(new Error("simulated worker failure"));
   }
 }
@@ -289,6 +308,30 @@ const SYSTEMONE_OPTIONS = {
 
 const VERSION_EVALUATION = { blocksEnter: true } as const;
 
+/** Frozen expectations for the three Blood-primary families (TS twins retired). */
+const PRIMARY_EXPECTED = {
+  txPriorities: [
+    { microLamports: 50_000, lamports: 10_000 },
+    { microLamports: 71_428, lamports: 99_999 },
+    { microLamports: 80_000, lamports: 24_000 },
+  ],
+  drifts: [true, false, false, false],
+  accruals: [true, false, false, false],
+  version: [true, false, false, false],
+} as const;
+
+/** Per-gate worker-unavailable failure policies: fee→0, drift→reject, accrual→skip, version→fail-open. */
+const PRIMARY_FAILURE_POLICY = {
+  txPriorities: [
+    { microLamports: 0, lamports: 0 },
+    { microLamports: 0, lamports: 0 },
+    { microLamports: 0, lamports: 0 },
+  ],
+  drifts: [true, true, true, true],
+  accruals: [false, false, false, false],
+  version: [false, false, false, false],
+} as const;
+
 async function runAllFamilies(deps: { worker?: BloodKernelWorker; env?: Record<string, string> }) {
   const out = {
     companions: [] as string[],
@@ -347,32 +390,14 @@ function expectedFromTs() {
       ),
     ),
     solEntries: SOL_INPUTS.map((input) => estimateEntrySolLamports(input)),
-    txPriorities: TX_PRIORITY_INPUTS.map((input) => {
-      const micro = cappedPriorityFeeMicroLamports(input);
-      return {
-        microLamports: Number(micro),
-        lamports: Math.floor((input.computeUnitLimit * Number(micro)) / 1_000_000),
-      };
-    }),
-    drifts: [
-      driftGateRejected(-12, -8),
-      driftGateRejected(-8, -8),
-      driftGateRejected(-3, -8),
-      driftGateRejected(4, -8),
-    ],
-    accruals: [
-      paperFeeAccrualAllowed(true, null, "datapi"),
-      paperFeeAccrualAllowed(false, null, "datapi"),
-      paperFeeAccrualAllowed(true, "onchain", "datapi"),
-      paperFeeAccrualAllowed(true, null, "geckoterminal"),
-    ],
+    txPriorities: PRIMARY_EXPECTED.txPriorities.map((row) => ({ ...row })),
+    drifts: [...PRIMARY_EXPECTED.drifts],
+    accruals: [...PRIMARY_EXPECTED.accruals],
     systemone: buildSystemOneReport([], SYSTEMONE_OPTIONS, {
       cohortFloor: 10,
       promotionReady: false,
     }),
-    version: ["ENTER", "EXIT", "REBALANCE", "HOLD"].map((action) =>
-      versionPolicyBlocksAction(action, VERSION_EVALUATION),
-    ),
+    version: [...PRIMARY_EXPECTED.version],
   };
 }
 
@@ -385,6 +410,80 @@ function expectedPrimaryFailure() {
   };
 }
 
+interface PrimaryResponderArgs {
+  readonly cases?: ReadonlyArray<{
+    readonly name: string;
+    readonly cu_limit: number;
+    readonly max_fee: number;
+    readonly requested: number;
+  }>;
+  readonly drift?: ReadonlyArray<{
+    readonly name: string;
+    readonly neg: boolean;
+    readonly mag: number;
+    readonly floor_mag: number;
+  }>;
+  readonly accrual?: ReadonlyArray<{
+    readonly name: string;
+    readonly paper: boolean;
+    readonly onchain: boolean;
+    readonly datapi: boolean;
+  }>;
+  readonly blocks_action?: ReadonlyArray<{
+    readonly name: string;
+    readonly action_code: number;
+    readonly blocks_enter: boolean;
+  }>;
+}
+
+function primaryResponder(
+  items: ReadonlyArray<BloodKernelBatchItem>,
+): BloodKernelBatchOutcome[] {
+  return items.map((item) => {
+    // SAFETY: the test responder decodes the kernel request documents this suite builds.
+    const args = item.args as unknown as PrimaryResponderArgs;
+    if (item.family === "tx-priority") {
+      const rows = (args.cases ?? []).map((c) => {
+        const cu = BigInt(c.cu_limit);
+        const allowed = cu === 0n ? 0n : (BigInt(c.max_fee) * 1_000_000n) / cu;
+        const requested = BigInt(c.requested);
+        const micro = cu === 0n ? 0n : requested < allowed ? requested : allowed;
+        const lamports = cu === 0n ? 0n : (cu * micro) / 1_000_000n;
+        return { name: c.name, micro_lamports: Number(micro), lamports: Number(lamports) };
+      });
+      return { family: item.family, ok: true, result: JSON.stringify(rows) };
+    }
+    if (item.family === "strategy-guards") {
+      const rows = [
+        ...(args.drift ?? []).map((c) => ({
+          family: "drift_rejects",
+          name: c.name,
+          verdict: c.neg && c.floor_mag < c.mag,
+        })),
+        ...(args.accrual ?? []).map((c) => ({
+          family: "accrual_allowed",
+          name: c.name,
+          verdict: c.paper && !c.onchain && c.datapi,
+        })),
+      ];
+      return { family: item.family, ok: true, result: JSON.stringify(rows) };
+    }
+    if (item.family === "version-policy") {
+      const rows = (args.blocks_action ?? []).map((c) => ({
+        family: "blocks_action",
+        name: c.name,
+        verdict: c.action_code === 1 && c.blocks_enter,
+      }));
+      return { family: item.family, ok: true, result: JSON.stringify(rows) };
+    }
+    return {
+      family: item.family,
+      ok: false,
+      error: { code: "unknown_family", message: "unexpected primary family" },
+    };
+  });
+}
+
 function familyCount(): number {
   // 4 companion + 3 risk + 2 per-pool + 2 SOL + 3 tx-priority + 4 drift
   // + 4 accrual + 1 systemone + 4 version = 27.
@@ -392,35 +491,48 @@ function familyCount(): number {
 }
 
 describe("Blood policy / ops / companion kernel wiring", () => {
-  it("dispatches the primary systemone gate with both flags off while wallet-reserve fails closed", async () => {
-    const worker = new PrimaryWorker();
-    worker.response = systemOnePrimaryAnswer;
+  it("always dispatches the primary families with both flags off and leaves the rest in-process", async () => {
+    const worker = new CombinedPrimaryWorker();
+    worker.batchResponse = primaryResponder;
+    worker.singleResponse = systemOnePrimaryAnswer;
     const result = await runAllFamilies({ worker, env: {} });
     expect(result).toEqual(expectedPrimaryFailure());
-    expect(worker.calls).toHaveLength(1);
-    expect(worker.calls[0]?.family).toBe("systemone");
+    const families = worker.batches.flat().map((item) => item.family);
+    expect(families).toHaveLength(22);
+    expect(new Set(families)).toEqual(
+      new Set(["wallet-reserve", "tx-priority", "strategy-guards", "version-policy"]),
+    );
+    expect(worker.singles).toHaveLength(1);
+    expect(worker.singles[0]?.family).toBe("systemone");
     expect(worker.isRunning).toBe(false);
   });
 
-  it("flag off keeps opt-in families on TypeScript but wallet-reserve always dispatches primary", async () => {
-    const worker = new RecordingWorker();
-    const result = await runAllFamilies({ worker, env: {} });
-    expect(result).toEqual(expectedPrimaryFailure());
-    const primaryCalls = RISK_INPUTS.length + PER_POOL_INPUTS.length + SOL_INPUTS.length;
-    expect(worker.calls).toHaveLength(primaryCalls);
-    for (const batch of worker.calls) {
-      expect(batch.every((item) => item.family === "wallet-reserve")).toBe(true);
-    }
-    expect(worker.isRunning).toBe(false);
-  });
-
-  it("falls back to the typeScript oracle for opt-in families and fail-closed for primary wallet-reserve", async () => {
+  it("applies each primary family's failure policy when the worker fails", async () => {
     const worker = new FailingWorker();
     const result = await runAllFamilies({ worker, env: WORKER_ENV });
-    expect(result).toEqual(expectedPrimaryFailure());
+    expect(result).toEqual({
+      ...expectedPrimaryFailure(),
+      txPriorities: PRIMARY_FAILURE_POLICY.txPriorities.map((row) => ({ ...row })),
+      drifts: [...PRIMARY_FAILURE_POLICY.drifts],
+      accruals: [...PRIMARY_FAILURE_POLICY.accruals],
+      version: [...PRIMARY_FAILURE_POLICY.version],
+    });
+  });
   });
 
-  it("shadow mismatch returns the TypeScript value and records the mismatch", async () => {
+  it("dispatches the primary families with both flags off and applies failure policies on outage", async () => {
+    const worker = new FailingWorker();
+    const result = await runAllFamilies({ worker, env: {} });
+    expect(result).toEqual({
+      ...expectedPrimaryFailure(),
+      txPriorities: PRIMARY_FAILURE_POLICY.txPriorities.map((row) => ({ ...row })),
+      drifts: [...PRIMARY_FAILURE_POLICY.drifts],
+      accruals: [...PRIMARY_FAILURE_POLICY.accruals],
+      version: [...PRIMARY_FAILURE_POLICY.version],
+    });
+  });
+
+  it("keeps the primary families on the Blood verdict when shadow mode is on (no TS twin)", async () => {
     resetBloodKernelShadowStats();
     const worker = new RecordingWorker();
     worker.response = (items) =>
@@ -428,20 +540,15 @@ describe("Blood policy / ops / companion kernel wiring", () => {
         family: item.family,
         ok: true,
         result: JSON.stringify([
-          {
-            family: "drift",
-            name: "strategy-drift",
-            verdict: false,
-          },
+          { family: "drift_rejects", name: "strategy-drift", verdict: false },
         ]),
       }));
     const result = await driftGateRejectedKernel(-12, -8, { worker, env: SHADOW_ENV });
-    expect(result).toBe(true);
+    expect(result).toBe(false);
     expect(bloodKernelShadowStats(SHADOW_ENV)).toMatchObject({
-      calls: 1,
-      mismatches: 1,
+      mismatches: 0,
       fallbacks: 0,
-      lastMismatchFamily: "strategy-guards",
+      lastMismatchFamily: null,
     });
   });
 });

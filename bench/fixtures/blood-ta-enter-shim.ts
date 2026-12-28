@@ -6,8 +6,9 @@
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
  * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`,
- * `maker-unwind`) over both single and batch NDJSON lines, and rejects every
- * other family (those stay behind the opt-in worker flag in tests).
+ * `maker-unwind`, `strategy-guards`, `tx-priority`, `version-policy`) over both
+ * single and batch NDJSON lines, and rejects every other family (those stay
+ * behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 import type { JsonValue } from "../../engine/types.js";
@@ -157,6 +158,41 @@ interface MakerUnwindCase {
   max_loss_bps: number;
   min_expected_save_bps: number;
   max_downtrend_bps: number;
+}
+
+interface StrategyGuardCase {
+  name: string;
+  neg?: boolean;
+  mag?: number;
+  floor_mag?: number;
+  provenance?: string;
+  paper?: boolean;
+  onchain?: boolean;
+  datapi?: boolean;
+}
+
+interface TxPriorityCase {
+  name: string;
+  cu_limit: number;
+  max_fee: number;
+  requested: number;
+}
+
+interface VersionPolicyActionCase {
+  name: string;
+  action_code: number;
+  blocks_enter: boolean;
+}
+
+interface VersionPolicyStateCase {
+  name: string;
+  enabled: boolean;
+  override_flag: boolean;
+  valid: boolean;
+  fresh: boolean;
+  verified: boolean;
+  in_grace: boolean;
+  version_below: boolean;
 }
 
 interface ServeRequest {
@@ -577,6 +613,73 @@ function makerUnwindAnswer(family: string, rawArgs: string | undefined): ServeRe
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+function strategyGuardAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{
+    drift?: StrategyGuardCase[];
+    fee_known?: StrategyGuardCase[];
+    accrual?: StrategyGuardCase[];
+  }>(rawArgs);
+  const rows = [
+    ...(args.drift ?? []).map((c) => ({
+      family: "drift_rejects",
+      name: c.name,
+      verdict: Boolean(c.neg) && (c.floor_mag ?? 0) < (c.mag ?? 0),
+    })),
+    ...(args.fee_known ?? []).map((c) => ({
+      family: "fee_known",
+      name: c.name,
+      verdict: c.provenance === "datapi",
+    })),
+    ...(args.accrual ?? []).map((c) => ({
+      family: "accrual_allowed",
+      name: c.name,
+      verdict: c.paper === true && c.onchain !== true && c.datapi === true,
+    })),
+  ];
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function txPriorityAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: TxPriorityCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map((c) => {
+    const cu = BigInt(c.cu_limit);
+    const maxFee = BigInt(c.max_fee);
+    const requested = BigInt(c.requested);
+    const allowed = cu === 0n ? 0n : (maxFee * 1_000_000n) / cu;
+    const micro = cu === 0n ? 0n : requested < allowed ? requested : allowed;
+    const lamports = cu === 0n ? 0n : (cu * micro) / 1_000_000n;
+    return { name: c.name, micro_lamports: Number(micro), lamports: Number(lamports) };
+  });
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function versionPolicyAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{
+    blocks_action?: VersionPolicyActionCase[];
+    blocks_enter?: VersionPolicyStateCase[];
+  }>(rawArgs);
+  const rows = [
+    ...(args.blocks_action ?? []).map((c) => ({
+      family: "blocks_action",
+      name: c.name,
+      verdict: c.action_code === 1 && c.blocks_enter,
+    })),
+    ...(args.blocks_enter ?? []).map((c) => ({
+      family: "blocks_enter",
+      name: c.name,
+      verdict:
+        c.enabled &&
+        !c.override_flag &&
+        c.valid &&
+        c.fresh &&
+        c.verified &&
+        !c.in_grace &&
+        c.version_below,
+    })),
+  ];
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 // oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen kernel families.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
@@ -604,6 +707,12 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return walletReserveAnswer(family, rawArgs);
     case "maker-unwind":
       return makerUnwindAnswer(family, rawArgs);
+    case "strategy-guards":
+      return strategyGuardAnswer(family, rawArgs);
+    case "tx-priority":
+      return txPriorityAnswer(family, rawArgs);
+    case "version-policy":
+      return versionPolicyAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

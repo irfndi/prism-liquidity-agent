@@ -31,49 +31,18 @@ interface CappedPriorityFeeParams {
   readonly exitMicroLamports?: number;
 }
 
-function boundedPositiveInteger(value: number | undefined): number | null {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return null;
-  const floored = Math.floor(value);
-  if (floored <= 0) return null;
-  return Math.min(floored, Number.MAX_SAFE_INTEGER);
-}
-
-function effectiveMicroLamports(params: CappedPriorityFeeParams): number | null {
-  const exitFee = boundedPositiveInteger(params.exitMicroLamports);
-  const useExitFee = params.isExit === true && exitFee !== null;
-  return useExitFee ? exitFee : boundedPositiveInteger(params.microLamports);
-}
-
-/**
- * Compute the capped per-CU price (micro-lamports) such that the worst-case
- * transaction fee `computeUnitLimit * price / 1_000_000` never exceeds
- * `maxFeeLamports`. Returns 0 when priority fees are disabled, invalid, or the
- * cap leaves no room for a positive price.
- */
-export function cappedPriorityFeeMicroLamports(params: CappedPriorityFeeParams): number | bigint {
-  const computeUnitLimit = boundedPositiveInteger(params.computeUnitLimit);
-  const maxFeeLamports = boundedPositiveInteger(
-    params.maxFeeLamports ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS,
-  );
-  const requested = effectiveMicroLamports(params);
-  if (computeUnitLimit === null || maxFeeLamports === null || requested === null) return 0;
-  const allowed = (BigInt(maxFeeLamports) * 1_000_000n) / BigInt(computeUnitLimit);
-  const requestedBig = BigInt(requested);
-  const clamped = requestedBig < allowed ? requestedBig : allowed;
-  if (clamped <= 0n) return 0;
-  return clamped <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(clamped) : clamped;
-}
-
 /**
  * Build the optional ComputeBudget setComputeUnitPrice instruction for a live
- * transaction. Returns an empty array when the effective fee is zero/invalid,
- * so the default (`PRIORITY_FEE_MICRO_LAMPORTS=0`) adds no instructions at all.
- * The requested price is always clamped to the hard `maxFeeLamports` cap.
+ * transaction from the Blood-primary `tx-priority` clamp. Returns an empty
+ * array when the effective fee is zero/invalid (or the kernel is unavailable,
+ * whose failure policy is a zero fee), so the default
+ * (`PRIORITY_FEE_MICRO_LAMPORTS=0`) adds no instructions at all. The requested
+ * price is always clamped to the hard `maxFeeLamports` cap.
  */
-function buildCappedPriorityFeeInstructions(
+async function buildCappedPriorityFeeInstructions(
   params: CappedPriorityFeeParams,
-): TransactionInstruction[] {
-  const microLamports = cappedPriorityFeeMicroLamports(params);
+): Promise<TransactionInstruction[]> {
+  const { microLamports } = await clampedPriorityFeeKernel(params);
   if (microLamports === 0) return [];
   return [ComputeBudgetProgram.setComputeUnitPrice({ microLamports })];
 }
@@ -106,12 +75,12 @@ export interface PriorityFeeSelection {
  * The static path keeps its disabled semantics: a zero static price adds no
  * instruction and leaves the transaction unchanged.
  */
-export function selectedPriorityFeeInstruction(
+export async function selectedPriorityFeeInstruction(
   computeUnitLimit: number,
   selection: PriorityFeeSelection,
-): TransactionInstruction | undefined {
+): Promise<TransactionInstruction | undefined> {
   if (selection.dynamicMicroLamports !== null) {
-    const capped = buildCappedPriorityFeeInstructions({
+    const capped = await buildCappedPriorityFeeInstructions({
       computeUnitLimit,
       microLamports: selection.dynamicMicroLamports,
       maxFeeLamports: selection.maxFeeLamports,
@@ -119,13 +88,15 @@ export function selectedPriorityFeeInstruction(
     return capped[0] ?? ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 0 });
   }
   if (selection.microLamports <= 0 && selection.exitMicroLamports <= 0) return undefined;
-  return buildCappedPriorityFeeInstructions({
-    computeUnitLimit,
-    microLamports: selection.microLamports,
-    maxFeeLamports: selection.maxFeeLamports,
-    isExit: selection.isExit === true,
-    exitMicroLamports: selection.exitMicroLamports,
-  })[0];
+  return (
+    await buildCappedPriorityFeeInstructions({
+      computeUnitLimit,
+      microLamports: selection.microLamports,
+      maxFeeLamports: selection.maxFeeLamports,
+      isExit: selection.isExit === true,
+      exitMicroLamports: selection.exitMicroLamports,
+    })
+  )[0];
 }
 
 /**

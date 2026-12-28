@@ -21,7 +21,7 @@ import { solBidResearchActive } from "../sol-bid-research.js";
 import { effectiveMarketMinFeeApr } from "../market-gate.js";
 import { applyMarketStageSizeMult, resolveMarketStageEntryPolicy } from "../market-stage-policy.js";
 import { estimateRecoveryProbability } from "../strategy-service.js";
-import { resolveStoredVersionPolicy, versionPolicyBlocksAction } from "../version-policy.js";
+import { resolveStoredVersionPolicy } from "../version-policy.js";
 import {
   AgentDecision,
   AgentProposal,
@@ -76,7 +76,7 @@ import {
   WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
 } from "../blood-policy-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
-import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS, driftGateRejected } from "../strategy-service.js";
+import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
 import * as Effect from "effect/Effect";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
@@ -249,19 +249,12 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
               frame.isMarketRunner(frame.poolAddress),
               frame.netDriftBins,
               rt.config.marketScanMaxNegativeDriftBins,
-              yield* failOpenPromise(
-                "cycle.drift-gate-blood",
-                () =>
-                  driftGateRejectedKernel(
-                    frame.netDriftBins,
-                    rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-                    { pool: frame.poolAddress },
-                  ),
-                () =>
-                  driftGateRejected(
-                    frame.netDriftBins,
-                    rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-                  ),
+              yield* Effect.promise(() =>
+                driftGateRejectedKernel(
+                  frame.netDriftBins,
+                  rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+                  { pool: frame.poolAddress },
+                ),
               ),
             ) ??
             launchDriftHardFloorReason(
@@ -717,13 +710,10 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const evaluation = yield* resolveStoredVersionPolicy(rt.config, rt.db, Date.now());
-          const versionBlocks = yield* failOpenPromise(
-            "cycle.version-policy-blood",
-            () =>
-              versionPolicyBlocksActionKernel(decision.action, evaluation, {
-                pool: frame.poolAddress,
-              }),
-            () => versionPolicyBlocksAction(decision.action, evaluation),
+          const versionBlocks = yield* Effect.promise(() =>
+            versionPolicyBlocksActionKernel(decision.action, evaluation, {
+              pool: frame.poolAddress,
+            }),
           );
           if (versionBlocks) {
             const reason = `[version-gate] ${evaluation.reason ?? "version policy halts new ENTERs"} — new ENTER skipped (enter-only halt; EXIT/REBALANCE/settlements/claims/reconcile continue normally; not an execution failure)`;

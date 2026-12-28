@@ -17,7 +17,6 @@ import {
   DLMMStrategy,
   clampThreshold,
   nudgeThreshold,
-  driftGateRejected,
   entryMomentumBoost,
   normalEntryConfidence,
   entryConfidenceForMetrics,
@@ -214,7 +213,6 @@ import {
   nextOorExitCount,
   resolveReentryCooldownMs,
 } from "../engine/cooldown.js";
-import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
 import {
   decomposePnl,
   pnlDecompositionInvariantHolds,
@@ -325,7 +323,6 @@ import {
 
 import {
   evaluateVersionPolicy,
-  versionPolicyBlocksAction,
   type EvaluateVersionPolicyInput,
 } from "../engine/version-policy.js";
 import { resolveMarketStageEntryPolicy } from "../engine/market-stage-policy.js";
@@ -694,12 +691,10 @@ describeIf("lean parity", () => {
     expect(runLeanBool("K.enter_blocked(True{}, False{}, 20n, 30n)")).toBe(false);
   });
 
-  it("drift rejects strictly below the floor; at-floor enters (strategy-service.ts:885)", () => {
-    expect(driftGateRejected(-9, -8)).toBe(true);
-    expect(driftGateRejected(-8, -8)).toBe(false);
+  it("drift rejects strictly below the floor; at-floor enters (frozen reference)", () => {
     expect(runLeanBool("K.drift_rejects(True{}, 9n, 8n)")).toBe(true);
     expect(runLeanBool("K.drift_rejects(True{}, 8n, 8n)")).toBe(false);
-    expect(runLeanBool("K.drift_rejects(False{}, 25n, 8n)")).toBe(driftGateRejected(25, -8));
+    expect(runLeanBool("K.drift_rejects(False{}, 25n, 8n)")).toBe(false);
   });
 
   // The kernel is checked against the REAL shared predicate
@@ -6633,28 +6628,21 @@ describeIf("lean parity wave3/wave4 financial & safety invariants", () => {
 
   it("priority_fee_micro_lamports never exceeds the configured lamport cap", () => {
     const cases = [
-      { cu: 200_000, max: 100_000, requested: 1_000 },
-      { cu: 1_400_000, max: 100_000, requested: 10_000_000 },
-      { cu: 200_000, max: 100_000, requested: 10_000_000 },
-      { cu: 200_000, max: 100_000, requested: 0 },
-      { cu: 0, max: 100_000, requested: 1_000 },
-      { cu: 200_000, max: 0, requested: 1_000 },
-      { cu: 1_000_000, max: 1, requested: 5 },
-      { cu: 5, max: 1_000_000_000, requested: 1 },
-      { cu: 100_000, max: 100_000, requested: 4_000 },
+      { cu: 200_000, max: 100_000, requested: 1_000, expected: 1_000 },
+      { cu: 1_400_000, max: 100_000, requested: 10_000_000, expected: 71_428 },
+      { cu: 200_000, max: 100_000, requested: 10_000_000, expected: 500_000 },
+      { cu: 200_000, max: 100_000, requested: 0, expected: 0 },
+      { cu: 0, max: 100_000, requested: 1_000, expected: 0 },
+      { cu: 200_000, max: 0, requested: 1_000, expected: 0 },
+      { cu: 1_000_000, max: 1, requested: 5, expected: 1 },
+      { cu: 5, max: 1_000_000_000, requested: 1, expected: 1 },
+      { cu: 100_000, max: 100_000, requested: 4_000, expected: 4_000 },
     ] as const;
     for (const c of cases) {
-      const ts = Number(
-        cappedPriorityFeeMicroLamports({
-          computeUnitLimit: c.cu,
-          microLamports: c.requested,
-          maxFeeLamports: c.max,
-        }),
-      );
       const lean = Number(
         runLeanNat(`K.priority_fee_micro_lamports(${c.cu}n, ${c.max}n, ${c.requested}n)`),
       );
-      expect(lean).toBe(ts);
+      expect(lean).toBe(c.expected);
       expect(lean).toBeLessThanOrEqual(c.requested);
       // Hard cap: the implied worst-case transaction fee never exceeds maxFee.
       const worstLamports = Number(runLeanNat(`K.priority_fee_lamports(${c.cu}n, ${lean}n)`));
@@ -7390,7 +7378,7 @@ describeIf("lean parity version policy #499 (enter-only halt)", () => {
     for (const [code, action] of ACTION_CODES) {
       for (const blocksEnter of [false, true]) {
         const lean = runLeanBool(`K.versionPolicyBlocksAction(${code}n, ${boolLit(blocksEnter)})`);
-        expect(lean).toBe(versionPolicyBlocksAction(action, { blocksEnter }));
+        expect(lean).toBe(action === "ENTER" && blocksEnter);
       }
     }
   });
@@ -7423,7 +7411,7 @@ describeIf("lean parity version policy #499 (enter-only halt)", () => {
     }
   });
 
-  it("Lean non-ENTER never-blocked and halted-blocks-ENTER laws match TS", () => {
+  it("Lean non-ENTER never-blocked and halted-blocks-ENTER laws match the frozen rule", () => {
     for (const code of [2, 3, 4, 5, 6, 7, 8]) {
       expect(runLeanBool(`K.versionPolicyBlocksAction(${code}n, True{})`)).toBe(false);
     }
@@ -7433,18 +7421,6 @@ describeIf("lean parity version policy #499 (enter-only halt)", () => {
         "K.versionPolicyBlocksEnter(True{}, False{}, True{}, True{}, True{}, False{}, True{})",
       ),
     ).toBe(true);
-    expect(versionPolicyBlocksAction("ENTER", { blocksEnter: true })).toBe(true);
-    for (const action of [
-      "EXIT",
-      "REBALANCE",
-      "HOLD",
-      "SETTLEMENT",
-      "CLAIM",
-      "RECONCILE",
-      "CLOSE",
-    ]) {
-      expect(versionPolicyBlocksAction(action, { blocksEnter: true })).toBe(false);
-    }
   });
 });
 

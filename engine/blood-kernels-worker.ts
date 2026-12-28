@@ -1015,7 +1015,7 @@ function logPrimaryFallback(
     event: "blood_kernel_primary_fallback",
     family: safeLabel(family),
     pool: options.pool === undefined ? null : safeLabel(options.pool),
-    message: `Blood primary kernel unavailable for ${safeLabel(family)}; applying fail-open worker-absent failure policy`,
+    message: `Blood primary kernel unavailable for ${safeLabel(family)}; applying the family's documented worker-absent failure policy`,
   });
   const sink = options.warn ?? ((text: string) => logger.warn(text));
   sink(line);
