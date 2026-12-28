@@ -744,8 +744,10 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       );
       const previousSnapshot =
         previousSnapshots.length > 0 ? previousSnapshots[previousSnapshots.length - 1] : undefined;
-      const w15Signals = yield* Effect.promise(() =>
-        detectDepegAndLiquidityDrain(pool, previousSnapshots, rt.config),
+      const w15Signals = yield* failOpenPromise(
+        "live-pool-screening:detectDepegAndLiquidityDrain",
+        () => detectDepegAndLiquidityDrain(pool, previousSnapshots, rt.config),
+        () => ({ depeg: null, liquidityDrain: null }),
       );
       // Persist a snapshot every cycle (both paper and live): TVL velocity and
       // the TVL-drop EXIT are dead code without per-cycle history. The full

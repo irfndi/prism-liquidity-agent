@@ -4,6 +4,7 @@
  */
 
 import { evaluateStatsSourceComparableKernel } from "../blood-provenance-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
 import { emitPositionOorEvent } from "../companion-events.js";
@@ -1547,14 +1548,17 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       const previousStatsComparable =
         previousSnapshot === undefined
           ? false
-          : yield* Effect.promise(() =>
-              evaluateStatsSourceComparableKernel(
-                { source: pool.statsSource, provider: pool.statsProvider },
-                {
-                  source: previousSnapshot.statsSource,
-                  provider: previousSnapshot.statsProvider,
-                },
-              ),
+          : yield* failOpenPromise(
+              "live-pool-valuation:provenanceComparable",
+              () =>
+                evaluateStatsSourceComparableKernel(
+                  { source: pool.statsSource, provider: pool.statsProvider },
+                  {
+                    source: previousSnapshot.statsSource,
+                    provider: previousSnapshot.statsProvider,
+                  },
+                ),
+              () => false,
             );
       const metrics = rt.strategy.computeMetrics(
         pool,

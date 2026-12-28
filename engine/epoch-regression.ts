@@ -5,6 +5,7 @@ import {
   epochWindowContainsBatch,
 } from "./blood-epoch-kernels.js";
 import { summarizeClosedTradeOutcomes } from "./closed-trade-stats.js";
+import { failOpenPromise } from "./promise-seam.js";
 /**
  * Current-epoch regression surfacing for both epoch journals.
  *
@@ -393,22 +394,37 @@ function loadState(db: EpochRegressionStatusDb): Effect.Effect<EpochRegressionLo
   return Effect.gen(function* () {
     const markers = yield* readDeployEpochs(db);
     const history = yield* readConfigHistory(db);
-    const [sinceMs = null] = yield* Effect.promise(() =>
-      epochLookbackStartBatch([
-        {
-          markerStartsMs: markers.map((marker) => marker.startedAtMs),
-          appliedStartsMs: appliedConfigEvents(history).map((event) => event.appliedAt),
-        },
-      ]),
+    const [sinceMs = null] = yield* failOpenPromise(
+      "epoch-regression:lookback-start",
+      () =>
+        epochLookbackStartBatch([
+          {
+            markerStartsMs: markers.map((marker) => marker.startedAtMs),
+            appliedStartsMs: appliedConfigEvents(history).map((event) => event.appliedAt),
+          },
+        ]),
+      () => [null],
     );
     const positions = sinceMs === null ? [] : yield* readClosedSince(db, sinceMs);
     const rows = deployEpochTradeRows(positions);
     const candidates: EpochCandidate[] = [];
-    const deploy = yield* Effect.promise(() => deployCandidate(rows, markers));
+    const deploy = yield* failOpenPromise(
+      "epoch-regression:deploy-candidate",
+      () => deployCandidate(rows, markers),
+      () => null,
+    );
     if (deploy !== null) candidates.push(deploy);
-    const config = yield* Effect.promise(() => configCandidate(rows, history));
+    const config = yield* failOpenPromise(
+      "epoch-regression:config-candidate",
+      () => configCandidate(rows, history),
+      () => null,
+    );
     if (config !== null) candidates.push(config);
-    const selected = yield* Effect.promise(() => selectCandidate(candidates));
+    const selected = yield* failOpenPromise(
+      "epoch-regression:select-candidate",
+      () => selectCandidate(candidates),
+      () => candidates[0] ?? null,
+    );
     return {
       candidates,
       positions,
@@ -642,7 +658,11 @@ export function readEpochRegressionDetail(
 ): Effect.Effect<EpochRegressionDetail, never> {
   return Effect.gen(function* () {
     const loaded = yield* loadState(db);
-    const candidate = yield* Effect.promise(() => selectCandidate(loaded.candidates));
+    const candidate = yield* failOpenPromise(
+      "epoch-regression:select-candidate-detail",
+      () => selectCandidate(loaded.candidates),
+      () => loaded.candidates[0] ?? null,
+    );
     if (candidate === null) {
       return {
         status: NO_EPOCH_REGRESSION,
