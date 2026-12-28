@@ -6333,3 +6333,83 @@ test "launch exit malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+// Small decision predicates (small-predicates family): replay the Lean laws
+// `small_predicates_*` in Laws.lean plus concrete boundary pins.
+
+test "small predicates max-age, fee-starvation and session pins" {
+    assert small_predicates_kernels.max_position_age_breached(false, 604_800_000, 604_800_000)
+    assert !small_predicates_kernels.max_position_age_breached(false, 604_799_999, 604_800_000)
+    assert !small_predicates_kernels.max_position_age_breached(true, 604_800_000, 604_800_000)
+    assert !small_predicates_kernels.max_position_age_breached(false, 604_800_000, 0)
+    assert small_predicates_kernels.fee_starved(259_200_000, 0, 0, 259_200_000, 1_000_000)
+    assert !small_predicates_kernels.fee_starved(259_199_999, 0, 0, 259_200_000, 1_000_000)
+    assert !small_predicates_kernels.fee_starved(259_200_000, 1_000_000, 0, 259_200_000, 1_000_000)
+    assert small_predicates_kernels.fee_starved(259_200_000, 400_000, 599_999, 259_200_000, 1_000_000)
+    assert !small_predicates_kernels.fee_starved(259_200_000, 400_000, 600_000, 259_200_000, 1_000_000)
+    assert small_predicates_kernels.utc_session_window_contains(11_820_000, 0, 8)
+    assert !small_predicates_kernels.utc_session_window_contains(28_800_000, 0, 8)
+    assert small_predicates_kernels.utc_session_window_contains(82_800_000, 22, 6)
+    assert !small_predicates_kernels.utc_session_window_contains(50_400_000, 22, 6)
+    assert !small_predicates_kernels.utc_session_window_contains(0, 4, 4)
+}
+
+test "small predicates single-sided OOR and per-token cap pins" {
+    let flags = small_predicates_kernels.SingleSidedOorFlags {
+        enabled: true,
+        is_single_sided_y: true,
+        oor_since_known: true,
+    }
+    assert small_predicates_kernels.single_sided_oor_above_shape(flags, 5000, 4998)
+    assert !small_predicates_kernels.single_sided_oor_above_shape(flags, 4998, 4998)
+    assert small_predicates_kernels.single_sided_oor_above_exit(flags, 5000, 4998, 1_000_000, 1_600_000, 1)
+    assert !small_predicates_kernels.single_sided_oor_above_exit(flags, 5000, 4998, 1_300_001, 1_600_000, 1)
+    let candidates: [u64] = [11, 1]
+    let open_x: [u64] = [11]
+    let open_y: [u64] = [1]
+    assert !small_predicates_kernels.per_token_cap_allows(1, candidates, open_x, open_y)
+    assert small_predicates_kernels.per_token_cap_allows(2, candidates, open_x, open_y)
+    assert small_predicates_kernels.per_token_cap_allows(0, candidates, open_x, open_y)
+    assert small_predicates_kernels.per_token_cap_blocked_id(1, candidates, open_x, open_y) == 11
+}
+
+test "small predicates consecutive-loss streak pins" {
+    let obs = Vec.new<small_predicates_kernels.ConsecObservation>()
+    obs.push(small_predicates_kernels.ConsecObservation {
+        known: true, is_loss: true, loss_micro: 2_000_000, deposited_micro: 0, closed_at_ms: 3000,
+    })
+    obs.push(small_predicates_kernels.ConsecObservation {
+        known: true, is_loss: true, loss_micro: 2_000_000, deposited_micro: 0, closed_at_ms: 2000,
+    })
+    obs.push(small_predicates_kernels.ConsecObservation {
+        known: true, is_loss: true, loss_micro: 2_000_000, deposited_micro: 0, closed_at_ms: 1000,
+    })
+    assert small_predicates_kernels.consec_loss_streak(0, 0, obs) == 3
+    assert small_predicates_kernels.consec_loss_trip(3, 0, 0, obs)
+    assert !small_predicates_kernels.consec_loss_trip(0, 0, 0, obs)
+    let mixed = Vec.new<small_predicates_kernels.ConsecObservation>()
+    mixed.push(small_predicates_kernels.ConsecObservation {
+        known: true, is_loss: true, loss_micro: 2_000_000, deposited_micro: 0, closed_at_ms: 0,
+    })
+    mixed.push(small_predicates_kernels.ConsecObservation {
+        known: false, is_loss: false, loss_micro: 0, deposited_micro: 0, closed_at_ms: 0,
+    })
+    mixed.push(small_predicates_kernels.ConsecObservation {
+        known: true, is_loss: true, loss_micro: 2_000_000, deposited_micro: 0, closed_at_ms: 0,
+    })
+    assert small_predicates_kernels.consec_loss_streak(0, 0, mixed) == 2
+    let scratch = Vec.new<small_predicates_kernels.ConsecObservation>()
+    scratch.push(small_predicates_kernels.ConsecObservation {
+        known: true, is_loss: true, loss_micro: 40_000, deposited_micro: 40_000_000, closed_at_ms: 0,
+    })
+    scratch.push(small_predicates_kernels.ConsecObservation {
+        known: true, is_loss: true, loss_micro: 30_000, deposited_micro: 40_000_000, closed_at_ms: 0,
+    })
+    assert !small_predicates_kernels.consec_loss_trip(2, 500_000, 10_000, scratch)
+}
+
+test "small predicates malformed payload decodes to none" {
+    match small_predicates_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

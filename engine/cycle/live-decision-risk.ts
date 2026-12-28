@@ -81,6 +81,7 @@ import {
   WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
 } from "../blood-policy-kernels.js";
 import { opsRiskGuardsKernel } from "../blood-ops-market-guards-kernels.js";
+import { checkPerTokenPositionCap } from "../per-token-position-cap.js";
 import type { RiskOpsGuardOverrides } from "../contracts/strategy-and-risk.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
@@ -114,6 +115,7 @@ function applyRwaMarketHoursEnterGate(
 }
 
 /** Risk verdict resolution for one decision (RWA block, pause, HOLD, evaluate). */
+// oxlint-disable-next-line complexity -- ordered risk gate resolution with kernel overrides.
 function resolveDecisionRiskResult(
   rt: LiveProgramRuntime,
   decision: AgentDecision,
@@ -121,6 +123,7 @@ function resolveDecisionRiskResult(
   pauseBlockReason: string | null,
   rwaBlockReason: string | null,
 ): Effect.Effect<RiskResult, never> {
+  // oxlint-disable-next-line complexity -- ordered risk gate resolution with kernel overrides.
   return Effect.gen(function* () {
     if (rwaBlockReason !== null) return { approved: false, reason: rwaBlockReason };
     if (pauseBlockReason !== null) return { approved: false, reason: pauseBlockReason };
@@ -156,8 +159,32 @@ function resolveDecisionRiskResult(
             haltBlocksEnter: opsGuardVerdict.haltBlocks,
             poolCountBlocksEnter: opsGuardVerdict.poolCapBlocks,
           };
+    const maxPositionsPerToken = rt.config.maxPositionsPerToken ?? 0;
+    const tokenCapVerdict =
+      decision.action === "ENTER" && maxPositionsPerToken > 0
+        ? yield* failOpenPromise(
+            "cycle.risk.token-cap-blood",
+            () =>
+              checkPerTokenPositionCap({
+                candidateTokenMints: riskCtx.candidateTokenMints ?? [],
+                openPositions: [...riskCtx.openPositions, ...(riskCtx.externalTokenExposure ?? [])],
+                maxPositionsPerToken,
+                stablecoinMints: rt.config.stablecoinMints,
+              }),
+            () => ({
+              allowed: false as const,
+              mint: "unknown",
+              openCount: 0,
+              maxPositionsPerToken,
+              reason:
+                "[token-position-cap] Blood per-token cap kernel unavailable — refusing ENTER while the cap cannot be verified",
+            }),
+          )
+        : undefined;
+    const riskCtxWithTokenCap =
+      tokenCapVerdict === undefined ? riskCtx : { ...riskCtx, tokenCapVerdict };
     if (!deploysFreshCapital) {
-      return rt.risk.evaluate(decision, riskCtx, undefined, capitalExit, opsGuards);
+      return rt.risk.evaluate(decision, riskCtxWithTokenCap, undefined, capitalExit, opsGuards);
     }
     const exposureUsd = riskCtx.openPositions
       .filter((p) => p.poolAddress === decision.poolAddress)
@@ -178,7 +205,7 @@ function resolveDecisionRiskResult(
         ),
       () => WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
     );
-    return rt.risk.evaluate(decision, riskCtx, overrides, capitalExit, opsGuards);
+    return rt.risk.evaluate(decision, riskCtxWithTokenCap, overrides, capitalExit, opsGuards);
   });
 }
 

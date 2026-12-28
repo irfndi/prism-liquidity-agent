@@ -174,9 +174,9 @@ function evaluateNormalBidAskLifecycleExit(input: NormalBidAskLifecycleExitInput
  * `[oor-above-profit-lock]` (it starts above-range by design), while every
  * other position keeps the existing single-sided-Y lock unchanged.
  */
-export function normalBidAskAboveRangeExitReason(
+export async function normalBidAskAboveRangeExitReason(
   input: NormalBidAskAboveRangeExitInput,
-): string | null {
+): Promise<string | null> {
   if (isNormalBidAskPosition(input.pos)) {
     const lifecycle = evaluateNormalBidAskLifecycleExit(input);
     if (lifecycle !== null) return lifecycle;

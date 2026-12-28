@@ -1,3 +1,9 @@
+import { z } from "zod";
+import { runBloodKernelPrimary, type BloodKernelWorker } from "./blood-kernels-worker.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("small-predicates");
+
 /**
  * Hard age backstop (field-research-driven): EXIT once a position has been
  * open longer than maxAgeMs, regardless of measured-fee status. Every other
@@ -15,12 +21,77 @@ interface MaxPositionAgeInput {
   readonly maxAgeMs: number;
 }
 
-/** True when the position has aged past the backstop and isn't launch-mode. */
-export function isMaxPositionAgeBreached(input: MaxPositionAgeInput): boolean {
-  if (!Number.isFinite(input.maxAgeMs) || input.maxAgeMs <= 0) return false;
-  if (input.positionMode === "launch") return false;
-  if (!Number.isFinite(input.ageMs)) return false;
-  return input.ageMs >= input.maxAgeMs;
+interface SmallPredicateDeps {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+const FAMILY = "small-predicates";
+
+const maxAgeRowSchema = z
+  .array(z.object({ family: z.literal("max_age"), name: z.string(), breached: z.boolean() }))
+  .length(1)
+  .transform((rows) => rows[0]?.breached ?? false);
+
+function safeNonNegInt(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function boundedMs(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  const floored = Math.floor(value);
+  return Number.isSafeInteger(floored) ? floored : 0;
+}
+
+function usdToMicroUsd(value: number): number | null {
+  if (!Number.isFinite(value)) return 0;
+  const micro = Math.round(value * 1_000_000);
+  return Number.isSafeInteger(micro) ? micro : null;
+}
+
+/**
+ * True when the position has aged past the backstop and isn't launch-mode,
+ * Blood primary (`small-predicates` `max_age`). Worker-unavailable failure
+ * policy: fail SAFE (no exit) — an outage never fabricates an age exit.
+ * Non-finite/negative timestamps project to 0; non-positive max age disables.
+ */
+export async function isMaxPositionAgeBreached(
+  input: MaxPositionAgeInput,
+  deps: SmallPredicateDeps = {},
+): Promise<boolean> {
+  const maxAgeMs = boundedMs(input.maxAgeMs);
+  const ageMs = boundedMs(input.ageMs);
+  if (input.positionMode === "launch" || maxAgeMs === 0) return false;
+  if (!safeNonNegInt(maxAgeMs) || !safeNonNegInt(ageMs)) return false;
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: FAMILY,
+    args: {
+      max_age: [
+        {
+          name: "max-age",
+          is_launch: input.positionMode === "launch",
+          age_ms: ageMs,
+          max_age_ms: maxAgeMs,
+          expected_breached: false,
+        },
+      ],
+      fee_starved: [],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: [],
+    },
+    schema: maxAgeRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood max_position_age_breached unavailable (${outcome.code}: ${outcome.message}) — fail-safe: no age exit`,
+    );
+    return false;
+  }
+  return outcome.value;
 }
 
 /** Bracket-tagged EXIT reasoning for ledger slicing. */
@@ -52,14 +123,60 @@ interface FeeStarvationInput {
   readonly starveFeesUsd: number;
 }
 
-/** True when the position is old AND has earned essentially nothing. */
-export function isFeeStarved(input: FeeStarvationInput): boolean {
-  if (!Number.isFinite(input.starveAgeMs) || input.starveAgeMs <= 0) return false;
-  if (!Number.isFinite(input.ageMs) || input.ageMs < input.starveAgeMs) return false;
-  const earned =
-    (Number.isFinite(input.cumulativeFeesUsd) ? input.cumulativeFeesUsd : 0) +
-    (Number.isFinite(input.cumulativeRewardsUsd) ? input.cumulativeRewardsUsd : 0);
-  return earned < input.starveFeesUsd;
+const feeStarvedRowSchema = z
+  .array(z.object({ family: z.literal("fee_starved"), name: z.string(), starved: z.boolean() }))
+  .length(1)
+  .transform((rows) => rows[0]?.starved ?? false);
+
+/**
+ * True when the position is old AND has earned essentially nothing, Blood
+ * primary (`small-predicates` `fee_starved`). Worker-unavailable failure
+ * policy: fail SAFE (no exit). The USD -> micro-USD projection is the float
+ * edge that stays TypeScript; non-finite amounts project to 0.
+ */
+export async function isFeeStarved(
+  input: FeeStarvationInput,
+  deps: SmallPredicateDeps = {},
+): Promise<boolean> {
+  const starveAgeMs = boundedMs(input.starveAgeMs);
+  if (starveAgeMs === 0) return false;
+  const feesMicro = usdToMicroUsd(input.cumulativeFeesUsd);
+  const rewardsMicro = usdToMicroUsd(input.cumulativeRewardsUsd);
+  const starveFeesMicro = usdToMicroUsd(input.starveFeesUsd);
+  if (feesMicro === null || rewardsMicro === null || starveFeesMicro === null) return false;
+  const ageMs = boundedMs(input.ageMs);
+  if (!safeNonNegInt(ageMs)) return false;
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: FAMILY,
+    args: {
+      max_age: [],
+      fee_starved: [
+        {
+          name: "fee-starved",
+          age_ms: ageMs,
+          fees_micro: Math.max(0, feesMicro),
+          rewards_micro: Math.max(0, rewardsMicro),
+          starve_age_ms: starveAgeMs,
+          starve_fees_micro: Math.max(0, starveFeesMicro),
+          expected_starved: false,
+        },
+      ],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: [],
+    },
+    schema: feeStarvedRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood fee_starved unavailable (${outcome.code}: ${outcome.message}) — fail-safe: no starvation exit`,
+    );
+    return false;
+  }
+  return outcome.value;
 }
 
 /** Bracket-tagged EXIT reasoning for ledger slicing. */

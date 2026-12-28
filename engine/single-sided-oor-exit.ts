@@ -17,10 +17,15 @@
  * lock wins even if a phase-2 rebalance is reached before the grace matures.
  */
 
+import { z } from "zod";
+import { runBloodKernelPrimary, type BloodKernelWorker } from "./blood-kernels-worker.js";
 import { entryDepositModeFromLegs } from "./entry-range-guard.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("small-predicates");
 
 /** Absolute minimum OOR-above lock grace: a 30 s wick cannot close a real
- *  breakout prematurely. Callers take `max(configured OOR grace, this)`. */
+ *  breakout prematurely. The Blood kernel floors to this value. */
 const SINGLE_SIDED_OOR_ABOVE_MIN_GRACE_MS = 300_000;
 
 interface LockConfig {
@@ -45,61 +50,137 @@ interface SingleSidedOorAboveExitInput {
   readonly graceMs: number;
 }
 
-interface SingleSidedOorAboveExitVerdict {
-  readonly exit: boolean;
-  readonly reason: string | null;
-}
-
 function finiteNumber(value: number | null | undefined): value is number {
   return value !== null && value !== undefined && Number.isFinite(value);
 }
 
-/** Strictly OOR ABOVE: the active bin sits past the position's upper edge. */
-function isSingleSidedOorAbove(input: {
-  readonly isSingleSidedY: boolean;
-  readonly activeBinId: number;
-  readonly upperBinId: number;
-}): boolean {
-  return (
-    input.isSingleSidedY === true &&
-    finiteNumber(input.activeBinId) &&
-    finiteNumber(input.upperBinId) &&
-    input.activeBinId > input.upperBinId
-  );
+export interface SingleSidedOorDeps {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+interface SingleSidedOorVerdict {
+  readonly above: boolean;
+  readonly exit: boolean;
+}
+
+const FAMILY = "small-predicates";
+
+const singleSidedRowSchema = z
+  .array(
+    z.object({
+      family: z.literal("single_sided_oor"),
+      name: z.string(),
+      above: z.boolean(),
+      exit: z.boolean(),
+    }),
+  )
+  .length(1)
+  .transform((rows) => ({
+    above: rows[0]?.above ?? false,
+    exit: rows[0]?.exit ?? false,
+  }));
+
+function safeInt(value: number): boolean {
+  return Number.isSafeInteger(value);
 }
 
 /** Resolve the switch's own grace: configured OOR grace floor, min 5 minutes. */
 function lockGraceMs(config: LockConfig): number {
   const configured =
     finiteNumber(config.oorGracePeriodMs) && config.oorGracePeriodMs >= 0
-      ? config.oorGracePeriodMs
+      ? Math.floor(config.oorGracePeriodMs)
       : 0;
   return Math.max(configured, SINGLE_SIDED_OOR_ABOVE_MIN_GRACE_MS);
 }
 
 /**
- * Pure profit-lock verdict. Inert unless enabled for a single-sided Y position
- * strictly above its upper bin with a finite, matured OOR stint. Unknown
- * timestamps/grace fail closed (no exit) rather than fabricating a lock.
+ * Blood-primary profit-lock/chase verdict (`small-predicates`
+ * `single_sided_oor`). Worker-unavailable failure policy: fail SAFE
+ * (shape=false, exit=false) — an outage never fabricates a key (`single_sided_oor`).
  */
-function evaluateSingleSidedOorAboveExit(
+// oxlint-disable-next-line complexity -- projection guards + kernel dispatch for two verdict fields.
+async function evaluateSingleSidedOorAbove(
   input: SingleSidedOorAboveExitInput,
-): SingleSidedOorAboveExitVerdict {
-  const noExit: SingleSidedOorAboveExitVerdict = { exit: false, reason: null };
-  if (input.enabled !== true || !isSingleSidedOorAbove(input)) return noExit;
-  if (
-    !finiteNumber(input.outOfRangeSinceMs) ||
-    !finiteNumber(input.nowMs) ||
-    !finiteNumber(input.graceMs)
-  ) {
-    return noExit;
+  deps: SingleSidedOorDeps,
+): Promise<SingleSidedOorVerdict> {
+  const noVerdict: SingleSidedOorVerdict = { above: false, exit: false };
+  if (input.enabled !== true) return noVerdict;
+  if (!safeInt(input.activeBinId) || !safeInt(input.upperBinId)) return noVerdict;
+  const oorKnown = finiteNumber(input.outOfRangeSinceMs) && safeInt(input.outOfRangeSinceMs);
+  const nowKnown = finiteNumber(input.nowMs) && safeInt(input.nowMs);
+  const graceKnown = finiteNumber(input.graceMs) && safeInt(input.graceMs);
+  if (input.isSingleSidedY && (!oorKnown || !nowKnown || !graceKnown)) {
+    // Keep the shape-only path alive for the chase guard; the exit stays inert.
+    const outcome = await runBloodKernelPrimary<SingleSidedOorVerdict>({
+      family: FAMILY,
+      args: {
+        max_age: [],
+        fee_starved: [],
+        single_sided_oor: [
+          {
+            name: "single-sided-oor",
+            enabled: true,
+            is_single_sided_y: true,
+            oor_since_known: false,
+            active_bin: input.activeBinId,
+            upper_bin: input.upperBinId,
+            oor_since_ms: 0,
+            now_ms: 0,
+            configured_grace_ms: 0,
+            expected_above: false,
+            expected_exit: false,
+          },
+        ],
+        per_token_cap: [],
+        session_window: [],
+        consec_loss: [],
+      },
+      schema: singleSidedRowSchema,
+      worker: deps.worker,
+      env: deps.env,
+    });
+    return outcome.ok ? outcome.value : noVerdict;
   }
-  const oorMs = input.nowMs - input.outOfRangeSinceMs;
-  if (oorMs < Math.max(0, input.graceMs)) return noExit;
-  return {
-    exit: true,
-    reason: `[oor-above-profit-lock] single-sided SOL bid out-of-range above upper bin (active ${input.activeBinId} > upper ${input.upperBinId}) for ${(oorMs / 60_000).toFixed(1)}m — locking 100% SOL + fees instead of chasing top`,
-  };
+  const outcome = await runBloodKernelPrimary<SingleSidedOorVerdict>({
+    family: FAMILY,
+    args: {
+      max_age: [],
+      fee_starved: [],
+      single_sided_oor: [
+        {
+          name: "single-sided-oor",
+          enabled: true,
+          is_single_sided_y: input.isSingleSidedY,
+          oor_since_known: oorKnown,
+          active_bin: input.activeBinId,
+          upper_bin: input.upperBinId,
+          oor_since_ms:
+            oorKnown && finiteNumber(input.outOfRangeSinceMs)
+              ? Math.floor(input.outOfRangeSinceMs)
+              : 0,
+          now_ms: nowKnown && finiteNumber(input.nowMs) ? Math.max(0, Math.floor(input.nowMs)) : 0,
+          configured_grace_ms:
+            graceKnown && finiteNumber(input.graceMs) ? Math.max(0, Math.floor(input.graceMs)) : 0,
+          expected_above: false,
+          expected_exit: false,
+        },
+      ],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: [],
+    },
+    schema: singleSidedRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood single_sided_oor unavailable (${outcome.code}: ${outcome.message}) — fail-safe: no shape, no exit`,
+    );
+    return noVerdict;
+  }
+  return outcome.value;
 }
 
 /**
@@ -108,24 +189,30 @@ function evaluateSingleSidedOorAboveExit(
  * and applies the switch's own grace. Null = no lock (disabled, two-sided,
  * OOR-below, unknown shape, or grace not yet matured).
  */
-export function singleSidedOorAboveExitReason(
+export async function singleSidedOorAboveExitReason(
   config: LockConfig,
   pos: LockPosition,
   activeBinId: number,
   nowMs: number,
-): string | null {
+  deps: SingleSidedOorDeps = {},
+): Promise<string | null> {
   if (config.singleSidedOorAboveExitEnabled !== true) return null;
-  const verdict = evaluateSingleSidedOorAboveExit({
-    enabled: true,
-    isSingleSidedY:
-      entryDepositModeFromLegs(pos.entryAmountXUsd, pos.entryAmountYUsd) === "single-sided-y",
-    activeBinId,
-    upperBinId: pos.upperBinId,
-    outOfRangeSinceMs: pos.outOfRangeSince,
-    nowMs,
-    graceMs: lockGraceMs(config),
-  });
-  return verdict.exit ? verdict.reason : null;
+  const verdict = await evaluateSingleSidedOorAbove(
+    {
+      enabled: true,
+      isSingleSidedY:
+        entryDepositModeFromLegs(pos.entryAmountXUsd, pos.entryAmountYUsd) === "single-sided-y",
+      activeBinId,
+      upperBinId: pos.upperBinId,
+      outOfRangeSinceMs: pos.outOfRangeSince,
+      nowMs,
+      graceMs: lockGraceMs(config),
+    },
+    deps,
+  );
+  if (!verdict.exit || !finiteNumber(pos.outOfRangeSince) || !finiteNumber(nowMs)) return null;
+  const oorMs = nowMs - pos.outOfRangeSince;
+  return `[oor-above-profit-lock] single-sided SOL bid out-of-range above upper bin (active ${activeBinId} > upper ${pos.upperBinId}) for ${(oorMs / 60_000).toFixed(1)}m — locking 100% SOL + fees instead of chasing top`;
 }
 
 /**
@@ -135,14 +222,27 @@ export function singleSidedOorAboveExitReason(
  * before the lock matures, chasing the top is exactly the behavior the switch
  * exists to prevent.
  */
-export function shouldWithholdSingleSidedOorAboveChase(
+export async function shouldWithholdSingleSidedOorAboveChase(
   config: LockConfig,
   pos: LockPosition,
   activeBinId: number,
-): boolean {
-  return (
-    config.singleSidedOorAboveExitEnabled === true &&
-    entryDepositModeFromLegs(pos.entryAmountXUsd, pos.entryAmountYUsd) === "single-sided-y" &&
-    isSingleSidedOorAbove({ isSingleSidedY: true, activeBinId, upperBinId: pos.upperBinId })
+  deps: SingleSidedOorDeps = {},
+): Promise<boolean> {
+  if (config.singleSidedOorAboveExitEnabled !== true) return false;
+  if (entryDepositModeFromLegs(pos.entryAmountXUsd, pos.entryAmountYUsd) !== "single-sided-y") {
+    return false;
+  }
+  const verdict = await evaluateSingleSidedOorAbove(
+    {
+      enabled: true,
+      isSingleSidedY: true,
+      activeBinId,
+      upperBinId: pos.upperBinId,
+      outOfRangeSinceMs: null,
+      nowMs: Number.NaN,
+      graceMs: 0,
+    },
+    deps,
   );
+  return verdict.above;
 }

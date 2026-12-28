@@ -34,12 +34,7 @@ import {
   shouldScaleInRunner,
   shouldScaleInWinner,
 } from "../launch-position.js";
-import {
-  feeStarvationReasoning,
-  isFeeStarved,
-  isMaxPositionAgeBreached,
-  maxPositionAgeReasoning,
-} from "../max-position-age.js";
+import { evaluateAgeExitReason } from "./live-exit-age-gates.js";
 import {
   resolvePaperTaProjectionCloseCostsUsd,
   resolveSolBidCurrentXLegValueUsd,
@@ -1009,26 +1004,6 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     const verdict = await evaluateMakerUnwindWiring(facts, { pool: frame.poolAddress });
     return makerUnwindStopDecision(pos, active.tracker, verdict);
   }
-  function maybeMaxPositionAgeExit(pos: PositionRecord): AgentDecision | null {
-    const ageInput = {
-      positionMode: pos.positionMode ?? null,
-      ageMs: Date.now() - pos.timestamp,
-      maxAgeMs: rt.config.maxPositionAgeMs,
-    };
-    if (!isMaxPositionAgeBreached(ageInput)) return null;
-    return frame.conf1PositionExit(pos, maxPositionAgeReasoning(ageInput));
-  }
-  function maybeFeeStarvationExit(pos: PositionRecord): AgentDecision | null {
-    const starveInput = {
-      ageMs: Date.now() - pos.timestamp,
-      cumulativeFeesUsd: pos.cumulativeFeesClaimedUsd,
-      cumulativeRewardsUsd: pos.cumulativeRewardsClaimedUsd,
-      starveAgeMs: rt.config.feeStarvationAgeMs,
-      starveFeesUsd: rt.config.feeStarvationMinFeesUsd ?? 1,
-    };
-    if (!isFeeStarved(starveInput)) return null;
-    return frame.conf1PositionExit(pos, feeStarvationReasoning(starveInput));
-  }
   /**
    * Current measured market cap for the pool's non-major leg. Only a fresh
    * pool read whose Data API stats are a real detail print may vote: a
@@ -1127,26 +1102,36 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           .map((s) => s.currentPrice);
       });
     }
-    function checkLifecycleExit(): AgentDecision | null {
-      if (faLifecycle) return frame.conf1PositionExit(pos, faLifecycle.reasoning);
-      if (launchLifecycle) return frame.conf1PositionExit(pos, launchLifecycle.reasoning);
-      if (tpTargetLifecycle) return frame.conf1PositionExit(pos, tpTargetLifecycle.reasoning);
+    function checkLifecycleExit(): Effect.Effect<AgentDecision | null, never> {
+      if (faLifecycle) return Effect.succeed(frame.conf1PositionExit(pos, faLifecycle.reasoning));
+      if (launchLifecycle)
+        return Effect.succeed(frame.conf1PositionExit(pos, launchLifecycle.reasoning));
+      if (tpTargetLifecycle)
+        return Effect.succeed(frame.conf1PositionExit(pos, tpTargetLifecycle.reasoning));
       if (supportRangeLifecycle)
-        return frame.conf1PositionExit(pos, supportRangeLifecycle.reasoning);
+        return Effect.succeed(frame.conf1PositionExit(pos, supportRangeLifecycle.reasoning));
       const nbEverInRange = (rt.positionRangeStatsCache.get(pos.positionId)?.inRangeMs ?? 0) > 0;
-      const aboveRange = normalBidAskAboveRangeExitReason({
-        config: rt.config,
-        pos,
-        activeBinId: frame.pool.activeBinId,
-        binStep: frame.pool.binStep,
-        nowMs: Date.now(),
-        everInRange: nbEverInRange,
-      });
-      return aboveRange === null ? null : frame.conf1PositionExit(pos, aboveRange);
+      return failOpenPromise(
+        "live-exit.above-range-blood",
+        () =>
+          normalBidAskAboveRangeExitReason({
+            config: rt.config,
+            pos,
+            activeBinId: frame.pool.activeBinId,
+            binStep: frame.pool.binStep,
+            nowMs: Date.now(),
+            everInRange: nbEverInRange,
+          }),
+        () => null,
+      ).pipe(
+        Effect.map((aboveRange) =>
+          aboveRange === null ? null : frame.conf1PositionExit(pos, aboveRange),
+        ),
+      );
     }
     return Effect.gen(function* () {
       const taCloses = yield* readTaCloses();
-      const lifecycleExit = checkLifecycleExit();
+      const lifecycleExit = yield* checkLifecycleExit();
       if (lifecycleExit) return lifecycleExit;
       // TA-exhaustion EXIT (#237): RSI(2) confluence over current_price
       // history. Profit-only: exits only when projected realized P&L (net
@@ -1327,10 +1312,14 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // Age exits grouped (max-age → starvation) to keep the generator
       // under the complexity ceiling; both are synchronous, order
       // preserved: loss-cap → dust → tvl-drop → max-age → starvation.
-      function checkAgeExit(): AgentDecision | null {
-        const maxAgeExit = frame.maybeMaxPositionAgeExit(pos);
-        if (maxAgeExit) return maxAgeExit;
-        return suppressEconomicExit ? null : frame.maybeFeeStarvationExit(pos);
+      function checkAgeExit(): Effect.Effect<AgentDecision | null, never> {
+        return failOpenPromise(
+          "live-exit.age-gates-blood",
+          () => evaluateAgeExitReason(pos, rt.config, suppressEconomicExit),
+          () => null,
+        ).pipe(
+          Effect.map((reason) => (reason === null ? null : frame.conf1PositionExit(pos, reason))),
+        );
       }
       function checkTvlDropExit(): Effect.Effect<AgentDecision | null, Error> {
         return Effect.gen(function* () {
@@ -1395,7 +1384,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
 
       const tvlExit = yield* checkTvlDropExit();
       if (tvlExit) return tvlExit;
-      const ageExit = checkAgeExit();
+      const ageExit = yield* checkAgeExit();
       if (ageExit) return ageExit;
       return null;
     });
@@ -1974,8 +1963,6 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   frame.maybeScaleInRunner = maybeScaleInRunner;
   frame.conf1PositionExit = conf1PositionExit;
   frame.maybePositionLossCapExit = maybePositionLossCapExit;
-  frame.maybeMaxPositionAgeExit = maybeMaxPositionAgeExit;
-  frame.maybeFeeStarvationExit = maybeFeeStarvationExit;
   frame.checkDeterministicExits = checkDeterministicExits;
   frame.checkVolumeAuthExit = checkVolumeAuthExit;
   frame.economicExitMature = economicExitMature;

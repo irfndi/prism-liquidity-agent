@@ -15,6 +15,21 @@
 import { createInterface } from "node:readline";
 import type { JsonValue } from "../../engine/types.js";
 import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
+import {
+  consecLossOracle,
+  feeStarvedOracle,
+  maxPositionAgeBreachedOracle,
+  perTokenCapOracle,
+  singleSidedOorAboveOracle,
+  singleSidedOorExitOracle,
+  utcSessionWindowContainsOracle,
+  type ConsecLossCase,
+  type FeeStarvedCase,
+  type MaxAgeCase,
+  type PerTokenCapCase,
+  type SessionWindowCase,
+  type SingleSidedOorCase,
+} from "../../scripts/blood/oracle-small-predicates.js";
 
 interface TaEnterCase {
   name: string;
@@ -1322,6 +1337,65 @@ function cooldownAnswer(family: string, rawArgs: string | undefined): ServeResul
   return { family, ok: true, result: JSON.stringify((args.cases ?? []).map(riskRow)) };
 }
 
+interface SmallPredicatesArgs {
+  readonly max_age?: ReadonlyArray<MaxAgeCase>;
+  readonly fee_starved?: ReadonlyArray<FeeStarvedCase>;
+  readonly single_sided_oor?: ReadonlyArray<SingleSidedOorCase>;
+  readonly per_token_cap?: ReadonlyArray<PerTokenCapCase>;
+  readonly session_window?: ReadonlyArray<SessionWindowCase>;
+  readonly consec_loss?: ReadonlyArray<ConsecLossCase>;
+}
+
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the six kernel groups.
+function smallPredicatesAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<SmallPredicatesArgs>(rawArgs);
+  const rows: Array<Record<string, string | number | boolean | ReadonlyArray<number>>> = [];
+  for (const c of args.max_age ?? []) {
+    rows.push({ family: "max_age", name: c.name, breached: maxPositionAgeBreachedOracle(c) });
+  }
+  for (const c of args.fee_starved ?? []) {
+    rows.push({ family: "fee_starved", name: c.name, starved: feeStarvedOracle(c) });
+  }
+  for (const c of args.single_sided_oor ?? []) {
+    rows.push({
+      family: "single_sided_oor",
+      name: c.name,
+      above: singleSidedOorAboveOracle(c),
+      exit: singleSidedOorExitOracle(c),
+    });
+  }
+  for (const c of args.per_token_cap ?? []) {
+    const v = perTokenCapOracle(c);
+    rows.push({
+      family: "per_token_cap",
+      name: c.name,
+      allowed: v.allowed,
+      blocked_id: v.blockedId,
+      open_count: v.openCount,
+    });
+  }
+  for (const c of args.session_window ?? []) {
+    rows.push({
+      family: "session_window",
+      name: c.name,
+      in_window: utcSessionWindowContainsOracle(c),
+    });
+  }
+  for (const c of args.consec_loss ?? []) {
+    const v = consecLossOracle(c);
+    rows.push({
+      family: "consec_loss",
+      name: c.name,
+      streak: v.streak,
+      trip: v.trip,
+      counted_indices: v.countedIndices,
+      sum_loss_micro: v.sumLossMicro,
+      latest_loss_closed_at_ms: v.latestLossClosedAtMs,
+    });
+  }
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 // oxlint-disable-next-line complexity -- test-only serve shim dispatches each frozen family.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
@@ -1369,6 +1443,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return opsMarketGuardAnswer(family, rawArgs);
     case "normal-bidask":
       return normalBidAskAnswer(family, rawArgs);
+    case "small-predicates":
+      return smallPredicatesAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

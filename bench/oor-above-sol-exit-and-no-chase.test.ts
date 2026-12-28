@@ -81,8 +81,8 @@ describe("singleSidedOorAboveExitReason / rebalance chase guard", () => {
     upperBinId: 4_998,
     outOfRangeSince: NOW - 10 * 60_000,
   };
-  it("derives single-sided-Y from entry legs and fires past the 5m grace floor", () => {
-    const reason = singleSidedOorAboveExitReason(config, position, 5_000, NOW);
+  it("derives single-sided-Y from entry legs and fires past the 5m grace floor", async () => {
+    const reason = await singleSidedOorAboveExitReason(config, position, 5_000, NOW);
     expect(reason).toContain("[oor-above-profit-lock]");
     expect(reason).toContain("active 5000 > upper 4998");
     expect(reason).toContain("for 10.0m");
@@ -90,7 +90,7 @@ describe("singleSidedOorAboveExitReason / rebalance chase guard", () => {
     // A shorter configured grace is raised to the 5m minimum rather than
     // letting a 60s wick close the position prematurely.
     expect(
-      singleSidedOorAboveExitReason(
+      await singleSidedOorAboveExitReason(
         { ...config, oorGracePeriodMs: 1 },
         { ...position, outOfRangeSince: NOW - 60_000 },
         5_000,
@@ -98,18 +98,23 @@ describe("singleSidedOorAboveExitReason / rebalance chase guard", () => {
       ),
     ).toBeNull();
     expect(
-      singleSidedOorAboveExitReason(config, { ...position, outOfRangeSince: null }, 5_000, NOW),
+      await singleSidedOorAboveExitReason(
+        config,
+        { ...position, outOfRangeSince: null },
+        5_000,
+        NOW,
+      ),
     ).toBeNull();
-    expect(singleSidedOorAboveExitReason(config, position, 5_000, Number.NaN)).toBeNull();
+    expect(await singleSidedOorAboveExitReason(config, position, 5_000, Number.NaN)).toBeNull();
   });
-  it("never fires at/below the upper bin (strictly above only)", () => {
-    expect(singleSidedOorAboveExitReason(config, position, 4_998, NOW)).toBeNull();
-    expect(singleSidedOorAboveExitReason(config, position, 4_997, NOW)).toBeNull();
-    expect(singleSidedOorAboveExitReason(config, position, 4_950, NOW)).toBeNull();
+  it("never fires at/below the upper bin (strictly above only)", async () => {
+    expect(await singleSidedOorAboveExitReason(config, position, 4_998, NOW)).toBeNull();
+    expect(await singleSidedOorAboveExitReason(config, position, 4_997, NOW)).toBeNull();
+    expect(await singleSidedOorAboveExitReason(config, position, 4_950, NOW)).toBeNull();
   });
-  it("is inert while disabled and never fires two-sided or unknown-shape rows", () => {
+  it("is inert while disabled and never fires two-sided or unknown-shape rows", async () => {
     expect(
-      singleSidedOorAboveExitReason(
+      await singleSidedOorAboveExitReason(
         { ...config, singleSidedOorAboveExitEnabled: false },
         position,
         5_000,
@@ -117,25 +122,39 @@ describe("singleSidedOorAboveExitReason / rebalance chase guard", () => {
       ),
     ).toBeNull();
     expect(
-      singleSidedOorAboveExitReason(config, { ...position, entryAmountXUsd: 500 }, 5_000, NOW),
+      await singleSidedOorAboveExitReason(
+        config,
+        { ...position, entryAmountXUsd: 500 },
+        5_000,
+        NOW,
+      ),
     ).toBeNull();
     expect(
-      singleSidedOorAboveExitReason(config, { ...position, entryAmountXUsd: null }, 5_000, NOW),
+      await singleSidedOorAboveExitReason(
+        config,
+        { ...position, entryAmountXUsd: null },
+        5_000,
+        NOW,
+      ),
     ).toBeNull();
-    expect(singleSidedOorAboveExitReason(config, position, 4_950, NOW)).toBeNull();
+    expect(await singleSidedOorAboveExitReason(config, position, 4_950, NOW)).toBeNull();
   });
-  it("withholds an upward chase on the same shape while enabled", () => {
-    expect(shouldWithholdSingleSidedOorAboveChase(config, position, 5_000)).toBe(true);
-    expect(shouldWithholdSingleSidedOorAboveChase(config, position, 4_950)).toBe(false);
+  it("withholds an upward chase on the same shape while enabled", async () => {
+    expect(await shouldWithholdSingleSidedOorAboveChase(config, position, 5_000)).toBe(true);
+    expect(await shouldWithholdSingleSidedOorAboveChase(config, position, 4_950)).toBe(false);
     expect(
-      shouldWithholdSingleSidedOorAboveChase(
+      await shouldWithholdSingleSidedOorAboveChase(
         { ...config, singleSidedOorAboveExitEnabled: false },
         position,
         5_000,
       ),
     ).toBe(false);
     expect(
-      shouldWithholdSingleSidedOorAboveChase(config, { ...position, entryAmountYUsd: 0 }, 5_000),
+      await shouldWithholdSingleSidedOorAboveChase(
+        config,
+        { ...position, entryAmountYUsd: 0 },
+        5_000,
+      ),
     ).toBe(false);
   });
 });
@@ -143,7 +162,7 @@ describe("singleSidedOorAboveExitReason / rebalance chase guard", () => {
 // ─── Config registration ────────────────────────────────────────────────────
 
 describe("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED registration", () => {
-  it("is a known, non-secret, config.toml-admissible key", () => {
+  it("is a known, non-secret, config.toml-admissible key", async () => {
     expect(KNOWN_CONFIG_KEYS).toContain("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED");
     expect(isSecretConfigKey("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED")).toBe(false);
     expect(isEnvOnlyConfigKey("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED")).toBe(false);

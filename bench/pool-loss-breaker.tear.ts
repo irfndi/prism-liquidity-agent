@@ -1,21 +1,13 @@
 /**
- * Per-pool loss breakers over a newest-first close ledger.
+ * Per-pool loss breaker over a newest-first close ledger.
  *
- * Three code paths answer "is this pool bleeding?" from the same observation
- * list — the single-pool streak, the batch streak map, and the trip finder —
- * plus the trailing-sum kill switch. They are consumed by different callers
- * (per-pool decision vs. one sweep over the ledger), so a divergence between
- * them means a pool is blocked on one code path and re-entered on another.
- *
- * The model appends closes the way the ledger returns them (newest first,
- * NULL realized = unknown) and cross-checks every implementation against the
- * others and against the history it just wrote.
+ * The trailing-sum kill switch is the synchronous pure matcher exercised here;
+ * the consecutive-loss streak/trip predicates are Blood-primary async kernels
+ * and are covered by `bench/blood-small-predicates-primary.test.ts` and
+ * `bench/pool-pnl-kill-switch.test.ts`.
  */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import {
-  consecutiveLossStreakForPool,
-  consecutiveLossStreaksByPool,
-  findConsecutiveLossTrips,
   findPoolPnlKillSwitchTrips,
   type PoolPnlObservation,
 } from "../engine/pool-pnl-kill-switch.js";
@@ -70,92 +62,8 @@ const breakerHost = host<App, Act, { op: string }, Snap>({
   }),
 });
 
-const MAX_CONSEC_LOSSES = 2;
 const MIN_CLOSED_POSITIONS = 3;
 const THRESHOLD_USD = -20;
-
-function assertStreakPathsAgree(snap: Snap): void {
-  const batch = consecutiveLossStreaksByPool(snap.observations);
-  const trips = findConsecutiveLossTrips(snap.observations, {
-    maxConsecLosses: MAX_CONSEC_LOSSES,
-  });
-  for (const pool of POOLS) {
-    const single = consecutiveLossStreakForPool(snap.observations, pool);
-    const batched = batch.get(pool) ?? 0;
-    assert(
-      single === batched,
-      "streak-single-and-batch-agree",
-      `${pool}: single=${single} batch=${batched} for ${JSON.stringify(snap.observations.filter((o) => o.poolAddress === pool))}`,
-    );
-    const trip = trips.find((entry) => entry.poolAddress === pool);
-    if (single >= MAX_CONSEC_LOSSES) {
-      assert(
-        trip !== undefined,
-        "streak-at-or-past-threshold-trips",
-        `${pool}: streak ${single} over threshold ${MAX_CONSEC_LOSSES} did not trip`,
-      );
-      assert(
-        trip!.streakLength === single,
-        "trip-reports-the-whole-streak",
-        `${pool}: trip streakLength=${trip!.streakLength} but streak=${single}`,
-      );
-      assert(
-        trip!.positionIds.length === single,
-        "trip-lists-one-id-per-loss",
-        `${pool}: ${trip!.positionIds.length} ids for streak ${single}`,
-      );
-    } else {
-      assert(
-        trip === undefined,
-        "sub-threshold-streak-does-not-trip",
-        `${pool}: streak ${single} tripped at threshold ${MAX_CONSEC_LOSSES}`,
-      );
-    }
-  }
-}
-
-function assertTripsAreLeadingKnownLosses(snap: Snap): void {
-  const trips = findConsecutiveLossTrips(snap.observations, {
-    maxConsecLosses: MAX_CONSEC_LOSSES,
-  });
-  for (const trip of trips) {
-    const byId = new Map(
-      snap.observations.map((observation) => [observation.positionId, observation]),
-    );
-    for (const id of trip.positionIds) {
-      const observation = byId.get(id);
-      const realized = observation?.realizedPnlUsd ?? null;
-      assert(
-        realized !== null && realized < 0,
-        "trip-lists-only-priced-losses",
-        `${trip.poolAddress} trip lists ${id} with realized ${String(realized)}`,
-      );
-      assert(
-        observation !== undefined && observation.poolAddress === trip.poolAddress,
-        "trip-stays-on-its-pool",
-        `${trip.poolAddress} trip lists ${id} from ${String(observation?.poolAddress)}`,
-      );
-    }
-    const newest = trip.positionIds[0];
-    const newestIndex = snap.observations.findIndex(
-      (observation) => observation.positionId === newest,
-    );
-    const firstLossIndex = snap.observations.findIndex((observation) => {
-      const realized = observation.realizedPnlUsd;
-      return (
-        observation.poolAddress === trip.poolAddress &&
-        realized !== null &&
-        realized !== undefined &&
-        realized < 0
-      );
-    });
-    assert(
-      newest !== undefined && newestIndex <= firstLossIndex,
-      "trip-starts-at-the-newest-priced-loss",
-      `${trip.poolAddress} trip starts at ${String(newest)} (index ${newestIndex}) but the newest priced loss is at ${firstLossIndex}`,
-    );
-  }
-}
 
 function assertTrailingSumSwitch(snap: Snap, collect: (tag: string) => void): void {
   const trips = findPoolPnlKillSwitchTrips(snap.observations, {
@@ -204,9 +112,9 @@ function assertTrailingSumSwitch(snap: Snap, collect: (tag: string) => void): vo
 }
 
 export default test<Act, undefined, { breaker: typeof breakerHost }>({
-  id: "pool-loss-breaker-streak-and-trailing-sum",
+  id: "pool-loss-breaker-trailing-sum",
   description:
-    "every per-pool loss-breaker path agrees on the streak, trips only on priced losses, and the trailing-sum switch fires exactly at its threshold",
+    "the trailing-sum kill switch fires exactly at its strict threshold and names the trailing window",
   maxSteps: 10,
   hosts: { breaker: breakerHost },
   // Both trailing-window edges must actually be reached, or the switch's
@@ -227,8 +135,6 @@ export default test<Act, undefined, { breaker: typeof breakerHost }>({
   check(w) {
     const snap = w.snapshots.breaker;
     if (snap.observations.length === 0) return;
-    assertStreakPathsAgree(snap);
-    assertTripsAreLeadingKnownLosses(snap);
     assertTrailingSumSwitch(snap, (tag) => w.collect(tag));
   },
 });

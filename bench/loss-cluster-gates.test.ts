@@ -7,9 +7,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import {
+  checkUtcSessionWindow,
   formatUtcClock,
   formatUtcSessionWindow,
-  isWithinUtcSessionWindow,
 } from "../engine/entry-session-gate.js";
 import { exitQuoteVsMark } from "../engine/exit-quote-mark.js";
 import { capExitBeforeVolatility } from "../engine/position-loss-cap.js";
@@ -39,31 +39,39 @@ function utcMs(hour: number, minute = 0): number {
   return Date.UTC(2026, 11, 24, hour, minute);
 }
 
+async function isWithinUtcSessionWindow(
+  nowMs: number,
+  window: Parameters<typeof checkUtcSessionWindow>[1],
+  deps?: Parameters<typeof checkUtcSessionWindow>[2],
+): Promise<boolean> {
+  return (await checkUtcSessionWindow(nowMs, window, deps)).inWindow;
+}
+
 describe("UTC session window", () => {
-  it("blocks the default 00:00-08:00 UTC window and admits outside hours", () => {
+  it("blocks the default 00:00-08:00 UTC window and admits outside hours", async () => {
     const window = { startHourUtc: 0, endHourUtc: 8 };
-    expect(isWithinUtcSessionWindow(utcMs(0, 0), window)).toBe(true);
-    expect(isWithinUtcSessionWindow(utcMs(3, 17), window)).toBe(true);
-    expect(isWithinUtcSessionWindow(utcMs(7, 59), window)).toBe(true);
-    expect(isWithinUtcSessionWindow(utcMs(8, 0), window)).toBe(false);
-    expect(isWithinUtcSessionWindow(utcMs(12, 0), window)).toBe(false);
-    expect(isWithinUtcSessionWindow(utcMs(23, 59), window)).toBe(false);
+    expect(await isWithinUtcSessionWindow(utcMs(0, 0), window)).toBe(true);
+    expect(await isWithinUtcSessionWindow(utcMs(3, 17), window)).toBe(true);
+    expect(await isWithinUtcSessionWindow(utcMs(7, 59), window)).toBe(true);
+    expect(await isWithinUtcSessionWindow(utcMs(8, 0), window)).toBe(false);
+    expect(await isWithinUtcSessionWindow(utcMs(12, 0), window)).toBe(false);
+    expect(await isWithinUtcSessionWindow(utcMs(23, 59), window)).toBe(false);
   });
 
-  it("wraps a midnight-crossing window and treats start == end as empty", () => {
+  it("wraps a midnight-crossing window and treats start == end as empty", async () => {
     const wrapped = { startHourUtc: 22, endHourUtc: 6 };
-    expect(isWithinUtcSessionWindow(utcMs(23), wrapped)).toBe(true);
-    expect(isWithinUtcSessionWindow(utcMs(2), wrapped)).toBe(true);
-    expect(isWithinUtcSessionWindow(utcMs(6), wrapped)).toBe(false);
-    expect(isWithinUtcSessionWindow(utcMs(14), wrapped)).toBe(false);
+    expect(await isWithinUtcSessionWindow(utcMs(23), wrapped)).toBe(true);
+    expect(await isWithinUtcSessionWindow(utcMs(2), wrapped)).toBe(true);
+    expect(await isWithinUtcSessionWindow(utcMs(6), wrapped)).toBe(false);
+    expect(await isWithinUtcSessionWindow(utcMs(14), wrapped)).toBe(false);
     const empty = { startHourUtc: 4, endHourUtc: 4 };
-    expect(isWithinUtcSessionWindow(utcMs(4), empty)).toBe(false);
+    expect(await isWithinUtcSessionWindow(utcMs(4), empty)).toBe(false);
   });
 
-  it("treats end hour 24 as running to midnight and formats the window/clock", () => {
+  it("treats end hour 24 as running to midnight and formats the window/clock", async () => {
     const toMidnight = { startHourUtc: 22, endHourUtc: 24 };
-    expect(isWithinUtcSessionWindow(utcMs(23, 30), toMidnight)).toBe(true);
-    expect(isWithinUtcSessionWindow(utcMs(0, 30), toMidnight)).toBe(false);
+    expect(await isWithinUtcSessionWindow(utcMs(23, 30), toMidnight)).toBe(true);
+    expect(await isWithinUtcSessionWindow(utcMs(0, 30), toMidnight)).toBe(false);
     expect(formatUtcSessionWindow({ startHourUtc: 0, endHourUtc: 8 })).toBe("00:00-08:00 UTC");
     expect(formatUtcClock(utcMs(3, 17))).toBe("03:17 UTC");
   });
@@ -72,7 +80,7 @@ describe("UTC session window", () => {
 // ─── 2. Exit quote vs mark + loss-cap ordering (pure) ──────────────────────
 
 describe("exitQuoteVsMark", () => {
-  it("computes the signed gap and percentage, and returns null for an unpriceable side", () => {
+  it("computes the signed gap and percentage, and returns null for an unpriceable side", async () => {
     expect(exitQuoteVsMark(100, 96)).toEqual({
       markUsd: 100,
       exitQuoteUsd: 96,
@@ -94,7 +102,7 @@ describe("capExitBeforeVolatility (loss-cap ordering guard)", () => {
     maxLossPct: 0.1,
   };
 
-  it("chooses the loss-cap branch when a usable mark breaches the cap", () => {
+  it("chooses the loss-cap branch when a usable mark breaches the cap", async () => {
     const verdict = capExitBeforeVolatility({ ...base, markUsable: true });
     expect(verdict.kind).toBe("loss-cap");
     if (verdict.kind === "loss-cap") {
@@ -102,7 +110,7 @@ describe("capExitBeforeVolatility (loss-cap ordering guard)", () => {
     }
   });
 
-  it("keeps the volatility verdict when not breached, disabled, or the mark is unusable", () => {
+  it("keeps the volatility verdict when not breached, disabled, or the mark is unusable", async () => {
     expect(capExitBeforeVolatility({ ...base, currentValueUsd: 95, markUsable: true }).kind).toBe(
       "volatility",
     );

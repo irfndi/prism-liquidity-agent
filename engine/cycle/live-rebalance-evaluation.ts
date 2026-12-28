@@ -979,12 +979,14 @@ export function installRebalanceEvaluationHelpers(
       // and a single-sided Y bid past its upper bin is a 100%-quote win the
       // profit lock owns — never a rebalance-up target.
       const upwardRebalance = directionDeltaBins > 0 || frame.pool.activeBinId > pos.upperBinId;
-      if (
-        upwardRebalance &&
-        ((yield* evaluateUpwardRebalanceOverextensionGate(rt, frame, pos)) ||
-          shouldWithholdSingleSidedOorAboveChase(rt.config, pos, frame.pool.activeBinId))
-      ) {
-        return null;
+      if (upwardRebalance) {
+        const overextended = yield* evaluateUpwardRebalanceOverextensionGate(rt, frame, pos);
+        const withholdChase = yield* failOpenPromise(
+          "live-rebalance.oor-above-chase-blood",
+          () => shouldWithholdSingleSidedOorAboveChase(rt.config, pos, frame.pool.activeBinId),
+          () => false,
+        );
+        if (overextended || withholdChase) return null;
       }
       // Forward economics inputs (zero extra RPC): valued bins come from the
       // cycle's already-fetched bin array, daily fees from the same

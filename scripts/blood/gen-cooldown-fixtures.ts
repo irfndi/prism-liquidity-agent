@@ -19,7 +19,7 @@ import {
   nextOorExitCount,
   type ExitCooldownConfig,
 } from "../../engine/cooldown.js";
-import { findConsecutiveLossTrips } from "../../engine/pool-pnl-kill-switch.js";
+import { frozenConsecCodes } from "./oracle-small-predicates.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -59,12 +59,6 @@ function configOf(c: CaseSpec): ExitCooldownConfig {
     repeatOorCooldownMs: c.repeatMs,
     maxOorCooldownExits: c.maxExits,
   };
-}
-
-/** Integer code -> the realized value the detector sees: 0 unknown, 1 loss, 2 non-loss. */
-function realizedOf(code: number): number | null {
-  if (code === 0) return null;
-  return code === 1 ? -1 : 0;
 }
 
 const caseOf = (name: string, patch: Partial<CaseSpec>): CaseSpec => ({
@@ -146,18 +140,10 @@ function cases(): CaseSpec[] {
   return out;
 }
 
-const CODE_OFFSET = 1_000;
-
-/** Largest `maxConsecLosses` the live detector still trips on = the priced-loss streak. */
-function streakOf(
-  observations: ReadonlyArray<{
-    readonly positionId: string;
-    readonly poolAddress: string;
-    readonly realizedPnlUsd: number | null;
-  }>,
-): number {
-  for (let limit = observations.length + 1; limit >= 1; limit -= 1) {
-    if (findConsecutiveLossTrips(observations, { maxConsecLosses: limit }).length > 0) return limit;
+/** Frozen priced-loss streak for the cooldown fixture's coded observations. */
+function streakOf(codes: ReadonlyArray<number>): number {
+  for (let limit = codes.length + 1; limit >= 1; limit -= 1) {
+    if (frozenConsecCodes(codes, limit).trip) return limit;
   }
   return 0;
 }
@@ -186,15 +172,9 @@ export function buildFixture() {
         consecutiveOorExits: c.mergeCandidateCount,
       },
     );
-    const observations = c.observations.map((code, i) => ({
-      positionId: `pos-${CODE_OFFSET + i}`,
-      poolAddress: "MainPool111111111111111111111111111111111",
-      realizedPnlUsd: realizedOf(code),
-    }));
-    // The streak comes from the production predicate itself: the smallest threshold that
-    // trips IS the priced-loss streak, so no second implementation of the rule exists here.
-    const streak = streakOf(observations);
-    const trips = findConsecutiveLossTrips(observations, { maxConsecLosses: c.maxLosses });
+    // Frozen integer oracle keeps the committed cooldown fixture stable.
+    const streak = streakOf(c.observations);
+    const trips = frozenConsecCodes(c.observations, c.maxLosses);
     return {
       name: c.name,
       is_oor: c.isOor,
@@ -214,7 +194,7 @@ export function buildFixture() {
       expectedMergeOorCount: merged.consecutiveOorExits,
       expectedMergeKeepsExistingReason: merged.reason === "oor",
       expectedStreak: streak,
-      expectedTrips: trips.length > 0,
+      expectedTrips: trips.trip,
     };
   });
   const seen = new Set<string>();

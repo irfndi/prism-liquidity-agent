@@ -1,14 +1,14 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 43 of the
-45 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 44 of the
+46 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
-`robinhood-permissions`, `epoch`, and `provenance` are Blood primary; the remaining 2
-fixture-covered kernel families (`trailing-tp` and the new `launch-exit`, both
-parity-only because their live call sites still project float USD inputs) are not
-wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
+`robinhood-permissions`, `epoch`, `provenance`, and `small-predicates` are Blood
+primary; the remaining 2 fixture-covered kernel families (`trailing-tp` and the new
+`launch-exit`, both parity-only because their live call sites still project float
+USD inputs) are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
@@ -36,12 +36,12 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (43, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (44, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
@@ -49,8 +49,9 @@ primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
 `falling-knife` and `ta-profit-floor` additions, the batch-21
 `copy-signal`/`rebalance-force` additions, the batch-22 `market-stage`,
 `pool-score`, `epoch`, and `provenance` additions, the batch-23
-`ops-market-guards`/`normal-bidask` additions, and the batch-24
-`probe`/`robinhood`/`robinhood-permissions` additions are primary through the
+`ops-market-guards`/`normal-bidask` additions, the batch-24
+`probe`/`robinhood`/`robinhood-permissions` additions, and the batch-25
+`small-predicates` addition are primary through the
 shared primary path).
 
 **Fixture-covered but unwired kernel families (2).** Every family below has committed
@@ -1951,7 +1952,7 @@ replays and a seeded first-hit-wins check.
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
   `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tx-priority`, `version-policy`, `copy-signal`, `clmm-paper`, `sol-bid`, `systemone`, `strategy-guards`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
-  `report`, `portfolio`), each a pure `str -> str` transform over its fixture.
+  `report`, `portfolio`, `small-predicates`), each a pure `str -> str` transform over its fixture.
 - `native/blood/kernel_tests.blood` — 316 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
@@ -3162,3 +3163,62 @@ tests.
   transaction construction that will call the `robinhood` fee/stock/session
   kernels are future work. Stock-token address lists and explorer/venue
   metadata remain unset until a vetted source lands.
+
+
+## Phase 4 batch 25 — `small-predicates` Blood primary
+
+A new `small-predicates` family covers five small decision predicates that were
+still TypeScript-only. `native/blood/small_predicates_kernels.blood` exposes
+`max_position_age_breached`, `fee_starved`, `single_sided_oor_above_shape`,
+`single_sided_oor_above_exit`, `per_token_cap_allows` /
+`per_token_cap_blocked_id` / `per_token_cap_blocked_open_count` (plus internal
+count helpers), `utc_session_window_contains`, `consec_loss_streak` and
+`consec_loss_trip`. They dispatch through `runBloodKernelPrimary` (the shared
+primary path) with no TypeScript twin; the mirrored implementations
+(`isMaxPositionAgeBreached`, `isFeeStarved`,
+`evaluateSingleSidedOorAboveExit` / `isSingleSidedOorAbove`,
+`checkPerTokenPositionCap`, `isWithinUtcSessionWindow`,
+`findConsecutiveLossTrips`, `consecutiveLossStreaksByPool`) are deleted from
+production and replaced by async promise wrappers. The existing `cooldown` family `consec_streak`/`consec_trip`
+and `risk` cooldown ladder stay untouched.
+
+- **Fixtures and oracles:** `native/blood/fixtures/small-predicates-cases.json`
+  (77 rows across the six kernel groups), generated by
+  `scripts/blood/gen-small-predicates-fixtures.ts` from the frozen integer
+  oracle `scripts/blood/oracle-small-predicates.ts`; parity in
+  `scripts/blood/parity-small-predicates.ts`; Lean twins
+  (`max_position_age_breached`, `fee_starved`,
+  `single_sided_oor_above_shape`, `single_sided_oor_above_exit`,
+  `per_token_cap_allows`, `per_token_cap_blocked_id`,
+  `utc_session_window_contains`, `consec_loss_streak`, `consec_loss_trip`)
+  and laws in `native/lean/PrismFormal/Kernels.lean` / `Laws.lean`, probe
+  dispatch in `native/lean/Main.lean`, Lean parity rows in
+  `bench/lean-parity.test.ts`, and Blood law replays in
+  `native/blood/kernel_tests.blood`. `bench/blood-small-predicates-primary.test.ts`
+  covers flags-off dispatch and every worker-absent failure policy.
+- **Wired call sites:** `engine/cycle/live-exit-evaluation.ts` (age backstop
+  and fee-starvation checks, plus the above-range lifecycle composite),
+  `engine/cycle/live-rebalance-evaluation.ts` (single-sided OOR-above chase
+  guard), `engine/cycle/live-decision-risk.ts` +
+  `engine/risk-service.ts` (per-token ENTER cap precomputed into the risk
+  context), `engine/dlmm-pro-live-cycle.ts` (live DLMM Pro per-token cap),
+  `engine/cycle/live-entry-gates.ts` (UTC session ENTER gate),
+  `engine/cycle/program-policy.ts` (consecutive-loss cooldown arm) and
+  `engine/cycle/post-cycle-maintenance.ts` (System One loss streaks).
+- **Failure policy per gate:** max-position-age and fee-starvation EXITs fail
+  SAFE (no exit fabricated); the single-sided OOR-above profit lock and chase
+  guard fail SAFE (no lock / no chase withhold); the per-token cap fails CLOSED
+  (refuse ENTER while the cap cannot be verified); the enabled UTC session gate
+  fails CLOSED (treat the timeout as in-window and block ENTER); the
+  consecutive-loss streak/trip breaker fails SAFE (no cooldown arm, no
+  fabricated streak). Missing binary, worker crash, timeout, malformed JSON or
+  a schema-invalid row all take the same per-gate policy.
+- **Skipped (float/string-dependent pieces that stay TypeScript):** the USD ->
+  micro-USD quantization for fee/reward/loss/deposit amounts and the
+  percentage floor -> ppm projection; the single-sided-Y shape classifier
+  (`entryDepositModeFromLegs`), the 5-minute grace config normalization and
+  reason strings; the mint -> dense integer id projection and major-mint
+  provenance filter (`SOL` / `STABLECOIN_MINTS`); UTC window config
+  normalization and clock/window labels; pool grouping by address and
+  reason/cooldown strings. The kernel itself receives only integer-exact
+  bins, ms, micro-USD, ppm, hours, counts and ids.

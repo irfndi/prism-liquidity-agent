@@ -287,11 +287,13 @@ export function armConsecutiveLossCooldowns(args: {
   minLossPct?: number | undefined;
 }): Effect.Effect<void, never> {
   return Effect.gen(function* () {
-    const trips = findConsecutiveLossTrips(args.closedPositions, {
-      maxConsecLosses: args.maxConsecLosses,
-      minLossUsd: args.minLossUsd,
-      minLossPct: args.minLossPct,
-    });
+    const trips = yield* Effect.tryPromise(() =>
+      findConsecutiveLossTrips(args.closedPositions, {
+        maxConsecLosses: args.maxConsecLosses,
+        minLossUsd: args.minLossUsd,
+        minLossPct: args.minLossPct,
+      }),
+    ).pipe(Effect.catch(() => Effect.succeed([])));
     const now = Date.now();
     for (const trip of trips) {
       const desiredUntil = resolveConsecutiveLossArmUntil(

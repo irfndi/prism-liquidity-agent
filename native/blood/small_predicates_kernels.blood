@@ -1,0 +1,555 @@
+// Small decision-predicate integer kernels (small-predicates family).
+//
+// Three oracles must agree:
+// - frozen integer oracle: `scripts/blood/oracle-small-predicates.ts`
+//   (integer projections of `engine/max-position-age.ts`,
+//   `engine/single-sided-oor-exit.ts`, `engine/per-token-position-cap.ts`,
+//   `engine/entry-session-gate.ts`, `engine/pool-pnl-kill-switch.ts`)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`: `max_position_age_breached`,
+//   `fee_starved`, `single_sided_oor_above_shape`, `single_sided_oor_above_exit`,
+//   `per_token_cap_allows`, `per_token_cap_blocked_id`,
+//   `utc_session_window_contains`, `consec_loss_streak`, `consec_loss_trip`
+// - this file
+//
+// Host projections (documented float/string edges that stay TypeScript):
+// - fee-starvation USD fees/rewards and floor quantize to micro-USD
+//   (`round(usd * 1e6)`, non-finite = 0).
+// - single-sided-Y shape (`entryDepositModeFromLegs`) and non-finite time
+//   guards are host projections; grace below the 5-minute floor is raised here.
+// - per-token cap mints are mapped to dense nonzero integer ids at the host;
+//   candidates are pre-filtered to non-major mints (SOL and STABLECOIN_MINTS
+//   are host provenance). The kernel dedupes, counts open legs, and picks the
+//   first blocked candidate in pool-leg order.
+// - session clock/start/end are integer hours; the host clamps non-finite
+//   config values to the 0/8 defaults.
+// - consecutive-loss observations project realized/deposited USD to micro-USD
+//   and loss materiality percentages to integer ppm (0..1e6).
+namespace small_predicates_kernels
+
+const MIN_GRACE_MS: u64 = 300_000
+const HOUR_MS: u64 = 3_600_000
+const DAY_MS: u64 = 86_400_000
+const LOSS_PCT_SCALE: u64 = 1_000_000
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_leq(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo <= right.lo)
+}
+
+/// Hard age backstop: enabled positive max age, non-launch, age at/over max.
+pub fn max_position_age_breached(
+    is_launch: bool,
+    age_ms: u64,
+    max_age_ms: u64,
+) -> bool {
+    !is_launch && max_age_ms > 0 && age_ms >= max_age_ms
+}
+
+/// Fee starvation: old at/over age floor AND earned (fees + rewards) below floor.
+pub fn fee_starved(
+    age_ms: u64,
+    fees_micro: u64,
+    rewards_micro: u64,
+    starve_age_ms: u64,
+    starve_fees_micro: u64,
+) -> bool {
+    if starve_age_ms == 0 || age_ms < starve_age_ms {
+        return false
+    }
+    let earned = fees_micro + rewards_micro
+    earned < starve_fees_micro
+}
+
+@derive(Copy, Eq)
+pub struct SingleSidedOorFlags {
+    pub enabled: bool,
+    pub is_single_sided_y: bool,
+    pub oor_since_known: bool,
+}
+
+/// Single-sided-Y strictly above its upper bin (chase-withhold shape).
+pub fn single_sided_oor_above_shape(
+    flags: SingleSidedOorFlags,
+    active_bin: i64,
+    upper_bin: i64,
+) -> bool {
+    flags.enabled && flags.is_single_sided_y && active_bin > upper_bin
+}
+
+/// Profit-lock EXIT: the shape plus a matured OOR stint (grace floored at 5m).
+pub fn single_sided_oor_above_exit(
+    flags: SingleSidedOorFlags,
+    active_bin: i64,
+    upper_bin: i64,
+    oor_since_ms: u64,
+    now_ms: u64,
+    configured_grace_ms: u64,
+) -> bool {
+    if !single_sided_oor_above_shape(flags, active_bin, upper_bin) {
+        return false
+    }
+    if !flags.oor_since_known || now_ms < oor_since_ms {
+        return false
+    }
+    let grace = if configured_grace_ms > MIN_GRACE_MS {
+        configured_grace_ms
+    } else {
+        MIN_GRACE_MS
+    }
+    now_ms - oor_since_ms >= grace
+}
+
+fn count_open_for(id: u64, open_x: [u64], open_y: [u64]) -> u64 {
+    let count: u64 = 0
+    let n: u64 = if open_x.len() < open_y.len() { open_x.len() } else { open_y.len() }
+    for i in 0..n {
+        if open_x[i] == id || open_y[i] == id {
+            count += 1
+        }
+    }
+    count
+}
+
+/// First blocked candidate id (0 = none): cap 0 disables, candidates are
+/// deduped in pool-leg order, open positions match either leg.
+pub fn per_token_cap_blocked_id(
+    cap: u64,
+    candidate_ids: [u64],
+    open_x: [u64],
+    open_y: [u64],
+) -> u64 {
+    if cap == 0 {
+        return 0
+    }
+    for i in 0..candidate_ids.len() {
+        let id = candidate_ids[i]
+        if id == 0 {
+            continue
+        }
+        let duplicate = false
+        for j in 0..i {
+            if candidate_ids[j] == id {
+                duplicate = true
+            }
+        }
+        if duplicate {
+            continue
+        }
+        if count_open_for(id, open_x, open_y) >= cap {
+            return id
+        }
+    }
+    0
+}
+
+pub fn per_token_cap_blocked_open_count(
+    cap: u64,
+    candidate_ids: [u64],
+    open_x: [u64],
+    open_y: [u64],
+) -> u64 {
+    let id = per_token_cap_blocked_id(cap, candidate_ids, open_x, open_y)
+    if id == 0 {
+        0
+    } else {
+        count_open_for(id, open_x, open_y)
+    }
+}
+
+pub fn per_token_cap_allows(
+    cap: u64,
+    candidate_ids: [u64],
+    open_x: [u64],
+    open_y: [u64],
+) -> bool {
+    per_token_cap_blocked_id(cap, candidate_ids, open_x, open_y) == 0
+}
+
+/// UTC session window containment: hour of day inside clamped `[start, end)`;
+/// equal endpoints are empty, end 24 runs to midnight, start > end wraps.
+pub fn utc_session_window_contains(
+    now_ms: u64,
+    start_hour: u64,
+    end_hour: u64,
+) -> bool {
+    let start = if start_hour > 23 { 23 } else { start_hour }
+    let end = if end_hour > 24 { 24 } else { end_hour }
+    if start == end {
+        return false
+    }
+    let hour = (now_ms % DAY_MS) / HOUR_MS
+    if end == 24 {
+        hour >= start
+    } else if start < end {
+        hour >= start && hour < end
+    } else {
+        hour >= start || hour < end
+    }
+}
+
+@derive(std.Json, Copy)
+pub struct ConsecObservation {
+    pub known: bool,
+    pub is_loss: bool,
+    pub loss_micro: u64,
+    pub deposited_micro: u64,
+    pub closed_at_ms: u64,
+}
+
+fn loss_is_material(
+    obs: ConsecObservation,
+    min_loss_micro: u64,
+    min_loss_pct_ppm: u64,
+) -> bool {
+    if min_loss_micro == 0 && min_loss_pct_ppm == 0 {
+        return true
+    }
+    if min_loss_micro > 0 && obs.loss_micro >= min_loss_micro {
+        return true
+    }
+    if min_loss_pct_ppm > 0 && obs.deposited_micro > 0 {
+        let lhs = mul_wide(obs.loss_micro, LOSS_PCT_SCALE)
+        let rhs = mul_wide(obs.deposited_micro, min_loss_pct_ppm)
+        return wide_leq(rhs, lhs)
+    }
+    false
+}
+
+/// Priced material losing streak length, newest-first: unknown skipped,
+/// priced non-loss breaks, immaterial scratch skipped (neither counts nor breaks).
+pub fn consec_loss_streak(
+    min_loss_micro: u64,
+    min_loss_pct_ppm: u64,
+    observations: Vec<ConsecObservation>,
+) -> u64 {
+    let streak: u64 = 0
+    let stopped = false
+    for i in 0..observations.len() {
+        if stopped {
+            continue
+        }
+        let obs = observations[i]
+        if !obs.known {
+            continue
+        }
+        if !obs.is_loss {
+            stopped = true
+            continue
+        }
+        if !loss_is_material(obs, min_loss_micro, min_loss_pct_ppm) {
+            continue
+        }
+        streak += 1
+    }
+    streak
+}
+
+/// Consecutive-loss trip: `max_losses` 0 disables; trips at/over the max.
+pub fn consec_loss_trip(
+    max_losses: u64,
+    min_loss_micro: u64,
+    min_loss_pct_ppm: u64,
+    observations: Vec<ConsecObservation>,
+) -> bool {
+    max_losses > 0 && consec_loss_streak(min_loss_micro, min_loss_pct_ppm, observations) >= max_losses
+}
+
+@derive(std.Json)
+pub struct MaxAgeCase {
+    pub name: str,
+    pub is_launch: bool,
+    pub age_ms: u64,
+    pub max_age_ms: u64,
+    pub expected_breached: bool,
+}
+
+@derive(std.Json)
+pub struct FeeStarvedCase {
+    pub name: str,
+    pub age_ms: u64,
+    pub fees_micro: u64,
+    pub rewards_micro: u64,
+    pub starve_age_ms: u64,
+    pub starve_fees_micro: u64,
+    pub expected_starved: bool,
+}
+
+@derive(std.Json)
+pub struct SingleSidedOorCase {
+    pub name: str,
+    pub enabled: bool,
+    pub is_single_sided_y: bool,
+    pub oor_since_known: bool,
+    pub active_bin: i64,
+    pub upper_bin: i64,
+    pub oor_since_ms: u64,
+    pub now_ms: u64,
+    pub configured_grace_ms: u64,
+    pub expected_above: bool,
+    pub expected_exit: bool,
+}
+
+@derive(std.Json)
+pub struct PerTokenCapCase {
+    pub name: str,
+    pub cap: u64,
+    pub candidate_ids: Vec<u64>,
+    pub open_x: Vec<u64>,
+    pub open_y: Vec<u64>,
+    pub expected_allowed: bool,
+    pub expected_blocked_id: u64,
+    pub expected_open_count: u64,
+}
+
+@derive(std.Json)
+pub struct SessionWindowCase {
+    pub name: str,
+    pub now_ms: u64,
+    pub start_hour: u64,
+    pub end_hour: u64,
+    pub expected_in_window: bool,
+}
+
+@derive(std.Json)
+pub struct ConsecLossCase {
+    pub name: str,
+    pub max_consec_losses: u64,
+    pub min_loss_micro: u64,
+    pub min_loss_pct_ppm: u64,
+    pub observations: Vec<ConsecObservation>,
+    pub expected_streak: u64,
+    pub expected_trip: bool,
+    pub expected_sum_loss_micro: u64,
+    pub expected_latest_loss_closed_at_ms: u64,
+    pub expected_counted_indices: Vec<u64>,
+}
+
+@derive(std.Json)
+pub struct SmallPredicatesFile {
+    pub max_age: Vec<MaxAgeCase>,
+    pub fee_starved: Vec<FeeStarvedCase>,
+    pub single_sided_oor: Vec<SingleSidedOorCase>,
+    pub per_token_cap: Vec<PerTokenCapCase>,
+    pub session_window: Vec<SessionWindowCase>,
+    pub consec_loss: Vec<ConsecLossCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn begin_row(
+    mut out: std.bytes.Bytes,
+    first: bool,
+    family: str,
+    name: str,
+) -> bool {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    false
+}
+
+priv fn emit_max_age_row(c: MaxAgeCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "max_age", c.name)
+    out.push_str(",\"breached\":")
+    push_bool(mut out, max_position_age_breached(c.is_launch, c.age_ms, c.max_age_ms))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_fee_starved_row(c: FeeStarvedCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "fee_starved", c.name)
+    out.push_str(",\"starved\":")
+    push_bool(
+        mut out,
+        fee_starved(
+            c.age_ms,
+            c.fees_micro,
+            c.rewards_micro,
+            c.starve_age_ms,
+            c.starve_fees_micro,
+        ),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_single_sided_oor_row(
+    c: SingleSidedOorCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "single_sided_oor", c.name)
+    let flags = SingleSidedOorFlags {
+        enabled: c.enabled,
+        is_single_sided_y: c.is_single_sided_y,
+        oor_since_known: c.oor_since_known,
+    }
+    out.push_str(",\"above\":")
+    push_bool(mut out, single_sided_oor_above_shape(flags, c.active_bin, c.upper_bin))
+    out.push_str(",\"exit\":")
+    push_bool(
+        mut out,
+        single_sided_oor_above_exit(
+            flags,
+            c.active_bin,
+            c.upper_bin,
+            c.oor_since_ms,
+            c.now_ms,
+            c.configured_grace_ms,
+        ),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_per_token_cap_row(
+    c: PerTokenCapCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "per_token_cap", c.name)
+    let candidates = c.candidate_ids.view_of()
+    let open_x = c.open_x.view_of()
+    let open_y = c.open_y.view_of()
+    out.push_str(",\"allowed\":")
+    push_bool(mut out, per_token_cap_allows(c.cap, candidates, open_x, open_y))
+    out.push_str(",\"blocked_id\":")
+    out.push_u64(per_token_cap_blocked_id(c.cap, candidates, open_x, open_y))
+    out.push_str(",\"open_count\":")
+    out.push_u64(per_token_cap_blocked_open_count(c.cap, candidates, open_x, open_y))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_session_window_row(
+    c: SessionWindowCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "session_window", c.name)
+    out.push_str(",\"in_window\":")
+    push_bool(
+        mut out,
+        utc_session_window_contains(c.now_ms, c.start_hour, c.end_hour),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_consec_loss_row(
+    c: ConsecLossCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "consec_loss", c.name)
+    let observations = c.observations
+    let streak = consec_loss_streak(c.min_loss_micro, c.min_loss_pct_ppm, observations)
+    let sum_loss = 0
+    let latest_closed = 0
+    let counted: u64 = 0
+    let stopped = false
+    out.push_str(",\"streak\":")
+    out.push_u64(streak)
+    out.push_str(",\"trip\":")
+    push_bool(
+        mut out,
+        consec_loss_trip(c.max_consec_losses, c.min_loss_micro, c.min_loss_pct_ppm, observations),
+    )
+    out.push_str(",\"counted_indices\":[")
+    for i in 0..observations.len() {
+        if stopped {
+            continue
+        }
+        let obs = observations[i]
+        if !obs.known {
+            continue
+        }
+        if !obs.is_loss {
+            stopped = true
+            continue
+        }
+        if !loss_is_material(obs, c.min_loss_micro, c.min_loss_pct_ppm) {
+            continue
+        }
+        if counted > 0 {
+            out.push_str(",")
+        }
+        out.push_u64(i)
+        sum_loss += obs.loss_micro
+        if counted == 0 {
+            latest_closed = obs.closed_at_ms
+        }
+        counted += 1
+    }
+    out.push_str("],\"sum_loss_micro\":")
+    out.push_u64(sum_loss)
+    out.push_str(",\"latest_loss_closed_at_ms\":")
+    out.push_u64(latest_closed)
+    out.push_str("}")
+    next
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<SmallPredicatesFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.max_age.len() {
+        first = emit_max_age_row(file.max_age[i], mut out, first)
+    }
+    for i in 0..file.fee_starved.len() {
+        first = emit_fee_starved_row(file.fee_starved[i], mut out, first)
+    }
+    for i in 0..file.single_sided_oor.len() {
+        first = emit_single_sided_oor_row(file.single_sided_oor[i], mut out, first)
+    }
+    for i in 0..file.per_token_cap.len() {
+        first = emit_per_token_cap_row(file.per_token_cap[i], mut out, first)
+    }
+    for i in 0..file.session_window.len() {
+        first = emit_session_window_row(file.session_window[i], mut out, first)
+    }
+    for i in 0..file.consec_loss.len() {
+        first = emit_consec_loss_row(file.consec_loss[i], mut out, first)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
