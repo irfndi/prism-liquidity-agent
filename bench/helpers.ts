@@ -370,6 +370,9 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     feeStarvationMinFeesUsd: 1,
     maxPositionLossPct: 0.35,
     singleSidedMaxPositionLossPct: 0,
+    // Pinned false (production default false): the opt-in OOR-above
+    // single-sided-Y profit lock never fires in existing program suites.
+    singleSidedOorAboveExitEnabled: false,
     // Pinned 1 (production default 1) = exit on the first breach poll, so
     // existing watchdog suites stay byte-identical; confirmation tests opt in.
     positionLossCapConfirmPolls: 1,

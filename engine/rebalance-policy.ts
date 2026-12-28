@@ -49,8 +49,19 @@ export function adjustedRebalanceBenefitUsd(
  * (`adjustedNetBenefitUsd > 0`). Zero/negative carry returns "none" so the
  * position falls through to HOLD/EXIT instead of crystallizing IL for no
  * forward edge.
+ *
+ * `forceThreshold <= 0` (or non-finite) disables the force path ENTIRELY —
+ * it is the operator's off switch, not a "force at probability 0" trigger
+ * (the old `0 <= 0` compare force-rebalanced a flat-history pool at
+ * recovery-probability 0 and chased the prism-new top). The normal
+ * min-benefit gate below still applies, so disabling force never disables
+ * ordinary benefit-driven rebalances.
  */
 export type Phase2RebalanceVerdict = "none" | "force" | "benefit";
+
+function forcePathEnabled(forceThreshold: number): boolean {
+  return Number.isFinite(forceThreshold) && forceThreshold > 0;
+}
 
 export function phase2RebalanceVerdict(args: {
   readonly adjustedNetBenefitUsd: number;
@@ -58,7 +69,7 @@ export function phase2RebalanceVerdict(args: {
   readonly recoveryProb: number;
   readonly forceThreshold: number;
 }): Phase2RebalanceVerdict {
-  if (args.recoveryProb <= args.forceThreshold) {
+  if (forcePathEnabled(args.forceThreshold) && args.recoveryProb <= args.forceThreshold) {
     return args.adjustedNetBenefitUsd > 0 ? "force" : "none";
   }
   return args.adjustedNetBenefitUsd > args.effectiveMinNetBenefitUsd ? "benefit" : "none";

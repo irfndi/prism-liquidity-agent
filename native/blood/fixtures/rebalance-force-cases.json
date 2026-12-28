@@ -15468,12 +15468,12 @@
       "expected_force": true
     },
     {
-      "name": "eligible-at-zero-thresholds",
+      "name": "zero-threshold-never-forces-at-zero-prob",
       "net_benefit_cents": 1,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
-      "expected_force": true
+      "force_eligible": false,
+      "expected_force": false
     },
     {
       "name": "ineligible-just-above-threshold",
@@ -15512,7 +15512,7 @@
       "net_benefit_cents": -100000,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
+      "force_eligible": false,
       "expected_force": false
     },
     {
@@ -15608,7 +15608,7 @@
       "net_benefit_cents": -100,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
+      "force_eligible": false,
       "expected_force": false
     },
     {
@@ -15704,7 +15704,7 @@
       "net_benefit_cents": -1,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
+      "force_eligible": false,
       "expected_force": false
     },
     {
@@ -15800,7 +15800,7 @@
       "net_benefit_cents": 0,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
+      "force_eligible": false,
       "expected_force": false
     },
     {
@@ -15952,8 +15952,8 @@
       "net_benefit_cents": 2,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
-      "expected_force": true
+      "force_eligible": false,
+      "expected_force": false
     },
     {
       "name": "matrix-net2-p0.1-t0.9",
@@ -16048,8 +16048,8 @@
       "net_benefit_cents": 100,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
-      "expected_force": true
+      "force_eligible": false,
+      "expected_force": false
     },
     {
       "name": "matrix-net100-p0.1-t0.9",
@@ -16136,8 +16136,8 @@
       "net_benefit_cents": 100000,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
-      "expected_force": true
+      "force_eligible": false,
+      "expected_force": false
     },
     {
       "name": "matrix-net100000-p0.1-t0.9",
@@ -16232,8 +16232,8 @@
       "net_benefit_cents": 1000000000,
       "recovery_prob": 0,
       "force_threshold": 0,
-      "force_eligible": true,
-      "expected_force": true
+      "force_eligible": false,
+      "expected_force": false
     },
     {
       "name": "matrix-net1000000000-p0.1-t0.9",

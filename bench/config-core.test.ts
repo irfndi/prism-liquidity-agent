@@ -1018,3 +1018,41 @@ describe("ENTRY_MAX_1H_PUMP_PCT (1h entry-overextension guard)", () => {
     expect(current.entryMax1hPumpPct).toBe(8);
   });
 });
+
+describe("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED (OOR-above single-sided-Y profit lock)", () => {
+  it("defaults false and honors an explicit env opt-in", async () => {
+    vi.stubEnv("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED", undefined);
+    expect((await loadConfig()).singleSidedOorAboveExitEnabled).toBe(false);
+    vi.stubEnv("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED", "true");
+    expect((await loadConfig()).singleSidedOorAboveExitEnabled).toBe(true);
+  });
+
+  it("is DB-settable as a boolean and applies onto AppConfig", () => {
+    const spec = findDbConfigSpec("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED");
+    expect(spec).toBeDefined();
+    expect(spec).toMatchObject({
+      kind: "boolean",
+      field: "singleSidedOorAboveExitEnabled",
+    });
+    expect(parseDbConfigValue(spec!, "true")).toBe(true);
+    expect(parseDbConfigValue(spec!, "false")).toBe(false);
+
+    const applied = applyDbConfigOverrides(
+      asOwner<AppConfig>(defaultAppConfig()),
+      new Map([[dbConfigKey("SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED"), "true"]]),
+    );
+    expect(applied.singleSidedOorAboveExitEnabled).toBe(true);
+  });
+
+  it("is hot-reloadable at a cycle boundary", () => {
+    const current = defaultAppConfig();
+    const next = defaultAppConfig({ singleSidedOorAboveExitEnabled: true });
+    const plan = planConfigReload(current, next);
+    expect(plan.kind).toBe("apply");
+    if (plan.kind !== "apply") throw new Error("expected apply");
+    expect(plan.changed).toContain("singleSidedOorAboveExitEnabled");
+
+    applyConfigReload(current, next);
+    expect(current.singleSidedOorAboveExitEnabled).toBe(true);
+  });
+});

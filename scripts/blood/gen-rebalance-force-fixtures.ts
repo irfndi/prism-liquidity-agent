@@ -8,7 +8,8 @@
 //   minimum-benefit floor rows)
 // - `engine/cycle/live-rebalance-evaluation.ts` projects the signed adjusted
 //   net to Nat cents (negative carry clamps to 0) and derives `forceEligible`
-//   from `recoveryProb <= forceThreshold`.
+//   from `forceThreshold > 0 AND recoveryProb <= forceThreshold` (a threshold
+//   <= 0 disables the force path entirely, including at recoveryProb 0).
 //
 // Expected values are the TS oracles' verdicts on the integer cent/bps grid
 // (the debit floors to whole cents, so the cents result is the ceiling of the
@@ -107,8 +108,12 @@ function benefitOkExpect(
   return adjusted - min > 1e-7;
 }
 
+function forceEligibleExpect(recoveryProb: number, forceThreshold: number): boolean {
+  return Number.isFinite(forceThreshold) && forceThreshold > 0 && recoveryProb <= forceThreshold;
+}
+
 function forceExpect(netBenefitCents: number, recoveryProb: number, forceThreshold: number) {
-  const forceEligible = recoveryProb <= forceThreshold;
+  const forceEligible = forceEligibleExpect(recoveryProb, forceThreshold);
   const verdict = phase2RebalanceVerdict({
     adjustedNetBenefitUsd: netBenefitCents / 100,
     effectiveMinNetBenefitUsd: 0,
@@ -342,7 +347,9 @@ function forceRows(): ForceOkRow[] {
   addForce(rows, "lean-negative-carry-ineligible", -5, 0.5, 0.3);
   addForce(rows, "force-bypasses-min-benefit-floor", 1, 0.2, 0.3);
   addForce(rows, "eligible-at-equal-threshold", 1, 0.3, 0.3);
-  addForce(rows, "eligible-at-zero-thresholds", 1, 0, 0);
+  // Force threshold <= 0 is the operator OFF switch — even probability 0
+  // must never force (the prism-new top-chase regression).
+  addForce(rows, "zero-threshold-never-forces-at-zero-prob", 1, 0, 0);
   addForce(rows, "ineligible-just-above-threshold", 1, 0.300001, 0.3);
   addForce(rows, "large-positive-carry-eligible", 1_000_000_000, 0.2, 0.3);
   addForce(rows, "large-positive-carry-ineligible", 1_000_000_000, 0.5, 0.3);

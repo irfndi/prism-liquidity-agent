@@ -8,10 +8,49 @@ import { describe, it, expect } from "vitest";
 import {
   adjustedRebalanceBenefitUsd,
   crystallizedIlUsd,
+  phase2RebalanceVerdict,
   planRedistribution,
   rebalanceDirectionOk,
   redistributionDue,
 } from "../engine/rebalance-policy.js";
+
+describe("phase2RebalanceVerdict force-threshold off switch", () => {
+  const base = {
+    adjustedNetBenefitUsd: 5,
+    effectiveMinNetBenefitUsd: 10,
+    recoveryProb: 0,
+  };
+  it("threshold 0 never forces even at recoveryProb 0", () => {
+    expect(phase2RebalanceVerdict({ ...base, forceThreshold: 0 })).toBe("none");
+    // Disabling force does not disable ordinary benefit rebalances.
+    expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 11, forceThreshold: 0 })).toBe(
+      "benefit",
+    );
+  });
+  it("negative and non-finite thresholds never force", () => {
+    expect(phase2RebalanceVerdict({ ...base, forceThreshold: -1 })).toBe("none");
+    expect(
+      phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 1, forceThreshold: -0.1 }),
+    ).toBe("none");
+    expect(
+      phase2RebalanceVerdict({
+        ...base,
+        adjustedNetBenefitUsd: 1,
+        forceThreshold: Number.NEGATIVE_INFINITY,
+      }),
+    ).toBe("none");
+  });
+  it("a positive threshold still force-bypasses the min floor on positive carry", () => {
+    expect(
+      phase2RebalanceVerdict({
+        adjustedNetBenefitUsd: 1,
+        effectiveMinNetBenefitUsd: 10,
+        recoveryProb: 0,
+        forceThreshold: 0.2,
+      }),
+    ).toBe("force");
+  });
+});
 
 describe("crystallizedIlUsd", () => {
   it("is HODL minus mark when positive", () => {

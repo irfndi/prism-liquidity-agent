@@ -113,8 +113,9 @@ when dated silently runs unsupported code the operators intended to stop.
     `rebalance_benefit_ok` (strict `>` effective min after the floored
     crystallization debit, with min from `effectiveMinRebalanceNetBenefitUsd`)
     and `rebalance_force_ok` (vs `phase2RebalanceVerdict`'s force branch:
-    `force_eligible` AND strictly positive carry); fixtures `adjusted_benefit`
-    (1,123 rows), `benefit_ok` (965 rows) and `force_ok` (240 rows) in
+    `forceThreshold > 0 AND recoveryProb <= forceThreshold` AND strictly positive
+    carry; a threshold <= 0 disables the force path); fixtures `adjusted_benefit`
+    (1,113 rows), `benefit_ok` (953 rows) and `force_ok` (231 rows) in
     `native/blood/fixtures/rebalance-force-cases.json` via
     `scripts/blood/gen-rebalance-force-fixtures.ts` and
     `scripts/blood/parity-rebalance-force.ts`; Lean laws replayed as 10 Blood
@@ -214,7 +215,7 @@ condition; block on `blocksEnter` without the action check in
 | `bench/version-policy.test.ts`, `bench/hold-policy.test.ts`, `bench/pool-policy.test.ts`, `bench/rebalance-policy.test.ts`, `bench/program.test.ts`                                          | real-code companion tests                                                                                                                                                                                                                                                                      |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts`                                                             | Blood twin: `supervisedHold`, `rebalanceDirectionOk`, `reshapeDue` (16 + 27 + 411 rows in the `policy-guards` family) + Lean law replays                                                                                                                                                       |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `Main.lean`, `bench/lean-parity.test.ts`                                                                                                | rebalance `adjustedRebalanceBenefitCents`, `rebalanceBenefitOk`, `rebalanceForceOk` + laws/pins/parity vectors                                                                                                                                                                                 |
-| `native/blood/rebalance_force_kernels.blood`, `scripts/blood/gen-rebalance-force-fixtures.ts`, `native/blood/fixtures/rebalance-force-cases.json`, `scripts/blood/parity-rebalance-force.ts` | Blood twin (W11): `adjusted_rebalance_benefit_cents` vs `adjustedRebalanceBenefitUsd`, `rebalance_benefit_ok` vs strict adjusted > effective min, `rebalance_force_ok` vs `phase2RebalanceVerdict` force branch (1,123 + 965 + 240 rows in the `rebalance-force` family) + 10 Lean law replays |
+| `native/blood/rebalance_force_kernels.blood`, `scripts/blood/gen-rebalance-force-fixtures.ts`, `native/blood/fixtures/rebalance-force-cases.json`, `scripts/blood/parity-rebalance-force.ts` | Blood twin (W11): `adjusted_rebalance_benefit_cents` vs `adjustedRebalanceBenefitUsd`, `rebalance_benefit_ok` vs strict adjusted > effective min, `rebalance_force_ok` vs `phase2RebalanceVerdict` force branch (`forceThreshold > 0` AND probability <= threshold AND positive carry; threshold <= 0 disables) (1,113 + 953 + 231 rows in the `rebalance-force` family) + 10 Lean law replays |
 | `native/blood/market_stage_kernels.blood`, `scripts/blood/gen-market-stage-fixtures.ts`, `native/blood/fixtures/market-stage-cases.json`, `scripts/blood/parity-market-stage.ts`             | Blood twin (W12): `market_stage_entry_action`, `market_stage_blocks_enter`, `market_stage_fee_floor_mult_bps`, `market_stage_size_mult_bps` vs `resolveMarketStageEntryPolicy` (1,748 rows in the `market-stage` family) + 6 Lean law replays                                                  |
 
 Last confirmed in sync at commit: `66e6640`. Move that marker forward
@@ -245,6 +246,22 @@ and seven frames (15,716 rows), `blood check`/`blood lint` are clean, and
 failed 420 `rebalance-force` rows and 2 Blood law tests (negative control
 verified, reverted). Lean and TLA+ sources were unchanged by W11 — the three
 kernels + laws already existed and are now replayed in Blood too.
+
+Force-threshold off-switch recheck (2026-12-28): `phase2RebalanceVerdict` now
+requires a finite positive `forceThreshold` before the recovery-force branch
+may fire — `forceThreshold <= 0` is the operator OFF switch, so a flat-history
+pool at `recoveryProb = 0` can no longer force a top-chasing rebalance (the
+prism-new LEAN-SOL/PILLY-SOL regression); the ordinary min-benefit gate is
+unchanged. `shouldWithholdForceRebalance` likewise emits no telemetry for a
+disabled path. The Blood `rebalance-force` fixture generator/parity derive
+`force_eligible` with the same positive-threshold predicate and the fixture was
+regenerated (2,297 rows: 1,113 + 953 + 231), `verify:blood` is green across all
+forty-six parity legs, and the Lean parity test pins the zero-threshold vectors
+with `forceEligible=false` (Lean/TLA sources unchanged: the kernel already
+models eligibility as an input). `bench/rebalance-policy.test.ts`,
+`bench/measured-active-share-forward-rebalance.test.ts`,
+`bench/lean-parity.test.ts` and `bench/atomic-rebalance.test.ts` cover the
+switch.
 
 Market-stage Slice 3 recheck (2026-12-25): `engine/market-stage-policy.ts` +
 shared ENTER tail (`engine/cycle/live-decision-risk.ts`) add crash-block and

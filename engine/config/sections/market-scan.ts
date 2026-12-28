@@ -459,6 +459,12 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       1,
     );
+    // Opt-in OOR-above single-sided-Y profit lock: a quote-only bid past its
+    // upper bin is a clean win (100% SOL + fees). Default false = inert.
+    const singleSidedOorAboveExitEnabled = yield* validatedBoolean(
+      "SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED",
+      false,
+    );
     // Opt-in confirmation for the fast watchdog's loss cap: 1 = immediate exit
     // (shipped behavior); >= 2 requires that many breached FRESH observations
     // — each counted at least 61 s after the previous one (past the adapter's
@@ -810,6 +816,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       feeStarvationMinFeesUsd,
       maxPositionLossPct,
       singleSidedMaxPositionLossPct,
+      singleSidedOorAboveExitEnabled,
       positionLossCapConfirmPolls,
       expectedProfitMinRiskRewardRatio,
       riskBudgetMaxTradeRiskPct,

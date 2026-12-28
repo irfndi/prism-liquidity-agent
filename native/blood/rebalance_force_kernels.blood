@@ -17,7 +17,8 @@
 // `factor_bps × crystallized_cents / 10000` floors to whole cents and the
 // subtraction saturates at 0. `rebalance_benefit_ok` is the strict `>` gate
 // (`min_benefit < adjusted`); `rebalance_force_ok` requires `force_eligible`
-// (`recoveryProb <= forceThreshold`) AND strictly positive carry (`0 < net`).
+// (`forceThreshold > 0 AND recoveryProb <= forceThreshold`; a threshold <= 0
+// disables the path) AND strictly positive carry (`0 < net`).
 //
 // u64 bounds the debit product: `(crystallized_cents / 10000) * factor_bps`
 // plus the remainder term must fit u64. Fixture values stay far below that

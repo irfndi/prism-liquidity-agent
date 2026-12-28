@@ -3849,6 +3849,9 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
       { net: 5, recoveryProb: 0.2, forceThreshold: 0.3, forceEligible: true },
       { net: 5, recoveryProb: 0.5, forceThreshold: 0.3, forceEligible: false },
       { net: 0, recoveryProb: 0.5, forceThreshold: 0.3, forceEligible: false },
+      // Threshold <= 0 disables the force path: probability 0 is NOT eligible.
+      { net: 5, recoveryProb: 0, forceThreshold: 0, forceEligible: false },
+      { net: 5, recoveryProb: 0, forceThreshold: -1, forceEligible: false },
     ] as const;
     for (const v of vectors) {
       const tsForce =
