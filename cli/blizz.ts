@@ -1,7 +1,7 @@
 import { Command } from "commander";
+import { isBlizzDisqualifiedKernel } from "../engine/blood-copy-signal-kernels.js";
 import {
   fetchBlizzAssessBatch,
-  isBlizzDisqualified,
   normalizeBlizzApiUrl,
   parseBlizzAssessResponse,
   resolveBlizzAssessPeriodDays,
@@ -128,7 +128,10 @@ async function fetchAllAssessments(
   return assessments;
 }
 
-function walletView(assessment: BlizzWalletAssessment | undefined, wallet: string): WalletView {
+async function walletView(
+  assessment: BlizzWalletAssessment | undefined,
+  wallet: string,
+): Promise<WalletView> {
   if (assessment === undefined) {
     return {
       wallet,
@@ -146,7 +149,7 @@ function walletView(assessment: BlizzWalletAssessment | undefined, wallet: strin
     tier: assessment.tier,
     headline: assessment.headline,
     period: assessment.period,
-    disqualified: isBlizzDisqualified(assessment.verdictCode),
+    disqualified: await isBlizzDisqualifiedKernel(assessment.verdictCode),
     gates: assessment.gates,
   };
 }
@@ -206,7 +209,9 @@ async function runAssess(walletsArg: ReadonlyArray<string>, options: AssessOptio
     });
   }
   const assessments = await fetchAllAssessments(wallets, settings, period);
-  const views = wallets.map((wallet) => walletView(assessments.get(wallet), wallet));
+  const views = await Promise.all(
+    wallets.map((wallet) => walletView(assessments.get(wallet), wallet)),
+  );
   // Deterministic exit semantics: a valid 200 that omits requested wallets
   // still exits 0; omissions are reported (`missing`) and treated as unknown
   // (fail-open), never as an error.

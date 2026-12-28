@@ -1,12 +1,14 @@
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import {
   assessBlizzWallets,
-  blizzBoostIncluded,
-  isBlizzDisqualified,
   type BlizzAssessSettings,
   type BlizzVerdictCode,
   type BlizzWalletAssessment,
 } from "../engine/blizz-wallet-service.js";
+import {
+  blizzBoostIncludedOracle as blizzBoostIncluded,
+  isBlizzDisqualifiedOracle as isBlizzDisqualified,
+} from "../scripts/blood/oracle-copy-signal.js";
 import { applyCopySignalBoost } from "../engine/copy-trading-signals.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 import type { AgentDecision } from "../engine/types.js";

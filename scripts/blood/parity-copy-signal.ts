@@ -1,24 +1,17 @@
 // Parity family: copy-signal follower policy kernels.
 //
-// TS oracles are `isBlizzDisqualified`, `blizzBoostIncluded` in
-// `engine/blizz-wallet-service.ts` and `compileFollowerCopySignalV2` in
-// `engine/copy-signal-v2.ts`; fixtures come from
-// `scripts/blood/gen-copy-signal-fixtures.ts`.
+// Expected columns come from the frozen fixture-authoring copy
+// (`scripts/blood/oracle-copy-signal.ts`); the production TypeScript mirrors
+// were retired when the family became Blood primary (Phase 4 batch 19). The
+// committed fixture table (`fixtures/copy-signal-cases.json`) is the contract.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
-  blizzBoostIncluded,
-  isBlizzDisqualified,
-  type BlizzVerdictCode,
-} from "../../engine/blizz-wallet-service.js";
-import {
-  compileFollowerCopySignalV2,
-  type CopySignalV2Action,
-  type CopySignalV2Envelope,
-  type FollowerCopySignalV2Candidate,
-  type FollowerCopySignalV2Context,
-  type FollowerCopySignalV2Input,
-} from "../../engine/copy-signal-v2.js";
+  blizzBoostIncludedOracle,
+  followerActionCodeOracle,
+  isBlizzDisqualifiedOracle,
+  type CopySignalVerdictCode,
+} from "./oracle-copy-signal.js";
 
 const verdictCase = z.object({
   name: z.string(),
@@ -59,22 +52,7 @@ type FollowerCase = z.infer<typeof followerCase>;
 type CopySignalFixture = z.infer<typeof copySignalFixture>;
 type CopySignalRow = z.infer<typeof copySignalRow>;
 
-function actionForCode(code: number): CopySignalV2Action | null {
-  switch (code) {
-    case 1:
-      return "ENTER";
-    case 2:
-      return "HOLD";
-    case 3:
-      return "REBALANCE";
-    case 4:
-      return "EXIT";
-    default:
-      return null;
-  }
-}
-
-function probeVerdict(code: number): BlizzVerdictCode | null | undefined {
+function probeVerdict(code: number): CopySignalVerdictCode | null | undefined {
   if (code === 0) return null;
   switch (code) {
     case 1:
@@ -94,63 +72,24 @@ function probeVerdict(code: number): BlizzVerdictCode | null | undefined {
   }
 }
 
-function validEnvelope(action: CopySignalV2Action): CopySignalV2Envelope {
-  return {
-    schemaVersion: 2,
-    feedId: "fixture-feed",
-    seq: 1,
-    creatorHandle: "@fixture",
-    creatorWallet: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-    poolAddress: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-    action,
-    confidence: 0.8,
-    observedAt: 1_700_000_000_000,
-    expiresAt: 1_700_003_600_000,
-    signature: Buffer.alloc(64, 1).toString("base64"),
-  };
-}
-
-function actionCode(candidate: FollowerCopySignalV2Candidate): number {
-  switch (candidate.action) {
-    case "ENTER":
-      return 1;
-    case "HOLD":
-      return 2;
-    case "REBALANCE":
-      return 3;
-    case "EXIT":
-      return 4;
-    default:
-      return 0;
-  }
-}
-
-function followerInput(c: FollowerCase): FollowerCopySignalV2Input {
-  if (!c.valid_signal) return { ok: false, code: "signature_invalid", reason: "fixture" };
-  return { ok: true, envelope: validEnvelope(actionForCode(c.creator_action) ?? "HOLD") };
-}
-
-function followerContext(c: FollowerCase): FollowerCopySignalV2Context {
-  const context = { localExit: c.local_exit };
-  return c.creator_action === 1 ? { ...context, localCapUsd: 100 } : context;
-}
-
 function expectVerdict(c: VerdictCase): boolean {
-  return isBlizzDisqualified(probeVerdict(c.code));
+  return isBlizzDisqualifiedOracle(probeVerdict(c.code));
 }
 
 function expectBoost(c: BoostCase): boolean {
-  return blizzBoostIncluded(c.allowlisted, probeVerdict(c.code));
+  return blizzBoostIncludedOracle(c.allowlisted, probeVerdict(c.code));
 }
 
 function expectFollower(c: FollowerCase): number {
-  return actionCode(compileFollowerCopySignalV2(followerInput(c), followerContext(c)));
+  return followerActionCodeOracle(c.local_exit, c.valid_signal, c.creator_action);
 }
 
 function checkVerdictRow(c: VerdictCase): Diff[] {
   const want = expectVerdict(c);
   if (want !== c.expected_disqualifies) {
-    return [`${c.name}.expected_disqualifies: TS now ${want}, fixture ${c.expected_disqualifies}`];
+    return [
+      `${c.name}.expected_disqualifies: oracle now ${want}, fixture ${c.expected_disqualifies}`,
+    ];
   }
   return [];
 }
@@ -158,7 +97,7 @@ function checkVerdictRow(c: VerdictCase): Diff[] {
 function checkBoostRow(c: BoostCase): Diff[] {
   const want = expectBoost(c);
   if (want !== c.expected_included) {
-    return [`${c.name}.expected_included: TS now ${want}, fixture ${c.expected_included}`];
+    return [`${c.name}.expected_included: oracle now ${want}, fixture ${c.expected_included}`];
   }
   return [];
 }
@@ -166,7 +105,9 @@ function checkBoostRow(c: BoostCase): Diff[] {
 function checkFollowerRow(c: FollowerCase): Diff[] {
   const want = expectFollower(c);
   if (want !== c.expected_action_code) {
-    return [`${c.name}.expected_action_code: TS now ${want}, fixture ${c.expected_action_code}`];
+    return [
+      `${c.name}.expected_action_code: oracle now ${want}, fixture ${c.expected_action_code}`,
+    ];
   }
   return [];
 }
@@ -201,7 +142,9 @@ function compareRows(f: CopySignalFixture, rows: ReadonlyArray<CopySignalRow>): 
       continue;
     }
     if (got.verdict !== want.verdict) {
-      diffs.push(`${want.name}.verdict: blood ${String(got.verdict)} ts ${String(want.verdict)}`);
+      diffs.push(
+        `${want.name}.verdict: blood ${String(got.verdict)} fixture ${String(want.verdict)}`,
+      );
     }
   }
   return diffs;

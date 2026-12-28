@@ -1,14 +1,17 @@
 // Parity family: rebalance crystallization debit and recovery-force kernels (W11).
 //
-// The TS oracle helpers are imported from the live rebalance-policy module;
-// fixtures come from `scripts/blood/gen-rebalance-force-fixtures.ts`. Extracted
-// from parity.ts to keep that gate file under the repository file-size cap.
+// Expected columns come from the frozen fixture-authoring copy
+// (`scripts/blood/oracle-rebalance-force.ts`); the production TypeScript
+// mirrors were retired when the family became Blood primary (Phase 4 batch
+// 19). Fixtures come from `scripts/blood/gen-rebalance-force-fixtures.ts`.
+// Extracted from parity.ts to keep that gate file under the repository
+// file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
-  adjustedRebalanceBenefitUsd,
-  phase2RebalanceVerdict,
-} from "../../engine/rebalance-policy.js";
+  adjustedRebalanceBenefitUsdOracle,
+  phase2RebalanceVerdictOracle,
+} from "./oracle-rebalance-force.js";
 
 const signedInt = z.number().int();
 const nonNegInt = z.number().int().nonnegative();
@@ -75,7 +78,7 @@ type RebalanceForceFixture = z.infer<typeof rebalanceForceFixture>;
 type RebalanceForceRow = z.infer<typeof rebalanceForceRow>;
 
 function adjustedBenefitExpect(c: AdjustedBenefitCase): number {
-  const usd = adjustedRebalanceBenefitUsd(
+  const usd = adjustedRebalanceBenefitUsdOracle(
     c.net_cents / 100,
     c.crystallized_cents / 100,
     c.factor_bps / 10_000,
@@ -86,7 +89,7 @@ function adjustedBenefitExpect(c: AdjustedBenefitCase): number {
 }
 
 function benefitOkExpect(c: BenefitOkCase): boolean {
-  const adjusted = adjustedRebalanceBenefitUsd(
+  const adjusted = adjustedRebalanceBenefitUsdOracle(
     c.net_cents / 100,
     c.crystallized_cents / 100,
     c.factor_bps / 10_000,
@@ -105,7 +108,7 @@ function forceEligibleExpect(c: ForceOkCase): boolean {
 
 function forceExpect(c: ForceOkCase): boolean {
   return (
-    phase2RebalanceVerdict({
+    phase2RebalanceVerdictOracle({
       adjustedNetBenefitUsd: c.net_benefit_cents / 100,
       effectiveMinNetBenefitUsd: 0,
       recoveryProb: c.recovery_prob,

@@ -89,6 +89,10 @@ makes a POST return 202 while GET forgets the signal.
   skew, feed binding, replay guard, follower compilation
   (`compileFollowerCopySignalV2`, `compileVerifiedEnvelope`,
   `clampSignalWeight`, default `DEFAULT_COPY_SIGNAL_V2_MAX_FUTURE_SKEW_MS`).
+  The Blizz verdict predicates and the follower action map dispatch the Blood
+  `copy-signal` kernels (`engine/blood-copy-signal-kernels.ts`, Phase 4 batch
+  19); the live consumer's async Blizz boost-inclusion path lives in
+  `engine/copy-trading-signals.ts`.
 - `engine/copy-signal-feed.ts` — HTTP feed routes, additive v2 acceptance,
   `pruneV2Envelopes` (retention + expiry + `maxFutureSkewMs`, newest-by-
   `observedAt` overflow), `evaluateHealth` (non-negative age for accepted

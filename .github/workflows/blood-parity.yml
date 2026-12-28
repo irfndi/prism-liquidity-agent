@@ -22,6 +22,8 @@ on:
       - "engine/autonomous/settlement-retry.ts"
       - "engine/bin-utilization.ts"
       - "engine/blizz-wallet-service.ts"
+      - "engine/blood-copy-signal-kernels.ts"
+      - "engine/blood-rebalance-force-kernels.ts"
       - "engine/bounded-collections.ts"
       - "engine/capital-exit-guards.ts"
       - "engine/config-history.ts"

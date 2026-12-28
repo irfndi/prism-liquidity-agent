@@ -354,10 +354,10 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(fresh.lastSeenSeq(FEED_ID)).toBeNull();
   });
 
-  it("scales weight only down within the local cap and keeps creator EXIT at confidence 1", () => {
+  it("scales weight only down within the local cap and keeps creator EXIT at confidence 1", async () => {
     const keys = makeKeyPair();
     const capped = signed(keys, { weight: 0.25 });
-    const weighted = compileFollowerCopySignalV2(capped, {
+    const weighted = await compileFollowerCopySignalV2(capped, {
       localMaxEntrySizeUsd: 500,
       localExit: false,
       nowMs: NOW,
@@ -371,7 +371,7 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(weighted.effectiveCapUsd).toBeLessThanOrEqual(500);
     expect(weighted.poolAddress).toBe(POOL);
 
-    const unweighted = compileFollowerCopySignalV2(signed(keys), {
+    const unweighted = await compileFollowerCopySignalV2(signed(keys), {
       localCapUsd: 300,
       localExit: false,
       nowMs: NOW,
@@ -381,7 +381,7 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(unweighted.effectiveCapUsd).toBe(300);
     expect(unweighted.weight).toBe(1);
 
-    const tiny = compileFollowerCopySignalV2(signed(keys, { weight: 0.01 }), {
+    const tiny = await compileFollowerCopySignalV2(signed(keys, { weight: 0.01 }), {
       maxEntrySizeUsd: 500,
       localExit: false,
       nowMs: NOW,
@@ -391,7 +391,7 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(tiny.effectiveCapUsd).toBeCloseTo(5);
 
     const creatorExit = signed(keys, { action: "EXIT", confidence: 0.05 });
-    const exitCandidate = compileFollowerCopySignalV2(creatorExit, {
+    const exitCandidate = await compileFollowerCopySignalV2(creatorExit, {
       localMaxEntrySizeUsd: 500,
       localExit: false,
       nowMs: NOW,
@@ -402,7 +402,7 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(exitCandidate.localExitSovereign).toBe(false);
   });
 
-  it("keeps follower local EXIT sovereign and fails OPEN on bad or stale signals", () => {
+  it("keeps follower local EXIT sovereign and fails OPEN on bad or stale signals", async () => {
     const keys = makeKeyPair();
     const enter = signed(keys, { action: "ENTER", weight: 0.5 });
     const hold = signed(keys, { action: "HOLD" });
@@ -415,12 +415,12 @@ describe("copy-signal v2 signed wire envelope", () => {
       publicKeyPem: keys.publicKeyPem,
     };
     for (const signal of [enter, hold, rebalance]) {
-      const compiled = compileFollowerCopySignalV2(signal, context);
+      const compiled = await compileFollowerCopySignalV2(signal, context);
       expect(compiled.action).toBe("EXIT");
       expect(compiled.confidence).toBe(1);
       expect(compiled.localExitSovereign).toBe(true);
     }
-    const sovereignOnNull = compileFollowerCopySignalV2(null, context);
+    const sovereignOnNull = await compileFollowerCopySignalV2(null, context);
     expect(sovereignOnNull.action).toBe("EXIT");
     expect(sovereignOnNull.localExitSovereign).toBe(true);
 
@@ -430,7 +430,7 @@ describe("copy-signal v2 signed wire envelope", () => {
       nowMs: NOW,
       publicKeyPem: keys.publicKeyPem,
     };
-    const noSignal = compileFollowerCopySignalV2(null, normalContext);
+    const noSignal = await compileFollowerCopySignalV2(null, normalContext);
     expect(noSignal.action).toBeNull();
     expect(noSignal.confidence).toBe(0);
     expect(noSignal.poolAddress).toBeNull();
@@ -440,10 +440,10 @@ describe("copy-signal v2 signed wire envelope", () => {
       code: "expired",
       reason: "expired",
     };
-    expect(compileFollowerCopySignalV2(failedVerdict, normalContext).action).toBeNull();
+    expect((await compileFollowerCopySignalV2(failedVerdict, normalContext)).action).toBeNull();
 
     const forged: CopySignalV2Envelope = { ...enter, confidence: 0.99 };
-    const forgedResult = compileFollowerCopySignalV2(forged, {
+    const forgedResult = await compileFollowerCopySignalV2(forged, {
       ...normalContext,
       publicKeyPem: keys.publicKeyPem,
     });
@@ -454,15 +454,16 @@ describe("copy-signal v2 signed wire envelope", () => {
       expiresAt: NOW - 1_000,
     });
     expect(
-      compileFollowerCopySignalV2(expired, { ...normalContext, nowMs: NOW }).action,
+      (await compileFollowerCopySignalV2(expired, { ...normalContext, nowMs: NOW })).action,
     ).toBeNull();
     expect(
-      compileFollowerCopySignalV2(enter, { ...normalContext, feedHealthy: false }).action,
+      (await compileFollowerCopySignalV2(enter, { ...normalContext, feedHealthy: false })).action,
     ).toBeNull();
     expect(
-      compileFollowerCopySignalV2(enter, { ...normalContext, localMaxEntrySizeUsd: 0 }).action,
+      (await compileFollowerCopySignalV2(enter, { ...normalContext, localMaxEntrySizeUsd: 0 }))
+        .action,
     ).toBeNull();
-    const holdWithoutCap = compileFollowerCopySignalV2(hold, {
+    const holdWithoutCap = await compileFollowerCopySignalV2(hold, {
       localExit: false,
       nowMs: NOW,
       publicKeyPem: keys.publicKeyPem,
@@ -470,7 +471,7 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(holdWithoutCap.action).toBe("HOLD");
   });
 
-  it("fails open when a raw envelope lacks verification context while still accepting pre-verified verdicts", () => {
+  it("fails open when a raw envelope lacks verification context while still accepting pre-verified verdicts", async () => {
     const keys = makeKeyPair();
     const valid = signed(keys, { weight: 0.5 });
     const forged: CopySignalV2Envelope = { ...valid, confidence: 0.99 };
@@ -479,7 +480,7 @@ describe("copy-signal v2 signed wire envelope", () => {
       expiresAt: NOW - 1_000,
     });
 
-    const forgedWithoutKey = compileFollowerCopySignalV2(forged, {
+    const forgedWithoutKey = await compileFollowerCopySignalV2(forged, {
       localMaxEntrySizeUsd: 500,
       localExit: false,
       nowMs: NOW,
@@ -488,7 +489,7 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(forgedWithoutKey.effectiveCapUsd).toBe(0);
     expect(forgedWithoutKey.reason).toContain("verification context required");
 
-    const expiredWithoutNow = compileFollowerCopySignalV2(expired, {
+    const expiredWithoutNow = await compileFollowerCopySignalV2(expired, {
       localMaxEntrySizeUsd: 500,
       localExit: false,
       publicKeyPem: keys.publicKeyPem,
@@ -497,7 +498,7 @@ describe("copy-signal v2 signed wire envelope", () => {
     expect(expiredWithoutNow.effectiveCapUsd).toBe(0);
     expect(expiredWithoutNow.reason).toContain("verification context required");
 
-    const validWithoutContext = compileFollowerCopySignalV2(valid, {
+    const validWithoutContext = await compileFollowerCopySignalV2(valid, {
       localMaxEntrySizeUsd: 500,
       localExit: false,
       nowMs: NOW,
@@ -509,14 +510,14 @@ describe("copy-signal v2 signed wire envelope", () => {
       publicKeyPem: keys.publicKeyPem,
     });
     expect(preverified.ok).toBe(true);
-    const compiledVerified = compileFollowerCopySignalV2(preverified, {
+    const compiledVerified = await compileFollowerCopySignalV2(preverified, {
       localMaxEntrySizeUsd: 400,
       localExit: false,
     });
     expect(compiledVerified.action).toBe("ENTER");
     expect(compiledVerified.effectiveCapUsd).toBe(200);
 
-    const compiledExpiredVerified = compileFollowerCopySignalV2(
+    const compiledExpiredVerified = await compileFollowerCopySignalV2(
       { ok: true, envelope: expired },
       { localMaxEntrySizeUsd: 400, localExit: false, nowMs: NOW },
     );

@@ -878,7 +878,9 @@ describe("rebalance gate consumes the SDK simulation (live loop)", () => {
     );
     expect(withheld, stringifySafe(decisions)).toBeDefined();
     expect(withheld!.action).toBe("HOLD");
-    expect(withheld!.reasoning).toContain("forward carry $-5.00");
+    // The Blood rebalance-force kernel saturates negative carry at zero cents;
+    // the audit row reports that clamped non-negative carry.
+    expect(withheld!.reasoning).toContain("forward carry $0.00");
     expect(withheld!.reasoning).toContain("negative-EV recenter skipped");
   }, 15_000);
 

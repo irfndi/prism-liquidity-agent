@@ -2,8 +2,8 @@
 // debit and recovery-force kernels (`native/blood/rebalance_force_kernels.blood`).
 //
 // Oracles:
-// - `adjustedRebalanceBenefitUsd` and `phase2RebalanceVerdict` in
-//   `engine/rebalance-policy.ts`
+// - frozen fixture-authoring copies of the retired `adjustedRebalanceBenefitUsd`
+//   and `phase2RebalanceVerdict` in `scripts/blood/oracle-rebalance-force.ts`
 // - `effectiveMinRebalanceNetBenefitUsd` in `engine/fee-capture.ts` (realistic
 //   minimum-benefit floor rows)
 // - `engine/cycle/live-rebalance-evaluation.ts` projects the signed adjusted
@@ -23,9 +23,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { effectiveMinRebalanceNetBenefitUsd } from "../../engine/fee-capture.js";
 import {
-  adjustedRebalanceBenefitUsd,
-  phase2RebalanceVerdict,
-} from "../../engine/rebalance-policy.js";
+  adjustedRebalanceBenefitUsdOracle as adjustedRebalanceBenefitUsd,
+  phase2RebalanceVerdictOracle as phase2RebalanceVerdict,
+} from "./oracle-rebalance-force.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

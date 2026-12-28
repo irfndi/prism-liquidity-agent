@@ -11,7 +11,7 @@ import {
   rangeActiveShare,
   runnerSignedNetVelocityUsd,
 } from "../engine/fee-capture.js";
-import { phase2RebalanceVerdict } from "../engine/rebalance-policy.js";
+import { rebalanceVerdictKernel } from "../engine/blood-rebalance-force-kernels.js";
 import { AuditService, DbService } from "../engine/services.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { BinArray } from "../engine/types.js";
@@ -339,20 +339,20 @@ describe("forward rebalance benefit", () => {
     expect(benefit.netBenefitUsd).toBeCloseTo(1000 * newShare - 26, 8);
   });
 
-  it("phase2RebalanceVerdict withholds force-rebalance at non-positive carry", () => {
+  it("rebalance verdict withholds force-rebalance at non-positive carry", async () => {
     const base = {
       effectiveMinNetBenefitUsd: 10,
       recoveryProb: 0.2,
       forceThreshold: 0.3,
     };
-    expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: -5 })).toBe("none");
-    expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 0 })).toBe("none");
+    expect(await rebalanceVerdictKernel({ ...base, adjustedNetBenefitUsd: -5 })).toBe("none");
+    expect(await rebalanceVerdictKernel({ ...base, adjustedNetBenefitUsd: 0 })).toBe("none");
     // Positive forward carry bypasses the min floor only on the force path.
-    expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 0.01 })).toBe("force");
+    expect(await rebalanceVerdictKernel({ ...base, adjustedNetBenefitUsd: 0.01 })).toBe("force");
     // Threshold 0 is the force-path OFF switch: probability 0 must not force
     // (the prism-new top-chase regression). The normal gate still applies.
     expect(
-      phase2RebalanceVerdict({
+      await rebalanceVerdictKernel({
         ...base,
         recoveryProb: 0,
         forceThreshold: 0,
@@ -360,7 +360,7 @@ describe("forward rebalance benefit", () => {
       }),
     ).toBe("benefit");
     expect(
-      phase2RebalanceVerdict({
+      await rebalanceVerdictKernel({
         ...base,
         recoveryProb: 0,
         forceThreshold: 0,
@@ -369,14 +369,14 @@ describe("forward rebalance benefit", () => {
     ).toBe("none");
     // Normal path still requires clearing the effective minimum.
     expect(
-      phase2RebalanceVerdict({
+      await rebalanceVerdictKernel({
         ...base,
         recoveryProb: 0.5,
         adjustedNetBenefitUsd: 5,
       }),
     ).toBe("none");
     expect(
-      phase2RebalanceVerdict({
+      await rebalanceVerdictKernel({
         ...base,
         recoveryProb: 0.5,
         adjustedNetBenefitUsd: 11,
