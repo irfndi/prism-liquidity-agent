@@ -458,11 +458,15 @@ export async function probeBloodKernelFamilies(
     [BLOOD_KERNEL_SHADOW_FLAG]: "1",
   };
   const requested: readonly string[] = options.families ?? PROBED_BLOOD_KERNEL_FAMILIES;
+  const unknown = requested.filter((family) => !isProbedFamily(family));
+  if (unknown.length > 0) {
+    throw new Error(`unknown kernel family: ${unknown.join(", ")}`);
+  }
   const selected = PROBED_BLOOD_KERNEL_FAMILIES.filter((family) => requested.includes(family));
   const deps: KernelDeps = { worker: options.worker, env };
   const baseline = bloodKernelShadowStats(env).families;
   for (const family of selected) {
-    if (isProbedFamily(family)) await FAMILY_EXERCISES[family](deps);
+    await FAMILY_EXERCISES[family](deps);
   }
   const stats = bloodKernelShadowStats(env);
   const families = selected.map((family) =>

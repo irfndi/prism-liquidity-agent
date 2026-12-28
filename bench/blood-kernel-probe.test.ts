@@ -56,6 +56,17 @@ describe("Blood kernel soak probe", () => {
     }
   });
 
+  it("rejects unknown family names instead of silently skipping them", async () => {
+    const worker = createBloodKernelWorker({ binary: null });
+    try {
+      await expect(
+        probeBloodKernelFamilies({ worker, families: ["shortfall", "no-such-family"] }),
+      ).rejects.toThrow("unknown kernel family: no-such-family");
+    } finally {
+      worker.close();
+    }
+  });
+
   it("can target a single rare family", async () => {
     resetBloodKernelShadowStats();
     const worker = createBloodKernelWorker({ binary: null });
