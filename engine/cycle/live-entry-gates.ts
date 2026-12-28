@@ -72,6 +72,23 @@ import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 /**
+ * True when this pool-cycle can consume the runner-lane geometry decisions:
+ * either a runner/sol-bid entry feature is configured or a held launch/runner
+ * position may need rebalance/chase/relist geometry. Pools outside those lanes
+ * skip the primary batch entirely so the common normal-lane cycle pays no
+ * worker round-trip.
+ */
+export function needsBloodEntryGeometry(rt: LiveProgramRuntime, frame: LivePoolFrame): boolean {
+  return (
+    rt.config.launchRunnerModeEnabled === true ||
+    rt.config.solBidResearchEnabled === true ||
+    frame.poolPositions.some(
+      (position) => position.launchRunner === true || position.positionMode === "launch",
+    )
+  );
+}
+
+/**
  * Blood-primary entry-geometry decisions (`runner-guards` provenance,
  * `sol-bid` research-lane active, `entry-band` fit). Loaded once per
  * pool-cycle before Phase 2 so runner rebalance/chase/relist geometry and the
@@ -1290,7 +1307,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
     return Effect.gen(function* () {
       // Blood-primary entry-geometry decisions are loaded before Phase 2;
       // load them here too when a degraded/early path skipped that pass.
-      if (frame.bloodEntryKernels === undefined) {
+      if (frame.bloodEntryKernels === undefined && needsBloodEntryGeometry(rt, frame)) {
         yield* loadBloodEntryGeometryKernelDecisions(rt, frame);
       }
       if (enterGateRejected) return { rejected: true, qualified: false, entryScore: null };

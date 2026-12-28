@@ -34,6 +34,7 @@ import { installDecisionRiskHelpers } from "./live-decision-risk.js";
 import {
   installEntryGateHelpers,
   loadBloodEntryGeometryKernelDecisions,
+  needsBloodEntryGeometry,
 } from "./live-entry-gates.js";
 import { runEnterSlotPhase } from "./live-entry-lanes.js";
 import { installExitEvaluationHelpers } from "./live-exit-evaluation.js";
@@ -498,7 +499,9 @@ function runEvaluatePool(
             rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
           );
     if (!frame.gateDegraded) {
-      yield* loadBloodEntryGeometryKernelDecisions(rt, frame);
+      if (needsBloodEntryGeometry(rt, frame)) {
+        yield* loadBloodEntryGeometryKernelDecisions(rt, frame);
+      }
       yield* frame.runPhase2Evaluation();
     }
     // Momentum-aware metrics for the weighted score: the momentum term reads
