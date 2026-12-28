@@ -46,10 +46,7 @@ import {
   evaluateTremorExitKernel,
   type CooldownArmKernelInput,
 } from "./cycle/blood-exit-pipeline.js";
-import {
-  settlementLegsFixedUsd,
-  settlementShortfallBlocks,
-} from "./autonomous/settlement-execution.js";
+import { settlementLegsFixedUsd } from "./autonomous/settlement-execution.js";
 import type { ExitCooldownConfig } from "./cooldown.js";
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
 import type { TaSignal } from "./ta-signals.js";
@@ -348,12 +345,7 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
   shortfall: async (deps) => {
     const legs = settlementLegsFixedUsd(SHORTFALL_INPUT);
     await evaluateShortfallBlocksKernel(
-      {
-        spot: legs.spot,
-        quoted: legs.quoted,
-        maxBps: SHORTFALL_INPUT.maxBps,
-        fallback: settlementShortfallBlocks(SHORTFALL_INPUT),
-      },
+      { spot: legs.spot, quoted: legs.quoted, maxBps: SHORTFALL_INPUT.maxBps },
       deps,
     );
   },

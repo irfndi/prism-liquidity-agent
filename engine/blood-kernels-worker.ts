@@ -14,6 +14,7 @@
  * signing, settlement, RPC auth/TLS and SQLite ledger writes stay in TS.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { bloodBinaryPath } from "./blood-binary-path.js";
@@ -304,6 +305,12 @@ export class BloodKernelWorker {
       return null;
     }
     this.child = child;
+    // An idle persistent worker must not keep a one-shot process alive: unref
+    // the child and its stdio pipes so only pending request timers hold the
+    // event loop. The daemon stays alive through its own servers.
+    child.unref();
+    unrefPipe(child.stdout);
+    unrefPipe(child.stderr);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.onStdout(chunk));
     child.stderr.setEncoding("utf8");
@@ -474,6 +481,17 @@ export class BloodKernelWorker {
       // The worker is already gone; nothing left to reap.
     }
   }
+}
+
+interface UnrefablePipe {
+  unref?: () => void;
+}
+
+/** Unref a stdio pipe when the runtime exposes it (Bun/Node Pipe). */
+function unrefPipe(stream: Readable): void {
+  // SAFETY: piped child stdio is Socket-backed at runtime and exposes unref();
+  // the @types/node Readable declaration omits it.
+  (stream as UnrefablePipe).unref?.();
 }
 
 /** Create an opt-in worker client; resolution can be overridden for tests. */

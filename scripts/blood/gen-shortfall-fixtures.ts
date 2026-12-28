@@ -1,20 +1,18 @@
 // Generates the Blood parity fixture table for the settlement sale-impact guard kernel
 // (`native/blood/shortfall_kernels.blood`).
 //
-// Oracle: `engine/autonomous/settlement-execution.ts` — `settlementShortfallBlocks` (the
-// integer-exact BigInt guard shipped in #831) and `settlementLegsFixedUsd` (the 1e-12 USD
+// Oracle: the frozen integer predicate (Lean `settlement_shortfall_blocks` /
+// `native/blood/shortfall_kernels.blood`; the TypeScript `settlementShortfallBlocks`
+// predicate was retired in Phase 4 batch 9) and `settlementLegsFixedUsd` (the 1e-12 USD
 // quantization it compares). The kernel takes those quantized legs as u64 integers, so the
-// fixture stores the production-quantized legs and the production verdict for each case.
+// fixture stores the production-quantized legs and the frozen verdict for each case.
 //
 // Regenerate with: bun run scripts/blood/gen-shortfall-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  settlementLegsFixedUsd,
-  settlementShortfallBlocks,
-} from "../../engine/autonomous/settlement-execution.js";
+import { settlementLegsFixedUsd } from "../../engine/autonomous/settlement-execution.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -107,9 +105,14 @@ export function buildFixture() {
       solPriceUsd: c.solPriceUsd,
     };
     const legs = settlementLegsFixedUsd(input);
-    const expectedBlocked = settlementShortfallBlocks({ ...input, maxBps: c.maxBps });
     // Unpriceable legs map to the kernel's zero sentinel (spot 0 never blocks).
     const priced = legs.spot !== null && legs.quoted !== null;
+    const spotFixed = priced ? Number(legs.spot) : 0;
+    const quotedFixed = priced ? Number(legs.quoted) : 0;
+    const expectedBlocked =
+      spotFixed !== 0 &&
+      quotedFixed < spotFixed &&
+      BigInt(c.maxBps) * BigInt(spotFixed) < BigInt(spotFixed - quotedFixed) * 10_000n;
     return {
       name: c.name,
       amount_atomic: c.amountAtomic,
@@ -118,8 +121,8 @@ export function buildFixture() {
       out_amount_atomic: c.outAmountAtomic,
       sol_price_usd: c.solPriceUsd,
       max_bps: c.maxBps,
-      spot_fixed: priced ? Number(legs.spot) : 0,
-      quoted_fixed: priced ? Number(legs.quoted) : 0,
+      spot_fixed: spotFixed,
+      quoted_fixed: quotedFixed,
       expectedBlocked,
     };
   });

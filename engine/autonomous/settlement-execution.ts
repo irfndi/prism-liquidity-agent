@@ -167,29 +167,6 @@ export function settlementLegsFixedUsd(input: {
   };
 }
 
-/**
- * Integer-exact settlement sale-impact guard: blocks when the quoted shortfall
- * exceeds `maxBps` basis points, comparing spot and quoted value as integer
- * USD (1e-12 USD units). The BigInt inequality is the Lean twin
- * `settlement_shortfall_blocks` (`max_bps * spot < (spot - quoted) * 10000`).
- * A premium (`quoted >= spot`) never blocks, and an unpriceable leg reads
- * false (fail open to the plain full sale), matching the float guard.
- */
-export function settlementShortfallBlocks(input: {
-  readonly amountAtomic: bigint;
-  readonly decimals: number;
-  readonly inputPriceUsd: number;
-  readonly outAmountAtomic: bigint;
-  readonly solPriceUsd: number;
-  readonly maxBps: number;
-}): boolean {
-  if (!Number.isFinite(input.maxBps) || input.maxBps < 0) return false;
-  const { spot, quoted } = settlementLegsFixedUsd(input);
-  if (spot === null || spot <= 0n) return false;
-  if (quoted === null || quoted >= spot) return false;
-  return BigInt(Math.round(input.maxBps)) * spot < (spot - quoted) * 10_000n;
-}
-
 /** Quantized legs derived from a venue exit quote (same oracle, venue seam). */
 function settlementVenueQuoteLegs(input: {
   readonly amountAtomic: bigint;
@@ -204,21 +181,6 @@ function settlementVenueQuoteLegs(input: {
     outAmountAtomic: input.quote.outputAmountAtomic,
     solPriceUsd: input.quote.outputPriceUsd ?? 0,
   });
-}
-
-/** Integer-exact settlement shortfall guard over a venue exit quote. */
-function settlementShortfallBlocksQuote(input: {
-  readonly amountAtomic: bigint;
-  readonly decimals: number;
-  readonly inputPriceUsd: number;
-  readonly quote: VenueQuote;
-  readonly maxBps: number;
-}): boolean {
-  if (!Number.isFinite(input.maxBps) || input.maxBps < 0) return false;
-  const { spot, quoted } = settlementVenueQuoteLegs(input);
-  if (spot === null || spot <= 0n) return false;
-  if (quoted === null || quoted >= spot) return false;
-  return BigInt(Math.round(input.maxBps)) * spot < (spot - quoted) * 10_000n;
 }
 
 /** Probe divisors after the full quote: 1/2, 1/4, then the 1/8 dust floor. */
@@ -460,23 +422,14 @@ function resolveSettlementSaleChunk(
         inputPriceUsd,
         quote,
       });
-      const fallback = settlementShortfallBlocksQuote({
-        amountAtomic: chunkAtomic,
-        decimals: inputDecimals,
-        inputPriceUsd,
-        quote,
-        maxBps,
-      });
       return failOpenPromise(
         "settlement.shortfallBlocks",
         () =>
-          evaluateShortfallBlocksKernel({
-            spot: legs.spot,
-            quoted: legs.quoted,
-            maxBps,
-            fallback,
-          }),
-        () => fallback,
+          evaluateShortfallBlocksKernel(
+            { spot: legs.spot, quoted: legs.quoted, maxBps },
+            { pool: job.poolAddress },
+          ),
+        () => true,
       );
     };
     const full = yield* quoteAt(amountAtomic, input.maxSwapSlippageBps);

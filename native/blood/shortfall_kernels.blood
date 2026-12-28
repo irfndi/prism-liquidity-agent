@@ -1,8 +1,9 @@
 // Settlement sale-impact guard kernel (integer-exact).
 //
 // Three oracles must agree:
-// - TS oracle: `settlementShortfallBlocks` in `engine/autonomous/settlement-execution.ts`
-//   (BigInt integer USD in 1e-12 USD units; the comparison became integer-exact in #831)
+// - Frozen fixture oracle: `native/blood/fixtures/settlement-shortfall-cases.json`
+//   (the TS `settlementShortfallBlocks` predicate was retired in Phase 4 batch 9;
+//   `settlementLegsFixedUsd` remains the 1e-12 USD input projection)
 // - Lean twin: `settlement_shortfall_blocks` in `native/lean/PrismFormal/Kernels.lean`
 // - this file
 //

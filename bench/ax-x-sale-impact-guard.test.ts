@@ -3,9 +3,11 @@ import * as Effect from "effect/Effect";
 import {
   processSettlementJobs,
   settlementQuoteShortfallPct,
-  settlementShortfallBlocks,
   type SettlementProcessorInput,
 } from "../engine/autonomous-runtime.js";
+import { settlementLegsFixedUsd } from "../engine/autonomous/settlement-execution.js";
+import { evaluateShortfallBlocksKernel } from "../engine/cycle/blood-exit-pipeline.js";
+import { ensureFakeShortfallBloodBinary } from "./fake-shortfall-blood-worker.js";
 import { SOL_MINT } from "../engine/constants.js";
 import { isHotLossReentryBlocked } from "../engine/hot-window.js";
 import { program } from "../engine/program.js";
@@ -21,6 +23,26 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+
+ensureFakeShortfallBloodBinary();
+
+interface ShortfallGuardInput {
+  readonly amountAtomic: bigint;
+  readonly decimals: number;
+  readonly inputPriceUsd: number;
+  readonly outAmountAtomic: bigint;
+  readonly solPriceUsd: number;
+  readonly maxBps: number;
+}
+
+async function shortfallGuardBlocks(input: ShortfallGuardInput): Promise<boolean> {
+  const legs = settlementLegsFixedUsd(input);
+  return evaluateShortfallBlocksKernel({
+    spot: legs.spot,
+    quoted: legs.quoted,
+    maxBps: input.maxBps,
+  });
+}
 
 // ─── Settlement impact-guard rig ─────────────────────────────────────────────
 // Field case (2026-12-14): a 1000-token ($30 spot) illiquid leg quoted 15.7%
@@ -251,29 +273,29 @@ describe("settlement shortfall integer guard (integer-compared)", () => {
     solPriceUsd: SOL_PRICE,
   };
 
-  it("blocks the 15.7% field quote at the 5% cap and passes an in-cap quote", () => {
+  it("blocks the 15.7% field quote at the 5% cap and passes an in-cap quote", async () => {
     expect(
-      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 252_900_000n, maxBps: 500 }),
+      await shortfallGuardBlocks({ ...fieldInput, outAmountAtomic: 252_900_000n, maxBps: 500 }),
     ).toBe(true);
     // $30 spot quoted $29.10 → 3.0% shortfall ≤ 5%.
     expect(
-      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 291_000_000n, maxBps: 500 }),
+      await shortfallGuardBlocks({ ...fieldInput, outAmountAtomic: 291_000_000n, maxBps: 500 }),
     ).toBe(false);
   });
 
-  it("is exact at the cap boundary: exactly 5% does not block, 5% + 1 cent does", () => {
+  it("is exact at the cap boundary: exactly 5% does not block, 5% + 1 cent does", async () => {
     // $30 spot, $28.50 quoted = exactly 5000 bps shortfall → not strictly above 500.
     expect(
-      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 285_000_000n, maxBps: 500 }),
+      await shortfallGuardBlocks({ ...fieldInput, outAmountAtomic: 285_000_000n, maxBps: 500 }),
     ).toBe(false);
     expect(
-      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 284_999_999n, maxBps: 500 }),
+      await shortfallGuardBlocks({ ...fieldInput, outAmountAtomic: 284_999_999n, maxBps: 500 }),
     ).toBe(true);
   });
 
-  it("fails open on an unpriceable leg and never blocks a quote at or above spot", () => {
+  it("never blocks an unpriceable leg or a quote at or above spot", async () => {
     expect(
-      settlementShortfallBlocks({
+      await shortfallGuardBlocks({
         ...fieldInput,
         inputPriceUsd: 0,
         outAmountAtomic: 252_900_000n,
@@ -281,11 +303,11 @@ describe("settlement shortfall integer guard (integer-compared)", () => {
       }),
     ).toBe(false);
     expect(
-      settlementShortfallBlocks({ ...fieldInput, outAmountAtomic: 400_000_000n, maxBps: 500 }),
+      await shortfallGuardBlocks({ ...fieldInput, outAmountAtomic: 400_000_000n, maxBps: 500 }),
     ).toBe(false);
   });
 
-  it("agrees with the float shortfall comparison across a seeded fixture sweep", () => {
+  it("agrees with the float shortfall comparison across a seeded fixture sweep", async () => {
     let state = 0x9e3779b9;
     const next = (): number => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -310,13 +332,34 @@ describe("settlement shortfall integer guard (integer-compared)", () => {
       });
       for (const cap of capsPct) {
         const floatBlocks = pct > cap / 100;
-        const intBlocks = settlementShortfallBlocks({
+        const maxBps = Math.round(cap * 100);
+        const legs = settlementLegsFixedUsd({
           amountAtomic,
           decimals,
           inputPriceUsd,
           outAmountAtomic,
           solPriceUsd,
-          maxBps: Math.round(cap * 100),
+        });
+        // The Blood kernel takes u64 legs serialized as JSON numbers; the seeded
+        // sweep reaches multi-million-dollar tickets outside that domain, which
+        // the guard fails closed on (covered in bench/blood-shortfall-guard.test.ts).
+        if (
+          legs.spot === null ||
+          legs.quoted === null ||
+          legs.spot > BigInt(Number.MAX_SAFE_INTEGER) ||
+          legs.quoted > BigInt(Number.MAX_SAFE_INTEGER) ||
+          BigInt(maxBps) * legs.spot > (1n << 64n) - 1n ||
+          (legs.spot > legs.quoted && (legs.spot - legs.quoted) * 10_000n > (1n << 64n) - 1n)
+        ) {
+          continue;
+        }
+        const intBlocks = await shortfallGuardBlocks({
+          amountAtomic,
+          decimals,
+          inputPriceUsd,
+          outAmountAtomic,
+          solPriceUsd,
+          maxBps,
         });
         expect(intBlocks, `i=${i} cap=${cap} pct=${pct}`).toBe(floatBlocks);
       }

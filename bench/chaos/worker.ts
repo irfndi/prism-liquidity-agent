@@ -36,6 +36,9 @@ import {
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- bench chaos worker fixture, not runtime code.
 import { defaultAppConfig, makeDatapiStats } from "../helpers.js";
 import { CHAOS_POOL, CHAOS_TOKEN_Y, CHAOS_WALLET, createChaosAdapter } from "./chain.js";
+import { ensureFakeShortfallBloodBinary } from "../fake-shortfall-blood-worker.js";
+
+ensureFakeShortfallBloodBinary();
 
 export const CHAOS_WORKER_PATH = fileURLToPath(new URL("./worker.ts", import.meta.url));
 
