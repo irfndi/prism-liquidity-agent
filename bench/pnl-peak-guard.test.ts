@@ -15,7 +15,7 @@ import {
   EquityPeakSpikeCorroborator,
   equityPeakSpike,
 } from "../engine/pnl.js";
-import { evaluateTrailingTakeProfit } from "../engine/trailing-tp.js";
+import { evaluateTrailingTakeProfit } from "../engine/blood-trailing-tp-kernels.js";
 
 const DEPOSIT_USD = 52.87;
 const LIVE_SPIKE_USD = 78_750.28;
@@ -270,7 +270,7 @@ describe("EquityPeakSpikeCorroborator absolute 50× ceiling (2026-12-27 TAPP/SOL
     ).toBe("pending");
   });
 
-  it("keeps the accepted peak and the trailing gates inert (no phantom 46,170% TP)", () => {
+  it("keeps the accepted peak and the trailing gates inert (no phantom 46,170% TP)", async () => {
     const corroborator = new EquityPeakSpikeCorroborator();
     corroborator.observe("tapp", observation(FIRST_GLITCH_USD), BASE);
     corroborator.observe("tapp", observation(SECOND_GLITCH_USD), BASE + 86_000);
@@ -286,7 +286,7 @@ describe("EquityPeakSpikeCorroborator absolute 50× ceiling (2026-12-27 TAPP/SOL
       }),
     ).toBe(PRIOR_PEAK_USD);
 
-    const withAcceptedPeak = evaluateTrailingTakeProfit({
+    const withAcceptedPeak = await evaluateTrailingTakeProfit({
       depositedUsd: DEPOSIT_USD,
       currentEquityUsd: ACCEPTED_CURRENT_USD,
       peakEquityUsd: PRIOR_PEAK_USD,
@@ -299,7 +299,7 @@ describe("EquityPeakSpikeCorroborator absolute 50× ceiling (2026-12-27 TAPP/SOL
 
     // Counterfactual: the phantom peak is exactly what fired the live
     // `[trailing-tp]` at 46,169% on a +0.33% position.
-    const withPhantomPeak = evaluateTrailingTakeProfit({
+    const withPhantomPeak = await evaluateTrailingTakeProfit({
       depositedUsd: DEPOSIT_USD,
       currentEquityUsd: ACCEPTED_CURRENT_USD,
       peakEquityUsd: SECOND_GLITCH_USD,

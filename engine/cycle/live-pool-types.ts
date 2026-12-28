@@ -386,7 +386,7 @@ export interface LivePoolFrame {
   checkFeeDeathExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeIlExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkYieldRegressionExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
-  checkTrailingTpExit: (pos: PositionRecord) => AgentDecision | null;
+  checkTrailingTpExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, never>;
   checkTrailingStopExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   bonusStageByPosition: Map<string, BonusStageVerdict>;
   maybeScaleInRunnerForDecision: (

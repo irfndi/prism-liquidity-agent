@@ -1,8 +1,8 @@
 // Parity family: positive-PnL-floored trailing take-profit (`trailing-tp`).
 //
 // The integer family is the cents/bps projection of
-// `evaluateTrailingTakeProfit` (`engine/trailing-tp.ts`); the live call site
-// still passes floats, so this family is fixture-covered and unwired. The
+// `evaluateTrailingTakeProfit` (`engine/blood-trailing-tp-kernels.ts`), which
+// now dispatches this family through the shared Blood primary path. The
 // committed fixture expected columns and `scripts/blood/oracle-trailing-tp.ts`
 // are the frozen contract.
 import type { Diff } from "./parity-types.js";

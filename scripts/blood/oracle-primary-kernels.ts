@@ -11,6 +11,7 @@ import {
   turnoverBelowFloorMicro,
 } from "./oracle-market-gate.js";
 import { tvlThresholdKernelRow } from "./oracle-tvl-threshold.js";
+import { trailingTpKernelRow } from "./oracle-trailing-tp.js";
 import { downtrendGuardVerdictBps, mcapFloorVerdictMicro } from "./oracle-downtrend-guard.js";
 import {
   feeIlExactCandidateFeeLegPasses,
@@ -648,6 +649,25 @@ function oracleTvlThresholdOutput(args: JsonValue): string {
   return JSON.stringify(cases.map((c) => tvlThresholdKernelRow(c)));
 }
 
+const trailingTpArgSchema = z.object({
+  name: z.string(),
+  basis_usable: z.boolean(),
+  min_net_known: z.boolean(),
+  deposited_cents: z.number().int().nonnegative(),
+  current_cents: z.number().int().nonnegative(),
+  peak_cents: z.number().int().nonnegative(),
+  activation_bps: z.number().int().nonnegative(),
+  drop_bps: z.number().int().nonnegative(),
+  min_net_cents: z.number().int().nonnegative(),
+  expected_armed: z.boolean(),
+  expected_exit: z.boolean(),
+});
+
+function oracleTrailingTpOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(trailingTpArgSchema) }).parse(args);
+  return JSON.stringify(cases.map((c) => trailingTpKernelRow(c)));
+}
+
 function oracleMarketGateOutput(args: JsonValue): string {
   const { cases } = z.object({ cases: z.array(marketGateCaseArgSchema) }).parse(args);
   const rows = cases.map((c) => ({
@@ -848,6 +868,7 @@ function oracleRobinhoodPermissionsOutput(args: JsonValue): string {
 
 const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
   ["falling-knife", oracleFallingKnifeOutput],
+  ["trailing-tp", oracleTrailingTpOutput],
   ["ta-profit-floor", oracleTaProfitFloorOutput],
   ["exit-impact", oracleExitImpactOutput],
   ["fee-il", oracleFeeIlOutput],
