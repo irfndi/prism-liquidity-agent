@@ -1,0 +1,410 @@
+// Robinhood Chain pure integer decision kernels (robinhood family).
+//
+// This is the first kernel family for an EVM chain with no legacy TypeScript
+// oracle in the repo (docs/robinhood-chain.md). The kernels themselves are the
+// spec: they own only pure integer decisions, while TypeScript keeps RPC/HTTP,
+// nonce/gas estimation, transaction construction, secp256k1 signing,
+// submission and the SQLite ledger with chain_id.
+//
+// Two companion oracles must agree with this file over the golden fixture
+// table (`fixtures/robinhood-cases.json`):
+// - the independent BigInt reference in `scripts/blood/robinhood-spec.ts`
+//   (emitted by `scripts/blood/gen-robinhood-fixtures.ts`)
+// - this file, compared by `scripts/blood/parity-robinhood.ts`
+//
+// Width policy: gas/ETH wei amounts, EIP-1559 fee fields and 18-decimal stock
+// token base-unit amounts are uint256 on-chain, so they use `pkg/uint`
+// `U256`. Timestamps, weekdays, gas limits and decimals stay u64. Every
+// multiplication/comparison that could overflow is written overflow-safely
+// (division instead of multiplication for budget checks, subtraction only
+// after an ordering guard, checked arithmetic for lot products).
+namespace robinhood_kernels
+
+pub const STOCK_TOKEN_DECIMALS: u64 = 18
+pub const SECONDS_PER_DAY: u64 = 86_400
+
+priv fn parse_u256(text: str) -> Option<uint.U256> {
+    try {
+        .Some(uint.U256.parse_dec(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn u256_sub(a: uint.U256, b: uint.U256) -> uint.U256 {
+    try {
+        uint.U256.checked_sub(a, b)?
+    } catch {
+        std.Overflow { .. } => uint.U256.ZERO,
+    }
+}
+
+priv fn u256_div_rem(a: uint.U256, b: uint.U256) -> (uint.U256, uint.U256) {
+    try {
+        uint.U256.div_rem(a, b)?
+    } catch {
+        std.DivByZero { .. } => (uint.U256.ZERO, uint.U256.ZERO),
+    }
+}
+
+priv fn u256_to_dec(x: uint.U256) -> str {
+    std.text.show(x)
+}
+
+/// EIP-1559 validity check (overflow-safe): the fee cap must cover the base fee
+/// and the priority fee, i.e. `base + priority <= max_fee`. Compared as
+/// `max_fee >= base && priority <= max_fee - base` so `base + priority` can
+/// never wrap U256.
+pub fn eip1559_fee_cap_ok(
+    base_fee_per_gas: uint.U256,
+    max_priority_fee_per_gas: uint.U256,
+    max_fee_per_gas: uint.U256,
+) -> bool {
+    if uint.U256.lt(max_fee_per_gas, base_fee_per_gas) {
+        false
+    } else {
+        uint.U256.le(max_priority_fee_per_gas, u256_sub(max_fee_per_gas, base_fee_per_gas))
+    }
+}
+
+/// Effective priority fee a node can charge: `min(max_priority, max_fee - base)`
+/// and zero when the cap does not cover the base fee (no underflow).
+pub fn eip1559_effective_priority_fee(
+    base_fee_per_gas: uint.U256,
+    max_priority_fee_per_gas: uint.U256,
+    max_fee_per_gas: uint.U256,
+) -> uint.U256 {
+    if uint.U256.lt(max_fee_per_gas, base_fee_per_gas) {
+        return uint.U256.ZERO
+    }
+    let headroom = u256_sub(max_fee_per_gas, base_fee_per_gas)
+    if uint.U256.lt(max_priority_fee_per_gas, headroom) {
+        max_priority_fee_per_gas
+    } else {
+        headroom
+    }
+}
+
+/// Worst-case transaction fee in wei stays inside the caller's fee budget
+/// (overflow-safe). Checking `max_fee <= floor(budget / gas_limit)` is
+/// equivalent to `gas_limit * max_fee <= budget` without ever multiplying. A
+/// zero gas limit is always within budget.
+pub fn eip1559_max_tx_fee_within_budget(
+    gas_limit: u64,
+    max_fee_per_gas: uint.U256,
+    fee_budget_wei: uint.U256,
+) -> bool {
+    if gas_limit == 0 {
+        return true
+    }
+    let divisor = uint.U256.from_u64(gas_limit)
+    if uint.U256.is_zero(divisor) {
+        return true
+    }
+    let allowance = try {
+        uint.U256.div(fee_budget_wei, divisor)?
+    } catch {
+        std.DivByZero { .. } => uint.U256.ZERO,
+    }
+    uint.U256.le(max_fee_per_gas, allowance)
+}
+
+/// Stock Tokens are 18-decimal ERC-20 assets; anything else is not a stock
+/// token descriptor this lane can size.
+pub fn stock_decimals_ok(decimals: u64) -> bool {
+    decimals == STOCK_TOKEN_DECIMALS
+}
+
+/// Whole tokens to 18-decimal base units (or any `decimals`), checked for
+/// overflow. More than 77 decimals can never fit a U256 scale, and a product
+/// past `2^256 - 1` returns None rather than wrapping.
+pub fn stock_whole_to_base_units(whole_units: u64, decimals: u64) -> Option<uint.U256> {
+    if decimals > 77 {
+        return .None
+    }
+    let scale = uint.U256.ONE
+    let i = 0u64
+    while i < decimals {
+        let next = try {
+            uint.U256.checked_mul(scale, uint.U256.from_u64(10))?
+        } catch {
+            std.Overflow { .. } => return .None,
+        }
+        scale = next
+        i = i + 1
+    }
+    try {
+        .Some(uint.U256.checked_mul(scale, uint.U256.from_u64(whole_units))?)
+    } catch {
+        std.Overflow { .. } => .None,
+    }
+}
+
+/// Floor division of a base-unit amount by a lot size: the maximum whole lots
+/// that fit. A zero lot size is fail-closed (zero lots).
+pub fn stock_lot_floor(amount_base_units: uint.U256, lot_size_base_units: uint.U256) -> uint.U256 {
+    if uint.U256.is_zero(lot_size_base_units) {
+        return uint.U256.ZERO
+    }
+    let pair = u256_div_rem(amount_base_units, lot_size_base_units)
+    pair.0
+}
+
+/// Remainder left after taking whole lots; a zero lot size leaves zero rather
+/// than dividing by zero.
+pub fn stock_lot_remainder(
+    amount_base_units: uint.U256,
+    lot_size_base_units: uint.U256,
+) -> uint.U256 {
+    if uint.U256.is_zero(lot_size_base_units) {
+        return uint.U256.ZERO
+    }
+    let pair = u256_div_rem(amount_base_units, lot_size_base_units)
+    pair.1
+}
+
+/// Base-unit amount of a whole-lot order (`lots * lot_size`), checked so a
+/// large lot count cannot wrap past U256.
+pub fn stock_lot_order_base_units(
+    lots: uint.U256,
+    lot_size_base_units: uint.U256,
+) -> Option<uint.U256> {
+    try {
+        .Some(uint.U256.checked_mul(lots, lot_size_base_units)?)
+    } catch {
+        std.Overflow { .. } => .None,
+    }
+}
+
+/// Unix weekday for a UTC epoch-second timestamp: Monday = 0 ... Sunday = 6.
+/// 1970-01-01 was a Thursday (3), so the offset is +3 modulo 7.
+pub fn unix_weekday_utc(now_utc_secs: u64) -> u64 {
+    ((now_utc_secs / SECONDS_PER_DAY) + 3) % 7
+}
+
+/// Monday-to-Friday check in UTC.
+pub fn equity_weekday_utc(now_utc_secs: u64) -> bool {
+    unix_weekday_utc(now_utc_secs) < 5
+}
+
+/// Half-open session window `[open, close)`: malformed inverted windows are
+/// closed, the exact open second is open and the exact close second is closed.
+pub fn market_window_open(now_utc_secs: u64, open_utc_secs: u64, close_utc_secs: u64) -> bool {
+    if open_utc_secs >= close_utc_secs {
+        return false
+    }
+    now_utc_secs >= open_utc_secs && now_utc_secs < close_utc_secs
+}
+
+/// US equity session: weekday plus the host-supplied UTC boundaries (the host
+/// resolves DST and holidays; a closed holiday can pass an empty window).
+pub fn equity_session_open(now_utc_secs: u64, open_utc_secs: u64, close_utc_secs: u64) -> bool {
+    equity_weekday_utc(now_utc_secs) && market_window_open(now_utc_secs, open_utc_secs, close_utc_secs)
+}
+
+/// Venue gate: crypto/24-7 venues are always open; stock venues use the
+/// equity session window.
+pub fn market_session_open(
+    now_utc_secs: u64,
+    open_utc_secs: u64,
+    close_utc_secs: u64,
+    venue_always_open: bool,
+) -> bool {
+    if venue_always_open {
+        true
+    } else {
+        equity_session_open(now_utc_secs, open_utc_secs, close_utc_secs)
+    }
+}
+
+@derive(std.Json)
+pub struct FeeCase {
+    pub name: str,
+    pub base_fee_per_gas: str,
+    pub max_priority_fee_per_gas: str,
+    pub max_fee_per_gas: str,
+    pub gas_limit: u64,
+    pub fee_budget_wei: str,
+    pub expected_fee_cap_ok: bool,
+    pub expected_effective_priority_fee: str,
+    pub expected_budget_ok: bool,
+}
+
+@derive(std.Json)
+pub struct StockCase {
+    pub name: str,
+    pub amount_base_units: str,
+    pub lot_size_base_units: str,
+    pub decimals: u64,
+    pub whole_units: u64,
+    pub expected_decimals_ok: bool,
+    pub expected_whole_base_units: Option<str>,
+    pub expected_lots: str,
+    pub expected_remainder: str,
+    pub expected_order_base_units: Option<str>,
+}
+
+@derive(std.Json)
+pub struct SessionCase {
+    pub name: str,
+    pub now_utc_secs: u64,
+    pub open_utc_secs: u64,
+    pub close_utc_secs: u64,
+    pub venue_always_open: bool,
+    pub expected_weekday: u64,
+    pub expected_window_open: bool,
+    pub expected_session_open: bool,
+}
+
+@derive(std.Json)
+pub struct RobinhoodFile {
+    pub fee_cases: Vec<FeeCase>,
+    pub stock_cases: Vec<StockCase>,
+    pub session_cases: Vec<SessionCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn push_opt_u256(mut out: std.bytes.Bytes, value: Option<uint.U256>) {
+    match value {
+        .Some(x) => out.push_str(std.json.encode(u256_to_dec(x))),
+        .None => out.push_str("null"),
+    }
+}
+
+priv fn emit_fee_row(
+    c: FeeCase,
+    cap_ok: bool,
+    effective_priority: uint.U256,
+    budget_ok: bool,
+    first: bool,
+    mut out: std.bytes.Bytes,
+) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"fee\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"fee_cap_ok\":")
+    push_bool(mut out, cap_ok)
+    out.push_str(",\"effective_priority_fee\":")
+    out.push_str(std.json.encode(u256_to_dec(effective_priority)))
+    out.push_str(",\"budget_ok\":")
+    push_bool(mut out, budget_ok)
+    out.push_str("}")
+}
+
+priv fn emit_stock_row(
+    c: StockCase,
+    decimals_ok: bool,
+    whole_base_units: Option<uint.U256>,
+    lots: uint.U256,
+    remainder: uint.U256,
+    order_base_units: Option<uint.U256>,
+    first: bool,
+    mut out: std.bytes.Bytes,
+) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"stock\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"decimals_ok\":")
+    push_bool(mut out, decimals_ok)
+    out.push_str(",\"whole_base_units\":")
+    push_opt_u256(mut out, whole_base_units)
+    out.push_str(",\"lots\":")
+    out.push_str(std.json.encode(u256_to_dec(lots)))
+    out.push_str(",\"remainder\":")
+    out.push_str(std.json.encode(u256_to_dec(remainder)))
+    out.push_str(",\"order_base_units\":")
+    push_opt_u256(mut out, order_base_units)
+    out.push_str("}")
+}
+
+priv fn emit_session_row(
+    c: SessionCase,
+    weekday: u64,
+    window_open: bool,
+    session_open: bool,
+    first: bool,
+    mut out: std.bytes.Bytes,
+) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"session\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"weekday\":")
+    out.push_u64(weekday)
+    out.push_str(",\"window_open\":")
+    push_bool(mut out, window_open)
+    out.push_str(",\"session_open\":")
+    push_bool(mut out, session_open)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<RobinhoodFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+
+    for i in 0..file.fee_cases.len() {
+        let c = file.fee_cases[i]
+        let base = parse_u256(c.base_fee_per_gas) ?? return .None
+        let priority = parse_u256(c.max_priority_fee_per_gas) ?? return .None
+        let max_fee = parse_u256(c.max_fee_per_gas) ?? return .None
+        let budget = parse_u256(c.fee_budget_wei) ?? return .None
+        let cap_ok = eip1559_fee_cap_ok(base, priority, max_fee)
+        let effective_priority = eip1559_effective_priority_fee(base, priority, max_fee)
+        let budget_ok = eip1559_max_tx_fee_within_budget(c.gas_limit, max_fee, budget)
+        emit_fee_row(c, cap_ok, effective_priority, budget_ok, first, mut out)
+        first = false
+    }
+
+    for i in 0..file.stock_cases.len() {
+        let c = file.stock_cases[i]
+        let amount = parse_u256(c.amount_base_units) ?? return .None
+        let lot_size = parse_u256(c.lot_size_base_units) ?? return .None
+        let decimals_ok = stock_decimals_ok(c.decimals)
+        let whole = stock_whole_to_base_units(c.whole_units, c.decimals)
+        let lots = stock_lot_floor(amount, lot_size)
+        let remainder = stock_lot_remainder(amount, lot_size)
+        let order = stock_lot_order_base_units(lots, lot_size)
+        emit_stock_row(c, decimals_ok, whole, lots, remainder, order, first, mut out)
+        first = false
+    }
+
+    for i in 0..file.session_cases.len() {
+        let c = file.session_cases[i]
+        let weekday = unix_weekday_utc(c.now_utc_secs)
+        let window_open = market_window_open(c.now_utc_secs, c.open_utc_secs, c.close_utc_secs)
+        let session_open = market_session_open(
+            c.now_utc_secs,
+            c.open_utc_secs,
+            c.close_utc_secs,
+            c.venue_always_open,
+        )
+        emit_session_row(c, weekday, window_open, session_open, first, mut out)
+        first = false
+    }
+
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text_out)
+}

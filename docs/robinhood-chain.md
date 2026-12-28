@@ -1,0 +1,194 @@
+# Robinhood Chain scope and Blood kernel spec
+
+Status: **scope + first pure-kernel family drafted (`robinhood`).** There is no
+EVM adapter, engine wiring, signing, RPC, or ledger migration in this slice.
+Existing Solana paths are unchanged.
+
+Facts this scope is built on:
+
+- **Chain:** Robinhood Chain, an Arbitrum Orbit L2 on Ethereum (Ethereum blobs
+  for data availability, ETH gas), EVM-compatible.
+- **Chain IDs:** `4663` mainnet, `46630` testnet.
+- **RPC:** Alchemy or public endpoints. EVM tooling is compatible.
+- **Assets:** tokenized Stock Tokens and ETFs are ERC-20-style with 18-decimal
+  base units (`uint256` amounts). Gas and EIP-1559 fee fields are wei amounts.
+- **Repo state:** no EVM support exists today. Unlike the Solana lane there is
+  no legacy TypeScript decision oracle to port 1:1, so the Blood kernels are
+  the primary implementation of these pure decisions and their golden fixtures
+  are the spec.
+
+## 1. Ownership line
+
+TypeScript owns everything with an external side effect or a secret:
+
+- EVM **RPC/HTTP** calls, request pacing, provider failover and error mapping.
+- **Nonce** management and **gas estimation** (including fee-market polling).
+- **Transaction construction** (calldata, `to`, `value`, `chainId`, EIP-1559
+  fields) and replay protection.
+- **secp256k1 signing** and key handling. Keys never enter Blood.
+- **Submission** (`eth_sendRawTransaction`) and receipt tracking.
+- The **SQLite ledger** with an explicit `chain_id` (positions, fills, closes,
+  and paper rows must be chain-scoped).
+
+Blood owns **only pure integer decisions**:
+
+- No HTTP/TLS, no RPC credentials, no filesystem or DB writes, no keys, no
+  signing and no transaction submission.
+- Inputs are integer projections passed by the TypeScript seam (wide integers
+  as decimal strings); outputs are booleans, small integers or decimal strings.
+- Every kernel is deterministic, overflow-safe and fails closed on malformed
+  input or missing data.
+
+This matches the existing Blood boundary: keys, signing, settlement, RPC auth
+and the SQLite ledger stay in TypeScript, and the Blood lane is proven on the
+integer kernel surface first.
+
+## 2. Kernel family candidates
+
+Because there is no legacy TS oracle for this chain, each new family is
+specified by its Blood kernels plus a golden fixture table (and an independent
+BigInt reference used only by the fixture generator and parity gate). Candidate
+families:
+
+| Candidate family | Pure decision | Notes |
+| --- | --- | --- |
+| **Trading calendar / market hours** | US equity session open/closed vs 24/7 crypto | integer UTC seconds; host resolves DST and holidays. **Drafted now.** |
+| **Stock-token units / lots** | whole-token scaling, lot floor/remainder, checked lot order | 18-decimal base units (`uint256`); zero lot size fails closed. **Drafted now.** |
+| **EIP-1559 fee checks** | fee-cap validity, effective priority fee, worst-case fee vs budget | wei fields (`uint256`); overflow-safe comparison. **Drafted now.** |
+| **Transfer restriction / permission screen** | whitelist/blacklist, freeze/pause, transfer-agent or jurisdiction restrictions | inputs are decoded flags supplied by the TS adapter; fail closed when a token is restricted or unknown. Next family. |
+| **Chain-constant descriptor checks** | chain ID is mainnet/testnet, gas token is ETH with 18 decimals, stock-token decimals is 18 | descriptor guard before any quote or transaction is accepted. |
+| **Robinhood DEX pool/liquidity gates** | TVL, liquidity depth, fee/volume sanity, utilization and tick/range gates for any Robinhood DEX venue | venue-specific parameter forms, same integer grid as the existing Solana pool gates. |
+| **Quote sanity / slippage** | minimum out, max slippage, lot-aligned quantity, quote freshness | TS fetches quotes; kernel checks integer amounts/freshness. |
+
+The first family implemented in this slice is the `robinhood` kernel family
+covering the three pure decisions that need no external data: EIP-1559
+fee-cap/priority checks, stock-token lot/decimal rounding, and market-hours
+window checks against integer UTC seconds.
+
+## 3. Integer width and overflow safety
+
+On-chain quantities do not fit in a u64:
+
+- **u64** is enough for timestamps (UTC seconds), weekday indices, gas limits,
+  decimals, chain IDs, basis-point rates and counts. It is also the JSON scalar
+  for these fields.
+- **`uint.U256`** (`pkg/uint`, added as a Blood dependency) is required for
+  wei fee fields (`baseFeePerGas`, `maxPriorityFeePerGas`, `maxFeePerGas`,
+  `feeBudgetWei`) and 18-decimal stock-token base units. ERC-20 balances and
+  amounts are `uint256`; a 1 ETH budget is `10^18` wei and stock token amounts
+  exceed `2^53` immediately, so neither JSON numbers nor u64 are safe.
+- **`uint.U128`** is available as a narrower intermediate but is not required
+  by this family; keeping fee and token amounts at U256 avoids mixed-width
+  conversions at the seam.
+
+Overflow-safe rules used by the family:
+
+- `maxFeePerGas >= baseFeePerGas && maxPriorityFeePerGas <= maxFeePerGas - baseFeePerGas`
+  instead of `base + priority <= maxFee` (no addition wrap).
+- Effective priority is `min(maxPriority, maxFee - base)` after an ordering
+  guard, and `0` when the cap does not cover the base fee (never underflow).
+- Budget checks use `maxFee <= feeBudget / gasLimit` instead of
+  `gasLimit * maxFee <= feeBudget`; a zero gas limit is trivially in budget.
+- Lot products and whole-token scaling use `checked_mul`; overflow returns
+  `None` (fail-closed) rather than wrapping. Zero lot size yields zero lots and
+  zero remainder instead of dividing by zero.
+- Wide fields travel across the JSON seam as **decimal strings** and are parsed
+  with `uint.U256.parse_dec`; parse failure rejects the payload.
+
+`docs/blood-migration.md` records the same width policy for the existing
+families: u64/i64 for integer grid values, and exact wide arithmetic where the
+domain requires it.
+
+## 4. What TypeScript must provide
+
+The kernels are unusable without an adapter seam. The TS side owns:
+
+1. **Chain descriptor** — `chainId` (`4663`/`46630`), name, RPC endpoints,
+   native gas token (`ETH`, 18 decimals), explorer and the stock-token list.
+   The descriptor is checked before any mode is enabled.
+2. **EVM RPC adapter** — typed methods for `eth_chainId`, latest block
+   `baseFeePerGas`, `eth_getTransactionCount`, `eth_estimateGas`,
+   `eth_sendRawTransaction` and receipt reads, with pacing, provider failover
+   and breaker behavior matching the existing adapter architecture.
+3. **EIP-1559 fee source** — supplies `baseFeePerGas`, a priority-fee
+   suggestion and the caller's fee budget in wei as decimal strings. It may
+   call the `robinhood` kernel checks before constructing a transaction.
+4. **Stock-token metadata and quote source** — decimals, lot size in base
+   units, minimum/tradable amounts, plus a quote source for the DEX venue
+   (pool liquidity, price, estimated fill). The adapter converts amounts to
+   decimal strings; the kernel decides whole lots and lot remainders.
+5. **Trading calendar input** — the host computes US equity session boundaries
+   in UTC seconds (with DST and holidays) and the venue kind; holidays can be
+   encoded as a closed/empty window. The kernel does not read a clock or a
+   timezone database.
+6. **Permission/token restriction flags** — decoded booleans for transfer
+   restrictions (allowlist/blacklist/freeze/pause/transfer agent) supplied by
+   the TS metadata reader for the later permission family.
+7. **Kernel client and ledger seam** — a worker/serve or direct binary client
+   that sends fixture-shaped payloads, maps outputs back to typed results and
+   records decisions in the audit trail. The SQLite ledger needs a `chain_id`
+   column (and position identity must include the chain) before any position
+   is persisted.
+
+No part of this seam is implemented in this slice.
+
+## 5. First family: `robinhood`
+
+Files:
+
+- `native/blood/robinhood_kernels.blood` — pure kernels and fixture runner.
+- `native/blood/prism_kernels.blood` — `robinhood` subcommand dispatch.
+- `native/blood/fixtures/robinhood-cases.json` — 14 fee + 13 stock + 11 session
+  golden rows (38 rows).
+- `scripts/blood/robinhood-spec.ts` — independent BigInt reference used by the
+  generator and parity gate.
+- `scripts/blood/gen-robinhood-fixtures.ts` — fixture generator.
+- `scripts/blood/parity-robinhood.ts` — fixture staleness + Blood output diff,
+  registered in `scripts/blood/parity.ts`.
+- `native/blood/kernel_tests.blood` — boundary, invariant and negative-control
+  tests.
+
+Kernels:
+
+- `eip1559_fee_cap_ok(baseFeePerGas, maxPriorityFeePerGas, maxFeePerGas)`
+- `eip1559_effective_priority_fee(baseFeePerGas, maxPriorityFeePerGas, maxFeePerGas)`
+- `eip1559_max_tx_fee_within_budget(gasLimit, maxFeePerGas, feeBudgetWei)`
+- `stock_decimals_ok(decimals)`
+- `stock_whole_to_base_units(wholeUnits, decimals)`
+- `stock_lot_floor(amountBaseUnits, lotSizeBaseUnits)`
+- `stock_lot_remainder(amountBaseUnits, lotSizeBaseUnits)`
+- `stock_lot_order_base_units(lots, lotSizeBaseUnits)`
+- `unix_weekday_utc(nowUtcSecs)`, `equity_weekday_utc(nowUtcSecs)`
+- `market_window_open(nowUtcSecs, openUtcSecs, closeUtcSecs)`
+- `equity_session_open(nowUtcSecs, openUtcSecs, closeUtcSecs)`
+- `market_session_open(nowUtcSecs, openUtcSecs, closeUtcSecs, venueAlwaysOpen)`
+
+The stock-token decimals descriptor (`STOCK_TOKEN_DECIMALS = 18`) is pinned in
+the family and covered by tests; chain IDs `4663` / `46630` remain part of the
+TypeScript chain descriptor until the descriptor-check family lands.
+
+Negative control: the kernel tests include off-by-one boundary cases (one wei
+over the fee cap, one second before/at session close, inverted and empty
+windows) so a mutation of any comparison constant turns tests or parity red.
+
+Verification:
+
+```bash
+bun run scripts/blood/gen-robinhood-fixtures.ts
+bun run verify:blood robinhood      # with blood on PATH or BLOOD_BIN set
+( cd native/blood && blood test . && blood lint . && blood check . )
+bun run blood:bandage
+```
+
+## 6. Recommended next slice
+
+1. **Permission/descriptor kernel family** (`robinhood_permissions` or extend
+   `robinhood`): chain-constant descriptor checks and transfer-restriction
+   predicates. These remain pure, need no RPC adapter, and are the highest-risk
+   safety surface for tokenized Stock Tokens.
+2. **TS read-only adapter seam**: chain descriptor, read-only EVM RPC client
+   (chain ID, block base fee, token metadata/decimals, quote source) and the
+   SQLite `chain_id` migration, with the `robinhood` kernels dispatched in
+   shadow mode. No signing or submission in that slice.
+3. **Robinhood DEX liquidity gates**: pool/TVL/utilization kernels once a
+   concrete venue quote source is selected.
