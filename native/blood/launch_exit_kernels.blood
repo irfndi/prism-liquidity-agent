@@ -1,0 +1,298 @@
+// Launch-mode exit kernels (launch-exit family).
+//
+// Three oracles must agree:
+// - TS predicate: `launchPositionExit` in `engine/launch-position.ts` (five
+//   independent rules, first hit wins: timebox > volume-decay > drawdown >
+//   fee-il > stale-no-fee)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `launch_timebox_fires`, `launch_volume_decay_fires`,
+//   `launch_drawdown_fires`, `launch_stale_no_fee_fires` and
+//   `launch_exit_reason` (with the laws in `Laws.lean`)
+// - this file
+//
+// Domain: money in integer cents (USD × 100), percentages in integer basis
+// points (10_000 = 100%), timestamps and durations in integer milliseconds.
+// Known flags carry the TS `null` inputs: an unknown value never fires its
+// rule. The live launch exit path (`launchExitEvaluation` in
+// `engine/cycle/live-exit-evaluation.ts`) still feeds float USD values, so
+// this family is parity-only (fixture-covered, not wired) until that call
+// site is integer-exact.
+namespace launch_exit_kernels
+
+pub const REASON_NONE: u64 = 0
+pub const REASON_TIMEBOX: u64 = 1
+pub const REASON_VOLUME_DECAY: u64 = 2
+pub const REASON_DRAWDOWN: u64 = 3
+pub const REASON_FEE_IL: u64 = 4
+pub const REASON_STALE_NO_FEE: u64 = 5
+
+/// Measured 1h fees at or below this cent floor count as "no fees"
+/// (`LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD = 0.01`).
+pub const STALE_NO_FEE_MAX_FEES_CENTS: u64 = 1
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+/// Full 64×64 -> 128-bit product from four 32-bit limb products.
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_less(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
+}
+
+fn wide_le(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo <= right.lo)
+}
+
+/// The boolean inputs travel together so a call site cannot transpose them
+/// (`blood lint`'s bool_param_flag). Unknown (`false`) flags never fire their
+/// rule, matching the TS `null` handling.
+@derive(Copy, Eq)
+pub struct LaunchExitGates {
+    pub peak_fees_known: bool,
+    pub current_fees_known: bool,
+    pub drawdown_peak_known: bool,
+    pub fee_il_exit_fires: bool,
+    pub stale_out_of_range: bool,
+    pub stale_fees_fresh: bool,
+}
+
+@derive(Copy, Eq)
+pub struct LaunchStaleFlags {
+    pub out_of_range: bool,
+    pub fees_fresh: bool,
+    pub fees_known: bool,
+}
+
+/// Time-box: fires once `created_at_ms + timebox_ms` has elapsed. A clock
+/// before the open timestamp never fires (the TS negative-age case).
+pub fn launch_timebox_fires(now_ms: u64, created_at_ms: u64, timebox_ms: u64) -> bool {
+    created_at_ms <= now_ms && timebox_ms <= now_ms - created_at_ms
+}
+
+/// Volume-decay: peak and current 1h fees both known, strictly positive peak,
+/// and current strictly below `volume_decay_bps` of the peak.
+priv fn launch_volume_decay_fires(
+    peak_fees_known: bool,
+    current_fees_known: bool,
+    peak_fees_cents: u64,
+    current_fees_cents: u64,
+    volume_decay_bps: u64,
+) -> bool {
+    if !peak_fees_known || !current_fees_known {
+        return false
+    }
+    if peak_fees_cents == 0 {
+        return false
+    }
+    wide_less(
+        mul_wide(current_fees_cents, 10_000),
+        mul_wide(peak_fees_cents, volume_decay_bps),
+    )
+}
+
+/// Drawdown: inclusive `current <= peak × (1 - drawdown)`. Zero drawdown
+/// disables the rule; out-of-range (> 10_000 bps) thresholds fail closed.
+pub fn launch_drawdown_fires(
+    peak_value_known: bool,
+    drawdown_bps: u64,
+    peak_value_cents: u64,
+    current_value_cents: u64,
+) -> bool {
+    if !peak_value_known {
+        return false
+    }
+    if drawdown_bps == 0 || drawdown_bps > 10_000 {
+        return false
+    }
+    wide_le(
+        mul_wide(current_value_cents, 10_000),
+        mul_wide(peak_value_cents, 10_000 - drawdown_bps),
+    )
+}
+
+/// Stale out-of-range no-fee: out of range, fresh datapi-measured fees, known
+/// dust fees (<= 1 cent), enabled minutes threshold, and at least that many
+/// whole minutes since the stint began.
+pub fn launch_stale_no_fee_fires(
+    flags: LaunchStaleFlags,
+    oor_since_ms: u64,
+    now_ms: u64,
+    stale_exit_minutes: u64,
+    fee_cents: u64,
+) -> bool {
+    if !flags.out_of_range || !flags.fees_fresh || !flags.fees_known {
+        return false
+    }
+    if stale_exit_minutes == 0 {
+        return false
+    }
+    if now_ms < oor_since_ms {
+        return false
+    }
+    if fee_cents > STALE_NO_FEE_MAX_FEES_CENTS {
+        return false
+    }
+    stale_exit_minutes <= (now_ms - oor_since_ms) / 60_000
+}
+
+/// Complete launch exit reason code; first matching rule wins in TS order:
+/// timebox > volume-decay > drawdown > fee-il > stale-no-fee. 0 = hold.
+pub fn launch_exit_reason(
+    gates: LaunchExitGates,
+    now_ms: u64,
+    created_at_ms: u64,
+    timebox_ms: u64,
+    peak_fees_cents: u64,
+    current_fees_cents: u64,
+    volume_decay_bps: u64,
+    peak_value_cents: u64,
+    current_value_cents: u64,
+    drawdown_bps: u64,
+    stale_oor_since_ms: u64,
+    stale_exit_minutes: u64,
+) -> u64 {
+    if launch_timebox_fires(now_ms, created_at_ms, timebox_ms) {
+        return REASON_TIMEBOX
+    }
+    if launch_volume_decay_fires(
+        gates.peak_fees_known,
+        gates.current_fees_known,
+        peak_fees_cents,
+        current_fees_cents,
+        volume_decay_bps,
+    ) {
+        return REASON_VOLUME_DECAY
+    }
+    if launch_drawdown_fires(
+        gates.drawdown_peak_known,
+        drawdown_bps,
+        peak_value_cents,
+        current_value_cents,
+    ) {
+        return REASON_DRAWDOWN
+    }
+    if gates.fee_il_exit_fires {
+        return REASON_FEE_IL
+    }
+    if launch_stale_no_fee_fires(
+        LaunchStaleFlags {
+            out_of_range: gates.stale_out_of_range,
+            fees_fresh: gates.stale_fees_fresh,
+            fees_known: gates.current_fees_known,
+        },
+        stale_oor_since_ms,
+        now_ms,
+        stale_exit_minutes,
+        current_fees_cents,
+    ) {
+        return REASON_STALE_NO_FEE
+    }
+    REASON_NONE
+}
+
+@derive(std.Json)
+pub struct LaunchExitCase {
+    pub name: str,
+    pub peak_fees_known: bool,
+    pub current_fees_known: bool,
+    pub drawdown_peak_known: bool,
+    pub fee_il_exit_fires: bool,
+    pub stale_out_of_range: bool,
+    pub stale_fees_fresh: bool,
+    pub now_ms: u64,
+    pub created_at_ms: u64,
+    pub timebox_ms: u64,
+    pub peak_fees_cents: u64,
+    pub current_fees_cents: u64,
+    pub volume_decay_bps: u64,
+    pub peak_value_cents: u64,
+    pub current_value_cents: u64,
+    pub drawdown_bps: u64,
+    pub stale_oor_since_ms: u64,
+    pub stale_exit_minutes: u64,
+    pub expected_reason: u64,
+    pub expected_exit: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<LaunchExitCase>,
+}
+
+fn push_bool(value: bool, mut out: std.bytes.Bytes) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: LaunchExitCase, mut out: std.bytes.Bytes) {
+    let reason = launch_exit_reason(
+        LaunchExitGates {
+            peak_fees_known: c.peak_fees_known,
+            current_fees_known: c.current_fees_known,
+            drawdown_peak_known: c.drawdown_peak_known,
+            fee_il_exit_fires: c.fee_il_exit_fires,
+            stale_out_of_range: c.stale_out_of_range,
+            stale_fees_fresh: c.stale_fees_fresh,
+        },
+        c.now_ms,
+        c.created_at_ms,
+        c.timebox_ms,
+        c.peak_fees_cents,
+        c.current_fees_cents,
+        c.volume_decay_bps,
+        c.peak_value_cents,
+        c.current_value_cents,
+        c.drawdown_bps,
+        c.stale_oor_since_ms,
+        c.stale_exit_minutes,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"exit\":")
+    push_bool(reason != REASON_NONE, mut out)
+    out.push_str(",\"reason\":")
+    out.push_u64(reason)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -505,6 +505,30 @@ private def runKernel : String → List String → Option String
         toString
           (launch_stale_no_fee_fires outOfRange feesFresh feesKnown oorMs nowMs
             staleExitMinutes feeCents)
+  | "launch_exit_reason", [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q] => do
+      let peakFeesKnown ← parseBool a
+      let currentFeesKnown ← parseBool b
+      let drawdownPeakKnown ← parseBool c
+      let feeIlExitFires ← parseBool d
+      let staleOutOfRange ← parseBool e
+      let staleFeesFresh ← parseBool f
+      let nowMs ← parseNat g
+      let createdAtMs ← parseNat h
+      let timeboxMs ← parseNat i
+      let peakFeesCents ← parseNat j
+      let currentFeesCents ← parseNat k
+      let volumeDecayBps ← parseNat l
+      let peakValueCents ← parseNat m
+      let currentValueCents ← parseNat n
+      let drawdownBps ← parseNat o
+      let staleOorSinceMs ← parseNat p
+      let staleExitMinutes ← parseNat q
+      return
+        toString
+          (launch_exit_reason peakFeesKnown currentFeesKnown drawdownPeakKnown
+            feeIlExitFires staleOutOfRange staleFeesFresh nowMs createdAtMs timeboxMs
+            peakFeesCents currentFeesCents volumeDecayBps peakValueCents currentValueCents
+            drawdownBps staleOorSinceMs staleExitMinutes)
   | "pool_score_penalty_bps", [a, b, c, d, e, f, g, h, i, j, k] => do
       let depthKnown ← parseBool a
       let depth ← parseNat b

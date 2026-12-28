@@ -640,6 +640,49 @@ def launch_stale_no_fee_fires
     decide (stale_exit_minutes * 60000 ≤ now_ms - oor_ms) &&
     decide (fee_cents ≤ 1)
 
+/-! ## Launch-mode exit rule set (launch-exit family) -/
+
+/-- Launch time-box rule: fires once `created_at_ms + timebox_ms` has
+elapsed; a clock before the open timestamp never fires. -/
+def launch_timebox_fires (now_ms created_at_ms timebox_ms : Nat) : Bool :=
+  decide (created_at_ms ≤ now_ms) && decide (timebox_ms ≤ now_ms - created_at_ms)
+
+/-- Launch volume-decay rule: peak and current 1h fees both known, strictly
+positive peak, and current strictly below `volume_decay_bps` of the peak. -/
+def launch_volume_decay_fires
+    (peak_fees_known current_fees_known : Bool)
+    (peak_fees_cents current_fees_cents volume_decay_bps : Nat) : Bool :=
+  peak_fees_known && current_fees_known &&
+    decide (0 < peak_fees_cents) &&
+    decide (current_fees_cents * 10000 < peak_fees_cents * volume_decay_bps)
+
+/-- Launch drawdown rule: inclusive `current ≤ peak × (1 - drawdown)`;
+zero drawdown disables the rule and out-of-range thresholds fail closed. -/
+def launch_drawdown_fires
+    (peak_value_known : Bool)
+    (drawdown_bps peak_value_cents current_value_cents : Nat) : Bool :=
+  peak_value_known && decide (0 < drawdown_bps) && decide (drawdown_bps ≤ 10000) &&
+    decide (current_value_cents * 10000 ≤ peak_value_cents * (10000 - drawdown_bps))
+
+/-- Complete launch exit reason code; first matching rule wins in
+`launchPositionExit` order: timebox (1) > volume-decay (2) > drawdown (3) >
+fee-il (4) > stale-no-fee (5). 0 = hold. -/
+def launch_exit_reason
+    (peak_fees_known current_fees_known drawdown_peak_known fee_il_exit_fires
+      stale_out_of_range stale_fees_fresh : Bool)
+    (now_ms created_at_ms timebox_ms peak_fees_cents current_fees_cents volume_decay_bps
+      peak_value_cents current_value_cents drawdown_bps stale_oor_since_ms
+      stale_exit_minutes : Nat) : Nat :=
+  if launch_timebox_fires now_ms created_at_ms timebox_ms then 1
+  else if launch_volume_decay_fires peak_fees_known current_fees_known
+      peak_fees_cents current_fees_cents volume_decay_bps then 2
+  else if launch_drawdown_fires drawdown_peak_known drawdown_bps peak_value_cents
+      current_value_cents then 3
+  else if fee_il_exit_fires then 4
+  else if launch_stale_no_fee_fires stale_out_of_range stale_fees_fresh current_fees_known
+      stale_oor_since_ms now_ms stale_exit_minutes current_fees_cents then 5
+  else 0
+
 /-- Pool-score anti-wash/anti-thin penalty tiers (`computePoolScore` in
 `engine/pool-score.ts`), in basis points of the weighted score; the worst
 tier wins and 10000 = no penalty. Inputs are the TS quantization: floored

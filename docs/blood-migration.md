@@ -1,12 +1,14 @@
 # Blood migration: dual lane
 
 Status: **Phase 4 complete (measured).** Blood is the primary computation for 43 of the
-44 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+45 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
-`robinhood-permissions`, `epoch`, and `provenance` are Blood primary; the remaining 1
-fixture-covered kernel family is not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
+`robinhood-permissions`, `epoch`, and `provenance` are Blood primary; the remaining 2
+fixture-covered kernel families (`trailing-tp` and the new `launch-exit`, both
+parity-only because their live call sites still project float USD inputs) are not
+wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
@@ -20,8 +22,8 @@ device C and parity-gated against the Blood CPU binary for dev sweeps — see
 
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
-Blood shadow-oracle parity lane covers its integer decision surface (41 kernel
-families, 14 frame families, 56 subcommands, 16,449 fixture rows), and nothing in
+Blood shadow-oracle parity lane covers its integer decision surface (45 kernel
+families, 14 frame families, 59 subcommands), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
@@ -51,11 +53,12 @@ primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
 `probe`/`robinhood`/`robinhood-permissions` additions are primary through the
 shared primary path).
 
-**Fixture-covered but unwired kernel families (1).** Every family below has committed
+**Fixture-covered but unwired kernel families (2).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `trailing-tp` | 426 |
+| `launch-exit` | 352 |
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
 output columns are not consumed by any production call site.
@@ -966,6 +969,36 @@ families** (1,629 + 324) plus the three frame families; `blood test` 90 tests pa
   replays against the compiled Lean kernels in `bench/lean-parity.test.ts`;
   `native/blood/kernel_tests.blood` replays the named laws, the complete gate
   conjunction and a randomized sweep.
+### Launch-mode exit kernels (launch-exit family)
+
+- `engine/launch-position.ts` — the live `launchPositionExit` predicate (float
+  USD/percentages). Five independent rules evaluated in priority order, first
+  hit wins: timebox > volume-decay > drawdown > fee-il > stale-no-fee. The live
+  launch exit path (`launchExitEvaluation` in
+  `engine/cycle/live-exit-evaluation.ts`) still feeds float USD values and is
+  **not** wired to the kernel — the family is parity-only for now.
+- `native/blood/launch_exit_kernels.blood` — integer cents/bps/ms kernel with
+  reason codes `0 = none, 1 = timebox, 2 = volume-decay, 3 = drawdown,
+  4 = fee-il, 5 = stale-no-fee`. Subpredicates match the TS predicates:
+  timebox at exact elapsed ms (clock-before-open quiet); volume-decay strict
+  `current_cents × 10000 < peak_cents × decay_bps`; drawdown inclusive
+  `current_cents × 10000 ≤ peak_cents × (10000 − drawdown_bps)` (zero
+  disabled, >10000 bps fails closed); fee-il verdict pass-through; stale
+  no-fee at the dust floor (≤ 1 cent) and whole-minute threshold with fresh,
+  known fees only. Cross-products use a 64×64 → 128-bit split. Lean twins:
+  `launch_timebox_fires`, `launch_volume_decay_fires`,
+  `launch_drawdown_fires`, `launch_stale_no_fee_fires` and
+  `launch_exit_reason` in `native/lean/PrismFormal/Kernels.lean` with the
+  laws in `Laws.lean`.
+- Fixtures: `native/blood/fixtures/launch-exit-cases.json` (352 cases from
+  `scripts/blood/gen-launch-exit-fixtures.ts`: Lean pins, rule-priority
+  cascades, timebox/volume-decay/drawdown/stale boundary matrices, ±1
+  cent/ms edges, 128-bit overflow guards and a seeded 160-row sweep).
+  Parity: `scripts/blood/parity-launch-exit.ts` (frozen expected columns
+  from `scripts/blood/oracle-launch-exit.ts`). Lean parity: every fixture row
+  replays against the compiled Lean kernel in `bench/lean-parity.test.ts`;
+  `native/blood/kernel_tests.blood` replays the named laws, the priority
+  chain and a seeded first-hit-wins check.
 
 After the fee/IL addition (F1): **2,194 fixture rows across eleven kernel families**
 (1,953 + 241) plus the three frame families; `blood test` 96 tests pass, `blood lint` 0
@@ -1891,6 +1924,22 @@ the live paths and the committed fixtures/parity/tests preserved.
   is unavailable or the inputs are out of the integer grid — never fabricate
   a below-spot bid shape.
 
+### Phase 4 batch 25 — launch-exit family (fixture-covered, unwired)
+
+New `launch-exit` kernel family (`native/blood/launch_exit_kernels.blood`,
+`launch-exit` subcommand) ports the five-rule launch exit predicate from
+`engine/launch-position.ts` (`launchPositionExit`) with integer cents/bps/ms
+inputs and reason codes, plus the full Lean twin (`launch_exit_reason` and its
+subpredicates in `Kernels.lean`, laws in `Laws.lean`), a 352-row generated
+fixture (`scripts/blood/gen-launch-exit-fixtures.ts`,
+`scripts/blood/oracle-launch-exit.ts`, `scripts/blood/parity-launch-exit.ts`)
+and Lean parity replay in `bench/lean-parity.test.ts`. The family stays
+unwired: the live call site (`launchExitEvaluation`) computes float USD
+values and percentages and is not integer-exact, so `launchPositionExit`
+remains the production predicate; the kernel row projection is documented in
+the family header. `native/blood/kernel_tests.blood` adds the law/priority
+replays and a seeded first-hit-wins check.
+
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
@@ -2795,6 +2844,7 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `tvl-threshold` | `tvl-threshold-cases.json` | `parity.ts` frozen expected columns + `oracle-tvl-threshold.ts` | `gen-tvl-threshold-fixtures.ts` |
 | `fee-decay` | `fee-decay-cases.json` | `fee-decay-replay.ts` (frozen replay copy) + `oracle-fee-decay.ts` + `parity-fee-decay.ts` | `gen-fee-decay-fixtures.ts` |
 | `trailing-tp` | `trailing-tp-cases.json` | `oracle-trailing-tp.ts` + `parity-trailing-tp.ts` | `gen-trailing-tp-fixtures.ts` |
+| `launch-exit` | `launch-exit-cases.json` | `oracle-launch-exit.ts` + `parity-launch-exit.ts` | `gen-launch-exit-fixtures.ts` |
 | `fee-il` | `fee-il-cases.json` | `fee-il-replay.ts` (frozen replay copy) + `oracle-fee-il.ts` + `parity.ts` | `gen-fee-il-fixtures.ts` |
 | `config-units` | `config-units-cases.json` | `oracle-config-units.ts` + `parity-config-units.ts` | `gen-config-units-fixtures.ts` |
 | `copy-signal` | `copy-signal-cases.json` | `oracle-copy-signal.ts` + `parity-copy-signal.ts` | `gen-copy-signal-fixtures.ts` |
