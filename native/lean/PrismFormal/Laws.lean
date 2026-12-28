@@ -6920,6 +6920,7 @@ theorem robinhood_descriptor_ok_pins :
     robinhood_descriptor_ok 0 4663 18 18 = true ∧
     robinhood_descriptor_ok 1 46630 18 18 = true ∧
     robinhood_descriptor_ok 2 4663 18 18 = false ∧
+    robinhood_descriptor_ok 2 46630 18 18 = false ∧
     robinhood_descriptor_ok 0 46630 18 18 = false ∧
     robinhood_descriptor_ok 0 4663 6 18 = false ∧
     robinhood_descriptor_ok 0 4663 18 6 = false := by
