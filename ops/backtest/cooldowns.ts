@@ -14,11 +14,11 @@
  * so the two cannot drift apart.
  */
 import {
-  applyMinReentryFloor,
   computeCooldownForExit,
   type ExitCooldownConfig,
   type ExitCooldownTrigger,
 } from "../../engine/cooldown.js";
+import { applyMinReentryFloor } from "../../scripts/blood/oracle-policy-guards.js";
 
 export interface ReplayCooldownConfig extends ExitCooldownConfig {
   /** Floors every exit cooldown (live `MIN_REENTRY_COOLDOWN_MS`). */

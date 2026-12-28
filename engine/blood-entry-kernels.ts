@@ -544,6 +544,439 @@ export function solBidLaneRequest(
   };
 }
 
+// ─── entry-band (funded bounds + OOR side) ──────────────────────────────────
+
+const entryBandKernelOutputSchema = z
+  .array(
+    z.object({
+      family: z.string(),
+      name: z.string(),
+      ok: z.boolean().optional(),
+      lower: z.number().int().nullable().optional(),
+      upper: z.number().int().nullable().optional(),
+      side: z.enum(["above", "below"]).nullable().optional(),
+    }),
+  )
+  .transform((rows) => rows);
+
+export interface FundedBoundsKernelResult {
+  readonly ok: boolean;
+  readonly lowerBinId: number | null;
+  readonly upperBinId: number | null;
+}
+
+/**
+ * Blood-primary P0-1 funded-bounds clamp (`funded_bounds`). Integer bin ids
+ * and the deposit mode project 1:1; the optional width-preservation policy
+ * stays host-side. Worker-unavailable failure policy: fail CLOSED (no funded
+ * bounds), so dispatch refuses an unverified band.
+ */
+export async function fundedBoundsKernel(
+  input: {
+    readonly lowerBinId: number;
+    readonly upperBinId: number;
+    readonly activeBinId: number;
+    readonly depositMode: "two-sided" | "single-sided-y" | "single-sided-x";
+    readonly forced: boolean;
+  },
+  deps: BloodEntryBatchDeps = {},
+): Promise<FundedBoundsKernelResult> {
+  if (
+    !Number.isSafeInteger(input.lowerBinId) ||
+    !Number.isSafeInteger(input.upperBinId) ||
+    !Number.isSafeInteger(input.activeBinId)
+  ) {
+    return { ok: false, lowerBinId: null, upperBinId: null };
+  }
+  const mode =
+    input.depositMode === "single-sided-y" ? 1 : input.depositMode === "single-sided-x" ? 2 : 0;
+  const req: BloodEntryKernelRequest<Record<string, FundedBoundsKernelResult>> = {
+    key: "entry-band-funded-bounds",
+    task: {
+      family: "entry-band",
+      args: {
+        cases: [],
+        funded_bounds: [
+          {
+            name: "funded",
+            mode,
+            forced: input.forced,
+            lower: input.lowerBinId,
+            upper: input.upperBinId,
+            active: input.activeBinId,
+            expected_ok: false,
+          },
+        ],
+        oor_side: [],
+      },
+      schema: entryBandKernelOutputSchema.transform((rows) => {
+        const out: Record<string, FundedBoundsKernelResult> = {};
+        for (const row of rows) {
+          if (row.family === "funded_bounds") {
+            out[row.name] = {
+              ok: row.ok === true,
+              lowerBinId: row.lower ?? null,
+              upperBinId: row.upper ?? null,
+            };
+          }
+        }
+        return out;
+      }),
+      fallback: () => ({}),
+      primary: true,
+    },
+    read: readKey<Record<string, FundedBoundsKernelResult>>("entry-band-funded-bounds"),
+  };
+  const result = await runBloodEntryBatch([req], deps);
+  return req.read(result)["funded"] ?? { ok: false, lowerBinId: null, upperBinId: null };
+}
+
+// ─── runner-guards (scale-in + net-bleed range) ─────────────────────────────
+
+const runnerGuardOutputSchema = z
+  .array(
+    z.object({
+      family: z.string(),
+      name: z.string(),
+      side: z.number().int().optional(),
+      x_cents: z.number().int().optional(),
+      y_cents: z.number().int().optional(),
+      in_range: z.boolean().optional(),
+    }),
+  )
+  .transform((rows) => rows);
+
+function runnerGuardArgs(overrides: {
+  readonly scaleInBand?: JsonValue;
+  readonly scaleInTopup?: JsonValue;
+  readonly netBleedRange?: JsonValue;
+}): JsonValue {
+  return {
+    runner_provenance: [],
+    scale_in_band: overrides.scaleInBand ?? [],
+    scale_in_topup: overrides.scaleInTopup ?? [],
+    net_bleed_range: overrides.netBleedRange ?? [],
+    falling_knife: [],
+  };
+}
+
+/**
+ * Blood-primary scale-in target-band leg. Integer bin ids project directly to
+ * the kernel. Worker-unavailable failure policy: fail-safe split (`both`),
+ * which funds both legs rather than depositing zero on a mis-selected leg.
+ */
+export async function scaleInBandKernel(
+  input: {
+    readonly activeBinId: number;
+    readonly newLowerBinId: number;
+    readonly newUpperBinId: number;
+  },
+  deps: BloodEntryBatchDeps = {},
+): Promise<"x" | "y" | "both"> {
+  if (
+    !Number.isSafeInteger(input.activeBinId) ||
+    !Number.isSafeInteger(input.newLowerBinId) ||
+    !Number.isSafeInteger(input.newUpperBinId)
+  ) {
+    return "both";
+  }
+  const req: BloodEntryKernelRequest<Record<string, number>> = {
+    key: "runner-scale-in-band",
+    task: {
+      family: "runner-guards",
+      args: runnerGuardArgs({
+        scaleInBand: [
+          {
+            name: "band",
+            lower_bin: input.newLowerBinId,
+            upper_bin: input.newUpperBinId,
+            active_bin: input.activeBinId,
+            expected_side: 0,
+          },
+        ],
+      }),
+      schema: runnerGuardOutputSchema.transform((rows) => {
+        const out: Record<string, number> = {};
+        for (const row of rows) {
+          if (row.family === "scale_in_band" && row.side !== undefined) out[row.name] = row.side;
+        }
+        return out;
+      }),
+      fallback: () => ({}),
+      primary: true,
+    },
+    read: readKey<Record<string, number>>("runner-scale-in-band"),
+  };
+  const result = await runBloodEntryBatch([req], deps);
+  const side = req.read(result)["band"];
+  if (side === 0) return "y";
+  if (side === 1) return "x";
+  if (side === 2) return "both";
+  return "both";
+}
+
+/**
+ * Blood-primary scale-in top-up leg split. Projected in whole cents (exact
+ * integer USD cents only); the floored odd cent rides token Y on a two-sided
+ * split, matching the kernel. Worker-unavailable or non-cent input policy:
+ * keep the float split so sizing never blocks, logging is left to the caller's
+ * existing warnings.
+ */
+// oxlint-disable-next-line complexity -- integer-cent projection with a documented host fallback.
+export async function scaleInTopUpLegUsdKernel(
+  leg: "x" | "y" | "both",
+  topUpUsd: number,
+  deps: BloodEntryBatchDeps = {},
+): Promise<{ readonly xUsd: number; readonly yUsd: number }> {
+  const cents = topUpUsd * 100;
+  if (!Number.isFinite(cents) || cents < 0 || !Number.isSafeInteger(cents)) {
+    if (leg === "x") return { xUsd: topUpUsd, yUsd: 0 };
+    if (leg === "y") return { xUsd: 0, yUsd: topUpUsd };
+    return { xUsd: topUpUsd / 2, yUsd: topUpUsd / 2 };
+  }
+  const side = leg === "y" ? 0 : leg === "x" ? 1 : 2;
+  const req: BloodEntryKernelRequest<Record<string, { xCents: number; yCents: number }>> = {
+    key: "runner-scale-in-topup",
+    task: {
+      family: "runner-guards",
+      args: runnerGuardArgs({
+        scaleInTopup: [
+          {
+            name: "topup",
+            side,
+            top_cents: cents,
+            expected_x_cents: 0,
+            expected_y_cents: 0,
+          },
+        ],
+      }),
+      schema: runnerGuardOutputSchema.transform((rows) => {
+        const out: Record<string, { xCents: number; yCents: number }> = {};
+        for (const row of rows) {
+          if (row.family === "scale_in_topup") {
+            out[row.name] = { xCents: row.x_cents ?? 0, yCents: row.y_cents ?? 0 };
+          }
+        }
+        return out;
+      }),
+      fallback: () => ({}),
+      primary: true,
+    },
+    read: readKey<Record<string, { xCents: number; yCents: number }>>("runner-scale-in-topup"),
+  };
+  const result = await runBloodEntryBatch([req], deps);
+  const split = req.read(result)["topup"];
+  if (split === undefined) {
+    if (leg === "x") return { xUsd: topUpUsd, yUsd: 0 };
+    if (leg === "y") return { xUsd: 0, yUsd: topUpUsd };
+    return { xUsd: topUpUsd / 2, yUsd: topUpUsd / 2 };
+  }
+  return { xUsd: split.xCents / 100, yUsd: split.yCents / 100 };
+}
+
+/**
+ * Blood-primary DLMM bin-range containment for `[net-bleed]`. Non-finite or
+ * non-integer bin ids fail closed (not in range) without dispatching; a
+ * worker-unavailable kernel also fails closed so an outage never fires a
+ * fee-velocity exit.
+ */
+export async function netBleedInRangeKernel(
+  activeBinId: number,
+  lowerBinId: number,
+  upperBinId: number,
+  deps: BloodEntryBatchDeps = {},
+): Promise<boolean> {
+  if (
+    !Number.isSafeInteger(activeBinId) ||
+    !Number.isSafeInteger(lowerBinId) ||
+    !Number.isSafeInteger(upperBinId)
+  ) {
+    return false;
+  }
+  const req: BloodEntryKernelRequest<Record<string, boolean>> = {
+    key: "runner-net-bleed-range",
+    task: {
+      family: "runner-guards",
+      args: runnerGuardArgs({
+        netBleedRange: [
+          {
+            name: "range",
+            active_bin: activeBinId,
+            lower_bin: lowerBinId,
+            upper_bin: upperBinId,
+            expected_in_range: false,
+          },
+        ],
+      }),
+      schema: runnerGuardOutputSchema.transform((rows) => {
+        const out: Record<string, boolean> = {};
+        for (const row of rows) {
+          if (row.family === "net_bleed_range") out[row.name] = row.in_range === true;
+        }
+        return out;
+      }),
+      fallback: () => ({}),
+      primary: true,
+    },
+    read: readKey<Record<string, boolean>>("runner-net-bleed-range"),
+  };
+  const result = await runBloodEntryBatch([req], deps);
+  return req.read(result)["range"] === true;
+}
+
+// ─── sol-bid (entry admission) ──────────────────────────────────────────────
+
+export interface SolBidEntryRow {
+  readonly name: string;
+  readonly researchActive: boolean;
+  readonly bandOk: boolean;
+}
+
+const solBidEntryOutputSchema = z
+  .array(
+    z.object({
+      family: z.string(),
+      name: z.string(),
+      verdict: z.boolean(),
+    }),
+  )
+  .transform((rows) => {
+    const out: Record<string, boolean> = {};
+    for (const row of rows) {
+      if (row.family === "sol_bid_entry") out[row.name] = row.verdict;
+    }
+    return out;
+  });
+
+export function solBidEntryRequest(
+  key: string,
+  rows: readonly SolBidEntryRow[],
+): BloodEntryKernelRequest<Record<string, boolean>> {
+  // Worker-absent failure policy: fail closed — an approval needs the Blood
+  // `sol-bid` entry kernel verdict; a missing verdict refuses the band.
+  const fallback: Record<string, boolean> = {};
+  for (const row of rows) fallback[row.name] = false;
+  return {
+    key,
+    task: {
+      family: "sol-bid",
+      args: {
+        lane: [],
+        width: [],
+        entry: rows.map((row) => ({
+          name: row.name,
+          enabled: row.researchActive,
+          paper: true,
+          required: 0,
+          max_width: 0,
+          research_active: row.researchActive,
+          band_ok: row.bandOk,
+          expected_admitted: false,
+        })),
+        fill: [],
+      },
+      schema: solBidEntryOutputSchema,
+      fallback: () => fallback,
+      primary: true,
+    },
+    read: readKey<Record<string, boolean>>(key),
+  };
+}
+
+// ─── sol-bid (paper fill evidence) ──────────────────────────────────────────
+
+interface SolBidFillRow {
+  readonly name: string;
+  readonly inBand: boolean;
+  readonly feesPositive: boolean;
+  readonly observed: boolean;
+}
+
+const solBidFillOutputSchema = z
+  .array(
+    z.object({
+      family: z.string(),
+      name: z.string(),
+      verdict: z.boolean(),
+    }),
+  )
+  .transform((rows) => {
+    const out: Record<string, boolean> = {};
+    for (const row of rows) {
+      if (row.family === "sol_bid_fill") out[row.name] = row.verdict;
+    }
+    return out;
+  });
+
+function solBidFillRequest(
+  key: string,
+  rows: readonly SolBidFillRow[],
+): BloodEntryKernelRequest<Record<string, boolean>> {
+  // Worker-absent failure policy: fail closed — no paper fill evidence without
+  // the Blood `sol-bid` fill kernel verdict.
+  const fallback: Record<string, boolean> = {};
+  for (const row of rows) fallback[row.name] = false;
+  return {
+    key,
+    task: {
+      family: "sol-bid",
+      args: {
+        lane: [],
+        width: [],
+        entry: [],
+        fill: rows.map((row) => ({
+          name: row.name,
+          in_band: row.inBand,
+          fees_positive: row.feesPositive,
+          observed: row.observed,
+          expected_filled: false,
+        })),
+      },
+      schema: solBidFillOutputSchema,
+      fallback: () => fallback,
+      primary: true,
+    },
+    read: readKey<Record<string, boolean>>(key),
+  };
+}
+
+/**
+ * Blood-primary paper fill evidence for one SOL deep-bid position. Projects
+ * the band-cross, positive-fee and recorded-observation facts to the integer
+ * boolean kernel; unknown/non-finite bin ids project to `in_band = false`.
+ * Worker-unavailable failure policy: fail closed (unfilled).
+ */
+export async function solBidFillKernel(
+  row: {
+    readonly activeBinId: number | null | undefined;
+    readonly upperBinId: number | null | undefined;
+    readonly cumulativeFeesClaimedUsd: number | null | undefined;
+    readonly inRangeObservedSinceAnchor: boolean;
+  },
+  deps: BloodEntryBatchDeps = {},
+): Promise<boolean> {
+  const active = row.activeBinId;
+  const upper = row.upperBinId;
+  const inBand =
+    active != null &&
+    upper != null &&
+    Number.isFinite(active) &&
+    Number.isFinite(upper) &&
+    active <= upper;
+  const fees = row.cumulativeFeesClaimedUsd;
+  const feesPositive = fees != null && Number.isFinite(fees) && fees > 0;
+  const req = solBidFillRequest("sol-bid-fill", [
+    {
+      name: "fill",
+      inBand,
+      feesPositive,
+      observed: row.inRangeObservedSinceAnchor === true,
+    },
+  ]);
+  const result = await runBloodEntryBatch([req], deps);
+  return req.read(result)["fill"] === true;
+}
+
 // ─── ticket-sizing (effective min ticket) ───────────────────────────────────
 
 export interface MinTicketRow {

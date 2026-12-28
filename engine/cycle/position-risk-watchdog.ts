@@ -108,11 +108,11 @@ function pruneLossCapStreaks(
   }
 }
 
-function effectiveBounds(pos: PositionRecord): {
+async function effectiveBounds(pos: PositionRecord): Promise<{
   readonly lowerBinId: number;
   readonly upperBinId: number;
-} {
-  const resolved = resolveLegacyPositionFundedBounds({
+}> {
+  const resolved = await resolveLegacyPositionFundedBounds({
     lowerBinId: pos.lowerBinId,
     upperBinId: pos.upperBinId,
     entryActiveBinId: pos.activeBinId,
@@ -232,7 +232,11 @@ function refreshWatchdogMark(
   pool: PoolState,
 ): Effect.Effect<boolean, never> {
   return Effect.gen(function* () {
-    const bounds = effectiveBounds(pos);
+    const bounds = yield* failOpenPromise(
+      "watchdog.effective-bounds",
+      () => effectiveBounds(pos),
+      () => ({ lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId }),
+    );
     const realMark =
       pos.positionPubKey != null && rt.adapter.getPositionValueUsd != null
         ? yield* rt.adapter
@@ -399,21 +403,21 @@ function evaluateWatchdogTrailingTp(rt: LiveProgramRuntime, pos: PositionRecord)
   return verdict.exit ? verdict.reasoning : null;
 }
 
-function evaluateWatchdogIlDominance(
+async function evaluateWatchdogIlDominance(
   rt: LiveProgramRuntime,
   pos: PositionRecord,
   pool: PoolState,
-): {
+): Promise<{
   readonly ilUsd: number;
   readonly hodlValueUsd: number;
   readonly feesClaimedUsd: number;
-} | null {
+} | null> {
   if (rt.config.ilProtectionEnabled !== true) return null;
   if (pos.valueMarkKnown !== true) return null;
   if (pos.entryAmountXUsd == null || pos.entryAmountYUsd == null || pos.entryPriceUsd == null) {
     return null;
   }
-  const bounds = effectiveBounds(pos);
+  const bounds = await effectiveBounds(pos);
   const inRange = pool.activeBinId >= bounds.lowerBinId && pool.activeBinId <= bounds.upperBinId;
   if (inRange) return null;
   const hodlValueUsd = computePositionHodlUsd(pos, pool);
@@ -505,7 +509,11 @@ function evaluateProtectiveExit(
       return watchdogExitDecision(pool.address, pos.positionId, tremorVerdict.reasoning);
     }
     // 3. IL-dominance (out of range, known HODL benchmark, mark-verified).
-    const ilDominance = evaluateWatchdogIlDominance(rt, pos, pool);
+    const ilDominance = yield* failOpenPromise(
+      "watchdog.il-dominance",
+      () => evaluateWatchdogIlDominance(rt, pos, pool),
+      () => null,
+    );
     if (ilDominance !== null) {
       yield* rt.alertSvc.sendAlert({
         type: "il_dominance",

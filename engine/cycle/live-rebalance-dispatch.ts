@@ -15,12 +15,8 @@ import {
   resolveTargetPosition,
   type DecisionExecutionResult,
 } from "../execution-helpers.js";
-import {
-  isLaunchRunnerPosition,
-  isScaleInRebalance,
-  scaleInBandLeg,
-  scaleInTopUpLegUsd,
-} from "../launch-position.js";
+import { isLaunchRunnerPosition, isScaleInRebalance } from "../launch-position.js";
+import { scaleInBandKernel, scaleInTopUpLegUsdKernel } from "../blood-entry-kernels.js";
 import { applyCompoundToCostBasis } from "../pnl.js";
 import { positionRangeStatsMetadataKey, resetPositionRangeStats } from "../range-stats.js";
 import { type AdapterApi, type DbApi, type MemoryApi } from "../services.js";
@@ -610,7 +606,7 @@ function attemptAtomicRebalance(
  * Atomic rebalance preserves the position account: the pubkey, entry basis
  * and cumulative fee accounting all survive.
  */
-function scaleInBasisFields(
+async function scaleInBasisFields(
   pos: PositionRecord,
   rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
   activeBinId: number | undefined,
@@ -636,8 +632,8 @@ function scaleInBasisFields(
       launchRunnerSteps: (pos.launchRunnerSteps ?? 0) + 1,
     };
   }
-  const legUsd = scaleInTopUpLegUsd(
-    scaleInBandLeg({
+  const legUsd = await scaleInTopUpLegUsdKernel(
+    await scaleInBandKernel({
       activeBinId: activeBinId ?? pos.activeBinId,
       newLowerBinId: rebalanceParams.newLowerBinId,
       newUpperBinId: rebalanceParams.newUpperBinId,
@@ -652,14 +648,14 @@ function scaleInBasisFields(
   };
 }
 
-function buildRebalancedRecord(
+async function buildRebalancedRecord(
   pos: PositionRecord,
   currentPrice: number,
   rebalanceParams: NonNullable<AgentDecision["rebalanceParams"]>,
   resultPubkey: string,
   activeBinId?: number,
   valuationAnchorQuotePriceUsd?: number | null,
-): PositionRecord {
+): Promise<PositionRecord> {
   const topUpUsd = rebalanceParams.topUpUsd ?? 0;
   const scaled = applyCompoundToCostBasis({
     depositedUsd: pos.depositedUsd,
@@ -667,7 +663,7 @@ function buildRebalancedRecord(
     highestValueUsd: pos.highestValueUsd,
     compoundedFeesUsd: topUpUsd,
   });
-  const basis = scaleInBasisFields(pos, rebalanceParams, activeBinId, topUpUsd, currentPrice);
+  const basis = await scaleInBasisFields(pos, rebalanceParams, activeBinId, topUpUsd, currentPrice);
   return {
     ...pos,
     ...scaled,
@@ -764,14 +760,18 @@ function executeLiveRebalance(
       rebalanceParams.strategySpec ?? preservedEntryDistribution(pos),
     );
     if (rebalanceResult.result) {
-      const updated = buildRebalancedRecord(
-        pos,
-        pool.currentPrice,
-        rebalanceParams,
-        rebalanceResult.result.positionPubKey,
-        pool.activeBinId,
-        poolQuotePriceUsd(pool),
-      );
+      const updated = yield* Effect.tryPromise({
+        try: () =>
+          buildRebalancedRecord(
+            pos,
+            pool.currentPrice,
+            rebalanceParams,
+            rebalanceResult.result.positionPubKey,
+            pool.activeBinId,
+            poolQuotePriceUsd(pool),
+          ),
+        catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+      }).pipe(Effect.orDie);
       if (updated.positionId !== pos.positionId) {
         // Defensive re-key: the SDK preserves the account, but if the
         // pubkey ever changed, the identity and its row must move with it

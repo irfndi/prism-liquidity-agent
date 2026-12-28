@@ -27,7 +27,7 @@ import type { AgentDecision } from "../engine/types.js";
 // of bin history) falls back to the bounded baseline — never a fabricated jump.
 
 describe("baselineHalfWidthForBinStep (Wave 9)", () => {
-  it("preserves the pre-Wave-9 binStep tiers", () => {
+  it("preserves the pre-Wave-9 binStep tiers", async () => {
     expect(baselineHalfWidthForBinStep(1)).toBe(25);
     expect(baselineHalfWidthForBinStep(10)).toBe(25);
     expect(baselineHalfWidthForBinStep(11)).toBe(20);
@@ -38,7 +38,7 @@ describe("baselineHalfWidthForBinStep (Wave 9)", () => {
 });
 
 describe("halfWidthForPriceCoveragePct (price-coverage floor)", () => {
-  it("computes the bin width for a target price span (geometric bins)", () => {
+  it("computes the bin width for a target price span (geometric bins)", async () => {
     // binStep 4 → each bin is ×1.0004. To span +5% price needs
     // ceil(ln(1.05)/ln(1.0004)) ≈ 122 bins.
     expect(halfWidthForPriceCoveragePct(4, 5)).toBe(122);
@@ -46,7 +46,7 @@ describe("halfWidthForPriceCoveragePct (price-coverage floor)", () => {
     expect(halfWidthForPriceCoveragePct(100, 5)).toBe(5);
   });
 
-  it("coarse pools need far fewer bins than fine pools for the same coverage", () => {
+  it("coarse pools need far fewer bins than fine pools for the same coverage", async () => {
     // The whole point: fine-binStep pools (SOL/USDC @4) need ~hi-width bins,
     // coarse pools (memecoin @50) need very few for the same ±5%.
     const fine = halfWidthForPriceCoveragePct(4, 5);
@@ -55,7 +55,7 @@ describe("halfWidthForPriceCoveragePct (price-coverage floor)", () => {
     expect(coarse).toBe(10); // ceil(ln(1.05)/ln(1.005)) = 10
   });
 
-  it("returns 0 when disabled (pct<=0) or the bin step is degenerate", () => {
+  it("returns 0 when disabled (pct<=0) or the bin step is degenerate", async () => {
     expect(halfWidthForPriceCoveragePct(4, 0)).toBe(0);
     expect(halfWidthForPriceCoveragePct(4, -3)).toBe(0);
     expect(halfWidthForPriceCoveragePct(0, 5)).toBe(0);
@@ -63,7 +63,7 @@ describe("halfWidthForPriceCoveragePct (price-coverage floor)", () => {
     expect(halfWidthForPriceCoveragePct(Number.NaN, 5)).toBe(0);
   });
 
-  it("is monotonic in pct: more coverage → wider range", () => {
+  it("is monotonic in pct: more coverage → wider range", async () => {
     expect(halfWidthForPriceCoveragePct(4, 10)).toBeGreaterThan(halfWidthForPriceCoveragePct(4, 5));
     expect(halfWidthForPriceCoveragePct(100, 20)).toBeGreaterThan(
       halfWidthForPriceCoveragePct(100, 10),
@@ -72,7 +72,7 @@ describe("halfWidthForPriceCoveragePct (price-coverage floor)", () => {
 });
 
 describe("resolveRangeHalfWidth price-coverage floor", () => {
-  it("price floor off (pct=0) → unchanged fixed bin-count baseline", () => {
+  it("price floor off (pct=0) → unchanged fixed bin-count baseline", async () => {
     const w = resolveRangeHalfWidth({
       binStep: 4,
       configuredBaseHalfWidth: 0,
@@ -84,7 +84,7 @@ describe("resolveRangeHalfWidth price-coverage floor", () => {
     expect(w).toBe(25); // binStep≤10 tier
   });
 
-  it("price floor lifts a fine-binStep pool out of the ±1% trap, bounded by the on-chain cap", () => {
+  it("price floor lifts a fine-binStep pool out of the ±1% trap, bounded by the on-chain cap", async () => {
     // SOL/USDC binStep 4: the 25-bin baseline is only ~±1% price, so a 40% swing
     // spends nearly the whole window out of range. A 5% price-coverage floor
     // wants to widen the range to ~122 bins to hold the price path, but the
@@ -101,7 +101,7 @@ describe("resolveRangeHalfWidth price-coverage floor", () => {
     expect(w).toBe(34);
   });
 
-  it("coarse pools keep their bin-count baseline (floor is immaterial)", () => {
+  it("coarse pools keep their bin-count baseline (floor is immaterial)", async () => {
     // binStep 100's 5% floor is 5 bins < the 15-bin tier baseline, so no change.
     const w = resolveRangeHalfWidth({
       binStep: 100,
@@ -114,7 +114,7 @@ describe("resolveRangeHalfWidth price-coverage floor", () => {
     expect(w).toBe(15);
   });
 
-  it("floor is bounded by the half-cap so it can never exceed the risk cap", () => {
+  it("floor is bounded by the half-cap so it can never exceed the risk cap", async () => {
     const w = resolveRangeHalfWidth({
       binStep: 4,
       configuredBaseHalfWidth: 0,
@@ -127,7 +127,7 @@ describe("resolveRangeHalfWidth price-coverage floor", () => {
     expect(w * 2).toBeLessThanOrEqual(100);
   });
 
-  it("at the default risk cap the floor is bounded by the on-chain single-position cap", () => {
+  it("at the default risk cap the floor is bounded by the on-chain single-position cap", async () => {
     // With the live MAX_REBALANCE_RANGE_BINS=200 (half-cap 100), a 5% floor on
     // SOL/USDC would want 100 bins = (1.0004)^100 ≈ ±4% price for the width
     // the honest backtest sweep found profitable — but the backtest never
@@ -146,7 +146,7 @@ describe("resolveRangeHalfWidth price-coverage floor", () => {
     expect(w).toBe(34);
   });
 
-  it("floor composes with σ-scaling for high-vol fine-bin pools, bounded by the on-chain cap", () => {
+  it("floor composes with σ-scaling for high-vol fine-bin pools, bounded by the on-chain cap", async () => {
     // Unbounded σ would take a 122-bin floor to ×2 = 244, the half-cap
     // (maxFullRangeBins/2 = 100) would clamp that to 100 — but the on-chain
     // single-position cap (34 half-width) is tighter than both and wins.
@@ -187,7 +187,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(20);
   });
 
-  it("adaptive disabled + env override → bounded env baseline", () => {
+  it("adaptive disabled + env override → bounded env baseline", async () => {
     const w = resolveRangeHalfWidth({
       ...base,
       configuredBaseHalfWidth: 33,
@@ -197,7 +197,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(33);
   });
 
-  it("cold start (σ=0, <2 snapshots) → baseline, never a fabricated jump", () => {
+  it("cold start (σ=0, <2 snapshots) → baseline, never a fabricated jump", async () => {
     const w = resolveRangeHalfWidth({
       ...base,
       configuredBaseHalfWidth: 0,
@@ -207,7 +207,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(20);
   });
 
-  it("high volatility → wider than baseline, bounded by the on-chain cap", () => {
+  it("high volatility → wider than baseline, bounded by the on-chain cap", async () => {
     const baseline = resolveRangeHalfWidth({
       ...base,
       configuredBaseHalfWidth: 0,
@@ -226,7 +226,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(highVol).toBe(34);
   });
 
-  it("low volatility → narrower than baseline (fee concentration)", () => {
+  it("low volatility → narrower than baseline (fee concentration)", async () => {
     const w = resolveRangeHalfWidth({
       ...base,
       configuredBaseHalfWidth: 0,
@@ -237,7 +237,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(10); // 20 × clamp(1/2, 0.5, 2) = 20 × 0.5
   });
 
-  it("exact multiplier math: σ = 1.5× reference → 1.5× base", () => {
+  it("exact multiplier math: σ = 1.5× reference → 1.5× base", async () => {
     const w = resolveRangeHalfWidth({
       ...base,
       configuredBaseHalfWidth: 0,
@@ -247,7 +247,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(30); // 20 × 1.5
   });
 
-  it("multiplier clamps at the min for near-flat pools", () => {
+  it("multiplier clamps at the min for near-flat pools", async () => {
     const w = resolveRangeHalfWidth({
       ...base,
       configuredBaseHalfWidth: 0,
@@ -257,7 +257,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(Math.round(20 * ADAPTIVE_RANGE_MIN_MULTIPLIER)); // 10
   });
 
-  it("multiplier clamps at the max for extreme volatility, bounded by the on-chain cap", () => {
+  it("multiplier clamps at the max for extreme volatility, bounded by the on-chain cap", async () => {
     const w = resolveRangeHalfWidth({
       ...base,
       configuredBaseHalfWidth: 0,
@@ -269,7 +269,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(34);
   });
 
-  it("widening stays bounded by MAX_REBALANCE_RANGE_BINS (full width ≤ cap)", () => {
+  it("widening stays bounded by MAX_REBALANCE_RANGE_BINS (full width ≤ cap)", async () => {
     const w = resolveRangeHalfWidth({
       binStep: 20,
       configuredBaseHalfWidth: 0,
@@ -281,7 +281,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w * 2).toBeLessThanOrEqual(50);
   });
 
-  it("baseline itself is bounded by the cap even with an oversized env override", () => {
+  it("baseline itself is bounded by the cap even with an oversized env override", async () => {
     const w = resolveRangeHalfWidth({
       binStep: 20,
       configuredBaseHalfWidth: 60,
@@ -292,7 +292,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(25);
   });
 
-  it("narrowing never drops below the sane floor", () => {
+  it("narrowing never drops below the sane floor", async () => {
     const w = resolveRangeHalfWidth({
       binStep: 20,
       configuredBaseHalfWidth: 8,
@@ -303,7 +303,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
     expect(w).toBe(MIN_ADAPTIVE_HALF_WIDTH_BINS);
   });
 
-  it("env override combines with adaptation: env sets base, σ scales it, on-chain cap bounds it", () => {
+  it("env override combines with adaptation: env sets base, σ scales it, on-chain cap bounds it", async () => {
     const w = resolveRangeHalfWidth({
       binStep: 20,
       configuredBaseHalfWidth: 30,
@@ -318,7 +318,7 @@ describe("resolveRangeHalfWidth (Wave 9)", () => {
 });
 
 describe("resolveRangeHalfWidth on-chain single-position safety cap", () => {
-  it("reproduces the live 2026-09-14 incident and stays under the cap", () => {
+  it("reproduces the live 2026-09-14 incident and stays under the cap", async () => {
     // binStep 200, ENTRY_RANGE_HALF_WIDTH_BINS=40, measured volatility
     // 6.35 pushed the adaptive multiplier to its 2x ceiling. Unclamped this
     // resolves to halfWidth 80 (width 161); the live attempt at the
@@ -335,7 +335,7 @@ describe("resolveRangeHalfWidth on-chain single-position safety cap", () => {
     expect(w * 2 + 1).toBeLessThanOrEqual(MAX_SINGLE_POSITION_WIDTH_BINS);
   });
 
-  it("caps a wide price-coverage floor on a fine-binStep pool", () => {
+  it("caps a wide price-coverage floor on a fine-binStep pool", async () => {
     // Without the cap this resolves to halfWidth 100 (width 201) — the
     // price-coverage floor's own backtest never executed a real on-chain
     // InitializePosition, so it was never checked against the SDK's
@@ -351,7 +351,7 @@ describe("resolveRangeHalfWidth on-chain single-position safety cap", () => {
     expect(w * 2 + 1).toBeLessThanOrEqual(MAX_SINGLE_POSITION_WIDTH_BINS);
   });
 
-  it("never exceeds the cap across a spread of binStep/volatility combinations", () => {
+  it("never exceeds the cap across a spread of binStep/volatility combinations", async () => {
     for (const binStep of [1, 4, 10, 20, 50, 100, 200]) {
       for (const volatilityStddev of [0, 1, 2, 6.35, 50]) {
         const w = resolveRangeHalfWidth({
@@ -367,7 +367,7 @@ describe("resolveRangeHalfWidth on-chain single-position safety cap", () => {
     }
   });
 
-  it("an oversized explicit env override is also capped", () => {
+  it("an oversized explicit env override is also capped", async () => {
     const w = resolveRangeHalfWidth({
       binStep: 20,
       configuredBaseHalfWidth: 500,
@@ -380,7 +380,7 @@ describe("resolveRangeHalfWidth on-chain single-position safety cap", () => {
 });
 
 describe("recommendBinRange half-width override (Wave 9)", () => {
-  it("keeps the tiered default when no override is passed", () => {
+  it("keeps the tiered default when no override is passed", async () => {
     expect(DLMMStrategy.recommendBinRange(5000, 10)).toEqual({
       lowerBinId: 4975,
       upperBinId: 5025,
@@ -391,7 +391,7 @@ describe("recommendBinRange half-width override (Wave 9)", () => {
     });
   });
 
-  it("centers the range at ±override when one is passed", () => {
+  it("centers the range at ±override when one is passed", async () => {
     expect(DLMMStrategy.recommendBinRange(5000, 10, 33)).toEqual({
       lowerBinId: 4967,
       upperBinId: 5033,
@@ -400,12 +400,12 @@ describe("recommendBinRange half-width override (Wave 9)", () => {
 });
 
 describe("recommendBinRangeForVolatility base override (Wave 9)", () => {
-  it("uses the env baseline for the low-vol path", () => {
+  it("uses the env baseline for the low-vol path", async () => {
     const r = recommendBinRangeForVolatility(5000, 10, false, 50, 30);
     expect(r.halfWidth).toBe(30);
   });
 
-  it("doubles the env baseline for the high-vol path", () => {
+  it("doubles the env baseline for the high-vol path", async () => {
     const r = recommendBinRangeForVolatility(5000, 10, true, 50, 30);
     expect(r.halfWidth).toBe(60); // max(30 × 2, 50)
   });
@@ -528,7 +528,7 @@ describe("ConfigService Wave 9 env vars", () => {
 });
 
 describe("executePaper entry range threading (Wave 9)", () => {
-  it("paper ENTER passes the resolved adaptive half-width to recommendBinRange", () => {
+  it("paper ENTER passes the resolved adaptive half-width to recommendBinRange", async () => {
     const poolAddress = "TestPool111111111111111111111111111111111111";
     const recommendBinRangeSpy = vi.fn(
       (activeBinId: number, _binStep: number, halfWidthOverride?: number) => ({
@@ -552,7 +552,7 @@ describe("executePaper entry range threading (Wave 9)", () => {
     });
     const trackedPositions = new Map();
 
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executePaper(
         {
           rugExitLossPct: 0.5,

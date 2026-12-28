@@ -65,6 +65,7 @@ import {
 } from "./position-reconcile.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 
 /** Planned entry-operation ledger row (autonomous mode only). Null = skipped. */
 export function planLiveEntryOperation(
@@ -535,15 +536,15 @@ type EntryBoundsResolution =
   | { readonly ok: false; readonly error: string };
 
 /** Funded bounds for the planned range before any adapter call. */
-function resolvePlannedEntryBounds(input: {
+async function resolvePlannedEntryBounds(input: {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly activeBinId: number;
   readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
   readonly poolAddress: string;
-}): EntryBoundsResolution {
+}): Promise<EntryBoundsResolution> {
   const depositMode = entryDepositModeForSingleSidedSide(input.entrySingleSidedSide);
-  const funded = resolveFundedBinBounds(
+  const funded = await resolveFundedBinBounds(
     input.lowerBinId,
     input.upperBinId,
     input.activeBinId,
@@ -560,7 +561,7 @@ function resolvePlannedEntryBounds(input: {
 }
 
 /** Funded bounds the adapter actually opened (prefer its reported bounds). */
-function resolveExecutedEntryBounds(input: {
+async function resolveExecutedEntryBounds(input: {
   readonly result: {
     readonly depositMode: EntryDepositMode;
     readonly activeBinId?: number | undefined;
@@ -572,7 +573,7 @@ function resolveExecutedEntryBounds(input: {
   readonly activeBinId: number;
   readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
   readonly poolAddress: string;
-}): EntryBoundsResolution {
+}): Promise<EntryBoundsResolution> {
   const { result } = input;
   const lowerBinId = result.lowerBinId;
   const upperBinId = result.upperBinId;
@@ -584,7 +585,7 @@ function resolveExecutedEntryBounds(input: {
   ) {
     return { ok: true, lowerBinId, upperBinId };
   }
-  const funded = resolveFundedBinBounds(
+  const funded = await resolveFundedBinBounds(
     input.plannedLowerBinId,
     input.plannedUpperBinId,
     result.activeBinId ?? input.activeBinId,
@@ -1061,13 +1062,21 @@ export function executeLiveEnterPosition(
       entryRangeHalfWidth,
       entryPlan.dipOffsetBins,
     );
-    const plannedBounds = resolvePlannedEntryBounds({
-      lowerBinId: recommended.lowerBinId,
-      upperBinId: recommended.upperBinId,
-      activeBinId: pool.activeBinId,
-      entrySingleSidedSide: entryPlan.singleSidedSide,
-      poolAddress: decision.poolAddress,
-    });
+    const plannedBounds = yield* failOpenPromise(
+      "live-entry.planned-funded-bounds",
+      () =>
+        resolvePlannedEntryBounds({
+          lowerBinId: recommended.lowerBinId,
+          upperBinId: recommended.upperBinId,
+          activeBinId: pool.activeBinId,
+          entrySingleSidedSide: entryPlan.singleSidedSide,
+          poolAddress: decision.poolAddress,
+        }),
+      () => ({
+        ok: false as const,
+        error: "[entry-range-guard] Blood funded_bounds unavailable",
+      }),
+    );
     if (!plannedBounds.ok) {
       logger.error(plannedBounds.error, { pool: decision.poolAddress });
       if (deps.autonomous && entryOperation) {
@@ -1138,14 +1147,25 @@ export function executeLiveEnterPosition(
         pendingEnterContext,
       );
     }
-    const executedBounds = resolveExecutedEntryBounds({
-      result: enterResult.result,
-      plannedLowerBinId: plannedBounds.lowerBinId,
-      plannedUpperBinId: plannedBounds.upperBinId,
-      activeBinId: pool.activeBinId,
-      entrySingleSidedSide: entryPlan.singleSidedSide,
-      poolAddress: decision.poolAddress,
-    });
+    // SAFETY: the `!enterResult.result` early return above narrows the result
+    // to the executed position payload for this branch.
+    const executedResult = enterResult.result as NonNullable<typeof enterResult.result>;
+    const executedBounds = yield* failOpenPromise(
+      "live-entry.executed-funded-bounds",
+      () =>
+        resolveExecutedEntryBounds({
+          result: executedResult,
+          plannedLowerBinId: plannedBounds.lowerBinId,
+          plannedUpperBinId: plannedBounds.upperBinId,
+          activeBinId: pool.activeBinId,
+          entrySingleSidedSide: entryPlan.singleSidedSide,
+          poolAddress: decision.poolAddress,
+        }),
+      () => ({
+        ok: false as const,
+        error: "[entry-range-guard] Blood funded_bounds unavailable",
+      }),
+    );
     if (!executedBounds.ok) {
       logger.error(executedBounds.error, {
         pool: decision.poolAddress,

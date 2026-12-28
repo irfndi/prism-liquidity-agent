@@ -29,35 +29,35 @@ import type { AgentDecision } from "../engine/types.js";
 import { TEST_HARVEST_GATE, asOwner, makeAdapter, makePool, makePosition } from "./helpers.js";
 
 describe("resolveFundedBinBounds", () => {
-  it("preserves the requested width on the funded side of a symmetric single-sided-Y band (Pilly case)", () => {
+  it("preserves the requested width on the funded side of a symmetric single-sided-Y band (Pilly case)", async () => {
     // Active -450, planned symmetric [-484, -416] (69 bins): bins above -450
     // cannot accept Y, so the funded upper bound is -450 — and the 34 upper
     // bins the account paid for are moved below market instead of dropped.
-    expect(resolveFundedBinBounds(-484, -416, -450, "single-sided-y")).toEqual({
+    expect(await resolveFundedBinBounds(-484, -416, -450, "single-sided-y")).toEqual({
       ok: true,
       lowerBinId: -518,
       upperBinId: -450,
     });
   });
 
-  it("leaves a forced below-market single-sided-Y band unchanged", () => {
-    expect(resolveFundedBinBounds(4970, 4978, 5000, "single-sided-y")).toEqual({
+  it("leaves a forced below-market single-sided-Y band unchanged", async () => {
+    expect(await resolveFundedBinBounds(4970, 4978, 5000, "single-sided-y")).toEqual({
       ok: true,
       lowerBinId: 4970,
       upperBinId: 4978,
     });
   });
 
-  it("preserves the requested width on the funded side of a symmetric single-sided-X band", () => {
-    expect(resolveFundedBinBounds(4966, 5034, 5000, "single-sided-x")).toEqual({
+  it("preserves the requested width on the funded side of a symmetric single-sided-X band", async () => {
+    expect(await resolveFundedBinBounds(4966, 5034, 5000, "single-sided-x")).toEqual({
       ok: true,
       lowerBinId: 5000,
       upperBinId: 5068,
     });
   });
 
-  it("clamps a forced single-sided-Y band strictly below active with the guard margin", () => {
-    const bounds = resolveFundedBinBounds(4980, 5020, 5000, "single-sided-y", "y");
+  it("clamps a forced single-sided-Y band strictly below active with the guard margin", async () => {
+    const bounds = await resolveFundedBinBounds(4980, 5020, 5000, "single-sided-y", "y");
     expect(bounds).toEqual({ ok: true, lowerBinId: 4980, upperBinId: 4998 });
     if (!bounds.ok) return;
     // The clamped band must pass the REAL forced-Y range guard (strictly
@@ -74,8 +74,8 @@ describe("resolveFundedBinBounds", () => {
     ).toEqual({ ok: true, maxActiveBinSlippageBins: 1 });
   });
 
-  it("clamps a forced single-sided-X band strictly above active with the guard margin", () => {
-    const bounds = resolveFundedBinBounds(4980, 5020, 5000, "single-sided-x", "x");
+  it("clamps a forced single-sided-X band strictly above active with the guard margin", async () => {
+    const bounds = await resolveFundedBinBounds(4980, 5020, 5000, "single-sided-x", "x");
     expect(bounds).toEqual({ ok: true, lowerBinId: 5002, upperBinId: 5020 });
     if (!bounds.ok) return;
     expect(
@@ -90,42 +90,42 @@ describe("resolveFundedBinBounds", () => {
     ).toEqual({ ok: true, maxActiveBinSlippageBins: 1 });
   });
 
-  it("fails closed when a forced band has no room for the empty-bin margin", () => {
-    const yNoRoom = resolveFundedBinBounds(4999, 5020, 5000, "single-sided-y", "y");
+  it("fails closed when a forced band has no room for the empty-bin margin", async () => {
+    const yNoRoom = await resolveFundedBinBounds(4999, 5020, 5000, "single-sided-y", "y");
     expect(yNoRoom.ok).toBe(false);
     if (!yNoRoom.ok) expect(yNoRoom.reason).toContain("no funded bins");
-    const xNoRoom = resolveFundedBinBounds(4980, 5001, 5000, "single-sided-x", "x");
+    const xNoRoom = await resolveFundedBinBounds(4980, 5001, 5000, "single-sided-x", "x");
     expect(xNoRoom.ok).toBe(false);
     if (!xNoRoom.ok) expect(xNoRoom.reason).toContain("no funded bins");
   });
 
-  it("leaves two-sided bounds unchanged", () => {
-    expect(resolveFundedBinBounds(4966, 5034, 5000, "two-sided")).toEqual({
+  it("leaves two-sided bounds unchanged", async () => {
+    expect(await resolveFundedBinBounds(4966, 5034, 5000, "two-sided")).toEqual({
       ok: true,
       lowerBinId: 4966,
       upperBinId: 5034,
     });
   });
 
-  it("fails closed when a single-sided band has no fundable bin", () => {
-    const yAbove = resolveFundedBinBounds(5006, 5016, 5000, "single-sided-y");
+  it("fails closed when a single-sided band has no fundable bin", async () => {
+    const yAbove = await resolveFundedBinBounds(5006, 5016, 5000, "single-sided-y");
     expect(yAbove.ok).toBe(false);
     if (!yAbove.ok) expect(yAbove.reason).toContain("no funded bins");
-    const xBelow = resolveFundedBinBounds(4980, 4994, 5000, "single-sided-x");
+    const xBelow = await resolveFundedBinBounds(4980, 4994, 5000, "single-sided-x");
     expect(xBelow.ok).toBe(false);
     if (!xBelow.ok) expect(xBelow.reason).toContain("no funded bins");
   });
 
-  it("rejects inverted and non-integer ranges", () => {
-    expect(resolveFundedBinBounds(5020, 4980, 5000, "two-sided").ok).toBe(false);
-    expect(resolveFundedBinBounds(4980.5, 5020, 5000, "two-sided").ok).toBe(false);
+  it("rejects inverted and non-integer ranges", async () => {
+    expect((await resolveFundedBinBounds(5020, 4980, 5000, "two-sided")).ok).toBe(false);
+    expect((await resolveFundedBinBounds(4980.5, 5020, 5000, "two-sided")).ok).toBe(false);
   });
 });
 
 describe("single-sided funded width preservation", () => {
-  it("keeps a symmetric 69-bin request on the funded Y side", () => {
+  it("keeps a symmetric 69-bin request on the funded Y side", async () => {
     const active = 5_000;
-    const bounds = resolveFundedBinBounds(active - 34, active + 34, active, "single-sided-y");
+    const bounds = await resolveFundedBinBounds(active - 34, active + 34, active, "single-sided-y");
     expect(bounds).toEqual({ ok: true, lowerBinId: active - 68, upperBinId: active });
     if (!bounds.ok) return;
     expect(bounds.upperBinId - bounds.lowerBinId + 1).toBe(69);
@@ -144,9 +144,9 @@ describe("single-sided funded width preservation", () => {
     ).toEqual({ ok: true, maxActiveBinSlippageBins: MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS });
   });
 
-  it("mirrors the symmetric 69-bin request on the funded X side", () => {
+  it("mirrors the symmetric 69-bin request on the funded X side", async () => {
     const active = 5_000;
-    const bounds = resolveFundedBinBounds(active - 34, active + 34, active, "single-sided-x");
+    const bounds = await resolveFundedBinBounds(active - 34, active + 34, active, "single-sided-x");
     expect(bounds).toEqual({ ok: true, lowerBinId: active, upperBinId: active + 68 });
     if (!bounds.ok) return;
     expect(bounds.upperBinId - bounds.lowerBinId + 1).toBe(69);
@@ -164,13 +164,13 @@ describe("single-sided funded width preservation", () => {
     ).toEqual({ ok: true, maxActiveBinSlippageBins: MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS });
   });
 
-  it("caps a wider straddling request at one Meteora position (70 bins)", () => {
+  it("caps a wider straddling request at one Meteora position (70 bins)", async () => {
     // 100 requested bins: [active - 50, active + 49].
-    const y = resolveFundedBinBounds(4_950, 5_049, 5_000, "single-sided-y");
+    const y = await resolveFundedBinBounds(4_950, 5_049, 5_000, "single-sided-y");
     expect(y).toEqual({ ok: true, lowerBinId: 4_931, upperBinId: 5_000 });
     if (y.ok) expect(y.upperBinId - y.lowerBinId + 1).toBe(MAX_SINGLE_POSITION_WIDTH_BINS);
 
-    const x = resolveFundedBinBounds(4_950, 5_049, 5_000, "single-sided-x");
+    const x = await resolveFundedBinBounds(4_950, 5_049, 5_000, "single-sided-x");
     expect(x).toEqual({ ok: true, lowerBinId: 5_000, upperBinId: 5_069 });
     if (x.ok) expect(x.upperBinId - x.lowerBinId + 1).toBe(MAX_SINGLE_POSITION_WIDTH_BINS);
 
@@ -196,24 +196,24 @@ describe("single-sided funded width preservation", () => {
     ).toBe(true);
   });
 
-  it("leaves already one-sided and explicit forced bands byte-identical", () => {
+  it("leaves already one-sided and explicit forced bands byte-identical", async () => {
     // Already funded-side requests never stretch.
-    expect(resolveFundedBinBounds(4_970, 4_978, 5_000, "single-sided-y")).toEqual({
+    expect(await resolveFundedBinBounds(4_970, 4_978, 5_000, "single-sided-y")).toEqual({
       ok: true,
       lowerBinId: 4_970,
       upperBinId: 4_978,
     });
-    expect(resolveFundedBinBounds(4_980, 5_000, 5_000, "single-sided-y")).toEqual({
+    expect(await resolveFundedBinBounds(4_980, 5_000, 5_000, "single-sided-y")).toEqual({
       ok: true,
       lowerBinId: 4_980,
       upperBinId: 5_000,
     });
-    expect(resolveFundedBinBounds(5_002, 5_020, 5_000, "single-sided-x")).toEqual({
+    expect(await resolveFundedBinBounds(5_002, 5_020, 5_000, "single-sided-x")).toEqual({
       ok: true,
       lowerBinId: 5_002,
       upperBinId: 5_020,
     });
-    expect(resolveFundedBinBounds(5_000, 5_020, 5_000, "single-sided-x")).toEqual({
+    expect(await resolveFundedBinBounds(5_000, 5_020, 5_000, "single-sided-x")).toEqual({
       ok: true,
       lowerBinId: 5_000,
       upperBinId: 5_020,
@@ -221,12 +221,12 @@ describe("single-sided funded width preservation", () => {
     // Explicit fixed-width bands keep the funded-bounds contract (forced Y/X
     // overhang clamps with the one-empty-bin margin; already-strict bands are
     // untouched).
-    expect(resolveFundedBinBounds(4_980, 5_020, 5_000, "single-sided-y", "y")).toEqual({
+    expect(await resolveFundedBinBounds(4_980, 5_020, 5_000, "single-sided-y", "y")).toEqual({
       ok: true,
       lowerBinId: 4_980,
       upperBinId: 4_998,
     });
-    expect(resolveFundedBinBounds(4_980, 5_020, 5_000, "single-sided-x", "x")).toEqual({
+    expect(await resolveFundedBinBounds(4_980, 5_020, 5_000, "single-sided-x", "x")).toEqual({
       ok: true,
       lowerBinId: 5_002,
       upperBinId: 5_020,
@@ -297,8 +297,8 @@ describe("single-sided funded width preservation", () => {
 });
 
 describe("classifyOorSide", () => {
-  it("classifies the Pilly case as above once the active bin clears the funded upper bound", () => {
-    const bounds = resolveFundedBinBounds(-484, -416, -450, "single-sided-y");
+  it("classifies the Pilly case as above once the active bin clears the funded upper bound", async () => {
+    const bounds = await resolveFundedBinBounds(-484, -416, -450, "single-sided-y");
     expect(bounds.ok).toBe(true);
     if (!bounds.ok) return;
     expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -427)).toBe("above");
@@ -311,7 +311,7 @@ describe("classifyOorSide", () => {
     expect(classifyOorSide(bounds.lowerBinId, bounds.upperBinId, -519)).toBe("below");
   });
 
-  it("distinguishes above-range and below-range OOR", () => {
+  it("distinguishes above-range and below-range OOR", async () => {
     expect(classifyOorSide(4980, 5020, 5021)).toBe("above");
     expect(classifyOorSide(4980, 5020, 4979)).toBe("below");
     expect(classifyOorSide(4980, 5020, 5000)).toBeNull();
@@ -319,8 +319,8 @@ describe("classifyOorSide", () => {
 });
 
 describe("legacy single-sided position effective bounds", () => {
-  it("clamps a legacy single-sided-Y row to its entry active bin", () => {
-    const bounds = resolveLegacyPositionFundedBounds({
+  it("clamps a legacy single-sided-Y row to its entry active bin", async () => {
+    const bounds = await resolveLegacyPositionFundedBounds({
       lowerBinId: -484,
       upperBinId: -416,
       entryActiveBinId: -450,
@@ -331,9 +331,9 @@ describe("legacy single-sided position effective bounds", () => {
     expect(bounds).toEqual({ ok: true, lowerBinId: -484, upperBinId: -450 });
   });
 
-  it("keeps rebalanced or unknown-leg rows unchanged", () => {
+  it("keeps rebalanced or unknown-leg rows unchanged", async () => {
     expect(
-      resolveLegacyPositionFundedBounds({
+      await resolveLegacyPositionFundedBounds({
         lowerBinId: -484,
         upperBinId: -416,
         entryActiveBinId: -450,
@@ -343,7 +343,7 @@ describe("legacy single-sided position effective bounds", () => {
       }),
     ).toEqual({ ok: true, lowerBinId: -484, upperBinId: -416 });
     expect(
-      resolveLegacyPositionFundedBounds({
+      await resolveLegacyPositionFundedBounds({
         lowerBinId: -484,
         upperBinId: -416,
         entryActiveBinId: -450,
@@ -462,7 +462,7 @@ function paperDecision(): AgentDecision {
   };
 }
 
-function runPaperEnter(
+async function runPaperEnter(
   entrySingleSidedSide: "x" | "y" | undefined,
   strategy: StrategyApi = symmetricStrategy(),
 ) {
@@ -472,7 +472,7 @@ function runPaperEnter(
     savePositionEvent: () => Effect.void,
     setMetadata: () => Effect.void,
   };
-  const result = Effect.runSync(
+  const result = await Effect.runPromise(
     executePaper(
       {
         rugExitLossPct: 0.5,
@@ -497,8 +497,8 @@ function runPaperEnter(
 }
 
 describe("paper entry funded-bounds and leg parity", () => {
-  it("clamps single-sided-Y paper bounds and books 0/100% legs", () => {
-    const { result, positions } = runPaperEnter("y");
+  it("clamps single-sided-Y paper bounds and books 0/100% legs", async () => {
+    const { result, positions } = await runPaperEnter("y");
     expect(result.executed).toBe(true);
     expect(positions).toHaveLength(1);
     const pos = positions[0]!;
@@ -508,8 +508,8 @@ describe("paper entry funded-bounds and leg parity", () => {
     expect(pos.entryAmountYUsd).toBe(1000);
   });
 
-  it("clamps single-sided-X paper bounds and books 100%/0 legs", () => {
-    const { result, positions } = runPaperEnter("x");
+  it("clamps single-sided-X paper bounds and books 100%/0 legs", async () => {
+    const { result, positions } = await runPaperEnter("x");
     expect(result.executed).toBe(true);
     const pos = positions[0]!;
     expect(pos.lowerBinId).toBe(ACTIVE + 2);
@@ -518,18 +518,18 @@ describe("paper entry funded-bounds and leg parity", () => {
     expect(pos.entryAmountYUsd).toBe(0);
   });
 
-  it("fails closed when a paper single-sided-Y band has no funded bins", () => {
+  it("fails closed when a paper single-sided-Y band has no funded bins", async () => {
     const aboveStrategy: StrategyApi = {
       ...symmetricStrategy(),
       recommendBinRange: () => ({ lowerBinId: 5006, upperBinId: 5016 }),
     };
-    const { result, positions } = runPaperEnter("y", aboveStrategy);
+    const { result, positions } = await runPaperEnter("y", aboveStrategy);
     expect(result.executed).toBe(false);
     expect(result.error).toContain("[entry-range-guard]");
     expect(positions).toHaveLength(0);
   });
 
-  it("buildPaperPositionRecord falls back to decision.entrySingleSidedSide and clamps", () => {
+  it("buildPaperPositionRecord falls back to decision.entrySingleSidedSide and clamps", async () => {
     const pos = buildPaperPositionRecord({
       decision: { ...paperDecision(), entrySingleSidedSide: "y" },
       pool: paperPool(),
@@ -638,7 +638,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     };
   }
 
-  it("clamps a forced single-sided-Y entry strictly below active with margin before calling the adapter and persisting", () => {
+  it("clamps a forced single-sided-Y entry strictly below active with margin before calling the adapter and persisting", async () => {
     let calledBounds: { lower: number; upper: number } | null = null;
     const { deps, trackedPositions } = makeLiveDeps({
       entrySingleSidedSide: "y",
@@ -656,7 +656,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
         },
       },
     });
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(deps, paperDecision(), {
         activeBinId: ACTIVE,
         binStep: 10,
@@ -676,7 +676,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     expect(pos.entryAmountYUsd).toBe(1000);
   });
 
-  it("preserves the planned width for an adapter-reported single-sided-Y result with omitted bounds", () => {
+  it("preserves the planned width for an adapter-reported single-sided-Y result with omitted bounds", async () => {
     const { deps, trackedPositions } = makeLiveDeps({
       adapter: {
         enterPosition: (_pool, _lower, _upper, size) =>
@@ -690,7 +690,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
           }),
       },
     });
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(deps, paperDecision(), {
         activeBinId: ACTIVE,
         binStep: 10,
@@ -708,7 +708,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
     expect(pos.upperBinId - pos.lowerBinId + 1).toBe(41);
   });
 
-  it("refuses to call the adapter for a forced single-sided-Y band with no funded bins", () => {
+  it("refuses to call the adapter for a forced single-sided-Y band with no funded bins", async () => {
     let adapterCalled = false;
     const aboveStrategy: StrategyApi = {
       ...symmetricStrategy(),
@@ -724,7 +724,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
         },
       },
     });
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(deps, paperDecision(), {
         activeBinId: ACTIVE,
         binStep: 10,
@@ -755,7 +755,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
           }),
       },
     });
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(deps, paperDecision(), {
         activeBinId: ACTIVE,
         binStep: 10,
@@ -799,7 +799,7 @@ describe("live entry clamps planned and persisted funded bounds", () => {
           }),
       },
     });
-    const result = Effect.runSync(
+    const result = await Effect.runPromise(
       executeLive(deps, paperDecision(), {
         activeBinId: ACTIVE,
         binStep: 10,

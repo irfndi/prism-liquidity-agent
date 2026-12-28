@@ -8,13 +8,15 @@ import {
   LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
   launchPositionExit,
   launchEntrySizeUsd,
-  scaleInBandLeg,
-  scaleInTopUpLegUsd,
   scaleInTopUpUsd,
   shouldScaleInRunner,
   shouldScaleInWinner,
   type LaunchPositionExitInput,
 } from "../engine/launch-position.js";
+import {
+  frozenScaleInBandLeg as scaleInBandLeg,
+  frozenScaleInTopUpLegUsd as scaleInTopUpLegUsd,
+} from "../scripts/blood/oracle-runner-guards.js";
 
 const NOW = 1_800_000_000_000;
 const HOUR_MS = 3.6e6;

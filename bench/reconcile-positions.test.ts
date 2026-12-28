@@ -13,8 +13,11 @@ import {
 import { USDC_MINT } from "../engine/constants.js";
 import { makePool } from "./helpers.js";
 
-function run<T, E, R>(effect: Effect.Effect<T, E, R>, layer: Layer.Layer<R, never, never>): T {
-  return Effect.runSync(Effect.provide(effect, layer));
+async function run<T, E, R>(
+  effect: Effect.Effect<T, E, R>,
+  layer: Layer.Layer<R, never, never>,
+): Promise<T> {
+  return Effect.runPromise(Effect.provide(effect, layer));
 }
 
 function makeMockAdapter(overrides: Partial<AdapterApi> = {}): AdapterApi {
@@ -97,10 +100,10 @@ function makePosition(poolAddress: string, positionPubKey: string | null): Posit
 }
 
 describe("reconcilePositions — integration", () => {
-  it("closes the ledger for tracked positions that no longer exist on-chain", () => {
+  it("closes the ledger for tracked positions that no longer exist on-chain", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -142,9 +145,9 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("keeps an existing position open and preserves its ledger range when the tail is unknown", () => {
+  it("keeps an existing position open and preserves its ledger range when the tail is unknown", async () => {
     const dbLayer = DbLive(":memory:");
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const pos = makePosition("pool1", "pubkey1");
@@ -185,9 +188,9 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("resolves a pending close only when an authoritative chain read proves absence", () => {
+  it("resolves a pending close only when an authoritative chain read proves absence", async () => {
     const dbLayer = DbLive(":memory:");
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const pos = makePosition("pool1", "pubkey1");
@@ -234,9 +237,9 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("keeps a pending close unresolved when the database close fails", () => {
+  it("keeps a pending close unresolved when the database close fails", async () => {
     const dbLayer = DbLive(":memory:");
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const pos = makePosition("pool1", "pubkey1");
@@ -267,9 +270,9 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("keeps a pending close unresolved when resolution metadata cannot be persisted", () => {
+  it("keeps a pending close unresolved when resolution metadata cannot be persisted", async () => {
     const dbLayer = DbLive(":memory:");
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const pos = makePosition("pool1", "pubkey1");
@@ -293,9 +296,9 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("restores a pending position when the chain proves it still exists", () => {
+  it("restores a pending position when the chain proves it still exists", async () => {
     const dbLayer = DbLive(":memory:");
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const pos = makePosition("pool1", "pubkey1");
@@ -328,9 +331,9 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("leaves a pending close unresolved on RPC failure or Data API omission", () => {
+  it("leaves a pending close unresolved on RPC failure or Data API omission", async () => {
     const dbLayer = DbLive(":memory:");
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const pos = makePosition("pool1", "pubkey1");
@@ -355,10 +358,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("does not delete positions on RPC failure", () => {
+  it("does not delete positions on RPC failure", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -384,10 +387,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("syncs a tracked position's range when the same on-chain position has drifted", () => {
+  it("syncs a tracked position's range when the same on-chain position has drifted", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         // The on-chain position kept its pubkey but its range moved (e.g. an
@@ -430,10 +433,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("removes a tracked position whose pubkey vanished and discovers its replacement", () => {
+  it("removes a tracked position whose pubkey vanished and discovers its replacement", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         // pubkey1 is gone from the wallet while a different pubkey now exists
@@ -483,10 +486,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("discovers external positions in watched pools", () => {
+  it("discovers external positions in watched pools", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -532,12 +535,12 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("adopts an external position on an unwatched pool by default", () => {
+  it("adopts an external position on an unwatched pool by default", async () => {
     const dbLayer = DbLive(":memory:");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     try {
-      run(
+      await run(
         Effect.gen(function* () {
           const db = yield* DbService;
           const adapter = makeMockAdapter({
@@ -585,10 +588,10 @@ describe("reconcilePositions — integration", () => {
     }
   });
 
-  it("does not re-admit a reaped-empty position while its tombstone is active", () => {
+  it("does not re-admit a reaped-empty position while its tombstone is active", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         // The reaped-empty ghost remains in the wallet's on-chain set (rent
@@ -623,10 +626,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("re-admits a reaped-empty position once its tombstone has expired", () => {
+  it("re-admits a reaped-empty position once its tombstone has expired", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -663,12 +666,12 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("skips discovery for pools not in watchlist when external adoption is disabled, warning once", () => {
+  it("skips discovery for pools not in watchlist when external adoption is disabled, warning once", async () => {
     const dbLayer = DbLive(":memory:");
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     try {
-      run(
+      await run(
         Effect.gen(function* () {
           const db = yield* DbService;
           const adapter = makeMockAdapter({
@@ -716,10 +719,10 @@ describe("reconcilePositions — integration", () => {
     }
   });
 
-  it("marks approved external positions unresolved when pool state cannot be fetched", () => {
+  it("marks approved external positions unresolved when pool state cannot be fetched", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -749,7 +752,7 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("preserves entry context when reconciling the engine's own pending ENTER", () => {
+  it("preserves entry context when reconciling the engine's own pending ENTER", async () => {
     // Regression (discussion r4989862917): an ENTER that landed after its
     // confirmation timed out was adopted as a zero-basis EXTERNAL row, losing
     // the cost basis, lane and entry signal. The pending context is matched by
@@ -775,7 +778,7 @@ describe("reconcilePositions — integration", () => {
       invalidationStopPrice: 99.5,
       createdAtMs: 1_700_000_001_000,
     };
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(`pending-enter:${pubkey}`, JSON.stringify(context));
@@ -835,7 +838,7 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("does not mark a normal dip-offset pending ENTER as a launch runner", () => {
+  it("does not mark a normal dip-offset pending ENTER as a launch runner", async () => {
     // A normal TA/TP-rearm entry carries a dip offset but no runner
     // provenance; reconcile must not re-derive launchRunner from the dip.
     const dbLayer = DbLive(":memory:");
@@ -859,7 +862,7 @@ describe("reconcilePositions — integration", () => {
       invalidationStopPrice: null,
       createdAtMs: 1_700_000_001_000,
     };
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(`pending-enter:${pubkey}`, JSON.stringify(context));
@@ -897,9 +900,9 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("still adopts an unrelated position with a zero basis", () => {
+  it("still adopts an unrelated position with a zero basis", async () => {
     const dbLayer = DbLive(":memory:");
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         // A pending context for ANOTHER pubkey must not leak its basis.
@@ -944,12 +947,12 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("parses a legacy pending context without the exit-policy fields", () => {
+  it("parses a legacy pending context without the exit-policy fields", async () => {
     // The tpLadder/invalidation fields were added later: an older row must keep
     // its basis (fields default to null) instead of parsing as external.
     const dbLayer = DbLive(":memory:");
     const pubkey = "legacy-pending-pubkey";
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(
@@ -996,13 +999,13 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("holds the pool unresolved when the pending-context lookup FAILS", () => {
+  it("holds the pool unresolved when the pending-context lookup FAILS", async () => {
     // Regression (discussion r4990058677): a failed getMetadata read was treated
     // as proof that no context exists, saving a zero-basis external row on top of
     // a real basis already in the database.
     const dbLayer = DbLive(":memory:");
     const pubkey = "lookup-failed-pubkey";
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(
@@ -1060,13 +1063,13 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("keeps the pending context when the adopted row cannot be saved", () => {
+  it("keeps the pending context when the adopted row cannot be saved", async () => {
     // Regression (discussion r4990058678): a swallowed savePosition failure
     // still cleared the pending context, so a restart adopted the position with
     // a zero basis (the row existed only in the in-memory map).
     const dbLayer = DbLive(":memory:");
     const pubkey = "unsaved-pending-pubkey";
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(
@@ -1123,7 +1126,7 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("retries the pending ENTER upsert on the next healthy reconcile", () => {
+  it("retries the pending ENTER upsert on the next healthy reconcile", async () => {
     // Regression (discussion r4990206903): a failed adoption upsert left the
     // position tracked only in memory while the tracked branch never retried
     // the write (unchanged range + resolved symbols take the no-write path), so
@@ -1132,7 +1135,7 @@ describe("reconcilePositions — integration", () => {
     // then clear the one-shot context and record the confirmation.
     const dbLayer = DbLive(":memory:");
     const pubkey = "retried-pending-pubkey";
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(
@@ -1205,7 +1208,7 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("retries a failed pending-ENTER lookup even when the pool left the scan set", () => {
+  it("retries a failed pending-ENTER lookup even when the pool left the scan set", async () => {
     // Regression (discussion r4990206898): the failed lookup marked the pool
     // unresolved, but the next reconcile input came only from the scan sets, so
     // a launch-only pool was never retried — with external adoption off the
@@ -1213,7 +1216,7 @@ describe("reconcilePositions — integration", () => {
     // unfinished adoption and must keep its pool in the reconcile input.
     const dbLayer = DbLive(":memory:");
     const pubkey = "lookup-retry-pubkey";
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         yield* db.setMetadata(
@@ -1286,7 +1289,7 @@ describe("reconcilePositions — integration", () => {
       dbLayer,
     );
   });
-  it("adopts from the in-memory context when the first durable write failed, and retries it", () => {
+  it("adopts from the in-memory context when the first durable write failed, and retries it", async () => {
     // Regression (discussion r4990058680): a failed pending-context write was
     // suppressed, so the landed position was adopted as a zero-basis external
     // row. The context stays available in memory and the durable write is
@@ -1314,7 +1317,7 @@ describe("reconcilePositions — integration", () => {
     };
     forgetUnpersistedPendingEnter(pubkey);
     rememberUnpersistedPendingEnter(context);
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -1351,10 +1354,10 @@ describe("reconcilePositions — integration", () => {
   // positions, but it must NEVER delete or range-sync an existing tracked
   // position (the Data API is a delayed third-party view that can lag/omit).
 
-  it("falls back to the Data API and discovers a new external position when the chain read fails", () => {
+  it("falls back to the Data API and discovers a new external position when the chain read fails", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -1397,10 +1400,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("persists the chain-absent tombstone before the close clears the pending marker", () => {
+  it("persists the chain-absent tombstone before the close clears the pending marker", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const base = yield* DbService;
         const stale = {
@@ -1445,10 +1448,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("never re-adopts a Data API row its own direct probe proved absent", () => {
+  it("never re-adopts a Data API row its own direct probe proved absent", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const stale = {
@@ -1548,10 +1551,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("never removes a tracked position when the Data API omits it (add-only)", () => {
+  it("never removes a tracked position when the Data API omits it (add-only)", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         // Chain read fails; the Data API crawl returns a PARTIAL view that
@@ -1590,10 +1593,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("never range-syncs a tracked position from the Data API (chain-only sync)", () => {
+  it("never range-syncs a tracked position from the Data API (chain-only sync)", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -1631,10 +1634,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("keeps current behavior when the Data API fallback is unavailable", () => {
+  it("keeps current behavior when the Data API fallback is unavailable", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         // No getWalletPositionsFromDatapi on the adapter (e.g. a mock that does
@@ -1659,10 +1662,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("does not consult the Data API when the chain read succeeds", () => {
+  it("does not consult the Data API when the chain read succeeds", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         let datapiConsulted = false;
@@ -1691,10 +1694,10 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("never adopts a scan-set external position in paper mode", () => {
+  it("never adopts a scan-set external position in paper mode", async () => {
     const dbLayer = DbLive(":memory:");
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const adapter = makeMockAdapter({
@@ -1739,11 +1742,11 @@ describe("reconcilePositions — integration", () => {
     );
   });
 
-  it("rewrites a mint-prefix stored symbol from the pool's resolved symbol", () => {
+  it("rewrites a mint-prefix stored symbol from the pool's resolved symbol", async () => {
     const dbLayer = DbLive(":memory:");
     const mintX = "6GmA11111111111111111111111111111111111111";
 
-    run(
+    await run(
       Effect.gen(function* () {
         const db = yield* DbService;
         const stored = { ...makePosition("pool1", "pubkey1"), tokenXSymbol: mintX.slice(0, 4) };

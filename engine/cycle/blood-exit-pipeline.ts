@@ -19,11 +19,11 @@ import {
   type BloodKernelWorker,
 } from "../blood-kernels-worker.js";
 import {
-  applyMinReentryFloor,
   lossCapCooldownForConfig,
   type ExitCooldownConfig,
   type ExitCooldownTrigger,
 } from "../cooldown.js";
+import { cooldownMinReentryFloorKernel } from "../blood-policy-gates.js";
 import { usdToMicroUsdScaledCeil, usdToMicroUsdScaledFloor } from "../fixed-usd.js";
 import {
   resolveMakerUnwindConfig,
@@ -281,29 +281,29 @@ interface CooldownArmFields {
   readonly oorCount: number;
 }
 
-function triggerArmFields(
+async function triggerArmFields(
   input: CooldownArmKernelInput,
   plan: CooldownKernelPlan,
   riskRow: RiskKernelRow,
   lowYieldDuration: number,
-): CooldownArmFields | null {
+): Promise<CooldownArmFields | null> {
   if (input.trigger === "oor") {
     return {
-      durationMs: applyMinReentryFloor(riskRow.cooldownMs, input.minReentryMs),
+      durationMs: await cooldownMinReentryFloorKernel(riskRow.cooldownMs, input.minReentryMs),
       reason: `OOR exit (#${riskRow.nextOorExitCount})`,
       oorCount: riskRow.nextOorExitCount,
     };
   }
   if (input.trigger === "low-yield") {
     return {
-      durationMs: applyMinReentryFloor(lowYieldDuration, input.minReentryMs),
+      durationMs: await cooldownMinReentryFloorKernel(lowYieldDuration, input.minReentryMs),
       reason: "Low yield exit",
       oorCount: riskRow.nextOorExitCount,
     };
   }
   if (input.trigger === "loss-cap" && plan.lossCapDurationMs > 0) {
     return {
-      durationMs: applyMinReentryFloor(plan.lossCapDurationMs, input.minReentryMs),
+      durationMs: await cooldownMinReentryFloorKernel(plan.lossCapDurationMs, input.minReentryMs),
       reason: "Loss-cap exit",
       oorCount: riskRow.nextOorExitCount,
     };
@@ -388,7 +388,7 @@ export async function computeCooldownArmKernel(
     genericDuration = numberResult(results, index);
   }
   const fields =
-    triggerArmFields(input, plan, riskRow, lowYieldDuration) ??
+    (await triggerArmFields(input, plan, riskRow, lowYieldDuration)) ??
     genericArmFields(input, genericDuration);
   if (fields === null) return null;
   if (input.existingCooldown === null) return buildCooldownArmResult(input, fields);

@@ -574,7 +574,7 @@ export interface LivePoolFrame {
     pos: PositionRecord,
     isRunnerPosition: boolean,
     timeSinceRebal: number,
-  ) => AgentDecision | null;
+  ) => Effect.Effect<AgentDecision | null, never>;
   phase2RebalanceDue: (args: {
     readonly isRunnerPosition: boolean;
     readonly driftPct: number;

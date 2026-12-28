@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
 import {
-  applyMinReentryFloor,
   computeCooldownForExit,
   isWinReentryEligible,
   nextOorExitCount,
   type ExitCooldownConfig,
 } from "../engine/cooldown.js";
+import { applyMinReentryFloor } from "../scripts/blood/oracle-policy-guards.js";
 import { isTpRearmEligible } from "../engine/tp-rearm.js";
 
 const NUM_RUNS = 200;

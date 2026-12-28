@@ -110,7 +110,6 @@ import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   computeTrailingDrawdown,
   isNetBleedCandidate,
-  isNetBleedInRange,
   launchEquityTakeProfitTriggered,
   netBleedFires,
   resolveNetBleedMinAgeMs,
@@ -125,11 +124,11 @@ import {
   DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   resolveRealizedTimeInRangeMinTrackedMs,
 } from "../engine/range-stats.js";
-import { redistributionDue } from "../engine/rebalance-policy.js";
 import {
   adjustedRebalanceBenefitCentsKernel,
   rebalanceVerdictKernel,
 } from "../engine/blood-rebalance-force-kernels.js";
+import { applyMinReentryFloor, redistributionDue } from "../scripts/blood/oracle-policy-guards.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
 import {
   binVolatilityPriceBps,
@@ -207,7 +206,6 @@ import {
   settlementQuoteShortfallPct,
 } from "../engine/autonomous-runtime.js";
 import {
-  applyMinReentryFloor,
   computeCooldownForExit,
   isWinReentryEligible,
   mergePoolCooldown,
@@ -264,8 +262,6 @@ import {
 import {
   LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
   launchPositionExit,
-  scaleInBandLeg,
-  scaleInTopUpLegUsd,
   shouldScaleInRunner,
   shouldScaleInWinner,
 } from "../engine/launch-position.js";
@@ -304,11 +300,18 @@ import {
 } from "../scripts/blood/companion-guard-projection.js";
 import {
   resolveSolBidBand,
-  solBidObservationIsFilled,
   solBidPaperCloseCostsUsd,
   solBidResearchActive,
 } from "../engine/sol-bid-research.js";
-import { frozenSolBidWidthFeasible } from "../scripts/blood/oracle-sol-bid.js";
+import {
+  frozenSolBidObservationIsFilled as solBidObservationIsFilled,
+  frozenSolBidWidthFeasible,
+} from "../scripts/blood/oracle-sol-bid.js";
+import {
+  frozenIsNetBleedInRange as isNetBleedInRange,
+  frozenScaleInBandLeg as scaleInBandLeg,
+  frozenScaleInTopUpLegUsd as scaleInTopUpLegUsd,
+} from "../scripts/blood/oracle-runner-guards.js";
 import {
   buildSupportRangeEntryMeta,
   evaluateSupportRangeLifecycleExit,

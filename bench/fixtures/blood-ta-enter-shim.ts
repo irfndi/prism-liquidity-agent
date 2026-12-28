@@ -345,6 +345,7 @@ function shortfallRow(c: ShortfallCase) {
 }
 
 interface PolicyGuardArgs {
+  cooldown_floor?: Array<{ name: string; trigger_ms: number; min_reentry_ms: number }>;
   lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
   supervised_hold?: Array<{
     name: string;
@@ -353,9 +354,22 @@ interface PolicyGuardArgs {
     action: string;
   }>;
   rebalance_direction?: Array<{ name: string; direction: string; delta_bins: number }>;
+  redistribution_due?: Array<{
+    name: string;
+    active_bin: number;
+    anchor_bin: number;
+    lower_bin: number;
+    upper_bin: number;
+    trigger_bins: number;
+  }>;
 }
 
 function policyGuardRows(args: PolicyGuardArgs): unknown[] {
+  const cooldownFloor = (args.cooldown_floor ?? []).map((c) => ({
+    family: "cooldown_floor",
+    name: c.name,
+    ms: Math.max(c.trigger_ms, c.min_reentry_ms),
+  }));
   const laneCap = (args.lane_cap ?? []).map((c) => ({
     family: "lane_cap",
     name: c.name,
@@ -375,7 +389,22 @@ function policyGuardRows(args: PolicyGuardArgs): unknown[] {
     ok:
       c.direction === "up" ? c.delta_bins >= 0 : c.direction === "down" ? c.delta_bins <= 0 : true,
   }));
-  return [...laneCap, ...supervisedHold, ...rebalanceDirection];
+  const redistributionDue = (args.redistribution_due ?? []).map((c) => ({
+    family: "redistribution_due",
+    name: c.name,
+    due:
+      c.trigger_bins > 0 &&
+      c.lower_bin <= c.active_bin &&
+      c.active_bin <= c.upper_bin &&
+      Math.abs(c.active_bin - c.anchor_bin) >= c.trigger_bins,
+  }));
+  return [
+    ...cooldownFloor,
+    ...laneCap,
+    ...supervisedHold,
+    ...rebalanceDirection,
+    ...redistributionDue,
+  ];
 }
 
 function policyGuardAnswer(family: string, rawArgs: string | undefined): ServeResult {
@@ -524,9 +553,21 @@ function binUtilizationAnswer(family: string, rawArgs: string | undefined): Serv
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen entry-band kernels.
 function entryBandAnswer(family: string, rawArgs: string | undefined): ServeResult {
-  const args = parseArgs<{ cases?: EntryBandCase[] }>(rawArgs);
-  const rows = (args.cases ?? []).map((c) => ({
+  const args = parseArgs<{
+    cases?: EntryBandCase[];
+    funded_bounds?: Array<{
+      name: string;
+      mode: number;
+      forced: boolean;
+      lower: number;
+      upper: number;
+      active: number;
+    }>;
+    oor_side?: Array<{ name: string; lower: number; upper: number; active: number }>;
+  }>(rawArgs);
+  const rows: unknown[] = (args.cases ?? []).map((c) => ({
     family: "band",
     name: c.name,
     fits:
@@ -534,12 +575,60 @@ function entryBandAnswer(family: string, rawArgs: string | undefined): ServeResu
         ? -c.dip_offset - Math.floor(c.half_width) >= 2
         : false,
   }));
+  for (const c of args.funded_bounds ?? []) {
+    let lower = c.lower;
+    let upper = c.upper;
+    if (c.mode === 2) {
+      lower = c.forced
+        ? c.lower <= c.active
+          ? c.active + 2
+          : c.lower
+        : Math.max(c.lower, c.active);
+    } else if (c.mode === 1) {
+      upper = c.forced
+        ? c.active <= c.upper
+          ? c.active - 2
+          : c.upper
+        : Math.min(c.upper, c.active);
+    }
+    const ok = c.lower <= c.upper && lower <= upper;
+    rows.push({
+      family: "funded_bounds",
+      name: c.name,
+      ok,
+      lower: ok ? lower : null,
+      upper: ok ? upper : null,
+    });
+  }
+  for (const c of args.oor_side ?? []) {
+    rows.push({
+      family: "oor_side",
+      name: c.name,
+      side: c.active > c.upper ? "above" : c.active < c.lower ? "below" : null,
+    });
+  }
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen runner-guard kernels.
 function runnerGuardsAnswer(family: string, rawArgs: string | undefined): ServeResult {
-  const args = parseArgs<{ runner_provenance?: RunnerProvenanceCase[] }>(rawArgs);
-  const rows = (args.runner_provenance ?? []).map((c) => ({
+  const args = parseArgs<{
+    runner_provenance?: RunnerProvenanceCase[];
+    scale_in_band?: Array<{
+      name: string;
+      lower_bin: number;
+      upper_bin: number;
+      active_bin: number;
+    }>;
+    scale_in_topup?: Array<{ name: string; side: number; top_cents: number }>;
+    net_bleed_range?: Array<{
+      name: string;
+      active_bin: number;
+      lower_bin: number;
+      upper_bin: number;
+    }>;
+  }>(rawArgs);
+  const rows: unknown[] = (args.runner_provenance ?? []).map((c) => ({
     family: "runner_provenance",
     name: c.name,
     provenance:
@@ -547,16 +636,75 @@ function runnerGuardsAnswer(family: string, rawArgs: string | undefined): ServeR
       c.is_launch === true &&
       (c.in_launch_scan === true || c.runner === true),
   }));
+  for (const c of args.scale_in_band ?? []) {
+    rows.push({
+      family: "scale_in_band",
+      name: c.name,
+      side: c.upper_bin <= c.active_bin ? 0 : c.active_bin < c.lower_bin ? 1 : 2,
+    });
+  }
+  for (const c of args.scale_in_topup ?? []) {
+    rows.push({
+      family: "scale_in_topup",
+      name: c.name,
+      x_cents: c.side === 0 ? 0 : c.side === 1 ? c.top_cents : Math.floor(c.top_cents / 2),
+      y_cents:
+        c.side === 0 ? c.top_cents : c.side === 1 ? 0 : c.top_cents - Math.floor(c.top_cents / 2),
+    });
+  }
+  for (const c of args.net_bleed_range ?? []) {
+    rows.push({
+      family: "net_bleed_range",
+      name: c.name,
+      in_range: c.lower_bin <= c.active_bin && c.active_bin <= c.upper_bin,
+    });
+  }
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen sol-bid kernels.
 function solBidAnswer(family: string, rawArgs: string | undefined): ServeResult {
-  const args = parseArgs<{ lane?: SolBidLaneCase[] }>(rawArgs);
-  const rows = (args.lane ?? []).map((c) => ({
+  const args = parseArgs<{
+    lane?: SolBidLaneCase[];
+    width?: Array<{ name: string; required: number; max_width: number }>;
+    entry?: Array<{
+      name: string;
+      research_active: boolean;
+      band_ok: boolean;
+    }>;
+    fill?: Array<{
+      name: string;
+      in_band: boolean;
+      fees_positive: boolean;
+      observed: boolean;
+    }>;
+  }>(rawArgs);
+  const rows: unknown[] = (args.lane ?? []).map((c) => ({
     family: "sol_bid_paper_runs",
     name: c.name,
     verdict: c.enabled === true && c.paper === true,
   }));
+  for (const c of args.width ?? []) {
+    rows.push({
+      family: "sol_bid_width",
+      name: c.name,
+      verdict: c.required > 0 && c.required <= c.max_width,
+    });
+  }
+  for (const c of args.entry ?? []) {
+    rows.push({
+      family: "sol_bid_entry",
+      name: c.name,
+      verdict: !c.research_active || c.band_ok,
+    });
+  }
+  for (const c of args.fill ?? []) {
+    rows.push({
+      family: "sol_bid_fill",
+      name: c.name,
+      verdict: c.in_band || c.fees_positive || c.observed,
+    });
+  }
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 

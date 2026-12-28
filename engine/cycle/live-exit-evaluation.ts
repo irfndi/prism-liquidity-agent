@@ -1,3 +1,4 @@
+import { scaleInBandKernel, scaleInTopUpLegUsdKernel } from "../blood-entry-kernels.js";
 /**
  * Per-position EXIT evaluation helpers (deterministic exits, fee death, IL,
  * trailing stop, lifecycle/W15 exits) extracted from program.ts.
@@ -29,8 +30,6 @@ import {
   isLaunchRunnerPosition,
   LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
   launchPositionExit,
-  scaleInBandLeg,
-  scaleInTopUpLegUsd,
   scaleInTopUpUsd,
   shouldScaleInRunner,
   shouldScaleInWinner,
@@ -869,7 +868,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       };
     }
 
-    function resolveScaleInTopUpTarget(winner: boolean, topUpUsd: number) {
+    async function resolveScaleInTopUpTarget(winner: boolean, topUpUsd: number) {
       const dipOffset = winner
         ? 0
         : resolveRunnerDipOffset(frame.pool.binStep, rt.config.launchRunnerDipPct);
@@ -878,12 +877,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         rt.config.launchRunnerHalfWidthBins,
         rt.config.maxRebalanceRangeBins,
       );
-      const leg = scaleInBandLeg({
+      const leg = await scaleInBandKernel({
         activeBinId: frame.pool.activeBinId,
         newLowerBinId: frame.pool.activeBinId - runnerWidth + dipOffset,
         newUpperBinId: frame.pool.activeBinId + runnerWidth + dipOffset,
       });
-      return { dipOffset, leg, legUsd: scaleInTopUpLegUsd(leg, topUpUsd) };
+      return { dipOffset, leg, legUsd: await scaleInTopUpLegUsdKernel(leg, topUpUsd) };
     }
 
     return Effect.gen(function* () {
@@ -895,7 +894,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         // below-market dip band takes token Y only, an above-market band
         // token X only, a centered (winner) band splits evenly. Passing
         // the wrong leg deposits zero on-chain (SDK ignores it).
-        const { dipOffset, leg, legUsd } = resolveScaleInTopUpTarget(winner, topUpUsd);
+        const { dipOffset, leg, legUsd } = yield* Effect.tryPromise({
+          try: () => resolveScaleInTopUpTarget(winner, topUpUsd),
+          catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+        }).pipe(Effect.orDie);
         const amountXAtomic =
           legUsd.xUsd > 0 ? yield* frame.sizeScaleInTopUp(legUsd.xUsd, frame.pool.tokenX) : 0n;
         const amountYAtomic =

@@ -64,15 +64,50 @@ output columns are not consumed by any production call site.
 | Primary family | Wired at call site | Unwired subkernels |
 | --- | --- | --- |
 | `exit-ta-guards` | `ta_enter_blocked` | `exit_order`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires`, `ta_exhausted`, `ta_income_c`, `ta_outgo_c`, `ta_gain_c`, `ta_loss_c`, `ta_known`, `ta_label`, `ta_nonnegative`, `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`, `ta_maturity_rt_h`, `ta_maturity_dynamic_h`, `ta_maturity_ge`, `ta_maturity_h`, `ta_signed_loss_c`, `ta_pnl_gate_min` |
-| `entry-band` | band-fit `cases` | `funded_bounds`, `oor_side` |
+| `entry-band` | band-fit `cases`, `funded_bounds` | `oor_side` |
 | `downtrend-guard` | `combined` | `chart`, `mcap` |
-| `runner-guards` | `runner_provenance` | `scale_in_band`, `scale_in_topup`, `net_bleed_range`, `falling_knife` |
-| `sol-bid` | `lane` | `width`, `entry`, `fill` |
+| `runner-guards` | `runner_provenance`, `scale_in_band`, `scale_in_topup`, `net_bleed_range`, `falling_knife` | — |
+| `sol-bid` | `lane`, `entry`, `fill` | `width` |
 | `ticket-sizing` | `min_ticket_below` (`below_min_ticket`) | `below_fixed_floor`, `pct_capped_micro`, `entry_cap_micro` outputs |
-| `policy-guards` | `lane_cap_allows`, `should_hold_for_supervised_approval`, `rebalance_direction_ok` | `active_depth_cap_cents`, `entry_range_compatible`, `cooldown_min_reentry_floor`, `reshape_due` |
+| `policy-guards` | `lane_cap_allows`, `should_hold_for_supervised_approval`, `rebalance_direction_ok`, `cooldown_min_reentry_floor`, `reshape_due` | `active_depth_cap_cents`, `entry_range_compatible` |
 | `strategy-guards` | `drift_rejects`, `accrual_allowed` | `fee_known` |
-| `version-policy` | `version_policy_blocks_action` (`blocks_action`) | `version_policy_blocks_enter` (`blocks_enter`) |
+| `version-policy` | `version_policy_blocks_action` (`blocks_action`), `version_policy_blocks_enter` (`blocks_enter`) | — |
 | `token2022` | `token2022_entry_rejects`, `token2022_screen_safe` | `token2022_tlv_rejects` |
+
+**Phase 4 batch 22 — unwired subkernel cleanup.** After batches 19-21, the remaining integer-exact
+subkernels in primary families were wired through the shared primary path
+(no TypeScript twin; the mirrored helpers were deleted and callers migrated):
+
+- `policy-guards`: `cooldown_min_reentry_floor` (exit-pipeline cooldown arm;
+  failure policy fail-safe: keep the longer duration) and `reshape_due`
+  (redistribution plan; failure policy fail-closed: no reshape). Both dispatch
+  from `engine/blood-policy-gates.ts` so the exit pipeline does not drag the
+  companion-guard/config graph into the DB import cycle.
+- `version-policy`: `blocks_enter` (state conjunction batched with
+  `blocks_action`; failure policy fail-open, matching the trust model).
+- `entry-band`: `funded_bounds` (funded-bounds clamp in live entry planning;
+  worker-unavailable fail-closed; the width-preservation stretch stays
+  host-side policy). The paper executor keeps a synchronous host mirror because
+  its Effect host (`test:tear`) runs synchronously. `oor_side` stays
+  TypeScript for now: its production consumers (`hot-window-sol-bid` exit and
+  the sync range-tracking helpers) are synchronous pure paths.
+- `runner-guards`: `scale_in_band`, `scale_in_topup` (exact integer-cent
+  projection; non-cent inputs stay on the documented host split; the paper
+  path keeps a sync mirror) and `net_bleed_range` (failure policy fail-closed:
+  not in range). `falling_knife` was already made primary in batch 20.
+- `sol-bid`: `entry` (batched with the lane decision; fail-closed) and `fill`
+  (paper fill evidence; fail-closed). `width` stays TypeScript: it is evaluated
+  inside the float `resolveSolBidBand` geometry (`Math.log`/`Math.pow`).
+- `strategy-guards`: `fee_known` stays TypeScript — `hasMeasuredFees` is a
+  synchronous provenance-string predicate threaded through dozens of sync
+  gate/sizing call sites, outside an integer-exact asynchronous surface.
+- `exit-ta-guards`: every subkernel other than the already-primary
+  `ta_enter_blocked` stays TypeScript in this batch. The production/replay
+  quantized `decidePool` path is synchronous, and the TA P&L/maturity
+  subkernels consume float USD/ms projections (cents/hour quantization is
+  lossy at the call boundary); the boolean vote subkernels sit behind the same
+  synchronous vote. They remain documented in the table above as the next
+  candidate when the quantized path gains an async seam.
 
 **Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
 back-compat before 1.0. Until Blood reaches `1.0` stable, always track and

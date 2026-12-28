@@ -57,6 +57,7 @@ import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
+import { resolveSolBidBand, SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
 import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
 import {
   evaluateFeeIlCandidateLegKernel,
@@ -67,6 +68,7 @@ import {
   entryBandRequest,
   runnerProvenanceRequest,
   runBloodEntryBatch,
+  solBidEntryRequest,
   solBidLaneRequest,
   tvlThresholdRequest,
   volumeAuthRequest,
@@ -137,6 +139,22 @@ export function loadBloodEntryGeometryKernelDecisions(
         paper: rt.config.paperTrading === true,
       },
     ]);
+    const solBidConfigEnabled =
+      rt.config.solBidResearchEnabled === true && rt.config.paperTrading === true;
+    const solBidBand = solBidConfigEnabled
+      ? resolveSolBidBand({
+          binStep: frame.pool.binStep,
+          depthPct: rt.config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
+          maxWidthBins: Math.max(3, Math.floor(rt.config.maxRebalanceRangeBins ?? 200) + 1),
+        })
+      : null;
+    const solBidEntryReq = solBidEntryRequest("sol-bid-entry", [
+      {
+        name: "entry",
+        researchActive: solBidConfigEnabled,
+        bandOk: solBidBand === null ? true : solBidBand.feasible,
+      },
+    ]);
     const runnerDipOffset = resolveRunnerDipOffset(
       frame.pool.binStep,
       rt.config.launchRunnerDipPct,
@@ -151,12 +169,16 @@ export function loadBloodEntryGeometryKernelDecisions(
     ]);
     const batchResult = yield* failOpenPromise(
       "cycle.entry-geometry-blood",
-      () => runBloodEntryBatch([runnerReq, solBidReq, bandReq], { pool: frame.poolAddress }),
+      () =>
+        runBloodEntryBatch([runnerReq, solBidReq, solBidEntryReq, bandReq], {
+          pool: frame.poolAddress,
+        }),
       () => null,
     );
     if (batchResult === null) return;
     const runner = runnerReq.read(batchResult);
     const solBid = solBidReq.read(batchResult);
+    const solBidEntry = solBidEntryReq.read(batchResult);
     const band = bandReq.read(batchResult);
     frame.bloodEntryKernels = {
       runnerProvenance: {
@@ -164,6 +186,7 @@ export function loadBloodEntryGeometryKernelDecisions(
         notLaunch: runner["not-launch"] === true,
       },
       solBidResearchActive: solBid["lane"] === true,
+      solBidEntryAdmitted: solBidEntry["entry"] === true,
       entryBand: {
         dipOffset: runnerDipOffset,
         halfWidth: runnerHalfWidth,

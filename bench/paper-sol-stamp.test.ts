@@ -58,7 +58,7 @@ function enterDecision(): AgentDecision {
 }
 
 /** Run one paper ENTER and return the tracked position it stamped. */
-function paperEnter(cycleSolPriceUsd?: number): PositionRecord {
+async function paperEnter(cycleSolPriceUsd?: number): Promise<PositionRecord> {
   const trackedPositions = new Map<string, PositionRecord>();
   const db = {
     savePosition: () => Effect.void,
@@ -70,7 +70,7 @@ function paperEnter(cycleSolPriceUsd?: number): PositionRecord {
     markPaperExited: () => Effect.void,
     recordSignalOutcome: () => Effect.void,
   };
-  Effect.runSync(
+  await Effect.runPromise(
     executePaper(
       {
         rugExitLossPct: 0.5,
@@ -99,18 +99,18 @@ function paperEnter(cycleSolPriceUsd?: number): PositionRecord {
 }
 
 describe("paper entry SOL stamp (#594)", () => {
-  it("stamps NULL without a validated cycle price instead of the config fallback", () => {
+  it("stamps NULL without a validated cycle price instead of the config fallback", async () => {
     // The bug: the config SOL_PRICE_USD=150 was stamped as a measurement, and
     // the SOL take-profit then fired at a 54.6% loss against a $59 exit price.
-    expect(paperEnter().entrySolPriceUsd).toBeNull();
+    expect((await paperEnter()).entrySolPriceUsd).toBeNull();
   });
 
-  it("stamps the validated cycle price when the cycle has one", () => {
-    expect(paperEnter(LIVE_SOL_PRICE).entrySolPriceUsd).toBe(LIVE_SOL_PRICE);
+  it("stamps the validated cycle price when the cycle has one", async () => {
+    expect((await paperEnter(LIVE_SOL_PRICE)).entrySolPriceUsd).toBe(LIVE_SOL_PRICE);
   });
 
-  it("cannot fire a SOL-denominated take-profit from an unmeasured entry stamp", () => {
-    const position = paperEnter();
+  it("cannot fire a SOL-denominated take-profit from an unmeasured entry stamp", async () => {
+    const position = await paperEnter();
     const fire = (multiple: number): boolean =>
       launchEquityTakeProfitTriggered({
         currentValueUsd: position.depositedUsd * multiple,

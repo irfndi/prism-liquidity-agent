@@ -170,6 +170,7 @@ describe("forced dip bands keep an empty bin from the active bin", () => {
         binStep,
         {
           solBidResearchActive: false,
+          solBidEntryAdmitted: true,
           entryBand: { dipOffset, halfWidth, fits },
         },
       );

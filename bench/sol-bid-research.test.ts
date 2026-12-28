@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
+import { frozenSolBidObservationIsFilled as solBidObservationIsFilled } from "../scripts/blood/oracle-sol-bid.js";
 import { ConfigLive, ConfigService, clearConfigWarnings } from "../engine/config-service.js";
 import {
   SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT,
@@ -8,7 +9,6 @@ import {
   solBidFillAnchorKey,
   solBidFillMarkerMatches,
   solBidFillMetadataKey,
-  solBidObservationIsFilled,
   solBidPaperCloseCostsUsd,
   solBidResearchActive,
 } from "../engine/sol-bid-research.js";

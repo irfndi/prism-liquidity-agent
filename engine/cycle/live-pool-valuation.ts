@@ -81,6 +81,7 @@ import {
 } from "../universe-safety-exclusion.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 import { paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
@@ -105,11 +106,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
    * legacy single-sided rows are clamped to their entry active bin so OOR
    * tracking never treats empty bins on the unfunded side as live range.
    */
-  function effectivePositionBounds(pos: PositionRecord): {
+  async function effectivePositionBounds(pos: PositionRecord): Promise<{
     readonly lowerBinId: number;
     readonly upperBinId: number;
-  } {
-    const resolved = resolveLegacyPositionFundedBounds({
+  }> {
+    const resolved = await resolveLegacyPositionFundedBounds({
       lowerBinId: pos.lowerBinId,
       upperBinId: pos.upperBinId,
       entryActiveBinId: pos.activeBinId,
@@ -173,7 +174,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
   > {
     // oxlint-disable-next-line complexity -- existing OOR tracking plus the venue facts projection.
     return Effect.gen(function* () {
-      const bounds = effectivePositionBounds(pos);
+      const bounds = yield* failOpenPromise(
+        "valuation.effective-bounds",
+        () => effectivePositionBounds(pos),
+        () => ({ lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId }),
+      );
       // Venue-normalized range/OOR projection: bin bounds are read only for
       // bin venues; other venues decide from bps facts instead.
       const facts = projectPoolFacts({
@@ -520,7 +525,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
     markInputsFresh: boolean,
   ): Effect.Effect<void, never> {
     return Effect.gen(function* () {
-      const fundedBounds = effectivePositionBounds(pos);
+      const fundedBounds = yield* failOpenPromise(
+        "valuation.effective-bounds",
+        () => effectivePositionBounds(pos),
+        () => ({ lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId }),
+      );
       pos.oorSide = classifyOorSide(
         fundedBounds.lowerBinId,
         fundedBounds.upperBinId,

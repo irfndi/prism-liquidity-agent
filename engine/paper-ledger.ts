@@ -2,7 +2,10 @@ import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import type { AppConfig } from "./config-service.js";
-import { entryDepositModeForSingleSidedSide, resolveFundedBinBounds } from "./entry-range-guard.js";
+import {
+  entryDepositModeForSingleSidedSide,
+  resolveFundedBinBoundsSync,
+} from "./entry-range-guard.js";
 import { splitTwoSidedEntryLegsUsd } from "./entry-sizing.js";
 import {
   DEFAULT_PAPER_PRIORITY_FEE_USD,
@@ -322,7 +325,7 @@ export function resolvePaperEntryFundingGeometry(input: {
   readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
 }): PaperEntryFundingResult {
   const depositMode = entryDepositModeForSingleSidedSide(input.entrySingleSidedSide);
-  const funded = resolveFundedBinBounds(
+  const funded = resolveFundedBinBoundsSync(
     input.lowerBinId,
     input.upperBinId,
     input.activeBinId,

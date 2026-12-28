@@ -208,6 +208,7 @@ function runnerBandFact(app: App, geometry: PoolGeometry): BandFact | null {
     geometry.binStep,
     {
       solBidResearchActive: false,
+      solBidEntryAdmitted: true,
       entryBand: { dipOffset, halfWidth, fits },
     },
   );

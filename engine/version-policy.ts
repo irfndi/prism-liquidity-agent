@@ -104,12 +104,24 @@ export interface VersionPolicyDocument {
 
 export type VersionPolicyStatus = "ok" | "grace" | "halted" | "disabled";
 
+interface VersionPolicyEnterGate {
+  readonly enabled: boolean;
+  readonly override: boolean;
+  readonly valid: boolean;
+  readonly fresh: boolean;
+  readonly verified: boolean;
+  readonly inGrace: boolean;
+  readonly versionBelow: boolean;
+}
+
 export interface VersionPolicyEvaluation {
   readonly status: VersionPolicyStatus;
   readonly blocksEnter: boolean;
   readonly reason: string | null;
   readonly graceEndsAtMs: number | null;
   readonly policy: VersionPolicyDocument | null;
+  /** State flags projected into the Blood `blocks_enter` kernel. */
+  readonly enterGate?: VersionPolicyEnterGate | undefined;
 }
 
 export interface VersionPolicyForceHaltRecord {
@@ -371,6 +383,15 @@ function evaluateGracePhase(
     reason: `current version ${input.currentVersion} is below minSupported ${policy.minSupported}; ${phase} ${deadlineIso}`,
     graceEndsAtMs,
     policy,
+    enterGate: {
+      enabled: true,
+      override: false,
+      valid: true,
+      fresh: true,
+      verified: true,
+      inGrace,
+      versionBelow: true,
+    },
   };
 }
 
@@ -391,7 +412,22 @@ export function evaluateVersionPolicy(input: EvaluateVersionPolicyInput): Versio
   const versionCmp = safeCompareVersions(input.currentVersion, policy.minSupported);
   if (versionCmp === null) return disabledEvaluation("invalid current version");
   if (versionCmp >= 0) {
-    return { status: "ok", blocksEnter: false, reason: null, graceEndsAtMs: null, policy };
+    return {
+      status: "ok",
+      blocksEnter: false,
+      reason: null,
+      graceEndsAtMs: null,
+      policy,
+      enterGate: {
+        enabled: true,
+        override: false,
+        valid: true,
+        fresh: true,
+        verified: true,
+        inGrace: false,
+        versionBelow: false,
+      },
+    };
   }
   return evaluateGracePhase(input, policy);
 }

@@ -1,6 +1,7 @@
 import type { StrategyType } from "@meteora-ag/dlmm";
 import { BN } from "@coral-xyz/anchor";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 import { GAS_RESERVE_LAMPORTS, SOL_MINT } from "../constants.js";
 import { dlmmNamed } from "../lazy-dlmm.js";
 import { splitTwoSidedEntryLegsUsd } from "../entry-sizing.js";
@@ -476,22 +477,29 @@ export function resolveEntryFundedBounds(input: {
   readonly forcedSide?: EntrySingleSidedSide | undefined;
   readonly poolAddress: string;
 }): Effect.Effect<{ readonly lowerBinId: number; readonly upperBinId: number }, AdapterError> {
-  const funded = resolveFundedBinBounds(
-    input.lowerBinId,
-    input.upperBinId,
-    input.activeBinId,
-    input.depositMode,
-    input.forcedSide,
-  );
-  if (!funded.ok) {
-    return Effect.fail(
-      new AdapterError({
-        message: `[entry-range-guard] ${funded.reason} — refusing to open an unfunded ${input.depositMode} band for pool ${input.poolAddress}`,
-        poolAddress: input.poolAddress,
-      }),
+  return Effect.gen(function* () {
+    const funded = yield* failOpenPromise(
+      "adapter.entry-funded-bounds",
+      () =>
+        resolveFundedBinBounds(
+          input.lowerBinId,
+          input.upperBinId,
+          input.activeBinId,
+          input.depositMode,
+          input.forcedSide,
+        ),
+      () => ({ ok: false as const, reason: "Blood funded_bounds unavailable" }),
     );
-  }
-  return Effect.succeed({ lowerBinId: funded.lowerBinId, upperBinId: funded.upperBinId });
+    if (!funded.ok) {
+      return yield* Effect.fail(
+        new AdapterError({
+          message: `[entry-range-guard] ${funded.reason} — refusing to open an unfunded ${input.depositMode} band for pool ${input.poolAddress}`,
+          poolAddress: input.poolAddress,
+        }),
+      );
+    }
+    return { lowerBinId: funded.lowerBinId, upperBinId: funded.upperBinId };
+  });
 }
 
 /**

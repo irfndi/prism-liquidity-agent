@@ -244,22 +244,6 @@ export function lossCapCooldownForConfig(config: ExitCooldownConfig): number {
 }
 
 /**
- * Floor a trigger-derived exit cooldown at the generic same-pool re-entry
- * churn throttle (`MIN_REENTRY_COOLDOWN_MS`). The throttle applies on EVERY
- * exit: an exited pool is never re-admitted sooner than
- * `minReentryCooldownMs`, while a longer trigger duration (OOR escalation,
- * low-yield fee-density band, loss-cap) still governs. Live
- * (`engine/cycle/live-pool-signals.ts`) and replay (`ops/backtest/cooldowns.ts`)
- * both call this so the two cannot drift.
- */
-export function applyMinReentryFloor(
-  triggerDurationMs: number,
-  minReentryCooldownMs: number,
-): number {
-  return Math.max(triggerDurationMs, minReentryCooldownMs);
-}
-
-/**
  * The `consecutive_oor_exits` value an exit must PERSIST.
  *
  * Only an OOR exit advances the escalation counter. Every other exit carries
