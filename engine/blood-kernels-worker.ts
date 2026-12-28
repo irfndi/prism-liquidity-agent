@@ -304,6 +304,12 @@ export class BloodKernelWorker {
       return null;
     }
     this.child = child;
+    child.unref();
+    for (const stream of [child.stdin, child.stdout, child.stderr]) {
+      // SAFETY: Node/Bun child stdio streams expose unref at runtime; keeping the
+      // persistent worker from holding the process open on a clean exit.
+      (stream as { unref?: () => void }).unref?.();
+    }
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => this.onStdout(chunk));
     child.stderr.setEncoding("utf8");
