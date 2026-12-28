@@ -19,12 +19,16 @@
 // oxlint-disable anti-slop/no-shape-in-symbol-names -- copy-signal v2 wire contract fixes the
 // optional `shape` field name (spot/curve/bidask/auto, issue #500).
 import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import {
+  copySignalFollowerActionKernel,
+  type CopySignalKernelDeps,
+} from "./blood-copy-signal-kernels.js";
 import type { JsonValue } from "./types.js";
 
 export const COPY_SIGNAL_V2_SCHEMA_VERSION = 2 as const;
 
 export type CopySignalV2KeyMaterial = string | Buffer | KeyObject;
-export type CopySignalV2Action = "ENTER" | "HOLD" | "REBALANCE" | "EXIT";
+type CopySignalV2Action = "ENTER" | "HOLD" | "REBALANCE" | "EXIT";
 export type CopySignalV2Distribution = "spot" | "curve" | "bidask" | "auto";
 
 export interface CopySignalV2Range {
@@ -949,9 +953,10 @@ function localExitCandidate(resolution: EnvelopeResolution): FollowerCopySignalV
 function compileVerifiedEnvelope(
   envelope: CopySignalV2Envelope,
   context: FollowerCopySignalV2Context,
+  action: CopySignalV2Action,
 ): FollowerCopySignalV2Candidate {
   const weight = clampSignalWeight(envelope.weight);
-  if (envelope.action === "ENTER") {
+  if (action === "ENTER") {
     const localCap = resolveLocalCapUsd(context);
     if (localCap === null) {
       return failOpenCandidate("local max entry size is unknown or non-positive");
@@ -969,7 +974,7 @@ function compileVerifiedEnvelope(
     };
     return candidateWithMetadata(candidate, envelope);
   }
-  if (envelope.action === "EXIT") {
+  if (action === "EXIT") {
     const candidate: MutableCandidate = {
       action: "EXIT",
       confidence: 1,
@@ -983,14 +988,14 @@ function compileVerifiedEnvelope(
     return candidateWithMetadata(candidate, envelope);
   }
   const candidate: MutableCandidate = {
-    action: envelope.action,
+    action,
     confidence: envelope.confidence,
     poolAddress: envelope.poolAddress,
     effectiveCapUsd: 0,
     maxEntrySizeUsd: 0,
     weight,
     localExitSovereign: false,
-    reason: `copy-signal v2 ${envelope.action} hint passed through without sizing authority`,
+    reason: `copy-signal v2 ${action} hint passed through without sizing authority`,
   };
   return candidateWithMetadata(candidate, envelope);
 }
@@ -1001,15 +1006,29 @@ function compileVerifiedEnvelope(
  * (`action: null`); a local EXIT always wins; `weight` only scales the local
  * cap down (`min(localCap, localCap * weight)`), never above it.
  */
-export function compileFollowerCopySignalV2(
+export async function compileFollowerCopySignalV2(
   input: FollowerCopySignalV2Input,
   context: FollowerCopySignalV2Context,
-): FollowerCopySignalV2Candidate {
+  deps: CopySignalKernelDeps = {},
+): Promise<FollowerCopySignalV2Candidate> {
   const resolution = resolveEnvelopeInput(input, context);
   if (context.localExit === true) return localExitCandidate(resolution);
   if (!resolution.ok) return failOpenCandidate(resolution.reason);
   if (context.feedHealthy === false) {
     return failOpenCandidate("feed is unhealthy — local engine continues unimpeded");
   }
-  return compileVerifiedEnvelope(resolution.envelope, context);
+  const action = await copySignalFollowerActionKernel(
+    {
+      localExit: false,
+      validSignal: true,
+      creatorAction: resolution.envelope.action,
+    },
+    deps,
+  );
+  if (action === null) {
+    return failOpenCandidate(
+      "copy-signal v2 follower action unavailable — local engine continues unimpeded",
+    );
+  }
+  return compileVerifiedEnvelope(resolution.envelope, context, action);
 }

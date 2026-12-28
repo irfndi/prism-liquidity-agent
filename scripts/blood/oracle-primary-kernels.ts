@@ -23,6 +23,16 @@ import {
   isHighVolatilityPriceBpsMilliOracle,
   volatilityPriceBpsMilliOracle,
 } from "./oracle-config-units.js";
+import {
+  blizzBoostIncludedCodeOracle,
+  blizzVerdictDisqualifiesCodeOracle,
+  followerActionCodeOracle,
+} from "./oracle-copy-signal.js";
+import {
+  adjustedBenefitCentsOracle,
+  rebalanceBenefitOkOracle,
+  rebalanceForceOkOracle,
+} from "./oracle-rebalance-force.js";
 import { exitImpactBlocksUnitsOracle } from "./oracle-exit-impact.js";
 
 const fallingKnifeCaseArgSchema = z.object({
@@ -275,6 +285,107 @@ function oracleFeeIlOutput(args: JsonValue): string {
   );
 }
 
+const copySignalArgSchema = z.object({
+  blizz_verdict: z.array(z.object({ name: z.string(), code: z.number().int() })),
+  blizz_boost: z.array(
+    z.object({ name: z.string(), allowlisted: z.boolean(), code: z.number().int() }),
+  ),
+  follower_action: z.array(
+    z.object({
+      name: z.string(),
+      local_exit: z.boolean(),
+      valid_signal: z.boolean(),
+      creator_action: z.number().int(),
+    }),
+  ),
+});
+
+const rebalanceForceArgSchema = z.object({
+  adjusted_benefit: z.array(
+    z.object({
+      name: z.string(),
+      net_cents: z.number().int(),
+      factor_bps: z.number().int(),
+      crystallized_cents: z.number().int(),
+    }),
+  ),
+  benefit_ok: z.array(
+    z.object({
+      name: z.string(),
+      net_cents: z.number().int(),
+      factor_bps: z.number().int(),
+      crystallized_cents: z.number().int(),
+      min_benefit_cents: z.number().int(),
+    }),
+  ),
+  force_ok: z.array(
+    z.object({
+      name: z.string(),
+      net_benefit_cents: z.number().int(),
+      force_eligible: z.boolean(),
+    }),
+  ),
+});
+
+function oracleCopySignalOutput(args: JsonValue): string {
+  const { blizz_verdict, blizz_boost, follower_action } = copySignalArgSchema.parse(args);
+  const rows: unknown[] = [];
+  for (const c of blizz_verdict) {
+    rows.push({
+      family: "blizz_verdict",
+      name: c.name,
+      verdict: blizzVerdictDisqualifiesCodeOracle(c.code),
+    });
+  }
+  for (const c of blizz_boost) {
+    rows.push({
+      family: "blizz_boost",
+      name: c.name,
+      verdict: blizzBoostIncludedCodeOracle(c.allowlisted, c.code),
+    });
+  }
+  for (const c of follower_action) {
+    rows.push({
+      family: "follower_action",
+      name: c.name,
+      verdict: followerActionCodeOracle(c.local_exit, c.valid_signal, c.creator_action),
+    });
+  }
+  return JSON.stringify(rows);
+}
+
+function oracleRebalanceForceOutput(args: JsonValue): string {
+  const { adjusted_benefit, benefit_ok, force_ok } = rebalanceForceArgSchema.parse(args);
+  const rows: unknown[] = [];
+  for (const c of adjusted_benefit) {
+    rows.push({
+      family: "adjusted_benefit",
+      name: c.name,
+      cents: adjustedBenefitCentsOracle(c.net_cents, c.factor_bps, c.crystallized_cents),
+    });
+  }
+  for (const c of benefit_ok) {
+    rows.push({
+      family: "benefit_ok",
+      name: c.name,
+      ok: rebalanceBenefitOkOracle(
+        c.net_cents,
+        c.factor_bps,
+        c.crystallized_cents,
+        c.min_benefit_cents,
+      ),
+    });
+  }
+  for (const c of force_ok) {
+    rows.push({
+      family: "force_ok",
+      name: c.name,
+      force: rebalanceForceOkOracle(c.net_benefit_cents, c.force_eligible),
+    });
+  }
+  return JSON.stringify(rows);
+}
+
 function oracleConfigUnitsOutput(args: JsonValue): string {
   const { volatility, cycles } = configUnitsArgSchema.parse(args);
   const rows: unknown[] = [];
@@ -334,6 +445,8 @@ export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): 
   if (family === "exit-impact") return oracleExitImpactOutput(args);
   if (family === "fee-il") return oracleFeeIlOutput(args);
   if (family === "config-units") return oracleConfigUnitsOutput(args);
+  if (family === "copy-signal") return oracleCopySignalOutput(args);
+  if (family === "rebalance-force") return oracleRebalanceForceOutput(args);
   if (family === "capital") {
     const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
     return JSON.stringify(cases.map((c) => capitalKernelRow(c)));

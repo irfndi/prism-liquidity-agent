@@ -6,43 +6,45 @@
  */
 import { describe, it, expect } from "vitest";
 import {
-  adjustedRebalanceBenefitUsd,
   crystallizedIlUsd,
-  phase2RebalanceVerdict,
   planRedistribution,
   redistributionDue,
 } from "../engine/rebalance-policy.js";
+import {
+  adjustedRebalanceBenefitCentsKernel,
+  rebalanceVerdictKernel,
+} from "../engine/blood-rebalance-force-kernels.js";
 import { rebalanceDirectionOkKernel } from "../engine/blood-policy-kernels.js";
 
-describe("phase2RebalanceVerdict force-threshold off switch", () => {
+describe("rebalance verdict force-threshold off switch (Blood primary)", () => {
   const base = {
     adjustedNetBenefitUsd: 5,
     effectiveMinNetBenefitUsd: 10,
     recoveryProb: 0,
   };
-  it("threshold 0 never forces even at recoveryProb 0", () => {
-    expect(phase2RebalanceVerdict({ ...base, forceThreshold: 0 })).toBe("none");
+  it("threshold 0 never forces even at recoveryProb 0", async () => {
+    expect(await rebalanceVerdictKernel({ ...base, forceThreshold: 0 })).toBe("none");
     // Disabling force does not disable ordinary benefit rebalances.
-    expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 11, forceThreshold: 0 })).toBe(
-      "benefit",
-    );
-  });
-  it("negative and non-finite thresholds never force", () => {
-    expect(phase2RebalanceVerdict({ ...base, forceThreshold: -1 })).toBe("none");
     expect(
-      phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 1, forceThreshold: -0.1 }),
+      await rebalanceVerdictKernel({ ...base, adjustedNetBenefitUsd: 11, forceThreshold: 0 }),
+    ).toBe("benefit");
+  });
+  it("negative and non-finite thresholds never force", async () => {
+    expect(await rebalanceVerdictKernel({ ...base, forceThreshold: -1 })).toBe("none");
+    expect(
+      await rebalanceVerdictKernel({ ...base, adjustedNetBenefitUsd: 1, forceThreshold: -0.1 }),
     ).toBe("none");
     expect(
-      phase2RebalanceVerdict({
+      await rebalanceVerdictKernel({
         ...base,
         adjustedNetBenefitUsd: 1,
         forceThreshold: Number.NEGATIVE_INFINITY,
       }),
     ).toBe("none");
   });
-  it("a positive threshold still force-bypasses the min floor on positive carry", () => {
+  it("a positive threshold still force-bypasses the min floor on positive carry", async () => {
     expect(
-      phase2RebalanceVerdict({
+      await rebalanceVerdictKernel({
         adjustedNetBenefitUsd: 1,
         effectiveMinNetBenefitUsd: 10,
         recoveryProb: 0,
@@ -68,21 +70,51 @@ describe("crystallizedIlUsd", () => {
   });
 });
 
-describe("adjustedRebalanceBenefitUsd", () => {
-  it("factor 0 reproduces the legacy benefit", () => {
-    expect(adjustedRebalanceBenefitUsd(15, 999, 0)).toBe(15);
+describe("adjustedRebalanceBenefitCents (Blood primary)", () => {
+  it("factor 0 reproduces the legacy benefit", async () => {
+    expect(
+      await adjustedRebalanceBenefitCentsKernel({
+        netBenefitUsd: 15,
+        crystallizedUsd: 999,
+        crystallizationFactor: 0,
+      }),
+    ).toBe(1500);
   });
-  it("factor 1 debits the full crystallized IL", () => {
-    expect(adjustedRebalanceBenefitUsd(15, 20, 1)).toBe(-5);
+  it("factor 1 debits the full crystallized IL and saturates at zero carry", async () => {
+    expect(
+      await adjustedRebalanceBenefitCentsKernel({
+        netBenefitUsd: 15,
+        crystallizedUsd: 20,
+        crystallizationFactor: 1,
+      }),
+    ).toBe(0);
   });
-  it("factor 0.5 debits half", () => {
-    expect(adjustedRebalanceBenefitUsd(15, 20, 0.5)).toBe(5);
+  it("factor 0.5 debits half", async () => {
+    expect(
+      await adjustedRebalanceBenefitCentsKernel({
+        netBenefitUsd: 15,
+        crystallizedUsd: 20,
+        crystallizationFactor: 0.5,
+      }),
+    ).toBe(500);
   });
-  it("negative crystallized input never inflates the benefit", () => {
-    expect(adjustedRebalanceBenefitUsd(15, -50, 1)).toBe(15);
+  it("negative crystallized input never inflates the benefit", async () => {
+    expect(
+      await adjustedRebalanceBenefitCentsKernel({
+        netBenefitUsd: 15,
+        crystallizedUsd: -50,
+        crystallizationFactor: 1,
+      }),
+    ).toBe(1500);
   });
-  it("non-finite factor behaves as 0 (no debit)", () => {
-    expect(adjustedRebalanceBenefitUsd(15, 20, Number.NaN)).toBe(15);
+  it("non-finite factor behaves as 0 (no debit)", async () => {
+    expect(
+      await adjustedRebalanceBenefitCentsKernel({
+        netBenefitUsd: 15,
+        crystallizedUsd: 20,
+        crystallizationFactor: Number.NaN,
+      }),
+    ).toBe(1500);
   });
 });
 

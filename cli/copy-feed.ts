@@ -163,6 +163,15 @@ function finishOffline(run: () => void): void {
   }
 }
 
+async function finishOfflineAsync(run: () => Promise<void>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    process.exitCode = 1;
+    printJson({ ok: false, reason: errorMessage(error) });
+  }
+}
+
 function runSignSignal(options: ServeOptions): void {
   const payloadPath = requireOption(options.signSignal, "--sign-signal");
   const keyPath = requireOption(options.signKeyFile, "--sign-key-file with --sign-signal");
@@ -189,7 +198,7 @@ function runVerifySignal(options: ServeOptions): void {
   if (!verdict.ok) process.exitCode = 1;
 }
 
-function runCompileSignal(options: ServeOptions): void {
+async function runCompileSignal(options: ServeOptions): Promise<void> {
   const signalPath = requireOption(options.compileSignal, "--compile-signal");
   const pubkeyPath = requireOption(options.creatorPubkeyFile, "--creator-pubkey-file");
   const raw = readRequiredFile(signalPath, "signal file");
@@ -200,7 +209,7 @@ function runCompileSignal(options: ServeOptions): void {
     publicKeyPem,
     expectedFeedId: options.feedId,
   });
-  const candidate = copySignalV2.compileFollowerCopySignalV2(verdict, {
+  const candidate = await copySignalV2.compileFollowerCopySignalV2(verdict, {
     localMaxEntrySizeUsd: parseLocalMaxEntrySizeUsd(options.localMaxEntrySizeUsd),
     localExit: options.localExit === true,
     nowMs,
@@ -372,7 +381,7 @@ export const copyFeedCommand = new Command("copy-feed")
     "Optional trusted Ed25519 SPKI PEM public key for --verify-pack",
   )
   .option("--current-version <version>", "Override current engine version for --verify-pack")
-  .action((options: ServeOptions) => {
+  .action(async (options: ServeOptions) => {
     if (options.signSignal !== undefined) {
       finishOffline(() => runSignSignal(options));
       return;
@@ -382,7 +391,7 @@ export const copyFeedCommand = new Command("copy-feed")
       return;
     }
     if (options.compileSignal !== undefined) {
-      finishOffline(() => runCompileSignal(options));
+      await finishOfflineAsync(() => runCompileSignal(options));
       return;
     }
     if (options.verifyPack !== undefined) {

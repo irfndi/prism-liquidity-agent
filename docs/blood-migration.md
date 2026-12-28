@@ -1,9 +1,10 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 32 of the
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 34 of the
 42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
-`clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, and
-`ta-profit-floor` are the latest Blood-primary additions; the remaining 11 fixture-covered kernel
+`clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
+`ta-profit-floor`, `copy-signal`, and `rebalance-force` are the latest Blood-primary
+additions; the remaining 8 fixture-covered kernel
 families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -32,27 +33,26 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (32, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (34, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
-`config-units` additions, the batch-19 `exit-impact` addition, and the batch-20
-`falling-knife` and `ta-profit-floor` additions are primary through the shared primary path).
+`config-units` additions, the batch-19 `exit-impact` addition, the batch-20
+`falling-knife` and `ta-profit-floor` additions, and the batch-21
+`copy-signal`/`rebalance-force` additions are primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (11).** Every family below has committed
+**Fixture-covered but unwired kernel families (8).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
 | `ops-market-guards` | 577 |
 | `normal-bidask` | 313 |
-| `copy-signal` | 39 |
-| `rebalance-force` | 2,297 |
 | `market-stage` | 62 |
 | `pool-score` | 312 |
 | `probe` | 76 |
@@ -1176,8 +1176,9 @@ clean.
 - **W11** — `native/blood/rebalance_force_kernels.blood` ports
   `adjusted_rebalance_benefit_cents`, `rebalance_benefit_ok` and
   `rebalance_force_ok` against `adjustedRebalanceBenefitUsd` /
-  `phase2RebalanceVerdict` (`rebalance-force`, 2,328 rows: 1,123
-  adjusted_benefit + 965 benefit_ok + 240 force_ok) plus 10 Blood law replays.
+  `phase2RebalanceVerdict` (`rebalance-force`, 2,297 rows: 1,113
+  adjusted_benefit + 953 benefit_ok + 231 force_ok; Blood primary since Phase 4
+  batch 21, the float mirrors are retired) plus 10 Blood law replays.
   After W11: 23 families, 15,716 rows, `blood test` 205 tests.
 - **W12** — `native/blood/market_stage_kernels.blood` ports
   `market_stage_entry_action`, `market_stage_blocks_enter`,
@@ -1587,10 +1588,11 @@ kernels around copy-signal v2 (Lean twins `blizz_verdict_disqualifies`,
   Blizz verdict codes including an unknown future code, 14 allowlisted × verdict
   boost rows, and 18 follower rows over valid/invalid signals × local EXIT ×
   creator actions 1..4 plus an unknown action on the invalid path) generated
-  from live `isBlizzDisqualified`, `blizzBoostIncluded` and
-  `compileFollowerCopySignalV2` by `scripts/blood/gen-copy-signal-fixtures.ts`;
-  parity in `scripts/blood/parity-copy-signal.ts` re-derives every row from
-  those production functions on each gate run.
+  from the frozen fixture-authoring copy `scripts/blood/oracle-copy-signal.ts`
+  (the production mirrors were retired when the family became Blood primary in
+  Phase 4 batch 21) by `scripts/blood/gen-copy-signal-fixtures.ts`; parity in
+  `scripts/blood/parity-copy-signal.ts` re-derives every row from that frozen
+  copy on each gate run.
 - **What stays in TS.** Envelope parsing/signature verification, feed health,
   expiry/replay guards, confidence, weight clamping and the float
   `effectiveCapUsd` sizing computation stay in `engine/copy-signal-v2.ts`;
@@ -2232,10 +2234,10 @@ gap is the reason.
 Skipped in phase 2B because their production inputs are not integer-exact:
 
 - `ta-profit-floor` — since Phase 4 batch 20 the host quantizes USD to cents and `minNetPct` to bps at the edge and the Blood kernel (`ta_pnl_gate_relative` state conjunction) is primary; the float P&L projection stays TypeScript.
-- `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compare float USD values; the Blood kernel floors inputs to whole cents, so the projected comparison is not the production comparison.
+- `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compared float USD values; since Phase 4 batch 21 the Blood `rebalance-force` kernels are primary over the quantized cent/bps projection and the float mirrors are deleted (the float probability compare and effective minimum-benefit floor stay TS host projections).
 - ~~`exit-impact`~~ — resolved in Phase 4 batch 19: the fractional-basis-point ceiling now runs through the Blood `exit_impact_blocks_units` kernel variant (1e-7 fraction units) and the ENTER skip gate is Blood primary.
 
-Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–20) and the frozen fixtures plus parity scripts are the only oracle. The 11 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
+Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–21) and the frozen fixtures plus parity scripts are the only oracle. The 8 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
 
 **Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
 `engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both
@@ -2546,6 +2548,52 @@ TypeScript twin on the live paths.
   `bench/lean-parity.test.ts` import the frozen copies too, and the test serve shim answers
   both families.
 
+**Phase 4 batch 21 — `copy-signal` and `rebalance-force` Blood primary (2026-12-28).** Both
+fixture-covered families now dispatch through the shared primary batch path
+(`runBloodKernelBatchPrimary`), regardless of `PRISM_BLOOD_KERNEL_WORKER` /
+`PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin on the live paths.
+
+- **`copy-signal`.** `engine/blood-copy-signal-kernels.ts` dispatches the three integer
+  policy predicates: `blizz_verdict_disqualifies` (replaces `isBlizzDisqualified` in
+  `engine/blizz-wallet-service.ts`), `blizz_boost_included` (replaces `blizzBoostIncluded`),
+  and `copy_signal_v2_follower_action` (replaces the inline action map in
+  `compileFollowerCopySignalV2`). The Blizz verdict string projects to the kernel's integer
+  code at the boundary (unknown = 0); creator actions project ENTER/HOLD/REBALANCE/EXIT to
+  codes 1..4. Callers migrated: `cli/blizz.ts` (`walletView` is now async),
+  `engine/copy-trading-signals.ts` (`buildCopyBoostResult` is now async and awaits the
+  inclusion kernel per wallet), and `engine/copy-signal-v2.ts`
+  (`compileFollowerCopySignalV2` is now async; local EXIT is still returned sovereign in the
+  host before dispatch). Envelope parsing, Ed25519 signature verification, expiry/future
+  skew/replay guards, feed health, confidence, weight clamping and the float
+  `effectiveCapUsd` sizing stay TypeScript. Failure policy: `blizz_verdict_disqualifies`
+  and `blizz_boost_included` fail **OPEN** (never disqualify / include the allowlisted
+  wallet — the overlay's unknown-verdict baseline); `copy_signal_v2_follower_action` fails
+  **OPEN** to `action: null` (the local engine continues unimpeded) while local EXIT stays
+  sovereign in the host.
+- **`rebalance-force`.** `engine/blood-rebalance-force-kernels.ts` dispatches
+  `adjusted_rebalance_benefit_cents`, `rebalance_benefit_ok` and `rebalance_force_ok`.
+  Live call site: the Phase-2 REBALANCE verdict in
+  `engine/cycle/live-rebalance-evaluation.ts` (the adjusted benefit is computed by the
+  kernel; the force gate bypasses the minimum floor only when `forceThreshold > 0 AND
+  recoveryProb <= forceThreshold` and the carry is strictly positive). Host projections stay
+  TypeScript at the ingestion edge: USD money is quantized to whole cents (`Math.round`),
+  the crystallization factor to bps (clamped to the config bound [0, 2]), the float
+  probability comparison produces `force_eligible`, and the effective minimum-benefit floor
+  (`effectiveMinRebalanceNetBenefitUsd`, a float ticket-percentage scaling) stays
+  TypeScript before cent quantization. Float-dependent parts skipped from the kernel: the
+  signed float display of `adjustedRebalanceBenefitUsd` (the kernel saturates negative
+  carry at 0 cents), the float `phase2RebalanceVerdict` probability comparison, and the
+  effective floor. The retired TS mirrors (`adjustedRebalanceBenefitUsd`,
+  `phase2RebalanceVerdict` from `engine/rebalance-policy.ts`) are deleted. Failure policy
+  per gate: all three gates fail **SAFE** — an unavailable/unquantizable adjusted benefit
+  is treated as zero carry, and `rebalance_benefit_ok` / `rebalance_force_ok` return false,
+  so the verdict is `none` and no range move crystallizes IL without the kernel decision.
+- **Kept as frozen oracle:** `native/blood/fixtures/copy-signal-cases.json` (39 rows) and
+  `native/blood/fixtures/rebalance-force-cases.json` (2,297 rows) are unchanged; their
+  generators and parity scripts use the frozen fixture-authoring copies
+  `scripts/blood/oracle-copy-signal.ts` and `scripts/blood/oracle-rebalance-force.ts`, and
+  the test serve shim (`scripts/blood/oracle-primary-kernels.ts`) answers both families.
+
 Frozen oracle map (Blood-primary families; the committed fixture table is the contract):
 
 | Family | Fixture | Frozen oracle / parity | Generator |
@@ -2577,6 +2625,8 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `fee-decay` | `fee-decay-cases.json` | `fee-decay-replay.ts` (frozen replay copy) + `oracle-fee-decay.ts` + `parity-fee-decay.ts` | `gen-fee-decay-fixtures.ts` |
 | `fee-il` | `fee-il-cases.json` | `fee-il-replay.ts` (frozen replay copy) + `oracle-fee-il.ts` + `parity.ts` | `gen-fee-il-fixtures.ts` |
 | `config-units` | `config-units-cases.json` | `oracle-config-units.ts` + `parity-config-units.ts` | `gen-config-units-fixtures.ts` |
+| `copy-signal` | `copy-signal-cases.json` | `oracle-copy-signal.ts` + `parity-copy-signal.ts` | `gen-copy-signal-fixtures.ts` |
+| `rebalance-force` | `rebalance-force-cases.json` | `oracle-rebalance-force.ts` + `parity-rebalance-force.ts` | `gen-rebalance-force-fixtures.ts` |
 | `exit-impact` | `exit-impact-cases.json` | `oracle-exit-impact.ts` + `parity.ts` | `gen-exit-impact-fixtures.ts` |
 
 | `cooldown` / `low-yield` / `cooldown-win` | cooldown fixtures | pending #1188 (left untouched) | pending #1188 |

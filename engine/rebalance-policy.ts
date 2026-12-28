@@ -1,8 +1,8 @@
 /**
- * Pure rebalance-policy kernels extracted from the Phase-2 decision path so
- * they are unit-testable without the engine loop (same pattern as
- * engine/cycle/launch-helpers.ts). Lean twins: `adjustedRebalanceBenefit`,
- * `rebalanceDirectionOk`, `redistributionDue` in native/lean/PrismFormal/Kernels.lean.
+ * Pure rebalance-policy helpers extracted from the Phase-2 decision path.
+ * The crystallization-debit and recovery-force verdict are Blood primary
+ * (`engine/blood-rebalance-force-kernels.ts`); directional, reshape and
+ * redistribution helpers stay here.
  */
 
 /**
@@ -21,58 +21,6 @@ export function crystallizedIlUsd(hodlValueUsd: number | null, currentValueUsd: 
     return 0;
   }
   return Math.max(0, hodlValueUsd - currentValueUsd);
-}
-
-/**
- * Simulation net benefit debited by the IL the move crystallizes. The SDK
- * simulation prices future fees against gas/tx costs but never charges the
- * reversible IL that repositioning locks in — moving the range converts a
- * loss price may still undo into a permanent one. `factor` scales the debit
- * (1 = full charge, 0 = legacy behavior); clamped to [0, 2] by config.
- */
-export function adjustedRebalanceBenefitUsd(
-  netBenefitUsd: number,
-  crystallizedUsd: number,
-  factor: number,
-): number {
-  if (!Number.isFinite(netBenefitUsd)) return netBenefitUsd;
-  const debit = Number.isFinite(crystallizedUsd) ? Math.max(0, crystallizedUsd) : 0;
-  const f = Number.isFinite(factor) ? Math.max(0, factor) : 0;
-  return netBenefitUsd - f * debit;
-}
-
-/**
- * Phase-2 rebalance verdict from the adjusted forward net benefit and the OOR
- * recovery probability. The recovery-force path bypasses the configured
- * minimum-benefit floor when price is unlikely to revert, but it may NOT force
- * a negative-EV recenter: forcing requires strictly positive forward carry
- * (`adjustedNetBenefitUsd > 0`). Zero/negative carry returns "none" so the
- * position falls through to HOLD/EXIT instead of crystallizing IL for no
- * forward edge.
- *
- * `forceThreshold <= 0` (or non-finite) disables the force path ENTIRELY —
- * it is the operator's off switch, not a "force at probability 0" trigger
- * (the old `0 <= 0` compare force-rebalanced a flat-history pool at
- * recovery-probability 0 and chased the prism-new top). The normal
- * min-benefit gate below still applies, so disabling force never disables
- * ordinary benefit-driven rebalances.
- */
-export type Phase2RebalanceVerdict = "none" | "force" | "benefit";
-
-function forcePathEnabled(forceThreshold: number): boolean {
-  return Number.isFinite(forceThreshold) && forceThreshold > 0;
-}
-
-export function phase2RebalanceVerdict(args: {
-  readonly adjustedNetBenefitUsd: number;
-  readonly effectiveMinNetBenefitUsd: number;
-  readonly recoveryProb: number;
-  readonly forceThreshold: number;
-}): Phase2RebalanceVerdict {
-  if (forcePathEnabled(args.forceThreshold) && args.recoveryProb <= args.forceThreshold) {
-    return args.adjustedNetBenefitUsd > 0 ? "force" : "none";
-  }
-  return args.adjustedNetBenefitUsd > args.effectiveMinNetBenefitUsd ? "benefit" : "none";
 }
 
 export type RebalanceDirection = "both" | "up" | "down";

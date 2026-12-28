@@ -32,12 +32,15 @@ import { isPositionLossCapBreached } from "../position-loss-cap.js";
 import { evaluateMakerUnwindKernel, type ExitKernelDeps } from "./blood-exit-pipeline.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { rebalanceDirectionOkKernel } from "../blood-policy-kernels.js";
+import {
+  adjustedRebalanceBenefitCentsKernel,
+  rebalanceVerdictKernel,
+  type RebalanceVerdict,
+} from "../blood-rebalance-force-kernels.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import { DEFAULT_TREMOR_EXIT_MIN_DROPS, TREMOR_EXIT_WINDOW_MS } from "../tremor-exit.js";
 import {
-  adjustedRebalanceBenefitUsd,
   crystallizedIlUsd,
-  phase2RebalanceVerdict,
   planRedistribution,
   redistributionAnchorBinId,
 } from "../rebalance-policy.js";
@@ -135,16 +138,6 @@ function resolveRebalanceForwardDailyFeesUsd(frame: LivePoolFrame): number {
   );
   if (stable !== null) return stable;
   return hasMeasuredFees(frame.metrics) ? frame.pool.fees24hUsd : 0;
-}
-
-function adjustedRebalanceNetBenefitUsd(
-  sim: { readonly netBenefitUsd: number; readonly forwardFeesUsd?: number | undefined },
-  crystallizedUsd: number,
-  crystallizationFactor: number,
-): number {
-  return sim.forwardFeesUsd !== undefined
-    ? sim.netBenefitUsd
-    : adjustedRebalanceBenefitUsd(sim.netBenefitUsd, crystallizedUsd, crystallizationFactor);
 }
 
 function shouldWithholdForceRebalance(
@@ -1094,11 +1087,18 @@ export function installRebalanceEvaluationHelpers(
       // cost inside netBenefitUsd; legacy/mock/paper shapes still carry the
       // pre-crystallization net and get the debit applied here.
       const forwardFeesUsd = resolveSimForwardFeesUsd(sim);
-      const adjustedNetBenefitUsd = adjustedRebalanceNetBenefitUsd(
-        sim,
-        crystallizedUsd,
-        crystallizationFactor,
+      const adjustedBenefitCents = yield* failOpenPromise(
+        "live-rebalance.adjusted-benefit-blood",
+        () =>
+          adjustedRebalanceBenefitCentsKernel({
+            netBenefitUsd: sim.netBenefitUsd,
+            crystallizedUsd,
+            crystallizationFactor,
+            applyDebit: forwardFeesUsd === undefined,
+          }),
+        () => null,
       );
+      const adjustedNetBenefitUsd = adjustedBenefitCents === null ? 0 : adjustedBenefitCents / 100;
       logger.info(
         `[rebalance-sim] ${frame.poolAddress} source=${sim.source} pendingFees=$${sim.estimatedFeesUsd.toFixed(2)} forwardFees=$${formatForwardFeesUsd(forwardFeesUsd)} cost=$${sim.estimatedCostUsd.toFixed(2)} net=$${sim.netBenefitUsd.toFixed(2)} crystallized=$${crystallizedUsd.toFixed(2)} adjusted=$${adjustedNetBenefitUsd.toFixed(2)}`,
       );
@@ -1192,18 +1192,8 @@ export function installRebalanceEvaluationHelpers(
       function buildPhase2RebalanceDecision(
         recoveryProb: number,
         netBenefitUsd: number,
+        verdict: RebalanceVerdict,
       ): AgentDecision | null {
-        const effectiveMinNetBenefitUsd = effectiveMinRebalanceNetBenefitUsd({
-          configuredUsd: rt.config.minRebalanceNetBenefitUsd,
-          pct: rt.config.minRebalanceNetBenefitPct,
-          ticketUsd: pos.currentValueUsd,
-        });
-        const verdict = phase2RebalanceVerdict({
-          adjustedNetBenefitUsd: netBenefitUsd,
-          effectiveMinNetBenefitUsd,
-          recoveryProb,
-          forceThreshold: rt.config.oorRecoveryForceRebalanceThreshold,
-        });
         if (verdict === "none") return null;
         const forceRebalance = verdict === "force";
         return {
@@ -1222,8 +1212,34 @@ export function installRebalanceEvaluationHelpers(
         } as const;
       }
 
-      const decision = buildPhase2RebalanceDecision(recoveryProb, adjustedNetBenefitUsd);
-      yield* maybeRecordForceRebalanceWithheld(pos, recoveryProb, adjustedNetBenefitUsd, decision);
+      const effectiveMinNetBenefitUsd = effectiveMinRebalanceNetBenefitUsd({
+        configuredUsd: rt.config.minRebalanceNetBenefitUsd,
+        pct: rt.config.minRebalanceNetBenefitPct,
+        ticketUsd: pos.currentValueUsd,
+      });
+      let verdict: RebalanceVerdict = "none";
+      if (adjustedBenefitCents !== null) {
+        verdict = yield* failOpenPromise(
+          "live-rebalance.verdict-blood",
+          () =>
+            rebalanceVerdictKernel({
+              adjustedNetBenefitUsd,
+              effectiveMinNetBenefitUsd,
+              recoveryProb,
+              forceThreshold: rt.config.oorRecoveryForceRebalanceThreshold,
+            }),
+          () => "none" as const,
+        );
+      }
+      const decision = buildPhase2RebalanceDecision(recoveryProb, adjustedNetBenefitUsd, verdict);
+      if (adjustedBenefitCents !== null) {
+        yield* maybeRecordForceRebalanceWithheld(
+          pos,
+          recoveryProb,
+          adjustedNetBenefitUsd,
+          decision,
+        );
+      }
       return decision;
     });
   }

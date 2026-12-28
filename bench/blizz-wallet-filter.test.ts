@@ -24,14 +24,16 @@ import {
 } from "../engine/copy-trading-signals.js";
 import {
   assessBlizzWallets,
-  blizzBoostIncluded,
   fetchBlizzAssessBatch,
-  isBlizzDisqualified,
   parseBlizzAssessResponse,
   resolveBlizzAssessPeriodDays,
   type BlizzAssessSettings,
   type BlizzVerdictCode,
 } from "../engine/blizz-wallet-service.js";
+import {
+  blizzBoostIncludedKernel,
+  isBlizzDisqualifiedKernel,
+} from "../engine/blood-copy-signal-kernels.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 import {
   COPY_SIGNAL_V2_SCHEMA_VERSION,
@@ -114,7 +116,7 @@ function jsonResponse<T>(body: T, status = 200): Response {
 // ─── Direct service: parsing + disqualification ─────────────────────────────
 
 describe("blizz service parsing", () => {
-  it("disqualifies only do_not_copy; every other verdict keeps the boost", () => {
+  it("disqualifies only do_not_copy; every other verdict keeps the boost", async () => {
     const codes: ReadonlyArray<BlizzVerdictCode | null | undefined> = [
       "copy_small",
       "copy_buys_set_stops",
@@ -124,12 +126,12 @@ describe("blizz service parsing", () => {
       undefined,
     ];
     for (const code of codes) {
-      expect(isBlizzDisqualified(code), String(code)).toBe(false);
-      expect(blizzBoostIncluded(true, code), String(code)).toBe(true);
-      expect(blizzBoostIncluded(false, code), String(code)).toBe(false);
+      expect(await isBlizzDisqualifiedKernel(code), String(code)).toBe(false);
+      expect(await blizzBoostIncludedKernel(true, code), String(code)).toBe(true);
+      expect(await blizzBoostIncludedKernel(false, code), String(code)).toBe(false);
     }
-    expect(isBlizzDisqualified("do_not_copy")).toBe(true);
-    expect(blizzBoostIncluded(true, "do_not_copy")).toBe(false);
+    expect(await isBlizzDisqualifiedKernel("do_not_copy")).toBe(true);
+    expect(await blizzBoostIncludedKernel(true, "do_not_copy")).toBe(false);
   });
 
   it("parses exact wallet matches and drops unrequested/mismatched entries", () => {
@@ -188,14 +190,14 @@ describe("blizz service parsing", () => {
       "no_data",
     ]);
     await fc.assert(
-      fc.property(fc.jsonValue(), (raw) => {
+      fc.property(fc.jsonValue(), async (raw) => {
         const parsed = parseBlizzAssessResponse(raw, requested, 14);
         for (const [wallet, assessment] of parsed) {
           expect(requested).toContain(wallet);
           expect(assessment.period).toBe(14);
           if (assessment.verdictCode !== null)
             expect(validCodes.has(assessment.verdictCode)).toBe(true);
-          expect(isBlizzDisqualified(assessment.verdictCode)).toBe(
+          expect(await isBlizzDisqualifiedKernel(assessment.verdictCode)).toBe(
             assessment.verdictCode === "do_not_copy",
           );
         }

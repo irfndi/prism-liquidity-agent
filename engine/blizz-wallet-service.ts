@@ -115,23 +115,6 @@ export function shouldSendBlizzApiKey(settings: BlizzAssessSettings): boolean {
   }
 }
 
-/** Only `do_not_copy` disqualifies. Every other verdict (and unknown) fails open. */
-export function isBlizzDisqualified(code: BlizzVerdictCode | null | undefined): boolean {
-  return code === "do_not_copy";
-}
-
-/**
- * Pure boost-inclusion predicate (Lean twin `blizz_boost_included`): a wallet
- * contributes to the copy-signal boost iff it is allowlisted and its Blizz
- * verdict — when known — is not `do_not_copy`. Unknown verdicts include.
- */
-export function blizzBoostIncluded(
-  allowlisted: boolean,
-  verdictCode: BlizzVerdictCode | null | undefined,
-): boolean {
-  return allowlisted && !isBlizzDisqualified(verdictCode);
-}
-
 // ─── Defensive response parsing ──────────────────────────────────────────────
 
 interface RawBlizzEntry {

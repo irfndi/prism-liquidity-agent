@@ -125,11 +125,11 @@ import {
   DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   resolveRealizedTimeInRangeMinTrackedMs,
 } from "../engine/range-stats.js";
+import { redistributionDue } from "../engine/rebalance-policy.js";
 import {
-  adjustedRebalanceBenefitUsd,
-  phase2RebalanceVerdict,
-  redistributionDue,
-} from "../engine/rebalance-policy.js";
+  adjustedRebalanceBenefitCentsKernel,
+  rebalanceVerdictKernel,
+} from "../engine/blood-rebalance-force-kernels.js";
 import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
 import {
   binVolatilityPriceBps,
@@ -269,11 +269,11 @@ import {
   shouldScaleInRunner,
   shouldScaleInWinner,
 } from "../engine/launch-position.js";
+import { type BlizzVerdictCode } from "../engine/blizz-wallet-service.js";
 import {
-  blizzBoostIncluded,
-  isBlizzDisqualified,
-  type BlizzVerdictCode,
-} from "../engine/blizz-wallet-service.js";
+  blizzBoostIncludedKernel,
+  isBlizzDisqualifiedKernel,
+} from "../engine/blood-copy-signal-kernels.js";
 import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
@@ -3691,7 +3691,7 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
 });
 
 // ── HawkFi borrowings kernels (crystallization debit, launch TP, direction, reshape) ──
-// Real TS sources of truth: adjustedRebalanceBenefitUsd / rebalanceDirectionOk /
+// Real sources of truth: blood-rebalance-force-kernels / rebalanceDirectionOk /
 // redistributionDue (engine/rebalance-policy.ts) and
 // launchEquityTakeProfitTriggered (engine/cycle/launch-helpers.ts).
 // Host projections (Kernels.lean header): money in whole cents; factor in bps;
@@ -3705,7 +3705,7 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
 describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
   const hawkBool = (b: boolean): string => (b ? "True{}" : "False{}");
 
-  it("crystallization debit kernel matches adjustedRebalanceBenefitUsd", () => {
+  it("crystallization debit kernel matches the Blood adjusted-benefit kernel", async () => {
     const vectors = [
       { net: 15, crystallized: 20, factor: 0.5 },
       { net: 15, crystallized: 20, factor: 1 },
@@ -3717,18 +3717,23 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
       { net: 100, crystallized: 33.33, factor: 2 },
     ] as const;
     for (const v of vectors) {
-      const ts = adjustedRebalanceBenefitUsd(v.net, v.crystallized, v.factor);
-      const expectedC = BigInt(Math.max(0, Math.round(ts * 100)));
       const args = [
         toNat(v.net),
         `${Math.round(v.factor * 10_000)}n`,
         toNat(Math.max(0, v.crystallized)),
       ].join(", ");
-      expect(runLeanNat(`K.adjustedRebalanceBenefitCents(${args})`)).toBe(expectedC);
+      const cents = await adjustedRebalanceBenefitCentsKernel({
+        netBenefitUsd: v.net,
+        crystallizedUsd: v.crystallized,
+        crystallizationFactor: v.factor,
+      });
+      expect(cents, JSON.stringify(v)).toBe(
+        Number(runLeanNat(`K.adjustedRebalanceBenefitCents(${args})`)),
+      );
     }
   });
 
-  it("rebalance benefit gate kernel matches adjusted > minBenefit (program.ts:14547)", () => {
+  it("rebalance benefit gate kernel matches adjusted > minBenefit (program.ts:14547)", async () => {
     // The gate is inline in buildPhase2RebalanceDecision: a non-force
     // rebalance holds when adjustedNetBenefitUsd <= minRebalanceNetBenefitUsd,
     // i.e. it is allowed iff adjusted > minBenefit. The kernel saturates
@@ -3745,19 +3750,29 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
       { net: 25, crystallized: 10, factor: 0.5, minBenefit: 20.01 },
     ] as const;
     for (const v of vectors) {
-      const adjusted = adjustedRebalanceBenefitUsd(v.net, v.crystallized, v.factor);
-      const tsAllowed = adjusted > v.minBenefit;
+      const adjustedCents = await adjustedRebalanceBenefitCentsKernel({
+        netBenefitUsd: v.net,
+        crystallizedUsd: v.crystallized,
+        crystallizationFactor: v.factor,
+      });
+      const verdict = await rebalanceVerdictKernel({
+        adjustedNetBenefitUsd: (adjustedCents ?? 0) / 100,
+        effectiveMinNetBenefitUsd: v.minBenefit,
+        recoveryProb: 1,
+        forceThreshold: 0,
+      });
+      const tsAllowed = verdict === "benefit";
       const args = [
         toNat(v.net),
         `${Math.round(v.factor * 10_000)}n`,
         toNat(Math.max(0, v.crystallized)),
         toNat(v.minBenefit),
       ].join(", ");
-      expect(runLeanBool(`K.rebalanceBenefitOk(${args})`)).toBe(tsAllowed);
+      expect(runLeanBool(`K.rebalanceBenefitOk(${args})`), JSON.stringify(v)).toBe(tsAllowed);
     }
   });
 
-  it("recovery-force rebalance guard matches positive-carry requirement", () => {
+  it("recovery-force rebalance guard matches positive-carry requirement", async () => {
     // TS: force-rebalance requires recoveryProb <= forceThreshold AND
     // adjustedNetBenefitUsd > 0; non-positive carry is withheld.
     const vectors = [
@@ -3773,12 +3788,12 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
     ] as const;
     for (const v of vectors) {
       const tsForce =
-        phase2RebalanceVerdict({
+        (await rebalanceVerdictKernel({
           adjustedNetBenefitUsd: v.net,
           effectiveMinNetBenefitUsd: 10,
           recoveryProb: v.recoveryProb,
           forceThreshold: v.forceThreshold,
-        }) === "force";
+        })) === "force";
       const netCents = BigInt(Math.max(0, Math.round(v.net * 100)));
       const lean = runLeanBool(`K.rebalanceForceOk(${netCents}n, ${hawkBool(v.forceEligible)})`);
       expect(lean, JSON.stringify(v)).toBe(tsForce);
@@ -8192,7 +8207,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
   const signed = (overrides: Partial<CopySignalV2Payload> = {}) =>
     signCopySignalV2(payload(overrides), keys.privateKey);
 
-  it("copy_signal_v2_effective_cap matches compileFollowerCopySignalV2 cap scaling", () => {
+  it("copy_signal_v2_effective_cap matches compileFollowerCopySignalV2 cap scaling", async () => {
     for (const localCapUsd of [300, 500]) {
       for (const weight of [0.01, 0.25, 0.5, 1]) {
         const verdict = verifyCopySignalV2(signed({ weight }), {
@@ -8200,7 +8215,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
           publicKeyPem,
         });
         expect(verdict.ok).toBe(true);
-        const candidate = compileFollowerCopySignalV2(verdict, {
+        const candidate = await compileFollowerCopySignalV2(verdict, {
           localMaxEntrySizeUsd: localCapUsd,
           localExit: false,
           nowMs: NOW,
@@ -8220,7 +8235,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
     }
 
     for (const badWeight of [0, 1.5]) {
-      const candidate = compileFollowerCopySignalV2(
+      const candidate = await compileFollowerCopySignalV2(
         { ...signed(), weight: badWeight },
         {
           localMaxEntrySizeUsd: 500,
@@ -8237,7 +8252,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
       ).toBe(0);
     }
 
-    const unverified = compileFollowerCopySignalV2(
+    const unverified = await compileFollowerCopySignalV2(
       { ...signed(), confidence: 0.5 },
       {
         localMaxEntrySizeUsd: 500,
@@ -8251,7 +8266,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
     expect(Number(runLeanNat("K.copy_signal_v2_effective_cap(False{}, 50000n, 5000n)"))).toBe(0);
   });
 
-  it("copy_signal_v2_follower_action matches compileFollowerCopySignalV2 sovereignty/fail-open", () => {
+  it("copy_signal_v2_follower_action matches compileFollowerCopySignalV2 sovereignty/fail-open", async () => {
     for (const action of ACTIONS) {
       const verdict = verifyCopySignalV2(signed({ action }), {
         nowMs: NOW,
@@ -8259,7 +8274,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
       });
       expect(verdict.ok).toBe(true);
       for (const localExit of [false, true]) {
-        const candidate = compileFollowerCopySignalV2(verdict, {
+        const candidate = await compileFollowerCopySignalV2(verdict, {
           localMaxEntrySizeUsd: 500,
           localExit,
           nowMs: NOW,
@@ -8294,7 +8309,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
     ];
     for (const { label, input } of invalidInputs) {
       for (const localExit of [false, true]) {
-        const candidate = compileFollowerCopySignalV2(input, {
+        const candidate = await compileFollowerCopySignalV2(input, {
           localMaxEntrySizeUsd: 500,
           localExit,
           nowMs: NOW,
@@ -8375,7 +8390,7 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
     }
   });
 
-  it("blizz_verdict_disqualifies + blizz_boost_included match the TS overlay helpers", () => {
+  it("blizz_verdict_disqualifies + blizz_boost_included match the Blood kernel helpers", async () => {
     const verdictCodes: ReadonlyArray<{
       readonly label: string;
       readonly verdict: BlizzVerdictCode | null;
@@ -8390,19 +8405,23 @@ describeIf("lean parity marketplace config packs + copy-signal v2 (#500)", () =>
     ];
     for (const { label, verdict, code } of verdictCodes) {
       expect(runLeanBool(`K.blizz_verdict_disqualifies(${code}n)`), label).toBe(
-        isBlizzDisqualified(verdict),
+        await isBlizzDisqualifiedKernel(verdict),
       );
       for (const allowlisted of [false, true]) {
         expect(
           runLeanBool(`K.blizz_boost_included(${boolLit(allowlisted)}, ${code}n)`),
           `${label} allowlisted=${String(allowlisted)}`,
-        ).toBe(blizzBoostIncluded(allowlisted, verdict));
+        ).toBe(await blizzBoostIncludedKernel(allowlisted, verdict));
       }
     }
     // Kernel-side unknown codes beyond the enumerated set fail open exactly
-    // like the TS unknown (null) verdict.
-    expect(runLeanBool("K.blizz_verdict_disqualifies(99n)")).toBe(isBlizzDisqualified(null));
-    expect(runLeanBool("K.blizz_boost_included(True{}, 99n)")).toBe(blizzBoostIncluded(true, null));
+    // like the unknown (null) verdict.
+    expect(runLeanBool("K.blizz_verdict_disqualifies(99n)")).toBe(
+      await isBlizzDisqualifiedKernel(null),
+    );
+    expect(runLeanBool("K.blizz_boost_included(True{}, 99n)")).toBe(
+      await blizzBoostIncludedKernel(true, null),
+    );
   });
 });
 

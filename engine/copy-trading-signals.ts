@@ -21,9 +21,9 @@ import type { AgentDecision } from "./types.js";
 import { createLogger } from "./logger.js";
 import { failOpenPromise } from "./promise-seam.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
+import { blizzBoostIncludedKernel } from "./blood-copy-signal-kernels.js";
 import {
   assessBlizzWallets,
-  blizzBoostIncluded,
   normalizeBlizzApiUrl,
   resolveBlizzAssessPeriodDays,
   shouldSendBlizzApiKey,
@@ -535,18 +535,43 @@ function blizzCacheServe(
 }
 
 /**
+ * Which of `wallets` the Blood copy-signal kernel includes in the boost
+ * (allowlisted AND not `do_not_copy`), dispatching once per unique wallet.
+ */
+async function blizzIncludedWallets(
+  allowed: ReadonlySet<string>,
+  blizzAssessments: ReadonlyMap<string, BlizzWalletAssessment>,
+  wallets: ReadonlyArray<string>,
+): Promise<ReadonlySet<string>> {
+  const inclusion = new Map<string, boolean>();
+  const included = new Set<string>();
+  for (const wallet of wallets) {
+    let verdict = inclusion.get(wallet);
+    if (verdict === undefined) {
+      verdict = await blizzBoostIncludedKernel(
+        allowed.has(wallet),
+        blizzAssessments.get(wallet)?.verdictCode,
+      );
+      inclusion.set(wallet, verdict);
+    }
+    if (verdict) included.add(wallet);
+  }
+  return included;
+}
+
+/**
  * Pure per-pool result assembly from a fetched payload + verified v2 batch:
  * v1 allowlist/staleness/dedup filtering (unchanged), plus the verified v2
  * summary whose non-EXIT creator wallet joins the bounded boost set.
  */
-function buildCopyBoostResult<T>(
+async function buildCopyBoostResult<T>(
   raw: T,
   batch: VerifiedV2Batch,
   poolAddress: string,
   now: number,
   settings: CopySignalConfig,
   blizzAssessments: ReadonlyMap<string, BlizzWalletAssessment>,
-): CopySignalResult {
+): Promise<CopySignalResult> {
   const parsed = parseCopySignalPayload(raw);
   const allowed = new Set(settings.wallets);
   const seen = new Set<string>();
@@ -562,15 +587,9 @@ function buildCopyBoostResult<T>(
     return accepted;
   });
   // Blizz overlay: only a KNOWN `do_not_copy` verdict removes a wallet from
-  // the boost set (unknown/absent assessments include via blizzBoostIncluded).
-  // The v2 summary itself is untouched — cap clamp, creator EXIT hint, and
-  // replay consumption below/outside this function do not change.
-  const valid = preBlizzValid.filter((signal) =>
-    blizzBoostIncluded(
-      allowed.has(signal.wallet),
-      blizzAssessments.get(signal.wallet)?.verdictCode,
-    ),
-  );
+  // the boost set (unknown/absent assessments include via the copy-signal
+  // kernel). The v2 summary itself is untouched — cap clamp, creator EXIT
+  // hint, and replay consumption below/outside this function do not change.
   const v2 = summarizeCopySignalV2(batch, poolAddress, now, settings);
   const v2BoostWallets: string[] = [];
   if (v2 !== undefined && v2.action !== null && v2.action !== "EXIT" && v2.creatorWallet !== null) {
@@ -579,12 +598,16 @@ function buildCopyBoostResult<T>(
   const contributingWallets = [
     ...new Set([...preBlizzValid.map((signal) => signal.wallet), ...v2BoostWallets]),
   ];
+  const includedWallets = await blizzIncludedWallets(
+    allowed,
+    blizzAssessments,
+    contributingWallets,
+  );
+  const valid = preBlizzValid.filter((signal) => includedWallets.has(signal.wallet));
   const blizzDisqualifiedWallets = contributingWallets.filter(
-    (wallet) => !blizzBoostIncluded(allowed.has(wallet), blizzAssessments.get(wallet)?.verdictCode),
+    (wallet) => !includedWallets.has(wallet),
   );
-  const filteredV2BoostWallets = v2BoostWallets.filter((wallet) =>
-    blizzBoostIncluded(allowed.has(wallet), blizzAssessments.get(wallet)?.verdictCode),
-  );
+  const filteredV2BoostWallets = v2BoostWallets.filter((wallet) => includedWallets.has(wallet));
   const wallets = [
     ...new Set([...valid.map((signal) => signal.wallet), ...filteredV2BoostWallets]),
   ];
@@ -848,19 +871,6 @@ export const CopySignalLive = Layer.effect(
     // otherwise build a result (contributing wallets exist) — never on the
     // feed backoff / no-boost returns. Fail-open: any failure yields an
     // empty assessment map and the baseline boost stands unchanged.
-    const buildBoostWithBlizz = async <T>(
-      raw: T,
-      batch: VerifiedV2Batch,
-      poolAddress: string,
-      now: number,
-      settings: CopySignalConfig,
-    ): Promise<CopySignalResult> => {
-      const baseline = buildCopyBoostResult(raw, batch, poolAddress, now, settings, new Map());
-      if (baseline.wallets.length === 0) return baseline;
-      const blizzAssessments = await getBlizzAssessments(baseline.wallets, settings, now);
-      if (blizzAssessments.size === 0) return baseline;
-      return buildCopyBoostResult(raw, batch, poolAddress, now, settings, blizzAssessments);
-    };
     const getBoost = (poolAddress: string, now: number): Effect.Effect<CopySignalResult, never> =>
       Effect.gen(function* () {
         const settings = currentSettings();
@@ -907,10 +917,35 @@ export const CopySignalLive = Layer.effect(
         // A rejection used to be a DEFECT (`Effect.promise` types its error
         // `never`), so the documented "failure yields an empty assessment map
         // and the baseline boost stands unchanged" policy could never run.
+        let fallbackResult: CopySignalResult | null = null;
         return yield* failOpenPromise(
           "copy-signals.blizz-overlay",
-          () => buildBoostWithBlizz(raw, batch, poolAddress, now, settings),
-          () => buildCopyBoostResult(raw, batch, poolAddress, now, settings, new Map()),
+          async () => {
+            fallbackResult = await buildCopyBoostResult(
+              raw,
+              batch,
+              poolAddress,
+              now,
+              settings,
+              new Map(),
+            );
+            if (fallbackResult.wallets.length === 0) return fallbackResult;
+            const blizzAssessments = await getBlizzAssessments(
+              fallbackResult.wallets,
+              settings,
+              now,
+            );
+            if (blizzAssessments.size === 0) return fallbackResult;
+            return await buildCopyBoostResult(
+              raw,
+              batch,
+              poolAddress,
+              now,
+              settings,
+              blizzAssessments,
+            );
+          },
+          () => fallbackResult ?? { boost: 0, wallets: [], ignored: 0 },
         );
       });
     return { getBoost } satisfies CopySignalApi;

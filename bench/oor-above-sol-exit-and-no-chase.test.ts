@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
-import { phase2RebalanceVerdict } from "../engine/rebalance-policy.js";
+import { rebalanceVerdictKernel } from "../engine/blood-rebalance-force-kernels.js";
 import {
   shouldWithholdSingleSidedOorAboveChase,
   singleSidedOorAboveExitReason,
@@ -47,24 +47,24 @@ const POSITION_ID = "paper-oor-above-lock";
 
 // ─── Pure force-threshold switch ────────────────────────────────────────────
 
-describe("phase2RebalanceVerdict — force threshold off switch", () => {
+describe("rebalance verdict — force threshold off switch (Blood primary)", () => {
   const base = {
     adjustedNetBenefitUsd: 1,
     effectiveMinNetBenefitUsd: 10,
     recoveryProb: 0,
   };
-  it("threshold 0 never forces even at recoveryProb 0", () => {
-    expect(phase2RebalanceVerdict({ ...base, forceThreshold: 0 })).toBe("none");
-    expect(phase2RebalanceVerdict({ ...base, forceThreshold: -1 })).toBe("none");
-    expect(phase2RebalanceVerdict({ ...base, forceThreshold: Number.NaN })).toBe("none");
+  it("threshold 0 never forces even at recoveryProb 0", async () => {
+    expect(await rebalanceVerdictKernel({ ...base, forceThreshold: 0 })).toBe("none");
+    expect(await rebalanceVerdictKernel({ ...base, forceThreshold: -1 })).toBe("none");
+    expect(await rebalanceVerdictKernel({ ...base, forceThreshold: Number.NaN })).toBe("none");
   });
-  it("the normal min-benefit gate still applies when force is disabled", () => {
-    expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 11, forceThreshold: 0 })).toBe(
-      "benefit",
-    );
+  it("the normal min-benefit gate still applies when force is disabled", async () => {
+    expect(
+      await rebalanceVerdictKernel({ ...base, adjustedNetBenefitUsd: 11, forceThreshold: 0 }),
+    ).toBe("benefit");
   });
-  it("a positive threshold keeps the force path on positive carry", () => {
-    expect(phase2RebalanceVerdict({ ...base, forceThreshold: 0.2 })).toBe("force");
+  it("a positive threshold keeps the force path on positive carry", async () => {
+    expect(await rebalanceVerdictKernel({ ...base, forceThreshold: 0.2 })).toBe("force");
   });
 });
 
