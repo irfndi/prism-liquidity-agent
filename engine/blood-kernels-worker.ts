@@ -878,11 +878,10 @@ export async function runBloodKernelPrimary<T>(
 ): Promise<BloodKernelPrimaryOutcome<T>> {
   const worker = options.worker ?? sharedWorkerFor(options.env ?? process.env);
   const generation = shadowState.generation;
-  const current = shadowState.generation === generation;
   shadowState.calls += 1;
   familyShadowState(options.family).calls += 1;
   if (worker === null) {
-    notePrimaryFailure(options.family, current);
+    notePrimaryFailure(options.family, shadowState.generation === generation);
     return {
       ok: false,
       code: "unavailable",
@@ -894,18 +893,19 @@ export async function runBloodKernelPrimary<T>(
   try {
     raw = await worker.request(options.family, options.args);
   } catch (error) {
+    const current = shadowState.generation === generation;
     notePrimaryFailure(options.family, current);
     if (current) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
     return workerFailureOutcome(error instanceof Error ? error : new Error(String(error)));
   }
-  if (current) {
+  if (shadowState.generation === generation) {
     shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
     recordLatency(options.family, performance.now() - started);
   }
   try {
     return { ok: true, value: parseBloodResult(raw, options.schema) };
   } catch (error) {
-    notePrimaryFailure(options.family, current);
+    notePrimaryFailure(options.family, shadowState.generation === generation);
     return {
       ok: false,
       code: "malformed_result",

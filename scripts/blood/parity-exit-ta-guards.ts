@@ -19,7 +19,6 @@ import {
   taExhaustionSignals,
   taExhaustionVote,
 } from "../../engine/ta-exhaustion.js";
-import { isTaEnterBlocked, type TaSignal } from "../../engine/ta-signals.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
 
 type Diff = string;
@@ -414,23 +413,6 @@ function taExhaustedExpect(c: TaExhaustedCase): boolean {
   return isTaExhausted(c.rsi_overbought, c.above_bb_upper, c.macd_first_green);
 }
 
-function taSignal(c: TaEnterBlockedCase): TaSignal | null {
-  if (!c.known) return null;
-  return {
-    percentB: 0.5,
-    supertrendDirection: "up",
-    supportPrice: 100,
-    brokenSupport: c.broken_support,
-    atSupport: false,
-    athProximity: 0.8,
-    extendedTop: c.extended_top,
-  };
-}
-
-function taEnterBlockedExpect(c: TaEnterBlockedCase): boolean {
-  return isTaEnterBlocked(c.enabled, taSignal(c));
-}
-
 interface Cashflow {
   readonly mark_c: number;
   readonly fees_c: number;
@@ -669,9 +651,6 @@ function checkExitSections(f: ExitTaGuardFixture, stale: Diff[]): void {
   for (const c of f.ta_exhausted) {
     pushBoolField(stale, `${c.name}.expected_fires`, taExhaustedExpect(c), c.expected_fires);
   }
-  for (const c of f.ta_enter_blocked) {
-    pushBoolField(stale, `${c.name}.expected_blocks`, taEnterBlockedExpect(c), c.expected_blocks);
-  }
 }
 
 function checkTaAccountingSections(f: ExitTaGuardFixture, stale: Diff[]): void {
@@ -887,9 +866,9 @@ function compareTaEnterBlocked(
       diffs.push(rowMismatchLabel(c.name, got, current));
       continue;
     }
-    const want = taEnterBlockedExpect(c);
+    const want = c.expected_blocks;
     if (got.blocks !== want) {
-      diffs.push(`${c.name}.blocks: blood ${String(got.blocks)} ts ${String(want)}`);
+      diffs.push(`${c.name}.blocks: blood ${String(got.blocks)} expected ${String(want)}`);
     }
   }
   return index;
