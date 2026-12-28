@@ -10,6 +10,7 @@ import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { classifyOorSide } from "../entry-range-guard.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
+import { shouldWithholdSingleSidedOorAboveChase } from "../single-sided-oor-exit.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import { underlyingErrorMessage } from "../errors.js";
@@ -78,6 +79,7 @@ import {
 } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import { resolveFrameValuedBins } from "./active-band-depth.js";
+import { evaluateUpwardRebalanceOverextensionGate } from "./upward-rebalance-overextension.js";
 import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   isNetBleedCandidate,
@@ -151,6 +153,9 @@ function shouldWithholdForceRebalance(
   adjustedNetBenefitUsd: number,
   forceThreshold: number,
 ): boolean {
+  // Threshold <= 0 disables the force path entirely: no withhold telemetry
+  // for a path that cannot fire.
+  if (!Number.isFinite(forceThreshold) || forceThreshold <= 0) return false;
   return recoveryProb <= forceThreshold && adjustedNetBenefitUsd <= 0;
 }
 
@@ -916,6 +921,7 @@ export function installRebalanceEvaluationHelpers(
     driftPct: number,
     positionCenter: number,
   ): Effect.Effect<AgentDecision | null, never> {
+    // oxlint-disable-next-line complexity -- phase-2 rebalance gate matrix (width/direction/overextension/single-sided/gas/recovery/benefit).
     return Effect.gen(function* () {
       // Wave 9: adaptive mode replaces the binary high-vol widening with
       // the continuous σ-scaled width; disabled keeps the legacy behavior.
@@ -996,6 +1002,18 @@ export function installRebalanceEvaluationHelpers(
         logger.info(
           `[rebalance-direction] Holding ${frame.poolAddress} — direction ${rebalanceDirection} refuses move to center ${recommendedCenter} from ${positionCenter}`,
         );
+        return null;
+      }
+      // Upward range moves must not chase an overextended top: the opt-in
+      // [overextension-gate] ceiling applies here exactly as it does to ENTER,
+      // and a single-sided Y bid past its upper bin is a 100%-quote win the
+      // profit lock owns — never a rebalance-up target.
+      const upwardRebalance = directionDeltaBins > 0 || frame.pool.activeBinId > pos.upperBinId;
+      if (
+        upwardRebalance &&
+        ((yield* evaluateUpwardRebalanceOverextensionGate(rt, frame, pos)) ||
+          shouldWithholdSingleSidedOorAboveChase(rt.config, pos, frame.pool.activeBinId))
+      ) {
         return null;
       }
       // Forward economics inputs (zero extra RPC): valued bins come from the

@@ -66,6 +66,7 @@ import {
   positionLossFraction,
   resolveEffectiveMaxPositionLossPct,
 } from "../position-loss-cap.js";
+import { singleSidedOorAboveExitReason } from "../single-sided-oor-exit.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
@@ -1148,7 +1149,15 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       if (supportRangeLifecycle) {
         return frame.conf1PositionExit(pos, supportRangeLifecycle.reasoning);
       }
-      return null;
+      // [oor-above-profit-lock] opt-in single-sided-Y profit lock: phase 1 so
+      // the EXIT lands BEFORE phase 2 can chase the top upward.
+      const oorAboveLock = singleSidedOorAboveExitReason(
+        rt.config,
+        pos,
+        frame.pool.activeBinId,
+        Date.now(),
+      );
+      return oorAboveLock === null ? null : frame.conf1PositionExit(pos, oorAboveLock);
     }
     return Effect.gen(function* () {
       const taCloses = yield* readTaCloses();

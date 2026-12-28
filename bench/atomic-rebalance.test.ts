@@ -649,6 +649,25 @@ function seedGatePosition(): PositionRecord {
   };
 }
 
+/** One measured ~1h price anchor for the upward-rebalance overextension gate. */
+function savePriceAnchor(db: DbApi, price: number, timestamp: number) {
+  return db.saveSnapshot({
+    poolAddress: GATE_POOL,
+    timestamp,
+    activeBinId: 5_000,
+    tvlUsd: 100_000,
+    volume24hUsd: 30_000,
+    fees24hUsd: 300,
+    apr: 30,
+    currentPrice: price,
+    binStep: 10,
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "USDC",
+    binArray: { lowerBinId: 4_980, upperBinId: 5_020, bins: [], activeBinId: 5_000 },
+    statsSource: "datapi",
+  });
+}
+
 describe("rebalance gate consumes the SDK simulation (live loop)", () => {
   it("executes an atomic REBALANCE when simulated net benefit clears the threshold", async () => {
     const simCalls: Array<{
@@ -916,4 +935,284 @@ describe("rebalance gate consumes the SDK simulation (live loop)", () => {
     expect(forced!.reasoning).toContain("force-rebalance");
     expect(forced!.reasoning).toContain("Forward carry $1.00");
   }, 15_000);
+
+  it("threshold 0 never force-rebalances even at recovery probability 0", async () => {
+    let rebalanceCalled = 0;
+    const adapter = makeLoopAdapter({
+      pools: {
+        [GATE_POOL]: makePool({ address: GATE_POOL, activeBinId: 5000, fees24hUsd: 2_000 }),
+      },
+      onChainPositions: [
+        { poolAddress: GATE_POOL, positionPubKey: GATE_POS, lowerBinId: 4900, upperBinId: 4920 },
+      ],
+      simulateRebalance: () =>
+        Effect.succeed({
+          estimatedFeesUsd: 0,
+          forwardFeesUsd: 6,
+          estimatedCostUsd: 5,
+          netBenefitUsd: 1, // positive, but below the $10 normal floor
+          source: "sdk-simulation" as const,
+        }),
+      rebalancePosition: () => {
+        rebalanceCalled++;
+        return Effect.succeed({ positionPubKey: GATE_POS, txSignatures: ["tx-atomic"] });
+      },
+    });
+    const layer = makeLoopLayer({
+      adapter,
+      configOverrides: {
+        ...gateConfigOverrides,
+        scanIntervalMs: 200,
+        oorGracePeriodCycles: 1,
+        rebalanceGraceFloorMs: 0,
+        oorRecoveryHoldThreshold: 1.1,
+        oorRecoveryForceRebalanceThreshold: 0,
+        minRebalanceNetBenefitUsd: 10,
+      },
+    });
+
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.savePosition(seedGatePosition());
+            // Two cycles give the flat bin ring `recoveryProb = 0`; the old
+            // `0 <= 0` compare force-rebalanced on cycle 2.
+            yield* runProgramCycle(program, { cycles: 2, fallbackMs: 10_000 });
+            const audit = yield* AuditService;
+            return yield* audit.getRecentDecisions(50);
+          }),
+          layer,
+        ),
+      ),
+    );
+
+    expect(rebalanceCalled).toBe(0);
+    expect(
+      decisions.some((d) => d.poolAddress === GATE_POOL && d.action === "REBALANCE"),
+      `threshold 0 must never force: ${stringifySafe(decisions)}`,
+    ).toBe(false);
+    expect(
+      decisions.some((d) => d.reasoning.includes("force-rebalance")),
+      `disabled force path must not emit withhold telemetry: ${stringifySafe(decisions)}`,
+    ).toBe(false);
+  }, 20_000);
+
+  it("withholds an upward rebalance after a >ENTRY_MAX_1H_PUMP_PCT measured pump", async () => {
+    let simCalls = 0;
+    const adapter = makeLoopAdapter({
+      pools: {
+        [GATE_POOL]: makePool({
+          address: GATE_POOL,
+          activeBinId: 5000,
+          currentPrice: 112,
+          fees24hUsd: 2_000,
+        }),
+      },
+      onChainPositions: [
+        { poolAddress: GATE_POOL, positionPubKey: GATE_POS, lowerBinId: 4900, upperBinId: 4920 },
+      ],
+      simulateRebalance: () => {
+        simCalls++;
+        return Effect.succeed({
+          estimatedFeesUsd: 50,
+          estimatedCostUsd: 5,
+          netBenefitUsd: 45,
+          source: "sdk-simulation" as const,
+        });
+      },
+      rebalancePosition: () =>
+        Effect.succeed({ positionPubKey: GATE_POS, txSignatures: ["tx-atomic"] }),
+    });
+    const layer = makeLoopLayer({
+      adapter,
+      configOverrides: {
+        ...gateConfigOverrides,
+        scanIntervalMs: 200,
+        oorGracePeriodCycles: 1,
+        rebalanceGraceFloorMs: 0,
+        oorRecoveryHoldThreshold: 1.1,
+        oorRecoveryForceRebalanceThreshold: -1,
+        minRebalanceNetBenefitUsd: 10,
+        entryMax1hPumpPct: 8,
+      },
+    });
+
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.savePosition(seedGatePosition());
+            yield* savePriceAnchor(db, 100, Date.now() - 65 * 60_000);
+            yield* runProgramCycle(program, { cycles: 1, fallbackMs: 8_000 });
+            const audit = yield* AuditService;
+            return yield* audit.getRecentDecisions(50);
+          }),
+          layer,
+        ),
+      ),
+    );
+
+    // The gate runs BEFORE the SDK simulation, so no simulation/gas is spent.
+    expect(simCalls).toBe(0);
+    expect(decisions.some((d) => d.poolAddress === GATE_POOL && d.action === "REBALANCE")).toBe(
+      false,
+    );
+    const blocked = decisions.find(
+      (d) =>
+        d.poolAddress === GATE_POOL &&
+        d.action === "HOLD" &&
+        d.reasoning.includes("[overextension-gate] upward rebalance blocked"),
+    );
+    expect(blocked, stringifySafe(decisions)).toBeDefined();
+    expect(blocked!.reasoning).toContain("+12.0%");
+    expect(blocked!.reasoning).toContain("+8.0%");
+    expect(blocked!.riskResult.approved).toBe(false);
+  }, 20_000);
+
+  it("does not block a DOWNWARD rebalance on the same 1h pump", async () => {
+    let rebalanceCalled = 0;
+    const adapter = makeLoopAdapter({
+      pools: {
+        [GATE_POOL]: makePool({
+          address: GATE_POOL,
+          activeBinId: 5000,
+          currentPrice: 112,
+          fees24hUsd: 2_000,
+        }),
+      },
+      onChainPositions: [
+        { poolAddress: GATE_POOL, positionPubKey: GATE_POS, lowerBinId: 5040, upperBinId: 5060 },
+      ],
+      simulateRebalance: () =>
+        Effect.succeed({
+          estimatedFeesUsd: 50,
+          estimatedCostUsd: 5,
+          netBenefitUsd: 45,
+          source: "sdk-simulation" as const,
+        }),
+      rebalancePosition: () => {
+        rebalanceCalled++;
+        return Effect.succeed({ positionPubKey: GATE_POS, txSignatures: ["tx-atomic"] });
+      },
+    });
+    const layer = makeLoopLayer({
+      adapter,
+      configOverrides: {
+        ...gateConfigOverrides,
+        scanIntervalMs: 200,
+        oorGracePeriodCycles: 1,
+        rebalanceGraceFloorMs: 0,
+        oorRecoveryHoldThreshold: 1.1,
+        oorRecoveryForceRebalanceThreshold: -1,
+        minRebalanceNetBenefitUsd: 10,
+        entryMax1hPumpPct: 8,
+      },
+    });
+
+    const decisions = await Effect.runPromise(
+      asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            yield* db.savePosition({
+              ...seedGatePosition(),
+              lowerBinId: 5040,
+              upperBinId: 5060,
+            });
+            yield* savePriceAnchor(db, 100, Date.now() - 65 * 60_000);
+            yield* runProgramCycle(program, { cycles: 1, fallbackMs: 8_000 });
+            const audit = yield* AuditService;
+            return yield* audit.getRecentDecisions(50);
+          }),
+          layer,
+        ),
+      ),
+    );
+
+    expect(rebalanceCalled).toBe(1);
+    expect(
+      decisions.some((d) => d.reasoning.includes("[overextension-gate] upward rebalance blocked")),
+      `downward moves must not be blocked: ${stringifySafe(decisions)}`,
+    ).toBe(false);
+  }, 20_000);
+
+  it("fails open on cold 1h history and stays inert with the 0 default", async () => {
+    const run = async (args: { max1hPumpPct: number; anchor: number | null }) => {
+      let rebalanceCalled = 0;
+      const adapter = makeLoopAdapter({
+        pools: {
+          [GATE_POOL]: makePool({
+            address: GATE_POOL,
+            activeBinId: 5000,
+            currentPrice: 112,
+            fees24hUsd: 2_000,
+          }),
+        },
+        onChainPositions: [
+          { poolAddress: GATE_POOL, positionPubKey: GATE_POS, lowerBinId: 4900, upperBinId: 4920 },
+        ],
+        simulateRebalance: () =>
+          Effect.succeed({
+            estimatedFeesUsd: 50,
+            estimatedCostUsd: 5,
+            netBenefitUsd: 45,
+            source: "sdk-simulation" as const,
+          }),
+        rebalancePosition: () => {
+          rebalanceCalled++;
+          return Effect.succeed({ positionPubKey: GATE_POS, txSignatures: ["tx-atomic"] });
+        },
+      });
+      const layer = makeLoopLayer({
+        adapter,
+        configOverrides: {
+          ...gateConfigOverrides,
+          scanIntervalMs: 200,
+          oorGracePeriodCycles: 1,
+          rebalanceGraceFloorMs: 0,
+          oorRecoveryHoldThreshold: 1.1,
+          oorRecoveryForceRebalanceThreshold: -1,
+          minRebalanceNetBenefitUsd: 10,
+          entryMax1hPumpPct: args.max1hPumpPct,
+        },
+      });
+      const decisions = await Effect.runPromise(
+        asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(
+          Effect.provide(
+            Effect.gen(function* () {
+              const db = yield* DbService;
+              yield* db.savePosition(seedGatePosition());
+              if (args.anchor !== null) {
+                yield* savePriceAnchor(db, args.anchor, Date.now() - 65 * 60_000);
+              }
+              yield* runProgramCycle(program, { cycles: 1, fallbackMs: 8_000 });
+              const audit = yield* AuditService;
+              return yield* audit.getRecentDecisions(50);
+            }),
+            layer,
+          ),
+        ),
+      );
+      return { rebalanceCalled, decisions };
+    };
+
+    const cold = await run({ max1hPumpPct: 8, anchor: null });
+    expect(cold.rebalanceCalled).toBe(1);
+    expect(
+      cold.decisions.some((d) =>
+        d.reasoning.includes("[overextension-gate] upward rebalance blocked"),
+      ),
+    ).toBe(false);
+
+    const inert = await run({ max1hPumpPct: 0, anchor: 100 });
+    expect(inert.rebalanceCalled).toBe(1);
+    expect(
+      inert.decisions.some((d) =>
+        d.reasoning.includes("[overextension-gate] upward rebalance blocked"),
+      ),
+    ).toBe(false);
+  }, 30_000);
 });

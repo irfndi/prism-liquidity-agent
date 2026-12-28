@@ -99,7 +99,9 @@ function benefitOkExpect(c: BenefitOkCase): boolean {
 }
 
 function forceEligibleExpect(c: ForceOkCase): boolean {
-  return c.recovery_prob <= c.force_threshold;
+  // Threshold <= 0 disables the force path entirely: eligibility requires a
+  // finite positive threshold, so recoveryProb 0 at threshold 0 is NOT eligible.
+  return c.force_threshold > 0 && c.recovery_prob <= c.force_threshold;
 }
 
 function forceExpect(c: ForceOkCase): boolean {

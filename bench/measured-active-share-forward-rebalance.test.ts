@@ -348,6 +348,24 @@ describe("forward rebalance benefit", () => {
     expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 0 })).toBe("none");
     // Positive forward carry bypasses the min floor only on the force path.
     expect(phase2RebalanceVerdict({ ...base, adjustedNetBenefitUsd: 0.01 })).toBe("force");
+    // Threshold 0 is the force-path OFF switch: probability 0 must not force
+    // (the prism-new top-chase regression). The normal gate still applies.
+    expect(
+      phase2RebalanceVerdict({
+        ...base,
+        recoveryProb: 0,
+        forceThreshold: 0,
+        adjustedNetBenefitUsd: 11,
+      }),
+    ).toBe("benefit");
+    expect(
+      phase2RebalanceVerdict({
+        ...base,
+        recoveryProb: 0,
+        forceThreshold: 0,
+        adjustedNetBenefitUsd: 0.01,
+      }),
+    ).toBe("none");
     // Normal path still requires clearing the effective minimum.
     expect(
       phase2RebalanceVerdict({

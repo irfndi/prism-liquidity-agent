@@ -441,6 +441,16 @@ export interface AppConfigCore {
    */
   readonly singleSidedMaxPositionLossPct?: number;
   /**
+   * Opt-in OOR-above single-sided-Y profit lock
+   * (`SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED`, default false = byte-identical).
+   * A single-sided Y (quote/SOL) bid strictly above its upper bin holds 100%
+   * quote + earned fees; after `max(OOR_GRACE_PERIOD_MS, 300000)` ms out of
+   * range it EXITs with `[oor-above-profit-lock]` instead of chasing the top
+   * upward. Two-sided and OOR-below positions are never affected, and the
+   * switch also withholds upward rebalances on the same shape.
+   */
+  readonly singleSidedOorAboveExitEnabled?: boolean;
+  /**
    * Consecutive fast-watchdog observations a loss-cap breach must persist
    * before the `[position-loss-cap]` EXIT fires
    * (`POSITION_LOSS_CAP_CONFIRM_POLLS`, default 1 = immediate, the shipped

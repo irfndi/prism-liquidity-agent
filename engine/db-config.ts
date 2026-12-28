@@ -901,6 +901,11 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 1,
   },
   {
+    envKey: "SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED",
+    kind: "boolean",
+    field: "singleSidedOorAboveExitEnabled",
+  },
+  {
     envKey: "POSITION_LOSS_CAP_CONFIRM_POLLS",
     kind: "number",
     field: "positionLossCapConfirmPolls",
