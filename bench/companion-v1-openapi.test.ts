@@ -1,3 +1,4 @@
+// oxlint-disable anti-slop/no-runtime-typeof -- the OpenAPI schema walker inspects raw JSON types from the fetched spec.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -5,6 +6,13 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
+import {
+  BLOOD_KERNEL_SHADOW_FLAG,
+  createBloodKernelWorker,
+  resetBloodKernelShadowStats,
+  runBloodKernelWithFallback,
+} from "../engine/blood-kernels-worker.js";
 import { HttpStatusServer, HttpStatusServerLive } from "../engine/http-status-server.js";
 import {
   buildRedactedBugBundle,
@@ -409,6 +417,83 @@ async function fetchJson(path: string): Promise<JsonObject> {
   return jsonObject(await response.json());
 }
 
+function jsonValueType(value: JsonValue): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+function openApiSchemaTypes(schema: JsonObject): readonly string[] {
+  const declared = schema.type;
+  if (typeof declared === "string") return [declared];
+  if (Array.isArray(declared)) {
+    return declared.filter((entry): entry is string => typeof entry === "string");
+  }
+  return [];
+}
+
+/** Minimal JSON-schema walker for the OpenAPI 3.1 constructs our spec uses. */
+// oxlint-disable-next-line complexity -- one linear walk over the OpenAPI constructs the spec emits.
+function openApiSchemaIssues(value: JsonValue, schema: JsonObject, at: string): string[] {
+  const issues: string[] = [];
+  const declaredTypes = openApiSchemaTypes(schema);
+  const actualType = jsonValueType(value);
+  const matchesDeclared =
+    declaredTypes.includes(actualType) ||
+    (actualType === "number" && declaredTypes.includes("integer") && Number.isInteger(value));
+  if (declaredTypes.length > 0 && !matchesDeclared) {
+    issues.push(`${at}: expected ${declaredTypes.join("|")}, got ${actualType}`);
+    return issues;
+  }
+  if (schema.const !== undefined && JSON.stringify(value) !== JSON.stringify(schema.const)) {
+    issues.push(`${at}: expected const ${JSON.stringify(schema.const)}`);
+  }
+  if (typeof value === "number" && typeof schema.minimum === "number") {
+    if (value < schema.minimum) issues.push(`${at}: ${value} < minimum ${schema.minimum}`);
+  }
+  if (typeof value === "string" && Array.isArray(schema.enum)) {
+    const allowed = schema.enum.filter((entry): entry is string => typeof entry === "string");
+    if (!allowed.includes(value)) issues.push(`${at}: ${value} not in enum`);
+  }
+  if (Array.isArray(value) && schema.items !== undefined && typeof schema.items === "object") {
+    const itemSchema = jsonObject(schema.items);
+    value.forEach((item, index) => {
+      issues.push(...openApiSchemaIssues(item, itemSchema, `${at}[${index}]`));
+    });
+    return issues;
+  }
+  if (actualType !== "object" || value === null || Array.isArray(value)) return issues;
+  const object = jsonObject(value);
+  const properties =
+    schema.properties !== undefined && typeof schema.properties === "object"
+      ? jsonObject(schema.properties)
+      : {};
+  if (Array.isArray(schema.required)) {
+    for (const key of schema.required.map(jsonString)) {
+      if (!(key in object)) issues.push(`${at}.${key}: missing required field`);
+    }
+  }
+  for (const [key, fieldSchema] of Object.entries(properties)) {
+    if (!(key in object)) continue;
+    if (typeof fieldSchema !== "object" || fieldSchema === null) continue;
+    issues.push(
+      ...openApiSchemaIssues(object[key] ?? null, jsonObject(fieldSchema), `${at}.${key}`),
+    );
+  }
+  const additional = schema.additionalProperties;
+  for (const [key, entry] of Object.entries(object)) {
+    if (key in properties) continue;
+    if (additional === false) {
+      issues.push(`${at}.${key}: additional property not allowed`);
+      continue;
+    }
+    if (additional !== undefined && typeof additional === "object") {
+      issues.push(...openApiSchemaIssues(entry, jsonObject(additional), `${at}.${key}`));
+    }
+  }
+  return issues;
+}
+
 beforeAll(async () => {
   setEnv("WALLET_PRIVATE_KEY", MARKERS.wallet);
   setEnv("HELIUS_API_KEY", MARKERS.helius);
@@ -519,6 +604,38 @@ describe("companion v1 discovery and diagnostic reads", () => {
       expect(jsonObject(paths[endpoint]).get, `${endpoint} get operation`).toBeDefined();
     }
     expect(paths["/v1/events/stream"]).toBeDefined();
+  });
+
+  it("matches the /v1/capabilities response against the OpenAPI Capabilities schema", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary: null });
+    worker.request = async () => JSON.stringify([{ name: "probe", penaltyBps: 1, finalCenti: 2 }]);
+    try {
+      await runBloodKernelWithFallback({
+        family: "pool-score",
+        args: { cases: [] },
+        schema: z.array(
+          z.object({ name: z.string(), penaltyBps: z.number(), finalCenti: z.number() }),
+        ),
+        fallback: () => [{ name: "probe", penaltyBps: 0, finalCenti: 0 }],
+        worker,
+        env: { [BLOOD_KERNEL_SHADOW_FLAG]: "1" },
+      });
+    } finally {
+      worker.close();
+    }
+    const capabilities = await fetchJson("/v1/capabilities");
+    const openapi = await fetchJson("/v1/openapi.json");
+    const schemas = jsonObject(jsonObject(openapi.components).schemas);
+    const capabilitiesSchema = jsonObject(schemas.Capabilities);
+    expect(openApiSchemaIssues(capabilities, capabilitiesSchema, "$")).toEqual([]);
+    const bloodKernel = jsonObject(capabilities.bloodKernel);
+    const families = jsonObject(bloodKernel.families);
+    expect(jsonObject(families["pool-score"])).toMatchObject({
+      calls: 1,
+      mismatches: 1,
+      fallbacks: 0,
+    });
   });
 
   it("never leaks runtime secrets through any diagnostic read", async () => {

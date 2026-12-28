@@ -265,6 +265,13 @@ function validateObjectField(
     return;
   }
   if (contract.fields !== undefined) validateFields(value, contract.fields, path, issues);
+  if (contract.additionalProperties !== undefined) {
+    const fields = contract.fields;
+    for (const [key, entry] of Object.entries(value)) {
+      if (fields !== undefined && Object.hasOwn(fields, key)) continue;
+      validateFieldValue(entry, contract.additionalProperties, `${path}.${key}`, issues);
+    }
+  }
 }
 
 function validateFieldValue(
