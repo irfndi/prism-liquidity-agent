@@ -79,6 +79,7 @@ import { tremorExit } from "./parity-tremor-exit.js";
 import { makerUnwind } from "./parity-maker-unwind.js";
 import { companionGuard } from "./parity-companion-guard.js";
 import { token2022 } from "./parity-token2022.js";
+import { robinhood } from "./parity-robinhood.js";
 import { txPriority } from "./parity-tx-priority.js";
 import { versionPolicy } from "./parity-version-policy.js";
 import { copySignal } from "./parity-copy-signal.js";
@@ -1788,6 +1789,7 @@ const FAMILIES = [
   solBid,
   strategyGuard,
   systemOne,
+  robinhood,
 ];
 
 function hasBlood(): boolean {

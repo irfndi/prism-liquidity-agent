@@ -5793,3 +5793,131 @@ test "serve answers a batch in one response with isolated per-item errors" {
     assert empty.contains("\"count\":0")
     assert empty.contains("\"results\":[]")
 }
+
+// ─── Robinhood Chain pure integer kernels ───────────────────────────────────
+
+priv fn rh_u256(text: str) -> uint.U256 {
+    try {
+        uint.U256.parse_dec(text)?
+    } catch {
+        std.Malformed { .. } => uint.U256.ZERO,
+        std.Overflow { .. } => uint.U256.ZERO,
+    }
+}
+
+test "robinhood stock-token decimals descriptor is 18" {
+    assert robinhood_kernels.STOCK_TOKEN_DECIMALS == 18
+}
+
+test "robinhood EIP-1559 fee cap accepts exact and rejects one wei short" {
+    let base = rh_u256("100")
+    let priority = rh_u256("50")
+    let exact = rh_u256("150")
+    assert robinhood_kernels.eip1559_fee_cap_ok(base, priority, exact)
+    assert !robinhood_kernels.eip1559_fee_cap_ok(base, priority, rh_u256("149"))
+    assert !robinhood_kernels.eip1559_fee_cap_ok(rh_u256("200"), priority, exact)
+}
+
+test "robinhood EIP-1559 effective priority is capped by cap headroom" {
+    let base = rh_u256("100")
+    assert robinhood_kernels.eip1559_effective_priority_fee(base, rh_u256("20"), rh_u256("150")) ==
+        rh_u256("20")
+    assert robinhood_kernels.eip1559_effective_priority_fee(base, rh_u256("1000"), rh_u256("150")) ==
+        rh_u256("50")
+    assert robinhood_kernels.eip1559_effective_priority_fee(rh_u256("200"), rh_u256("1"), rh_u256("150")) ==
+        rh_u256("0")
+}
+
+test "robinhood EIP-1559 fee cap survives U256 overflow inputs" {
+    let max = rh_u256("115792089237316195423570985008687907853269984665640564039457584007913129639935")
+    let near = rh_u256("115792089237316195423570985008687907853269984665640564039457584007913129639925")
+    assert !robinhood_kernels.eip1559_fee_cap_ok(near, rh_u256("20"), max)
+    assert robinhood_kernels.eip1559_effective_priority_fee(near, rh_u256("20"), max) ==
+        rh_u256("10")
+    assert robinhood_kernels.eip1559_effective_priority_fee(max, max, max) == rh_u256("0")
+}
+
+test "robinhood EIP-1559 worst-case tx fee stays inside the budget" {
+    let max_fee = rh_u256("2000")
+    let exact = rh_u256("42000000")
+    assert robinhood_kernels.eip1559_max_tx_fee_within_budget(21000, max_fee, exact)
+    assert !robinhood_kernels.eip1559_max_tx_fee_within_budget(21000, max_fee, rh_u256("41999999"))
+    assert robinhood_kernels.eip1559_max_tx_fee_within_budget(0, max_fee, rh_u256("0"))
+    assert !robinhood_kernels.eip1559_max_tx_fee_within_budget(
+        5000000, rh_u256("100000000000"), rh_u256("499999999999999999"),
+    )
+}
+
+test "robinhood stock-token decimals and whole-token scaling" {
+    assert robinhood_kernels.stock_decimals_ok(18)
+    assert !robinhood_kernels.stock_decimals_ok(6)
+    assert !robinhood_kernels.stock_decimals_ok(19)
+    assert robinhood_kernels.stock_whole_to_base_units(1, 18) == .Some(rh_u256("1000000000000000000"))
+    assert robinhood_kernels.stock_whole_to_base_units(0, 18) == .Some(uint.U256.ZERO)
+    assert robinhood_kernels.stock_whole_to_base_units(1, 78) == .None
+    assert robinhood_kernels.stock_whole_to_base_units(2, 77) == .None
+}
+
+test "robinhood stock-token lot rounding floors and preserves the remainder" {
+    let amount = rh_u256("12345678901234567890")
+    let lot = rh_u256("10000000000000000")
+    assert robinhood_kernels.stock_lot_floor(amount, lot) == rh_u256("1234")
+    assert robinhood_kernels.stock_lot_remainder(amount, lot) == rh_u256("5678901234567890")
+    assert robinhood_kernels.stock_lot_order_base_units(rh_u256("1234"), lot) ==
+        .Some(rh_u256("12340000000000000000"))
+    assert robinhood_kernels.stock_lot_floor(amount, rh_u256("0")) == uint.U256.ZERO
+    assert robinhood_kernels.stock_lot_remainder(amount, rh_u256("0")) == uint.U256.ZERO
+}
+
+test "robinhood stock-token lot order overflow is rejected, not wrapped" {
+    assert robinhood_kernels.stock_lot_order_base_units(rh_u256("1234"), rh_u256("1000000000000000000")) ==
+        .Some(rh_u256("1234000000000000000000"))
+    assert robinhood_kernels.stock_lot_order_base_units(
+        rh_u256("115792089237316195423570985008687907853269984665640564039457584007913129639935"),
+        rh_u256("2"),
+    ) == .None
+}
+
+test "robinhood weekday follows the Unix epoch Thursday offset" {
+    assert robinhood_kernels.unix_weekday_utc(0) == 3
+    assert robinhood_kernels.unix_weekday_utc(399600) == 0
+    assert robinhood_kernels.equity_weekday_utc(1798468200)
+    assert !robinhood_kernels.equity_weekday_utc(1798297200)
+}
+
+test "robinhood market hours are half-open and weekday-gated for equities" {
+    let open = 1798468200
+    let close = 1798491600
+    assert robinhood_kernels.market_window_open(open, open, close)
+    assert !robinhood_kernels.market_window_open(close, open, close)
+    assert robinhood_kernels.equity_session_open(open, open, close)
+    assert !robinhood_kernels.equity_session_open(open - 1, open, close)
+    assert !robinhood_kernels.equity_session_open(1798297200, open, close)
+    assert !robinhood_kernels.equity_session_open(open, close, open)
+}
+
+test "robinhood crypto venues stay open 24/7 outside equity hours" {
+    let open = 1798468200
+    let close = 1798491600
+    assert robinhood_kernels.market_session_open(1798297200, open, close, true)
+    assert !robinhood_kernels.market_session_open(1798297200, open, close, false)
+    assert robinhood_kernels.market_session_open(open, open, close, false)
+}
+
+test "robinhood negative control: off-by-one fee and session boundaries flip" {
+    let base = rh_u256("10000000000")
+    let priority = rh_u256("2000000000")
+    let max_fee = rh_u256("12000000001")
+    assert robinhood_kernels.eip1559_fee_cap_ok(base, priority, max_fee)
+    assert !robinhood_kernels.eip1559_fee_cap_ok(base, priority, rh_u256("11999999999"))
+    let close = 1798491600
+    assert robinhood_kernels.market_window_open(close - 1, 1798468200, close)
+    assert !robinhood_kernels.market_window_open(close, 1798468200, close)
+}
+
+test "robinhood malformed payload decodes to none" {
+    match robinhood_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

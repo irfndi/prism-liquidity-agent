@@ -2069,3 +2069,23 @@ Skipped subkernels (production input is not integer-exact or the production deci
 - `companion-guard` non-integer timing inputs — projected to the fail-closed expired state rather than passed as invalid u64/i64 values.
 
 The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches. `bench/blood-policy-kernels.test.ts` covers flag-off identity (no worker spawn), flag-on parity over all eight families with the real Blood binary and calls/mismatches/fallbacks counters, shadow mismatch returning TS, and worker-failure fallback.
+
+## Robinhood Chain family (new chain scope, no wiring)
+
+**Robinhood Chain scope and first kernel family (2026-12-28).** A new EVM chain
+has no legacy TypeScript decision oracle, so the Blood kernels are the primary
+implementation and their golden fixtures are the spec; the full ownership line,
+kernel candidates, integer-width policy and TS adapter seams are in
+[`docs/robinhood-chain.md`](robinhood-chain.md).
+
+- New family `robinhood` (`native/blood/robinhood_kernels.blood`), subcommand
+  `prism-blood-kernels robinhood CASES.json OUT.json`, 38 golden rows (14
+  EIP-1559 fee rows, 13 stock-token lot/decimal rows, 11 UTC session rows).
+- Kernel families now 41, subcommands 55; `native/blood/package.blood` adds the
+  pinned `uint` dependency for `U256` fee/amount domains (u64 stays for
+  timestamps, gas limits, decimals and chain IDs).
+- Parity: `scripts/blood/gen-robinhood-fixtures.ts` +
+  `scripts/blood/robinhood-spec.ts` + `scripts/blood/parity-robinhood.ts`
+  (registered in `scripts/blood/parity.ts` and the Blood parity workflow).
+- Boundary and negative-control tests live in `native/blood/kernel_tests.blood`.
+  No engine, CLI, adapter or Solana path changed.

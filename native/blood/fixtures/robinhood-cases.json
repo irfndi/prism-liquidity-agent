@@ -1,0 +1,428 @@
+{
+  "fee_cases": [
+    {
+      "name": "typical-mainnet-tx",
+      "base_fee_per_gas": "10000000000",
+      "max_priority_fee_per_gas": "2000000000",
+      "max_fee_per_gas": "30000000000",
+      "gas_limit": 210000,
+      "fee_budget_wei": "10000000000000000",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "2000000000",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "exact-cap-boundary",
+      "base_fee_per_gas": "100",
+      "max_priority_fee_per_gas": "50",
+      "max_fee_per_gas": "150",
+      "gas_limit": 100000,
+      "fee_budget_wei": "15000000",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "50",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "cap-exceeded-by-one-wei",
+      "base_fee_per_gas": "100",
+      "max_priority_fee_per_gas": "51",
+      "max_fee_per_gas": "150",
+      "gas_limit": 100000,
+      "fee_budget_wei": "15000000",
+      "expected_fee_cap_ok": false,
+      "expected_effective_priority_fee": "50",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "effective-priority-capped-by-headroom",
+      "base_fee_per_gas": "100",
+      "max_priority_fee_per_gas": "1000",
+      "max_fee_per_gas": "150",
+      "gas_limit": 100000,
+      "fee_budget_wei": "15000000",
+      "expected_fee_cap_ok": false,
+      "expected_effective_priority_fee": "50",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "max-fee-below-base-fee",
+      "base_fee_per_gas": "200",
+      "max_priority_fee_per_gas": "1",
+      "max_fee_per_gas": "100",
+      "gas_limit": 21000,
+      "fee_budget_wei": "2100000",
+      "expected_fee_cap_ok": false,
+      "expected_effective_priority_fee": "0",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "zero-fee-zero-budget",
+      "base_fee_per_gas": "0",
+      "max_priority_fee_per_gas": "0",
+      "max_fee_per_gas": "0",
+      "gas_limit": 21000,
+      "fee_budget_wei": "0",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "0",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "zero-gas-limit-always-in-budget",
+      "base_fee_per_gas": "10",
+      "max_priority_fee_per_gas": "5",
+      "max_fee_per_gas": "1000000000000000000000000000000",
+      "gas_limit": 0,
+      "fee_budget_wei": "0",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "5",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "budget-short-by-one-wei",
+      "base_fee_per_gas": "1000",
+      "max_priority_fee_per_gas": "1000",
+      "max_fee_per_gas": "2000",
+      "gas_limit": 21000,
+      "fee_budget_wei": "41999999",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "1000",
+      "expected_budget_ok": false
+    },
+    {
+      "name": "budget-exact",
+      "base_fee_per_gas": "1000",
+      "max_priority_fee_per_gas": "1000",
+      "max_fee_per_gas": "2000",
+      "gas_limit": 21000,
+      "fee_budget_wei": "42000000",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "1000",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "u256-near-max-no-overflow",
+      "base_fee_per_gas": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "max_priority_fee_per_gas": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "max_fee_per_gas": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "gas_limit": 1,
+      "fee_budget_wei": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "expected_fee_cap_ok": false,
+      "expected_effective_priority_fee": "0",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "u256-base-plus-priority-would-wrap",
+      "base_fee_per_gas": "115792089237316195423570985008687907853269984665640564039457584007913129639926",
+      "max_priority_fee_per_gas": "20",
+      "max_fee_per_gas": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "gas_limit": 21000,
+      "fee_budget_wei": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "expected_fee_cap_ok": false,
+      "expected_effective_priority_fee": "9",
+      "expected_budget_ok": false
+    },
+    {
+      "name": "u128-scale-fees-valid",
+      "base_fee_per_gas": "340282366920938463463374607431768211456",
+      "max_priority_fee_per_gas": "1000000000000000000",
+      "max_fee_per_gas": "340282366920938463464374607431768211456",
+      "gas_limit": 30000,
+      "fee_budget_wei": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "1000000000000000000",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "large-budget-just-enough",
+      "base_fee_per_gas": "1000000000",
+      "max_priority_fee_per_gas": "3000000000",
+      "max_fee_per_gas": "100000000000",
+      "gas_limit": 5000000,
+      "fee_budget_wei": "500000000000000000",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "3000000000",
+      "expected_budget_ok": true
+    },
+    {
+      "name": "large-budget-one-wei-short",
+      "base_fee_per_gas": "1000000000",
+      "max_priority_fee_per_gas": "3000000000",
+      "max_fee_per_gas": "100000000000",
+      "gas_limit": 5000000,
+      "fee_budget_wei": "499999999999999999",
+      "expected_fee_cap_ok": true,
+      "expected_effective_priority_fee": "3000000000",
+      "expected_budget_ok": false
+    }
+  ],
+  "stock_cases": [
+    {
+      "name": "one-share-exact-lots",
+      "amount_base_units": "1000000000000000000",
+      "lot_size_base_units": "10000000000000000",
+      "decimals": 18,
+      "whole_units": 1,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "1000000000000000000",
+      "expected_lots": "100",
+      "expected_remainder": "0",
+      "expected_order_base_units": "1000000000000000000"
+    },
+    {
+      "name": "fractional-shares-floor-lots",
+      "amount_base_units": "12345678901234567890",
+      "lot_size_base_units": "10000000000000000",
+      "decimals": 18,
+      "whole_units": 12,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "12000000000000000000",
+      "expected_lots": "1234",
+      "expected_remainder": "5678901234567890",
+      "expected_order_base_units": "12340000000000000000"
+    },
+    {
+      "name": "below-one-lot",
+      "amount_base_units": "1000000000000000",
+      "lot_size_base_units": "10000000000000000",
+      "decimals": 18,
+      "whole_units": 0,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "0",
+      "expected_lots": "0",
+      "expected_remainder": "1000000000000000",
+      "expected_order_base_units": "0"
+    },
+    {
+      "name": "zero-lot-size-fail-closed",
+      "amount_base_units": "1000000000000000000",
+      "lot_size_base_units": "0",
+      "decimals": 18,
+      "whole_units": 1,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "1000000000000000000",
+      "expected_lots": "0",
+      "expected_remainder": "0",
+      "expected_order_base_units": "0"
+    },
+    {
+      "name": "zero-amount",
+      "amount_base_units": "0",
+      "lot_size_base_units": "10000000000000000",
+      "decimals": 18,
+      "whole_units": 0,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "0",
+      "expected_lots": "0",
+      "expected_remainder": "0",
+      "expected_order_base_units": "0"
+    },
+    {
+      "name": "wrong-decimals-six",
+      "amount_base_units": "1000000",
+      "lot_size_base_units": "1",
+      "decimals": 6,
+      "whole_units": 1,
+      "expected_decimals_ok": false,
+      "expected_whole_base_units": "1000000",
+      "expected_lots": "1000000",
+      "expected_remainder": "0",
+      "expected_order_base_units": "1000000"
+    },
+    {
+      "name": "wrong-decimals-nineteen",
+      "amount_base_units": "1",
+      "lot_size_base_units": "1",
+      "decimals": 19,
+      "whole_units": 1,
+      "expected_decimals_ok": false,
+      "expected_whole_base_units": "10000000000000000000",
+      "expected_lots": "1",
+      "expected_remainder": "0",
+      "expected_order_base_units": "1"
+    },
+    {
+      "name": "zero-whole-units",
+      "amount_base_units": "0",
+      "lot_size_base_units": "10000000000000000",
+      "decimals": 18,
+      "whole_units": 0,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "0",
+      "expected_lots": "0",
+      "expected_remainder": "0",
+      "expected_order_base_units": "0"
+    },
+    {
+      "name": "decimals-77-max-fit",
+      "amount_base_units": "1",
+      "lot_size_base_units": "1",
+      "decimals": 77,
+      "whole_units": 1,
+      "expected_decimals_ok": false,
+      "expected_whole_base_units": "100000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected_lots": "1",
+      "expected_remainder": "0",
+      "expected_order_base_units": "1"
+    },
+    {
+      "name": "decimals-78-overflow",
+      "amount_base_units": "1",
+      "lot_size_base_units": "1",
+      "decimals": 78,
+      "whole_units": 1,
+      "expected_decimals_ok": false,
+      "expected_whole_base_units": null,
+      "expected_lots": "1",
+      "expected_remainder": "0",
+      "expected_order_base_units": "1"
+    },
+    {
+      "name": "whole-times-scale-overflow",
+      "amount_base_units": "1",
+      "lot_size_base_units": "1",
+      "decimals": 77,
+      "whole_units": 2,
+      "expected_decimals_ok": false,
+      "expected_whole_base_units": null,
+      "expected_lots": "1",
+      "expected_remainder": "0",
+      "expected_order_base_units": "1"
+    },
+    {
+      "name": "amount-beyond-u64",
+      "amount_base_units": "123456789012345678901234567890",
+      "lot_size_base_units": "10000000000000000",
+      "decimals": 18,
+      "whole_units": 7,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "7000000000000000000",
+      "expected_lots": "12345678901234",
+      "expected_remainder": "5678901234567890",
+      "expected_order_base_units": "123456789012340000000000000000"
+    },
+    {
+      "name": "lot-order-overflow",
+      "amount_base_units": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "lot_size_base_units": "2",
+      "decimals": 18,
+      "whole_units": 0,
+      "expected_decimals_ok": true,
+      "expected_whole_base_units": "0",
+      "expected_lots": "57896044618658097711785492504343953926634992332820282019728792003956564819967",
+      "expected_remainder": "1",
+      "expected_order_base_units": "115792089237316195423570985008687907853269984665640564039457584007913129639934"
+    }
+  ],
+  "session_cases": [
+    {
+      "name": "monday-session-open-at-open",
+      "now_utc_secs": 1798468200,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798491600,
+      "venue_always_open": false,
+      "expected_weekday": 0,
+      "expected_window_open": true,
+      "expected_session_open": true
+    },
+    {
+      "name": "monday-session-open-before-close",
+      "now_utc_secs": 1798491599,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798491600,
+      "venue_always_open": false,
+      "expected_weekday": 0,
+      "expected_window_open": true,
+      "expected_session_open": true
+    },
+    {
+      "name": "monday-session-closed-at-close",
+      "now_utc_secs": 1798491600,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798491600,
+      "venue_always_open": false,
+      "expected_weekday": 0,
+      "expected_window_open": false,
+      "expected_session_open": false
+    },
+    {
+      "name": "monday-session-closed-before-open",
+      "now_utc_secs": 1798468199,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798491600,
+      "venue_always_open": false,
+      "expected_weekday": 0,
+      "expected_window_open": false,
+      "expected_session_open": false
+    },
+    {
+      "name": "saturday-equity-closed-even-inside-window",
+      "now_utc_secs": 1798297200,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798491600,
+      "venue_always_open": false,
+      "expected_weekday": 5,
+      "expected_window_open": false,
+      "expected_session_open": false
+    },
+    {
+      "name": "saturday-crypto-24-7-open",
+      "now_utc_secs": 1798297200,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798491600,
+      "venue_always_open": true,
+      "expected_weekday": 5,
+      "expected_window_open": false,
+      "expected_session_open": true
+    },
+    {
+      "name": "weekday-crypto-24-7-outside-equity-window",
+      "now_utc_secs": 1798416000,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798491600,
+      "venue_always_open": true,
+      "expected_weekday": 0,
+      "expected_window_open": false,
+      "expected_session_open": true
+    },
+    {
+      "name": "inverted-window-closed",
+      "now_utc_secs": 1798468200,
+      "open_utc_secs": 1798491600,
+      "close_utc_secs": 1798468200,
+      "venue_always_open": false,
+      "expected_weekday": 0,
+      "expected_window_open": false,
+      "expected_session_open": false
+    },
+    {
+      "name": "empty-window-closed",
+      "now_utc_secs": 1798468200,
+      "open_utc_secs": 1798468200,
+      "close_utc_secs": 1798468200,
+      "venue_always_open": false,
+      "expected_weekday": 0,
+      "expected_window_open": false,
+      "expected_session_open": false
+    },
+    {
+      "name": "epoch-thursday-weekday",
+      "now_utc_secs": 0,
+      "open_utc_secs": 0,
+      "close_utc_secs": 1,
+      "venue_always_open": false,
+      "expected_weekday": 3,
+      "expected_window_open": true,
+      "expected_session_open": true
+    },
+    {
+      "name": "epoch-monday-weekday",
+      "now_utc_secs": 399600,
+      "open_utc_secs": 0,
+      "close_utc_secs": 86400,
+      "venue_always_open": false,
+      "expected_weekday": 0,
+      "expected_window_open": false,
+      "expected_session_open": false
+    }
+  ]
+}
