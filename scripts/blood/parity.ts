@@ -18,6 +18,7 @@
 //   BLOOD_BIN=/path/to/prism-blood-kernels   use an existing binary
 //   BLOOD_PARITY_REQUIRED=1                  skip becomes a failure
 
+import type { Diff } from "./parity-types.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -122,8 +123,6 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
 const BUILT_BIN = join(PACKAGE_DIR, ".out/prism-blood-kernels");
 const required = process.env.BLOOD_PARITY_REQUIRED === "1";
-
-type Diff = string;
 
 /** Runs the family's subcommand over its fixture and returns the raw output text. */
 function bloodOutput(bin: string, family: string, fixture: string): string {

@@ -20,15 +20,14 @@
 // overflow. SOL price is micro-USD per SOL; lamport results must fit u64.
 namespace wallet_reserve_kernels
 
-const PPM: u64 = 1_000_000
 const LAMPORTS_PER_SOL: u64 = 1_000_000_000
 
 /// Exact `share * ppm > whole * 1e6` via a split quotient/remainder, so no
 /// intermediate product overflows u64 for whole <= 1e15 micro-USD.
 fn share_exceeds(share_micro: u64, whole_micro: u64, ppm: u64) -> bool {
-    let q = whole_micro / PPM
-    let r = whole_micro % PPM
-    share_micro > q * ppm + (r * ppm) / PPM
+    let q = whole_micro / units.PPM
+    let r = whole_micro % units.PPM
+    share_micro > q * ppm + (r * ppm) / units.PPM
 }
 
 /// Portfolio drawdown gate: a strict loss above `threshold_ppm` of the
@@ -44,9 +43,9 @@ pub fn drawdown_blocks(portfolio_micro: u64, loss_micro: u64, threshold_ppm: u64
 /// Floored `amount_micro * pct_ppm / 1_000_000` (`usdToMicroUsdScaledFloor`),
 /// the boundary shared with the exact cross-multiplied cap compare.
 pub fn scaled_pct_micro(amount_micro: u64, pct_ppm: u64) -> u64 {
-    let q = amount_micro / PPM
-    let r = amount_micro % PPM
-    q * pct_ppm + (r * pct_ppm) / PPM
+    let q = amount_micro / units.PPM
+    let r = amount_micro % units.PPM
+    q * pct_ppm + (r * pct_ppm) / units.PPM
 }
 
 /// Saturating `max(cap - exposure, 0)` (Lean `alloc_headroom_c`).

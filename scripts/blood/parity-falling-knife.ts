@@ -3,10 +3,9 @@
 // TS oracle helper is imported from the live falling-knife module; fixtures
 // come from `scripts/blood/gen-falling-knife-fixtures.ts`. Extracted from
 // parity.ts to keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { evaluateFallingKnifeHysteresis } from "../../engine/falling-knife.js";
-
-type Diff = string;
 
 const nonNegInt = z.number().int().nonnegative();
 const signedInt = z.number().int();

@@ -42,6 +42,7 @@ import {
   isTransientSettlementError,
   retryableJob,
 } from "../../engine/autonomous/settlement-retry.js";
+import { outcomeCode, outcomeName, type ProbeOutcomeName } from "./ops-market-guard-projection.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -748,21 +749,6 @@ function buildFeeOutlier(): void {
 }
 
 // ─── resolve_probe_aux ───────────────────────────────────────────────────────
-
-type ProbeOutcomeName = "failed" | "breaching" | "withinCap";
-
-function outcomeCode(name: ProbeOutcomeName): number {
-  if (name === "failed") return 0;
-  if (name === "breaching") return 1;
-  return 2;
-}
-
-function outcomeName(code: number): ProbeOutcomeName | null {
-  if (code === 0) return "failed";
-  if (code === 1) return "breaching";
-  if (code === 2) return "withinCap";
-  return null;
-}
 
 function probeAuxExpect(probes: ReadonlyArray<ProbeEntry>, floor: number | null): number | null {
   const attempts = probes.map((p) => {

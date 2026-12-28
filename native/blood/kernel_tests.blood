@@ -332,15 +332,15 @@ fn has_text(text: str, needle: str) -> bool {
     at < missing
 }
 
-fn empty_status() -> tui_frame.WatchStatus {
-    tui_frame.WatchStatus {
+fn empty_status() -> shared_types.WatchStatus {
+    shared_types.WatchStatus {
         running: true, dbPath: "agent.db", instanceId: "paper-1", paperTrading: true,
         totalUnrealizedPnlUsd: 0.0, totalUnrealizedPnlPct: 0.0, realizedPnlUsd: 0.0,
         netIfClosedUsd: 0.0, safetyPaused: false, safetyPauseReason: "",
         pendingProposals: 0, approvedProposals: 0, pendingSettlements: 0,
         lastCycleAt: .None, stale: false,
-        positions: Vec.new<tui_frame.WatchPosition>(),
-        recentDecisions: Vec.new<tui_frame.WatchDecision>(),
+        positions: Vec.new<shared_types.WatchPosition>(),
+        recentDecisions: Vec.new<shared_types.WatchDecision>(),
     }
 }
 
@@ -357,8 +357,8 @@ test "an empty dashboard says so" {
 }
 
 test "money and percentages round half-up, not binary-even" {
-    let positions = Vec.new<tui_frame.WatchPosition>()
-    positions.push(tui_frame.WatchPosition {
+    let positions = Vec.new<shared_types.WatchPosition>()
+    positions.push(shared_types.WatchPosition {
         poolName: "AAA/BBB", currentValueUsd: 1234.565, unrealizedPnlUsd: 12.345,
         unrealizedPnlPct: 2.15, age: "3m", outOfRange: true, pendingClose: false,
     })
@@ -372,8 +372,8 @@ test "money and percentages round half-up, not binary-even" {
 }
 
 test "a long pool name is abbreviated in a decision row" {
-    let decisions = Vec.new<tui_frame.WatchDecision>()
-    decisions.push(tui_frame.WatchDecision {
+    let decisions = Vec.new<shared_types.WatchDecision>()
+    decisions.push(shared_types.WatchDecision {
         action: "ENTER", pool: "ABCDEFGHIJKLMNOP", confidence: 0.87, executed: false,
     })
     let s = empty_status()
@@ -514,8 +514,8 @@ test "a malformed backtest summary renders nothing" {
 // forensics report laws: `forensics.render` over the forensics document
 // (`native/blood/golden/forensics/frame-*.txt`, docs/blood-migration.md).
 
-fn forensics_quarantine() -> forensics.QuarantineCounts {
-    forensics.QuarantineCounts {
+fn forensics_quarantine() -> shared_types.QuarantineCounts {
+    shared_types.QuarantineCounts {
         tx_history_backfill: 0.0, empty_reap: 0.0, zero_fill_unverified: 0.0, zero_deposit: 0.0,
     }
 }
@@ -975,8 +975,8 @@ test "a malformed venue paper payload renders nothing" {
 // Report frame laws: `report.render` over the `{ report, charts }` document
 // (`native/blood/golden/report/frame-*.txt`, docs/blood-migration.md).
 
-fn report_quarantine() -> report.QuarantineCounts {
-    report.QuarantineCounts {
+fn report_quarantine() -> shared_types.QuarantineCounts {
+    shared_types.QuarantineCounts {
         tx_history_backfill: 0.0, empty_reap: 0.0,
         zero_fill_unverified: 0.0, zero_deposit: 0.0,
     }
@@ -1128,7 +1128,7 @@ fn report_snapshot_comparison() -> report.SnapshotComparison {
         snapshot: report.FabriqSnapshot {
             source: "manual-sol",
             officialScore: .None,
-            dimensions: report.FabriqDimensions {
+            dimensions: report.LpDimensions {
                 profitEarned: .None, capitalEfficiency: .None, feeEfficiency: .None,
                 consistency: .None, lossControl: .None,
             },
@@ -1410,7 +1410,7 @@ test "report formats snapshot comparison lines" {
     usd.currency = "usd"
     usd.snapshot.source = "fabriq"
     usd.snapshot.officialScore = .Some(44.0)
-    usd.snapshot.dimensions = report.FabriqDimensions {
+    usd.snapshot.dimensions = report.LpDimensions {
         profitEarned: .Some(1.0), capitalEfficiency: .Some(48.0),
         feeEfficiency: .Some(49.0), consistency: .Some(83.0),
         lossControl: .Some(78.0),
@@ -4866,7 +4866,7 @@ test "clmm-paper orca admission requires whirlpool guards and safe venue" {
     let floors = clmm_paper_kernels.ClmmFloors {
         tvl_floor: 2_000_000, fee_apr_floor: 5_000, age_floor: 2_400,
     }
-    let flags = clmm_paper_kernels.OrcaAdmissionFlags {
+    let flags = clmm_paper_kernels.ClmmAdmissionFlags {
         is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
         fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: true,
         volume_pos: true, fee_apr_known: true, age_known: true,
@@ -4874,17 +4874,11 @@ test "clmm-paper orca admission requires whirlpool guards and safe venue" {
     assert clmm_paper_kernels.orca_candidate_admitted(
         flags, 2_000_000, 5_000, 2_400, floors)
     assert !clmm_paper_kernels.orca_candidate_admitted(
-        clmm_paper_kernels.OrcaAdmissionFlags {
-            is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
-            fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: false,
-            volume_pos: true, fee_apr_known: true, age_known: true,
-        }, 2_000_000, 5_000, 2_400, floors)
+        clmm_paper_kernels.ClmmAdmissionFlags { safe: false, ..flags },
+        2_000_000, 5_000, 2_400, floors)
     assert !clmm_paper_kernels.orca_candidate_admitted(
-        clmm_paper_kernels.OrcaAdmissionFlags {
-            is_venue: true, price_pos: true, tick_pos: true, tick_known: false,
-            fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: true,
-            volume_pos: true, fee_apr_known: true, age_known: true,
-        }, 2_000_000, 5_000, 2_400, floors)
+        clmm_paper_kernels.ClmmAdmissionFlags { tick_known: false, ..flags },
+        2_000_000, 5_000, 2_400, floors)
 }
 
 test "clmm-paper exit precedence and boundaries match both venues" {
@@ -4933,38 +4927,22 @@ test "clmm-paper unified admission routes both venue selectors and catches a mut
         clmm_paper_kernels.VENUE_ORCA, base, 2_000_000, 5_000, 2_400, floors)
     // Raydium has no Whirlpool guards; the Orca branch must require each one,
     // so dropping any Orca guard from the unified body fails these asserts.
-    let no_tick_known = clmm_paper_kernels.ClmmAdmissionFlags {
-        is_venue: true, price_pos: true, tick_pos: true, tick_known: false,
-        fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: true,
-        volume_pos: true, fee_apr_known: true, age_known: true,
-    }
+    let no_tick_known = clmm_paper_kernels.ClmmAdmissionFlags { tick_known: false, ..base }
     assert clmm_paper_kernels.clmm_candidate_admitted(
         clmm_paper_kernels.VENUE_RAYDIUM, no_tick_known, 2_000_000, 5_000, 2_400, floors)
     assert !clmm_paper_kernels.clmm_candidate_admitted(
         clmm_paper_kernels.VENUE_ORCA, no_tick_known, 2_000_000, 5_000, 2_400, floors)
-    let no_decimals_known = clmm_paper_kernels.ClmmAdmissionFlags {
-        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
-        fee_rate_pos: true, decimals_known: false, liq_pos: true, safe: true,
-        volume_pos: true, fee_apr_known: true, age_known: true,
-    }
+    let no_decimals_known = clmm_paper_kernels.ClmmAdmissionFlags { decimals_known: false, ..base }
     assert clmm_paper_kernels.clmm_candidate_admitted(
         clmm_paper_kernels.VENUE_RAYDIUM, no_decimals_known, 2_000_000, 5_000, 2_400, floors)
     assert !clmm_paper_kernels.clmm_candidate_admitted(
         clmm_paper_kernels.VENUE_ORCA, no_decimals_known, 2_000_000, 5_000, 2_400, floors)
-    let no_liq = clmm_paper_kernels.ClmmAdmissionFlags {
-        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
-        fee_rate_pos: true, decimals_known: true, liq_pos: false, safe: true,
-        volume_pos: true, fee_apr_known: true, age_known: true,
-    }
+    let no_liq = clmm_paper_kernels.ClmmAdmissionFlags { liq_pos: false, ..base }
     assert clmm_paper_kernels.clmm_candidate_admitted(
         clmm_paper_kernels.VENUE_RAYDIUM, no_liq, 2_000_000, 5_000, 2_400, floors)
     assert !clmm_paper_kernels.clmm_candidate_admitted(
         clmm_paper_kernels.VENUE_ORCA, no_liq, 2_000_000, 5_000, 2_400, floors)
-    let not_safe = clmm_paper_kernels.ClmmAdmissionFlags {
-        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
-        fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: false,
-        volume_pos: true, fee_apr_known: true, age_known: true,
-    }
+    let not_safe = clmm_paper_kernels.ClmmAdmissionFlags { safe: false, ..base }
     assert clmm_paper_kernels.clmm_candidate_admitted(
         clmm_paper_kernels.VENUE_RAYDIUM, not_safe, 2_000_000, 5_000, 2_400, floors)
     assert !clmm_paper_kernels.clmm_candidate_admitted(
@@ -4976,11 +4954,8 @@ test "clmm-paper unified admission routes both venue selectors and catches a mut
             volume_pos: true, fee_apr_known: true, age_known: true,
         }, 2_000_000, 5_000, 2_400, floors)
     assert !clmm_paper_kernels.orca_candidate_admitted(
-        clmm_paper_kernels.OrcaAdmissionFlags {
-            is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
-            fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: false,
-            volume_pos: true, fee_apr_known: true, age_known: true,
-        }, 2_000_000, 5_000, 2_400, floors)
+        clmm_paper_kernels.ClmmAdmissionFlags { safe: false, ..base },
+        2_000_000, 5_000, 2_400, floors)
     assert clmm_paper_kernels.clmm_paper_runs(
         clmm_paper_kernels.LaneFlags { enabled: true, paper: true })
     assert clmm_paper_kernels.clmm_exit_c(
@@ -5387,8 +5362,8 @@ test "a malformed status payload renders nothing" {
 // pnl-audit report laws: `pnl_audit_frame.render` over the audit frame document
 // (`native/blood/golden/pnl-audit/frame-*.txt`, docs/blood-migration.md).
 
-fn pnl_audit_quarantine() -> pnl_audit_frame.QuarantineCounts {
-    pnl_audit_frame.QuarantineCounts {
+fn pnl_audit_quarantine() -> shared_types.QuarantineCounts {
+    shared_types.QuarantineCounts {
         tx_history_backfill: 0.0, empty_reap: 0.0, zero_fill_unverified: 0.0, zero_deposit: 0.0,
     }
 }

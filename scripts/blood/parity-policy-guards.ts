@@ -3,6 +3,7 @@
 // The TS oracle helpers are imported from the live modules; fixtures come from
 // `scripts/blood/gen-policy-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { applyMinReentryFloor } from "../../engine/cooldown.js";
 import { activeBandDepthCapUsd } from "../../engine/entry-sizing.js";
@@ -10,8 +11,6 @@ import { laneCapAllows } from "../../engine/strategy-service.js";
 import { shouldHoldForSupervisedApproval } from "../../engine/cycle/proposal-dispatch.js";
 import { rebalanceDirectionOk, redistributionDue } from "../../engine/rebalance-policy.js";
 import { resolveEntryRangeSupport } from "../../engine/entry-range-guard.js";
-
-type Diff = string;
 
 // ─── Family: core policy guards ──────────────────────────────────────────────
 

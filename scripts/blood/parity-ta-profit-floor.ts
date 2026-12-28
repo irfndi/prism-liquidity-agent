@@ -3,13 +3,12 @@
 // TS oracle helpers are imported from the live ta-exhaustion module; fixtures
 // come from `scripts/blood/gen-ta-profit-floor-fixtures.ts`. Extracted from
 // parity.ts to keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   taExhaustionEffectiveMinNetUsd,
   taExhaustionPnlGateSatisfied,
 } from "../../engine/ta-exhaustion.js";
-
-type Diff = string;
 
 const nonNegInt = z.number().int().nonnegative();
 

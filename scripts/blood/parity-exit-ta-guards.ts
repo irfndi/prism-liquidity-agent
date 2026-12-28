@@ -3,6 +3,7 @@
 // The TS oracle helpers are imported from the live modules; fixtures come from
 // `scripts/blood/gen-exit-ta-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { isPositionLossCapBreached } from "../../engine/position-loss-cap.js";
 import { isDustExit } from "../../engine/cycle/program-policy.js";
@@ -20,8 +21,12 @@ import {
   taExhaustionVote,
 } from "../../engine/ta-exhaustion.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
-
-type Diff = string;
+import {
+  cashflowIncomeCents,
+  cashflowNetCents,
+  cashflowOutgoCents,
+  type Cashflow,
+} from "./exit-ta-guard-projection.js";
 
 const H = 3_600_000;
 const POOL = "ExitTaGuardPool1111111111111111111111111111";
@@ -413,17 +418,6 @@ function taExhaustedExpect(c: TaExhaustedCase): boolean {
   return isTaExhausted(c.rsi_overbought, c.above_bb_upper, c.macd_first_green);
 }
 
-interface Cashflow {
-  readonly mark_c: number;
-  readonly fees_c: number;
-  readonly rewards_c: number;
-  readonly pending_fees_c: number;
-  readonly pending_rewards_c: number;
-  readonly deposit_c: number;
-  readonly rebalance_c: number;
-  readonly close_c: number;
-}
-
 function cashflowOf(c: TaPnlCase): Cashflow {
   return {
     mark_c: c.mark_c,
@@ -437,65 +431,34 @@ function cashflowOf(c: TaPnlCase): Cashflow {
   };
 }
 
-function tsTaNetCents(c: Cashflow): number {
-  const net = taExhaustionNetPnlUsd({
-    depositedUsd: c.deposit_c / 100,
-    currentValueUsd: c.mark_c / 100,
-    cumulativeFeesClaimedUsd: c.fees_c / 100,
-    cumulativeRewardsClaimedUsd: c.rewards_c / 100,
-    pendingFeesUsd: c.pending_fees_c / 100,
-    pendingRewardsUsd: c.pending_rewards_c / 100,
-    rebalanceCostsUsd: c.rebalance_c / 100,
-    markKnown: true,
-    entryOverheadKnown: true,
-    transferFeeKnown: true,
-    ageMs: 0,
-    paperTrading: true,
-    closeCostsUsd: c.close_c / 100,
-  });
-  return Math.round(net * 100);
-}
-
 function taIncomeExpect(c: TaIncomeCase): number {
-  const net = taExhaustionNetPnlUsd({
-    depositedUsd: 0,
-    currentValueUsd: c.mark_c / 100,
-    cumulativeFeesClaimedUsd: c.fees_c / 100,
-    cumulativeRewardsClaimedUsd: c.rewards_c / 100,
-    pendingFeesUsd: c.pending_fees_c / 100,
-    pendingRewardsUsd: c.pending_rewards_c / 100,
-    rebalanceCostsUsd: 0,
-    markKnown: true,
-    entryOverheadKnown: true,
-    transferFeeKnown: true,
-    ageMs: 0,
-    paperTrading: true,
-    closeCostsUsd: 0,
+  return cashflowIncomeCents({
+    mark_c: c.mark_c,
+    fees_c: c.fees_c,
+    rewards_c: c.rewards_c,
+    pending_fees_c: c.pending_fees_c,
+    pending_rewards_c: c.pending_rewards_c,
+    deposit_c: 0,
+    rebalance_c: 0,
+    close_c: 0,
   });
-  return Math.round(net * 100);
 }
 
 function taOutgoExpect(c: TaOutgoCase): number {
-  const net = taExhaustionNetPnlUsd({
-    depositedUsd: c.deposit_c / 100,
-    currentValueUsd: 0,
-    cumulativeFeesClaimedUsd: 0,
-    cumulativeRewardsClaimedUsd: 0,
-    pendingFeesUsd: 0,
-    pendingRewardsUsd: 0,
-    rebalanceCostsUsd: c.rebalance_c / 100,
-    markKnown: true,
-    entryOverheadKnown: true,
-    transferFeeKnown: true,
-    ageMs: 0,
-    paperTrading: true,
-    closeCostsUsd: c.close_c / 100,
+  return cashflowOutgoCents({
+    mark_c: 0,
+    fees_c: 0,
+    rewards_c: 0,
+    pending_fees_c: 0,
+    pending_rewards_c: 0,
+    deposit_c: c.deposit_c,
+    rebalance_c: c.rebalance_c,
+    close_c: c.close_c,
   });
-  return Math.round(0 - net * 100);
 }
 
 function taPnlExpect(c: TaPnlCase) {
-  const cents = tsTaNetCents(cashflowOf(c));
+  const cents = cashflowNetCents(cashflowOf(c));
   return { gain: Math.max(0, cents), loss: Math.max(0, -cents) };
 }
 

@@ -4,6 +4,7 @@
 // the independent BigInt reference in `./robinhood-spec.ts` (also used by
 // `gen-robinhood-fixtures.ts`): the parity gate re-runs it to catch a stale
 // fixture and then diffs the Blood binary's output against it.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   eip1559EffectivePriorityFee,
@@ -18,8 +19,6 @@ import {
   stockWholeToBaseUnits,
   unixWeekdayUtc,
 } from "./robinhood-spec.js";
-
-type Diff = string;
 
 const decimal = z.string().regex(/^\d+$/);
 

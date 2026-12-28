@@ -19,7 +19,6 @@
 // cross-multiply the TS helper performs.
 namespace tvl_threshold_kernels
 
-const PPM: u64 = 1_000_000
 
 /// Strict below-floor compare (pre-filter + market-gate floor): `tvl < floor`.
 pub fn below_floor(tvl_micro: u64, floor_micro: u64) -> bool {
@@ -59,13 +58,13 @@ fn scaled_greater(a: u64, p: u64, b: u64) -> bool {
 /// Hot-window min-share floor: `tvl < entry / maxSharePct`, i.e.
 /// `tvl_micro * max_share_ppm < entry_micro * 1e6`.
 pub fn share_below(tvl_micro: u64, entry_micro: u64, max_share_ppm: u64) -> bool {
-    scaled_less(tvl_micro, max_share_ppm, entry_micro * PPM)
+    scaled_less(tvl_micro, max_share_ppm, entry_micro * units.PPM)
 }
 
 /// Hot-window max-share ceiling: `tvl > entry / minSharePct`, i.e.
 /// `tvl_micro * min_share_ppm > entry_micro * 1e6`.
 pub fn share_above(tvl_micro: u64, entry_micro: u64, min_share_ppm: u64) -> bool {
-    scaled_greater(tvl_micro, min_share_ppm, entry_micro * PPM)
+    scaled_greater(tvl_micro, min_share_ppm, entry_micro * units.PPM)
 }
 
 /// The two emptiness conditions of the hot-window depth band: the share

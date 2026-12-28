@@ -3,13 +3,12 @@
 // The TS oracle helpers are imported from the live modules; fixtures come from
 // `scripts/blood/gen-runner-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { isRunnerLaunchEntry } from "../../engine/cycle/entry-geometry.js";
 import { scaleInBandLeg, scaleInTopUpLegUsd } from "../../engine/launch-position.js";
 import { isNetBleedInRange } from "../../engine/cycle/launch-helpers.js";
 import { isKnownFallingKnife } from "../../engine/scan-set.js";
-
-type Diff = string;
 
 // ─── Family: runner guards ───────────────────────────────────────────────────
 
