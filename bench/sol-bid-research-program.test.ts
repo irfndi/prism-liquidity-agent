@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { frozenSolBidWidthFeasible } from "../scripts/blood/oracle-sol-bid.js";
 import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import {
@@ -34,11 +35,14 @@ const BIN_STEP_SEEDED = 500; // keeps the 71% band under the test risk width cap
 const SEEDED_ACTIVE = 5_000;
 
 function seededBand() {
-  const band = resolveSolBidBand({
-    binStep: BIN_STEP_SEEDED,
-    depthPct: 0.71,
-    maxWidthBins: 201,
-  });
+  const band = resolveSolBidBand(
+    {
+      binStep: BIN_STEP_SEEDED,
+      depthPct: 0.71,
+      maxWidthBins: 201,
+    },
+    frozenSolBidWidthFeasible,
+  );
   if (!band.feasible) throw new Error("seeded research band unexpectedly infeasible");
   return band;
 }
@@ -292,7 +296,10 @@ describe("SOL deep-bid research lane — paper program E2E", () => {
     expect(enter!.reasoning).toContain("width=125 bins");
     expect(enter!.reasoning).toContain("live-infeasible>70");
 
-    const band = resolveSolBidBand({ binStep: 100, depthPct: 0.71, maxWidthBins: 201 });
+    const band = resolveSolBidBand(
+      { binStep: 100, depthPct: 0.71, maxWidthBins: 201 },
+      frozenSolBidWidthFeasible,
+    );
     expect(band.feasible).toBe(true);
     if (!band.feasible) return;
     expect(positions).toHaveLength(1);
@@ -509,7 +516,10 @@ describe("SOL deep-bid research lane — paper program E2E", () => {
       maxOpenPositions: 3,
     });
     expect(positions).toHaveLength(1);
-    const band = resolveSolBidBand({ binStep: 100, depthPct: 0.71, maxWidthBins: 201 });
+    const band = resolveSolBidBand(
+      { binStep: 100, depthPct: 0.71, maxWidthBins: 201 },
+      frozenSolBidWidthFeasible,
+    );
     expect(band.feasible).toBe(true);
     if (!band.feasible) return;
     const pos = positions[0]!;
@@ -545,7 +555,10 @@ describe("SOL deep-bid research lane — paper program E2E", () => {
   }, 15_000);
 
   it("persists gap-down fill evidence across recovery and never chases a filled bid", async () => {
-    const shallow = resolveSolBidBand({ binStep: 100, depthPct: 0.05, maxWidthBins: 201 });
+    const shallow = resolveSolBidBand(
+      { binStep: 100, depthPct: 0.05, maxWidthBins: 201 },
+      frozenSolBidWidthFeasible,
+    );
     expect(shallow.feasible).toBe(true);
     if (!shallow.feasible) return;
     const seed = researchPosition({

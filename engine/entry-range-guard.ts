@@ -313,18 +313,6 @@ async function resolveFundedBounds(
   return { ok: true, lowerBinId: clamped.lowerBinId, upperBinId: clamped.upperBinId };
 }
 
-/** Classify an active bin's position relative to a range (null = in range). */
-export function classifyOorSide(
-  lowerBinId: number,
-  upperBinId: number,
-  activeBinId: number,
-): OorSide {
-  if (!finiteInt(lowerBinId) || !finiteInt(upperBinId) || !finiteInt(activeBinId)) return null;
-  if (activeBinId > upperBinId) return "above";
-  if (activeBinId < lowerBinId) return "below";
-  return null;
-}
-
 /** Deposit mode for an explicitly forced single-sided entry side. */
 export function entryDepositModeForSingleSidedSide(
   side: EntrySingleSidedSide | undefined,

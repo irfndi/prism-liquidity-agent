@@ -273,7 +273,8 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       },
     ]);
     const decisions = request.read(await runBloodEntryBatch([request], deps));
-    return decisions["leg-0"] === 1;
+    const decision = decisions["leg-0"];
+    return decision?.combined === 1 && decision.chart === 0 && decision.mcap === 1;
   },
   "entry-band": async (deps) => {
     await runBloodEntryBatch(

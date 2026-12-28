@@ -1,3 +1,5 @@
+import { frozenSolBidWidthFeasible } from "../scripts/blood/oracle-sol-bid.js";
+import { frozenClassifyOorSide } from "../scripts/blood/oracle-entry-band.js";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { program } from "../engine/program.js";
@@ -60,6 +62,13 @@ function expectedBidBand(activeBinId = 5_000, binStep = 100, depthPct = 0.35) {
 }
 
 // ─── Pure band geometry ──────────────────────────────────────────────────────
+
+function evalBid(facts: Parameters<typeof evaluateHotWindowSolBidExit>[0]) {
+  return evaluateHotWindowSolBidExit({
+    ...facts,
+    oorSide: frozenClassifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId),
+  });
+}
 
 describe("resolveHotWindowSolBidBand", () => {
   it("places a -49% bid at binStep 100 wholly below market and inside the 70-bin cap", () => {
@@ -204,27 +213,25 @@ describe("evaluateHotWindowSolBidExit", () => {
   const band = { lowerBinId: 4_956, upperBinId: 4_998 };
 
   it("holds an unfilled bid that sits above its band (the insta-exit regression)", () => {
-    expect(evaluateHotWindowSolBidExit({ activeBinId: 5_000, ...band, filled: false })).toBeNull();
+    expect(evalBid({ activeBinId: 5_000, ...band, filled: false })).toBeNull();
   });
 
   it("exits a filled bag that recovered above the band", () => {
-    expect(evaluateHotWindowSolBidExit({ activeBinId: 5_010, ...band, filled: true })).toBe("oor");
+    expect(evalBid({ activeBinId: 5_010, ...band, filled: true })).toBe("oor");
   });
 
   it("exits on a lower-edge breach in either fill state", () => {
-    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_955, ...band, filled: true })).toBe("oor");
-    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_900, ...band, filled: false })).toBe("oor");
+    expect(evalBid({ activeBinId: 4_955, ...band, filled: true })).toBe("oor");
+    expect(evalBid({ activeBinId: 4_900, ...band, filled: false })).toBe("oor");
   });
 
   it("holds while price is inside the band (fees accrue)", () => {
-    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_960, ...band, filled: true })).toBeNull();
-    expect(evaluateHotWindowSolBidExit({ activeBinId: 4_998, ...band, filled: true })).toBeNull();
+    expect(evalBid({ activeBinId: 4_960, ...band, filled: true })).toBeNull();
+    expect(evalBid({ activeBinId: 4_998, ...band, filled: true })).toBeNull();
   });
 
   it("never fabricates an exit from an unknown active bin", () => {
-    expect(
-      evaluateHotWindowSolBidExit({ activeBinId: Number.NaN, ...band, filled: false }),
-    ).toBeNull();
+    expect(evalBid({ activeBinId: Number.NaN, ...band, filled: false })).toBeNull();
   });
 });
 
@@ -252,7 +259,12 @@ describe("evaluateHotWindowExit", () => {
         ageMs: 5_000,
         outOfRangeSince: Date.now() - 1,
         halted: false,
-        belowMarketBid: { activeBinId: 5_000, ...band, filled: false },
+        belowMarketBid: {
+          activeBinId: 5_000,
+          ...band,
+          filled: false,
+          oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, 5_000),
+        },
       }),
     ).toEqual({ exit: false });
   });
@@ -264,7 +276,12 @@ describe("evaluateHotWindowExit", () => {
         ageMs: 5_000,
         outOfRangeSince: Date.now() - 1,
         halted: false,
-        belowMarketBid: { activeBinId: 4_955, ...band, filled: true },
+        belowMarketBid: {
+          activeBinId: 4_955,
+          ...band,
+          filled: true,
+          oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, 4_955),
+        },
       }),
     ).toEqual({ exit: true, reason: "oor" });
     expect(
@@ -273,7 +290,12 @@ describe("evaluateHotWindowExit", () => {
         ageMs: 5_000,
         outOfRangeSince: Date.now() - 1,
         halted: false,
-        belowMarketBid: { activeBinId: 5_010, ...band, filled: true },
+        belowMarketBid: {
+          activeBinId: 5_010,
+          ...band,
+          filled: true,
+          oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, 5_010),
+        },
       }),
     ).toEqual({ exit: true, reason: "oor" });
   });
@@ -285,7 +307,12 @@ describe("evaluateHotWindowExit", () => {
         ageMs: 5_000,
         outOfRangeSince: Date.now() - 1,
         halted: true,
-        belowMarketBid: { activeBinId: 5_000, ...band, filled: false },
+        belowMarketBid: {
+          activeBinId: 5_000,
+          ...band,
+          filled: false,
+          oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, 5_000),
+        },
       }),
     ).toEqual({ exit: true, reason: "halt" });
     expect(
@@ -294,7 +321,12 @@ describe("evaluateHotWindowExit", () => {
         ageMs: hotCfg.holdMaxMs,
         outOfRangeSince: Date.now() - 1,
         halted: false,
-        belowMarketBid: { activeBinId: 5_000, ...band, filled: false },
+        belowMarketBid: {
+          activeBinId: 5_000,
+          ...band,
+          filled: false,
+          oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, 5_000),
+        },
       }),
     ).toEqual({ exit: true, reason: "timebox" });
     expect(
@@ -303,7 +335,12 @@ describe("evaluateHotWindowExit", () => {
         ageMs: Number.NaN,
         outOfRangeSince: null,
         halted: false,
-        belowMarketBid: { activeBinId: 5_000, ...band, filled: false },
+        belowMarketBid: {
+          activeBinId: 5_000,
+          ...band,
+          filled: false,
+          oorSide: frozenClassifyOorSide(band.lowerBinId, band.upperBinId, 5_000),
+        },
       }),
     ).toEqual({ exit: true, reason: "timebox" });
   });
@@ -812,11 +849,14 @@ describe("hot-window single-sided SOL bid (paper program)", () => {
     expect(result.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
     // The research band math is untouched by the new lane's module (same call
     // shape the research runner band resolver makes).
-    const researchBand = resolveSolBidBand({
-      binStep: 100,
-      depthPct: 0.71,
-      maxWidthBins: 201,
-    });
+    const researchBand = resolveSolBidBand(
+      {
+        binStep: 100,
+        depthPct: 0.71,
+        maxWidthBins: 201,
+      },
+      frozenSolBidWidthFeasible,
+    );
     expect(researchBand.feasible).toBe(true);
     if (!researchBand.feasible) return;
     expect(researchBand.dipOffsetBins).toBe(-63);

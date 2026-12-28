@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing.js";
 import { compareUsdMicroTimes, usdToMicroUsd } from "../../engine/fixed-usd.js";
-import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
+import { frozenApplyEntryPercentageCeiling as applyEntryPercentageCeiling } from "./oracle-ticket-sizing.js";
 
 function nonNegativeFinite(value: number | null | undefined): number {
   return value != null && Number.isFinite(value) && value >= 0 ? value : 0;

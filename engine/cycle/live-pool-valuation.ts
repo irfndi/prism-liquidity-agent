@@ -3,16 +3,13 @@
  * ENTER gate maintenance for the live evaluatePool kernel.
  */
 
+import { classifyOorSideKernel } from "../blood-entry-subkernels.js";
 import { evaluateStatsSourceComparableKernel } from "../blood-provenance-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
 import { emitPositionOorEvent } from "../companion-events.js";
-import {
-  classifyOorSide,
-  resolveLegacyPositionFundedBounds,
-  type OorSide,
-} from "../entry-range-guard.js";
+import { resolveLegacyPositionFundedBounds, type OorSide } from "../entry-range-guard.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { persist, persistMetadataIfSupported, positionsForPool } from "../execution-helpers.js";
 import { isFeeDecayNormalLane } from "../fee-decay-exit.js";
@@ -193,7 +190,12 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       });
       const inRange = facts.inRange ?? (facts.ranged ? false : true);
       const oorSide: OorSide = facts.ranged
-        ? (facts.oorSide ?? classifyOorSide(bounds.lowerBinId, bounds.upperBinId, pool.activeBinId))
+        ? (facts.oorSide ??
+          (yield* failOpenPromise(
+            "valuation.oor-side",
+            () => classifyOorSideKernel(bounds.lowerBinId, bounds.upperBinId, pool.activeBinId),
+            () => null,
+          )))
         : null;
       pos.oorSide = oorSide;
       const nowMs = Date.now();
@@ -533,10 +535,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         () => effectivePositionBounds(pos),
         () => ({ lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId }),
       );
-      pos.oorSide = classifyOorSide(
-        fundedBounds.lowerBinId,
-        fundedBounds.upperBinId,
-        pool.activeBinId,
+      pos.oorSide = yield* failOpenPromise(
+        "valuation.oor-side",
+        () =>
+          classifyOorSideKernel(fundedBounds.lowerBinId, fundedBounds.upperBinId, pool.activeBinId),
+        () => null,
       );
       const realMark =
         pos.positionPubKey != null && rt.adapter.getPositionValueUsd != null

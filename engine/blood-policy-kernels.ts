@@ -931,11 +931,13 @@ interface Token2022PendingMint {
 
 interface Token2022KernelArgs {
   readonly entries: JsonValue[];
+  readonly tlv: JsonValue[];
   readonly screen: JsonValue[];
 }
 
 function token2022KernelArgs(pending: ReadonlyArray<Token2022PendingMint>): Token2022KernelArgs {
   const entries: JsonValue[] = [];
+  const tlv: JsonValue[] = [];
   const screen: JsonValue[] = [];
   for (const { index, projection } of pending) {
     projection.entries.forEach((entry, entryIndex) => {
@@ -946,6 +948,15 @@ function token2022KernelArgs(pending: ReadonlyArray<Token2022PendingMint>): Toke
         allow_transfer_fee: projection.allowTransferFee,
         expected_rejects: false,
       });
+    });
+    tlv.push({
+      name: `mint-${index}`,
+      entries: projection.entries.map((entry) => ({
+        kind: entry.kind,
+        config_unsafe: entry.configUnsafe,
+      })),
+      allow_transfer_fee: projection.allowTransferFee,
+      expected_rejects: false,
     });
     screen.push({
       name: `mint-${index}`,
@@ -958,7 +969,7 @@ function token2022KernelArgs(pending: ReadonlyArray<Token2022PendingMint>): Toke
       expected_safe: false,
     });
   }
-  return { entries, screen };
+  return { entries, tlv, screen };
 }
 
 function token2022ScreenFromVerdicts(
@@ -973,6 +984,17 @@ function token2022ScreenFromVerdicts(
       `[token2022] Blood screen kernel returned no verdict (${pool}) — fail-closed: mint unsafe`,
     );
     return token2022UnavailableResult(projection, "no_verdict", "kernel returned no screen row");
+  }
+  const tlvRejects = verdicts[`tlv:mint-${index}`];
+  if (tlvRejects === undefined) {
+    logger.warn(
+      `[token2022] Blood tlv kernel returned no verdict (${pool}) — fail-closed: mint unsafe`,
+    );
+    return token2022UnavailableResult(
+      projection,
+      "malformed_result",
+      "kernel returned a partial entry verdict set",
+    );
   }
   const rejectReasons: string[] = [];
   for (const [entryIndex, entry] of projection.entries.entries()) {
@@ -989,14 +1011,15 @@ function token2022ScreenFromVerdicts(
     }
     if (rejected) rejectReasons.push(...entry.rejectReasons);
   }
+  const verdictSafe = safe && !tlvRejects;
   return {
     decodable: true,
-    safe,
+    safe: verdictSafe,
     program: projection.program,
     mintAuthority: projection.mintAuthority,
     freezeAuthority: projection.freezeAuthority,
     transferFeeEnabled: projection.transferFeeEnabled,
-    rejectReasons: safe
+    rejectReasons: verdictSafe
       ? []
       : rejectReasons.length > 0
         ? rejectReasons
@@ -1023,7 +1046,7 @@ export async function screenToken2022MintsKernel(
       [
         {
           family: KERNEL_FAMILY.token2022,
-          args: { entries: kernelArgs.entries, tlv: [], screen: kernelArgs.screen },
+          args: { entries: kernelArgs.entries, tlv: kernelArgs.tlv, screen: kernelArgs.screen },
           schema: token2022BatchSchema,
           fallback: (): Record<string, boolean> => ({}),
           primary: true,

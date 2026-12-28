@@ -8,7 +8,7 @@ import { evaluateBidaskFlip } from "../bidask-flip.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
-import { classifyOorSide } from "../entry-range-guard.js";
+import { classifyOorSideKernel } from "../blood-entry-subkernels.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { shouldWithholdSingleSidedOorAboveChase } from "../single-sided-oor-exit.js";
 import { shouldSkipGenericRebalanceForNormalBidAsk } from "../normal-bidask-lifecycle.js";
@@ -478,7 +478,8 @@ export async function evaluateMakerUnwindWiring(
   if (facts.enabled !== true) return { action: "disabled" };
   if (facts.lane !== "normal") return { action: "refused", reason: "launch-lane" };
   const active = facts.unwindStartedAtMs !== null;
-  const oorSide = classifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId) ?? "in";
+  const oorSide =
+    (await classifyOorSideKernel(facts.lowerBinId, facts.upperBinId, facts.activeBinId)) ?? "in";
   if (active) {
     // Recovery invalidates the window premise (the Ask filled or price left
     // the band): drop the tracker so normal lane logic resumes.

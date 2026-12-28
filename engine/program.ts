@@ -48,7 +48,6 @@ export {
 } from "./cycle/position-reconcile.js";
 
 export {
-  applyEntryPercentageCeiling,
   capEntrySizeToPercentageCeiling,
   isSafetyPauseArmed,
   positionRangeChangedOrOpenedAt,
