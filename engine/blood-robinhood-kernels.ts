@@ -33,12 +33,12 @@ const U256_MAX = (1n << 256n) - 1n;
 const U64_MAX = (1n << 64n) - 1n;
 const logger = createLogger("blood-robinhood-kernels");
 
-export interface RobinhoodKernelDeps {
+interface RobinhoodKernelDeps {
   readonly worker?: BloodKernelWorker | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
-export interface RobinhoodFeeInput {
+interface RobinhoodFeeInput {
   readonly baseFeePerGas: bigint;
   readonly maxPriorityFeePerGas: bigint;
   readonly maxFeePerGas: bigint;
@@ -46,20 +46,20 @@ export interface RobinhoodFeeInput {
   readonly feeBudgetWei: bigint;
 }
 
-export interface RobinhoodFeeVerdict {
+interface RobinhoodFeeVerdict {
   readonly feeCapOk: boolean;
   readonly effectivePriorityFee: bigint;
   readonly budgetOk: boolean;
 }
 
-export interface RobinhoodStockInput {
+interface RobinhoodStockInput {
   readonly amountBaseUnits: bigint;
   readonly lotSizeBaseUnits: bigint;
   readonly decimals: number;
   readonly wholeUnits: number;
 }
 
-export interface RobinhoodStockVerdict {
+interface RobinhoodStockVerdict {
   readonly decimalsOk: boolean;
   readonly wholeBaseUnits: bigint | null;
   readonly lots: bigint;
@@ -67,32 +67,32 @@ export interface RobinhoodStockVerdict {
   readonly orderBaseUnits: bigint | null;
 }
 
-export interface RobinhoodSessionInput {
+interface RobinhoodSessionInput {
   readonly nowUtcSecs: number;
   readonly openUtcSecs: number;
   readonly closeUtcSecs: number;
   readonly venueAlwaysOpen: boolean;
 }
 
-export interface RobinhoodSessionVerdict {
+interface RobinhoodSessionVerdict {
   readonly weekday: number;
   readonly windowOpen: boolean;
   readonly sessionOpen: boolean;
 }
 
-export interface RobinhoodDescriptorInput {
+interface RobinhoodDescriptorInput {
   readonly network: "mainnet" | "testnet";
   readonly eip155ChainId: number;
   readonly nativeAssetDecimals: number;
   readonly stockTokenDecimals: number;
 }
 
-export interface RobinhoodDescriptorVerdict {
+interface RobinhoodDescriptorVerdict {
   readonly chainIdOk: boolean;
   readonly descriptorOk: boolean;
 }
 
-export interface RobinhoodPermissionInput {
+interface RobinhoodPermissionInput {
   readonly known: boolean;
   readonly paused: boolean;
   readonly frozen: boolean;
