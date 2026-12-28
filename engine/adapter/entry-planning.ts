@@ -1,6 +1,7 @@
 import type { StrategyType } from "@meteora-ag/dlmm";
 import { BN } from "@coral-xyz/anchor";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 import { GAS_RESERVE_LAMPORTS, SOL_MINT } from "../constants.js";
 import { dlmmNamed } from "../lazy-dlmm.js";
 import { splitTwoSidedEntryLegsUsd } from "../entry-sizing.js";
@@ -477,14 +478,17 @@ export function resolveEntryFundedBounds(input: {
   readonly poolAddress: string;
 }): Effect.Effect<{ readonly lowerBinId: number; readonly upperBinId: number }, AdapterError> {
   return Effect.gen(function* () {
-    const funded = yield* Effect.promise(() =>
-      resolveFundedBinBounds(
-        input.lowerBinId,
-        input.upperBinId,
-        input.activeBinId,
-        input.depositMode,
-        input.forcedSide,
-      ),
+    const funded = yield* failOpenPromise(
+      "adapter.entry-funded-bounds",
+      () =>
+        resolveFundedBinBounds(
+          input.lowerBinId,
+          input.upperBinId,
+          input.activeBinId,
+          input.depositMode,
+          input.forcedSide,
+        ),
+      () => ({ ok: false as const, reason: "Blood funded_bounds unavailable" }),
     );
     if (!funded.ok) {
       return yield* Effect.fail(

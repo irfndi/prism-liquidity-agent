@@ -44,6 +44,7 @@ import { AgentDecision, EntryStrategySpec } from "../types.js";
 import { finiteNonNegativeValue } from "./cycle-support.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 
 function paperFundingError(reason: string, poolAddress: string): string {
   return `[entry-range-guard] ${reason} — refusing to open an unfunded paper band for pool ${poolAddress}`;
@@ -110,14 +111,20 @@ function executePaperLadderEnter(
       readonly label: "tight" | "wide";
     }> = [];
     for (const [range, label] of [[tightRange, "tight"] as const, [wideRange, "wide"] as const]) {
-      const bounds = yield* Effect.promise(() =>
-        paperEntryBoundsForRange({
-          lowerBinId: range.lowerBinId,
-          upperBinId: range.upperBinId,
-          activeBinId: pool.activeBinId,
-          fullSizeUsd: halfSize,
-          entrySingleSidedSide: singleSidedSide,
-          poolAddress: decision.poolAddress,
+      const bounds = yield* failOpenPromise(
+        "paper.entry-funded-bounds",
+        () =>
+          paperEntryBoundsForRange({
+            lowerBinId: range.lowerBinId,
+            upperBinId: range.upperBinId,
+            activeBinId: pool.activeBinId,
+            fullSizeUsd: halfSize,
+            entrySingleSidedSide: singleSidedSide,
+            poolAddress: decision.poolAddress,
+          }),
+        () => ({
+          ok: false as const,
+          error: "[entry-range-guard] Blood funded_bounds unavailable",
         }),
       );
       if (!bounds.ok) return { executed: false, error: bounds.error };
@@ -169,28 +176,30 @@ function finalizePaperEnterPosition(
   const { deps, decision, pool, entryStrategySpec, liveExited, recommended, entrySingleSidedSide } =
     args;
   return Effect.gen(function* () {
-    const pos = yield* Effect.promise(() =>
-      buildPaperPositionRecord({
-        decision,
-        pool,
-        positionId: args.paperPositionId,
-        positionPubKey: liveExited ? liveExited.positionPubKey : null,
-        depositedUsd: args.positionSizeUsd,
-        fullSizeUsd: args.positionSizeUsd,
-        activeBinId: pool.activeBinId,
-        lowerBinId: recommended.lowerBinId,
-        upperBinId: recommended.upperBinId,
-        entryStrategySpec,
-        launchRunner: deps.launchRunner,
-        entrySingleSidedSide,
-        signalTimestamp: args.signalTimestamp,
-        signalSnapshotId: args.signalSnapshotId,
-        paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
-        entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
-        cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
-        entryMcapUsd: deps.entryMcapUsd,
-      }),
-    );
+    const pos = yield* Effect.tryPromise({
+      try: () =>
+        buildPaperPositionRecord({
+          decision,
+          pool,
+          positionId: args.paperPositionId,
+          positionPubKey: liveExited ? liveExited.positionPubKey : null,
+          depositedUsd: args.positionSizeUsd,
+          fullSizeUsd: args.positionSizeUsd,
+          activeBinId: pool.activeBinId,
+          lowerBinId: recommended.lowerBinId,
+          upperBinId: recommended.upperBinId,
+          entryStrategySpec,
+          launchRunner: deps.launchRunner,
+          entrySingleSidedSide,
+          signalTimestamp: args.signalTimestamp,
+          signalSnapshotId: args.signalSnapshotId,
+          paperExitedAt: liveExited ? liveExited.paperExitedAt : null,
+          entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
+          cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
+          entryMcapUsd: deps.entryMcapUsd,
+        }),
+      catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+    }).pipe(Effect.orDie);
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     emitPositionOpenedEvent(pos, "paper");
@@ -323,14 +332,20 @@ function executePaperEnter(
       deps.entryDipOffsetBins,
     );
     const positionSizeUsd = decision.positionSizeUsd ?? 0;
-    const bounds = yield* Effect.promise(() =>
-      paperEntryBoundsForRange({
-        lowerBinId: recommended.lowerBinId,
-        upperBinId: recommended.upperBinId,
-        activeBinId: pool.activeBinId,
-        fullSizeUsd: positionSizeUsd,
-        entrySingleSidedSide: entryPlan.singleSidedSide,
-        poolAddress: decision.poolAddress,
+    const bounds = yield* failOpenPromise(
+      "paper.entry-funded-bounds",
+      () =>
+        paperEntryBoundsForRange({
+          lowerBinId: recommended.lowerBinId,
+          upperBinId: recommended.upperBinId,
+          activeBinId: pool.activeBinId,
+          fullSizeUsd: positionSizeUsd,
+          entrySingleSidedSide: entryPlan.singleSidedSide,
+          poolAddress: decision.poolAddress,
+        }),
+      () => ({
+        ok: false as const,
+        error: "[entry-range-guard] Blood funded_bounds unavailable",
       }),
     );
     if (!bounds.ok) {

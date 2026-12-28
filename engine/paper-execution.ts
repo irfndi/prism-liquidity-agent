@@ -745,9 +745,10 @@ export function executePaperRebalance(
       highestValueUsd: current.highestValueUsd,
       compoundedFeesUsd: topUpUsd,
     });
-    const updated = yield* Effect.promise(() =>
-      buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd),
-    );
+    const updated = yield* Effect.tryPromise({
+      try: () => buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd),
+      catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+    }).pipe(Effect.orDie);
     deps.trackedPositions.set(updated.positionId, updated);
     yield* persist(`savePosition ${updated.positionId}`, deps.db.savePosition(updated));
     // Range-establishing rebalance resets realized lifetime in-range counters.

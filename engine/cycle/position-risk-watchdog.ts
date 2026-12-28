@@ -232,7 +232,11 @@ function refreshWatchdogMark(
   pool: PoolState,
 ): Effect.Effect<boolean, never> {
   return Effect.gen(function* () {
-    const bounds = yield* Effect.promise(() => effectiveBounds(pos));
+    const bounds = yield* failOpenPromise(
+      "watchdog.effective-bounds",
+      () => effectiveBounds(pos),
+      () => ({ lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId }),
+    );
     const realMark =
       pos.positionPubKey != null && rt.adapter.getPositionValueUsd != null
         ? yield* rt.adapter
@@ -505,7 +509,11 @@ function evaluateProtectiveExit(
       return watchdogExitDecision(pool.address, pos.positionId, tremorVerdict.reasoning);
     }
     // 3. IL-dominance (out of range, known HODL benchmark, mark-verified).
-    const ilDominance = yield* Effect.promise(() => evaluateWatchdogIlDominance(rt, pos, pool));
+    const ilDominance = yield* failOpenPromise(
+      "watchdog.il-dominance",
+      () => evaluateWatchdogIlDominance(rt, pos, pool),
+      () => null,
+    );
     if (ilDominance !== null) {
       yield* rt.alertSvc.sendAlert({
         type: "il_dominance",

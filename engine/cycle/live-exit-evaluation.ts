@@ -894,9 +894,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         // below-market dip band takes token Y only, an above-market band
         // token X only, a centered (winner) band splits evenly. Passing
         // the wrong leg deposits zero on-chain (SDK ignores it).
-        const { dipOffset, leg, legUsd } = yield* Effect.promise(() =>
-          resolveScaleInTopUpTarget(winner, topUpUsd),
-        );
+        const { dipOffset, leg, legUsd } = yield* Effect.tryPromise({
+          try: () => resolveScaleInTopUpTarget(winner, topUpUsd),
+          catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+        }).pipe(Effect.orDie);
         const amountXAtomic =
           legUsd.xUsd > 0 ? yield* frame.sizeScaleInTopUp(legUsd.xUsd, frame.pool.tokenX) : 0n;
         const amountYAtomic =

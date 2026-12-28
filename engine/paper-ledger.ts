@@ -525,7 +525,7 @@ export async function buildPaperPositionRecord(input: PaperPositionInput): Promi
     activeBinId: input.activeBinId,
     fullSizeUsd: input.fullSizeUsd,
     entrySingleSidedSide: singleSidedSide,
-  });
+  }).catch(() => ({ ok: false as const, reason: "Blood funded_bounds unavailable" }));
   const bounds = funding.ok
     ? { lowerBinId: funding.geometry.lowerBinId, upperBinId: funding.geometry.upperBinId }
     : { lowerBinId: input.lowerBinId, upperBinId: input.upperBinId };
@@ -764,27 +764,29 @@ export function savePaperLadderLeg(
   pairId: string,
 ): Effect.Effect<string, never> {
   return Effect.gen(function* () {
-    const pos = yield* Effect.promise(() =>
-      buildPaperPositionRecord({
-        decision,
-        pool,
-        positionId: `paper-${decision.poolAddress}-${randomUUID()}`,
-        positionPubKey: null,
-        depositedUsd: halfSize,
-        fullSizeUsd: halfSize,
-        activeBinId: pool.activeBinId,
-        lowerBinId,
-        upperBinId,
-        entryStrategySpec,
-        launchRunner: deps.launchRunner,
-        entrySingleSidedSide: deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
-        signalTimestamp,
-        signalSnapshotId,
-        entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
-        cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
-        entryMcapUsd: deps.entryMcapUsd,
-      }),
-    );
+    const pos = yield* Effect.tryPromise({
+      try: () =>
+        buildPaperPositionRecord({
+          decision,
+          pool,
+          positionId: `paper-${decision.poolAddress}-${randomUUID()}`,
+          positionPubKey: null,
+          depositedUsd: halfSize,
+          fullSizeUsd: halfSize,
+          activeBinId: pool.activeBinId,
+          lowerBinId,
+          upperBinId,
+          entryStrategySpec,
+          launchRunner: deps.launchRunner,
+          entrySingleSidedSide: deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
+          signalTimestamp,
+          signalSnapshotId,
+          entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
+          cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
+          entryMcapUsd: deps.entryMcapUsd,
+        }),
+      catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+    }).pipe(Effect.orDie);
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     emitPositionOpenedEvent(pos, "paper");

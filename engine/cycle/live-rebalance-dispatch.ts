@@ -760,16 +760,18 @@ function executeLiveRebalance(
       rebalanceParams.strategySpec ?? preservedEntryDistribution(pos),
     );
     if (rebalanceResult.result) {
-      const updated = yield* Effect.promise(() =>
-        buildRebalancedRecord(
-          pos,
-          pool.currentPrice,
-          rebalanceParams,
-          rebalanceResult.result.positionPubKey,
-          pool.activeBinId,
-          poolQuotePriceUsd(pool),
-        ),
-      );
+      const updated = yield* Effect.tryPromise({
+        try: () =>
+          buildRebalancedRecord(
+            pos,
+            pool.currentPrice,
+            rebalanceParams,
+            rebalanceResult.result.positionPubKey,
+            pool.activeBinId,
+            poolQuotePriceUsd(pool),
+          ),
+        catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+      }).pipe(Effect.orDie);
       if (updated.positionId !== pos.positionId) {
         // Defensive re-key: the SDK preserves the account, but if the
         // pubkey ever changed, the identity and its row must move with it

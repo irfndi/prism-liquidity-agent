@@ -1596,39 +1596,43 @@ export function installRebalanceEvaluationHelpers(
     if (isRunnerPosition) return Effect.succeed(null);
     const triggerBins = rt.config.redistributionTriggerBins ?? 0;
     const anchorBinId = redistributionAnchorBinId(pos);
-    return Effect.promise(async () => {
-      const due = await redistributionDueKernel({
-        activeBinId: frame.pool.activeBinId,
-        anchorBinId,
-        lowerBinId: pos.lowerBinId,
-        upperBinId: pos.upperBinId,
-        triggerBins,
-      });
-      const plan = planRedistribution({
-        activeBinId: frame.pool.activeBinId,
-        anchorBinId,
-        lowerBinId: pos.lowerBinId,
-        upperBinId: pos.upperBinId,
-        triggerBins,
-        due,
-        intervalSatisfied: timeSinceRebal >= (rt.config.redistributionMinIntervalMs ?? 3_600_000),
-        flipBufferBins: rt.config.redistributionFlipBufferBins ?? 0,
-      });
-      if (plan === null) return null;
-      return {
-        action: "REBALANCE",
-        poolAddress: frame.poolAddress,
-        positionId: pos.positionId,
-        confidence: 0.9,
-        reasoning: `[redistribution] active bin drifted ${plan.driftBins} bins from anchor (trigger ${triggerBins}) — redistributing inside existing range${plan.flipped ? " (edge flip to bidask)" : ""}`,
-        rebalanceParams: {
-          newLowerBinId: pos.lowerBinId,
-          newUpperBinId: pos.upperBinId,
-          slippageBps: rt.config.maxSwapSlippageBps ?? 50,
-          strategySpec: plan.distribution ?? preservedEntryDistribution(pos),
-        },
-      } as const;
-    });
+    return failOpenPromise(
+      "cycle.reshape-due-blood",
+      async () => {
+        const due = await redistributionDueKernel({
+          activeBinId: frame.pool.activeBinId,
+          anchorBinId,
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          triggerBins,
+        });
+        const plan = planRedistribution({
+          activeBinId: frame.pool.activeBinId,
+          anchorBinId,
+          lowerBinId: pos.lowerBinId,
+          upperBinId: pos.upperBinId,
+          triggerBins,
+          due,
+          intervalSatisfied: timeSinceRebal >= (rt.config.redistributionMinIntervalMs ?? 3_600_000),
+          flipBufferBins: rt.config.redistributionFlipBufferBins ?? 0,
+        });
+        if (plan === null) return null;
+        return {
+          action: "REBALANCE",
+          poolAddress: frame.poolAddress,
+          positionId: pos.positionId,
+          confidence: 0.9,
+          reasoning: `[redistribution] active bin drifted ${plan.driftBins} bins from anchor (trigger ${triggerBins}) — redistributing inside existing range${plan.flipped ? " (edge flip to bidask)" : ""}`,
+          rebalanceParams: {
+            newLowerBinId: pos.lowerBinId,
+            newUpperBinId: pos.upperBinId,
+            slippageBps: rt.config.maxSwapSlippageBps ?? 50,
+            strategySpec: plan.distribution ?? preservedEntryDistribution(pos),
+          },
+        } as const;
+      },
+      () => null,
+    );
   }
   /** Generic Phase-2 rebalance gate (runner positions excluded — their
    *  chase/relist/scale-in lanes own them). */

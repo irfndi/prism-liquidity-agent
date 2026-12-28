@@ -65,6 +65,7 @@ import {
 } from "./position-reconcile.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 
 /** Planned entry-operation ledger row (autonomous mode only). Null = skipped. */
 export function planLiveEntryOperation(
@@ -1061,13 +1062,19 @@ export function executeLiveEnterPosition(
       entryRangeHalfWidth,
       entryPlan.dipOffsetBins,
     );
-    const plannedBounds = yield* Effect.promise(() =>
-      resolvePlannedEntryBounds({
-        lowerBinId: recommended.lowerBinId,
-        upperBinId: recommended.upperBinId,
-        activeBinId: pool.activeBinId,
-        entrySingleSidedSide: entryPlan.singleSidedSide,
-        poolAddress: decision.poolAddress,
+    const plannedBounds = yield* failOpenPromise(
+      "live-entry.planned-funded-bounds",
+      () =>
+        resolvePlannedEntryBounds({
+          lowerBinId: recommended.lowerBinId,
+          upperBinId: recommended.upperBinId,
+          activeBinId: pool.activeBinId,
+          entrySingleSidedSide: entryPlan.singleSidedSide,
+          poolAddress: decision.poolAddress,
+        }),
+      () => ({
+        ok: false as const,
+        error: "[entry-range-guard] Blood funded_bounds unavailable",
       }),
     );
     if (!plannedBounds.ok) {
@@ -1143,14 +1150,20 @@ export function executeLiveEnterPosition(
     // SAFETY: the `!enterResult.result` early return above narrows the result
     // to the executed position payload for this branch.
     const executedResult = enterResult.result as NonNullable<typeof enterResult.result>;
-    const executedBounds = yield* Effect.promise(() =>
-      resolveExecutedEntryBounds({
-        result: executedResult,
-        plannedLowerBinId: plannedBounds.lowerBinId,
-        plannedUpperBinId: plannedBounds.upperBinId,
-        activeBinId: pool.activeBinId,
-        entrySingleSidedSide: entryPlan.singleSidedSide,
-        poolAddress: decision.poolAddress,
+    const executedBounds = yield* failOpenPromise(
+      "live-entry.executed-funded-bounds",
+      () =>
+        resolveExecutedEntryBounds({
+          result: executedResult,
+          plannedLowerBinId: plannedBounds.lowerBinId,
+          plannedUpperBinId: plannedBounds.upperBinId,
+          activeBinId: pool.activeBinId,
+          entrySingleSidedSide: entryPlan.singleSidedSide,
+          poolAddress: decision.poolAddress,
+        }),
+      () => ({
+        ok: false as const,
+        error: "[entry-range-guard] Blood funded_bounds unavailable",
       }),
     );
     if (!executedBounds.ok) {
