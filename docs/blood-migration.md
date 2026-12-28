@@ -22,8 +22,8 @@ device C and parity-gated against the Blood CPU binary for dev sweeps — see
 
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
-Blood shadow-oracle parity lane covers its integer decision surface (45 kernel
-families, 14 frame families, 59 subcommands), and nothing in
+Blood shadow-oracle parity lane covers its integer decision surface (46 kernel
+families, 14 frame families, 60 subcommands, plus `serve`), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
@@ -35,6 +35,8 @@ shelled with no Blood family are `clamp_thr` (called as `lean::clamp_fee_il`) an
 integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
+
+**Current measured totals:** 46 kernel families (45 Blood primary, 1 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 352 named Blood tests, 17,310 fixture rows.
 
 **Blood-primary kernel families (45, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -2009,7 +2011,8 @@ answers the family.
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
+  (60 subcommands, plus `serve` for the persistent worker mode:
+  `pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
   `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
   `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`, `fee-decay`,
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
@@ -2017,8 +2020,10 @@ answers the family.
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
   `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tx-priority`, `version-policy`, `copy-signal`, `clmm-paper`, `sol-bid`, `systemone`, `strategy-guards`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
-  `report`, `portfolio`, `small-predicates`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 316 named tests: the Lean laws for every ported kernel
+  `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
+  `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
+  `small-predicates`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 352 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
