@@ -1544,15 +1544,18 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
               () => null,
             )) ?? VOLUME_AUTH_FEE_BAND_FAIL_CLOSED)
           : undefined;
-      const previousStatsComparable = yield* Effect.promise(() =>
-        evaluateStatsSourceComparableKernel(
-          { source: pool.statsSource, provider: pool.statsProvider },
-          {
-            source: previousSnapshot?.statsSource,
-            provider: previousSnapshot?.statsProvider,
-          },
-        ),
-      );
+      const previousStatsComparable =
+        previousSnapshot === undefined
+          ? false
+          : yield* Effect.promise(() =>
+              evaluateStatsSourceComparableKernel(
+                { source: pool.statsSource, provider: pool.statsProvider },
+                {
+                  source: previousSnapshot.statsSource,
+                  provider: previousSnapshot.statsProvider,
+                },
+              ),
+            );
       const metrics = rt.strategy.computeMetrics(
         pool,
         binArray,
