@@ -52,6 +52,7 @@ import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.j
 import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
 import { cooldownWin } from "./parity-cooldown-win.js";
+import { feeDecay } from "./parity-fee-decay.js";
 import { rebalanceForce } from "./parity-rebalance-force.js";
 import { configUnits } from "./parity-config-units.js";
 import { marketStage } from "./parity-market-stage.js";
@@ -1766,6 +1767,7 @@ const FAMILIES = [
   strategyGuard,
   systemOne,
   robinhood,
+  feeDecay,
 ];
 
 function hasBlood(): boolean {

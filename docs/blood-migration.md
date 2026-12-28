@@ -1,10 +1,9 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 25 of the
-41 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
-`clmm-paper` has its DLMM Pro paper admission path wired with a TypeScript fallback and
-is being made fully primary in a separate PR; the remaining 15 fixture-covered kernel families are not wired yet
-(table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 27 of the
+42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+`clmm-paper` and `fee-decay` are Blood primary; the remaining 15 fixture-covered kernel
+families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
@@ -19,7 +18,7 @@ device C and parity-gated against the Blood CPU binary for dev sweeps — see
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
 Blood shadow-oracle parity lane covers its integer decision surface (41 kernel
-families, 14 frame families, 55 subcommands, 16,138 fixture rows), and nothing in
+families, 14 frame families, 56 subcommands, 16,449 fixture rows), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
@@ -37,17 +36,13 @@ integer kernels go TS → Lean → Blood only.
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch).
 
 **Fixture-covered but unwired kernel families (15).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
-`clmm-paper` is not in this list: its DLMM Pro paper admission path dispatches the family
-with a TypeScript fallback (`engine/dlmm-pro-paper-service.ts`), and it is being made fully
-primary in a follow-up PR.
-
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
@@ -193,7 +188,7 @@ no back-compat, so a compiler bump is a deliberate commit that re-verifies the l
 `view_escapes` false rejection, cold-check performance, `test_caps` for `test_deps`
 derives, ThinLTO cold trap-section globals, batched query layout/header demands, plus an
 API-diff baseline fix) with **no breaking changes and no syntax change**, so it needed
-**no source change** in `native/blood/`: all 41 kernel families (16,138 fixture rows) and
+**no source change** in `native/blood/`: all 42 kernel families (16,449 fixture rows) and
 all 14 text renderers (TUI, scan-diag, backtest-summary, forensics, audit-replay,
 venue-paper, report, doctor, proposals, watch, status, pnl-audit, portfolio and
 companion-card) agree, and `blood check`, `blood test` (315 tests) and `blood lint`
@@ -874,6 +869,34 @@ The two capital-protection EXIT comparisons moved to integers first and then to 
 Measured after the capital-protection addition: **1,953 fixture rows across ten kernel
 families** (1,629 + 324) plus the three frame families; `blood test` 90 tests passed,
 `blood lint` 0 findings.
+
+### Normal-lane 1h fee-decay EXIT kernels (#575)
+
+- `engine/fee-decay-exit.ts` — host projections only: measured datapi 1h fees
+  USD (`feeTvlRatio1h / 100 × tvlUsd`), the normal-lane mode predicate and the
+  human-readable `[fee-decay]` reasoning. The live decision predicate and peak
+  update are Blood primary (`engine/cycle/fee-decay-kernels.ts`); the retired
+  synchronous replay copy (`replayFeeDecayFires` / `replayUpdateFeeDecayPeak`)
+  lives in `engine/fee-decay-replay.ts` for the offline replay core and
+  backtest simulator.
+- `native/blood/fee_decay_kernels.blood` — `fee_decay_peak` (measured cents
+  raise the peak monotonically, unmeasured preserves it) and `fee_decay_fires`
+  (enabled, normal lane, measured, minimum age, strictly positive peak, no
+  hold-bias suppression for in-range non-underwater positions, and strict
+  `current_cents × 10000 < peak_cents × decay_bps` with a 64×64 → 128-bit split
+  so no intermediate u64 overflow can flip a decision). Lean twins:
+  `fee_decay_peak` / `fee_decay_fires` in
+  `native/lean/PrismFormal/Kernels.lean` with the laws in `Laws.lean`.
+- Fixtures: `native/blood/fixtures/fee-decay-cases.json` (295 cases from
+  `scripts/blood/gen-fee-decay-fixtures.ts`: the Lean pins, gate/hold-bias/age
+  matrices, threshold boundaries ±1 cent, off-grid fractional boundaries and a
+  seeded 160-row sweep). Parity: `scripts/blood/parity-fee-decay.ts` (frozen
+  expected columns from `scripts/blood/oracle-fee-decay.ts`). Lean parity:
+  every fixture row replays against the compiled Lean kernels in
+  `bench/lean-parity.test.ts`; `native/blood/kernel_tests.blood` replays the
+  named laws and the complete gate conjunction. Negative control: relaxing the
+  strict threshold to `<=` (or dropping the hold-bias gate) turns the gate red
+  on fixture rows; reverting returns green.
 
 After the fee/IL addition (F1): **2,194 fixture rows across eleven kernel families**
 (1,953 + 241) plus the three frame families; `blood test` 96 tests pass, `blood lint` 0
@@ -1744,7 +1767,7 @@ stay untouched and binary-free.
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
   (`pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
   `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
-  `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`,
+  `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`, `fee-decay`,
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
   `ops-market-guards`, `rebalance-force`, `config-units`, `market-stage`,
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
@@ -2206,7 +2229,7 @@ Skipped in phase 2B because their production inputs are not integer-exact:
 - `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compare float USD values; the Blood kernel floors inputs to whole cents, so the projected comparison is not the production comparison.
 - `exit-impact` — an ENTER skip gate (`engine/cycle/live-decision-execution.ts`), not the exit pipeline, and its `EXIT_IMPACT_MAX_PCT` ceiling is a fractional-basis-point comparison at 1e-7 fraction units (`engine/exit-impact.ts`) while the Blood `exit_impact_blocks` kernel takes an integer `max_bps`.
 
-Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–17) and the frozen fixtures plus parity scripts are the only oracle. The 15 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
+Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–18) and the frozen fixtures plus parity scripts are the only oracle. The 15 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
 
 **Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
 `engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both
@@ -2379,6 +2402,28 @@ twin on the live paths.
   primary oracle helper / test serve shim. Host projections and human-readable reason strings
   stay TypeScript, as does the synchronous offline replay path described above.
 
+**Phase 4 batch 18 — `fee-decay` Blood family and primary wiring (2026-12-28).** New
+`fee-decay` kernel family (`native/blood/fee_decay_kernels.blood`) ports the existing
+Lean twins `fee_decay_peak` and `fee_decay_fires` with integer cents/bps inputs,
+295 fixture rows, `scripts/blood/gen-fee-decay-fixtures.ts`,
+`scripts/blood/parity-fee-decay.ts`, `scripts/blood/oracle-fee-decay.ts`, Lean parity
+row checks and four `native/blood/kernel_tests.blood` law replays. The live normal-lane
+1h fee-decay EXIT (`checkFeeDecayExit` in `engine/cycle/live-exit-evaluation.ts`) now
+dispatches `feeDecayRequest` (`engine/blood-entry-kernels.ts`, `primary: true`) through
+`evaluateFeeDecayKernel` (`engine/cycle/fee-decay-kernels.ts`), the shared primary
+entry batch, regardless of the opt-in worker/shadow flags and with no TypeScript twin
+on the live path. The per-position peak map now stores integer cents
+(`feeDecayPeakCents`); a measured observation advances the peak even when the age gate
+suppresses the exit. Failure policy: fail SAFE — worker absence/crash/malformed
+response or an out-of-domain row returns `fires: false` with the previous peak
+preserved (never liquidate a position on an unavailable kernel, never lower the
+observed peak). The retired TS predicates (`feeDecayExitFires`,
+`updateFeeDecayPeak`, `trackFeeDecayPeak`) moved to the synchronous replay copy
+`engine/fee-decay-replay.ts` / were deleted from production; `decidePool` and the
+offline backtest simulator read the replay copy. Host projections (measured USD
+conversion, normal-lane predicate, reasoning string) stay TypeScript. Note: the
+`[fee-decay]` reasoning now reports the peak from the kernel's cent state.
+
 Frozen oracle map (Blood-primary families; the committed fixture table is the contract):
 
 | Family | Fixture | Frozen oracle / parity | Generator |
@@ -2405,6 +2450,7 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `shortfall` | `settlement-shortfall-cases.json` | `parity.ts` frozen expected | `gen-shortfall-fixtures.ts` |
 | `capital` (stop-loss + trailing drawdown) | `capital-exit-cases.json` | `capital-exit-replay.ts` (frozen replay copy) + `oracle-capital-exit.ts` | `gen-capital-fixtures.ts` |
 | `tvl-threshold` | `tvl-threshold-cases.json` | `parity.ts` frozen expected columns + `oracle-tvl-threshold.ts` | `gen-tvl-threshold-fixtures.ts` |
+| `fee-decay` | `fee-decay-cases.json` | `fee-decay-replay.ts` (frozen replay copy) + `oracle-fee-decay.ts` + `parity-fee-decay.ts` | `gen-fee-decay-fixtures.ts` |
 | `cooldown` / `low-yield` / `cooldown-win` | cooldown fixtures | pending #1188 (left untouched) | pending #1188 |
 
 **Phase 4 batch 12 — `strategy-guards` / `tx-priority` / `version-policy` Blood-primary.** The integer decision math of the strategy guards, the transaction priority/tip selection input, and the version-policy action check now dispatches the Blood kernels as the primary implementation: `clampedPriorityFeeKernel`, `driftGateRejectedKernel`, `paperFeeAccrualAllowedKernel` and `versionPolicyBlocksActionKernel` in `engine/blood-policy-kernels.ts` always dispatch through the persistent worker regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin. The retired duplicated TypeScript predicates are `cappedPriorityFeeMicroLamports` (plus its private `effectiveMicroLamports`/`boundedPositiveInteger` helpers) in `engine/tx-priority.ts`, the `txPriorityTsOracle` mirror in `engine/blood-policy-kernels.ts`, `driftGateRejected` in `engine/strategy-service.ts`, `paperFeeAccrualAllowed` in `engine/cycle/live-pool-valuation.ts`, and `versionPolicyBlocksAction` in `engine/version-policy.ts`. Callers migrated before deletion: the static priority-fee instruction selector is now async (`selectedPriorityFeeInstruction`, `applyVersionedTransactionGuards`, `applyLegacyTransactionGuards` and every adapter/legacy/compiled guard site); the proposal hard floor receives the kernel's drift verdict (`driftHardFloorReason` requires it), the System One shadow heuristic takes the precomputed verdict, paper fee accrual calls the kernel directly, and the CLI policy preview (`prism update --check-policy --json`) uses a short-lived worker it closes before returning.

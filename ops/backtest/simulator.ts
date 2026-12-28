@@ -14,7 +14,8 @@ import {
   modelEntryOverhead,
 } from "../../engine/execution-reality.js";
 import { exitReasonTag } from "../../engine/exit-reason.js";
-import { measureFeeDecayFees1h, updateFeeDecayPeak } from "../../engine/fee-decay-exit.js";
+import { measureFeeDecayFees1h } from "../../engine/fee-decay-exit.js";
+import { replayUpdateFeeDecayPeak } from "../../engine/fee-decay-replay.js";
 import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
 import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
 import { createLogger } from "../../engine/logger.js";
@@ -75,7 +76,7 @@ function observeReplayFeeDecay(
     tick.pool.tvlUsd,
   );
   return {
-    peakFees1hUsd: updateFeeDecayPeak(peakFees1hUsd, currentFees1hUsd),
+    peakFees1hUsd: replayUpdateFeeDecayPeak(peakFees1hUsd, currentFees1hUsd),
     currentFees1hUsd,
   };
 }

@@ -8,19 +8,12 @@ import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
-import {
-  isFeeDecayNormalLane,
-  measureFeeDecayFees1h,
-  trackFeeDecayPeak,
-} from "../fee-decay-exit.js";
+import { isFeeDecayNormalLane, measureFeeDecayFees1h } from "../fee-decay-exit.js";
 import { closeCostKnobsFromConfig, configEconomicExitMaturityMs } from "../close-costs.js";
-import {
-  evaluateFeeDecayExit,
-  evaluateFeeIlExit,
-  evaluateYieldRegressionExit,
-} from "./decide-pool.js";
+import { evaluateFeeIlExit, evaluateYieldRegressionExit } from "./decide-pool.js";
 import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
 import { evaluateLiveTrailingStopExit } from "./capital-exit-kernels.js";
+import { evaluateLiveFeeDecayExit } from "./fee-decay-kernels.js";
 import {
   buildQuantizedDecisionPolicy,
   buildQuantizedPoolContext,
@@ -1467,8 +1460,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // below the configured fraction of the per-position peak observed since
   // entry. Peak is tracked on every fresh evaluation (even when hold-bias
   // suppresses the exit) and never seeded from historical fees. Launch and
-  // hot-window lanes own their lifecycles; unmeasured data fails closed.
-  // oxlint-disable-next-line complexity -- measurement/peak/config/position inputs feed the shared pure predicate.
+  // hot-window lanes own their lifecycles; unmeasured data fails closed. The
+  // Blood `fee-decay` family is the live decision (fail safe on kernel
+  // absence: no EXIT, previous peak preserved).
+  // oxlint-disable-next-line complexity -- measurement/peak/config/position inputs feed the primary fee-decay kernel.
   function checkFeeDecayExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     if (rt.config.feeDecayExitEnabled !== true) return Effect.succeed(null);
     if (!isFeeDecayNormalLane(pos.positionMode)) return Effect.succeed(null);
@@ -1478,27 +1473,22 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       frame.datapiStats?.feeTvlRatio1h ?? null,
       frame.pool.tvlUsd,
     );
-    const peakFees1hUsd = trackFeeDecayPeak(
-      rt.feeDecayPeakFees1h,
-      pos.positionId,
-      currentFees1hUsd,
-    );
-    trimOldestMapEntries(rt.feeDecayPeakFees1h, MAX_TRACKED_POOL_STATE);
-    if (currentFees1hUsd === null || peakFees1hUsd === null) return Effect.succeed(null);
-    const verdict = evaluateFeeDecayExit(
-      liveExitContextFor(pos, {
-        feeDecayCurrentFees1hUsd: currentFees1hUsd,
-        feeDecayPeakFees1hUsd: peakFees1hUsd,
-      }),
-    );
-    if (!verdict.fires) return Effect.succeed(null);
-    return Effect.succeed({
-      action: "EXIT",
+    const positionFacts = liveExitContextFor(pos).position;
+    if (positionFacts === null) return Effect.succeed(null);
+    return evaluateLiveFeeDecayExit({
       poolAddress: frame.poolAddress,
       positionId: pos.positionId,
-      confidence: 0.8,
-      reasoning: verdict.reasoning ?? "",
-    } as const);
+      currentFees1hUsd,
+      decayPct: rt.config.feeDecayExitPct ?? 0,
+      holdBiasEnabled: rt.config.holdBiasEnabled === true,
+      minAgeMs: rt.config.feeDecayExitMinAgeMs ?? null,
+      ageMs: positionFacts.ageMs,
+      outOfRange: positionFacts.outOfRange,
+      currentValueMicro: positionFacts.currentValueMicro,
+      depositedMicro: positionFacts.depositedMicro,
+      peaks: rt.feeDecayPeakCents,
+      maxTracked: MAX_TRACKED_POOL_STATE,
+    });
   }
   function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     // The unified pure exit verdict carries every guard: measured (datapi)

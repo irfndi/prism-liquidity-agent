@@ -1,0 +1,175 @@
+// Normal-lane 1h fee-decay EXIT kernels (#575, fee-decay family).
+//
+// Three oracles must agree:
+// - TS host projection: `engine/fee-decay-exit.ts` (measured datapi 1h fees
+//   USD → integer cents, decay fraction → integer bps; the retired TS decision
+//   predicate lives in `engine/fee-decay-replay.ts` for the synchronous replay)
+// - Lean twin: `fee_decay_peak` / `fee_decay_fires` in
+//   `native/lean/PrismFormal/Kernels.lean` (with the laws in `Laws.lean`)
+// - this file
+//
+// Domain: money in integer cents, threshold in integer basis points (2500 =
+// 25%). A measured observation raises the peak monotonically; unmeasured leaves
+// it untouched (fail-closed, no lookahead). The EXIT fires iff enabled, normal
+// lane, measured, minimum age met, a strictly positive cent peak, not hold-bias
+// suppressed (suppression applies only to in-range non-underwater positions),
+// and current cents strictly below `decay_bps` of the peak. Equality holds;
+// `decay_bps = 0` never fires. Both cross-products use a 64×64 → 128-bit split
+// so no intermediate u64 overflow can flip a decision.
+namespace fee_decay_kernels
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+/// Full 64×64 -> 128-bit product from four 32-bit limb products.
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_less(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
+}
+
+/// Observed per-position peak 1h fees in cents: a measured observation raises
+/// the peak monotonically; unmeasured leaves it untouched.
+pub fn fee_decay_peak(prev_c: u64, current_c: u64, measured: bool) -> u64 {
+    if measured {
+        if prev_c < current_c { current_c } else { prev_c }
+    } else {
+        prev_c
+    }
+}
+
+/// The boolean gates travel together so a call site cannot transpose them
+/// (`blood lint`'s bool_param_flag).
+@derive(Copy, Eq)
+pub struct FeeDecayGates {
+    pub enabled: bool,
+    pub normal_lane: bool,
+    pub measured: bool,
+    pub hold_bias: bool,
+    pub in_range_non_underwater: bool,
+}
+
+/// Complete fee-decay EXIT predicate over integer cents/bps.
+pub fn fee_decay_fires(
+    gates: FeeDecayGates,
+    age_ms: u64,
+    min_age_ms: u64,
+    peak_cents: u64,
+    current_cents: u64,
+    decay_bps: u64,
+) -> bool {
+    if !gates.enabled {
+        return false
+    }
+    if !gates.normal_lane {
+        return false
+    }
+    if !gates.measured {
+        return false
+    }
+    if min_age_ms > age_ms {
+        return false
+    }
+    if peak_cents == 0 {
+        return false
+    }
+    if gates.hold_bias && gates.in_range_non_underwater {
+        return false
+    }
+    wide_less(mul_wide(current_cents, 10_000), mul_wide(peak_cents, decay_bps))
+}
+
+@derive(std.Json)
+pub struct FeeDecayCase {
+    pub name: str,
+    pub enabled: bool,
+    pub normal_lane: bool,
+    pub measured: bool,
+    pub hold_bias: bool,
+    pub in_range_non_underwater: bool,
+    pub age_ms: u64,
+    pub min_age_ms: u64,
+    pub prev_peak_cents: u64,
+    pub current_cents: u64,
+    pub decay_bps: u64,
+    pub expected_peak_cents: u64,
+    pub expected_fires: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<FeeDecayCase>,
+}
+
+fn push_bool(value: bool, mut out: std.bytes.Bytes) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: FeeDecayCase, mut out: std.bytes.Bytes) {
+    let peak = fee_decay_peak(c.prev_peak_cents, c.current_cents, c.measured)
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"peakCents\":")
+    out.push_u64(peak)
+    out.push_str(",\"fires\":")
+    push_bool(
+        fee_decay_fires(
+            FeeDecayGates {
+                enabled: c.enabled,
+                normal_lane: c.normal_lane,
+                measured: c.measured,
+                hold_bias: c.hold_bias,
+                in_range_non_underwater: c.in_range_non_underwater,
+            },
+            c.age_ms,
+            c.min_age_ms,
+            peak,
+            c.current_cents,
+            c.decay_bps,
+        ),
+        mut out,
+    )
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

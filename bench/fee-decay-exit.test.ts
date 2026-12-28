@@ -9,12 +9,13 @@ import { AuditService, DbService } from "../engine/services.js";
 import type { AppConfig } from "../engine/config-service.js";
 import {
   describeFeeDecayExit,
-  feeDecayExitFires,
   isFeeDecayNormalLane,
   measureFeeDecayFees1h,
-  trackFeeDecayPeak,
-  updateFeeDecayPeak,
 } from "../engine/fee-decay-exit.js";
+import {
+  replayFeeDecayFires as feeDecayExitFires,
+  replayUpdateFeeDecayPeak as updateFeeDecayPeak,
+} from "../engine/fee-decay-replay.js";
 import { classifyExitCooldownTrigger } from "../engine/cycle/program-policy.js";
 import { evaluateReplayPool, type ReplayPosition } from "../engine/cycle/evaluate-pool.js";
 import { runBacktestFromTicks, snapshotsToTicks, type BacktestConfig } from "../ops/backtest.js";
@@ -73,13 +74,11 @@ describe("fee-decay pure kernel (#575)", () => {
     expect(updateFeeDecayPeak(Number.NaN, 4)).toBe(4);
     expect(updateFeeDecayPeak(null, null)).toBeNull();
 
-    const peaks = new Map<string, number>();
-    expect(trackFeeDecayPeak(peaks, "p1", 10)).toBe(10);
-    expect(trackFeeDecayPeak(peaks, "p1", 5)).toBe(10);
-    expect(trackFeeDecayPeak(peaks, "p1", null)).toBe(10);
-    expect(trackFeeDecayPeak(peaks, "p1", 12)).toBe(12);
-    expect(trackFeeDecayPeak(peaks, "p2", null)).toBeNull();
-    expect(peaks.get("p2")).toBeUndefined();
+    expect(updateFeeDecayPeak(null, 10)).toBe(10);
+    expect(updateFeeDecayPeak(10, 5)).toBe(10);
+    expect(updateFeeDecayPeak(10, null)).toBe(10);
+    expect(updateFeeDecayPeak(10, 12)).toBe(12);
+    expect(updateFeeDecayPeak(null, null)).toBeNull();
   });
 
   it("classifies launch/hot-window lanes out and normal (incl. fallen-angel) in", () => {
