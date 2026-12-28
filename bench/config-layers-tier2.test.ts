@@ -14,10 +14,10 @@ import { TIER1_ENV_KEYS, TIER2_RESEARCH_ENV_KEYS } from "../engine/config/tiers.
 import {
   RESEARCH_DOC_PATH,
   RESEARCH_FLAG_REGISTRY,
-  RESEARCH_REGISTRY_LANDING_DATE,
   RESEARCH_REGISTRY_MAX_HORIZON_DAYS,
-  researchRegistryEntry,
 } from "../engine/config/research-registry.js";
+
+const LANDING_DATE = "2026-12-28";
 
 const root = join(import.meta.dirname, "..");
 
@@ -48,7 +48,7 @@ describe("Tier 2 research registry", () => {
       new Set(TIER2_RESEARCH_ENV_KEYS),
     );
     const maxExpiry = (() => {
-      const date = new Date(`${RESEARCH_REGISTRY_LANDING_DATE}T00:00:00Z`);
+      const date = new Date(`${LANDING_DATE}T00:00:00Z`);
       date.setUTCDate(date.getUTCDate() + RESEARCH_REGISTRY_MAX_HORIZON_DAYS);
       return date.toISOString().slice(0, 10);
     })();
@@ -57,16 +57,13 @@ describe("Tier 2 research registry", () => {
       expect([true, false], entry.key).toContain(entry.paperOnly);
       expect(["monthly", "quarterly", "annual"], entry.key).toContain(entry.reviewCadence);
       expect(entry.expiresOn, entry.key).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-      expect(entry.expiresOn >= RESEARCH_REGISTRY_LANDING_DATE, entry.key).toBe(true);
-      expect(
-        daysBetween(RESEARCH_REGISTRY_LANDING_DATE, entry.expiresOn),
-        entry.key,
-      ).toBeLessThanOrEqual(RESEARCH_REGISTRY_MAX_HORIZON_DAYS);
+      expect(entry.expiresOn >= LANDING_DATE, entry.key).toBe(true);
+      expect(daysBetween(LANDING_DATE, entry.expiresOn), entry.key).toBeLessThanOrEqual(
+        RESEARCH_REGISTRY_MAX_HORIZON_DAYS,
+      );
       expect(entry.expiresOn <= maxExpiry, entry.key).toBe(true);
       expect(entry.doc.startsWith(`${RESEARCH_DOC_PATH}#`), entry.key).toBe(true);
-      expect(researchRegistryEntry(entry.key)).toBe(entry);
     }
-    expect(researchRegistryEntry("NOT_A_KEY")).toBeUndefined();
   });
 
   it("mirrors every registry key in the separate research doc", () => {

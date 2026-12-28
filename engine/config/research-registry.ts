@@ -7,9 +7,9 @@
  * from landing), whether the lane is paper-only, and the research-doc anchor.
  * The separate research doc (`docs/research/tier2-research-flags.md`) is
  * generated from this data and `bun run docs:audit` enforces the contract.
+ * Registry landing date: 2026-12-28 (expiry horizon measured from today).
  */
 
-export const RESEARCH_REGISTRY_LANDING_DATE = "2026-12-28";
 export const RESEARCH_REGISTRY_MAX_HORIZON_DAYS = 180;
 const RESEARCH_REGISTRY_OWNER = "@irfandi";
 const RESEARCH_REGISTRY_REVIEW_CADENCE = "quarterly";
@@ -673,11 +673,3 @@ export const RESEARCH_FLAG_REGISTRY: readonly ResearchFlagEntry[] = GROUP_KEYS.f
       doc: `${RESEARCH_DOC_PATH}#${anchor}`,
     })),
 );
-
-const REGISTRY_BY_KEY: ReadonlyMap<string, ResearchFlagEntry> = new Map(
-  RESEARCH_FLAG_REGISTRY.map((entry) => [entry.key, entry]),
-);
-
-export function researchRegistryEntry(key: string): ResearchFlagEntry | undefined {
-  return REGISTRY_BY_KEY.get(key);
-}
