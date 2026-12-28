@@ -7,8 +7,9 @@
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
  * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`,
  * `maker-unwind`, `strategy-guards`, `tx-priority`, `version-policy`,
- * `companion-guard`) over both single and batch NDJSON lines, and rejects every
- * other family (those stay behind the opt-in worker flag in tests).
+ * `companion-guard`, `cooldown`, `low-yield`, `cooldown-win`) over both single
+ * and batch NDJSON lines, and rejects every other family (those stay behind the
+ * opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 import type { JsonValue } from "../../engine/types.js";
@@ -87,6 +88,28 @@ interface SolBidLaneCase {
   name: string;
   enabled: boolean;
   paper: boolean;
+}
+
+interface CooldownCase {
+  name: string;
+  enabled?: boolean;
+  density_known?: boolean;
+  density_ppm?: number;
+  oor_ms?: number;
+  min_ms?: number;
+  high_ppm?: number;
+  low_ppm?: number;
+  win_eligible?: boolean;
+  win_reentry_cooldown_ms?: number;
+  min_reentry_cooldown_ms?: number;
+  is_oor?: boolean;
+  consecutive_oor_exits?: number;
+  repeat_ms?: number;
+  max_exits?: number;
+  merge_existing_until?: number;
+  merge_candidate_until?: number;
+  merge_existing_count?: number;
+  merge_candidate_count?: number;
 }
 
 interface SystemOneFloorCase {
@@ -717,6 +740,75 @@ function companionGuardAnswer(family: string, rawArgs: string | undefined): Serv
 }
 
 // oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen kernel families.
+
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen low-yield interpolation.
+function lowYieldRow(c: CooldownCase) {
+  const oorMs = c.oor_ms ?? 0;
+  const minMs = c.min_ms ?? 0;
+  const lowPpm = c.low_ppm ?? 0;
+  const highPpm = c.high_ppm ?? 0;
+  const density = c.density_ppm ?? 0;
+  let cooldownMs: number;
+  if (!c.enabled || !c.density_known || highPpm <= lowPpm || oorMs <= minMs) {
+    cooldownMs = oorMs;
+  } else if (highPpm <= density) {
+    cooldownMs = minMs;
+  } else if (density <= lowPpm) {
+    cooldownMs = oorMs;
+  } else {
+    const reduction = BigInt(density - lowPpm) * BigInt(oorMs - minMs);
+    cooldownMs = oorMs - Number(reduction / BigInt(highPpm - lowPpm));
+  }
+  return { name: c.name, cooldownMs };
+}
+
+function cooldownWinRow(c: CooldownCase) {
+  const winMs = c.win_reentry_cooldown_ms ?? 0;
+  const minMs = c.min_reentry_cooldown_ms ?? 0;
+  return {
+    name: c.name,
+    winReentryMs: c.win_eligible === true ? Math.min(winMs, minMs) : minMs,
+  };
+}
+
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen cooldown kernels.
+function riskRow(c: CooldownCase) {
+  const consecutive = c.consecutive_oor_exits ?? 0;
+  const oorMs = c.oor_ms ?? 0;
+  const repeatMs = c.repeat_ms ?? 0;
+  const maxExits = c.max_exits ?? 0;
+  const existingUntil = c.merge_existing_until ?? 0;
+  const candidateUntil = c.merge_candidate_until ?? 0;
+  const existingCount = c.merge_existing_count ?? 0;
+  const candidateCount = c.merge_candidate_count ?? 0;
+  return {
+    name: c.name,
+    cooldownMs: maxExits <= consecutive + 1 ? repeatMs : oorMs,
+    nextOorExitCount: c.is_oor === true ? consecutive + 1 : consecutive,
+    mergeUntil: Math.max(existingUntil, candidateUntil),
+    mergeOorCount: Math.max(existingCount, candidateCount),
+    mergeKeepsExistingReason: candidateUntil <= existingUntil,
+    streak: 0,
+    trips: false,
+  };
+}
+
+function lowYieldAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: CooldownCase[] }>(rawArgs);
+  return { family, ok: true, result: JSON.stringify((args.cases ?? []).map(lowYieldRow)) };
+}
+
+function cooldownWinAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: CooldownCase[] }>(rawArgs);
+  return { family, ok: true, result: JSON.stringify((args.cases ?? []).map(cooldownWinRow)) };
+}
+
+function cooldownAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: CooldownCase[] }>(rawArgs);
+  return { family, ok: true, result: JSON.stringify((args.cases ?? []).map(riskRow)) };
+}
+
+// oxlint-disable-next-line complexity -- test-only serve shim dispatches each frozen family.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
     case "exit-ta-guards":
@@ -751,6 +843,12 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return versionPolicyAnswer(family, rawArgs);
     case "companion-guard":
       return companionGuardAnswer(family, rawArgs);
+    case "low-yield":
+      return lowYieldAnswer(family, rawArgs);
+    case "cooldown-win":
+      return cooldownWinAnswer(family, rawArgs);
+    case "cooldown":
+      return cooldownAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

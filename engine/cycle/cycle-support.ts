@@ -70,6 +70,14 @@ export function finitePositiveNumber(value: number): boolean {
  */
 export const poolCooldownWriteFailures = new Set<string>();
 
+/**
+ * Pools whose Blood cooldown-arm kernel failed (binary unavailable, timeout,
+ * malformed response). Kept separate from `poolCooldownWriteFailures` so
+ * unrelated consecutive-loss cooldown maintenance cannot clear a block that
+ * still owes a persisted arm. ENTER checks both latches.
+ */
+export const poolCooldownKernelFailures = new Set<string>();
+
 export function numberOrDefault(value: number | undefined, fallback: number): number {
   return value ?? fallback;
 }

@@ -1,28 +1,26 @@
 /**
  * Blood-backed wiring for the exit / risk / cooldown pipeline kernels.
  *
- * Cooldown/risk/shortfall families are dispatched through the persistent
- * batched worker (`PRISM_BLOOD_KERNEL_WORKER=1`) with the shadow comparison
- * mode (`PRISM_BLOOD_KERNEL_SHADOW=1`); with both flags off their TypeScript
- * kernels run unchanged, and any worker error, timeout, unparseable item, or
- * shadow mismatch falls back to the TypeScript oracle. One batch round-trip
- * carries all kernels needed for a cooldown arm. `tremor-exit` (Phase 4 batch
- * 7) and `maker-unwind` (Phase 4 batch 8) are Blood primary instead: they
- * always dispatch through `runBloodKernelPrimary` with no TypeScript twin and
- * own their fail-safe outcome.
+ * `cooldown`, `low-yield` and `cooldown-win` are Blood-primary (phase 4 batch
+ * 6): the persistent worker is the only implementation and a worker/missing
+ * binary failure rejects so the live caller latches its fail-closed ENTER
+ * block. `tremor-exit` (phase 4 batch 7) and `maker-unwind` (phase 4 batch 8)
+ * are Blood primary with `runBloodKernelPrimary` and own their fail-safe
+ * outcome. The remaining opt-in families stay behind
+ * `PRISM_BLOOD_KERNEL_WORKER=1` / shadow comparison
+ * (`PRISM_BLOOD_KERNEL_SHADOW=1`) with the in-process TypeScript oracle as
+ * fallback.
  */
 import { z } from "zod";
 import {
-  runBloodKernelBatchWithFallback,
+  runBloodKernelBatchPrimary,
   runBloodKernelPrimary,
+  type BloodKernelPrimaryTask,
   type BloodKernelWorker,
 } from "../blood-kernels-worker.js";
 import {
   applyMinReentryFloor,
-  computeCooldownForExit,
-  mergePoolCooldown,
-  nextOorExitCount,
-  resolveReentryCooldownMs,
+  lossCapCooldownForConfig,
   type ExitCooldownConfig,
   type ExitCooldownTrigger,
 } from "../cooldown.js";
@@ -62,31 +60,6 @@ export interface ExitKernelDeps {
   readonly pool?: string | undefined;
 }
 
-interface ExitKernelItem<T> {
-  readonly family: string;
-  readonly args: JsonValue;
-  readonly schema: z.ZodType<T>;
-  readonly fallback: () => T;
-}
-
-async function runExitKernelBatch<T extends readonly ExitKernelItem<unknown>[]>(
-  items: T,
-  deps: ExitKernelDeps = {},
-): Promise<{ -readonly [K in keyof T]: T[K] extends ExitKernelItem<infer U> ? U : never }> {
-  const list: readonly ExitKernelItem<unknown>[] = items;
-  const results = await runBloodKernelBatchWithFallback(
-    list.map((item) => ({
-      family: item.family,
-      args: item.args,
-      schema: item.schema,
-      fallback: item.fallback,
-    })),
-    { worker: deps.worker, env: deps.env, pool: deps.pool },
-  );
-  // SAFETY: runBloodKernelBatchWithFallback returns one parsed-or-fallback value per spec in order.
-  return results as { -readonly [K in keyof T]: T[K] extends ExitKernelItem<infer U> ? U : never };
-}
-
 function safeInt(value: number): boolean {
   return Number.isSafeInteger(value);
 }
@@ -95,50 +68,64 @@ function safeNonNeg(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-// ─── low-yield fee-density cooldown ─────────────────────────────────────────
+// ─── cooldown arm (Blood-primary: cooldown, low-yield, cooldown-win) ───────
 
 const lowYieldRowSchema = z
   .array(z.object({ name: z.string(), cooldownMs: z.number().int() }))
   .length(1)
   .transform((rows) => rows[0]?.cooldownMs ?? 0);
 
+function nonNegInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value));
+}
+
+function nonNegRoundedInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.round(value));
+}
+
+function nonNegCeilInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(value));
+}
+
+function ppmOfPct(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return nonNegRoundedInt(value * 1_000_000);
+}
+
+function lowYieldDurationsIntegral(config: ExitCooldownConfig): boolean {
+  return (
+    Number.isSafeInteger(config.oorCooldownMs) &&
+    Number.isSafeInteger(config.feeDensityCooldownMinMs)
+  );
+}
+
 function lowYieldKernelItem(input: {
-  readonly trigger: "low-yield";
   readonly config: ExitCooldownConfig;
   readonly feeDensityPpmPerDay: number | null;
-}): ExitKernelItem<number> {
-  const expected = computeCooldownForExit({
-    trigger: input.trigger,
-    consecutiveOorExits: 0,
-    config: input.config,
-    feeDensityPpmPerDay: input.feeDensityPpmPerDay,
-  });
+}): BloodKernelPrimaryTask<number> {
   const densityKnown =
     input.feeDensityPpmPerDay !== null && Number.isFinite(input.feeDensityPpmPerDay);
-  const densityPpm = densityKnown ? Math.round(input.feeDensityPpmPerDay ?? 0) : 0;
-  const highPpm = Math.round(input.config.feeDensityHighPct * 1_000_000);
-  const lowPpm = Math.round(input.config.feeDensityLowPct * 1_000_000);
+  const densityPpm = densityKnown ? nonNegRoundedInt(input.feeDensityPpmPerDay ?? 0) : 0;
   const args: JsonValue = {
     cases: [
       {
         name: "exit-low-yield",
-        enabled: input.config.feeDensityCooldowns === true,
+        enabled:
+          input.config.feeDensityCooldowns === true && lowYieldDurationsIntegral(input.config),
         density_known: densityKnown,
-        density_ppm: densityKnown ? densityPpm : 0,
-        oor_ms: input.config.oorCooldownMs,
-        min_ms: input.config.feeDensityCooldownMinMs,
-        high_ppm: highPpm,
-        low_ppm: lowPpm,
-        expectedMs: expected,
+        density_ppm: densityPpm,
+        oor_ms: nonNegInt(input.config.oorCooldownMs),
+        min_ms: nonNegInt(input.config.feeDensityCooldownMinMs),
+        high_ppm: ppmOfPct(input.config.feeDensityHighPct),
+        low_ppm: ppmOfPct(input.config.feeDensityLowPct),
+        expectedMs: 0,
       },
     ],
   };
-  return {
-    family: KERNEL_FAMILY.lowYield,
-    args,
-    schema: lowYieldRowSchema,
-    fallback: () => expected,
-  };
+  return { family: KERNEL_FAMILY.lowYield, args, schema: lowYieldRowSchema };
 }
 
 // ─── cooldown-win re-entry ───────────────────────────────────────────────────
@@ -152,35 +139,18 @@ function cooldownWinKernelItem(input: {
   readonly winEligible: boolean;
   readonly winReentryCooldownMs: number;
   readonly minReentryCooldownMs: number;
-  readonly exitReason: string | null | undefined;
-  readonly realizedPnlUsd: number | null;
-  readonly winReentryMinNetUsd: number;
-}): ExitKernelItem<number> {
-  const fallback = resolveReentryCooldownMs({
-    exitReason: input.exitReason,
-    realizedPnlUsd: input.realizedPnlUsd,
-    winReentryCooldownMs: input.winReentryCooldownMs,
-    winReentryMinNetUsd: input.winReentryMinNetUsd,
-    minReentryCooldownMs: input.minReentryCooldownMs,
-  });
-  const winMs = safeNonNeg(input.winReentryCooldownMs) ? input.winReentryCooldownMs : fallback;
-  const minMs = safeNonNeg(input.minReentryCooldownMs) ? input.minReentryCooldownMs : 0;
+}): BloodKernelPrimaryTask<number> {
   const args: JsonValue = {
     cases: [
       {
         name: "exit-reentry-win",
         win_eligible: input.winEligible,
-        win_reentry_cooldown_ms: winMs,
-        min_reentry_cooldown_ms: minMs,
+        win_reentry_cooldown_ms: nonNegInt(input.winReentryCooldownMs),
+        min_reentry_cooldown_ms: nonNegInt(input.minReentryCooldownMs),
       },
     ],
   };
-  return {
-    family: KERNEL_FAMILY.cooldownWin,
-    args,
-    schema: cooldownWinRowSchema,
-    fallback: () => fallback,
-  };
+  return { family: KERNEL_FAMILY.cooldownWin, args, schema: cooldownWinRowSchema };
 }
 
 // ─── risk (OOR ladder, escalation count, cooldown merge) ────────────────────
@@ -215,32 +185,26 @@ function riskCooldownKernelItem(input: {
   readonly mergeCandidateUntil: number;
   readonly mergeExistingCount: number;
   readonly mergeCandidateCount: number;
-  readonly fallback: RiskKernelRow;
-}): ExitKernelItem<RiskKernelRow> {
+}): BloodKernelPrimaryTask<RiskKernelRow> {
   const args: JsonValue = {
     cases: [
       {
         name: "exit-cooldown-risk",
         is_oor: input.isOor,
-        consecutive_oor_exits: input.existingOorCount,
-        oor_ms: input.config.oorCooldownMs,
-        repeat_ms: input.config.repeatOorCooldownMs,
-        max_exits: input.config.maxOorCooldownExits,
-        merge_existing_until: input.mergeExistingUntil,
-        merge_candidate_until: input.mergeCandidateUntil,
-        merge_existing_count: input.mergeExistingCount,
-        merge_candidate_count: input.mergeCandidateCount,
+        consecutive_oor_exits: nonNegInt(input.existingOorCount),
+        oor_ms: nonNegInt(input.config.oorCooldownMs),
+        repeat_ms: nonNegInt(input.config.repeatOorCooldownMs),
+        max_exits: nonNegCeilInt(input.config.maxOorCooldownExits),
+        merge_existing_until: nonNegInt(input.mergeExistingUntil),
+        merge_candidate_until: nonNegInt(input.mergeCandidateUntil),
+        merge_existing_count: nonNegInt(input.mergeExistingCount),
+        merge_candidate_count: nonNegInt(input.mergeCandidateCount),
         max_losses: 0,
         observations: [],
       },
     ],
   };
-  return {
-    family: KERNEL_FAMILY.risk,
-    args,
-    schema: riskRowSchema,
-    fallback: () => input.fallback,
-  };
+  return { family: KERNEL_FAMILY.risk, args, schema: riskRowSchema };
 }
 
 export interface CooldownArmKernelInput {
@@ -249,7 +213,6 @@ export interface CooldownArmKernelInput {
   readonly existingCooldown: PoolCooldown | null;
   readonly existingOorCount: number;
   readonly minReentryMs: number;
-  readonly genericDurationMs: number;
   readonly winAware: boolean;
   readonly winEligible: boolean;
   readonly winReentryCooldownMs: number;
@@ -267,181 +230,49 @@ function genericCooldownReason(winAware: boolean): string {
     : "Re-entry cooldown after exit (churn throttle)";
 }
 
-function cooldownReasonOf(input: CooldownArmKernelInput, count: number): string {
-  if (input.trigger === "oor") return `OOR exit (#${count})`;
-  if (input.trigger === "low-yield") return "Low yield exit";
-  if (input.trigger === "loss-cap") return "Loss-cap exit";
-  return genericCooldownReason(input.winAware);
-}
-
-function triggerDurationOf(input: CooldownArmKernelInput): number | null {
-  if (input.trigger === null) return null;
-  return computeCooldownForExit({
-    trigger: input.trigger,
-    consecutiveOorExits: input.existingOorCount,
-    config: input.config,
-    feeDensityPpmPerDay: input.feeDensityPpmPerDay,
-  });
-}
-
-function hasActiveTriggerArm(
-  trigger: ExitCooldownTrigger | null,
-  tsTriggerDuration: number | null,
-): boolean {
-  if (trigger === "oor" || trigger === "low-yield") return true;
-  return trigger === "loss-cap" && (tsTriggerDuration ?? 0) > 0;
-}
-
-function tsArmDurationOf(
-  input: CooldownArmKernelInput,
-  tsTriggerDuration: number | null,
-  tsGenericDuration: number,
-): number {
-  if (!hasActiveTriggerArm(input.trigger, tsTriggerDuration)) return tsGenericDuration;
-  const chosen = tsTriggerDuration ?? 0;
-  return applyMinReentryFloor(chosen, input.minReentryMs);
-}
-
-function candidateCountOf(trigger: ExitCooldownTrigger | null, existingOorCount: number): number {
-  return nextOorExitCount(
-    trigger === "oor" ? "oor" : trigger === "low-yield" ? "low-yield" : "loss-cap",
-    existingOorCount,
-  );
-}
-
 interface CooldownKernelPlan {
   readonly hasLowYield: boolean;
   readonly hasCooldownWin: boolean;
-  readonly tsTriggerDuration: number | null;
-  readonly tsGenericDuration: number;
-  readonly riskFallback: RiskKernelRow;
-  readonly items: ExitKernelItem<unknown>[];
-}
-
-function tsGenericDurationOf(input: CooldownArmKernelInput, tsWinMs: number): number {
-  return Number.isFinite(input.genericDurationMs) ? input.genericDurationMs : tsWinMs;
-}
-
-function tsWinMsOf(input: CooldownArmKernelInput): number {
-  return resolveReentryCooldownMs({
-    exitReason: input.exitReason,
-    realizedPnlUsd: input.realizedPnlUsd,
-    winReentryCooldownMs: input.winReentryCooldownMs,
-    winReentryMinNetUsd: input.winReentryMinNetUsd,
-    minReentryCooldownMs: input.minReentryMs,
-  });
-}
-
-function tsNewCountOf(trigger: ExitCooldownTrigger | null, existingOorCount: number): number {
-  return trigger === "oor" ? nextOorExitCount("oor", existingOorCount) : existingOorCount;
-}
-
-interface CooldownItemFlags {
-  readonly hasLowYield: boolean;
-  readonly hasCooldownWin: boolean;
-}
-
-function cooldownItemFlags(
-  input: CooldownArmKernelInput,
-  tsTriggerDuration: number | null,
-): CooldownItemFlags {
-  const lossCapDisabled = input.trigger === "loss-cap" && (tsTriggerDuration ?? 0) <= 0;
-  const needsGeneric = input.trigger === null || lossCapDisabled;
-  return {
-    hasLowYield: input.trigger === "low-yield",
-    hasCooldownWin:
-      needsGeneric && safeNonNeg(input.winReentryCooldownMs) && safeNonNeg(input.minReentryMs),
-  };
-}
-
-function buildRiskFallback(
-  input: CooldownArmKernelInput,
-  plan: {
-    readonly tsNewCount: number;
-    readonly candidateUntil: number;
-    readonly riskMergedUntil: number;
-    readonly riskMergedCount: number;
-  },
-): RiskKernelRow {
-  const existingUntil = input.existingCooldown?.cooldownUntil ?? 0;
-  return {
-    name: "exit-cooldown-risk",
-    cooldownMs: computeCooldownForExit({
-      trigger: "oor",
-      consecutiveOorExits: input.existingOorCount,
-      config: input.config,
-      feeDensityPpmPerDay: null,
-    }),
-    nextOorExitCount: plan.tsNewCount,
-    mergeUntil: plan.riskMergedUntil,
-    mergeOorCount: plan.riskMergedCount,
-    mergeKeepsExistingReason: existingUntil >= plan.candidateUntil,
-    streak: 0,
-    trips: false,
-  };
+  readonly lossCapDurationMs: number;
+  readonly items: BloodKernelPrimaryTask<unknown>[];
 }
 
 function buildCooldownKernelPlan(input: CooldownArmKernelInput): CooldownKernelPlan {
-  const tsTriggerDuration = triggerDurationOf(input);
-  const tsGenericDuration = tsGenericDurationOf(input, tsWinMsOf(input));
-  const tsArmDuration = tsArmDurationOf(input, tsTriggerDuration, tsGenericDuration);
-  const tsNewCount = tsNewCountOf(input.trigger, input.existingOorCount);
-  const candidateUntil = input.nowMs + Math.max(0, tsArmDuration);
-  const candidate = {
-    poolAddress: input.targetPoolAddress,
-    cooldownUntil: candidateUntil,
-    reason: cooldownReasonOf(input, tsNewCount),
-    consecutiveOorExits: tsNewCount,
-  };
-  const merged = mergePoolCooldown(input.existingCooldown, candidate);
-  const riskFallback = buildRiskFallback(input, {
-    tsNewCount,
-    candidateUntil,
-    riskMergedUntil: merged.cooldownUntil,
-    riskMergedCount: merged.consecutiveOorExits,
-  });
-  const flags = cooldownItemFlags(input, tsTriggerDuration);
-  const riskItem = riskCooldownKernelItem({
-    isOor: input.trigger === "oor",
-    existingOorCount: input.existingOorCount,
-    config: input.config,
-    mergeExistingUntil: input.existingCooldown?.cooldownUntil ?? 0,
-    mergeCandidateUntil: candidateUntil,
-    mergeExistingCount: input.existingCooldown?.consecutiveOorExits ?? 0,
-    mergeCandidateCount: candidateCountOf(input.trigger, input.existingOorCount),
-    fallback: riskFallback,
-  });
-  const items: ExitKernelItem<unknown>[] = [];
-  if (flags.hasLowYield) {
+  const lossCapDurationMs =
+    input.trigger === "loss-cap" ? lossCapCooldownForConfig(input.config) : 0;
+  const needsGeneric =
+    input.trigger === null || (input.trigger === "loss-cap" && lossCapDurationMs <= 0);
+  const hasLowYield = input.trigger === "low-yield";
+  const items: BloodKernelPrimaryTask<unknown>[] = [];
+  if (hasLowYield) {
     items.push(
       lowYieldKernelItem({
-        trigger: "low-yield",
         config: input.config,
         feeDensityPpmPerDay: input.feeDensityPpmPerDay,
       }),
     );
   }
-  items.push(riskItem);
-  if (flags.hasCooldownWin) {
+  items.push(
+    riskCooldownKernelItem({
+      isOor: input.trigger === "oor",
+      existingOorCount: input.existingOorCount,
+      config: input.config,
+      mergeExistingUntil: 0,
+      mergeCandidateUntil: 0,
+      mergeExistingCount: 0,
+      mergeCandidateCount: 0,
+    }),
+  );
+  if (needsGeneric) {
     items.push(
       cooldownWinKernelItem({
         winEligible: input.winEligible,
         winReentryCooldownMs: input.winReentryCooldownMs,
         minReentryCooldownMs: input.minReentryMs,
-        exitReason: input.exitReason,
-        realizedPnlUsd: input.realizedPnlUsd,
-        winReentryMinNetUsd: input.winReentryMinNetUsd,
       }),
     );
   }
-  return {
-    hasLowYield: flags.hasLowYield,
-    hasCooldownWin: flags.hasCooldownWin,
-    tsTriggerDuration,
-    tsGenericDuration,
-    riskFallback,
-    items,
-  };
+  return { hasLowYield, hasCooldownWin: needsGeneric, lossCapDurationMs, items };
 }
 
 interface CooldownArmFields {
@@ -470,11 +301,11 @@ function triggerArmFields(
       oorCount: riskRow.nextOorExitCount,
     };
   }
-  if (input.trigger === "loss-cap" && (plan.tsTriggerDuration ?? 0) > 0) {
+  if (input.trigger === "loss-cap" && plan.lossCapDurationMs > 0) {
     return {
-      durationMs: applyMinReentryFloor(plan.tsTriggerDuration ?? 0, input.minReentryMs),
+      durationMs: applyMinReentryFloor(plan.lossCapDurationMs, input.minReentryMs),
       reason: "Loss-cap exit",
-      oorCount: input.existingOorCount,
+      oorCount: riskRow.nextOorExitCount,
     };
   }
   return null;
@@ -520,42 +351,39 @@ function buildCooldownArmResult(
   };
 }
 
-/** Pure TypeScript cooldown arm (the fail-open fallback for the kernel path). */
-export function computeCooldownArmTs(input: CooldownArmKernelInput): PoolCooldown | null {
-  const plan = buildCooldownKernelPlan(input);
-  const fields =
-    triggerArmFields(input, plan, plan.riskFallback, plan.tsTriggerDuration ?? 0) ??
-    genericArmFields(input, plan.tsGenericDuration);
-  if (fields === null) return null;
-  if (input.existingCooldown === null) return buildCooldownArmResult(input, fields);
-  return mergePoolCooldown(input.existingCooldown, {
-    poolAddress: input.targetPoolAddress,
-    cooldownUntil: input.nowMs + fields.durationMs,
-    reason: fields.reason,
-    consecutiveOorExits: fields.oorCount,
-  });
-}
-
 /**
- * Resolve one post-exit pool cooldown arm with a single batched kernel request
- * covering every family the arm needs (risk + low-yield + cooldown-win). The
- * existing TypeScript functions remain the fallback and the shadow oracle.
+ * Resolve one post-exit pool cooldown arm with the Blood kernels as the only
+ * implementation (the TypeScript mirror was retired in phase 4 batch 6).
+ *
+ * The first batch carries every family the arm needs (`low-yield`, `cooldown`,
+ * `cooldown-win`); when an existing cooldown row must be merged, a second
+ * `cooldown` request merges by max horizon through the kernel. The loss-cap
+ * trigger duration is config-derived TS (not a kernel family) and still needs
+ * the same Blood batch for the counter/merge rows.
+ *
+ * Failure policy: a missing binary, worker crash/timeout, typed per-item
+ * error, or unparseable result rejects with `BloodKernelWorkerError`; the live
+ * callers catch it and latch the pool in `poolCooldownWriteFailures` (ENTER
+ * blocked fail-closed until a merged arm persists), never falling back to a
+ * guessed TS duration.
  */
 export async function computeCooldownArmKernel(
   input: CooldownArmKernelInput,
   deps: ExitKernelDeps = {},
 ): Promise<PoolCooldown | null> {
   const plan = buildCooldownKernelPlan(input);
-  const results = await runExitKernelBatch(plan.items, deps);
+  const results = await runBloodKernelBatchPrimary(plan.items, deps);
   let index = 0;
-  let lowYieldDuration = plan.tsTriggerDuration ?? 0;
+  let lowYieldDuration = 0;
   if (plan.hasLowYield) {
-    lowYieldDuration = numberResult(results, index);
+    lowYieldDuration = lowYieldDurationsIntegral(input.config)
+      ? numberResult(results, index)
+      : input.config.oorCooldownMs;
     index += 1;
   }
   const riskRow = riskRowResult(results, index);
   index += 1;
-  let genericDuration = plan.tsGenericDuration;
+  let genericDuration = 0;
   if (plan.hasCooldownWin) {
     genericDuration = numberResult(results, index);
   }
@@ -564,13 +392,26 @@ export async function computeCooldownArmKernel(
     genericArmFields(input, genericDuration);
   if (fields === null) return null;
   if (input.existingCooldown === null) return buildCooldownArmResult(input, fields);
+  const candidate = buildCooldownArmResult(input, fields);
+  const [merged] = await runBloodKernelBatchPrimary(
+    [
+      riskCooldownKernelItem({
+        isOor: input.trigger === "oor",
+        existingOorCount: input.existingOorCount,
+        config: input.config,
+        mergeExistingUntil: nonNegInt(input.existingCooldown.cooldownUntil),
+        mergeCandidateUntil: nonNegInt(candidate.cooldownUntil),
+        mergeExistingCount: nonNegInt(input.existingCooldown.consecutiveOorExits),
+        mergeCandidateCount: nonNegInt(fields.oorCount),
+      }),
+    ] as const,
+    deps,
+  );
   return {
     poolAddress: input.targetPoolAddress,
-    cooldownUntil: riskRow.mergeUntil,
-    reason: riskRow.mergeKeepsExistingReason
-      ? input.existingCooldown.reason
-      : buildCooldownArmResult(input, fields).reason,
-    consecutiveOorExits: riskRow.mergeOorCount,
+    cooldownUntil: merged.mergeUntil,
+    reason: merged.mergeKeepsExistingReason ? input.existingCooldown.reason : candidate.reason,
+    consecutiveOorExits: merged.mergeOorCount,
   };
 }
 
