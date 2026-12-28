@@ -16,7 +16,11 @@
  *    admitted;
  *  - recovery in/above range leaves a stale window tracked.
  */
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
@@ -37,6 +41,39 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+
+function hasBloodToolchain(): boolean {
+  try {
+    execFileSync("blood", ["--version"], { encoding: "utf8", timeout: 30_000, stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const HAS_BLOOD_TOOLCHAIN = hasBloodToolchain();
+const BLOOD_PACKAGE_DIR = join(new URL("..", import.meta.url).pathname, "native/blood");
+let bloodBinaryDir = "";
+let previousBloodBin: string | undefined;
+
+beforeAll(() => {
+  if (!HAS_BLOOD_TOOLCHAIN) return;
+  bloodBinaryDir = mkdtempSync(join(tmpdir(), "blood-maker-unwind-"));
+  const binary = join(bloodBinaryDir, "prism-blood-kernels");
+  execFileSync("blood", ["build", "-o", binary], {
+    cwd: BLOOD_PACKAGE_DIR,
+    stdio: "pipe",
+    timeout: 180_000,
+  });
+  previousBloodBin = process.env.PRISM_BLOOD_BIN;
+  process.env.PRISM_BLOOD_BIN = binary;
+}, 240_000);
+
+afterAll(() => {
+  if (previousBloodBin === undefined) delete process.env.PRISM_BLOOD_BIN;
+  else process.env.PRISM_BLOOD_BIN = previousBloodBin;
+  if (bloodBinaryDir.length > 0) rmSync(bloodBinaryDir, { recursive: true, force: true });
+});
 
 const POOL = "PoolLiveMakerUnwind11111111111111111111111111";
 const POSITION_ID = "paper-maker-unwind";
@@ -373,18 +410,22 @@ describe("live maker-unwind wiring — enabled placement", () => {
     expect(rebalances[0]!.reasoning).toContain("[5001, 5004]");
   }, 20_000);
 
-  it("refuses placement while the position's tremor memory is armed", async () => {
-    // A severe −15% dip arms tremor in phase 1; the maker-unwind placement
-    // must refuse (the tremor exit owns a flashing-knife position), so no Ask
-    // relist is dispatched even though the loss floor would allow it.
-    const decisions = await runMakerUnwindCycles({
-      enabled: true,
-      price: 0.85,
-      entryPrice: 1,
-      config: { makerUnwindMaxLossPct: 0.5, tremorExitMinDrops: 2 },
-    });
-    expect(makerUnwindDecisions(decisions)).toHaveLength(0);
-  }, 20_000);
+  it.skipIf(!HAS_BLOOD_TOOLCHAIN)(
+    "refuses placement while the position's tremor memory is armed",
+    async () => {
+      // A severe −15% dip arms tremor in phase 1; the maker-unwind placement
+      // must refuse (the tremor exit owns a flashing-knife position), so no Ask
+      // relist is dispatched even though the loss floor would allow it.
+      const decisions = await runMakerUnwindCycles({
+        enabled: true,
+        price: 0.85,
+        entryPrice: 1,
+        config: { makerUnwindMaxLossPct: 0.5, tremorExitMinDrops: 2 },
+      });
+      expect(makerUnwindDecisions(decisions)).toHaveLength(0);
+    },
+    20_000,
+  );
 
   it("holds an active window, then forces the taker exit on timeout", async () => {
     const decisions = await runMakerUnwindCycles({
@@ -431,35 +472,40 @@ describe("live maker-unwind wiring — EXIT sovereignty", () => {
     expect(makerUnwindDecisions(decisions)).toHaveLength(0);
   }, 20_000);
 
-  it("lets [tremor-exit] override an active maker-unwind window", async () => {
-    // Cycle 1 places the Ask band at price 1.0; the severe dip to 0.85 arms
-    // tremor, and the bounce to 0.98 fires [tremor-exit] — never a maker stop.
-    const decisions = await runMakerUnwindCycles({
-      enabled: true,
-      price: 1,
-      cycles: 3,
-      priceSchedule: [1, 0.85, 0.98],
-      config: { makerUnwindMaxLossPct: 0.2, tremorExitMinDrops: 2 },
-    });
-    const placement = decisions.find(
-      (decision) =>
-        decision.positionId === POSITION_ID &&
-        decision.action === "REBALANCE" &&
-        decision.reasoning.includes("[maker-unwind]"),
-    );
-    expect(placement, "cycle 1 must place the Ask band").toBeDefined();
-    const tremorExit = decisions.find(
-      (decision) =>
-        decision.positionId === POSITION_ID &&
-        decision.action === "EXIT" &&
-        decision.reasoning.includes("[tremor-exit]"),
-    );
-    expect(tremorExit, "tremor must win over the active window").toBeDefined();
-    expect(
-      decisions.some(
+  it.skipIf(!HAS_BLOOD_TOOLCHAIN)(
+    "lets [tremor-exit] override an active maker-unwind window",
+    async () => {
+      // Cycle 1 places the Ask band at price 1.0; the severe dip to 0.85 arms
+      // tremor, and the bounce to 0.98 fires [tremor-exit] — never a maker stop.
+      const decisions = await runMakerUnwindCycles({
+        enabled: true,
+        price: 1,
+        cycles: 3,
+        priceSchedule: [1, 0.85, 0.98],
+        config: { makerUnwindMaxLossPct: 0.2, tremorExitMinDrops: 2 },
+      });
+      const placement = decisions.find(
         (decision) =>
-          decision.positionId === POSITION_ID && decision.reasoning.includes("[maker-unwind-stop]"),
-      ),
-    ).toBe(false);
-  }, 30_000);
+          decision.positionId === POSITION_ID &&
+          decision.action === "REBALANCE" &&
+          decision.reasoning.includes("[maker-unwind]"),
+      );
+      expect(placement, "cycle 1 must place the Ask band").toBeDefined();
+      const tremorExit = decisions.find(
+        (decision) =>
+          decision.positionId === POSITION_ID &&
+          decision.action === "EXIT" &&
+          decision.reasoning.includes("[tremor-exit]"),
+      );
+      expect(tremorExit, "tremor must win over the active window").toBeDefined();
+      expect(
+        decisions.some(
+          (decision) =>
+            decision.positionId === POSITION_ID &&
+            decision.reasoning.includes("[maker-unwind-stop]"),
+        ),
+      ).toBe(false);
+    },
+    30_000,
+  );
 });

@@ -13,7 +13,11 @@
  *   - fail-open on RPC errors (per pool, other held pools still evaluated);
  *   - normal scan cycles also get `[tremor-exit]` protection in paper mode.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import {
   DbService,
@@ -49,6 +53,39 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+
+function hasBloodToolchain(): boolean {
+  try {
+    execFileSync("blood", ["--version"], { encoding: "utf8", timeout: 30_000, stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const HAS_BLOOD_TOOLCHAIN = hasBloodToolchain();
+const BLOOD_PACKAGE_DIR = join(new URL("..", import.meta.url).pathname, "native/blood");
+let bloodBinaryDir = "";
+let previousBloodBin: string | undefined;
+
+beforeAll(() => {
+  if (!HAS_BLOOD_TOOLCHAIN) return;
+  bloodBinaryDir = mkdtempSync(join(tmpdir(), "blood-watchdog-"));
+  const binary = join(bloodBinaryDir, "prism-blood-kernels");
+  execFileSync("blood", ["build", "-o", binary], {
+    cwd: BLOOD_PACKAGE_DIR,
+    stdio: "pipe",
+    timeout: 180_000,
+  });
+  previousBloodBin = process.env.PRISM_BLOOD_BIN;
+  process.env.PRISM_BLOOD_BIN = binary;
+}, 240_000);
+
+afterAll(() => {
+  if (previousBloodBin === undefined) delete process.env.PRISM_BLOOD_BIN;
+  else process.env.PRISM_BLOOD_BIN = previousBloodBin;
+  if (bloodBinaryDir.length > 0) rmSync(bloodBinaryDir, { recursive: true, force: true });
+});
 
 const POOL = "PoolWatchdog111111111111111111111111111111111";
 const POOL_B = "PoolWatchdogB11111111111111111111111111111111";
@@ -328,61 +365,64 @@ describe("position risk watchdog — protective exits on held paper positions", 
     expect(h.counters.prefetchCalls).toEqual([[POOL]]);
   });
 
-  it("fires [tremor-exit] bounce after repeated flash-dump tremors (HELP-SOL sequence)", async () => {
-    const pool = makePool({ address: POOL, currentPrice: 132 }); // −8.02% severe dip
-    const h = await makeHarness({
-      pools: { [POOL]: pool },
-      config: { minReentryCooldownMs: 3_600_000 },
-    });
-    const pos = paperPosition({ oorCycleCount: 2, outOfRangeSince: 1_700_000_000_000 });
-    await seedPosition(h, pos);
+  it.skipIf(!HAS_BLOOD_TOOLCHAIN)(
+    "fires [tremor-exit] bounce after repeated flash-dump tremors (HELP-SOL sequence)",
+    async () => {
+      const pool = makePool({ address: POOL, currentPrice: 132 }); // −8.02% severe dip
+      const h = await makeHarness({
+        pools: { [POOL]: pool },
+        config: { minReentryCooldownMs: 3_600_000 },
+      });
+      const pos = paperPosition({ oorCycleCount: 2, outOfRangeSince: 1_700_000_000_000 });
+      await seedPosition(h, pos);
 
-    // First dip arms via severe single dip; no exit yet.
-    await poll(h);
-    expect(h.decisions).toHaveLength(0);
-    expect(h.rt.trackedPositions.size).toBe(1);
-    expect(h.rt.tremorTracker.get(POSITION_ID)?.severeHitAtMs).not.toBeNull();
-    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+      // First dip arms via severe single dip; no exit yet.
+      await poll(h);
+      expect(h.decisions).toHaveLength(0);
+      expect(h.rt.trackedPositions.size).toBe(1);
+      expect(h.rt.tremorTracker.get(POSITION_ID)?.severeHitAtMs).not.toBeNull();
+      expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
 
-    // Prolonged dip (still in dip) counts once; no exit.
-    pool.currentPrice = 131.5;
-    await poll(h);
-    expect(h.decisions).toHaveLength(0);
+      // Prolonged dip (still in dip) counts once; no exit.
+      pool.currentPrice = 131.5;
+      await poll(h);
+      expect(h.decisions).toHaveLength(0);
 
-    pool.currentPrice = 132.2;
-    await poll(h);
-    expect(h.decisions).toHaveLength(0);
+      pool.currentPrice = 132.2;
+      await poll(h);
+      expect(h.decisions).toHaveLength(0);
 
-    // Bounce to −1.82% (≥ −2.5% ceiling) fires the bounce exit.
-    pool.currentPrice = 145;
-    await poll(h);
+      // Bounce to −1.82% (≥ −2.5% ceiling) fires the bounce exit.
+      pool.currentPrice = 145;
+      await poll(h);
 
-    expect(h.decisions).toHaveLength(1);
-    const decision = h.decisions[0]!;
-    expect(decision.action).toBe("EXIT");
-    expect(decision.executed).toBe(true);
-    expect(decision.reasoning).toContain("[tremor-exit]");
-    expect(decision.reasoning).toContain("bounce");
-    expect(decision.reasoning).toContain("[risk-watchdog]");
-    expect(h.rt.trackedPositions.size).toBe(0);
-    expect(h.rt.tremorTracker.get(POSITION_ID)).toBeUndefined();
+      expect(h.decisions).toHaveLength(1);
+      const decision = h.decisions[0]!;
+      expect(decision.action).toBe("EXIT");
+      expect(decision.executed).toBe(true);
+      expect(decision.reasoning).toContain("[tremor-exit]");
+      expect(decision.reasoning).toContain("bounce");
+      expect(decision.reasoning).toContain("[risk-watchdog]");
+      expect(h.rt.trackedPositions.size).toBe(0);
+      expect(h.rt.tremorTracker.get(POSITION_ID)).toBeUndefined();
 
-    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
-    expect(row?.closedAt).not.toBeNull();
-    expect(row?.oorCycleCount).toBe(2);
-    expect(row?.outOfRangeSince).toBe(1_700_000_000_000);
+      const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+      expect(row?.closedAt).not.toBeNull();
+      expect(row?.oorCycleCount).toBe(2);
+      expect(row?.outOfRangeSince).toBe(1_700_000_000_000);
 
-    const cooldown = await Effect.runPromise(h.db.getPoolCooldown(POOL));
-    expect(cooldown).not.toBeNull();
-    expect(cooldown?.reason).toContain("Re-entry cooldown after exit");
+      const cooldown = await Effect.runPromise(h.db.getPoolCooldown(POOL));
+      expect(cooldown).not.toBeNull();
+      expect(cooldown?.reason).toContain("Re-entry cooldown after exit");
 
-    const exitAlert = h.alerts.find((a) => a.type === "exit_executed");
-    expect(exitAlert?.positionId).toBe(POSITION_ID);
-    expect(h.counters.enter).toBe(0);
-    expect(h.counters.rebalance).toBe(0);
-    expect(h.counters.snapshotSaves).toBe(0);
-    expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
-  });
+      const exitAlert = h.alerts.find((a) => a.type === "exit_executed");
+      expect(exitAlert?.positionId).toBe(POSITION_ID);
+      expect(h.counters.enter).toBe(0);
+      expect(h.counters.rebalance).toBe(0);
+      expect(h.counters.snapshotSaves).toBe(0);
+      expect(await Effect.runPromise(h.db.getSnapshotCount(POOL))).toBe(0);
+    },
+  );
 
   it("refreshes marks without writing snapshots, ENTER/REBALANCE or OOR counters when no gate fires", async () => {
     const pool = makePool({ address: POOL, currentPrice: 150 });
@@ -793,63 +833,77 @@ describe("position risk watchdog — implausible mark spike guard", () => {
 
   function armTremor(h: WatchdogHarness): void {
     const now = Date.now();
-    const tremorConfig = { minDrops: 2, dropPct: 0.05, bouncePct: 0.025 };
-    h.rt.tremorTracker.evaluate(POSITION_ID, -0.06, now - 3, tremorConfig);
-    h.rt.tremorTracker.evaluate(POSITION_ID, -0.02, now - 2, tremorConfig);
-    h.rt.tremorTracker.evaluate(POSITION_ID, -0.06, now - 1, tremorConfig);
+    h.rt.tremorTracker.commit(POSITION_ID, {
+      exit: false,
+      reason: null,
+      valid: true,
+      pnlBps: -600,
+      tremorCount: 2,
+      armed: true,
+      state: {
+        tremorTimestampsMs: [now - 2, now - 1],
+        inDip: true,
+        severeHitAtMs: null,
+        hasRecoveredSinceArm: false,
+      },
+      reasoning: null,
+    });
     expect(h.rt.tremorTracker.get(POSITION_ID)?.tremorTimestampsMs).toHaveLength(2);
   }
 
-  it("skips tremor, take-profit and loss-cap on a rejected 1,489× mark spike", async () => {
-    const pool = makePool({ address: POOL, currentPrice: 200 }); // above the TP target
-    const h = await makeHarness({
-      pools: { [POOL]: pool },
-      config: {
-        takeProfitEnabled: true,
-        takeProfitPct: 0.1,
-        tremorExitMinDrops: 2,
-        maxPositionLossPct: 0.35,
-      },
-      adapterOverrides: { getPositionValueUsd: () => Effect.succeed(SPIKE) },
-    });
-    const pos = spikePosition();
-    await seedPosition(h, pos);
-    // Two flash-dump tremors armed: the spike would read as a violent bounce.
-    armTremor(h);
+  it.skipIf(!HAS_BLOOD_TOOLCHAIN)(
+    "skips tremor, take-profit and loss-cap on a rejected 1,489× mark spike",
+    async () => {
+      const pool = makePool({ address: POOL, currentPrice: 200 }); // above the TP target
+      const h = await makeHarness({
+        pools: { [POOL]: pool },
+        config: {
+          takeProfitEnabled: true,
+          takeProfitPct: 0.1,
+          tremorExitMinDrops: 2,
+          maxPositionLossPct: 0.35,
+        },
+        adapterOverrides: { getPositionValueUsd: () => Effect.succeed(SPIKE) },
+      });
+      const pos = spikePosition();
+      await seedPosition(h, pos);
+      // Two flash-dump tremors armed: the spike would read as a violent bounce.
+      armTremor(h);
 
-    await poll(h);
+      await poll(h);
 
-    expect(h.decisions).toHaveLength(0);
-    expect(h.alerts).toHaveLength(0);
-    expect(h.rt.trackedPositions.size).toBe(1);
-    expect(pos.currentValueUsd).toBeCloseTo(52.87, 6);
-    expect(pos.highestValueUsd).toBeCloseTo(52.87, 6);
-    // The rejected observation leaves the mark unverified for concurrent
-    // consumers, exactly like a failed read.
-    expect(pos.valueMarkKnown).toBe(false);
-    // The rejected mark was not persisted.
-    const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
-    expect(row?.currentValueUsd).toBeCloseTo(52.87, 6);
-    expect(row?.highestValueUsd).toBeCloseTo(52.87, 6);
+      expect(h.decisions).toHaveLength(0);
+      expect(h.alerts).toHaveLength(0);
+      expect(h.rt.trackedPositions.size).toBe(1);
+      expect(pos.currentValueUsd).toBeCloseTo(52.87, 6);
+      expect(pos.highestValueUsd).toBeCloseTo(52.87, 6);
+      // The rejected observation leaves the mark unverified for concurrent
+      // consumers, exactly like a failed read.
+      expect(pos.valueMarkKnown).toBe(false);
+      // The rejected mark was not persisted.
+      const row = await Effect.runPromise(h.db.getPosition(POSITION_ID));
+      expect(row?.currentValueUsd).toBeCloseTo(52.87, 6);
+      expect(row?.highestValueUsd).toBeCloseTo(52.87, 6);
 
-    // Control: the same tremors + a plausible mark DO fire the bounce exit
-    // (the guard suppresses the glitch, not the rule).
-    const control = await makeHarness({
-      pools: { [POOL]: pool },
-      config: {
-        takeProfitEnabled: true,
-        takeProfitPct: 0.1,
-        tremorExitMinDrops: 2,
-        maxPositionLossPct: 0.35,
-      },
-      adapterOverrides: { getPositionValueUsd: () => Effect.succeed(78.75) },
-    });
-    await seedPosition(control, spikePosition());
-    armTremor(control);
-    await poll(control);
-    expect(control.decisions).toHaveLength(1);
-    expect(control.decisions[0]?.reasoning).toContain("[tremor-exit]");
-  });
+      // Control: the same tremors + a plausible mark DO fire the bounce exit
+      // (the guard suppresses the glitch, not the rule).
+      const control = await makeHarness({
+        pools: { [POOL]: pool },
+        config: {
+          takeProfitEnabled: true,
+          takeProfitPct: 0.1,
+          tremorExitMinDrops: 2,
+          maxPositionLossPct: 0.35,
+        },
+        adapterOverrides: { getPositionValueUsd: () => Effect.succeed(78.75) },
+      });
+      await seedPosition(control, spikePosition());
+      armTremor(control);
+      await poll(control);
+      expect(control.decisions).toHaveLength(1);
+      expect(control.decisions[0]?.reasoning).toContain("[tremor-exit]");
+    },
+  );
 
   it("skips take-profit alone when the mark is a rejected spike", async () => {
     const pool = makePool({ address: POOL, currentPrice: 200 });
@@ -889,70 +943,74 @@ describe("position risk watchdog — implausible mark spike guard", () => {
 });
 
 describe("position risk watchdog — normal scan-cycle [tremor-exit] (paper mode)", () => {
-  it("fires [tremor-exit] in a full scan cycle after a severe dip and bounce", async () => {
-    const prices = [132, 145];
-    let getPoolCalls = 0;
-    const basePool = makePool({ address: POOL, currentPrice: 150 });
-    const adapter = makeAdapter(
-      { [POOL]: basePool },
-      {
-        getPoolState: () => {
-          const price = prices[Math.min(getPoolCalls, prices.length - 1)] ?? 150;
-          getPoolCalls += 1;
-          basePool.currentPrice = price;
-          return Effect.succeed({ ...basePool, currentPrice: price });
+  it.skipIf(!HAS_BLOOD_TOOLCHAIN)(
+    "fires [tremor-exit] in a full scan cycle after a severe dip and bounce",
+    async () => {
+      const prices = [132, 145];
+      let getPoolCalls = 0;
+      const basePool = makePool({ address: POOL, currentPrice: 150 });
+      const adapter = makeAdapter(
+        { [POOL]: basePool },
+        {
+          getPoolState: () => {
+            const price = prices[Math.min(getPoolCalls, prices.length - 1)] ?? 150;
+            getPoolCalls += 1;
+            basePool.currentPrice = price;
+            return Effect.succeed({ ...basePool, currentPrice: price });
+          },
         },
-      },
-    );
-    const layer = makeTestLayer({
-      adapter,
-      datapi: {
-        getPoolData: () =>
-          Effect.succeed(
-            makeDatapiStats({
-              address: POOL,
-              tvlUsd: 100_000,
-              volume24hUsd: 30_000,
-              fees24hUsd: 2_000,
-            }),
-          ),
-      },
-      configOverrides: {
-        watchlistPools: [POOL],
-        paperTrading: true,
-        scanIntervalMs: 120,
-        tremorExitMinDrops: 2,
-        maxPositionLossPct: 0.35,
-        positionRiskPollMs: 0,
-        minPoolTvlUsd: 0,
-        minBinUtilization: 0,
-        volumeAuthThreshold: 0,
-        ilProtectionEnabled: false,
-        trailingStopPct: 0.5,
-      },
-    });
-    const test = Effect.gen(function* () {
-      const db = yield* DbService;
-      yield* db.savePosition(paperPosition());
-      yield* runProgramCycle(program, { cycles: 2, fallbackMs: 4_000 });
-      const audit = yield* AuditService;
-      return yield* audit.getRecentDecisions(200);
-    });
-    const decisions = await Effect.runPromise(
-      asOwner<Effect.Effect<ReadonlyArray<DecisionRecord>, Error, never>>(
-        Effect.provide(test, layer),
-      ),
-    );
-    const tremorExit = decisions.find(
-      (d) =>
-        d.poolAddress === POOL &&
-        d.action === "EXIT" &&
-        d.executed &&
-        d.reasoning.includes("[tremor-exit]"),
-    );
-    expect(tremorExit, "normal scan cycle should fire [tremor-exit] on the bounce").toBeDefined();
-    expect(tremorExit?.reasoning).toContain("bounce");
-  }, 15_000);
+      );
+      const layer = makeTestLayer({
+        adapter,
+        datapi: {
+          getPoolData: () =>
+            Effect.succeed(
+              makeDatapiStats({
+                address: POOL,
+                tvlUsd: 100_000,
+                volume24hUsd: 30_000,
+                fees24hUsd: 2_000,
+              }),
+            ),
+        },
+        configOverrides: {
+          watchlistPools: [POOL],
+          paperTrading: true,
+          scanIntervalMs: 120,
+          tremorExitMinDrops: 2,
+          maxPositionLossPct: 0.35,
+          positionRiskPollMs: 0,
+          minPoolTvlUsd: 0,
+          minBinUtilization: 0,
+          volumeAuthThreshold: 0,
+          ilProtectionEnabled: false,
+          trailingStopPct: 0.5,
+        },
+      });
+      const test = Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(paperPosition());
+        yield* runProgramCycle(program, { cycles: 2, fallbackMs: 4_000 });
+        const audit = yield* AuditService;
+        return yield* audit.getRecentDecisions(200);
+      });
+      const decisions = await Effect.runPromise(
+        asOwner<Effect.Effect<ReadonlyArray<DecisionRecord>, Error, never>>(
+          Effect.provide(test, layer),
+        ),
+      );
+      const tremorExit = decisions.find(
+        (d) =>
+          d.poolAddress === POOL &&
+          d.action === "EXIT" &&
+          d.executed &&
+          d.reasoning.includes("[tremor-exit]"),
+      );
+      expect(tremorExit, "normal scan cycle should fire [tremor-exit] on the bounce").toBeDefined();
+      expect(tremorExit?.reasoning).toContain("bounce");
+    },
+    15_000,
+  );
 });
 
 // ─── Scheduler slicing tests (runLiveProgramLifecycle) ────────────────────────
