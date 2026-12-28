@@ -170,8 +170,8 @@ function closeCostsFor(ageMs: number, feesUsd: number): number {
 }
 
 describe("DLMM Pro paper geometry mirrors the live entry shape", () => {
-  it("opens a SOL-quoted pool as a below-market single-sided SOL bid, never a straddle", () => {
-    const changes = evaluateDlmmProPaperLane({
+  it("opens a SOL-quoted pool as a below-market single-sided SOL bid, never a straddle", async () => {
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -194,8 +194,8 @@ describe("DLMM Pro paper geometry mirrors the live entry shape", () => {
     expect(position.entryQuotePriceUsd).toBe(150);
   });
 
-  it("keeps live's two-sided straddle for a non-SOL-quoted pool", () => {
-    const changes = evaluateDlmmProPaperLane({
+  it("keeps live's two-sided straddle for a non-SOL-quoted pool", async () => {
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -213,7 +213,7 @@ describe("DLMM Pro paper geometry mirrors the live entry shape", () => {
     expect(position.upperTick).toBe(1_400);
   });
 
-  it("fails closed when the live below-market grid is impossible", () => {
+  it("fails closed when the live below-market grid is impossible", async () => {
     const brokenObservations: ReadonlyArray<Partial<DlmmProPoolObservation>> = [
       { tickSpacing: null },
       { tickSpacing: 0 },
@@ -223,7 +223,7 @@ describe("DLMM Pro paper geometry mirrors the live entry shape", () => {
       { tokenY: { mint: SOL_MINT, symbol: "SOL", decimals: null } },
     ];
     for (const broken of brokenObservations) {
-      const changes = evaluateDlmmProPaperLane({
+      const changes = await evaluateDlmmProPaperLane({
         now: NOW,
         config: paperConfig(),
         positions: [],
@@ -235,18 +235,20 @@ describe("DLMM Pro paper geometry mirrors the live entry shape", () => {
 });
 
 describe("FRONTIER-SOL 15:08Z: out-of-range above books $0 fees", () => {
-  it("keeps the flat/rally mark at the deposit and accrues exactly zero", () => {
-    const position = evaluateDlmmProPaperLane({
-      now: NOW,
-      config: paperConfig({ maxOpenPositions: 1 }),
-      positions: [],
-      observations: [solObservation()],
-      makePositionId: (pool) => `paper-${pool}`,
-    }).openedPositions[0]!;
+  it("keeps the flat/rally mark at the deposit and accrues exactly zero", async () => {
+    const position = (
+      await evaluateDlmmProPaperLane({
+        now: NOW,
+        config: paperConfig({ maxOpenPositions: 1 }),
+        positions: [],
+        observations: [solObservation()],
+        makePositionId: (pool) => `paper-${pool}`,
+      })
+    ).openedPositions[0]!;
     for (const priceNative of [MIRROR_UPPER_PRICE, 1, 1.05, 1.5]) {
       // Huge live fee prints cannot create income while the bid sits above its
       // band: the real position earns nothing until price dips into it.
-      const marked = evaluateDlmmProPaperLane({
+      const marked = await evaluateDlmmProPaperLane({
         now: NOW + 60_000,
         config: paperConfig(),
         positions: [position],
@@ -271,21 +273,23 @@ describe("FRONTIER-SOL 15:08Z: out-of-range above books $0 fees", () => {
 });
 
 describe("single-sided SOL mark: exact CLMM curve in range and below", () => {
-  it("values a halfway dip with the exact curve and accrues at the flat share", () => {
-    const position = evaluateDlmmProPaperLane({
-      now: NOW,
-      config: paperConfig({ maxOpenPositions: 1 }),
-      positions: [],
-      observations: [solObservation()],
-      makePositionId: (pool) => `paper-${pool}`,
-    }).openedPositions[0]!;
+  it("values a halfway dip with the exact curve and accrues at the flat share", async () => {
+    const position = (
+      await evaluateDlmmProPaperLane({
+        now: NOW,
+        config: paperConfig({ maxOpenPositions: 1 }),
+        positions: [],
+        observations: [solObservation()],
+        makePositionId: (pool) => `paper-${pool}`,
+      })
+    ).openedPositions[0]!;
     const midPrice = (MIRROR_LOWER_PRICE + MIRROR_UPPER_PRICE) / 2;
     const liquidity = 1 / (Math.sqrt(MIRROR_UPPER_PRICE) - Math.sqrt(MIRROR_LOWER_PRICE));
     const x = liquidity * (1 / Math.sqrt(midPrice) - 1 / Math.sqrt(MIRROR_UPPER_PRICE));
     const y = liquidity * (Math.sqrt(midPrice) - Math.sqrt(MIRROR_LOWER_PRICE));
     const expectedValueUsd = 100 * (x * midPrice + y);
 
-    const marked = evaluateDlmmProPaperLane({
+    const marked = await evaluateDlmmProPaperLane({
       now: NOW + 60_000,
       config: paperConfig(),
       positions: [position],
@@ -312,14 +316,14 @@ describe("single-sided SOL mark: exact CLMM curve in range and below", () => {
     expect(active.cumulativeFeesUsd).toBeLessThan(0.00001);
   });
 
-  it("reproduces the TAPP-SOL dump: a full fill at the lower edge loses ~16% with costs", () => {
+  it("reproduces the TAPP-SOL dump: a full fill at the lower edge loses ~16% with costs", async () => {
     // At the lower edge the bid is 100% token X; the exact mark is
     // x(lower) × lower, not a fabricated fee credit.
     const liquidity = 1 / (Math.sqrt(MIRROR_UPPER_PRICE) - Math.sqrt(MIRROR_LOWER_PRICE));
     const x = liquidity * (1 / Math.sqrt(MIRROR_LOWER_PRICE) - 1 / Math.sqrt(MIRROR_UPPER_PRICE));
     const expectedValueUsd = 100 * x * MIRROR_LOWER_PRICE;
 
-    const timedOut = evaluateDlmmProPaperLane({
+    const timedOut = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig(),
       positions: [mirrorPosition({ openedAt: NOW - 13 * 3_600_000 })],
@@ -347,20 +351,22 @@ describe("single-sided SOL mark: exact CLMM curve in range and below", () => {
     expect((closed.realizedPnlUsd ?? 0) / 100).toBeGreaterThan(-0.2);
   });
 
-  it("takes the full X downside below the band and stop-losses, never fee income", () => {
-    const position = evaluateDlmmProPaperLane({
-      now: NOW,
-      config: paperConfig({ maxOpenPositions: 1 }),
-      positions: [],
-      observations: [solObservation()],
-      makePositionId: (pool) => `paper-${pool}`,
-    }).openedPositions[0]!;
+  it("takes the full X downside below the band and stop-losses, never fee income", async () => {
+    const position = (
+      await evaluateDlmmProPaperLane({
+        now: NOW,
+        config: paperConfig({ maxOpenPositions: 1 }),
+        positions: [],
+        observations: [solObservation()],
+        makePositionId: (pool) => `paper-${pool}`,
+      })
+    ).openedPositions[0]!;
     const dump = MIRROR_LOWER_PRICE * 0.8;
     const liquidity = 1 / (Math.sqrt(MIRROR_UPPER_PRICE) - Math.sqrt(MIRROR_LOWER_PRICE));
     const x = liquidity * (1 / Math.sqrt(MIRROR_LOWER_PRICE) - 1 / Math.sqrt(MIRROR_UPPER_PRICE));
     const expectedValueUsd = 100 * x * dump;
 
-    const changes = evaluateDlmmProPaperLane({
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW + 60_000,
       config: paperConfig(),
       positions: [position],
@@ -388,7 +394,7 @@ describe("single-sided SOL mark: exact CLMM curve in range and below", () => {
 });
 
 describe("candidate ordering uses measured stable APR, not the forecast", () => {
-  it("admits the higher measured-APR pool even when its scheduled APR is lower", () => {
+  it("admits the higher measured-APR pool even when its scheduled APR is lower", async () => {
     // A: scheduled 2% × $100k = $2,000/day (146% APR) but only $24/day measured.
     // B: scheduled 1% × $100k = $1,000/day (73% APR) but $1,200/day measured.
     const forecastHeavy = solObservation({
@@ -412,7 +418,7 @@ describe("candidate ordering uses measured stable APR, not the forecast", () => 
       fees1hUsd: 50,
       fees24hUsd: 2_000,
     });
-    const changes = evaluateDlmmProPaperLane({
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -428,7 +434,7 @@ describe("candidate ordering uses measured stable APR, not the forecast", () => 
     );
   });
 
-  it("falls back to the scheduled APR only when no measured print is usable", () => {
+  it("falls back to the scheduled APR only when no measured print is usable", async () => {
     const noPrintHighForecast = solObservation({
       poolAddress: SOL_POOL,
       feeSchedule: { mode: "fixed", cliffFeePct: 2, floorFeePct: 2 },
@@ -449,7 +455,7 @@ describe("candidate ordering uses measured stable APR, not the forecast", () => 
       fees4hUsd: null,
       fees12hUsd: null,
     });
-    const changes = evaluateDlmmProPaperLane({
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -463,8 +469,8 @@ describe("candidate ordering uses measured stable APR, not the forecast", () => 
 });
 
 describe("token-safety parity with live", () => {
-  it("refuses a blacklisted pool", () => {
-    const changes = evaluateDlmmProPaperLane({
+  it("refuses a blacklisted pool", async () => {
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig(),
       positions: [],
@@ -483,8 +489,8 @@ describe("token-safety parity with live", () => {
     expect(changes.openedPositions).toEqual([]);
   });
 
-  it("refuses a freeze-enabled leg the provider did not verify", () => {
-    const changes = evaluateDlmmProPaperLane({
+  it("refuses a freeze-enabled leg the provider did not verify", async () => {
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig(),
       positions: [],
@@ -503,7 +509,7 @@ describe("token-safety parity with live", () => {
     expect(changes.openedPositions).toEqual([]);
   });
 
-  it("accepts a verified freeze-enabled leg and a freeze-disabled leg", () => {
+  it("accepts a verified freeze-enabled leg and a freeze-disabled leg", async () => {
     for (const safety of [
       {
         blacklisted: false,
@@ -520,7 +526,7 @@ describe("token-safety parity with live", () => {
         freezeDisabledY: true,
       },
     ] as const) {
-      const changes = evaluateDlmmProPaperLane({
+      const changes = await evaluateDlmmProPaperLane({
         now: NOW,
         config: paperConfig({ maxOpenPositions: 1 }),
         positions: [],
@@ -531,8 +537,8 @@ describe("token-safety parity with live", () => {
     }
   });
 
-  it("exempts the SOL leg and the configured stablecoin allowlist", () => {
-    const sol = evaluateDlmmProPaperLane({
+  it("exempts the SOL leg and the configured stablecoin allowlist", async () => {
+    const sol = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -567,7 +573,7 @@ describe("token-safety parity with live", () => {
         freezeDisabledY: true,
       },
     });
-    const stable = evaluateDlmmProPaperLane({
+    const stable = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -577,8 +583,8 @@ describe("token-safety parity with live", () => {
     expect(stable.openedPositions).toHaveLength(1);
   });
 
-  it("fails open on unknown safety metadata (live does the same)", () => {
-    const changes = evaluateDlmmProPaperLane({
+  it("fails open on unknown safety metadata (live does the same)", async () => {
+    const changes = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -590,8 +596,8 @@ describe("token-safety parity with live", () => {
 });
 
 describe("entry overhead is debited from realized PnL", () => {
-  it("charges 0.005 SOL at the entry SOL price on a timebox close", () => {
-    const timedOut = evaluateDlmmProPaperLane({
+  it("charges 0.005 SOL at the entry SOL price on a timebox close", async () => {
+    const timedOut = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig(),
       positions: [mirrorPosition()],
@@ -610,8 +616,8 @@ describe("entry overhead is debited from realized PnL", () => {
     expect(timedOut.closed[0]?.realizedPnlUsd).toBeLessThan(-expectedOverhead);
   });
 
-  it("uses the finite $0.30 fallback when the entry SOL price is unknown", () => {
-    const timedOut = evaluateDlmmProPaperLane({
+  it("uses the finite $0.30 fallback when the entry SOL price is unknown", async () => {
+    const timedOut = await evaluateDlmmProPaperLane({
       now: NOW,
       config: paperConfig(),
       positions: [mirrorPosition({ entryQuotePriceUsd: null })],
@@ -621,13 +627,15 @@ describe("entry overhead is debited from realized PnL", () => {
     expect(timedOut.closed[0]?.realizedPnlUsd).toBeCloseTo(0 - expectedCosts - 0.3, 10);
   });
 
-  it("keeps the paper book summary consistent: closed realized includes overhead", () => {
-    const closed = evaluateDlmmProPaperLane({
-      now: NOW,
-      config: paperConfig(),
-      positions: [mirrorPosition({ cumulativeFeesUsd: 0.5 })],
-      observations: [],
-    }).closedPositions[0]!;
+  it("keeps the paper book summary consistent: closed realized includes overhead", async () => {
+    const closed = (
+      await evaluateDlmmProPaperLane({
+        now: NOW,
+        config: paperConfig(),
+        positions: [mirrorPosition({ cumulativeFeesUsd: 0.5 })],
+        observations: [],
+      })
+    ).closedPositions[0]!;
     const summary = summarizeDlmmProPaperBook([closed]);
     expect(summary.realizedPnlUsd).toBeCloseTo(closed.realizedPnlUsd ?? Number.NaN, 10);
     expect(summary.closedPositions).toBe(1);
@@ -635,7 +643,7 @@ describe("entry overhead is debited from realized PnL", () => {
 });
 
 describe("legacy rows and the shared Raydium/Orca model stay intact", () => {
-  it("classifies a pre-change SOL-quoted straddle as legacy (shared mark, not mirror)", () => {
+  it("classifies a pre-change SOL-quoted straddle as legacy (shared mark, not mirror)", async () => {
     const legacy = mirrorPosition({
       positionId: "dlmm-pro-paper-legacy-straddle",
       entryTick: 0,
@@ -645,7 +653,7 @@ describe("legacy rows and the shared Raydium/Orca model stay intact", () => {
       upperPrice: 1.15,
       openedAt: NOW - 60_000,
     });
-    const marked = evaluateDlmmProPaperLane({
+    const marked = await evaluateDlmmProPaperLane({
       now: NOW + 60_000,
       config: paperConfig(),
       positions: [legacy],
@@ -657,7 +665,7 @@ describe("legacy rows and the shared Raydium/Orca model stay intact", () => {
     expect(marked.activeUpdates[0]?.currentValueUsd).toBeLessThan(110);
   });
 
-  it("leaves the venue-neutral config mapping (no DLMM-specific state) unchanged", () => {
+  it("leaves the venue-neutral config mapping (no DLMM-specific state) unchanged", async () => {
     const base = defaultAppConfig({
       dlmmProPaperPortfolioUsd: 250,
       dlmmProPaperEntrySizeUsd: 25,

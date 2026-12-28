@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import * as Effect from "effect/Effect";
-import { z } from "zod";
-import { runBloodKernelBatchWithFallback, type BloodKernelWorker } from "./blood-kernels-worker.js";
+import {
+  evaluateClmmPaperVerdictRows,
+  type ClmmPaperKernelDeps,
+} from "./blood-clmm-paper-kernels.js";
 import type { AppConfig } from "./config-service.js";
 import { SOL_MINT } from "./constants.js";
 import { computeStableDailyFeesUsd } from "./dlmm-pro-capital-efficiency.js";
@@ -16,7 +18,6 @@ import {
   computeClmmSingleSidedYValueUsd,
   evaluateClmmPaperLane,
   finitePositive,
-  meetsClmmPaperMarketFloors,
   normalizeClmmPaperObservation,
   priceBandAround,
   resolveClmmPaperConfig,
@@ -109,22 +110,9 @@ export interface EvaluateDlmmProPaperLaneInput {
   readonly observations: ReadonlyArray<DlmmProPoolObservation>;
   /** Injectable id factory for deterministic tests. */
   readonly makePositionId?: (poolAddress: string) => string;
-  /**
-   * Blood-primary candidate verdicts keyed by pool address. Absent entries
-   * fall back to the local TS predicate.
-   */
-  readonly candidateVerdicts?: ReadonlyMap<string, boolean>;
-  /**
-   * Blood-primary max-hold (timebox) verdicts keyed by position id. Absent
-   * entries fall back to the local `now − openedAt ≥ maxHoldMs` comparison.
-   */
-  readonly timeboxDue?: ReadonlyMap<string, boolean>;
 }
 
-export interface DlmmProPaperKernelDeps {
-  readonly worker?: BloodKernelWorker | undefined;
-  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-}
+export type DlmmProPaperKernelDeps = ClmmPaperKernelDeps;
 
 /** Map resolved AppConfig fields to the pure paper-lane configuration. */
 export function dlmmProPaperConfigFrom(
@@ -294,111 +282,6 @@ function dlmmProObservationView(
   });
 }
 
-function hasMeasuredSchedulerBasis(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-): boolean {
-  return config.schedulerMeasuredFeeBasis === true && observation.hasFeeScheduler === true;
-}
-
-function hasBasicPoolFields(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-): boolean {
-  return (
-    observation.venue === "meteora-dlmm-pro" &&
-    finitePositive(observation.priceNative) &&
-    finitePositive(observation.tickSpacing) &&
-    observation.currentTick !== null &&
-    Number.isSafeInteger(observation.currentTick) &&
-    observation.tokenX.decimals !== null &&
-    observation.tokenY.decimals !== null &&
-    (observation.feeSchedule !== null || hasMeasuredSchedulerBasis(observation, config))
-  );
-}
-
-function finiteNumberAtLeast(value: number | null | undefined, floor: number): boolean {
-  return value !== null && value !== undefined && Number.isFinite(value) && value >= floor;
-}
-
-/** 0/undefined floor = off; an armed floor fails closed on an unknown value. */
-function meetsOptionalFloor(value: number | null | undefined, floor: number | undefined): boolean {
-  const threshold = floor ?? 0;
-  if (!(threshold > 0)) return true;
-  return finiteNumberAtLeast(value, threshold);
-}
-
-function poolAgeWithinCeiling(
-  observation: DlmmProPoolObservation,
-  maxPoolAgeHours: number | undefined,
-): boolean {
-  const ceiling = maxPoolAgeHours ?? 0;
-  if (!(ceiling > 0)) return true;
-  const age = observation.poolAgeHours;
-  if (age === null || !Number.isFinite(age)) return false;
-  return age <= ceiling;
-}
-
-function hasLaunchpadProvenance(observation: DlmmProPoolObservation): boolean {
-  const launchpad = observation.launchpad;
-  return launchpad !== null && launchpad !== undefined && launchpad.trim().length > 0;
-}
-
-function passesShortWindowFloors(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-): boolean {
-  return (
-    meetsOptionalFloor(observation.volume30mUsd, config.minVolume30mUsd) &&
-    meetsOptionalFloor(observation.feeTvlRatio30mPct, config.minFeeTvl30mPct) &&
-    meetsOptionalFloor(observation.feeTvlRatio1hPct, config.minFeeTvl1hPct)
-  );
-}
-
-function passesLaunchFilters(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-): boolean {
-  if (config.requireLaunchpad === true && !hasLaunchpadProvenance(observation)) return false;
-  if (config.requireFeeScheduler === true && observation.hasFeeScheduler !== true) return false;
-  return meetsOptionalFloor(observation.baseFeePct, config.minBaseFeePct);
-}
-
-/**
- * Opt-in DLMM Pro Paper admission filters (all default-off): young-pool age
- * ceiling, SOL-quote-only, short-window volume/fee-TVL floors, base-fee floor
- * and launch provenance (launchpad / fee scheduler). Each armed threshold
- * fails closed on an unknown API field.
- */
-function passesDlmmProPaperFilters(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-): boolean {
-  if (!poolAgeWithinCeiling(observation, config.maxPoolAgeHours)) return false;
-  if (config.solQuoteOnly === true && observation.tokenY.mint !== SOL_MINT) return false;
-  if (!passesShortWindowFloors(observation, config)) return false;
-  return passesLaunchFilters(observation, config);
-}
-
-function hasOpenAccessState(observation: DlmmProPoolObservation, nowMs: number): boolean {
-  return (
-    observation.isActive === true &&
-    observation.poolEnterEligibility.eligible === true &&
-    observation.activationTimeMs !== null &&
-    nowMs >= observation.activationTimeMs &&
-    observation.circuitBreakerTripped === false &&
-    observation.actionsDisabled === false
-  );
-}
-
-function hasValidDlmmProAdmission(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-  nowMs: number,
-): boolean {
-  return hasBasicPoolFields(observation, config) && hasOpenAccessState(observation, nowMs);
-}
-
 /**
  * Token-safety screen mirroring the live cycle's `freezeRefusal`: an explicit
  * blacklist rejects, and a non-SOL / non-stablecoin leg with a live freeze
@@ -434,20 +317,6 @@ function safetyAllowsEntry(
     if (leg.freezeDisabled === false && leg.verified !== true) return false;
   }
   return true;
-}
-
-function isDlmmProPaperCandidate(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-  nowMs: number,
-): boolean {
-  if (!hasValidDlmmProAdmission(observation, config, nowMs)) return false;
-  if (!safetyAllowsEntry(observation, config)) return false;
-  if (!passesDlmmProPaperFilters(observation, config)) return false;
-  return meetsClmmPaperMarketFloors(
-    dlmmProObservationView(observation, config.holdHorizonMs, nowMs, config),
-    config,
-  );
 }
 
 export interface DlmmProCandidateKernelProjection {
@@ -502,39 +371,46 @@ function finiteNonNegativeOrNull(value: number | null | undefined): number | nul
     : null;
 }
 
+/** Conservative downward quantization: an off-grid value never rounds up past a floor. */
 function usdCents(value: number | null | undefined): number {
   const finite = finiteNonNegativeOrNull(value);
-  return finite === null ? 0 : Math.round(finite * 100);
+  return finite === null ? 0 : Math.floor(finite * 100 + 1e-6);
 }
 
 function floorUsdCents(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
-  return Math.max(1, Math.round(value * 100));
+  return Math.max(1, Math.ceil(value * 100 - 1e-6));
 }
 
 function ageSeconds(value: number | null | undefined): number {
   const finite = finiteNonNegativeOrNull(value);
-  return finite === null ? 0 : Math.round(finite * 3_600);
+  return finite === null ? 0 : Math.floor(finite * 3_600 + 1e-6);
 }
 
+/** Minimum-age floor rounds up; the age ceiling rounds down (both stricter off-grid). */
 function floorAgeSeconds(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
-  return Math.max(1, Math.round(value * 3_600));
+  return Math.max(1, Math.ceil(value * 3_600 - 1e-6));
+}
+
+function ceilingAgeSeconds(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.floor(value * 3_600 + 1e-6));
 }
 
 function floorPercentHundredths(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
-  return Math.max(1, Math.round(value * 100));
+  return Math.max(1, Math.ceil(value * 100 - 1e-6));
 }
 
 function percentPpm(value: number | null | undefined): number {
   const finite = finiteNonNegativeOrNull(value);
-  return finite === null ? 0 : Math.round(finite * 10_000);
+  return finite === null ? 0 : Math.floor(finite * 10_000 + 1e-6);
 }
 
 function floorPercentPpm(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
-  return Math.max(1, Math.round(value * 10_000));
+  return Math.max(1, Math.ceil(value * 10_000 - 1e-6));
 }
 
 /**
@@ -596,7 +472,7 @@ export function projectDlmmProCandidateKernel(
     has_fee_scheduler: hasFeeScheduler,
     require_fee_scheduler: config.requireFeeScheduler === true,
     tvl_cents: usdCents(view.tvlUsd),
-    fee_apr_hundredths: feeApr === null ? 0 : Math.round(feeApr * 100),
+    fee_apr_hundredths: feeApr === null ? 0 : Math.floor(feeApr * 100 + 1e-6),
     age_seconds: ageSeconds(ageHours),
     volume30m_cents: usdCents(volume30m),
     fee_tvl30m_ppm: percentPpm(feeTvl30m),
@@ -607,7 +483,7 @@ export function projectDlmmProCandidateKernel(
     min_tvl_cents: floorUsdCents(config.minTvlUsd),
     min_fee_apr_hundredths: floorPercentHundredths(config.minFeeAprPct),
     min_pool_age_seconds: floorAgeSeconds(config.minPoolAgeHours),
-    max_pool_age_seconds: floorAgeSeconds(config.maxPoolAgeHours),
+    max_pool_age_seconds: ceilingAgeSeconds(config.maxPoolAgeHours),
     min_volume30m_cents: floorUsdCents(config.minVolume30mUsd),
     min_fee_tvl30m_ppm: floorPercentPpm(config.minFeeTvl30mPct),
     min_fee_tvl1h_ppm: floorPercentPpm(config.minFeeTvl1hPct),
@@ -853,23 +729,23 @@ function defaultPositionId(poolAddress: string): string {
 }
 
 /**
- * Advance the paper-only DLMM Pro book by one refresh: mark/accrue/exits for
- * open positions, then open qualified candidates while slots and virtual
- * cash remain. Pure: returns rows to persist; the caller owns DB writes and
- * logging.
+ * Advance the paper-only DLMM Pro book by one refresh with explicit candidate
+ * admission and max-hold verdicts: mark/accrue/exits for open positions, then
+ * open qualified candidates while slots and virtual cash remain. Pure: returns
+ * rows to persist; the caller owns DB writes and logging.
  */
-export function evaluateDlmmProPaperLane(
+function runDlmmProPaperLane(
   input: EvaluateDlmmProPaperLaneInput,
+  candidateVerdicts: ReadonlyMap<string, boolean>,
+  timeboxDue: ReadonlyMap<string, boolean>,
 ): DlmmProPaperLaneChanges {
   const config = input.config;
   const evaluationNow = input.now;
   const adapter: ClmmPaperLaneAdapter<DlmmProPoolObservation, DlmmProPaperPositionRecord> = {
     viewObservation: (observation) =>
       dlmmProObservationView(observation, config.holdHorizonMs, evaluationNow, config),
-    isCandidate: (observation) =>
-      input.candidateVerdicts?.get(observation.poolAddress) ??
-      isDlmmProPaperCandidate(observation, config, evaluationNow),
-    timeboxDue: (position) => input.timeboxDue?.get(position.positionId),
+    isCandidate: (observation) => candidateVerdicts.get(observation.poolAddress) === true,
+    timeboxDue: (position) => timeboxDue.get(position.positionId),
     buildPosition: (observation, view, laneConfig, now, makePositionId) =>
       buildDlmmProPaperPosition(
         observation,
@@ -899,104 +775,10 @@ export function summarizeDlmmProPaperBook(
   return summarizeClmmPaperBook(positions);
 }
 
-const CLMM_PAPER_KERNEL_FAMILY = "clmm-paper";
-const CLMM_PAPER_EMPTY_DOC = {
-  raydium_paper_runs: [],
-  raydium_candidates: [],
-  raydium_exits: [],
-  raydium_close_costs: [],
-  raydium_realized: [],
-  orca_paper_runs: [],
-  orca_candidates: [],
-  orca_exits: [],
-  orca_close_costs: [],
-  orca_realized: [],
-  dlmm_pro_candidates: [],
-  dlmm_pro_max_holds: [],
-} as const;
-
-function clmmPaperBoolVerdictSchema(family: string): z.ZodType<boolean> {
-  return z
-    .array(
-      z.object({
-        family: z.string(),
-        name: z.string(),
-        verdict: z.union([z.boolean(), z.number().int()]),
-      }),
-    )
-    .transform((rows) => {
-      const row = rows.find((candidate) => candidate.family === family);
-      const verdict = z.boolean().safeParse(row?.verdict);
-      if (!verdict.success) {
-        throw new Error(`Blood ${family} response missing a boolean verdict row`);
-      }
-      return verdict.data;
-    });
-}
-
-const DLMM_PRO_CANDIDATE_VERDICT_SCHEMA = clmmPaperBoolVerdictSchema("dlmm_pro_candidates");
-const DLMM_PRO_MAX_HOLD_VERDICT_SCHEMA = clmmPaperBoolVerdictSchema("dlmm_pro_max_hold");
-
-/** Numeric comparisons whose float values may not survive integer projection. */
-// oxlint-disable-next-line complexity -- explicit one-to-one comparison of every projected numeric boundary.
-function dlmmProCandidateProjectionMatchesExact(
-  observation: DlmmProPoolObservation,
-  config: DlmmProPaperConfig,
-  nowMs: number,
-  projection: DlmmProCandidateKernelProjection,
-): boolean {
-  const view = dlmmProObservationView(observation, config.holdHorizonMs, nowMs, config);
-  const exactTvl = view.tvlUsd !== null && view.tvlUsd >= config.minTvlUsd;
-  const projectedTvl = projection.tvl_known && projection.min_tvl_cents <= projection.tvl_cents;
-  const exactFeeApr = view.feeAprPct !== null && view.feeAprPct >= config.minFeeAprPct;
-  const projectedFeeApr =
-    projection.fee_apr_known && projection.min_fee_apr_hundredths <= projection.fee_apr_hundredths;
-  const exactMinAge = view.poolAgeHours !== null && view.poolAgeHours >= config.minPoolAgeHours;
-  const projectedMinAge =
-    projection.age_known && projection.min_pool_age_seconds <= projection.age_seconds;
-  const exactMaxAge = poolAgeWithinCeiling(observation, config.maxPoolAgeHours);
-  const projectedMaxAge =
-    projection.max_pool_age_seconds === 0 ||
-    (projection.age_known && projection.age_seconds <= projection.max_pool_age_seconds);
-  const exactVolume30m = meetsOptionalFloor(observation.volume30mUsd, config.minVolume30mUsd);
-  const projectedVolume30m =
-    projection.min_volume30m_cents === 0 ||
-    (projection.volume30m_known && projection.min_volume30m_cents <= projection.volume30m_cents);
-  const exactFeeTvl30m = meetsOptionalFloor(observation.feeTvlRatio30mPct, config.minFeeTvl30mPct);
-  const projectedFeeTvl30m =
-    projection.min_fee_tvl30m_ppm === 0 ||
-    (projection.fee_tvl30m_known && projection.min_fee_tvl30m_ppm <= projection.fee_tvl30m_ppm);
-  const exactFeeTvl1h = meetsOptionalFloor(observation.feeTvlRatio1hPct, config.minFeeTvl1hPct);
-  const projectedFeeTvl1h =
-    projection.min_fee_tvl1h_ppm === 0 ||
-    (projection.fee_tvl1h_known && projection.min_fee_tvl1h_ppm <= projection.fee_tvl1h_ppm);
-  const exactBaseFee = meetsOptionalFloor(observation.baseFeePct, config.minBaseFeePct);
-  const projectedBaseFee =
-    projection.min_base_fee_ppm === 0 ||
-    (projection.base_fee_known && projection.min_base_fee_ppm <= projection.base_fee_ppm);
-  const exactActivation =
-    projection.activation_known &&
-    observation.activationTimeMs !== null &&
-    nowMs >= observation.activationTimeMs;
-  const projectedActivation =
-    projection.activation_known && projection.activation_ms <= projection.now_ms;
-  return (
-    exactTvl === projectedTvl &&
-    exactFeeApr === projectedFeeApr &&
-    exactMinAge === projectedMinAge &&
-    exactMaxAge === projectedMaxAge &&
-    exactVolume30m === projectedVolume30m &&
-    exactFeeTvl30m === projectedFeeTvl30m &&
-    exactFeeTvl1h === projectedFeeTvl1h &&
-    exactBaseFee === projectedBaseFee &&
-    exactActivation === projectedActivation
-  );
-}
-
 /**
  * DLMM Pro paper candidate admission, Blood primary (`clmm-paper` family's
- * `dlmm_pro_candidate_admitted`) with the local TS predicate as the documented
- * worker-absent fallback. Each observed pool is one batch item.
+ * `dlmm_pro_candidate_admitted`). Failure policy: fail closed — an unavailable
+ * or malformed kernel admits no new candidates.
  */
 async function evaluateDlmmProPaperCandidatesKernel(
   observations: ReadonlyArray<DlmmProPoolObservation>,
@@ -1008,50 +790,20 @@ async function evaluateDlmmProPaperCandidatesKernel(
   for (const observation of observations) {
     unique.set(observation.poolAddress, observation);
   }
-  const entries = [...unique.values()];
-  if (entries.length === 0) return new Map();
-  const projected = entries.map((observation) => {
-    const projection = projectDlmmProCandidateKernel(observation, config, nowMs);
-    return {
-      observation,
-      projection,
-      exact: dlmmProCandidateProjectionMatchesExact(observation, config, nowMs, projection),
-    };
-  });
-  const tasks = projected.map(({ observation, projection }) => ({
-    family: CLMM_PAPER_KERNEL_FAMILY,
-    args: {
-      ...CLMM_PAPER_EMPTY_DOC,
-      dlmm_pro_candidates: [
-        {
-          name: observation.poolAddress,
-          ...projection,
-          expected_admitted: false,
-        },
-      ],
-    },
-    schema: DLMM_PRO_CANDIDATE_VERDICT_SCHEMA,
-    primary: true,
-    fallback: () => isDlmmProPaperCandidate(observation, config, nowMs),
+  const rows = [...unique.values()].map((observation) => ({
+    name: observation.poolAddress,
+    ...projectDlmmProCandidateKernel(observation, config, nowMs),
+    expected_admitted: false,
   }));
-  const results = await runBloodKernelBatchWithFallback(tasks, {
-    worker: deps.worker,
-    env: deps.env,
-  });
-  const parsedResults = z.array(z.boolean()).safeParse(results);
-  const verdicts = new Map<string, boolean>();
-  projected.forEach(({ observation, exact }, index) => {
-    const verdict = parsedResults.success ? parsedResults.data[index] : undefined;
-    const local = isDlmmProPaperCandidate(observation, config, nowMs);
-    verdicts.set(observation.poolAddress, exact && verdict !== undefined ? verdict : local);
-  });
-  return verdicts;
+  return evaluateClmmPaperVerdictRows("dlmm_pro_candidates", rows, deps);
 }
 
 /**
  * DLMM Pro paper max-hold (timebox) predicate, Blood primary
- * (`clmm_timebox_hit`) with the local comparison as the documented
- * worker-absent fallback.
+ * (`clmm_timebox_hit`) with the exact host comparison as the documented
+ * worker-absent fallback. The kernel timebox boundary is quantized
+ * conservatively (age floored, max-hold ceilinged) so an off-grid max-hold
+ * never closes a position early.
  */
 async function evaluateDlmmProPaperMaxHoldKernel(
   positions: ReadonlyArray<DlmmProPaperPositionRecord>,
@@ -1065,53 +817,31 @@ async function evaluateDlmmProPaperMaxHoldKernel(
     (position) => position.closedAt === null && Number.isFinite(position.openedAt),
   );
   if (entries.length === 0) return due;
-  const maxHoldMs = Math.max(0, Math.round(config.maxHoldMs));
-  const projectionMatches = entries.map((position) => {
-    const exactAgeMs = Math.max(now - position.openedAt, 0);
-    return exactAgeMs >= config.maxHoldMs === Math.max(0, Math.round(exactAgeMs)) >= maxHoldMs;
-  });
-  const tasks = entries.map((position) => {
-    const ageMs = Math.max(0, Math.round(now - position.openedAt));
-    return {
-      family: CLMM_PAPER_KERNEL_FAMILY,
-      args: {
-        ...CLMM_PAPER_EMPTY_DOC,
-        dlmm_pro_max_holds: [
-          {
-            name: position.positionId,
-            age_ms: ageMs,
-            max_hold_ms: maxHoldMs,
-            expected_hit: false,
-          },
-        ],
-      },
-      schema: DLMM_PRO_MAX_HOLD_VERDICT_SCHEMA,
-      primary: true,
-      fallback: () => Math.max(now - position.openedAt, 0) >= config.maxHoldMs,
-    };
-  });
-  const results = await runBloodKernelBatchWithFallback(tasks, {
-    worker: deps.worker,
-    env: deps.env,
-  });
-  const parsedResults = z.array(z.boolean()).safeParse(results);
-  entries.forEach((position, index) => {
-    const verdict = parsedResults.success ? parsedResults.data[index] : undefined;
-    const local = Math.max(now - position.openedAt, 0) >= config.maxHoldMs;
+  const maxHoldMs = config.maxHoldMs > 0 ? Math.max(1, Math.ceil(config.maxHoldMs - 1e-6)) : 0;
+  const rows = entries.map((position) => ({
+    name: position.positionId,
+    age_ms: Math.max(0, Math.floor(now - position.openedAt + 1e-6)),
+    max_hold_ms: maxHoldMs,
+    expected_hit: false,
+  }));
+  const verdicts = await evaluateClmmPaperVerdictRows("dlmm_pro_max_holds", rows, deps);
+  for (const position of entries) {
+    const verdict = verdicts.get(position.positionId);
     due.set(
       position.positionId,
-      projectionMatches[index] === true && verdict !== undefined ? verdict : local,
+      verdict ?? Math.max(now - position.openedAt, 0) >= config.maxHoldMs,
     );
-  });
+  }
   return due;
 }
 
 /**
- * Paper lane refresh with the DLMM Pro admission and max-hold predicates
- * evaluated Blood-primary. Used by the scan refresh; callers without a Blood
- * worker still get the same result through the documented TS fallbacks.
+ * Advance the paper-only DLMM Pro book by one refresh: mark/accrue/exits for
+ * open positions, then open qualified candidates while slots and virtual cash
+ * remain. Candidate admission and max-hold verdicts are evaluated Blood
+ * primary; a kernel outage fails admission closed and keeps marks/exits local.
  */
-async function evaluateDlmmProPaperLaneWithKernels(
+export async function evaluateDlmmProPaperLane(
   input: EvaluateDlmmProPaperLaneInput,
   deps: DlmmProPaperKernelDeps = {},
 ): Promise<DlmmProPaperLaneChanges> {
@@ -1127,20 +857,13 @@ async function evaluateDlmmProPaperLaneWithKernels(
     input.config,
     deps,
   );
-  return evaluateDlmmProPaperLane({ ...input, candidateVerdicts, timeboxDue });
+  return runDlmmProPaperLane(input, candidateVerdicts, timeboxDue);
 }
 
-/**
- * Effect bridge for the kernel paper-lane refresh: a rejected worker promise
- * falls back to the synchronous TS lane so a kernel outage never skips the
- * refresh.
- */
+/** Effect bridge for the kernel paper-lane refresh (never rejects). */
 export function evaluateDlmmProPaperLaneWithKernelsEffect(
   input: EvaluateDlmmProPaperLaneInput,
   deps: DlmmProPaperKernelDeps = {},
 ): Effect.Effect<DlmmProPaperLaneChanges> {
-  return Effect.tryPromise({
-    try: () => evaluateDlmmProPaperLaneWithKernels(input, deps),
-    catch: (error) => new Error(String(error)),
-  }).pipe(Effect.catch(() => Effect.sync(() => evaluateDlmmProPaperLane(input))));
+  return Effect.promise(() => evaluateDlmmProPaperLane(input, deps));
 }

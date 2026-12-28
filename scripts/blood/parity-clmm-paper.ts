@@ -1,8 +1,11 @@
 // Parity family: CLMM paper lane policy kernels.
 //
-// TS oracles are `isRaydiumPaperCandidate`, `isOrcaPaperCandidate`,
-// `evaluateClmmPaperExit`, `paperCloseCostsUsd` and `computeRealizedPnlUsd`;
-// fixtures come from `scripts/blood/gen-clmm-paper-fixtures.ts`.
+// Candidate admission (`raydium_candidate_admitted`, `orca_candidate_admitted`,
+// `dlmm_pro_candidate_admitted`) is Blood primary; their committed fixture
+// expectations are the frozen oracle and the retired TS predicates are gone.
+// The remaining live TS oracles are `evaluateClmmPaperExit`,
+// `paperCloseCostsUsd` and `computeRealizedPnlUsd`; fixtures come from
+// `scripts/blood/gen-clmm-paper-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import type {
@@ -10,13 +13,10 @@ import type {
   RaydiumPoolObservation,
 } from "../../engine/contracts/market-and-external.js";
 import { paperCloseCostsUsd } from "../../engine/fee-capture.js";
-import { isOrcaPaperCandidate } from "../../engine/orca-paper-service.js";
+import { projectOrcaPaperCandidateKernel } from "../../engine/orca-paper-service.js";
 import { computeRealizedPnlUsd } from "../../engine/pnl.js";
-import { isRaydiumPaperCandidate } from "../../engine/raydium-paper-service.js";
-import {
-  evaluateDlmmProPaperLane,
-  projectDlmmProCandidateKernel,
-} from "../../engine/dlmm-pro-paper-service.js";
+import { projectRaydiumPaperCandidateKernel } from "../../engine/raydium-paper-service.js";
+import { projectDlmmProCandidateKernel } from "../../engine/dlmm-pro-paper-service.js";
 import { evaluateClmmPaperExit } from "../../engine/venues/clmm-paper-kernel.js";
 import {
   DLMM_PRO_CANDIDATE_VECTORS,
@@ -340,26 +340,74 @@ function checkLaneRow(c: LaneCase): Diff[] {
     : [`${c.name}.expected_runs: TS now ${c.enabled && c.paper}, fixture ${c.expected_runs}`];
 }
 
-function checkRayCandidateRow(c: RayCandidateCase): Diff[] {
-  const want = isRaydiumPaperCandidate(rayObservationFromRow(c), {
+type ProjectionField = readonly [string, boolean | number, boolean | number];
+
+function projectionDiffs(name: string, fields: ReadonlyArray<ProjectionField>): Diff[] {
+  const diffs: Diff[] = [];
+  for (const [key, want, got] of fields) {
+    if (got !== want) {
+      diffs.push(`${name}.${key}: projection now ${String(want)}, fixture ${String(got)}`);
+    }
+  }
+  return diffs;
+}
+
+function rayCandidateFields(c: RayCandidateCase): ReadonlyArray<ProjectionField> {
+  const p = projectRaydiumPaperCandidateKernel(rayObservationFromRow(c), {
     minTvlUsd: c.tvl_floor / 100,
     minFeeAprPct: c.fee_apr_floor / 100,
     minPoolAgeHours: c.age_floor / 100,
   });
-  return want === c.expected_admitted
-    ? []
-    : [`${c.name}.expected_admitted: TS now ${want}, fixture ${c.expected_admitted}`];
+  return [
+    ["is_venue", p.is_venue, c.is_venue],
+    ["price_pos", p.price_pos, c.price_pos],
+    ["tick_pos", p.tick_pos, c.tick_pos],
+    ["fee_rate_pos", p.fee_rate_pos, c.fee_rate_pos],
+    ["volume_pos", p.volume_pos, c.volume_pos],
+    ["fee_apr_known", p.fee_apr_known, c.fee_apr_known],
+    ["age_known", p.age_known, c.age_known],
+    ["tvl", p.tvl, c.tvl],
+    ["fee_apr", p.fee_apr, c.fee_apr],
+    ["age", p.age, c.age],
+    ["tvl_floor", p.tvl_floor, c.tvl_floor],
+    ["fee_apr_floor", p.fee_apr_floor, c.fee_apr_floor],
+    ["age_floor", p.age_floor, c.age_floor],
+  ];
+}
+
+function checkRayCandidateRow(c: RayCandidateCase): Diff[] {
+  return projectionDiffs(c.name, rayCandidateFields(c));
+}
+
+function orcaCandidateFields(c: OrcaCandidateCase): ReadonlyArray<ProjectionField> {
+  const p = projectOrcaPaperCandidateKernel(orcaObservationFromRow(c), {
+    minTvlUsd: c.tvl_floor / 100,
+    minFeeAprPct: c.fee_apr_floor / 100,
+    minPoolAgeHours: c.age_floor / 100,
+  });
+  return [
+    ["is_venue", p.is_venue, c.is_venue],
+    ["price_pos", p.price_pos, c.price_pos],
+    ["tick_pos", p.tick_pos, c.tick_pos],
+    ["tick_known", p.tick_known, c.tick_known],
+    ["fee_rate_pos", p.fee_rate_pos, c.fee_rate_pos],
+    ["decimals_known", p.decimals_known, c.decimals_known],
+    ["liq_pos", p.liq_pos, c.liq_pos],
+    ["safe", p.safe, c.safe],
+    ["volume_pos", p.volume_pos, c.volume_pos],
+    ["fee_apr_known", p.fee_apr_known, c.fee_apr_known],
+    ["age_known", p.age_known, c.age_known],
+    ["tvl", p.tvl, c.tvl],
+    ["fee_apr", p.fee_apr, c.fee_apr],
+    ["age", p.age, c.age],
+    ["tvl_floor", p.tvl_floor, c.tvl_floor],
+    ["fee_apr_floor", p.fee_apr_floor, c.fee_apr_floor],
+    ["age_floor", p.age_floor, c.age_floor],
+  ];
 }
 
 function checkOrcaCandidateRow(c: OrcaCandidateCase): Diff[] {
-  const want = isOrcaPaperCandidate(orcaObservationFromRow(c), {
-    minTvlUsd: c.tvl_floor / 100,
-    minFeeAprPct: c.fee_apr_floor / 100,
-    minPoolAgeHours: c.age_floor / 100,
-  });
-  return want === c.expected_admitted
-    ? []
-    : [`${c.name}.expected_admitted: TS now ${want}, fixture ${c.expected_admitted}`];
+  return projectionDiffs(c.name, orcaCandidateFields(c));
 }
 
 function checkExitRow(c: ExitCase): Diff[] {
@@ -388,30 +436,62 @@ function checkRealizedRow(c: RealizedCase): Diff[] {
   return diffs;
 }
 
+function dlmmProCandidateFields(
+  c: DlmmProCandidateCase,
+  p: ReturnType<typeof projectDlmmProCandidateKernel>,
+): ReadonlyArray<ProjectionField> {
+  return [
+    ["is_venue", p.is_venue, c.is_venue],
+    ["price_pos", p.price_pos, c.price_pos],
+    ["tick_pos", p.tick_pos, c.tick_pos],
+    ["tick_int", p.tick_int, c.tick_int],
+    ["decimals_known", p.decimals_known, c.decimals_known],
+    ["schedule_known", p.schedule_known, c.schedule_known],
+    ["is_active", p.is_active, c.is_active],
+    ["eligible", p.eligible, c.eligible],
+    ["activation_known", p.activation_known, c.activation_known],
+    ["breaker_clear", p.breaker_clear, c.breaker_clear],
+    ["actions_clear", p.actions_clear, c.actions_clear],
+    ["safe", p.safe, c.safe],
+    ["tvl_known", p.tvl_known, c.tvl_known],
+    ["volume_pos", p.volume_pos, c.volume_pos],
+    ["fee_apr_known", p.fee_apr_known, c.fee_apr_known],
+    ["age_known", p.age_known, c.age_known],
+    ["sol_quote", p.sol_quote, c.sol_quote],
+    ["sol_quote_only", p.sol_quote_only, c.sol_quote_only],
+    ["volume30m_known", p.volume30m_known, c.volume30m_known],
+    ["fee_tvl30m_known", p.fee_tvl30m_known, c.fee_tvl30m_known],
+    ["fee_tvl1h_known", p.fee_tvl1h_known, c.fee_tvl1h_known],
+    ["base_fee_known", p.base_fee_known, c.base_fee_known],
+    ["launchpad_present", p.launchpad_present, c.launchpad_present],
+    ["require_launchpad", p.require_launchpad, c.require_launchpad],
+    ["has_fee_scheduler", p.has_fee_scheduler, c.has_fee_scheduler],
+    ["require_fee_scheduler", p.require_fee_scheduler, c.require_fee_scheduler],
+    ["tvl_cents", p.tvl_cents, c.tvl_cents],
+    ["fee_apr_hundredths", p.fee_apr_hundredths, c.fee_apr_hundredths],
+    ["age_seconds", p.age_seconds, c.age_seconds],
+    ["volume30m_cents", p.volume30m_cents, c.volume30m_cents],
+    ["fee_tvl30m_ppm", p.fee_tvl30m_ppm, c.fee_tvl30m_ppm],
+    ["fee_tvl1h_ppm", p.fee_tvl1h_ppm, c.fee_tvl1h_ppm],
+    ["base_fee_ppm", p.base_fee_ppm, c.base_fee_ppm],
+    ["now_ms", p.now_ms, c.now_ms],
+    ["activation_ms", p.activation_ms, c.activation_ms],
+    ["min_tvl_cents", p.min_tvl_cents, c.min_tvl_cents],
+    ["min_fee_apr_hundredths", p.min_fee_apr_hundredths, c.min_fee_apr_hundredths],
+    ["min_pool_age_seconds", p.min_pool_age_seconds, c.min_pool_age_seconds],
+    ["max_pool_age_seconds", p.max_pool_age_seconds, c.max_pool_age_seconds],
+    ["min_volume30m_cents", p.min_volume30m_cents, c.min_volume30m_cents],
+    ["min_fee_tvl30m_ppm", p.min_fee_tvl30m_ppm, c.min_fee_tvl30m_ppm],
+    ["min_fee_tvl1h_ppm", p.min_fee_tvl1h_ppm, c.min_fee_tvl1h_ppm],
+    ["min_base_fee_ppm", p.min_base_fee_ppm, c.min_base_fee_ppm],
+  ];
+}
+
 function checkDlmmProCandidateRow(c: DlmmProCandidateCase): Diff[] {
   const vector = DLMM_PRO_CANDIDATE_VECTORS.find((candidate) => candidate.name === c.name);
   if (vector === undefined) return [`${c.name}: no shared DLMM Pro vector`];
   const projection = projectDlmmProCandidateKernel(vector.observation, vector.config, vector.now);
-  const diffs: Diff[] = [];
-  for (const [key, want] of Object.entries(projection)) {
-    // SAFETY: the projection keys are a subset of the fixture row keys.
-    const got = c[key as keyof DlmmProCandidateCase];
-    if (got !== want) {
-      diffs.push(`${c.name}.${key}: projection now ${String(want)}, fixture ${String(got)}`);
-    }
-  }
-  const want =
-    evaluateDlmmProPaperLane({
-      now: vector.now,
-      config: vector.config,
-      positions: [],
-      observations: [vector.observation],
-      makePositionId: (poolAddress) => `parity-${poolAddress}`,
-    }).openedPositions.length === 1;
-  if (want !== c.expected_admitted) {
-    diffs.push(`${c.name}.expected_admitted: TS now ${want}, fixture ${c.expected_admitted}`);
-  }
-  return diffs;
+  return projectionDiffs(c.name, dlmmProCandidateFields(c, projection));
 }
 
 function checkDlmmProMaxHoldRow(c: DlmmProMaxHoldCase): Diff[] {

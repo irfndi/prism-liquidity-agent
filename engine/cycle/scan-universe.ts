@@ -27,6 +27,7 @@ import {
 } from "../dlmm-pro-paper-service.js";
 import {
   evaluateOrcaPaperLane,
+  evaluateOrcaPaperLaneWithKernelsEffect,
   orcaPaperConfigFrom,
   summarizeOrcaPaperBook,
 } from "../orca-paper-service.js";
@@ -35,6 +36,7 @@ import { shouldDiscoverPools } from "../pool-policy.js";
 import { toRaydiumPoolSnapshot } from "../raydium-market-service.js";
 import {
   evaluateRaydiumPaperLane,
+  evaluateRaydiumPaperLaneWithKernelsEffect,
   raydiumPaperConfigFrom,
   summarizeRaydiumPaperBook,
 } from "../raydium-paper-service.js";
@@ -1241,7 +1243,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     });
   }
   function logRaydiumPaperChanges(
-    changes: ReturnType<typeof evaluateRaydiumPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateRaydiumPaperLane>>,
     savedRows: ReadonlyArray<RaydiumPaperPositionRecord>,
     existingPositions: ReadonlyArray<RaydiumPaperPositionRecord>,
   ): void {
@@ -1280,7 +1282,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     });
   }
   function persistRaydiumPaperRefresh(
-    changes: ReturnType<typeof evaluateRaydiumPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateRaydiumPaperLane>>,
     refreshGeneration: number,
   ): Effect.Effect<
     {
@@ -1358,7 +1360,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           "Raydium paper lane: no observations returned — evaluating stored marks for exits only",
         );
       }
-      const changes = evaluateRaydiumPaperLane({
+      const changes = yield* evaluateRaydiumPaperLaneWithKernelsEffect({
         now,
         config: raydiumPaperConfigFrom(rt.config, intervalMs),
         positions: existingPositions,
@@ -1471,7 +1473,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     });
   }
   function logOrcaPaperChanges(
-    changes: ReturnType<typeof evaluateOrcaPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateOrcaPaperLane>>,
     savedRows: ReadonlyArray<OrcaPaperPositionRecord>,
     existingPositions: ReadonlyArray<OrcaPaperPositionRecord>,
   ): void {
@@ -1508,7 +1510,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     });
   }
   function persistOrcaPaperRefresh(
-    changes: ReturnType<typeof evaluateOrcaPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateOrcaPaperLane>>,
     refreshGeneration: number,
   ): Effect.Effect<
     {
@@ -1583,7 +1585,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           "Orca paper lane: no observations returned — evaluating stored marks for exits only",
         );
       }
-      const changes = evaluateOrcaPaperLane({
+      const changes = yield* evaluateOrcaPaperLaneWithKernelsEffect({
         now,
         config: orcaPaperConfigFrom(rt.config, intervalMs),
         positions: existingPositions,
@@ -1697,7 +1699,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     });
   }
   function logDlmmProPaperChanges(
-    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateDlmmProPaperLane>>,
     savedRows: ReadonlyArray<DlmmProPaperPositionRecord>,
     existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
   ): void {
@@ -1735,7 +1737,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     });
   }
   function persistDlmmProPaperRefresh(
-    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateDlmmProPaperLane>>,
     refreshGeneration: number,
   ): Effect.Effect<
     {

@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import * as Effect from "effect/Effect";
+import {
+  evaluateClmmPaperVerdictRows,
+  type ClmmPaperKernelDeps,
+} from "./blood-clmm-paper-kernels.js";
 import type { AppConfig } from "./config-service.js";
 import type { OrcaPoolObservation } from "./orca-market-service.js";
 import type { OrcaPaperPositionRecord } from "./types.js";
@@ -6,7 +11,6 @@ import {
   alignedTickRangeForPriceBand,
   evaluateClmmPaperLane,
   finitePositive,
-  meetsClmmPaperMarketFloors,
   normalizeClmmPaperObservation,
   priceBandAround,
   resolveClmmPaperConfig,
@@ -26,10 +30,14 @@ export {
 
 /**
  * Paper-only Orca Whirlpool lane over the shared CLMM paper kernel
- * (`engine/venues/clmm-paper-kernel.ts`). Venue-specific admission stays
- * here: Whirlpool safety flags, active liquidity, decimals, tick, and
+ * (`engine/venues/clmm-paper-kernel.ts`). Venue-specific admission projection
+ * stays here: Whirlpool safety flags, active liquidity, decimals, tick, and
  * spacing-aligned tick bounds for transparency. Pure simulation — no
  * wallet/tx/ledger side effects.
+ *
+ * Candidate admission (`orca_candidate_admitted`) is Blood primary: the kernel
+ * decides every refresh and admission fails CLOSED when the worker is
+ * unavailable (no new paper entry; open positions still mark and exit).
  */
 
 export type OrcaPaperConfig = ClmmPaperConfig;
@@ -62,7 +70,7 @@ export function orcaPaperConfigFrom(config: AppConfig, refreshIntervalMs: number
 }
 
 /** Active in-range liquidity (decimal string) is a usable positive amount. */
-export function hasPositiveActiveLiquidity(activeLiquidity: string | null): boolean {
+function hasPositiveActiveLiquidity(activeLiquidity: string | null): boolean {
   if (activeLiquidity === null || !/^\d+$/.test(activeLiquidity)) return false;
   try {
     return BigInt(activeLiquidity) > 0n;
@@ -87,21 +95,6 @@ function hasNoOrcaSafetyFlag(observation: OrcaPoolObservation): boolean {
   );
 }
 
-function hasValidWhirlpoolAdmission(observation: OrcaPoolObservation): boolean {
-  return (
-    observation.venue === "orca-whirlpool" &&
-    finitePositive(observation.priceNative) &&
-    finitePositive(observation.tickSpacing) &&
-    observation.currentTick !== null &&
-    Number.isSafeInteger(observation.currentTick) &&
-    hasUsableFeeRate(observation) &&
-    observation.tokenX.decimals !== null &&
-    observation.tokenY.decimals !== null &&
-    hasPositiveActiveLiquidity(observation.activeLiquidity) &&
-    hasNoOrcaSafetyFlag(observation)
-  );
-}
-
 function orcaObservationView(observation: OrcaPoolObservation): ClmmPaperObservationView {
   return normalizeClmmPaperObservation({
     poolAddress: observation.poolAddress,
@@ -115,14 +108,92 @@ function orcaObservationView(observation: OrcaPoolObservation): ClmmPaperObserva
   });
 }
 
-export function isOrcaPaperCandidate(
+export interface OrcaCandidateKernelProjection {
+  readonly is_venue: boolean;
+  readonly price_pos: boolean;
+  readonly tick_pos: boolean;
+  readonly tick_known: boolean;
+  readonly fee_rate_pos: boolean;
+  readonly decimals_known: boolean;
+  readonly liq_pos: boolean;
+  readonly safe: boolean;
+  readonly volume_pos: boolean;
+  readonly fee_apr_known: boolean;
+  readonly age_known: boolean;
+  readonly tvl: number;
+  readonly fee_apr: number;
+  readonly age: number;
+  readonly tvl_floor: number;
+  readonly fee_apr_floor: number;
+  readonly age_floor: number;
+}
+
+function usableNonNegative(value: number | null | undefined): value is number {
+  return value !== null && value !== undefined && Number.isFinite(value) && value >= 0;
+}
+
+/** Conservative downward quantization: an off-grid value never rounds up past a floor. */
+function scaledDown(value: number | null | undefined, scale: number): number {
+  return usableNonNegative(value) ? Math.floor(value * scale + 1e-6) : 0;
+}
+
+/** Conservative upward floor quantization: an off-grid floor never rounds down. */
+function scaledUpFloor(value: number | undefined, scale: number): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.ceil(value * scale - 1e-6));
+}
+
+/**
+ * Project the Orca observation + config to the integer-exact Blood
+ * `orca_candidate_admitted` grid (USD cents, fee-APR hundredths, age
+ * hundredths). Values quantize downward and floors upward so an off-grid input
+ * can only fail admission closed.
+ */
+export function projectOrcaPaperCandidateKernel(
   observation: OrcaPoolObservation,
   config: Pick<OrcaPaperConfig, "minTvlUsd" | "minFeeAprPct" | "minPoolAgeHours">,
-): boolean {
-  return (
-    hasValidWhirlpoolAdmission(observation) &&
-    meetsClmmPaperMarketFloors(orcaObservationView(observation), config)
-  );
+): OrcaCandidateKernelProjection {
+  const view = orcaObservationView(observation);
+  const feeAprKnown = usableNonNegative(observation.feeAprPct);
+  const ageKnown = usableNonNegative(observation.poolAgeHours);
+  return {
+    is_venue: observation.venue === "orca-whirlpool",
+    price_pos: finitePositive(observation.priceNative),
+    tick_pos: finitePositive(observation.tickSpacing),
+    tick_known: observation.currentTick !== null && Number.isSafeInteger(observation.currentTick),
+    fee_rate_pos: hasUsableFeeRate(observation),
+    decimals_known: observation.tokenX.decimals !== null && observation.tokenY.decimals !== null,
+    liq_pos: hasPositiveActiveLiquidity(observation.activeLiquidity),
+    safe: hasNoOrcaSafetyFlag(observation),
+    volume_pos: view.volume24hUsd !== null && view.volume24hUsd > 0,
+    fee_apr_known: feeAprKnown,
+    age_known: ageKnown,
+    tvl: scaledDown(view.tvlUsd, 100),
+    fee_apr: feeAprKnown ? Math.floor(observation.feeAprPct * 100 + 1e-6) : 0,
+    age: ageKnown ? Math.floor(observation.poolAgeHours * 100 + 1e-6) : 0,
+    tvl_floor: scaledUpFloor(config.minTvlUsd, 100),
+    fee_apr_floor: scaledUpFloor(config.minFeeAprPct, 100),
+    age_floor: scaledUpFloor(config.minPoolAgeHours, 100),
+  };
+}
+
+/**
+ * Orca Whirlpool paper candidate admission, Blood primary
+ * (`orca_candidate_admitted`). Failure policy: fail closed — an unavailable or
+ * malformed kernel admits no new candidates.
+ */
+async function evaluateOrcaPaperCandidatesKernel(
+  observations: ReadonlyArray<OrcaPoolObservation>,
+  config: OrcaPaperConfig,
+  deps: ClmmPaperKernelDeps = {},
+): Promise<ReadonlyMap<string, boolean>> {
+  const unique = new Map<string, OrcaPoolObservation>();
+  for (const observation of observations) unique.set(observation.poolAddress, observation);
+  const rows = [...unique.values()].map((observation) => ({
+    name: observation.poolAddress,
+    ...projectOrcaPaperCandidateKernel(observation, config),
+  }));
+  return evaluateClmmPaperVerdictRows("orca_candidates", rows, deps);
 }
 
 function buildOrcaPaperPosition(
@@ -182,30 +253,44 @@ function buildOrcaPaperPosition(
   };
 }
 
-const ORCA_PAPER_LANE_ADAPTER: ClmmPaperLaneAdapter<OrcaPoolObservation, OrcaPaperPositionRecord> =
-  {
-    viewObservation: orcaObservationView,
-    isCandidate: isOrcaPaperCandidate,
-    buildPosition: buildOrcaPaperPosition,
-  };
-
 function defaultPositionId(poolAddress: string): string {
   return `orca-paper-${poolAddress}-${randomUUID()}`;
 }
 
 /**
- * Advance the paper-only Orca book by one refresh: mark/accrue/exits for
- * open positions, then open qualified candidates while slots and virtual
- * cash remain. Pure: returns rows to persist; the caller owns DB writes and
- * logging.
+ * Advance the paper-only Orca book by one refresh: mark/accrue/exits for open
+ * positions, then open qualified candidates while slots and virtual cash
+ * remain. Admission verdicts come from the Blood-primary
+ * `orca_candidate_admitted` kernel; exits and marks stay local. Pure: returns
+ * rows to persist; the caller owns DB writes and logging.
  */
-export function evaluateOrcaPaperLane(input: EvaluateOrcaPaperLaneInput): OrcaPaperLaneChanges {
-  return evaluateClmmPaperLane({
-    now: input.now,
-    config: input.config,
-    positions: input.positions,
-    observations: input.observations,
-    makePositionId: input.makePositionId ?? defaultPositionId,
-    adapter: ORCA_PAPER_LANE_ADAPTER,
-  });
+export function evaluateOrcaPaperLane(
+  input: EvaluateOrcaPaperLaneInput,
+  deps: ClmmPaperKernelDeps = {},
+): Promise<OrcaPaperLaneChanges> {
+  return evaluateOrcaPaperCandidatesKernel(input.observations, input.config, deps).then(
+    (candidateVerdicts) => {
+      const adapter: ClmmPaperLaneAdapter<OrcaPoolObservation, OrcaPaperPositionRecord> = {
+        viewObservation: orcaObservationView,
+        isCandidate: (observation) => candidateVerdicts.get(observation.poolAddress) === true,
+        buildPosition: buildOrcaPaperPosition,
+      };
+      return evaluateClmmPaperLane({
+        now: input.now,
+        config: input.config,
+        positions: input.positions,
+        observations: input.observations,
+        makePositionId: input.makePositionId ?? defaultPositionId,
+        adapter,
+      });
+    },
+  );
+}
+
+/** Effect bridge for the kernel paper-lane refresh (never rejects). */
+export function evaluateOrcaPaperLaneWithKernelsEffect(
+  input: EvaluateOrcaPaperLaneInput,
+  deps: ClmmPaperKernelDeps = {},
+): Effect.Effect<OrcaPaperLaneChanges> {
+  return Effect.promise(() => evaluateOrcaPaperLane(input, deps));
 }

@@ -118,7 +118,7 @@ function makePosition(
 }
 
 describe("dlmmProPaperConfigFrom", () => {
-  it("maps config fields and defaults the hold horizon to 12h", () => {
+  it("maps config fields and defaults the hold horizon to 12h", async () => {
     const base = defaultAppConfig({
       dlmmProPaperPortfolioUsd: 500,
       dlmmProPaperEntrySizeUsd: 50,
@@ -165,8 +165,8 @@ describe("dlmmProPaperConfigFrom", () => {
 });
 
 describe("DLMM Pro paper admission", () => {
-  it("enters a healthy active pool with scheduled fee APR and tick-aligned bounds", () => {
-    const changes = evaluateDlmmProPaperLane({
+  it("enters a healthy active pool with scheduled fee APR and tick-aligned bounds", async () => {
+    const changes = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig({ maxOpenPositions: 1 }),
       positions: [],
@@ -203,7 +203,7 @@ describe("DLMM Pro paper admission", () => {
     expect(position.upperTick).toBe(1_400);
   });
 
-  it("fails closed for unknown/unhealthy market and access states", () => {
+  it("fails closed for unknown/unhealthy market and access states", async () => {
     const rejected: ReadonlyArray<Partial<DlmmProPoolObservation>> = [
       { tvlUsd: null },
       { tvlUsd: 10_000 },
@@ -227,7 +227,7 @@ describe("DLMM Pro paper admission", () => {
       { actionsDisabled: null },
     ];
     for (const overrides of rejected) {
-      const changes = evaluateDlmmProPaperLane({
+      const changes = await evaluateDlmmProPaperLane({
         now: OBSERVED_AT,
         config: paperConfig(),
         positions: [],
@@ -237,7 +237,7 @@ describe("DLMM Pro paper admission", () => {
     }
   });
 
-  it("rejects a cliff-fee pool on expected average fee, never on a transient raw spike", () => {
+  it("rejects a cliff-fee pool on expected average fee, never on a transient raw spike", async () => {
     // $100k raw 24h fees would imply an absurd APR, but the decaying schedule
     // averages only 0.125% over the 12h hold horizon → 9.125% APR < 50% floor.
     const cliffSchedule: FeeSchedule = {
@@ -256,7 +256,7 @@ describe("DLMM Pro paper admission", () => {
       expectedFees24hUsd: 125,
       expectedFeeAprPct: (125 * 365 * 100) / 500_000,
     });
-    const rejected = evaluateDlmmProPaperLane({
+    const rejected = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig(),
       positions: [],
@@ -266,7 +266,7 @@ describe("DLMM Pro paper admission", () => {
 
     // The same pool qualifies when the intended hold horizon is the single
     // cliff period (expected average 1% over 1h → 73% APR).
-    const accepted = evaluateDlmmProPaperLane({
+    const accepted = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig({ holdHorizonMs: 3_600_000 }),
       positions: [],
@@ -276,7 +276,7 @@ describe("DLMM Pro paper admission", () => {
     expect(accepted.openedPositions[0]?.entryFeeAprPct).toBeCloseTo(FIXED_EXPECTED_APR, 8);
   });
 
-  it("evaluates decaying scheduled fees at nowMs rather than the cached observation timestamp", () => {
+  it("evaluates decaying scheduled fees at nowMs rather than the cached observation timestamp", async () => {
     const schedule: FeeSchedule = {
       mode: "time_linear",
       cliffFeePct: 10,
@@ -302,7 +302,7 @@ describe("DLMM Pro paper admission", () => {
     expect(expectedAprNow).toBeLessThan(300);
 
     // At observation time the same cached observation clears the 300% APR floor.
-    const atObservation = evaluateDlmmProPaperLane({
+    const atObservation = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig({ minFeeAprPct: 300, holdHorizonMs: horizonMs }),
       positions: [],
@@ -312,7 +312,7 @@ describe("DLMM Pro paper admission", () => {
 
     // 30s later the decaying schedule must be re-evaluated at nowMs: the
     // stale cached expected APR no longer qualifies.
-    const atNow = evaluateDlmmProPaperLane({
+    const atNow = await evaluateDlmmProPaperLane({
       now,
       config: paperConfig({ minFeeAprPct: 300, holdHorizonMs: horizonMs }),
       positions: [],
@@ -321,7 +321,7 @@ describe("DLMM Pro paper admission", () => {
     expect(atNow.openedPositions).toEqual([]);
 
     // With a low floor it enters, and entry metadata carries the nowMs metrics.
-    const opened = evaluateDlmmProPaperLane({
+    const opened = await evaluateDlmmProPaperLane({
       now,
       config: paperConfig({ minFeeAprPct: 5, holdHorizonMs: horizonMs }),
       positions: [],
@@ -334,10 +334,10 @@ describe("DLMM Pro paper admission", () => {
     expect(opened.openedPositions[0]?.entryFeeRatePpm).toBe(55_000);
   });
 
-  it("respects slots, virtual cash, duplicate observations, and non-finite config", () => {
+  it("respects slots, virtual cash, duplicate observations, and non-finite config", async () => {
     const secondPool = "DlmmProPaperSecondPool111111111111111111111";
     const thirdPool = "DlmmProPaperThirdPool1111111111111111111111";
-    const duplicate = evaluateDlmmProPaperLane({
+    const duplicate = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig(),
       positions: [],
@@ -346,7 +346,7 @@ describe("DLMM Pro paper admission", () => {
     });
     expect(duplicate.openedPositions).toHaveLength(1);
 
-    const capped = evaluateDlmmProPaperLane({
+    const capped = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig({ portfolioUsd: 250, maxOpenPositions: 3 }),
       positions: [],
@@ -365,7 +365,7 @@ describe("DLMM Pro paper admission", () => {
       paperConfig({ entrySizeUsd: Number.NaN }),
       paperConfig({ holdHorizonMs: Number.NaN }),
     ]) {
-      const changes = evaluateDlmmProPaperLane({
+      const changes = await evaluateDlmmProPaperLane({
         now: OBSERVED_AT,
         config,
         positions: [],
@@ -384,79 +384,90 @@ describe("DLMM Pro paper admission filters (opt-in)", () => {
       tokenY: { mint: SOL_MINT, symbol: "SOL", decimals: 9 },
       ...overrides,
     });
-  const open = (config: Partial<DlmmProPaperConfig>, obs: DlmmProPoolObservation) =>
-    evaluateDlmmProPaperLane({
-      now: OBSERVED_AT,
-      config: paperConfig(config),
-      positions: [],
-      observations: [obs],
-      makePositionId: (pool) => `paper-${pool}`,
-    }).openedPositions;
+  const open = async (config: Partial<DlmmProPaperConfig>, obs: DlmmProPoolObservation) =>
+    (
+      await evaluateDlmmProPaperLane({
+        now: OBSERVED_AT,
+        config: paperConfig(config),
+        positions: [],
+        observations: [obs],
+        makePositionId: (pool) => `paper-${pool}`,
+      })
+    ).openedPositions;
   const youngBase = {
     poolCreatedAtMs: OBSERVED_AT - 2 * 3_600_000,
     activationTimeMs: OBSERVED_AT - 2 * 3_600_000,
     poolAgeHours: 2,
   } as const;
 
-  it("keeps current behavior with every knob at its default-off value", () => {
+  it("keeps current behavior with every knob at its default-off value", async () => {
     const plain = observation();
-    expect(open({}, plain)).toHaveLength(1);
+    expect(await open({}, plain)).toHaveLength(1);
     expect(
-      open({}, observation({ poolAgeHours: 500, poolCreatedAtMs: OBSERVED_AT - 500 * 3_600_000 })),
+      await open(
+        {},
+        observation({ poolAgeHours: 500, poolCreatedAtMs: OBSERVED_AT - 500 * 3_600_000 }),
+      ),
     ).toHaveLength(1);
-    expect(open({}, observation({ volume30mUsd: null, feeTvlRatio30mPct: null }))).toHaveLength(1);
+    expect(
+      await open({}, observation({ volume30mUsd: null, feeTvlRatio30mPct: null })),
+    ).toHaveLength(1);
   });
 
-  it("rejects pools older than maxPoolAgeHours (and unknown age) when armed", () => {
-    expect(open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: 96 }))).toEqual([]);
-    expect(open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: null }))).toEqual([]);
-    expect(open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: 24 }))).toHaveLength(1);
-    expect(open({ maxPoolAgeHours: 24, minPoolAgeHours: 0 }, observation(youngBase))).toHaveLength(
-      1,
-    );
+  it("rejects pools older than maxPoolAgeHours (and unknown age) when armed", async () => {
+    expect(await open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: 96 }))).toEqual([]);
+    expect(await open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: null }))).toEqual([]);
+    expect(await open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: 24 }))).toHaveLength(1);
+    expect(
+      await open({ maxPoolAgeHours: 24, minPoolAgeHours: 0 }, observation(youngBase)),
+    ).toHaveLength(1);
   });
 
-  it("restricts admission to SOL-quoted pools when solQuoteOnly is armed", () => {
-    expect(open({ solQuoteOnly: true }, observation())).toEqual([]);
-    expect(open({ solQuoteOnly: true }, solQuoted())).toHaveLength(1);
+  it("restricts admission to SOL-quoted pools when solQuoteOnly is armed", async () => {
+    expect(await open({ solQuoteOnly: true }, observation())).toEqual([]);
+    expect(await open({ solQuoteOnly: true }, solQuoted())).toHaveLength(1);
   });
 
-  it("fails closed on unknown short-window volume and fee/TVL floors", () => {
+  it("fails closed on unknown short-window volume and fee/TVL floors", async () => {
     const hot30m = observation({
       volume30mUsd: 25_000,
       feeTvlRatio30mPct: 12,
       feeTvlRatio1hPct: 8,
     });
-    expect(open({ minVolume30mUsd: 20_000 }, hot30m)).toHaveLength(1);
-    expect(open({ minVolume30mUsd: 20_000 }, observation({ volume30mUsd: 19_999 }))).toEqual([]);
-    expect(open({ minVolume30mUsd: 20_000 }, observation())).toEqual([]);
-    expect(open({ minFeeTvl30mPct: 10 }, hot30m)).toHaveLength(1);
-    expect(open({ minFeeTvl30mPct: 10 }, observation({ feeTvlRatio30mPct: 9 }))).toEqual([]);
-    expect(open({ minFeeTvl30mPct: 10 }, observation())).toEqual([]);
-    expect(open({ minFeeTvl1hPct: 8 }, hot30m)).toHaveLength(1);
-    expect(open({ minFeeTvl1hPct: 8 }, observation({ feeTvlRatio1hPct: 7 }))).toEqual([]);
-    expect(open({ minFeeTvl1hPct: 8 }, observation())).toEqual([]);
-  });
-
-  it("detects launch provenance and fee-scheduler pools", () => {
-    expect(open({ requireLaunchpad: true }, observation({ launchpad: "pump.fun" }))).toHaveLength(
-      1,
-    );
-    expect(open({ requireLaunchpad: true }, observation({ launchpad: null }))).toEqual([]);
-    expect(open({ requireLaunchpad: true }, observation({ launchpad: "  " }))).toEqual([]);
-    expect(
-      open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: true })),
-    ).toHaveLength(1);
-    expect(open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: false }))).toEqual(
+    expect(await open({ minVolume30mUsd: 20_000 }, hot30m)).toHaveLength(1);
+    expect(await open({ minVolume30mUsd: 20_000 }, observation({ volume30mUsd: 19_999 }))).toEqual(
       [],
     );
-    expect(open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: null }))).toEqual([]);
-    expect(open({ minBaseFeePct: 2 }, observation({ baseFeePct: 3 }))).toHaveLength(1);
-    expect(open({ minBaseFeePct: 2 }, observation({ baseFeePct: 1 }))).toEqual([]);
-    expect(open({ minBaseFeePct: 2 }, observation({ baseFeePct: null }))).toEqual([]);
+    expect(await open({ minVolume30mUsd: 20_000 }, observation())).toEqual([]);
+    expect(await open({ minFeeTvl30mPct: 10 }, hot30m)).toHaveLength(1);
+    expect(await open({ minFeeTvl30mPct: 10 }, observation({ feeTvlRatio30mPct: 9 }))).toEqual([]);
+    expect(await open({ minFeeTvl30mPct: 10 }, observation())).toEqual([]);
+    expect(await open({ minFeeTvl1hPct: 8 }, hot30m)).toHaveLength(1);
+    expect(await open({ minFeeTvl1hPct: 8 }, observation({ feeTvlRatio1hPct: 7 }))).toEqual([]);
+    expect(await open({ minFeeTvl1hPct: 8 }, observation())).toEqual([]);
   });
 
-  it("admits fee-scheduler pools on measured fee/TVL only when the basis knob is armed", () => {
+  it("detects launch provenance and fee-scheduler pools", async () => {
+    expect(
+      await open({ requireLaunchpad: true }, observation({ launchpad: "pump.fun" })),
+    ).toHaveLength(1);
+    expect(await open({ requireLaunchpad: true }, observation({ launchpad: null }))).toEqual([]);
+    expect(await open({ requireLaunchpad: true }, observation({ launchpad: "  " }))).toEqual([]);
+    expect(
+      await open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: true })),
+    ).toHaveLength(1);
+    expect(
+      await open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: false })),
+    ).toEqual([]);
+    expect(
+      await open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: null })),
+    ).toEqual([]);
+    expect(await open({ minBaseFeePct: 2 }, observation({ baseFeePct: 3 }))).toHaveLength(1);
+    expect(await open({ minBaseFeePct: 2 }, observation({ baseFeePct: 1 }))).toEqual([]);
+    expect(await open({ minBaseFeePct: 2 }, observation({ baseFeePct: null }))).toEqual([]);
+  });
+
+  it("admits fee-scheduler pools on measured fee/TVL only when the basis knob is armed", async () => {
     const schedulerPool = observation({
       feeSchedule: null,
       hasFeeScheduler: true,
@@ -470,8 +481,8 @@ describe("DLMM Pro paper admission filters (opt-in)", () => {
       feeTvlRatio1hPct: 2,
     });
     // Default: fail-closed on a scheduler pool with no exposed schedule.
-    expect(open({ minPoolAgeHours: 0 }, schedulerPool)).toEqual([]);
-    const opened = open(
+    expect(await open({ minPoolAgeHours: 0 }, schedulerPool)).toEqual([]);
+    const opened = await open(
       { minPoolAgeHours: 0, schedulerMeasuredFeeBasis: true, requireFeeScheduler: true },
       schedulerPool,
     );
@@ -479,26 +490,26 @@ describe("DLMM Pro paper admission filters (opt-in)", () => {
     expect(opened[0]?.entryFeeAprPct).toBeCloseTo(17_520, 6);
     // No measured window means no fee basis → still rejected.
     expect(
-      open(
+      await open(
         { minPoolAgeHours: 0, schedulerMeasuredFeeBasis: true },
         observation({ ...schedulerPool, feeTvlRatio30mPct: null, feeTvlRatio1hPct: null }),
       ),
     ).toEqual([]);
   });
 
-  it("supports a sub-hour max hold timebox for quick launch trades", () => {
+  it("supports a sub-hour max hold timebox for quick launch trades", async () => {
     const existing = makePosition({
       openedAt: OBSERVED_AT - 50 * 60_000,
       lastAccruedAt: OBSERVED_AT - 60_000,
     });
-    const stillOpen = evaluateDlmmProPaperLane({
+    const stillOpen = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT - 10 * 60_000,
       config: paperConfig({ maxHoldMs: 45 * 60_000 }),
       positions: [existing],
       observations: [observation()],
     });
     expect(stillOpen.closed).toEqual([]);
-    const timedOut = evaluateDlmmProPaperLane({
+    const timedOut = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig({ maxHoldMs: 45 * 60_000 }),
       positions: [existing],
@@ -509,9 +520,9 @@ describe("DLMM Pro paper admission filters (opt-in)", () => {
 });
 
 describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
-  it("marks in-range positions, accrues scheduled fee income, and stops accruing out of range", () => {
+  it("marks in-range positions, accrues scheduled fee income, and stops accruing out of range", async () => {
     const position = makePosition();
-    const marked = evaluateDlmmProPaperLane({
+    const marked = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig(),
       positions: [position],
@@ -528,7 +539,7 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     expect(active.lastAccruedAt).toBe(OBSERVED_AT);
 
     for (const price of [1_400, 830]) {
-      const oor = evaluateDlmmProPaperLane({
+      const oor = await evaluateDlmmProPaperLane({
         now: OBSERVED_AT,
         config: paperConfig(),
         positions: [makePosition({ cumulativeFeesUsd: 0.5 })],
@@ -540,9 +551,9 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     }
   });
 
-  it("closes on take-profit and stop-loss with precedence and no same-cycle re-entry", () => {
+  it("closes on take-profit and stop-loss with precedence and no same-cycle re-entry", async () => {
     const existing = makePosition();
-    const takeProfit = evaluateDlmmProPaperLane({
+    const takeProfit = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig({ takeProfitPct: 0.02 }),
       positions: [existing],
@@ -555,7 +566,7 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     expect(takeProfit.closed[0]?.realizedPnlUsd).toBeGreaterThan(0);
     expect(takeProfit.openedPositions).toEqual([]);
 
-    const stopLoss = evaluateDlmmProPaperLane({
+    const stopLoss = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig(),
       positions: [existing],
@@ -568,7 +579,7 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     expect(stopLoss.openedPositions).toEqual([]);
 
     // Stop-loss wins over timebox when both conditions hold.
-    const both = evaluateDlmmProPaperLane({
+    const both = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT + 13 * 3_600_000,
       config: paperConfig(),
       positions: [makePosition({ openedAt: OBSERVED_AT - 13 * 3_600_000 })],
@@ -577,7 +588,7 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     expect(both.closed[0]?.reason).toBe("stop-loss");
   });
 
-  it("timebox-closes with missing observations and debits modeled close costs exactly once", () => {
+  it("timebox-closes with missing observations and debits modeled close costs exactly once", async () => {
     const openedAt = OBSERVED_AT - 13 * 3_600_000;
     const existing = makePosition({
       openedAt,
@@ -585,7 +596,7 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
       currentValueUsd: 104,
       cumulativeFeesUsd: 1.5,
     });
-    const timedOut = evaluateDlmmProPaperLane({
+    const timedOut = await evaluateDlmmProPaperLane({
       now: OBSERVED_AT,
       config: paperConfig(),
       positions: [existing],
@@ -617,7 +628,7 @@ describe("DLMM Pro paper lifecycle: marks, accrual, exits, costs", () => {
     );
   });
 
-  it("summarizes the isolated paper book", () => {
+  it("summarizes the isolated paper book", async () => {
     const summary = summarizeDlmmProPaperBook([
       makePosition({ currentValueUsd: 105, cumulativeFeesUsd: 2 }),
       makePosition({

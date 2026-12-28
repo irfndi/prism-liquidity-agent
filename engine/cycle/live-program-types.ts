@@ -585,7 +585,7 @@ export interface LiveProgramRuntime {
     never
   >;
   logRaydiumPaperChanges: (
-    changes: ReturnType<typeof evaluateRaydiumPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateRaydiumPaperLane>>,
     savedRows: ReadonlyArray<RaydiumPaperPositionRecord>,
     existingPositions: ReadonlyArray<RaydiumPaperPositionRecord>,
   ) => void;
@@ -610,7 +610,7 @@ export interface LiveProgramRuntime {
     never
   >;
   logOrcaPaperChanges: (
-    changes: ReturnType<typeof evaluateOrcaPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateOrcaPaperLane>>,
     savedRows: ReadonlyArray<OrcaPaperPositionRecord>,
     existingPositions: ReadonlyArray<OrcaPaperPositionRecord>,
   ) => void;
@@ -635,7 +635,7 @@ export interface LiveProgramRuntime {
     never
   >;
   logDlmmProPaperChanges: (
-    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateDlmmProPaperLane>>,
     savedRows: ReadonlyArray<DlmmProPaperPositionRecord>,
     existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
   ) => void;

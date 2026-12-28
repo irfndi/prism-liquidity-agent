@@ -6,8 +6,7 @@ import {
   computeOrcaWhirlpoolLpValueUsd,
   evaluateOrcaPaperExit,
   evaluateOrcaPaperLane,
-  hasPositiveActiveLiquidity,
-  isOrcaPaperCandidate,
+  projectOrcaPaperCandidateKernel,
   summarizeOrcaPaperBook,
   type OrcaPaperConfig,
 } from "../engine/orca-paper-service.js";
@@ -110,7 +109,7 @@ function makePosition(overrides: Partial<OrcaPaperPositionRecord> = {}): OrcaPap
 }
 
 describe("orcaPriceNativeFromTick", () => {
-  it("derives human price from tick and decimals, and nulls on any unknown", () => {
+  it("derives human price from tick and decimals, and nulls on any unknown", async () => {
     // tick 0 → atomic price 1; SOL(9)/USDC(6) → ×10^3.
     expect(orcaPriceNativeFromTick(0, 9, 6)).toBeCloseTo(1_000, 10);
     expect(orcaPriceNativeFromTick(0, 6, 6)).toBeCloseTo(1, 10);
@@ -127,7 +126,7 @@ describe("orcaPriceNativeFromTick", () => {
 });
 
 describe("orcaObservationFromSnapshot + Dex enrichment", () => {
-  it("converts a parsed Orca snapshot and enriches age/quote USD from Dex metadata", () => {
+  it("converts a parsed Orca snapshot and enriches age/quote USD from Dex metadata", async () => {
     const row = {
       address: POOL,
       tokenMintA: MINT_X,
@@ -178,7 +177,7 @@ describe("orcaObservationFromSnapshot + Dex enrichment", () => {
 });
 
 describe("computeOrcaWhirlpoolLpValueUsd", () => {
-  it("values at deposit at entry, moves with IL, flat above range, linear below", () => {
+  it("values at deposit at entry, moves with IL, flat above range, linear below", async () => {
     const base = { depositedUsd: 100, entryPrice: 100, lowerPrice: 85, upperPrice: 115 };
     expect(computeOrcaWhirlpoolLpValueUsd({ ...base, currentPrice: 100 })).toBeCloseTo(100, 10);
     const up = computeOrcaWhirlpoolLpValueUsd({ ...base, currentPrice: 110 });
@@ -200,7 +199,7 @@ describe("computeOrcaWhirlpoolLpValueUsd", () => {
     expect(computeOrcaWhirlpoolLpValueUsd({ ...base, currentPrice: Number.NaN })).toBe(100);
   });
 
-  it("scales by quote-USD movement, ratio-1 fallback when unknown", () => {
+  it("scales by quote-USD movement, ratio-1 fallback when unknown", async () => {
     const base = {
       depositedUsd: 100,
       entryPrice: 100,
@@ -268,7 +267,7 @@ describe("computeOrcaWhirlpoolLpValueUsd", () => {
 });
 
 describe("Orca fee share/accrual", () => {
-  it("bounds share (5x cap, 100% clamp) and fails closed on bad inputs", () => {
+  it("bounds share (5x cap, 100% clamp) and fails closed on bad inputs", async () => {
     expect(
       computeOrcaWhirlpoolFeeShare({
         positionSizeUsd: 100,
@@ -298,7 +297,7 @@ describe("Orca fee share/accrual", () => {
     ).toBe(0);
   });
 
-  it("accrues only in range, caps elapsed at 2x interval, never fabricates", () => {
+  it("accrues only in range, caps elapsed at 2x interval, never fabricates", async () => {
     const base = {
       fees24hUsd: 500,
       poolTvlUsd: 20_000,
@@ -348,72 +347,58 @@ describe("Orca fee share/accrual", () => {
     );
   });
 
-  it("parses active liquidity strictly as a positive decimal string", () => {
-    expect(hasPositiveActiveLiquidity("1")).toBe(true);
-    expect(hasPositiveActiveLiquidity("253850031014081")).toBe(true);
-    expect(hasPositiveActiveLiquidity("0")).toBe(false);
-    expect(hasPositiveActiveLiquidity(null)).toBe(false);
-    expect(hasPositiveActiveLiquidity("")).toBe(false);
-    expect(hasPositiveActiveLiquidity("-5")).toBe(false);
-    expect(hasPositiveActiveLiquidity("1.5")).toBe(false);
-    expect(hasPositiveActiveLiquidity("abc")).toBe(false);
+  it("projects active liquidity strictly as a positive decimal string", () => {
+    const liqPos = (activeLiquidity: string | null): boolean =>
+      projectOrcaPaperCandidateKernel(whirlpoolObservation({ activeLiquidity }), BASE_CONFIG)
+        .liq_pos;
+    expect(liqPos("1")).toBe(true);
+    expect(liqPos("253850031014081")).toBe(true);
+    expect(liqPos("0")).toBe(false);
+    expect(liqPos(null)).toBe(false);
+    expect(liqPos("")).toBe(false);
+    expect(liqPos("-5")).toBe(false);
+    expect(liqPos("1.5")).toBe(false);
+    expect(liqPos("abc")).toBe(false);
   });
 });
 
 describe("candidate admission + exit rules", () => {
-  it("admits only healthy Whirlpools under floors; unknown/warned/blocked fail closed", () => {
-    expect(isOrcaPaperCandidate(whirlpoolObservation(), BASE_CONFIG)).toBe(true);
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ tvlUsd: 10_000 }), BASE_CONFIG)).toBe(false);
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ tvlUsd: null }), BASE_CONFIG)).toBe(false);
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ feeAprPct: 10 }), BASE_CONFIG)).toBe(false);
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ feeAprPct: null }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ poolAgeHours: 1 }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ poolAgeHours: null }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ priceNative: null }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ volume24hUsd: 0 }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ tickSpacing: null }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ currentTick: null }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ feeRatePpm: null }), BASE_CONFIG)).toBe(
-      false,
-    );
+  it("admits only healthy Whirlpools under floors; unknown/warned/blocked fail closed", async () => {
+    const admitted = async (observation: OrcaPoolObservation): Promise<boolean> => {
+      const changes = await evaluateOrcaPaperLane({
+        now: OBSERVED_AT,
+        config: BASE_CONFIG,
+        positions: [],
+        observations: [observation],
+      });
+      return changes.openedPositions.length === 1;
+    };
+    expect(await admitted(whirlpoolObservation())).toBe(true);
+    expect(await admitted(whirlpoolObservation({ tvlUsd: 10_000 }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ tvlUsd: null }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ feeAprPct: 10 }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ feeAprPct: null }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ poolAgeHours: 1 }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ poolAgeHours: null }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ priceNative: null }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ volume24hUsd: 0 }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ tickSpacing: null }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ currentTick: null }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ feeRatePpm: null }))).toBe(false);
     expect(
-      isOrcaPaperCandidate(
+      await admitted(
         whirlpoolObservation({ tokenX: { mint: MINT_X, symbol: "SOL", decimals: null } }),
-        BASE_CONFIG,
       ),
     ).toBe(false);
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ activeLiquidity: "0" }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ activeLiquidity: null }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isOrcaPaperCandidate(whirlpoolObservation({ hasWarning: true }), BASE_CONFIG)).toBe(
-      false,
-    );
+    expect(await admitted(whirlpoolObservation({ activeLiquidity: "0" }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ activeLiquidity: null }))).toBe(false);
+    expect(await admitted(whirlpoolObservation({ hasWarning: true }))).toBe(false);
     expect(
-      isOrcaPaperCandidate(
-        whirlpoolObservation({ warnings: ["orca-api-v2 reports blocked=true"] }),
-        BASE_CONFIG,
-      ),
+      await admitted(whirlpoolObservation({ warnings: ["orca-api-v2 reports blocked=true"] })),
     ).toBe(false);
   });
 
-  it("preserves inclusive exit boundaries and precedence, subtracts close costs", () => {
+  it("preserves inclusive exit boundaries and precedence, subtracts close costs", async () => {
     const now = 2_000_000;
     const hold = { ...BASE_CONFIG, maxHoldMs: 10_000_000 };
     expect(evaluateOrcaPaperExit(makePosition({ currentValueUsd: 110 }), now, hold)?.reason).toBe(
@@ -457,8 +442,8 @@ describe("candidate admission + exit rules", () => {
 });
 
 describe("evaluateOrcaPaperLane", () => {
-  it("opens top-ranked candidates within slots/cash with aligned ticks recorded", () => {
-    const changes = evaluateOrcaPaperLane({
+  it("opens top-ranked candidates within slots/cash with aligned ticks recorded", async () => {
+    const changes = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: { ...BASE_CONFIG, maxOpenPositions: 2 },
       positions: [],
@@ -491,8 +476,8 @@ describe("evaluateOrcaPaperLane", () => {
     expect(first.lowerTick! % 4 === 0).toBe(true);
   });
 
-  it("respects virtual cash across refreshes; losses count signed against cash", () => {
-    const first = evaluateOrcaPaperLane({
+  it("respects virtual cash across refreshes; losses count signed against cash", async () => {
+    const first = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: { ...BASE_CONFIG, portfolioUsd: 250, entrySizeUsd: 100, maxOpenPositions: 3 },
       positions: [],
@@ -506,12 +491,12 @@ describe("evaluateOrcaPaperLane", () => {
     expect(first.openedPositions).toHaveLength(2);
   });
 
-  it("marks/accrues, closes TP/SL without same-cycle re-entry, timebox-closes on missing obs", () => {
+  it("marks/accrues, closes TP/SL without same-cycle re-entry, timebox-closes on missing obs", async () => {
     const position = makePosition({
       openedAt: OBSERVED_AT - 60_000,
       lastAccruedAt: OBSERVED_AT - 60_000,
     });
-    const marked = evaluateOrcaPaperLane({
+    const marked = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [position],
@@ -523,7 +508,7 @@ describe("evaluateOrcaPaperLane", () => {
     expect(marked.activeUpdates[0]!.cumulativeFeesUsd).toBeGreaterThan(0);
     expect(marked.activeUpdates[0]!.currentValueUsd).toBeGreaterThan(100);
 
-    const tp = evaluateOrcaPaperLane({
+    const tp = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: { ...BASE_CONFIG, takeProfitPct: 0.02 },
       positions: [position],
@@ -533,7 +518,7 @@ describe("evaluateOrcaPaperLane", () => {
     expect(tp.closed[0]!.realizedPnlUsd).toBeGreaterThan(0);
     expect(tp.openedPositions).toHaveLength(0);
 
-    const sl = evaluateOrcaPaperLane({
+    const sl = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [position],
@@ -547,7 +532,7 @@ describe("evaluateOrcaPaperLane", () => {
       openedAt: OBSERVED_AT - 13 * 3_600_000,
       lastAccruedAt: OBSERVED_AT - 60_000,
     });
-    const timedOut = evaluateOrcaPaperLane({
+    const timedOut = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [overdue],
@@ -557,46 +542,50 @@ describe("evaluateOrcaPaperLane", () => {
     expect(Number.isFinite(timedOut.closed[0]!.realizedPnlUsd)).toBe(true);
   });
 
-  it("derives persisted tick bounds from atomic prices (9/6 and equal decimals)", () => {
-    const solUsdc = evaluateOrcaPaperLane({
-      now: OBSERVED_AT,
-      config: { ...BASE_CONFIG, maxOpenPositions: 1 },
-      positions: [],
-      observations: [
-        whirlpoolObservation({
-          priceNative: 1000,
-          currentTick: 0,
-          tokenX: { mint: MINT_X, symbol: "SOL", decimals: 9 },
-          tokenY: { mint: MINT_Y, symbol: "USDC", decimals: 6 },
-        }),
-      ],
-      makePositionId: (pool) => `paper-${pool}`,
-    }).openedPositions[0]!;
+  it("derives persisted tick bounds from atomic prices (9/6 and equal decimals)", async () => {
+    const solUsdc = (
+      await evaluateOrcaPaperLane({
+        now: OBSERVED_AT,
+        config: { ...BASE_CONFIG, maxOpenPositions: 1 },
+        positions: [],
+        observations: [
+          whirlpoolObservation({
+            priceNative: 1000,
+            currentTick: 0,
+            tokenX: { mint: MINT_X, symbol: "SOL", decimals: 9 },
+            tokenY: { mint: MINT_Y, symbol: "USDC", decimals: 6 },
+          }),
+        ],
+        makePositionId: (pool) => `paper-${pool}`,
+      })
+    ).openedPositions[0]!;
     // Human band [850, 1150] → atomic [0.85, 1.15] → ticks [-1628, 1400].
     expect(solUsdc.lowerTick).toBe(-1628);
     expect(solUsdc.upperTick).toBe(1400);
     expect(solUsdc.lowerPrice).toBeCloseTo(850, 8);
     expect(solUsdc.upperPrice).toBeCloseTo(1150, 8);
 
-    const equalDecimals = evaluateOrcaPaperLane({
-      now: OBSERVED_AT,
-      config: { ...BASE_CONFIG, maxOpenPositions: 1 },
-      positions: [],
-      observations: [
-        whirlpoolObservation({
-          priceNative: 100,
-          currentTick: 0,
-          tokenX: { mint: "TokenX6", symbol: "AAA", decimals: 6 },
-          tokenY: { mint: "TokenY6", symbol: "BBB", decimals: 6 },
-        }),
-      ],
-      makePositionId: (pool) => `paper-${pool}`,
-    }).openedPositions[0]!;
+    const equalDecimals = (
+      await evaluateOrcaPaperLane({
+        now: OBSERVED_AT,
+        config: { ...BASE_CONFIG, maxOpenPositions: 1 },
+        positions: [],
+        observations: [
+          whirlpoolObservation({
+            priceNative: 100,
+            currentTick: 0,
+            tokenX: { mint: "TokenX6", symbol: "AAA", decimals: 6 },
+            tokenY: { mint: "TokenY6", symbol: "BBB", decimals: 6 },
+          }),
+        ],
+        makePositionId: (pool) => `paper-${pool}`,
+      })
+    ).openedPositions[0]!;
     expect(equalDecimals.lowerTick).toBe(44428);
     expect(equalDecimals.upperTick).toBe(47452);
   });
 
-  it("fails closed on a non-finite portfolio even when closed gains exist", () => {
+  it("fails closed on a non-finite portfolio even when closed gains exist", async () => {
     const closedGain = makePosition({
       positionId: "closed-gain",
       poolAddress: "OtherPool",
@@ -605,7 +594,7 @@ describe("evaluateOrcaPaperLane", () => {
       closeReason: "take-profit",
       realizedPnlUsd: 200,
     });
-    const filled = evaluateOrcaPaperLane({
+    const filled = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: { ...BASE_CONFIG, portfolioUsd: 10, entrySizeUsd: 100, maxOpenPositions: 1 },
       positions: [closedGain],
@@ -614,7 +603,7 @@ describe("evaluateOrcaPaperLane", () => {
     });
     expect(filled.openedPositions).toHaveLength(1);
 
-    const filledNonFinite = evaluateOrcaPaperLane({
+    const filledNonFinite = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: {
         ...BASE_CONFIG,
@@ -629,8 +618,8 @@ describe("evaluateOrcaPaperLane", () => {
     expect(filledNonFinite.openedPositions).toHaveLength(0);
   });
 
-  it("dedupes duplicate observations and fails closed on non-finite config", () => {
-    const dup = evaluateOrcaPaperLane({
+  it("dedupes duplicate observations and fails closed on non-finite config", async () => {
+    const dup = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [],
@@ -643,7 +632,7 @@ describe("evaluateOrcaPaperLane", () => {
       { ...BASE_CONFIG, portfolioUsd: Number.NaN },
       { ...BASE_CONFIG, entrySizeUsd: Number.NaN },
     ]) {
-      const changes = evaluateOrcaPaperLane({
+      const changes = await evaluateOrcaPaperLane({
         now: OBSERVED_AT,
         config,
         positions: [],
@@ -653,7 +642,7 @@ describe("evaluateOrcaPaperLane", () => {
     }
   });
 
-  it("summarizes open/closed totals", () => {
+  it("summarizes open/closed totals", async () => {
     const summary = summarizeOrcaPaperBook([
       makePosition({ currentValueUsd: 105, cumulativeFeesUsd: 2 }),
       makePosition({

@@ -16,7 +16,6 @@ import {
   computeOrcaWhirlpoolLpValueUsd,
   evaluateOrcaPaperExit,
   evaluateOrcaPaperLane,
-  isOrcaPaperCandidate,
   summarizeOrcaPaperBook,
 } from "../engine/orca-paper-service.js";
 import {
@@ -25,7 +24,6 @@ import {
   computeRaydiumPaperFeeAccrual,
   evaluateRaydiumPaperExit,
   evaluateRaydiumPaperLane,
-  isRaydiumPaperCandidate,
   summarizeRaydiumPaperBook,
 } from "../engine/raydium-paper-service.js";
 import {
@@ -37,12 +35,10 @@ import {
   evaluateClmmPaperExit,
   finitePositive,
   isClmmPriceInRange,
-  meetsClmmPaperMarketFloors,
   normalizeClmmPaperObservation,
   priceBandAround,
   resolveClmmPaperConfig,
   type ClmmPaperConfig,
-  type ClmmPaperObservationView,
 } from "../engine/venues/clmm-paper-kernel.js";
 import {
   assertVenueExecutionMode,
@@ -235,7 +231,7 @@ describe("venue protocol capabilities registry", () => {
     vi.unstubAllEnvs();
   });
 
-  it("registers exactly the four allowed venues with canonical program IDs", () => {
+  it("registers exactly the four allowed venues with canonical program IDs", async () => {
     expect(VENUE_REGISTRY_VERSION).toBe(1);
     expect(VENUE_IDS).toEqual([
       "meteora-dlmm",
@@ -285,7 +281,7 @@ describe("venue protocol capabilities registry", () => {
     expect(dlmmPro.dataSources).not.toContain("meteora-datapi");
   });
 
-  it("fails closed on unknown venue ids and specs only Meteora DLMM as live", () => {
+  it("fails closed on unknown venue ids and specs only Meteora DLMM as live", async () => {
     expect(getVenueSpec("unknown-venue")).toBeNull();
     expect(getVenueSpec("")).toBeNull();
     expect(getVenueSpec(" raydium-clmm")).toBeNull();
@@ -308,7 +304,7 @@ describe("venue protocol capabilities registry", () => {
     expect(VENUE_REGISTRY["meteora-damm-v2"].supportsActiveTickFeeEstimate).toBe(false);
   });
 
-  it("assertVenueExecutionMode allows paper everywhere, live only on Meteora DLMM", () => {
+  it("assertVenueExecutionMode allows paper everywhere, live only on Meteora DLMM", async () => {
     for (const id of VENUE_IDS) {
       expect(assertVenueExecutionMode(id, true)).toBe(VENUE_REGISTRY[id]);
     }
@@ -340,7 +336,7 @@ describe("venue protocol capabilities registry", () => {
 });
 
 describe("shared CLMM paper kernel invariants", () => {
-  it("normalizes pool observations fail-closed (invalid numbers -> null, never NaN)", () => {
+  it("normalizes pool observations fail-closed (invalid numbers -> null, never NaN)", async () => {
     const valid = normalizeClmmPaperObservation({
       poolAddress: "Pool1",
       priceNative: 100,
@@ -383,29 +379,28 @@ describe("shared CLMM paper kernel invariants", () => {
     });
   });
 
-  it("rejects unknown/unsafe floor inputs via meetsClmmPaperMarketFloors", () => {
-    const view: ClmmPaperObservationView = {
-      poolAddress: "P",
-      priceNative: 1,
-      tvlUsd: 20_000,
-      fees24hUsd: 1,
-      volume24hUsd: 1,
-      feeAprPct: 50,
-      poolAgeHours: 24,
-      quotePriceUsd: 1,
+  it("rejects unknown/unsafe floor inputs via the clmm-paper admission kernel", async () => {
+    const admitted = async (observation: RaydiumPoolObservation): Promise<boolean> => {
+      const changes = await evaluateRaydiumPaperLane({
+        now: OBSERVED_AT,
+        config: BASE_CONFIG,
+        positions: [],
+        observations: [observation],
+      });
+      return changes.openedPositions.length === 1;
     };
-    expect(meetsClmmPaperMarketFloors(view, BASE_CONFIG)).toBe(true);
+    expect(await admitted(raydiumObservation())).toBe(true);
     for (const broken of [
-      { ...view, tvlUsd: null },
-      { ...view, tvlUsd: 19_999 },
-      { ...view, volume24hUsd: null },
-      { ...view, volume24hUsd: 0 },
-      { ...view, feeAprPct: null },
-      { ...view, feeAprPct: 49 },
-      { ...view, poolAgeHours: null },
-      { ...view, poolAgeHours: 23 },
+      raydiumObservation({ tvlUsd: Number.NaN }),
+      raydiumObservation({ tvlUsd: 19_999 }),
+      raydiumObservation({ volume24hUsd: Number.NaN }),
+      raydiumObservation({ volume24hUsd: 0 }),
+      raydiumObservation({ feeAprPct: Number.NaN }),
+      raydiumObservation({ feeAprPct: 49 }),
+      raydiumObservation({ poolAgeHours: Number.NaN }),
+      raydiumObservation({ poolAgeHours: 23 }),
     ]) {
-      expect(meetsClmmPaperMarketFloors(broken, BASE_CONFIG)).toBe(false);
+      expect(await admitted(broken)).toBe(false);
     }
   });
 
@@ -491,7 +486,7 @@ describe("shared CLMM paper kernel invariants", () => {
     );
   });
 
-  it("checks inclusive price-in-range boundaries", () => {
+  it("checks inclusive price-in-range boundaries", async () => {
     expect(isClmmPriceInRange(100, 85, 115)).toBe(true);
     expect(isClmmPriceInRange(85, 85, 115)).toBe(true);
     expect(isClmmPriceInRange(115, 85, 115)).toBe(true);
@@ -696,7 +691,7 @@ describe("shared CLMM paper kernel invariants", () => {
     );
   });
 
-  it("resolves config defaults and fails closed on non-finite values", () => {
+  it("resolves config defaults and fails closed on non-finite values", async () => {
     const resolved = resolveClmmPaperConfig({ refreshIntervalMs: 60_000 });
     expect(resolved).toEqual(BASE_CONFIG);
     expect(finitePositive(Number.NaN)).toBe(false);
@@ -800,38 +795,50 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
     }
   });
 
-  it("matches marks, accruals, exits, and new entries on identical observations", () => {
+  it("matches marks, accruals, exits, and new entries on identical observations", async () => {
     const now = OBSERVED_AT + 60_000;
     const rayPosition = raydiumPosition({
       openedAt: OBSERVED_AT,
       lastAccruedAt: OBSERVED_AT,
     });
     const orcaPos = orcaPosition({ openedAt: OBSERVED_AT, lastAccruedAt: OBSERVED_AT });
-    expect(
-      isRaydiumPaperCandidate(
-        raydiumObservation({
-          priceNative: 105,
-          fees24hUsd: 750,
-          tvlUsd: 250_000,
-          feeAprPct: 900,
-          tokenBPriceUsd: 200,
-        }),
-        BASE_CONFIG,
-      ),
-    ).toBe(
-      isOrcaPaperCandidate(
-        orcaObservation({
-          priceNative: 105,
-          fees24hUsd: 750,
-          tvlUsd: 250_000,
-          feeAprPct: 900,
-          tokenYPriceUsd: 200,
-        }),
-        BASE_CONFIG,
-      ),
-    );
+    const rayAdmitted =
+      (
+        await evaluateRaydiumPaperLane({
+          now: OBSERVED_AT,
+          config: BASE_CONFIG,
+          positions: [],
+          observations: [
+            raydiumObservation({
+              priceNative: 105,
+              fees24hUsd: 750,
+              tvlUsd: 250_000,
+              feeAprPct: 900,
+              tokenBPriceUsd: 200,
+            }),
+          ],
+        })
+      ).openedPositions.length === 1;
+    const orcaAdmitted =
+      (
+        await evaluateOrcaPaperLane({
+          now: OBSERVED_AT,
+          config: BASE_CONFIG,
+          positions: [],
+          observations: [
+            orcaObservation({
+              priceNative: 105,
+              fees24hUsd: 750,
+              tvlUsd: 250_000,
+              feeAprPct: 900,
+              tokenYPriceUsd: 200,
+            }),
+          ],
+        })
+      ).openedPositions.length === 1;
+    expect(rayAdmitted).toBe(orcaAdmitted);
 
-    const rayChanges = evaluateRaydiumPaperLane({
+    const rayChanges = await evaluateRaydiumPaperLane({
       now,
       config: BASE_CONFIG,
       positions: [rayPosition],
@@ -846,7 +853,7 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
         raydiumObservation({ poolAddress: "PoolB", pairName: "AAA/USDC", feeAprPct: 950 }),
       ],
     });
-    const orcaChanges = evaluateOrcaPaperLane({
+    const orcaChanges = await evaluateOrcaPaperLane({
       now,
       config: BASE_CONFIG,
       positions: [orcaPos],
@@ -886,7 +893,7 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
     expect(orcaOpened.depositedUsd).toBe(rayOpened.depositedUsd);
   });
 
-  it("matches close outcomes for take-profit, stop-loss, and stale timebox", () => {
+  it("matches close outcomes for take-profit, stop-loss, and stale timebox", async () => {
     const cases = [
       { label: "take-profit", price: 130, observations: true },
       { label: "stop-loss", price: 70, observations: true },
@@ -904,7 +911,7 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
         openedAt,
         lastAccruedAt: OBSERVED_AT - 60_000,
       });
-      const rayChanges = evaluateRaydiumPaperLane({
+      const rayChanges = await evaluateRaydiumPaperLane({
         now,
         config,
         positions: [rayPosition],
@@ -912,7 +919,7 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
           ? [raydiumObservation({ priceNative: testCase.price, feeAprPct: 900 })]
           : [],
       });
-      const orcaChanges = evaluateOrcaPaperLane({
+      const orcaChanges = await evaluateOrcaPaperLane({
         now,
         config,
         positions: [orcaPos],
@@ -939,7 +946,7 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
     }
   });
 
-  it("matches virtual-cash capacity, no same-cycle reentry, and book summaries", () => {
+  it("matches virtual-cash capacity, no same-cycle reentry, and book summaries", async () => {
     const config = {
       ...BASE_CONFIG,
       portfolioUsd: 250,
@@ -953,7 +960,7 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
       { poolAddress: "PoolB", pairName: "B/USDC", feeAprPct: 800 },
       { poolAddress: "PoolC", pairName: "C/USDC", feeAprPct: 700 },
     ].map((obs) => ({ ...obs, priceNative: 130 }));
-    const ray = evaluateRaydiumPaperLane({
+    const ray = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config,
       positions: [
@@ -969,7 +976,7 @@ describe("Raydium CLMM and Orca Whirlpool paper-lane parity", () => {
       ],
       makePositionId: (pool) => `paper-${pool}`,
     });
-    const orca = evaluateOrcaPaperLane({
+    const orca = await evaluateOrcaPaperLane({
       now: OBSERVED_AT,
       config,
       positions: [

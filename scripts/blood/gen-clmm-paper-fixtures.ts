@@ -2,12 +2,16 @@
 // kernels (`native/blood/clmm_paper_kernels.blood`).
 //
 // Oracles:
-// - `isRaydiumPaperCandidate`, `evaluateRaydiumPaperExit` in
-//   `engine/raydium-paper-service.ts`
-// - `isOrcaPaperCandidate`, `evaluateOrcaPaperExit` in
-//   `engine/orca-paper-service.ts`
+// - `evaluateRaydiumPaperExit` in `engine/raydium-paper-service.ts`
+// - `evaluateOrcaPaperExit` in `engine/orca-paper-service.ts`
 // - `paperCloseCostsUsd` in `engine/fee-capture.ts`
 // - `computeRealizedPnlUsd` in `engine/pnl.ts`
+//
+// Candidate admission (`raydium_candidate_admitted`, `orca_candidate_admitted`,
+// `dlmm_pro_candidate_admitted`) is Blood primary (Phase 4 clmm-paper slice):
+// their TS twins are retired. The `expected_admitted` values below are the
+// frozen kernel spec, and the host projection helpers are imported from the
+// venue modules so the fixture rows stay in lockstep with production shapes.
 //
 // Regenerate with: bun run scripts/blood/gen-clmm-paper-fixtures.ts
 
@@ -19,23 +23,19 @@ import type {
   RaydiumPoolObservation,
 } from "../../engine/contracts/market-and-external.js";
 import { paperCloseCostsUsd } from "../../engine/fee-capture.js";
-import {
-  evaluateDlmmProPaperLane,
-  projectDlmmProCandidateKernel,
-} from "../../engine/dlmm-pro-paper-service.js";
+import { projectDlmmProCandidateKernel } from "../../engine/dlmm-pro-paper-service.js";
 import {
   DLMM_PRO_CANDIDATE_VECTORS,
   DLMM_PRO_MAX_HOLD_VECTORS,
 } from "./clmm-paper-dlmm-pro-vectors.js";
 import {
-  hasPositiveActiveLiquidity,
-  isOrcaPaperCandidate,
   evaluateOrcaPaperExit,
+  projectOrcaPaperCandidateKernel,
   type OrcaPaperConfig,
 } from "../../engine/orca-paper-service.js";
 import {
   evaluateRaydiumPaperExit,
-  isRaydiumPaperCandidate,
+  projectRaydiumPaperCandidateKernel,
   type RaydiumPaperConfig,
 } from "../../engine/raydium-paper-service.js";
 import type { OrcaPaperPositionRecord, RaydiumPaperPositionRecord } from "../../engine/types.js";
@@ -47,22 +47,6 @@ const FIXTURE_PATH = join(
 
 const RAY_NOW = 2_000_000;
 const ORCA_NOW = 2_000_000;
-
-function finitePositive(value: number | null | undefined): boolean {
-  return value !== null && value !== undefined && Number.isFinite(value) && value > 0;
-}
-
-function usable(value: number | null): boolean {
-  return value !== null && Number.isFinite(value) && value >= 0;
-}
-
-function cents(value: number | null | undefined): number {
-  return value != null && Number.isFinite(value) ? Math.round(Math.max(0, value) * 100) : 0;
-}
-
-function hundredths(value: number | null | undefined): number {
-  return value != null && Number.isFinite(value) ? Math.round(value * 100) : 0;
-}
 
 function finiteNonNegativeCents(value: number): number {
   return Number.isFinite(value) && value > 0 ? Math.round(value * 100) : 0;
@@ -224,56 +208,40 @@ const ORCA_CANDIDATE_VECTORS: ReadonlyArray<readonly [string, OrcaPoolObservatio
 ];
 
 function rayCandidateRow(name: string, observation: RaydiumPoolObservation) {
-  const feeAprKnown = usable(observation.feeAprPct);
-  const ageKnown = usable(observation.poolAgeHours);
-  return {
-    name,
-    is_venue: observation.venue === "raydium-clmm",
-    price_pos: finitePositive(observation.priceNative),
-    tick_pos: finitePositive(observation.tickSpacing),
-    fee_rate_pos: finitePositive(observation.feeRate),
-    volume_pos: observation.volume24hUsd > 0,
-    fee_apr_known: feeAprKnown,
-    age_known: ageKnown,
-    tvl: cents(observation.tvlUsd),
-    fee_apr: feeAprKnown ? hundredths(observation.feeAprPct) : 0,
-    age: ageKnown ? hundredths(observation.poolAgeHours) : 0,
-    tvl_floor: Math.round(RAY_FLOORS.minTvlUsd * 100),
-    fee_apr_floor: Math.round(RAY_FLOORS.minFeeAprPct * 100),
-    age_floor: Math.round(RAY_FLOORS.minPoolAgeHours * 100),
-    expected_admitted: isRaydiumPaperCandidate(observation, RAY_FLOORS),
-  };
+  const projection = projectRaydiumPaperCandidateKernel(observation, RAY_FLOORS);
+  const admitted =
+    projection.is_venue &&
+    projection.price_pos &&
+    projection.tick_pos &&
+    projection.fee_rate_pos &&
+    projection.volume_pos &&
+    projection.fee_apr_known &&
+    projection.age_known &&
+    projection.tvl_floor <= projection.tvl &&
+    projection.fee_apr_floor <= projection.fee_apr &&
+    projection.age_floor <= projection.age;
+  return { name, ...projection, expected_admitted: admitted };
 }
 
+// oxlint-disable-next-line complexity -- frozen admission conjunction over the projected row.
 function orcaCandidateRow(name: string, observation: OrcaPoolObservation) {
-  const feeAprKnown = usable(observation.feeAprPct);
-  const ageKnown = usable(observation.poolAgeHours);
-  return {
-    name,
-    is_venue: observation.venue === "orca-whirlpool",
-    price_pos: finitePositive(observation.priceNative),
-    tick_pos: finitePositive(observation.tickSpacing),
-    tick_known: observation.currentTick !== null && Number.isSafeInteger(observation.currentTick),
-    fee_rate_pos:
-      observation.feeRatePpm !== null &&
-      Number.isFinite(observation.feeRatePpm) &&
-      observation.feeRatePpm >= 0,
-    decimals_known: observation.tokenX.decimals !== null && observation.tokenY.decimals !== null,
-    liq_pos: hasPositiveActiveLiquidity(observation.activeLiquidity),
-    safe:
-      observation.hasWarning !== true &&
-      !observation.warnings.some((warning) => warning.includes("blocked")),
-    volume_pos: observation.volume24hUsd !== null && observation.volume24hUsd > 0,
-    fee_apr_known: feeAprKnown,
-    age_known: ageKnown,
-    tvl: cents(observation.tvlUsd),
-    fee_apr: feeAprKnown ? hundredths(observation.feeAprPct) : 0,
-    age: ageKnown ? hundredths(observation.poolAgeHours) : 0,
-    tvl_floor: Math.round(ORCA_FLOORS.minTvlUsd * 100),
-    fee_apr_floor: Math.round(ORCA_FLOORS.minFeeAprPct * 100),
-    age_floor: Math.round(ORCA_FLOORS.minPoolAgeHours * 100),
-    expected_admitted: isOrcaPaperCandidate(observation, ORCA_FLOORS),
-  };
+  const projection = projectOrcaPaperCandidateKernel(observation, ORCA_FLOORS);
+  const admitted =
+    projection.is_venue &&
+    projection.price_pos &&
+    projection.tick_pos &&
+    projection.tick_known &&
+    projection.fee_rate_pos &&
+    projection.decimals_known &&
+    projection.liq_pos &&
+    projection.safe &&
+    projection.volume_pos &&
+    projection.fee_apr_known &&
+    projection.age_known &&
+    projection.tvl_floor <= projection.tvl &&
+    projection.fee_apr_floor <= projection.fee_apr &&
+    projection.age_floor <= projection.age;
+  return { name, ...projection, expected_admitted: admitted };
 }
 
 interface ExitVector {
@@ -633,17 +601,50 @@ function laneRows() {
 const rayExits = rayExitRows();
 const orcaExits = orcaExitRows();
 
+// oxlint-disable-next-line complexity -- frozen admission conjunction over the projected row.
+function dlmmProAdmitted(projection: ReturnType<typeof projectDlmmProCandidateKernel>): boolean {
+  return (
+    projection.is_venue &&
+    projection.price_pos &&
+    projection.tick_pos &&
+    projection.tick_int &&
+    projection.decimals_known &&
+    projection.schedule_known &&
+    projection.is_active &&
+    projection.eligible &&
+    projection.activation_known &&
+    projection.activation_ms <= projection.now_ms &&
+    projection.breaker_clear &&
+    projection.actions_clear &&
+    projection.safe &&
+    projection.tvl_known &&
+    projection.volume_pos &&
+    projection.fee_apr_known &&
+    projection.age_known &&
+    projection.min_tvl_cents <= projection.tvl_cents &&
+    projection.min_fee_apr_hundredths <= projection.fee_apr_hundredths &&
+    projection.min_pool_age_seconds <= projection.age_seconds &&
+    (projection.max_pool_age_seconds === 0 ||
+      projection.age_seconds <= projection.max_pool_age_seconds) &&
+    (!projection.sol_quote_only || projection.sol_quote) &&
+    (projection.min_volume30m_cents === 0 ||
+      (projection.volume30m_known &&
+        projection.min_volume30m_cents <= projection.volume30m_cents)) &&
+    (projection.min_fee_tvl30m_ppm === 0 ||
+      (projection.fee_tvl30m_known &&
+        projection.min_fee_tvl30m_ppm <= projection.fee_tvl30m_ppm)) &&
+    (projection.min_fee_tvl1h_ppm === 0 ||
+      (projection.fee_tvl1h_known && projection.min_fee_tvl1h_ppm <= projection.fee_tvl1h_ppm)) &&
+    (projection.min_base_fee_ppm === 0 ||
+      (projection.base_fee_known && projection.min_base_fee_ppm <= projection.base_fee_ppm)) &&
+    (!projection.require_launchpad || projection.launchpad_present) &&
+    (!projection.require_fee_scheduler || projection.has_fee_scheduler)
+  );
+}
+
 function dlmmProCandidateRow(v: (typeof DLMM_PRO_CANDIDATE_VECTORS)[number]) {
   const projection = projectDlmmProCandidateKernel(v.observation, v.config, v.now);
-  const admitted =
-    evaluateDlmmProPaperLane({
-      now: v.now,
-      config: v.config,
-      positions: [],
-      observations: [v.observation],
-      makePositionId: (poolAddress) => `fixture-${poolAddress}`,
-    }).openedPositions.length === 1;
-  return { name: v.name, ...projection, expected_admitted: admitted };
+  return { name: v.name, ...projection, expected_admitted: dlmmProAdmitted(projection) };
 }
 
 const fixture = {
