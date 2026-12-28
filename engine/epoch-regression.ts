@@ -202,13 +202,9 @@ async function deployCandidate(
     previous === undefined
       ? null
       : sampleOfRows(await rowsInWindow(rows, previous.startedAtMs, previous.endedAtMs));
-  const metric = epoch.regression.reasons[0] ?? null;
-  const delta =
-    metric === "winrate-drop"
-      ? (epoch.delta?.winRatePp ?? null)
-      : metric === "net-pnl-drop"
-        ? (epoch.delta?.netRealizedPnlUsd ?? null)
-        : null;
+  const regression = await evaluateEpochRegression(current, previousSample ?? undefined);
+  const metric = regression.reasons[0] ?? null;
+  const delta = metricDelta(metric, current, previousSample);
   return {
     kind: "deploy",
     epochId: epoch.epochId,
@@ -229,7 +225,7 @@ async function deployCandidate(
       label: null,
       changes: [],
     },
-    regression: epoch.regression,
+    regression,
     metric,
     delta,
     current,
