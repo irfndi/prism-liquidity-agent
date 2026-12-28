@@ -95,4 +95,37 @@ describe("fee-decay Blood primary", () => {
     expect(held).toBeNull();
     expect(peaks.get("pos")).toBe(2_000);
   });
+
+  it("rejects duplicate, unexpected, or missing response rows", () => {
+    const request = feeDecayRequest("fee-decay", [{ name: "dup", ...row }]);
+    const valid = [{ name: "dup", peakCents: 10_000, fires: false }];
+    expect(request.task.schema.parse(valid)).toEqual({
+      dup: { peakCents: 10_000, fires: false },
+    });
+    expect(() => request.task.schema.parse([...valid, valid[0]])).toThrow();
+    expect(() =>
+      request.task.schema.parse([{ name: "other", peakCents: 1, fires: true }]),
+    ).toThrow();
+    expect(() => request.task.schema.parse([])).toThrow();
+  });
+
+  it("treats an oversized fee observation as unmeasured and keeps the previous peak", async () => {
+    const peaks = new Map<string, number>([["pos", 10_000]]);
+    const oversized = await Effect.runPromise(
+      evaluateLiveFeeDecayExit(liveInput({ currentFees1hUsd: 1e20, peaks }), {
+        env: FLAGS_OFF_ENV,
+      }),
+    );
+    expect(oversized).toBeNull();
+    expect(peaks.get("pos")).toBe(10_000);
+
+    const freshPeaks = new Map<string, number>();
+    const first = await Effect.runPromise(
+      evaluateLiveFeeDecayExit(liveInput({ currentFees1hUsd: 1e20, peaks: freshPeaks }), {
+        env: FLAGS_OFF_ENV,
+      }),
+    );
+    expect(first).toBeNull();
+    expect(freshPeaks.has("pos")).toBe(false);
+  });
 });

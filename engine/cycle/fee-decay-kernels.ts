@@ -46,6 +46,8 @@ interface FeeDecayKernelInput {
 interface FeeDecayKernelVerdict {
   /** True when the kernel answered (not the fail-safe policy). */
   readonly available: boolean;
+  /** True when the observation projected to a valid in-domain cents value. */
+  readonly measured: boolean;
   readonly fires: boolean;
   /** Observed peak after this observation (cents); previous peak on failure. */
   readonly peakCents: number;
@@ -54,7 +56,8 @@ interface FeeDecayKernelVerdict {
 
 function nonNegRoundedCents(value: number | null): number | null {
   if (value === null || !Number.isFinite(value) || value < 0) return null;
-  return Math.min(MAX_CENTS, Math.round(value * 100));
+  const cents = Math.round(value * 100);
+  return cents > MAX_CENTS ? null : cents;
 }
 
 function nonNegRoundedInt(value: number | null): number | null {
@@ -84,6 +87,7 @@ async function evaluateFeeDecayKernel(
   const ageValid = projectedAge !== null && projectedMinAge !== null;
   const failSafe: FeeDecayKernelVerdict = {
     available: false,
+    measured: false,
     fires: false,
     peakCents: previousPeakCents,
     currentCents: projectedCurrent,
@@ -114,6 +118,7 @@ async function evaluateFeeDecayKernel(
     }
     return {
       available: true,
+      measured,
       fires: decision.fires,
       peakCents: decision.peakCents,
       currentCents: projectedCurrent,
@@ -176,13 +181,14 @@ export function evaluateLiveFeeDecayExit(
       ),
     () => ({
       available: false,
+      measured: false,
       fires: false,
       peakCents: previousPeakCents,
       currentCents: 0,
     }),
   ).pipe(
     Effect.map((verdict) => {
-      if (input.currentFees1hUsd !== null && verdict.available) {
+      if (verdict.available && verdict.measured) {
         input.peaks.set(input.positionId, verdict.peakCents);
       }
       trimOldestMapEntries(input.peaks, input.maxTracked);

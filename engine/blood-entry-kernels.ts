@@ -750,21 +750,36 @@ export interface FeeDecayDecision {
   readonly fires: boolean;
 }
 
-const feeDecayOutputSchema = z
-  .array(
-    z.object({
-      name: z.string(),
-      peakCents: z.number().int().nonnegative(),
-      fires: z.boolean(),
-    }),
-  )
-  .transform((rows) => {
+const feeDecayRowSchema = z.object({
+  name: z.string(),
+  peakCents: z.number().int().nonnegative(),
+  fires: z.boolean(),
+});
+
+function feeDecayOutputSchema(expectedNames: readonly string[]) {
+  const expected = new Set(expectedNames);
+  return z.array(feeDecayRowSchema).transform((rows, ctx) => {
     const out: Record<string, FeeDecayDecision> = {};
+    if (rows.length !== expected.size) {
+      ctx.addIssue({
+        code: "custom",
+        message: "fee-decay response row count does not match the dispatched cases",
+      });
+      return z.NEVER;
+    }
     for (const row of rows) {
+      if (!expected.has(row.name) || out[row.name] !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: `fee-decay response has an unexpected or duplicate row: ${row.name}`,
+        });
+        return z.NEVER;
+      }
       out[row.name] = { peakCents: row.peakCents, fires: row.fires };
     }
     return out;
   });
+}
 
 const FEE_DECAY_U64_MAX = 18_446_744_073_709_551_615n;
 
@@ -788,6 +803,7 @@ export function feeDecayRequest(
 ): BloodEntryKernelRequest<Record<string, FeeDecayDecision>> {
   const rowFallback: Record<string, FeeDecayDecision> = {};
   const cases: Array<Record<string, JsonValue>> = [];
+  const expectedNames: string[] = [];
   for (const row of rows) {
     rowFallback[row.name] = { peakCents: row.prevPeakCents, fires: false };
     const ageMs = feeDecayU64(row.ageMs);
@@ -804,6 +820,7 @@ export function feeDecayRequest(
     ) {
       continue;
     }
+    expectedNames.push(row.name);
     cases.push({
       name: row.name,
       enabled: row.enabled,
@@ -825,7 +842,10 @@ export function feeDecayRequest(
     task: {
       family: "fee-decay",
       args: { cases },
-      schema: feeDecayOutputSchema.transform((parsed) => ({ ...rowFallback, ...parsed })),
+      schema: feeDecayOutputSchema(expectedNames).transform((parsed) => ({
+        ...rowFallback,
+        ...parsed,
+      })),
       fallback: () => ({}),
       primary: true,
     },
