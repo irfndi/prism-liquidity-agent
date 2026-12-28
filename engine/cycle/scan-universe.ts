@@ -56,7 +56,7 @@ import {
   universeSafetyExclusionKey,
   type UniverseSafetyExclusion,
 } from "../universe-safety-exclusion.js";
-import { assertVenueExecutionMode } from "../venues/registry.js";
+import { assertVenueExecutionMode } from "../venue.js";
 import { WashEvidence } from "../wash-forensics.js";
 import {
   MAX_CANDIDATE_CACHE_ENTRIES,

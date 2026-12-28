@@ -52,9 +52,8 @@ import {
   VENUE_IDS,
   VENUE_REGISTRY,
   VENUE_REGISTRY_VERSION,
-  type VenueId,
-} from "../engine/venues/registry.js";
-import { venueById } from "../engine/venue.js";
+  venueById,
+} from "../engine/venue.js";
 import { tickFromPrice } from "../engine/venue-math.js";
 import { RBLX_SOL_CLMM_POOL } from "./fixtures/raydium.js";
 import type { OrcaPaperPositionRecord, RaydiumPaperPositionRecord } from "../engine/types.js";
@@ -249,7 +248,7 @@ describe("venue protocol capabilities registry", () => {
     expect(listVenues()).toHaveLength(5);
     expect(listVenues().map((spec) => spec.id)).toEqual([...VENUE_IDS]);
 
-    const programIds: Record<VenueId, string> = {
+    const programIds: Record<(typeof VENUE_IDS)[number], string> = {
       "meteora-dlmm": "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
       "meteora-dlmm-pro": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
       "raydium-clmm": "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",

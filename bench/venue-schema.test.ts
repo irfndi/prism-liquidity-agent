@@ -255,3 +255,111 @@ describe("venue-neutral position/pool schema (migration v42)", () => {
     );
   });
 });
+
+const CHAIN_IDENTITY_TABLES = [
+  "positions",
+  "pool_snapshots",
+  "raydium_pool_snapshots",
+  "raydium_paper_positions",
+  "orca_paper_positions",
+  "dlmm_pro_paper_positions",
+] as const;
+
+describe("venue and chain identity columns (migration v63)", () => {
+  it("adds venue and chain_id to every position/venue table on a fresh database", () => {
+    const db = createDatabase(":memory:");
+    try {
+      for (const table of CHAIN_IDENTITY_TABLES) {
+        expect(columnNames(db, table)).toContain("venue");
+        expect(columnNames(db, table)).toContain("chain_id");
+      }
+      expect(db.query("SELECT name FROM _migrations WHERE version = 63").get()).toEqual({
+        name: "venue_chain_identity",
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("backfills legacy rows to meteora-dlmm/solana while preserving recorded venues", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-venue-v63-"));
+    const dbPath = join(dir, "prism.db");
+    try {
+      const old = new Database(dbPath);
+      old.exec(`
+        CREATE TABLE _migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        INSERT INTO _migrations VALUES (62, 'positions_entry_mcap_usd', 1);
+        CREATE TABLE positions (
+          position_id TEXT PRIMARY KEY,
+          pool_address TEXT NOT NULL,
+          venue TEXT
+        );
+        INSERT INTO positions (position_id, pool_address, venue)
+        VALUES ('legacy-leg', 'LegacyPool111111111111111111111111111111111', NULL);
+        INSERT INTO positions (position_id, pool_address, venue)
+        VALUES ('legacy-orca', 'OrcaPool1111111111111111111111111111111111', 'orca-whirlpool');
+        CREATE TABLE pool_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          pool_address TEXT NOT NULL,
+          timestamp INTEGER NOT NULL,
+          venue TEXT
+        );
+        INSERT INTO pool_snapshots (pool_address, timestamp, venue)
+        VALUES ('LegacyPool111111111111111111111111111111111', 1, NULL);
+        CREATE TABLE raydium_pool_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          pool_address TEXT NOT NULL,
+          timestamp INTEGER NOT NULL,
+          venue TEXT NOT NULL
+        );
+        CREATE TABLE raydium_paper_positions (
+          position_id TEXT PRIMARY KEY,
+          venue TEXT NOT NULL
+        );
+        INSERT INTO raydium_paper_positions (position_id, venue)
+        VALUES ('paper-ray', 'raydium-clmm');
+        CREATE TABLE orca_paper_positions (
+          position_id TEXT PRIMARY KEY,
+          venue TEXT NOT NULL
+        );
+        CREATE TABLE dlmm_pro_paper_positions (
+          position_id TEXT PRIMARY KEY,
+          venue TEXT NOT NULL
+        );
+      `);
+      old.close();
+
+      const db = createDatabase(dbPath);
+      try {
+        for (const table of CHAIN_IDENTITY_TABLES) {
+          expect(columnNames(db, table)).toContain("venue");
+          expect(columnNames(db, table)).toContain("chain_id");
+        }
+        expect(
+          db.query("SELECT venue, chain_id FROM positions WHERE position_id = 'legacy-leg'").get(),
+        ).toEqual({ venue: "meteora-dlmm", chain_id: "solana" });
+        expect(
+          db.query("SELECT venue, chain_id FROM positions WHERE position_id = 'legacy-orca'").get(),
+        ).toEqual({ venue: "orca-whirlpool", chain_id: "solana" });
+        expect(
+          db
+            .query(
+              "SELECT venue, chain_id FROM pool_snapshots WHERE pool_address = 'LegacyPool111111111111111111111111111111111'",
+            )
+            .get(),
+        ).toEqual({ venue: "meteora-dlmm", chain_id: "solana" });
+        expect(
+          db
+            .query(
+              "SELECT venue, chain_id FROM raydium_paper_positions WHERE position_id = 'paper-ray'",
+            )
+            .get(),
+        ).toEqual({ venue: "raydium-clmm", chain_id: "solana" });
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
