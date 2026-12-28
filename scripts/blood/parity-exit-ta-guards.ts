@@ -418,7 +418,6 @@ function taExhaustedExpect(c: TaExhaustedCase): boolean {
   return isTaExhausted(c.rsi_overbought, c.above_bb_upper, c.macd_first_green);
 }
 
-
 function cashflowOf(c: TaPnlCase): Cashflow {
   return {
     mark_c: c.mark_c,
