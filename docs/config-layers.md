@@ -1,6 +1,11 @@
 # Config layers: operator toml, derived policy, research flags
 
-Status: **design spec** — no loader, gate, or marketplace code in this change.
+Status: **partially implemented** — issue #888 phases 1–3 landed the Tier 0
+schema + strict `prism.toml` loader, presets + setup, `config show`
+provenance, v2→v3 migration, and profile config↔data dir pairing
+(PRs #907, #926, #965). Tier 1 derivations (§3), the Tier 2 research
+registry (§4), gate-semantics fixes (§10), and the pack format (§9) remain
+open — see §11.
 Audience: whoever implements the next config PRs, and whoever reviews them.
 Parent facts: the merged config audit (`docs/config-audit.md`, PR #818)
 classified all 520 keys (DEAD 4, DEGENERATE 5, DERIVABLE 1, KEEP 510) and
