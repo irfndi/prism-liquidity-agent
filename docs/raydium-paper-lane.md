@@ -65,7 +65,11 @@ the honest limitations of a data-only prototype (no on-chain tick/NFT read):
   fee APR ≥ 50%, pool age ≥ 24h, positive volume, fee rate, tick spacing, and
   native price; ranked by fee APR desc (TVL desc, pool address asc tiebreak);
   one open position per pool; max 3 open positions; entries stop when virtual
-  cash is exhausted.
+  cash is exhausted. Admission is evaluated Blood primary by the `clmm-paper`
+  family's `raydium_candidate_admitted` kernel through the shared
+  `engine/blood-clmm-paper-kernels.ts` dispatch (integer cents/hundredths
+  projection); if the Blood worker is unavailable, admission fails CLOSED (no
+  new entry; open positions still mark and exit).
 - **Exit rules:** evaluated on equity (`currentValueUsd + cumulativeFeesUsd`)
   in priority order: stop-loss (`equity ≤ deposited × (1 − 15%)`), take-profit
   (`equity ≥ deposited × (1 + 10%)`), timebox (`age ≥ 12h`). Thresholds are

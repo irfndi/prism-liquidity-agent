@@ -60,7 +60,6 @@ import {
 } from "../engine/fee-capture.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import {
-  evaluateDlmmProPaperLane,
   projectDlmmProCandidateKernel,
   type DlmmProPaperConfig,
 } from "../engine/dlmm-pro-paper-service.js";
@@ -252,16 +251,10 @@ import {
 } from "../engine/scan-set.js";
 import {
   evaluateRaydiumPaperExit,
-  isRaydiumPaperCandidate,
   type RaydiumPaperConfig,
 } from "../engine/raydium-paper-service.js";
 import { parseRaydiumPool, type RaydiumPoolObservation } from "../engine/raydium-market-service.js";
-import {
-  evaluateOrcaPaperExit,
-  hasPositiveActiveLiquidity,
-  isOrcaPaperCandidate,
-  type OrcaPaperConfig,
-} from "../engine/orca-paper-service.js";
+import { evaluateOrcaPaperExit, type OrcaPaperConfig } from "../engine/orca-paper-service.js";
 import type { OrcaPoolObservation } from "../engine/orca-market-service.js";
 import {
   ANTHROPIC_SKYNET_CPMM_POOL,
@@ -4055,7 +4048,7 @@ describeIf("lean parity hawkfi rebalance/launch-TP kernels", () => {
 });
 
 // ── Raydium paper-only CLMM lane parity ──────────────────────────────────────
-// Real TS sources of truth: isRaydiumPaperCandidate / evaluateRaydiumPaperExit
+// Real TS sources of truth: evaluateRaydiumPaperExit
 // (engine/raydium-paper-service.ts) and paperCloseCostsUsd
 // (engine/fee-capture.ts). The lane gate has no exported predicate —
 // program.ts refreshRaydiumPaperLane returns early unless
@@ -4271,7 +4264,7 @@ describeIf("lean parity raydium paper lane", () => {
     ).toBe(true);
   });
 
-  it("candidate admission matches isRaydiumPaperCandidate incl. every floor", () => {
+  it("candidate admission matches the frozen clmm-paper fixture incl. every floor", () => {
     const vectors: ReadonlyArray<{
       readonly observation: RaydiumPoolObservation;
       readonly expected: boolean;
@@ -4301,9 +4294,9 @@ describeIf("lean parity raydium paper lane", () => {
       { observation: rayParsed(ANTHROPIC_SKYNET_CPMM_POOL), expected: false },
     ];
     for (const v of vectors) {
-      const ts = isRaydiumPaperCandidate(v.observation, rayFloors);
-      expect(ts).toBe(v.expected);
-      expect(rayCandidateLean(v.observation, rayFloors)).toBe(ts);
+      expect(rayCandidateLean(v.observation, rayFloors), JSON.stringify(v.observation.venue)).toBe(
+        v.expected,
+      );
     }
   });
 
@@ -4500,13 +4493,22 @@ describeIf("lean parity raydium paper lane", () => {
 });
 
 // ── Orca paper-only Whirlpool lane parity ────────────────────────────────────
-// Real TS sources of truth: isOrcaPaperCandidate / evaluateOrcaPaperExit
+// Real TS sources of truth: evaluateOrcaPaperExit
 // (engine/orca-paper-service.ts) against the orca_* kernels (gate, admission
 // incl. known-decimals/active-liquidity/safety projections, exit precedence,
 // close costs, realized gain/loss). The bookkeeping kernels deliberately
 // mirror the Raydium lane; gate e2e coverage lives in
 // bench/orca-paper-e2e.test.ts. Projections match the Raydium section.
 describeIf("lean parity orca paper lane", () => {
+  function hasPositiveActiveLiquidity(activeLiquidity: string | null): boolean {
+    if (activeLiquidity === null || !/^\d+$/.test(activeLiquidity)) return false;
+    try {
+      return BigInt(activeLiquidity) > 0n;
+    } catch {
+      return false;
+    }
+  }
+
   const orBool = (b: boolean): string => (b ? "True{}" : "False{}");
   const ORCA_NOW = 2_000_000;
   const orcaFloors: Pick<OrcaPaperConfig, "minTvlUsd" | "minFeeAprPct" | "minPoolAgeHours"> = {
@@ -4664,7 +4666,7 @@ describeIf("lean parity orca paper lane", () => {
     }
   });
 
-  it("candidate admission matches isOrcaPaperCandidate incl. Whirlpool guards", () => {
+  it("candidate admission matches the frozen clmm-paper fixture incl. Whirlpool guards", () => {
     const vectors: ReadonlyArray<{
       readonly observation: OrcaPoolObservation;
       readonly expected: boolean;
@@ -4694,9 +4696,7 @@ describeIf("lean parity orca paper lane", () => {
       },
     ];
     for (const v of vectors) {
-      const ts = isOrcaPaperCandidate(v.observation, orcaFloors);
-      expect(ts).toBe(v.expected);
-      expect(orCandidateLean(v.observation, orcaFloors)).toBe(ts);
+      expect(orCandidateLean(v.observation, orcaFloors)).toBe(v.expected);
     }
   });
 
@@ -7176,33 +7176,49 @@ describeIf("lean parity dlmm pro paper lane", () => {
     expect(runLeanNat("K.dlmm_pro_period_fee(1000n, 100n, 150n, 100n)")).toBe(100n);
   });
 
-  it("activation boundary and fail-closed access/breaker parity with evaluateDlmmProPaperLane", () => {
+  it("activation boundary and fail-closed access/breaker parity with the frozen clmm-paper admission fixture", () => {
     const vectors: ReadonlyArray<{
       readonly name: string;
       readonly observation: DlmmProPoolObservation;
       readonly now?: number;
       readonly config?: Partial<DlmmProPaperConfig>;
+      readonly expected: boolean;
     }> = [
-      { name: "healthy fixed schedule", observation: dpObservation() },
-      { name: "activation exactly now", observation: dpObservation({ activationTimeMs: DP_NOW }) },
+      { name: "healthy fixed schedule", observation: dpObservation(), expected: true },
+      {
+        name: "activation exactly now",
+        observation: dpObservation({ activationTimeMs: DP_NOW }),
+        expected: true,
+      },
       {
         name: "pre-activation rejects",
         observation: dpObservation({
           activationTimeMs: DP_NOW + 1,
           feeSchedule: DP_SCHEDULE,
         }),
+        expected: false,
       },
       {
         name: "unknown activation rejects",
         observation: dpObservation({ activationTimeMs: null, feeSchedule: DP_SCHEDULE }),
+        expected: false,
       },
-      { name: "inactive rejects", observation: dpObservation({ isActive: false }) },
-      { name: "isActive unknown rejects", observation: dpObservation({ isActive: null }) },
+      {
+        name: "inactive rejects",
+        observation: dpObservation({ isActive: false }),
+        expected: false,
+      },
+      {
+        name: "isActive unknown rejects",
+        observation: dpObservation({ isActive: null }),
+        expected: false,
+      },
       {
         name: "eligibility false rejects",
         observation: dpObservation({
           poolEnterEligibility: { eligible: false, reasons: ["deposits not confirmed open"] },
         }),
+        expected: false,
       },
       {
         name: "breaker tripped rejects",
@@ -7210,24 +7226,63 @@ describeIf("lean parity dlmm pro paper lane", () => {
           circuitBreakerTripped: true,
           poolEnterEligibility: { eligible: false, reasons: ["circuit breaker"] },
         }),
+        expected: false,
       },
       {
         name: "breaker unknown rejects",
         observation: dpObservation({ circuitBreakerTripped: null }),
+        expected: false,
       },
       {
         name: "actions disabled rejects",
         observation: dpObservation({ actionsDisabled: true }),
+        expected: false,
       },
-      { name: "actions unknown rejects", observation: dpObservation({ actionsDisabled: null }) },
-      { name: "TVL below floor rejects", observation: dpObservation({ tvlUsd: 19_999 }) },
-      { name: "TVL unknown rejects", observation: dpObservation({ tvlUsd: null }) },
-      { name: "age below floor rejects", observation: dpObservation({ poolAgeHours: 1 }) },
-      { name: "age unknown rejects", observation: dpObservation({ poolAgeHours: null }) },
-      { name: "volume zero rejects", observation: dpObservation({ volume24hUsd: 0 }) },
-      { name: "price unknown rejects", observation: dpObservation({ priceNative: null }) },
-      { name: "tick spacing unknown rejects", observation: dpObservation({ tickSpacing: null }) },
-      { name: "fee schedule missing rejects", observation: dpObservation({ feeSchedule: null }) },
+      {
+        name: "actions unknown rejects",
+        observation: dpObservation({ actionsDisabled: null }),
+        expected: false,
+      },
+      {
+        name: "TVL below floor rejects",
+        observation: dpObservation({ tvlUsd: 19_999 }),
+        expected: false,
+      },
+      {
+        name: "TVL unknown rejects",
+        observation: dpObservation({ tvlUsd: null }),
+        expected: false,
+      },
+      {
+        name: "age below floor rejects",
+        observation: dpObservation({ poolAgeHours: 1 }),
+        expected: false,
+      },
+      {
+        name: "age unknown rejects",
+        observation: dpObservation({ poolAgeHours: null }),
+        expected: false,
+      },
+      {
+        name: "volume zero rejects",
+        observation: dpObservation({ volume24hUsd: 0 }),
+        expected: false,
+      },
+      {
+        name: "price unknown rejects",
+        observation: dpObservation({ priceNative: null }),
+        expected: false,
+      },
+      {
+        name: "tick spacing unknown rejects",
+        observation: dpObservation({ tickSpacing: null }),
+        expected: false,
+      },
+      {
+        name: "fee schedule missing rejects",
+        observation: dpObservation({ feeSchedule: null }),
+        expected: false,
+      },
       {
         name: "decimals unknown rejects",
         observation: dpObservation({
@@ -7237,6 +7292,7 @@ describeIf("lean parity dlmm pro paper lane", () => {
             decimals: null,
           },
         }),
+        expected: false,
       },
       {
         name: "fee APR below floor rejects",
@@ -7245,6 +7301,7 @@ describeIf("lean parity dlmm pro paper lane", () => {
           volume24hUsd: 1_000,
           activationTimeMs: DP_NOW - 60_000,
         }),
+        expected: false,
       },
       {
         // 30s-old cached decaying observation evaluates via nowMs: the stale
@@ -7258,19 +7315,13 @@ describeIf("lean parity dlmm pro paper lane", () => {
         }),
         now: DP_NOW,
         config: { holdHorizonMs: 60_000, minFeeAprPct: 300 },
+        expected: false,
       },
     ];
     for (const vector of vectors) {
       const config = dpConfig(vector.config);
       const now = vector.now ?? DP_NOW;
-      const tsAdmitted =
-        evaluateDlmmProPaperLane({
-          now,
-          config,
-          positions: [],
-          observations: [vector.observation],
-        }).openedPositions.length === 1;
-      expect(dpCandidateLean(vector.observation, config, now), vector.name).toBe(tsAdmitted);
+      expect(dpCandidateLean(vector.observation, config, now), vector.name).toBe(vector.expected);
     }
     // Explicit activation pre-boundary assertion (independent of schedule).
     // The Lean candidate kernel rejects strictly before activation.
@@ -7297,6 +7348,26 @@ describeIf("lean parity dlmm pro paper lane", () => {
 
 describeIf("lean parity clmm-paper dlmm pro admission", () => {
   const lpBool = (b: boolean): string => (b ? "True{}" : "False{}");
+  const readClmmPaperFixture = (): {
+    readonly dlmm_pro_candidates: ReadonlyArray<{
+      readonly name: string;
+      readonly expected_admitted: boolean;
+    }>;
+  } => {
+    // SAFETY: the committed clmm-paper fixture schema matches the rows read here.
+    const parsed = JSON.parse(
+      readFileSync(
+        new URL("../native/blood/fixtures/clmm-paper-cases.json", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      readonly dlmm_pro_candidates: ReadonlyArray<{
+        readonly name: string;
+        readonly expected_admitted: boolean;
+      }>;
+    };
+    return parsed;
+  };
 
   function clmmDlmmProLean(vector: (typeof DLMM_PRO_CANDIDATE_VECTORS)[number]): boolean {
     const p = projectDlmmProCandidateKernel(vector.observation, vector.config, vector.now);
@@ -7349,17 +7420,12 @@ describeIf("lean parity clmm-paper dlmm pro admission", () => {
     return runLeanBool(`K.clmm_dlmm_pro_candidate_admitted(${args})`);
   }
 
-  it("candidate admission matches the TS oracle across the filter matrix", () => {
+  it("candidate admission matches the frozen clmm-paper fixture across the filter matrix", () => {
+    const fixture = readClmmPaperFixture();
     for (const vector of DLMM_PRO_CANDIDATE_VECTORS) {
-      const ts =
-        evaluateDlmmProPaperLane({
-          now: vector.now,
-          config: vector.config,
-          positions: [],
-          observations: [vector.observation],
-          makePositionId: (poolAddress) => `lean-${poolAddress}`,
-        }).openedPositions.length === 1;
-      expect(clmmDlmmProLean(vector), vector.name).toBe(ts);
+      const row = fixture.dlmm_pro_candidates.find((candidate) => candidate.name === vector.name);
+      expect(row, vector.name).toBeDefined();
+      expect(clmmDlmmProLean(vector), vector.name).toBe(row?.expected_admitted);
     }
   });
 

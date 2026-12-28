@@ -230,6 +230,90 @@ interface CompanionGuardCase {
   ttl_ms: number;
 }
 
+interface ClmmPaperRayCandidateCase {
+  name: string;
+  is_venue: boolean;
+  price_pos: boolean;
+  tick_pos: boolean;
+  fee_rate_pos: boolean;
+  volume_pos: boolean;
+  fee_apr_known: boolean;
+  age_known: boolean;
+  tvl: number;
+  fee_apr: number;
+  age: number;
+  tvl_floor: number;
+  fee_apr_floor: number;
+  age_floor: number;
+}
+
+interface ClmmPaperOrcaCandidateCase extends ClmmPaperRayCandidateCase {
+  tick_known: boolean;
+  decimals_known: boolean;
+  liq_pos: boolean;
+  safe: boolean;
+}
+
+interface ClmmPaperDlmmProCandidateCase {
+  name: string;
+  is_venue: boolean;
+  price_pos: boolean;
+  tick_pos: boolean;
+  tick_int: boolean;
+  decimals_known: boolean;
+  schedule_known: boolean;
+  is_active: boolean;
+  eligible: boolean;
+  activation_known: boolean;
+  breaker_clear: boolean;
+  actions_clear: boolean;
+  safe: boolean;
+  tvl_known: boolean;
+  volume_pos: boolean;
+  fee_apr_known: boolean;
+  age_known: boolean;
+  sol_quote: boolean;
+  sol_quote_only: boolean;
+  volume30m_known: boolean;
+  fee_tvl30m_known: boolean;
+  fee_tvl1h_known: boolean;
+  base_fee_known: boolean;
+  launchpad_present: boolean;
+  require_launchpad: boolean;
+  has_fee_scheduler: boolean;
+  require_fee_scheduler: boolean;
+  tvl_cents: number;
+  fee_apr_hundredths: number;
+  age_seconds: number;
+  volume30m_cents: number;
+  fee_tvl30m_ppm: number;
+  fee_tvl1h_ppm: number;
+  base_fee_ppm: number;
+  now_ms: number;
+  activation_ms: number;
+  min_tvl_cents: number;
+  min_fee_apr_hundredths: number;
+  min_pool_age_seconds: number;
+  max_pool_age_seconds: number;
+  min_volume30m_cents: number;
+  min_fee_tvl30m_ppm: number;
+  min_fee_tvl1h_ppm: number;
+  min_base_fee_ppm: number;
+}
+
+interface ClmmPaperMaxHoldCase {
+  name: string;
+  age_ms: number;
+  max_hold_ms: number;
+}
+
+interface ClmmPaperDoc {
+  raydium_candidates?: ClmmPaperRayCandidateCase[];
+  orca_candidates?: ClmmPaperOrcaCandidateCase[];
+  dlmm_pro_candidates?: ClmmPaperDlmmProCandidateCase[];
+  dlmm_pro_max_holds?: ClmmPaperMaxHoldCase[];
+}
+
 interface ServeRequest {
   id?: string;
   family?: string;
@@ -506,6 +590,92 @@ function systemOneAnswer(family: string, rawArgs: string | undefined): ServeResu
   ];
   return { family, ok: true, result: JSON.stringify(rows) };
 }
+
+/* oxlint-disable complexity -- test shim mirrors the clmm-paper admission conjunctions. */
+function clmmPaperAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<ClmmPaperDoc>(rawArgs);
+  const rayRows = (args.raydium_candidates ?? []).map((c) => ({
+    family: "raydium_candidates",
+    name: c.name,
+    verdict:
+      c.is_venue &&
+      c.price_pos &&
+      c.tick_pos &&
+      c.fee_rate_pos &&
+      c.volume_pos &&
+      c.fee_apr_known &&
+      c.age_known &&
+      c.tvl_floor <= c.tvl &&
+      c.fee_apr_floor <= c.fee_apr &&
+      c.age_floor <= c.age,
+  }));
+  const orcaRows = (args.orca_candidates ?? []).map((c) => ({
+    family: "orca_candidates",
+    name: c.name,
+    verdict:
+      c.is_venue &&
+      c.price_pos &&
+      c.tick_pos &&
+      c.fee_rate_pos &&
+      c.volume_pos &&
+      c.fee_apr_known &&
+      c.age_known &&
+      c.tick_known &&
+      c.decimals_known &&
+      c.liq_pos &&
+      c.safe &&
+      c.tvl_floor <= c.tvl &&
+      c.fee_apr_floor <= c.fee_apr &&
+      c.age_floor <= c.age,
+  }));
+  const dlmmRows = (args.dlmm_pro_candidates ?? []).map((c) => ({
+    family: "dlmm_pro_candidates",
+    name: c.name,
+    verdict:
+      c.is_venue &&
+      c.price_pos &&
+      c.tick_pos &&
+      c.tick_int &&
+      c.decimals_known &&
+      c.schedule_known &&
+      c.is_active &&
+      c.eligible &&
+      c.activation_known &&
+      c.activation_ms <= c.now_ms &&
+      c.breaker_clear &&
+      c.actions_clear &&
+      c.safe &&
+      c.tvl_known &&
+      c.volume_pos &&
+      c.fee_apr_known &&
+      c.age_known &&
+      c.min_tvl_cents <= c.tvl_cents &&
+      c.min_fee_apr_hundredths <= c.fee_apr_hundredths &&
+      c.min_pool_age_seconds <= c.age_seconds &&
+      (c.max_pool_age_seconds === 0 || c.age_seconds <= c.max_pool_age_seconds) &&
+      (!c.sol_quote_only || c.sol_quote) &&
+      (c.min_volume30m_cents === 0 ||
+        (c.volume30m_known && c.min_volume30m_cents <= c.volume30m_cents)) &&
+      (c.min_fee_tvl30m_ppm === 0 ||
+        (c.fee_tvl30m_known && c.min_fee_tvl30m_ppm <= c.fee_tvl30m_ppm)) &&
+      (c.min_fee_tvl1h_ppm === 0 ||
+        (c.fee_tvl1h_known && c.min_fee_tvl1h_ppm <= c.fee_tvl1h_ppm)) &&
+      (c.min_base_fee_ppm === 0 || (c.base_fee_known && c.min_base_fee_ppm <= c.base_fee_ppm)) &&
+      (!c.require_launchpad || c.launchpad_present) &&
+      (!c.require_fee_scheduler || c.has_fee_scheduler),
+  }));
+  const maxHoldRows = (args.dlmm_pro_max_holds ?? []).map((c) => ({
+    family: "dlmm_pro_max_hold",
+    name: c.name,
+    verdict: c.max_hold_ms <= c.age_ms,
+  }));
+  return {
+    family,
+    ok: true,
+    result: JSON.stringify([...rayRows, ...orcaRows, ...dlmmRows, ...maxHoldRows]),
+  };
+}
+/* oxlint-enable complexity */
 
 /** Frozen copy of the retired Token-2022 per-entry reject law. */
 function token2022EntryRejects(kind: number, configUnsafe: boolean, allow: boolean): boolean {
@@ -849,6 +1019,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return cooldownWinAnswer(family, rawArgs);
     case "cooldown":
       return cooldownAnswer(family, rawArgs);
+    case "clmm-paper":
+      return clmmPaperAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

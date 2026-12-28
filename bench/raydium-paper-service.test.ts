@@ -6,7 +6,6 @@ import {
   computeRaydiumPaperFeeAccrual,
   evaluateRaydiumPaperExit,
   evaluateRaydiumPaperLane,
-  isRaydiumPaperCandidate,
   summarizeRaydiumPaperBook,
   type RaydiumPaperConfig,
 } from "../engine/raydium-paper-service.js";
@@ -72,7 +71,7 @@ function makePosition(
 }
 
 describe("computeRaydiumClmmLpValueUsd", () => {
-  it("values the position at exactly the deposit at entry and moves with IL/token exposure", () => {
+  it("values the position at exactly the deposit at entry and moves with IL/token exposure", async () => {
     const base = {
       depositedUsd: 100,
       entryPrice: 100,
@@ -88,7 +87,7 @@ describe("computeRaydiumClmmLpValueUsd", () => {
     expect(down).toBeGreaterThan(90);
   });
 
-  it("is flat above the range (all token B) and linear in price below the range (all token A)", () => {
+  it("is flat above the range (all token B) and linear in price below the range (all token A)", async () => {
     const base = {
       depositedUsd: 100,
       entryPrice: 100,
@@ -102,7 +101,7 @@ describe("computeRaydiumClmmLpValueUsd", () => {
     expect(low2 / low1).toBeCloseTo(0.5, 10);
   });
 
-  it("falls back to the deposit (never NaN/negative) on invalid inputs", () => {
+  it("falls back to the deposit (never NaN/negative) on invalid inputs", async () => {
     expect(
       computeRaydiumClmmLpValueUsd({
         depositedUsd: 100,
@@ -132,7 +131,7 @@ describe("computeRaydiumClmmLpValueUsd", () => {
     ).toBe(0);
   });
 
-  it("scales by quote-token USD movement and uses ratio 1 when either quote price is unknown", () => {
+  it("scales by quote-token USD movement and uses ratio 1 when either quote price is unknown", async () => {
     const base = {
       depositedUsd: 100,
       entryPrice: 100,
@@ -226,7 +225,7 @@ describe("computeRaydiumClmmLpValueUsd", () => {
 });
 
 describe("Raydium CLMM paper fee share/accrual", () => {
-  it("computes a bounded concentration share (cap 5x, clamp 100%) and fails closed on bad inputs", () => {
+  it("computes a bounded concentration share (cap 5x, clamp 100%) and fails closed on bad inputs", async () => {
     const narrow = computeRaydiumClmmFeeShare({
       positionSizeUsd: 100,
       poolTvlUsd: 20_000,
@@ -263,7 +262,7 @@ describe("Raydium CLMM paper fee share/accrual", () => {
     ).toBe(0);
   });
 
-  it("accrues only in range, caps elapsed at 2x interval, and never fabricates fees", () => {
+  it("accrues only in range, caps elapsed at 2x interval, and never fabricates fees", async () => {
     const base = {
       fees24hUsd: 500,
       poolTvlUsd: 20_000,
@@ -343,27 +342,30 @@ describe("Raydium CLMM paper fee share/accrual", () => {
 });
 
 describe("candidate admission + exit rules", () => {
-  it("admits only healthy Raydium CLMM pools under the configured floors", () => {
-    expect(isRaydiumPaperCandidate(rblxObservation(), BASE_CONFIG)).toBe(true);
-    expect(isRaydiumPaperCandidate(rblxObservation({ venue: "raydium-amm-v4" }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isRaydiumPaperCandidate(rblxObservation({ tvlUsd: 10_000 }), BASE_CONFIG)).toBe(false);
-    expect(isRaydiumPaperCandidate(rblxObservation({ feeAprPct: 10 }), BASE_CONFIG)).toBe(false);
-    expect(isRaydiumPaperCandidate(rblxObservation({ feeAprPct: null }), BASE_CONFIG)).toBe(false);
-    expect(isRaydiumPaperCandidate(rblxObservation({ poolAgeHours: 1 }), BASE_CONFIG)).toBe(false);
-    expect(isRaydiumPaperCandidate(rblxObservation({ priceNative: null }), BASE_CONFIG)).toBe(
-      false,
-    );
-    expect(isRaydiumPaperCandidate(rblxObservation({ volume24hUsd: 0 }), BASE_CONFIG)).toBe(false);
-    expect(isRaydiumPaperCandidate(rblxObservation({ tickSpacing: null }), BASE_CONFIG)).toBe(
-      false,
-    );
+  it("admits only healthy Raydium CLMM pools under the configured floors", async () => {
+    const admitted = async (observation: RaydiumPoolObservation): Promise<boolean> => {
+      const changes = await evaluateRaydiumPaperLane({
+        now: OBSERVED_AT,
+        config: BASE_CONFIG,
+        positions: [],
+        observations: [observation],
+      });
+      return changes.openedPositions.length === 1;
+    };
+    expect(await admitted(rblxObservation())).toBe(true);
+    expect(await admitted(rblxObservation({ venue: "raydium-amm-v4" }))).toBe(false);
+    expect(await admitted(rblxObservation({ tvlUsd: 10_000 }))).toBe(false);
+    expect(await admitted(rblxObservation({ feeAprPct: 10 }))).toBe(false);
+    expect(await admitted(rblxObservation({ feeAprPct: null }))).toBe(false);
+    expect(await admitted(rblxObservation({ poolAgeHours: 1 }))).toBe(false);
+    expect(await admitted(rblxObservation({ priceNative: null }))).toBe(false);
+    expect(await admitted(rblxObservation({ volume24hUsd: 0 }))).toBe(false);
+    expect(await admitted(rblxObservation({ tickSpacing: null }))).toBe(false);
     const amm = parseRaydiumPool(SOL_USDC_AMM_V4_POOL, OBSERVED_AT)!;
-    expect(isRaydiumPaperCandidate(amm, BASE_CONFIG)).toBe(false);
+    expect(await admitted(amm)).toBe(false);
   });
 
-  it("preserves inclusive exit boundaries with precision-aware comparisons", () => {
+  it("preserves inclusive exit boundaries with precision-aware comparisons", async () => {
     const now = 2_000_000;
     const hold = { ...BASE_CONFIG, maxHoldMs: 10_000_000 };
     expect(
@@ -386,7 +388,7 @@ describe("candidate admission + exit rules", () => {
     ).toBeNull();
   });
 
-  it("evaluates exit precedence and subtracts modeled close costs from realized PnL", () => {
+  it("evaluates exit precedence and subtracts modeled close costs from realized PnL", async () => {
     const now = 2_000_000;
     const hold = { ...BASE_CONFIG, maxHoldMs: 10_000_000 };
     expect(evaluateRaydiumPaperExit(makePosition(), now, hold)).toBeNull();
@@ -426,7 +428,7 @@ describe("candidate admission + exit rules", () => {
 });
 
 describe("evaluateRaydiumPaperLane", () => {
-  it("opens the top-ranked qualified candidates within slots and virtual cash", () => {
+  it("opens the top-ranked qualified candidates within slots and virtual cash", async () => {
     const observations = [
       rblxObservation({ feeAprPct: 120 }),
       rblxObservation({
@@ -447,7 +449,7 @@ describe("evaluateRaydiumPaperLane", () => {
         feeAprPct: 10,
       }),
     ];
-    const changes = evaluateRaydiumPaperLane({
+    const changes = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: { ...BASE_CONFIG, maxOpenPositions: 2 },
       positions: [],
@@ -472,8 +474,8 @@ describe("evaluateRaydiumPaperLane", () => {
     );
   });
 
-  it("respects available virtual cash and max-open slots across refreshes", () => {
-    const first = evaluateRaydiumPaperLane({
+  it("respects available virtual cash and max-open slots across refreshes", async () => {
+    const first = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: { ...BASE_CONFIG, portfolioUsd: 250, entrySizeUsd: 100, maxOpenPositions: 3 },
       positions: [],
@@ -486,7 +488,7 @@ describe("evaluateRaydiumPaperLane", () => {
     });
     // $250 portfolio: two $100 entries, $50 left → third skipped.
     expect(first.openedPositions).toHaveLength(2);
-    const second = evaluateRaydiumPaperLane({
+    const second = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT + 60_000,
       config: { ...BASE_CONFIG, portfolioUsd: 250, entrySizeUsd: 100, maxOpenPositions: 3 },
       positions: first.openedPositions,
@@ -500,7 +502,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(second.openedPositions).toHaveLength(0);
   });
 
-  it("accrues fees + marks open positions, and leaves positions without an observation untouched", () => {
+  it("accrues fees + marks open positions, and leaves positions without an observation untouched", async () => {
     const position = makePosition({
       entryPriceNative: 100,
       lowerPrice: 85,
@@ -508,7 +510,7 @@ describe("evaluateRaydiumPaperLane", () => {
       openedAt: OBSERVED_AT,
       lastAccruedAt: OBSERVED_AT,
     });
-    const changes = evaluateRaydiumPaperLane({
+    const changes = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT + 60_000,
       config: BASE_CONFIG,
       positions: [position],
@@ -523,7 +525,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(updated.lastAccruedAt).toBe(OBSERVED_AT + 60_000);
     expect(changes.closedPositions).toHaveLength(0);
 
-    const untouched = evaluateRaydiumPaperLane({
+    const untouched = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT + 60_000,
       config: BASE_CONFIG,
       positions: [position],
@@ -534,7 +536,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(untouched.openedPositions).toHaveLength(0);
   });
 
-  it("scales an open position mark by quote-only USD movement and falls back to ratio 1 when quote USD is missing", () => {
+  it("scales an open position mark by quote-only USD movement and falls back to ratio 1 when quote USD is missing", async () => {
     const base = makePosition({
       openedAt: OBSERVED_AT,
       lastAccruedAt: OBSERVED_AT,
@@ -543,7 +545,7 @@ describe("evaluateRaydiumPaperLane", () => {
       upperPrice: 115,
       entryQuotePriceUsd: 100,
     });
-    const moved = evaluateRaydiumPaperLane({
+    const moved = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT + 60_000,
       config: BASE_CONFIG,
       positions: [base],
@@ -559,7 +561,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(moved.activeUpdates).toHaveLength(1);
     expect(moved.activeUpdates[0]!.currentValueUsd).toBeCloseTo(95, 8);
 
-    const unknownCurrent = evaluateRaydiumPaperLane({
+    const unknownCurrent = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT + 60_000,
       config: BASE_CONFIG,
       positions: [base],
@@ -575,7 +577,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(unknownCurrent.activeUpdates).toHaveLength(1);
     expect(unknownCurrent.activeUpdates[0]!.currentValueUsd).toBeCloseTo(100, 8);
 
-    const halvedQuote = evaluateRaydiumPaperLane({
+    const halvedQuote = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT + 60_000,
       config: BASE_CONFIG,
       positions: [base],
@@ -593,7 +595,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(halvedQuote.closed[0]!.realizedPnlUsd).toBeLessThan(0);
   });
 
-  it("closes take-profit/stop-loss positions with realized PnL and excludes the pool from same-cycle re-entry", () => {
+  it("closes take-profit/stop-loss positions with realized PnL and excludes the pool from same-cycle re-entry", async () => {
     const openAt = OBSERVED_AT - 60_000;
     const position = makePosition({
       openedAt: openAt,
@@ -603,7 +605,7 @@ describe("evaluateRaydiumPaperLane", () => {
       upperPrice: 115,
     });
     const tpConfig = { ...BASE_CONFIG, takeProfitPct: 0.02 };
-    const takeProfit = evaluateRaydiumPaperLane({
+    const takeProfit = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: tpConfig,
       positions: [position],
@@ -618,7 +620,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(takeProfit.closed[0]!.realizedPnlUsd).toBeGreaterThan(0);
     expect(takeProfit.openedPositions).toHaveLength(0);
 
-    const stopLoss = evaluateRaydiumPaperLane({
+    const stopLoss = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [position],
@@ -629,7 +631,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(stopLoss.openedPositions).toHaveLength(0);
   });
 
-  it("counts realized losses against virtual cash (never clamps a loss to zero for sizing)", () => {
+  it("counts realized losses against virtual cash (never clamps a loss to zero for sizing)", async () => {
     const oldOpen = makePosition({
       positionId: "old-loss",
       openedAt: OBSERVED_AT - 10_000_000,
@@ -638,7 +640,7 @@ describe("evaluateRaydiumPaperLane", () => {
       lowerPrice: 85,
       upperPrice: 115,
     });
-    const changes = evaluateRaydiumPaperLane({
+    const changes = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: { ...BASE_CONFIG, portfolioUsd: 100, entrySizeUsd: 100 },
       positions: [oldOpen],
@@ -659,7 +661,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(changes.openedPositions).toHaveLength(0);
   });
 
-  it("timebox-closes an open position even when its pool observation is missing (no locked slot/cash)", () => {
+  it("timebox-closes an open position even when its pool observation is missing (no locked slot/cash)", async () => {
     const openedAt = OBSERVED_AT - 13 * 3_600_000;
     const stale = makePosition({
       openedAt,
@@ -668,7 +670,7 @@ describe("evaluateRaydiumPaperLane", () => {
       lowerPrice: 85,
       upperPrice: 115,
     });
-    const changes = evaluateRaydiumPaperLane({
+    const changes = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [stale],
@@ -686,7 +688,7 @@ describe("evaluateRaydiumPaperLane", () => {
 
     // Still within the timebox: unchanged (existing untouched semantics hold).
     const young = { ...stale, openedAt: OBSERVED_AT - 3_600_000 };
-    const early = evaluateRaydiumPaperLane({
+    const early = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [young],
@@ -696,8 +698,8 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(early.activeUpdates).toHaveLength(0);
   });
 
-  it("dedupes duplicate observations so one pool cannot open twice in a call", () => {
-    const changes = evaluateRaydiumPaperLane({
+  it("dedupes duplicate observations so one pool cannot open twice in a call", async () => {
+    const changes = await evaluateRaydiumPaperLane({
       now: OBSERVED_AT,
       config: BASE_CONFIG,
       positions: [],
@@ -707,7 +709,7 @@ describe("evaluateRaydiumPaperLane", () => {
     expect(changes.openedPositions).toHaveLength(1);
   });
 
-  it("fails closed on non-finite pure config values instead of opening everything", () => {
+  it("fails closed on non-finite pure config values instead of opening everything", async () => {
     const observations = [
       rblxObservation({ feeAprPct: 900 }),
       rblxObservation({ poolAddress: "PoolB", pairName: "AAA/SOL", feeAprPct: 800 }),
@@ -717,7 +719,7 @@ describe("evaluateRaydiumPaperLane", () => {
       { ...BASE_CONFIG, portfolioUsd: Number.NaN },
       { ...BASE_CONFIG, entrySizeUsd: Number.NaN },
     ]) {
-      const changes = evaluateRaydiumPaperLane({
+      const changes = await evaluateRaydiumPaperLane({
         now: OBSERVED_AT,
         config,
         positions: [],
@@ -727,7 +729,7 @@ describe("evaluateRaydiumPaperLane", () => {
     }
   });
 
-  it("summarizes open/closed book totals", () => {
+  it("summarizes open/closed book totals", async () => {
     const positions = [
       makePosition({ currentValueUsd: 105, cumulativeFeesUsd: 2 }),
       makePosition({

@@ -733,22 +733,6 @@ function belowMarketTickBounds(input: ClmmBelowMarketRangeInput): ClmmBelowMarke
 }
 
 /** Common admission floors for a normalized CLMM observation. */
-export function meetsClmmPaperMarketFloors(
-  view: Pick<ClmmPaperObservationView, "tvlUsd" | "volume24hUsd" | "feeAprPct" | "poolAgeHours">,
-  config: Pick<ClmmPaperConfig, "minTvlUsd" | "minFeeAprPct" | "minPoolAgeHours">,
-): boolean {
-  return (
-    view.tvlUsd !== null &&
-    view.tvlUsd >= config.minTvlUsd &&
-    view.volume24hUsd !== null &&
-    view.volume24hUsd > 0 &&
-    view.feeAprPct !== null &&
-    view.feeAprPct >= config.minFeeAprPct &&
-    view.poolAgeHours !== null &&
-    view.poolAgeHours >= config.minPoolAgeHours
-  );
-}
-
 interface ClmmPaperExitReasonInput {
   readonly equityUsd: number;
   readonly depositedUsd: number;

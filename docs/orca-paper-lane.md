@@ -77,7 +77,12 @@ limitations of a data-only prototype (no on-chain Whirlpool position/NFT read):
   TVL ≥ $20,000, 24h fee APR ≥ 50%, pool age ≥ 24h, positive volume; ranked
   by fee APR desc (TVL desc, pool address asc tiebreak); one open position
   per pool; max 3 open positions; entries stop when virtual cash is
-  exhausted. Pool age is DexScreener-enriched (Orca publishes none); unknown
+  exhausted. Admission is evaluated Blood primary by the `clmm-paper` family's
+  `orca_candidate_admitted` kernel through the shared
+  `engine/blood-clmm-paper-kernels.ts` dispatch (integer cents/hundredths
+  projection); if the Blood worker is unavailable, admission fails CLOSED (no
+  new entry; open positions still mark and exit). Pool age is
+  DexScreener-enriched (Orca publishes none); unknown
   age fails closed against the floor.
 - **Exit rules:** evaluated on equity (`currentValueUsd + cumulativeFeesUsd`)
   in priority order: stop-loss (`equity ≤ deposited × (1 − 15%)`),

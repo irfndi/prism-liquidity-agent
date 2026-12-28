@@ -79,6 +79,36 @@ function makePaperPosition(
   };
 }
 
+function waitForPaperRows(
+  db: {
+    readonly getRaydiumPaperPositions: () => Effect.Effect<
+      ReadonlyArray<RaydiumPaperPositionRecord>,
+      Error
+    >;
+  },
+  done: (rows: ReadonlyArray<RaydiumPaperPositionRecord>) => boolean,
+  timeoutMs = 5_000,
+): Effect.Effect<ReadonlyArray<RaydiumPaperPositionRecord>, Error> {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    let rows = yield* db.getRaydiumPaperPositions();
+    while (!done(rows) && Date.now() < deadline) {
+      yield* Effect.sleep(25);
+      rows = yield* db.getRaydiumPaperPositions();
+    }
+    return rows;
+  });
+}
+
+function waitForCondition(check: () => boolean, timeoutMs = 5_000): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    while (!check() && Date.now() < deadline) {
+      yield* Effect.sleep(25);
+    }
+  });
+}
+
 const PAPER_CONFIG_OVERRIDES = {
   raydiumPaperEnabled: true,
   raydiumPaperPortfolioUsd: 1_000,
@@ -225,7 +255,7 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
             const audit = yield* AuditService;
             yield* runProgramCycle(program, { fallbackMs: 5_000 });
             return {
-              paperRows: yield* db.getRaydiumPaperPositions(),
+              paperRows: yield* waitForPaperRows(db, (rows) => rows.length === 1),
               meteoraPositions: (yield* db.getAllPositions()).filter(
                 (position) => position.poolAddress === RBLX_POOL,
               ),
@@ -299,7 +329,7 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
               }),
             );
             yield* runProgramCycle(program, { fallbackMs: 5_000 });
-            return yield* db.getRaydiumPaperPositions();
+            return yield* waitForPaperRows(db, (rows) => rows[0]?.closeReason === "take-profit");
           }),
           layer,
         ),
@@ -344,7 +374,7 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
               }),
             );
             yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
-            return yield* db.getRaydiumPaperPositions();
+            return yield* waitForPaperRows(db, (rows) => rows[0]?.closeReason === "timebox");
           }),
           layer,
         ),
@@ -411,6 +441,7 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
             seededId = seeded.positionId;
             yield* db.saveRaydiumPaperPosition(seeded);
             yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+            yield* waitForCondition(() => closedSaveAttempts.length > 0);
             return yield* db.getRaydiumPaperPositions();
           }),
           layer,
@@ -587,6 +618,7 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
       getTopPools: () => Effect.succeed([failingWrite]),
     };
     const base = makeAdapter({});
+    let writeAttempts = 0;
     const failingLayer = makeTestLayer({
       adapter: base,
       raydium: provider,
@@ -596,7 +628,10 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
       },
       wrapDb: () => ({
         getRaydiumPaperPositions: () => Effect.succeed([]),
-        saveRaydiumPaperPositionIfResetGeneration: () => Effect.fail(new Error("disk full")),
+        saveRaydiumPaperPositionIfResetGeneration: () => {
+          writeAttempts += 1;
+          return Effect.fail(new Error("disk full"));
+        },
       }),
     });
     const writeFailRows = await Effect.runPromise(
@@ -605,6 +640,7 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
           Effect.gen(function* () {
             const db = yield* DbService;
             yield* runProgramCycle(program, { fallbackMs: 5_000 });
+            yield* waitForCondition(() => writeAttempts > 0);
             return yield* db.getRaydiumPaperPositions();
           }),
           failingLayer,
@@ -648,6 +684,8 @@ describe("engine Raydium paper lane E2E (isolated, paper-only)", () => {
                 }),
               );
               yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+              yield* waitForCondition(() => deletedDuringRefresh === 1);
+              yield* Effect.sleep(100);
               return yield* db.getRaydiumPaperPositions();
             }),
             layer,

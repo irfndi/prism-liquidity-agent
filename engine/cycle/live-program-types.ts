@@ -201,6 +201,8 @@ export interface LiveProgramRuntime {
   raydiumPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   orcaPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   dlmmProPaperRefreshFiber: Fiber.Fiber<void, never> | null;
+  raydiumPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
+  orcaPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   dlmmProPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   handleShutdownSignal: (signal: string) => void;
   onSigint: () => void;
@@ -585,7 +587,7 @@ export interface LiveProgramRuntime {
     never
   >;
   logRaydiumPaperChanges: (
-    changes: ReturnType<typeof evaluateRaydiumPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateRaydiumPaperLane>>,
     savedRows: ReadonlyArray<RaydiumPaperPositionRecord>,
     existingPositions: ReadonlyArray<RaydiumPaperPositionRecord>,
   ) => void;
@@ -610,7 +612,7 @@ export interface LiveProgramRuntime {
     never
   >;
   logOrcaPaperChanges: (
-    changes: ReturnType<typeof evaluateOrcaPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateOrcaPaperLane>>,
     savedRows: ReadonlyArray<OrcaPaperPositionRecord>,
     existingPositions: ReadonlyArray<OrcaPaperPositionRecord>,
   ) => void;
@@ -635,7 +637,7 @@ export interface LiveProgramRuntime {
     never
   >;
   logDlmmProPaperChanges: (
-    changes: ReturnType<typeof evaluateDlmmProPaperLane>,
+    changes: Awaited<ReturnType<typeof evaluateDlmmProPaperLane>>,
     savedRows: ReadonlyArray<DlmmProPaperPositionRecord>,
     existingPositions: ReadonlyArray<DlmmProPaperPositionRecord>,
   ) => void;
