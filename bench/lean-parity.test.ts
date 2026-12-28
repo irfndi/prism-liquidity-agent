@@ -173,7 +173,7 @@ import {
   type StatsSource,
 } from "../engine/types.js";
 import { isTransientSettlementError, retryableJob } from "../engine/autonomous/settlement-retry.js";
-import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
+import type { TaSignal } from "../engine/ta-signals.js";
 import {
   computeVenueRealizedUsd,
   evaluateVenueLiveGate,
@@ -2117,24 +2117,45 @@ describeIf("lean parity", () => {
       athProximity: null,
       extendedTop: false,
     };
+    // The TypeScript `isTaEnterBlocked` predicate was retired in Phase 4
+    // batch 1; these expected verdicts are the frozen oracle pinned by Blood
+    // (`native/blood/fixtures/exit-ta-guard-cases.json`).
     const taVectors: ReadonlyArray<{
       readonly enabled: boolean;
       readonly signal: TaSignal | null;
       readonly top: boolean;
       readonly broken: boolean;
+      readonly expected: boolean;
     }> = [
-      { enabled: true, signal: { ...taBase, extendedTop: true }, top: true, broken: false },
-      { enabled: true, signal: { ...taBase, brokenSupport: true }, top: false, broken: true },
-      { enabled: true, signal: taBase, top: false, broken: false },
-      { enabled: false, signal: { ...taBase, extendedTop: true }, top: true, broken: false },
-      { enabled: true, signal: null, top: false, broken: false },
+      {
+        enabled: true,
+        signal: { ...taBase, extendedTop: true },
+        top: true,
+        broken: false,
+        expected: true,
+      },
+      {
+        enabled: true,
+        signal: { ...taBase, brokenSupport: true },
+        top: false,
+        broken: true,
+        expected: true,
+      },
+      { enabled: true, signal: taBase, top: false, broken: false, expected: false },
+      {
+        enabled: false,
+        signal: { ...taBase, extendedTop: true },
+        top: true,
+        broken: false,
+        expected: false,
+      },
+      { enabled: true, signal: null, top: false, broken: false, expected: false },
     ];
     for (const v of taVectors) {
-      const ts = isTaEnterBlocked(v.enabled, v.signal);
       const lean = runLeanBool(
         `K.ta_enter_blocked(${leanBool(v.enabled)}, ${leanBool(v.signal !== null)}, ${leanBool(v.top)}, ${leanBool(v.broken)})`,
       );
-      expect(lean).toBe(ts);
+      expect(lean).toBe(v.expected);
     }
   });
 

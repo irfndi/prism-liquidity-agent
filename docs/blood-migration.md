@@ -1008,8 +1008,9 @@ risk-halt, market-hours and ops guards:
   `evaluateRisk` gate 1, confidence-free), `loss_magnitude_fires` (vs
   `isPositionLossCapBreached` on the precomputed cent floor) and
   `dust_exit_fires` (vs `isDustExit`); plus all 19 integer-exact `ta_*`
-  kernels: `ta_exhausted` (vs `isTaExhausted`), `ta_enter_blocked` (vs
-  `isTaEnterBlocked`), `ta_income_c`/`ta_outgo_c`/`ta_gain_c`/`ta_loss_c` (vs
+  kernels: `ta_exhausted` (vs `isTaExhausted`), `ta_enter_blocked` (the TS
+  predicate retired in Phase 4 batch 1; the committed fixture is the frozen
+  oracle), `ta_income_c`/`ta_outgo_c`/`ta_gain_c`/`ta_loss_c` (vs
   `taExhaustionNetPnlUsd`, with Lean saturating Nat subtraction),
   `ta_known` (provenance conjunction vs `taExhaustionNetPnlUsd` finite/NaN),
   `ta_label` (vs `taExhaustionReasoning`), `ta_nonnegative`/`ta_pnl_gate`/
@@ -1756,7 +1757,8 @@ their parity families split into `scripts/blood/parity-policy-guards.ts` and
 The W9 families add the live exit/TA/halt/market-hours/retry oracles
 (`isPositionLossCapBreached`, `isDustExit`, `evaluateRisk`,
 `rollingRealizedPnlHaltedFromCloses`/`trailingRealizedPnlSumUsd`,
-`evaluateRwaMarketHoursGate`, `isTaExhausted`, `isTaEnterBlocked`,
+`evaluateRwaMarketHoursGate`, `isTaExhausted` (the `ta_enter_blocked` TS
+predicate was retired in Phase 4 batch 1),
 `taExhaustionNetPnlUsd`/`taExhaustionReasoning`/`taExhaustionPnlGateSatisfied`/
 `taExhaustionVote`/`taExhaustionSignals`/`maybeTaExhaustionExit`,
 `resolveExitMaturityMs`/`resolveTaMaturityFloorMs`, `retryableJob`/
@@ -1868,27 +1870,37 @@ flag is enabled. Guardrail: this client is for pure integer decision kernels
 only; private keys, tx signing, settlement, RPC auth/TLS and SQLite ledger
 writes stay in TypeScript.
 
-**Wired call site (canary soak).** The first production decision call site is
-the `[ta-gate]` ENTER damper in `engine/cycle/live-entry-gates.ts`
-(`checkTaEnterGate`), which now awaits `evaluateTaEnterBlocked` in
-`engine/cycle/blood-ta-enter-guard.ts`. That helper dispatches the
-`exit-ta-guards` family's `ta_enter_blocked` kernel over the persistent worker
-when the flag is enabled and otherwise returns the existing `isTaEnterBlocked`
-predicate unchanged; the TypeScript predicate is also the fallback on any
-worker error/timeout and remains the parity oracle for the kernel. The
-decision is pure boolean logic over the `TaSignal` flags (`enabled`, known
-signal, `extendedTop`, `brokenSupport`), with no keys, signing, settlement, RPC
-auth/TLS or SQLite ledger writes on the path, and nothing is deleted.
+**Phase 4 batch 1 — TA-ENTER Blood primary.** The `[ta-gate]` ENTER damper in
+`engine/cycle/live-entry-gates.ts` (`checkTaEnterGate`) now evaluates the
+`exit-ta-guards` family's `ta_enter_blocked` kernel as the PRIMARY computation.
+`evaluateTaEnterBlocked` in `engine/cycle/blood-ta-enter-guard.ts` calls
+`runBloodKernelPrimary` (`engine/blood-kernels-worker.ts`): the persistent
+worker is always used (it no longer depends on `PRISM_BLOOD_KERNEL_WORKER`) and
+there is no TypeScript twin. The duplicated TypeScript predicate
+(`isTaEnterBlocked` in `engine/ta-signals.ts` and the fallback closures at the
+cycle call site and in the guard) is deleted. The committed fixture
+`native/blood/fixtures/exit-ta-guard-cases.json` plus
+`scripts/blood/parity-exit-ta-guards.ts` (which compares Blood against the
+fixture's committed `expected_blocks`) and the Lean twin are the frozen oracle;
+TA signal computation (`assessTaSignal`, SuperTrend, Fib, entry-dip) stays TS.
 
-To enable the canary soak: build the kernel binary (`bun run verify:blood`
-builds it at `native/blood/.out/prism-blood-kernels`, or point `PRISM_BLOOD_BIN`
-at an existing build) and set `PRISM_BLOOD_KERNEL_WORKER=1` (`true`/`on` are
-also accepted) for the engine process. With the flag unset, the cycle runs the
-TypeScript predicate exactly as before and no worker process is spawned.
-Before any duplicated TS math is deleted, the soak must observe: the Blood
-`ta_enter_blocked` decision matching the TypeScript oracle on every evaluated
-pool, no unexpected fallback on worker errors or timeouts, and steady reuse of
-one persistent worker process (no crash-restart churn, bounded RSS).
+**Failure policy (worker-absent) — fail closed.** When the gate is enabled and
+the kernel cannot answer — missing Blood binary, worker crash, request timeout,
+malformed JSON, a schema-invalid response, or a typed kernel error —
+`evaluateTaEnterBlocked` logs a warning naming the family and error code and
+returns `true`, which blocks the normal-lane ENTER exactly like a triggered
+damper. An unverifiable damper must not admit an entry it could not evaluate;
+rejecting the ENTER costs opportunity, not capital, and open positions/exits
+are untouched. With `TA_GATE_ENABLED=false` (`enabled=false`) the guard returns
+`false` without dispatching to Blood; that config switch is the kill switch.
+Primary evaluations increment the same per-family counters as the soak path
+(failures count as `fallbacks`), so `GET /v1/capabilities` → `bloodKernel` and
+`bun run blood:probe` keep reporting the retired family. The binary resolves
+like the renderers (`bun run verify:blood` builds
+`native/blood/.out/prism-blood-kernels`, or point `PRISM_BLOOD_BIN` at an
+existing build); a deployment without it fails the TA gate closed by design.
+`bench/blood-ta-enter-guard.test.ts` covers the kernel verdicts and each
+failure path (missing binary, crash, timeout, malformed JSON, wrong shape).
 
 **Phase 2A — entry / screening / sizing pipeline (batched).** The next slice
 wires the integer-exact engine-facing families into the scan/decision cycle

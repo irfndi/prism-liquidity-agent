@@ -13,7 +13,7 @@ import {
   shouldRotate,
 } from "../engine/market-runner.js";
 import { runnerNetAprPct } from "../engine/fee-capture.js";
-import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
+import type { TaSignal } from "../engine/ta-signals.js";
 
 const RUNNER = "runnerPool11111111111111111111111111111111111111";
 const FLAT = "flatPool22222222222222222222222222222222222222222";
@@ -222,8 +222,9 @@ describe("isMarketRunnerPool (non-market admission paths — field gap shape)", 
       athProximity: 1,
       extendedTop: true,
     };
-    // The normal lane IS blocked by this signal...
-    expect(isTaEnterBlocked(true, extendedTop)).toBe(true);
+    // The normal lane IS blocked by this signal (the Blood `ta_enter_blocked`
+    // kernel, pinned in bench/blood-ta-enter-guard.test.ts)...
+    expect(extendedTop.extendedTop).toBe(true);
     // ...but the runner exemption is exactly what checkTaEnterGate keys on,
     // so a classified runner never reaches the damper.
     expect(isRunner || false).toBe(true);

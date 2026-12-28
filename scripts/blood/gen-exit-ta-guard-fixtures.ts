@@ -8,7 +8,8 @@
 // - `isTaExhausted` / `taExhaustionNetPnlUsd` / `taExhaustionReasoning` /
 //   `taExhaustionPnlGateSatisfied` / `taExhaustionVote` /
 //   `maybeTaExhaustionExit` / `taExhaustionSignals` in `engine/ta-exhaustion.ts`
-// - `isTaEnterBlocked` in `engine/ta-signals.ts`
+// - `ta_enter_blocked`: frozen fixture oracle (TS predicate retired in Phase 4; the
+//   committed expected values are now pinned by `scripts/blood/parity-exit-ta-guards.ts`)
 // - `resolveExitMaturityMs` / `resolveTaMaturityFloorMs` in
 //   `engine/hold-policy.ts`
 // - `exit_order` is a pure precedence spec (not wired into
@@ -36,7 +37,6 @@ import {
   taExhaustionSignals,
   taExhaustionVote,
 } from "../../engine/ta-exhaustion.js";
-import { isTaEnterBlocked, type TaSignal } from "../../engine/ta-signals.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
 
 const FIXTURE_PATH = join(
@@ -519,19 +519,6 @@ function buildTaExhausted(): void {
 
 // ─── ta_enter_blocked ────────────────────────────────────────────────────────
 
-function taSignal(known: boolean, top: boolean, broken: boolean): TaSignal | null {
-  if (!known) return null;
-  return {
-    percentB: 0.5,
-    supertrendDirection: "up",
-    supportPrice: 100,
-    brokenSupport: broken,
-    atSupport: false,
-    athProximity: 0.8,
-    extendedTop: top,
-  };
-}
-
 function addTaEnterBlocked(
   name: string,
   enabled: boolean,
@@ -539,10 +526,9 @@ function addTaEnterBlocked(
   top: boolean,
   broken: boolean,
 ): void {
-  const expected = isTaEnterBlocked(enabled, taSignal(known, top, broken));
-  if (expected !== (enabled && known && (top || broken))) {
-    throw new Error(`isTaEnterBlocked drifted for ${name}`);
-  }
+  // Frozen oracle: the TS predicate was retired in Phase 4 batch 1 and Blood
+  // parity (`parity-exit-ta-guards.ts`) now pins these expected values.
+  const expected = enabled && known && (top || broken);
   taEnterBlockedRows.push({
     name,
     enabled,

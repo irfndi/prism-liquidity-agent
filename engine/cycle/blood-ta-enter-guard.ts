@@ -1,18 +1,28 @@
 /**
  * Blood-backed wiring for the `[ta-gate]` ENTER damper in the cycle path.
  *
- * The decision is the pure boolean `ta_enter_blocked` kernel already covered
- * by the `exit-ta-guards` parity family. With `PRISM_BLOOD_KERNEL_WORKER`
- * unset the in-process TypeScript predicate runs unchanged; when the flag is
- * enabled the persistent worker answers the same question and any worker
- * error or timeout falls back to the TypeScript predicate. The TypeScript
- * predicate stays in place as the fallback and the parity oracle.
+ * The decision is the pure boolean `ta_enter_blocked` kernel of the
+ * `exit-ta-guards` family, evaluated as the PRIMARY computation through the
+ * persistent Blood worker. The duplicated TypeScript predicate was retired in
+ * Phase 4 batch 1; the committed fixture
+ * `native/blood/fixtures/exit-ta-guard-cases.json` plus
+ * `scripts/blood/parity-exit-ta-guards.ts` are the frozen oracle.
+ *
+ * Failure policy (worker-absent, crash, timeout, malformed response, kernel
+ * error): FAIL CLOSED — the damper blocks the ENTER and logs a warning naming
+ * the repair path. An unverifiable damper must never admit an entry it could
+ * not evaluate; rejecting a normal-lane ENTER costs opportunity, not capital,
+ * and open positions/exits are untouched. With the gate disabled
+ * (`TA_GATE_ENABLED=false`, `enabled=false` here) the guard answers false
+ * without dispatching to Blood.
  */
 import { z } from "zod";
-import { runBloodKernelWithFallback, type BloodKernelWorker } from "../blood-kernels-worker.js";
-import { isTaEnterBlocked, type TaSignal } from "../ta-signals.js";
+import { runBloodKernelPrimary, type BloodKernelWorker } from "../blood-kernels-worker.js";
+import { createLogger } from "../logger.js";
+import type { TaSignal } from "../ta-signals.js";
 import type { JsonValue } from "../types.js";
 
+const logger = createLogger("BloodTaEnterGuard");
 const KERNEL_FAMILY = "exit-ta-guards";
 const ROW_NAME = "cycle-ta-enter";
 
@@ -55,17 +65,17 @@ const EMPTY_SECTIONS = {
   ta_pnl_gate_min: [],
 } as const;
 
-function kernelArgs(enabled: boolean, signal: TaSignal | null, expected: boolean): JsonValue {
+function kernelArgs(signal: TaSignal | null): JsonValue {
   return {
     ...EMPTY_SECTIONS,
     ta_enter_blocked: [
       {
         name: ROW_NAME,
-        enabled,
+        enabled: true,
         known: signal !== null,
         extended_top: signal?.extendedTop ?? false,
         broken_support: signal?.brokenSupport ?? false,
-        expected_blocks: expected,
+        expected_blocks: false,
       },
     ],
   };
@@ -74,29 +84,33 @@ function kernelArgs(enabled: boolean, signal: TaSignal | null, expected: boolean
 export interface TaEnterGuardKernelDeps {
   readonly worker?: BloodKernelWorker | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-  /** Opaque pool label for rate-limited shadow mismatch warnings. */
+  /** Opaque pool label for the failure warning. */
   readonly pool?: string | undefined;
 }
 
 /**
- * Evaluate the `[ta-gate]` ENTER damper. With the flag off this is the exact
- * TypeScript predicate; with the flag on it dispatches the same flags to the
- * persistent Blood worker and falls back to the TypeScript predicate on any
- * failure.
+ * Evaluate the `[ta-gate]` ENTER damper through the Blood `ta_enter_blocked`
+ * kernel. Returns false when the gate is disabled; on any kernel failure
+ * (missing binary, crash, timeout, malformed response, kernel error) fails
+ * CLOSED and returns true so the caller rejects the ENTER.
  */
 export async function evaluateTaEnterBlocked(
   enabled: boolean,
   signal: TaSignal | null,
   deps: TaEnterGuardKernelDeps = {},
 ): Promise<boolean> {
-  const fallback = isTaEnterBlocked(enabled, signal);
-  return runBloodKernelWithFallback<boolean>({
+  if (!enabled) return false;
+  const outcome = await runBloodKernelPrimary<boolean>({
     family: KERNEL_FAMILY,
-    args: kernelArgs(enabled, signal, fallback),
+    args: kernelArgs(signal),
     schema: resultSchema,
-    fallback: () => fallback,
     worker: deps.worker,
     env: deps.env,
-    pool: deps.pool,
   });
+  if (outcome.ok) return outcome.value;
+  const pool = deps.pool ?? "unknown";
+  logger.warn(
+    `[ta-gate] Blood ta_enter_blocked unavailable (${outcome.code}: ${outcome.message}) for ${pool} — fail-closed: blocking normal-lane ENTER`,
+  );
+  return true;
 }

@@ -253,14 +253,6 @@ export function assessTaSignal(input: TaSignalInput): TaSignal | null {
 }
 
 /**
- * ENTER damper — Lean `ta_enter_blocked` twin. Blocks only a known
- * extended top or broken support; disabled/unknown/calm pass (fail-open).
- */
-export function isTaEnterBlocked(enabled: boolean, signal: TaSignal | null): boolean {
-  return enabled && signal !== null && (signal.extendedTop || signal.brokenSupport);
-}
-
-/**
  * Profit-lock: an extended top only closes a position that is in profit —
  * an underwater position stays with the loss-side rules (never a forced
  * loss close on TA alone).

@@ -20,7 +20,7 @@ import {
 } from "../engine/blood-kernels-worker.js";
 import { poolScoreFinalCenti, poolScorePenaltyBps } from "../engine/pool-score.js";
 import { evaluateTaEnterBlocked } from "../engine/cycle/blood-ta-enter-guard.js";
-import { isTaEnterBlocked, type TaSignal } from "../engine/ta-signals.js";
+import type { TaSignal } from "../engine/ta-signals.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
@@ -456,7 +456,7 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
     }
   });
 
-  it("wired TA enter guard flag off skips the worker and matches TypeScript", async () => {
+  it("wired TA enter guard runs Blood primary with the worker flag off", async () => {
     const worker = createBloodKernelWorker({ binary });
     try {
       for (const fixture of TA_ENTER_FIXTURES) {
@@ -464,25 +464,11 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
           worker,
           env: {},
         });
-        expect(result, fixture.name).toBe(isTaEnterBlocked(fixture.enabled, fixture.signal));
-      }
-      expect(worker.activePid).toBeNull();
-      expect(worker.isRunning).toBe(false);
-    } finally {
-      worker.close();
-    }
-  });
-
-  it("wired TA enter guard flag on matches TypeScript across representative fixtures", async () => {
-    const worker = createBloodKernelWorker({ binary });
-    const env = { [BLOOD_KERNEL_WORKER_FLAG]: "1" };
-    try {
-      for (const fixture of TA_ENTER_FIXTURES) {
-        const result = await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, {
-          worker,
-          env,
-        });
-        expect(result, fixture.name).toBe(isTaEnterBlocked(fixture.enabled, fixture.signal));
+        const expected =
+          fixture.enabled &&
+          fixture.signal !== null &&
+          (fixture.signal.extendedTop || fixture.signal.brokenSupport);
+        expect(result, fixture.name).toBe(expected);
       }
       expect(worker.activePid).not.toBeNull();
       expect(worker.restarts).toBe(0);
@@ -829,21 +815,21 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
     }
   });
 
-  it("shadow mode works through the wired TA gate schema transform", async () => {
+  it("records per-family soak counters for the Blood-primary TA gate", async () => {
     resetBloodKernelShadowStats();
     const worker = createBloodKernelWorker({ binary });
-    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
     try {
-      for (const fixture of TA_ENTER_FIXTURES) {
-        const result = await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, {
+      const enabledFixtures = TA_ENTER_FIXTURES.filter((fixture) => fixture.enabled);
+      for (const fixture of enabledFixtures) {
+        await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, {
           worker,
-          env,
+          env: {},
           pool: "pool-ta",
         });
-        expect(result, fixture.name).toBe(isTaEnterBlocked(fixture.enabled, fixture.signal));
       }
-      expect(bloodKernelShadowStats(env)).toMatchObject({
-        calls: TA_ENTER_FIXTURES.length,
+      const stats = bloodKernelShadowStats({});
+      expect(stats.families["exit-ta-guards"]).toMatchObject({
+        calls: enabledFixtures.length,
         mismatches: 0,
         fallbacks: 0,
       });
@@ -852,20 +838,21 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
     }
   });
 
-  it("counts a TA gate shadow mismatch and returns the TypeScript decision", async () => {
+  it("counts a TA gate fallback and fails closed when the worker errors", async () => {
     resetBloodKernelShadowStats();
     const worker = createBloodKernelWorker({ binary });
-    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
     try {
-      worker.request = async () =>
-        JSON.stringify([{ family: "ta_enter_blocked", name: "cycle-ta-enter", blocks: true }]);
-      const result = await evaluateTaEnterBlocked(false, null, { worker, env, pool: "pool-ta" });
-      expect(result).toBe(false);
-      expect(bloodKernelShadowStats(env)).toMatchObject({
+      worker.request = async () => Promise.reject(new Error("simulated TA worker failure"));
+      const result = await evaluateTaEnterBlocked(true, TA_ENTER_FIXTURES[3]!.signal, {
+        worker,
+        env: {},
+        pool: "pool-ta",
+      });
+      expect(result).toBe(true);
+      expect(bloodKernelShadowStats({}).families["exit-ta-guards"]).toMatchObject({
         calls: 1,
-        mismatches: 1,
-        fallbacks: 0,
-        lastMismatchFamily: "exit-ta-guards",
+        mismatches: 0,
+        fallbacks: 1,
       });
     } finally {
       worker.close();
