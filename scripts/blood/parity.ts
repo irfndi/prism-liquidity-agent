@@ -32,7 +32,6 @@ import {
   computeCooldownForExit,
 } from "../../engine/cooldown.js";
 import { poolScoreFinalCentiOracle, poolScorePenaltyBpsOracle } from "./oracle-pool-score.js";
-import { findConsecutiveLossTrips } from "../../engine/pool-pnl-kill-switch.js";
 import type { StatsSource } from "../../engine/types.js";
 import { frozenConsecCodes } from "./oracle-small-predicates.js";
 import {
