@@ -8,7 +8,8 @@
  * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`,
  * `maker-unwind`, `strategy-guards`, `tx-priority`, `version-policy`,
  * `companion-guard`, `cooldown`, `low-yield`, `cooldown-win`, `fee-decay`,
- * `falling-knife`, `ta-profit-floor`, `market-stage`, `pool-score`) over both single
+ * `falling-knife`, `ta-profit-floor`, `market-stage`, `pool-score`,
+ * `ticket-sizing`) over both single
  * and batch NDJSON lines, and rejects every other family (those stay behind the
  * opt-in worker flag in tests).
  */
@@ -1396,6 +1397,68 @@ function smallPredicatesAnswer(family: string, rawArgs: string | undefined): Ser
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+interface TicketSizingCase {
+  name: string;
+  size_micro: number;
+  floor_micro: number;
+  static_min_micro: number;
+  static_max_micro: number;
+  lane_static_micro: number;
+  equity_micro: number;
+  min_pct_ppm: number;
+  max_pct_ppm: number;
+  lane_pct_ppm: number;
+}
+
+function ticketSizingRoundPct(equity: bigint, pct: bigint): bigint {
+  const whole = equity / 1_000_000n;
+  const rem = equity % 1_000_000n;
+  return whole * pct + (rem * pct + 500_000n) / 1_000_000n;
+}
+
+function ticketSizingBelowFixed(size: bigint, floor: bigint): boolean {
+  return size > 0n && floor > 0n && size < floor;
+}
+
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen ticket-sizing kernel.
+function ticketSizingRow(c: TicketSizingCase) {
+  const size = BigInt(c.size_micro);
+  const equity = BigInt(c.equity_micro);
+  const maxPct = BigInt(c.max_pct_ppm);
+  const lanePct = BigInt(c.lane_pct_ppm);
+  const below_fixed =
+    ticketSizingBelowFixed(size, BigInt(c.floor_micro)) ||
+    ticketSizingBelowFixed(size, BigInt(c.static_min_micro));
+  const pctBelow =
+    size > 0n &&
+    BigInt(c.min_pct_ppm) > 0n &&
+    equity > 0n &&
+    equity * BigInt(c.min_pct_ppm) > size * 1_000_000n;
+  const scaledMax = maxPct === 0n || equity === 0n ? null : ticketSizingRoundPct(equity, maxPct);
+  const capped = scaledMax === null ? size : scaledMax < size ? scaledMax : size;
+  const staticMax = BigInt(c.static_max_micro);
+  const maxCap = scaledMax === null ? staticMax : scaledMax < staticMax ? scaledMax : staticMax;
+  const laneScaled = lanePct === 0n || equity === 0n ? null : ticketSizingRoundPct(equity, lanePct);
+  const laneStatic = BigInt(c.lane_static_micro);
+  const laneCap =
+    laneScaled === null ? laneStatic : laneScaled < laneStatic ? laneScaled : laneStatic;
+  return {
+    name: c.name,
+    below_fixed,
+    below_min_ticket: below_fixed || pctBelow,
+    capped_micro: Number(capped),
+    clamped: capped < size,
+    max_cap_micro: Number(maxCap),
+    lane_cap_micro: Number(laneCap),
+  };
+}
+
+function ticketSizingAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: TicketSizingCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map(ticketSizingRow);
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 // oxlint-disable-next-line complexity -- test-only serve shim dispatches each frozen family.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
@@ -1415,6 +1478,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return runnerGuardsAnswer(family, rawArgs);
     case "sol-bid":
       return solBidAnswer(family, rawArgs);
+    case "ticket-sizing":
+      return ticketSizingAnswer(family, rawArgs);
     case "systemone":
       return systemOneAnswer(family, rawArgs);
     case "token2022":

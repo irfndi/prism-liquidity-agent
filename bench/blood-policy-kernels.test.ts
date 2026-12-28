@@ -987,6 +987,7 @@ function token2022KernelAnswer(
     }
     const args = item.args as {
       readonly entries?: ReadonlyArray<Token2022EntryInput>;
+      readonly tlv?: ReadonlyArray<Token2022ScreenInput>;
       readonly screen?: ReadonlyArray<Token2022ScreenInput>;
     };
     const rows: Array<{ family: string; name: string; verdict: boolean }> = [];
@@ -996,6 +997,12 @@ function token2022KernelAnswer(
         name: c.name,
         verdict: frozenToken2022EntryRejects(c.kind, c.config_unsafe, c.allow_transfer_fee),
       });
+    }
+    for (const c of args.tlv ?? []) {
+      const rejects = c.entries.some((e) =>
+        frozenToken2022EntryRejects(e.kind, e.config_unsafe, c.allow_transfer_fee),
+      );
+      rows.push({ family: "tlv", name: c.name, verdict: rejects });
     }
     for (const c of args.screen ?? []) {
       const rejects = c.entries.some((e) =>

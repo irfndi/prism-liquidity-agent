@@ -658,7 +658,17 @@ export function resolveRunnerBandGeometry(
   }
   const depthPct = config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT;
   const maxWidthBins = Math.max(3, Math.floor(config.maxRebalanceRangeBins ?? 200) + 1);
-  const band = resolveSolBidBand({ binStep, depthPct, maxWidthBins });
+  const widthDecision = decisions?.solBidWidth;
+  // Blood primary: the `sol-bid` width verdict is required; a missing or
+  // mismatched decision fails the band closed (never admits an unverified width).
+  const band = resolveSolBidBand(
+    { binStep, depthPct, maxWidthBins },
+    (requiredBinCount, cap) =>
+      widthDecision !== undefined &&
+      widthDecision.binCount === requiredBinCount &&
+      widthDecision.maxWidthBins === cap &&
+      widthDecision.ok,
+  );
   if (!band.feasible) {
     return {
       ok: false,

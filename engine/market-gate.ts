@@ -1,5 +1,6 @@
 import { assessRunnerPool, type RunnerPresetConfig } from "./runner-preset.js";
 import {
+  DOWNTREND_GUARD_MCAP_FLOOR,
   downtrendGuardRejectReason,
   type DowntrendAndMcapGuardInput,
 } from "./downtrend-entry-guard.js";
@@ -8,6 +9,7 @@ import {
   marketGateRequest,
   tvlThresholdRequest,
   type BloodEntryKernelRequest,
+  type DowntrendGuardDecision,
   type MarketGateDecision,
   type MarketGateRow,
 } from "./blood-entry-kernels.js";
@@ -758,11 +760,20 @@ function marketDowntrendAndMcapRejectReason(
   for (let i = 0; i < legs.length; i += 1) {
     const leg = legs[i];
     if (leg === undefined) continue;
-    const kernelVerdict = decisions.downtrendVerdicts.get(`${pool.address}|leg${i}`);
-    if (kernelVerdict === undefined) {
+    const kernelDecision = decisions.downtrendVerdicts.get(`${pool.address}|leg${i}`);
+    if (kernelDecision === undefined) {
       return bloodKernelUnavailableReason(`downtrend-guard decision missing for ${pool.address}`);
     }
-    const reason = downtrendGuardRejectReason(leg.input, kernelVerdict);
+    const expectedCombined =
+      kernelDecision.mcap === DOWNTREND_GUARD_MCAP_FLOOR
+        ? DOWNTREND_GUARD_MCAP_FLOOR
+        : kernelDecision.chart;
+    if (kernelDecision.combined !== expectedCombined) {
+      return bloodKernelUnavailableReason(
+        `downtrend-guard subverdict mismatch for ${pool.address} (combined=${kernelDecision.combined}, chart=${kernelDecision.chart}, mcap=${kernelDecision.mcap})`,
+      );
+    }
+    const reason = downtrendGuardRejectReason(leg.input, kernelDecision.combined);
     if (reason !== null) return reason;
   }
   return null;
@@ -950,7 +961,7 @@ function applyPerPairCap(
 export interface MarketGateKernelDecisions {
   readonly feeAprBelow: ReadonlyMap<string, boolean>;
   readonly turnover: ReadonlyMap<string, { readonly below: boolean; readonly above: boolean }>;
-  readonly downtrendVerdicts: ReadonlyMap<string, number>;
+  readonly downtrendVerdicts: ReadonlyMap<string, DowntrendGuardDecision>;
   readonly tvlThreshold: ReadonlyMap<
     string,
     { readonly belowFloor: boolean; readonly aboveMax: boolean }
@@ -1067,7 +1078,7 @@ export function buildMarketGateKernelBatch(
           }
         }
       }
-      const downtrendVerdicts = new Map<string, number>();
+      const downtrendVerdicts = new Map<string, DowntrendGuardDecision>();
       if (guardRows.length > 0) {
         for (const [name, verdict] of Object.entries(guardReq.read(result))) {
           downtrendVerdicts.set(name, verdict);

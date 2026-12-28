@@ -1597,6 +1597,169 @@ function prismViolations(doc: string, text: string, tree: CommandTree): Violatio
   return violations;
 }
 
+// ─── Blood count claims ──────────────────────────────────────────────────────
+
+function commaSeparated(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function bloodSubcommands(): string[] {
+  const text = readFileSync("native/blood/prism_kernels.blood", "utf8");
+  const body = /pub const FAMILIES[^=]*=\s*\[([\s\S]*?)\]/.exec(text)?.[1] ?? "";
+  return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "");
+}
+
+type FixtureCases = readonly unknown[];
+type FixtureFile = { readonly [key: string]: FixtureCases };
+
+function isFixtureCases(value: FixtureCases | FixtureFile): value is FixtureCases {
+  return Array.isArray(value);
+}
+
+function fixtureRowCount(): number {
+  const dir = "native/blood/fixtures";
+  if (!existsSync(dir)) return 0;
+  let rows = 0;
+  for (const file of readdirSync(dir).filter((name) => name.endsWith("-cases.json"))) {
+    const parsed: FixtureCases | FixtureFile = JSON.parse(readFileSync(`${dir}/${file}`, "utf8"));
+    if (isFixtureCases(parsed)) rows += parsed.length;
+    else for (const cases of Object.values(parsed)) rows += cases.length;
+  }
+  return rows;
+}
+
+interface BloodCounts {
+  readonly kernelCount: number;
+  readonly frameCount: number;
+  readonly subcommandCount: number;
+  readonly testCount: number;
+  readonly rowCount: number;
+}
+
+function bloodCountClaimViolations(migration: string, counts: BloodCounts): Violation[] {
+  const doc = "docs/blood-migration.md";
+  const claims: ReadonlyArray<readonly [boolean, string, string]> = [
+    [
+      migration.includes(`${counts.kernelCount} kernel families`),
+      "kernel family count",
+      `must state ${counts.kernelCount} kernel families`,
+    ],
+    [
+      migration.includes(`${counts.frameCount} frame families`),
+      "frame family count",
+      `must state ${counts.frameCount} frame families`,
+    ],
+    [
+      migration.includes(`${counts.subcommandCount} subcommands`),
+      "subcommand count",
+      `must state ${counts.subcommandCount} subcommands`,
+    ],
+    [
+      migration.includes(`${counts.testCount} named tests`),
+      "Blood test count",
+      `must state ${counts.testCount} named tests`,
+    ],
+    [
+      migration.includes(`${commaSeparated(counts.rowCount)} fixture rows`),
+      "fixture row count",
+      `must state ${commaSeparated(counts.rowCount)} fixture rows`,
+    ],
+  ];
+  return claims.filter(([ok]) => !ok).map(([, claim, reason]) => ({ doc, claim, reason }));
+}
+
+function bloodStatusCountViolations(migration: string, kernelCount: number): Violation[] {
+  const doc = "docs/blood-migration.md";
+  const totalMatch =
+    /Blood is the primary computation for (\d+) of the\s+(\d+) integer kernel families/.exec(
+      migration,
+    );
+  const primaryMatch = /Blood-primary kernel families \((\d+),/.exec(migration);
+  const unwiredMatch = /unwired kernel families \((\d+)\)/.exec(migration);
+  const docTotal = Number(totalMatch?.[2]);
+  const docPrimary = Number(primaryMatch?.[1]);
+  const docUnwired = Number(unwiredMatch?.[1]);
+  const violations: Violation[] = [];
+  if (docTotal !== kernelCount || docPrimary + docUnwired !== kernelCount) {
+    violations.push({
+      doc,
+      claim: "wired/unwired status total",
+      reason: `primary + unwired must equal ${kernelCount} kernel families`,
+    });
+  }
+  if (docPrimary !== Number(totalMatch?.[1])) {
+    violations.push({
+      doc,
+      claim: "primary family count",
+      reason: "status sentence and wiring-status heading disagree",
+    });
+  }
+  return violations;
+}
+
+function bloodGateListViolations(migration: string, subcommands: readonly string[]): Violation[] {
+  const doc = "docs/blood-migration.md";
+  const gateStart = migration.indexOf("### The gate and its shape");
+  const end = migration.indexOf("- `native/blood/kernel_tests.blood`", gateStart);
+  const gatePart = gateStart < 0 ? "" : migration.slice(gateStart, end === -1 ? undefined : end);
+  return subcommands
+    .filter((family) => !gatePart.includes(`\`${family}\``))
+    .map((family) => ({
+      doc,
+      claim: `\`${family}\``,
+      reason: "missing from the gate subcommand list",
+    }));
+}
+
+function bloodAgentsCountViolations(agents: string, counts: BloodCounts): Violation[] {
+  const violations: Violation[] = [];
+  if (
+    !agents.includes(
+      `${commaSeparated(counts.rowCount)} rows across ${counts.kernelCount} families`,
+    )
+  ) {
+    violations.push({
+      doc: "AGENTS.md",
+      claim: "fixture row count",
+      reason: `must state ${commaSeparated(counts.rowCount)} rows across ${counts.kernelCount} families`,
+    });
+  }
+  if (!agents.includes(`${counts.subcommandCount} subcommands`)) {
+    violations.push({
+      doc: "AGENTS.md",
+      claim: "subcommand count",
+      reason: `must state ${counts.subcommandCount} subcommands`,
+    });
+  }
+  return violations;
+}
+
+function bloodCountViolations(): Violation[] {
+  const migration = readFileSync("docs/blood-migration.md", "utf8");
+  const parity = readFileSync("scripts/blood/parity.ts", "utf8");
+  const kernelBody = /const FAMILIES = \[([\s\S]*?)\n\];/.exec(parity)?.[1] ?? "";
+  const kernelCount = kernelBody
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0).length;
+  const subcommands = bloodSubcommands();
+  const counts: BloodCounts = {
+    kernelCount,
+    frameCount: subcommands.length - kernelCount,
+    subcommandCount: subcommands.length,
+    testCount: (readFileSync("native/blood/kernel_tests.blood", "utf8").match(/\btest\s+"/g) ?? [])
+      .length,
+    rowCount: fixtureRowCount(),
+  };
+  const agents = readFileSync("AGENTS.md", "utf8");
+  return [
+    ...bloodCountClaimViolations(migration, counts),
+    ...bloodStatusCountViolations(migration, kernelCount),
+    ...bloodGateListViolations(migration, subcommands),
+    ...bloodAgentsCountViolations(agents, counts),
+  ];
+}
+
 function checkDocs(entries: DocEntry[]): Violation[] {
   // One token pass over the source tree replaces a whole-repo regex per env
   // claim (the O(docs x repo-text) scan dominated this audit).
@@ -1616,6 +1779,7 @@ function checkDocs(entries: DocEntry[]): Violation[] {
     ...tier2ResearchViolations(),
     ...envOnlyDocViolations(),
     ...migrationDocViolations(),
+    ...bloodCountViolations(),
     ...licenseViolations(),
   ];
 }

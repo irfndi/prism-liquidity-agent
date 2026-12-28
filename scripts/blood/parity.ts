@@ -49,7 +49,7 @@ import {
 import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
 import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing.js";
-import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
+import { frozenApplyEntryPercentageCeiling as applyEntryPercentageCeiling } from "./oracle-ticket-sizing.js";
 import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
 import { cooldownWin } from "./parity-cooldown-win.js";

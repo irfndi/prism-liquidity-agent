@@ -22,8 +22,8 @@ device C and parity-gated against the Blood CPU binary for dev sweeps — see
 
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
-Blood shadow-oracle parity lane covers its integer decision surface (45 kernel
-families, 14 frame families, 59 subcommands), and nothing in
+Blood shadow-oracle parity lane covers its integer decision surface (46 kernel
+families, 14 frame families, 60 subcommands, plus `serve`), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
@@ -35,6 +35,8 @@ shelled with no Blood family are `clamp_thr` (called as `lean::clamp_fee_il`) an
 integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
+
+**Current measured totals:** 46 kernel families (46 Blood primary, 0 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 352 named Blood tests, 17,310 fixture rows.
 
 **Blood-primary kernel families (46, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -64,15 +66,15 @@ output columns are not consumed by any production call site.
 | Primary family | Wired at call site | Unwired subkernels |
 | --- | --- | --- |
 | `exit-ta-guards` | `ta_enter_blocked` | `exit_order`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires`, `ta_exhausted`, `ta_income_c`, `ta_outgo_c`, `ta_gain_c`, `ta_loss_c`, `ta_known`, `ta_label`, `ta_nonnegative`, `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`, `ta_maturity_rt_h`, `ta_maturity_dynamic_h`, `ta_maturity_ge`, `ta_maturity_h`, `ta_signed_loss_c`, `ta_pnl_gate_min` |
-| `entry-band` | band-fit `cases`, `funded_bounds` | `oor_side` |
-| `downtrend-guard` | `combined` | `chart`, `mcap` |
+| `entry-band` | band-fit `cases`, `funded_bounds`, `oor_side` | — |
+| `downtrend-guard` | `combined`, `chart`, `mcap` | — |
 | `runner-guards` | `runner_provenance`, `scale_in_band`, `scale_in_topup`, `net_bleed_range`, `falling_knife` | — |
-| `sol-bid` | `lane`, `entry`, `fill` | `width` |
-| `ticket-sizing` | `min_ticket_below` (`below_min_ticket`) | `below_fixed_floor`, `pct_capped_micro`, `entry_cap_micro` outputs |
+| `sol-bid` | `lane`, `entry`, `fill`, `width` | — |
+| `ticket-sizing` | `min_ticket_below` (`below_min_ticket`), `below_fixed_floor`, `pct_capped_micro` | `entry_cap_micro` outputs |
 | `policy-guards` | `lane_cap_allows`, `should_hold_for_supervised_approval`, `rebalance_direction_ok`, `cooldown_min_reentry_floor`, `reshape_due` | `active_depth_cap_cents`, `entry_range_compatible` |
 | `strategy-guards` | `drift_rejects`, `accrual_allowed` | `fee_known` |
 | `version-policy` | `version_policy_blocks_action` (`blocks_action`), `version_policy_blocks_enter` (`blocks_enter`) | — |
-| `token2022` | `token2022_entry_rejects`, `token2022_screen_safe` | `token2022_tlv_rejects` |
+| `token2022` | `token2022_entry_rejects`, `token2022_screen_safe`, `token2022_tlv_rejects` | — |
 
 **Phase 4 batch 22 — unwired subkernel cleanup.** After batches 19-21, the remaining integer-exact
 subkernels in primary families were wired through the shared primary path
@@ -88,16 +90,15 @@ subkernels in primary families were wired through the shared primary path
 - `entry-band`: `funded_bounds` (funded-bounds clamp in live entry planning;
   worker-unavailable fail-closed; the width-preservation stretch stays
   host-side policy). The paper executor keeps a synchronous host mirror because
-  its Effect host (`test:tear`) runs synchronously. `oor_side` stays
-  TypeScript for now: its production consumers (`hot-window-sol-bid` exit and
-  the sync range-tracking helpers) are synchronous pure paths.
+  its Effect host (`test:tear`) runs synchronously. `oor_side` stayed
+  TypeScript in this batch and was wired in the subkernel follow-up below.
 - `runner-guards`: `scale_in_band`, `scale_in_topup` (exact integer-cent
   projection; non-cent inputs stay on the documented host split; the paper
   path keeps a sync mirror) and `net_bleed_range` (failure policy fail-closed:
   not in range). `falling_knife` was already made primary in batch 20.
 - `sol-bid`: `entry` (batched with the lane decision; fail-closed) and `fill`
-  (paper fill evidence; fail-closed). `width` stays TypeScript: it is evaluated
-  inside the float `resolveSolBidBand` geometry (`Math.log`/`Math.pow`).
+  (paper fill evidence; fail-closed). `width` stayed TypeScript in this batch
+  and was wired in the subkernel follow-up below.
 - `strategy-guards`: `fee_known` stays TypeScript — `hasMeasuredFees` is a
   synchronous provenance-string predicate threaded through dozens of sync
   gate/sizing call sites, outside an integer-exact asynchronous surface.
@@ -108,6 +109,44 @@ subkernels in primary families were wired through the shared primary path
   lossy at the call boundary); the boolean vote subkernels sit behind the same
   synchronous vote. They remain documented in the table above as the next
   candidate when the quantized path gains an async seam.
+
+**Subkernel follow-up — cheap unwired subkernel wiring (2026-12-28).**
+The cheap unwired subkernels remaining after batch 22 were wired through the
+shared primary path (no TypeScript twin; the mirrored helpers were deleted or
+moved to frozen parity oracles):
+
+- `entry-band` `oor_side`: `classifyOorSideKernel` in
+  `engine/blood-entry-subkernels.ts` (failure policy fail-safe: `null` =
+  in range). The retired `classifyOorSide` TS twin was deleted; its live
+  consumers (`engine/cycle/live-pool-valuation.ts`,
+  `engine/cycle/live-rebalance-evaluation.ts`) call the kernel at their
+  async seams, and `hot-window-sol-bid` takes the precomputed `oorSide`
+  verdict from `engine/cycle/live-pool-support.ts`.
+- `downtrend-guard` `chart` and `mcap`: `downtrendGuardRequest` now populates
+  all three subkernel row sets and returns `{ combined, chart, mcap }` per
+  leg; `engine/market-gate.ts` consumes both subverdicts (a missing or
+  inconsistent subverdict fails the leg closed as `[blood-kernel-unavailable]`).
+- `sol-bid` `width`: `solBidWidthOkKernel` in
+  `engine/blood-entry-subkernels.ts` decides the research band's bin count;
+  `resolveSolBidBand` takes the width decision as an injected check
+  (fail-closed when the decision is absent or mismatched) and the retired
+  `solBidWidthFeasible` TS twin was deleted (frozen copy stays in
+  `scripts/blood/oracle-sol-bid.ts`).
+- `ticket-sizing` `below_fixed_floor` / `pct_capped_micro`: `minTicketRequest`
+  now fills the cap inputs and returns the full micro-USD decision;
+  `entryPercentageCeilingUsdKernel` replaces the deleted
+  `applyEntryPercentageCeiling` TS twin at the live ENTER ceiling sites
+  (failure policy: keep the uncapped size). The `entry_cap_micro` outputs
+  (`dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd`) stay TypeScript for now:
+  their callers include synchronous replay/startup sizing paths.
+- `token2022` `token2022_tlv_rejects`: the mint screen batches `tlv` rows with
+  the entry/screen rows and requires the whole-mint TLV verdict (a missing TLV
+  verdict fails closed as a partial result).
+
+Still TypeScript (not wired in this batch): `ticket-sizing` `entry_cap_micro`
+outputs, `policy-guards` `active_depth_cap_cents` /
+`entry_range_compatible`, and `strategy-guards` `fee_known`; their consumers
+are synchronous pure sizing/range/provenance paths without a cheap async seam.
 
 **Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
 back-compat before 1.0. Until Blood reaches `1.0` stable, always track and
@@ -2002,7 +2041,8 @@ answers the family.
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (`pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
+  (60 subcommands, plus `serve` for the persistent worker mode:
+  `pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
   `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
   `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`, `fee-decay`,
   `entry-band`, `policy-guards`, `runner-guards`, `exit-ta-guards`,
@@ -2010,8 +2050,10 @@ answers the family.
   `falling-knife`, `normal-bidask`, `ta-profit-floor`, `downtrend-guard`,
   `tremor-exit`, `maker-unwind`, `companion-guard`, `companion-card`, `token2022`, `tx-priority`, `version-policy`, `copy-signal`, `clmm-paper`, `sol-bid`, `systemone`, `strategy-guards`, `tui`,
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
-  `report`, `portfolio`, `small-predicates`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 316 named tests: the Lean laws for every ported kernel
+  `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
+  `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
+  `small-predicates`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 352 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,

@@ -149,15 +149,19 @@ function tsExpectations(): Record<string, Record<string, unknown>> {
       "pool-a": { feeAprBelow: false, turnoverBelow: true, turnoverAbove: false },
     },
     "downtrend-guard": {
-      "leg-0": evaluateDowntrendAndMcapGuard({
-        isMajor: false,
-        tokenSymbol: "AAA",
-        tokenMcapUsd: 100_000,
-        drawdownFrom24hHighPct: 0.45,
-        priceChange1hPct: 0.02,
-        priceChange24hPct: -0.2,
-        minTokenMcapUsd: 250_000,
-      }).verdict,
+      "leg-0": {
+        combined: evaluateDowntrendAndMcapGuard({
+          isMajor: false,
+          tokenSymbol: "AAA",
+          tokenMcapUsd: 100_000,
+          drawdownFrom24hHighPct: 0.45,
+          priceChange1hPct: 0.02,
+          priceChange24hPct: -0.2,
+          minTokenMcapUsd: 250_000,
+        }).verdict,
+        chart: 2,
+        mcap: 1,
+      },
     },
     "entry-band": {
       fits: true,
@@ -168,7 +172,14 @@ function tsExpectations(): Record<string, Record<string, unknown>> {
     "min-ticket": {
       // Blood-primary family: size 50 clears the effective floor (kernel false),
       // which is also the fail-open worker-unavailable policy result.
-      entry: false,
+      entry: {
+        belowFixed: false,
+        belowMinTicket: false,
+        cappedMicro: 50_000_000,
+        clamped: false,
+        maxCapMicro: 0,
+        laneCapMicro: 0,
+      },
     },
   };
 }
@@ -218,7 +229,11 @@ function faithfulResponder(
         return {
           family: item.family,
           ok: true,
-          result: JSON.stringify([{ family: "combined", name: "leg-0", verdict: 1 }]),
+          result: JSON.stringify([
+            { family: "combined", name: "leg-0", verdict: 1 },
+            { family: "chart", name: "leg-0", verdict: 2 },
+            { family: "mcap", name: "leg-0", verdict: 1 },
+          ]),
         };
       }
       if (item.family === "entry-band") {
@@ -255,7 +270,17 @@ function faithfulResponder(
         return {
           family: item.family,
           ok: true,
-          result: JSON.stringify([{ name: "entry", below_min_ticket: false }]),
+          result: JSON.stringify([
+            {
+              name: "entry",
+              below_fixed: false,
+              below_min_ticket: false,
+              capped_micro: 50_000_000,
+              clamped: false,
+              max_cap_micro: 0,
+              lane_cap_micro: 0,
+            },
+          ]),
         };
       }
       return {
@@ -532,7 +557,16 @@ describe("primary volume-auth and bin-utilization failure policy", () => {
     const result = await runBloodEntryBatch([request], { worker, env: {} });
     expect(worker.calls).toHaveLength(1);
     expect(worker.calls[0]?.map((item) => item.family)).toEqual(["ticket-sizing"]);
-    expect(request.read(result)).toEqual({ entry: false });
+    expect(request.read(result)).toEqual({
+      entry: {
+        belowFixed: false,
+        belowMinTicket: false,
+        cappedMicro: 50_000_000,
+        clamped: false,
+        maxCapMicro: 0,
+        laneCapMicro: 0,
+      },
+    });
     const stats = bloodKernelShadowStats({});
     expect(stats.families["ticket-sizing"]?.calls).toBe(1);
     expect(stats.families["ticket-sizing"]?.fallbacks).toBe(0);
@@ -547,7 +581,32 @@ describe("primary volume-auth and bin-utilization failure policy", () => {
       { name: "zero", sizeUsd: 0, input: { minEntrySizeUsd: 10 } },
     ]);
     const result = await runBloodEntryBatch([request], { worker, env: {} });
-    expect(request.read(result)).toEqual({ below: true, missing: false, zero: false });
+    expect(request.read(result)).toEqual({
+      below: {
+        belowFixed: true,
+        belowMinTicket: true,
+        cappedMicro: 5_000_000,
+        clamped: false,
+        maxCapMicro: 0,
+        laneCapMicro: 0,
+      },
+      missing: {
+        belowFixed: false,
+        belowMinTicket: false,
+        cappedMicro: 0,
+        clamped: false,
+        maxCapMicro: 0,
+        laneCapMicro: 0,
+      },
+      zero: {
+        belowFixed: false,
+        belowMinTicket: false,
+        cappedMicro: 0,
+        clamped: false,
+        maxCapMicro: 0,
+        laneCapMicro: 0,
+      },
+    });
     const stats = bloodKernelShadowStats({});
     expect(stats.families["ticket-sizing"]?.fallbacks).toBe(1);
   });

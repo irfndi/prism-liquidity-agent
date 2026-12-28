@@ -18,6 +18,11 @@
  * - execution toggles: dynamic priority enables outbound guards; the landing
  *   mapping keeps `unknown` distinct from `expired`.
  */
+import {
+  solBidBandCandidate,
+  SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
+} from "../engine/sol-bid-research.js";
+import { frozenSolBidWidthFeasible } from "../scripts/blood/oracle-sol-bid.js";
 import { describe, it, expect, beforeEach } from "vitest";
 import * as Effect from "effect/Effect";
 import {
@@ -63,6 +68,7 @@ function runnerKernelDecisions(
   config: {
     readonly solBidResearchEnabled?: boolean;
     readonly paperTrading?: boolean;
+    readonly solBidResearchDepthPct?: number;
     readonly launchRunnerDipPct?: number;
     readonly launchRunnerHalfWidthBins?: number;
     readonly maxRebalanceRangeBins?: number;
@@ -75,9 +81,22 @@ function runnerKernelDecisions(
     config.launchRunnerHalfWidthBins,
     config.maxRebalanceRangeBins,
   );
+  const candidate = solBidBandCandidate({
+    binStep,
+    depthPct: config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
+    maxWidthBins: Math.max(3, Math.floor(config.maxRebalanceRangeBins ?? 200) + 1),
+  });
   return {
     solBidResearchActive: config.solBidResearchEnabled === true && config.paperTrading === true,
     solBidEntryAdmitted: true,
+    solBidWidth:
+      candidate === null
+        ? undefined
+        : {
+            binCount: candidate.binCount,
+            maxWidthBins: candidate.maxWidthBins,
+            ok: frozenSolBidWidthFeasible(candidate.binCount, candidate.maxWidthBins),
+          },
     entryBand: { dipOffset, halfWidth, fits: true },
   };
 }
