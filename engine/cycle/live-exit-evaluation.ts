@@ -10,7 +10,7 @@ import { PositionRecord } from "../db-service.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
 import { isFeeDecayNormalLane, measureFeeDecayFees1h } from "../fee-decay-exit.js";
-import { closeCostKnobsFromConfig, configEconomicExitMaturityMs } from "../close-costs.js";
+import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { evaluateFeeIlExit, evaluateYieldRegressionExit } from "./decide-pool.js";
 import { evaluateLaunchFeeIlExit, evaluateLiveFeeIlExit } from "./fee-il-live-kernels.js";
 import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
@@ -25,7 +25,7 @@ import {
   type QuantizedPoolContext,
   type QuantizedPositionInput,
 } from "./quantized-pool-context.js";
-import { economicExitRoundTripCostUsd, resolveTaMaturityFloorMs } from "../hold-policy.js";
+import { economicExitRoundTripCostUsd } from "../hold-policy.js";
 import {
   isLaunchRunnerPosition,
   scaleInTopUpUsd,
@@ -37,28 +37,16 @@ import {
   launchPositionExit,
 } from "../blood-launch-exit-kernels.js";
 import { evaluateAgeExitReason } from "./live-exit-age-gates.js";
-import {
-  resolvePaperTaProjectionCloseCostsUsd,
-  resolveSolBidCurrentXLegValueUsd,
-} from "../paper-execution.js";
-import {
-  paperCloseCostDepsFromConfig,
-  paperRebalanceCostsUsd,
-  parseJsonMetadata,
-  resolvePaperCloseCostsUsd,
-  type PaperPositionEvent,
-} from "../paper-ledger.js";
-import { computeHodlValueUsd, hasMeasuredEntryOverhead } from "../pnl.js";
+import { parseJsonMetadata } from "../paper-ledger.js";
+import { computeHodlValueUsd } from "../pnl.js";
 import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
 import { normalBidAskAboveRangeExitReason } from "../normal-bidask-lifecycle.js";
 import {
-  isPositionLossCapBreached,
   positionLossCapReasoning,
   positionLossFraction,
   resolveEffectiveMaxPositionLossPct,
 } from "../position-loss-cap.js";
 
-import { solBidResearchActive } from "../sol-bid-research.js";
 import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
   DEFAULT_TREMOR_EXIT_DROP_PCT,
@@ -76,20 +64,24 @@ import { staleReadForcedExitReasoning } from "../stale-position-read.js";
 import {
   TA_EXHAUSTION_MIN_POINTS,
   resolveTaExhaustionPolicy,
-  taExhaustionNetPnlUsd,
-  taExhaustionVote,
+  type TaExhaustionPolicy,
 } from "../ta-exhaustion.js";
+import {
+  evaluateDustExitKernel,
+  evaluateEconomicExitMaturityKernel,
+  evaluateLossMagnitudeKernel,
+  evaluateTaExhaustionVoteKernel,
+  evaluateTaMaturityFloorKernel,
+} from "../blood-exit-ta-guard-kernels.js";
 import { maybeTaExhaustionExitKernel } from "./ta-profit-floor-kernels.js";
 import { assessTaSignal, isTaProfitLock } from "../ta-signals.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
 import { isTvlDropContradictedByOnChain } from "../tvl-drop-guard.js";
 import { AgentDecision, hasMeasuredFees } from "../types.js";
 import {
-  DAY_MS,
   EMPTY_TOKEN_PRICES,
   MAX_TRACKED_POOL_STATE,
   MAX_WARNED_POOLS,
-  TA_PENDING_READ_TIMEOUT,
   logger,
 } from "./cycle-support.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
@@ -113,6 +105,7 @@ import {
   type MakerUnwindWiringVerdict,
 } from "./live-rebalance-evaluation.js";
 import { evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
+import { createLiveTaProjection } from "./live-ta-projection.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
@@ -121,7 +114,6 @@ import {
   bonusStageIsActive,
   buildDustExitReasoning,
   buildW15ExitReasoning,
-  isDustExit,
 } from "./program-policy.js";
 import * as Effect from "effect/Effect";
 import type { BonusStageVerdict } from "../bonus-stage.js";
@@ -299,187 +291,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     }
     return null;
   }
-  // Shared TA/TP close projection helpers: live vs paper accounting, pending
-  // income reads, transfer-fee provenance and paper rebalance/close costs.
-  // Mirrors the EXIT execution dispatch: live mode always uses live
-  // accounting, and paper mode's PAPER_MODE_EXIT_LIVE hybrid uses it for a
-  // live-identity position. The projection must price the close the selected
-  // executor will actually run.
-  function taLiveAccounting(position: PositionRecord): boolean {
-    return (
-      !rt.config.paperTrading ||
-      (rt.config.paperModeExitLive === true && position.positionPubKey !== null)
-    );
-  }
-  /**
-   * Selected paper close cost for the projection when the SOL deep-bid
-   * research lane is active: the same shared helper the paper settlement uses
-   * (X-leg-only swap cost), so projection and close agree. Undefined preserves
-   * the generic paper/live calculation.
-   */
-  function researchTaCloseCostsUsd(position: PositionRecord, ageMs: number): number | undefined {
-    if (taLiveAccounting(position)) return undefined;
-    if (!solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading)) {
-      return undefined;
-    }
-    return resolvePaperCloseCostsUsd(
-      position,
-      paperCloseCostDepsFromConfig(rt.config),
-      Math.max(ageMs, 0) / DAY_MS,
-      resolveSolBidCurrentXLegValueUsd(position, frame.pool),
-    );
-  }
-  // A live close withdraws pending swap fees and sweeps pending LM rewards;
-  // the mark (position holdings) includes neither. Reads are bounded so a
-  // stalled RPC can never hold an exit gate (and the loss-side exits queued
-  // behind it); a timeout or failed read is unknown (NaN), never zero.
-  function readTaPendingFeesUsd(position: PositionRecord): Effect.Effect<number, never> {
-    if (!taLiveAccounting(position) || position.positionPubKey === null) {
-      return Effect.succeed(0);
-    }
-    const read = rt.adapter.getClaimableFeesUsd;
-    if (read === undefined) return Effect.succeed(Number.NaN);
-    return read(frame.poolAddress, position.positionPubKey).pipe(
-      Effect.timeout(TA_PENDING_READ_TIMEOUT),
-      Effect.map((usd) => (usd === null ? Number.NaN : usd)),
-      Effect.catch(() => Effect.succeed(Number.NaN)),
-    );
-  }
-  function readTaPendingRewardsUsd(position: PositionRecord): Effect.Effect<number, never> {
-    if (!taLiveAccounting(position) || position.positionPubKey === null) {
-      return Effect.succeed(0);
-    }
-    const read = rt.adapter.getClaimableRewardsUsd;
-    if (read === undefined) return Effect.succeed(Number.NaN);
-    return read(frame.poolAddress, position.positionPubKey).pipe(
-      Effect.timeout(TA_PENDING_READ_TIMEOUT),
-      Effect.map((usd) => (usd === null ? Number.NaN : usd)),
-      Effect.catch(() => Effect.succeed(Number.NaN)),
-    );
-  }
-  // A Token-2022 transfer-fee leg makes the mark/pending USD (gross amounts)
-  // differ from the close withdrawal (exclude-transfer-fee amounts). Mint
-  // authorities are cached; a fee leg or an unreadable mint makes the
-  // projection unknown rather than guessing a sign.
-  function readTaNetAmountsKnown(position: PositionRecord): Effect.Effect<boolean, never> {
-    if (!taLiveAccounting(position)) return Effect.succeed(true);
-    return Effect.all(
-      [
-        rt.adapter.getMintAuthorities(frame.pool.tokenX),
-        rt.adapter.getMintAuthorities(frame.pool.tokenY),
-      ],
-      { concurrency: 2 },
-    ).pipe(
-      Effect.map(([x, y]) => x.transferFeeEnabled !== true && y.transferFeeEnabled !== true),
-      Effect.catch(() => Effect.succeed(false)),
-    );
-  }
-  function projectionMarkKnown(pos: PositionRecord): boolean {
-    if (frame.isStaleRead(pos)) return false;
-    return pos.valueMarkKnown === true;
-  }
-  function projectionEntryOverheadKnown(pos: PositionRecord, liveAccounting: boolean): boolean {
-    if (!(liveAccounting && pos.positionPubKey !== null)) return true;
-    return hasMeasuredEntryOverhead(pos.entryOverheadUsd);
-  }
-  function projectionPaperEvents(
-    pos: PositionRecord,
-    liveAccounting: boolean,
-  ): Effect.Effect<ReadonlyArray<PaperPositionEvent>, never> {
-    if (liveAccounting) return Effect.succeed([]);
-    return rt.db
-      .getPositionEventsByPosition(pos.positionId)
-      .pipe(Effect.catch(() => Effect.succeed([])));
-  }
-  function projectionCloseCostsUsd(
-    pos: PositionRecord,
-    liveAccounting: boolean,
-    ageMs: number,
-    rebalanceCostsUsd: number,
-    events: ReadonlyArray<PaperPositionEvent>,
-  ): number | undefined {
-    const researchCloseCostsUsd = researchTaCloseCostsUsd(pos, ageMs);
-    if (researchCloseCostsUsd !== undefined) return researchCloseCostsUsd;
-    if (liveAccounting) return undefined;
-    return resolvePaperTaProjectionCloseCostsUsd(
-      pos,
-      paperCloseCostDepsFromConfig(rt.config),
-      rebalanceCostsUsd,
-      events,
-      frame.pool,
-    );
-  }
-  function projectionNetPnlUsd(input: {
-    readonly pos: PositionRecord;
-    readonly liveAccounting: boolean;
-    readonly ageMs: number;
-    readonly rebalanceCostsUsd: number;
-    readonly pendingFeesUsd: number;
-    readonly pendingRewardsUsd: number;
-    readonly netAmountsKnown: boolean;
-    readonly closeCostsUsd: number | undefined;
-  }): number {
-    const { pos, liveAccounting } = input;
-    return taExhaustionNetPnlUsd({
-      depositedUsd: pos.depositedUsd,
-      currentValueUsd: pos.currentValueUsd,
-      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
-      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-      pendingFeesUsd: input.pendingFeesUsd,
-      pendingRewardsUsd: input.pendingRewardsUsd,
-      rebalanceCostsUsd: input.rebalanceCostsUsd,
-      markKnown: pos.valueMarkKnown === true,
-      // A live row without a measured entry overhead settles as NULL
-      // (exitOverheadUnknown); its projection is unknown too.
-      entryOverheadKnown: projectionEntryOverheadKnown(pos, liveAccounting),
-      transferFeeKnown: input.netAmountsKnown,
-      ageMs: input.ageMs,
-      paperTrading: !liveAccounting,
-      swapCostPct: rt.config.runnerSwapCostPct,
-      harvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
-      conversionCostPct: rt.config.feeCaptureConversionCostPct,
-      txCostUsd: rt.config.harvestTxCostUsdEst,
-      ...(input.closeCostsUsd !== undefined ? { closeCostsUsd: input.closeCostsUsd } : undefined),
-    });
-  }
-  /**
-   * Projected realized net P&L at close (mark + claimed fees/rewards + pending
-   * live income − basis − prior paper rebalance costs − modeled close costs),
-   * or NaN when any input is unknown (stale/blind mark, unreadable pending
-   * income, missing entry overhead, transfer-fee leg). Shared by the TA-
-   * exhaustion and `[tp-target]` profit gates so neither closes at a loss
-   * claiming profit.
-   */
-  function projectPositionNetPnlUsd(pos: PositionRecord): Effect.Effect<number, never> {
-    return Effect.gen(function* () {
-      if (!projectionMarkKnown(pos)) return Number.NaN;
-      const liveAccounting = taLiveAccounting(pos);
-      const ageMs = Math.max(Date.now() - pos.timestamp, 0);
-      const events = yield* projectionPaperEvents(pos, liveAccounting);
-      const rebalanceCostsUsd = liveAccounting ? 0 : paperRebalanceCostsUsd(events, pos.positionId);
-      const [pendingFeesUsd, pendingRewardsUsd, netAmountsKnown] = yield* Effect.all(
-        [readTaPendingFeesUsd(pos), readTaPendingRewardsUsd(pos), readTaNetAmountsKnown(pos)],
-        { concurrency: 3 },
-      );
-      const closeCostsUsd = projectionCloseCostsUsd(
-        pos,
-        liveAccounting,
-        ageMs,
-        rebalanceCostsUsd,
-        events,
-      );
-      return projectionNetPnlUsd({
-        pos,
-        liveAccounting,
-        ageMs,
-        rebalanceCostsUsd,
-        pendingFeesUsd,
-        pendingRewardsUsd,
-        netAmountsKnown,
-        closeCostsUsd,
-      });
-    });
-  }
+  const taProjection = createLiveTaProjection(rt, frame);
   /** Target price when a normal-lane TP ladder's rung is reached, else null. */
   function tpTargetRungTargetPrice(pos: PositionRecord): number | null {
     if (pos.positionMode === "fallen-angel" || pos.tpLadderJson == null) return null;
@@ -503,7 +315,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     pos: PositionRecord,
     minNetUsd: number,
   ): Effect.Effect<number | null, never> {
-    return projectPositionNetPnlUsd(pos).pipe(
+    return taProjection.projectPositionNetPnlUsd(pos).pipe(
       Effect.map((projectedNetPnlUsd) => {
         if (Number.isFinite(projectedNetPnlUsd) && projectedNetPnlUsd >= minNetUsd) {
           return projectedNetPnlUsd;
@@ -928,7 +740,9 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       reasoning,
     };
   }
-  function maybePositionLossCapExit(pos: PositionRecord): AgentDecision | null {
+  function maybePositionLossCapExit(
+    pos: PositionRecord,
+  ): Effect.Effect<AgentDecision | null, never> {
     const lossInput = {
       depositedUsd: pos.depositedUsd,
       currentValueUsd: pos.currentValueUsd,
@@ -936,8 +750,15 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
       maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
     };
-    if (!isPositionLossCapBreached(lossInput)) return null;
-    return frame.conf1PositionExit(pos, positionLossCapReasoning(lossInput));
+    return failOpenPromise(
+      "live-exit.loss-cap-blood",
+      () => evaluateLossMagnitudeKernel(lossInput, { pool: frame.poolAddress }),
+      () => true,
+    ).pipe(
+      Effect.map((breached) =>
+        breached ? frame.conf1PositionExit(pos, positionLossCapReasoning(lossInput)) : null,
+      ),
+    );
   }
   /** Repeated-tremor bounce/re-break EXIT (runs right after loss-cap). */
   function tremorExitInput(pos: PositionRecord) {
@@ -1158,7 +979,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           buildW15ExitReasoning(frame.w15Signals.depeg, frame.w15Signals.liquidityDrain),
         );
       }
-      function taPolicy(position: PositionRecord) {
+      function taPolicy(position: PositionRecord): Effect.Effect<TaExhaustionPolicy | null, never> {
         const base = resolveTaExhaustionPolicy({
           enabled: rt.config.taExhaustionEnabled,
           rsiThreshold: rt.config.taExhaustionRsiThreshold,
@@ -1168,30 +989,40 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         });
         // Dynamic maturity floor (TA_EXHAUSTION_MATURITY_FLOOR, default
         // on): the TA exit may not fire before this position's realized
-        // fees cover one round trip — the same break-even identity
-        // economicExitMature applies to fee/IL and yield-regression
-        // exits. Without it the gate fired at ~0.9h median holds and
-        // paid certain round-trip costs for a noise-spike price leg.
-        // A zero-fee position falls back to MIN_YIELD_EXIT_AGE_MS.
+        // fees cover one round trip. The Blood `ta_maturity_h` kernel is
+        // the primary composition; an unavailable kernel fails SAFE
+        // (null → no TA exit).
         const ageMs = Math.max(Date.now() - position.timestamp, 0);
         const roundTripCostUsd =
-          researchTaCloseCostsUsd(position, ageMs) ??
+          taProjection.researchTaCloseCostsUsd(position, ageMs) ??
           economicExitRoundTripCostUsd({
             positionSizeUsd: position.depositedUsd,
             ageMs,
             costs: closeCostKnobsFromConfig(rt.config),
           });
-        // Composition (cliff guard included) lives in hold-policy so the
-        // replay kernel binds the identical floor (BR8).
-        const minHoldMs = resolveTaMaturityFloorMs({
-          enabled: rt.config.taExhaustionMaturityFloor === true,
-          ageMs,
-          accruedFeesUsd: position.cumulativeFeesClaimedUsd,
-          roundTripCostUsd,
-          fallbackMs: rt.config.minYieldExitAgeMs ?? 43_200_000,
-          staticMinHoldMs: base.minHoldMs,
-        });
-        return minHoldMs > base.minHoldMs ? { ...base, minHoldMs } : base;
+        return failOpenPromise(
+          "live-exit.ta-maturity-blood",
+          () =>
+            evaluateTaMaturityFloorKernel(
+              {
+                enabled: rt.config.taExhaustionMaturityFloor === true,
+                ageMs,
+                accruedFeesUsd: position.cumulativeFeesClaimedUsd,
+                roundTripCostUsd,
+                fallbackMs: rt.config.minYieldExitAgeMs ?? 43_200_000,
+                staticMinHoldMs: base.minHoldMs,
+              },
+              { pool: frame.poolAddress },
+            ),
+          () => ({ available: false, minHoldMs: 0 }),
+        ).pipe(
+          Effect.map((maturity) => {
+            if (!maturity.available) return null;
+            return maturity.minHoldMs > base.minHoldMs
+              ? { ...base, minHoldMs: maturity.minHoldMs }
+              : base;
+          }),
+        );
       }
       function maybeTaProfitLockExit(
         closes: readonly number[],
@@ -1224,12 +1055,22 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           // TA-exhaustion projects realized P&L from the mark: a stale
           // (blind fallback) mark must never trigger it (2026-12-14).
           if (frame.isStaleRead(position)) return null;
-          const policy = taPolicy(position);
+          const policy = yield* taPolicy(position);
+          if (policy === null) return null;
           const ageMs = Math.max(Date.now() - position.timestamp, 0);
           // Pure preflight: the per-position DB/SDK reads below only run
           // when the confluence would actually vote.
-          if (taExhaustionVote({ closes, ageMs, policy }) === null) return null;
-          const netPnlUsd = yield* projectPositionNetPnlUsd(position);
+          const vote = yield* failOpenPromise(
+            "live-exit.ta-vote-blood",
+            () =>
+              evaluateTaExhaustionVoteKernel(
+                { closes, ageMs, policy },
+                { pool: frame.poolAddress },
+              ),
+            () => null,
+          );
+          if (vote === null) return null;
+          const netPnlUsd = yield* taProjection.projectPositionNetPnlUsd(position);
           return yield* maybeTaExhaustionExitKernel(
             {
               poolAddress: frame.poolAddress,
@@ -1285,7 +1126,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           // A cached pool + fallback mark cannot prove a loss-cap breach or
           // dust; only a fresh on-chain value mark stays authoritative.
           if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
-          const lossCapExit = frame.maybePositionLossCapExit(pos);
+          const lossCapExit = yield* frame.maybePositionLossCapExit(pos);
           if (lossCapExit) return lossCapExit;
           // [tremor-exit] right after [position-loss-cap]: repeated flash-dump
           // tremors armed a bounce/re-break exit on the same mark basis.
@@ -1299,7 +1140,15 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           // collapse invalidates the entry thesis. Unknown/cached caps fail open.
           const thesisBreakExit = checkThesisBreakExit(pos);
           if (thesisBreakExit) return thesisBreakExit;
-          if (!isDustExit(rt.config.dustExitUsd, pos.currentValueUsd)) return null;
+          const dustExit = yield* failOpenPromise(
+            "live-exit.dust-blood",
+            () =>
+              evaluateDustExitKernel(rt.config.dustExitUsd, pos.currentValueUsd, {
+                pool: frame.poolAddress,
+              }),
+            () => false,
+          );
+          if (!dustExit) return null;
           // Dust cleanup: a position whose REAL mark fell below the dust
           // threshold is dead capital — reclaim the slot for a real position.
           // Shadow mode records it; live mode closes it.
@@ -1417,19 +1266,28 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // fees accrue): hold-bias suppresses in-range wobbles above -10%.
   // Dynamic maturity: the fixed age gate replaced by THIS position's
   // realized fee rate (engine/hold-policy.ts).
-  function economicExitMature(pos: PositionRecord): boolean {
-    // One composition, shared with the replay kernel (hold-policy), so a
-    // cost-model change cannot land on one side only.
+  function economicExitMature(pos: PositionRecord): Effect.Effect<boolean, never> {
+    // Blood `ta_maturity_dynamic_h` is the primary break-even hold; an
+    // unavailable kernel fails SAFE (immature → no economic EXIT).
     const ageMs = Math.max(Date.now() - pos.timestamp, 0);
-    return (
-      ageMs >=
-      configEconomicExitMaturityMs(rt.config, {
-        ageMs,
-        accruedFeesUsd: pos.cumulativeFeesClaimedUsd,
-        positionSizeUsd: pos.depositedUsd,
-        fallbackMs: rt.config.minYieldExitAgeMs ?? 43_200_000,
-      })
-    );
+    return failOpenPromise(
+      "live-exit.economic-maturity-blood",
+      () =>
+        evaluateEconomicExitMaturityKernel(
+          {
+            ageMs,
+            accruedFeesUsd: pos.cumulativeFeesClaimedUsd,
+            roundTripCostUsd: economicExitRoundTripCostUsd({
+              positionSizeUsd: pos.depositedUsd,
+              ageMs,
+              costs: closeCostKnobsFromConfig(rt.config),
+            }),
+            fallbackMs: rt.config.minYieldExitAgeMs ?? 43_200_000,
+          },
+          { pool: frame.poolAddress },
+        ),
+      () => ({ available: false, maturityMs: 0 }),
+    ).pipe(Effect.map((maturity) => maturity.available && ageMs >= maturity.maturityMs));
   }
   // Dynamic-fee death EXIT (opt-in): the pool's variable-fee ratio has sat
   // under the floor for consecutive datapi prints, so the position is dead
@@ -1438,8 +1296,8 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     if (rt.config.dynamicFeeRegimeEnabled !== true || !frame.dynamicFeeRegime.exitSignal) {
       return Effect.succeed(null);
     }
-    if (!frame.economicExitMature(pos)) return Effect.succeed(null);
     return Effect.gen(function* () {
+      if (!(yield* frame.economicExitMature(pos))) return null;
       yield* rt.memory
         .upsert({
           category: "warning",
@@ -1525,16 +1383,15 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   function checkYieldRegressionExit(
     pos: PositionRecord,
   ): Effect.Effect<AgentDecision | null, Error> {
-    const yieldWindowMature = frame.economicExitMature(pos);
-    if (!(
-      yieldWindowMature &&
-      pos.positionMode !== "launch" &&
-      frame.pool.statsSource === "datapi" &&
-      frame.poolFeeAprPct > 0
-    )) {
+    if (
+      pos.positionMode === "launch" ||
+      frame.pool.statsSource !== "datapi" ||
+      !(frame.poolFeeAprPct > 0)
+    ) {
       return Effect.succeed(null);
     }
     return Effect.gen(function* () {
+      if (!(yield* frame.economicExitMature(pos))) return null;
       // Measured (datapi) only; the entry baseline is recorded at ENTER
       // execution (`yieldbase:<positionId>`). Launch positions have their
       // own timebox lifecycle — excluded here.
@@ -1870,25 +1727,29 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
    * loss cap. A position already exiting this cycle (hot lane or a W15/stale
    * arm) is never double-exited, and a blind/stale mark never votes.
    */
-  function hotBidSovereignExit(pos: PositionRecord): AgentDecision | null {
+  function hotBidSovereignExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
     const w15 = frame.w15Signals;
     if (w15.depeg !== null || w15.liquidityDrain !== null) {
-      return frame.conf1PositionExit(pos, buildW15ExitReasoning(w15.depeg, w15.liquidityDrain));
+      return Effect.succeed(
+        frame.conf1PositionExit(pos, buildW15ExitReasoning(w15.depeg, w15.liquidityDrain)),
+      );
     }
     const ilDominance = frame.computeIlDominance(pos);
     if (ilDominance !== null) {
-      return frame.conf1PositionExit(
-        pos,
-        taggedExitReason(
-          "il-dominance",
-          `$${ilDominance.ilUsd.toFixed(2)} IL exceeds ${rt.config.ilDominanceExitFactor ?? 2}× cumulative fees ($${ilDominance.feesClaimedUsd.toFixed(2)}) while out of range`,
+      return Effect.succeed(
+        frame.conf1PositionExit(
+          pos,
+          taggedExitReason(
+            "il-dominance",
+            `$${ilDominance.ilUsd.toFixed(2)} IL exceeds ${rt.config.ilDominanceExitFactor ?? 2}× cumulative fees ($${ilDominance.feesClaimedUsd.toFixed(2)}) while out of range`,
+          ),
         ),
       );
     }
     // The loss cap reads the mark: a stale read or a cached pool with an
     // unverified mark cannot prove a breach.
-    if (frame.isStaleRead(pos)) return null;
-    if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
+    if (frame.isStaleRead(pos)) return Effect.succeed(null);
+    if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return Effect.succeed(null);
     return frame.maybePositionLossCapExit(pos);
   }
   function pushHotBidSovereignExits(): Effect.Effect<void, never> {
@@ -1900,7 +1761,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       );
       for (const pos of frame.poolPositions) {
         if (!isHotWindowSolBidPosition(pos) || exiting.has(pos.positionId)) continue;
-        const exit = hotBidSovereignExit(pos);
+        const exit = yield* hotBidSovereignExit(pos);
         if (exit === null) continue;
         frame.rawDecisions.push(exit);
         exiting.add(pos.positionId);

@@ -4,11 +4,14 @@
 // `maybeTaExhaustionExit` helpers from `engine/ta-exhaustion.ts`.
 import {
   taExhaustionReasoning,
-  taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
   type TaExhaustionExitInput,
   type TaExhaustionPolicy,
 } from "../../engine/ta-exhaustion.js";
+import {
+  replayTaExhaustionLabel,
+  replayTaExhaustionVote as taExhaustionVote,
+} from "../../engine/ta-exhaustion-replay.js";
 import type { AgentDecision } from "../../engine/types.js";
 
 export function frozenTaExhaustionEffectiveMinNetUsd(
@@ -45,6 +48,10 @@ export function frozenMaybeTaExhaustionExit(input: TaExhaustionExitInput): Agent
     poolAddress: input.poolAddress,
     positionId: input.positionId,
     confidence: 1,
-    reasoning: taExhaustionReasoning(signals, input.netPnlUsd),
+    reasoning: taExhaustionReasoning(
+      signals,
+      input.netPnlUsd,
+      replayTaExhaustionLabel(input.netPnlUsd),
+    ),
   };
 }

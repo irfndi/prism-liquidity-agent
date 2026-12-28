@@ -1,6 +1,6 @@
 /** Left-tail hard stop: age-free EXIT when mark PnL ≤ -(deposited × pct). */
 import { describe, expect, it } from "vitest";
-import { isPositionLossCapBreached } from "../engine/position-loss-cap.js";
+import { replayIsPositionLossCapBreached as isPositionLossCapBreached } from "../engine/position-loss-cap-replay.js";
 
 describe("position loss cap", () => {
   it("does not fire when disabled (pct <= 0) or inputs invalid", () => {

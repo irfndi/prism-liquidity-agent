@@ -47,13 +47,14 @@ import {
 } from "../pnl.js";
 import {
   confirmLossCapBreach,
-  isPositionLossCapBreached,
   isSeverePositionLossCapBreach,
   positionLossCapReasoning,
   positionLossFraction,
   resolveEffectiveMaxPositionLossPct,
   type LossCapBreachState,
+  type PositionLossCapInput,
 } from "../position-loss-cap.js";
+import { evaluateLossMagnitudeKernel } from "../blood-exit-ta-guard-kernels.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { EntryPrepService, type EntryPrepApi } from "../services.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
@@ -449,7 +450,7 @@ function evaluateWatchdogLossCap(
   rt: LiveProgramRuntime,
   pos: PositionRecord,
   pool: PoolState,
-): AgentDecision | null {
+): Effect.Effect<AgentDecision | null, never> {
   const lossInput = {
     depositedUsd: pos.depositedUsd,
     currentValueUsd: pos.currentValueUsd,
@@ -458,8 +459,27 @@ function evaluateWatchdogLossCap(
     maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
   };
   const confirmPolls = rt.config.positionLossCapConfirmPolls ?? 1;
-  const breached = isPositionLossCapBreached(lossInput);
   const severeBreach = isSeverePositionLossCapBreach(lossInput);
+  return failOpenPromise(
+    "watchdog.loss-cap-blood",
+    () => evaluateLossMagnitudeKernel(lossInput, { pool: pool.address }),
+    () => true,
+  ).pipe(
+    Effect.map((breached) => {
+      return decideWatchdogLossCap(rt, pos, pool, lossInput, confirmPolls, breached, severeBreach);
+    }),
+  );
+}
+
+function decideWatchdogLossCap(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+  lossInput: PositionLossCapInput,
+  confirmPolls: number,
+  breached: boolean,
+  severeBreach: boolean,
+): AgentDecision | null {
   // Opt-in confirmation: a breach only fires after `confirmPolls` FRESH
   // observations (spaced past the 60 s adapter mark cache), so a cached mark
   // replay cannot double-count itself. Default 1 = exit on this poll. A deep
@@ -505,7 +525,7 @@ function evaluateProtectiveExit(
 ): Effect.Effect<AgentDecision | null, never> {
   return Effect.gen(function* () {
     // 1. Left-tail hard stop (capital protection wins over every other gate).
-    const lossCapDecision = evaluateWatchdogLossCap(rt, pos, pool);
+    const lossCapDecision = yield* evaluateWatchdogLossCap(rt, pos, pool);
     if (lossCapDecision !== null) return lossCapDecision;
     // 2. Repeated-tremor bounce / re-break exit.
     if (tremorVerdict?.exit === true && tremorVerdict.reasoning !== null) {

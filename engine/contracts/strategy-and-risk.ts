@@ -234,6 +234,8 @@ export interface RiskWalletReserveOverrides {
 /** Blood `capital` kernel stop-loss verdict for the risk gate. */
 export interface RiskCapitalExitOverrides {
   readonly stopLossBreached?: boolean | undefined;
+  /** Blood `exit-ta-guards` `capital_exit`: EXIT approval precedence. */
+  readonly exitPriorityApproved?: boolean | undefined;
 }
 
 /** Blood `ops-market-guards` kernel verdicts for risk gates 2a and 3a. */

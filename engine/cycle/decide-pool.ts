@@ -45,7 +45,8 @@ import {
 } from "../fee-il-replay.js";
 import { expectedEnterProfitUsd } from "../fee-capture.js";
 import { usdBelowUsdThreshold } from "../fixed-usd.js";
-import { economicExitMatureAt, type CloseCostKnobs } from "../hold-policy.js";
+import type { CloseCostKnobs } from "../hold-policy.js";
+import { economicExitMatureAt } from "../hold-policy-replay.js";
 import { positionLossCapReasoning } from "../position-loss-cap.js";
 import { evaluateRisk, type RiskConfig } from "../risk-service.js";
 import {
@@ -56,11 +57,12 @@ import {
   type CandidateGateFailure,
   type CandidateGateKernelDecisions,
 } from "../strategy-service.js";
+import { taExhaustionReasoning } from "../ta-exhaustion.js";
 import {
-  taExhaustionNetPnlUsd,
-  taExhaustionReasoning,
-  taExhaustionVote,
-} from "../ta-exhaustion.js";
+  replayTaExhaustionLabel,
+  replayTaExhaustionNetPnlUsd,
+  replayTaExhaustionVote,
+} from "../ta-exhaustion-replay.js";
 import {
   replayTaExhaustionEffectiveMinNetUsd,
   replayTaExhaustionPnlGateSatisfied,
@@ -867,13 +869,13 @@ function resolveTaExitReason(context: QuantizedPoolContext): string | null {
   const closes = position.taClosesFixed.map((close) => priceFixedToUsd(close));
   const ageMs = position.ageMs;
   const taPolicy = decodeTaPolicy(policy.taPolicy);
-  const vote = taExhaustionVote({ closes, ageMs, policy: taPolicy });
+  const vote = replayTaExhaustionVote({ closes, ageMs, policy: taPolicy });
   if (vote === null) return null;
   const netPnlUsd = replayTaNetPnlUsd(context, ageMs);
   if (!replayTaExhaustionPnlGateSatisfied(netPnlUsd, effectiveTaMinNetUsd(context, taPolicy))) {
     return null;
   }
-  return taExhaustionReasoning(vote, netPnlUsd);
+  return taExhaustionReasoning(vote, netPnlUsd, replayTaExhaustionLabel(netPnlUsd));
 }
 
 // oxlint-disable-next-line complexity -- TA projection branches on projection-cost/close-cost presence.
@@ -895,7 +897,7 @@ function replayTaNetPnlUsd(context: QuantizedPoolContext, ageMs: number): number
     return microUsdToUsd(netMicro);
   }
   const closeCosts = policy.taCloseCosts;
-  return taExhaustionNetPnlUsd({
+  return replayTaExhaustionNetPnlUsd({
     depositedUsd: microUsdToUsd(depositedMicro),
     currentValueUsd: microUsdToUsd(currentMicro),
     cumulativeFeesClaimedUsd: microUsdToUsd(position.cumulativeFeesMicro),

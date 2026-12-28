@@ -215,7 +215,7 @@ export function computeMacdHistogram(closes: readonly number[]): {
 }
 
 /** Indicator snapshot behind one EXIT vote. */
-interface TaExhaustionSignals {
+export interface TaExhaustionSignals {
   readonly rsi2: number;
   readonly rsiThreshold: number;
   readonly rsiOverbought: boolean;
@@ -261,19 +261,10 @@ function resolveRsiThreshold(value: number): number {
   return Number.isFinite(value) ? value : TA_RSI_OVERBOUGHT;
 }
 
-/**
- * Pure confluence gate — Lean `ta_exhausted` twin and parity-test source
- * of truth: RSI overbought AND (close above BB-upper OR first MACD green).
- */
-export function isTaExhausted(
-  rsiOverbought: boolean,
-  aboveBbUpper: boolean,
-  macdFirstGreen: boolean,
-): boolean {
-  return rsiOverbought && (aboveBbUpper || macdFirstGreen);
-}
+/** TA reasoning label: 0 unknown, 1 losing, 2 profit-exhaustion. */
+export type TaExhaustionLabel = 0 | 1 | 2;
 
-interface TaExhaustionNetPnlInput {
+export interface TaExhaustionNetPnlInput {
   readonly depositedUsd: number;
   readonly currentValueUsd: number;
   readonly cumulativeFeesClaimedUsd: number;
@@ -312,37 +303,48 @@ interface TaExhaustionNetPnlInput {
 }
 
 /**
- * Projected realized P&L at close: mark value + claimed fees + rewards +
- * pending live fees + pending live rewards − cost basis − prior rebalance costs
- * − the modeled close costs the settlement path debits. This is the figure the
- * label and the optional P&L gate read; it is deliberately not a ledger value
- * (the close measures the real withdrawal). Unknown inputs (an unpriced or
- * fallback mark, unreadable pending income, a live row without a measured
- * entry overhead, a transfer-fee leg whose net withdrawal differs from the
- * gross mark, a non-finite gross) return NaN — the caller then labels the
- * outcome unknown and the gate fails closed.
+ * Host projection of the TA close cash-flow operands: the mark/income/outgo
+ * legs plus the provenance flags. The integer accounting (`ta_known`,
+ * `ta_income`, `ta_outgo`, `ta_pnl`) is the Blood `exit-ta-guards` family;
+ * only the float close-cost model stays host-side.
  */
-export function taExhaustionNetPnlUsd(input: TaExhaustionNetPnlInput): number {
-  if (
-    input.markKnown === false ||
-    input.entryOverheadKnown === false ||
-    input.transferFeeKnown === false
-  ) {
-    return Number.NaN;
-  }
-  const gross =
-    input.currentValueUsd +
-    input.cumulativeFeesClaimedUsd +
-    input.cumulativeRewardsClaimedUsd +
-    (input.pendingFeesUsd ?? 0) +
-    (input.pendingRewardsUsd ?? 0) -
-    input.depositedUsd -
-    (input.rebalanceCostsUsd ?? 0);
-  if (!Number.isFinite(gross)) return Number.NaN;
+export interface TaExhaustionProjection {
+  readonly markKnown: boolean;
+  readonly pendingKnown: boolean;
+  readonly overheadKnown: boolean;
+  readonly netKnown: boolean;
+  readonly markUsd: number;
+  readonly feesUsd: number;
+  readonly rewardsUsd: number;
+  readonly pendingFeesUsd: number;
+  readonly pendingRewardsUsd: number;
+  readonly depositUsd: number;
+  readonly rebalanceUsd: number;
+  readonly closeCostsUsd: number;
+}
+
+export function taExhaustionProjectionOperands(
+  input: TaExhaustionNetPnlInput,
+): TaExhaustionProjection {
+  const pendingFeesUsd = input.pendingFeesUsd ?? 0;
+  const pendingRewardsUsd = input.pendingRewardsUsd ?? 0;
   const ageDays = taAgeDays(input.ageMs);
   const closeCostsUsd =
     input.closeCostsUsd === undefined ? taCloseCostsUsd(input, ageDays) : input.closeCostsUsd;
-  return gross - closeCostsUsd;
+  return {
+    markKnown: input.markKnown !== false,
+    pendingKnown: Number.isFinite(pendingFeesUsd) && Number.isFinite(pendingRewardsUsd),
+    overheadKnown: input.entryOverheadKnown !== false,
+    netKnown: input.transferFeeKnown !== false,
+    markUsd: input.currentValueUsd,
+    feesUsd: input.cumulativeFeesClaimedUsd,
+    rewardsUsd: input.cumulativeRewardsClaimedUsd,
+    pendingFeesUsd,
+    pendingRewardsUsd,
+    depositUsd: input.depositedUsd,
+    rebalanceUsd: input.rebalanceCostsUsd ?? 0,
+    closeCostsUsd,
+  };
 }
 
 function taAgeDays(ageMs: number): number {
@@ -371,14 +373,22 @@ function taCloseCostsUsd(input: TaExhaustionNetPnlInput, ageDays: number): numbe
   });
 }
 
-/** Bracket-tagged EXIT reasoning for ledger slicing. */
-export function taExhaustionReasoning(signals: TaExhaustionSignals, netPnlUsd: number): string {
+/**
+ * Bracket-tagged EXIT reasoning for ledger slicing. The label (0 unknown, 1
+ * losing, 2 profit-exhaustion) is the Blood `ta_label` verdict; this function
+ * is a host formatting projection only.
+ */
+export function taExhaustionReasoning(
+  signals: TaExhaustionSignals,
+  netPnlUsd: number,
+  label: TaExhaustionLabel,
+): string {
   const leg = signals.aboveBbUpper ? "close above BB-upper" : "first-green MACD histogram";
   const base = `[ta-exhaustion] RSI(2) ${signals.rsi2.toFixed(1)} > ${signals.rsiThreshold} with ${leg} (%B ${signals.percentB.toFixed(2)}, hist ${signals.histogram.toFixed(4)})`;
-  if (!Number.isFinite(netPnlUsd)) {
+  if (label === 0 || !Number.isFinite(netPnlUsd)) {
     return `${base} — exhaustion exit (projected P&L unknown), before loss-side gates`;
   }
-  if (netPnlUsd >= 0) {
+  if (label === 2) {
     return `${base} — profit-exhaustion (projected +$${netPnlUsd.toFixed(2)} net of modeled close costs), exiting before loss-side gates`;
   }
   return `${base} — exhaustion exit on a losing position (projected -$${Math.abs(netPnlUsd).toFixed(2)} net of modeled close costs), exiting before loss-side gates`;
@@ -396,29 +406,4 @@ export interface TaExhaustionExitInput {
    *  `minNetPct` profit floor on top of `minNetUsd`. */
   readonly depositedUsd?: number | undefined;
   readonly policy?: TaExhaustionPolicy | undefined;
-}
-
-interface TaExhaustionVoteInput {
-  readonly closes: readonly number[];
-  /** Position age in ms (drives the optional minimum-hold floor). */
-  readonly ageMs: number;
-  readonly policy?: TaExhaustionPolicy | undefined;
-}
-
-/**
- * Enabled + mature + confluence → signals; null means no vote (fail-open).
- * The program uses this as a cheap pure preflight so the per-position
- * rebalance-cost/pending-fee reads only run when the gate would fire.
- */
-export function taExhaustionVote(input: TaExhaustionVoteInput): TaExhaustionSignals | null {
-  const policy = input.policy ?? TA_EXHAUSTION_DEFAULT_POLICY;
-  if (!policy.enabled) return null;
-  const minHoldMs = Math.max(finiteOr(policy.minHoldMs, 0), 0);
-  if (!(input.ageMs >= minHoldMs)) return null;
-  const signals = taExhaustionSignals(input.closes, policy.rsiThreshold);
-  if (signals === null) return null;
-  if (!isTaExhausted(signals.rsiOverbought, signals.aboveBbUpper, signals.macdFirstGreen)) {
-    return null;
-  }
-  return signals;
 }

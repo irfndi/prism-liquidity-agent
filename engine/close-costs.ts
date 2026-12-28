@@ -10,7 +10,6 @@
 
 import type { AppConfig } from "./config-service.js";
 import type { CloseCostKnobs } from "./hold-policy.js";
-import { economicExitRoundTripCostUsd, resolveExitMaturityMs } from "./hold-policy.js";
 
 /** The close-cost slice of the config, by its own field names. */
 export type CloseCostConfig = Pick<
@@ -24,32 +23,4 @@ export function closeCostKnobsFromConfig(config: CloseCostConfig): CloseCostKnob
     harvestCostUsd: config.feeCaptureHarvestCostUsd,
     txCostUsd: config.harvestTxCostUsdEst,
   };
-}
-
-/**
- * The age an economic EXIT must wait for, priced from config: one modeled
- * round trip at the configured close costs against this position's own
- * realized fee rate, falling back to the static gate when either is unknown
- * (`engine/hold-policy.ts` owns the identity).
- */
-export function configEconomicExitMaturityMs(
-  config: CloseCostConfig,
-  input: {
-    readonly ageMs: number;
-    readonly accruedFeesUsd: number;
-    readonly positionSizeUsd: number;
-    readonly fallbackMs: number;
-  },
-): number {
-  const ageMs = Math.max(input.ageMs, 0);
-  return resolveExitMaturityMs({
-    ageMs,
-    accruedFeesUsd: input.accruedFeesUsd,
-    roundTripCostUsd: economicExitRoundTripCostUsd({
-      positionSizeUsd: input.positionSizeUsd,
-      ageMs,
-      costs: closeCostKnobsFromConfig(config),
-    }),
-    fallbackMs: input.fallbackMs,
-  });
 }

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { yieldRegressionFires } from "../engine/hold-policy.js";
 import {
   breakEvenHoldMs,
   economicExitMatureAt,
   resolveExitMaturityMs,
   resolveTaMaturityFloorMs,
-  yieldRegressionFires,
-} from "../engine/hold-policy.js";
+} from "../engine/hold-policy-replay.js";
 import { deriveRebalanceIntervalMs } from "../engine/derived-money-path.js";
 
 const DAY = 86_400_000;

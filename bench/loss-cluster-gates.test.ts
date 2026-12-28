@@ -12,7 +12,7 @@ import {
   formatUtcSessionWindow,
 } from "../engine/entry-session-gate.js";
 import { exitQuoteVsMark } from "../engine/exit-quote-mark.js";
-import { capExitBeforeVolatility } from "../engine/position-loss-cap.js";
+import { capExitBeforeVolatility } from "../engine/position-loss-cap-replay.js";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type AuditApi } from "../engine/services.js";
 import type { AppConfig } from "../engine/config/types.js";

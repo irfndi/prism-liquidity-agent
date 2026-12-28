@@ -370,7 +370,7 @@ export interface LivePoolFrame {
     launchLifecycle: LifecycleExit | null,
   ) => Effect.Effect<AgentDecision | null, never>;
   conf1PositionExit: (pos: PositionRecord, reasoning: string) => AgentDecision;
-  maybePositionLossCapExit: (pos: PositionRecord) => AgentDecision | null;
+  maybePositionLossCapExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, never>;
   checkDeterministicExits: (
     pos: PositionRecord,
     faLifecycle: LifecycleExit | null,
@@ -381,7 +381,7 @@ export interface LivePoolFrame {
     supportRangeLifecycle?: LifecycleExit | null,
   ) => Effect.Effect<AgentDecision | null, Error>;
   checkVolumeAuthExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
-  economicExitMature: (pos: PositionRecord) => boolean;
+  economicExitMature: (pos: PositionRecord) => Effect.Effect<boolean, never>;
   checkFeeDecayExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeDeathExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeIlExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;

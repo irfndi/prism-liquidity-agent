@@ -97,8 +97,10 @@ export function evaluateRisk(
 ): RiskResult {
   // 1. EXIT always approved — capital protection must not be gated on
   // confidence: a high CONFIDENCE_THRESHOLD would otherwise block
-  // capital-protection exits.
-  if (decision.action === "EXIT") {
+  // capital-protection exits. The live path supplies the Blood
+  // `exit-ta-guards` `capital_exit` verdict; sync callers without an
+  // override keep the action check.
+  if (capitalExit?.exitPriorityApproved ?? decision.action === "EXIT") {
     return { approved: true, reason: "EXIT approved: capital protection" };
   }
 
