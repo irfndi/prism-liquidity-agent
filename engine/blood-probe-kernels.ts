@@ -4,7 +4,7 @@
  * ladder).
  *
  * Both settlement impact chunking and fee-conversion chunking dispatch through
- * the shared primary batch path (`runBloodKernelBatchPrimary`) regardless of
+ * the shared primary path (`runBloodKernelPrimary`) regardless of
  * the opt-in worker/shadow flags and carry no TypeScript twin. The host only
  * supplies the candidate divisor list and projects the integer rows back to
  * bigint; every division, remainder and usability decision is Blood's.
@@ -16,11 +16,7 @@
  * conversion backs off without slicing.
  */
 import { z } from "zod";
-import {
-  BloodKernelWorkerError,
-  runBloodKernelBatchPrimary,
-  type BloodKernelWorker,
-} from "./blood-kernels-worker.js";
+import { runBloodKernelPrimary, type BloodKernelWorker } from "./blood-kernels-worker.js";
 import { createLogger } from "./logger.js";
 import type { JsonValue } from "./types.js";
 
@@ -85,25 +81,25 @@ async function evaluateProbeRows(
     };
   });
   const args: JsonValue = { cases };
-  try {
-    const [rows] = await runBloodKernelBatchPrimary(
-      [{ family: FAMILY, args, schema: probeRowsSchema }] as const,
-      { worker: deps.worker, env: deps.env },
-    );
-    if (rows.length !== divisors.length) return null;
-    const usableRows = rows.filter((row) => row.usable);
-    return usableRows.map((row) => ({
-      chunkAtomic: BigInt(row.chunk),
-      remainderAtomic: BigInt(row.remainder),
-    }));
-  } catch (error) {
-    const code = error instanceof BloodKernelWorkerError ? error.code : "worker_crashed";
-    const message = error instanceof Error ? error.message : String(error);
+  const outcome = await runBloodKernelPrimary({
+    family: FAMILY,
+    args,
+    schema: probeRowsSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
     logger.warn(
-      `[${FAMILY}] Blood probe kernel unavailable (${code}: ${message}) for ${deps.pool ?? "unknown"} — fail-closed`,
+      `[${FAMILY}] Blood probe kernel unavailable (${outcome.code}: ${outcome.message}) for ${deps.pool ?? "unknown"} — fail-closed`,
     );
     return null;
   }
+  if (outcome.value.length !== divisors.length) return null;
+  const usableRows = outcome.value.filter((row) => row.usable);
+  return usableRows.map((row) => ({
+    chunkAtomic: BigInt(row.chunk),
+    remainderAtomic: BigInt(row.remainder),
+  }));
 }
 
 /**
