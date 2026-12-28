@@ -23,6 +23,8 @@ export interface EnvelopeFieldContract {
   readonly integer?: boolean | undefined;
   readonly fields?: Readonly<Record<string, EnvelopeFieldContract>> | undefined;
   readonly items?: EnvelopeFieldContract | undefined;
+  /** Contract for values of a free-form object (record keys are not fixed). */
+  readonly additionalProperties?: EnvelopeFieldContract | undefined;
 }
 
 export interface HarnessEnvelopeContract {

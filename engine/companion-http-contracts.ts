@@ -54,6 +54,8 @@ const obj = (
   fields: Readonly<Record<string, EnvelopeFieldContract>>,
   options: FieldOptions = {},
 ): EnvelopeFieldContract => field("object", { ...options, fields });
+const recordOf = (value: EnvelopeFieldContract): EnvelopeFieldContract =>
+  field("object", { additionalProperties: value });
 const nullable = (contract: EnvelopeFieldContract): EnvelopeFieldContract => ({
   ...contract,
   nullable: true,
@@ -191,6 +193,15 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
         latencySamples: num({ minimum: 0, integer: true }),
         loggedMismatches: num({ minimum: 0, integer: true }),
         suppressedMismatches: num({ minimum: 0, integer: true }),
+        families: recordOf(
+          obj({
+            calls: num({ minimum: 0, integer: true }),
+            mismatches: num({ minimum: 0, integer: true }),
+            fallbacks: num({ minimum: 0, integer: true }),
+            lastMismatchAt: nullable(str()),
+            p95LatencyMs: num({ minimum: 0 }),
+          }),
+        ),
       }),
       endpoints: arr({ items: str() }),
     },

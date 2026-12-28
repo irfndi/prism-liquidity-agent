@@ -15,6 +15,7 @@ import {
   bloodKernelWorkerEnabled,
   createBloodKernelWorker,
   resetBloodKernelShadowStats,
+  runBloodKernelBatchWithFallback,
   runBloodKernelWithFallback,
 } from "../engine/blood-kernels-worker.js";
 import { poolScoreFinalCenti, poolScorePenaltyBps } from "../engine/pool-score.js";
@@ -201,6 +202,123 @@ const TA_ENTER_FIXTURES: ReadonlyArray<{
   { name: "extended-top-and-broken", enabled: true, signal: signalOf(true, true) },
   { name: "unknown-signal", enabled: true, signal: null },
 ];
+
+describe("Blood kernel per-family soak counters", () => {
+  const SHADOW_ENV = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
+  const rowSchema = z.array(z.object({ name: z.string(), value: z.number() }));
+  const oracleRow = () => [{ name: "row", value: 1 }];
+
+  it("tracks calls, mismatches, fallbacks and lastMismatchAt per family and resets them", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary: null });
+    try {
+      worker.request = async () => JSON.stringify(oracleRow());
+      await runBloodKernelWithFallback({
+        family: "volume-auth",
+        args: {},
+        schema: rowSchema,
+        fallback: oracleRow,
+        worker,
+        env: SHADOW_ENV,
+      });
+      worker.request = async () => JSON.stringify([{ name: "row", value: 2 }]);
+      await runBloodKernelWithFallback({
+        family: "entry-band",
+        args: {},
+        schema: rowSchema,
+        fallback: oracleRow,
+        worker,
+        env: SHADOW_ENV,
+        nowMs: () => 4_000,
+        warn: () => {},
+      });
+      const stats = bloodKernelShadowStats(SHADOW_ENV);
+      expect(stats.families["volume-auth"]).toMatchObject({
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 0,
+        lastMismatchAt: null,
+      });
+      expect(stats.families["entry-band"]).toMatchObject({
+        calls: 1,
+        mismatches: 1,
+        fallbacks: 0,
+        lastMismatchAt: new Date(4_000).toISOString(),
+      });
+      expect(stats.families["volume-auth"]?.p95LatencyMs).toBeGreaterThanOrEqual(0);
+      expect(stats.families["entry-band"]?.p95LatencyMs).toBeGreaterThanOrEqual(0);
+
+      resetBloodKernelShadowStats();
+      expect(bloodKernelShadowStats(SHADOW_ENV).families).toEqual({});
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("suppresses in-flight stats writes after a reset", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary: null });
+    let release: ((value: string) => void) | undefined;
+    worker.request = () =>
+      new Promise<string>((resolve) => {
+        release = resolve;
+      });
+    try {
+      const pending = runBloodKernelWithFallback({
+        family: "volume-auth",
+        args: {},
+        schema: rowSchema,
+        fallback: oracleRow,
+        worker,
+        env: SHADOW_ENV,
+      });
+      await Promise.resolve();
+      resetBloodKernelShadowStats();
+      release?.(JSON.stringify([{ name: "row", value: 2 }]));
+      await pending;
+      expect(bloodKernelShadowStats(SHADOW_ENV).families).toEqual({});
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("tracks batched per-family calls and fallbacks", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary: null });
+    try {
+      worker.requestBatch = async (items) =>
+        items.map((item) =>
+          item.family === "volume-auth"
+            ? { family: item.family, ok: true, result: JSON.stringify(oracleRow()) }
+            : {
+                family: item.family,
+                ok: false,
+                error: { code: "kernel_error", message: "boom" },
+              },
+        );
+      await runBloodKernelBatchWithFallback(
+        [
+          { family: "volume-auth", args: {}, schema: rowSchema, fallback: oracleRow },
+          { family: "bin-utilization", args: {}, schema: rowSchema, fallback: oracleRow },
+        ],
+        { worker, env: SHADOW_ENV },
+      );
+      const stats = bloodKernelShadowStats(SHADOW_ENV);
+      expect(stats.families["volume-auth"]).toMatchObject({
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 0,
+      });
+      expect(stats.families["bin-utilization"]).toMatchObject({
+        calls: 1,
+        mismatches: 0,
+        fallbacks: 1,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+});
 
 describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
   let binary = "";

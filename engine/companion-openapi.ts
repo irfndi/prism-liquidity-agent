@@ -316,6 +316,7 @@ const schemas = {
           "latencySamples",
           "loggedMismatches",
           "suppressedMismatches",
+          "families",
         ],
         properties: {
           workerEnabled: { type: "boolean" },
@@ -330,6 +331,23 @@ const schemas = {
           latencySamples: { type: "integer", minimum: 0 },
           loggedMismatches: { type: "integer", minimum: 0 },
           suppressedMismatches: { type: "integer", minimum: 0 },
+          families: {
+            type: "object",
+            description:
+              "Per-family soak counters keyed by native kernel family name; an absent family has not executed.",
+            additionalProperties: {
+              type: "object",
+              additionalProperties: false,
+              required: ["calls", "mismatches", "fallbacks", "lastMismatchAt", "p95LatencyMs"],
+              properties: {
+                calls: { type: "integer", minimum: 0 },
+                mismatches: { type: "integer", minimum: 0 },
+                fallbacks: { type: "integer", minimum: 0 },
+                lastMismatchAt: { type: ["string", "null"] },
+                p95LatencyMs: { type: "number", minimum: 0 },
+              },
+            },
+          },
         },
       },
       endpoints: { type: "array", items: { type: "string" } },

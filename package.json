@@ -72,6 +72,7 @@
     "verify:tla": "bash scripts/tla-verify.sh",
     "verify:blood": "bun run scripts/blood/parity.ts --build",
     "blood:check-latest": "bun scripts/blood/check-latest.ts",
+    "blood:probe": "bun run scripts/blood/kernel-probe.ts",
     "blood:bandage": "bun run scripts/blood/bandage.ts",
     "test:mutation": "bun run scripts/mutation-smoke.ts",
     "perf": "bun scripts/perf-bench.ts",

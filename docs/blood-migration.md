@@ -1935,13 +1935,31 @@ results), and are rate-limited per family/pool (one line per 60 s by default).
 The worker/shadow soak counters are exposed on `GET /v1/capabilities` under
 `bloodKernel`: `workerEnabled`, `shadowEnabled`, `calls`, `mismatches`,
 `fallbacks`, `restarts`, `lastMismatchFamily`, `lastMismatchAt`,
-`p95LatencyMs`, `latencySamples`, `loggedMismatches`, `suppressedMismatches`.
+`p95LatencyMs`, `latencySamples`, `loggedMismatches`, `suppressedMismatches`,
+and `families` — a map keyed by native kernel family name with per-family
+`calls`, `mismatches`, `fallbacks`, `lastMismatchAt` and `p95LatencyMs`. A
+family missing from `families` has not executed since the counters last reset.
 A 4-hour canary watch audits a 24-hour soak programmatically by reading that
 object: `calls > 0`, `mismatches == 0`, `fallbacks == 0` (no unexpected fallback
 on worker error/timeout), `restarts == 0` (one persistent worker, no
 crash-restart churn), `lastMismatchFamily == null`, and a bounded
 `p95LatencyMs`. Any non-zero `mismatches` or unexpected `fallbacks` fails the
 soak; the counter can be polled at any time without restarting the engine.
+The aggregate counters alone can look green while a rare family never ran, so
+every family slated for TS-oracle deletion must ALSO show `calls > 0`,
+`mismatches == 0` and `fallbacks == 0` in `families[<family>]`.
+
+**On-demand per-family soak probe.** `bun run blood:probe` dispatches one
+representative fixture per wired family (all 23, or the subset selected with
+`--family <name>`, comma-separated or repeated) through the same production
+wiring functions with both worker and shadow flags forced on, then reports the
+per-family `calls`/`mismatches`/`fallbacks`/`p95LatencyMs` and `OK`/`FAIL`
+from the soak counters. `--json` prints the machine-readable report. It exits
+non-zero unless every requested family executed (`calls > 0`) with zero
+mismatches and zero fallbacks, and it makes no production call-site change.
+Run it against the canary binary (`PRISM_BLOOD_BIN=<path>` or the built
+`native/blood/.out/prism-blood-kernels`) before deleting a rare family's TS
+oracle: `bun run blood:probe --json`.
 
 **Deleting duplicated TS math requires a canary soak.** Even with the worker
 mode available, the TypeScript kernel implementations stay in place. A family's
