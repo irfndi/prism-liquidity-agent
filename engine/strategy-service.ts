@@ -944,11 +944,9 @@ function knownOutcomesForSignal(
 /**
  * Normal-lane open-position cap (AX-I, Bend `lane_cap_allows`): cap 0 (or
  * unset) means unlimited — the global MAX_OPEN_POSITIONS still applies.
+ * The predicate is Blood primary in `blood-policy-kernels.ts`
+ * (`laneCapAllowsKernel`); this module only classifies lanes.
  */
-export function laneCapAllows(openInLane: number, cap: number): boolean {
-  return cap <= 0 || openInLane < cap;
-}
-
 export type LaneId = "normal" | "launch" | "fallen-angel" | "hot-window";
 
 /** Lane of a held position from its recorded positionMode (null = normal). */

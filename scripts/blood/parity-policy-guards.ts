@@ -1,15 +1,16 @@
 // Parity family: core policy-guard integer kernels (W8).
 //
-// The TS oracle helpers are imported from the live modules; fixtures come from
+// `lane_cap_allows`, `should_hold_for_supervised_approval` and
+// `rebalance_direction_ok` were flipped to Blood primary in Phase 4 batch 10;
+// their committed fixture expectations are the frozen oracle. The remaining
+// subkernels still cross-check the live TS helpers; fixtures come from
 // `scripts/blood/gen-policy-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { applyMinReentryFloor } from "../../engine/cooldown.js";
 import { activeBandDepthCapUsd } from "../../engine/entry-sizing.js";
-import { laneCapAllows } from "../../engine/strategy-service.js";
-import { shouldHoldForSupervisedApproval } from "../../engine/cycle/proposal-dispatch.js";
-import { rebalanceDirectionOk, redistributionDue } from "../../engine/rebalance-policy.js";
+import { redistributionDue } from "../../engine/rebalance-policy.js";
 import { resolveEntryRangeSupport } from "../../engine/entry-range-guard.js";
 
 // ─── Family: core policy guards ──────────────────────────────────────────────
@@ -151,15 +152,15 @@ function depthExpect(c: DepthCapCase): number {
 }
 
 function laneExpect(c: LaneCapCase): boolean {
-  return laneCapAllows(c.open_count, c.lane_cap);
+  return c.expected_allows;
 }
 
 function supervisedExpect(c: SupervisedHoldCase): boolean {
-  return shouldHoldForSupervisedApproval(c.mode, c.approved_applied, c.action);
+  return c.expected_holds;
 }
 
 function rebalanceExpect(c: RebalanceDirectionCase): boolean {
-  return rebalanceDirectionOk(c.direction, c.delta_bins);
+  return c.expected_ok;
 }
 
 function redistributionExpect(c: RedistributionDueCase): boolean {

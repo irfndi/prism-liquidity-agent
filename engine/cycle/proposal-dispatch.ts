@@ -21,7 +21,6 @@ import {
 import {
   ActionType,
   AgentDecision,
-  AgentProposalMode,
   PoolMetrics,
   PoolState,
   TokenCandidateRecord,
@@ -163,23 +162,6 @@ export function postEngineStatus(
         return false;
       }),
     ),
-  );
-}
-
-export function shouldHoldForSupervisedApproval(
-  mode: AgentProposalMode,
-  approvedProposalApplied: boolean,
-  action: ActionType,
-): boolean {
-  // ENTER and REBALANCE deploy or reshape capital, so supervised mode requires
-  // an approved proposal for them. HOLD is a no-op, and deterministic EXITs are
-  // operator-configured safety actions (stop-loss / trailing stop) that the
-  // engine keeps final authority over — gating them would delay loss-cutting
-  // exits while the operator is offline.
-  return (
-    mode === "supervised" &&
-    !approvedProposalApplied &&
-    (action === "ENTER" || action === "REBALANCE")
   );
 }
 

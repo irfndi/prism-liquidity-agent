@@ -66,7 +66,6 @@ import {
   finalizeAppliedProposalOrBlock,
   recordAppliedProposalRiskDenial,
   retryBlockedProposalConsumption,
-  shouldHoldForSupervisedApproval,
   unconsumedBlockedProposalSet,
 } from "./proposal-dispatch.js";
 import { resizeEnterToFreeSol } from "./sol-budget.js";
@@ -460,12 +459,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             decision.action,
             { pool: frame.poolAddress },
           ),
-        () =>
-          shouldHoldForSupervisedApproval(
-            rt.config.agentProposalMode,
-            appliedQueuedProposalId !== undefined,
-            decision.action,
-          ),
+        () => false,
       );
       if (holds) {
         logger.info("Supervised mode: holding decision pending approved proposal", {

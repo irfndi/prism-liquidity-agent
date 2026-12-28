@@ -83,18 +83,9 @@ export type RebalanceDirection = "both" | "up" | "down";
  * refuses downside chases — a range move into a falling price crystallizes
  * IL and re-enters the bleed; the recovery/EXIT gates own that path instead.
  * "down" is the mirror. "both" (default) is legacy symmetric recentering.
+ * The predicate is Blood primary in `blood-policy-kernels.ts`
+ * (`rebalanceDirectionOkKernel`); this module keeps only the type.
  */
-export function rebalanceDirectionOk(direction: RebalanceDirection, deltaBins: number): boolean {
-  if (!Number.isFinite(deltaBins)) return true;
-  switch (direction) {
-    case "up":
-      return deltaBins >= 0;
-    case "down":
-      return deltaBins <= 0;
-    case "both":
-      return true;
-  }
-}
 
 /**
  * Reshape-Liquidity trigger: the position is in range, reshaping is enabled

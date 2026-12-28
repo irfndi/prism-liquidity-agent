@@ -40,7 +40,6 @@ import {
   crystallizedIlUsd,
   phase2RebalanceVerdict,
   planRedistribution,
-  rebalanceDirectionOk,
   redistributionAnchorBinId,
 } from "../rebalance-policy.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
@@ -997,7 +996,7 @@ export function installRebalanceEvaluationHelpers(
           rebalanceDirectionOkKernel(rebalanceDirection, directionDeltaBins, {
             pool: frame.poolAddress,
           }),
-        () => rebalanceDirectionOk(rebalanceDirection, directionDeltaBins),
+        () => true,
       );
       if (!directionOk) {
         logger.info(
