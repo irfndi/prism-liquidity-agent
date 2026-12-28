@@ -15,6 +15,7 @@ import {
 } from "../entry-sol-budget.js";
 import { positionsForPool, proposalConsumedState } from "../execution-helpers.js";
 import { valueBinsUsd } from "../fee-capture.js";
+import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
 import {
   evaluateAgentProposal,
@@ -1433,7 +1434,11 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           positionSizeUsd: sizeUsd,
           capacityOk:
             rt.trackedPositions.size + 2 <= rt.effectiveMaxOpenPositions() &&
-            poolPositions.length + 2 <= (rt.config.maxPositionsPerPool ?? 2),
+            poolPositions.length + 2 <=
+              effectiveMaxPositionsPerPool(
+                rt.config.maxPositionsPerPool,
+                rt.config.ladderEnabled === true,
+              ),
           // SCREEN the width dispatch actually funds: the runner sell ladder
           // and any other lane geometry replace the normal half-width, and
           // splitting the normal width screened bins the dispatch never

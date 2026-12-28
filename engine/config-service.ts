@@ -795,12 +795,19 @@ function applyTier1DerivedDefaults(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): AppConfig {
   let next = cfg;
-  if (
-    cfg.ladderEnabled === true &&
-    envValueUnset("MAX_POSITIONS_PER_POOL", env) &&
-    cfg.maxPositionsPerPool < deriveLadderSlots(true)
-  ) {
-    next = { ...next, maxPositionsPerPool: deriveLadderSlots(true) };
+  if (cfg.ladderEnabled === true) {
+    const derivedSlots = deriveLadderSlots(true);
+    if (!envValueUnset("MAX_POSITIONS_PER_POOL", env)) {
+      if (next.maxPositionsPerPool < derivedSlots) {
+        recordConfigWarning(
+          "MAX_POSITIONS_PER_POOL",
+          String(next.maxPositionsPerPool),
+          `${next.maxPositionsPerPool} (LADDER_ENABLED needs >= ${derivedSlots} slots; the tight+wide split stays off)`,
+        );
+      }
+    } else if (next.maxPositionsPerPool < derivedSlots) {
+      next = { ...next, maxPositionsPerPool: derivedSlots };
+    }
   }
   if (
     env[TIER0_ACTIVE_ENV] === "1" &&

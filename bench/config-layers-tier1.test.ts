@@ -6,14 +6,23 @@
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { reloadConfigSnapshotStrict } from "../engine/config-service.js";
-import { deriveLadderSlots, deriveMinEntrySizePct } from "../engine/config/derived-policy.js";
+import {
+  clearConfigWarnings,
+  configWarnings,
+  reloadConfigSnapshotStrict,
+} from "../engine/config-service.js";
+import {
+  deriveLadderSlots,
+  deriveMinEntrySizePct,
+  effectiveMaxPositionsPerPool,
+} from "../engine/config/derived-policy.js";
 import { TIER0_ACTIVE_ENV } from "../engine/config/prism-toml.js";
 import { LAUNCH_SCAN_TOP_K_MAX } from "../engine/config/limits.js";
 import { buildShowRows } from "../cli/lib/config-layers.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  clearConfigWarnings();
 });
 
 async function loadStrictConfig(env: Record<string, string | undefined>) {
@@ -31,6 +40,29 @@ describe("T1-7 ladder topology", () => {
   it("derives two ladder slots from the Tier 0 switch with a one-slot fallback", () => {
     expect(deriveLadderSlots(false)).toBe(1);
     expect(deriveLadderSlots(true)).toBe(2);
+  });
+
+  it("shares one gate fallback: derived slots when absent, matching the loader default", () => {
+    expect(effectiveMaxPositionsPerPool(undefined, false)).toBe(1);
+    expect(effectiveMaxPositionsPerPool(undefined, true)).toBe(2);
+    expect(effectiveMaxPositionsPerPool(1, true)).toBe(1);
+    expect(effectiveMaxPositionsPerPool(3, true)).toBe(3);
+  });
+
+  it("warns when an explicit one-slot cap makes the ladder inert", async () => {
+    const cfg = await loadStrictConfig({
+      LADDER_ENABLED: "true",
+      MAX_POSITIONS_PER_POOL: "1",
+    });
+    expect(cfg.maxPositionsPerPool).toBe(1);
+    expect(configWarnings.some((w) => w.name === "MAX_POSITIONS_PER_POOL")).toBe(true);
+  });
+
+  it("does not warn when the ladder is off or explicit slots cover both legs", async () => {
+    await loadStrictConfig({ MAX_POSITIONS_PER_POOL: "1" });
+    expect(configWarnings.some((w) => w.name === "MAX_POSITIONS_PER_POOL")).toBe(false);
+    await loadStrictConfig({ LADDER_ENABLED: "true", MAX_POSITIONS_PER_POOL: "2" });
+    expect(configWarnings.some((w) => w.name === "MAX_POSITIONS_PER_POOL")).toBe(false);
   });
 
   it("loads MAX_POSITIONS_PER_POOL=2 when lanes.ladder is on and the key is unset", async () => {

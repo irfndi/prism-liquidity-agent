@@ -10,11 +10,13 @@ this follow-up. With no `prism.toml` and no env override the effective
 `AppConfig` stays byte-identical. T1-2's 0.001 derived percentage floor
 landed (Tier 0 `prism.toml` presence activates `MIN_ENTRY_SIZE_PCT = 0.001`
 when unset, explicit overrides win, `config show` reports T1-2 provenance),
-the §10.3 exit-vs-rebalance ordering invariant test landed, and the
-`LAUNCH_SCAN_TOP_K` loader range now matches the declared `1..30` cap (§10.2).
+the §10.3 exit-vs-rebalance ordering invariant test landed, the
+`LAUNCH_SCAN_TOP_K` loader range now matches the declared `1..30` cap (§10.2),
+and the §10.1 ladder fallback is unified through the shared T1-7 helper (with
+a load-time warning when an explicit one-slot cap makes the ladder inert).
 Still open: T1-6 thresholds, T1-8 lane TVL inheritance, T1-9 scan topology,
-the §10.1 ladder fallback unification, PR 5 (Tier 2 research registry) and
-PR 7 (pack schema 2) — see §11.
+PR 5 (Tier 2 research registry, deferred to the next slice) and PR 7 (pack
+schema 2) — see §11.
 Audience: whoever implements the next config PRs, and whoever reviews them.
 Parent facts: the merged config audit (`docs/config-audit.md`, PR #818)
 classified all 520 keys (DEAD 4, DEGENERATE 5, DERIVABLE 1, KEEP 510) and
@@ -403,7 +405,9 @@ The 52 keys governed by these rules are listed in §5.2.
   `applyTier1DerivedDefaults` before DB overrides): explicit
   `MAX_POSITIONS_PER_POOL` in any layer wins, `lanes.ladder = true` derives 2
   when unset, and `prism config show` reports the `derived` row with rule
-  `T1-7`. The §10.1 gate-semantics warning stays open.
+  `T1-7`. The gate capacity checks share `effectiveMaxPositionsPerPool` (no
+  hardcoded `?? 2`), and an explicit one-slot cap with the ladder on warns at
+  config load (§10.1).
 
 ### T1-8 — Per-lane safety floors inherit the Tier 0 floor
 
@@ -1175,6 +1179,15 @@ separate gate-semantics PR is still required.
   config load (or be rejected) instead of silently making the ladder inert.
   This PR is small, owned by the lane owner, and is required even after the
   layered surface exists.
+- **Status (2026-12-28)**: resolved. Both gate owners now read
+  `effectiveMaxPositionsPerPool(configured, ladderEnabled)` from
+  `engine/config/derived-policy.ts` — an explicit value wins, otherwise the
+  T1-7 fallback applies (2 with the ladder on, the loader's 1-slot default
+  with it off), so the literal `?? 2` divergence is gone. An explicit
+  `MAX_POSITIONS_PER_POOL = 1` with `LADDER_ENABLED=true` stays at 1 and logs
+  a config warning naming the inert ladder instead of silently dropping the
+  tight+wide split. Profiles with no `prism.toml` and no env override remain
+  byte-identical.
 
 ### 10.2 `LAUNCH_SCAN_TOP_K` allows 200 but wash evidence caps at 30
 
@@ -1243,9 +1256,9 @@ table's "Still open" entries.
 | **4a. Derive T1-1/T1-2 (sizing, min ticket)** | compute ticket/min-ticket from equity + Tier 0 when unset; audit row on clamp; keep static fallback | **Shipped** — T1-1 sizing lands via AX-CAP `capital-policy.ts` / `dynamicMaxEntrySizeUsd` and the min-ticket formula via `belowEffectiveMinTicket`; T1-2's derived `MIN_ENTRY_SIZE_PCT = 0.001` default now lands in `engine/config/derived-policy.ts` (`deriveMinEntrySizePct`) and activates only when Tier 0 `prism.toml` presence is active, explicit overrides win and the legacy loader default stays 0; `config show` reports T1-2 provenance | risk/sizing path, pure helper + tests | **High (behaviour)** — changes ticket sizes on profiles that relied on constants | any user who did not pin sizing in `config.toml`/env gets the derived value only when `prism.toml` exists (Tier 0 active); gated behind Tier 0 presence and measured on paper first |
 | **4b. Derive T1-3/T1-5 (maturity, rebalance dwell)** | promote break-even hold to the default maturity/dwell path; shared identity; invariant tests for exit-vs-rebalance ordering (part of §10.3 gate check) | **Shipped** via `engine/hold-policy.ts` + AX-DERIVE `derived-money-audit.ts`; the §10.3 ordering invariant test remains open under PR 6 | `engine/hold-policy.ts`, rebalance/exit paths, tests | **High (behaviour)** — exit timing changes | live boxes with a static `MIN_YIELD_EXIT_AGE_MS` pin keep it (explicit override wins); only unpinned configs derive |
 | **4c. Derive T1-4/T1-6 (cooldowns, thresholds)** | fee-density cooldown and round-trip-cost thresholds as default formulas; modeled fees still excluded; fallback constants unchanged | **Partial** — T1-4 fee-density cooldowns shipped (`engine/cooldown.ts`); **still open:** T1-6 round-trip-cost thresholds | cooldown + fee gates, tests | **High (behaviour)** — re-entry and threshold behaviour changes | explicit `config.toml` pins win; paper calibration before default-on |
-| **4d. Derive T1-7/T1-8/T1-9/T1-10 (topology, TVL floors, pacing)** | per-lane TVL floor inheritance, top-K/page-size, RPC pacing; plus the ladder capacity warning from §10.1 | **Partial** — T1-7 landed (`engine/config/derived-policy.ts` + `applyTier1DerivedDefaults`, `config show` derived provenance); T1-10 pacing already derives from `RPC_REQUESTS_PER_DAY` (`RPC_MIN_INTERVAL_MS` in `engine/config/sections/core-rpc.ts`); **still open:** T1-8 per-lane TVL floor inheritance, T1-9 top-K/page-size/cycle-budget derivation, and the §10.1 ladder warning | scan-set/market gate/RPC config helpers | **Medium** — scan depth and floor changes | explicit lane keys in `config.toml` win; derived only when unset |
-| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Still open** — no Tier 2 research doc or owner/expiry/paper-only registry in `docs/research/` (`docs/research` only has money-path triage/resweep notes) | docs only + a docs-audit check | **Low** | users reading docs find the research table one link away; no runtime change |
-| **6. Gate-semantics fixes** | ladder slot requirement/fallback unification (§10.1); launch top-k range/cap decision (§10.2); exit-vs-rebalance ordering test (§10.3); swap range declarations already shipped | **Partial** — §10.2 landed: `LAUNCH_SCAN_TOP_K` loader now clamps to the shared `LAUNCH_SCAN_TOP_K_MAX = 30` (same constant the wash-evidence cap and limit registry use). §10.3 ordering invariant test landed (`bench/yield-exit-maturity.test.ts` + `bench/hold-policy.test.ts`). **Still open:** §10.1 — `engine/cycle/live-decision-risk.ts:1444` and `engine/paper-ledger.ts:624` still fall back to `?? 2` (lane-owner gate PR) | engine gate files + tests, lane-owner approved | **Medium/High** | each is a tiny behaviour change; ship one commit per contradiction, each reverting cleanly |
+| **4d. Derive T1-7/T1-8/T1-9/T1-10 (topology, TVL floors, pacing)** | per-lane TVL floor inheritance, top-K/page-size, RPC pacing; plus the ladder capacity warning from §10.1 | **Partial** — T1-7 landed (`engine/config/derived-policy.ts` + `applyTier1DerivedDefaults`, `config show` derived provenance); the §10.1 ladder capacity warning landed (explicit one-slot cap with `LADDER_ENABLED` logs a config warning); T1-10 pacing already derives from `RPC_REQUESTS_PER_DAY` (`RPC_MIN_INTERVAL_MS` in `engine/config/sections/core-rpc.ts`); **still open:** T1-8 per-lane TVL floor inheritance, T1-9 top-K/page-size/cycle-budget derivation | scan-set/market gate/RPC config helpers | **Medium** — scan depth and floor changes | explicit lane keys in `config.toml` win; derived only when unset |
+| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Still open — deferred to the next slice**: the §10.1 fallback PR left PR 5 out so the gate-semantics fix stays a small revertable commit; no Tier 2 research doc or owner/expiry/paper-only registry in `docs/research/` yet (`docs/research` only has money-path triage/resweep notes) | docs only + a docs-audit check | **Low** | users reading docs find the research table one link away; no runtime change |
+| **6. Gate-semantics fixes** | ladder slot requirement/fallback unification (§10.1); launch top-k range/cap decision (§10.2); exit-vs-rebalance ordering test (§10.3); swap range declarations already shipped | **Shipped** — §10.1: both gate owners share `effectiveMaxPositionsPerPool` (no literal `?? 2`) and an explicit one-slot cap with `LADDER_ENABLED` warns at config load. §10.2: `LAUNCH_SCAN_TOP_K` loader clamps to the shared `LAUNCH_SCAN_TOP_K_MAX = 30` (same constant the wash-evidence cap and limit registry use). §10.3: ordering invariant test landed (`bench/yield-exit-maturity.test.ts` + `bench/hold-policy.test.ts`). | engine gate files + tests, lane-owner approved | **Medium/High** | each is a tiny behaviour change; ship one commit per contradiction, each reverting cleanly |
 | **7. Pack format (foundation only, after PR 1/3/5)** | extend existing `engine/config-pack.ts` (`ConfigPackV1`, Ed25519, allowlist/paper-only) with schema 2's nested Tier 0 body + Tier 1 override allowlist + measured window/compat range; local import/export using the same validator; `pack` provenance, no network | **Still open** — `engine/config-pack.ts` is still `CONFIG_PACK_SCHEMA_VERSION = 1` with a flat `profileToml` and no `[overrides]` / `measured_from` / `prism_compat` | `engine/config-pack.ts` extension, CLI config pack path, tests | **Low** (unused without a pack file) | none until a user imports a pack; held parent #500, marketplace itself not built |
 
 Notes on sequencing: PR 1 is the only prerequisite for packs; PR 4a-4d

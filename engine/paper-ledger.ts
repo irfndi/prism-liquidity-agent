@@ -17,6 +17,7 @@ import {
   persistMetadataIfSupported,
   positionsForPool,
 } from "./execution-helpers.js";
+import { effectiveMaxPositionsPerPool } from "./config/derived-policy.js";
 import { paperCloseCostsUsd } from "./fee-capture.js";
 import {
   HEDGE_SHADOW_DEFAULTS,
@@ -621,7 +622,8 @@ function ladderRangeHalves(
 function ladderCapacityOk(deps: PaperExecDeps, poolCount: number): boolean {
   return (
     deps.trackedPositions.size + 2 <= (deps.maxOpenPositions ?? 3) &&
-    poolCount + 2 <= (deps.maxPositionsPerPool ?? 2)
+    poolCount + 2 <=
+      effectiveMaxPositionsPerPool(deps.maxPositionsPerPool, deps.ladderEnabled === true)
   );
 }
 

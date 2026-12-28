@@ -41,3 +41,15 @@ export const LADDER_SLOTS_FORMULA = "max(operator_value, lanes.ladder ? 2 : 1)";
 export function deriveLadderSlots(ladderEnabled: boolean): number {
   return ladderEnabled ? 2 : 1;
 }
+
+/**
+ * Effective per-pool slot cap shared by the gate owners: an explicit config
+ * value wins, otherwise the T1-7 fallback applies (2 with the ladder on, the
+ * loader's 1-slot default with it off).
+ */
+export function effectiveMaxPositionsPerPool(
+  configured: number | undefined,
+  ladderEnabled: boolean,
+): number {
+  return configured ?? deriveLadderSlots(ladderEnabled);
+}
