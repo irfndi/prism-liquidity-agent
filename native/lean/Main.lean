@@ -27,6 +27,14 @@ private def parseBool (s : String) : Option Bool :=
   | _ => none
 
 /-- Signed decimal integer, e.g. "-3" or "12" (rebalanceDirectionOk delta). -/
+private def parseNatArg (args : List String) (i : Nat) : Option Nat := do
+  let s ← (args.drop i).head?
+  parseNat s
+
+private def parseBoolArg (args : List String) (i : Nat) : Option Bool := do
+  let s ← (args.drop i).head?
+  parseBool s
+
 private def parseSigned (s : String) : Option Int :=
   if s.startsWith "-" then
     let body := (s.drop 1).toString
@@ -1368,6 +1376,67 @@ private def runKernel : String → List String → Option String
           eligible activationKnown trippedKnown tripped actionsKnown actionsDisabled
           tvlKnown volumePos feeKnown ageKnown now activation tvl feeApr age tvlFloor
           feeAprFloor ageFloor)
+  | "clmm_dlmm_pro_candidate_admitted", args => do
+      let venue ← parseNatArg args 0
+      let is_venue ← parseBoolArg args 1
+      let price_pos ← parseBoolArg args 2
+      let tick_pos ← parseBoolArg args 3
+      let tick_int ← parseBoolArg args 4
+      let decimals_known ← parseBoolArg args 5
+      let schedule_known ← parseBoolArg args 6
+      let is_active ← parseBoolArg args 7
+      let eligible ← parseBoolArg args 8
+      let activation_known ← parseBoolArg args 9
+      let breaker_clear ← parseBoolArg args 10
+      let actions_clear ← parseBoolArg args 11
+      let safe ← parseBoolArg args 12
+      let tvl_known ← parseBoolArg args 13
+      let volume_pos ← parseBoolArg args 14
+      let fee_apr_known ← parseBoolArg args 15
+      let age_known ← parseBoolArg args 16
+      let sol_quote ← parseBoolArg args 17
+      let sol_quote_only ← parseBoolArg args 18
+      let volume30m_known ← parseBoolArg args 19
+      let fee_tvl30m_known ← parseBoolArg args 20
+      let fee_tvl1h_known ← parseBoolArg args 21
+      let base_fee_known ← parseBoolArg args 22
+      let launchpad_present ← parseBoolArg args 23
+      let require_launchpad ← parseBoolArg args 24
+      let has_fee_scheduler ← parseBoolArg args 25
+      let require_fee_scheduler ← parseBoolArg args 26
+      let tvl_cents ← parseNatArg args 27
+      let fee_apr_hundredths ← parseNatArg args 28
+      let age_seconds ← parseNatArg args 29
+      let volume30m_cents ← parseNatArg args 30
+      let fee_tvl30m_ppm ← parseNatArg args 31
+      let fee_tvl1h_ppm ← parseNatArg args 32
+      let base_fee_ppm ← parseNatArg args 33
+      let now_ms ← parseNatArg args 34
+      let activation_ms ← parseNatArg args 35
+      let min_tvl_cents ← parseNatArg args 36
+      let min_fee_apr_hundredths ← parseNatArg args 37
+      let min_pool_age_seconds ← parseNatArg args 38
+      let max_pool_age_seconds ← parseNatArg args 39
+      let min_volume30m_cents ← parseNatArg args 40
+      let min_fee_tvl30m_ppm ← parseNatArg args 41
+      let min_fee_tvl1h_ppm ← parseNatArg args 42
+      let min_base_fee_ppm ← parseNatArg args 43
+      return toString
+        (clmm_dlmm_pro_candidate_admitted venue
+          is_venue price_pos tick_pos tick_int decimals_known schedule_known is_active eligible
+          activation_known breaker_clear actions_clear safe tvl_known volume_pos fee_apr_known age_known
+          sol_quote sol_quote_only volume30m_known fee_tvl30m_known fee_tvl1h_known base_fee_known launchpad_present require_launchpad
+          has_fee_scheduler require_fee_scheduler tvl_cents fee_apr_hundredths age_seconds volume30m_cents fee_tvl30m_ppm fee_tvl1h_ppm
+          base_fee_ppm now_ms activation_ms min_tvl_cents min_fee_apr_hundredths min_pool_age_seconds max_pool_age_seconds min_volume30m_cents
+          min_fee_tvl30m_ppm min_fee_tvl1h_ppm min_base_fee_ppm)
+  | "clmm_timebox_hit", [a, b] => do
+      let age ← parseNat a
+      let maxHold ← parseNat b
+      return toString (clmm_timebox_hit age maxHold)
+  | "dlmm_pro_timebox_hit", [a, b] => do
+      let age ← parseNat a
+      let maxHold ← parseNat b
+      return toString (dlmm_pro_timebox_hit age maxHold)
   | "dlmm_pro_period_fee", [a, b, c, d] => do
       let cliff ← parseNat a
       let floor ← parseNat b

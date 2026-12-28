@@ -20,6 +20,14 @@ import type {
 } from "../../engine/contracts/market-and-external.js";
 import { paperCloseCostsUsd } from "../../engine/fee-capture.js";
 import {
+  evaluateDlmmProPaperLane,
+  projectDlmmProCandidateKernel,
+} from "../../engine/dlmm-pro-paper-service.js";
+import {
+  DLMM_PRO_CANDIDATE_VECTORS,
+  DLMM_PRO_MAX_HOLD_VECTORS,
+} from "./clmm-paper-dlmm-pro-vectors.js";
+import {
   hasPositiveActiveLiquidity,
   isOrcaPaperCandidate,
   evaluateOrcaPaperExit,
@@ -625,6 +633,19 @@ function laneRows() {
 const rayExits = rayExitRows();
 const orcaExits = orcaExitRows();
 
+function dlmmProCandidateRow(v: (typeof DLMM_PRO_CANDIDATE_VECTORS)[number]) {
+  const projection = projectDlmmProCandidateKernel(v.observation, v.config, v.now);
+  const admitted =
+    evaluateDlmmProPaperLane({
+      now: v.now,
+      config: v.config,
+      positions: [],
+      observations: [v.observation],
+      makePositionId: (poolAddress) => `fixture-${poolAddress}`,
+    }).openedPositions.length === 1;
+  return { name: v.name, ...projection, expected_admitted: admitted };
+}
+
 const fixture = {
   raydium_paper_runs: laneRows(),
   raydium_candidates: RAY_CANDIDATE_VECTORS.map(([name, observation]) =>
@@ -640,9 +661,16 @@ const fixture = {
   orca_exits: orcaExits.exits,
   orca_close_costs: closeCostRows(),
   orca_realized: orcaExits.realized,
+  dlmm_pro_candidates: DLMM_PRO_CANDIDATE_VECTORS.map(dlmmProCandidateRow),
+  dlmm_pro_max_holds: DLMM_PRO_MAX_HOLD_VECTORS.map((v) => ({
+    name: v.name,
+    age_ms: v.ageMs,
+    max_hold_ms: v.maxHoldMs,
+    expected_hit: v.maxHoldMs <= v.ageMs,
+  })),
 };
 
 writeFileSync(FIXTURE_PATH, `${JSON.stringify(fixture, null, 2)}\n`);
 console.log(
-  `clmm-paper fixtures: ${fixture.raydium_candidates.length} ray candidates, ${fixture.raydium_exits.length} ray exits, ${fixture.orca_candidates.length} orca candidates, ${fixture.orca_exits.length} orca exits`,
+  `clmm-paper fixtures: ${fixture.raydium_candidates.length} ray candidates, ${fixture.raydium_exits.length} ray exits, ${fixture.orca_candidates.length} orca candidates, ${fixture.orca_exits.length} orca exits, ${fixture.dlmm_pro_candidates.length} dlmm pro candidates, ${fixture.dlmm_pro_max_holds.length} dlmm pro max-hold rows`,
 );

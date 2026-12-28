@@ -2373,3 +2373,34 @@ The TypeScript projections share one `Diff` type
 (`scripts/blood/ops-market-guard-projection.ts`), and the TA cash-flow
 projection (`scripts/blood/exit-ta-guard-projection.ts`); the clock-guard
 generator reuses one `TaMaturityRow` interface for both maturity sweeps.
+
+## DLMM Pro paper admission predicate into the `clmm-paper` family
+
+The DLMM Pro Paper admission filters introduced in #1193 are lifted into the
+venue-parameterized `clmm-paper` Blood family as `dlmm_pro_candidate_admitted`
+(`VENUE_DLMM_PRO`), with `clmm_timebox_hit` / `dlmm_pro_timebox_hit` for the
+max-hold timebox. The predicate covers the full DLMM Pro paper candidate gate:
+basic venue/price/tick/decimals/schedule fields, fail-closed access
+(active/eligible/activation timestamp/breaker/actions), token-safety
+projection flag, TVL/volume/fee-APR/age floors, the #1193 pool-age ceiling,
+SOL-quote-only, 30m volume and 30m/1h fee/TVL floors, base-fee floor, and
+launchpad/fee-scheduler flags. Inputs are the integer grid only: age seconds,
+USD cents, fee-APR hundredths, ppm ratios, flags and ms timestamps; all
+float-dependent API values and ratios stay TS in
+`projectDlmmProCandidateKernel`.
+
+- **Wiring:** `evaluateDlmmProPaperLaneWithKernels` (used by
+  `engine/cycle/scan-universe.ts`) dispatches the admission and max-hold
+  predicates through `runBloodKernelBatchWithFallback` with `primary: true`.
+  The sync `evaluateDlmmProPaperLane` remains the offline/direct path and
+  accepts precomputed verdict maps.
+- **Failure policy:** every armed filter fails closed on unknown/missing
+  fields (projection marks them `*_known=false`). Worker-unavailable/crash/
+  timeout/malformed dispatch falls back to the local TS predicate with the
+  same fail-closed behavior (documented fallback), never to an admission.
+- **Oracle:** `scripts/blood/clmm-paper-dlmm-pro-vectors.ts` +
+  `scripts/blood/gen-clmm-paper-fixtures.ts` (51 candidate rows + 5 max-hold
+  rows added to `clmm-paper-cases.json`), `scripts/blood/parity-clmm-paper.ts`,
+  Lean `clmm_dlmm_pro_candidate_admitted`/`clmm_timebox_hit` with laws and
+  `bench/lean-parity.test.ts` vectors.
+- **Effective config unchanged:** no new env keys or defaults.

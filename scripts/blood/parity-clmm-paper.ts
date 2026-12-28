@@ -13,7 +13,15 @@ import { paperCloseCostsUsd } from "../../engine/fee-capture.js";
 import { isOrcaPaperCandidate } from "../../engine/orca-paper-service.js";
 import { computeRealizedPnlUsd } from "../../engine/pnl.js";
 import { isRaydiumPaperCandidate } from "../../engine/raydium-paper-service.js";
+import {
+  evaluateDlmmProPaperLane,
+  projectDlmmProCandidateKernel,
+} from "../../engine/dlmm-pro-paper-service.js";
 import { evaluateClmmPaperExit } from "../../engine/venues/clmm-paper-kernel.js";
+import {
+  DLMM_PRO_CANDIDATE_VECTORS,
+  DLMM_PRO_MAX_HOLD_VECTORS,
+} from "./clmm-paper-dlmm-pro-vectors.js";
 
 const NOW = 2_000_000;
 
@@ -100,6 +108,61 @@ const realizedCase = z.object({
   expected_loss_c: z.number().int().min(0),
 });
 
+const dlmmProCandidateCase = z.object({
+  name: z.string(),
+  is_venue: z.boolean(),
+  price_pos: z.boolean(),
+  tick_pos: z.boolean(),
+  tick_int: z.boolean(),
+  decimals_known: z.boolean(),
+  schedule_known: z.boolean(),
+  is_active: z.boolean(),
+  eligible: z.boolean(),
+  activation_known: z.boolean(),
+  breaker_clear: z.boolean(),
+  actions_clear: z.boolean(),
+  safe: z.boolean(),
+  tvl_known: z.boolean(),
+  volume_pos: z.boolean(),
+  fee_apr_known: z.boolean(),
+  age_known: z.boolean(),
+  sol_quote: z.boolean(),
+  sol_quote_only: z.boolean(),
+  volume30m_known: z.boolean(),
+  fee_tvl30m_known: z.boolean(),
+  fee_tvl1h_known: z.boolean(),
+  base_fee_known: z.boolean(),
+  launchpad_present: z.boolean(),
+  require_launchpad: z.boolean(),
+  has_fee_scheduler: z.boolean(),
+  require_fee_scheduler: z.boolean(),
+  tvl_cents: z.number().int().min(0),
+  fee_apr_hundredths: z.number().int().min(0),
+  age_seconds: z.number().int().min(0),
+  volume30m_cents: z.number().int().min(0),
+  fee_tvl30m_ppm: z.number().int().min(0),
+  fee_tvl1h_ppm: z.number().int().min(0),
+  base_fee_ppm: z.number().int().min(0),
+  now_ms: z.number().int().min(0),
+  activation_ms: z.number().int().min(0),
+  min_tvl_cents: z.number().int().min(0),
+  min_fee_apr_hundredths: z.number().int().min(0),
+  min_pool_age_seconds: z.number().int().min(0),
+  max_pool_age_seconds: z.number().int().min(0),
+  min_volume30m_cents: z.number().int().min(0),
+  min_fee_tvl30m_ppm: z.number().int().min(0),
+  min_fee_tvl1h_ppm: z.number().int().min(0),
+  min_base_fee_ppm: z.number().int().min(0),
+  expected_admitted: z.boolean(),
+});
+
+const dlmmProMaxHoldCase = z.object({
+  name: z.string(),
+  age_ms: z.number().int().min(0),
+  max_hold_ms: z.number().int().min(0),
+  expected_hit: z.boolean(),
+});
+
 const clmmPaperFixture = z.object({
   raydium_paper_runs: z.array(laneCase).min(1),
   raydium_candidates: z.array(rayCandidateCase).min(1),
@@ -111,6 +174,8 @@ const clmmPaperFixture = z.object({
   orca_exits: z.array(exitCase).min(1),
   orca_close_costs: z.array(closeCostsCase).min(1),
   orca_realized: z.array(realizedCase).min(1),
+  dlmm_pro_candidates: z.array(dlmmProCandidateCase).min(1),
+  dlmm_pro_max_holds: z.array(dlmmProMaxHoldCase).min(1),
 });
 
 const clmmPaperRow = z.object({
@@ -125,6 +190,8 @@ type OrcaCandidateCase = z.infer<typeof orcaCandidateCase>;
 type ExitCase = z.infer<typeof exitCase>;
 type CloseCostsCase = z.infer<typeof closeCostsCase>;
 type RealizedCase = z.infer<typeof realizedCase>;
+type DlmmProCandidateCase = z.infer<typeof dlmmProCandidateCase>;
+type DlmmProMaxHoldCase = z.infer<typeof dlmmProMaxHoldCase>;
 type ClmmPaperFixture = z.infer<typeof clmmPaperFixture>;
 type ClmmPaperRow = z.infer<typeof clmmPaperRow>;
 
@@ -321,6 +388,46 @@ function checkRealizedRow(c: RealizedCase): Diff[] {
   return diffs;
 }
 
+function checkDlmmProCandidateRow(c: DlmmProCandidateCase): Diff[] {
+  const vector = DLMM_PRO_CANDIDATE_VECTORS.find((candidate) => candidate.name === c.name);
+  if (vector === undefined) return [`${c.name}: no shared DLMM Pro vector`];
+  const projection = projectDlmmProCandidateKernel(vector.observation, vector.config, vector.now);
+  const diffs: Diff[] = [];
+  for (const [key, want] of Object.entries(projection)) {
+    // SAFETY: the projection keys are a subset of the fixture row keys.
+    const got = c[key as keyof DlmmProCandidateCase];
+    if (got !== want) {
+      diffs.push(`${c.name}.${key}: projection now ${String(want)}, fixture ${String(got)}`);
+    }
+  }
+  const want =
+    evaluateDlmmProPaperLane({
+      now: vector.now,
+      config: vector.config,
+      positions: [],
+      observations: [vector.observation],
+      makePositionId: (poolAddress) => `parity-${poolAddress}`,
+    }).openedPositions.length === 1;
+  if (want !== c.expected_admitted) {
+    diffs.push(`${c.name}.expected_admitted: TS now ${want}, fixture ${c.expected_admitted}`);
+  }
+  return diffs;
+}
+
+function checkDlmmProMaxHoldRow(c: DlmmProMaxHoldCase): Diff[] {
+  const vector = DLMM_PRO_MAX_HOLD_VECTORS.find((candidate) => candidate.name === c.name);
+  if (vector === undefined) return [`${c.name}: no shared DLMM Pro max-hold vector`];
+  if (vector.ageMs !== c.age_ms || vector.maxHoldMs !== c.max_hold_ms) {
+    return [
+      `${c.name}: vector now age=${vector.ageMs} max=${vector.maxHoldMs}, fixture age=${c.age_ms} max=${c.max_hold_ms}`,
+    ];
+  }
+  const want = vector.maxHoldMs <= vector.ageMs;
+  return want === c.expected_hit
+    ? []
+    : [`${c.name}.expected_hit: TS now ${want}, fixture ${c.expected_hit}`];
+}
+
 function expectedRows(f: ClmmPaperFixture): ClmmPaperRow[] {
   return [
     ...f.raydium_paper_runs.map((c) => ({
@@ -371,6 +478,16 @@ function expectedRows(f: ClmmPaperFixture): ClmmPaperRow[] {
       { family: "orca_realized_gain", name: c.name, verdict: c.expected_gain_c },
       { family: "orca_realized_loss", name: c.name, verdict: c.expected_loss_c },
     ]),
+    ...f.dlmm_pro_candidates.map((c) => ({
+      family: "dlmm_pro_candidates",
+      name: c.name,
+      verdict: c.expected_admitted,
+    })),
+    ...f.dlmm_pro_max_holds.map((c) => ({
+      family: "dlmm_pro_max_hold",
+      name: c.name,
+      verdict: c.expected_hit,
+    })),
   ];
 }
 
@@ -412,6 +529,8 @@ const clmmPaper = {
       ...f.orca_exits.flatMap(checkExitRow),
       ...f.orca_close_costs.flatMap(checkCloseCostsRow),
       ...f.orca_realized.flatMap(checkRealizedRow),
+      ...f.dlmm_pro_candidates.flatMap(checkDlmmProCandidateRow),
+      ...f.dlmm_pro_max_holds.flatMap(checkDlmmProMaxHoldRow),
     ];
   },
   compare(text: string, output: string): Diff[] {

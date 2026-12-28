@@ -31,6 +31,7 @@ pub const EXIT_TIMEBOX: u64 = 3
 
 pub const VENUE_RAYDIUM: u64 = 0
 pub const VENUE_ORCA: u64 = 1
+pub const VENUE_DLMM_PRO: u64 = 2
 
 @derive(Copy)
 pub struct LaneFlags {
@@ -168,6 +169,110 @@ pub fn orca_candidate_admitted(
         age,
         floors,
     )
+}
+
+@derive(Copy)
+pub struct DlmmProAdmissionFlags {
+    pub is_venue: bool,
+    pub price_pos: bool,
+    pub tick_pos: bool,
+    pub tick_int: bool,
+    pub decimals_known: bool,
+    pub schedule_known: bool,
+    pub is_active: bool,
+    pub eligible: bool,
+    pub activation_known: bool,
+    pub breaker_clear: bool,
+    pub actions_clear: bool,
+    pub safe: bool,
+    pub tvl_known: bool,
+    pub volume_pos: bool,
+    pub fee_apr_known: bool,
+    pub age_known: bool,
+    pub sol_quote: bool,
+    pub sol_quote_only: bool,
+    pub volume30m_known: bool,
+    pub fee_tvl30m_known: bool,
+    pub fee_tvl1h_known: bool,
+    pub base_fee_known: bool,
+    pub launchpad_present: bool,
+    pub require_launchpad: bool,
+    pub has_fee_scheduler: bool,
+    pub require_fee_scheduler: bool,
+}
+
+pub struct DlmmProValues {
+    pub tvl_cents: u64,
+    pub fee_apr_hundredths: u64,
+    pub age_seconds: u64,
+    pub volume30m_cents: u64,
+    pub fee_tvl30m_ppm: u64,
+    pub fee_tvl1h_ppm: u64,
+    pub base_fee_ppm: u64,
+    pub now_ms: u64,
+    pub activation_ms: u64,
+}
+
+@derive(Copy)
+pub struct DlmmProFloors {
+    pub min_tvl_cents: u64,
+    pub min_fee_apr_hundredths: u64,
+    pub min_pool_age_seconds: u64,
+    pub max_pool_age_seconds: u64,
+    pub min_volume30m_cents: u64,
+    pub min_fee_tvl30m_ppm: u64,
+    pub min_fee_tvl1h_ppm: u64,
+    pub min_base_fee_ppm: u64,
+}
+
+pub fn dlmm_pro_candidate_admitted(
+    venue: u64,
+    flags: DlmmProAdmissionFlags,
+    floors: DlmmProFloors,
+    values: DlmmProValues,
+) -> bool {
+    venue == VENUE_DLMM_PRO &&
+        flags.is_venue &&
+        flags.price_pos &&
+        flags.tick_pos &&
+        flags.tick_int &&
+        flags.decimals_known &&
+        flags.schedule_known &&
+        flags.is_active &&
+        flags.eligible &&
+        flags.activation_known &&
+        values.activation_ms <= values.now_ms &&
+        flags.breaker_clear &&
+        flags.actions_clear &&
+        flags.safe &&
+        flags.tvl_known &&
+        flags.volume_pos &&
+        flags.fee_apr_known &&
+        flags.age_known &&
+        floors.min_tvl_cents <= values.tvl_cents &&
+        floors.min_fee_apr_hundredths <= values.fee_apr_hundredths &&
+        floors.min_pool_age_seconds <= values.age_seconds &&
+        (floors.max_pool_age_seconds == 0 ||
+            values.age_seconds <= floors.max_pool_age_seconds) &&
+        (!flags.sol_quote_only || flags.sol_quote) &&
+        (floors.min_volume30m_cents == 0 ||
+            (flags.volume30m_known && floors.min_volume30m_cents <= values.volume30m_cents)) &&
+        (floors.min_fee_tvl30m_ppm == 0 ||
+            (flags.fee_tvl30m_known && floors.min_fee_tvl30m_ppm <= values.fee_tvl30m_ppm)) &&
+        (floors.min_fee_tvl1h_ppm == 0 ||
+            (flags.fee_tvl1h_known && floors.min_fee_tvl1h_ppm <= values.fee_tvl1h_ppm)) &&
+        (floors.min_base_fee_ppm == 0 ||
+            (flags.base_fee_known && floors.min_base_fee_ppm <= values.base_fee_ppm)) &&
+        (!flags.require_launchpad || flags.launchpad_present) &&
+        (!flags.require_fee_scheduler || flags.has_fee_scheduler)
+}
+
+pub fn clmm_timebox_hit(age_ms: u64, max_hold_ms: u64) -> bool {
+    max_hold_ms <= age_ms
+}
+
+pub fn dlmm_pro_timebox_hit(age_ms: u64, max_hold_ms: u64) -> bool {
+    clmm_timebox_hit(age_ms, max_hold_ms)
 }
 
 @derive(Copy)
@@ -435,6 +540,63 @@ pub struct OrcaCandidateCase {
 }
 
 @derive(std.Json)
+pub struct DlmmProCandidateCase {
+    pub name: str,
+    pub is_venue: bool,
+    pub price_pos: bool,
+    pub tick_pos: bool,
+    pub tick_int: bool,
+    pub decimals_known: bool,
+    pub schedule_known: bool,
+    pub is_active: bool,
+    pub eligible: bool,
+    pub activation_known: bool,
+    pub breaker_clear: bool,
+    pub actions_clear: bool,
+    pub safe: bool,
+    pub tvl_known: bool,
+    pub volume_pos: bool,
+    pub fee_apr_known: bool,
+    pub age_known: bool,
+    pub sol_quote: bool,
+    pub sol_quote_only: bool,
+    pub volume30m_known: bool,
+    pub fee_tvl30m_known: bool,
+    pub fee_tvl1h_known: bool,
+    pub base_fee_known: bool,
+    pub launchpad_present: bool,
+    pub require_launchpad: bool,
+    pub has_fee_scheduler: bool,
+    pub require_fee_scheduler: bool,
+    pub tvl_cents: u64,
+    pub fee_apr_hundredths: u64,
+    pub age_seconds: u64,
+    pub volume30m_cents: u64,
+    pub fee_tvl30m_ppm: u64,
+    pub fee_tvl1h_ppm: u64,
+    pub base_fee_ppm: u64,
+    pub now_ms: u64,
+    pub activation_ms: u64,
+    pub min_tvl_cents: u64,
+    pub min_fee_apr_hundredths: u64,
+    pub min_pool_age_seconds: u64,
+    pub max_pool_age_seconds: u64,
+    pub min_volume30m_cents: u64,
+    pub min_fee_tvl30m_ppm: u64,
+    pub min_fee_tvl1h_ppm: u64,
+    pub min_base_fee_ppm: u64,
+    pub expected_admitted: bool,
+}
+
+@derive(std.Json)
+pub struct DlmmProMaxHoldCase {
+    pub name: str,
+    pub age_ms: u64,
+    pub max_hold_ms: u64,
+    pub expected_hit: bool,
+}
+
+@derive(std.Json)
 pub struct ExitCase {
     pub name: str,
     pub closed: bool,
@@ -485,6 +647,8 @@ pub struct ClmmPaperFile {
     pub orca_exits: Vec<ExitCase>,
     pub orca_close_costs: Vec<CloseCostsCase>,
     pub orca_realized: Vec<RealizedCase>,
+    pub dlmm_pro_candidates: Vec<DlmmProCandidateCase>,
+    pub dlmm_pro_max_holds: Vec<DlmmProMaxHoldCase>,
 }
 
 priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
@@ -691,6 +855,74 @@ pub fn run(text: str) -> Option<str> {
             "orca_realized_loss",
             c.name,
             orca_realized_loss_c(c.value_c, c.fees_c, c.close_c, c.deposit_c),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    for i in 0..file.dlmm_pro_candidates.len() {
+        let c = file.dlmm_pro_candidates[i]
+        let admitted = dlmm_pro_candidate_admitted(
+            VENUE_DLMM_PRO,
+            DlmmProAdmissionFlags {
+                is_venue: c.is_venue,
+                price_pos: c.price_pos,
+                tick_pos: c.tick_pos,
+                tick_int: c.tick_int,
+                decimals_known: c.decimals_known,
+                schedule_known: c.schedule_known,
+                is_active: c.is_active,
+                eligible: c.eligible,
+                activation_known: c.activation_known,
+                breaker_clear: c.breaker_clear,
+                actions_clear: c.actions_clear,
+                safe: c.safe,
+                tvl_known: c.tvl_known,
+                volume_pos: c.volume_pos,
+                fee_apr_known: c.fee_apr_known,
+                age_known: c.age_known,
+                sol_quote: c.sol_quote,
+                sol_quote_only: c.sol_quote_only,
+                volume30m_known: c.volume30m_known,
+                fee_tvl30m_known: c.fee_tvl30m_known,
+                fee_tvl1h_known: c.fee_tvl1h_known,
+                base_fee_known: c.base_fee_known,
+                launchpad_present: c.launchpad_present,
+                require_launchpad: c.require_launchpad,
+                has_fee_scheduler: c.has_fee_scheduler,
+                require_fee_scheduler: c.require_fee_scheduler,
+            },
+            DlmmProFloors {
+                min_tvl_cents: c.min_tvl_cents,
+                min_fee_apr_hundredths: c.min_fee_apr_hundredths,
+                min_pool_age_seconds: c.min_pool_age_seconds,
+                max_pool_age_seconds: c.max_pool_age_seconds,
+                min_volume30m_cents: c.min_volume30m_cents,
+                min_fee_tvl30m_ppm: c.min_fee_tvl30m_ppm,
+                min_fee_tvl1h_ppm: c.min_fee_tvl1h_ppm,
+                min_base_fee_ppm: c.min_base_fee_ppm,
+            },
+            DlmmProValues {
+                tvl_cents: c.tvl_cents,
+                fee_apr_hundredths: c.fee_apr_hundredths,
+                age_seconds: c.age_seconds,
+                volume30m_cents: c.volume30m_cents,
+                fee_tvl30m_ppm: c.fee_tvl30m_ppm,
+                fee_tvl1h_ppm: c.fee_tvl1h_ppm,
+                base_fee_ppm: c.base_fee_ppm,
+                now_ms: c.now_ms,
+                activation_ms: c.activation_ms,
+            },
+        )
+        emit_bool("dlmm_pro_candidates", c.name, admitted, first, mut out)
+        first = false
+    }
+    for i in 0..file.dlmm_pro_max_holds.len() {
+        let c = file.dlmm_pro_max_holds[i]
+        emit_bool(
+            "dlmm_pro_max_hold",
+            c.name,
+            dlmm_pro_timebox_hit(c.age_ms, c.max_hold_ms),
             first,
             mut out,
         )

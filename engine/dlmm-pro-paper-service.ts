@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { runBloodKernelBatchWithFallback, type BloodKernelWorker } from "./blood-kernels-worker.js";
 import type { AppConfig } from "./config-service.js";
 import { SOL_MINT } from "./constants.js";
 import { computeStableDailyFeesUsd } from "./dlmm-pro-capital-efficiency.js";
@@ -106,6 +108,21 @@ export interface EvaluateDlmmProPaperLaneInput {
   readonly observations: ReadonlyArray<DlmmProPoolObservation>;
   /** Injectable id factory for deterministic tests. */
   readonly makePositionId?: (poolAddress: string) => string;
+  /**
+   * Blood-primary candidate verdicts keyed by pool address. Absent entries
+   * fall back to the local TS predicate.
+   */
+  readonly candidateVerdicts?: ReadonlyMap<string, boolean>;
+  /**
+   * Blood-primary max-hold (timebox) verdicts keyed by position id. Absent
+   * entries fall back to the local `now − openedAt ≥ maxHoldMs` comparison.
+   */
+  readonly timeboxDue?: ReadonlyMap<string, boolean>;
+}
+
+export interface DlmmProPaperKernelDeps {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
 /** Map resolved AppConfig fields to the pure paper-lane configuration. */
@@ -432,6 +449,171 @@ function isDlmmProPaperCandidate(
   );
 }
 
+export interface DlmmProCandidateKernelProjection {
+  readonly is_venue: boolean;
+  readonly price_pos: boolean;
+  readonly tick_pos: boolean;
+  readonly tick_int: boolean;
+  readonly decimals_known: boolean;
+  readonly schedule_known: boolean;
+  readonly is_active: boolean;
+  readonly eligible: boolean;
+  readonly activation_known: boolean;
+  readonly breaker_clear: boolean;
+  readonly actions_clear: boolean;
+  readonly safe: boolean;
+  readonly tvl_known: boolean;
+  readonly volume_pos: boolean;
+  readonly fee_apr_known: boolean;
+  readonly age_known: boolean;
+  readonly sol_quote: boolean;
+  readonly sol_quote_only: boolean;
+  readonly volume30m_known: boolean;
+  readonly fee_tvl30m_known: boolean;
+  readonly fee_tvl1h_known: boolean;
+  readonly base_fee_known: boolean;
+  readonly launchpad_present: boolean;
+  readonly require_launchpad: boolean;
+  readonly has_fee_scheduler: boolean;
+  readonly require_fee_scheduler: boolean;
+  readonly tvl_cents: number;
+  readonly fee_apr_hundredths: number;
+  readonly age_seconds: number;
+  readonly volume30m_cents: number;
+  readonly fee_tvl30m_ppm: number;
+  readonly fee_tvl1h_ppm: number;
+  readonly base_fee_ppm: number;
+  readonly now_ms: number;
+  readonly activation_ms: number;
+  readonly min_tvl_cents: number;
+  readonly min_fee_apr_hundredths: number;
+  readonly min_pool_age_seconds: number;
+  readonly max_pool_age_seconds: number;
+  readonly min_volume30m_cents: number;
+  readonly min_fee_tvl30m_ppm: number;
+  readonly min_fee_tvl1h_ppm: number;
+  readonly min_base_fee_ppm: number;
+}
+
+function finiteNonNegativeOrNull(value: number | null | undefined): number | null {
+  return value !== null && value !== undefined && Number.isFinite(value) && value >= 0
+    ? value
+    : null;
+}
+
+function usdCents(value: number | null | undefined): number {
+  const finite = finiteNonNegativeOrNull(value);
+  return finite === null ? 0 : Math.round(finite * 100);
+}
+
+function floorUsdCents(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.round(value * 100));
+}
+
+function ageSeconds(value: number | null | undefined): number {
+  const finite = finiteNonNegativeOrNull(value);
+  return finite === null ? 0 : Math.round(finite * 3_600);
+}
+
+function floorAgeSeconds(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.round(value * 3_600));
+}
+
+function floorPercentHundredths(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.round(value * 100));
+}
+
+function percentPpm(value: number | null | undefined): number {
+  const finite = finiteNonNegativeOrNull(value);
+  return finite === null ? 0 : Math.round(finite * 10_000);
+}
+
+function floorPercentPpm(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.round(value * 10_000));
+}
+
+/**
+ * Project the DLMM Pro observation + config to the integer-exact Blood
+ * `dlmm_pro_candidate_admitted` inputs. Floats (API USD/TVL/volume, fee-TVL
+ * ratios, age hours) are converted to the kernel's integer grid here; unknown
+ * optional fields project to `*_known = false` so an armed floor fails closed.
+ */
+// oxlint-disable-next-line complexity -- host projection of every observation/config guard to its kernel field.
+export function projectDlmmProCandidateKernel(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+  nowMs: number,
+): DlmmProCandidateKernelProjection {
+  const view = dlmmProObservationView(observation, config.holdHorizonMs, nowMs, config);
+  const feeApr = finiteNonNegativeOrNull(view.feeAprPct);
+  const ageHours = finiteNonNegativeOrNull(view.poolAgeHours);
+  const volume30m = finiteNonNegativeOrNull(observation.volume30mUsd);
+  const feeTvl30m = finiteNonNegativeOrNull(observation.feeTvlRatio30mPct);
+  const feeTvl1h = finiteNonNegativeOrNull(observation.feeTvlRatio1hPct);
+  const baseFee = finiteNonNegativeOrNull(observation.baseFeePct);
+  const activationMs =
+    observation.activationTimeMs !== null &&
+    Number.isFinite(observation.activationTimeMs) &&
+    observation.activationTimeMs >= 0
+      ? Math.round(observation.activationTimeMs)
+      : 0;
+  const hasFeeScheduler = observation.hasFeeScheduler === true;
+  const scheduleKnown =
+    observation.feeSchedule !== null ||
+    (config.schedulerMeasuredFeeBasis === true && hasFeeScheduler);
+  const launchpad = observation.launchpad;
+  return {
+    is_venue: observation.venue === "meteora-dlmm-pro",
+    price_pos: finitePositive(observation.priceNative),
+    tick_pos: finitePositive(observation.tickSpacing),
+    tick_int: observation.currentTick !== null && Number.isSafeInteger(observation.currentTick),
+    decimals_known: observation.tokenX.decimals !== null && observation.tokenY.decimals !== null,
+    schedule_known: scheduleKnown,
+    is_active: observation.isActive === true,
+    eligible: observation.poolEnterEligibility.eligible === true,
+    activation_known:
+      observation.activationTimeMs !== null && Number.isFinite(observation.activationTimeMs),
+    breaker_clear: observation.circuitBreakerTripped === false,
+    actions_clear: observation.actionsDisabled === false,
+    safe: safetyAllowsEntry(observation, config),
+    tvl_known: view.tvlUsd !== null,
+    volume_pos: view.volume24hUsd !== null && view.volume24hUsd > 0,
+    fee_apr_known: feeApr !== null,
+    age_known: ageHours !== null,
+    sol_quote: observation.tokenY.mint === SOL_MINT,
+    sol_quote_only: config.solQuoteOnly === true,
+    volume30m_known: volume30m !== null,
+    fee_tvl30m_known: feeTvl30m !== null,
+    fee_tvl1h_known: feeTvl1h !== null,
+    base_fee_known: baseFee !== null,
+    launchpad_present: launchpad !== null && launchpad !== undefined && launchpad.trim().length > 0,
+    require_launchpad: config.requireLaunchpad === true,
+    has_fee_scheduler: hasFeeScheduler,
+    require_fee_scheduler: config.requireFeeScheduler === true,
+    tvl_cents: usdCents(view.tvlUsd),
+    fee_apr_hundredths: feeApr === null ? 0 : Math.round(feeApr * 100),
+    age_seconds: ageSeconds(ageHours),
+    volume30m_cents: usdCents(volume30m),
+    fee_tvl30m_ppm: percentPpm(feeTvl30m),
+    fee_tvl1h_ppm: percentPpm(feeTvl1h),
+    base_fee_ppm: percentPpm(baseFee),
+    now_ms: Math.max(0, Math.round(Number.isFinite(nowMs) ? nowMs : 0)),
+    activation_ms: activationMs,
+    min_tvl_cents: floorUsdCents(config.minTvlUsd),
+    min_fee_apr_hundredths: floorPercentHundredths(config.minFeeAprPct),
+    min_pool_age_seconds: floorAgeSeconds(config.minPoolAgeHours),
+    max_pool_age_seconds: floorAgeSeconds(config.maxPoolAgeHours),
+    min_volume30m_cents: floorUsdCents(config.minVolume30mUsd),
+    min_fee_tvl30m_ppm: floorPercentPpm(config.minFeeTvl30mPct),
+    min_fee_tvl1h_ppm: floorPercentPpm(config.minFeeTvl1hPct),
+    min_base_fee_ppm: floorPercentPpm(config.minBaseFeePct),
+  };
+}
+
 function alignedTicksForBand(
   observation: DlmmProPoolObservation,
   band: { readonly lowerPrice: number; readonly upperPrice: number },
@@ -683,7 +865,10 @@ export function evaluateDlmmProPaperLane(
   const adapter: ClmmPaperLaneAdapter<DlmmProPoolObservation, DlmmProPaperPositionRecord> = {
     viewObservation: (observation) =>
       dlmmProObservationView(observation, config.holdHorizonMs, evaluationNow, config),
-    isCandidate: (observation) => isDlmmProPaperCandidate(observation, config, evaluationNow),
+    isCandidate: (observation) =>
+      input.candidateVerdicts?.get(observation.poolAddress) ??
+      isDlmmProPaperCandidate(observation, config, evaluationNow),
+    timeboxDue: (position) => input.timeboxDue?.get(position.positionId),
     buildPosition: (observation, view, laneConfig, now, makePositionId) =>
       buildDlmmProPaperPosition(
         observation,
@@ -711,4 +896,168 @@ export function summarizeDlmmProPaperBook(
   positions: ReadonlyArray<DlmmProPaperPositionRecord>,
 ): DlmmProPaperBookSummary {
   return summarizeClmmPaperBook(positions);
+}
+
+const CLMM_PAPER_KERNEL_FAMILY = "clmm-paper";
+const CLMM_PAPER_EMPTY_DOC = {
+  raydium_paper_runs: [],
+  raydium_candidates: [],
+  raydium_exits: [],
+  raydium_close_costs: [],
+  raydium_realized: [],
+  orca_paper_runs: [],
+  orca_candidates: [],
+  orca_exits: [],
+  orca_close_costs: [],
+  orca_realized: [],
+  dlmm_pro_candidates: [],
+  dlmm_pro_max_holds: [],
+} as const;
+
+function clmmPaperBoolVerdictSchema(family: string): z.ZodType<boolean> {
+  return z
+    .array(
+      z.object({
+        family: z.string(),
+        name: z.string(),
+        verdict: z.union([z.boolean(), z.number().int()]),
+      }),
+    )
+    .transform((rows) => {
+      const row = rows.find((candidate) => candidate.family === family);
+      const verdict = z.boolean().safeParse(row?.verdict);
+      if (!verdict.success) {
+        throw new Error(`Blood ${family} response missing a boolean verdict row`);
+      }
+      return verdict.data;
+    });
+}
+
+const DLMM_PRO_CANDIDATE_VERDICT_SCHEMA = clmmPaperBoolVerdictSchema("dlmm_pro_candidates");
+const DLMM_PRO_MAX_HOLD_VERDICT_SCHEMA = clmmPaperBoolVerdictSchema("dlmm_pro_max_hold");
+
+/**
+ * DLMM Pro paper candidate admission, Blood primary (`clmm-paper` family's
+ * `dlmm_pro_candidate_admitted`) with the local TS predicate as the documented
+ * worker-absent fallback. Each observed pool is one batch item.
+ */
+async function evaluateDlmmProPaperCandidatesKernel(
+  observations: ReadonlyArray<DlmmProPoolObservation>,
+  config: DlmmProPaperConfig,
+  nowMs: number,
+  deps: DlmmProPaperKernelDeps = {},
+): Promise<ReadonlyMap<string, boolean>> {
+  const unique = new Map<string, DlmmProPoolObservation>();
+  for (const observation of observations) {
+    if (!unique.has(observation.poolAddress)) unique.set(observation.poolAddress, observation);
+  }
+  const entries = [...unique.values()];
+  if (entries.length === 0) return new Map();
+  const tasks = entries.map((observation) => ({
+    family: CLMM_PAPER_KERNEL_FAMILY,
+    args: {
+      ...CLMM_PAPER_EMPTY_DOC,
+      dlmm_pro_candidates: [
+        {
+          name: observation.poolAddress,
+          ...projectDlmmProCandidateKernel(observation, config, nowMs),
+          expected_admitted: false,
+        },
+      ],
+    },
+    schema: DLMM_PRO_CANDIDATE_VERDICT_SCHEMA,
+    primary: true,
+    fallback: () => isDlmmProPaperCandidate(observation, config, nowMs),
+  }));
+  const results = await runBloodKernelBatchWithFallback(tasks, {
+    worker: deps.worker,
+    env: deps.env,
+  });
+  const parsedResults = z.array(z.boolean()).safeParse(results);
+  const verdicts = new Map<string, boolean>();
+  entries.forEach((observation, index) => {
+    const verdict = parsedResults.success ? parsedResults.data[index] : undefined;
+    verdicts.set(
+      observation.poolAddress,
+      verdict ?? isDlmmProPaperCandidate(observation, config, nowMs),
+    );
+  });
+  return verdicts;
+}
+
+/**
+ * DLMM Pro paper max-hold (timebox) predicate, Blood primary
+ * (`clmm_timebox_hit`) with the local comparison as the documented
+ * worker-absent fallback.
+ */
+async function evaluateDlmmProPaperMaxHoldKernel(
+  positions: ReadonlyArray<DlmmProPaperPositionRecord>,
+  now: number,
+  config: DlmmProPaperConfig,
+  deps: DlmmProPaperKernelDeps = {},
+): Promise<ReadonlyMap<string, boolean>> {
+  const due = new Map<string, boolean>();
+  if (!Number.isFinite(now) || !Number.isFinite(config.maxHoldMs)) return due;
+  const entries = positions.filter(
+    (position) => position.closedAt === null && Number.isFinite(position.openedAt),
+  );
+  if (entries.length === 0) return due;
+  const maxHoldMs = Math.max(0, Math.round(config.maxHoldMs));
+  const tasks = entries.map((position) => {
+    const ageMs = Math.max(0, Math.round(now - position.openedAt));
+    return {
+      family: CLMM_PAPER_KERNEL_FAMILY,
+      args: {
+        ...CLMM_PAPER_EMPTY_DOC,
+        dlmm_pro_max_holds: [
+          {
+            name: position.positionId,
+            age_ms: ageMs,
+            max_hold_ms: maxHoldMs,
+            expected_hit: false,
+          },
+        ],
+      },
+      schema: DLMM_PRO_MAX_HOLD_VERDICT_SCHEMA,
+      primary: true,
+      fallback: () => Math.max(now - position.openedAt, 0) >= config.maxHoldMs,
+    };
+  });
+  const results = await runBloodKernelBatchWithFallback(tasks, {
+    worker: deps.worker,
+    env: deps.env,
+  });
+  const parsedResults = z.array(z.boolean()).safeParse(results);
+  entries.forEach((position, index) => {
+    const verdict = parsedResults.success ? parsedResults.data[index] : undefined;
+    due.set(
+      position.positionId,
+      verdict ?? Math.max(now - position.openedAt, 0) >= config.maxHoldMs,
+    );
+  });
+  return due;
+}
+
+/**
+ * Paper lane refresh with the DLMM Pro admission and max-hold predicates
+ * evaluated Blood-primary. Used by the scan refresh; callers without a Blood
+ * worker still get the same result through the documented TS fallbacks.
+ */
+export async function evaluateDlmmProPaperLaneWithKernels(
+  input: EvaluateDlmmProPaperLaneInput,
+  deps: DlmmProPaperKernelDeps = {},
+): Promise<DlmmProPaperLaneChanges> {
+  const candidateVerdicts = await evaluateDlmmProPaperCandidatesKernel(
+    input.observations,
+    input.config,
+    input.now,
+    deps,
+  );
+  const timeboxDue = await evaluateDlmmProPaperMaxHoldKernel(
+    input.positions,
+    input.now,
+    input.config,
+    deps,
+  );
+  return evaluateDlmmProPaperLane({ ...input, candidateVerdicts, timeboxDue });
 }

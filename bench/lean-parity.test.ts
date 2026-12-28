@@ -61,8 +61,13 @@ import {
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import {
   evaluateDlmmProPaperLane,
+  projectDlmmProCandidateKernel,
   type DlmmProPaperConfig,
 } from "../engine/dlmm-pro-paper-service.js";
+import {
+  DLMM_PRO_CANDIDATE_VECTORS,
+  DLMM_PRO_MAX_HOLD_VECTORS,
+} from "../scripts/blood/clmm-paper-dlmm-pro-vectors.js";
 import type { DlmmProPoolObservation } from "../engine/dlmm-pro-market-service.js";
 import { expectedAverageFeePct, feePctAt, type FeeSchedule } from "../engine/pool-kind.js";
 import { expectedAverageFeePctFromNow } from "../engine/venues/dlmm-pro-readonly.js";
@@ -7320,6 +7325,82 @@ describeIf("lean parity dlmm pro paper lane", () => {
         "K.dlmm_pro_access_open(True{}, True{}, True{}, True{}, True{}, True{}, False{}, 10n, 5n)",
       ),
     ).toBe(false);
+  });
+});
+
+describeIf("lean parity clmm-paper dlmm pro admission", () => {
+  const lpBool = (b: boolean): string => (b ? "True{}" : "False{}");
+
+  function clmmDlmmProLean(vector: (typeof DLMM_PRO_CANDIDATE_VECTORS)[number]): boolean {
+    const p = projectDlmmProCandidateKernel(vector.observation, vector.config, vector.now);
+    const args = [
+      "2n",
+      lpBool(p.is_venue),
+      lpBool(p.price_pos),
+      lpBool(p.tick_pos),
+      lpBool(p.tick_int),
+      lpBool(p.decimals_known),
+      lpBool(p.schedule_known),
+      lpBool(p.is_active),
+      lpBool(p.eligible),
+      lpBool(p.activation_known),
+      lpBool(p.breaker_clear),
+      lpBool(p.actions_clear),
+      lpBool(p.safe),
+      lpBool(p.tvl_known),
+      lpBool(p.volume_pos),
+      lpBool(p.fee_apr_known),
+      lpBool(p.age_known),
+      lpBool(p.sol_quote),
+      lpBool(p.sol_quote_only),
+      lpBool(p.volume30m_known),
+      lpBool(p.fee_tvl30m_known),
+      lpBool(p.fee_tvl1h_known),
+      lpBool(p.base_fee_known),
+      lpBool(p.launchpad_present),
+      lpBool(p.require_launchpad),
+      lpBool(p.has_fee_scheduler),
+      lpBool(p.require_fee_scheduler),
+      `${p.tvl_cents}n`,
+      `${p.fee_apr_hundredths}n`,
+      `${p.age_seconds}n`,
+      `${p.volume30m_cents}n`,
+      `${p.fee_tvl30m_ppm}n`,
+      `${p.fee_tvl1h_ppm}n`,
+      `${p.base_fee_ppm}n`,
+      `${p.now_ms}n`,
+      `${p.activation_ms}n`,
+      `${p.min_tvl_cents}n`,
+      `${p.min_fee_apr_hundredths}n`,
+      `${p.min_pool_age_seconds}n`,
+      `${p.max_pool_age_seconds}n`,
+      `${p.min_volume30m_cents}n`,
+      `${p.min_fee_tvl30m_ppm}n`,
+      `${p.min_fee_tvl1h_ppm}n`,
+      `${p.min_base_fee_ppm}n`,
+    ].join(", ");
+    return runLeanBool(`K.clmm_dlmm_pro_candidate_admitted(${args})`);
+  }
+
+  it("candidate admission matches the TS oracle across the filter matrix", () => {
+    for (const vector of DLMM_PRO_CANDIDATE_VECTORS) {
+      const ts =
+        evaluateDlmmProPaperLane({
+          now: vector.now,
+          config: vector.config,
+          positions: [],
+          observations: [vector.observation],
+          makePositionId: (poolAddress) => `lean-${poolAddress}`,
+        }).openedPositions.length === 1;
+      expect(clmmDlmmProLean(vector), vector.name).toBe(ts);
+    }
+  });
+
+  it("max-hold timebox boundary matches the TS comparison", () => {
+    for (const vector of DLMM_PRO_MAX_HOLD_VECTORS) {
+      const lean = runLeanBool(`K.dlmm_pro_timebox_hit(${vector.ageMs}n, ${vector.maxHoldMs}n)`);
+      expect(lean, vector.name).toBe(vector.maxHoldMs <= vector.ageMs);
+    }
   });
 });
 
