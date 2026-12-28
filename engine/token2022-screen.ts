@@ -20,10 +20,10 @@ interface Token2022ScreenOptions {
 }
 
 /** Structured result of decoding + screening one raw mint account. */
-interface Token2022ScreenResult {
+export interface Token2022ScreenResult {
   /** False when the raw account could not be decoded / owner is unsupported. */
   readonly decodable: boolean;
-  /** True only when every deterministic safety check passes. */
+  /** True only when every deterministic safety check passes (Blood kernel verdict). */
   readonly safe: boolean;
   readonly program: "token" | "token-2022" | "unknown";
   readonly mintAuthority: string | null;
@@ -34,11 +34,47 @@ interface Token2022ScreenResult {
   readonly extensions: ReadonlyArray<string>;
 }
 
-interface Token2022ScreenInput {
+export interface Token2022ScreenInput {
   readonly owner: PublicKey | string;
   readonly data: Buffer | Uint8Array;
   readonly mintAddress?: PublicKey | string;
   readonly options?: Token2022ScreenOptions;
+}
+
+/** One decoded extension entry projected to the Blood `token2022` kernel input. */
+interface Token2022EntryProjection {
+  readonly kind: number;
+  /** Kernel `config_unsafe` input flag (DefaultAccountState / PausableConfig / TransferFeeConfig). */
+  readonly configUnsafe: boolean;
+  /** Diagnostic reason text emitted only when the Blood kernel rejects this entry. */
+  readonly rejectReasons: ReadonlyArray<string>;
+}
+
+/**
+ * Decode-only projection of one raw mint account. The safety verdict itself is
+ * the Blood-primary `token2022` kernel (Phase 4 batch 14); this module only
+ * decodes the account bytes into the kernel's integer-exact inputs plus the
+ * human-readable reject diagnostics.
+ */
+export interface Token2022MintProjection {
+  readonly decodable: boolean;
+  readonly program: "token" | "token-2022" | "unknown";
+  readonly mintAuthority: string | null;
+  readonly freezeAuthority: string | null;
+  readonly transferFeeEnabled: boolean;
+  readonly extensions: ReadonlyArray<string>;
+  readonly allowTransferFee: boolean;
+  /**
+   * Structural verdict for accounts the safety kernel does not decide: decode
+   * failure, unsupported owner, uninitialized mints and plain SPL mints.
+   */
+  readonly terminal: {
+    readonly decodable: boolean;
+    readonly safe: boolean;
+    readonly rejectReasons: ReadonlyArray<string>;
+  } | null;
+  /** Decoded Token-2022 extension entries for the Blood kernel (empty when terminal). */
+  readonly entries: ReadonlyArray<Token2022EntryProjection>;
 }
 
 const DEFAULT_PUBLIC_KEY = PublicKey.default;
@@ -141,23 +177,22 @@ function parseMintTlv(tlvData: Buffer): TlvParseResult {
   return { ok: true, entries };
 }
 
-interface MintScreenState {
-  readonly mint: ReturnType<typeof unpackMint>;
-  readonly entries: ReadonlyArray<ParsedTlvEntry>;
-  readonly rejectReasons: string[];
-  readonly extensions: string[];
-  transferFeeEnabled: boolean;
+interface EntryProjectionDraft {
+  readonly kind: number;
+  readonly configUnsafe: boolean;
+  readonly rejectReasons: ReadonlyArray<string>;
+  readonly transferFeeEnabled: boolean;
 }
 
-// oxlint-disable-next-line complexity -- fee/authority combinations are all explicit.
-function validateTransferFeeExtension(
-  state: MintScreenState,
-  allowTransferFeeTokens: boolean,
-): void {
-  const config = getTransferFeeConfig(state.mint);
+function transferFeeProjection(mint: ReturnType<typeof unpackMint>): EntryProjectionDraft {
+  const config = getTransferFeeConfig(mint);
   if (config === null) {
-    state.rejectReasons.push("malformed Token-2022 TransferFeeConfig extension");
-    return;
+    return {
+      kind: ExtensionType.TransferFeeConfig,
+      configUnsafe: true,
+      rejectReasons: ["malformed Token-2022 TransferFeeConfig extension"],
+      transferFeeEnabled: false,
+    };
   }
   const older = config.olderTransferFee;
   const newer = config.newerTransferFee;
@@ -167,147 +202,192 @@ function validateTransferFeeExtension(
     older.maximumFee > 0n ||
     newer.maximumFee > 0n;
   const authorityLive = !config.transferFeeConfigAuthority.equals(DEFAULT_PUBLIC_KEY);
-  if (chargesFee || authorityLive) {
-    state.transferFeeEnabled = true;
-  }
-  if (allowTransferFeeTokens) return;
+  const rejectReasons: string[] = [];
   if (chargesFee) {
     const bps = Math.max(older.transferFeeBasisPoints, newer.transferFeeBasisPoints);
     const maxFee = older.maximumFee > newer.maximumFee ? older.maximumFee : newer.maximumFee;
-    state.rejectReasons.push(
+    rejectReasons.push(
       `transfer fee extension charges a fee (bps=${bps}, maxFee=${maxFee.toString()}) — ALLOW_TRANSFER_FEE_TOKENS not enabled`,
     );
   }
   if (authorityLive) {
-    state.rejectReasons.push(
+    rejectReasons.push(
       `transfer fee config authority is live (${config.transferFeeConfigAuthority.toBase58()}) — ALLOW_TRANSFER_FEE_TOKENS not enabled`,
     );
   }
+  const unsafe = chargesFee || authorityLive;
+  return {
+    kind: ExtensionType.TransferFeeConfig,
+    configUnsafe: unsafe,
+    rejectReasons,
+    transferFeeEnabled: unsafe,
+  };
 }
 
-function validateDefaultAccountState(state: MintScreenState): void {
-  const config = getDefaultAccountState(state.mint);
+function defaultAccountStateProjection(mint: ReturnType<typeof unpackMint>): EntryProjectionDraft {
+  const config = getDefaultAccountState(mint);
   if (config === null) {
-    state.rejectReasons.push("malformed Token-2022 DefaultAccountState extension");
-    return;
+    return {
+      kind: ExtensionType.DefaultAccountState,
+      configUnsafe: true,
+      rejectReasons: ["malformed Token-2022 DefaultAccountState extension"],
+      transferFeeEnabled: false,
+    };
   }
+  const rejectReasons: string[] = [];
   if (config.state === AccountState.Frozen) {
-    state.rejectReasons.push("default account state is Frozen (DefaultAccountState)");
-    return;
-  }
-  if (config.state !== AccountState.Initialized) {
-    state.rejectReasons.push(
+    rejectReasons.push("default account state is Frozen (DefaultAccountState)");
+  } else if (config.state !== AccountState.Initialized) {
+    rejectReasons.push(
       `default account state is invalid (${String(config.state)}) (DefaultAccountState)`,
     );
   }
+  return {
+    kind: ExtensionType.DefaultAccountState,
+    configUnsafe: config.state !== AccountState.Initialized,
+    rejectReasons,
+    transferFeeEnabled: false,
+  };
 }
 
-function validatePausableConfig(state: MintScreenState): void {
-  const config = getPausableConfig(state.mint);
+function pausableConfigProjection(mint: ReturnType<typeof unpackMint>): EntryProjectionDraft {
+  const config = getPausableConfig(mint);
   if (config === null) {
-    state.rejectReasons.push("malformed Token-2022 PausableConfig extension");
-    return;
+    return {
+      kind: ExtensionType.PausableConfig,
+      configUnsafe: true,
+      rejectReasons: ["malformed Token-2022 PausableConfig extension"],
+      transferFeeEnabled: false,
+    };
   }
-  if (config.paused) {
-    state.rejectReasons.push("pausable config is paused (PausableConfig)");
-  }
-  if (!config.authority.equals(DEFAULT_PUBLIC_KEY)) {
-    state.rejectReasons.push(
+  const rejectReasons: string[] = [];
+  if (config.paused) rejectReasons.push("pausable config is paused (PausableConfig)");
+  const authorityLive = !config.authority.equals(DEFAULT_PUBLIC_KEY);
+  if (authorityLive) {
+    rejectReasons.push(
       `pausable config authority is set (${config.authority.toBase58()}) (PausableConfig)`,
     );
   }
+  return {
+    kind: ExtensionType.PausableConfig,
+    configUnsafe: config.paused || authorityLive,
+    rejectReasons,
+    transferFeeEnabled: false,
+  };
 }
 
-// oxlint-disable-next-line complexity -- explicit per-extension allow/deny dispatch.
-function validateExtension(
-  state: MintScreenState,
-  entry: ParsedTlvEntry,
-  allowTransferFeeTokens: boolean,
-): void {
-  // SAFETY: parseMintTlv validated the u16 TLV type; known enum members take dedicated branches and unknown types fall through to reject.
-  const type = entry.type as ExtensionType;
+// oxlint-disable-next-line complexity -- explicit per-extension diagnostic projection.
+function projectEntry(mint: ReturnType<typeof unpackMint>, type: number): EntryProjectionDraft {
   switch (type) {
     case ExtensionType.TransferFeeConfig:
-      validateTransferFeeExtension(state, allowTransferFeeTokens);
-      return;
+      return transferFeeProjection(mint);
     case ExtensionType.DefaultAccountState:
-      validateDefaultAccountState(state);
-      return;
+      return defaultAccountStateProjection(mint);
     case ExtensionType.PausableConfig:
-      validatePausableConfig(state);
-      return;
+      return pausableConfigProjection(mint);
     case ExtensionType.PermanentDelegate: {
-      const delegate = getPermanentDelegate(state.mint);
-      state.rejectReasons.push(
-        delegate === null
-          ? "permanent delegate extension present (PermanentDelegate)"
-          : `permanent delegate extension present (${delegate.delegate.toBase58()}) (PermanentDelegate)`,
-      );
-      return;
+      const delegate = getPermanentDelegate(mint);
+      return {
+        kind: type,
+        configUnsafe: false,
+        rejectReasons: [
+          delegate === null
+            ? "permanent delegate extension present (PermanentDelegate)"
+            : `permanent delegate extension present (${delegate.delegate.toBase58()}) (PermanentDelegate)`,
+        ],
+        transferFeeEnabled: false,
+      };
     }
     case ExtensionType.NonTransferable:
-      state.rejectReasons.push("non-transferable extension present (NonTransferable)");
-      return;
+      return {
+        kind: type,
+        configUnsafe: false,
+        rejectReasons: ["non-transferable extension present (NonTransferable)"],
+        transferFeeEnabled: false,
+      };
     case ExtensionType.MetadataPointer:
     case ExtensionType.TokenMetadata:
-      return;
+      return { kind: type, configUnsafe: false, rejectReasons: [], transferFeeEnabled: false };
     case ExtensionType.TransferHook: {
-      const hook = getTransferHook(state.mint);
-      state.rejectReasons.push(
-        hook === null
-          ? "transfer hook extension present (TransferHook)"
-          : `transfer hook extension present (program ${hook.programId.toBase58()}) (TransferHook)`,
-      );
-      return;
+      const hook = getTransferHook(mint);
+      return {
+        kind: type,
+        configUnsafe: false,
+        rejectReasons: [
+          hook === null
+            ? "transfer hook extension present (TransferHook)"
+            : `transfer hook extension present (program ${hook.programId.toBase58()}) (TransferHook)`,
+        ],
+        transferFeeEnabled: false,
+      };
     }
     default:
-      state.rejectReasons.push(
-        `unsupported Token-2022 extension: ${extensionName(entry.type)} (type ${entry.type})`,
-      );
+      return {
+        kind: type,
+        configUnsafe: false,
+        rejectReasons: [`unsupported Token-2022 extension: ${extensionName(type)} (type ${type})`],
+        transferFeeEnabled: false,
+      };
   }
 }
 
-function decodeFailure(
-  program: Token2022ScreenResult["program"],
+function terminalProjection(
+  program: Token2022MintProjection["program"],
   reason: string,
-): Token2022ScreenResult {
+  options: {
+    readonly mintAuthority?: string | null;
+    readonly freezeAuthority?: string | null;
+    readonly decodable?: boolean;
+    readonly safe?: boolean;
+    readonly rejectReasons?: ReadonlyArray<string>;
+  } = {},
+): Token2022MintProjection {
+  const decodable = options.decodable === true;
+  const safe = options.safe === true;
   return {
-    decodable: false,
-    safe: false,
+    decodable,
     program,
-    mintAuthority: null,
-    freezeAuthority: null,
+    mintAuthority: options.mintAuthority ?? null,
+    freezeAuthority: options.freezeAuthority ?? null,
     transferFeeEnabled: false,
-    rejectReasons: [reason],
     extensions: [],
+    allowTransferFee: false,
+    terminal: {
+      decodable,
+      safe,
+      rejectReasons: options.rejectReasons ?? [reason],
+    },
+    entries: [],
   };
 }
 
 /**
- * Deterministically decode raw mint account bytes (owner-validated) and screen
- * Token-2022 extensions. Pure and fail-closed: every RPC/decode/owner/unknown
- * extension failure returns `safe: false` with a human-readable reason.
+ * Deterministically decode raw mint account bytes (owner-validated) into the
+ * Blood `token2022` kernel contract: the per-entry `(kind, config_unsafe)`
+ * projection, the structural terminal verdict for accounts the kernel does not
+ * decide, and the human-readable reject diagnostics. Pure and fail-closed: an
+ * unreadable/unsupported account decodes to a terminal `safe: false`.
  */
 // oxlint-disable-next-line complexity -- single ordered decode + owner/initialized/TLV dispatch.
-export function screenToken2022Mint(input: Token2022ScreenInput): Token2022ScreenResult {
+export function decodeToken2022Mint(input: Token2022ScreenInput): Token2022MintProjection {
   const ownerPubkey = publicKeyOrNull(input.owner);
   if (ownerPubkey === null) {
-    return decodeFailure("unknown", "unsupported mint owner program (invalid public key)");
+    return terminalProjection("unknown", "unsupported mint owner program (invalid public key)");
   }
   const isLegacy = ownerPubkey.equals(TOKEN_PROGRAM_ID);
   const isToken2022 = ownerPubkey.equals(TOKEN_2022_PROGRAM_ID);
   if (!isLegacy && !isToken2022) {
-    return decodeFailure(
+    return terminalProjection(
       "unknown",
       `unsupported mint owner program ${ownerPubkey.toBase58()} (expected SPL Token or Token-2022)`,
     );
   }
-  const program: Token2022ScreenResult["program"] = isLegacy ? "token" : "token-2022";
+  const program: Token2022MintProjection["program"] = isLegacy ? "token" : "token-2022";
   if (!(input.data instanceof Uint8Array)) {
-    return decodeFailure(program, "Token-2022 mint decode failed: account data is not bytes");
+    return terminalProjection(program, "Token-2022 mint decode failed: account data is not bytes");
   }
   if (input.data.length > 0 && input.data.length < 82) {
-    return decodeFailure(
+    return terminalProjection(
       program,
       `Token-2022 mint decode failed: account data length ${input.data.length} is shorter than the 82-byte mint header`,
     );
@@ -315,7 +395,7 @@ export function screenToken2022Mint(input: Token2022ScreenInput): Token2022Scree
   const mintAddress =
     input.mintAddress === undefined ? DEFAULT_PUBLIC_KEY : publicKeyOrNull(input.mintAddress);
   if (mintAddress === null) {
-    return decodeFailure(program, "Token-2022 mint decode failed: invalid mint address");
+    return terminalProjection(program, "Token-2022 mint decode failed: invalid mint address");
   }
   const accountData = Buffer.from(input.data);
   const accountInfo = {
@@ -329,64 +409,49 @@ export function screenToken2022Mint(input: Token2022ScreenInput): Token2022Scree
   try {
     mint = unpackMint(mintAddress, accountInfo, ownerPubkey);
   } catch (err) {
-    return decodeFailure(
+    return terminalProjection(
       program,
       `Token-2022 mint decode failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
   if (!mint.isInitialized) {
-    return {
-      decodable: true,
-      safe: false,
-      program,
+    return terminalProjection(program, "mint account is not initialized", {
       mintAuthority: mint.mintAuthority?.toBase58() ?? null,
       freezeAuthority: mint.freezeAuthority?.toBase58() ?? null,
-      transferFeeEnabled: false,
-      rejectReasons: ["mint account is not initialized"],
-      extensions: [],
-    };
+      decodable: true,
+    });
   }
   if (isLegacy) {
     if (mint.tlvData.length > 0 || accountData.length !== 82) {
-      return decodeFailure(
+      return terminalProjection(
         "token",
         `Token-2022 mint decode failed: legacy SPL mint has unexpected trailing data (${accountData.length} bytes)`,
       );
     }
-    return {
-      decodable: true,
-      safe: true,
-      program,
+    return terminalProjection("token", "legacy SPL mint has no Token-2022 extensions", {
       mintAuthority: mint.mintAuthority?.toBase58() ?? null,
       freezeAuthority: mint.freezeAuthority?.toBase58() ?? null,
-      transferFeeEnabled: false,
+      decodable: true,
+      safe: true,
       rejectReasons: [],
-      extensions: [],
-    };
+    });
   }
   const tlv = parseMintTlv(mint.tlvData);
-  if (!tlv.ok) {
-    return decodeFailure(program, tlv.reason);
-  }
-  const state: MintScreenState = {
-    mint,
-    entries: tlv.entries,
-    rejectReasons: [],
-    extensions: tlv.entries.map((entry) => extensionName(entry.type)),
-    transferFeeEnabled: false,
-  };
-  const allowTransferFeeTokens = input.options?.allowTransferFeeTokens === true;
-  for (const entry of tlv.entries) {
-    validateExtension(state, entry, allowTransferFeeTokens);
-  }
+  if (!tlv.ok) return terminalProjection(program, tlv.reason);
+  const drafts = tlv.entries.map((entry) => projectEntry(mint, entry.type));
   return {
     decodable: true,
-    safe: state.rejectReasons.length === 0,
     program,
     mintAuthority: mint.mintAuthority?.toBase58() ?? null,
     freezeAuthority: mint.freezeAuthority?.toBase58() ?? null,
-    transferFeeEnabled: state.transferFeeEnabled,
-    rejectReasons: state.rejectReasons,
-    extensions: state.extensions,
+    transferFeeEnabled: drafts.some((draft) => draft.transferFeeEnabled),
+    extensions: tlv.entries.map((entry) => extensionName(entry.type)),
+    allowTransferFee: input.options?.allowTransferFeeTokens === true,
+    terminal: null,
+    entries: drafts.map((draft) => ({
+      kind: draft.kind,
+      configUnsafe: draft.configUnsafe,
+      rejectReasons: draft.rejectReasons,
+    })),
   };
 }

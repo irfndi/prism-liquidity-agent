@@ -1,16 +1,18 @@
 // Parity family: Token-2022 mint safety screen kernels.
 //
-// TS oracle is the live `screenToken2022Mint` path in
-// `engine/token2022-screen.ts`, driven through the shared raw-mint projection
-// in `scripts/blood/token2022-projection.ts`; fixtures come from
-// `scripts/blood/gen-token2022-fixtures.ts`.
+// The TypeScript `screenToken2022Mint` oracle was retired in Phase 4 batch 14.
+// The committed fixture expected values are the frozen oracle; the shared
+// raw-mint projection in `scripts/blood/token2022-projection.ts` re-validates
+// the byte round-trip and the frozen entry/TLV/screen law on each check.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   decodeToken2022Entries,
+  frozenToken2022EntryRejects,
+  frozenToken2022ScreenSafe,
+  frozenToken2022TlvRejects,
   sameEntries,
   token2022BytesFor,
-  token2022Screen,
   type Token2022BytesVariant,
   type Token2022EntrySpec,
 } from "./token2022-projection.js";
@@ -72,13 +74,9 @@ function checkEntryRow(c: EntryCase): Diff[] {
       `${c.name}.entries: decoded ${JSON.stringify(decoded)} != fixture ${JSON.stringify(specs)}`,
     );
   }
-  const result = token2022Screen(decoded, c.allow_transfer_fee);
-  if (!result.decodable) {
-    diffs.push(`${c.name}.decodable: TS says undecodable`);
-  }
-  const expected = !result.safe;
+  const expected = frozenToken2022EntryRejects(c.kind, c.config_unsafe, c.allow_transfer_fee);
   if (expected !== c.expected_rejects) {
-    diffs.push(`${c.name}.expected_rejects: TS now ${expected}, fixture ${c.expected_rejects}`);
+    diffs.push(`${c.name}.expected_rejects: frozen ${expected}, fixture ${c.expected_rejects}`);
   }
   return diffs;
 }
@@ -93,13 +91,9 @@ function checkTlvRow(c: TlvCase): Diff[] {
       `${c.name}.entries: decoded ${JSON.stringify(decoded)} != fixture ${JSON.stringify(specs)}`,
     );
   }
-  const result = token2022Screen(decoded, c.allow_transfer_fee);
-  if (!result.decodable) {
-    diffs.push(`${c.name}.decodable: TS says undecodable`);
-  }
-  const expected = !result.safe;
+  const expected = frozenToken2022TlvRejects(decoded, c.allow_transfer_fee);
   if (expected !== c.expected_rejects) {
-    diffs.push(`${c.name}.expected_rejects: TS now ${expected}, fixture ${c.expected_rejects}`);
+    diffs.push(`${c.name}.expected_rejects: frozen ${expected}, fixture ${c.expected_rejects}`);
   }
   return diffs;
 }
@@ -108,10 +102,11 @@ function checkScreenRow(c: ScreenCase): Diff[] {
   const specs: Token2022EntrySpec[] = c.entries.map((entry) => ({ ...entry }));
   const variant: Token2022BytesVariant = c.bytes_variant;
   const built = token2022BytesFor(specs, variant);
-  const result = token2022Screen(specs, c.allow_transfer_fee, variant);
+  const decodable = variant === null;
+  const safe = frozenToken2022ScreenSafe(specs, c.allow_transfer_fee, variant);
   const diffs: Diff[] = [];
-  if (result.decodable !== c.decodable) {
-    diffs.push(`${c.name}.decodable: TS now ${result.decodable}, fixture ${c.decodable}`);
+  if (decodable !== c.decodable) {
+    diffs.push(`${c.name}.decodable: frozen ${decodable}, fixture ${c.decodable}`);
   }
   if (variant === null) {
     const decoded = decodeToken2022Entries(built);
@@ -121,8 +116,8 @@ function checkScreenRow(c: ScreenCase): Diff[] {
       );
     }
   }
-  if (result.safe !== c.expected_safe) {
-    diffs.push(`${c.name}.expected_safe: TS now ${result.safe}, fixture ${c.expected_safe}`);
+  if (safe !== c.expected_safe) {
+    diffs.push(`${c.name}.expected_safe: frozen ${safe}, fixture ${c.expected_safe}`);
   }
   return diffs;
 }

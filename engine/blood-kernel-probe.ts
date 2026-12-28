@@ -400,7 +400,7 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       [
         {
           owner: TOKEN_2022_PROGRAM_ID,
-          data: Buffer.alloc(12),
+          data: decodableToken2022MintBytes(),
           options: { allowTransferFeeTokens: false },
         },
       ],
@@ -408,6 +408,14 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
     );
   },
 };
+
+function decodableToken2022MintBytes(): Buffer {
+  const data = Buffer.alloc(166);
+  data.writeUInt8(6, 44);
+  data.writeUInt8(1, 45);
+  data.writeUInt8(1, 165);
+  return data;
+}
 
 function isProbedFamily(family: string): family is ProbedBloodKernelFamily {
   return PROBED_BLOOD_KERNEL_FAMILIES.some((known) => known === family);
