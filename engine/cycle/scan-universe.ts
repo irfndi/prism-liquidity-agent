@@ -21,7 +21,7 @@ import { resolveUniversePageSize, summarizeRejections } from "../market-gate.js"
 import { gateAndRankMarketPoolsWithKernels } from "./market-gate-kernel-batch.js";
 import {
   evaluateDlmmProPaperLane,
-  evaluateDlmmProPaperLaneWithKernels,
+  evaluateDlmmProPaperLaneWithKernelsEffect,
   dlmmProPaperConfigFrom,
   summarizeDlmmProPaperBook,
 } from "../dlmm-pro-paper-service.js";
@@ -1817,28 +1817,12 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           "DLMM Pro paper lane: no observations returned — evaluating stored marks for exits only",
         );
       }
-      const laneConfig = dlmmProPaperConfigFrom(rt.config, intervalMs);
-      const changes = yield* Effect.tryPromise({
-        try: () =>
-          evaluateDlmmProPaperLaneWithKernels({
-            now,
-            config: laneConfig,
-            positions: existingPositions,
-            observations,
-          }),
-        catch: (error) => new Error(String(error)),
-      }).pipe(
-        Effect.catch(() =>
-          Effect.sync(() =>
-            evaluateDlmmProPaperLane({
-              now,
-              config: laneConfig,
-              positions: existingPositions,
-              observations,
-            }),
-          ),
-        ),
-      );
+      const changes = yield* evaluateDlmmProPaperLaneWithKernelsEffect({
+        now,
+        config: dlmmProPaperConfigFrom(rt.config, intervalMs),
+        positions: existingPositions,
+        observations,
+      });
       const persisted = yield* persistDlmmProPaperRefresh(changes, refreshGeneration);
       if (persisted.resetAborted) {
         logger.warn("DLMM Pro paper lane: skipping stale refresh after book reset", {

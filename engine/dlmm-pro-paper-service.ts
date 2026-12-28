@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { runBloodKernelBatchWithFallback, type BloodKernelWorker } from "./blood-kernels-worker.js";
 import type { AppConfig } from "./config-service.js";
@@ -1043,7 +1044,7 @@ async function evaluateDlmmProPaperMaxHoldKernel(
  * evaluated Blood-primary. Used by the scan refresh; callers without a Blood
  * worker still get the same result through the documented TS fallbacks.
  */
-export async function evaluateDlmmProPaperLaneWithKernels(
+async function evaluateDlmmProPaperLaneWithKernels(
   input: EvaluateDlmmProPaperLaneInput,
   deps: DlmmProPaperKernelDeps = {},
 ): Promise<DlmmProPaperLaneChanges> {
@@ -1060,4 +1061,19 @@ export async function evaluateDlmmProPaperLaneWithKernels(
     deps,
   );
   return evaluateDlmmProPaperLane({ ...input, candidateVerdicts, timeboxDue });
+}
+
+/**
+ * Effect bridge for the kernel paper-lane refresh: a rejected worker promise
+ * falls back to the synchronous TS lane so a kernel outage never skips the
+ * refresh.
+ */
+export function evaluateDlmmProPaperLaneWithKernelsEffect(
+  input: EvaluateDlmmProPaperLaneInput,
+  deps: DlmmProPaperKernelDeps = {},
+): Effect.Effect<DlmmProPaperLaneChanges> {
+  return Effect.tryPromise({
+    try: () => evaluateDlmmProPaperLaneWithKernels(input, deps),
+    catch: (error) => new Error(String(error)),
+  }).pipe(Effect.catch(() => Effect.sync(() => evaluateDlmmProPaperLane(input))));
 }

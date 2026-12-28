@@ -3,6 +3,7 @@
 // verdict that contradicts the local TS projection) and the failing worker
 // proves the documented TS fallback preserves #1193 fail-closed behavior.
 // oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- fake worker payloads are JSON documents.
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -11,7 +12,7 @@ import {
   type BloodKernelBatchOutcome,
 } from "../engine/blood-kernels-worker.js";
 import {
-  evaluateDlmmProPaperLaneWithKernels,
+  evaluateDlmmProPaperLaneWithKernelsEffect,
   projectDlmmProCandidateKernel,
 } from "../engine/dlmm-pro-paper-service.js";
 import type { DlmmProPaperPositionRecord } from "../engine/types.js";
@@ -123,10 +124,17 @@ function position(overrides: Partial<DlmmProPaperPositionRecord> = {}): DlmmProP
   };
 }
 
+function runWithKernels(
+  input: Parameters<typeof evaluateDlmmProPaperLaneWithKernelsEffect>[0],
+  deps: Parameters<typeof evaluateDlmmProPaperLaneWithKernelsEffect>[1] = {},
+) {
+  return Effect.runPromise(evaluateDlmmProPaperLaneWithKernelsEffect(input, deps));
+}
+
 describe("DLMM Pro paper Blood-primary predicates", () => {
   it("uses the Blood admission verdict ahead of the local TS predicate", async () => {
     const worker = new VerdictWorker(true, false);
-    const changes = await evaluateDlmmProPaperLaneWithKernels(
+    const changes = await runWithKernels(
       {
         now: DLMM_PRO_NOW,
         config: dlmmProConfig(),
@@ -142,7 +150,7 @@ describe("DLMM Pro paper Blood-primary predicates", () => {
 
   it("uses the Blood max-hold verdict ahead of the local timebox comparison", async () => {
     const worker = new VerdictWorker(false, true);
-    const changes = await evaluateDlmmProPaperLaneWithKernels(
+    const changes = await runWithKernels(
       {
         now: DLMM_PRO_NOW,
         config: dlmmProConfig(),
@@ -156,7 +164,7 @@ describe("DLMM Pro paper Blood-primary predicates", () => {
   });
 
   it("falls back to the local TS predicates when the worker is unavailable", async () => {
-    const healthy = await evaluateDlmmProPaperLaneWithKernels(
+    const healthy = await runWithKernels(
       {
         now: DLMM_PRO_NOW,
         config: dlmmProConfig(),
@@ -167,7 +175,7 @@ describe("DLMM Pro paper Blood-primary predicates", () => {
     );
     expect(healthy.openedPositions).toHaveLength(1);
 
-    const unknownFloor = await evaluateDlmmProPaperLaneWithKernels(
+    const unknownFloor = await runWithKernels(
       {
         now: DLMM_PRO_NOW,
         config: dlmmProConfig({ minVolume30mUsd: 20_000 }),
@@ -178,7 +186,7 @@ describe("DLMM Pro paper Blood-primary predicates", () => {
     );
     expect(unknownFloor.openedPositions).toEqual([]);
 
-    const lane = await evaluateDlmmProPaperLaneWithKernels(
+    const lane = await runWithKernels(
       {
         now: DLMM_PRO_NOW,
         config: dlmmProConfig(),
