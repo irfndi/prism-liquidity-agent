@@ -53,3 +53,123 @@ export function effectiveMaxPositionsPerPool(
 ): number {
   return configured ?? deriveLadderSlots(ladderEnabled);
 }
+
+/** Provenance rule id for T1-6 (round-trip-cost thresholds). */
+export const ROUND_TRIP_THRESHOLDS_RULE = "T1-6";
+
+/** Provenance formula string for T1-6. */
+export const ROUND_TRIP_THRESHOLDS_FORMULA =
+  "roundTripCostPct = roundTripCostUsd / positionSizeUsd; minFeeAprPct = max(roundTripCostPct * 365 / horizonDays * overhead_multiple, static_floor); minNetBenefitUsd = max(roundTripCostUsd * overhead_multiple, dust_floor)";
+
+const DEFAULT_THRESHOLD_HORIZON_DAYS = 30;
+const DEFAULT_OVERHEAD_MULTIPLE = 2.5;
+
+/** One modeled round trip (entry swap + exit swap + harvest + tx fees), in USD. */
+function deriveRoundTripCostUsd(input: {
+  readonly positionSizeUsd: number;
+  readonly swapCostPct: number;
+  readonly txCostUsd: number;
+  readonly harvestCostUsd: number;
+}): number {
+  const size = Math.max(0, input.positionSizeUsd);
+  const swap = Math.max(0, input.swapCostPct);
+  const tx = Math.max(0, input.txCostUsd);
+  const harvest = Math.max(0, input.harvestCostUsd);
+  return 2 * swap * size + 2 * tx + harvest;
+}
+
+/** Estimated position size for load-time threshold derivation (paper equity estimate). */
+export function derivePositionSizeEstimateUsd(input: {
+  readonly paperPortfolioUsd: number;
+  readonly capitalPerPositionPct: number;
+  readonly maxEntrySizePct: number;
+  readonly minEntrySizeUsd: number;
+}): number {
+  const sharePct =
+    input.capitalPerPositionPct > 0 ? input.capitalPerPositionPct : input.maxEntrySizePct;
+  const sized = input.paperPortfolioUsd * Math.max(0, sharePct);
+  return Math.max(input.minEntrySizeUsd, sized);
+}
+
+export interface RoundTripThresholdFloors {
+  readonly minFeeIlRatio: number;
+  readonly marketScanMinFeeApr: number;
+  readonly marketScanMajorMinFeeApr: number;
+  readonly marketScanRunnerMinFeeApr: number;
+  readonly discoveryMinFeeRatio: number;
+  readonly feeDecayExitPct: number;
+  readonly yieldRegressionExitPct: number;
+  readonly feeDeathRatioFloor: number;
+  readonly minRebalanceNetBenefitPct: number;
+  readonly minRebalanceNetBenefitUsd: number;
+  readonly expectedProfitMinNetUsd: number;
+  readonly harvestMinNetUsd: number;
+  readonly minCompoundFeesUsd: number;
+  readonly gasAwareMinDaysOfFeesPaidAhead: number;
+}
+
+export interface RoundTripThresholdDerivation extends RoundTripThresholdFloors {
+  readonly positionSizeUsd: number;
+  readonly roundTripCostUsd: number;
+  readonly roundTripCostPct: number;
+  readonly horizonDays: number;
+  readonly overheadMultiple: number;
+}
+
+/**
+ * T1-6: derive fee/profit thresholds from the modeled round-trip cost, each
+ * floored at its existing static constant (`docs/config-layers.md` §3). Static
+ * floors always win unless the modeled cost is higher, so an explicit override
+ * and the fallback constants stay unchanged.
+ */
+export function deriveRoundTripThresholds(
+  floors: RoundTripThresholdFloors,
+  input: {
+    readonly positionSizeUsd: number;
+    readonly swapCostPct: number;
+    readonly txCostUsd: number;
+    readonly harvestCostUsd: number;
+    readonly horizonDays?: number;
+    readonly overheadMultiple?: number;
+  },
+): RoundTripThresholdDerivation {
+  const horizonDays = Math.max(1, input.horizonDays ?? DEFAULT_THRESHOLD_HORIZON_DAYS);
+  const overheadMultiple = input.overheadMultiple ?? DEFAULT_OVERHEAD_MULTIPLE;
+  const positionSizeUsd = Math.max(1, input.positionSizeUsd);
+  const roundTripCostUsd = deriveRoundTripCostUsd(input);
+  const roundTripCostPct = roundTripCostUsd / positionSizeUsd;
+  const minFeeApr = roundTripCostPct * (365 / horizonDays) * overheadMultiple * 100;
+  const expectedHoldFeePct =
+    (Math.max(minFeeApr, floors.marketScanMinFeeApr) / 100) * (horizonDays / 365);
+  const minNetBenefitUsd = roundTripCostUsd * overheadMultiple;
+  const dailyFeeYield =
+    (positionSizeUsd * Math.max(minFeeApr, floors.marketScanMinFeeApr)) / 100 / 365;
+  const daysOfFees =
+    dailyFeeYield > 0
+      ? Math.ceil(roundTripCostUsd / dailyFeeYield)
+      : floors.gasAwareMinDaysOfFeesPaidAhead;
+  return {
+    positionSizeUsd,
+    roundTripCostUsd,
+    roundTripCostPct,
+    horizonDays,
+    overheadMultiple,
+    minFeeIlRatio: Math.max(
+      floors.minFeeIlRatio,
+      1 + (expectedHoldFeePct > 0 ? roundTripCostPct / expectedHoldFeePct : 0),
+    ),
+    marketScanMinFeeApr: Math.max(floors.marketScanMinFeeApr, minFeeApr),
+    marketScanMajorMinFeeApr: Math.max(floors.marketScanMajorMinFeeApr, minFeeApr),
+    marketScanRunnerMinFeeApr: Math.max(floors.marketScanRunnerMinFeeApr, minFeeApr),
+    discoveryMinFeeRatio: Math.max(floors.discoveryMinFeeRatio, 1 + roundTripCostPct),
+    feeDecayExitPct: Math.max(floors.feeDecayExitPct, roundTripCostPct),
+    yieldRegressionExitPct: Math.max(floors.yieldRegressionExitPct, roundTripCostPct),
+    feeDeathRatioFloor: Math.max(floors.feeDeathRatioFloor, roundTripCostPct),
+    minRebalanceNetBenefitPct: Math.max(floors.minRebalanceNetBenefitPct, roundTripCostPct),
+    minRebalanceNetBenefitUsd: Math.max(floors.minRebalanceNetBenefitUsd, minNetBenefitUsd),
+    expectedProfitMinNetUsd: Math.max(floors.expectedProfitMinNetUsd, roundTripCostUsd),
+    harvestMinNetUsd: Math.max(floors.harvestMinNetUsd, roundTripCostUsd),
+    minCompoundFeesUsd: Math.max(floors.minCompoundFeesUsd, minNetBenefitUsd),
+    gasAwareMinDaysOfFeesPaidAhead: Math.max(floors.gasAwareMinDaysOfFeesPaidAhead, daysOfFees),
+  };
+}

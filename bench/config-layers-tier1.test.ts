@@ -14,6 +14,7 @@ import {
 import {
   deriveLadderSlots,
   deriveMinEntrySizePct,
+  deriveRoundTripThresholds,
   effectiveMaxPositionsPerPool,
 } from "../engine/config/derived-policy.js";
 import { TIER0_ACTIVE_ENV } from "../engine/config/prism-toml.js";
@@ -206,6 +207,89 @@ describe("PR 6 gate-semantics range: LAUNCH_SCAN_TOP_K", () => {
     expect(inside.launchScanTopK).toBe(12);
     const atCap = await loadStrictConfig({ LAUNCH_SCAN_TOP_K: "30" });
     expect(atCap.launchScanTopK).toBe(30);
+  });
+});
+
+describe("T1-6 round-trip-cost thresholds", () => {
+  const floors = {
+    minFeeIlRatio: 1.2,
+    marketScanMinFeeApr: 100,
+    marketScanMajorMinFeeApr: 200,
+    marketScanRunnerMinFeeApr: 500,
+    discoveryMinFeeRatio: 1.5,
+    feeDecayExitPct: 0.25,
+    yieldRegressionExitPct: 0.5,
+    feeDeathRatioFloor: 0.05,
+    minRebalanceNetBenefitPct: 0,
+    minRebalanceNetBenefitUsd: 10,
+    expectedProfitMinNetUsd: 0,
+    harvestMinNetUsd: 0.02,
+    minCompoundFeesUsd: 0.05,
+    gasAwareMinDaysOfFeesPaidAhead: 3,
+  };
+
+  it("never derives below the static floor", () => {
+    const derived = deriveRoundTripThresholds(floors, {
+      positionSizeUsd: 500,
+      swapCostPct: 0.005,
+      txCostUsd: 0.001,
+      harvestCostUsd: 0.01,
+    });
+    expect(derived.marketScanMinFeeApr).toBe(100);
+    expect(derived.minFeeIlRatio).toBe(1.2);
+    expect(derived.minRebalanceNetBenefitPct).toBeCloseTo(0.010024, 6);
+    expect(derived.minRebalanceNetBenefitUsd).toBeCloseTo(12.53, 6);
+    expect(derived.expectedProfitMinNetUsd).toBeCloseTo(5.012, 6);
+    expect(derived.harvestMinNetUsd).toBeCloseTo(5.012, 6);
+    expect(derived.minCompoundFeesUsd).toBeCloseTo(12.53, 6);
+    expect(derived.gasAwareMinDaysOfFeesPaidAhead).toBe(4);
+  });
+
+  it("loads derived thresholds only under an active prism.toml and keeps legacy defaults otherwise", async () => {
+    const legacy = await loadStrictConfig({});
+    expect(legacy.minRebalanceNetBenefitPct).toBe(0);
+    expect(legacy.minRebalanceNetBenefitUsd).toBe(10);
+    expect(legacy.harvestMinNetUsd).toBe(0.02);
+    expect(legacy.minCompoundFeesUsd).toBe(0.05);
+    expect(legacy.gasAwareMinDaysOfFeesPaidAhead).toBe(3);
+
+    const tier0 = await loadStrictConfig({ [TIER0_ACTIVE_ENV]: "1" });
+    expect(tier0.minRebalanceNetBenefitPct).toBeCloseTo(0.010024, 6);
+    expect(tier0.minRebalanceNetBenefitUsd).toBeCloseTo(12.53, 6);
+    expect(tier0.expectedProfitMinNetUsd).toBeCloseTo(5.012, 6);
+    expect(tier0.harvestMinNetUsd).toBeCloseTo(5.012, 6);
+    expect(tier0.minCompoundFeesUsd).toBeCloseTo(12.53, 6);
+    expect(tier0.gasAwareMinDaysOfFeesPaidAhead).toBe(4);
+  });
+
+  it("keeps explicit T1-6 overrides even when Tier 0 is active", async () => {
+    const explicit = await loadStrictConfig({
+      [TIER0_ACTIVE_ENV]: "1",
+      MIN_REBALANCE_NET_BENEFIT_USD: "25",
+      EXPECTED_PROFIT_MIN_NET_USD: "1",
+    });
+    expect(explicit.minRebalanceNetBenefitUsd).toBe(25);
+    expect(explicit.expectedProfitMinNetUsd).toBe(1);
+  });
+
+  it("shows T1-6 provenance for derived thresholds when prism.toml is present", () => {
+    const rows = buildShowRows(
+      {
+        ...showBase(),
+        prismToml: new Map([["PAPER_TRADING", "true"]]),
+      },
+      "EXPECTED_PROFIT_MIN_NET_USD",
+      true,
+    );
+    expect(rows[0]?.source).toBe("derived");
+    expect(rows[0]?.display).toBe("5.012");
+    expect(rows[0]?.provenance?.resolved).toBe("derived");
+    expect(rows[0]?.provenance?.derived).toMatchObject({
+      rule: "T1-6",
+      fallback: false,
+    });
+    const legacy = buildShowRows(showBase(), "EXPECTED_PROFIT_MIN_NET_USD", true);
+    expect(legacy[0]?.provenance?.derived).toBeNull();
   });
 });
 

@@ -62,6 +62,10 @@ import {
   LADDER_SLOTS_RULE,
   MIN_TICKET_PCT_FORMULA,
   MIN_TICKET_PCT_RULE,
+  ROUND_TRIP_THRESHOLDS_FORMULA,
+  ROUND_TRIP_THRESHOLDS_RULE,
+  derivePositionSizeEstimateUsd,
+  deriveRoundTripThresholds,
 } from "../../engine/config/derived-policy.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
@@ -434,11 +438,134 @@ function derivedMinTicketPctFor(key: string, layers: ConfigLayerMaps): DerivedCy
   };
 }
 
+const T1_6_THRESHOLD_FALLBACKS: ReadonlyMap<string, number> = new Map([
+  ["MIN_FEE_IL_RATIO", 1.2],
+  ["MARKET_SCAN_MIN_FEE_APR", 100],
+  ["MARKET_SCAN_MAJOR_MIN_FEE_APR", 200],
+  ["MARKET_SCAN_RUNNER_MIN_FEE_APR", 500],
+  ["DISCOVERY_MIN_FEE_RATIO", 1.5],
+  ["FEE_DECAY_EXIT_PCT", 0.25],
+  ["YIELD_REGRESSION_EXIT_PCT", 0.5],
+  ["FEE_DEATH_RATIO_FLOOR", 0.05],
+  ["MIN_REBALANCE_NET_BENEFIT_PCT", 0],
+  ["MIN_REBALANCE_NET_BENEFIT_USD", 10],
+  ["EXPECTED_PROFIT_MIN_NET_USD", 0],
+  ["HARVEST_MIN_NET_USD", 0.02],
+  ["MIN_COMPOUND_FEES_USD", 0.05],
+  ["GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD", 3],
+  ["PAPER_PORTFOLIO_USD", 10_000],
+  ["CAPITAL_PER_POSITION_PCT", 0],
+  ["MAX_ENTRY_SIZE_PCT", 0.05],
+  ["MIN_ENTRY_SIZE_USD", 0],
+  ["RUNNER_SWAP_COST_PCT", 0.005],
+  ["HARVEST_TX_COST_USD_EST", 0.001],
+  ["FEE_CAPTURE_HARVEST_COST_USD", 0.01],
+]);
+
+const T1_6_KEYS: ReadonlySet<string> = new Set([
+  "MIN_FEE_IL_RATIO",
+  "MARKET_SCAN_MIN_FEE_APR",
+  "MARKET_SCAN_MAJOR_MIN_FEE_APR",
+  "MARKET_SCAN_RUNNER_MIN_FEE_APR",
+  "DISCOVERY_MIN_FEE_RATIO",
+  "FEE_DECAY_EXIT_PCT",
+  "YIELD_REGRESSION_EXIT_PCT",
+  "FEE_DEATH_RATIO_FLOOR",
+  "MIN_REBALANCE_NET_BENEFIT_PCT",
+  "MIN_REBALANCE_NET_BENEFIT_USD",
+  "EXPECTED_PROFIT_MIN_NET_USD",
+  "HARVEST_MIN_NET_USD",
+  "MIN_COMPOUND_FEES_USD",
+  "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
+]);
+
+/**
+ * Tier 1 T1-6: round-trip-cost thresholds derive when Tier 0 is active and no
+ * layer pinned the key. Explicit values return null.
+ */
+// oxlint-disable-next-line complexity -- one branch per derived threshold lookup.
+function derivedRoundTripThresholdFor(
+  key: string,
+  layers: ConfigLayerMaps,
+): DerivedCycleValue | null {
+  if (!T1_6_KEYS.has(key)) return null;
+  const explicit = normalizedLayerValue(key, resolveConfigKeySource(key, layers).value);
+  if (explicit !== null) return null;
+  const tier0Active = (layers.prismToml?.size ?? 0) > 0 || (layers.preset?.size ?? 0) > 0;
+  if (!tier0Active) return null;
+  const num = (envKey: string): number => {
+    const parsed = rawLayerNumber(resolveConfigKeySource(envKey, layers).value);
+    return parsed ?? T1_6_THRESHOLD_FALLBACKS.get(envKey) ?? 0;
+  };
+  const derived = deriveRoundTripThresholds(
+    {
+      minFeeIlRatio: num("MIN_FEE_IL_RATIO"),
+      marketScanMinFeeApr: num("MARKET_SCAN_MIN_FEE_APR"),
+      marketScanMajorMinFeeApr: num("MARKET_SCAN_MAJOR_MIN_FEE_APR"),
+      marketScanRunnerMinFeeApr: num("MARKET_SCAN_RUNNER_MIN_FEE_APR"),
+      discoveryMinFeeRatio: num("DISCOVERY_MIN_FEE_RATIO"),
+      feeDecayExitPct: num("FEE_DECAY_EXIT_PCT"),
+      yieldRegressionExitPct: num("YIELD_REGRESSION_EXIT_PCT"),
+      feeDeathRatioFloor: num("FEE_DEATH_RATIO_FLOOR"),
+      minRebalanceNetBenefitPct: num("MIN_REBALANCE_NET_BENEFIT_PCT"),
+      minRebalanceNetBenefitUsd: num("MIN_REBALANCE_NET_BENEFIT_USD"),
+      expectedProfitMinNetUsd: num("EXPECTED_PROFIT_MIN_NET_USD"),
+      harvestMinNetUsd: num("HARVEST_MIN_NET_USD"),
+      minCompoundFeesUsd: num("MIN_COMPOUND_FEES_USD"),
+      gasAwareMinDaysOfFeesPaidAhead: num("GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD"),
+    },
+    {
+      positionSizeUsd: derivePositionSizeEstimateUsd({
+        paperPortfolioUsd: num("PAPER_PORTFOLIO_USD"),
+        capitalPerPositionPct: num("CAPITAL_PER_POSITION_PCT"),
+        maxEntrySizePct: num("MAX_ENTRY_SIZE_PCT"),
+        minEntrySizeUsd: num("MIN_ENTRY_SIZE_USD"),
+      }),
+      swapCostPct: num("RUNNER_SWAP_COST_PCT"),
+      txCostUsd: num("HARVEST_TX_COST_USD_EST"),
+      harvestCostUsd: num("FEE_CAPTURE_HARVEST_COST_USD"),
+    },
+  );
+  const values: ReadonlyMap<string, number> = new Map([
+    ["MIN_FEE_IL_RATIO", derived.minFeeIlRatio],
+    ["MARKET_SCAN_MIN_FEE_APR", derived.marketScanMinFeeApr],
+    ["MARKET_SCAN_MAJOR_MIN_FEE_APR", derived.marketScanMajorMinFeeApr],
+    ["MARKET_SCAN_RUNNER_MIN_FEE_APR", derived.marketScanRunnerMinFeeApr],
+    ["DISCOVERY_MIN_FEE_RATIO", derived.discoveryMinFeeRatio],
+    ["FEE_DECAY_EXIT_PCT", derived.feeDecayExitPct],
+    ["YIELD_REGRESSION_EXIT_PCT", derived.yieldRegressionExitPct],
+    ["FEE_DEATH_RATIO_FLOOR", derived.feeDeathRatioFloor],
+    ["MIN_REBALANCE_NET_BENEFIT_PCT", derived.minRebalanceNetBenefitPct],
+    ["MIN_REBALANCE_NET_BENEFIT_USD", derived.minRebalanceNetBenefitUsd],
+    ["EXPECTED_PROFIT_MIN_NET_USD", derived.expectedProfitMinNetUsd],
+    ["HARVEST_MIN_NET_USD", derived.harvestMinNetUsd],
+    ["MIN_COMPOUND_FEES_USD", derived.minCompoundFeesUsd],
+    ["GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD", derived.gasAwareMinDaysOfFeesPaidAhead],
+  ]);
+
+  return {
+    display: String(values.get(key)),
+    derivation: {
+      rule: ROUND_TRIP_THRESHOLDS_RULE,
+      formula: ROUND_TRIP_THRESHOLDS_FORMULA,
+      inputs: {
+        roundTripCostUsd: derived.roundTripCostUsd,
+        roundTripCostPct: derived.roundTripCostPct,
+        positionSizeUsd: derived.positionSizeUsd,
+        horizonDays: derived.horizonDays,
+        overheadMultiple: derived.overheadMultiple,
+      },
+      fallback: false,
+    },
+  };
+}
+
 function derivedValueFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
   return (
     derivedCycleFor(key, layers) ??
     derivedLadderSlotsFor(key, layers) ??
-    derivedMinTicketPctFor(key, layers)
+    derivedMinTicketPctFor(key, layers) ??
+    derivedRoundTripThresholdFor(key, layers)
   );
 }
 

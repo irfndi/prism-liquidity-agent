@@ -89,7 +89,12 @@ import { loadStrategySection } from "./config/sections/strategy.js";
 import { loadMarketScanSection } from "./config/sections/market-scan.js";
 import { loadLaunchVenuesSection } from "./config/sections/launch-venues.js";
 import { loadStorageAndLanesSection } from "./config/sections/storage-and-lanes.js";
-import { deriveLadderSlots, deriveMinEntrySizePct } from "./config/derived-policy.js";
+import {
+  deriveLadderSlots,
+  deriveMinEntrySizePct,
+  derivePositionSizeEstimateUsd,
+  deriveRoundTripThresholds,
+} from "./config/derived-policy.js";
 import { TIER0_ACTIVE_ENV } from "./config/prism-toml.js";
 
 export type { AppConfig } from "./config/types.js";
@@ -790,6 +795,7 @@ export function applyCapitalTierDefaults(
  * derives `MIN_ENTRY_SIZE_PCT = 0.001` of equity when unset. Explicit values
  * always win; profiles with no `prism.toml` stay byte-identical.
  */
+// oxlint-disable-next-line complexity -- one branch per Tier 1 derivation plus explicit-pin guards.
 function applyTier1DerivedDefaults(
   cfg: AppConfig,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -815,6 +821,85 @@ function applyTier1DerivedDefaults(
     (cfg.minEntrySizePct ?? 0) < deriveMinEntrySizePct(true)
   ) {
     next = { ...next, minEntrySizePct: deriveMinEntrySizePct(true) };
+  }
+  if (env[TIER0_ACTIVE_ENV] === "1") {
+    next = applyRoundTripThresholdDefaults(next, env);
+  }
+  return next;
+}
+
+/** T1-6 round-trip-cost thresholds: derived only under an active Tier 0 layer, explicit pins win. */
+// oxlint-disable-next-line complexity -- one branch per derived threshold plus explicit-pin guard.
+function applyRoundTripThresholdDefaults(
+  cfg: AppConfig,
+  env: Readonly<Record<string, string | undefined>>,
+): AppConfig {
+  const derived = deriveRoundTripThresholds(
+    {
+      minFeeIlRatio: cfg.minFeeIlRatio,
+      marketScanMinFeeApr: cfg.marketScanMinFeeApr,
+      marketScanMajorMinFeeApr: cfg.marketScanMajorMinFeeApr,
+      marketScanRunnerMinFeeApr: cfg.marketScanRunnerMinFeeApr ?? 500,
+      discoveryMinFeeRatio: cfg.discoveryMinFeeRatio,
+      feeDecayExitPct: cfg.feeDecayExitPct ?? 0.25,
+      yieldRegressionExitPct: cfg.yieldRegressionExitPct ?? 0.5,
+      feeDeathRatioFloor: cfg.feeDeathRatioFloor ?? 0.05,
+      minRebalanceNetBenefitPct: cfg.minRebalanceNetBenefitPct ?? 0,
+      minRebalanceNetBenefitUsd: cfg.minRebalanceNetBenefitUsd,
+      expectedProfitMinNetUsd: cfg.expectedProfitMinNetUsd ?? 0,
+      harvestMinNetUsd: cfg.harvestMinNetUsd,
+      minCompoundFeesUsd: cfg.minCompoundFeesUsd,
+      gasAwareMinDaysOfFeesPaidAhead: cfg.gasAwareMinDaysOfFeesPaidAhead,
+    },
+    {
+      positionSizeUsd: derivePositionSizeEstimateUsd({
+        paperPortfolioUsd: cfg.paperPortfolioUsd,
+        capitalPerPositionPct: cfg.capitalPerPositionPct ?? 0,
+        maxEntrySizePct: cfg.maxEntrySizePct ?? 0.05,
+        minEntrySizeUsd: cfg.minEntrySizeUsd ?? 10,
+      }),
+      swapCostPct: cfg.runnerSwapCostPct,
+      txCostUsd: cfg.harvestTxCostUsdEst,
+      harvestCostUsd: cfg.feeCaptureHarvestCostUsd,
+    },
+  );
+  const picks: ReadonlyArray<readonly [string, keyof AppConfig, number]> = [
+    ["MIN_FEE_IL_RATIO", "minFeeIlRatio", derived.minFeeIlRatio],
+    ["MARKET_SCAN_MIN_FEE_APR", "marketScanMinFeeApr", derived.marketScanMinFeeApr],
+    ["MARKET_SCAN_MAJOR_MIN_FEE_APR", "marketScanMajorMinFeeApr", derived.marketScanMajorMinFeeApr],
+    [
+      "MARKET_SCAN_RUNNER_MIN_FEE_APR",
+      "marketScanRunnerMinFeeApr",
+      derived.marketScanRunnerMinFeeApr,
+    ],
+    ["DISCOVERY_MIN_FEE_RATIO", "discoveryMinFeeRatio", derived.discoveryMinFeeRatio],
+    ["FEE_DECAY_EXIT_PCT", "feeDecayExitPct", derived.feeDecayExitPct],
+    ["YIELD_REGRESSION_EXIT_PCT", "yieldRegressionExitPct", derived.yieldRegressionExitPct],
+    ["FEE_DEATH_RATIO_FLOOR", "feeDeathRatioFloor", derived.feeDeathRatioFloor],
+    [
+      "MIN_REBALANCE_NET_BENEFIT_PCT",
+      "minRebalanceNetBenefitPct",
+      derived.minRebalanceNetBenefitPct,
+    ],
+    [
+      "MIN_REBALANCE_NET_BENEFIT_USD",
+      "minRebalanceNetBenefitUsd",
+      derived.minRebalanceNetBenefitUsd,
+    ],
+    ["EXPECTED_PROFIT_MIN_NET_USD", "expectedProfitMinNetUsd", derived.expectedProfitMinNetUsd],
+    ["HARVEST_MIN_NET_USD", "harvestMinNetUsd", derived.harvestMinNetUsd],
+    ["MIN_COMPOUND_FEES_USD", "minCompoundFeesUsd", derived.minCompoundFeesUsd],
+    [
+      "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD",
+      "gasAwareMinDaysOfFeesPaidAhead",
+      derived.gasAwareMinDaysOfFeesPaidAhead,
+    ],
+  ];
+  let next = cfg;
+  for (const [envKey, field, value] of picks) {
+    if (envValueUnset(envKey, env)) {
+      next = { ...next, [field]: value };
+    }
   }
   return next;
 }
