@@ -239,13 +239,6 @@ fn family_known(family: str) -> bool {
 }
 
 @derive(std.Json)
-pub struct ServeRequest {
-    pub id: str,
-    pub family: str,
-    pub args: str,
-}
-
-@derive(std.Json)
 pub struct ServeBatchItem {
     pub family: str,
     pub args: str,
