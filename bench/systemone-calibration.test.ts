@@ -9,11 +9,11 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { deriveObservedEventLabels } from "../engine/systemone-calibration.js";
 import {
-  buildSystemOneReport,
   readClosedPositionsInWindow,
   readSystemOneReportRows,
   type SystemOneReportVerdictRow,
 } from "../engine/systemone-report.js";
+import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
 import { installPoolSupportHelpers } from "../engine/cycle/live-pool-support.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { SystemOneJudgments } from "../engine/systemone-contract.js";
@@ -161,8 +161,8 @@ function happyRows(overrides: Partial<SampleSpec> = {}): SystemOneReportVerdictR
   return specs.map((spec, i) => makeRow(i, spec));
 }
 
-function happyReport(rows: SystemOneReportVerdictRow[]) {
-  return buildSystemOneReport(rows, {
+async function happyReport(rows: SystemOneReportVerdictRow[]) {
+  return buildSystemOneReportKernel(rows, {
     days: 30,
     minSamples: 20,
     threshold: 0.35,
@@ -173,8 +173,8 @@ function happyReport(rows: SystemOneReportVerdictRow[]) {
 }
 
 describe("buildSystemOneReport promotion gate", () => {
-  it("promotes only when every check holds (balanced cohorts, beating Brier)", () => {
-    const report = happyReport(happyRows());
+  it("promotes only when every check holds (balanced cohorts, beating Brier)", async () => {
+    const report = await happyReport(happyRows());
     expect(report.promotionChecks).toEqual({
       minSamplesMet: true,
       bothCohortsPresent: true,
@@ -203,10 +203,10 @@ describe("buildSystemOneReport promotion gate", () => {
     }
   });
 
-  it("blocks a 1-vs-19 split even when the total and the lift look great", () => {
+  it("blocks a 1-vs-19 split even when the total and the lift look great", async () => {
     const specs: SampleSpec[] = [{ stress: 0.9, pnl: 500, pattern: 0 }];
     for (let i = 0; i < 19; i++) specs.push({ stress: 0.1, pnl: -1, pattern: i });
-    const report = buildSystemOneReport(
+    const report = await buildSystemOneReportKernel(
       specs.map((spec, i) => makeRow(i, spec)),
       {
         days: 30,
@@ -223,12 +223,12 @@ describe("buildSystemOneReport promotion gate", () => {
     expect(report.readyForPromotion).toBe(false);
   });
 
-  it("blocks a sum spoof: one huge high-cohort win cannot hide a win-rate collapse", () => {
+  it("blocks a sum spoof: one huge high-cohort win cannot hide a win-rate collapse", async () => {
     const specs: SampleSpec[] = [{ stress: 0.9, pnl: 1000, pattern: 0 }];
     for (let i = 0; i < 9; i++) specs.push({ stress: 0.9, pnl: -10, pattern: i });
     for (let i = 0; i < 5; i++) specs.push({ stress: 0.1, pnl: 1, pattern: i });
     for (let i = 0; i < 5; i++) specs.push({ stress: 0.1, pnl: -3, pattern: i });
-    const report = happyReport(specs.map((spec, i) => makeRow(i, spec)));
+    const report = await happyReport(specs.map((spec, i) => makeRow(i, spec)));
     expect(report.promotionChecks.positiveHighNetPnl).toBe(true);
     expect(report.promotionChecks.positiveHighAvgPnl).toBe(true);
     expect(report.promotionChecks.avgPnlLift).toBe(true);
@@ -238,31 +238,31 @@ describe("buildSystemOneReport promotion gate", () => {
     expect(report.readyForPromotion).toBe(false);
   });
 
-  it("blocks when any sample comes from a different model", () => {
+  it("blocks when any sample comes from a different model", async () => {
     const rows = happyRows();
     rows[0] = makeRow(0, { stress: 0.9, pnl: 2, pattern: 0, model: "other-model" });
-    const report = happyReport(rows);
+    const report = await happyReport(rows);
     expect(report.promotionChecks.singleProviderModel).toBe(false);
     expect(report.readyForPromotion).toBe(false);
   });
 
-  it("blocks when predictions lose to the base rate despite available labels", () => {
-    const report = happyReport(happyRows({ flipPredictions: true }));
+  it("blocks when predictions lose to the base rate despite available labels", async () => {
+    const report = await happyReport(happyRows({ flipPredictions: true }));
     expect(report.promotionChecks.calibrationAvailable).toBe(true);
     expect(report.promotionChecks.brierBeatsBaseRate).toBe(false);
     expect(report.readyForPromotion).toBe(false);
   });
 
-  it("distinguishes an unwired label pipeline from wired-but-all-unknown", () => {
+  it("distinguishes an unwired label pipeline from wired-but-all-unknown", async () => {
     const base = makeRow(0, { stress: 0.9, pnl: 2, pattern: 0 });
-    const unwired = buildSystemOneReport(
+    const unwired = await buildSystemOneReportKernel(
       [{ ...base, observedEvents: null, observedLabelsAtMs: null }],
       { days: 30, minSamples: 1, threshold: 0.35, dailyBudgetUsd: 5, nowMs: NOW },
     );
     expect(unwired.calibration.pipelineWired).toBe(false);
     expect(unwired.calibration.reason).toContain("unwired");
 
-    const wiredUnknown = buildSystemOneReport(
+    const wiredUnknown = await buildSystemOneReportKernel(
       [
         {
           ...base,
@@ -277,7 +277,7 @@ describe("buildSystemOneReport promotion gate", () => {
     expect(wiredUnknown.calibration.reason).toContain("wired but");
   });
 
-  it("reports coverage over all closes separately from verdict linkage", () => {
+  it("reports coverage over all closes separately from verdict linkage", async () => {
     const rows = happyRows();
     const unlinked: SystemOneReportVerdictRow = {
       ...makeRow(99, { stress: 0.1, pnl: 0, pattern: 0 }),
@@ -285,7 +285,7 @@ describe("buildSystemOneReport promotion gate", () => {
       positionId: null,
       position: null,
     };
-    const report = buildSystemOneReport([...rows, unlinked], {
+    const report = await buildSystemOneReportKernel([...rows, unlinked], {
       days: 30,
       minSamples: 20,
       threshold: 0.35,
@@ -415,7 +415,7 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
     });
 
     const nowMs = Date.now();
-    const report = buildSystemOneReport(rows, {
+    const report = await buildSystemOneReportKernel(rows, {
       days: 30,
       minSamples: 1,
       threshold: 0.35,

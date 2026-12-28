@@ -1,8 +1,8 @@
 // System One promotion gate integer/boolean kernels (systemone family).
 //
 // Three oracles must agree:
-// - TS oracles: `systemOneCohortFloor` and `systemOnePromotionReady` in
-//   `engine/systemone-promotion.ts`
+// - Frozen fixture expectations in `native/blood/fixtures/systemone-cases.json`
+//   (the TypeScript twins were retired in Phase 4 batch 15)
 // - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
 //   `systemone_cohort_floor` and `systemone_promotion_ready`
 // - this file

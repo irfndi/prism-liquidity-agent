@@ -10,7 +10,6 @@ import { createDatabase } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import {
-  buildSystemOneReport,
   buildSystemOneStatusSummary,
   readSystemOneReportReservations,
   readSystemOneReportRows,
@@ -26,6 +25,7 @@ import {
   systemOneCachedVerdictWithAge,
   systemOneStoreVerdict,
 } from "../engine/systemone-gate.js";
+import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
 import { resolveNormalEnterSize } from "../engine/program.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import { SYSTEMONE_CONTRACT_VERSION } from "../engine/systemone-contract.js";
@@ -367,7 +367,7 @@ describe("System One DB stats + status summary", () => {
     expect(result.window.estimatedSpendUsd).toBeCloseTo(0.25, 10);
 
     const rows = readSystemOneReportRows(dbPath, 0);
-    const report = buildSystemOneReport(rows, {
+    const report = await buildSystemOneReportKernel(rows, {
       days: 1,
       minSamples: 1,
       threshold: 0.35,
@@ -766,8 +766,8 @@ describe("System One report provider/model breakdown + filter (mixed Clef-2/Gemi
     { requestId: "orphan-req", reservedAtMs: FIXED_NOW - 80_000, estimatedCostUsd: 0.03 },
   ];
 
-  function buildMixed(extra: { readonly provider?: string; readonly model?: string } = {}) {
-    return buildSystemOneReport(mixedRows(), {
+  async function buildMixed(extra: { readonly provider?: string; readonly model?: string } = {}) {
+    return buildSystemOneReportKernel(mixedRows(), {
       days: 30,
       minSamples: 30,
       threshold: 0.35,
@@ -780,8 +780,8 @@ describe("System One report provider/model breakdown + filter (mixed Clef-2/Gemi
     });
   }
 
-  it("keeps the aggregate unchanged and attributes failures/skips/cache to their own provider", () => {
-    const report = buildMixed();
+  it("keeps the aggregate unchanged and attributes failures/skips/cache to their own provider", async () => {
+    const report = await buildMixed();
     expect(report.verdicts.total).toBe(6);
     // Cached rows carry failure=null, so they count toward ok (5 ok + 1 failed).
     expect(report.verdicts.ok).toBe(5);
@@ -839,8 +839,8 @@ describe("System One report provider/model breakdown + filter (mixed Clef-2/Gemi
     );
   });
 
-  it("scopes every aggregate + spend to the filtered provider (Gemini reads 17/17-ok clean)", () => {
-    const report = buildMixed({ provider: "opencode-go" });
+  it("scopes every aggregate + spend to the filtered provider (Gemini reads 17/17-ok clean)", async () => {
+    const report = await buildMixed({ provider: "opencode-go" });
     expect(report.filter.provider).toBe("opencode-go");
     expect(report.verdicts).toMatchObject({ total: 3, ok: 3, failed: 0, localSkips: 0 });
     expect(report.verdicts.failureRate).toBe(0);
@@ -856,12 +856,12 @@ describe("System One report provider/model breakdown + filter (mixed Clef-2/Gemi
     expect(report.expectancy.low.count).toBe(0);
   });
 
-  it("supports model-only and provider+model filters, and empty matches degrade to nulls", () => {
-    const byModel = buildMixed({ model: "gemini-decision-2" });
+  it("supports model-only and provider+model filters, and empty matches degrade to nulls", async () => {
+    const byModel = await buildMixed({ model: "gemini-decision-2" });
     expect(byModel.verdicts.total).toBe(3);
     expect(byModel.verdicts.failed).toBe(0);
 
-    const mismatch = buildMixed({ provider: "opencode-go", model: "clef-2" });
+    const mismatch = await buildMixed({ provider: "opencode-go", model: "clef-2" });
     expect(mismatch.verdicts.total).toBe(0);
     expect(mismatch.verdicts.failureRate).toBeNull();
     expect(mismatch.verdicts.cacheHitRate).toBeNull();

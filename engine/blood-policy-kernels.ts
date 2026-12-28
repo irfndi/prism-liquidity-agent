@@ -1,22 +1,22 @@
 /**
  * Blood-backed wiring for the policy / ops / companion guard kernel families.
  *
- * Every family dispatches through the persistent batched worker
- * (`PRISM_BLOOD_KERNEL_WORKER=1`) with the shadow comparison mode
- * (`PRISM_BLOOD_KERNEL_SHADOW=1`). With both flags off the existing TypeScript
- * kernels run unchanged; any worker error, timeout, unparseable item, or
- * shadow mismatch falls back to the TypeScript oracle. Native family names
- * match `native/blood/prism_kernels.blood` (`FAMILIES`) verbatim.
- *
  * The policy-guards pre-entry gates (lane cap, supervised hold, rebalance
  * direction) are Blood primary (Phase 4 batch 10): they dispatch through
  * `runBloodKernelPrimary` regardless of the opt-in flags and carry no
- * TypeScript twin.
+ * TypeScript twin. The `systemone` promotion gate (cohort floor + promotion
+ * conjunction) is Blood primary (Phase 4 batch 15) with the same no-twin
+ * primary dispatch.
+ *
+ * The remaining families dispatch through the persistent batched worker
+ * (`PRISM_BLOOD_KERNEL_WORKER=1`) with the shadow comparison mode
+ * (`PRISM_BLOOD_KERNEL_SHADOW=1`). With both flags off their existing
+ * TypeScript kernels run unchanged; any worker error, timeout, unparseable
+ * item, or shadow mismatch falls back to the TypeScript oracle. Native family
+ * names match `native/blood/prism_kernels.blood` (`FAMILIES`) verbatim.
  */
 import { z } from "zod";
 import {
-  bloodKernelShadowEnabled,
-  bloodKernelWorkerEnabled,
   runBloodKernelBatchWithFallback,
   runBloodKernelPrimary,
   type BloodKernelWorker,
@@ -45,8 +45,7 @@ import {
 import type { RiskWalletReserveOverrides } from "./contracts/strategy-and-risk.js";
 import type { ActionType, JsonValue } from "./types.js";
 import { driftGateRejected } from "./strategy-service.js";
-import { systemOneCohortFloor, systemOnePromotionReady } from "./systemone-promotion.js";
-import { buildSystemOneReport } from "./systemone-report.js";
+import { buildSystemOneReport, type SystemOneReportDecisions } from "./systemone-report.js";
 import { screenToken2022Mint } from "./token2022-screen.js";
 import { versionPolicyBlocksAction, type VersionPolicyEvaluation } from "./version-policy.js";
 
@@ -67,12 +66,6 @@ export interface PolicyKernelDeps {
   readonly worker?: BloodKernelWorker | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly pool?: string | undefined;
-}
-
-function bloodPolicyKernelsActive(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): boolean {
-  return bloodKernelWorkerEnabled(env) || bloodKernelShadowEnabled(env);
 }
 
 interface PolicyKernelItem<T> {
@@ -899,26 +892,49 @@ interface SystemOnePromotionKernelInput {
   readonly singleProviderModel: boolean;
 }
 
-interface SystemOneReportDecisions {
-  readonly cohortFloor: number;
-  readonly promotionReady: boolean;
-}
+/**
+ * Worker-unavailable failure policy for the System One promotion gate, per
+ * gate:
+ * - `systemone_cohort_floor`: fail CONSERVATIVE with an unattainable floor
+ *   (`Number.MAX_SAFE_INTEGER`), so both cohorts can never clear it and
+ *   `perCohortMinSamples` stays false instead of lowering the bar.
+ * - `systemone_promotion_ready`: fail CLOSED (`false`), so an unverified
+ *   gate never promotes System One, matching "promote only when every check
+ *   holds".
+ */
+const SYSTEMONE_FAILURE_DECISIONS: SystemOneReportDecisions = {
+  cohortFloor: Number.MAX_SAFE_INTEGER,
+  promotionReady: false,
+};
 
 const systemOneRowsSchema = z
   .array(
     z.object({
-      family: z.string(),
+      family: z.enum(["systemone_floor", "systemone_promotion"]),
       name: z.string(),
-      verdict: z.union([z.number().int(), z.boolean()]),
+      verdict: z.union([z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), z.boolean()]),
     }),
   )
-  .transform((rows) => {
+  .transform((rows, ctx) => {
     const floorRow = rows.find((row) => row.family === "systemone_floor");
     const promotionRow = rows.find((row) => row.family === "systemone_promotion");
-    return {
+    if (
+      floorRow === undefined ||
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- schema union carries the family-specific verdict types.
-      cohortFloor: typeof floorRow?.verdict === "number" ? floorRow.verdict : 0,
-      promotionReady: promotionRow?.verdict === true,
+      typeof floorRow.verdict !== "number" ||
+      promotionRow === undefined ||
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- schema union carries the family-specific verdict types.
+      typeof promotionRow.verdict !== "boolean"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "missing systemone_floor/systemone_promotion rows",
+      });
+      return z.NEVER;
+    }
+    return {
+      cohortFloor: floorRow.verdict,
+      promotionReady: promotionRow.verdict,
     } satisfies SystemOneReportDecisions;
   });
 
@@ -929,28 +945,23 @@ async function resolveSystemOneReportDecisionsKernel(
   },
   deps: PolicyKernelDeps = {},
 ): Promise<SystemOneReportDecisions> {
-  const promotionInput: SystemOnePromotionKernelInput = {
-    ...input.promotion,
-    minSamples: input.minSamples,
-  };
-  const fallback: SystemOneReportDecisions = {
-    cohortFloor: systemOneCohortFloor(input.minSamples),
-    promotionReady: systemOnePromotionReady(promotionInput),
-  };
   if (
     !safeNonNegInt(input.minSamples) ||
     !safeNonNegInt(input.promotion.total) ||
     !safeNonNegInt(input.promotion.high) ||
     !safeNonNegInt(input.promotion.low)
   ) {
-    return fallback;
+    logger.warn(
+      "[systemone] promotion gate received non-integer input — fail-closed: promotion not ready, cohort floor unattainable",
+    );
+    return SYSTEMONE_FAILURE_DECISIONS;
   }
   const args: JsonValue = {
     floor: [
       {
         name: "report-floor",
         min_samples: input.minSamples,
-        expected_floor: fallback.cohortFloor,
+        expected_floor: 0,
       },
     ],
     promotion: [
@@ -967,22 +978,24 @@ async function resolveSystemOneReportDecisionsKernel(
         calibration: input.promotion.calibrationAvailable,
         brier_beats: input.promotion.brierBeatsBaseRate,
         single_provider: input.promotion.singleProviderModel,
-        expected_ready: fallback.promotionReady,
+        expected_ready: false,
       },
     ],
   };
-  const [decisions] = await runPolicyKernelBatch(
-    [
-      {
-        family: KERNEL_FAMILY.systemone,
-        args,
-        schema: systemOneRowsSchema,
-        fallback: () => fallback,
-      },
-    ] as const,
-    deps,
-  );
-  return decisions;
+  const outcome = await runBloodKernelPrimary<SystemOneReportDecisions>({
+    family: KERNEL_FAMILY.systemone,
+    args,
+    schema: systemOneRowsSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[systemone] Blood promotion gate unavailable (${outcome.code}: ${outcome.message}) — fail-closed: promotion not ready, cohort floor unattainable`,
+    );
+    return SYSTEMONE_FAILURE_DECISIONS;
+  }
+  return outcome.value;
 }
 
 export async function buildSystemOneReportKernel(
@@ -990,17 +1003,18 @@ export async function buildSystemOneReportKernel(
   options: Parameters<typeof buildSystemOneReport>[1],
   deps: PolicyKernelDeps = {},
 ): Promise<ReturnType<typeof buildSystemOneReport>> {
-  if (!bloodPolicyKernelsActive(deps.env ?? process.env)) {
-    return buildSystemOneReport(rows, options);
-  }
   let captured: SystemOnePromotionKernelInput | null = null;
-  buildSystemOneReport(rows, {
-    ...options,
-    capturePromotionInputs: (input) => {
-      captured = input;
+  buildSystemOneReport(
+    rows,
+    {
+      ...options,
+      capturePromotionInputs: (input) => {
+        captured = input;
+      },
     },
-  });
-  if (captured === null) return buildSystemOneReport(rows, options);
+    SYSTEMONE_FAILURE_DECISIONS,
+  );
+  if (captured === null) return buildSystemOneReport(rows, options, SYSTEMONE_FAILURE_DECISIONS);
   // SAFETY: the sync capture callback wrote captured when it was non-null; the check above proves it.
   const input = captured as SystemOnePromotionKernelInput;
   const decisions = await resolveSystemOneReportDecisionsKernel(

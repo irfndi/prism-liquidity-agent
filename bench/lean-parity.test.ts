@@ -53,7 +53,6 @@ import {
 } from "../engine/downtrend-entry-guard.js";
 import { usdToMicroUsd } from "../engine/fixed-usd.js";
 import type { TremorPositionState } from "../engine/tremor-exit.js";
-import { systemOneCohortFloor, systemOnePromotionReady } from "../engine/systemone-promotion.js";
 import {
   compoundAllocationHeadroomUsd,
   paperCloseCostsUsd,
@@ -367,6 +366,36 @@ import { tokenBlockRowBlocksEnter } from "../engine/execution-helpers.js";
 const CANDIDATE_MIN_VOLUME_AUTH = 0.8;
 
 const LEAN = isLeanAvailable();
+
+// System One promotion-gate expectations are frozen in the committed Blood
+// fixture (`systemone_cohort_floor` and `systemone_promotion_ready` were
+// flipped to Blood primary in Phase 4 batch 15; their TS twins are retired).
+// SAFETY: the committed systemone fixture schema matches the arrays asserted
+// below (validated by scripts/blood/parity-systemone.ts).
+const SYSTEMONE_FIXTURE = JSON.parse(
+  readFileSync(new URL("../native/blood/fixtures/systemone-cases.json", import.meta.url), "utf8"),
+) as {
+  readonly floor: ReadonlyArray<{
+    readonly name: string;
+    readonly min_samples: number;
+    readonly expected_floor: number;
+  }>;
+  readonly promotion: ReadonlyArray<{
+    readonly name: string;
+    readonly total: number;
+    readonly high: number;
+    readonly low: number;
+    readonly min_samples: number;
+    readonly avg_lift: boolean;
+    readonly high_avg_pos: boolean;
+    readonly win_rate_nonneg: boolean;
+    readonly pf_lift: boolean;
+    readonly calibration: boolean;
+    readonly brier_beats: boolean;
+    readonly single_provider: boolean;
+    readonly expected_ready: boolean;
+  }>;
+};
 
 // Policy-guard expectations are frozen in the committed Blood fixture
 // (`lane_cap_allows`, `supervised_hold`, `rebalance_direction_ok` were flipped
@@ -8720,57 +8749,19 @@ describeIf("lean parity runner dip-entry lifecycle + observation-window floors",
     expect(resolveNetBleedMinAgeMs(43200000)).toBe(900000);
   });
 
-  it("systemone_promotion_ready matches systemOnePromotionReady incl. 1-vs-29 split", () => {
-    for (const minSamples of [0, 1, 4, 20, 21, 30, 31, 100]) {
-      const lean = runLeanNat(`K.systemone_cohort_floor(${minSamples}n)`);
-      expect(Number(lean), `floor(${minSamples})`).toBe(systemOneCohortFloor(minSamples));
+  it("systemone_promotion_ready matches the frozen systemone fixture incl. 1-vs-29 split", () => {
+    for (const v of SYSTEMONE_FIXTURE.floor) {
+      const lean = runLeanNat(`K.systemone_cohort_floor(${v.min_samples}n)`);
+      expect(Number(lean), v.name).toBe(v.expected_floor);
     }
-    const allTrue = {
-      avgPnlLift: true,
-      positiveHighAvgPnl: true,
-      winRateNonNegative: true,
-      profitFactorLift: true,
-      calibrationAvailable: true,
-      brierBeatsBaseRate: true,
-      singleProviderModel: true,
-    } as const;
-    const vectors = [
-      { total: 20, high: 10, low: 10, minSamples: 20, checks: allTrue },
-      { total: 30, high: 1, low: 29, minSamples: 30, checks: allTrue },
-      { total: 30, high: 15, low: 15, minSamples: 30, checks: allTrue },
-      { total: 19, high: 10, low: 9, minSamples: 20, checks: allTrue },
-      {
-        total: 20,
-        high: 10,
-        low: 10,
-        minSamples: 20,
-        checks: { ...allTrue, brierBeatsBaseRate: false },
-      },
-      {
-        total: 20,
-        high: 10,
-        low: 10,
-        minSamples: 20,
-        checks: { ...allTrue, singleProviderModel: false },
-      },
-      {
-        total: 20,
-        high: 10,
-        low: 10,
-        minSamples: 20,
-        checks: { ...allTrue, winRateNonNegative: false },
-      },
-    ] as const;
-    for (const v of vectors) {
-      const ts = systemOnePromotionReady({ ...v, ...v.checks });
+    for (const v of SYSTEMONE_FIXTURE.promotion) {
       const lean = runLeanBool(
-        `K.systemone_promotion_ready(${v.total}n, ${v.high}n, ${v.low}n, ${v.minSamples}n, ` +
-          `${bool(v.checks.avgPnlLift)}, ${bool(v.checks.positiveHighAvgPnl)}, ` +
-          `${bool(v.checks.winRateNonNegative)}, ${bool(v.checks.profitFactorLift)}, ` +
-          `${bool(v.checks.calibrationAvailable)}, ${bool(v.checks.brierBeatsBaseRate)}, ` +
-          `${bool(v.checks.singleProviderModel)})`,
+        `K.systemone_promotion_ready(${v.total}n, ${v.high}n, ${v.low}n, ${v.min_samples}n, ` +
+          `${bool(v.avg_lift)}, ${bool(v.high_avg_pos)}, ${bool(v.win_rate_nonneg)}, ` +
+          `${bool(v.pf_lift)}, ${bool(v.calibration)}, ${bool(v.brier_beats)}, ` +
+          `${bool(v.single_provider)})`,
       );
-      expect(lean, JSON.stringify(v)).toBe(ts);
+      expect(lean, v.name).toBe(v.expected_ready);
     }
   });
 

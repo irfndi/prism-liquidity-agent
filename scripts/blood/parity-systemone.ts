@@ -1,11 +1,11 @@
 // Parity family: System One promotion gate kernels.
 //
-// TS oracles are `systemOneCohortFloor` and `systemOnePromotionReady` in
-// `engine/systemone-promotion.ts`; fixtures come from
+// Both promotion-gate kernels are Blood primary and their TypeScript twins
+// were retired (Phase 4 batch 15); the committed fixture's expected values are
+// the frozen oracle. Fixtures come from
 // `scripts/blood/gen-systemone-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { systemOneCohortFloor, systemOnePromotionReady } from "../../engine/systemone-promotion.js";
 
 const floorCase = z.object({
   name: z.string(),
@@ -40,36 +40,8 @@ const systemOneRow = z.object({
   verdict: z.union([z.boolean(), z.number().int().min(0)]),
 });
 
-type FloorCase = z.infer<typeof floorCase>;
-type PromotionCase = z.infer<typeof promotionCase>;
 type SystemOneFixture = z.infer<typeof systemOneFixture>;
 type SystemOneRow = z.infer<typeof systemOneRow>;
-
-function checkFloorRow(c: FloorCase): Diff[] {
-  const want = systemOneCohortFloor(c.min_samples);
-  return want === c.expected_floor
-    ? []
-    : [`${c.name}.expected_floor: TS now ${want}, fixture ${c.expected_floor}`];
-}
-
-function checkPromotionRow(c: PromotionCase): Diff[] {
-  const want = systemOnePromotionReady({
-    total: c.total,
-    high: c.high,
-    low: c.low,
-    minSamples: c.min_samples,
-    avgPnlLift: c.avg_lift,
-    positiveHighAvgPnl: c.high_avg_pos,
-    winRateNonNegative: c.win_rate_nonneg,
-    profitFactorLift: c.pf_lift,
-    calibrationAvailable: c.calibration,
-    brierBeatsBaseRate: c.brier_beats,
-    singleProviderModel: c.single_provider,
-  });
-  return want === c.expected_ready
-    ? []
-    : [`${c.name}.expected_ready: TS now ${want}, fixture ${c.expected_ready}`];
-}
 
 function compareRows(f: SystemOneFixture, rows: ReadonlyArray<SystemOneRow>): Diff[] {
   const expected: SystemOneRow[] = [
@@ -107,11 +79,7 @@ const systemOne = {
   fixture: "fixtures/systemone-cases.json",
   checkFixture(text: string): Diff[] {
     const parsed = systemOneFixture.safeParse(JSON.parse(text));
-    if (!parsed.success) return [`systemone fixture malformed: ${parsed.error.message}`];
-    return [
-      ...parsed.data.floor.flatMap(checkFloorRow),
-      ...parsed.data.promotion.flatMap(checkPromotionRow),
-    ];
+    return parsed.success ? [] : [`systemone fixture malformed: ${parsed.error.message}`];
   },
   compare(text: string, output: string): Diff[] {
     const parsed = systemOneFixture.safeParse(JSON.parse(text));

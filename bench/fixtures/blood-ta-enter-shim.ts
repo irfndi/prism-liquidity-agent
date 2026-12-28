@@ -4,9 +4,9 @@
  * unavailable (CI test shards carry no Blood toolchain). It answers the
  * Blood-primary families used by tests from their frozen integer laws
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
- * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`)
- * over both single and batch NDJSON lines, and rejects every other family
- * (those stay behind the opt-in worker flag in tests).
+ * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
+ * `systemone`) over both single and batch NDJSON lines, and rejects every other
+ * family (those stay behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 
@@ -58,6 +58,28 @@ interface SolBidLaneCase {
   name: string;
   enabled: boolean;
   paper: boolean;
+}
+
+interface SystemOneFloorCase {
+  name: string;
+  min_samples: number;
+  expected_floor: number;
+}
+
+interface SystemOnePromotionCase {
+  name: string;
+  total: number;
+  high: number;
+  low: number;
+  min_samples: number;
+  avg_lift: boolean;
+  high_avg_pos: boolean;
+  win_rate_nonneg: boolean;
+  pf_lift: boolean;
+  calibration: boolean;
+  brier_beats: boolean;
+  single_provider: boolean;
+  expected_ready: boolean;
 }
 
 interface ServeRequest {
@@ -202,6 +224,38 @@ function solBidAnswer(family: string, rawArgs: string | undefined): ServeResult 
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+function systemOneAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{
+    floor?: SystemOneFloorCase[];
+    promotion?: SystemOnePromotionCase[];
+  }>(rawArgs);
+  const cohortFloor = (minSamples: number): number =>
+    Math.max(10, Math.floor((minSamples + 1) / 2));
+  const rows = [
+    ...(args.floor ?? []).map((c) => ({
+      family: "systemone_floor",
+      name: c.name,
+      verdict: cohortFloor(c.min_samples),
+    })),
+    ...(args.promotion ?? []).map((c) => ({
+      family: "systemone_promotion",
+      name: c.name,
+      verdict:
+        c.min_samples <= c.total &&
+        cohortFloor(c.min_samples) <= c.high &&
+        cohortFloor(c.min_samples) <= c.low &&
+        c.avg_lift &&
+        c.high_avg_pos &&
+        c.win_rate_nonneg &&
+        c.pf_lift &&
+        c.calibration &&
+        c.brier_beats &&
+        c.single_provider,
+    })),
+  ];
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
     case "exit-ta-guards":
@@ -220,6 +274,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return runnerGuardsAnswer(family, rawArgs);
     case "sol-bid":
       return solBidAnswer(family, rawArgs);
+    case "systemone":
+      return systemOneAnswer(family, rawArgs);
     default:
       return {
         family,
