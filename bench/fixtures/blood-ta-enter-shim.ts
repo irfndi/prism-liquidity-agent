@@ -1337,7 +1337,6 @@ function cooldownAnswer(family: string, rawArgs: string | undefined): ServeResul
   return { family, ok: true, result: JSON.stringify((args.cases ?? []).map(riskRow)) };
 }
 
-
 interface SmallPredicatesArgs {
   readonly max_age?: ReadonlyArray<MaxAgeCase>;
   readonly fee_starved?: ReadonlyArray<FeeStarvedCase>;
