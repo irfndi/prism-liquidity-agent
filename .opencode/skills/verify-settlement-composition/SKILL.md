@@ -252,7 +252,7 @@ writes the reachable state graph projected on a variable (for example
 | `engine/db/settlements.ts` | `finalizeSettlementGroup` persistence (not modeled) |
 | `engine/pnl.ts` | `computeNetRealizedPnlUsd` (ledger identity) |
 | `bench/program-autonomous-token.test.ts`, `bench/pnl-accounting.test.ts`, `bench/ax-x-sale-impact-guard.test.ts` | real-code companion tests (not formal) |
-| `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood-primary (W9, wired Phase 4 batch 22): `resolve_probe_aux` vs the frozen replay selection fold (126 rows) and `settlement_retry_state` vs `retryableJob`/`isTransientSettlementError` (14 rows) in the `ops-market-guards` family + Lean law replays |
+| `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood-primary (W9, wired Phase 4 batch 23): `resolve_probe_aux` vs the frozen replay selection fold (126 rows) and `settlement_retry_state` vs `retryableJob`/`isTransientSettlementError` (14 rows) in the `ops-market-guards` family + Lean law replays |
 
 Last confirmed in sync at commit: `f65eac5` (Ledger/SettlementLedger lanes);
 
