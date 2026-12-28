@@ -1,6 +1,10 @@
 /**
  * Falling-knife hysteresis for the normal-lane `[falling-knife-gate]`.
  *
+ * The integer-bps hysteresis decision is the Blood `falling-knife` kernel
+ * (`engine/cycle/falling-knife-kernels.ts`); this module keeps the defaults,
+ * the human-readable gate message and the bounded trip tracker.
+ *
  * The gate reads the DB snapshot anchor's known ~24h price change and fails
  * open on a cold ring. A raw threshold on that noisy 24h print has a 1-tick
  * cliff: a pool rejected at −26.5% is admitted minutes later when the print
@@ -11,7 +15,6 @@
  */
 
 import { setBoundedMap } from "./bounded-collections.js";
-import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "./scan-set.js";
 
 /** Default recovery band above the drop floor: 5 percentage points. */
 export const FALLING_KNIFE_HYSTERESIS_PCT = 0.05;
@@ -20,17 +23,6 @@ export const FALLING_KNIFE_COOLDOWN_MS = 1_800_000;
 
 const MAX_TRACKED_FALLING_KNIFE_TRIPS = 1024;
 
-export interface FallingKnifeHysteresisInput {
-  readonly driftKnown: boolean;
-  readonly changePct: number | null;
-  readonly hasNonMajorLeg: boolean;
-  readonly dropFloorPct?: number | undefined;
-  readonly hysteresisPct?: number | undefined;
-  readonly cooldownMs?: number | undefined;
-  readonly nowMs: number;
-  readonly lastTripAtMs?: number | undefined;
-}
-
 export interface FallingKnifeHysteresisVerdict {
   readonly blocked: boolean;
   /** Trip timestamp to persist; null clears any prior trip. */
@@ -38,58 +30,6 @@ export interface FallingKnifeHysteresisVerdict {
   readonly mode: "none" | "fresh" | "active";
   /** True when a prior trip cleared early because the change recovered above the recovery floor. */
   readonly recovered: boolean;
-}
-
-function finitePositiveOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function nonNegativeOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
-}
-
-/**
- * Pure hysteresis decision. A fresh trip requires the same predicate as
- * `isKnownFallingKnife` (unknown drift, non-major leg, known change below
- * the drop floor). An active trip blocks regardless of drift until the
- * cooldown expires or the known change recovers above the recovery floor.
- */
-export function evaluateFallingKnifeHysteresis(
-  input: FallingKnifeHysteresisInput,
-): FallingKnifeHysteresisVerdict {
-  if (!input.hasNonMajorLeg) {
-    return { blocked: false, trippedAtMs: null, mode: "none", recovered: false };
-  }
-  const dropFloorPct = finitePositiveOr(input.dropFloorPct, FALLING_KNIFE_DROP_PCT);
-  const hysteresisPct = nonNegativeOr(input.hysteresisPct, FALLING_KNIFE_HYSTERESIS_PCT);
-  const cooldownMs = nonNegativeOr(input.cooldownMs, FALLING_KNIFE_COOLDOWN_MS);
-  const recoveryFloorPct = Math.max(dropFloorPct - hysteresisPct, 0);
-  const recoveredCleanly =
-    input.changePct !== null &&
-    Number.isFinite(input.changePct) &&
-    input.changePct > -recoveryFloorPct;
-
-  if (input.lastTripAtMs !== undefined && Number.isFinite(input.lastTripAtMs)) {
-    const elapsedMs = input.nowMs - input.lastTripAtMs;
-    if (elapsedMs < cooldownMs) {
-      if (recoveredCleanly) {
-        return { blocked: false, trippedAtMs: null, mode: "none", recovered: true };
-      }
-      return { blocked: true, trippedAtMs: input.lastTripAtMs, mode: "active", recovered: false };
-    }
-  }
-
-  if (
-    isKnownFallingKnife({
-      driftKnown: input.driftKnown,
-      changePct: input.changePct,
-      hasNonMajorLeg: true,
-      dropFloorPct,
-    })
-  ) {
-    return { blocked: true, trippedAtMs: input.nowMs, mode: "fresh", recovered: false };
-  }
-  return { blocked: false, trippedAtMs: null, mode: "none", recovered: false };
 }
 
 export interface FallingKnifeGateMessage {

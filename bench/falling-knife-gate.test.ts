@@ -14,8 +14,9 @@ import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
 import {
   FallingKnifeHysteresisTracker,
-  evaluateFallingKnifeHysteresis,
+  type FallingKnifeHysteresisVerdict,
 } from "../engine/falling-knife.js";
+import { evaluateFallingKnifeHysteresisKernel } from "../engine/cycle/falling-knife-kernels.js";
 import {
   makeAdapter,
   makeDatapiStats,
@@ -186,13 +187,20 @@ describe("falling-knife hysteresis (SOLC/SOL 1-tick cliff)", () => {
     cooldownMs: 1_800_000,
   };
 
-  it("trips at −26.5% and stays blocked at −24.9% ten minutes later", () => {
-    const fresh = evaluateFallingKnifeHysteresis({ ...base, changePct: -0.265, nowMs: T0 });
+  async function evaluateFallingKnifeHysteresis(
+    input: Omit<Parameters<typeof evaluateFallingKnifeHysteresisKernel>[0], "name">,
+  ): Promise<FallingKnifeHysteresisVerdict> {
+    const outcome = await Effect.runPromise(evaluateFallingKnifeHysteresisKernel(input));
+    return outcome.verdict;
+  }
+
+  it("trips at −26.5% and stays blocked at −24.9% ten minutes later", async () => {
+    const fresh = await evaluateFallingKnifeHysteresis({ ...base, changePct: -0.265, nowMs: T0 });
     expect(fresh.blocked).toBe(true);
     expect(fresh.mode).toBe("fresh");
     expect(fresh.trippedAtMs).toBe(T0);
 
-    const later = evaluateFallingKnifeHysteresis({
+    const later = await evaluateFallingKnifeHysteresis({
       ...base,
       changePct: -0.249,
       nowMs: T0 + 10 * 60_000,
@@ -203,15 +211,15 @@ describe("falling-knife hysteresis (SOLC/SOL 1-tick cliff)", () => {
     expect(later.trippedAtMs).toBe(T0);
   });
 
-  it("clears early only once the change recovers strictly above −(floor − hysteresis) = −20%", () => {
-    const atBoundary = evaluateFallingKnifeHysteresis({
+  it("clears early only once the change recovers strictly above −(floor − hysteresis) = −20%", async () => {
+    const atBoundary = await evaluateFallingKnifeHysteresis({
       ...base,
       changePct: -0.2,
       nowMs: T0 + 10 * 60_000,
       lastTripAtMs: T0,
     });
     expect(atBoundary.blocked).toBe(true);
-    const recovered = evaluateFallingKnifeHysteresis({
+    const recovered = await evaluateFallingKnifeHysteresis({
       ...base,
       changePct: -0.195,
       nowMs: T0 + 10 * 60_000,
@@ -222,8 +230,8 @@ describe("falling-knife hysteresis (SOLC/SOL 1-tick cliff)", () => {
     expect(recovered.trippedAtMs).toBeNull();
   });
 
-  it("clears after the 30m cooldown expires when the change is above the raw drop floor", () => {
-    const expired = evaluateFallingKnifeHysteresis({
+  it("clears after the 30m cooldown expires when the change is above the raw drop floor", async () => {
+    const expired = await evaluateFallingKnifeHysteresis({
       ...base,
       changePct: -0.249,
       nowMs: T0 + 30 * 60_000,
@@ -234,8 +242,8 @@ describe("falling-knife hysteresis (SOLC/SOL 1-tick cliff)", () => {
     expect(expired.recovered).toBe(false);
   });
 
-  it("re-trips fresh after the cooldown when the change is still below the drop floor", () => {
-    const retripped = evaluateFallingKnifeHysteresis({
+  it("re-trips fresh after the cooldown when the change is still below the drop floor", async () => {
+    const retripped = await evaluateFallingKnifeHysteresis({
       ...base,
       changePct: -0.265,
       nowMs: T0 + 30 * 60_000,
@@ -246,26 +254,30 @@ describe("falling-knife hysteresis (SOLC/SOL 1-tick cliff)", () => {
     expect(retripped.trippedAtMs).toBe(T0 + 30 * 60_000);
   });
 
-  it("never trips without a non-major leg or a known change, and hysteresis=0 clears at the floor", () => {
+  it("never trips without a non-major leg or a known change, and hysteresis=0 clears at the floor", async () => {
     expect(
-      evaluateFallingKnifeHysteresis({
-        ...base,
-        hasNonMajorLeg: false,
-        changePct: -0.9,
-        nowMs: T0,
-      }).blocked,
+      (
+        await evaluateFallingKnifeHysteresis({
+          ...base,
+          hasNonMajorLeg: false,
+          changePct: -0.9,
+          nowMs: T0,
+        })
+      ).blocked,
     ).toBe(false);
-    expect(evaluateFallingKnifeHysteresis({ ...base, changePct: null, nowMs: T0 }).blocked).toBe(
-      false,
-    );
     expect(
-      evaluateFallingKnifeHysteresis({
-        ...base,
-        hysteresisPct: 0,
-        changePct: -0.249,
-        nowMs: T0 + 10 * 60_000,
-        lastTripAtMs: T0,
-      }).blocked,
+      (await evaluateFallingKnifeHysteresis({ ...base, changePct: null, nowMs: T0 })).blocked,
+    ).toBe(false);
+    expect(
+      (
+        await evaluateFallingKnifeHysteresis({
+          ...base,
+          hysteresisPct: 0,
+          changePct: -0.249,
+          nowMs: T0 + 10 * 60_000,
+          lastTripAtMs: T0,
+        })
+      ).blocked,
     ).toBe(false);
   });
 

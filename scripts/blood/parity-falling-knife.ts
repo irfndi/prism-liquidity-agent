@@ -1,11 +1,13 @@
 // Parity family: falling-knife hysteresis kernels (W13).
 //
-// TS oracle helper is imported from the live falling-knife module; fixtures
-// come from `scripts/blood/gen-falling-knife-fixtures.ts`. Extracted from
-// parity.ts to keep that gate file under the repository file-size cap.
+// The falling-knife family is Blood primary since Phase 4 batch 19; the
+// committed fixture expected values are the frozen oracle, re-validated
+// through `scripts/blood/oracle-falling-knife.ts`. Fixtures come from
+// `scripts/blood/gen-falling-knife-fixtures.ts`. Extracted from parity.ts to
+// keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { evaluateFallingKnifeHysteresis } from "../../engine/falling-knife.js";
+import { frozenEvaluateFallingKnifeHysteresis } from "./oracle-falling-knife.js";
 
 const nonNegInt = z.number().int().nonnegative();
 const signedInt = z.number().int();
@@ -54,7 +56,7 @@ interface FallingKnifeExpectation {
 }
 
 function fallingKnifeExpect(c: FallingKnifeCase): FallingKnifeExpectation {
-  const verdict = evaluateFallingKnifeHysteresis({
+  const verdict = frozenEvaluateFallingKnifeHysteresis({
     driftKnown: c.drift_known,
     changePct: c.change_known ? c.change_bps / 10_000 : null,
     hasNonMajorLeg: c.has_non_major,

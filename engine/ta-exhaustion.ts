@@ -25,7 +25,6 @@
  * close == upper holds, histogram == 0 is not green.
  */
 
-import type { AgentDecision } from "./types.js";
 import { liveCloseCostsUsd, paperCloseCostsUsd } from "./fee-capture.js";
 
 /** Minimum closes for a vote: MACD(12,26,9) current + previous histogram. */
@@ -90,29 +89,6 @@ export function resolveTaExhaustionPolicy(overrides: {
     minNetUsd: Math.max(finiteOr(overrides.minNetUsd, defaults.minNetUsd), 0),
     minNetPct: Math.min(Math.max(finiteOr(overrides.minNetPct, defaults.minNetPct), 0), 0.5),
   };
-}
-
-/**
- * Effective minimum projected net P&L (USD) for the TA-exhaustion gate:
- * `max(minNetUsd, depositedUsd * minNetPct)` when the relative floor is
- * enabled and depositedUsd is positive; otherwise the USD floor alone.
- * Integer-exact callers pass this effective USD floor into
- * `taExhaustionPnlGateSatisfied` (Lean/Blood `ta_pnl_gate_min`).
- */
-export function taExhaustionEffectiveMinNetUsd(
-  policy: Pick<TaExhaustionPolicy, "minNetUsd" | "minNetPct">,
-  depositedUsd: number | undefined,
-): number {
-  const usdFloor = Number.isFinite(policy.minNetUsd) ? Math.max(policy.minNetUsd, 0) : 0;
-  const pctFloor =
-    Number.isFinite(policy.minNetPct) &&
-    policy.minNetPct > 0 &&
-    depositedUsd !== undefined &&
-    Number.isFinite(depositedUsd) &&
-    depositedUsd > 0
-      ? depositedUsd * policy.minNetPct
-      : 0;
-  return Math.max(usdFloor, pctFloor);
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -408,17 +384,6 @@ export function taExhaustionReasoning(signals: TaExhaustionSignals, netPnlUsd: n
   return `${base} — exhaustion exit on a losing position (projected -$${Math.abs(netPnlUsd).toFixed(2)} net of modeled close costs), exiting before loss-side gates`;
 }
 
-/**
- * Profit-only P&L gate: the TA exit is admitted only when the projected
- * realized P&L is KNOWN (finite) and at/above the configured minimum net
- * buffer (default 0 = non-negative). Losses and unknown projections fail
- * closed — pool fee/IL is never an alternative permission.
- */
-export function taExhaustionPnlGateSatisfied(netPnlUsd: number, minNetUsd = 0): boolean {
-  const minimum = Number.isFinite(minNetUsd) ? Math.max(minNetUsd, 0) : 0;
-  return Number.isFinite(netPnlUsd) && netPnlUsd >= minimum;
-}
-
 export interface TaExhaustionExitInput {
   readonly poolAddress: string;
   readonly positionId: string;
@@ -456,26 +421,4 @@ export function taExhaustionVote(input: TaExhaustionVoteInput): TaExhaustionSign
     return null;
   }
   return signals;
-}
-
-/**
- * EXIT vote in `conf1PositionExit` shape (action EXIT, confidence 1.0).
- * Null when disabled, too young, cold/junk (fail-open) or without confluence.
- * The caller places it after the TP-ladder branch and before loss-side exits.
- */
-export function maybeTaExhaustionExit(input: TaExhaustionExitInput): AgentDecision | null {
-  const signals = taExhaustionVote(input);
-  if (signals === null) return null;
-  const policy = input.policy ?? TA_EXHAUSTION_DEFAULT_POLICY;
-  const effectiveMinNetUsd = taExhaustionEffectiveMinNetUsd(policy, input.depositedUsd);
-  if (!taExhaustionPnlGateSatisfied(input.netPnlUsd, effectiveMinNetUsd)) {
-    return null;
-  }
-  return {
-    action: "EXIT",
-    poolAddress: input.poolAddress,
-    positionId: input.positionId,
-    confidence: 1,
-    reasoning: taExhaustionReasoning(signals, input.netPnlUsd),
-  };
 }

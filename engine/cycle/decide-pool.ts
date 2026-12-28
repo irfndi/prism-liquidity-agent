@@ -57,12 +57,14 @@ import {
   type CandidateGateKernelDecisions,
 } from "../strategy-service.js";
 import {
-  taExhaustionEffectiveMinNetUsd,
   taExhaustionNetPnlUsd,
-  taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
   taExhaustionVote,
 } from "../ta-exhaustion.js";
+import {
+  replayTaExhaustionEffectiveMinNetUsd,
+  replayTaExhaustionPnlGateSatisfied,
+} from "../ta-profit-floor-replay.js";
 import {
   type ActionType,
   type AgentDecision,
@@ -832,7 +834,7 @@ function resolveLossCapReason(context: QuantizedPoolContext): string | null {
 }
 
 function decodeTaPolicy(taPolicy: NonNullable<QuantizedDecisionPolicy["taPolicy"]>): Parameters<
-  typeof taExhaustionEffectiveMinNetUsd
+  typeof replayTaExhaustionEffectiveMinNetUsd
 >[0] & {
   readonly enabled: boolean;
   readonly rsiThreshold: number;
@@ -849,11 +851,11 @@ function decodeTaPolicy(taPolicy: NonNullable<QuantizedDecisionPolicy["taPolicy"
 
 function effectiveTaMinNetUsd(
   context: QuantizedPoolContext,
-  taPolicy: Parameters<typeof taExhaustionEffectiveMinNetUsd>[0],
+  taPolicy: Parameters<typeof replayTaExhaustionEffectiveMinNetUsd>[0],
 ): number {
   const depositedMicro = context.position?.depositedMicro ?? null;
   const depositedUsd = depositedMicro === null ? undefined : microUsdToUsd(depositedMicro);
-  return taExhaustionEffectiveMinNetUsd(taPolicy, depositedUsd);
+  return replayTaExhaustionEffectiveMinNetUsd(taPolicy, depositedUsd);
 }
 
 function resolveTaExitReason(context: QuantizedPoolContext): string | null {
@@ -868,7 +870,7 @@ function resolveTaExitReason(context: QuantizedPoolContext): string | null {
   const vote = taExhaustionVote({ closes, ageMs, policy: taPolicy });
   if (vote === null) return null;
   const netPnlUsd = replayTaNetPnlUsd(context, ageMs);
-  if (!taExhaustionPnlGateSatisfied(netPnlUsd, effectiveTaMinNetUsd(context, taPolicy))) {
+  if (!replayTaExhaustionPnlGateSatisfied(netPnlUsd, effectiveTaMinNetUsd(context, taPolicy))) {
     return null;
   }
   return taExhaustionReasoning(vote, netPnlUsd);

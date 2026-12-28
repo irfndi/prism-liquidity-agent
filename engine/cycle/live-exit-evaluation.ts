@@ -79,11 +79,11 @@ import { evaluateTrailingTakeProfit } from "../trailing-tp.js";
 import { staleReadForcedExitReasoning } from "../stale-position-read.js";
 import {
   TA_EXHAUSTION_MIN_POINTS,
-  maybeTaExhaustionExit,
   resolveTaExhaustionPolicy,
   taExhaustionNetPnlUsd,
   taExhaustionVote,
 } from "../ta-exhaustion.js";
+import { maybeTaExhaustionExitKernel } from "./ta-profit-floor-kernels.js";
 import { assessTaSignal, isTaProfitLock } from "../ta-signals.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
 import { isTvlDropContradictedByOnChain } from "../tvl-drop-guard.js";
@@ -1241,15 +1241,18 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           // when the confluence would actually vote.
           if (taExhaustionVote({ closes, ageMs, policy }) === null) return null;
           const netPnlUsd = yield* projectPositionNetPnlUsd(position);
-          return maybeTaExhaustionExit({
-            poolAddress: frame.poolAddress,
-            positionId: position.positionId,
-            closes,
-            ageMs,
-            netPnlUsd,
-            depositedUsd: position.depositedUsd,
-            policy,
-          });
+          return yield* maybeTaExhaustionExitKernel(
+            {
+              poolAddress: frame.poolAddress,
+              positionId: position.positionId,
+              closes,
+              ageMs,
+              netPnlUsd,
+              depositedUsd: position.depositedUsd,
+              policy,
+            },
+            { pool: frame.poolAddress },
+          );
         });
       }
       function checkIlDominanceExit(): Effect.Effect<AgentDecision | null, Error> {

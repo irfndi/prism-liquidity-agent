@@ -1,9 +1,10 @@
 // Generates the Blood parity fixture table for the TA-exhaustion relative
 // profit-floor kernels (`native/blood/ta_profit_floor_kernels.blood`).
 //
-// Oracles:
-// - `taExhaustionEffectiveMinNetUsd` in `engine/ta-exhaustion.ts`
-// - `taExhaustionPnlGateSatisfied` in `engine/ta-exhaustion.ts`
+// Oracle (frozen fixture-authoring copy of the retired TS twin, Phase 4
+// batch 19): `frozenTaExhaustionEffectiveMinNetUsd` /
+// `frozenTaExhaustionPnlGateSatisfied` in
+// `scripts/blood/oracle-ta-profit-floor.ts`.
 //
 // Expected values are the TS oracle's effective minimum (projected to cents
 // via Math.round(usd * 100), matching the Lean `round_div` parity harness) and
@@ -16,9 +17,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  taExhaustionEffectiveMinNetUsd,
-  taExhaustionPnlGateSatisfied,
-} from "../../engine/ta-exhaustion.js";
+  frozenTaExhaustionEffectiveMinNetUsd,
+  frozenTaExhaustionPnlGateSatisfied,
+} from "./oracle-ta-profit-floor.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -49,7 +50,7 @@ const floor: TaFloorRow[] = [];
 const gate: TaGateRow[] = [];
 
 function effectiveUsd(deployedCents: number, minNetUsdCents: number, minNetBps: number): number {
-  return taExhaustionEffectiveMinNetUsd(
+  return frozenTaExhaustionEffectiveMinNetUsd(
     { minNetUsd: minNetUsdCents / 100, minNetPct: minNetBps / 10_000 },
     deployedCents / 100,
   );
@@ -61,7 +62,7 @@ function addFloor(
   minNetUsdCents: number,
   minNetBps: number,
 ): void {
-  const pctUsd = taExhaustionEffectiveMinNetUsd(
+  const pctUsd = frozenTaExhaustionEffectiveMinNetUsd(
     { minNetUsd: 0, minNetPct: minNetBps / 10_000 },
     deployedCents / 100,
   );
@@ -95,7 +96,7 @@ function addGate(
     deployed_cents: deployedCents,
     min_net_usd_cents: minNetUsdCents,
     min_net_bps: minNetBps,
-    expected_passes: taExhaustionPnlGateSatisfied(netUsd, effective),
+    expected_passes: frozenTaExhaustionPnlGateSatisfied(netUsd, effective),
   });
 }
 

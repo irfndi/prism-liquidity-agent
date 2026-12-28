@@ -1,14 +1,16 @@
 // Parity family: TA-exhaustion relative profit-floor kernels (W13).
 //
-// TS oracle helpers are imported from the live ta-exhaustion module; fixtures
-// come from `scripts/blood/gen-ta-profit-floor-fixtures.ts`. Extracted from
-// parity.ts to keep that gate file under the repository file-size cap.
+// The ta-profit-floor family is Blood primary since Phase 4 batch 19; the
+// committed fixture expected values are the frozen oracle, re-validated
+// through `scripts/blood/oracle-ta-profit-floor.ts`. Fixtures come from
+// `scripts/blood/gen-ta-profit-floor-fixtures.ts`. Extracted from parity.ts to
+// keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
-  taExhaustionEffectiveMinNetUsd,
-  taExhaustionPnlGateSatisfied,
-} from "../../engine/ta-exhaustion.js";
+  frozenTaExhaustionEffectiveMinNetUsd,
+  frozenTaExhaustionPnlGateSatisfied,
+} from "./oracle-ta-profit-floor.js";
 
 const nonNegInt = z.number().int().nonnegative();
 
@@ -63,14 +65,14 @@ interface TaFloorExpectation {
 }
 
 function effectiveUsd(deployedCents: number, minNetUsdCents: number, minNetBps: number): number {
-  return taExhaustionEffectiveMinNetUsd(
+  return frozenTaExhaustionEffectiveMinNetUsd(
     { minNetUsd: minNetUsdCents / 100, minNetPct: minNetBps / 10_000 },
     deployedCents / 100,
   );
 }
 
 function taFloorExpect(c: TaFloorCase): TaFloorExpectation {
-  const pctUsd = taExhaustionEffectiveMinNetUsd(
+  const pctUsd = frozenTaExhaustionEffectiveMinNetUsd(
     { minNetUsd: 0, minNetPct: c.min_net_bps / 10_000 },
     c.deployed_cents / 100,
   );
@@ -89,7 +91,7 @@ function taGateExpect(c: TaGateCase): boolean {
       ? -(c.net_mag_cents / 100)
       : c.net_mag_cents / 100
     : Number.NaN;
-  return taExhaustionPnlGateSatisfied(netUsd, effective);
+  return frozenTaExhaustionPnlGateSatisfied(netUsd, effective);
 }
 
 function checkFixtureText(f: TaProfitFloorFixture): Diff[] {
