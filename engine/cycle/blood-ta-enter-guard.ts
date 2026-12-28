@@ -9,12 +9,14 @@
  * `scripts/blood/parity-exit-ta-guards.ts` are the frozen oracle.
  *
  * Failure policy (worker-absent, crash, timeout, malformed response, kernel
- * error): FAIL CLOSED — the damper blocks the ENTER and logs a warning naming
- * the repair path. An unverifiable damper must never admit an entry it could
- * not evaluate; rejecting a normal-lane ENTER costs opportunity, not capital,
- * and open positions/exits are untouched. With the gate disabled
- * (`TA_GATE_ENABLED=false`, `enabled=false` here) the guard answers false
- * without dispatching to Blood.
+ * error): FAIL OPEN — the damper allows the ENTER and logs a warning naming
+ * the family, error code and repair path. The `[ta-gate]` is a soft
+ * normal-lane damper layered over the hard capital-protection gates and it
+ * already fails open on cold/junk TA history; an unavailable kernel must not
+ * turn a TA outage into a global normal-lane entry freeze. Failures still
+ * increment the per-family soak `fallbacks` counter so the outage is visible.
+ * With the gate disabled (`TA_GATE_ENABLED=false`, `enabled=false` here) the
+ * guard answers false without dispatching to Blood.
  */
 import { z } from "zod";
 import { runBloodKernelPrimary, type BloodKernelWorker } from "../blood-kernels-worker.js";
@@ -92,7 +94,7 @@ export interface TaEnterGuardKernelDeps {
  * Evaluate the `[ta-gate]` ENTER damper through the Blood `ta_enter_blocked`
  * kernel. Returns false when the gate is disabled; on any kernel failure
  * (missing binary, crash, timeout, malformed response, kernel error) fails
- * CLOSED and returns true so the caller rejects the ENTER.
+ * OPEN and returns false so the ENTER proceeds through the remaining gates.
  */
 export async function evaluateTaEnterBlocked(
   enabled: boolean,
@@ -110,7 +112,7 @@ export async function evaluateTaEnterBlocked(
   if (outcome.ok) return outcome.value;
   const pool = deps.pool ?? "unknown";
   logger.warn(
-    `[ta-gate] Blood ta_enter_blocked unavailable (${outcome.code}: ${outcome.message}) for ${pool} — fail-closed: blocking normal-lane ENTER`,
+    `[ta-gate] Blood ta_enter_blocked unavailable (${outcome.code}: ${outcome.message}) for ${pool} — fail-open: allowing normal-lane ENTER`,
   );
-  return true;
+  return false;
 }

@@ -838,7 +838,7 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
     }
   });
 
-  it("counts a TA gate fallback and fails closed when the worker errors", async () => {
+  it("counts a TA gate fallback and fails open when the worker errors", async () => {
     resetBloodKernelShadowStats();
     const worker = createBloodKernelWorker({ binary });
     try {
@@ -848,7 +848,7 @@ describe.skipIf(!hasBloodToolchain())("Blood kernel NDJSON worker", () => {
         env: {},
         pool: "pool-ta",
       });
-      expect(result).toBe(true);
+      expect(result).toBe(false);
       expect(bloodKernelShadowStats({}).families["exit-ta-guards"]).toMatchObject({
         calls: 1,
         mismatches: 0,

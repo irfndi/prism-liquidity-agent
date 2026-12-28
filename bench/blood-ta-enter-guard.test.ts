@@ -88,7 +88,7 @@ const GOOD_ROW = JSON.stringify([
   { family: "ta_enter_blocked", name: "cycle-ta-enter", blocks: false },
 ]);
 
-describe("Blood TA enter guard failure policy (fail closed)", () => {
+describe("Blood TA enter guard failure policy (fail open)", () => {
   it("never dispatches to Blood when the gate is disabled", async () => {
     const worker = new ScriptedWorker(() => Promise.reject(new Error("must not be called")));
     for (const fixture of FIXTURES.filter((item) => !item.enabled)) {
@@ -102,21 +102,23 @@ describe("Blood TA enter guard failure policy (fail closed)", () => {
     expect(worker.isRunning).toBe(false);
   });
 
-  it("blocks when the Blood binary is missing", async () => {
+  it("allows when the Blood binary is missing", async () => {
     const env = { PRISM_BLOOD_BIN: join(tmpdir(), "definitely-missing-ta-enter-bin") };
     for (const fixture of FIXTURES.filter((item) => item.enabled)) {
       const result = await evaluateTaEnterBlocked(fixture.enabled, fixture.signal, { env });
-      expect(result, fixture.name).toBe(true);
+      expect(result, fixture.name).toBe(false);
     }
   });
 
-  it("blocks when the worker crashes", async () => {
+  it("allows when the worker crashes", async () => {
     resetBloodKernelShadowStats();
     const worker = new ScriptedWorker(() =>
       Promise.reject(new BloodKernelWorkerError("worker_crashed", "exit-ta-guards", "exited")),
     );
-    const calm = FIXTURES.find((item) => item.name === "calm")!;
-    expect(await evaluateTaEnterBlocked(calm.enabled, calm.signal, { worker, env: {} })).toBe(true);
+    const blocking = FIXTURES.find((item) => item.name === "extended-top")!;
+    expect(
+      await evaluateTaEnterBlocked(blocking.enabled, blocking.signal, { worker, env: {} }),
+    ).toBe(false);
     expect(bloodKernelShadowStats({}).families["exit-ta-guards"]).toMatchObject({
       calls: 1,
       fallbacks: 1,
@@ -124,15 +126,17 @@ describe("Blood TA enter guard failure policy (fail closed)", () => {
     });
   });
 
-  it("blocks when the worker times out", async () => {
+  it("allows when the worker times out", async () => {
     const worker = new ScriptedWorker(() =>
       Promise.reject(new BloodKernelWorkerError("timeout", "exit-ta-guards", "timed out")),
     );
-    const calm = FIXTURES.find((item) => item.name === "calm")!;
-    expect(await evaluateTaEnterBlocked(calm.enabled, calm.signal, { worker, env: {} })).toBe(true);
+    const blocking = FIXTURES.find((item) => item.name === "extended-top")!;
+    expect(
+      await evaluateTaEnterBlocked(blocking.enabled, blocking.signal, { worker, env: {} }),
+    ).toBe(false);
   });
 
-  it("blocks through the real worker timeout path", async () => {
+  it("allows through the real worker timeout path", async () => {
     const dir = mkdtempSync(join(tmpdir(), "blood-ta-timeout-"));
     const worker = createBloodKernelWorker({
       binary: writeHangingWorker(dir),
@@ -140,7 +144,7 @@ describe("Blood TA enter guard failure policy (fail closed)", () => {
     });
     try {
       expect(await evaluateTaEnterBlocked(true, signalOf(false, false), { worker, env: {} })).toBe(
-        true,
+        false,
       );
     } finally {
       worker.close();
@@ -148,29 +152,45 @@ describe("Blood TA enter guard failure policy (fail closed)", () => {
     }
   });
 
-  it("blocks when the worker answers malformed JSON", async () => {
+  it("allows when the worker answers malformed JSON", async () => {
     const worker = new ScriptedWorker(() => Promise.resolve("not-json"));
-    const calm = FIXTURES.find((item) => item.name === "calm")!;
-    expect(await evaluateTaEnterBlocked(calm.enabled, calm.signal, { worker, env: {} })).toBe(true);
+    const blocking = FIXTURES.find((item) => item.name === "extended-top")!;
+    expect(
+      await evaluateTaEnterBlocked(blocking.enabled, blocking.signal, { worker, env: {} }),
+    ).toBe(false);
   });
 
-  it("blocks when the worker answers a response with the wrong shape", async () => {
+  it("allows when the worker answers a response with the wrong shape", async () => {
     const worker = new ScriptedWorker(() =>
       Promise.resolve(JSON.stringify([{ family: "other", name: "cycle-ta-enter", blocks: false }])),
     );
-    const calm = FIXTURES.find((item) => item.name === "calm")!;
-    expect(await evaluateTaEnterBlocked(calm.enabled, calm.signal, { worker, env: {} })).toBe(true);
+    const blocking = FIXTURES.find((item) => item.name === "extended-top")!;
+    expect(
+      await evaluateTaEnterBlocked(blocking.enabled, blocking.signal, { worker, env: {} }),
+    ).toBe(false);
   });
 
   it("returns the kernel verdict on an intact worker", async () => {
     resetBloodKernelShadowStats();
-    const worker = new ScriptedWorker(() => Promise.resolve(GOOD_ROW));
-    const calm = FIXTURES.find((item) => item.name === "calm")!;
-    expect(await evaluateTaEnterBlocked(calm.enabled, calm.signal, { worker, env: {} })).toBe(
-      false,
+    const blockingWorker = new ScriptedWorker(() =>
+      Promise.resolve(
+        JSON.stringify([{ family: "ta_enter_blocked", name: "cycle-ta-enter", blocks: true }]),
+      ),
     );
+    const blocking = FIXTURES.find((item) => item.name === "extended-top")!;
+    expect(
+      await evaluateTaEnterBlocked(blocking.enabled, blocking.signal, {
+        worker: blockingWorker,
+        env: {},
+      }),
+    ).toBe(true);
+    const calmWorker = new ScriptedWorker(() => Promise.resolve(GOOD_ROW));
+    const calm = FIXTURES.find((item) => item.name === "calm")!;
+    expect(
+      await evaluateTaEnterBlocked(calm.enabled, calm.signal, { worker: calmWorker, env: {} }),
+    ).toBe(false);
     expect(bloodKernelShadowStats({}).families["exit-ta-guards"]).toMatchObject({
-      calls: 1,
+      calls: 2,
       fallbacks: 0,
       mismatches: 0,
     });
