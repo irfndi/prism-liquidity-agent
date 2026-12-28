@@ -13,7 +13,7 @@ import {
   parsedMintHasTransferFee,
   type ParsedMintInfo,
 } from "../engine/adapter-service.js";
-import { screenToken2022Mint } from "../engine/token2022-screen.js";
+import { screenToken2022MintKernel } from "../engine/blood-policy-kernels.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import {
@@ -71,7 +71,7 @@ const config: MarketGateConfig = {
 };
 
 describe("marketLegPasses transfer-fee screen", () => {
-  it("rejects a transfer-fee leg by default (allowTransferFeeTokens absent)", () => {
+  it("rejects a transfer-fee leg by default (allowTransferFeeTokens absent)", async () => {
     expect(
       marketLegPasses(
         {
@@ -86,7 +86,7 @@ describe("marketLegPasses transfer-fee screen", () => {
     ).toBe(false);
   });
 
-  it("rejects a transfer-fee leg even when it is a stablecoin (screen overrides the allowlist exemption)", () => {
+  it("rejects a transfer-fee leg even when it is a stablecoin (screen overrides the allowlist exemption)", async () => {
     expect(
       marketLegPasses(
         {
@@ -101,7 +101,7 @@ describe("marketLegPasses transfer-fee screen", () => {
     ).toBe(false);
   });
 
-  it("passes a clean leg (no transfer fee)", () => {
+  it("passes a clean leg (no transfer fee)", async () => {
     expect(
       marketLegPasses(
         {
@@ -115,7 +115,7 @@ describe("marketLegPasses transfer-fee screen", () => {
     ).toBe(true);
   });
 
-  it("passes an unknown-fee leg (absent metadata is not a fee)", () => {
+  it("passes an unknown-fee leg (absent metadata is not a fee)", async () => {
     expect(
       marketLegPasses(
         {
@@ -129,7 +129,7 @@ describe("marketLegPasses transfer-fee screen", () => {
     ).toBe(true);
   });
 
-  it("passes a transfer-fee leg when the operator opts in", () => {
+  it("passes a transfer-fee leg when the operator opts in", async () => {
     expect(
       marketLegPasses(
         {
@@ -147,7 +147,7 @@ describe("marketLegPasses transfer-fee screen", () => {
 });
 
 describe("gateAndRankMarketPools transfer-fee screen", () => {
-  it("rejects a pool with a fee-charging leg and records a clear reason", () => {
+  it("rejects a pool with a fee-charging leg and records a clear reason", async () => {
     const result = gateAndRankMarketPools(
       [makePool({ address: "feeleg", tokenXTransferFeeEnabled: true })],
       config,
@@ -158,7 +158,7 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
     expect(result.rejected[0]!.reason).toContain("transfer fee");
   });
 
-  it("admits a fee-charging pool when allowTransferFeeTokens is set", () => {
+  it("admits a fee-charging pool when allowTransferFeeTokens is set", async () => {
     const result = gateAndRankMarketPools(
       [makePool({ address: "feeleg", tokenXTransferFeeEnabled: true })],
       { ...config, allowTransferFeeTokens: true },
@@ -167,13 +167,13 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
     expect(result.rejected).toHaveLength(0);
   });
 
-  it("admits a clean pool (no fee flags)", () => {
+  it("admits a clean pool (no fee flags)", async () => {
     const result = gateAndRankMarketPools([makePool({ address: "clean" })], config);
     expect(result.ranked).toHaveLength(1);
     expect(result.rejected).toHaveLength(0);
   });
 
-  it("rejects a pool whose Y leg charges a transfer fee", () => {
+  it("rejects a pool whose Y leg charges a transfer fee", async () => {
     // The token-Y screen is a separate block with its own field read and its
     // own reject string — a wrong field reference would pass an X-only suite.
     const result = gateAndRankMarketPools(
@@ -184,7 +184,7 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
     expect(result.rejected[0]?.reason).toContain("transfer fee");
   });
 
-  it("rejects a pool whose X leg charges a transfer fee via the shared reason helper", () => {
+  it("rejects a pool whose X leg charges a transfer fee via the shared reason helper", async () => {
     const result = gateAndRankMarketPools(
       [makePool({ address: "feelegx", tokenXTransferFeeEnabled: true })],
       config,
@@ -197,7 +197,7 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
 describe("parsedMintHasTransferFee (adapter mint parse)", () => {
   const baseMint: ParsedMintInfo = {};
 
-  it("detects a non-zero basis-point rate on the newer fee", () => {
+  it("detects a non-zero basis-point rate on the newer fee", async () => {
     expect(
       parsedMintHasTransferFee({
         ...baseMint,
@@ -214,7 +214,7 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
     ).toBe(true);
   });
 
-  it("detects a non-zero max fee even at zero basis points", () => {
+  it("detects a non-zero max fee even at zero basis points", async () => {
     expect(
       parsedMintHasTransferFee({
         ...baseMint,
@@ -231,7 +231,7 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
     ).toBe(true);
   });
 
-  it("detects a non-zero fee on the older fee (transition window)", () => {
+  it("detects a non-zero fee on the older fee (transition window)", async () => {
     expect(
       parsedMintHasTransferFee({
         ...baseMint,
@@ -248,7 +248,7 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
     ).toBe(true);
   });
 
-  it("ignores a transferFeeConfig with zero rate and zero max fee", () => {
+  it("ignores a transferFeeConfig with zero rate and zero max fee", async () => {
     expect(
       parsedMintHasTransferFee({
         ...baseMint,
@@ -265,7 +265,7 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
     ).toBe(false);
   });
 
-  it("returns false for a plain mint or unrelated extensions", () => {
+  it("returns false for a plain mint or unrelated extensions", async () => {
     expect(parsedMintHasTransferFee(baseMint)).toBe(false);
     // The guard branch: no parsed data / non-object input / non-array
     // extensions all fail open — this is the fail-open path the screen
@@ -282,7 +282,7 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
       extensions: [{ extension: "transferHook", state: { programId: "hook" } }],
     });
     expect(parsedMintHasTransferFee(parsedHook)).toBe(false);
-    const hookResult = screenToken2022Mint({
+    const hookResult = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -295,7 +295,7 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
     expect(hookResult.rejectReasons.join(" ").toLowerCase()).toContain("transfer hook");
   });
 
-  it("detects the fee from an older parser that flattens the fields", () => {
+  it("detects the fee from an older parser that flattens the fields", async () => {
     expect(
       parsedMintHasTransferFee({
         ...baseMint,
@@ -311,8 +311,8 @@ describe("parsedMintHasTransferFee (adapter mint parse)", () => {
 });
 
 describe("screenToken2022Mint raw TLV fixtures", () => {
-  it("accepts plain legacy SPL and clean Token-2022 mints", () => {
-    const legacy = screenToken2022Mint({
+  it("accepts plain legacy SPL and clean Token-2022 mints", async () => {
+    const legacy = await screenToken2022MintKernel({
       owner: TOKEN_PROGRAM_ID,
       data: plainMintHeader(),
     });
@@ -325,7 +325,7 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
       transferFeeEnabled: false,
       rejectReasons: [],
     });
-    const clean2022 = screenToken2022Mint({
+    const clean2022 = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: plainMintHeader(),
     });
@@ -338,21 +338,26 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     });
   });
 
-  it("rejects an invalid owner program and malformed TLV", () => {
+  it("rejects an invalid owner program and malformed TLV", async () => {
     expect(
-      screenToken2022Mint({
-        owner: PublicKey.default,
-        data: plainMintHeader(),
-      }).safe,
+      (
+        await screenToken2022MintKernel({
+          owner: PublicKey.default,
+          data: plainMintHeader(),
+        })
+      ).safe,
     ).toBe(false);
     const malformed = token2022MintBytes([{ type: 999, data: Buffer.alloc(4) }]);
-    const result = screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: malformed });
+    const result = await screenToken2022MintKernel({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: malformed,
+    });
     expect(result.safe).toBe(false);
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain("unsupported");
   });
 
-  it("rejects PermanentDelegate unconditionally", () => {
-    const result = screenToken2022Mint({
+  it("rejects PermanentDelegate unconditionally", async () => {
+    const result = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -365,8 +370,8 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain("permanent delegate");
   });
 
-  it("rejects NonTransferable unconditionally", () => {
-    const result = screenToken2022Mint({
+  it("rejects NonTransferable unconditionally", async () => {
+    const result = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         { type: EXTENSION_TYPE_NUMBERS.NonTransferable, data: nonTransferableData() },
@@ -376,8 +381,8 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain("non-transferable");
   });
 
-  it("rejects DefaultAccountState(Frozen) even with null freezeAuthority", () => {
-    const result = screenToken2022Mint({
+  it("rejects DefaultAccountState(Frozen) even with null freezeAuthority", async () => {
+    const result = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -391,8 +396,8 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain("frozen");
   });
 
-  it("rejects TransferHook", () => {
-    const result = screenToken2022Mint({
+  it("rejects TransferHook", async () => {
+    const result = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -405,8 +410,8 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain("transfer hook");
   });
 
-  it("rejects PausableConfig with authority or paused", () => {
-    const withAuthority = screenToken2022Mint({
+  it("rejects PausableConfig with authority or paused", async () => {
+    const withAuthority = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -417,7 +422,7 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     });
     expect(withAuthority.safe).toBe(false);
     expect(withAuthority.rejectReasons.join(" ").toLowerCase()).toContain("pausable");
-    const paused = screenToken2022Mint({
+    const paused = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -430,22 +435,25 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(paused.rejectReasons.join(" ").toLowerCase()).toContain("paused");
   });
 
-  it("rejects TransferFeeConfig nonzero fee or live authority unless opted in", () => {
+  it("rejects TransferFeeConfig nonzero fee or live authority unless opted in", async () => {
     const feeData = transferFeeConfigData({ newerBps: 100, newerMaxFee: 1_000_000n });
     const feeMint = token2022MintBytes([
       { type: EXTENSION_TYPE_NUMBERS.TransferFeeConfig, data: feeData },
     ]);
-    const rejected = screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: feeMint });
+    const rejected = await screenToken2022MintKernel({
+      owner: TOKEN_2022_PROGRAM_ID,
+      data: feeMint,
+    });
     expect(rejected.safe).toBe(false);
     expect(rejected.transferFeeEnabled).toBe(true);
     expect(rejected.rejectReasons.join(" ").toLowerCase()).toContain("transfer fee");
-    const allowed = screenToken2022Mint({
+    const allowed = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: feeMint,
       options: { allowTransferFeeTokens: true },
     });
     expect(allowed.safe).toBe(true);
-    const liveAuthority = screenToken2022Mint({
+    const liveAuthority = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -482,8 +490,8 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
       mintCloseAuthorityData(PublicKey.default),
     ],
     ["unknown type 99", 99, Buffer.alloc(0)],
-  ] as const)("rejects unsupported extension %s fail-closed", (_name, type, data) => {
-    const result = screenToken2022Mint({
+  ] as const)("rejects unsupported extension %s fail-closed", async (_name, type, data) => {
+    const result = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([{ type, data }]),
     });
@@ -491,8 +499,8 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain("unsupported");
   });
 
-  it("accepts benign MetadataPointer and TokenMetadata extensions", () => {
-    const metadataPointer = screenToken2022Mint({
+  it("accepts benign MetadataPointer and TokenMetadata extensions", async () => {
+    const metadataPointer = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         {
@@ -506,7 +514,7 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(metadataPointer.rejectReasons).toEqual([]);
     expect(metadataPointer.extensions).toContain("MetadataPointer");
 
-    const tokenMetadata = screenToken2022Mint({
+    const tokenMetadata = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         { type: EXTENSION_TYPE_NUMBERS.TokenMetadata, data: Buffer.alloc(16) },
@@ -518,9 +526,9 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(tokenMetadata.extensions).toContain("TokenMetadata");
   });
 
-  it("keeps malformed metadata TLV entries and dangerous siblings fail-closed", () => {
+  it("keeps malformed metadata TLV entries and dangerous siblings fail-closed", async () => {
     // Truncated MetadataPointer data must still fail TLV length validation.
-    const malformedPointer = screenToken2022Mint({
+    const malformedPointer = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         { type: EXTENSION_TYPE_NUMBERS.MetadataPointer, data: Buffer.alloc(4) },
@@ -529,7 +537,7 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     expect(malformedPointer.safe).toBe(false);
 
     // A benign metadata extension must not exempt a dangerous sibling.
-    const delegateWithMetadata = screenToken2022Mint({
+    const delegateWithMetadata = await screenToken2022MintKernel({
       owner: TOKEN_2022_PROGRAM_ID,
       data: token2022MintBytes([
         { type: EXTENSION_TYPE_NUMBERS.MetadataPointer, data: Buffer.alloc(64) },
@@ -545,27 +553,31 @@ describe("screenToken2022Mint raw TLV fixtures", () => {
     );
   });
 
-  it("fails closed on Token-2022 decode failure (short/truncated/unknown type)", () => {
+  it("fails closed on Token-2022 decode failure (short/truncated/unknown type)", async () => {
     expect(
-      screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: Buffer.alloc(10) }),
+      await screenToken2022MintKernel({ owner: TOKEN_2022_PROGRAM_ID, data: Buffer.alloc(10) }),
     ).toMatchObject({ decodable: false, safe: false });
     const truncated = token2022MintBytes([{ type: 1, data: Buffer.alloc(4) }]);
-    expect(screenToken2022Mint({ owner: TOKEN_2022_PROGRAM_ID, data: truncated }).safe).toBe(false);
     expect(
-      screenToken2022Mint({
-        owner: TOKEN_2022_PROGRAM_ID,
-        data: token2022MintBytes([{ type: 77, data: Buffer.alloc(0) }]),
-      }).safe,
+      (await screenToken2022MintKernel({ owner: TOKEN_2022_PROGRAM_ID, data: truncated })).safe,
+    ).toBe(false);
+    expect(
+      (
+        await screenToken2022MintKernel({
+          owner: TOKEN_2022_PROGRAM_ID,
+          data: token2022MintBytes([{ type: 77, data: Buffer.alloc(0) }]),
+        })
+      ).safe,
     ).toBe(false);
   });
 });
 
 describe("hasParsedMintAuthorities (adapter mint safety parse)", () => {
-  it("accepts explicit null authorities as a parsed, renounced mint", () => {
+  it("accepts explicit null authorities as a parsed, renounced mint", async () => {
     expect(hasParsedMintAuthorities({ mintAuthority: null, freezeAuthority: null })).toBe(true);
   });
 
-  it("keeps null account values and incomplete payloads unknown", () => {
+  it("keeps null account values and incomplete payloads unknown", async () => {
     expect(hasParsedMintAuthorities(null)).toBe(false);
     expect(hasParsedMintAuthorities(undefined)).toBe(false);
     expect(hasParsedMintAuthorities({ mintAuthority: null })).toBe(false);
@@ -574,7 +586,7 @@ describe("hasParsedMintAuthorities (adapter mint safety parse)", () => {
     );
   });
 
-  it("rejects malformed authority values instead of coercing them to revoked", () => {
+  it("rejects malformed authority values instead of coercing them to revoked", async () => {
     expect(hasParsedMintAuthorities({ mintAuthority: 1, freezeAuthority: null })).toBe(false);
   });
 });

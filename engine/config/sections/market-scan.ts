@@ -648,6 +648,29 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     );
     const taLimitDipPct = yield* validatedNumber("TA_LIMIT_DIP_PCT", 0.005, 0.03, 0.25);
     const taAthBidaskThreshold = yield* validatedNumber("TA_ATH_BIDASK_THRESHOLD", 0.8, 0.95, 1);
+    // Opt-in normal-lane below-spot BidAsk resting bid. Default OFF keeps
+    // every existing normal ENTER byte-identical; the dip is decoupled from
+    // TA_LIMIT_DIP_PCT and the band floor preserves the winning >=60-bin shape.
+    const normalEntryBelowSpotBidaskEnabled = yield* validatedBoolean(
+      "NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED",
+      false,
+    );
+    const normalBidaskTopOffsetPct = yield* validatedNumber(
+      "NORMAL_BIDASK_TOP_OFFSET_PCT",
+      0,
+      0.08,
+      0.3,
+    );
+    const normalBidaskMinBandBins = Math.ceil(
+      yield* validatedNumber("NORMAL_BIDASK_MIN_BAND_BINS", 10, 60, 69),
+    );
+    const normalBidaskMaxHoldHours = yield* validatedNumber(
+      "NORMAL_BIDASK_MAX_HOLD_HOURS",
+      0,
+      0,
+      168,
+    );
+    const normalBidaskRunawayPct = yield* validatedNumber("NORMAL_BIDASK_RUNAWAY_PCT", 0, 0, 200);
     // D: backtest replay fidelity — empty-bin snapshots must not reject every
     // tick (paper DB stores bins:[] so the replay admitted nothing).
     const backtestTolerateEmptyBins = yield* validatedBoolean("BACKTEST_TOLERATE_EMPTY_BINS", true);
@@ -851,6 +874,11 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       taLimitProxyMaxTurnover,
       taLimitDipPct,
       taAthBidaskThreshold,
+      normalEntryBelowSpotBidaskEnabled,
+      normalBidaskTopOffsetPct,
+      normalBidaskMinBandBins,
+      normalBidaskMaxHoldHours,
+      normalBidaskRunawayPct,
       backtestTolerateEmptyBins,
       marketScanTopK,
       marketScanMaxPools,

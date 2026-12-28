@@ -5748,51 +5748,64 @@ theorem falling_knife_tripped_at_pins :
 
 theorem normal_bidask_disabled_ineligible
     (is_major : Bool)
-    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
-      dip_offset_bins : Nat) :
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins min_band_bins
+      empty_margin_bins dip_offset_bins : Nat) :
     normal_bidask_eligible false is_major bin_step_milli dip_offset_pct_micros
-      half_width_bins max_bins empty_margin_bins dip_offset_bins = false := by
+      half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins = false := by
   simp [normal_bidask_eligible]
 
 theorem normal_bidask_major_ineligible
     (enabled : Bool)
-    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
-      dip_offset_bins : Nat) :
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins min_band_bins
+      empty_margin_bins dip_offset_bins : Nat) :
     normal_bidask_eligible enabled true bin_step_milli dip_offset_pct_micros
-      half_width_bins max_bins empty_margin_bins dip_offset_bins = false := by
+      half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins = false := by
   simp [normal_bidask_eligible]
 
 theorem normal_bidask_invalid_pins :
-    normal_bidask_eligible true false 0 30000 20 70 1 3 = false ∧
-      normal_bidask_eligible true false 100000 30000 0 70 1 3 = false ∧
-      normal_bidask_eligible true false 100000 30000 20 1 1 3 = false ∧
-      normal_bidask_eligible true false 100000 0 20 70 1 3 = false ∧
-      normal_bidask_eligible true false 100000 1000000 20 70 1 3 = false ∧
-      normal_bidask_eligible true false 100000 30000 20 70 0 3 = false ∧
-      normal_bidask_eligible true false 100000 30000 20 70 1 0 = false ∧
-      normal_bidask_eligible true false 100000 30000 20 70 1 3 = true := by decide
+    normal_bidask_eligible true false 0 30000 20 70 60 1 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 0 70 60 1 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 1 60 1 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 70 0 1 3 = false ∧
+      normal_bidask_eligible true false 100000 0 20 70 60 1 3 = true ∧
+      normal_bidask_eligible true false 100000 1000000 20 70 60 1 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 70 60 0 3 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 70 60 1 0 = false ∧
+      normal_bidask_eligible true false 100000 30000 20 70 60 1 3 = true := by decide
 
 theorem normal_bidask_eligible_band_bounds
     (enabled is_major : Bool)
-    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
-      dip_offset_bins : Nat)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins min_band_bins
+      empty_margin_bins dip_offset_bins : Nat)
     (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
-      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
-    1 ≤ normal_bidask_band_bins half_width_bins max_bins ∧
-      normal_bidask_band_bins half_width_bins max_bins ≤ max_bins - 1 := by
+      half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins = true) :
+    normal_bidask_band_floor min_band_bins max_bins ≤
+        normal_bidask_band_bins half_width_bins max_bins min_band_bins empty_margin_bins
+          dip_offset_bins ∧
+      normal_bidask_band_bins half_width_bins max_bins min_band_bins empty_margin_bins
+          dip_offset_bins ≤ max_bins - 1 ∧
+      1 ≤ normal_bidask_band_floor min_band_bins max_bins := by
   simp [normal_bidask_eligible] at h
-  unfold normal_bidask_band_bins
-  have hhw : 1 ≤ max half_width_bins 1 := Nat.le_max_right _ _
-  have hmb : 1 ≤ max_bins - 1 := by omega
-  exact ⟨Nat.le_min.mpr ⟨hhw, hmb⟩, Nat.min_le_right _ _⟩
+  unfold normal_bidask_band_bins normal_bidask_band_floor
+  have hfloor_le_max : min (max min_band_bins 1) (max_bins - 1) ≤ max_bins - 1 :=
+    Nat.min_le_right _ _
+  have hfloor_le_target :
+      min (max min_band_bins 1) (max_bins - 1) ≤
+        max ((2 * half_width_bins + 1) - empty_margin_bins - dip_offset_bins)
+          (min (max min_band_bins 1) (max_bins - 1)) :=
+    Nat.le_max_right _ _
+  have hfloor_pos : 1 ≤ min (max min_band_bins 1) (max_bins - 1) :=
+    Nat.le_min.mpr ⟨Nat.le_max_right _ _, by omega⟩
+  exact
+    ⟨Nat.le_min.mpr ⟨hfloor_le_target, hfloor_le_max⟩, Nat.min_le_right _ _, hfloor_pos⟩
 
 theorem normal_bidask_upper_lt_active
     (enabled is_major : Bool)
-    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
-      dip_offset_bins : Nat)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins min_band_bins
+      empty_margin_bins dip_offset_bins : Nat)
     (active_bin_id : Int)
     (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
-      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
+      half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins = true) :
     normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins < active_bin_id := by
   simp [normal_bidask_eligible] at h
   unfold normal_bidask_upper_bin
@@ -5802,11 +5815,11 @@ theorem normal_bidask_upper_lt_active
 
 theorem normal_bidask_upper_le_active_sub_two
     (enabled is_major : Bool)
-    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
-      dip_offset_bins : Nat)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins min_band_bins
+      empty_margin_bins dip_offset_bins : Nat)
     (active_bin_id : Int)
     (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
-      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
+      half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins = true) :
     normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins ≤
       active_bin_id - 2 := by
   simp [normal_bidask_eligible] at h
@@ -5817,30 +5830,38 @@ theorem normal_bidask_upper_le_active_sub_two
 
 theorem normal_bidask_lower_le_upper
     (enabled is_major : Bool)
-    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
-      dip_offset_bins : Nat)
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins min_band_bins
+      empty_margin_bins dip_offset_bins : Nat)
     (active_bin_id : Int)
     (h : normal_bidask_eligible enabled is_major bin_step_milli dip_offset_pct_micros
-      half_width_bins max_bins empty_margin_bins dip_offset_bins = true) :
-    normal_bidask_lower_bin active_bin_id half_width_bins max_bins empty_margin_bins
-        dip_offset_bins ≤
+      half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins = true) :
+    normal_bidask_lower_bin active_bin_id half_width_bins max_bins min_band_bins
+        empty_margin_bins dip_offset_bins ≤
       normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins := by
-  have hb := (normal_bidask_eligible_band_bounds enabled is_major bin_step_milli
-    dip_offset_pct_micros half_width_bins max_bins empty_margin_bins dip_offset_bins h).1
+  have hbounds := normal_bidask_eligible_band_bounds enabled is_major bin_step_milli
+    dip_offset_pct_micros half_width_bins max_bins min_band_bins empty_margin_bins
+    dip_offset_bins h
+  have hb := hbounds.1
+  have hfloor : 1 ≤ normal_bidask_band_floor min_band_bins max_bins := hbounds.2.2
   unfold normal_bidask_lower_bin
-  have hb_int : (1 : Int) ≤ (normal_bidask_band_bins half_width_bins max_bins : Int) := by
+  have hb_int :
+      (1 : Int) ≤
+        (normal_bidask_band_bins half_width_bins max_bins min_band_bins empty_margin_bins
+          dip_offset_bins : Int) := by
     omega
   omega
 
 theorem normal_bidask_pins :
-    normal_bidask_band_bins 20 70 = 20 ∧
-      normal_bidask_band_bins 99 70 = 69 ∧
-      normal_bidask_band_bins 20 2 = 1 ∧
-      normal_bidask_band_bins 1 70 = 1 ∧
-      normal_bidask_upper_bin 5000 1 3 = 4996 ∧
-      normal_bidask_lower_bin 5000 20 70 1 3 = 4977 ∧
+    normal_bidask_band_floor 60 70 = 60 ∧
+      normal_bidask_band_bins 34 70 60 1 8 = 60 ∧
+      normal_bidask_band_bins 20 70 60 1 3 = 60 ∧
+      normal_bidask_band_bins 99 70 60 1 3 = 69 ∧
+      normal_bidask_band_bins 20 2 60 1 3 = 1 ∧
+      normal_bidask_band_bins 1 70 60 1 3 = 60 ∧
+      normal_bidask_upper_bin 5000 1 8 = 4991 ∧
+      normal_bidask_lower_bin 5000 34 70 60 1 8 = 4932 ∧
       normal_bidask_upper_bin (-450) 1 3 = -454 ∧
-      normal_bidask_lower_bin (-450) 20 70 1 3 = -473 := by decide
+      normal_bidask_lower_bin (-450) 20 70 60 1 3 = -513 := by decide
 
 /-! ## TA profit floor -/
 

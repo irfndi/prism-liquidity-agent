@@ -1118,6 +1118,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // economic gate on: re-run the applicable gate against the capped size so
       // a sub-profitable post-cap entry is never admitted on pre-cap economics.
       function checkDepthCappedEntryEconomics(): Effect.Effect<{ done: boolean } | null, never> {
+        // oxlint-disable-next-line complexity -- depth-cap size + lane mode guard + economic gate.
         return Effect.gen(function* () {
           if (
             activeDepthCap === null ||
@@ -1129,7 +1130,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           const sizeUsd = decision.positionSizeUsd;
           if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
           const mode = decision.positionMode;
-          if (mode !== undefined && mode !== "launch") return null;
+          if (mode !== undefined && mode !== "launch" && mode !== "normal-bidask") return null;
           const verdict =
             mode === "launch"
               ? yield* evaluateLaunchEntryNetGate(rt, frame, sizeUsd)
@@ -1139,6 +1140,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
                   sizeUsd,
                   undefined,
                   decision.entrySingleSidedSide !== undefined,
+                  decision.entryBelowSpotBidAsk,
                 );
           if (!verdict.blocked) return null;
           yield* rt.memory

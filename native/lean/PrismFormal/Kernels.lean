@@ -2520,16 +2520,25 @@ margin. -/
 
 def normal_bidask_eligible
     (enabled is_major : Bool)
-    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins empty_margin_bins
-      dip_offset_bins : Nat) : Bool :=
+    (bin_step_milli dip_offset_pct_micros half_width_bins max_bins min_band_bins
+      empty_margin_bins dip_offset_bins : Nat) : Bool :=
   enabled && !is_major &&
     decide (0 < bin_step_milli) && decide (0 < half_width_bins) &&
-    decide (2 ≤ max_bins) && decide (0 < dip_offset_pct_micros) &&
+    decide (2 ≤ max_bins) && decide (1 ≤ min_band_bins) &&
     decide (dip_offset_pct_micros < 1_000_000) &&
     decide (1 ≤ empty_margin_bins) && decide (1 ≤ dip_offset_bins)
 
-def normal_bidask_band_bins (half_width_bins max_bins : Nat) : Nat :=
-  min (max half_width_bins 1) (max_bins - 1)
+/-- Width floor: the configured depth floor, clamped to one position's cap. -/
+def normal_bidask_band_floor (min_band_bins max_bins : Nat) : Nat :=
+  min (max min_band_bins 1) (max_bins - 1)
+
+/-- Full-span band: `2 × half-width + 1` minus the empty margin and dip, floored
+    at `min_band_bins` and capped at `max_bins - 1` (one Meteora position). -/
+def normal_bidask_band_bins
+    (half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins : Nat) : Nat :=
+  let max_band := max_bins - 1
+  let target := (2 * half_width_bins + 1) - empty_margin_bins - dip_offset_bins
+  min (max target (normal_bidask_band_floor min_band_bins max_bins)) max_band
 
 def normal_bidask_upper_bin
     (active_bin_id : Int) (empty_margin_bins dip_offset_bins : Nat) : Int :=
@@ -2537,9 +2546,10 @@ def normal_bidask_upper_bin
 
 def normal_bidask_lower_bin
     (active_bin_id : Int)
-    (half_width_bins max_bins empty_margin_bins dip_offset_bins : Nat) : Int :=
+    (half_width_bins max_bins min_band_bins empty_margin_bins dip_offset_bins : Nat) : Int :=
   normal_bidask_upper_bin active_bin_id empty_margin_bins dip_offset_bins -
-    (normal_bidask_band_bins half_width_bins max_bins : Int) + 1
+    (normal_bidask_band_bins half_width_bins max_bins min_band_bins empty_margin_bins
+      dip_offset_bins : Int) + 1
 
 /-! ## TA-exhaustion relative profit floor (W13 ta-profit-floor family)
 

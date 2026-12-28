@@ -50,8 +50,11 @@ import {
   type SystemOneReportVerdictRow,
 } from "../engine/systemone-report.js";
 import { versionPolicyBlocksAction } from "../engine/version-policy.js";
-import { screenToken2022Mint } from "../engine/token2022-screen.js";
-import { TOKEN2022_OWNER, token2022BytesFor } from "../scripts/blood/token2022-projection.js";
+import {
+  TOKEN2022_OWNER,
+  frozenToken2022EntryRejects,
+  token2022BytesFor,
+} from "../scripts/blood/token2022-projection.js";
 import { z } from "zod";
 import type { JsonValue } from "../engine/types.js";
 
@@ -294,7 +297,6 @@ async function runAllFamilies(deps: { worker?: BloodKernelWorker; env?: Record<s
     accruals: [] as boolean[],
     systemone: null as unknown,
     version: [] as boolean[],
-    token2022: [] as boolean[],
   };
   for (const request of COMPANION_REQUESTS) {
     out.companions.push((await authorizeCompanionCommandKernel(request, deps)).verdict);
@@ -329,8 +331,6 @@ async function runAllFamilies(deps: { worker?: BloodKernelWorker; env?: Record<s
   for (const action of ["ENTER", "EXIT", "REBALANCE", "HOLD"]) {
     out.version.push(await versionPolicyBlocksActionKernel(action, VERSION_EVALUATION, deps));
   }
-  const tokenScreens = await screenToken2022MintsKernel(TOKEN2022_CASES.map(token2022Input), deps);
-  for (const screen of tokenScreens) out.token2022.push(screen.safe);
   return out;
 }
 
@@ -370,16 +370,13 @@ function expectedFromTs() {
     version: ["ENTER", "EXIT", "REBALANCE", "HOLD"].map((action) =>
       versionPolicyBlocksAction(action, VERSION_EVALUATION),
     ),
-    token2022: TOKEN2022_CASES.map(
-      (testCase) => screenToken2022Mint(token2022Input(testCase)).safe,
-    ),
   };
 }
 
 function familyCount(): number {
   // 4 companion + 3 risk + 2 per-pool + 2 SOL + 3 tx-priority + 4 drift
-  // + 4 accrual + 1 systemone + 4 version + 1 token2022 batch = 28.
-  return 28;
+  // + 4 accrual + 1 systemone + 4 version = 27.
+  return 27;
 }
 
 describe("Blood policy / ops / companion kernel wiring", () => {
@@ -705,6 +702,123 @@ describe("Blood-primary systemone promotion gate", () => {
   });
 });
 
+class PrimaryBatchWorker extends BloodKernelWorker {
+  readonly batches: Array<ReadonlyArray<BloodKernelBatchItem>> = [];
+  response: ((items: ReadonlyArray<BloodKernelBatchItem>) => BloodKernelBatchOutcome[]) | null =
+    null;
+  constructor() {
+    super({ binary: null });
+  }
+  override requestBatch(
+    items: readonly BloodKernelBatchItem[],
+  ): Promise<BloodKernelBatchOutcome[]> {
+    this.batches.push([...items]);
+    if (this.response !== null) return Promise.resolve(this.response(items));
+    return Promise.reject(new Error("simulated worker failure"));
+  }
+}
+
+interface Token2022EntryInput {
+  readonly name: string;
+  readonly kind: number;
+  readonly config_unsafe: boolean;
+  readonly allow_transfer_fee: boolean;
+}
+
+interface Token2022ScreenInput {
+  readonly name: string;
+  readonly decodable: boolean;
+  readonly entries: ReadonlyArray<{ readonly kind: number; readonly config_unsafe: boolean }>;
+  readonly allow_transfer_fee: boolean;
+}
+
+function token2022KernelAnswer(
+  items: ReadonlyArray<BloodKernelBatchItem>,
+): BloodKernelBatchOutcome[] {
+  return items.map((item) => {
+    if (item.family !== "token2022") {
+      return {
+        family: item.family,
+        ok: false,
+        error: { code: "unimplemented", message: "token2022 test worker" },
+      };
+    }
+    const args = item.args as {
+      readonly entries?: ReadonlyArray<Token2022EntryInput>;
+      readonly screen?: ReadonlyArray<Token2022ScreenInput>;
+    };
+    const rows: Array<{ family: string; name: string; verdict: boolean }> = [];
+    for (const c of args.entries ?? []) {
+      rows.push({
+        family: "entry",
+        name: c.name,
+        verdict: frozenToken2022EntryRejects(c.kind, c.config_unsafe, c.allow_transfer_fee),
+      });
+    }
+    for (const c of args.screen ?? []) {
+      const rejects = c.entries.some((e) =>
+        frozenToken2022EntryRejects(e.kind, e.config_unsafe, c.allow_transfer_fee),
+      );
+      rows.push({ family: "screen", name: c.name, verdict: c.decodable && !rejects });
+    }
+    return { family: item.family, ok: true, result: JSON.stringify(rows) };
+  });
+}
+
+// Frozen expectations for TOKEN2022_CASES (the TypeScript screen predicate was
+// retired in Phase 4 batch 14; see the committed token2022-cases.json fixture).
+const TOKEN2022_EXPECTED_SAFE = [false, true, false, true] as const;
+
+describe("Blood-primary token2022 mint screen", () => {
+  it("dispatches through the worker with both opt-in flags off", async () => {
+    resetBloodKernelShadowStats();
+    const worker = new PrimaryBatchWorker();
+    worker.response = token2022KernelAnswer;
+    const screens = await screenToken2022MintsKernel(TOKEN2022_CASES.map(token2022Input), {
+      worker,
+      env: {},
+    });
+    expect(screens.map((screen) => screen.safe)).toEqual(TOKEN2022_EXPECTED_SAFE);
+    expect(screens[0]?.rejectReasons.join(" ").toLowerCase()).toContain("transfer fee");
+    expect(screens[2]?.rejectReasons.join(" ").toLowerCase()).toContain("non-transferable");
+    expect(screens[1]?.rejectReasons).toEqual([]);
+    expect(worker.batches).toHaveLength(1);
+    expect(worker.batches[0]?.map((item) => item.family)).toEqual(["token2022"]);
+    expect(bloodKernelShadowStats({})).toMatchObject({
+      calls: 1,
+      mismatches: 0,
+      fallbacks: 0,
+      lastMismatchFamily: null,
+    });
+  });
+
+  it("fails closed when the Blood worker is unavailable", async () => {
+    const worker = new PrimaryBatchWorker();
+    const [screen] = await screenToken2022MintsKernel([token2022Input(TOKEN2022_CASES[1]!)], {
+      worker,
+      env: {},
+    });
+    expect(screen).toMatchObject({ decodable: false, safe: false });
+    expect(screen?.rejectReasons.join(" ")).toContain("failing closed");
+  });
+
+  it("fails closed on a partial kernel response", async () => {
+    const worker = new PrimaryBatchWorker();
+    worker.response = (items) =>
+      items.map((item) => ({
+        family: item.family,
+        ok: true,
+        result: JSON.stringify([{ family: "screen", name: "mint-0", verdict: true }]),
+      }));
+    const [screen] = await screenToken2022MintsKernel([token2022Input(TOKEN2022_CASES[0]!)], {
+      worker,
+      env: {},
+    });
+    expect(screen).toMatchObject({ decodable: false, safe: false });
+    expect(screen?.rejectReasons.join(" ")).toContain("partial entry verdict");
+  });
+});
+
 function hasBloodToolchain(): boolean {
   try {
     execFileSync("blood", ["--version"], { encoding: "utf8", timeout: 30_000, stdio: "pipe" });
@@ -791,6 +905,21 @@ describe.skipIf(!hasBloodToolchain())("Blood policy / ops / companion flag-on pa
           await rebalanceDirectionOkKernel(row.direction, row.delta_bins, { worker, env: {} }),
         ).toBe(row.expected_ok);
       }
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("evaluates the token2022 screen with the real Blood binary", async () => {
+    const worker = createBloodKernelWorker({ binary });
+    try {
+      const screens = await screenToken2022MintsKernel(TOKEN2022_CASES.map(token2022Input), {
+        worker,
+        env: {},
+      });
+      expect(screens.map((screen) => screen.safe)).toEqual(TOKEN2022_EXPECTED_SAFE);
+      expect(screens[0]?.rejectReasons.join(" ").toLowerCase()).toContain("transfer fee");
+      expect(screens[2]?.rejectReasons.join(" ").toLowerCase()).toContain("non-transferable");
     } finally {
       worker.close();
     }

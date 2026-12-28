@@ -1127,13 +1127,15 @@ fixture parity:
   `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`
   and `normal_bidask_lower_bin` against `resolveNormalBelowSpotBidAskPlan` in
   `engine/normal-bidask-entry.ts` (opt-in + non-major + valid geometry;
-  `upper = active - emptyMargin - dipOffset`, `band = clamp(halfWidth, 1,
+  `upper = active - emptyMargin - dipOffset`,
+  `band = clamp(2 × halfWidth + 1 - emptyMargin - dipOffset, minBandBins,
   maxBins - 1)`, `lower = upper - band + 1`; host projects the float
   `dipOffsetBinsForPct` log/round step to `dip_offset_bins`). Lean laws prove
   eligible bands keep `upper <= active - 2` (strictly below active with the
-  empty-bin margin), `lower <= upper` and `1 <= band <= maxBins - 1`; fixtures
-  `native/blood/fixtures/normal-bidask-cases.json` (3,145 rows: Lean pins,
-  invalid-input matrix, valid-geometry grid, seeded sweep) via
+  empty-bin margin), `lower <= upper` and `bandFloor <= band <= maxBins - 1`
+  (the floor preserves the winning >=60-bin depth); fixtures
+  `native/blood/fixtures/normal-bidask-cases.json` (313 deduplicated rows:
+  Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep) via
   `scripts/blood/gen-normal-bidask-fixtures.ts`; parity in
   `scripts/blood/parity-normal-bidask.ts`; 3 Blood tests.
 - **`ta-profit-floor`** (`native/blood/ta_profit_floor_kernels.blood`) —
@@ -1153,13 +1155,14 @@ fixture parity:
   tests (225 total).
 - Negative controls (reverted to green): mutating `falling_knife_change_recovered`
   to an inclusive recovery boundary (`>` → `>=`) turned `verify:blood` red on
-  268 of 5,217 falling-knife rows; mutating `normal_bidask_upper_bin` off by one
-  (`+ 1`) turned it red on 1,732 of 3,145 normal-bidask rows; mutating
+  268 of 5,217 falling-knife rows; the normal-bidask upper-edge off-by-one
+  mutation remains that family's negative control (its row count changed with
+  the 60-bin floor refresh); mutating
   `ta_min_net_pct_cents` to floor instead of nearest-cent rounding (`+ 5_000`
   removed) turned it red on 338 of 1,453 ta-profit-floor rows.
 
-After the W13 addition (2026-12-26): **28,160 fixture rows across twenty-eight
-kernel families** (18,345 + 5,217 + 3,145 + 1,453) plus the seven frame families;
+After the W13 addition (2026-12-26): **25,328 fixture rows across twenty-eight
+kernel families** (18,345 + 5,217 + 313 + 1,453) plus the seven frame families;
 `blood test` 225 tests pass, `blood lint` 0 findings, and `blood check` is clean.
 
 ### W14 — downtrend/micro-cap entry guard and repeated-tremor bounce exit
@@ -1379,15 +1382,19 @@ Lean changes.
 - **Fixtures** `native/blood/fixtures/token2022-cases.json` (118 rows: 60 per-entry
   kind × unsafe × opt-in rows across the Token-2022 extension type numbers (1..28) plus
   unknown kinds 99/255, 48 multi-entry TLV rows, 10 screen rows including malformed short
-  and duplicate-TLV accounts) generated from the live `screenToken2022Mint` path over
-  raw mint buffers by `scripts/blood/gen-token2022-fixtures.ts` (shared projection in
+  and duplicate-TLV accounts) generated over raw mint buffers by
+  `scripts/blood/gen-token2022-fixtures.ts` (shared projection in
   `scripts/blood/token2022-projection.ts`); parity in
-  `scripts/blood/parity-token2022.ts`. The gate rebuilds the raw mint bytes and re-runs
-  the live screen on every check.
+  `scripts/blood/parity-token2022.ts`. Since Phase 4 batch 14 the fixture expected
+  values are the frozen oracle (the TypeScript screen predicate is retired): the gate
+  rebuilds the raw mint bytes, re-validates the byte round-trip and the frozen
+  entry/TLV/screen law copy in the projection script against the stored expectations.
 - **What stays in TS.** Raw account decoding (`unpackMint`, TLV boundary/padding/duplicate
-  parsing), pubkey/authority extraction, extension-name and reject-reason strings, and the
-  `safe`/`decodable` host projection stay in `engine/token2022-screen.ts`; the kernel
-  covers the per-entry decision table and its whole-stream composition.
+  parsing), pubkey/authority extraction, the per-entry `(kind, config_unsafe)` projection,
+  extension-name and reject-reason diagnostics, and the `decodable` boundary stay in
+  `engine/token2022-screen.ts`; the kernel covers the per-entry decision table and its
+  whole-stream composition. Since Phase 4 batch 14 the screen is Blood primary (see the
+  batch 14 entry below).
 - **Rejected under the float rule.** Hedge-shadow (`engine/hedge-model.ts`), SOL bid
   close costs (`engine/sol-bid-research.ts`), adaptive range half-width
   (`resolveRangeHalfWidth`), slot-aware entry sizing (`computeSlotAwareEntrySizeUsd`),
@@ -2212,6 +2219,40 @@ Skipped float/semantics subkernels stay TS: `active_depth_cap_cents` (production
 - **Retired TypeScript:** `fitsBelowMarketBand` in `engine/entry-range-guard.ts` (`minDipOffsetBins` stays as the shared floor), the inline runner-provenance truth table in `isRunnerLaunchEntry` (`engine/cycle/entry-geometry.ts`, which now takes only the Blood provenance decision), and the two `solBidResearchActive(...)` fallback calls inside `entry-geometry.ts`. The `solBidResearchActive` helper itself stays in `engine/sol-bid-research.ts` for its other production callers (`live-exit-evaluation`, `live-decision-risk`, `live-decision-execution`, `live-pool-screening`, `live-pool-support`, `position-risk-watchdog`, `scan-universe`, `paper-ledger`).
 - **Worker-absent failure policy (fail closed):** `entry-band` reports `fits: false` for every row, `runner-guards` provenance reports `false`, and the `sol-bid` lane reports inactive (`false`). Consumption is explicit: an absent `solBidResearchActive` or `entryBand` decision makes `resolveRunnerEntryGeometry` / `resolveRunnerBandGeometry` refuse the runner band (`[sol-bid-range] ... unavailable` / `[runner-band] ... unavailable`) rather than funding an unverified geometry, and `isRunnerLaunchEntry(undefined)` is `false`.
 - **Oracle kept:** `native/blood/fixtures/entry-band-cases.json`, `runner-guard-cases.json` and `sol-bid-cases.json`, the parity scripts (`scripts/blood/parity-entry-band.ts`, `parity-runner-guards.ts`, `parity-sol-bid.ts`), fixture generators, Lean parity and property tests. The generators/parity scripts derive the retired predicates from the live entry-range guard or frozen expectations instead of importing the deleted functions. `bench/blood-entry-kernels.test.ts` covers primary dispatch with flags off and the fail-closed worker-absent policy.
+
+**Phase 4 batch 14 — `token2022` Blood primary.** The raw-mint Token-2022 safety
+screen (`engine/token2022-screen.ts`) now dispatches the `token2022` kernel family
+as the PRIMARY computation through the shared persistent worker: the screen rows
+are sent regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`,
+and there is no TypeScript twin. The mirrored TypeScript screen (`screenToken2022Mint`
+and its per-extension reject decision) and the duplicated raw-byte parser
+(`parseToken2022Entries` / `token2022ConfigUnsafe` in `engine/blood-policy-kernels.ts`)
+are deleted. `engine/token2022-screen.ts` keeps only the decode-only
+`decodeToken2022Mint` projection: `unpackMint` + strict TLV parsing, authorities,
+extension names, the integer-exact per-entry `(kind, config_unsafe)` inputs and the
+human-readable reject-reason diagnostics (the reason text is attached only to the
+entries the Blood kernel reports as rejected). Legacy SPL mints, undecodable
+accounts and uninitialized mints keep their structural terminal verdict without a
+kernel row. Every TS caller migrated: the adapter per-mint read and the cycle-top
+batch prefetch in `engine/adapter/live/market-and-pool.ts` now consume only the
+async `screenToken2022MintKernel` / `screenToken2022MintsKernel`.
+
+**Failure policy (worker-absent) — fail closed.** When the kernel cannot answer —
+missing Blood binary, worker crash, request timeout, malformed JSON, a schema-invalid
+response, a missing screen row, or a partial entry-verdict set — no mint is declared
+safe: the result is `decodable: false, safe: false` with a reason naming the failure.
+That rides the existing "screen unavailable/decode failed" channel, so a live ENTER
+fails closed while paper keeps its documented read-failure resilience and nothing is
+persisted to the universe safety-exclusion ledger; a transient Blood outage never
+permanently excludes a healthy mint and never admits an unvetted one. Primary
+evaluations increment the same per-family counters as the soak path (failures count
+as `fallbacks`), so `GET /v1/capabilities` → `bloodKernel` and `bun run blood:probe`
+keep reporting the family. The committed `native/blood/fixtures/token2022-cases.json`
+plus `scripts/blood/parity-token2022.ts` (frozen-law re-validation and Blood
+comparison), `scripts/blood/gen-token2022-fixtures.ts` (frozen fixture validator) and
+the Lean parity vectors stay as the frozen oracle. Skipped subkernel: none — the
+`entry`, `tlv` and `screen` kernels already existed; `transferFeeEnabled` stays a
+TypeScript decode projection of the decoded config (not a screen decision).
 
 **Phase 4 batch 15 — `systemone` promotion gate Blood primary.** The System One promotion gate (`buildSystemOneReportKernel` in `engine/blood-policy-kernels.ts`) now evaluates the `systemone` family's `systemone_cohort_floor` and `systemone_promotion_ready` kernels as the PRIMARY computation through `runBloodKernelPrimary`: the persistent worker is always invoked regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW` and there is no TypeScript twin. The mirrored TypeScript helpers (`systemOneCohortFloor` and `systemOnePromotionReady`) and their module are deleted; `buildSystemOneReport` now takes the kernel decisions as a required argument, and every caller (CLI report, probe, System One report tests) migrated to the kernel. The committed fixture `native/blood/fixtures/systemone-cases.json`, `scripts/blood/gen-systemone-fixtures.ts` (frozen fixture-authoring copies), `scripts/blood/parity-systemone.ts` and the Lean twins remain as the frozen oracle.
 

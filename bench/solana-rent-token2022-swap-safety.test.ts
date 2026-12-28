@@ -32,7 +32,7 @@ import {
   type AtaReclaimExclusions,
   type WalletTokenAccountForReclaim,
 } from "../engine/ata-rent-reclaim.js";
-import { screenToken2022Mint } from "../engine/token2022-screen.js";
+import { screenToken2022MintKernel } from "../engine/blood-policy-kernels.js";
 import {
   verifyRemoteSwapTransaction,
   verifySimulatedSwapDeltas,
@@ -551,55 +551,60 @@ describe("Token-2022 raw TLV safety gate (all dangerous extensions)", () => {
     },
   ];
 
-  it.each(fixtureCases)("$name is hard-rejected", (fixture) => {
-    const result = screenToken2022Mint({ owner, data: fixture.bytes });
+  it.each(fixtureCases)("$name is hard-rejected", async (fixture) => {
+    const result = await screenToken2022MintKernel({ owner, data: fixture.bytes });
     expect(result.safe).toBe(false);
     expect(result.rejectReasons.join(" ").toLowerCase()).toContain(fixture.expectedReason);
     if (fixture.allowedByFeeOptIn === true) {
       expect(
-        screenToken2022Mint({
-          owner,
-          data: fixture.bytes,
-          options: { allowTransferFeeTokens: true },
-        }).safe,
+        (
+          await screenToken2022MintKernel({
+            owner,
+            data: fixture.bytes,
+            options: { allowTransferFeeTokens: true },
+          })
+        ).safe,
       ).toBe(true);
     } else {
       expect(
-        screenToken2022Mint({
-          owner,
-          data: fixture.bytes,
-          options: { allowTransferFeeTokens: true },
-        }).safe,
+        (
+          await screenToken2022MintKernel({
+            owner,
+            data: fixture.bytes,
+            options: { allowTransferFeeTokens: true },
+          })
+        ).safe,
       ).toBe(false);
     }
   });
 
-  it("accepts clean legacy + clean Token-2022 mints and fails closed on decode errors", () => {
-    expect(screenToken2022Mint({ owner: TOKEN_PROGRAM_ID, data: plainMintHeader() })).toMatchObject(
-      {
-        decodable: true,
-        safe: true,
-        program: "token",
-      },
-    );
-    expect(screenToken2022Mint({ owner, data: plainMintHeader() })).toMatchObject({
+  it("accepts clean legacy + clean Token-2022 mints and fails closed on decode errors", async () => {
+    expect(
+      await screenToken2022MintKernel({ owner: TOKEN_PROGRAM_ID, data: plainMintHeader() }),
+    ).toMatchObject({
+      decodable: true,
+      safe: true,
+      program: "token",
+    });
+    expect(await screenToken2022MintKernel({ owner, data: plainMintHeader() })).toMatchObject({
       decodable: true,
       safe: true,
       program: "token-2022",
       transferFeeEnabled: false,
     });
-    expect(screenToken2022Mint({ owner, data: Buffer.alloc(12) })).toMatchObject({
+    expect(await screenToken2022MintKernel({ owner, data: Buffer.alloc(12) })).toMatchObject({
       decodable: false,
       safe: false,
     });
     expect(
-      screenToken2022Mint({ owner: SystemProgram.programId, data: plainMintHeader() }).safe,
+      (await screenToken2022MintKernel({ owner: SystemProgram.programId, data: plainMintHeader() }))
+        .safe,
     ).toBe(false);
   });
 
-  it("accepts benign MetadataPointer + TokenMetadata extensions while rejecting unknown types", () => {
+  it("accepts benign MetadataPointer + TokenMetadata extensions while rejecting unknown types", async () => {
     expect(
-      screenToken2022Mint({
+      await screenToken2022MintKernel({
         owner,
         data: token2022MintBytes([
           {
@@ -610,7 +615,7 @@ describe("Token-2022 raw TLV safety gate (all dangerous extensions)", () => {
       }),
     ).toMatchObject({ decodable: true, safe: true, rejectReasons: [] });
     expect(
-      screenToken2022Mint({
+      await screenToken2022MintKernel({
         owner,
         data: token2022MintBytes([
           { type: EXTENSION_TYPE_NUMBERS.TokenMetadata, data: Buffer.alloc(16) },
@@ -618,10 +623,12 @@ describe("Token-2022 raw TLV safety gate (all dangerous extensions)", () => {
       }),
     ).toMatchObject({ decodable: true, safe: true, rejectReasons: [] });
     expect(
-      screenToken2022Mint({
-        owner,
-        data: token2022MintBytes([{ type: 99, data: Buffer.alloc(0) }]),
-      }).safe,
+      (
+        await screenToken2022MintKernel({
+          owner,
+          data: token2022MintBytes([{ type: 99, data: Buffer.alloc(0) }]),
+        })
+      ).safe,
     ).toBe(false);
   });
 

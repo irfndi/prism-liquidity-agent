@@ -147,6 +147,15 @@ describe("dlmmProPaperConfigFrom", () => {
       maxHoldMs: 8 * 3_600_000,
       holdHorizonMs: 6 * 3_600_000,
       stablecoinMints: base.stablecoinMints,
+      maxPoolAgeHours: 0,
+      solQuoteOnly: false,
+      minVolume30mUsd: 0,
+      minFeeTvl30mPct: 0,
+      minFeeTvl1hPct: 0,
+      minBaseFeePct: 0,
+      requireLaunchpad: false,
+      requireFeeScheduler: false,
+      schedulerMeasuredFeeBasis: false,
     });
     const defaults = dlmmProPaperConfigFrom(defaultAppConfig(), 60_000);
     expect(defaults.holdHorizonMs).toBe(12 * 3_600_000);
@@ -364,6 +373,138 @@ describe("DLMM Pro paper admission", () => {
       });
       expect(changes.openedPositions).toEqual([]);
     }
+  });
+});
+
+describe("DLMM Pro paper admission filters (opt-in)", () => {
+  const SOL_MINT = "So11111111111111111111111111111111111111112";
+  const solQuoted = (overrides: Partial<DlmmProPoolObservation> = {}) =>
+    observation({
+      tokenX: { mint: MINT_X, symbol: "BONK", decimals: 6 },
+      tokenY: { mint: SOL_MINT, symbol: "SOL", decimals: 9 },
+      ...overrides,
+    });
+  const open = (config: Partial<DlmmProPaperConfig>, obs: DlmmProPoolObservation) =>
+    evaluateDlmmProPaperLane({
+      now: OBSERVED_AT,
+      config: paperConfig(config),
+      positions: [],
+      observations: [obs],
+      makePositionId: (pool) => `paper-${pool}`,
+    }).openedPositions;
+  const youngBase = {
+    poolCreatedAtMs: OBSERVED_AT - 2 * 3_600_000,
+    activationTimeMs: OBSERVED_AT - 2 * 3_600_000,
+    poolAgeHours: 2,
+  } as const;
+
+  it("keeps current behavior with every knob at its default-off value", () => {
+    const plain = observation();
+    expect(open({}, plain)).toHaveLength(1);
+    expect(
+      open({}, observation({ poolAgeHours: 500, poolCreatedAtMs: OBSERVED_AT - 500 * 3_600_000 })),
+    ).toHaveLength(1);
+    expect(open({}, observation({ volume30mUsd: null, feeTvlRatio30mPct: null }))).toHaveLength(1);
+  });
+
+  it("rejects pools older than maxPoolAgeHours (and unknown age) when armed", () => {
+    expect(open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: 96 }))).toEqual([]);
+    expect(open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: null }))).toEqual([]);
+    expect(open({ maxPoolAgeHours: 24 }, observation({ poolAgeHours: 24 }))).toHaveLength(1);
+    expect(open({ maxPoolAgeHours: 24, minPoolAgeHours: 0 }, observation(youngBase))).toHaveLength(
+      1,
+    );
+  });
+
+  it("restricts admission to SOL-quoted pools when solQuoteOnly is armed", () => {
+    expect(open({ solQuoteOnly: true }, observation())).toEqual([]);
+    expect(open({ solQuoteOnly: true }, solQuoted())).toHaveLength(1);
+  });
+
+  it("fails closed on unknown short-window volume and fee/TVL floors", () => {
+    const hot30m = observation({
+      volume30mUsd: 25_000,
+      feeTvlRatio30mPct: 12,
+      feeTvlRatio1hPct: 8,
+    });
+    expect(open({ minVolume30mUsd: 20_000 }, hot30m)).toHaveLength(1);
+    expect(open({ minVolume30mUsd: 20_000 }, observation({ volume30mUsd: 19_999 }))).toEqual([]);
+    expect(open({ minVolume30mUsd: 20_000 }, observation())).toEqual([]);
+    expect(open({ minFeeTvl30mPct: 10 }, hot30m)).toHaveLength(1);
+    expect(open({ minFeeTvl30mPct: 10 }, observation({ feeTvlRatio30mPct: 9 }))).toEqual([]);
+    expect(open({ minFeeTvl30mPct: 10 }, observation())).toEqual([]);
+    expect(open({ minFeeTvl1hPct: 8 }, hot30m)).toHaveLength(1);
+    expect(open({ minFeeTvl1hPct: 8 }, observation({ feeTvlRatio1hPct: 7 }))).toEqual([]);
+    expect(open({ minFeeTvl1hPct: 8 }, observation())).toEqual([]);
+  });
+
+  it("detects launch provenance and fee-scheduler pools", () => {
+    expect(open({ requireLaunchpad: true }, observation({ launchpad: "pump.fun" }))).toHaveLength(
+      1,
+    );
+    expect(open({ requireLaunchpad: true }, observation({ launchpad: null }))).toEqual([]);
+    expect(open({ requireLaunchpad: true }, observation({ launchpad: "  " }))).toEqual([]);
+    expect(
+      open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: true })),
+    ).toHaveLength(1);
+    expect(open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: false }))).toEqual(
+      [],
+    );
+    expect(open({ requireFeeScheduler: true }, observation({ hasFeeScheduler: null }))).toEqual([]);
+    expect(open({ minBaseFeePct: 2 }, observation({ baseFeePct: 3 }))).toHaveLength(1);
+    expect(open({ minBaseFeePct: 2 }, observation({ baseFeePct: 1 }))).toEqual([]);
+    expect(open({ minBaseFeePct: 2 }, observation({ baseFeePct: null }))).toEqual([]);
+  });
+
+  it("admits fee-scheduler pools on measured fee/TVL only when the basis knob is armed", () => {
+    const schedulerPool = observation({
+      feeSchedule: null,
+      hasFeeScheduler: true,
+      activationTimeMs: OBSERVED_AT - 2 * 3_600_000,
+      poolCreatedAtMs: OBSERVED_AT - 2 * 3_600_000,
+      poolAgeHours: 2,
+      expectedAverageFeePct: null,
+      expectedFees24hUsd: null,
+      expectedFeeAprPct: null,
+      feeTvlRatio30mPct: 1, // 1% fee/TVL per 30m → 17,520% APR measured
+      feeTvlRatio1hPct: 2,
+    });
+    // Default: fail-closed on a scheduler pool with no exposed schedule.
+    expect(open({ minPoolAgeHours: 0 }, schedulerPool)).toEqual([]);
+    const opened = open(
+      { minPoolAgeHours: 0, schedulerMeasuredFeeBasis: true, requireFeeScheduler: true },
+      schedulerPool,
+    );
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.entryFeeAprPct).toBeCloseTo(17_520, 6);
+    // No measured window means no fee basis → still rejected.
+    expect(
+      open(
+        { minPoolAgeHours: 0, schedulerMeasuredFeeBasis: true },
+        observation({ ...schedulerPool, feeTvlRatio30mPct: null, feeTvlRatio1hPct: null }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("supports a sub-hour max hold timebox for quick launch trades", () => {
+    const existing = makePosition({
+      openedAt: OBSERVED_AT - 50 * 60_000,
+      lastAccruedAt: OBSERVED_AT - 60_000,
+    });
+    const stillOpen = evaluateDlmmProPaperLane({
+      now: OBSERVED_AT - 10 * 60_000,
+      config: paperConfig({ maxHoldMs: 45 * 60_000 }),
+      positions: [existing],
+      observations: [observation()],
+    });
+    expect(stillOpen.closed).toEqual([]);
+    const timedOut = evaluateDlmmProPaperLane({
+      now: OBSERVED_AT,
+      config: paperConfig({ maxHoldMs: 45 * 60_000 }),
+      positions: [existing],
+      observations: [observation()],
+    });
+    expect(timedOut.closed[0]?.reason).toBe("timebox");
   });
 });
 

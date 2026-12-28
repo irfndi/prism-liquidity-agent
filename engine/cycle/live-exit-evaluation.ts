@@ -60,13 +60,14 @@ import {
 } from "../paper-ledger.js";
 import { computeHodlValueUsd, hasMeasuredEntryOverhead } from "../pnl.js";
 import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
+import { normalBidAskAboveRangeExitReason } from "../normal-bidask-lifecycle.js";
 import {
   isPositionLossCapBreached,
   positionLossCapReasoning,
   positionLossFraction,
   resolveEffectiveMaxPositionLossPct,
 } from "../position-loss-cap.js";
-import { singleSidedOorAboveExitReason } from "../single-sided-oor-exit.js";
+
 import { solBidResearchActive } from "../sol-bid-research.js";
 import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
@@ -1135,18 +1136,18 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       if (faLifecycle) return frame.conf1PositionExit(pos, faLifecycle.reasoning);
       if (launchLifecycle) return frame.conf1PositionExit(pos, launchLifecycle.reasoning);
       if (tpTargetLifecycle) return frame.conf1PositionExit(pos, tpTargetLifecycle.reasoning);
-      if (supportRangeLifecycle) {
+      if (supportRangeLifecycle)
         return frame.conf1PositionExit(pos, supportRangeLifecycle.reasoning);
-      }
-      // [oor-above-profit-lock] opt-in single-sided-Y profit lock: phase 1 so
-      // the EXIT lands BEFORE phase 2 can chase the top upward.
-      const oorAboveLock = singleSidedOorAboveExitReason(
-        rt.config,
+      const nbEverInRange = (rt.positionRangeStatsCache.get(pos.positionId)?.inRangeMs ?? 0) > 0;
+      const aboveRange = normalBidAskAboveRangeExitReason({
+        config: rt.config,
         pos,
-        frame.pool.activeBinId,
-        Date.now(),
-      );
-      return oorAboveLock === null ? null : frame.conf1PositionExit(pos, oorAboveLock);
+        activeBinId: frame.pool.activeBinId,
+        binStep: frame.pool.binStep,
+        nowMs: Date.now(),
+        everInRange: nbEverInRange,
+      });
+      return aboveRange === null ? null : frame.conf1PositionExit(pos, aboveRange);
     }
     return Effect.gen(function* () {
       const taCloses = yield* readTaCloses();

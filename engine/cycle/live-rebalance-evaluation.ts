@@ -11,6 +11,7 @@ import { PositionRecord } from "../db-service.js";
 import { classifyOorSide } from "../entry-range-guard.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { shouldWithholdSingleSidedOorAboveChase } from "../single-sided-oor-exit.js";
+import { shouldSkipGenericRebalanceForNormalBidAsk } from "../normal-bidask-lifecycle.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { taggedExitReason } from "../exit-reason.js";
 import { underlyingErrorMessage } from "../errors.js";
@@ -1763,6 +1764,9 @@ export function installRebalanceEvaluationHelpers(
     positionCenter: number,
   ): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
+      // An unfilled below-spot bid above its band is never recentered onto spot
+      // (that is top-chasing, and how a resting bid stops resting).
+      if (shouldSkipGenericRebalanceForNormalBidAsk(pos, frame.pool.activeBinId)) return null;
       // AX-DERIVE: the dwell is this position's break-even hold (the same
       // identity the economic-exit maturity uses), floored by the configured
       // MIN_REBALANCE_INTERVAL_MS — rebalancing before the position has earned

@@ -1,19 +1,18 @@
 // Shared projection for the Token-2022 mint screen fixture family.
 //
 // Builds raw mint account bytes from the compact extension-entry contract the
-// Blood kernel accepts (`kind`, `config_unsafe`) and decodes them back so the
-// fixture generator and the parity gate both exercise the live
-// `screenToken2022Mint` path in `engine/token2022-screen.ts`.
+// Blood kernel accepts (`kind`, `config_unsafe`) and decodes them back. The
+// TypeScript screen oracle was retired in Phase 4 batch 14; the frozen
+// fixture expected values are the contract, and `frozenToken2022*` below is a
+// frozen copy of the retired entry/TLV/screen law kept only to validate the
+// fixture rows.
 import { ExtensionType, TOKEN_2022_PROGRAM_ID, getTypeLen } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
-import { screenToken2022Mint } from "../../engine/token2022-screen.js";
 
 export interface Token2022EntrySpec {
   readonly kind: number;
   readonly config_unsafe: boolean;
 }
-
-export type Token2022ScreenResult = ReturnType<typeof screenToken2022Mint>;
 
 export const TOKEN2022_OWNER = TOKEN_2022_PROGRAM_ID;
 
@@ -171,16 +170,50 @@ export function decodeToken2022Entries(bytes: Buffer): Token2022EntrySpec[] {
   return entries;
 }
 
-export function token2022Screen(
+const T22_TRANSFER_FEE_CONFIG = T22_EXTENSION_KINDS.transferFeeConfig;
+const T22_DEFAULT_ACCOUNT_STATE = T22_EXTENSION_KINDS.defaultAccountState;
+const T22_NON_TRANSFERABLE = T22_EXTENSION_KINDS.nonTransferable;
+const T22_PERMANENT_DELEGATE = T22_EXTENSION_KINDS.permanentDelegate;
+const T22_TRANSFER_HOOK = T22_EXTENSION_KINDS.transferHook;
+const T22_METADATA_POINTER = T22_EXTENSION_KINDS.metadataPointer;
+const T22_TOKEN_METADATA = T22_EXTENSION_KINDS.tokenMetadata;
+const T22_PAUSABLE_CONFIG = T22_EXTENSION_KINDS.pausableConfig;
+
+/** Frozen fixture-authoring copy of the retired per-entry reject law. */
+export function frozenToken2022EntryRejects(
+  kind: number,
+  configUnsafe: boolean,
+  allowTransferFee: boolean,
+): boolean {
+  if (kind === T22_PERMANENT_DELEGATE) return true;
+  if (kind === T22_NON_TRANSFERABLE) return true;
+  if (kind === T22_TRANSFER_HOOK) return true;
+  if (kind === T22_DEFAULT_ACCOUNT_STATE) return configUnsafe;
+  if (kind === T22_PAUSABLE_CONFIG) return configUnsafe;
+  if (kind === T22_TRANSFER_FEE_CONFIG) return configUnsafe && !allowTransferFee;
+  if (kind === T22_METADATA_POINTER) return false;
+  if (kind === T22_TOKEN_METADATA) return false;
+  return true;
+}
+
+/** Frozen fixture-authoring copy of the retired TLV reject law. */
+export function frozenToken2022TlvRejects(
   entries: ReadonlyArray<Token2022EntrySpec>,
-  allowTransferFeeTokens: boolean,
-  variant: Token2022BytesVariant = null,
-): Token2022ScreenResult {
-  return screenToken2022Mint({
-    owner: TOKEN2022_OWNER,
-    data: token2022BytesFor(entries, variant),
-    options: { allowTransferFeeTokens },
-  });
+  allowTransferFee: boolean,
+): boolean {
+  return entries.some((entry) =>
+    frozenToken2022EntryRejects(entry.kind, entry.config_unsafe, allowTransferFee),
+  );
+}
+
+/** Frozen fixture-authoring copy of the retired fail-closed screen law. */
+export function frozenToken2022ScreenSafe(
+  entries: ReadonlyArray<Token2022EntrySpec>,
+  allowTransferFee: boolean,
+  variant: Token2022BytesVariant,
+): boolean {
+  if (variant !== null) return false;
+  return !frozenToken2022TlvRejects(entries, allowTransferFee);
 }
 
 export function sameEntries(

@@ -23,6 +23,7 @@ import {
   valueBinsUsd,
 } from "../fee-capture.js";
 import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
+import { isNormalBidAskRestingAboveBand } from "../normal-bidask-lifecycle.js";
 import { isMarketRunnerAprQualified, isMarketRunnerPool } from "../market-runner.js";
 import { usdBelowUsdThreshold, usdToMicroUsdField } from "../fixed-usd.js";
 import { paperMarkTotalUsd } from "../paper-execution.js";
@@ -227,21 +228,32 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
             lowerBinId: bounds.lowerBinId,
             upperBinId: bounds.upperBinId,
           });
-          yield* rt.alertSvc.sendAlert({
-            type: "position_out_of_range",
-            severity: "critical",
-            message:
-              `Position ${pos.positionId} out of range on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ` +
-              `active bin ${pool.activeBinId} is outside [${bounds.lowerBinId}, ${bounds.upperBinId}] — fees stopped accruing`,
-            poolAddress: frame.poolAddress,
-            positionId: pos.positionId,
-            data: {
+          if (isNormalBidAskRestingAboveBand(pos, pool.activeBinId)) {
+            // A resting bid starts above its own band by design: this is not
+            // the "fees stopped accruing" incident a critical OOR alert names.
+            logger.info("[normal-bidask] resting bid sits above its band by design (unfilled)", {
+              pool: frame.poolAddress,
+              position: pos.positionId,
               activeBinId: pool.activeBinId,
-              lowerBinId: bounds.lowerBinId,
               upperBinId: bounds.upperBinId,
-              oorSide,
-            },
-          });
+            });
+          } else {
+            yield* rt.alertSvc.sendAlert({
+              type: "position_out_of_range",
+              severity: "critical",
+              message:
+                `Position ${pos.positionId} out of range on ${pool.tokenXSymbol}/${pool.tokenYSymbol}: ` +
+                `active bin ${pool.activeBinId} is outside [${bounds.lowerBinId}, ${bounds.upperBinId}] — fees stopped accruing`,
+              poolAddress: frame.poolAddress,
+              positionId: pos.positionId,
+              data: {
+                activeBinId: pool.activeBinId,
+                lowerBinId: bounds.lowerBinId,
+                upperBinId: bounds.upperBinId,
+                oorSide,
+              },
+            });
+          }
         }
         pos.oorCycleCount++;
       } else {

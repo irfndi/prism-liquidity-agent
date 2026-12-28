@@ -223,7 +223,7 @@ import {
   pnlDecompositionInvariantHolds,
   sumPnlDecompositions,
 } from "../engine/execution-reality.js";
-import { screenToken2022Mint } from "../engine/token2022-screen.js";
+import { decodeToken2022Mint } from "../engine/token2022-screen.js";
 import {
   EXTENSION_TYPE_NUMBERS,
   defaultAccountStateData,
@@ -6993,34 +6993,27 @@ describeIf("lean parity wave3/wave4 financial & safety invariants", () => {
     ];
     const entryArgs = (entries: ReadonlyArray<{ kind: number; configUnsafe: boolean }>): string[] =>
       entries.flatMap((e) => [`${e.kind}n`, boolLit(e.configUnsafe)]);
+    // The TypeScript `screenToken2022Mint` predicate was retired in Phase 4
+    // batch 14; these vectors pin the frozen fixture law
+    // (`native/blood/fixtures/token2022-cases.json`) against the Lean twin.
     for (const f of fixtures) {
-      const ts = screenToken2022Mint({ owner, data: f.bytes });
-      expect(ts.decodable).toBe(true);
+      expect(decodeToken2022Mint({ owner, data: f.bytes }).decodable).toBe(true);
       const entries = decodeToken2022Entries(f.bytes);
       const baseArgs = [boolLit(false), ...entryArgs(entries)];
       const leanRejects = runLeanBool(`K.token2022_tlv_rejects(${baseArgs.join(", ")})`);
       const leanSafe = runLeanBool(
         `K.token2022_screen_safe(${boolLit(true)}, ${baseArgs.join(", ")})`,
       );
-      expect(leanRejects).toBe(!ts.safe);
-      expect(leanSafe).toBe(ts.safe);
-      if (f.forbidden) {
-        expect(ts.safe).toBe(false);
-        expect(leanRejects).toBe(true);
-      }
+      expect(leanRejects).toBe(f.forbidden);
+      expect(leanSafe).toBe(!f.forbidden);
       const allowArgs = [boolLit(true), ...entryArgs(entries)];
-      const tsAllow = screenToken2022Mint({
-        owner,
-        data: f.bytes,
-        options: { allowTransferFeeTokens: true },
-      });
+      const expectedAllowSafe = f.feeConfigOptIn === true ? true : !f.forbidden;
       expect(
         runLeanBool(`K.token2022_screen_safe(${boolLit(true)}, ${allowArgs.join(", ")})`),
-      ).toBe(f.feeConfigOptIn === true ? true : tsAllow.safe);
-      if (f.feeConfigOptIn !== true) expect(tsAllow.safe).toBe(ts.safe);
+      ).toBe(expectedAllowSafe);
     }
     // Undecodable raw accounts fail closed in both.
-    expect(screenToken2022Mint({ owner, data: Buffer.alloc(12) }).safe).toBe(false);
+    expect(decodeToken2022Mint({ owner, data: Buffer.alloc(12) }).terminal?.safe).toBe(false);
     expect(runLeanBool("K.token2022_screen_safe(False{}, False{})")).toBe(false);
   });
 });
@@ -9528,18 +9521,29 @@ describeIf("lean parity W13 profitability kernels", () => {
         halfWidthBins: v.halfWidthBins,
         dipOffsetPct,
         maxBins: v.maxBins,
+        minBandBins: 60,
         isMajor: v.isMajor,
         enabled: v.enabled,
       });
       expect(
         runLeanBool(
-          `K.normal_bidask_eligible(${boolLit(v.enabled)}, ${boolLit(v.isMajor)}, ${v.binStepMilli}n, ${v.dipPctMicros}n, ${v.halfWidthBins}n, ${v.maxBins}n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+          `K.normal_bidask_eligible(${boolLit(v.enabled)}, ${boolLit(v.isMajor)}, ${v.binStepMilli}n, ${v.dipPctMicros}n, ${v.halfWidthBins}n, ${v.maxBins}n, 60n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
         ),
         label,
       ).toBe(plan !== null);
-      const expectedBand = Math.min(Math.max(v.halfWidthBins, 1), Math.max(v.maxBins - 1, 0));
+      const maxBand = Math.max(v.maxBins - 1, 0);
+      const floorBand = Math.min(60, maxBand);
+      const fullSpan = 2 * v.halfWidthBins + 1;
+      const expectedBand = Math.min(
+        Math.max(fullSpan - MIN_ENTRY_EMPTY_BIN_MARGIN - dipOffsetBins, floorBand),
+        maxBand,
+      );
       expect(
-        Number(runLeanNat(`K.normal_bidask_band_bins(${v.halfWidthBins}n, ${v.maxBins}n)`)),
+        Number(
+          runLeanNat(
+            `K.normal_bidask_band_bins(${v.halfWidthBins}n, ${v.maxBins}n, 60n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+          ),
+        ),
         label,
       ).toBe(expectedBand);
       if (plan !== null) {
@@ -9554,7 +9558,7 @@ describeIf("lean parity W13 profitability kernels", () => {
         expect(
           Number(
             runLeanText(
-              `K.normal_bidask_lower_bin(${v.activeBinId}n, ${v.halfWidthBins}n, ${v.maxBins}n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+              `K.normal_bidask_lower_bin(${v.activeBinId}n, ${v.halfWidthBins}n, ${v.maxBins}n, 60n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
             ),
           ),
           label,

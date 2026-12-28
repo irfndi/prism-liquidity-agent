@@ -313,7 +313,7 @@ A check you have never seen fail proves nothing.
 | `bench/entry-range-guard.test.ts`, `bench/funded-bounds-oor-side.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, funded bounds/OOR-side oracle tests, and the planner-exercising tear model that is the real planner-mutation control |
 | `engine/normal-bidask-entry.ts`, `bench/normal-bidask-entry.test.ts` | normal-lane below-spot one-sided BidAsk planner (`resolveNormalBelowSpotBidAskPlan`): forced-Y margin placement, decoupled band width, guard/funded-bounds compatibility, and paper/live explicit-band wiring |
 | `engine/hot-window-sol-bid.ts`, `bench/hot-window-single-sided-sol.test.ts` | hot-window single-sided SOL bid (`resolveHotWindowSolBidBand` / `buildHotWindowSolBidPlan`): `upper = active - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN`, ceilinged depth→offset so the covered drop never under-shoots the request, a hard 70-bin `MAX_SINGLE_POSITION_WIDTH_BINS` refusal (never a silent shrink), a grid sweep asserting every feasible band passes `resolveEntryRangeSupport` with `forcedSide: "y"`, and the exit verdict built on `classifyOorSide` (unfilled-above holds, lower breach stops out, filled-above exits) |
-| `native/blood/normal_bidask_kernels.blood`, `scripts/blood/gen-normal-bidask-fixtures.ts`, `native/blood/fixtures/normal-bidask-cases.json`, `scripts/blood/parity-normal-bidask.ts` | Blood twin (W13): `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`, `normal_bidask_lower_bin` vs `resolveNormalBelowSpotBidAskPlan` (3,145 rows: Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep) + Lean law replays |
+| `native/blood/normal_bidask_kernels.blood`, `scripts/blood/gen-normal-bidask-fixtures.ts`, `native/blood/fixtures/normal-bidask-cases.json`, `scripts/blood/parity-normal-bidask.ts` | Blood twin (W13): `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`, `normal_bidask_lower_bin` vs `resolveNormalBelowSpotBidAskPlan` (313 deduplicated rows: Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep; full-span band with a 60-bin depth floor) + Lean law replays |
 
 Hot-window SOL bid recheck (2026-12-26): the new `engine/hot-window-sol-bid.ts`
 planner places every band with the guard's empty-bin margin
@@ -358,8 +358,21 @@ below-spot quote-only BidAsk eligibility and bin-bounds kernel
 `normal_bidask_lower_bin`) against `resolveNormalBelowSpotBidAskPlan`, with Lean
 laws proving eligible bands keep `upper <= active - 2` (strictly below the
 active bin with the empty-bin margin), `lower <= upper` and
-`1 <= band <= maxBins - 1`; 3,145 fixture rows and 3 Blood law replays.
+`bandFloor <= band <= maxBins - 1` (the configured depth floor preserves the
+winning >=60-bin span); 313 deduplicated fixture rows and 3 Blood law replays.
 `verify:blood` is green across all twenty-eight kernel families and seven
-frames (28,160 rows), `blood check`/`blood lint` clean, `blood test` 225 tests.
-Mutating `normal_bidask_upper_bin` off by one (`+ 1`) failed 1,732 of 3,145
-rows (negative control verified, reverted).
+frames (25,328 rows), `blood check`/`blood lint` clean, `blood test` 225 tests.
+The normal-bidask upper-edge off-by-one mutation remains the family's
+negative control (re-run against the refreshed 313-row fixture).
+
+Normal-bidask 60-bin resting-bid upgrade (2026-12-28): `resolveNormalBelowSpotBidAskPlan`
+now takes `minBandBins` (default 60, clamped to `maxBins - 1`) and builds
+`band = clamp(2 × halfWidth + 1 - margin - dip, minBandBins, maxBins - 1)`; the
+live 34-bin/8%-dip plan is 60 bins (`upper = active - 9`, `lower = active - 68`).
+The rest of the resting-bid behavior lives in
+`engine/normal-bidask-lifecycle.ts` (no generic recenter above the band, OOR
+alert downgraded to info, PR #1167 profit lock suppressed until fill, opt-in
+runaway/timebox exits), with `bench/normal-bidask-entry.test.ts` /
+`bench/normal-bidask-lifecycle.test.ts` covering the geometry, quote guard,
+config/DB/hot-reload registration, expected-profit bid pricing and the
+unfilled-bid interactions. `verify:lean` and `verify:blood` green.
