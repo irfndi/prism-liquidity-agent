@@ -89,48 +89,43 @@ function shortfallRow(c: ShortfallCase) {
   };
 }
 
+interface PolicyGuardArgs {
+  lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
+  supervised_hold?: Array<{
+    name: string;
+    mode: string;
+    approved_applied: boolean;
+    action: string;
+  }>;
+  rebalance_direction?: Array<{ name: string; direction: string; delta_bins: number }>;
+}
+
+function policyGuardRows(args: PolicyGuardArgs): unknown[] {
+  const laneCap = (args.lane_cap ?? []).map((c) => ({
+    family: "lane_cap",
+    name: c.name,
+    allows: c.lane_cap <= 0 || c.open_count < c.lane_cap,
+  }));
+  const supervisedHold = (args.supervised_hold ?? []).map((c) => ({
+    family: "supervised_hold",
+    name: c.name,
+    holds:
+      c.mode === "supervised" &&
+      !c.approved_applied &&
+      (c.action === "ENTER" || c.action === "REBALANCE"),
+  }));
+  const rebalanceDirection = (args.rebalance_direction ?? []).map((c) => ({
+    family: "rebalance_direction",
+    name: c.name,
+    ok:
+      c.direction === "up" ? c.delta_bins >= 0 : c.direction === "down" ? c.delta_bins <= 0 : true,
+  }));
+  return [...laneCap, ...supervisedHold, ...rebalanceDirection];
+}
+
 function policyGuardAnswer(family: string, rawArgs: string | undefined): ServeResult {
-  const args = parseArgs<{
-    lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
-    supervised_hold?: Array<{
-      name: string;
-      mode: string;
-      approved_applied: boolean;
-      action: string;
-    }>;
-    rebalance_direction?: Array<{ name: string; direction: string; delta_bins: number }>;
-  }>(rawArgs);
-  const rows: unknown[] = [];
-  for (const c of args.lane_cap ?? []) {
-    rows.push({
-      family: "lane_cap",
-      name: c.name,
-      allows: c.lane_cap <= 0 || c.open_count < c.lane_cap,
-    });
-  }
-  for (const c of args.supervised_hold ?? []) {
-    rows.push({
-      family: "supervised_hold",
-      name: c.name,
-      holds:
-        c.mode === "supervised" &&
-        !c.approved_applied &&
-        (c.action === "ENTER" || c.action === "REBALANCE"),
-    });
-  }
-  for (const c of args.rebalance_direction ?? []) {
-    rows.push({
-      family: "rebalance_direction",
-      name: c.name,
-      ok:
-        c.direction === "up"
-          ? c.delta_bins >= 0
-          : c.direction === "down"
-            ? c.delta_bins <= 0
-            : true,
-    });
-  }
-  return { family, ok: true, result: JSON.stringify(rows) };
+  const args = parseArgs<PolicyGuardArgs>(rawArgs);
+  return { family, ok: true, result: JSON.stringify(policyGuardRows(args)) };
 }
 
 function taEnterAnswer(family: string, rawArgs: string | undefined): ServeResult {
