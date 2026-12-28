@@ -14,9 +14,12 @@ the §10.3 exit-vs-rebalance ordering invariant test landed, the
 `LAUNCH_SCAN_TOP_K` loader range now matches the declared `1..30` cap (§10.2),
 and the §10.1 ladder fallback is unified through the shared T1-7 helper (with
 a load-time warning when an explicit one-slot cap makes the ladder inert).
-Still open: T1-6 thresholds, T1-8 lane TVL inheritance, T1-9 scan topology,
-PR 5 (Tier 2 research registry, deferred to the next slice) and PR 7 (pack
-schema 2) — see §11.
+PR 5 (Tier 2 research registry) landed: the 534-key registry is
+`engine/config/research-registry.ts`, the separate research doc is
+`docs/research/tier2-research-flags.md`, and `bun run docs:audit` enforces
+registry metadata plus removal of Tier 2 rows from the main reference
+(`docs/environment.md` keeps a pointer). Still open: T1-6 thresholds, T1-8
+lane TVL inheritance, T1-9 scan topology, and PR 7 (pack schema 2) — see §11.
 Audience: whoever implements the next config PRs, and whoever reviews them.
 Parent facts: the merged config audit (`docs/config-audit.md`, PR #818)
 classified all 520 keys (DEAD 4, DEGENERATE 5, DERIVABLE 1, KEEP 510) and
@@ -53,7 +56,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | **Tier 0 — Operator** | the person running Prism | ~20 keys (toml) | written by `prism setup` from a named preset; sane defaults if omitted | user-facing; long deprecation windows |
 | **Tier 1 — Derived policy** | the engine, from Tier 0 + measurements | 52 existing knobs become formulas (below) | always on, static fallback when a measurement is unknown | behaviour measured on paper first; formula is reviewed as code |
-| **Tier 2 — Research flags** | lane owners, on paper | everything else (440 KEEP keys, plus the 5 audit-flagged ones) | off in the operator toml; documented only in a separate research doc | owner + expiry date; renew or delete |
+| **Tier 2 — Research flags** | lane owners, on paper | every remaining key (534 at 2026-12-28, `KNOWN_CONFIG_KEYS` minus Tier 0/Tier 1) | off in the operator toml; documented only in a separate research doc | owner + expiry date; renew or delete |
 
 The layered model does **not** delete capability: every Tier 1 and Tier 2
 key still exists in `config.toml` (the existing tuning file) as an explicit
@@ -466,8 +469,9 @@ The 52 keys governed by these rules are listed in §5.2.
 Tier 2 is every knob that expresses an **experiment** rather than an
 operator decision: gate thresholds, per-lane shapes, provider caches, scoring
 weights, backtest switches. They are not listed in the operator toml or the
-main config reference. They live in a separate research document shipped by
-the research PR (§11, PR 6) and in a machine-readable registry entry.
+main config reference. They live in the separate research document
+`docs/research/tier2-research-flags.md` and in the machine-readable registry
+`engine/config/research-registry.ts`.
 
 ### 4.1 Registry entry contract
 
@@ -483,9 +487,10 @@ appear in any shipped profile or profile-like pack:
 | `review_cadence` | `quarterly` (default) |
 | `doc` | the research doc section anchor |
 
-The registry is data (same shape as the existing config field registry) so a
-future `docs:audit` rule can fail a PR that adds a research flag without
-metadata. No registry entries are created in this design-only PR.
+The registry is data (same shape as the existing config field registry) in
+`engine/config/research-registry.ts`, and `bun run docs:audit` fails a PR that
+adds a research flag without metadata, leaves a Tier 2 row in the main
+reference, or leaks a Tier 2 key into the Tier 0 launch surface.
 
 ### 4.2 Current research lanes that move to Tier 2
 
@@ -499,23 +504,26 @@ These already exist in `docs/environment.md` as "profile-selected" or
 | Bid-ask flip toolkit | `BIDASK_FLIP_ENABLED`, `BIDASK_FLIP_*` | @irfandi | 2027-03-31 |
 | Bonus-stage hold | `BONUS_STAGE_ENABLED`, `BONUS_STAGE_*` | @irfandi | 2027-03-31 |
 | Hedge shadow | `HEDGE_SHADOW_ENABLED`, `HEDGE_SHADOW_*` | @irfandi | 2027-03-31 |
-| TA exhaustion / momentum gates | `TA_*`, `ENTRY_MOMENTUM_*`, `WEIGHTED_ENTRY_SCORE_THRESHOLD` | @irfandi | 2027-06-30 |
+| TA exhaustion / momentum gates | `TA_*`, `ENTRY_MOMENTUM_*`, `WEIGHTED_ENTRY_SCORE_THRESHOLD` | @irfandi | 2027-06-25 |
 | Market runner rotation | `MARKET_SCAN_ROTATION_ENABLED`, `NORMAL_LANE_ROTATION_ENABLED`, `RUNNER_*` | @irfandi | 2027-03-31 |
-| Holder-cluster / bin-crowding screens | `HOLDER_CLUSTER_*`, `BIN_CROWDING_*` | @irfandi | 2027-06-30 |
+| Holder-cluster / bin-crowding screens | `HOLDER_CLUSTER_*`, `BIN_CROWDING_*` | @irfandi | 2027-06-25 |
 | Per-venue paper lanes | `RAYDIUM_PAPER_*`, `ORCA_PAPER_*`, `DLMM_PRO_PAPER_*` | @irfandi | 2027-03-31 |
-| System One stress/shadow switches | `SYSTEMONE_*` | @irfandi | 2027-06-30 |
+| System One stress/shadow switches | `SYSTEMONE_*` | @irfandi | 2027-06-25 |
 
-The rest of the 440 Tier 2 KEEP keys are advanced tuning, covered by the
+The rest of the 534 Tier 2 keys are advanced tuning, covered by the
 same registry rule: hidden from the default doc, still settable in
-`config.toml`, never required for a new user. The complete name list is in
-the Appendix.
+`config.toml`, never required for a new user. The complete name list with
+owner/expiry/paper-only metadata is in `docs/research/tier2-research-flags.md`
+(machine-readable: `engine/config/research-registry.ts`).
 
 ## 5. Mapping: where the 510 KEEP keys go
 
-Counts: Tier 0 **23 env keys** (plus the non-env `preset` and `rpc.provider`
-meta keys and the structured `[venues.<id>]` tables), Tier 1 **49**, Tier 2
-**438**; 23 + 49 + 438 = 510. The five audit-flagged keys (4 DEGENERATE + 1
-DERIVABLE) are listed separately in §10 because they are not in the 510 KEEP.
+Counts at 2026-12-28: Tier 0 **24 env keys** (plus the non-env `preset` and
+`rpc.provider` meta keys and the structured `[venues.<id>]` tables), Tier 1
+**49**, Tier 2 **534**; 24 + 49 + 534 = 607 = `KNOWN_CONFIG_KEYS`. The
+audit-flagged keys (§10) are placed inside these tiers (the two swap caps and
+the GoPlus cache TTL are Tier 2; `LADDER_ENABLED`/`MAX_POSITIONS_PER_POOL`/
+`LAUNCH_SCAN_TOP_K` are Tier 0/Tier 1/Tier 2 respectively).
 
 ### 5.1 Tier 0 keys (23)
 
@@ -526,8 +534,9 @@ DERIVABLE) are listed separately in §10 because they are not in the 510 KEEP.
 `PAPER_TRADING`, `MIN_ENTRY_SIZE_USD`, `MARKET_SCAN_ENABLED`,
 `MARKET_SCAN_RUNNER_ENABLED`, `LAUNCH_EXECUTION_ENABLED`,
 `LAUNCH_SCAN_ENABLED`, `HOT_WINDOW_ENABLED`, `FALLEN_ANGEL_ENABLED`,
-`POOL_PNL_KILL_SWITCH_ENABLED`, `MAX_CONSECUTIVE_EXECUTION_FAILURES`,
-`DEXSCREENER_ENABLED`, `GECKO_TERMINAL_ENABLED`.
+`LADDER_ENABLED`, `POOL_PNL_KILL_SWITCH_ENABLED`,
+`MAX_CONSECUTIVE_EXECUTION_FAILURES`, `DEXSCREENER_ENABLED`,
+`GECKO_TERMINAL_ENABLED`.
 
 ### 5.2 Tier 1 keys governed by the formulas (49)
 
@@ -560,9 +569,11 @@ DERIVABLE) are listed separately in §10 because they are not in the 510 KEEP.
 Each of these remains overridable from `config.toml` or env; a value that is
 not explicitly set is computed by the matching T1 rule.
 
-### 5.3 Tier 2 keys (438)
+### 5.3 Tier 2 keys (534)
 
-Grouped by subsystem in the Appendix.
+Grouped by subsystem with metadata in
+`docs/research/tier2-research-flags.md` and
+`engine/config/research-registry.ts`.
 
 ## 6. prism.toml: file, precedence, loader and migration
 
@@ -1257,7 +1268,7 @@ table's "Still open" entries.
 | **4b. Derive T1-3/T1-5 (maturity, rebalance dwell)** | promote break-even hold to the default maturity/dwell path; shared identity; invariant tests for exit-vs-rebalance ordering (part of §10.3 gate check) | **Shipped** via `engine/hold-policy.ts` + AX-DERIVE `derived-money-audit.ts`; the §10.3 ordering invariant test remains open under PR 6 | `engine/hold-policy.ts`, rebalance/exit paths, tests | **High (behaviour)** — exit timing changes | live boxes with a static `MIN_YIELD_EXIT_AGE_MS` pin keep it (explicit override wins); only unpinned configs derive |
 | **4c. Derive T1-4/T1-6 (cooldowns, thresholds)** | fee-density cooldown and round-trip-cost thresholds as default formulas; modeled fees still excluded; fallback constants unchanged | **Partial** — T1-4 fee-density cooldowns shipped (`engine/cooldown.ts`); **still open:** T1-6 round-trip-cost thresholds | cooldown + fee gates, tests | **High (behaviour)** — re-entry and threshold behaviour changes | explicit `config.toml` pins win; paper calibration before default-on |
 | **4d. Derive T1-7/T1-8/T1-9/T1-10 (topology, TVL floors, pacing)** | per-lane TVL floor inheritance, top-K/page-size, RPC pacing; plus the ladder capacity warning from §10.1 | **Partial** — T1-7 landed (`engine/config/derived-policy.ts` + `applyTier1DerivedDefaults`, `config show` derived provenance); the §10.1 ladder capacity warning landed (explicit one-slot cap with `LADDER_ENABLED` logs a config warning); T1-10 pacing already derives from `RPC_REQUESTS_PER_DAY` (`RPC_MIN_INTERVAL_MS` in `engine/config/sections/core-rpc.ts`); **still open:** T1-8 per-lane TVL floor inheritance, T1-9 top-K/page-size/cycle-budget derivation | scan-set/market gate/RPC config helpers | **Medium** — scan depth and floor changes | explicit lane keys in `config.toml` win; derived only when unset |
-| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Still open — deferred to the next slice**: the §10.1 fallback PR left PR 5 out so the gate-semantics fix stays a small revertable commit; no Tier 2 research doc or owner/expiry/paper-only registry in `docs/research/` yet (`docs/research` only has money-path triage/resweep notes) | docs only + a docs-audit check | **Low** | users reading docs find the research table one link away; no runtime change |
+| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Shipped** — `engine/config/research-registry.ts` (534 keys, owner/expires_on/paper_only/review_cadence/doc anchor), `engine/config/tiers.ts` classification, `docs/research/tier2-research-flags.md`, `scripts/docs-audit.ts` rule (registry metadata + no Tier 2 rows in `docs/environment.md` + no Tier 2 key in the Tier 0 surface), `docs/environment.md` trimmed to a Tier 0/Tier 1 reference plus pointer | docs + registry data + docs-audit check; no runtime change, absent-config AppConfig stays byte-identical | **Low** | users reading docs find the research table one link away; no runtime change |
 | **6. Gate-semantics fixes** | ladder slot requirement/fallback unification (§10.1); launch top-k range/cap decision (§10.2); exit-vs-rebalance ordering test (§10.3); swap range declarations already shipped | **Shipped** — §10.1: both gate owners share `effectiveMaxPositionsPerPool` (no literal `?? 2`) and an explicit one-slot cap with `LADDER_ENABLED` warns at config load. §10.2: `LAUNCH_SCAN_TOP_K` loader clamps to the shared `LAUNCH_SCAN_TOP_K_MAX = 30` (same constant the wash-evidence cap and limit registry use). §10.3: ordering invariant test landed (`bench/yield-exit-maturity.test.ts` + `bench/hold-policy.test.ts`). | engine gate files + tests, lane-owner approved | **Medium/High** | each is a tiny behaviour change; ship one commit per contradiction, each reverting cleanly |
 | **7. Pack format (foundation only, after PR 1/3/5)** | extend existing `engine/config-pack.ts` (`ConfigPackV1`, Ed25519, allowlist/paper-only) with schema 2's nested Tier 0 body + Tier 1 override allowlist + measured window/compat range; local import/export using the same validator; `pack` provenance, no network | **Still open** — `engine/config-pack.ts` is still `CONFIG_PACK_SCHEMA_VERSION = 1` with a flat `profileToml` and no `[overrides]` / `measured_from` / `prism_compat` | `engine/config-pack.ts` extension, CLI config pack path, tests | **Low** (unused without a pack file) | none until a user imports a pack; held parent #500, marketplace itself not built |
 
@@ -1294,166 +1305,11 @@ the default `STABLECOIN_MINTS` allowlist adds Circle `EURC`.
 - Owners and expiry dates quoted in §4.2 are defaults for the registry
   landing PR; the lane owners confirm them when they sign the research doc.
 
-## Appendix — complete Tier 2 key list (440)
+## Appendix — Tier 2 key list (534)
 
-Generated from `docs/config-audit.md` (KEEP keys minus the Tier 0 and
-Tier 1 lists in §5). Grouping is for navigation only.
-
-### Harness, alerts and ops (10)
-
-`AGENT_HTTP_PORT`, `AGENT_INSTANCE_ID`, `AGENT_PROPOSAL_MAX_POSITION_SIZE_PCT`,
-`AGENT_PROPOSAL_MAX_QUEUE_SIZE`, `AGENT_PROPOSAL_MIN_CONFIDENCE`, `AGENT_PROPOSAL_MODE`,
-`AGENT_PROPOSAL_STALE_MS`, `ALERTS_ENABLED`, `ALERT_COOLDOWN_MINUTES`, `ALERT_FEE_MILESTONE_USD`
-
-### Execution, risk and safety (64)
-
-`ALLOW_TRANSFER_FEE_TOKENS`, `AUTO_SWAP_ENTRY`, `CONFIDENCE_THRESHOLD`, `CONFIG_HOT_RELOAD_ENABLED`,
-`DEPLOYER_BLACKLIST_PATH`, `DYNAMIC_PRIORITY_FEE_ENABLED`, `ENTRY_MOMENTUM_CONF_BOOST`,
-`ENTRY_MOMENTUM_REFERENCE_BINS`, `ENTRY_MOMENTUM_SCORE_WEIGHT`, `ENTRY_RANGE_HALF_WIDTH_BINS`,
-`ENTRY_STRATEGY_TYPE`, `ENTRY_VOLUME_AUTH_MIN`, `EXIT_IMPACT_ENABLED`, `EXIT_IMPACT_MAX_PCT`,
-`EXIT_IMPACT_NORMAL_LANE_ENABLED`, `EXIT_PRIORITY_FEE_MICRO_LAMPORTS`, `FREEZE_SMART_SCREENING`,
-`IL_DOMINANCE_EXIT_FACTOR`, `IL_DOMINANCE_MIN_USD`, `IL_PROTECTION_ENABLED`, `JITO_DONTFRONT_ENABLED`,
-`MAX_POSITION_AGE_MS`, `MAX_POSITION_LOSS_PCT`, `MAX_PRIORITY_FEE_LAMPORTS`, `MAX_REBALANCE_RANGE_BINS`,
-`MIN_BIN_UTILIZATION`, `MIN_REBALANCE_NET_BENEFIT_USD`, `OOR_GRACE_PERIOD_CYCLES`,
-`OOR_GRACE_PERIOD_MS`, `OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD`,
-`OOR_RECOVERY_HOLD_THRESHOLD`, `OOR_RECOVERY_LOOKBACK_CYCLES`, `OOR_RECOVERY_LOOKBACK_MS`,
-`POOL_PNL_KILL_SWITCH_MAX_CONSEC_LOSSES`, `POOL_PNL_KILL_SWITCH_MIN_CLOSED_POSITIONS`,
-`POOL_PNL_KILL_SWITCH_THRESHOLD_USD`, `POSITION_STALE_EXIT_MS`, `POSITION_STALE_READ_MS`,
-`PRIORITY_FEE_MICRO_LAMPORTS`, `REALIZED_PNL_HALT_ENABLED`, `REALIZED_PNL_HALT_SOL_THRESHOLD`,
-`REALIZED_PNL_HALT_THRESHOLD_USD`, `REALIZED_PNL_HALT_WINDOW`, `RPC_ENDPOINT_BUDGETS`, `RPC_POOL_STRATEGY`,
-`RPC_REQUESTS_PER_DAY`, `RUG_EXIT_LOSS_PCT`, `SCAN_INTERVAL_MS`, `SOL_DAILY_DRAWDOWN_ENABLED`,
-`SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED`, `SOL_GAS_RESERVE_LAMPORTS`, `SOL_MIN_ENTRY_LAMPORTS`, `SOL_PRICE_USD`,
-`SOL_WRAP_BUFFER_LAMPORTS`, `STABLECOIN_MINTS`, `TOKEN_BLACKLIST_PATH`, `TVL_DROP_EXIT_PCT`,
-`TX_HISTORY_INTERVAL_MS`, `TX_HISTORY_LOOKBACK_DAYS`, `TX_HISTORY_MAX_SIGS_PER_SWEEP`,
-`TX_HISTORY_RECONCILE_ENABLED`, `TX_HISTORY_RPC_FALLBACK_URL`, `TX_HISTORY_RPC_MIN_INTERVAL_MS`,
-`TX_HISTORY_RPC_URL`, `TX_LANDING_REBROADCAST_ENABLED`, `VOLUME_AUTH_THRESHOLD`
-
-### Integrations, data providers and storage (102)
-
-`ATA_RENT_RECLAIM_ENABLED`, `AUDIT_RETENTION_DAYS`, `BLIZZ_API_KEY`, `BLIZZ_API_URL`,
-`BLIZZ_WALLET_ASSESS_ENABLED`, `BLIZZ_WALLET_ASSESS_PERIOD_DAYS`, `CLOUDFLARE_ACCOUNT_ID`,
-`CLOUDFLARE_API_TOKEN`, `COINGECKO_API_KEY`, `DEFILLAMA_COINS_API_URL`, `DEFILLAMA_ENABLED`,
-`DEXSCREENER_API_URL`, `DEXSCREENER_TOKEN_API_URL`, `DLMM_PRO_API_URL`, `DLMM_PRO_PAPER_ENABLED`,
-`DLMM_PRO_PAPER_ENTRY_SIZE_USD`, `DLMM_PRO_PAPER_HOLD_HORIZON_HOURS`, `DLMM_PRO_PAPER_MAX_HOLD_HOURS`,
-`DLMM_PRO_PAPER_MAX_OPEN_POSITIONS`, `DLMM_PRO_PAPER_MIN_FEE_APR_PCT`, `DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS`,
-`DLMM_PRO_PAPER_MIN_TVL_USD`, `DLMM_PRO_PAPER_POOLS`, `DLMM_PRO_PAPER_PORTFOLIO_USD`,
-`DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT`, `DLMM_PRO_PAPER_REFRESH_INTERVAL_MS`, `DLMM_PRO_PAPER_STOP_LOSS_PCT`,
-`DLMM_PRO_PAPER_TAKE_PROFIT_PCT`, `DLMM_PRO_PAPER_TOP_K`, `GECKO_TERMINAL_API_URL`, `GEMINI_API_KEY`,
-`HELIUS_API_KEY`, `HELIUS_DAS_DISABLED`, `JUPITER_API_KEY`, `JUPITER_SWAP_V2_BASE_URL`,
-`JUPITER_SWAP_V2_MAX_PRIORITY_FEE_LAMPORTS`, `JUPITER_SWAP_V2_MODE`, `JUPITER_TOKEN_RISK_CACHE_TTL_MIN`,
-`JUPITER_TOKEN_RISK_ENABLED`, `METEORA_DATA_API_URL`, `METEORA_POOLS_URL`, `OPENCODE_API_KEY`,
-`OPENCODE_ORG_ID`, `ORCA_API_URL`, `ORCA_PAPER_ENABLED`, `ORCA_PAPER_ENTRY_SIZE_USD`,
-`ORCA_PAPER_MAX_HOLD_HOURS`, `ORCA_PAPER_MAX_OPEN_POSITIONS`, `ORCA_PAPER_MIN_FEE_APR_PCT`,
-`ORCA_PAPER_MIN_POOL_AGE_HOURS`, `ORCA_PAPER_MIN_TVL_USD`, `ORCA_PAPER_POOLS`, `ORCA_PAPER_PORTFOLIO_USD`,
-`ORCA_PAPER_RANGE_HALF_WIDTH_PCT`, `ORCA_PAPER_REFRESH_INTERVAL_MS`, `ORCA_PAPER_STOP_LOSS_PCT`,
-`ORCA_PAPER_TAKE_PROFIT_PCT`, `ORCA_PAPER_TOP_K`, `PRISM_API_URL`, `PRISM_CREDENTIALS_FILE`,
-`PRISM_FEEDBACK_OPT_OUT`, `PRISM_VEC0_PATH`, `PRISM_WIRE_METER`, `RAYDIUM_API_URL`, `RAYDIUM_LIVE_ENABLED`,
-`RAYDIUM_PAPER_ENABLED`, `RAYDIUM_PAPER_ENTRY_SIZE_USD`, `RAYDIUM_PAPER_MAX_HOLD_HOURS`,
-`RAYDIUM_PAPER_MAX_OPEN_POSITIONS`, `RAYDIUM_PAPER_MIN_FEE_APR_PCT`, `RAYDIUM_PAPER_MIN_POOL_AGE_HOURS`,
-`RAYDIUM_PAPER_MIN_TVL_USD`, `RAYDIUM_PAPER_PORTFOLIO_USD`, `RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT`,
-`RAYDIUM_PAPER_REFRESH_INTERVAL_MS`, `RAYDIUM_PAPER_STOP_LOSS_PCT`, `RAYDIUM_PAPER_TAKE_PROFIT_PCT`,
-`RAYDIUM_PAPER_TOP_K`, `RAYDIUM_RADAR_ENABLED`, `RAYDIUM_RADAR_REFRESH_INTERVAL_MS`, `RAYDIUM_RADAR_TOP_K`,
-`SNAPSHOT_RETENTION_DAYS`, `SOLANA_RPC_FALLBACK_URL`, `SOLANA_RPC_URL`, `SOLANA_SEND_TX_RPC_URL`,
-`SQLITE_DB_PATH`, `SYSTEMONE_API_KEY`, `SYSTEMONE_BASE_URL`, `SYSTEMONE_CACHE_TTL_MS`,
-`SYSTEMONE_DAILY_BUDGET_USD`, `SYSTEMONE_ENABLED`, `SYSTEMONE_MAX_CALLS_PER_HOUR`,
-`SYSTEMONE_MAX_CONTEXT_TOKENS`, `SYSTEMONE_MAX_QUESTIONS_PER_CALL`, `SYSTEMONE_MODEL`,
-`SYSTEMONE_MODELS_DEV_ENABLED`, `SYSTEMONE_PROVIDER`, `SYSTEMONE_SHARED_CACHE_PATH`,
-`SYSTEMONE_STRESS_HALVE_ENABLED`, `SYSTEMONE_STRESS_HALVE_THRESHOLD`, `SYSTEMONE_TIMEOUT_MS`,
-`WALLET_PRIVATE_KEY`
-
-### Discovery, market scan and lanes (79)
-
-`AUTONOMOUS_TOKEN_MODE`, `CANDIDATE_MIN_HEALTHY_SCANS`, `CANDIDATE_MIN_OBSERVATION_MS`,
-`CANDIDATE_MIN_POOL_AGE_MS`, `CANDIDATE_SCAN_LIMIT`, `ENABLE_POOL_DISCOVERY`,
-`FALLEN_ANGEL_INVALIDATION_STOP_PCT`, `FALLEN_ANGEL_MAX_DRAWDOWN_PCT`, `FALLEN_ANGEL_MAX_POSITIONS`,
-`FALLEN_ANGEL_MAX_RUGCHECK_SCORE`, `FALLEN_ANGEL_MAX_TOP10_HOLDER_PCT`, `FALLEN_ANGEL_MIN_DRAWDOWN_PCT`,
-`FALLEN_ANGEL_MIN_HOLDERS`, `FALLEN_ANGEL_TP_FRACTIONS`, `FALLEN_ANGEL_TP_RUNGS`,
-`FALLEN_ANGEL_VOL_BASELINE_MAX`, `FALLEN_ANGEL_VOL_BASELINE_MIN`, `HOT_WINDOW_DAILY_LOSS_HALT_USD`,
-`HOT_WINDOW_ENTRY_SIZE_USD`, `HOT_WINDOW_ENTRY_STRATEGY_TYPE`, `HOT_WINDOW_HOLD_MAX_MS`,
-`HOT_WINDOW_MAX_OPEN`, `HOT_WINDOW_MAX_POOL_TVL_USD`, `HOT_WINDOW_MAX_SHARE_PCT`,
-`HOT_WINDOW_MAX_TRIPS_PER_DAY`, `HOT_WINDOW_MIN_SHARE_PCT`, `HOT_WINDOW_MIN_VOLUME_1M_USD`,
-`HOT_WINDOW_MIN_VOLUME_5M_USD`, `HOT_WINDOW_PRINTING_RATIO_1H`, `LAUNCH_ENTRY_STRATEGY_TYPE`,
-`LAUNCH_EXIT_DRAWDOWN_PCT`, `LAUNCH_MAX_OPEN_POSITIONS`, `LAUNCH_POSITION_MAX_SIZE_PCT`,
-`LAUNCH_POSITION_MAX_SIZE_USD`, `LAUNCH_RUNNER_DIP_PCT`, `LAUNCH_RUNNER_DRAWDOWN_PCT`,
-`LAUNCH_RUNNER_HALF_WIDTH_BINS`, `LAUNCH_RUNNER_MODE_ENABLED`, `LAUNCH_RUNNER_SCALE_IN_ENABLED`,
-`LAUNCH_RUNNER_SCALE_IN_MAX_STEPS`, `LAUNCH_RUNNER_SCALE_IN_SIZE_PCT`, `LAUNCH_RUNNER_SCALE_IN_STEP_PCT`,
-`LAUNCH_SCAN_MAX_AGE_HOURS`, `LAUNCH_SCAN_MAX_BIN_STEP`, `LAUNCH_SCAN_MAX_TURNOVER`,
-`LAUNCH_SCAN_MAX_TVL_USD`, `LAUNCH_SCAN_MIN_BASE_FEE_PCT`, `LAUNCH_SCAN_MIN_BIN_STEP`,
-`LAUNCH_SCAN_MIN_VOLUME_1H_USD`, `LAUNCH_SCAN_REFRESH_INTERVAL_MS`, `LAUNCH_SCAN_UNIVERSE_SIZE`,
-`LAUNCH_STALE_EXIT_MINUTES`, `LAUNCH_TAKE_PROFIT_DENOMINATION`, `LAUNCH_TAKE_PROFIT_PCT`,
-`LAUNCH_TIMEBOX_HOURS`, `LAUNCH_VOLUME_DECAY_EXIT_PCT`, `LAUNCH_WASH_FORENSICS_ENABLED`,
-`LAUNCH_WINNER_SCALE_IN_ENABLED`, `MARKET_SCAN_EXCLUDE_STABLE_PAIRS`, `MARKET_SCAN_MAX_BIN_STEP`,
-`MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS`, `MARKET_SCAN_MAX_POOLS`, `MARKET_SCAN_MAX_POOLS_PER_PAIR`,
-`MARKET_SCAN_MAX_TURNOVER`, `MARKET_SCAN_MAX_TVL_USD`, `MARKET_SCAN_MIN_BIN_STEP`,
-`MARKET_SCAN_MIN_FEES_24H_USD`, `MARKET_SCAN_MIN_HOLDERS`, `MARKET_SCAN_MIN_POOL_AGE_HOURS`,
-`MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD`, `MARKET_SCAN_MIN_TURNOVER`, `MARKET_SCAN_MIN_VOLUME_24H_USD`,
-`MARKET_SCAN_REFRESH_INTERVAL_MS`, `MARKET_SCAN_REQUIRE_RENOUNCED_MINT`, `MARKET_SCAN_UNIVERSE_CREATED_AXIS`,
-`MARKET_SCAN_UNIVERSE_PAGES`, `MARKET_SCAN_UNIVERSE_SORT`, `MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD`,
-`WATCHLIST_POOLS`
-
-### Fees, paper ledger and settlement (27)
-
-`AUTO_COMPOUND_FEES`, `COMPOUND_GAS_BUFFER_USD`, `DEPEG_ABSOLUTE_USD`, `DEPEG_RELATIVE_PCT`, `DUST_EXIT_USD`,
-`EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT`, `EXPECTED_PROFIT_HOLDING_MS`, `FARM_REWARDS_ENABLED`,
-`FEE_CAPTURE_CONVERSION_COST_PCT`, `FEE_CAPTURE_HARVEST_COST_USD`, `FEE_CLAIM_INTERVAL_MS`,
-`FEE_DEATH_CONFIRM_TICKS`, `FEE_DESTINATION`, `HARVEST_MAX_COST_PCT`, `HARVEST_TX_COST_USD_EST`,
-`PAPER_BOOK_RETENTION_DAYS`, `PAPER_EXIT_SHORTFALL_BPS`, `PAPER_MODE_EXIT_LIVE`, `PAPER_PORTFOLIO_USD`,
-`PAPER_PRIORITY_FEE_USD`, `PAPER_RENT_LOCK_LAMPORTS`, `PAPER_USE_LIVE_SOL_PRICE`, `PAPER_VALIDATION_ENFORCE`,
-`PAPER_VALIDATION_MIN_DAYS`, `SETTLEMENT_DUST_USD`, `SETTLEMENT_MAX_IMPACT_PCT`, `SETTLEMENT_MAX_PENDING_MS`
-
-### Other advanced knobs (41)
-
-`AUTO_UPDATE`, `BACKTEST_TOLERATE_EMPTY_BINS`, `CHURN_MAX_ENTRIES_PER_POOL_PER_DAY`, `COPY_SIGNALS_ENABLED`,
-`COPY_SIGNALS_ENDPOINT`, `COPY_SIGNALS_MAX_BOOST`, `COPY_SIGNALS_STALE_MS`, `COPY_SIGNALS_TOKEN`,
-`COPY_SIGNALS_V2_FEED_ID`, `COPY_SIGNALS_V2_PUBKEYS`, `DLMM_CACHE_TTL_MS`, `ENABLE_SNAPSHOT_CAPTURE`,
-`FORCE_UPDATE_AFTER_DAYS`, `FORCE_UPDATE_ENABLED`, `GITHUB_TOKEN`, `GOPLUS_API_KEY`, `GOPLUS_API_SECRET`,
-`GOPLUS_TOKEN_RISK_ENABLED`, `HOLD_BIAS_ENABLED`, `LIQUIDITY_DRAIN_LOOKBACK_SNAPSHOTS`, `LIQUIDITY_DRAIN_PCT`,
-`MAX_MARKET_DATA_AGE_MS`, `MAX_OOR_COOLDOWN_EXITS`, `MAX_SOL_DAILY_DRAWDOWN_PCT`, `MIN_RANGE_HALF_WIDTH_PCT`,
-`NORMAL_LANE_MAX_OPEN_POSITIONS`, `RECONCILE_ADOPT_EXTERNAL_POSITIONS`, `REGIME_HERDING_CORR_THRESHOLD`,
-`REGIME_HERDING_EDGE_THRESHOLD`, `REGIME_HERDING_GATE_ENABLED`, `RUGCHECK_API_URL`, `TAKE_PROFIT_ENABLED`,
-`TAKE_PROFIT_PCT`, `UPDATE_CHANNEL`, `UPDATE_CHECK_INTERVAL_MS`, `UPDATE_GITHUB_REPO`,
-`VERSION_POLICY_CACHE_MAX_AGE_MS`, `VERSION_POLICY_ENABLED`, `VERSION_POLICY_OVERRIDE`,
-`VERSION_POLICY_REQUIRE_SIGNATURE`, `VERSION_POLICY_URL`
-
-### Strategy, exits and research lanes (117)
-
-`BIDASK_FLIP_ENABLED`, `BIDASK_FLIP_GAP_BINS`, `BIDASK_FLIP_HALF_WIDTH_BINS`,
-`BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT`, `BIDASK_FLIP_MIN_FEE_DENSITY`, `BIN_CROWDING_ENABLED`,
-`BIN_CROWDING_HORIZON_BINS`, `BIN_CROWDING_MAX_CONTESTED_BINS`, `BIN_CROWDING_MIN_WEIGHTED_SHARE`,
-`BIN_CROWDING_MIN_WORST_BIN_SHARE`, `BONUS_STAGE_ENABLED`, `BONUS_STAGE_INVALIDATION_STOP_PCT`,
-`BONUS_STAGE_MAX_HOLD_MS`, `BONUS_STAGE_SUPPORT_TOLERANCE_PCT`, `COPY_SIGNAL_WALLETS`,
-`DYNAMIC_FEE_REGIME_ENABLED`, `EVOLUTION_INTERVAL`, `EVOLUTION_MAX_CHANGE_PCT`, `FEE_BURST_MIN_HISTORY`,
-`FEE_BURST_PERCENTILE`, `FEE_DECAY_EXIT_ENABLED`, `FEE_DECAY_EXIT_MIN_AGE_MS`, `FEE_STARVATION_AGE_MS`,
-`FEE_STARVATION_MIN_FEES_USD`, `FLASH_BASELINE_WINDOW`, `FLASH_MIN_SPIKE_RATIO`, `FLASH_MIN_VOLUME_USD`,
-`FLASH_VOLUME_TRIGGER_ENABLED`, `HEDGE_SHADOW_ALLOWLIST_MINTS`, `HEDGE_SHADOW_ENABLED`,
-`HEDGE_SHADOW_FEE_BPS`, `HEDGE_SHADOW_FUNDING_APR_PCT`, `HEDGE_SHADOW_MIN_NOTIONAL_USD`, `HEDGE_SHADOW_RATIO`,
-`HEDGE_SHADOW_REBALANCE_BAND_PCT`, `HEDGE_SHADOW_SLIPPAGE_BPS`, `HOLDER_CLUSTER_MAX_INSIDER_PCT`,
-`HOLDER_CLUSTER_MAX_SINGLE_OWNER_PCT`, `HOLDER_CLUSTER_MAX_TOP10_PCT`, `HOLDER_CLUSTER_MIN_LP_PROVIDERS`,
-`HOLDER_CLUSTER_SCREENING_ENABLED`, `HOLDER_CLUSTER_STRICT_LANES`, `HOLDER_CLUSTER_TICKET_TVL_PCT`,
-`LADDER_TIGHT_MULT`, `LADDER_WIDE_MULT`, `MARKET_SCAN_ALLOW_MINT_AUTHORITY_RUNNER`,
-`MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_PCT`, `MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD`,
-`MARKET_SCAN_ROTATION_APR_MULT`, `MARKET_SCAN_ROTATION_ARM_MS`, `MARKET_SCAN_ROTATION_ENABLED`,
-`MARKET_SCAN_RUNNER_CONFIRM_CYCLES`, `MARKET_SCAN_RUNNER_CONFIRM_MS`,
-`MARKET_SCAN_RUNNER_MIN_DRIFT_BINS`,
-`FALLING_KNIFE_COOLDOWN_MS`, `FALLING_KNIFE_HYSTERESIS_PCT`,
-`NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED`, `NORMAL_LANE_FALLING_KNIFE_DROP_PCT`,
-`NORMAL_LANE_ROTATION_APR_MULT`, `NORMAL_LANE_ROTATION_ENABLED`, `REBALANCE_CRYSTALLIZATION_FACTOR`,
-`REBALANCE_GAS_COST_SOL`, `REDISTRIBUTION_FLIP_BUFFER_BINS`,
-`REDISTRIBUTION_TRIGGER_BINS`, `RUNNER_APR_OUTLIER_ENABLED`, `RUNNER_APR_OUTLIER_PERCENTILE`,
-`RUNNER_CHASE_UP_ENABLED`, `RUNNER_CHASE_UP_EVERY_BINS`, `RUNNER_NET_FLOOR_PCT`, `RUNNER_PRESET_ENABLED`,
-`RUNNER_RELIST_ABOVE_ENABLED`, `RUNNER_SELL_LADDER_ENABLED`, `RUNNER_SELL_LADDER_GAP_BINS`,
-`RUNNER_SELL_LADDER_HALF_WIDTH_BINS`, `RUNNER_SWAP_COST_PCT`, `RWA_MARKET_HOURS_GUARD_ENABLED`, `RWA_MINTS`,
-`RWA_PRE_CLOSE_BUFFER_MINUTES`, `SIBLING_POOL_GUARD_ENABLED`, `SIGNAL_SNAPSHOT_RETENTION_DAYS`,
-`SIGNAL_WEIGHT_BOOST_FACTOR`, `SIGNAL_WEIGHT_CEILING`, `SIGNAL_WEIGHT_DECAY_FACTOR`, `SIGNAL_WEIGHT_FLOOR`,
-`SIGNAL_WEIGHT_MIN_OUTCOMES`, `SIGNAL_WEIGHT_WINDOW_DAYS`, `SOL_BID_RESEARCH_DEPTH_PCT`,
-`SOL_BID_RESEARCH_ENABLED`, `SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT`, `SUPPORT_RANGE_ATH_EXTREME_PROXIMITY`,
-`SUPPORT_RANGE_DEFAULT_LOWER_PCT`, `SUPPORT_RANGE_ENABLED`, `SUPPORT_RANGE_EXTENDED_LOWER_PCT`,
-`SUPPORT_RANGE_INVALIDATION_STOP_PCT`, `SUPPORT_RANGE_MAX_HOLD_MS`, `SUPPORT_RANGE_UPPER_PCT`,
-`TA_ATH_BIDASK_THRESHOLD`, `TA_EXHAUSTION_ENABLED`, `TA_EXHAUSTION_MATURITY_FLOOR`,
-`TA_EXHAUSTION_MIN_HOLD_MS`, `TA_EXHAUSTION_MIN_NET_PCT`, `TA_EXHAUSTION_MIN_NET_USD`, `TA_EXHAUSTION_RSI_THRESHOLD`, `TA_GATE_ENABLED`,
-`TA_LIMIT_DIP_PCT`, `TA_LIMIT_PROXY_ENABLED`, `TA_LIMIT_PROXY_MAX_TURNOVER`, `TOXIC_GAP_ENABLED`,
-`TOXIC_GAP_EXCESS_THRESHOLD_BPS`, `TOXIC_GAP_MAX_REFERENCE_AGE_MS`, `TP_REARM_DIP_PCT`, `TP_REARM_ENABLED`,
-`TP_REARM_WINDOW_MS`, `TRAILING_STOP_CONFIRM_CYCLES`, `TRAILING_STOP_CONFIRM_MS`,
-`TRAILING_STOP_PCT`, `VOLATILITY_ADAPTIVE_RANGES`, `VOLATILITY_EXIT_PRICE_BPS`,
-`VOLATILITY_EXIT_STDDEV`, `VOLATILITY_LOOKBACK_SNAPSHOTS`, `VOLATILITY_WIDE_HALF_WIDTH_BINS`,
-`WEIGHTED_ENTRY_SCORE_THRESHOLD`
+The complete Tier 2 name list, grouped by subsystem with owner, expiry,
+paper-only marker and meaning, is the research doc
+`docs/research/tier2-research-flags.md`. Its machine-readable source of truth
+is `engine/config/research-registry.ts`; `bun run docs:audit` fails when a
+`KNOWN_CONFIG_KEYS` name is neither Tier 0/Tier 1 nor a registry entry, and
+when a registry entry is missing from the research doc.
