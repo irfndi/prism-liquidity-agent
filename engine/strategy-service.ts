@@ -15,6 +15,7 @@ import type {
   StatsProvider,
   StatsSource,
 } from "./types.js";
+import { replayVolumeAuthFeeBand } from "./ops-market-guards-replay.js";
 import { hasCompatibleMeasuredStatsSource, hasMeasuredFees, hasMeasuredVolume } from "./types.js";
 import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "./bin-utilization.js";
@@ -311,24 +312,24 @@ function computeTvlVelocity(
 }
 
 /** Basis-point band for the measured volume-authenticity fee-rate outlier check. */
-const VOLUME_AUTH_FEE_RATE_LOWER_BPS = 2; // 0.0002 fraction
-const VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS = 200; // 2% fallback when pool fee config is unknown
-const VOLUME_AUTH_FEE_RATE_HEADROOM_BPS = 100; // 1pp tolerance for blended 24h vs point-in-time dynamic fee
+const VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS = 200;
 
 /**
- * Configured upper bound on measured fees/volume (in basis points):
- * `max(2%, baseFeeRate + dynamicFeePct + 1pp)` when the pool carries exact
- * fee metadata, else the legacy 2% ceiling. BinStep-100 pools have a 2% base
- * fee PLUS a dynamic component, so a hardcoded 2% ceiling would penalize
- * legitimate high-fee pools down to exactly 0.8 and silently fail the
- * `volumeAuth >= ENTRY_VOLUME_AUTH_MIN` candidate gate. The 1pp headroom covers the mismatch
- * between 24h blended fees/volume and the current point-in-time dynamic fee.
+ * Integer fee-rate band inputs projected at ingestion for the Blood
+ * `ops-market-guards` kernels (`volume_auth_fee_rate_ceiling_bps` /
+ * `volume_auth_fee_rate_outlier`). The ceiling/outlier itself is Blood primary;
+ * the float fee-rate quantization to whole bps stays TypeScript here.
  */
-interface VolumeAuthFeeRateCeiling {
+export interface VolumeAuthFeeRateBandFacts {
   readonly hasConfig: boolean;
-  readonly upperBps: number;
   readonly baseBps: number;
   readonly dynamicBps: number;
+  readonly feeRateBps: number;
+}
+
+export interface VolumeAuthFeeRateBandVerdict {
+  readonly ceilingBps: number;
+  readonly outlier: boolean;
 }
 
 function positiveFiniteOrNull(value: number | null | undefined): number | null {
@@ -336,64 +337,25 @@ function positiveFiniteOrNull(value: number | null | undefined): number | null {
   return value;
 }
 
-/**
- * Fee-rate outlier band (bps) for measured fees/volume: the operator ceiling
- * respects configured fee metadata (`max(2%, base + dynamic + 1pp)`) and falls
- * back to the legacy 2% ceiling when unknown. Lean `volume_auth_fee_rate_ceiling_bps`.
- */
-export function volumeAuthFeeRateCeilingBps(
-  hasConfig: boolean,
-  baseBps: number,
-  dynamicBps: number,
-): number {
-  if (!hasConfig) return VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS;
-  return Math.max(
-    VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS,
-    baseBps + dynamicBps + VOLUME_AUTH_FEE_RATE_HEADROOM_BPS,
-  );
-}
-
-/**
- * Fee-rate outlier predicate: only measured fees can be an outlier; a rate
- * below the 2 bps lower floor or above the configured ceiling is flagged.
- * Lean `volume_auth_fee_rate_outlier`.
- */
-export function volumeAuthFeeRateOutlier(
-  measured: boolean,
-  feeBps: number,
-  hasConfig: boolean,
-  baseBps: number,
-  dynamicBps: number,
-): boolean {
-  return (
-    measured &&
-    (feeBps < VOLUME_AUTH_FEE_RATE_LOWER_BPS ||
-      volumeAuthFeeRateCeilingBps(hasConfig, baseBps, dynamicBps) < feeBps)
-  );
-}
-
-function resolveVolumeAuthFeeRateCeiling(pool: PoolState): VolumeAuthFeeRateCeiling {
+export function volumeAuthFeeRateBandFacts(pool: PoolState): VolumeAuthFeeRateBandFacts {
+  const feeRateBps = Math.round((pool.fees24hUsd / pool.volume24hUsd) * 10_000);
   const baseRateField = positiveFiniteOrNull(pool.baseFeeRate);
   const basePctField = positiveFiniteOrNull(pool.baseFeePct);
   const baseRate = baseRateField ?? (basePctField === null ? null : basePctField / 100);
   if (baseRate === null) {
-    return {
-      hasConfig: false,
-      upperBps: volumeAuthFeeRateCeilingBps(false, 0, 0),
-      baseBps: 0,
-      dynamicBps: 0,
-    };
+    return { hasConfig: false, baseBps: 0, dynamicBps: 0, feeRateBps };
   }
   const baseBps = Math.round(baseRate * 10_000);
   const dynamic = positiveFiniteOrNull(pool.dynamicFeePct);
   const dynamicBps = dynamic === null ? 0 : Math.round(dynamic * 100);
-  return {
-    hasConfig: true,
-    baseBps,
-    dynamicBps,
-    upperBps: volumeAuthFeeRateCeilingBps(true, baseBps, dynamicBps),
-  };
+  return { hasConfig: true, baseBps, dynamicBps, feeRateBps };
 }
+
+/** Fail-closed band verdict when the kernel is unavailable. */
+export const VOLUME_AUTH_FEE_BAND_FAIL_CLOSED: VolumeAuthFeeRateBandVerdict = {
+  ceilingBps: VOLUME_AUTH_FEE_RATE_DEFAULT_UPPER_BPS,
+  outlier: true,
+};
 
 export const DLMMStrategy: StrategyApi = {
   computeMetrics(
@@ -403,6 +365,7 @@ export const DLMMStrategy: StrategyApi = {
     priceDrift?: PriceDriftContext,
     previousStatsSource?: StatsSource,
     previousStatsProvider?: StatsProvider,
+    feeRateBand?: VolumeAuthFeeRateBandVerdict,
   ): PoolMetrics {
     const tvlVelocity = computeTvlVelocity(
       pool,
@@ -426,6 +389,7 @@ export const DLMMStrategy: StrategyApi = {
     const volumeAuthenticity = DLMMStrategy.checkVolumeAuthenticity(
       pool,
       pool.statsSource === "datapi",
+      feeRateBand,
     );
     // Capture-time scalar (v30) counts as measured utilization for replay
     // ticks whose stored bin array is the lightweight empty-bins form:
@@ -490,7 +454,11 @@ export const DLMMStrategy: StrategyApi = {
     return feeIlRatioFromIlDailyUsd(pool, estimateDailyIlUsd(pool, binArray, priceDrift));
   },
 
-  checkVolumeAuthenticity(pool: PoolState, feesMeasured: boolean): VolumeAuthResult {
+  checkVolumeAuthenticity(
+    pool: PoolState,
+    feesMeasured: boolean,
+    feeRateBand?: VolumeAuthFeeRateBandVerdict,
+  ): VolumeAuthResult {
     const flags: string[] = [];
     // The score is a discrete sum of fixed penalties (1.00 / 0.85 / 0.80 /
     // 0.70 / 0.65 / …). Accumulate in integer milli-units so an inclusive
@@ -529,20 +497,12 @@ export const DLMMStrategy: StrategyApi = {
     // The vol/tvl and low-tvl-wash components remain: they are real under gecko
     // (real volume + real reserve TVL).
     if (feesMeasured && pool.volume24hUsd > 0) {
-      const feeRateBps = Math.round((pool.fees24hUsd / pool.volume24hUsd) * 10_000);
-      const ceiling = resolveVolumeAuthFeeRateCeiling(pool);
-      if (
-        volumeAuthFeeRateOutlier(
-          true,
-          feeRateBps,
-          ceiling.hasConfig,
-          ceiling.baseBps,
-          ceiling.dynamicBps,
-        )
-      ) {
+      const facts = volumeAuthFeeRateBandFacts(pool);
+      const band = feeRateBand ?? replayVolumeAuthFeeBand(true, facts);
+      if (band.outlier) {
         scoreMilli -= 200;
         flags.push(
-          `fee-rate=${(feeRateBps / 100).toFixed(4)}% (outlier; upper ${(ceiling.upperBps / 100).toFixed(2)}%)`,
+          `fee-rate=${(facts.feeRateBps / 100).toFixed(4)}% (outlier; upper ${(band.ceilingBps / 100).toFixed(2)}%)`,
         );
       }
     }

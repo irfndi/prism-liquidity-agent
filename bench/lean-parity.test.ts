@@ -45,7 +45,7 @@ import {
   frozenTaExhaustionPnlGateSatisfied as taExhaustionPnlGateSatisfied,
 } from "../scripts/blood/oracle-ta-profit-floor.js";
 import { frozenEvaluateFallingKnifeHysteresis as evaluateFallingKnifeHysteresis } from "../scripts/blood/oracle-falling-knife.js";
-import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
+import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-replay.js";
 import { fractionToBps } from "../engine/downtrend-entry-guard.js";
 import {
   downtrendGuardVerdictBps,
@@ -102,10 +102,8 @@ import {
   resolveEntryRangeSupport,
 } from "../engine/entry-range-guard.js";
 import { frozenResolveFundedBinBoundsClamped } from "../scripts/blood/oracle-entry-band.js";
-import {
-  rollingRealizedPnlHaltedFromCloses,
-  trailingRealizedPnlSumUsd,
-} from "../engine/pnl-halt.js";
+import { trailingRealizedPnlSumUsd } from "../engine/pnl-halt.js";
+import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../engine/ops-market-guards-replay.js";
 import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   computeTrailingDrawdown,
@@ -270,7 +268,7 @@ import {
   blizzBoostIncludedKernel,
   isBlizzDisqualifiedKernel,
 } from "../engine/blood-copy-signal-kernels.js";
-import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
+import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../engine/ops-market-guards-replay.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
 import {
@@ -8851,7 +8849,7 @@ describeIf("lean parity stats-source + settlement-retry + alloc-headroom anchors
     }
   });
 
-  it("settlement_retry_state matches retryableJob over every input combo (expiry boundary + signed prepared)", () => {
+  it("settlement_retry_state matches retryableJob over every input combo (expiry boundary + signed prepared)", async () => {
     // Kernel labels: 0 terminal, 1 retryable, 2 prepared-no-signature.
     const statusCode = (status: SettlementJobRecord["status"]): number => {
       if (status === "terminal") return 0;
@@ -8910,7 +8908,7 @@ describeIf("lean parity stats-source + settlement-retry + alloc-headroom anchors
       for (const transient of [false, true]) {
         for (const expired of [false, true]) {
           const now = expired ? EXPIRES_AT : EXPIRES_AT - 1;
-          const result = retryableJob(
+          const result = await retryableJob(
             makeJob(realization.status, realization.txSignature),
             now,
             transient ? transientError : deterministicError,

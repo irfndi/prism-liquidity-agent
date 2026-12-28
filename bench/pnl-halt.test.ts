@@ -1,13 +1,33 @@
 import { describe, expect, it } from "vitest";
 import {
   parseRealizedPnlHaltOverrideBaseline,
-  rollingRealizedPnlHalted,
-  rollingRealizedPnlHaltedFromCloses,
-  rollingRealizedPnlHaltedSolFromCloses,
   trailingRealizedPnlSumSol,
   trailingRealizedPnlSumUsd,
   type ClosedRealizedPnlEntry,
 } from "../engine/pnl-halt.js";
+import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../engine/ops-market-guards-replay.js";
+
+function rollingRealizedPnlHalted(
+  realizedValues: ReadonlyArray<number | null | undefined>,
+  window: number,
+  thresholdUsd: number,
+): boolean {
+  return rollingRealizedPnlHaltedFromCloses(
+    realizedValues.map((realizedPnlUsd) => ({ realizedPnlUsd, closedAt: null })),
+    window,
+    thresholdUsd,
+  );
+}
+
+function rollingRealizedPnlHaltedSolFromCloses(
+  closes: ReadonlyArray<ClosedRealizedPnlEntry>,
+  window: number,
+  thresholdSol: number,
+  options?: { readonly sinceClosedAtMs?: number | null | undefined },
+): boolean {
+  const sum = trailingRealizedPnlSumSol(closes, window, options);
+  return sum !== null && sum < thresholdSol;
+}
 import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
 import type { AgentDecision, Position } from "../engine/types.js";
 import type { RiskContext } from "../engine/services.js";

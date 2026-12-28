@@ -1930,7 +1930,11 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // Time/pool-mint based only (mark-independent), so a cached pool state
       // or failed mark cannot suppress the session-risk exit. Computed once
       // per pool, after the stale-read forced-exit arm below.
-      const rwaExitReason = rwaMarketHoursExitReason(Date.now(), frame.pool, rt.config);
+      const rwaExitReason = yield* failOpenPromise(
+        "cycle.rwa-market-hours-exit-blood",
+        () => rwaMarketHoursExitReason(Date.now(), frame.pool, rt.config),
+        () => null,
+      );
       for (const pos of frame.poolPositions) {
         if (pushStaleForcedExit(pos)) continue;
         if (pushRwaMarketHoursExit(pos, rwaExitReason)) continue;

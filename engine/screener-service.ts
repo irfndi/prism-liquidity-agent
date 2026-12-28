@@ -15,6 +15,8 @@ import {
   volumeAuthRequest,
 } from "./blood-entry-kernels.js";
 import { failOpenPromise } from "./promise-seam.js";
+import { volumeAuthFeeBandForPoolKernel } from "./blood-ops-market-guards-kernels.js";
+import { VOLUME_AUTH_FEE_BAND_FAIL_CLOSED } from "./strategy-service.js";
 
 const logger = createLogger("screener");
 
@@ -82,7 +84,7 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
             const screened: ScreenedPool[] = [];
 
             for (const pool of pools) {
-              const prepared = yield* Effect.try({
+              const stage = yield* Effect.try({
                 try: () => {
                   if (pool.tvlUsd < screenerConfig.minTvlUsd) return null;
 
@@ -102,10 +104,6 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                     timestamp: Date.now(),
                   };
 
-                  // Discovery data is Data-API-sourced, so these fees are measured
-                  // and the fee-rate-band check legitimately runs.
-                  const auth = strategy.checkVolumeAuthenticity(poolState, true);
-
                   // Annualized fee-to-TVL heuristic for screening (not the same as
                   // StrategyService.computeFeeIlRatio which uses bin-drift IL)
                   const discoveryFeeToTvlRatio =
@@ -114,32 +112,43 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                       : 0;
 
                   if (discoveryFeeToTvlRatio < screenerConfig.minFeeRatio) return null;
-
-                  const candidate: ScreenedPool = {
-                    address: pool.address,
-                    tvlUsd: pool.tvlUsd,
-                    volume24hUsd: pool.volume24hUsd,
-                    fees24hUsd: pool.fees24hUsd,
-                    apr: pool.apr,
-                    feeIlRatio: discoveryFeeToTvlRatio,
-                    volumeAuth: auth.score,
-                    binUtilization: 0,
-                    tokenX: pool.tokenX,
-                    tokenY: pool.tokenY,
-                  };
-                  return {
-                    poolAddress: pool.address,
-                    authMilli: auth.scoreMilli ?? Math.round(auth.score * 1000),
-                    candidate:
-                      pool.createdAtMs !== undefined
-                        ? { ...candidate, createdAtMs: pool.createdAtMs }
-                        : candidate,
-                  };
+                  return { poolState, discoveryFeeToTvlRatio };
                 },
                 catch: (error) => (error instanceof Error ? error : new Error(String(error))),
               }).pipe(Effect.catch(() => Effect.succeed(null)));
-
-              if (prepared === null) continue;
+              if (stage === null) continue;
+              // Discovery data is Data-API-sourced, so these fees are measured
+              // and the fee-rate-band check legitimately runs.
+              const feeBand = yield* failOpenPromise(
+                "screener.volume-auth-fee-band-blood",
+                () => volumeAuthFeeBandForPoolKernel(stage.poolState),
+                () => null,
+              );
+              const auth = strategy.checkVolumeAuthenticity(
+                stage.poolState,
+                true,
+                feeBand ?? VOLUME_AUTH_FEE_BAND_FAIL_CLOSED,
+              );
+              const candidate: ScreenedPool = {
+                address: pool.address,
+                tvlUsd: pool.tvlUsd,
+                volume24hUsd: pool.volume24hUsd,
+                fees24hUsd: pool.fees24hUsd,
+                apr: pool.apr,
+                feeIlRatio: stage.discoveryFeeToTvlRatio,
+                volumeAuth: auth.score,
+                binUtilization: 0,
+                tokenX: pool.tokenX,
+                tokenY: pool.tokenY,
+              };
+              const prepared = {
+                poolAddress: pool.address,
+                authMilli: auth.scoreMilli ?? Math.round(auth.score * 1000),
+                candidate:
+                  pool.createdAtMs !== undefined
+                    ? { ...candidate, createdAtMs: pool.createdAtMs }
+                    : candidate,
+              };
               const authReq = volumeAuthRequest("screener-volume-auth", [
                 {
                   name: "screener",

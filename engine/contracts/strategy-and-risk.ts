@@ -67,10 +67,12 @@ export interface StrategyApi {
     priceDrift?: PriceDriftContext,
     previousStatsSource?: PoolState["statsSource"],
     previousStatsProvider?: PoolState["statsProvider"],
+    feeRateBand?: { readonly ceilingBps: number; readonly outlier: boolean },
   ) => PoolMetrics;
   readonly checkVolumeAuthenticity: (
     pool: PoolState,
     feesMeasured: boolean,
+    feeRateBand?: { readonly ceilingBps: number; readonly outlier: boolean },
   ) => {
     score: number;
     scoreMilli?: number;
@@ -218,12 +220,19 @@ export interface RiskCapitalExitOverrides {
   readonly stopLossBreached?: boolean | undefined;
 }
 
+/** Blood `ops-market-guards` kernel verdicts for risk gates 2a and 3a. */
+export interface RiskOpsGuardOverrides {
+  readonly haltBlocksEnter?: boolean | undefined;
+  readonly poolCountBlocksEnter?: boolean | undefined;
+}
+
 export interface RiskApi {
   readonly evaluate: (
     decision: AgentDecision,
     ctx: RiskContext,
     walletReserve?: RiskWalletReserveOverrides,
     capitalExit?: RiskCapitalExitOverrides,
+    opsGuards?: RiskOpsGuardOverrides,
   ) => RiskResult;
 }
 

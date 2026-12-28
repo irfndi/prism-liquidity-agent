@@ -14,21 +14,17 @@ import type {
   Position,
   SettlementJobRecord,
 } from "../../engine/types.js";
+import { trailingRealizedPnlSumUsd } from "../../engine/pnl-halt.js";
 import {
-  rollingRealizedPnlHaltedFromCloses,
-  trailingRealizedPnlSumUsd,
-} from "../../engine/pnl-halt.js";
-import { evaluateRwaMarketHoursGate } from "../../engine/market-hours.js";
-import {
-  DLMMStrategy,
-  volumeAuthFeeRateCeilingBps,
-  volumeAuthFeeRateOutlier,
-} from "../../engine/strategy-service.js";
-import { resolveDyadicSaleProbe } from "../../engine/autonomous/settlement-execution.js";
-import {
-  isTransientSettlementError,
-  retryableJob,
-} from "../../engine/autonomous/settlement-retry.js";
+  replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate,
+  replayResolveDyadicSaleProbe as resolveDyadicSaleProbe,
+  replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses,
+  replaySettlementRetryState,
+  replayVolumeAuthFeeRateCeilingBps as volumeAuthFeeRateCeilingBps,
+  replayVolumeAuthFeeRateOutlier as volumeAuthFeeRateOutlier,
+} from "../../engine/ops-market-guards-replay.js";
+import { DLMMStrategy } from "../../engine/strategy-service.js";
+import { isTransientSettlementError } from "../../engine/autonomous/settlement-retry.js";
 import { outcomeName } from "./ops-market-guard-projection.js";
 
 const POOL = "OpsMarketGuardPool111111111111111111111111111";
@@ -429,11 +425,12 @@ function retryStateExpect(c: RetryStateCase): number {
     createdAt: 0,
     updatedAt: 0,
   };
-  const result = retryableJob(job, now, error);
-  if (result.status === "terminal") return 0;
-  if (result.status === "retryable") return 1;
-  if (result.status === "prepared") return 2;
-  throw new Error(`unexpected retryableJob status ${result.status}`);
+  const preparedNoSig = c.job_status === "prepared" && !c.has_signature;
+  const state = replaySettlementRetryState(preparedNoSig, c.transient, c.expired);
+  if (now >= job.expiresAt && state !== 0) {
+    throw new Error(`retry state expired drift at ${c.name}`);
+  }
+  return state;
 }
 
 // ─── Fixture staleness checks ────────────────────────────────────────────────

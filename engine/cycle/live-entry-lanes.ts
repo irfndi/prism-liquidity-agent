@@ -54,8 +54,8 @@ import {
   isNormalBidAskSolQuote,
   normalBelowSpotBidAskEnabled,
   normalBelowSpotBidAskReasonSuffix,
-  resolveNormalBelowSpotBidAskPlan,
 } from "../normal-bidask-entry.js";
+import { resolveNormalBelowSpotBidAskPlanKernel } from "../blood-normal-bidask-kernels.js";
 import { NORMAL_BIDASK_POSITION_MODE } from "../normal-bidask-lifecycle.js";
 import { entryConfidenceForMetrics, MAX_SINGLE_POSITION_WIDTH_BINS } from "../strategy-service.js";
 import {
@@ -825,8 +825,8 @@ export function runEnterSlotPhase(
         const belowSpotBidAskEnabled =
           rt.config.normalEntryBelowSpotBidaskEnabled === true || normalBelowSpotBidAskEnabled();
 
-        function resolveBelowSpotBidAskPlan(): BelowSpotBidAskPlan | null {
-          return resolveNormalBelowSpotBidAskPlan({
+        function belowSpotBidAskInput() {
+          return {
             activeBinId: frame.pool.activeBinId,
             binStep: frame.pool.binStep,
             halfWidthBins: frame.rangeHalfWidth,
@@ -837,7 +837,7 @@ export function runEnterSlotPhase(
             minBandBins: rt.config.normalBidaskMinBandBins ?? 60,
             isMajor: !frame.poolHasNonMajorLeg,
             enabled: belowSpotBidAskEnabled,
-          });
+          };
         }
 
         // Hard quote guard: a below-spot Y bid only makes sense on a SOL-quoted
@@ -1475,7 +1475,11 @@ export function runEnterSlotPhase(
         return Effect.gen(function* () {
           tpRearmPlan = yield* loadTpRearmPlan();
           if (yield* checkNormalBidAskQuoteGuard()) return true;
-          belowSpotBidAskPlan = resolveBelowSpotBidAskPlan();
+          belowSpotBidAskPlan = yield* failOpenPromise(
+            "cycle.normal-bidask-plan-blood",
+            () => resolveNormalBelowSpotBidAskPlanKernel(belowSpotBidAskInput()),
+            () => null,
+          );
           if (yield* checkRunnerSlotClaim()) return true;
           if (yield* checkNormalLaneCap()) return true;
           const proposedSizeUsd = proposedNormalEntrySizeUsd();

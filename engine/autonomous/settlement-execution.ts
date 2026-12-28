@@ -20,11 +20,13 @@ import {
   requireSettlementSwapOps,
   resolveBroadcastSettlement,
   retryableJob,
+  retryableJobFailSafe,
   retryPendingChunkRemainder,
   type SettlementProcessorInput,
   type SettlementSwapOps,
 } from "./settlement-retry.js";
 import { evaluateShortfallBlocksKernel } from "../cycle/blood-exit-pipeline.js";
+import { resolveDyadicSaleProbeKernel } from "../blood-ops-market-guards-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 
 const logger = createLogger("autonomous-runtime");
@@ -271,27 +273,10 @@ export function isUsableProbeChunk(
 
 type DyadicProbeOutcome = "failed" | "breaching" | "withinCap";
 
-export interface DyadicProbeAttempt<T> {
+interface DyadicProbeAttempt<T> {
   readonly chunkAtomic: bigint;
   readonly outcome: DyadicProbeOutcome;
   readonly value: T | null;
-}
-
-/**
- * Pure selection fold over dyadic probe outcomes (Lean `resolve_probe_aux`):
- * the first within-cap probe wins; otherwise the last breaching-but-quotable
- * probe is remembered as the dust floor; failed probes keep the carried floor.
- */
-export function resolveDyadicSaleProbe<T>(
-  attempts: ReadonlyArray<DyadicProbeAttempt<T>>,
-  floor: T | null = null,
-): T | null {
-  let chosen = floor;
-  for (const attempt of attempts) {
-    if (attempt.outcome === "withinCap") return attempt.value;
-    if (attempt.outcome === "breaching") chosen = attempt.value;
-  }
-  return chosen;
 }
 
 /**
@@ -350,6 +335,7 @@ function fullSizeSaleProbe(
 
 /** Dyadic prefix probes (½, ¼, ⅛): largest within-cap chunk, else the
  *  smallest breaching-but-quotable probe as the dust floor, else fail. */
+// oxlint-disable-next-line complexity -- dyadic probe loop + blood selection + fail-closed handling.
 function dyadicSaleProbe(
   input: SettlementProcessorInput,
   quoteAt: (amountAtomic: bigint, slippageBps: number) => Effect.Effect<QuoteAttempt, never>,
@@ -357,6 +343,7 @@ function dyadicSaleProbe(
   initialError: Error | null,
   blocks: (chunkAtomic: bigint, quote: VenueQuote<SwapQuote>) => Effect.Effect<boolean, never>,
 ): Effect.Effect<SettlementSaleProbe, Error> {
+  // oxlint-disable-next-line complexity -- dyadic probe loop + blood selection + fail-closed handling.
   return Effect.gen(function* () {
     let lastError: Error | null = initialError;
     const attempts: Array<DyadicProbeAttempt<SettlementSaleProbe>> = [];
@@ -385,7 +372,32 @@ function dyadicSaleProbe(
       // smallest one wins because later breaching attempts overwrite).
       attempts.push({ chunkAtomic, outcome: "breaching", value: probe });
     }
-    const chosen = resolveDyadicSaleProbe(attempts, null);
+    const outcomeCode = (outcome: DyadicProbeAttempt<SettlementSaleProbe>["outcome"]): 0 | 1 | 2 =>
+      outcome === "withinCap" ? 2 : outcome === "breaching" ? 1 : 0;
+    const numericAttempts: Array<{ readonly chunk: number; readonly outcome: 0 | 1 | 2 }> = [];
+    let chunksRepresentable = true;
+    for (const attempt of attempts) {
+      if (attempt.chunkAtomic < 0n || attempt.chunkAtomic > BigInt(Number.MAX_SAFE_INTEGER)) {
+        chunksRepresentable = false;
+        break;
+      }
+      numericAttempts.push({
+        chunk: Number(attempt.chunkAtomic),
+        outcome: outcomeCode(attempt.outcome),
+      });
+    }
+    const selectedChunk = chunksRepresentable
+      ? yield* failOpenPromise(
+          "settlement.dyadic-probe-blood",
+          () => resolveDyadicSaleProbeKernel(numericAttempts, null),
+          () => null,
+        )
+      : null;
+    const chosen =
+      selectedChunk === null
+        ? null
+        : (attempts.find((attempt) => attempt.chunkAtomic === BigInt(selectedChunk))?.value ??
+          null);
     if (chosen !== null) return chosen;
     return yield* Effect.fail(lastError ?? new Error("Settlement sale quote failed"));
   });
@@ -682,11 +694,20 @@ function processClaimedSettlementJob(
         // A lost claim is NOT a job failure: never retryable/terminal-map it
         // or save over the successor worker's state — hand the job back
         // untouched for the claim holder / next cycle.
-        Effect.succeed<SettlementProcessOutcome>(
-          error instanceof SettlementClaimLostError
-            ? { kind: "claimLost" }
-            : { kind: "completed", job: retryableJob(job, input.now, error) },
-        ),
+        error instanceof SettlementClaimLostError
+          ? Effect.succeed<SettlementProcessOutcome>({ kind: "claimLost" })
+          : failOpenPromise(
+              "settlement.retry-state-blood",
+              () =>
+                retryableJob(job, input.now, error).then((next): SettlementProcessOutcome => ({
+                  kind: "completed",
+                  job: next,
+                })),
+              () => ({
+                kind: "completed" as const,
+                job: retryableJobFailSafe(job, input.now, error),
+              }),
+            ),
       ),
     );
     if (outcome.kind === "claimLost") {

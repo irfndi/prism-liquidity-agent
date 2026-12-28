@@ -187,8 +187,9 @@ breaker on dust/scratch closes, or has its EXIT blocked by a cooldown gate.
   (`native/blood/fixtures/policy-guard-cases.json`, 159 cooldown-floor rows in
   the `policy-guards` family); the Lean max laws are replayed in
   `native/blood/kernel_tests.blood`. `native/blood/ops_market_guard_kernels.blood`
-  — `halt_armed` and `halt_armed_since` (vs `rollingRealizedPnlHaltedFromCloses`/
-  `trailingRealizedPnlSumUsd` with override-baseline filtering; 176 + 73 rows
+  — `halt_armed` and `halt_armed_since` (Blood primary; the retired TS predicate
+  lives in the frozen `engine/ops-market-guards-replay.ts`, and
+  `trailingRealizedPnlSumUsd` keeps the override-baseline window sum; 176 + 73 rows
   in `native/blood/fixtures/ops-market-guard-cases.json` via
   `scripts/blood/parity-ops-market-guards.ts`), with the Lean halt laws
   replayed in `native/blood/kernel_tests.blood`. W10 `cooldown-win` family:
@@ -391,7 +392,7 @@ A check you have never seen fail proves nothing.
 | `engine/cycle/live-entry-gates.ts`, `engine/risk-service.ts` | reviewed target: `checkEnterCooldownGate` (read-failure and write-failure fail-closed), EXIT precedence gate 1 |
 | `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `cooldown_low_yield_ms`, `cooldown_ms`, `cooldown_min_reentry_floor`, `cooldown_win_reentry_ms`, `next_oor_exit_count`, `cooldown_merge_until`, `cooldown_merge_oor_count`, `consec_streak`, `consec_trip` + laws + parity (incl. materiality projection vectors and win-reentry eligibility vectors) |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `native/blood/fixtures/policy-guard-cases.json`, `scripts/blood/parity-policy-guards.ts` | Blood twin: `cooldown_min_reentry_floor` vs `applyMinReentryFloor` + Lean max-law replay (159 cooldown-floor rows in the `policy-guards` family) |
-| `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood twin (W9): `halt_armed` + `halt_armed_since` vs `rollingRealizedPnlHaltedFromCloses`/`trailingRealizedPnlSumUsd` (176 + 73 rows in the `ops-market-guards` family) + Lean halt-law replays |
+| `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood-primary (W9, wired Phase 4 batch 23): `halt_armed` + `halt_armed_since` vs the frozen `engine/ops-market-guards-replay.ts` oracle + `trailingRealizedPnlSumUsd` (176 + 73 rows in the `ops-market-guards` family) + Lean halt-law replays |
 | `native/blood/cooldown_win_kernels.blood`, `scripts/blood/gen-cooldown-win-fixtures.ts`, `native/blood/fixtures/cooldown-win-cases.json`, `scripts/blood/parity-cooldown-win.ts` | Blood twin (W10): `cooldown_win_reentry_ms` vs `resolveReentryCooldownMs`/`isWinReentryEligible` (547 rows in the `cooldown-win` family) + Lean win-reentry law replays (3 Blood tests) |
 | `bench/cooldown-density.test.ts`, `bench/property-cooldown.test.ts`, `bench/pool-pnl-kill-switch.test.ts`, `bench/cooldown-read-failure.test.ts`, `bench/exit-cooldown-write-failure.test.ts`, `bench/backtest-cooldowns.test.ts`, `bench/il-protection.test.ts`, `bench/win-aware-reentry.test.ts` | real-code companion tests (not formal) |
 
