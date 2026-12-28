@@ -83,7 +83,6 @@ import {
 } from "../universe-safety-exclusion.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
-import { failOpenPromise } from "../promise-seam.js";
 import { paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
 import { volumeAuthFeeBandForPoolKernel } from "../blood-ops-market-guards-kernels.js";
 import { VOLUME_AUTH_FEE_BAND_FAIL_CLOSED } from "../strategy-service.js";
