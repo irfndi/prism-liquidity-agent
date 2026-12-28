@@ -24,13 +24,8 @@ import {
 } from "../engine/cooldown.js";
 import { evaluateMakerUnwind } from "../engine/maker-unwind.js";
 import {
-  settlementLegsFixedUsd,
-  settlementShortfallBlocks,
-} from "../engine/autonomous/settlement-execution.js";
-import {
   computeCooldownArmKernel,
   evaluateMakerUnwindKernel,
-  evaluateShortfallBlocksKernel,
   evaluateTremorExitKernel,
   type CooldownArmKernelInput,
 } from "../engine/cycle/blood-exit-pipeline.js";
@@ -466,33 +461,6 @@ const MAKER_FIXTURES = [
   },
 ];
 
-const SHORTFALL_FIXTURES = [
-  {
-    name: "above-cap",
-    input: {
-      amountAtomic: 1_000_000n,
-      decimals: 6,
-      inputPriceUsd: 2.5,
-      outAmountAtomic: 20_000_000n,
-      solPriceUsd: 100,
-      maxBps: 500,
-    },
-    expected: true,
-  },
-  {
-    name: "within-cap",
-    input: {
-      amountAtomic: 1_000_000n,
-      decimals: 6,
-      inputPriceUsd: 2.5,
-      outAmountAtomic: 24_800_000n,
-      solPriceUsd: 100,
-      maxBps: 500,
-    },
-    expected: false,
-  },
-];
-
 function hasBloodToolchain(): boolean {
   try {
     execFileSync("blood", ["--version"], { encoding: "utf8", timeout: 30_000, stdio: "pipe" });
@@ -516,19 +484,6 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
       });
       expect(result, fixture.name).toEqual(evaluateMakerUnwind(fixture.input, fixture.config));
     }
-    for (const fixture of SHORTFALL_FIXTURES) {
-      const legs = settlementLegsFixedUsd(fixture.input);
-      const result = await evaluateShortfallBlocksKernel(
-        {
-          spot: legs.spot,
-          quoted: legs.quoted,
-          maxBps: fixture.input.maxBps,
-          fallback: settlementShortfallBlocks(fixture.input),
-        },
-        { worker, env: {} },
-      );
-      expect(result, fixture.name).toBe(fixture.expected);
-    }
     expect(worker.calls).toHaveLength(0);
     expect(worker.isRunning).toBe(false);
   });
@@ -546,21 +501,6 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
         env,
       });
       expect(result, fixture.name).toEqual(evaluateMakerUnwind(fixture.input, fixture.config));
-    }
-    for (const fixture of SHORTFALL_FIXTURES) {
-      const legs = settlementLegsFixedUsd(fixture.input);
-      const fallback = settlementShortfallBlocks(fixture.input);
-      const result = await evaluateShortfallBlocksKernel(
-        {
-          spot: legs.spot,
-          quoted: legs.quoted,
-          maxBps: fixture.input.maxBps,
-          fallback,
-        },
-        { worker, env },
-      );
-      expect(result, fixture.name).toBe(fixture.expected);
-      expect(result, fixture.name).toBe(fallback);
     }
   });
 
@@ -758,23 +698,10 @@ describe.skipIf(!hasBloodToolchain())("Blood exit pipeline flag-on parity", () =
         });
         expect(result, fixture.name).toEqual(evaluateMakerUnwind(fixture.input, fixture.config));
       }
-      for (const fixture of SHORTFALL_FIXTURES) {
-        const legs = settlementLegsFixedUsd(fixture.input);
-        const result = await evaluateShortfallBlocksKernel(
-          {
-            spot: legs.spot,
-            quoted: legs.quoted,
-            maxBps: fixture.input.maxBps,
-            fallback: settlementShortfallBlocks(fixture.input),
-          },
-          { worker, env },
-        );
-        expect(result, fixture.name).toBe(fixture.expected);
-      }
       const stats = bloodKernelShadowStats(env);
-      // 8 cooldown-arm kernels + 4 tremor + 3 maker-unwind + 2 shortfall = 17.
+      // 8 cooldown-arm kernels + 4 tremor + 3 maker-unwind = 15.
       expect(stats).toMatchObject({
-        calls: 17,
+        calls: 15,
         mismatches: 0,
         fallbacks: 0,
         restarts: 0,

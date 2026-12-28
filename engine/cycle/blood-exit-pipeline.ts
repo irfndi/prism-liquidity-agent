@@ -978,56 +978,107 @@ export async function evaluateMakerUnwindKernel(
   return makerUnwindVerdictOfDecision(decision);
 }
 
-// ─── shortfall (settlement sale-impact guard) ──────────────────────────────
+// ─── shortfall (settlement sale-impact guard, Phase 4 batch 9 primary) ─────
+
+const SHORTFALL_ROW_NAME = "settlement-shortfall";
+const U64_MAX = (1n << 64n) - 1n;
 
 const shortfallRowSchema = z
-  .array(z.object({ name: z.string(), blocked: z.boolean() }))
+  .array(z.object({ name: z.literal(SHORTFALL_ROW_NAME), blocked: z.boolean() }))
   .length(1)
-  .transform((rows) => rows[0]?.blocked ?? false);
+  .transform((rows) => {
+    const row = rows[0];
+    if (row === undefined) throw new Error("Blood shortfall response has no row");
+    return row.blocked;
+  });
+
+/**
+ * Settlement sale-impact guard: the pure boolean `settlement_shortfall_blocks`
+ * kernel of the `shortfall` family, evaluated as the PRIMARY computation
+ * through the persistent Blood worker. The duplicated TypeScript BigInt
+ * predicate was retired in Phase 4 batch 9; the committed fixture
+ * `native/blood/fixtures/settlement-shortfall-cases.json` plus
+ * `scripts/blood/parity.ts` (`shortfall`) are the frozen oracle.
+ *
+ * Failure policy (worker-absent, crash, timeout, malformed response, kernel
+ * error, out-of-domain legs): FAIL CLOSED — the guard blocks the quoted sale.
+ * A blocked quote steps the settlement down the dyadic probe ladder (½, ¼, ⅛)
+ * and re-queues the remainder; the ⅛ dust floor is still sold when every chunk
+ * breaches, so settlement keeps progressing in smaller, lower-impact pieces
+ * instead of dumping the full position at an unverifiable price. Blocking
+ * costs extra quote cycles and carries, never an unverified sale. Unpriceable
+ * legs are the kernel's documented blind domain (zero sentinel, never blocks).
+ */
+interface ShortfallLegs {
+  readonly spot: bigint;
+  readonly quoted: bigint;
+}
+
+function projectShortfallLegs(input: {
+  readonly spot: bigint | null;
+  readonly quoted: bigint | null;
+}): ShortfallLegs {
+  if (input.spot === null || input.quoted === null) return { spot: 0n, quoted: 0n };
+  return { spot: input.spot, quoted: input.quoted };
+}
+
+function shortfallDomainFailure(maxBpsInput: number, legs: ShortfallLegs): string | null {
+  if (legs.spot < 0n || legs.quoted < 0n) return "rejected negative legs";
+  if (!safeNonNeg(maxBpsInput)) return `rejected invalid maxBps=${String(maxBpsInput)}`;
+  const safeMax = BigInt(Number.MAX_SAFE_INTEGER);
+  const maxBps = BigInt(maxBpsInput);
+  if (legs.spot > safeMax || legs.quoted > safeMax) {
+    return "rejected legs outside the JSON-safe integer domain";
+  }
+  if (maxBps * legs.spot > U64_MAX) return "rejected legs outside the u64 domain";
+  if (legs.spot > legs.quoted && (legs.spot - legs.quoted) * 10_000n > U64_MAX) {
+    return "rejected legs outside the u64 domain";
+  }
+  return null;
+}
 
 export async function evaluateShortfallBlocksKernel(
   input: {
     readonly spot: bigint | null;
     readonly quoted: bigint | null;
     readonly maxBps: number;
-    readonly fallback: boolean;
   },
   deps: ExitKernelDeps = {},
 ): Promise<boolean> {
-  const { spot, quoted } = input;
-  if (spot === null || quoted === null) return input.fallback;
-  if (
-    spot > BigInt(Number.MAX_SAFE_INTEGER) ||
-    quoted > BigInt(Number.MAX_SAFE_INTEGER) ||
-    !safeNonNeg(input.maxBps)
-  ) {
-    return input.fallback;
+  const legs = projectShortfallLegs(input);
+  const failure = shortfallDomainFailure(input.maxBps, legs);
+  if (failure !== null) {
+    logger.warn(
+      `[shortfall] Blood shortfall guard ${failure} for ${deps.pool ?? "unknown"} — fail-closed: blocking quoted sale`,
+    );
+    return true;
   }
-  const u64Max = (1n << 64n) - 1n;
-  if (BigInt(input.maxBps) * spot > u64Max) return input.fallback;
-  if (spot > quoted && (spot - quoted) * 10_000n > u64Max) return input.fallback;
   const args: JsonValue = {
     cases: [
       {
-        name: "exit-shortfall",
+        name: SHORTFALL_ROW_NAME,
         amount_atomic: 0,
         decimals: 0,
         input_price_usd: 0,
         out_amount_atomic: 0,
         sol_price_usd: 0,
         max_bps: input.maxBps,
-        spot_fixed: Number(spot),
-        quoted_fixed: Number(quoted),
-        expectedBlocked: input.fallback,
+        spot_fixed: Number(legs.spot),
+        quoted_fixed: Number(legs.quoted),
+        expectedBlocked: false,
       },
     ],
   };
-  const item: ExitKernelItem<boolean> = {
+  const outcome = await runBloodKernelPrimary<boolean>({
     family: KERNEL_FAMILY.shortfall,
     args,
     schema: shortfallRowSchema,
-    fallback: () => input.fallback,
-  };
-  const [blocked] = await runExitKernelBatch([item] as const, deps);
-  return blocked;
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (outcome.ok) return outcome.value;
+  logger.warn(
+    `[shortfall] Blood shortfall guard unavailable (${outcome.code}: ${outcome.message}) for ${deps.pool ?? "unknown"} — fail-closed: blocking quoted sale`,
+  );
+  return true;
 }
