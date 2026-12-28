@@ -7,6 +7,11 @@ lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
 
+GPU batch path (opt-in, default-off): Blood 0.0.25 has no GPU backend, so
+`pool-score`, `config-units`, and `fee-il` are mirrored into PTX-compiled
+device C and parity-gated against the Blood CPU binary for dev sweeps — see
+`docs/blood-gpu.md` and `bun run blood:gpu --gpu --verify`.
+
 ## Rust host retirement (#890) and continuous-upgrade policy
 
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
