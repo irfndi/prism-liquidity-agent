@@ -1287,8 +1287,10 @@ bot tokens, SQLite and signing stay in TS/Rust; the policy kernel and the card
 renderer are the parts with an integer contract, so they gate here.
 
 - **`companion-guard`** (`native/blood/companion_guard_kernels.blood`) —
-  `evaluate` against `evaluateCompanionCommandGuard` in
-  `engine/companion-guard.ts`. Chat is untrusted input, so the order is the
+  `evaluate` against the frozen `evaluateCompanionCommandGuard` oracle in
+  `scripts/blood/oracle-companion-guard.ts` (the production TS twin in
+  `engine/companion-guard.ts` was retired in Phase 4 batch 13 when the family
+  went Blood primary). Chat is untrusted input, so the order is the
   contract: (1) an unallowlisted chat is DENIED every command, including reads
   (a leaked loopback URL must not become an unauthenticated read API); (2) an
   allowlisted read command (`open`, `scan`, `status`, `pnl`, `audit`,
@@ -1337,9 +1339,9 @@ renderer are the parts with an integer contract, so they gate here.
   confirmation/expiry grid, the sensitive/safe key classes, unknown codes 0/16/99,
   chat edge cases and a 600-row seeded sweep) via
   `scripts/blood/gen-companion-guard-fixtures.ts` (shared projection in
-  `scripts/blood/companion-guard-projection.ts`; the bot-facing
-  `authorizeCompanionCommand` is re-checked beside the kernel projection on
-  every gate run); parity in `scripts/blood/parity-companion-guard.ts`. The
+  `scripts/blood/companion-guard-projection.ts`; the frozen bot-facing
+  `authorizeCompanionCommand` oracle is re-checked beside the kernel projection
+  on every gate run); parity in `scripts/blood/parity-companion-guard.ts`. The
   card inputs and goldens live beside it
   (`native/blood/fixtures/companion-card-<case>.json` +
   `companion-card-<case>.golden.txt`, 9 cases: open full/empty/unknown-range/
@@ -2183,7 +2185,7 @@ failure path.
 **Wired call sites — phase 2C policy / ops / companion guards (`PRISM_BLOOD_KERNEL_WORKER=1`, shadow `PRISM_BLOOD_KERNEL_SHADOW=1`).** The policy, companion, wallet-reserve, priority-fee, strategy, systemone, version-policy and Token-2022 guard surface now dispatches its already-ported integer kernel families through one batched NDJSON request per evaluation, with the TypeScript computation kept as fallback and shadow oracle (`engine/blood-policy-kernels.ts`). Native family names are verified against `native/blood/prism_kernels.blood` (`FAMILIES`): `policy-guards`, `companion-guard`, `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy` and `token2022`.
 
 - `policy-guards` — `lane_cap_allows` at the normal-lane cap (`engine/cycle/live-entry-lanes.ts` + the `live-entry-gates.ts` cap-full fetch skip), `should_hold_for_supervised_approval` at the supervised hold (`engine/cycle/live-decision-risk.ts`), and `rebalance_direction_ok` at the directional rebalance gate (`engine/cycle/live-rebalance-evaluation.ts`), all integer-exact counts/bins/booleans. Flipped to Blood primary in Phase 4 batch 10 below; the TS twins are deleted.
-- `companion-guard` — `authorizeCompanionCommand` in the companion bot router (`engine/companion-bot-router.ts`) projects the frozen command code/key class/confirmation fields to integer/boolean inputs; missing or non-integer confirmation timings project to the fail-closed expired state.
+- `companion-guard` — `authorizeCompanionCommandKernel` in the companion bot router (`engine/companion-bot-router.ts`) projects the frozen command code/key class/confirmation fields to integer/boolean inputs; missing or non-integer confirmation timings project to the fail-closed expired state. Flipped to Blood primary in Phase 4 batch 13 below; the TS twin is deleted and the projection data stays.
 - `wallet-reserve` — the portfolio drawdown, per-pool allocation fit/headroom and size-gate decisions (`engine/cycle/live-decision-risk.ts` via `evaluateRisk` overrides), the per-pool allocation gate in both ENTER lanes (`engine/cycle/live-entry-lanes.ts`, `engine/cycle/live-entry-gates.ts`), and the SOL-entry lamport estimate (`checkEnterSolReserve`) dispatch on the shared micro-USD / lamport grid.
 - `tx-priority` — the async dynamic priority-fee estimator clamp (`resolveDynamicPriorityFeeEstimate` → `clampEstimate` in `engine/tx-priority.ts`) dispatches `priority_fee_micro_lamports`/`priority_fee_lamports` on integer lamports/CU; the synchronous static instruction builder (`selectedPriorityFeeInstruction`) stays TS.
 - `strategy-guards` — `drift_rejects` at the proposal ENTER hard floor (`engine/cycle/live-decision-risk.ts` + `driftHardFloorReason` override) and `accrual_allowed` at paper fee accrual (`engine/cycle/live-pool-valuation.ts`).
@@ -2201,7 +2203,7 @@ Skipped subkernels (production input is not integer-exact or the production deci
 - `companion-guard` non-integer timing inputs — projected to the fail-closed expired state rather than passed as invalid u64/i64 values.
 - `systemone` report metric arithmetic — the per-check promotion booleans (float PnL/win-rate/profit-factor comparisons, Brier scores, calibration availability) and the observed-event label ratios in `engine/systemone-calibration.ts` stay TypeScript; the kernels cover only the exact integer cohort floor and the boolean promotion conjunction. The System One API gate/rate-limit/breaker/budget state, shadow stress-halve arithmetic and SQLite verdict persistence stay TypeScript by rule.
 
-The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches, except the three `policy-guards` pre-entry gates flipped to Blood primary in Phase 4 batch 10 and the `systemone` promotion gate flipped in Phase 4 batch 15.
+The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches, except the three `policy-guards` pre-entry gates flipped to Blood primary in Phase 4 batch 10, the `companion-guard` command authorization flipped in Phase 4 batch 13, and the `systemone` promotion gate flipped in Phase 4 batch 15.
 
 **Phase 4 batch 9 — settlement shortfall guard Blood primary.** The settlement sale-impact guard (`evaluateShortfallBlocksKernel` in `engine/cycle/blood-exit-pipeline.ts`, called from `resolveSettlementSaleChunk` in `engine/autonomous/settlement-execution.ts`) now evaluates the `shortfall` family's `settlement_shortfall_blocks` kernel as the PRIMARY computation through `runBloodKernelPrimary` (`engine/blood-kernels-worker.ts`): the persistent worker is always used (it no longer depends on `PRISM_BLOOD_KERNEL_WORKER`) and there is no TypeScript twin. The duplicated TypeScript BigInt predicate (`settlementShortfallBlocks`) and the `autonomous-runtime` re-export are deleted; `settlementLegsFixedUsd` stays as the input projection, and the committed fixture `native/blood/fixtures/settlement-shortfall-cases.json` plus `scripts/blood/parity.ts` (`shortfall`) and the Lean twin are the frozen oracle. Quote probing, dyadic chunking, job persistence and settlement submission stay TypeScript by rule.
 
@@ -2267,6 +2269,48 @@ Failure policy per gate (missing binary, worker crash/timeout, malformed respons
 **Phase 4 batch 12 — `strategy-guards` / `tx-priority` / `version-policy` Blood-primary.** The integer decision math of the strategy guards, the transaction priority/tip selection input, and the version-policy action check now dispatches the Blood kernels as the primary implementation: `clampedPriorityFeeKernel`, `driftGateRejectedKernel`, `paperFeeAccrualAllowedKernel` and `versionPolicyBlocksActionKernel` in `engine/blood-policy-kernels.ts` always dispatch through the persistent worker regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin. The retired duplicated TypeScript predicates are `cappedPriorityFeeMicroLamports` (plus its private `effectiveMicroLamports`/`boundedPositiveInteger` helpers) in `engine/tx-priority.ts`, the `txPriorityTsOracle` mirror in `engine/blood-policy-kernels.ts`, `driftGateRejected` in `engine/strategy-service.ts`, `paperFeeAccrualAllowed` in `engine/cycle/live-pool-valuation.ts`, and `versionPolicyBlocksAction` in `engine/version-policy.ts`. Callers migrated before deletion: the static priority-fee instruction selector is now async (`selectedPriorityFeeInstruction`, `applyVersionedTransactionGuards`, `applyLegacyTransactionGuards` and every adapter/legacy/compiled guard site); the proposal hard floor receives the kernel's drift verdict (`driftHardFloorReason` requires it), the System One shadow heuristic takes the precomputed verdict, paper fee accrual calls the kernel directly, and the CLI policy preview (`prism update --check-policy --json`) uses a short-lived worker it closes before returning.
 
 Failure policy per gate (worker unavailable, worker crash/timeout, malformed response, or an input outside the kernel's integer domain): `strategy-guards` `drift_rejects` fails CLOSED (reject the ENTER — irreversible spend must not be admitted by an unavailable momentum-floor check; the deterministic facts-based drift gate stays active independently); `strategy-guards` `accrual_allowed` fails CLOSED to no accrual (never fabricate paper fee income); `tx-priority` fails SAFE to a zero priority fee (the optional fee is omitted or replaced by an explicit zero price, so the hard lamport cap can never be exceeded and the transaction still submits); `version-policy` fails OPEN (do not block ENTER), matching the module's documented trust model that a verification outage never halts trading, and only ENTER can ever be blocked. Skipped subkernels are unchanged: `strategy-guards` `fee_known` (`hasMeasuredFees` is a synchronous provenance predicate consumed across the metrics pipeline) and `version-policy` `blocks_enter` (the fail-open state conjunction is computed from signed policy bytes, semver and the observation clock; only the action gate moves). The committed fixtures, parity checks and tests remain as the frozen oracle (`scripts/blood/gen-*-fixtures.ts` keep fixture-authoring copies of the retired predicates, `parity-strategy-guard.ts`/`parity-tx-priority.ts`/`parity-version-policy.ts` compare Blood and fixture expectations without the deleted TS twins, and the test serve shim answers the four primary families in single and batch form).
+
+**Phase 4 batch 13 — `companion-guard` Blood primary.** The companion chat command
+guard (`authorizeCompanionCommandKernel` in `engine/blood-policy-kernels.ts`,
+called by the companion bot router in `engine/companion-bot-router.ts`) now
+dispatches the `companion-guard` family as the PRIMARY computation through the
+shared primary batch path (`primary: true` on the task in `runPolicyKernelBatch`,
+which calls the persistent worker regardless of `PRISM_BLOOD_KERNEL_WORKER` /
+`PRISM_BLOOD_KERNEL_SHADOW`) and there is no TypeScript twin. The duplicated
+TypeScript evaluation oracle is deleted from `engine/companion-guard.ts`:
+`evaluateCompanionCommandGuard` (with `mutationVerdict`, `commandClassOfCode`,
+`isApprovalCommandCode`, `confirmationExpired`, `decisionOf`, `CompanionGuardKernelInput`)
+and `authorizeCompanionCommand`. The module keeps the projection data: the
+frozen command-code and verdict-code tables, `COMPANION_COMMANDS`,
+`COMPANION_APPROVAL_COMMANDS`, the hard-blocked config-key set,
+`classifyCompanionConfigKey`, `companionCommandCode`, `companionCommandName`
+and the new `projectCompanionCommandRequest` (allowlist membership, command
+code, key class, confirmation-timing normalization). Every caller migrated: the
+router and `blood:probe` already call `authorizeCompanionCommandKernel`; the
+fixture/parity/Lean-test oracle lives on in
+`scripts/blood/oracle-companion-guard.ts`, and `bench/companion-guard.test.ts`
+pins the kernel path while `bench/blood-policy-kernels.test.ts` covers primary
+dispatch with both flags off. Frozen oracle kept:
+`native/blood/fixtures/companion-guard-cases.json` (782 rows),
+`scripts/blood/companion-guard-projection.ts`,
+`scripts/blood/parity-companion-guard.ts`, `scripts/blood/gen-companion-guard-fixtures.ts`
+and the Lean twins.
+
+Failure policy (worker-absent) — fail CLOSED. When the kernel cannot answer —
+missing Blood binary, worker crash, request timeout, malformed JSON, a
+schema-invalid response, a typed kernel error, or a non-integer command code —
+the guard logs the primary fallback and returns verdict `unknown-command`
+(code 7) with `allowed: false`, `requiresConfirmation: false` and a null
+`commandClass`. Chat is untrusted input and reads are authorization-gated too,
+so an unavailable guard never admits a read, a mutation, or opens a
+confirmation prompt; the bot replies with the unknown-command denial. Primary
+evaluations increment the same per-family counters as the soak path (failures
+count as `fallbacks`), so `GET /v1/capabilities` → `bloodKernel` and
+`bun run blood:probe` keep reporting the family. Skipped parts (stay TS, not
+float math): the string comparisons for chat allowlist membership and config-key
+classification, command-code lookup and the confirmation-timing projection
+(missing or non-integer timings project to the fail-closed expired state rather
+than invalid u64/i64 values). The family has no float-dependent decision math.
 
 ## Phase 4 batch 5 — market-gate and downtrend-guard primary
 

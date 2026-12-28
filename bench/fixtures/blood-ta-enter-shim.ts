@@ -6,9 +6,9 @@
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
  * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`,
- * `maker-unwind`, `strategy-guards`, `tx-priority`, `version-policy`) over both
- * single and batch NDJSON lines, and rejects every other family (those stay
- * behind the opt-in worker flag in tests).
+ * `maker-unwind`, `strategy-guards`, `tx-priority`, `version-policy`,
+ * `companion-guard`) over both single and batch NDJSON lines, and rejects every
+ * other family (those stay behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 import type { JsonValue } from "../../engine/types.js";
@@ -193,6 +193,18 @@ interface VersionPolicyStateCase {
   verified: boolean;
   in_grace: boolean;
   version_below: boolean;
+}
+
+interface CompanionGuardCase {
+  name: string;
+  chat_allowlisted: boolean;
+  command_code: number;
+  mutations_enabled: boolean;
+  sensitive_key: boolean;
+  confirmed: boolean;
+  now_ms: number;
+  expires_at_ms: number;
+  ttl_ms: number;
 }
 
 interface ServeRequest {
@@ -680,6 +692,30 @@ function versionPolicyAnswer(family: string, rawArgs: string | undefined): Serve
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+/** Frozen copy of the retired companion command-guard decision table. */
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen decision table.
+function companionGuardVerdict(c: CompanionGuardCase): number {
+  if (!c.chat_allowlisted) return 3;
+  if (c.command_code >= 1 && c.command_code <= 8) return 0;
+  if (!(c.command_code >= 9 && c.command_code <= 15)) return 7;
+  if (!c.mutations_enabled) return 4;
+  if (c.command_code === 15 && c.sensitive_key) return 5;
+  if (c.command_code === 10 || c.command_code === 11 || c.command_code === 12) {
+    if (c.ttl_ms <= 0 || c.now_ms > c.expires_at_ms) return 6;
+    if (!c.confirmed) return 2;
+  }
+  return 1;
+}
+
+function companionGuardAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: CompanionGuardCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map((c) => ({
+    name: c.name,
+    verdict: companionGuardVerdict(c),
+  }));
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 // oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen kernel families.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
@@ -713,6 +749,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return txPriorityAnswer(family, rawArgs);
     case "version-policy":
       return versionPolicyAnswer(family, rawArgs);
+    case "companion-guard":
+      return companionGuardAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

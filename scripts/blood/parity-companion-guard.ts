@@ -1,9 +1,11 @@
 // Parity family: W16 companion command-guard integer kernels.
 //
-// TS oracle is `evaluateCompanionCommandGuard` (with the bot-facing
+// Frozen TS oracle is `evaluateCompanionCommandGuard` in
+// `scripts/blood/oracle-companion-guard.ts` (with the bot-facing
 // `authorizeCompanionCommand` re-checked) via the shared projection in
 // `scripts/blood/companion-guard-projection.ts`; fixtures come from
-// `scripts/blood/gen-companion-guard-fixtures.ts`.
+// `scripts/blood/gen-companion-guard-fixtures.ts`. The production twin was
+// retired in Phase 4 batch 13 when the family went Blood primary.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {

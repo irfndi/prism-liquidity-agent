@@ -10,7 +10,10 @@
  * it dispatches through the worker regardless of the opt-in flags and carries
  * no TypeScript twin (see `screenToken2022MintsKernel`). The `systemone`
  * promotion gate (cohort floor + promotion conjunction) is Blood primary
- * (Phase 4 batch 15) with the same no-twin primary dispatch.
+ * (Phase 4 batch 15) with the same no-twin primary dispatch. The
+ * `companion-guard` chat command authorization is Blood primary (Phase 4
+ * batch 13) with the same no-twin primary dispatch; the command-code and
+ * config-key projection data stay TypeScript.
  *
  * The `tx-priority`, `strategy-guards` and `version-policy` families are
  * Blood-primary (Phase 4 batch 12): they always dispatch through the
@@ -32,10 +35,9 @@ import {
   type BloodKernelWorker,
 } from "./blood-kernels-worker.js";
 import {
-  authorizeCompanionCommand,
-  classifyCompanionConfigKey,
-  companionCommandCode,
   COMPANION_GUARD_VERDICT_CODES,
+  projectCompanionCommandRequest,
+  type CompanionCommandClass,
   type CompanionCommandRequest,
   type CompanionGuardDecision,
   type CompanionGuardVerdict,
@@ -270,9 +272,9 @@ export async function rebalanceDirectionOkKernel(
 // ─── companion-guard ─────────────────────────────────────────────────────────
 
 const companionGuardRowSchema = z
-  .array(z.object({ name: z.string(), verdict: z.number().int() }))
+  .array(z.object({ name: z.string(), verdict: z.number().int().min(0).max(7) }))
   .length(1)
-  .transform((rows) => rows[0]?.verdict ?? 0);
+  .transform((rows) => rows[0]?.verdict ?? 7);
 
 function companionVerdictFromCode(code: number): CompanionGuardVerdict {
   switch (code) {
@@ -295,7 +297,7 @@ function companionVerdictFromCode(code: number): CompanionGuardVerdict {
   }
 }
 
-function companionCommandClass(commandCode: number): "read" | "mutation" | null {
+function companionCommandClass(commandCode: number): CompanionCommandClass | null {
   if (!Number.isInteger(commandCode)) return null;
   if (commandCode >= 1 && commandCode <= 8) return "read";
   if (commandCode >= 9 && commandCode <= 15) return "mutation";
@@ -315,42 +317,45 @@ function companionDecisionFromVerdict(
   };
 }
 
+/**
+ * Worker-unavailable failure policy for the companion command guard: fail
+ * CLOSED (deny). Chat is untrusted input and reads are authorization-gated
+ * too, so a guard that cannot be evaluated must never allow a read, a
+ * mutation, or start a confirmation prompt; it denies as an unknown command.
+ */
+const COMPANION_GUARD_FAILURE_CODE = COMPANION_GUARD_VERDICT_CODES["unknown-command"];
+
+/**
+ * Blood-primary companion chat command guard. Projects the frozen command
+ * code, config-key class, chat allowlist and confirmation timings and
+ * dispatches the `companion-guard` kernel regardless of the opt-in
+ * worker/shadow flags, with no TypeScript twin.
+ */
 // oxlint-disable-next-line complexity -- kernel projection guards + batch dispatch
 export async function authorizeCompanionCommandKernel(
   request: CompanionCommandRequest,
   deps: PolicyKernelDeps = {},
 ): Promise<CompanionGuardDecision> {
-  const fallback = authorizeCompanionCommand(request);
-  const chatAllowlisted =
-    request.chatId.trim().length > 0 && request.allowlistedChatIds.includes(request.chatId);
-  const commandCode = companionCommandCode(request.command);
-  const sensitiveKey =
-    request.command === "config-set" &&
-    request.configKey !== null &&
-    request.configKey !== undefined &&
-    classifyCompanionConfigKey(request.configKey) === "blocked-sensitive";
-  const expiresRaw = request.expiresAtMs ?? Number.NaN;
-  const ttlRaw = request.ttlMs ?? Number.NaN;
-  const timingFresh = safeInt(request.nowMs) && safeInt(expiresRaw) && safeInt(ttlRaw);
-  const nowMs = safeInt(request.nowMs) ? request.nowMs : 0;
-  const expiresAtMs = timingFresh ? expiresRaw : 0;
-  const ttlMs = timingFresh ? ttlRaw : 0;
-  if (!safeInt(commandCode)) {
-    return fallback;
+  const projection = projectCompanionCommandRequest(request);
+  if (!safeInt(projection.commandCode)) {
+    return companionDecisionFromVerdict(
+      companionVerdictFromCode(COMPANION_GUARD_FAILURE_CODE),
+      projection.commandCode,
+    );
   }
   const args: JsonValue = {
     cases: [
       {
         name: "companion-guard",
-        chat_allowlisted: chatAllowlisted,
-        command_code: commandCode,
-        mutations_enabled: request.mutationsEnabled,
-        sensitive_key: sensitiveKey,
-        confirmed: request.confirmed === true,
-        now_ms: nowMs,
-        expires_at_ms: expiresAtMs,
-        ttl_ms: ttlMs,
-        expected_code: fallback.code,
+        chat_allowlisted: projection.chatAllowlisted,
+        command_code: projection.commandCode,
+        mutations_enabled: projection.mutationsEnabled,
+        sensitive_key: projection.sensitiveKey,
+        confirmed: projection.confirmed,
+        now_ms: projection.nowMs,
+        expires_at_ms: projection.expiresAtMs,
+        ttl_ms: projection.ttlMs,
+        expected_code: 0,
       },
     ],
   };
@@ -360,12 +365,16 @@ export async function authorizeCompanionCommandKernel(
         family: KERNEL_FAMILY.companionGuard,
         args,
         schema: companionGuardRowSchema,
-        fallback: () => fallback.code,
+        fallback: () => COMPANION_GUARD_FAILURE_CODE,
+        primary: true,
       },
     ] as const,
     deps,
   );
-  return companionDecisionFromVerdict(companionVerdictFromCode(verdictCode), commandCode);
+  return companionDecisionFromVerdict(
+    companionVerdictFromCode(verdictCode),
+    projection.commandCode,
+  );
 }
 
 // wallet-reserve primary dispatch lives in engine/wallet-reserve-kernels.ts

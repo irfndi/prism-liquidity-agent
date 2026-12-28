@@ -2,22 +2,28 @@ import { isEnvOnlyConfigKey } from "./config/fields.js";
 import { DB_CONFIG_KEYS } from "./db-config.js";
 
 /**
- * Companion chat command authorization + mutation guard (pure, integer-exact).
+ * Companion chat command authorization projection and frozen guard data
+ * (pure, integer-exact).
  *
  * A companion bot (Telegram, Discord, Slack, a dashboard, an AI harness) reads
  * Prism through the read-only surfaces (CLI `--json`, the loopback `/v1` API,
  * MCP reads) and may relay operator commands from chat. Chat is untrusted
- * input: every command must pass this guard BEFORE the bot touches a read, a
+ * input: every command must pass the guard BEFORE the bot touches a read, a
  * proposal write, a config write, or a confirmation flow. The policy is
  * fail-closed and has no side effects; the bot transport owns signatures,
  * tokens, and delivery.
  *
- * The same decision table is ported 1:1 to Lean 4
- * (`companion_cmd_guard` in `native/lean/PrismFormal/Kernels.lean`, laws in
- * `Laws.lean`) and Blood (`native/blood/companion_guard_kernels.blood`) with
- * differential fixtures (`native/blood/fixtures/companion-guard-cases.json`).
- * Command codes, verdict codes and the evaluation order are a frozen integer
- * contract: change them in all three lanes together.
+ * Since Phase 4 batch 13 the authorization decision is the Blood
+ * `companion-guard` kernel (`native/blood/companion_guard_kernels.blood`),
+ * dispatched as the primary and only computation by
+ * `authorizeCompanionCommandKernel` (`engine/blood-policy-kernels.ts`). This
+ * module keeps the frozen command/verdict tables, the chat-writable config-key
+ * projection and the request → integer/boolean projection; the duplicated
+ * TypeScript evaluation oracle (`evaluateCompanionCommandGuard`,
+ * `authorizeCompanionCommand`) lives on only as the parity/test oracle in
+ * `scripts/blood/oracle-companion-guard.ts`. Command codes, verdict codes and
+ * the evaluation order are a frozen integer contract: change them in Lean, the
+ * Blood kernel and the oracle together.
  *
  * Failure modes guarded (enumerated before coding):
  *   - an unknown / unallowlisted chat: DENY every command, including reads
@@ -77,16 +83,7 @@ export const COMPANION_COMMANDS: ReadonlyArray<CompanionCommand> = [
 ];
 
 /** Command class: reads are always allowed for an allowlisted chat; mutations need the opt-in. */
-type CompanionCommandClass = "read" | "mutation";
-
-/**
- * Frozen command-code ranges (mirrored in the Lean/Blood kernels): 1..8 are
- * reads, 9..15 are mutations, everything else is an unknown command.
- */
-const FIRST_READ_CODE = 1;
-const LAST_READ_CODE = 8;
-const FIRST_MUTATION_CODE = 9;
-const LAST_MUTATION_CODE = 15;
+export type CompanionCommandClass = "read" | "mutation";
 
 /** Approval commands need an explicit, fresh confirmation before they execute. */
 export const COMPANION_APPROVAL_COMMANDS: ReadonlyArray<CompanionCommand> = [
@@ -170,38 +167,8 @@ export function companionCommandName(code: number): CompanionCommand | null {
   return null;
 }
 
-function commandClassOfCode(code: number): CompanionCommandClass | null {
-  if (code >= FIRST_READ_CODE && code <= LAST_READ_CODE) return "read";
-  if (code >= FIRST_MUTATION_CODE && code <= LAST_MUTATION_CODE) return "mutation";
-  return null;
-}
-
-function isApprovalCommandCode(code: number): boolean {
-  return (
-    code === COMPANION_COMMAND_CODES.approve ||
-    code === COMPANION_COMMAND_CODES.reject ||
-    code === COMPANION_COMMAND_CODES.close
-  );
-}
-
-/**
- * Expiry is a hard deny: a non-positive TTL, a passed deadline, or a clock/TTL
- * value the guard cannot read as a safe integer all mean the confirmation can
- * no longer be proven fresh.
- */
-function confirmationExpired(nowMs: number, expiresAtMs: number, ttlMs: number): boolean {
-  if (
-    !Number.isSafeInteger(nowMs) ||
-    !Number.isSafeInteger(expiresAtMs) ||
-    !Number.isSafeInteger(ttlMs)
-  ) {
-    return true;
-  }
-  return ttlMs <= 0 || nowMs > expiresAtMs;
-}
-
-/** Integer kernel input: the projection the Lean/Blood kernels consume. */
-export interface CompanionGuardKernelInput {
+/** Integer kernel projection: the fields the Blood `companion-guard` kernel consumes. */
+export interface CompanionGuardProjection {
   /** The chat id is on the operator's allowlist (evaluated by the host). */
   readonly chatAllowlisted: boolean;
   /** Frozen command code; 0 or out-of-range is an unknown command. */
@@ -231,63 +198,6 @@ export interface CompanionGuardDecision {
   readonly commandClass: CompanionCommandClass | null;
 }
 
-function decisionOf(
-  verdict: CompanionGuardVerdict,
-  commandClass: CompanionCommandClass | null,
-): CompanionGuardDecision {
-  return {
-    verdict,
-    code: COMPANION_GUARD_VERDICT_CODES[verdict],
-    allowed: verdict === "allowed-read" || verdict === "allowed-mutation",
-    requiresConfirmation: verdict === "confirmation-required",
-    commandClass,
-  };
-}
-
-/**
- * The authorization kernel. Evaluation order is the contract:
- * chat allowlist → command class → mutation opt-in → sensitive key →
- * approval expiry → approval confirmation → allow.
- */
-function mutationVerdict(
-  input: CompanionGuardKernelInput,
-  commandClass: CompanionCommandClass,
-): CompanionGuardDecision {
-  if (!input.mutationsEnabled) {
-    return decisionOf("mutations-disabled", commandClass);
-  }
-  if (input.commandCode === COMPANION_COMMAND_CODES["config-set"] && input.sensitiveKey) {
-    return decisionOf("sensitive-key-blocked", commandClass);
-  }
-  if (isApprovalCommandCode(input.commandCode)) {
-    if (confirmationExpired(input.nowMs, input.expiresAtMs, input.ttlMs)) {
-      return decisionOf("confirmation-expired", commandClass);
-    }
-    if (!input.confirmed) {
-      return decisionOf("confirmation-required", commandClass);
-    }
-  }
-  return decisionOf("allowed-mutation", commandClass);
-}
-
-export function evaluateCompanionCommandGuard(
-  input: CompanionGuardKernelInput,
-): CompanionGuardDecision {
-  const commandClass = Number.isInteger(input.commandCode)
-    ? commandClassOfCode(input.commandCode)
-    : null;
-  if (!input.chatAllowlisted) {
-    return decisionOf("unallowlisted-chat", commandClass);
-  }
-  if (commandClass === "read") {
-    return decisionOf("allowed-read", commandClass);
-  }
-  if (commandClass === null) {
-    return decisionOf("unknown-command", commandClass);
-  }
-  return mutationVerdict(input, commandClass);
-}
-
 /** Host-facing request: chat identity, command name, and the optional key/confirmation. */
 export interface CompanionCommandRequest {
   readonly chatId: string;
@@ -307,30 +217,53 @@ export interface CompanionCommandRequest {
 }
 
 /**
- * Authorize one chat command end to end: allowlist membership, command code,
- * key classification, and confirmation freshness feed the same kernel.
+ * Project one chat command request onto the kernel's integer/boolean input:
+ * allowlist membership, frozen command code, config-key class, and the
+ * confirmation timing fields. Missing or non-integer confirmation timings
+ * project to the fail-closed expired state (`ttlMs: 0`) rather than invalid
+ * u64/i64 values; non-approval commands never read them.
  */
-export function authorizeCompanionCommand(
+export function projectCompanionCommandRequest(
   request: CompanionCommandRequest,
-): CompanionGuardDecision {
-  const chatAllowlisted =
-    request.chatId.trim().length > 0 && request.allowlistedChatIds.includes(request.chatId);
-  const commandCode = companionCommandCode(request.command);
-  const sensitiveKey =
-    request.command === "config-set" &&
-    request.configKey !== null &&
-    request.configKey !== undefined &&
-    classifyCompanionConfigKey(request.configKey) === "blocked-sensitive";
-  return evaluateCompanionCommandGuard({
-    chatAllowlisted,
-    commandCode,
+): CompanionGuardProjection {
+  const timing = companionRequestTiming(request);
+  return {
+    chatAllowlisted: isAllowlistedChat(request),
+    commandCode: companionCommandCode(request.command),
     mutationsEnabled: request.mutationsEnabled,
-    sensitiveKey,
+    sensitiveKey: isSensitiveConfigTarget(request),
     confirmed: request.confirmed === true,
-    nowMs: request.nowMs,
-    // Missing confirmation fields become NaN so the kernel fails closed as
-    // expired for approval commands; non-approval commands never read them.
-    expiresAtMs: request.expiresAtMs ?? Number.NaN,
-    ttlMs: request.ttlMs ?? Number.NaN,
-  });
+    ...timing,
+  };
+}
+
+function isAllowlistedChat(request: CompanionCommandRequest): boolean {
+  return request.chatId.trim().length > 0 && request.allowlistedChatIds.includes(request.chatId);
+}
+
+function isSensitiveConfigTarget(request: CompanionCommandRequest): boolean {
+  if (request.command !== "config-set") return false;
+  const key = request.configKey;
+  if (key === null || key === undefined) return false;
+  return classifyCompanionConfigKey(key) === "blocked-sensitive";
+}
+
+interface CompanionGuardTiming {
+  readonly nowMs: number;
+  readonly expiresAtMs: number;
+  readonly ttlMs: number;
+}
+
+function companionRequestTiming(request: CompanionCommandRequest): CompanionGuardTiming {
+  const expiresRaw = request.expiresAtMs ?? Number.NaN;
+  const ttlRaw = request.ttlMs ?? Number.NaN;
+  const timingFresh =
+    Number.isSafeInteger(request.nowMs) &&
+    Number.isSafeInteger(expiresRaw) &&
+    Number.isSafeInteger(ttlRaw);
+  return {
+    nowMs: Number.isSafeInteger(request.nowMs) ? request.nowMs : 0,
+    expiresAtMs: timingFresh ? expiresRaw : 0,
+    ttlMs: timingFresh ? ttlRaw : 0,
+  };
 }

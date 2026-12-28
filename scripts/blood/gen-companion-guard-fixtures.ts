@@ -1,11 +1,14 @@
 // Generates the Blood parity fixture table for the W16 companion command-guard
 // integer kernel (`native/blood/companion_guard_kernels.blood`).
 //
-// Oracle: `engine/companion-guard.ts` (`evaluateCompanionCommandGuard`, with the
-// bot-facing `authorizeCompanionCommand` projection re-checked by the parity
-// driver). Every row stores the kernel projection (chat allowlist membership,
-// command code, key class) beside the raw chat/key inputs, so the parity gate
-// can re-derive both the projection and the expected verdict on every run.
+// Oracle: `scripts/blood/oracle-companion-guard.ts`
+// (`evaluateCompanionCommandGuard`, with the bot-facing
+// `authorizeCompanionCommand` projection re-checked by the parity driver). The
+// production TS twin was retired in Phase 4 batch 13 when the family went
+// Blood primary. Every row stores the kernel projection (chat allowlist
+// membership, command code, key class) beside the raw chat/key inputs, so the
+// parity gate can re-derive both the projection and the expected verdict on
+// every run.
 //
 // Regenerate with: bun run scripts/blood/gen-companion-guard-fixtures.ts
 
