@@ -7,21 +7,21 @@
  * output contract stays unchanged so backtest drivers, recorded-cycle tests
  * and the live-vs-replay parity harness consume the same shapes as before.
  */
-import type { AgentDecision, PoolMetrics, SignalWeights } from "../types.js";
-import type { RiskConfig } from "../risk-service.js";
-import type { CloseCostKnobs } from "../hold-policy.js";
-import type { TaExhaustionPolicy } from "../ta-exhaustion.js";
-import type { HotWindowConfig } from "../hot-window.js";
+import type { AgentDecision, PoolMetrics, SignalWeights } from "../../../engine/types.js";
+import type { RiskConfig } from "../../../engine/risk-service.js";
+import type { CloseCostKnobs } from "../../../engine/hold-policy.js";
+import type { TaExhaustionPolicy } from "../../../engine/ta-exhaustion.js";
+import type { HotWindowConfig } from "../../../engine/hot-window.js";
 import {
   buildQuantizedAccountFacts,
   buildQuantizedDecisionPolicy,
   buildQuantizedPoolContext,
   buildQuantizedPoolFacts,
   buildQuantizedPositionFacts,
-} from "./quantized-pool-context.js";
+} from "../../../engine/cycle/quantized-pool-context.js";
 import { decidePool, decidePoolResultToReplayFields } from "./decide-pool.js";
 
-export { nextTrailingBreachCount, trailingStopFires } from "./decide-pool.js";
+export { nextTrailingBreachCount, trailingStopFires } from "../../../engine/cycle/decide-pool.js";
 
 export interface ReplayPosition {
   readonly positionPubKey: string;

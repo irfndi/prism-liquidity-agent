@@ -51,8 +51,8 @@ import {
   driftEnterGateRejected,
   evaluateEnterCandidateVerdict,
   feeIlEnterFloorRejected,
+  type EnterCandidateKernelDecisions,
 } from "./decide-pool.js";
-import type { CandidateGateKernelDecisions } from "../strategy-service.js";
 import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
@@ -1510,7 +1510,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         },
         () => !pool.known.feesMeasured,
       );
-      let candidateKernel: CandidateGateKernelDecisions;
+      let candidateKernel: EnterCandidateKernelDecisions;
       if (batchResult !== null) {
         const volume: VolumeAuthDecision | undefined =
           volumeReq === null ? undefined : volumeReq.read(batchResult)["candidate"];

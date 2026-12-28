@@ -5,7 +5,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import bs58 from "bs58";
 import { Keypair, MessageV0, ComputeBudgetProgram, VersionedTransaction } from "@solana/web3.js";
-import { evaluateAgentProposal, evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
+import {
+  evaluateAgentProposalReplay as evaluateAgentProposal,
+  evaluateRiskReplay as evaluateRisk,
+  type RiskConfig,
+} from "../ops/backtest/replay/risk.js";
 import type { RiskContext } from "../engine/services.js";
 import type {
   AgentDecision,

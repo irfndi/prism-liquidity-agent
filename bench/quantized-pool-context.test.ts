@@ -21,15 +21,14 @@ import {
   type QuantizedPositionInput,
 } from "../engine/cycle/quantized-pool-context.js";
 import {
+  evaluateReplayEnterCandidate as evaluateEnterCandidateVerdict,
+  evaluateReplayFeeIlExit as evaluateFeeIlExit,
+  evaluateReplayFeeIlEnterFloorRejected as feeIlEnterFloorRejected,
+  evaluateReplayTrailingStopExit as evaluateTrailingStopExit,
+  evaluateReplayVolumeAuthExit as evaluateVolumeAuthExit,
   decidePool,
-  evaluateEnterCandidateVerdict,
-  evaluateFeeIlExit,
-  evaluateTrailingStopExit,
-  evaluateVolumeAuthExit,
-  feeIlEnterFloorRejected,
-  nextTrailingBreachCount,
-  trailingStopFires,
-} from "../engine/cycle/decide-pool.js";
+} from "../ops/backtest/replay/decide-pool.js";
+import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/decide-pool.js";
 import { matchStrategyLane } from "../engine/cycle/strategy-lane.js";
 import {
   NO_ADVISORY_PLUGINS,

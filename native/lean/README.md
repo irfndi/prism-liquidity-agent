@@ -2,7 +2,7 @@
 
 Pure strategy/risk/gate math ported from the TS source of truth
 (`engine/strategy-service.ts`, `engine/cycle/live-evaluate-pool.ts` and its
-`engine/cycle/` helpers — `engine/cycle/evaluate-pool.ts`,
+`engine/cycle/` helpers — `ops/backtest/replay/evaluate-pool.ts`,
 `engine/cycle/live-exit-evaluation.ts`, `engine/cycle/live-entry-gates.ts`,
 `engine/cycle/live-decision-risk.ts`, `engine/cycle/launch-helpers.ts` —
 `engine/ta-exhaustion.ts`, `engine/ta-signals.ts`, `engine/pnl.ts`,

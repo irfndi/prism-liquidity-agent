@@ -5,7 +5,10 @@
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { evaluateRisk, type RiskConfig } from "../../engine/risk-service.js";
+import {
+  evaluateRiskReplay as evaluateRisk,
+  type RiskConfig,
+} from "../../ops/backtest/replay/risk.js";
 import type { RiskContext } from "../../engine/services.js";
 import type {
   ActionType,
@@ -22,8 +25,9 @@ import {
   replaySettlementRetryState,
   replayVolumeAuthFeeRateCeilingBps as volumeAuthFeeRateCeilingBps,
   replayVolumeAuthFeeRateOutlier as volumeAuthFeeRateOutlier,
-} from "../../engine/ops-market-guards-replay.js";
-import { DLMMStrategy } from "../../engine/strategy-service.js";
+} from "../../ops/backtest/replay/ops-market-guards.js";
+import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
+import { replayVolumeAuthFeeBand } from "../../ops/backtest/replay/ops-market-guards.js";
 import { isTransientSettlementError } from "../../engine/autonomous/settlement-retry.js";
 import { outcomeName } from "./ops-market-guard-projection.js";
 
@@ -369,9 +373,11 @@ function feeOutlierExpect(c: FeeOutlierCase): boolean {
     c.base_bps,
     c.dynamic_bps,
   );
+  const bandPool = volumeAuthPool(c);
   const poolOutlier = DLMMStrategy.checkVolumeAuthenticity(
-    volumeAuthPool(c),
+    bandPool,
     c.measured,
+    replayVolumeAuthFeeBand(c.measured, volumeAuthFeeRateBandFacts(bandPool)),
   ).flags.some((f) => f.includes("outlier"));
   if (pure !== poolOutlier) {
     throw new Error(`volume_auth_fee_outlier pure/production drift at ${c.name}`);

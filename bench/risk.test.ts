@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { evaluateRisk, evaluateAgentProposal } from "../engine/risk-service.js";
+import {
+  evaluateAgentProposalReplay as evaluateAgentProposal,
+  evaluateRiskReplay as evaluateRisk,
+} from "../ops/backtest/replay/risk.js";
 import type { AgentDecision, AgentProposal, Position } from "../engine/types.js";
 import { defaultAppConfig, asOwner } from "./helpers.js";
 

@@ -1,3 +1,4 @@
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, it, expect } from "vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -302,7 +303,14 @@ function recordBenchDecision() {
     const audit = yield* AuditService;
     const db = yield* DbService;
     const pool = makePool();
-    const metrics = DLMMStrategy.computeMetrics(pool, makeBinArray(5000, 20), 90_000);
+    const metrics = DLMMStrategy.computeMetrics(
+      pool,
+      makeBinArray(5000, 20),
+      90_000,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(pool),
+    );
     yield* audit.recordDecision({
       timestamp: T0,
       cycleId: "perf-cycle",

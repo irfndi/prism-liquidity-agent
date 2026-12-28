@@ -72,7 +72,7 @@ describe("brokenRule: engine layering", () => {
 
   it("allows intra-engine and package imports", () => {
     expect(brokenRule("engine/program.ts", "./strategy-service.js")).toBeNull();
-    expect(brokenRule("engine/cycle/evaluate-pool.ts", "../types.js")).toBeNull();
+    expect(brokenRule("ops/backtest/replay/evaluate-pool.ts", "../types.js")).toBeNull();
     expect(brokenRule("engine/program.ts", "effect")).toBeNull();
     expect(brokenRule("engine/program.ts", "../engine/types.js")).toBeNull();
   });
@@ -111,8 +111,8 @@ describe("brokenRule: production -> bench", () => {
 describe("resolveRelativeImport", () => {
   it("maps NodeNext .js specifiers and extensionless directories to source files", () => {
     expect(resolveRelativeImport("engine/run-engine.ts", "./program.js")).toBe("engine/program.ts");
-    expect(resolveRelativeImport("engine/program.ts", "./cycle/evaluate-pool")).toBe(
-      "engine/cycle/evaluate-pool.ts",
+    expect(resolveRelativeImport("ops/backtest/simulator.ts", "./replay/evaluate-pool")).toBe(
+      "ops/backtest/replay/evaluate-pool.ts",
     );
     expect(resolveRelativeImport("engine/program.ts", "effect")).toBeNull();
   });

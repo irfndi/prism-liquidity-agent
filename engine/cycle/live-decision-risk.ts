@@ -205,9 +205,6 @@ function resolveDecisionRiskResult(
         : undefined;
     const riskCtxWithTokenCap =
       tokenCapVerdict === undefined ? riskCtx : { ...riskCtx, tokenCapVerdict };
-    if (!deploysFreshCapital) {
-      return rt.risk.evaluate(decision, riskCtxWithTokenCap, undefined, capitalExit, opsGuards);
-    }
     const exposureUsd = riskCtx.openPositions
       .filter((p) => p.poolAddress === decision.poolAddress)
       .reduce((sum, p) => sum + p.currentValueUsd, 0);

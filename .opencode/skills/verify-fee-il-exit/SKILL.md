@@ -1,6 +1,6 @@
 ---
 name: verify-fee-il-exit
-description: Check the ONE fee/IL EXIT rule (measured Data API fees AND maturity AND known bin utilization AND ratio strictly below 0.5, shared by the replay, live and launch lanes) against the Lean kernel fee_exit_fires, its laws and veto control, and the Blood primary `fee-il` kernel family plus the frozen replay oracle and parity vectors. Use when touching engine/blood-fee-il-kernels.ts, engine/fee-il-model.ts, engine/fee-il-replay.ts, the fee/IL branches of engine/cycle/decide-pool.ts / engine/cycle/live-exit-evaluation.ts / engine/launch-position.ts, native/lean fee_exit_fires.
+description: Check the ONE fee/IL EXIT rule (measured Data API fees AND maturity AND known bin utilization AND ratio strictly below 0.5, shared by the replay, live and launch lanes) against the Lean kernel fee_exit_fires, its laws and veto control, and the Blood primary `fee-il` kernel family plus the frozen replay oracle and parity vectors. Use when touching engine/blood-fee-il-kernels.ts, engine/fee-il-model.ts, ops/backtest/replay/fee-il.ts, the fee/IL branches of engine/cycle/decide-pool.ts / engine/cycle/live-exit-evaluation.ts / engine/launch-position.ts, native/lean fee_exit_fires.
 ---
 
 # Verify the shared fee/IL EXIT predicate
@@ -10,7 +10,7 @@ description: Check the ONE fee/IL EXIT rule (measured Data API fees AND maturity
 Exactly one rule decides the capital-protection fee/IL exit: the Blood `fee-il`
 kernel family (`engine/blood-fee-il-kernels.ts`, primary on live paths) over the
 integer model projected at the ingestion edge (`engine/fee-il-model.ts`); the
-synchronous offline replay core keeps the frozen `engine/fee-il-replay.ts` copy
+synchronous offline replay core keeps the frozen `ops/backtest/replay/fee-il.ts` copy
 and `scripts/blood/oracle-fee-il.ts` is the frozen parity oracle. It fires only
 when **all four** hold:
 
@@ -49,7 +49,7 @@ which is exactly how a kernel and its TS twin stop meaning the same thing.
 
 - `engine/blood-fee-il-kernels.ts` — primary `fee-il` dispatch (EXIT fails
   SAFE; ENTER floor / candidate fail CLOSED).
-- `engine/fee-il-model.ts` — the integer model projection; `engine/fee-il-replay.ts`
+- `engine/fee-il-model.ts` — the integer model projection; `ops/backtest/replay/fee-il.ts`
   — the frozen synchronous replay copy; `scripts/blood/oracle-fee-il.ts` — the
   frozen parity/generator oracle.
 - Call sites (reviewed targets): `engine/cycle/decide-pool.ts` (replay),
@@ -72,7 +72,7 @@ which is exactly how a kernel and its TS twin stop meaning the same thing.
   asserts both outcomes and the veto occur in the sweep, and states the cent
   quantization band explicitly (0.499 maps to 50 centi).
 - Source scan: `bench/fee-il-exit.test.ts` fails on a bare fee/IL floor
-  comparison outside `engine/fee-il-replay.ts`, and asserts the live lanes
+  comparison outside `ops/backtest/replay/fee-il.ts`, and asserts the live lanes
   dispatch the Blood primary and replay uses the frozen copy.
 
 ## Tool and why
@@ -162,7 +162,7 @@ A check you have never seen fail proves nothing.
 
 | Covered files | Covered symbols |
 | --- | --- |
-| `engine/blood-fee-il-kernels.ts`, `engine/fee-il-model.ts`, `engine/fee-il-replay.ts` | Blood primary dispatch, integer model projection, frozen replay copy |
+| `engine/blood-fee-il-kernels.ts`, `engine/fee-il-model.ts`, `ops/backtest/replay/fee-il.ts` | Blood primary dispatch, integer model projection, frozen replay copy |
 | `engine/cycle/decide-pool.ts`, `engine/cycle/live-exit-evaluation.ts`, `engine/cycle/fee-il-live-kernels.ts`, `engine/launch-position.ts` | reviewed targets: replay, live and launch fee/IL branches |
 | `native/lean/PrismFormal/Kernels.lean`, `native/lean/Main.lean` | `fee_exit_fires` (4-arg) + probe dispatch |
 | `native/lean/PrismFormal/Laws.lean` | `modeled_never_forces_exit`, `fee_exit_requires_bin_known`, `fee_exit_launch_lane_requires_bin_known`, `bin_veto_is_the_only_difference`, `bin_veto_missing_fires_on_unknown_bins`, `bin_veto_spec_quiet_on_unknown_bins` |

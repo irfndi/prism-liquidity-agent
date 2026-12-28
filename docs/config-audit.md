@@ -284,7 +284,7 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `ENTRY_SIZE_WALLET_FRACTION` | `0.5` | number | 6 (engine/capital-deployment.ts, engine/cycle/live-entry-gates.ts) | operator decision |
 | `ENTRY_SIZING_MODE` | `?` | ? | 5 (engine/capital-deployment.ts, engine/cycle/live-entry-lanes.ts) | operator decision |
 | `ENTRY_STRATEGY_TYPE` | `?` | ? | 11 (engine/adapter/live/position-entry.ts, engine/cycle/live-decision-risk.ts) | operator decision |
-| `ENTRY_VOLUME_AUTH_MIN` | `DEFAULT_ENTRY_VOLUME_AUTH_MIN` | number | 5 (engine/cycle/evaluate-pool.ts, engine/cycle/live-entry-gates.ts) | operator decision |
+| `ENTRY_VOLUME_AUTH_MIN` | `DEFAULT_ENTRY_VOLUME_AUTH_MIN` | number | 5 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-entry-gates.ts) | operator decision |
 | `EVOLUTION_INTERVAL` | `5` | number | 3 (engine/cycle/startup-and-hydration.ts, engine/strategy-service.ts) | operator decision |
 | `EVOLUTION_MAX_CHANGE_PCT` | `0.2` | number | 1 (engine/cycle/startup-and-hydration.ts) | operator decision |
 | `EXIT_IMPACT_ENABLED` | `true` | boolean | 2 (engine/cycle/live-decision-execution.ts, engine/db-config.ts) | operator decision |
@@ -315,9 +315,9 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `FEE_CLAIM_INTERVAL_MS` | `24 * 60 * 60 * 1000` | number | 6 (engine/cycle/derived-money-audit.ts, engine/cycle/live-rebalance-dispatch.ts) | operator decision |
 | `FEE_DEATH_CONFIRM_TICKS` | `3` | number | 2 (engine/cycle/dynamic-fee-regime.ts, engine/db-config.ts) | operator decision |
 | `FEE_DEATH_RATIO_FLOOR` | `0.05` | number | 2 (engine/cycle/dynamic-fee-regime.ts, engine/db-config.ts) | operator decision |
-| `FEE_DECAY_EXIT_ENABLED` | `false` | boolean | 6 (engine/cycle/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
-| `FEE_DECAY_EXIT_MIN_AGE_MS` | `900_000` | number | 6 (engine/cycle/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
-| `FEE_DECAY_EXIT_PCT` | `0.25` | number | 6 (engine/cycle/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `FEE_DECAY_EXIT_ENABLED` | `false` | boolean | 6 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `FEE_DECAY_EXIT_MIN_AGE_MS` | `900_000` | number | 6 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `FEE_DECAY_EXIT_PCT` | `0.25` | number | 6 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
 | `FEE_DENSITY_COOLDOWN_MIN_MS` | `DEFAULT_FEE_DENSITY_COOLDOWN_MIN_MS` | number | 1 (engine/cooldown.ts) | operator decision |
 | `FEE_DENSITY_COOLDOWNS` | `true` | boolean | 1 (engine/cooldown.ts) | operator decision |
 | `FEE_DENSITY_HIGH_PCT` | `DEFAULT_FEE_DENSITY_HIGH_PCT` | number | 1 (engine/cooldown.ts) | operator decision |
@@ -354,7 +354,7 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `HEDGE_SHADOW_SLIPPAGE_BPS` | `5` | number | 1 (engine/paper-ledger.ts) | operator decision |
 | `HELIUS_API_KEY` | `(isTest ? "test-helius-key" : ""` | string | 467 (engine/adapter-retry.ts, engine/adapter/discovery.ts) | operator decision |
 | `HELIUS_DAS_DISABLED` | `false` | boolean | 1 (engine/adapter/live/prices-and-metadata.ts) | operator decision |
-| `HOLD_BIAS_ENABLED` | `false` | boolean | 5 (engine/cycle/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `HOLD_BIAS_ENABLED` | `false` | boolean | 5 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
 | `HOLDER_CLUSTER_MAX_INSIDER_PCT` | `20` | number | 2 (engine/cycle/holder-cluster-gate.ts, engine/db-config.ts) | operator decision |
 | `HOLDER_CLUSTER_MAX_SINGLE_OWNER_PCT` | `15` | number | 2 (engine/cycle/holder-cluster-gate.ts, engine/db-config.ts) | operator decision |
 | `HOLDER_CLUSTER_MAX_TOP10_PCT` | `60` | number | 2 (engine/cycle/holder-cluster-gate.ts, engine/db-config.ts) | operator decision |
@@ -377,9 +377,9 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `HOT_WINDOW_MIN_VOLUME_5M_USD` | `0` | number | 1 (engine/cycle/live-pool-support.ts) | operator decision |
 | `HOT_WINDOW_PRINTING_RATIO_1H` | `1` | number | 3 (engine/cycle/live-pool-support.ts, ops/backtest/replay-config.ts) | operator decision |
 | `HOT_WINDOW_REENTRY_BLOCK_MS` | `3_600_000` | number | 2 (engine/cycle/live-pool-support.ts, engine/db-config.ts) | operator decision |
-| `IL_DOMINANCE_EXIT_FACTOR` | `2` | number | 5 (engine/cycle/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
-| `IL_DOMINANCE_MIN_USD` | `5` | number | 5 (engine/cycle/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
-| `IL_PROTECTION_ENABLED` | `true` | boolean | 8 (engine/cycle/evaluate-pool.ts, engine/cycle/live-decision-risk.ts) | operator decision |
+| `IL_DOMINANCE_EXIT_FACTOR` | `2` | number | 5 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `IL_DOMINANCE_MIN_USD` | `5` | number | 5 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `IL_PROTECTION_ENABLED` | `true` | boolean | 8 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-decision-risk.ts) | operator decision |
 | `JITO_DONTFRONT_ENABLED` | `false` | boolean | 4 (engine/adapter/live/context.ts, engine/adapter/live/swaps-and-quotes.ts) | operator decision |
 | `JUPITER_API_KEY` | `(layered)` | string | 2 (engine/adapter/live/prices-and-metadata.ts, cli/setup.ts) | operator decision |
 | `JUPITER_SWAP_V2_BASE_URL` | `""` | string | 1 (engine/adapter/live/swaps-and-quotes.ts) | operator decision |
@@ -484,14 +484,14 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `MIN_COMPOUND_FEES_USD` | `0.5` | number | 4 (engine/cycle/live-claim-fees.ts, engine/cycle/live-pool-valuation.ts) | operator decision |
 | `MIN_ENTRY_SIZE_PCT` | `0` | number | 18 (engine/capital-deployment.ts, engine/config-conflicts.ts) | safety floor/kill switch |
 | `MIN_ENTRY_SIZE_USD` | `0` | number | 19 (engine/capital-deployment.ts, engine/config-conflicts.ts) | safety floor/kill switch |
-| `MIN_FEE_IL_RATIO` | `1.2` | number | 18 (engine/contracts/strategy-and-risk.ts, engine/cycle/evaluate-pool.ts) | safety floor/kill switch |
+| `MIN_FEE_IL_RATIO` | `1.2` | number | 18 (engine/contracts/strategy-and-risk.ts, ops/backtest/replay/evaluate-pool.ts) | safety floor/kill switch |
 | `MIN_POOL_TVL_USD` | `50_000` | number | 19 (engine/capital-deployment.ts, engine/config-conflicts.ts) | safety floor/kill switch |
 | `MIN_RANGE_HALF_WIDTH_PCT` | `5` | number | 5 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-evaluate-pool.ts) | operator decision |
 | `MIN_REBALANCE_INTERVAL_MS` | `24 * 60 * 60 * 1000` | number | 13 (engine/cycle/derived-money-audit.ts, engine/cycle/live-decision-risk.ts) | operator decision |
 | `MIN_REBALANCE_NET_BENEFIT_PCT` | `0` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
 | `MIN_REBALANCE_NET_BENEFIT_USD` | `10` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
 | `MIN_REENTRY_COOLDOWN_MS` | `2 * 60 * 60 * 1000` | number | 3 (engine/cooldown.ts, engine/cycle/live-pool-signals.ts) | operator decision |
-| `MIN_YIELD_EXIT_AGE_MS` | `43_200_000` | number | 13 (engine/cycle/evaluate-pool.ts, engine/cycle/launch-helpers.ts) | operator decision |
+| `MIN_YIELD_EXIT_AGE_MS` | `43_200_000` | number | 13 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/launch-helpers.ts) | operator decision |
 | `NORMAL_LANE_FALLING_KNIFE_BLOCK_ENABLED` | `true` | boolean | 1 (engine/cycle/live-entry-gates.ts) | operator decision |
 | `NORMAL_LANE_FALLING_KNIFE_DROP_PCT` | `0.25` | number | 1 (engine/cycle/live-entry-gates.ts) | operator decision |
 | `FALLING_KNIFE_COOLDOWN_MS` | `1800000` | number | 1 (engine/cycle/live-entry-gates.ts) | operator decision |
@@ -676,8 +676,8 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `TP_REARM_DIP_PCT` | `0.03` | number | 1 (engine/cycle/live-entry-lanes.ts) | operator decision |
 | `TP_REARM_ENABLED` | `false` | boolean | 3 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-signals.ts) | operator decision |
 | `TP_REARM_WINDOW_MS` | `3_600_000` | number | 2 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-signals.ts) | operator decision |
-| `TRAILING_STOP_CONFIRM_CYCLES` | `2` | number | 9 (engine/cycle/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
-| `TRAILING_STOP_PCT` | `0.1` | number | 13 (engine/cycle/evaluate-pool.ts, engine/cycle/live-entry-lanes.ts) | safety floor/kill switch |
+| `TRAILING_STOP_CONFIRM_CYCLES` | `2` | number | 9 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
+| `TRAILING_STOP_PCT` | `0.1` | number | 13 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-entry-lanes.ts) | safety floor/kill switch |
 | `TVL_DROP_EXIT_PCT` | `0.3` | number | 4 (engine/cycle/live-exit-evaluation.ts, engine/db-config.ts) | operator decision |
 | `TX_HISTORY_INTERVAL_MS` | `3_600_000` | number | 1 (engine/cycle/program-lifecycle.ts) | operator decision |
 | `TX_HISTORY_LOOKBACK_DAYS` | `30` | number | 1 (engine/cycle/program-lifecycle.ts) | operator decision |
@@ -699,10 +699,10 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `VOLATILITY_EXIT_STDDEV` | `5` | number | 6 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-evaluate-pool.ts) | operator decision |
 | `VOLATILITY_LOOKBACK_SNAPSHOTS` | `12` | number | 4 (engine/cycle/live-evaluate-pool.ts, engine/cycle/live-pool-support.ts) | operator decision |
 | `VOLATILITY_WIDE_HALF_WIDTH_BINS` | `50` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
-| `VOLUME_AUTH_THRESHOLD` | `DEFAULT_VOLUME_AUTH_THRESHOLD` | number | 19 (engine/contracts/strategy-and-risk.ts, engine/cycle/evaluate-pool.ts) | safety floor/kill switch |
+| `VOLUME_AUTH_THRESHOLD` | `DEFAULT_VOLUME_AUTH_THRESHOLD` | number | 19 (engine/contracts/strategy-and-risk.ts, ops/backtest/replay/evaluate-pool.ts) | safety floor/kill switch |
 | `WALLET_PRIVATE_KEY` | `loadKeystoreSecretKeyBase58(` | string | 5 (engine/adapter/live/context.ts, engine/harness-contracts.ts) | operator decision |
 | `WATCHLIST_POOLS` | `""` | string | 8 (engine/cycle/post-cycle-maintenance.ts, engine/cycle/scan-universe.ts) | operator decision |
-| `WEIGHTED_ENTRY_SCORE_THRESHOLD` | `1.8` | number | 5 (engine/cycle/evaluate-pool.ts, engine/cycle/live-entry-gates.ts) | operator decision |
+| `WEIGHTED_ENTRY_SCORE_THRESHOLD` | `1.8` | number | 5 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-entry-gates.ts) | operator decision |
 | `YIELD_REGRESSION_EXIT_PCT` | `0.5` | number | 2 (engine/cycle/live-exit-evaluation.ts, ops/backtest/replay-config.ts) | operator decision |
 
 ## Out of scope

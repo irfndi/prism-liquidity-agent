@@ -21,7 +21,7 @@ import {
 import {
   replayStopLossBreached as stopLossBreached,
   replayTrailingDrawdownBreached as trailingDrawdownBreached,
-} from "../../engine/capital-exit-replay.js";
+} from "../../ops/backtest/replay/capital-exit.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

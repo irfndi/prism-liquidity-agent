@@ -23,7 +23,8 @@ import {
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { EURC_MINT } from "../engine/depeg-liquidity-detector.js";
 import { checkPerTokenPositionCap } from "../engine/per-token-position-cap.js";
-import { evaluateRisk, riskConfigFromAppConfig, type RiskConfig } from "../engine/risk-service.js";
+import { riskConfigFromAppConfig, type RiskConfig } from "../engine/risk-service.js";
+import { evaluateRiskReplay as evaluateRisk } from "../ops/backtest/replay/risk.js";
 import type { RiskContext } from "../engine/services.js";
 import type { AgentDecision, Position } from "../engine/types.js";
 import { defaultAppConfig } from "./helpers.js";

@@ -5,6 +5,7 @@
  * its skip/fail-closed semantics, and the replay capture override keeps its
  * legacy float fallback.
  */
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import {
   DLMMStrategy,
@@ -142,7 +143,14 @@ describe("integer counts on the production path", () => {
   }
 
   it("computeMetrics carries the integer count pair alongside the scalar", () => {
-    const metrics = DLMMStrategy.computeMetrics(makePool(), partialBinArray(12, 40), 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      makePool(),
+      partialBinArray(12, 40),
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(makePool()),
+    );
     expect(metrics.binUtilizationActive).toBe(12);
     expect(metrics.binUtilizationTotal).toBe(40);
     expect(metrics.binUtilization).toBe(12 / 40);
@@ -152,7 +160,14 @@ describe("integer counts on the production path", () => {
   it("omits the counts for unknown reserves, empty bins and a replay override", () => {
     const unknown = makeBinArray();
     unknown.reservesKnown = false;
-    const unknownMetrics = DLMMStrategy.computeMetrics(makePool(), unknown, 0);
+    const unknownMetrics = DLMMStrategy.computeMetrics(
+      makePool(),
+      unknown,
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(makePool()),
+    );
     expect(unknownMetrics.binUtilizationKnown).toBe(false);
     expect(unknownMetrics.binUtilizationActive).toBeUndefined();
     expect(unknownMetrics.binUtilizationTotal).toBeUndefined();
@@ -164,7 +179,14 @@ describe("integer counts on the production path", () => {
       activeBinId: 5000,
       binUtilizationOverride: 0.5,
     };
-    const overrideMetrics = DLMMStrategy.computeMetrics(makePool(), empty, 0);
+    const overrideMetrics = DLMMStrategy.computeMetrics(
+      makePool(),
+      empty,
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(makePool()),
+    );
     expect(overrideMetrics.binUtilizationKnown).toBe(true);
     expect(overrideMetrics.binUtilization).toBe(0.5);
     expect(overrideMetrics.binUtilizationActive).toBeUndefined();
@@ -286,7 +308,14 @@ describe("integer counts on the production path", () => {
     }));
     const ticks = snapshotsToTicks(snapshots);
     const first = ticks[0]!;
-    const metrics = DLMMStrategy.computeMetrics(first.pool, first.binArray, 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      first.pool,
+      first.binArray,
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(first.pool),
+    );
     expect(metrics.binUtilizationActive).toBe(24);
     expect(metrics.binUtilizationTotal).toBe(40);
     // 24/40 = 0.6 is below 0.60001 in float but on the integer boundary
@@ -331,7 +360,14 @@ describe("integer counts on the production path", () => {
       activeBinId: 5000,
       binUtilizationOverride: 0.5,
     };
-    const metrics = DLMMStrategy.computeMetrics(makePool(), empty, 0);
+    const metrics = DLMMStrategy.computeMetrics(
+      makePool(),
+      empty,
+      0,
+      undefined,
+      false,
+      replayVolumeAuthFeeBandForPool(makePool()),
+    );
     const verdict = evaluateCandidateGates(
       true,
       5,

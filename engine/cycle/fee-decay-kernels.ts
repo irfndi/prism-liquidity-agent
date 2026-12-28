@@ -5,7 +5,7 @@
  * `native/lean/PrismFormal/Kernels.lean`) dispatches through the shared
  * primary entry batch regardless of the opt-in worker/shadow flags and carries
  * no TypeScript twin on the live path. The synchronous offline replay copy
- * lives in `engine/fee-decay-replay.ts`.
+ * lives in `ops/backtest/replay/fee-decay.ts`.
  *
  * Failure policy: fail SAFE — a worker outage, malformed response or
  * out-of-domain row returns `fires: false` with the previous peak preserved

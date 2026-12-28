@@ -13,7 +13,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DLMMStrategy } from "../../engine/strategy-service.js";
+import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
+import { replayVolumeAuthFeeBand } from "../../ops/backtest/replay/ops-market-guards.js";
 import type { PoolState } from "../../engine/types.js";
 import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
 
@@ -67,7 +68,11 @@ function poolScoreMilli(overrides: Partial<PoolState>, feesMeasured = true): num
     statsSource: "datapi",
     ...overrides,
   };
-  const result = DLMMStrategy.checkVolumeAuthenticity(pool, feesMeasured);
+  const result = DLMMStrategy.checkVolumeAuthenticity(
+    pool,
+    feesMeasured,
+    replayVolumeAuthFeeBand(feesMeasured, volumeAuthFeeRateBandFacts(pool)),
+  );
   return result.scoreMilli ?? Math.round(result.score * 1000);
 }
 

@@ -1,3 +1,4 @@
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, it, expect } from "vitest";
 import {
   DLMMStrategy,
@@ -6,7 +7,9 @@ import {
   recommendStrategy,
   refreshConfigBackedThresholds,
   type LaneId,
+  volumeAuthFeeRateBandFacts,
 } from "../engine/strategy-service.js";
+import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
 import type { PoolState, BinArray } from "../engine/types.js";
 import { hasMeasuredVolume } from "../engine/types.js";
 
@@ -45,18 +48,21 @@ function makeBinArray(activeBinId = 5000, halfWidth = 20): BinArray {
   };
 }
 
+const volumeAuthBand = (pool: PoolState, measured: boolean) =>
+  replayVolumeAuthFeeBand(measured, volumeAuthFeeRateBandFacts(pool));
+
 describe("DLMMStrategy", () => {
   describe("checkVolumeAuthenticity", () => {
     it("returns high score for normal volume", () => {
       const pool = makePool({ tvlUsd: 100_000, volume24hUsd: 30_000, fees24hUsd: 300 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBeGreaterThanOrEqual(0.8);
       expect(result.flags).toHaveLength(0);
     });
 
     it("penalizes extreme volume/TVL ratio > 50x", () => {
       const pool = makePool({ tvlUsd: 10_000, volume24hUsd: 600_000, fees24hUsd: 3_000 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBe(0.7);
       expect(result.score).toBeLessThan(0.85);
       expect(result.flags.some((f: string) => f.includes("suspicious"))).toBe(true);
@@ -64,26 +70,26 @@ describe("DLMMStrategy", () => {
 
     it("returns 0 for zero TVL pool", () => {
       const pool = makePool({ tvlUsd: 0 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBe(0);
     });
 
     it("flags low-tvl high-volume wash pattern", () => {
       const pool = makePool({ tvlUsd: 2_000, volume24hUsd: 500_000, fees24hUsd: 100 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBeLessThan(0.3);
       expect(result.flags.some((f: string) => f.includes("wash"))).toBe(true);
     });
 
     it("flags outlier fee rate (too low)", () => {
       const pool = makePool({ volume24hUsd: 100_000, fees24hUsd: 5 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
     });
 
     it("flags outlier fee rate (too high)", () => {
       const pool = makePool({ volume24hUsd: 100_000, fees24hUsd: 5_000 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
     });
 
@@ -96,7 +102,7 @@ describe("DLMMStrategy", () => {
         baseFeeRate: 0.02,
         dynamicFeePct: 1.6875,
       });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBe(1);
       expect(result.flags).toEqual([]);
       expect(
@@ -123,7 +129,7 @@ describe("DLMMStrategy", () => {
         baseFeePct: 2.5,
         dynamicFeePct: 1.6875,
       });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBe(1);
       expect(result.flags).toEqual([]);
     });
@@ -136,7 +142,7 @@ describe("DLMMStrategy", () => {
         baseFeeRate: 0.02,
         dynamicFeePct: 1.6875,
       });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBe(0.8);
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
     });
@@ -148,7 +154,9 @@ describe("DLMMStrategy", () => {
         fees24hUsd: 2_500,
         baseFeeRate: 0.02,
       });
-      expect(DLMMStrategy.checkVolumeAuthenticity(within, true)).toEqual({
+      expect(
+        DLMMStrategy.checkVolumeAuthenticity(within, true, volumeAuthBand(within, true)),
+      ).toEqual({
         score: 1,
         scoreMilli: 1000,
         flags: [],
@@ -160,7 +168,7 @@ describe("DLMMStrategy", () => {
         fees24hUsd: 3_100,
         baseFeeRate: 0.02,
       });
-      const result = DLMMStrategy.checkVolumeAuthenticity(above, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(above, true, volumeAuthBand(above, true));
       expect(result.score).toBe(0.8);
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
     });
@@ -168,7 +176,7 @@ describe("DLMMStrategy", () => {
     it("keeps healthy DLMM turnover 5x–30x at 1.0 (12x and 25x pass the 0.85 gate)", () => {
       for (const volume24hUsd of [1_200_000, 2_500_000]) {
         const pool = makePool({ tvlUsd: 100_000, volume24hUsd, fees24hUsd: volume24hUsd * 0.005 });
-        const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+        const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
         expect(result.score).toBe(1);
         expect(result.flags).toEqual([]);
         expect(
@@ -190,7 +198,11 @@ describe("DLMMStrategy", () => {
 
     it("penalizes 30x–50x turnover to 0.90 (still passes 0.85 unless compounded)", () => {
       const clean = makePool({ tvlUsd: 100_000, volume24hUsd: 4_000_000, fees24hUsd: 20_000 });
-      const cleanResult = DLMMStrategy.checkVolumeAuthenticity(clean, true);
+      const cleanResult = DLMMStrategy.checkVolumeAuthenticity(
+        clean,
+        true,
+        volumeAuthBand(clean, true),
+      );
       expect(cleanResult.score).toBe(0.9);
       expect(cleanResult.flags.some((f: string) => f.includes("elevated"))).toBe(true);
 
@@ -199,7 +211,11 @@ describe("DLMMStrategy", () => {
         volume24hUsd: 4_000_000,
         fees24hUsd: 200_000,
       });
-      const compoundedResult = DLMMStrategy.checkVolumeAuthenticity(compounded, true);
+      const compoundedResult = DLMMStrategy.checkVolumeAuthenticity(
+        compounded,
+        true,
+        volumeAuthBand(compounded, true),
+      );
       expect(compoundedResult.score).toBe(0.7);
       expect(
         evaluateCandidateGates(
@@ -219,7 +235,7 @@ describe("DLMMStrategy", () => {
 
     it("penalizes > 50x turnover to 0.70 and fails the 0.85 gate", () => {
       const pool = makePool({ tvlUsd: 100_000, volume24hUsd: 6_000_000, fees24hUsd: 30_000 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBe(0.7);
       expect(result.flags.some((f: string) => f.includes("suspicious"))).toBe(true);
       expect(
@@ -233,7 +249,7 @@ describe("DLMMStrategy", () => {
       // the 0.70 tier. Integer milli accumulation keeps the score exact so an
       // inclusive `>= 0.70` ENTER floor admits it.
       const pool = makePool({ tvlUsd: 100_000, volume24hUsd: 4_000_000, fees24hUsd: 200_000 });
-      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(pool, true, volumeAuthBand(pool, true));
       expect(result.score).toBe(0.7);
       expect(
         evaluateCandidateGates(true, 10, 1.2, true, result.score, 0.7, true, 0.9, 100_000, 20_000)
@@ -282,13 +298,21 @@ describe("DLMMStrategy", () => {
     });
 
     it("(a) skips the fee-rate penalty for unmeasured (gecko) fees → penalty-free score passes volumeAuth > 0.8", () => {
-      const result = DLMMStrategy.checkVolumeAuthenticity(geckoHighBinStep, false);
+      const result = DLMMStrategy.checkVolumeAuthenticity(
+        geckoHighBinStep,
+        false,
+        volumeAuthBand(geckoHighBinStep, false),
+      );
       expect(result.score).toBe(1);
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(false);
     });
 
     it("(b) keeps the fee-rate penalty active for measured (datapi) fees at the same rate", () => {
-      const result = DLMMStrategy.checkVolumeAuthenticity(geckoHighBinStep, true);
+      const result = DLMMStrategy.checkVolumeAuthenticity(
+        geckoHighBinStep,
+        true,
+        volumeAuthBand(geckoHighBinStep, true),
+      );
       expect(result.score).toBe(0.8);
       expect(result.flags.some((f: string) => f.includes("outlier"))).toBe(true);
     });
@@ -302,7 +326,14 @@ describe("DLMMStrategy", () => {
         statsSource: "geckoterminal",
       });
       const binArray = makeBinArray();
-      const metrics = DLMMStrategy.computeMetrics(geckoPool, binArray, 0);
+      const metrics = DLMMStrategy.computeMetrics(
+        geckoPool,
+        binArray,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(geckoPool),
+      );
 
       // Penalty-free real volume/TVL authenticity, still a measured source.
       expect(metrics.volumeAuthenticity).toBe(1);
@@ -320,7 +351,14 @@ describe("DLMMStrategy", () => {
         statsSource: "datapi",
       });
       const binArray = makeBinArray();
-      const metrics = DLMMStrategy.computeMetrics(datapiPool, binArray, 0);
+      const metrics = DLMMStrategy.computeMetrics(
+        datapiPool,
+        binArray,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(datapiPool),
+      );
       expect(metrics.volumeAuthenticity).toBe(0.8);
       expect(hasMeasuredVolume(metrics)).toBe(true);
     });
@@ -478,11 +516,32 @@ describe("DLMMStrategy", () => {
       // change is visible in the ratio itself.
       const pool = makePool({ fees24hUsd: 10 });
       const binArray = makeBinArray(5000);
-      const before = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      const before = DLMMStrategy.computeMetrics(
+        pool,
+        binArray,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(pool),
+      );
       binArray.activeBinId = 5019;
-      const after = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      const after = DLMMStrategy.computeMetrics(
+        pool,
+        binArray,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(pool),
+      );
       const freshTwin: BinArray = { ...makeBinArray(5000), bins: binArray.bins, activeBinId: 5019 };
-      const fresh = DLMMStrategy.computeMetrics(pool, freshTwin, 0);
+      const fresh = DLMMStrategy.computeMetrics(
+        pool,
+        freshTwin,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(pool),
+      );
       expect(after.feeIlRatio).toBe(fresh.feeIlRatio);
       expect(after.feeIlRatio).not.toBe(before.feeIlRatio);
     });
@@ -493,7 +552,14 @@ describe("DLMMStrategy", () => {
       expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(1);
       binArray.reservesKnown = false;
       expect(DLMMStrategy.computeBinUtilization(binArray)).toBe(0);
-      const metrics = DLMMStrategy.computeMetrics(pool, binArray, 0);
+      const metrics = DLMMStrategy.computeMetrics(
+        pool,
+        binArray,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(pool),
+      );
       expect(metrics.binUtilization).toBe(0);
       expect(metrics.binUtilizationKnown).toBe(false);
     });
@@ -501,9 +567,30 @@ describe("DLMMStrategy", () => {
     it("repeated metrics on the same BinArray are identical to a fresh twin", () => {
       const pool = makePool();
       const binArray = makeBinArray(5000);
-      const first = DLMMStrategy.computeMetrics(pool, binArray, 0);
-      const second = DLMMStrategy.computeMetrics(pool, binArray, 0);
-      const fresh = DLMMStrategy.computeMetrics(pool, makeBinArray(5000), 0);
+      const first = DLMMStrategy.computeMetrics(
+        pool,
+        binArray,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(pool),
+      );
+      const second = DLMMStrategy.computeMetrics(
+        pool,
+        binArray,
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(pool),
+      );
+      const fresh = DLMMStrategy.computeMetrics(
+        pool,
+        makeBinArray(5000),
+        0,
+        undefined,
+        false,
+        replayVolumeAuthFeeBandForPool(pool),
+      );
       expect(second).toEqual(first);
       expect(first.feeIlRatio).toBe(fresh.feeIlRatio);
       expect(first.binUtilization).toBe(fresh.binUtilization);

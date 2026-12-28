@@ -31,6 +31,7 @@ import {
   ADAPTIVE_RANGE_REFERENCE_STDDEV,
   MAX_SINGLE_POSITION_WIDTH_BINS,
   dipOffsetBinsForPct,
+  volumeAuthFeeRateBandFacts,
 } from "../engine/strategy-service.js";
 import {
   taExhaustionReasoning,
@@ -48,7 +49,7 @@ import {
   frozenTaExhaustionPnlGateSatisfied as taExhaustionPnlGateSatisfied,
 } from "../scripts/blood/oracle-ta-profit-floor.js";
 import { frozenEvaluateFallingKnifeHysteresis as evaluateFallingKnifeHysteresis } from "../scripts/blood/oracle-falling-knife.js";
-import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-replay.js";
+import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../ops/backtest/replay/normal-bidask.js";
 import { fractionToBps } from "../engine/downtrend-entry-guard.js";
 import {
   downtrendGuardVerdictBps,
@@ -109,7 +110,7 @@ import {
   frozenResolveFundedBinBoundsClamped,
 } from "../scripts/blood/oracle-entry-band.js";
 import { trailingRealizedPnlSumUsd } from "../engine/pnl-halt.js";
-import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../engine/ops-market-guards-replay.js";
+import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../ops/backtest/replay/ops-market-guards.js";
 import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   computeTrailingDrawdown,
@@ -133,7 +134,10 @@ import {
   rebalanceVerdictKernel,
 } from "../engine/blood-rebalance-force-kernels.js";
 import { applyMinReentryFloor, redistributionDue } from "../scripts/blood/oracle-policy-guards.js";
-import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/evaluate-pool.js";
+import {
+  nextTrailingBreachCount,
+  trailingStopFires,
+} from "../ops/backtest/replay/evaluate-pool.js";
 import {
   binVolatilityPriceBps,
   isHighVolatilityForPool,
@@ -190,8 +194,12 @@ import {
   DEFAULT_RUNNER_MIN_FEE_APR,
   DEFAULT_RUNNER_MIN_DRIFT_BINS,
 } from "../engine/market-runner.js";
-import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
-import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../engine/wallet-reserve-replay.js";
+import {
+  evaluateRiskReplay as evaluateRisk,
+  type RiskConfig,
+} from "../ops/backtest/replay/risk.js";
+import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../ops/backtest/replay/wallet-reserve.js";
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
@@ -272,7 +280,7 @@ import {
   blizzBoostIncludedKernel,
   isBlizzDisqualifiedKernel,
 } from "../engine/blood-copy-signal-kernels.js";
-import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../engine/ops-market-guards-replay.js";
+import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../ops/backtest/replay/ops-market-guards.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
 import {
@@ -1173,9 +1181,11 @@ describeIf("lean parity", () => {
       // SAFETY: checkVolumeAuthenticity reads only those PoolState scalars;
       // the partial object mirrors bench/strategy.test.ts and the gold harness.
       const poolState = pool as PoolState;
-      const tsOutlier = DLMMStrategy.checkVolumeAuthenticity(poolState, v.measured).flags.some(
-        (f) => f.includes("outlier"),
-      );
+      const tsOutlier = DLMMStrategy.checkVolumeAuthenticity(
+        poolState,
+        v.measured,
+        replayVolumeAuthFeeBand(v.measured, volumeAuthFeeRateBandFacts(poolState)),
+      ).flags.some((f) => f.includes("outlier"));
       const leanOutlier = runLeanBool(
         `K.volume_auth_fee_rate_outlier(${leanBool(v.measured)}, ${v.feeBps}n, ${leanBool(v.hasConfig)}, ${v.baseBps}n, ${v.dynamicBps}n)`,
       );

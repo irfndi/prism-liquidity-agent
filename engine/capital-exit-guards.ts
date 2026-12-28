@@ -3,7 +3,7 @@
 // (F3). The Blood `capital` kernel is the primary computation
 // (`capitalExitRequest` in `engine/blood-entry-kernels.ts`); the decision
 // predicates moved to the frozen synchronous replay oracle
-// (`engine/capital-exit-replay.ts`).
+// (`ops/backtest/replay/capital-exit.ts`).
 //
 // Each reading is quantized once at the guard boundary into integer USD in
 // 1e-12-USD units and the threshold into integer basis points for the kernel.
@@ -58,7 +58,7 @@ export function stopLossFixedLegs(input: {
  * Quantized operands of the equity trailing-drawdown guard
  * (`computeTrailingDrawdown` + trailing-stop EXIT in
  * engine/cycle/live-exit-evaluation.ts and replay in
- * engine/cycle/evaluate-pool.ts). An absent peak falls back to the deposit,
+ * ops/backtest/replay/evaluate-pool.ts). An absent peak falls back to the deposit,
  * matching `computeTrailingDrawdown`; a non-positive peak quantizes to zero and
  * the guard is blind.
  */

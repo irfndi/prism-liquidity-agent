@@ -5,7 +5,7 @@ import {
   formatCandidateGateFailures,
   type CandidateGateFailure,
 } from "../engine/strategy-service.js";
-import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
+import { evaluateReplayPool } from "../ops/backtest/replay/evaluate-pool.js";
 import { executeLive } from "../engine/cycle/live-rebalance-dispatch.js";
 import { executePaper } from "../engine/cycle/paper-execution.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";

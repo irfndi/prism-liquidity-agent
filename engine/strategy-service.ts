@@ -13,7 +13,6 @@ import type {
   PriceDriftContext,
   SignalWeights,
 } from "./types.js";
-import { replayVolumeAuthFeeBand } from "./ops-market-guards-replay.js";
 import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
 import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "./bin-utilization.js";
@@ -442,7 +441,7 @@ export const DLMMStrategy: StrategyApi = {
   checkVolumeAuthenticity(
     pool: PoolState,
     feesMeasured: boolean,
-    feeRateBand?: VolumeAuthFeeRateBandVerdict,
+    feeRateBand: VolumeAuthFeeRateBandVerdict | undefined,
   ): VolumeAuthResult {
     const flags: string[] = [];
     // The score is a discrete sum of fixed penalties (1.00 / 0.85 / 0.80 /
@@ -482,8 +481,13 @@ export const DLMMStrategy: StrategyApi = {
     // The vol/tvl and low-tvl-wash components remain: they are real under gecko
     // (real volume + real reserve TVL).
     if (feesMeasured && pool.volume24hUsd > 0) {
+      if (feeRateBand === undefined) {
+        throw new Error(
+          "[volume-auth] Blood fee-rate band verdict is required when fees are measured and volume is present",
+        );
+      }
       const facts = volumeAuthFeeRateBandFacts(pool);
-      const band = feeRateBand ?? replayVolumeAuthFeeBand(true, facts);
+      const band = feeRateBand;
       if (band.outlier) {
         scoreMilli -= 200;
         flags.push(

@@ -23,7 +23,7 @@ exists.
 | Layer | Entry points | One-line responsibility |
 | --- | --- | --- |
 | Config / profile | `engine/config-service.ts`, `engine/config/fields.ts`, `engine/config-toml.ts`, `engine/config-pack.ts` | Config truth, the three-tier policy spec (`docs/config-layers.md`), and the signed tighten-only config pack. |
-| Decision engine | `engine/program.ts`, `engine/cycle/evaluate-pool.ts`, `engine/cycle/live-*.ts`, `engine/strategy-service.ts`, `engine/risk-service.ts`, `engine/market-gate.ts`, `engine/market-runner.ts` | Per-cycle scan loop: metrics, safety screen, lane admission, `ENTER`/`REBALANCE`/`EXIT`/`HOLD`, and the risk gate chain. |
+| Decision engine | `engine/program.ts`, `ops/backtest/replay/evaluate-pool.ts`, `engine/cycle/live-*.ts`, `engine/strategy-service.ts`, `engine/risk-service.ts`, `engine/market-gate.ts`, `engine/market-runner.ts` | Per-cycle scan loop: metrics, safety screen, lane admission, `ENTER`/`REBALANCE`/`EXIT`/`HOLD`, and the risk gate chain. |
 | Venue layer | `engine/venue.ts`, `engine/pool-kind.ts`, `engine/venue-model.ts`, `engine/venue-execution.ts`, `engine/venues/*-readonly.ts`, `engine/venue-inspect.ts`, `engine/venues/clmm-paper-kernel.ts` | Venue capability declarations, read-only inspectors, venue-agnostic read models and execution contract, shared CLMM paper kernel. |
 | Live adapter (Meteora DLMM) | `engine/contracts/adapter.ts` (`AdapterService`), `engine/adapter-service.ts`, `engine/adapter/live/*` | The only live venue: DLMM pool/position reads, entry/exits/claims, swaps, wallet-positions reads over `@meteora-ag/dlmm` + Jupiter. |
 | Execution / ledger | `engine/wallet-keystore.ts`, `engine/adapter/live/context.ts`, `engine/rpc-budget.ts`, `engine/rpc-endpoint-budget.ts`, `engine/adapter/withdrawal-settlement.ts`, `engine/cycle/settlement-ledger.ts`, `engine/pnl.ts`, `engine/db.ts` | Signing, RPC routing/pacing, transaction landing, settlement, PnL accounting, and the single-writer SQLite ledger. |
@@ -70,7 +70,7 @@ flowchart TD
   `engine/venue-guards.ts`, `engine/venue-paper.ts`, `engine/venue-triage.ts`,
   and the shared `engine/venues/clmm-paper-kernel.ts` used by the Raydium
   CLMM, Orca, and DLMM Pro paper lanes.
-- **Replayable decision core.** `engine/cycle/evaluate-pool.ts` is the pure,
+- **Replayable decision core.** `ops/backtest/replay/evaluate-pool.ts` is the pure,
   replayable evaluation seam; the kernel lanes (`native/lean`,
   `native/tla`, `native/blood`) are chain-free integer math.
 - **Config and packs.** Tier 0/1/2 layering and the pack tighten-only rules

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
@@ -1354,6 +1355,7 @@ describe("zero-TVL and source-switch false-EXIT guards", () => {
       100_000,
       undefined,
       await comparableToDatapi("datapi"),
+      replayVolumeAuthFeeBandForPool(basePool),
     );
     expect(zero.tvlVelocity).toBe(0);
     const sourceSwitch = DLMMStrategy.computeMetrics(
@@ -1362,6 +1364,7 @@ describe("zero-TVL and source-switch false-EXIT guards", () => {
       100_000,
       undefined,
       await comparableToDatapi("geckoterminal"),
+      replayVolumeAuthFeeBandForPool(basePool),
     );
     expect(sourceSwitch.tvlVelocity).toBe(0);
     const compatible = DLMMStrategy.computeMetrics(
@@ -1370,6 +1373,7 @@ describe("zero-TVL and source-switch false-EXIT guards", () => {
       100_000,
       undefined,
       await comparableToDatapi("datapi"),
+      replayVolumeAuthFeeBandForPool(basePool),
     );
     expect(compatible.tvlVelocity).toBeCloseTo(-0.5, 5);
   });

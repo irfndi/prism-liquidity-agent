@@ -7,6 +7,7 @@
  * Split: A = entry_ts below median, B = at/above median (time-split, no peeking).
  * consultSystemOneJudgments with live fetch; dry-run skips network (state build only).
  */
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { consultSystemOneJudgments } from "../engine/systemone-service.js";
 import { computeBinVolatilityStddev, DLMMStrategy } from "../engine/strategy-service.js";
@@ -100,7 +101,14 @@ export function buildSystemOneBacktestState(row: CohortRow) {
     timestamp: row.entryTs,
     statsSource: parseStatsSource(row.src),
   };
-  const metrics = DLMMStrategy.computeMetrics(pool, EMPTY_BINS, row.tvl);
+  const metrics = DLMMStrategy.computeMetrics(
+    pool,
+    EMPTY_BINS,
+    row.tvl,
+    undefined,
+    false,
+    replayVolumeAuthFeeBandForPool(pool),
+  );
   const lookback = row.bins12.length > 12 ? row.bins12.slice(-12) : row.bins12;
   const vol = computeBinVolatilityStddev(lookback);
   const drift = lookback.length >= 2 ? lookback[lookback.length - 1]! - lookback[0]! : 0;

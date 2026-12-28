@@ -4,7 +4,7 @@
  * the offline backtest simulator read these; the live exit path dispatches the
  * Blood `ta-profit-floor` kernel (`engine/cycle/ta-profit-floor-kernels.ts`).
  */
-import type { TaExhaustionPolicy } from "./ta-exhaustion.js";
+import type { TaExhaustionPolicy } from "../../../engine/ta-exhaustion.js";
 
 export function replayTaExhaustionEffectiveMinNetUsd(
   policy: Pick<TaExhaustionPolicy, "minNetUsd" | "minNetPct">,

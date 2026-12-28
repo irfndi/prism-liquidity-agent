@@ -4,6 +4,7 @@
 // DB file writes, logger emit. No network. DB/log writes go to a tmp dir.
 process.env.PRISM_DATA_DIR = process.env.PRISM_DATA_DIR ?? "/tmp/prism-perf-bench";
 
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -131,7 +132,16 @@ const pool = makePool();
 const binArray = makeBinArray();
 
 // 1) computeMetrics (pure per-pool CPU)
-timeit("computeMetrics", 20_000, () => DLMMStrategy.computeMetrics(pool, binArray, 240_000));
+timeit("computeMetrics", 20_000, () =>
+  DLMMStrategy.computeMetrics(
+    pool,
+    binArray,
+    240_000,
+    undefined,
+    false,
+    replayVolumeAuthFeeBandForPool(pool),
+  ),
+);
 
 // 2) Replay kernel (offline backtest)
 const CFG: BacktestConfig = {
@@ -157,7 +167,14 @@ timeit("replayRunBacktestFromTicks_7d", 20, () => runBacktestFromTicks(ticks, CF
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-perf-"));
 const dbPath = path.join(tmpDir, "bench.db");
 const layer = Layer.provideMerge(AuditLive, DbLive(dbPath));
-const metrics: PoolMetrics = DLMMStrategy.computeMetrics(pool, binArray, 240_000);
+const metrics: PoolMetrics = DLMMStrategy.computeMetrics(
+  pool,
+  binArray,
+  240_000,
+  undefined,
+  false,
+  replayVolumeAuthFeeBandForPool(pool),
+);
 scalars.auditMetricsJsonRawBytes = stringifySafe(metrics).length;
 
 // One program, layer built once (like prod): timing inside sync blocks.

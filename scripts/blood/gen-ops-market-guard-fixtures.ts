@@ -18,7 +18,10 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { evaluateRisk, type RiskConfig } from "../../engine/risk-service.js";
+import {
+  evaluateRiskReplay as evaluateRisk,
+  type RiskConfig,
+} from "../../ops/backtest/replay/risk.js";
 import type { RiskContext } from "../../engine/services.js";
 import type {
   ActionType,
@@ -35,8 +38,9 @@ import {
   replaySettlementRetryState,
   replayVolumeAuthFeeRateCeilingBps as volumeAuthFeeRateCeilingBps,
   replayVolumeAuthFeeRateOutlier as volumeAuthFeeRateOutlier,
-} from "../../engine/ops-market-guards-replay.js";
-import { DLMMStrategy } from "../../engine/strategy-service.js";
+} from "../../ops/backtest/replay/ops-market-guards.js";
+import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
+import { replayVolumeAuthFeeBand } from "../../ops/backtest/replay/ops-market-guards.js";
 import { isTransientSettlementError } from "../../engine/autonomous/settlement-retry.js";
 import { outcomeCode, outcomeName, type ProbeOutcomeName } from "./ops-market-guard-projection.js";
 
@@ -610,9 +614,11 @@ function volumeAuthTsOutlier(
   dynamicBps: number,
 ): boolean {
   const pure = volumeAuthFeeRateOutlier(measured, feeBps, hasConfig, baseBps, dynamicBps);
+  const bandPool = volumeAuthPool(feeBps, hasConfig, baseBps, dynamicBps);
   const poolOutlier = DLMMStrategy.checkVolumeAuthenticity(
-    volumeAuthPool(feeBps, hasConfig, baseBps, dynamicBps),
+    bandPool,
     measured,
+    replayVolumeAuthFeeBand(measured, volumeAuthFeeRateBandFacts(bandPool)),
   ).flags.some((f) => f.includes("outlier"));
   if (pure !== poolOutlier) {
     throw new Error(

@@ -38,9 +38,9 @@ export function resolveStopLossOverride(
   decision: AgentDecision,
   ctx: RiskContext,
   deps: BloodEntryBatchDeps = {},
-): Effect.Effect<RiskCapitalExitOverrides> {
+): Effect.Effect<Pick<RiskCapitalExitOverrides, "stopLossBreached">> {
   const pos = stopLossGateTarget(decision, ctx);
-  if (pos === null) return Effect.succeed({});
+  if (pos === null) return Effect.succeed({ stopLossBreached: false });
   const request = capitalExitRequest(
     "stop-loss",
     [
@@ -79,7 +79,7 @@ export function evaluateLiveTrailingStopExit(
   deps: BloodEntryBatchDeps = {},
 ): Effect.Effect<TrailingExitGateVerdict> {
   const input = trailingDrawdownGuardInput(context);
-  if (input === null) return Effect.succeed(evaluateTrailingStopExit(context));
+  if (input === null) return Effect.succeed(evaluateTrailingStopExit(context, { breached: false }));
   const request = capitalExitRequest(
     "trailing-drawdown",
     [

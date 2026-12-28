@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { asOwner, defaultAppConfig } from "./helpers.js";
 import * as Effect from "effect/Effect";
-import {
-  evaluateAgentProposal,
-  evaluateAgentRebalanceCapitalGates,
-} from "../engine/risk-service.js";
+import { evaluateAgentRebalanceCapitalGates } from "../engine/risk-service.js";
+import { evaluateAgentProposalReplay as evaluateAgentProposal } from "../ops/backtest/replay/risk.js";
 import { parseQueuedProposal } from "../engine/proposal-schema.js";
 import type { RiskContext } from "../engine/services.js";
 import type { AppConfig } from "../engine/config-service.js";

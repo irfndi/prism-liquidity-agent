@@ -2,7 +2,7 @@
  * Live-vs-replay parity harness (Phase 3 god-file modularization).
  *
  * Drives the extracted live scan kernel (`program` -> `engine/cycle/live-evaluate-pool.ts`)
- * and the shared replay kernel (`engine/cycle/evaluate-pool.ts`) over the SAME
+ * and the shared replay kernel (`ops/backtest/replay/evaluate-pool.ts`) over the SAME
  * synthetic pool/position scenarios and asserts they reach the same verdicts.
  *
  * Live-vs-replay divergences are classified, not ignored:
@@ -14,11 +14,15 @@
  * The divergence list is frozen below and asserted exactly, so a new silent
  * divergence fails the suite instead of slipping through.
  */
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
-import { evaluateReplayPool, type ReplayEvaluationInput } from "../engine/cycle/evaluate-pool.js";
-import { decidePool, evaluateEnterCandidateVerdict } from "../engine/cycle/decide-pool.js";
+import {
+  evaluateReplayPool,
+  type ReplayEvaluationInput,
+} from "../ops/backtest/replay/evaluate-pool.js";
+import { decidePool, evaluateReplayEnterCandidate } from "../ops/backtest/replay/decide-pool.js";
 import {
   buildQuantizedAccountFacts,
   buildQuantizedDecisionPolicy,
@@ -82,7 +86,14 @@ function scenarioReplayMetrics(overrides: Partial<PoolState> = {}): PoolMetrics 
       fees24hUsd: pool.fees24hUsd,
     }),
   );
-  return DLMMStrategy.computeMetrics(enriched, makeBinArray(pool.activeBinId), 0);
+  return DLMMStrategy.computeMetrics(
+    enriched,
+    makeBinArray(pool.activeBinId),
+    0,
+    undefined,
+    false,
+    replayVolumeAuthFeeBandForPool(enriched),
+  );
 }
 
 async function runLiveCycle(opts: {
@@ -656,7 +667,7 @@ describe("unified decidePool parity (Slice 1)", () => {
         risk: replayRisk,
       }),
     });
-    const liveCandidate = evaluateEnterCandidateVerdict(liveContext);
+    const liveCandidate = evaluateReplayEnterCandidate(liveContext);
     expect(liveCandidate.passed).toBe(false);
     expect(liveCandidate.tag).toBe("[candidate-gate]");
     expect(liveCandidate.reasoning).toBe(replayResult.reasoning);

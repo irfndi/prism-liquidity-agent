@@ -14,6 +14,7 @@
  * both to agree. These cases are the review's catch test: today the first one
  * returns a nonzero velocity.
  */
+import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import { detectDepegAndLiquidityDrain } from "../engine/depeg-liquidity-detector.js";
 import { enrichPoolFromDexscreener } from "../engine/dexscreener-service.js";
@@ -81,8 +82,14 @@ async function tvlVelocity(pool: PoolState, reference: PoolState): Promise<numbe
     { source: pool.statsSource, provider: pool.statsProvider },
     { source: reference.statsSource, provider: reference.statsProvider },
   );
-  return DLMMStrategy.computeMetrics(pool, BINS, reference.tvlUsd, undefined, comparable)
-    .tvlVelocity;
+  return DLMMStrategy.computeMetrics(
+    pool,
+    BINS,
+    reference.tvlUsd,
+    undefined,
+    comparable,
+    replayVolumeAuthFeeBandForPool(pool),
+  ).tvlVelocity;
 }
 
 describe("stats provenance — the producer is part of the comparability", () => {
