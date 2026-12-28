@@ -329,7 +329,11 @@ function dyadicSaleProbe(
   return Effect.gen(function* () {
     let lastError: Error | null = initialError;
     const attempts: Array<DyadicProbeAttempt<SettlementSaleProbe>> = [];
-    const plan = yield* Effect.promise(() => evaluateSettlementProbePlanKernel(amountAtomic, {}));
+    const plan = yield* failOpenPromise(
+      "settlement.probePlan",
+      () => evaluateSettlementProbePlanKernel(amountAtomic, {}),
+      () => null,
+    );
     if (plan === null) {
       logger.warn(
         "[settlement-impact-chunk] Blood probe plan unavailable; failing sale attempt closed",
