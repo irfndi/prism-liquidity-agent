@@ -61,11 +61,6 @@ struct Mantissa {
     carry: bool,
 }
 
-struct RoundedSig {
-    digits: str,
-    point: i64,
-}
-
 fn is_finite_value(x: f64) -> bool {
     let exponent = (std.f64.to_bits(x) >> 52) & 2047
     exponent != 2047
@@ -307,21 +302,21 @@ fn trim_trailing_zeros(digits: str) -> str {
     digits[0..end]
 }
 
-fn round_significant8(digits: str, point: i64) -> RoundedSig {
+fn round_significant8(digits: str, point: i64) -> Dec {
     let trimmed = trim_trailing_zeros(digits)
     if trimmed.len() <= 8 {
-        return RoundedSig { digits: trimmed.clone(), point: point }
+        return Dec { digits: trimmed.clone(), point: point }
     }
     let kept = ""
     kept.push(trimmed[0..8])
     if std.text.byte(trimmed, 8) >= '5' {
         let inc = increment_decimal(kept)
         if inc.len() > 8 {
-            return RoundedSig { digits: "1", point: point + 1 }
+            return Dec { digits: "1", point: point + 1 }
         }
-        return RoundedSig { digits: inc, point: point }
+        return Dec { digits: inc, point: point }
     }
-    RoundedSig { digits: kept, point: point }
+    Dec { digits: kept, point: point }
 }
 
 fn decimal_significant(abs_x: f64) -> str {

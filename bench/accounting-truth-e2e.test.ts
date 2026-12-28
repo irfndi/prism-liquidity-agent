@@ -42,6 +42,9 @@ import { entryCapShowWarning } from "../cli/config.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import type { DirectLegAtomics, SettlementJobRecord } from "../engine/types.js";
 import { TEST_ZERO_HARVEST_GATE, asOwner, makePosition } from "./helpers.js";
+import { ensureFakeShortfallBloodBinary } from "./fake-shortfall-blood-worker.js";
+
+ensureFakeShortfallBloodBinary();
 
 const WALLET = "WalletAccountingTruth111111111111111111111111";
 const AGENT = "agent-e2e";

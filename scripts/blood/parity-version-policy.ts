@@ -3,14 +3,13 @@
 // TS oracles are `versionPolicyBlocksAction` and `evaluateVersionPolicy` in
 // `engine/version-policy.ts`; fixtures come from
 // `scripts/blood/gen-version-policy-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   evaluateVersionPolicy,
   versionPolicyBlocksAction,
   type EvaluateVersionPolicyInput,
 } from "../../engine/version-policy.js";
-
-type Diff = string;
 
 const NOW = 2_000_000_000_000;
 

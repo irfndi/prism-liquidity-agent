@@ -3,14 +3,13 @@
 // TS oracles are `solBidResearchActive`, `solBidWidthFeasible` and
 // `solBidObservationIsFilled` in `engine/sol-bid-research.ts`; fixtures come
 // from `scripts/blood/gen-sol-bid-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   solBidObservationIsFilled,
   solBidResearchActive,
   solBidWidthFeasible,
 } from "../../engine/sol-bid-research.js";
-
-type Diff = string;
 
 const laneCase = z.object({
   name: z.string(),

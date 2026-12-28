@@ -99,11 +99,13 @@ overline (`engine/ascii-charts.ts`, `cli/tui.ts`). They never compare.
 The guard whose float comparison actually cost money is **F4**. It now compares
 in integers:
 
-- `settlementShortfallBlocks` (`engine/autonomous/settlement-execution.ts`)
-  converts each leg's atomic amount at a quantized price into **integer USD in
-  1e-12-USD units** (`atomicFixedUsd`, BigInt, nearest-unit rounding), then
-  applies the exact BigInt inequality
-  `maxBps × spot < (spot − quoted) × 10000` — the Lean twin's
+- The settlement sale-impact guard (`settlementLegsFixedUsd` in
+  `engine/autonomous/settlement-execution.ts`, evaluated by the Blood
+  `shortfall` kernel since Phase 4 batch 9; the TypeScript
+  `settlementShortfallBlocks` predicate is retired) converts each leg's atomic
+  amount at a quantized price into **integer USD in 1e-12-USD units**
+  (`atomicFixedUsd`, BigInt, nearest-unit rounding), then applies the exact
+  inequality `maxBps × spot < (spot − quoted) × 10000` — the Lean twin's
   `settlement_shortfall_blocks` (Kernels.lean).
 - The cap is integer **basis points** (`SETTLEMENT_MAX_IMPACT_PCT` percent ×
   100, rounded at the config→kernel boundary).

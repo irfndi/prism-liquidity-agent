@@ -18,6 +18,7 @@
 //   BLOOD_BIN=/path/to/prism-blood-kernels   use an existing binary
 //   BLOOD_PARITY_REQUIRED=1                  skip becomes a failure
 
+import type { Diff } from "./parity-types.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,7 +44,6 @@ import {
   settlementLegsFixedUsd,
   settlementProbeChunk,
   settlementProbeRemainder,
-  settlementShortfallBlocks,
 } from "../../engine/autonomous/settlement-execution.js";
 import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
@@ -114,8 +114,6 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
 const BUILT_BIN = join(PACKAGE_DIR, ".out/prism-blood-kernels");
 const required = process.env.BLOOD_PARITY_REQUIRED === "1";
-
-type Diff = string;
 
 /** Runs the family's subcommand over its fixture and returns the raw output text. */
 function bloodOutput(bin: string, family: string, fixture: string): string {
@@ -655,23 +653,23 @@ type ShortfallRow = z.infer<typeof shortfallRow>;
 interface ShortfallExpectation {
   readonly spotFixed: number;
   readonly quotedFixed: number;
-  readonly blocked: boolean;
 }
 
+// The TypeScript `settlementShortfallBlocks` predicate was retired in Phase 4
+// batch 9; the fixture's committed `expectedBlocked` values are the frozen
+// oracle, with the projection legs still checked against `settlementLegsFixedUsd`.
 function shortfallExpect(c: ShortfallCase): ShortfallExpectation {
-  const input = {
+  const legs = settlementLegsFixedUsd({
     amountAtomic: BigInt(c.amount_atomic),
     decimals: c.decimals,
     inputPriceUsd: c.input_price_usd,
     outAmountAtomic: BigInt(c.out_amount_atomic),
     solPriceUsd: c.sol_price_usd,
-  };
-  const legs = settlementLegsFixedUsd(input);
+  });
   const priced = legs.spot !== null && legs.quoted !== null;
   return {
     spotFixed: priced ? Number(legs.spot) : 0,
     quotedFixed: priced ? Number(legs.quoted) : 0,
-    blocked: settlementShortfallBlocks({ ...input, maxBps: c.max_bps }),
   };
 }
 
@@ -690,9 +688,6 @@ const shortfall = {
       if (want.quotedFixed !== c.quoted_fixed) {
         stale.push(`${c.name}.quotedFixed: TS now ${want.quotedFixed}, fixture ${c.quoted_fixed}`);
       }
-      if (want.blocked !== c.expectedBlocked) {
-        stale.push(`${c.name}.blocked: TS now ${want.blocked}, fixture ${c.expectedBlocked}`);
-      }
     }
     return stale;
   },
@@ -705,10 +700,9 @@ const shortfall = {
     return cases.flatMap((c, i) => {
       const got: ShortfallRow | undefined = rows.data[i];
       if (got?.name !== c.name) return [`${c.name}: row ${i} is ${got?.name}`];
-      const want = shortfallExpect(c);
-      return got.blocked === want.blocked
+      return got.blocked === c.expectedBlocked
         ? []
-        : [`${c.name}.blocked: blood ${String(got.blocked)} ts ${String(want.blocked)}`];
+        : [`${c.name}.blocked: blood ${String(got.blocked)} expected ${String(c.expectedBlocked)}`];
     });
   },
 };

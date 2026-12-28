@@ -42,14 +42,6 @@ pub struct RejectionRow {
 }
 
 @derive(std.Json, Copy)
-pub struct QuarantineCounts {
-    pub tx_history_backfill: f64,
-    pub empty_reap: f64,
-    pub zero_fill_unverified: f64,
-    pub zero_deposit: f64,
-}
-
-@derive(std.Json, Copy)
 pub struct SolStats {
     pub netPnlSol: Option<f64>,
     pub expectancySol: Option<f64>,
@@ -124,7 +116,7 @@ pub struct Report {
     pub pools: Vec<PoolRow>,
     pub rejections: Vec<RejectionRow>,
     pub quarantinedCloses: f64,
-    pub quarantinedByReason: QuarantineCounts,
+    pub quarantinedByReason: shared_types.QuarantineCounts,
     pub holdBuckets: HoldBuckets,
     pub syntheticSettlements: SyntheticSettlements,
     pub dbPath: str,
@@ -414,7 +406,7 @@ fn notes_lines(
     unattributedCloses: f64,
     untaggedCloses: f64,
     quarantinedCloses: f64,
-    q: QuarantineCounts,
+    q: shared_types.QuarantineCounts,
 ) {
     let attribution = "Attribution: entry rules on the ENTER co-fire share credit equally ("
     attribution.push(int_text(enterLookbackMs / 3600000.0))

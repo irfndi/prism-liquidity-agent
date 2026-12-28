@@ -19,14 +19,13 @@
 // cross-multiplies exactly without intermediate overflow.
 namespace ticket_sizing_kernels
 
-const PPM: u64 = 1_000_000
 
 /// Rounds `equity_micro * pct_ppm / 1_000_000` to the nearest micro-USD, ties
 /// away from zero (the once-rounded `equity × pct` product).
 pub fn scaled_pct_round(equity_micro: u64, pct_ppm: u64) -> u64 {
-    let whole = equity_micro / PPM
-    let rem = equity_micro % PPM
-    whole * pct_ppm + (rem * pct_ppm + PPM / 2) / PPM
+    let whole = equity_micro / units.PPM
+    let rem = equity_micro % units.PPM
+    whole * pct_ppm + (rem * pct_ppm + units.PPM / 2) / units.PPM
 }
 
 /// Exact `a * p > b` without intermediate overflow (p > 0).
@@ -50,7 +49,7 @@ pub fn below_pct_floor(size_micro: u64, equity_micro: u64, pct_ppm: u64) -> bool
     size_micro > 0
         && pct_ppm > 0
         && equity_micro > 0
-        && scaled_greater(equity_micro, pct_ppm, size_micro * PPM)
+        && scaled_greater(equity_micro, pct_ppm, size_micro * units.PPM)
 }
 
 /// Effective min-ticket skip: below either fixed floor or the exact

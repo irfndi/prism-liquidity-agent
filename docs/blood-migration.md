@@ -635,9 +635,10 @@ two were ported and two (with the float-bound half of a third) stay in TS.
 
 - `native/blood/shortfall_kernels.blood` — the settlement sale-impact guard
   `settlement_shortfall_blocks`/`max_bps * spot < (spot - quoted) * 10000` over integer USD
-  in 1e-12 USD units. TS became integer-exact in #831 (`settlementShortfallBlocks` in
-  `engine/autonomous/settlement-execution.ts`), which resolves the stage-1 deferral; the Lean
-  twin is `settlement_shortfall_blocks` in `Kernels.lean`. Fixtures:
+  in 1e-12 USD units. TS became integer-exact in #831 and the TypeScript
+  `settlementShortfallBlocks` predicate was retired when the kernel became primary in Phase 4
+  batch 9 (the committed fixture is the frozen oracle); the Lean twin is
+  `settlement_shortfall_blocks` in `Kernels.lean`. Fixtures:
   `native/blood/fixtures/settlement-shortfall-cases.json` (66 cases, including the 2026-12-14
   WEIGHTS 15.7% field vector, the exact-cap boundary from both sides, premiums, and
   unpriceable legs) from `scripts/blood/gen-shortfall-fixtures.ts`.
@@ -1725,10 +1726,10 @@ The TS seams this gates are the live functions, exported rather than duplicated:
 module-private `penaltyTiers` and extracted from `finalScoreOf`, same code the score path
 calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.ts` and
 `engine/autonomous/settlement-execution.ts` helpers, plus `settlementLegsFixedUsd` (the
-1e-12 USD quantization extracted from `settlementShortfallBlocks`), the capital-exit guards
-(`engine/capital-exit-guards.ts`), the volume-auth floor projection `volumeAuthFloorMilli` in
-`engine/volume-auth-floor.ts` (its predicate helpers were later retired to the Blood kernel
-in phase 4 batch 2), and the
+1e-12 USD quantization the retired `settlementShortfallBlocks` predicate compared),
+the capital-exit guards (`engine/capital-exit-guards.ts`), the volume-auth floor
+projection `volumeAuthFloorMilli` in `engine/volume-auth-floor.ts` (its predicate helpers
+were later retired to the Blood kernel in phase 4 batch 2), and the
 epoch comparator helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
 `epochLookbackStart` / `epochSampleComparable` that production now calls directly, and the
 fee/IL fixed-point model + predicates in `engine/fee-il-exact.ts` (a second oracle; the float
@@ -2112,7 +2113,7 @@ gap is the reason.
 - `low-yield` — the fee-density cooldown branch of `computeCooldownForExit` in `engine/cycle/live-pool-signals.ts` and `engine/cycle/position-risk-watchdog.ts` (integer ppm density, integer ms).
 - `risk` — the OOR cooldown ladder, escalation counter (`nextOorExitCount`), cooldown horizon/count merge, and consecutive-loss streak inputs shared by the live arm (`engine/cycle/live-pool-signals.ts`, `engine/cycle/position-risk-watchdog.ts`).
 - `cooldown-win` — win-aware re-entry cooldown (`resolveReentryCooldownMs`) for the generic post-exit throttle in the same two arm sites.
-- `shortfall` — settlement sale-impact guard (`settlementShortfallBlocks`) in `engine/autonomous/settlement-execution.ts` (1e-12 USD BigInt legs + integer bps cap). Settlement submission itself stays in TypeScript.
+- `shortfall` — settlement sale-impact guard in `engine/autonomous/settlement-execution.ts` (1e-12 USD BigInt legs + integer bps cap). The Blood kernel became the primary computation in Phase 4 batch 9 (see below); settlement submission itself stays in TypeScript.
 - `maker-unwind` — `evaluateMakerUnwind` / `evaluateMakerUnwindWiring` in `engine/cycle/live-exit-evaluation.ts` and `engine/cycle/live-rebalance-evaluation.ts` (micro-USD gas quantization identical to the TS kernel, integer bps/bins/ms).
 
 Skipped in phase 2B because their production inputs are not integer-exact:
@@ -2158,6 +2159,10 @@ count as `fallbacks`), so `GET /v1/capabilities` → `bloodKernel` and
 and `bench/blood-exit-pipeline.test.ts` cover the kernel verdicts and each
 failure path.
 
+**Phase 4 batch 9 — settlement shortfall guard Blood primary.** The settlement sale-impact guard (`evaluateShortfallBlocksKernel` in `engine/cycle/blood-exit-pipeline.ts`, called from `resolveSettlementSaleChunk` in `engine/autonomous/settlement-execution.ts`) now evaluates the `shortfall` family's `settlement_shortfall_blocks` kernel as the PRIMARY computation through `runBloodKernelPrimary` (`engine/blood-kernels-worker.ts`): the persistent worker is always used (it no longer depends on `PRISM_BLOOD_KERNEL_WORKER`) and there is no TypeScript twin. The duplicated TypeScript BigInt predicate (`settlementShortfallBlocks`) and the `autonomous-runtime` re-export are deleted; `settlementLegsFixedUsd` stays as the input projection, and the committed fixture `native/blood/fixtures/settlement-shortfall-cases.json` plus `scripts/blood/parity.ts` (`shortfall`) and the Lean twin are the frozen oracle. Quote probing, dyadic chunking, job persistence and settlement submission stay TypeScript by rule.
+
+**Failure policy (worker-absent) — fail closed.** When the kernel cannot answer — missing Blood binary, worker crash, request timeout, malformed JSON, a schema-invalid response, a typed kernel error, or legs outside the kernel's u64 domain (`spot_fixed * 10000` overflow) — the guard logs a warning naming the family and error code and returns `true` (blocks the quoted sale). A blocked quote steps the settlement down the dyadic probe ladder (½, ¼, ⅛) and re-queues the remainder; even when every chunk breaches, the ⅛ dust-floor quote is still sold, so settlement keeps progressing in smaller lower-impact pieces instead of dumping the full position at an unverifiable price. An unpriceable leg stays the kernel's documented blind domain (zero sentinel, never blocks). Primary evaluations increment the same per-family counters as the soak path (failures count as `fallbacks`), so `GET /v1/capabilities` → `bloodKernel` and `bun run blood:probe` keep reporting the retired family. `bench/blood-shortfall-guard.test.ts` covers the kernel verdicts and each fail-closed path (missing binary, crash, timeout, malformed JSON, wrong shape, out-of-domain legs).
+
 **Wired call sites — phase 2C policy / ops / companion guards (`PRISM_BLOOD_KERNEL_WORKER=1`, shadow `PRISM_BLOOD_KERNEL_SHADOW=1`).** The policy, companion, wallet-reserve, priority-fee, strategy, systemone, version-policy and Token-2022 guard surface now dispatches its already-ported integer kernel families through one batched NDJSON request per evaluation, with the TypeScript computation kept as fallback and shadow oracle (`engine/blood-policy-kernels.ts`). Native family names are verified against `native/blood/prism_kernels.blood` (`FAMILIES`): `policy-guards`, `companion-guard`, `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy` and `token2022`.
 
 - `policy-guards` — `lane_cap_allows` at the normal-lane cap (`engine/cycle/live-entry-lanes.ts`), `should_hold_for_supervised_approval` at the supervised hold (`engine/cycle/live-decision-risk.ts`), and `rebalance_direction_ok` at the directional rebalance gate (`engine/cycle/live-rebalance-evaluation.ts`), all integer-exact counts/bins/booleans with non-integer host inputs failing open to TS.
@@ -2177,7 +2182,11 @@ Skipped subkernels (production input is not integer-exact or the production deci
 - `version-policy` `blocks_enter` state conjunction — `evaluateVersionPolicy` computes the fail-open state from signed policy bytes/cache verification; only the action gate dispatches through the kernel.
 - `companion-guard` non-integer timing inputs — projected to the fail-closed expired state rather than passed as invalid u64/i64 values.
 
-The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches. `bench/blood-policy-kernels.test.ts` covers flag-off identity (no worker spawn), flag-on parity over all eight families with the real Blood binary and calls/mismatches/fallbacks counters, shadow mismatch returning TS, and worker-failure fallback.
+The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches.
+
+**Phase 4 batch 9 — settlement shortfall guard Blood primary.** The settlement sale-impact guard (`evaluateShortfallBlocksKernel` in `engine/cycle/blood-exit-pipeline.ts`, called from `resolveSettlementSaleChunk` in `engine/autonomous/settlement-execution.ts`) now evaluates the `shortfall` family's `settlement_shortfall_blocks` kernel as the PRIMARY computation through `runBloodKernelPrimary` (`engine/blood-kernels-worker.ts`): the persistent worker is always used (it no longer depends on `PRISM_BLOOD_KERNEL_WORKER`) and there is no TypeScript twin. The duplicated TypeScript BigInt predicate (`settlementShortfallBlocks`) and the `autonomous-runtime` re-export are deleted; `settlementLegsFixedUsd` stays as the input projection, and the committed fixture `native/blood/fixtures/settlement-shortfall-cases.json` plus `scripts/blood/parity.ts` (`shortfall`) and the Lean twin are the frozen oracle. Quote probing, dyadic chunking, job persistence and settlement submission stay TypeScript by rule.
+
+**Failure policy (worker-absent) — fail closed.** When the kernel cannot answer — missing Blood binary, worker crash, request timeout, malformed JSON, a schema-invalid response, a typed kernel error, or legs outside the kernel's u64 domain (`spot_fixed * 10000` overflow) — the guard logs a warning naming the family and error code and returns `true` (blocks the quoted sale). A blocked quote steps the settlement down the dyadic probe ladder (½, ¼, ⅛) and re-queues the remainder; even when every chunk breaches, the ⅛ dust-floor quote is still sold, so settlement keeps progressing in smaller lower-impact pieces instead of dumping the full position at an unverifiable price. An unpriceable leg stays the kernel's documented blind domain (zero sentinel, never blocks). Primary evaluations increment the same per-family counters as the soak path (failures count as `fallbacks`), so `GET /v1/capabilities` → `bloodKernel` and `bun run blood:probe` keep reporting the retired family. `bench/blood-shortfall-guard.test.ts` covers the kernel verdicts and each fail-closed path (missing binary, crash, timeout, malformed JSON, wrong shape, out-of-domain legs). `bench/blood-policy-kernels.test.ts` covers flag-off identity (no worker spawn), flag-on parity over all eight families with the real Blood binary and calls/mismatches/fallbacks counters, shadow mismatch returning TS, and worker-failure fallback.
 
 **Phase 4 batch 4 — `ticket-sizing` Blood-primary.** The effective min-ticket skip (`belowEnterMinTicketEffect` in `engine/cycle/entry-min-ticket.ts`) now dispatches the `ticket-sizing` kernel as the primary implementation: the persistent worker is used regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`, and `minTicketRequest` carries no TypeScript oracle. The duplicated TypeScript predicate (`belowEffectiveMinTicket` in `engine/entry-sizing.ts`) is deleted; an off-ppm-grid `MIN_ENTRY_SIZE_PCT` (a production input the integer kernel cannot represent exactly) stays on the exact TypeScript cross-multiply path. Remaining callers migrated before the deletion: the runner/normal rotation ticket checks in `engine/cycle/live-entry-lanes.ts` (now awaited as Effect lanes), replay `engine/cycle/decide-pool.ts`, and the offline `engine/book-economics-experiment.ts` now use the integer effective-min threshold helpers instead of the deleted predicate. Worker-absent failure policy: keep the gate alive through the existing integer effective-min helpers (`effectiveEntryMinTicketUsd` + `usdBelowUsdThreshold`, including the extra capital-policy floor) and fail OPEN when the size/floor is absent or non-finite, with a rate-limited `blood_kernel_primary_fallback` warning; off-ppm-grid percentage inputs still decide on the exact TypeScript path. The frozen oracle stays: `native/blood/fixtures/ticket-sizing-cases.json`, the `ticket-sizing` leg of `scripts/blood/parity.ts` (now compares Blood against the committed expected values rather than a deleted TS predicate), `scripts/blood/gen-ticket-sizing-fixtures.ts` and `bench/ticket-sizing-exact.test.ts`; `bench/blood-entry-kernels.test.ts` covers primary dispatch with both flags off, the worker-absent fail-closed policy, and the off-grid TS path.
 
@@ -2200,3 +2209,36 @@ kernel candidates, integer-width policy and TS adapter seams are in
   (registered in `scripts/blood/parity.ts` and the Blood parity workflow).
 - Boundary and negative-control tests live in `native/blood/kernel_tests.blood`.
   No engine, CLI, adapter or Solana path changed.
+
+## Blood type de-duplication audit (2026-12-28)
+
+Structurally duplicated declarations in the Blood lane and its TypeScript
+projections were consolidated without changing any kernel behaviour or fixture
+rows.
+
+Shared structs live in `native/blood/shared_types.blood` (the `prism status
+--json` watch view `WatchPosition`/`WatchDecision`/`WatchStatus` shared by
+`tui_frame` and `watch_frame`, and the ledger `QuarantineCounts` shared by
+`report_frame`, `forensics_frame` and `pnl_audit_frame`). The shared one-million
+unit `units.PPM` lives in `native/blood/units.blood` instead of five kernel
+files. Within single families the exact duplicates are gone: the CLMM paper
+kernel's `OrcaAdmissionFlags` alias is now `ClmmAdmissionFlags`, the exit/TA
+maturity fixture row is one `TaMaturityCase` for the static and dynamic sweeps,
+the report's `FabriqDimensions` is the single `LpDimensions` struct (both mirror
+the TS `LpScoreDimensions` contract), and `venue_paper_frame` uses `Dec` for
+`RoundedSig`.
+
+Kept separate because the shape is coincidental and the concepts differ:
+`LaneFlags`/`LaneCase` in `clmm_paper_kernels` vs `sol_bid_kernels`,
+`TaPnlGateMinFlags` vs `TaRelativeGateFlags`, `Candidate` vs `Operation` in
+`status_frame`, the action/reason code sets of the copy-signal, policy, market-stage,
+maker-unwind and tremor-exit state machines,
+`FallingKnifeFlags`/`FallingKnifeCase` across the falling-knife and runner-guard
+families, `EntryFlags`/`EntryCase` across sol-bid and token2022, and every
+family's `CaseFile` fixture envelope.
+
+The TypeScript projections share one `Diff` type
+(`scripts/blood/parity-types.ts`), the probe-outcome mapping
+(`scripts/blood/ops-market-guard-projection.ts`), and the TA cash-flow
+projection (`scripts/blood/exit-ta-guard-projection.ts`); the clock-guard
+generator reuses one `TaMaturityRow` interface for both maturity sweeps.

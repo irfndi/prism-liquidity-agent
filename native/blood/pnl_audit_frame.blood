@@ -26,17 +26,9 @@ pub struct Counts {
 }
 
 @derive(std.Json, Copy)
-pub struct QuarantineCounts {
-    pub tx_history_backfill: f64,
-    pub empty_reap: f64,
-    pub zero_fill_unverified: f64,
-    pub zero_deposit: f64,
-}
-
-@derive(std.Json, Copy)
 pub struct Quarantined {
     pub count: f64,
-    pub byReason: QuarantineCounts,
+    pub byReason: shared_types.QuarantineCounts,
 }
 
 @derive(std.Json, Copy)
@@ -183,7 +175,7 @@ fn overhead_null_text(rate: OverheadNullRate) -> str {
     }
 }
 
-fn quarantine_json(q: QuarantineCounts) -> str {
+fn quarantine_json(q: shared_types.QuarantineCounts) -> str {
     let out = "{\"tx_history_backfill\":"
     out.push(int_text(q.tx_history_backfill))
     out.push(",\"empty_reap\":")

@@ -4,6 +4,7 @@
 // `engine/blizz-wallet-service.ts` and `compileFollowerCopySignalV2` in
 // `engine/copy-signal-v2.ts`; fixtures come from
 // `scripts/blood/gen-copy-signal-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   blizzBoostIncluded,
@@ -18,8 +19,6 @@ import {
   type FollowerCopySignalV2Context,
   type FollowerCopySignalV2Input,
 } from "../../engine/copy-signal-v2.js";
-
-type Diff = string;
 
 const verdictCase = z.object({
   name: z.string(),

@@ -25,6 +25,9 @@ import type {
 import type { SettlementJobRecord } from "../engine/types.js";
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- Tear model fixture in bench/, not runtime code.
 import { makeAdapter, makeDb as makeHelperDb, makePosition } from "./helpers.js";
+import { ensureFakeShortfallBloodBinary } from "./fake-shortfall-blood-worker.js";
+
+ensureFakeShortfallBloodBinary();
 
 const TOKEN_MINT = "ChunkToken11111111111111111111111111111111111";
 const TOKEN_DECIMALS = 6;

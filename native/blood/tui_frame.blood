@@ -21,49 +21,9 @@ namespace tui_frame
 pub const ROWS: u64 = 30
 
 @derive(std.Json)
-pub struct WatchPosition {
-    pub poolName: str,
-    pub currentValueUsd: f64,
-    pub unrealizedPnlUsd: f64,
-    pub unrealizedPnlPct: f64,
-    pub age: str,
-    pub outOfRange: bool,
-    pub pendingClose: bool,
-}
-
-@derive(std.Json)
-pub struct WatchDecision {
-    pub action: str,
-    pub pool: str,
-    pub confidence: f64,
-    pub executed: bool,
-}
-
-@derive(std.Json)
-pub struct WatchStatus {
-    pub running: bool,
-    pub dbPath: str,
-    pub instanceId: str,
-    pub paperTrading: bool,
-    pub totalUnrealizedPnlUsd: f64,
-    pub totalUnrealizedPnlPct: f64,
-    pub realizedPnlUsd: f64,
-    pub netIfClosedUsd: f64,
-    pub safetyPaused: bool,
-    pub safetyPauseReason: str,
-    pub pendingProposals: u64,
-    pub approvedProposals: u64,
-    pub pendingSettlements: u64,
-    pub lastCycleAt: Option<str>,
-    pub stale: bool,
-    pub positions: Vec<WatchPosition>,
-    pub recentDecisions: Vec<WatchDecision>,
-}
-
-@derive(std.Json)
 pub struct CaseFile {
     pub name: str,
-    pub status: WatchStatus,
+    pub status: shared_types.WatchStatus,
 }
 
 /// `x` rounded half-up at `digits` decimals, as text without a sign (the caller adds it).
@@ -138,7 +98,7 @@ fn emit_blank(mut out: str) {
     out.push("\n")
 }
 
-fn emit_position(mut out: str, p: WatchPosition) {
+fn emit_position(mut out: str, p: shared_types.WatchPosition) {
     let row = "  "
     row.push(p.poolName)
     row.push(" $")
@@ -158,7 +118,7 @@ fn emit_position(mut out: str, p: WatchPosition) {
     emit(mut out, row)
 }
 
-fn emit_decision(mut out: str, d: WatchDecision) {
+fn emit_decision(mut out: str, d: shared_types.WatchDecision) {
     // the dashboard abbreviates pool names longer than 12 characters: first 6 + … + last 4
     let short = d.pool
     if d.pool.len() > 12 {
@@ -181,7 +141,7 @@ fn emit_decision(mut out: str, d: WatchDecision) {
     emit(mut out, row)
 }
 
-fn emit_header(mut out: str, s: WatchStatus) {
+fn emit_header(mut out: str, s: shared_types.WatchStatus) {
     let title = "Prism · "
     title.push(s.instanceId)
     title.push(" · ")
@@ -203,7 +163,7 @@ fn emit_header(mut out: str, s: WatchStatus) {
     emit(mut out, engine)
 }
 
-fn emit_banners(mut out: str, s: WatchStatus) {
+fn emit_banners(mut out: str, s: shared_types.WatchStatus) {
     // no staleSince field in the payload: the pinned frame is never stale
     if s.safetyPaused {
         let b = "⚠ SAFETY PAUSE ACTIVE: "
@@ -235,7 +195,7 @@ fn emit_banners(mut out: str, s: WatchStatus) {
     }
 }
 
-fn emit_summary(mut out: str, s: WatchStatus) {
+fn emit_summary(mut out: str, s: shared_types.WatchStatus) {
     let line = "Unrealized: "
     line.push(signed_usd(s.totalUnrealizedPnlUsd))
     line.push(" (")
@@ -249,7 +209,7 @@ fn emit_summary(mut out: str, s: WatchStatus) {
     emit(mut out, line)
 }
 
-fn emit_panel(mut out: str, s: WatchStatus) {
+fn emit_panel(mut out: str, s: shared_types.WatchStatus) {
     if s.positions.len() == 0 {
         emit(mut out, " No open positions.")
     } else {
@@ -270,7 +230,7 @@ fn emit_panel(mut out: str, s: WatchStatus) {
 }
 
 /// The whole frame: exactly `ROWS` lines at the fixed 100-column viewport.
-pub fn render(s: WatchStatus) -> str {
+pub fn render(s: shared_types.WatchStatus) -> str {
     let out = ""
     emit_blank(mut out)
     emit_header(mut out, s)

@@ -2,10 +2,10 @@
 /**
  * Test-only stand-in for `prism-blood-kernels serve` when the real binary is
  * unavailable (CI test shards carry no Blood toolchain). It answers the
- * Blood-primary families used by unit tests from their frozen integer laws
- * (`exit-ta-guards` / `ta_enter_blocked`, `volume-auth`, `bin-utilization`)
- * over both single and batch NDJSON lines, and rejects every other family
- * (those stay behind the opt-in worker flag in tests).
+ * Blood-primary families used by tests from their frozen integer laws
+ * (`exit-ta-guards` / `ta_enter_blocked`, `shortfall`, `volume-auth`,
+ * `bin-utilization`) over both single and batch NDJSON lines, and rejects
+ * every other family (those stay behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 
@@ -15,6 +15,13 @@ interface TaEnterCase {
   known: boolean;
   extended_top: boolean;
   broken_support: boolean;
+}
+
+interface ShortfallCase {
+  name: string;
+  spot_fixed: number;
+  quoted_fixed: number;
+  max_bps: number;
 }
 
 interface VolumeAuthCase {
@@ -46,10 +53,24 @@ interface ServeResult {
   error?: { code: string; message: string };
 }
 
+function parseArgs<T>(rawArgs: string | undefined): T {
+  // SAFETY: test-only serve shim; the caller's request document is the repo's own fixture.
+  return JSON.parse(rawArgs ?? "{}") as T;
+}
+
+function shortfallRow(c: ShortfallCase) {
+  const spot = BigInt(c.spot_fixed);
+  const quoted = BigInt(c.quoted_fixed);
+  const maxBps = BigInt(c.max_bps);
+  return {
+    name: c.name,
+    blocked: spot !== 0n && quoted < spot && maxBps * spot < (spot - quoted) * 10_000n,
+  };
+}
+
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   if (family === "exit-ta-guards") {
-    // SAFETY: the caller's request schema is the repo's own exit-ta-guards fixture document.
-    const args = JSON.parse(rawArgs ?? "{}") as { ta_enter_blocked?: TaEnterCase[] };
+    const args = parseArgs<{ ta_enter_blocked?: TaEnterCase[] }>(rawArgs);
     const rows = (args.ta_enter_blocked ?? []).map((c) => ({
       family: "ta_enter_blocked",
       name: c.name,
@@ -57,9 +78,13 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
     }));
     return { family, ok: true, result: JSON.stringify(rows) };
   }
+  if (family === "shortfall") {
+    const args = parseArgs<{ cases?: ShortfallCase[] }>(rawArgs);
+    const rows = (args.cases ?? []).map(shortfallRow);
+    return { family, ok: true, result: JSON.stringify(rows) };
+  }
   if (family === "volume-auth") {
-    // SAFETY: the caller's request schema is the repo's own volume-auth fixture document.
-    const args = JSON.parse(rawArgs ?? "{}") as { cases?: VolumeAuthCase[] };
+    const args = parseArgs<{ cases?: VolumeAuthCase[] }>(rawArgs);
     const rows = (args.cases ?? []).map((c) => ({
       name: c.name,
       passes: c.measured && c.auth_milli >= c.floor_milli,
@@ -68,8 +93,7 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
     return { family, ok: true, result: JSON.stringify(rows) };
   }
   if (family === "bin-utilization") {
-    // SAFETY: the caller's request schema is the repo's own bin-utilization fixture document.
-    const args = JSON.parse(rawArgs ?? "{}") as { cases?: BinUtilizationCase[] };
+    const args = parseArgs<{ cases?: BinUtilizationCase[] }>(rawArgs);
     const rows = (args.cases ?? []).map((c) => ({
       name: c.name,
       below:

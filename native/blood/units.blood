@@ -1,0 +1,9 @@
+// Shared scalar units for the Blood kernel families.
+//
+// `PPM` is the one-millionths scale used by every ppm-quantized kernel
+// (fee/IL ratio, market gate turnover, TVL share, ticket sizing, wallet
+// reserve). One declaration keeps the five families on the same unit without
+// importing each other.
+namespace units
+
+pub const PPM: u64 = 1_000_000

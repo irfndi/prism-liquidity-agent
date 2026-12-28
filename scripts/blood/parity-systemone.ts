@@ -3,10 +3,9 @@
 // TS oracles are `systemOneCohortFloor` and `systemOnePromotionReady` in
 // `engine/systemone-promotion.ts`; fixtures come from
 // `scripts/blood/gen-systemone-fixtures.ts`.
+import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { systemOneCohortFloor, systemOnePromotionReady } from "../../engine/systemone-promotion.js";
-
-type Diff = string;
 
 const floorCase = z.object({
   name: z.string(),
