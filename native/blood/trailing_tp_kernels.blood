@@ -1,0 +1,199 @@
+// Positive-PnL-floored trailing take-profit kernels (trailing-tp family).
+//
+// Two oracles must agree:
+// - frozen integer oracle: `scripts/blood/oracle-trailing-tp.ts` (cents/bps
+//   projection of `evaluateTrailingTakeProfit` in `engine/trailing-tp.ts`)
+// - Lean twin: `trailing_tp_armed` / `trailing_tp_fires` in
+//   `native/lean/PrismFormal/Kernels.lean` (with the laws in `Laws.lean`)
+// - this file
+//
+// Domain: money in integer cents, thresholds in integer basis points (500 =
+// 5%). The trail arms once the effective peak (current or persisted peak
+// equity) reaches `activation_bps` over the deposited basis, and fires when
+// the current equity retraces to `max(floor, peak_pnl - drop_bps)` while still
+// at or above the hard 10 bps (0.1%) profit floor and net PnL cents at or
+// above `min_net_cents`. `drop_bps` must satisfy `0 < drop_bps <
+// activation_bps`; `activation_bps = 0` disables. Cross-products use a 64×64
+// → 128-bit split so no intermediate u64 overflow can flip a decision.
+namespace trailing_tp_kernels
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+/// Full 64×64 -> 128-bit product from four 32-bit limb products.
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_add(a: Wide, b: Wide) -> Wide {
+    let lo = a.lo + b.lo
+    let carry = if lo < a.lo { 1 } else { 0 }
+    Wide { hi: a.hi + b.hi + carry, lo: lo }
+}
+
+fn wide_less(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
+}
+
+fn wide_leq(left: Wide, right: Wide) -> bool {
+    !wide_less(right, left)
+}
+
+/// Hard profit floor in basis points (0.001 = 10 bps).
+const TRAILING_TP_FLOOR_BPS: u64 = 10
+
+/// Armed iff the effective peak (current or persisted peak equity) reaches the
+/// activation threshold over the deposited basis.
+pub fn trailing_tp_armed(
+    deposited_c: u64,
+    current_c: u64,
+    peak_c: u64,
+    activation_bps: u64,
+) -> bool {
+    let peak_eff = if current_c > peak_c { current_c } else { peak_c }
+    let threshold = wide_add(mul_wide(deposited_c, 10_000), mul_wide(deposited_c, activation_bps))
+    wide_leq(threshold, mul_wide(peak_eff, 10_000))
+}
+
+/// The boolean gates travel together so a call site cannot transpose them
+/// (`blood lint`'s bool_param_flag).
+@derive(Copy, Eq)
+pub struct TrailingTpGates {
+    pub basis_usable: bool,
+    pub min_net_known: bool,
+}
+
+/// Complete trailing take-profit EXIT predicate over integer cents/bps.
+pub fn trailing_tp_fires(
+    gates: TrailingTpGates,
+    deposited_c: u64,
+    current_c: u64,
+    peak_c: u64,
+    activation_bps: u64,
+    drop_bps: u64,
+    min_net_cents: u64,
+) -> bool {
+    if !gates.basis_usable {
+        return false
+    }
+    if !gates.min_net_known {
+        return false
+    }
+    if activation_bps == 0 || drop_bps == 0 || drop_bps >= activation_bps {
+        return false
+    }
+    if !trailing_tp_armed(deposited_c, current_c, peak_c, activation_bps) {
+        return false
+    }
+    let peak_eff = if current_c > peak_c { current_c } else { peak_c }
+    let current_x10k = mul_wide(current_c, 10_000)
+    let floor_threshold = wide_add(
+        mul_wide(deposited_c, 10_000),
+        mul_wide(deposited_c, TRAILING_TP_FLOOR_BPS),
+    )
+    let at_floor = wide_leq(floor_threshold, current_x10k)
+    if !at_floor {
+        return false
+    }
+    let below_floor = wide_leq(current_x10k, floor_threshold)
+    let trail_hit = wide_leq(
+        wide_add(current_x10k, mul_wide(deposited_c, drop_bps)),
+        mul_wide(peak_eff, 10_000),
+    )
+    if !(below_floor || trail_hit) {
+        return false
+    }
+    if min_net_cents > current_c {
+        return false
+    }
+    deposited_c <= current_c - min_net_cents
+}
+
+@derive(std.Json)
+pub struct TrailingTpCase {
+    pub name: str,
+    pub basis_usable: bool,
+    pub min_net_known: bool,
+    pub deposited_cents: u64,
+    pub current_cents: u64,
+    pub peak_cents: u64,
+    pub activation_bps: u64,
+    pub drop_bps: u64,
+    pub min_net_cents: u64,
+    pub expected_armed: bool,
+    pub expected_exit: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<TrailingTpCase>,
+}
+
+fn push_bool(value: bool, mut out: std.bytes.Bytes) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: TrailingTpCase, mut out: std.bytes.Bytes) {
+    let armed = trailing_tp_armed(c.deposited_cents, c.current_cents, c.peak_cents, c.activation_bps)
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"armed\":")
+    push_bool(armed, mut out)
+    out.push_str(",\"exit\":")
+    push_bool(
+        trailing_tp_fires(
+            TrailingTpGates {
+                basis_usable: c.basis_usable,
+                min_net_known: c.min_net_known,
+            },
+            c.deposited_cents,
+            c.current_cents,
+            c.peak_cents,
+            c.activation_bps,
+            c.drop_bps,
+            c.min_net_cents,
+        ),
+        mut out,
+    )
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -6150,3 +6150,80 @@ test "robinhood permissions malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// Positive-PnL-floored trailing take-profit (trailing-tp family): replay the
+// Lean laws `trailing_tp_*` in Laws.lean (activation arming, trail trigger,
+// 10 bps profit floor, band validity, min-net floor).
+
+priv fn trailing_tp_gates(basis_usable: bool, min_net_known: bool) -> trailing_tp_kernels.TrailingTpGates {
+    trailing_tp_kernels.TrailingTpGates {
+        basis_usable: basis_usable,
+        min_net_known: min_net_known,
+    }
+}
+
+test "trailing take-profit replays the Lean pins and laws" {
+    // Arming: exact activation arms, one cent below holds, gap-up uses current.
+    assert trailing_tp_kernels.trailing_tp_armed(10000, 10500, 10000, 500)
+    assert !trailing_tp_kernels.trailing_tp_armed(10000, 10499, 10000, 500)
+    assert trailing_tp_kernels.trailing_tp_armed(10000, 10600, 10000, 500)
+    // Retrace: equality fires, one cent above holds, unarmed never fires.
+    assert trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10500, 500, 200, 0)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10301, 10500, 500, 200, 0)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10499, 500, 200, 0)
+    // Hard 10 bps profit floor: losses, break-even and below-floor holds; exact floor fires.
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 9500, 10600, 500, 200, 0)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10000, 10600, 500, 200, 0)
+    assert trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10010, 10600, 500, 200, 0)
+    // Floor dominates the trail trigger when peak - drop sits below the floor.
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10020, 10500, 500, 495, 0)
+    assert trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10010, 10500, 500, 495, 0)
+    // Band validity: zero activation, zero drop, drop at/above activation all inert.
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10500, 0, 200, 0)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10500, 500, 0, 0)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10500, 500, 500, 0)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10500, 500, 501, 0)
+    // Gates and min-net floor.
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(false, true), 10000, 10300, 10500, 500, 200, 0)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, false), 10000, 10300, 10500, 500, 200, 0)
+    assert trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10500, 500, 200, 300)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10300, 10500, 500, 200, 301)
+    assert trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10010, 10600, 500, 200, 10)
+    assert !trailing_tp_kernels.trailing_tp_fires(trailing_tp_gates(true, true), 10000, 10010, 10600, 500, 200, 11)
+}
+
+test "trailing take-profit fires only under its complete gate conjunction" (seed: u64, mut random: std.Tape) {
+    let basis = random.pick(2) == 1
+    let min_known = random.pick(2) == 1
+    let deposited = random.pick(1_000_000) + 1
+    let current = random.pick(2_000_000)
+    let peak = random.pick(2_000_000)
+    let activation = random.pick(1_000)
+    let drop = random.pick(1_000)
+    let min_net = random.pick(1_000_000)
+    let peak_eff = if current > peak { current } else { peak }
+    let armed = trailing_tp_kernels.trailing_tp_armed(deposited, current, peak, activation)
+    let fires = trailing_tp_kernels.trailing_tp_fires(
+        trailing_tp_gates(basis, min_known), deposited, current, peak, activation, drop, min_net,
+    )
+    let expected_armed = deposited * (10_000 + activation) <= peak_eff * 10_000
+    let expected = basis &&
+        min_known &&
+        activation > 0 &&
+        drop > 0 &&
+        drop < activation &&
+        expected_armed &&
+        deposited * 10_010 <= current * 10_000 &&
+        (current * 10_000 <= deposited * 10_010 ||
+            current * 10_000 + deposited * drop <= peak_eff * 10_000) &&
+        current >= deposited + min_net
+    assert armed == expected_armed
+    assert fires == expected
+}
+
+test "trailing take-profit malformed payload decodes to none" {
+    match trailing_tp_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

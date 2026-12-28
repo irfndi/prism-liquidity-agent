@@ -474,6 +474,25 @@ private def runKernel : String → List String → Option String
         toString
           (fee_decay_fires enabled normalLane measured holdBias inRangeNonUnderwater ageMs
             minAgeMs peakCents currentCents decayBps)
+  | "trailing_tp_armed", [a, b, c, d] => do
+      let deposited ← parseNat a
+      let current ← parseNat b
+      let peak ← parseNat c
+      let activation ← parseNat d
+      return toString (trailing_tp_armed deposited current peak activation)
+  | "trailing_tp_fires", [a, b, c, d, e, f, g, h] => do
+      let basisUsable ← parseBool a
+      let minNetKnown ← parseBool b
+      let deposited ← parseNat c
+      let current ← parseNat d
+      let peak ← parseNat e
+      let activation ← parseNat f
+      let drop ← parseNat g
+      let minNet ← parseNat h
+      return
+        toString
+          (trailing_tp_fires basisUsable minNetKnown deposited current peak activation drop
+            minNet)
   | "launch_stale_no_fee_fires", [a, b, c, d, e, f, g] => do
       let outOfRange ← parseBool a
       let feesFresh ← parseBool b

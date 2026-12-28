@@ -4917,6 +4917,71 @@ theorem fee_decay_hold_bias_suppresses_in_range_non_underwater :
 theorem fee_decay_hold_bias_does_not_suppress_oor_or_underwater :
     fee_decay_fires true true true true false 900000 900000 10000 2499 2500 = true := by decide
 
+/-! ## Positive-PnL-floored trailing take-profit -/
+
+theorem trailing_tp_armed_at_activation :
+    trailing_tp_armed 10000 10500 10000 500 = true := by decide
+
+theorem trailing_tp_armed_below_activation :
+    trailing_tp_armed 10000 10499 10000 500 = false := by decide
+
+theorem trailing_tp_armed_gap_up_uses_current :
+    trailing_tp_armed 10000 10600 10000 500 = true := by decide
+
+theorem trailing_tp_fires_at_trail_trigger :
+    trailing_tp_fires true true 10000 10300 10500 500 200 0 = true := by decide
+
+theorem trailing_tp_holds_one_cent_above_trigger :
+    trailing_tp_fires true true 10000 10301 10500 500 200 0 = false := by decide
+
+theorem trailing_tp_unarmed_never_fires :
+    trailing_tp_fires true true 10000 10300 10499 500 200 0 = false := by decide
+
+theorem trailing_tp_below_profit_floor_never_fires :
+    trailing_tp_fires true true 10000 9500 10600 500 200 0 = false := by decide
+
+theorem trailing_tp_break_even_never_fires :
+    trailing_tp_fires true true 10000 10000 10600 500 200 0 = false := by decide
+
+theorem trailing_tp_at_floor_fires_despite_deep_retrace :
+    trailing_tp_fires true true 10000 10010 10600 500 200 0 = true := by decide
+
+theorem trailing_tp_floor_dominates_trigger :
+    trailing_tp_fires true true 10000 10020 10500 500 495 0 = false := by decide
+
+theorem trailing_tp_floor_exact_fires :
+    trailing_tp_fires true true 10000 10010 10500 500 495 0 = true := by decide
+
+theorem trailing_tp_zero_activation_disabled :
+    trailing_tp_fires true true 10000 10300 10500 0 200 0 = false := by decide
+
+theorem trailing_tp_zero_drop_disabled :
+    trailing_tp_fires true true 10000 10300 10500 500 0 0 = false := by decide
+
+theorem trailing_tp_drop_equal_activation_disabled :
+    trailing_tp_fires true true 10000 10300 10500 500 500 0 = false := by decide
+
+theorem trailing_tp_drop_above_activation_disabled :
+    trailing_tp_fires true true 10000 10300 10500 500 501 0 = false := by decide
+
+theorem trailing_tp_unusable_basis_never_fires :
+    trailing_tp_fires false true 10000 10300 10500 500 200 0 = false := by decide
+
+theorem trailing_tp_unknown_min_net_never_fires :
+    trailing_tp_fires true false 10000 10300 10500 500 200 0 = false := by decide
+
+theorem trailing_tp_min_net_met_fires :
+    trailing_tp_fires true true 10000 10300 10500 500 200 300 = true := by decide
+
+theorem trailing_tp_min_net_unmet_holds :
+    trailing_tp_fires true true 10000 10300 10500 500 200 301 = false := by decide
+
+theorem trailing_tp_min_net_at_floor_met_fires :
+    trailing_tp_fires true true 10000 10010 10600 500 200 10 = true := by decide
+
+theorem trailing_tp_min_net_at_floor_unmet_holds :
+    trailing_tp_fires true true 10000 10010 10600 500 200 11 = false := by decide
+
 /-! ## Launch stale out-of-range no-fee EXIT -/
 
 theorem launch_stale_no_fee_disabled_never_fires :

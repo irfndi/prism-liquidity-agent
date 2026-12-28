@@ -20,6 +20,7 @@
 //   prism-blood-kernels exit-impact CASES.json OUT.json
 //   prism-blood-kernels fee-il     CASES.json OUT.json
 //   prism-blood-kernels fee-decay  CASES.json OUT.json
+//   prism-blood-kernels trailing-tp CASES.json OUT.json
 //   prism-blood-kernels entry-band CASES.json OUT.json
 //   prism-blood-kernels policy-guards CASES.json OUT.json
 //   prism-blood-kernels runner-guards CASES.json OUT.json
@@ -72,8 +73,7 @@
 // unchanged — no math here.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 57] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "robinhood-permissions"]
-
+pub const FAMILIES: [str; 58] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions"]
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
         pool_score_kernels.run(text)
@@ -111,6 +111,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         fee_il_kernels.run(text)
     } else if family == "fee-decay" {
         fee_decay_kernels.run(text)
+    } else if family == "trailing-tp" {
+        trailing_tp_kernels.run(text)
     } else if family == "tui" {
         tui_frame.run(text)
     } else if family == "scan-diag" {
@@ -241,7 +243,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 fn family_known(family: str) -> bool {
-    0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20] || family == FAMILIES[21] || family == FAMILIES[22] || family == FAMILIES[23] || family == FAMILIES[24] || family == FAMILIES[25] || family == FAMILIES[26] || family == FAMILIES[27] || family == FAMILIES[28] || family == FAMILIES[29] || family == FAMILIES[30] || family == FAMILIES[31] || family == FAMILIES[32] || family == FAMILIES[33] || family == FAMILIES[34] || family == FAMILIES[35] || family == FAMILIES[36] || family == FAMILIES[37] || family == FAMILIES[38] || family == FAMILIES[39] || family == FAMILIES[40] || family == FAMILIES[41] || family == FAMILIES[42] || family == FAMILIES[43] || family == FAMILIES[44] || family == FAMILIES[45] || family == FAMILIES[46] || family == FAMILIES[47] || family == FAMILIES[48] || family == FAMILIES[49] || family == FAMILIES[50] || family == FAMILIES[51] || family == FAMILIES[52] || family == FAMILIES[53] || family == FAMILIES[54] || family == FAMILIES[55] || family == FAMILIES[56])
+    0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20] || family == FAMILIES[21] || family == FAMILIES[22] || family == FAMILIES[23] || family == FAMILIES[24] || family == FAMILIES[25] || family == FAMILIES[26] || family == FAMILIES[27] || family == FAMILIES[28] || family == FAMILIES[29] || family == FAMILIES[30] || family == FAMILIES[31] || family == FAMILIES[32] || family == FAMILIES[33] || family == FAMILIES[34] || family == FAMILIES[35] || family == FAMILIES[36] || family == FAMILIES[37] || family == FAMILIES[38] || family == FAMILIES[39] || family == FAMILIES[40] || family == FAMILIES[41] || family == FAMILIES[42] || family == FAMILIES[43] || family == FAMILIES[44] || family == FAMILIES[45] || family == FAMILIES[46] || family == FAMILIES[47] || family == FAMILIES[48] || family == FAMILIES[49] || family == FAMILIES[50] || family == FAMILIES[51] || family == FAMILIES[52] || family == FAMILIES[53] || family == FAMILIES[54] || family == FAMILIES[55] || family == FAMILIES[56] || family == FAMILIES[57])
 }
 
 @derive(std.Json)
