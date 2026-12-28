@@ -82,6 +82,7 @@ export function needsBloodEntryGeometry(rt: LiveProgramRuntime, frame: LivePoolF
   return (
     rt.config.launchRunnerModeEnabled === true ||
     rt.config.solBidResearchEnabled === true ||
+    rt.config.marketScanRunnerEnabled === true ||
     frame.poolPositions.some(
       (position) => position.launchRunner === true || position.positionMode === "launch",
     )
@@ -1356,21 +1357,6 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         candidateKernel = {
           volumeAuthPasses: volume?.passes,
           binUtilizationPasses: bin?.above,
-        };
-        const runner = runnerReq.read(batchResult);
-        const solBid = solBidReq.read(batchResult);
-        const band = bandReq.read(batchResult);
-        frame.bloodEntryKernels = {
-          runnerProvenance: {
-            launch: runner["launch"] ?? false,
-            notLaunch: runner["not-launch"] ?? false,
-          },
-          solBidResearchActive: solBid["lane"],
-          entryBand: {
-            dipOffset: runnerDipOffset,
-            halfWidth: runnerHalfWidth,
-            fits: band["runner-band"] ?? false,
-          },
         };
       } else {
         // Primary kernels unavailable: fail closed (deny candidacy).
