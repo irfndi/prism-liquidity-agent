@@ -60,9 +60,11 @@ import {
   runnerProvenanceRequest,
   runBloodEntryBatch,
   solBidLaneRequest,
+  tvlThresholdRequest,
   volumeAuthRequest,
   type BinUtilizationDecision,
   type BloodEntryKernelRequest,
+  type TvlThresholdDecision,
   type VolumeAuthDecision,
 } from "../blood-entry-kernels.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
@@ -1349,6 +1351,21 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             ])
           : null;
       if (binReq !== null) requests.push(binReq);
+      const tvlReq =
+        pool.tvlMicro !== null &&
+        (policy.laneMinTvlMicro !== null || policy.candidateTvlFloorMicro !== null)
+          ? tvlThresholdRequest("tvl-threshold-candidate", [
+              {
+                name: "candidate",
+                tvlMicro: pool.tvlMicro,
+                thresholdMicro:
+                  policy.laneMinTvlMicro !== null
+                    ? policy.laneMinTvlMicro
+                    : policy.candidateTvlFloorMicro,
+              },
+            ])
+          : null;
+      if (tvlReq !== null) requests.push(tvlReq);
       const batchResult = yield* failOpenPromise(
         "cycle.entry-candidate-blood",
         () => runBloodEntryBatch(requests, { pool: frame.poolAddress }),
@@ -1360,15 +1377,19 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           volumeReq === null ? undefined : volumeReq.read(batchResult)["candidate"];
         const bin: BinUtilizationDecision | undefined =
           binReq === null ? undefined : binReq.read(batchResult)["candidate"];
+        const tvl: TvlThresholdDecision | undefined =
+          tvlReq === null ? undefined : tvlReq.read(batchResult)["candidate"];
         candidateKernel = {
           volumeAuthPasses: volume?.passes,
           binUtilizationPasses: bin?.above,
+          tvlPasses: tvlReq === null ? undefined : (tvl?.aboveTwoX ?? false),
         };
       } else {
         // Primary kernels unavailable: fail closed (deny candidacy).
         candidateKernel = {
           volumeAuthPasses: volumeReq === null ? undefined : false,
           binUtilizationPasses: binReq === null ? undefined : false,
+          tvlPasses: tvlReq === null ? undefined : false,
         };
       }
       // Candidate gates + weighted score come from the unified pure core over

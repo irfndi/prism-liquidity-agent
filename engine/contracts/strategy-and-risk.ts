@@ -213,11 +213,17 @@ export interface RiskWalletReserveOverrides {
   readonly allocationHeadroomUsd: number;
 }
 
+/** Blood `capital` kernel stop-loss verdict for the risk gate. */
+export interface RiskCapitalExitOverrides {
+  readonly stopLossBreached?: boolean | undefined;
+}
+
 export interface RiskApi {
   readonly evaluate: (
     decision: AgentDecision,
     ctx: RiskContext,
     walletReserve?: RiskWalletReserveOverrides,
+    capitalExit?: RiskCapitalExitOverrides,
   ) => RiskResult;
 }
 

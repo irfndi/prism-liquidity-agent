@@ -1,15 +1,15 @@
-// Integer-exact capital-protection exit guards: the position stop-loss (F2,
-// docs/money-float-audit.md) and the equity trailing drawdown (F3).
+// Integer-exact capital-protection exit guard projections: the position
+// stop-loss (F2, docs/money-float-audit.md) and the equity trailing drawdown
+// (F3). The Blood `capital` kernel is the primary computation
+// (`capitalExitRequest` in `engine/blood-entry-kernels.ts`); the decision
+// predicates moved to the frozen synchronous replay oracle
+// (`engine/capital-exit-replay.ts`).
 //
-// Both decisions compare a ratio of two USD readings against a configured
-// fraction. Each reading is quantized once at the guard boundary into integer
-// USD in 1e-12-USD units and the threshold into integer basis points, so the
-// comparison itself is exact BigInt cross-multiplication with no division.
-// The float form is kept at the call sites for display only.
+// Each reading is quantized once at the guard boundary into integer USD in
+// 1e-12-USD units and the threshold into integer basis points for the kernel.
 
 /** Fixed-point USD scale: 1e-12 USD units (same scale as the settlement guard). */
 const USD_FIXED_SCALE = 1_000_000_000_000n;
-const BPS_SCALE = 10_000n;
 
 /** Integer USD in 1e-12-USD units; null when the reading is not finite. */
 export function usdFixed(usd: number): bigint | null {
@@ -55,24 +55,6 @@ export function stopLossFixedLegs(input: {
 }
 
 /**
- * Position stop-loss: loss `(deposited − current) / deposited` strictly
- * exceeds `stopLossPct`. The integer inequality is
- * `(deposited − current) × 10000 > stopBps × deposited` in 1e-12-USD units.
- * A missing/non-positive deposit, a non-finite reading, or a deposit below
- * half a fixed unit never fires (the guard is blind there).
- */
-export function stopLossBreached(input: {
-  readonly currentValueUsd: number;
-  readonly depositedUsd: number;
-  readonly stopLossPct: number;
-}): boolean {
-  const { depositedFixed, currentFixed, stopBps } = stopLossFixedLegs(input);
-  if (depositedFixed === null || depositedFixed <= 0n) return false;
-  if (currentFixed === null || stopBps === null) return false;
-  return (depositedFixed - currentFixed) * BPS_SCALE > stopBps * depositedFixed;
-}
-
-/**
  * Quantized operands of the equity trailing-drawdown guard
  * (`computeTrailingDrawdown` + trailing-stop EXIT in
  * engine/cycle/live-exit-evaluation.ts and replay in
@@ -106,24 +88,4 @@ export function trailingDrawdownFixedLegs(input: {
     valueFixed: usdFixed(input.currentValueUsd),
     thresholdBps,
   };
-}
-
-/**
- * Equity trailing stop: drawdown `(highest − value) / highest` strictly
- * exceeds `trailingStopPct`. The integer inequality is
- * `(highest − value) × 10000 > thresholdBps × highest` in 1e-12-USD units.
- * A non-positive peak reads drawdown 0 (matching `computeTrailingDrawdown`),
- * and a non-finite reading never fires.
- */
-export function trailingDrawdownBreached(input: {
-  readonly currentValueUsd: number;
-  readonly highestValueUsd: number | null | undefined;
-  readonly depositedUsd: number;
-  readonly trailingStopPct: number;
-}): boolean {
-  const { highestFixed, valueFixed, thresholdBps } = trailingDrawdownFixedLegs(input);
-  if (highestFixed === null || thresholdBps === null) return false;
-  if (highestFixed === 0n) return 0 > input.trailingStopPct;
-  if (valueFixed === null) return false;
-  return (highestFixed - valueFixed) * BPS_SCALE > thresholdBps * highestFixed;
 }

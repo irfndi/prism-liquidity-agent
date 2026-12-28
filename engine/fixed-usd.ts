@@ -268,18 +268,6 @@ export function usdBelowUsdThreshold(
   return valueUsd < thresholdUsd;
 }
 
-/** Strict `value > threshold` over micro-USD (same fallback rule). */
-export function usdAboveUsdThreshold(
-  valueUsd: number,
-  valueMicro: number | undefined,
-  thresholdUsd: number,
-): boolean {
-  const quantized = fieldToMicroBigInt(valueMicro, valueUsd);
-  const thresholdMicro = thresholdMicroUsd(thresholdUsd);
-  if (quantized !== null && thresholdMicro !== null) return quantized > thresholdMicro;
-  return valueUsd > thresholdUsd;
-}
-
 /** Strict `value > threshold × factor` over micro-USD, quantizing the exact
  *  decimal product once (candidate `2 × MIN_POOL_TVL_USD`). */
 export function usdAboveScaledThreshold(

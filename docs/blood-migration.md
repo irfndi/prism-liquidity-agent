@@ -793,13 +793,14 @@ Measured on this box after the F9 widening: **1,629 fixture rows across nine ker
 The two capital-protection EXIT comparisons moved to integers first and then to Blood
 (docs/money-float-audit.md §4):
 
-- `engine/capital-exit-guards.ts` — `stopLossBreached` (position stop-loss, called by
-  `engine/risk-service.ts`) and `trailingDrawdownBreached` (equity trailing drawdown, called by
-  the live `engine/cycle/live-exit-evaluation.ts` and replay `engine/cycle/evaluate-pool.ts`).
-  USD readings are quantized once into 1e-12-USD integer units, thresholds into integer bps,
-  and compared by exact BigInt cross-multiplication. Short-circuit semantics are unchanged
-  (missing/non-positive deposit is blind; a missing peak falls back to the deposit; a
-  non-positive peak reads zero drawdown). The float ratio is kept for display only.
+- `engine/capital-exit-guards.ts` — the stop-loss and trailing-drawdown projection legs
+  (USD readings quantized once into 1e-12-USD integer units, thresholds into integer bps).
+  The decision predicates (`stopLossBreached`, `trailingDrawdownBreached`) retired from
+  production in Phase 4 batch 17 when the `capital` family became Blood primary; the
+  synchronous offline replay oracle lives in `engine/capital-exit-replay.ts`. Short-circuit
+  semantics are unchanged (missing/non-positive deposit is blind; a missing peak falls
+  back to the deposit; a non-positive peak reads zero drawdown). The float ratio is kept
+  for display only.
 - `native/blood/capital_kernels.blood` — `stop_loss_breached` and
   `trailing_drawdown_breached`, using a 10000-split multiply that stays exact across the full
   u64 range (the cross-product overflows a naïve u64 on a $10,000 ticket at 1e-12 USD units).
@@ -2275,6 +2276,51 @@ Failure policy per gate (missing binary, worker crash/timeout, malformed respons
 
 **Phase 4 batch 16 — parity-harness freeze and cleanup (2026-12-28).** The remaining live-TS oracle imports in the Blood-primary families' fixture generators and parity scripts were replaced with frozen fixture-authoring copies, so no Blood-primary family's parity gate recomputes its expected columns from the live TypeScript implementation. New frozen oracle modules: `scripts/blood/oracle-entry-band.ts`, `scripts/blood/oracle-runner-guards.ts`, and `scripts/blood/oracle-sol-bid.ts`. `parity-entry-band.ts`, `parity-runner-guards.ts`, and `parity-sol-bid.ts` now compare every Blood row against the committed fixture expected columns, while their generators reproduce the fixtures byte-for-byte from the frozen copies. All fixtures were left untouched; `verify:blood`, `blood check/test/lint`, and the generator sync run stay green. The open batch 6 family (`cooldown`, `low-yield`, `cooldown-win`, PR #1188 / branch `capy/blood-takeover-phase-4-5`) was deliberately not touched; its parity/generator freeze lands after that PR merges.
 
+**Phase 4 batch 17 — `capital-exit` and `tvl-threshold` Blood primary (2026-12-28).** Both
+fixture-backed families are now Blood primary through the shared primary entry batch
+(`primary: true` in `engine/blood-entry-kernels.ts`, dispatching the persistent worker
+regardless of `PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`), with no TypeScript
+twin on the live paths.
+
+- **`capital-exit` (native family `capital`).** `capitalExitRequest` projects the stop-loss
+  and trailing-drawdown legs onto the frozen `capital` kernel and replaces the deleted
+  `stopLossBreached` / `trailingDrawdownBreached` predicates (only the projection helpers
+  stay in `engine/capital-exit-guards.ts`). Live stop-loss dispatch is
+  `resolveStopLossOverride` in `engine/cycle/capital-exit-kernels.ts`, called by
+  `resolveDecisionRiskResult` in `engine/cycle/live-decision-risk.ts` and threaded through
+  `RiskCapitalExitOverrides` into `evaluateRisk`. Live trailing-drawdown dispatch is
+  `evaluateLiveTrailingStopExit` (same module), called by `checkTrailingStopExit` in
+  `engine/cycle/live-exit-evaluation.ts`. The synchronous offline replay core
+  (`decidePool` / `evaluate-pool.ts` / direct `evaluateRisk` tests) keeps the exact BigInt
+  comparison copy in `engine/capital-exit-replay.ts`; the live path never calls it.
+- **Failure policy, `capital-exit`:** stop-loss risk gate **fail CLOSED** — a worker/crash/
+  malformed response or an out-of-domain leg (negative/non-finite mark, >u64 1e-12-USD
+  value, >10000 bps) treats the position as breached, so the protective HOLD/REBALANCE
+  rejection still fires; trailing-drawdown EXIT **fail SAFE** — the same failures return
+  `breached: false` and leave the breach counter untouched, so an unavailable kernel can
+  never liquidate a position.
+- **`tvl-threshold`.** `tvlThresholdRequest` (family `tvl-threshold`) is primary at the
+  four gate sites: the entry pre-filter floor (`engine/cycle/live-pool-screening.ts` →
+  `PreFilterKernelDecisions.tvlRejected`), the candidate `2×`/lane floor
+  (`engine/cycle/live-entry-gates.ts` → `CandidateGateKernelDecisions.tvlPasses`), the
+  hot-window depth band / empty-band check (`engine/cycle/live-pool-support.ts` via
+  `hotWindowTvlThresholdRow` → `evaluateHotWindowEnter`), and the market-gate min/max TVL
+  checks (`engine/market-gate.ts` batch `tvlThreshold` decisions). The retired TS max-TVL
+  helper `usdAboveUsdThreshold` is deleted from `engine/fixed-usd.ts`.
+- **Failure policy, `tvl-threshold`:** **fail CLOSED** on every gate (missing binary,
+  worker crash/timeout, malformed response, missing row, or an out-of-domain micro-USD/ppm
+  operand): the conservative decision is `belowFloor: true`, `aboveTwoX: false`,
+  `belowMinShare: true`, `aboveMaxShare: true`, `insideDepthBand: false`, `emptyBand: true`,
+  so the pool/candidate/hot entry is rejected and the market gate reports the missing
+  decision as `[blood-kernel-unavailable]`; an unavailable kernel never admits an entry.
+- **Kept as frozen oracle:** `native/blood/fixtures/capital-exit-cases.json` (324 rows) and
+  `native/blood/fixtures/tvl-threshold-cases.json` (368 rows) are unchanged;
+  `scripts/blood/parity.ts`, `scripts/blood/gen-capital-fixtures.ts` and
+  `scripts/blood/gen-tvl-threshold-fixtures.ts` reproduce them byte-for-byte; new
+  `scripts/blood/oracle-capital-exit.ts` and `scripts/blood/oracle-tvl-threshold.ts` back the
+  primary oracle helper / test serve shim. Host projections and human-readable reason strings
+  stay TypeScript, as does the synchronous offline replay path described above.
+
 Frozen oracle map (Blood-primary families; the committed fixture table is the contract):
 
 | Family | Fixture | Frozen oracle / parity | Generator |
@@ -2299,6 +2345,8 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `tremor-exit` | `tremor-exit-cases.json` | `tremor-exit-projection.ts` + `parity-tremor-exit.ts` | `gen-tremor-exit-fixtures.ts` |
 | `maker-unwind` | `maker-unwind-cases.json` | `maker-unwind-projection.ts` + `parity-maker-unwind.ts` | `gen-maker-unwind-fixtures.ts` |
 | `shortfall` | `settlement-shortfall-cases.json` | `parity.ts` frozen expected | `gen-shortfall-fixtures.ts` |
+| `capital` (stop-loss + trailing drawdown) | `capital-exit-cases.json` | `capital-exit-replay.ts` (frozen replay copy) + `oracle-capital-exit.ts` | `gen-capital-fixtures.ts` |
+| `tvl-threshold` | `tvl-threshold-cases.json` | `parity.ts` frozen expected columns + `oracle-tvl-threshold.ts` | `gen-tvl-threshold-fixtures.ts` |
 | `cooldown` / `low-yield` / `cooldown-win` | cooldown fixtures | pending #1188 (left untouched) | pending #1188 |
 
 **Phase 4 batch 12 — `strategy-guards` / `tx-priority` / `version-policy` Blood-primary.** The integer decision math of the strategy guards, the transaction priority/tip selection input, and the version-policy action check now dispatches the Blood kernels as the primary implementation: `clampedPriorityFeeKernel`, `driftGateRejectedKernel`, `paperFeeAccrualAllowedKernel` and `versionPolicyBlocksActionKernel` in `engine/blood-policy-kernels.ts` always dispatch through the persistent worker regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin. The retired duplicated TypeScript predicates are `cappedPriorityFeeMicroLamports` (plus its private `effectiveMicroLamports`/`boundedPositiveInteger` helpers) in `engine/tx-priority.ts`, the `txPriorityTsOracle` mirror in `engine/blood-policy-kernels.ts`, `driftGateRejected` in `engine/strategy-service.ts`, `paperFeeAccrualAllowed` in `engine/cycle/live-pool-valuation.ts`, and `versionPolicyBlocksAction` in `engine/version-policy.ts`. Callers migrated before deletion: the static priority-fee instruction selector is now async (`selectedPriorityFeeInstruction`, `applyVersionedTransactionGuards`, `applyLegacyTransactionGuards` and every adapter/legacy/compiled guard site); the proposal hard floor receives the kernel's drift verdict (`driftHardFloorReason` requires it), the System One shadow heuristic takes the precomputed verdict, paper fee accrual calls the kernel directly, and the CLI policy preview (`prism update --check-policy --json`) uses a short-lived worker it closes before returning.

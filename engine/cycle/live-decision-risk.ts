@@ -82,6 +82,7 @@ import * as Effect from "effect/Effect";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
 import type { RiskContext, RiskResult } from "../services.js";
+import { resolveStopLossOverride } from "./capital-exit-kernels.js";
 import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
@@ -113,11 +114,14 @@ function resolveDecisionRiskResult(
     if (decision.action === "HOLD") {
       return { approved: true, reason: "HOLD — no execution; risk gates skipped" };
     }
+    const capitalExit = yield* resolveStopLossOverride(rt.config.stopLossPct, decision, riskCtx, {
+      pool: decision.poolAddress,
+    });
     const deploysFreshCapital =
       decision.action === "ENTER" ||
       (decision.action === "REBALANCE" && decision.rebalanceParams?.topUp !== undefined);
     if (!deploysFreshCapital) {
-      return rt.risk.evaluate(decision, riskCtx);
+      return rt.risk.evaluate(decision, riskCtx, undefined, capitalExit);
     }
     const exposureUsd = riskCtx.openPositions
       .filter((p) => p.poolAddress === decision.poolAddress)
@@ -138,7 +142,7 @@ function resolveDecisionRiskResult(
         ),
       () => WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
     );
-    return rt.risk.evaluate(decision, riskCtx, overrides);
+    return rt.risk.evaluate(decision, riskCtx, overrides, capitalExit);
   });
 }
 

@@ -13,7 +13,10 @@
  * All inputs are integer cents / basis points, so the rule is stated in
  * exact rational arithmetic with no float in the model.
  */
-import { stopLossBreached, trailingDrawdownBreached } from "../../engine/capital-exit-guards.js";
+import {
+  replayStopLossBreached as stopLossBreached,
+  replayTrailingDrawdownBreached as trailingDrawdownBreached,
+} from "../../engine/capital-exit-replay.js";
 
 type Mode = "init" | "stop" | "trail";
 

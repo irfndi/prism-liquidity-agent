@@ -28,7 +28,7 @@
  * scale-in/chase-up, and `systemone` advisory persistence. Those keep their
  * existing live paths and are listed in docs/architecture-evolution-slice1.md.
  */
-import { trailingDrawdownBreached } from "../capital-exit-guards.js";
+import { replayTrailingDrawdownBreached } from "../capital-exit-replay.js";
 import { ENTRY_SIZE_CAP_USD } from "../entry-sizing.js";
 import {
   computeEntrySizeUsd,
@@ -561,8 +561,53 @@ export function trailingStopFires(args: {
   );
 }
 
+/** Kernel decision consumed by the [trailing-stop] EXIT predicate. */
+export interface TrailingDrawdownKernelDecision {
+  readonly breached: boolean;
+}
+
+export interface TrailingDrawdownGuardInput {
+  readonly currentValueUsd: number;
+  readonly highestValueUsd: number | null;
+  readonly depositedUsd: number;
+  readonly trailingStopPct: number;
+}
+
+/** Project the trailing-stop guard operands for the Blood `capital` kernel
+ *  (null when the verdict's own early exits already decide the position). */
+export function trailingDrawdownGuardInput(
+  context: QuantizedPoolContext,
+): TrailingDrawdownGuardInput | null {
+  const { policy, position } = context;
+  if (position === null) return null;
+  if (position.positionMode === "launch") return null;
+  if (position.staleRead || (!position.poolStateFresh && position.valueMarkKnown !== true)) {
+    return null;
+  }
+  const depositedUsd = usdOf(position.depositedMicro);
+  const highestUsd = usdOrNull(position.highestValueMicro);
+  const equityValueUsd = trailingEquityUsd({
+    currentValueUsd: usdOf(position.currentValueMicro),
+    cumulativeFeesClaimedUsd: microUsdToUsd(position.cumulativeFeesMicro),
+    cumulativeRewardsClaimedUsd: microUsdToUsd(position.cumulativeRewardsMicro),
+    depositedUsd,
+    entryAmountXUsd: usdOrNull(position.entryAmountXMicro),
+    entryAmountYUsd: usdOrNull(position.entryAmountYMicro),
+  });
+  return {
+    currentValueUsd: equityValueUsd,
+    highestValueUsd: highestUsd,
+    depositedUsd,
+    trailingStopPct: bpsToFraction(policy.trailingStopBps) ?? Number.NaN,
+  };
+}
+
 /** [trailing-stop] EXIT over quantized equity/peak/bps fields. */
-export function evaluateTrailingStopExit(context: QuantizedPoolContext): TrailingExitGateVerdict {
+// oxlint-disable-next-line complexity -- optional primary kernel decision adds one branch around the replay predicate.
+export function evaluateTrailingStopExit(
+  context: QuantizedPoolContext,
+  kernel?: TrailingDrawdownKernelDecision,
+): TrailingExitGateVerdict {
   const tag = "trailing-stop";
   const { policy, position } = context;
   if (position === null) {
@@ -601,12 +646,14 @@ export function evaluateTrailingStopExit(context: QuantizedPoolContext): Trailin
     entryAmountYUsd: usdOrNull(position.entryAmountYMicro),
   });
   const thresholdPct = bpsToFraction(policy.trailingStopBps) ?? Number.NaN;
-  const breached = trailingDrawdownBreached({
-    currentValueUsd: equityValueUsd,
-    highestValueUsd: highestUsd,
-    depositedUsd,
-    trailingStopPct: thresholdPct,
-  });
+  const breached =
+    kernel?.breached ??
+    replayTrailingDrawdownBreached({
+      currentValueUsd: equityValueUsd,
+      highestValueUsd: highestUsd,
+      depositedUsd,
+      trailingStopPct: thresholdPct,
+    });
   const breachCount = nextTrailingBreachCount(isLaunch, breached, prev);
   if (!breached || breachCount < requiredCycles) {
     return {

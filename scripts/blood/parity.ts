@@ -96,12 +96,11 @@ import {
 } from "../../engine/epoch-regression.js";
 import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "../../engine/exit-impact.js";
 import { epochSampleComparable } from "../../engine/deploy-epochs.js";
+import { stopLossFixedLegs, trailingDrawdownFixedLegs } from "../../engine/capital-exit-guards.js";
 import {
-  stopLossBreached,
-  stopLossFixedLegs,
-  trailingDrawdownBreached,
-  trailingDrawdownFixedLegs,
-} from "../../engine/capital-exit-guards.js";
+  replayStopLossBreached as stopLossBreached,
+  replayTrailingDrawdownBreached as trailingDrawdownBreached,
+} from "../../engine/capital-exit-replay.js";
 import {
   feeIlExactCandidateFeeLegPasses,
   feeIlExactEnterBlocked,

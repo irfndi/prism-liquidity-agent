@@ -1,5 +1,8 @@
 import * as Effect from "effect/Effect";
-import type { RiskWalletReserveOverrides } from "./contracts/strategy-and-risk.js";
+import type {
+  RiskCapitalExitOverrides,
+  RiskWalletReserveOverrides,
+} from "./contracts/strategy-and-risk.js";
 import * as Layer from "effect/Layer";
 import { RiskService, type RiskApi, type RiskContext, type RiskResult } from "./services.js";
 import { ConfigService, type AppConfig } from "./config-service.js";
@@ -11,7 +14,7 @@ import type {
   RebalanceParams,
 } from "./types.js";
 import { shouldHoldForRecovery } from "./strategy-service.js";
-import { stopLossBreached } from "./capital-exit-guards.js";
+import { replayStopLossBreached } from "./capital-exit-replay.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
@@ -88,6 +91,7 @@ export function evaluateRisk(
   decision: AgentDecision,
   ctx: RiskContext,
   walletReserve?: RiskWalletReserveOverrides,
+  capitalExit?: RiskCapitalExitOverrides,
 ): RiskResult {
   // 1. EXIT always approved — capital protection must not be gated on
   // confidence: a high CONFIDENCE_THRESHOLD would otherwise block
@@ -113,7 +117,7 @@ export function evaluateRisk(
   const drawdownRejection = checkDrawdownGate(decision, ctx, walletReserve?.drawdownExceeded);
   if (drawdownRejection !== null) return drawdownRejection;
 
-  const stopLossRejection = checkStopLossGate(riskConfig, decision, ctx);
+  const stopLossRejection = checkStopLossGate(riskConfig, decision, ctx, capitalExit);
   if (stopLossRejection !== null) return stopLossRejection;
 
   const sizeRejection = checkPositionSizeGate(riskConfig, decision, ctx, walletReserve);
@@ -321,11 +325,11 @@ function checkDrawdownGate(
 // (a pool may hold several positions with independent PnL). The decision's
 // positionId is authoritative (deterministic decisions and agent proposals
 // both carry it); ctx.positionId is only the legacy alias callers set.
-function checkStopLossGate(
-  riskConfig: RiskConfig,
+/** Position selected by the stop-loss gate for a HOLD/REBALANCE decision. */
+export function stopLossGateTarget(
   decision: AgentDecision,
   ctx: RiskContext,
-): RiskResult | null {
+): RiskContext["openPositions"][number] | null {
   if (decision.action !== "HOLD" && decision.action !== "REBALANCE") {
     return null;
   }
@@ -334,16 +338,28 @@ function checkStopLossGate(
     targetId !== undefined
       ? ctx.openPositions.find((p) => p.id === targetId)
       : ctx.openPositions.find((p) => p.poolAddress === decision.poolAddress);
-  if (!pos || pos.depositedUsd <= 0) {
+  if (!pos || pos.depositedUsd <= 0) return null;
+  return pos;
+}
+
+function checkStopLossGate(
+  riskConfig: RiskConfig,
+  decision: AgentDecision,
+  ctx: RiskContext,
+  capitalExit?: RiskCapitalExitOverrides,
+): RiskResult | null {
+  const pos = stopLossGateTarget(decision, ctx);
+  if (pos === null) {
     return null;
   }
-  if (
-    stopLossBreached({
+  const breached =
+    capitalExit?.stopLossBreached ??
+    replayStopLossBreached({
       currentValueUsd: pos.currentValueUsd,
       depositedUsd: pos.depositedUsd,
       stopLossPct: riskConfig.stopLossPct,
-    })
-  ) {
+    });
+  if (breached) {
     const lossPct = (pos.currentValueUsd - pos.depositedUsd) / pos.depositedUsd;
     return {
       approved: false,
@@ -919,8 +935,9 @@ export const RiskLive = (riskConfig: RiskConfig) =>
         decision: AgentDecision,
         ctx: RiskContext,
         walletReserve?: RiskWalletReserveOverrides,
+        capitalExit?: RiskCapitalExitOverrides,
       ): RiskResult {
-        return evaluateRisk(riskConfig, decision, ctx, walletReserve);
+        return evaluateRisk(riskConfig, decision, ctx, walletReserve, capitalExit);
       },
     } satisfies RiskApi),
   );
@@ -957,8 +974,15 @@ export const RiskLiveFromConfig: Layer.Layer<RiskService, never, ConfigService> 
         decision: AgentDecision,
         ctx: RiskContext,
         walletReserve?: RiskWalletReserveOverrides,
+        capitalExit?: RiskCapitalExitOverrides,
       ): RiskResult {
-        return evaluateRisk(riskConfigFromAppConfig(config), decision, ctx, walletReserve);
+        return evaluateRisk(
+          riskConfigFromAppConfig(config),
+          decision,
+          ctx,
+          walletReserve,
+          capitalExit,
+        );
       },
     } satisfies RiskApi);
   }),
