@@ -1,9 +1,10 @@
 /**
  * Test harness only: a tiny stand-in for the `prism-blood-kernels serve`
  * worker that answers the `shortfall` family with the frozen integer
- * predicate. Test suites that drive guarded settlement cycles need a deciding
- * worker when the real Blood toolchain is not installed (CI test shards);
- * when a real binary is available it is used unchanged.
+ * predicate plus the `ops-market-guards` families the settlement path calls.
+ * Test suites that drive guarded settlement cycles need a deciding worker
+ * when the real Blood toolchain is not installed (CI test shards); when a
+ * real binary is available it is used unchanged.
  */
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,11 +14,8 @@ import { bloodBinaryPath } from "../engine/blood-binary-path.js";
 const FAKE_WORKER_SOURCE = `#!/usr/bin/env bun
 const decoder = new TextDecoder();
 let buffer = "";
-const reply = (line: string) => {
-  const req = JSON.parse(line);
-  const args = JSON.parse(req.args);
-  const cases = Array.isArray(args.cases) ? args.cases : [];
-  const rows = cases.map((c) => {
+const shortfallRows = (cases) =>
+  cases.map((c) => {
     const spot = BigInt(c.spot_fixed ?? 0);
     const quoted = BigInt(c.quoted_fixed ?? 0);
     const maxBps = BigInt(c.max_bps ?? 0);
@@ -25,6 +23,108 @@ const reply = (line: string) => {
       spot !== 0n && quoted < spot && maxBps * spot < (spot - quoted) * 10000n;
     return { name: c.name, blocked };
   });
+const feeCeiling = (hasConfig, base, dynamic) => {
+  if (!hasConfig) return 200;
+  const configured = base + dynamic + 100;
+  return configured > 200 ? configured : 200;
+};
+const opsRows = (doc) => {
+  const rows = [];
+  for (const c of doc.halt_blocks_enter ?? []) {
+    rows.push({ family: "halt_blocks_enter", name: c.name, blocks: c.action === "ENTER" && c.halted });
+  }
+  for (const c of doc.pool_count_blocks_enter ?? []) {
+    rows.push({
+      family: "pool_count_blocks_enter",
+      name: c.name,
+      blocks: c.action === "ENTER" && c.pool_present && c.max_per_pool <= c.open_in_pool,
+    });
+  }
+  for (const c of doc.halt_armed ?? []) {
+    rows.push({
+      family: "halt_armed",
+      name: c.name,
+      halts: c.rolling_neg && c.threshold_mag_c < c.rolling_mag_c,
+    });
+  }
+  for (const c of doc.halt_armed_since ?? []) {
+    rows.push({
+      family: "halt_armed_since",
+      name: c.name,
+      halts: c.has_post && c.rolling_neg && c.threshold_mag_c < c.rolling_mag_c,
+    });
+  }
+  for (const c of doc.rwa_market_hours ?? []) {
+    const blockEnter = c.enabled && c.is_rwa && !c.market_open;
+    rows.push({
+      family: "rwa_market_hours",
+      name: c.name,
+      block_enter: blockEnter,
+      exit: blockEnter && c.has_open_position,
+    });
+  }
+  for (const c of doc.volume_auth_fee_ceiling ?? []) {
+    rows.push({
+      family: "volume_auth_fee_ceiling",
+      name: c.name,
+      ceiling_bps: feeCeiling(c.has_config, c.base_bps, c.dynamic_bps),
+    });
+  }
+  for (const c of doc.volume_auth_fee_outlier ?? []) {
+    const ceiling = feeCeiling(c.has_config, c.base_bps, c.dynamic_bps);
+    rows.push({
+      family: "volume_auth_fee_outlier",
+      name: c.name,
+      outlier: c.measured && (c.fee_bps < 2 || c.fee_bps > ceiling),
+    });
+  }
+  for (const c of doc.resolve_probe_aux ?? []) {
+    let chosen = c.floor ?? null;
+    let done = false;
+    for (const entry of c.probes ?? []) {
+      if (done) break;
+      if (entry.outcome === 2) {
+        chosen = entry.chunk;
+        done = true;
+      } else if (entry.outcome === 1) {
+        chosen = entry.chunk;
+      }
+    }
+    rows.push({ family: "resolve_probe_aux", name: c.name, chunk: chosen });
+  }
+  for (const c of doc.settlement_retry_state ?? []) {
+    const state = c.expired ? 0 : c.prepared_no_sig ? 2 : c.transient ? 1 : 0;
+    rows.push({ family: "settlement_retry_state", name: c.name, state });
+  }
+  return rows;
+};
+const rowsFor = (family, args) => {
+  if (family === "shortfall") return shortfallRows(args.cases ?? []);
+  if (family === "ops-market-guards") return opsRows(args);
+  throw new Error("unsupported fake blood family: " + family);
+};
+const reply = (line) => {
+  const req = JSON.parse(line);
+  if (req.batch !== undefined) {
+    const results = req.batch.map((item) => {
+      try {
+        const rows = rowsFor(item.family, JSON.parse(item.args));
+        return { family: item.family, ok: true, result: JSON.stringify(rows) };
+      } catch (error) {
+        return {
+          family: item.family,
+          ok: false,
+          error: { code: "kernel_error", message: String(error?.message ?? error) },
+        };
+      }
+    });
+    process.stdout.write(
+      JSON.stringify({ id: req.id ?? null, ok: true, results, count: results.length }) + "\\n",
+    );
+    return;
+  }
+  const args = JSON.parse(req.args);
+  const rows = rowsFor(req.family, args);
   process.stdout.write(
     JSON.stringify({
       id: req.id,
