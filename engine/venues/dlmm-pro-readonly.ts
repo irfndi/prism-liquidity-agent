@@ -127,6 +127,8 @@ interface RawDlmmProPoolConfig {
   readonly base_fee_pct?: unknown;
   readonly hasFeeScheduler?: unknown;
   readonly has_fee_scheduler?: unknown;
+  readonly isFeeSchedulerActive?: unknown;
+  readonly is_fee_scheduler_active?: unknown;
   readonly isActivated?: unknown;
   readonly is_activated?: unknown;
 }
@@ -148,6 +150,7 @@ interface RawDlmmProFeeSchedule {
 }
 
 interface RawDlmmProWindow {
+  readonly "30m"?: unknown;
   readonly "1h"?: unknown;
   readonly "4h"?: unknown;
   readonly "12h"?: unknown;
@@ -196,6 +199,9 @@ interface RawDlmmProPool {
   readonly tvlUsd?: unknown;
   readonly tvl_usd?: unknown;
   readonly volume?: unknown;
+  readonly feeTvlRatio?: unknown;
+  readonly fee_tvl_ratio?: unknown;
+  readonly launchpad?: unknown;
   readonly volume24hUsd?: unknown;
   readonly volume_24h_usd?: unknown;
   readonly volume24h?: unknown;
@@ -313,6 +319,15 @@ function readBaseFeePct(row: RawDlmmProPool): number | null {
 function readHasFeeScheduler(row: RawDlmmProPool): boolean | null {
   const config = readPoolConfig(row);
   return readBoolean(config?.hasFeeScheduler) ?? readBoolean(config?.has_fee_scheduler);
+}
+
+function readFeeSchedulerActive(row: RawDlmmProPool): boolean | null {
+  const config = readPoolConfig(row);
+  return readBoolean(config?.isFeeSchedulerActive) ?? readBoolean(config?.is_fee_scheduler_active);
+}
+
+function readLaunchpad(row: RawDlmmProPool): string | null {
+  return readString(row.launchpad);
 }
 
 interface TokenSafety {
@@ -608,10 +623,15 @@ function readPoolCreatedAtMs(row: RawDlmmProPool): number | null {
   );
 }
 
-function readWindowField<T>(raw: T, key: "1h" | "4h" | "12h" | "24h"): number | null {
+function readWindowField<T>(raw: T, key: "30m" | "1h" | "4h" | "12h" | "24h"): number | null {
   if (!isNonNullObject(raw)) return null;
   // SAFETY: The object guard above establishes the window-map shape before field reads.
   return readNonNegativeNumber((raw as RawDlmmProWindow)[key]);
+}
+
+/** Measured fee/TVL ratio print (`fee_tvl_ratio.{30m,1h}`, percent). */
+function readFeeTvlWindowPct(row: RawDlmmProPool, key: "30m" | "1h"): number | null {
+  return readWindowField(row.feeTvlRatio, key) ?? readWindowField(row.fee_tvl_ratio, key);
 }
 
 function derivedPriceNative(
@@ -955,6 +975,13 @@ function parseDlmmProPool<T>(
     fees1hUsd: readFeesWindowUsd(row, "1h"),
     fees4hUsd: readFeesWindowUsd(row, "4h"),
     fees12hUsd: readFeesWindowUsd(row, "12h"),
+    volume30mUsd: readWindowField(row.volume, "30m"),
+    volume1hUsd: readWindowField(row.volume, "1h"),
+    feeTvlRatio30mPct: readFeeTvlWindowPct(row, "30m"),
+    feeTvlRatio1hPct: readFeeTvlWindowPct(row, "1h"),
+    hasFeeScheduler: readHasFeeScheduler(row),
+    feeSchedulerActive: readFeeSchedulerActive(row),
+    launchpad: readLaunchpad(row),
     feePctNow: fees.feePctNow,
     expectedAverageFeePct: fees.expectedAverageFeePct,
     holdHorizonMs,

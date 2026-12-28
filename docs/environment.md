@@ -588,11 +588,20 @@ All **strategy entry screens** in this section are **opt-in and ENTER-only by co
 | `DLMM_PRO_PAPER_MIN_TVL_USD` | `20000` | Paper entry admission floor: minimum pool TVL (USD). |
 | `DLMM_PRO_PAPER_MIN_FEE_APR_PCT` | `50` | Paper entry admission floor: minimum scheduled expected fee APR percent (time-weighted average fee over the hold horizon × real 24h volume / TVL, never a transient cliff print). |
 | `DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS` | `24` | Paper entry admission floor: minimum pool age (hours; unknown age fails closed). |
+| `DLMM_PRO_PAPER_MAX_POOL_AGE_HOURS` | `0` | Paper entry admission ceiling on pool age (hours; `0` = off). When armed, unknown ages and older pools are rejected (young-pool launch mode). |
+| `DLMM_PRO_PAPER_SOL_QUOTE_ONLY` | `false` | When true, only SOL-quoted pools (tokenY = SOL) are admitted; `/USDC` and other quotes are rejected. |
+| `DLMM_PRO_PAPER_MIN_VOLUME_30M_USD` | `0` | Paper entry floor on the DLMM Pro API's shortest volume window (`volume["30m"]`, USD; `0` = off). The API publishes 30m/1h/2h/4h/12h/24h only — no 1m/5m. Unknown fails closed when armed. |
+| `DLMM_PRO_PAPER_MIN_FEE_TVL_30M_PCT` | `0` | Paper entry floor on measured `fee_tvl_ratio["30m"]` percent (`0` = off; unknown fails closed). |
+| `DLMM_PRO_PAPER_MIN_FEE_TVL_1H_PCT` | `0` | Paper entry floor on measured `fee_tvl_ratio["1h"]` percent (`0` = off; unknown fails closed). |
+| `DLMM_PRO_PAPER_MIN_BASE_FEE_PCT` | `0` | Paper entry floor on measured `pool_config.base_fee_pct` (`0` = off; unknown fails closed). |
+| `DLMM_PRO_PAPER_REQUIRE_LAUNCHPAD` | `false` | When true, require non-empty `launchpad` provenance (post-graduation pools, e.g. `pump.fun`, `raydium-launchlab`). |
+| `DLMM_PRO_PAPER_REQUIRE_FEE_SCHEDULER` | `false` | When true, require `pool_config.has_fee_scheduler === true` (launch fee-scheduler pools). |
+| `DLMM_PRO_PAPER_SCHEDULER_MEASURED_FEE_BASIS` | `false` | Admit fee-scheduler-flagged pools that lack an exposed schedule curve using the measured short-window `fee_tvl_ratio` annualized as the fee basis (the API exposes the scheduler flag, not its decay curve). |
 | `DLMM_PRO_PAPER_HOLD_HORIZON_HOURS` | `12` | Expected hold horizon (hours) used to average the scheduled fee curve for admission and accrual (1–720). |
 | `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated DLMM Pro price range half-width as a fraction of entry price (0.01–0.99). |
 | `DLMM_PRO_PAPER_TAKE_PROFIT_PCT` | `0.1` | Paper exit take-profit threshold on equity over deposited basis (fraction). |
 | `DLMM_PRO_PAPER_STOP_LOSS_PCT` | `0.15` | Paper exit stop-loss threshold on equity under deposited basis (fraction, 0.01–1). |
-| `DLMM_PRO_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (1–720). |
+| `DLMM_PRO_PAPER_MAX_HOLD_HOURS` | `12` | Paper timebox exit after this many hours (0.05–720 for DLMM Pro Paper, so sub-hour quick-trade holds like `0.5` work; other venues 1–720). |
 | `DLMM_PRO_PAPER_POOLS` | `` | Optional comma-separated Meteora DLMM Pro pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the DLMM Pro API. |
 | `RAYDIUM_LIVE_ENABLED` | `false` | Raydium CLMM live-execution seam (adapter not wired into the scan loop; actions additionally require `PAPER_TRADING=false`, a wallet key, and an injected SDK port). Raydium CLMM is `paper-only` in `engine/venue.ts`, so config validation forces this flag off with a warning. Enabling it alone changes nothing — see `docs/raydium-live-clmm.md`. |
 
