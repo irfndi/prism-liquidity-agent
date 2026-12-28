@@ -1696,35 +1696,42 @@ private def runKernel : String → List String → Option String
         (falling_knife_tripped_at hasNonMajor driftKnown changeKnown changeBps dropFloorBps
           hysteresisBps hasLastTrip lastTripAtMs nowMs cooldownMs)
   -- W13 normal-lane below-spot BidAsk kernels.
-  | "normal_bidask_eligible", [a, b, c, d, e, f, g, h] => do
+  | "normal_bidask_eligible", [a, b, c, d, e, f, g, h, i] => do
       let enabled ← parseBool a
       let isMajor ← parseBool b
       let binStepMilli ← parseNat c
       let dipOffsetPctMicros ← parseNat d
       let halfWidthBins ← parseNat e
       let maxBins ← parseNat f
-      let emptyMarginBins ← parseNat g
-      let dipOffsetBins ← parseNat h
+      let minBandBins ← parseNat g
+      let emptyMarginBins ← parseNat h
+      let dipOffsetBins ← parseNat i
       return toString
         (normal_bidask_eligible enabled isMajor binStepMilli dipOffsetPctMicros halfWidthBins
-          maxBins emptyMarginBins dipOffsetBins)
-  | "normal_bidask_band_bins", [a, b] => do
+          maxBins minBandBins emptyMarginBins dipOffsetBins)
+  | "normal_bidask_band_bins", [a, b, c, d, e] => do
       let halfWidthBins ← parseNat a
       let maxBins ← parseNat b
-      return toString (normal_bidask_band_bins halfWidthBins maxBins)
+      let minBandBins ← parseNat c
+      let emptyMarginBins ← parseNat d
+      let dipOffsetBins ← parseNat e
+      return toString
+        (normal_bidask_band_bins halfWidthBins maxBins minBandBins emptyMarginBins dipOffsetBins)
   | "normal_bidask_upper_bin", [a, b, c] => do
       let activeBinId ← parseSigned a
       let emptyMarginBins ← parseNat b
       let dipOffsetBins ← parseNat c
       return toString (normal_bidask_upper_bin activeBinId emptyMarginBins dipOffsetBins)
-  | "normal_bidask_lower_bin", [a, b, c, d, e] => do
+  | "normal_bidask_lower_bin", [a, b, c, d, e, f] => do
       let activeBinId ← parseSigned a
       let halfWidthBins ← parseNat b
       let maxBins ← parseNat c
-      let emptyMarginBins ← parseNat d
-      let dipOffsetBins ← parseNat e
+      let minBandBins ← parseNat d
+      let emptyMarginBins ← parseNat e
+      let dipOffsetBins ← parseNat f
       return toString
-        (normal_bidask_lower_bin activeBinId halfWidthBins maxBins emptyMarginBins dipOffsetBins)
+        (normal_bidask_lower_bin activeBinId halfWidthBins maxBins minBandBins emptyMarginBins
+          dipOffsetBins)
   -- W13 TA-exhaustion relative profit-floor kernels.
   | "ta_min_net_pct_cents", [a, b] => do
       let deployedCents ← parseNat a

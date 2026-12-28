@@ -482,6 +482,13 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     entrySizeTvlFraction: 0.005,
     normalLaneRotationEnabled: false,
     normalLaneRotationAprMult: 3,
+    // Pinned OFF / production defaults: the below-spot BidAsk lane must not
+    // change any existing program suite unless a test opts in explicitly.
+    normalEntryBelowSpotBidaskEnabled: false,
+    normalBidaskTopOffsetPct: 0.08,
+    normalBidaskMinBandBins: 60,
+    normalBidaskMaxHoldHours: 0,
+    normalBidaskRunawayPct: 0,
     expectedProfitColdStartInRangePct: 0.65,
     // Pinned 0 (production default 0) = payoff-ratio gate inert; the gate's
     // asymmetric-ratio tests opt in explicitly.

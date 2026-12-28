@@ -9537,18 +9537,29 @@ describeIf("lean parity W13 profitability kernels", () => {
         halfWidthBins: v.halfWidthBins,
         dipOffsetPct,
         maxBins: v.maxBins,
+        minBandBins: 60,
         isMajor: v.isMajor,
         enabled: v.enabled,
       });
       expect(
         runLeanBool(
-          `K.normal_bidask_eligible(${boolLit(v.enabled)}, ${boolLit(v.isMajor)}, ${v.binStepMilli}n, ${v.dipPctMicros}n, ${v.halfWidthBins}n, ${v.maxBins}n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+          `K.normal_bidask_eligible(${boolLit(v.enabled)}, ${boolLit(v.isMajor)}, ${v.binStepMilli}n, ${v.dipPctMicros}n, ${v.halfWidthBins}n, ${v.maxBins}n, 60n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
         ),
         label,
       ).toBe(plan !== null);
-      const expectedBand = Math.min(Math.max(v.halfWidthBins, 1), Math.max(v.maxBins - 1, 0));
+      const maxBand = Math.max(v.maxBins - 1, 0);
+      const floorBand = Math.min(60, maxBand);
+      const fullSpan = 2 * v.halfWidthBins + 1;
+      const expectedBand = Math.min(
+        Math.max(fullSpan - MIN_ENTRY_EMPTY_BIN_MARGIN - dipOffsetBins, floorBand),
+        maxBand,
+      );
       expect(
-        Number(runLeanNat(`K.normal_bidask_band_bins(${v.halfWidthBins}n, ${v.maxBins}n)`)),
+        Number(
+          runLeanNat(
+            `K.normal_bidask_band_bins(${v.halfWidthBins}n, ${v.maxBins}n, 60n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+          ),
+        ),
         label,
       ).toBe(expectedBand);
       if (plan !== null) {
@@ -9563,7 +9574,7 @@ describeIf("lean parity W13 profitability kernels", () => {
         expect(
           Number(
             runLeanText(
-              `K.normal_bidask_lower_bin(${v.activeBinId}n, ${v.halfWidthBins}n, ${v.maxBins}n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
+              `K.normal_bidask_lower_bin(${v.activeBinId}n, ${v.halfWidthBins}n, ${v.maxBins}n, 60n, ${MIN_ENTRY_EMPTY_BIN_MARGIN}n, ${dipOffsetBins}n)`,
             ),
           ),
           label,

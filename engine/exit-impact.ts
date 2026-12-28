@@ -56,7 +56,7 @@ import type { AdapterApi } from "./services.js";
 import { venueById, type VenueId } from "./venue.js";
 
 /** Lanes the exit-impact probe applies to. Everything else never probes. */
-type ExitImpactLane = "hot-window" | "launch" | "normal";
+type ExitImpactLane = "hot-window" | "launch" | "normal" | "normal-bidask";
 
 export interface ExitImpactProbeInput {
   /** Decision lane (`AgentDecision.positionMode`, or "normal" for the normal lane). */
@@ -107,7 +107,9 @@ function isExitImpactLane(
   normalLaneEnabled: boolean | undefined,
 ): lane is ExitImpactLane {
   if (lane === "hot-window" || lane === "launch") return true;
-  if (lane === "normal" || lane === undefined) return normalLaneEnabled === true;
+  if (lane === "normal" || lane === "normal-bidask" || lane === undefined) {
+    return normalLaneEnabled === true;
+  }
   return false;
 }
 

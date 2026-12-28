@@ -22,6 +22,7 @@ const normalBidAskCase = z.object({
   dip_offset_pct_micros: nonNegInt,
   half_width_bins: nonNegInt,
   max_bins: nonNegInt,
+  min_band_bins: nonNegInt,
   empty_margin_bins: nonNegInt,
   dip_offset_bins: nonNegInt,
   expected_eligible: z.boolean(),
@@ -67,6 +68,7 @@ function normalBidAskExpect(c: NormalBidAskCase): NormalBidAskExpectation {
     halfWidthBins: c.half_width_bins,
     dipOffsetPct,
     maxBins: c.max_bins,
+    minBandBins: c.min_band_bins,
     isMajor: c.is_major,
     enabled: c.enabled,
   });
