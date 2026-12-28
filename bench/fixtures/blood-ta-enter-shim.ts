@@ -69,6 +69,51 @@ function shortfallRow(c: ShortfallCase) {
   };
 }
 
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen policy-guard kernels.
+function policyGuardResult(rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{
+    lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
+    supervised_hold?: Array<{
+      name: string;
+      mode: string;
+      approved_applied: boolean;
+      action: string;
+    }>;
+    rebalance_direction?: Array<{ name: string; direction: string; delta_bins: number }>;
+  }>(rawArgs);
+  const rows: unknown[] = [];
+  for (const c of args.lane_cap ?? []) {
+    rows.push({
+      family: "lane_cap",
+      name: c.name,
+      allows: c.lane_cap <= 0 || c.open_count < c.lane_cap,
+    });
+  }
+  for (const c of args.supervised_hold ?? []) {
+    rows.push({
+      family: "supervised_hold",
+      name: c.name,
+      holds:
+        c.mode === "supervised" &&
+        !c.approved_applied &&
+        (c.action === "ENTER" || c.action === "REBALANCE"),
+    });
+  }
+  for (const c of args.rebalance_direction ?? []) {
+    rows.push({
+      family: "rebalance_direction",
+      name: c.name,
+      ok:
+        c.direction === "up"
+          ? c.delta_bins >= 0
+          : c.direction === "down"
+            ? c.delta_bins <= 0
+            : true,
+    });
+  }
+  return { family: "policy-guards", ok: true, result: JSON.stringify(rows) };
+}
+
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   if (family === "exit-ta-guards") {
     const args = parseArgs<{ ta_enter_blocked?: TaEnterCase[] }>(rawArgs);
@@ -80,47 +125,7 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
     return { family, ok: true, result: JSON.stringify(rows) };
   }
   if (family === "policy-guards") {
-    const args = parseArgs<{
-      lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
-      supervised_hold?: Array<{
-        name: string;
-        mode: string;
-        approved_applied: boolean;
-        action: string;
-      }>;
-      rebalance_direction?: Array<{ name: string; direction: string; delta_bins: number }>;
-    }>(rawArgs);
-    const rows: unknown[] = [];
-    for (const c of args.lane_cap ?? []) {
-      rows.push({
-        family: "lane_cap",
-        name: c.name,
-        allows: c.lane_cap <= 0 || c.open_count < c.lane_cap,
-      });
-    }
-    for (const c of args.supervised_hold ?? []) {
-      rows.push({
-        family: "supervised_hold",
-        name: c.name,
-        holds:
-          c.mode === "supervised" &&
-          !c.approved_applied &&
-          (c.action === "ENTER" || c.action === "REBALANCE"),
-      });
-    }
-    for (const c of args.rebalance_direction ?? []) {
-      rows.push({
-        family: "rebalance_direction",
-        name: c.name,
-        ok:
-          c.direction === "up"
-            ? c.delta_bins >= 0
-            : c.direction === "down"
-              ? c.delta_bins <= 0
-              : true,
-      });
-    }
-    return { family, ok: true, result: JSON.stringify(rows) };
+    return policyGuardResult(rawArgs);
   }
   if (family === "shortfall") {
     const args = parseArgs<{ cases?: ShortfallCase[] }>(rawArgs);
