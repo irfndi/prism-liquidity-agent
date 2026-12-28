@@ -497,7 +497,7 @@ describe("Blood policy / ops / companion kernel wiring", () => {
     const result = await runAllFamilies({ worker, env: {} });
     expect(result).toEqual(expectedPrimaryFailure());
     const families = worker.batches.flat().map((item) => item.family);
-    expect(families).toHaveLength(22);
+    expect(families).toHaveLength(24);
     expect(new Set(families)).toEqual(
       new Set(["wallet-reserve", "tx-priority", "strategy-guards", "version-policy"]),
     );
@@ -516,7 +516,6 @@ describe("Blood policy / ops / companion kernel wiring", () => {
       accruals: [...PRIMARY_FAILURE_POLICY.accruals],
       version: [...PRIMARY_FAILURE_POLICY.version],
     });
-  });
   });
 
   it("dispatches the primary families with both flags off and applies failure policies on outage", async () => {
