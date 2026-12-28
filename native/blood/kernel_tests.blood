@@ -1536,6 +1536,40 @@ test "exit impact: only a strictly exceeding impact blocks" (seed: u64, mut rand
     }
 }
 
+test "exit impact units: whole-bps equivalence and exact boundary" {
+    assert !exit_impact_kernels.exit_impact_blocks_units(10_000, 9_500, 500_000)
+    assert exit_impact_kernels.exit_impact_blocks_units(10_000, 9_499, 500_000)
+    assert exit_impact_kernels.exit_impact_blocks_units(
+        29_730_000_000_000, 25_060_000_000_000, 500_000,
+    )
+    assert !exit_impact_kernels.exit_impact_blocks_units(
+        29_730_000_000_000, 28_500_000_000_000, 500_000,
+    )
+    assert !exit_impact_kernels.exit_impact_blocks_units(0, 0, 500_000)
+    assert !exit_impact_kernels.exit_impact_blocks_units(10_000, 10_000, 500_000)
+    assert !exit_impact_kernels.exit_impact_blocks_units(10_000, 12_000, 500_000)
+}
+
+test "exit impact units: fractional-basis-point caps keep the exact boundary" {
+    let spot: u64 = 10_000_000_000_000
+    assert !exit_impact_kernels.exit_impact_blocks_units(spot, 9_499_600_000_000, 500_400)
+    assert exit_impact_kernels.exit_impact_blocks_units(spot, 9_499_599_999_999, 500_400)
+    assert exit_impact_kernels.exit_impact_blocks_units(spot, 9_499_200_000_000, 500_600)
+    assert !exit_impact_kernels.exit_impact_blocks_units(spot, 9_499_400_000_000, 500_600)
+}
+
+test "exit impact units: zero cap blocks any strict shortfall, 100% never blocks" {
+    assert exit_impact_kernels.exit_impact_blocks_units(1_000_000_000_000, 999_999_999_999, 0)
+    assert !exit_impact_kernels.exit_impact_blocks_units(1_000_000_000_000, 1_000_000_000_000, 0)
+    assert !exit_impact_kernels.exit_impact_blocks_units(1_000_000_000_000, 1, 10_000_000)
+}
+
+test "exit impact units: whole u64 leg domain stays overflow-free" {
+    let spot: u64 = 10_000_000_000_000_000
+    assert !exit_impact_kernels.exit_impact_blocks_units(spot, 9_500_000_000_000_000, 500_000)
+    assert exit_impact_kernels.exit_impact_blocks_units(spot, 9_499_999_999_999_999, 500_000)
+}
+
 // Epoch-regression comparator laws (no Lean twin; integer ms + counts).
 test "epoch window is half-open on both boundaries" {
     assert !epoch_kernels.epoch_window_contains(999, 1_000, true, 2_000)

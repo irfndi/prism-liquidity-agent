@@ -20,13 +20,13 @@ import { AuditService, type SwapQuote, type SwapRequest } from "../engine/servic
 import {
   atomicAmountToUsd,
   computeExitImpactPct,
-  exceedsExitImpactFixedUsd,
   exceedsExitImpactPct,
-  exitImpactLegsFixedUsd,
   probeExitImpactQuote,
   resolveExitImpactProbe,
   type ExitImpactProbeInput,
 } from "../engine/exit-impact.js";
+import { exitImpactLegsFixedUsd } from "../scripts/blood/oracle-exit-impact.js";
+import { evaluateExitImpactBlocksKernel } from "../engine/blood-exit-impact-kernels.js";
 import {
   makePool,
   makeAdapter,
@@ -168,7 +168,15 @@ describe("computeExitImpactPct / exceedsExitImpactPct", () => {
   });
 });
 
-describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
+describe("integer exit-impact guard (1e-12 USD fixed legs + fractional-bp cap, Blood primary)", () => {
+  type FixedGuardInput = {
+    readonly quotedOutputAtomic: bigint;
+    readonly buyDecimals: number;
+    readonly buyPriceUsd: number;
+    readonly spotValueUsd: number;
+    readonly maxPct: number | undefined;
+    readonly enabled: boolean | undefined;
+  };
   const fixedInput = (overrides: {
     quotedOutputAtomic?: bigint;
     buyDecimals?: number;
@@ -176,7 +184,7 @@ describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
     spotValueUsd?: number;
     maxPct?: number | undefined;
     enabled?: boolean | undefined;
-  }) => ({
+  }): FixedGuardInput => ({
     quotedOutputAtomic: 950_000_000_000n,
     buyDecimals: 12,
     buyPriceUsd: 1,
@@ -185,6 +193,16 @@ describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
     enabled: true,
     ...overrides,
   });
+  const guardBlocks = async (input: FixedGuardInput): Promise<boolean> => {
+    const legs = exitImpactLegsFixedUsd(input);
+    const verdict = await evaluateExitImpactBlocksKernel({
+      spotFixed: legs.spot,
+      quotedFixed: legs.quoted,
+      maxPct: input.maxPct,
+      enabled: input.enabled,
+    });
+    return verdict.status === "unavailable" ? true : verdict.blocked;
+  };
 
   it("exposes quantized 1e-12 USD legs for the parity oracle", () => {
     const legs = exitImpactLegsFixedUsd({
@@ -197,17 +215,17 @@ describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
     expect(legs.quoted).toBe(25_060_000_000_000n);
   });
 
-  it("classifies the 2026-12-14 WEIGHTS field vector", () => {
+  it("classifies the 2026-12-14 WEIGHTS field vector", async () => {
     const field = fixedInput({
       quotedOutputAtomic: 25_060_000n,
       buyDecimals: 6,
       spotValueUsd: 29.73,
     });
-    expect(exceedsExitImpactFixedUsd(field)).toBe(true);
-    expect(exceedsExitImpactFixedUsd({ ...field, quotedOutputAtomic: 28_500_000n })).toBe(false);
+    expect(await guardBlocks(field)).toBe(true);
+    expect(await guardBlocks({ ...field, quotedOutputAtomic: 28_500_000n })).toBe(false);
   });
 
-  it("keeps full price precision: a 1.49e-12 unit price is not rounded to 1e-12", () => {
+  it("keeps full price precision: a 1.49e-12 unit price is not rounded to 1e-12", async () => {
     // Spot $10, buyDecimals 6, unit price 1.49e-12, quoted 7e18 atomic = $10.43
     // (a premium). Rounding the unit price to 1e-12 first would value it at $7
     // and wrongly block at the 5% cap.
@@ -220,7 +238,7 @@ describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
     expect(legs.spot).toBe(10_000_000_000_000n);
     expect(legs.quoted).toBe(10_430_000_000_000n);
     expect(
-      exceedsExitImpactFixedUsd({
+      await guardBlocks({
         quotedOutputAtomic: 7_000_000_000_000_000_000n,
         buyDecimals: 6,
         buyPriceUsd: 1.49e-12,
@@ -231,60 +249,56 @@ describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
     ).toBe(false);
   });
 
-  it("preserves fractional-basis-point ceilings at the exact boundary", () => {
+  it("preserves fractional-basis-point ceilings at the exact boundary", async () => {
     const spotFixed = 10_000_000_000_000n; // $10.00 in 1e-12 USD units
     const at = (impact: number) => spotFixed - BigInt(Math.round(impact * 1e13));
     // 0.05004 (500.4 bps): exactly at the cap passes.
     expect(
-      exceedsExitImpactFixedUsd(
+      await guardBlocks(
         fixedInput({ quotedOutputAtomic: at(0.05004), spotValueUsd: 10, maxPct: 0.05004 }),
       ),
     ).toBe(false);
     // 0.05006 (500.6 bps) must not round up to 0.0501: 0.05008 still blocks.
     expect(
-      exceedsExitImpactFixedUsd(
+      await guardBlocks(
         fixedInput({ quotedOutputAtomic: at(0.05008), spotValueUsd: 10, maxPct: 0.05006 }),
       ),
     ).toBe(true);
     expect(
-      exceedsExitImpactFixedUsd(
+      await guardBlocks(
         fixedInput({ quotedOutputAtomic: at(0.05006), spotValueUsd: 10, maxPct: 0.05006 }),
       ),
     ).toBe(false);
   });
 
-  it("exact boundary: at the cap passes, one 1e-12 USD unit below blocks", () => {
+  it("exact boundary: at the cap passes, one 1e-12 USD unit below blocks", async () => {
     const spotFixed = 1_000_000_000_000n; // $1.00 in 1e-12 USD units
     const atCap = spotFixed - (spotFixed * 500n) / 10_000n; // $0.95 = exactly 5%
-    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: atCap }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: atCap - 1n }))).toBe(true);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: atCap + 1n }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ quotedOutputAtomic: atCap }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ quotedOutputAtomic: atCap - 1n }))).toBe(true);
+    expect(await guardBlocks(fixedInput({ quotedOutputAtomic: atCap + 1n }))).toBe(false);
     // Zero cap blocks any strict shortfall, even one fixed unit.
-    expect(exceedsExitImpactFixedUsd(fixedInput({ maxPct: 0, quotedOutputAtomic: atCap }))).toBe(
-      true,
-    );
-    expect(
-      exceedsExitImpactFixedUsd(fixedInput({ maxPct: 0, quotedOutputAtomic: spotFixed })),
-    ).toBe(false);
+    expect(await guardBlocks(fixedInput({ maxPct: 0, quotedOutputAtomic: atCap }))).toBe(true);
+    expect(await guardBlocks(fixedInput({ maxPct: 0, quotedOutputAtomic: spotFixed }))).toBe(false);
   });
 
-  it("premiums, unpriceable legs and disabled/non-finite caps never block", () => {
+  it("premiums, unpriceable legs and disabled/non-finite caps never block", async () => {
     const spot = 1_000_000_000_000n;
-    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: spot }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: spot + 1n }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ spotValueUsd: 0 }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ spotValueUsd: -1 }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ buyPriceUsd: 0 }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ buyDecimals: -1 }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: -5n }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ enabled: false }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ maxPct: undefined }))).toBe(false);
-    expect(exceedsExitImpactFixedUsd(fixedInput({ maxPct: Number.POSITIVE_INFINITY }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ quotedOutputAtomic: spot }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ quotedOutputAtomic: spot + 1n }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ spotValueUsd: 0 }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ spotValueUsd: -1 }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ buyPriceUsd: 0 }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ buyDecimals: -1 }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ quotedOutputAtomic: -5n }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ enabled: false }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ maxPct: undefined }))).toBe(false);
+    expect(await guardBlocks(fixedInput({ maxPct: Number.POSITIVE_INFINITY }))).toBe(false);
     // A quoted zero is a real outcome: 100% impact blocks above a 5% cap.
-    expect(exceedsExitImpactFixedUsd(fixedInput({ quotedOutputAtomic: 0n }))).toBe(true);
+    expect(await guardBlocks(fixedInput({ quotedOutputAtomic: 0n }))).toBe(true);
   });
 
-  it("seeded sweep: the integer decision matches the float decision", () => {
+  it("seeded sweep: the integer decision matches the float decision", async () => {
     let state = 0x5eed_0517;
     const rand = () => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -315,7 +329,7 @@ describe("integer exit-impact guard (1e-12 USD fixed legs + bps cap)", () => {
         maxPct: cap,
         enabled: true,
       };
-      const integerDecision = exceedsExitImpactFixedUsd(input);
+      const integerDecision = await guardBlocks(input);
       const floatQuoted = atomicAmountToUsd(quotedOutputAtomic, buyDecimals, buyPriceUsd);
       const floatImpact = computeExitImpactPct(floatQuoted, spotUsd);
       if (floatImpact === null) {

@@ -44,7 +44,7 @@ where one exists.
 | F2 | `lossPct` (position) | computed `(currentValueUsd − depositedUsd) / depositedUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`stopLossBreached`, 1e-12 USD BigInt) | integer USD 1e-12 + bps | **EXIT** stop-loss `(deposited − current) × 10000 > stopBps × deposited` (`engine/risk-service.ts` calls the guard) | Blood `stop_loss_breached` | **2 — capital-protection EXIT** |
 | F3 | equity drawdown | computed `(highestValueUsd − value) / highestValueUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`trailingDrawdownBreached`, 1e-12 USD BigInt); `highestValueUsd` persisted `REAL` is quantized once | integer USD 1e-12 + bps | **EXIT** trailing stop `(highest − value) × 10000 > thresholdBps × highest` (`engine/cycle/live-exit-evaluation.ts` and replay `engine/cycle/evaluate-pool.ts` call the guard) | Blood `trailing_drawdown_breached` | **3 — capital-protection EXIT** |
 | F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
-| F5 | exit-impact `impactPct` | computed: `1 − quotedUsd / spotUsd` (`engine/exit-impact.ts`) | **integer** 1e-12 USD legs + bps cap (`exceedsExitImpactFixedUsd`); float `impactPct` kept for display | **ENTER skip** `EXIT_IMPACT_MAX_PCT` (hot/launch lanes) | Lean/Blood `exit_impact_blocks` | 5 — skips an entry |
+| F5 | exit-impact `impactPct` | computed: `1 − quotedUsd / spotUsd` (`engine/exit-impact.ts`) | **integer** 1e-12 USD legs + 1e-7-unit cap (`exit_impact_blocks_units`, Blood primary); float `impactPct` kept for display | **ENTER skip** `EXIT_IMPACT_MAX_PCT` (hot/launch lanes) | Lean/Blood `exit_impact_blocks` | 5 — skips an entry |
 | F6 | `volumeAuthenticity` | `scoreMilli` integer sum → `Math.max(0, scoreMilli) / 1000` (`engine/strategy-service.ts:434-476`) | **integer milli** end-to-end through the gate (`volumeAuthFloorMilli` projection in `engine/volume-auth-floor.ts`; Blood `volume-auth` primary since phase 4 batch 2) | **ENTER** `volumeAuth >= minVolumeAuth` integer compare, EXIT/pre-filter below-threshold compare | Integer tier ladder in `checkVolumeAuthenticity` + `candidate_gates` / `volume_auth_fires` in Lean; Blood `volume-auth` family | 6 — ENTER only |
 | F7 | `binUtilization` | computed `activeCount / total` (integers → float) | **integer** counts + bps threshold cross-multiply (`binUtilizationThresholdBps` projection in `engine/bin-utilization.ts`; Blood `bin-utilization` primary since phase 4 batch 2; `binUtilizationActive` / `binUtilizationTotal` on `PoolMetrics`); replay capture-override fallback stays float | **ENTER** `binUtilization > MIN_BIN_UTILIZATION` and candidate `> 0.4`, exact integer compare | Lean `candidate_gates` bin leg (milli twin) + Blood `bin-utilization` family | 7 — ENTER only |
 | F8 | `pool.tvlUsd` | provider float | **integer micro-USD** (`engine/fixed-usd.ts`; `PoolState.tvlUsdMicro` / `DiscoveredPool.tvlUsdMicro` quantized once at ingestion; `tvlUsd` kept for display) | pre-filter `tvlUsd < MIN_POOL_TVL_USD` (launch/runner lane: `LAUNCH_SCAN_MIN_TVL_USD`), candidate `> 2 × MIN_POOL_TVL_USD` (launch/runner lane: `> LAUNCH_SCAN_MIN_TVL_USD`), hot-window depth band / share cross-multiply, market-gate TVL floor/ceiling | Lean `candidate_gates` TVL leg + `hot_window_depth_band_empty`; Blood `tvl-threshold` family | 8 — ENTER gate |
@@ -115,14 +115,16 @@ in integers:
 - `settlementQuoteShortfallPct` is kept for display and for the existing
   parity tests; the guard no longer calls it.
 
-**F5 — exit-impact entry guard** is the same slice (`engine/exit-impact.ts`):
+**F5 — exit-impact entry guard** is the same slice (`engine/exit-impact.ts`,
+Blood primary since Phase 4 batch 19):
 
-- `exceedsExitImpactFixedUsd` converts the quoted buy-leg output (atomic at the
-  full-precision buy price) and the spot sell value into integer USD in
-  **1e-12-USD units** (`exitImpactLegsFixedUsd`, BigInt), then applies the exact
-  BigInt inequality `capUnits × spot < (spot − quoted) × 10^7` — equivalent to
+- The 1e-12 USD leg quantization (`exitImpactLegsFixedUsd`, BigInt) converts the
+  quoted buy-leg output (atomic at the full-precision buy price) and the spot sell
+  value into integer USD, and the Blood `exit_impact_blocks_units` kernel applies
+  the exact inequality `capUnits × spot < (spot − quoted) × 10^7` — equivalent to
   the Lean twin `exit_impact_blocks` (`max_bps × spot < (spot − quoted) × 10000`)
-  and the Blood kernel `exit_impact_kernels.blood`.
+  and the whole-bps `exit_impact_kernels.blood` form. The retired TS comparison
+  lives in the frozen `scripts/blood/oracle-exit-impact.ts` oracle.
 - The price is NOT rounded into the fixed unit before multiplying: the JS
   number's shortest round-trip decimal (`digits × 10^exponent`) is multiplied as
   an exact decimal and only the **final total** is rounded once into 1e-12 USD

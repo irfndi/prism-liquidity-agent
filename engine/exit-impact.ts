@@ -53,7 +53,11 @@ import { SwapValidationError } from "./errors.js";
 import { positivePriceOrNull } from "./types.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
 import type { AdapterApi } from "./services.js";
-import { venueById, type VenueId } from "./venue.js";
+import { venueById, type VenueId, type VenueQuote } from "./venue.js";
+import {
+  evaluateExitImpactBlocksKernel,
+  type ExitImpactKernelDeps,
+} from "./blood-exit-impact-kernels.js";
 
 /** Lanes the exit-impact probe applies to. Everything else never probes. */
 type ExitImpactLane = "hot-window" | "launch" | "normal" | "normal-bidask";
@@ -242,11 +246,6 @@ export function effectiveEntrySwapCostPct(
 /** USD scale for the integer guard: 1e-12 USD units (docs/money-float-audit.md). */
 const USD_FIXED_SCALE_POW = 12;
 
-/** Impact cap scale: 1e-7 fraction units (0.001 bp), so fractional-bp
- *  `EXIT_IMPACT_MAX_PCT` ceilings keep their exact boundary. */
-const IMPACT_CAP_POW = 7;
-const IMPACT_CAP_SCALE = 10n ** BigInt(IMPACT_CAP_POW);
-
 /**
  * A finite positive JS number as an exact decimal `digits × 10^exponent`,
  * parsed from its shortest round-trip string (the JSON price the provider
@@ -293,43 +292,21 @@ function fixedUsdFromUsd(usd: number): bigint | null {
   return fixed > 0n ? fixed : null;
 }
 
-/** Ceiling as integer 1e-7 fraction units; null when negative/non-finite. */
-function impactCapUnits(maxPct: number): bigint | null {
-  if (!Number.isFinite(maxPct) || maxPct < 0) return null;
-  if (maxPct === 0) return 0n;
-  const value = decimalOf(maxPct);
-  if (value === null) return null;
-  return roundScaled(value.digits, value.exponent + IMPACT_CAP_POW);
-}
-
-/** Exact cross-multiplied comparison over the fixed legs. Null legs and
- *  premium/at-spot quotes never block (fail open). */
-function blocksAtFixedUsd(
-  spotFixed: bigint | null,
-  quotedFixed: bigint | null,
-  maxPct: number | undefined,
-): boolean {
-  if (spotFixed === null || spotFixed <= 0n) return false;
-  if (quotedFixed === null || quotedFixed >= spotFixed) return false;
-  if (maxPct === undefined) return false;
-  const capUnits = impactCapUnits(maxPct);
-  if (capUnits === null) return false;
-  return capUnits * spotFixed < (spotFixed - quotedFixed) * IMPACT_CAP_SCALE;
-}
-
-export interface ExitImpactFixedLegs {
+interface ExitImpactFixedLegs {
   readonly spot: bigint | null;
   readonly quoted: bigint | null;
 }
 
 /**
- * Quantized integer USD legs (1e-12 USD units) the exit-impact guard
- * compares: spot from the worst-case sell value, quoted from the probe's
- * buy-leg output. Each leg is null when unpriceable (the guard is then
- * blind and fails open). Exported as the oracle for the Blood parity
- * fixture so the quantization has one implementation.
+ * Quantized integer USD legs (1e-12 USD units) the Blood `exit-impact`
+ * kernel compares: spot from the worst-case sell value, quoted from the
+ * probe's buy-leg output. Each leg is null when unpriceable (the guard is
+ * then blind and fails open). The quantization stays TypeScript at the
+ * ingestion edge; the comparison itself is Blood primary
+ * (`engine/blood-exit-impact-kernels.ts`) and the frozen fixture oracle
+ * lives in `scripts/blood/oracle-exit-impact.ts`.
  */
-export function exitImpactLegsFixedUsd(input: {
+function exitImpactLegsFixedUsd(input: {
   readonly quotedOutputAtomic: bigint;
   readonly buyDecimals: number;
   readonly buyPriceUsd: number;
@@ -341,31 +318,7 @@ export function exitImpactLegsFixedUsd(input: {
   };
 }
 
-/**
- * Integer-exact exit-impact gate: skips when the quoted output sits strictly
- * more than `maxPct` below the spot value, comparing both legs as integer USD
- * (1e-12 USD units). The BigInt inequality is the Lean/Blood twin
- * `exit_impact_blocks` (`max_bps * spot < (spot - quoted) * 10000`, here
- * `cap_units * spot < (spot - quoted) * 10^7` so fractional-basis-point
- * ceilings keep their exact boundary). A premium (`quoted >= spot`), an
- * unpriceable leg, a disabled gate, or a missing/non-finite ceiling never
- * blocks — the same fail-open semantics as `exceedsExitImpactPct`.
- */
-export function exceedsExitImpactFixedUsd(input: {
-  readonly quotedOutputAtomic: bigint;
-  readonly buyDecimals: number;
-  readonly buyPriceUsd: number;
-  readonly spotValueUsd: number;
-  readonly maxPct: number | undefined;
-  readonly enabled: boolean | undefined;
-}): boolean {
-  if (input.enabled === false) return false;
-  if (input.maxPct === undefined || !Number.isFinite(input.maxPct)) return false;
-  const { spot, quoted } = exitImpactLegsFixedUsd(input);
-  return blocksAtFixedUsd(spot, quoted, input.maxPct);
-}
-
-interface ExitImpactQuoteDeps {
+interface ExitImpactQuoteDeps extends ExitImpactKernelDeps {
   readonly quoteSwap: AdapterApi["quoteSwap"];
   readonly getTokenDecimals: AdapterApi["getTokenDecimals"];
   readonly maxSwapSlippageBps: number;
@@ -536,30 +489,48 @@ function succeedNull<A>(): Effect.Effect<A | null, never> {
   return Effect.succeed(null);
 }
 
-/** Classify a quoted output against the spot leg: exact integer compare on
- *  the fixed legs, with the display impact computed alongside. */
-function classifyExitImpactQuote(
-  quote: { readonly outAmountAtomic: bigint },
-  buyDecimals: number,
+/** Classify a VenueQuote's exit output against the spot leg: the Blood
+ *  `exit-impact` kernel is the primary comparison (fail-closed on kernel
+ *  unavailability), with the display impact computed alongside. */
+async function classifyExitImpactQuote(
+  quote: VenueQuote,
   probe: ExitImpactProbe,
-  buyPriceUsd: number,
   maxPct: number | undefined,
-): ExitImpactProbeOutcome {
-  const quotedOutputUsd = atomicAmountToUsd(quote.outAmountAtomic, buyDecimals, buyPriceUsd);
+  deps: ExitImpactKernelDeps,
+): Promise<ExitImpactProbeOutcome> {
+  const buyPriceUsd = quote.outputPriceUsd;
+  if (buyPriceUsd === null) return unavailable("buy-leg spot price unknown");
+  const quotedOutputUsd = atomicAmountToUsd(
+    quote.outputAmountAtomic,
+    quote.outputDecimals,
+    buyPriceUsd,
+  );
   const impactPct = computeExitImpactPct(quotedOutputUsd, probe.sellAmountUsd);
   if (impactPct === null || quotedOutputUsd === null) {
     return unavailable("quoted output unpriceable");
   }
   const legs = exitImpactLegsFixedUsd({
-    quotedOutputAtomic: quote.outAmountAtomic,
-    buyDecimals,
+    quotedOutputAtomic: quote.outputAmountAtomic,
+    buyDecimals: quote.outputDecimals,
     buyPriceUsd,
     spotValueUsd: probe.sellAmountUsd,
   });
   if (legs.spot === null || legs.spot <= 0n || legs.quoted === null) {
     return unavailable("exit-impact legs unpriceable in fixed USD");
   }
-  return blocksAtFixedUsd(legs.spot, legs.quoted, maxPct)
+  const verdict = await evaluateExitImpactBlocksKernel(
+    { spotFixed: legs.spot, quotedFixed: legs.quoted, maxPct, enabled: true },
+    deps,
+  );
+  if (verdict.status === "unavailable") {
+    return {
+      status: "exceeds",
+      impactPct,
+      quotedOutputUsd,
+      reason: `Blood exit-impact kernel unavailable (${verdict.code}: ${verdict.message}) — fail-closed`,
+    };
+  }
+  return verdict.blocked
     ? { status: "exceeds" as const, impactPct, quotedOutputUsd }
     : { status: "within" as const, impactPct, quotedOutputUsd };
 }
@@ -628,12 +599,15 @@ export function probeExitImpactQuote(
       }
       return unavailable(`Jupiter sell quote failed: ${detail}`);
     }
-    return classifyExitImpactQuote(
-      { outAmountAtomic: quoteResult.quote.outputAmountAtomic },
-      buyDecimals,
-      probe,
-      buyPriceUsd,
-      maxPct,
-    );
+    const classified = yield* Effect.tryPromise({
+      try: () =>
+        classifyExitImpactQuote(quoteResult.quote, probe, maxPct, {
+          worker: deps.worker,
+          env: deps.env,
+          pool: deps.pool,
+        }),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    });
+    return classified;
   }).pipe(Effect.catchCause((cause) => Effect.succeed(unavailable(describeCause(cause)))));
 }

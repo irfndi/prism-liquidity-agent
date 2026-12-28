@@ -1,8 +1,8 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 29 of the
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 30 of the
 42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
-`clmm-paper`, `fee-decay`, `fee-il`, and `config-units` are Blood primary; the remaining 13 fixture-covered kernel
+`clmm-paper`, `fee-decay`, `fee-il`, `config-units`, and `exit-impact` are Blood primary; the remaining 12 fixture-covered kernel
 families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -31,23 +31,23 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (29, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (30, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
-`config-units` additions are primary through the shared primary path).
+`config-units` additions and the batch-19 `exit-impact` addition are primary through the
+shared primary path).
 
-**Fixture-covered but unwired kernel families (13).** Every family below has committed
+**Fixture-covered but unwired kernel families (12).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
-| `exit-impact` | 226 |
 | `ops-market-guards` | 577 |
 | `normal-bidask` | 313 |
 | `falling-knife` | 84 |
@@ -718,13 +718,19 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   `scripts/blood/gen-epoch-fixtures.ts`. No Lean twin exists for this family.
 - `native/blood/exit_impact_kernels.blood` — the exit-impact entry gate
   (`exit_impact_blocks`, the same cross-multiplied inequality as the Lean twin) over
-  integer USD in 1e-12 USD units, matching the TS guard `exceedsExitImpactFixedUsd`
-  (`engine/exit-impact.ts`, money-float audit F5), which now converts the quoted buy-leg
-  output and the spot sell value to fixed 1e-12 USD legs and compares against the integer
-  basis-point cap (TS keeps fractional-bp ceilings at 1e-7 fraction units; the Blood kernel
-  fixture uses whole-bps caps, the `cap_units = bps × 1000` subset of the same inequality).
-  The float `computeExitImpactPct`/`exceedsExitImpactPct` stay for display and the Lean
-  parity test; quote failures and unpriceable legs still fail open. Fixtures:
+  integer USD in 1e-12 USD units, Blood primary since Phase 4 batch 19. The live path calls
+  `exit_impact_blocks_units`, the same cross-multiplied inequality at the production cap
+  scale of 1e-7 fraction units (`cap_units = bps × 1000`, so fractional-basis-point
+  `EXIT_IMPACT_MAX_PCT` ceilings keep their exact boundary) evaluated overflow-free across
+  the whole u64 leg domain; `engine/exit-impact.ts` keeps only the 1e-12 USD quantization
+  (`exitImpactLegsFixedUsd`) and dispatches the comparison through the shared primary batch
+  path (`engine/blood-exit-impact-kernels.ts`). The retired TS guard
+  (`exceedsExitImpactFixedUsd`/`blocksAtFixedUsd`) lives on as the frozen
+  `scripts/blood/oracle-exit-impact.ts` oracle. The float
+  `computeExitImpactPct`/`exceedsExitImpactPct` stay for display and the Lean parity test,
+  `effectiveEntrySwapCostPct` stays a TS float projection for the entry economic gates,
+  and quote failures/unpriceable legs still fail open while an unavailable kernel fails
+  closed (skip the ENTER). Fixtures:
   `native/blood/fixtures/exit-impact-cases.json` (226 cases, including the 2026-12-14
   WEIGHTS 15.7% field vector, the exact-cap boundary one 1e-12 USD unit from both sides,
   prefixes, premiums, quoted zero, and unpriceable legs) from
@@ -2227,9 +2233,9 @@ Skipped in phase 2B because their production inputs are not integer-exact:
 
 - `ta-profit-floor` — the production gate (`engine/ta-exhaustion.ts`) compares float USD `netPnlUsd` against a float `minNetUsd + depositedUsd * minNetPct` floor; the Blood kernel consumes whole cents and the parity harness projects with `Math.round(usd * 100)` at the boundary, which can flip a sub-cent decision.
 - `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compare float USD values; the Blood kernel floors inputs to whole cents, so the projected comparison is not the production comparison.
-- `exit-impact` — an ENTER skip gate (`engine/cycle/live-decision-execution.ts`), not the exit pipeline, and its `EXIT_IMPACT_MAX_PCT` ceiling is a fractional-basis-point comparison at 1e-7 fraction units (`engine/exit-impact.ts`) while the Blood `exit_impact_blocks` kernel takes an integer `max_bps`.
+- ~~`exit-impact`~~ — resolved in Phase 4 batch 19: the fractional-basis-point ceiling now runs through the Blood `exit_impact_blocks_units` kernel variant (1e-7 fraction units) and the ENTER skip gate is Blood primary.
 
-Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–18) and the frozen fixtures plus parity scripts are the only oracle. The 15 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
+Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–19) and the frozen fixtures plus parity scripts are the only oracle. The 12 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
 
 **Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
 `engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both
@@ -2474,6 +2480,32 @@ live paths.
   reproduce them byte-for-byte from the frozen `scripts/blood/oracle-fee-il.ts` and
   `scripts/blood/oracle-config-units.ts`; the test-only serve shim answers both families.
 
+**Phase 4 batch 19 — `exit-impact` Blood primary (2026-12-28).** The AX-X exit-impact
+ENTER skip gate is now Blood primary through the shared primary batch path
+(`runBloodKernelBatchPrimary`), dispatching the persistent worker regardless of
+`PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin.
+`engine/blood-exit-impact-kernels.ts` evaluates the `exit-impact` family over the
+quantized 1e-12 USD legs and the fractional-basis-point ceiling (1e-7 fraction units):
+the kernel gains `exit_impact_blocks_units`, the overflow-free unit-scale form of the
+frozen `exit_impact_blocks` inequality, and a `live` request shape so the committed
+`exit-impact-cases.json` fixture and parity path stay byte-identical. `engine/exit-impact.ts`
+accepts the `VenueQuote` from the venue seam (`venue.quoteExit`, #1178), keeps the
+`exitImpactLegsFixedUsd` quantization and the `resolveExitImpactProbe` lane/leg selection,
+and deletes the mirrored TS comparison (`exceedsExitImpactFixedUsd` / `blocksAtFixedUsd`);
+the frozen copy lives in `scripts/blood/oracle-exit-impact.ts` and the test serve shim
+answers the live shape. Skipped as float-dependent (stays TS): `computeExitImpactPct` /
+`exceedsExitImpactPct` (display + Lean parity), `atomicAmountToUsd` (display figures) and
+`effectiveEntrySwapCostPct` (float projection into the entry economic gates).
+Failure policy: the kernel comparison fails **CLOSED** — a missing binary, worker
+failure, malformed response, or legs outside the JSON-safe integer domain skip the ENTER
+audited under `[exit-impact]` (a capacity-style skip, never admitting a ticket the
+illiquid-exit guard could not clear); the separate quote-probe path keeps its documented
+**fail-OPEN** policy (Jupiter transport/timeout/unpriceable legs proceed with an
+`[exit-impact unavailable]` note), while a confirmed price-impact-cap refusal still
+resolves to `exceeds` and a disabled/non-finite cap or premium/unpriceable leg stays the
+kernel's blind domain (no dispatch, no block). The committed fixture, parity check, Lean
+twin and kernel boundary tests remain the frozen oracle; `bench/blood-exit-impact-primary.test.ts`
+covers the primary dispatch, blind domain and fail-closed policy.
 
 Frozen oracle map (Blood-primary families; the committed fixture table is the contract):
 
@@ -2504,6 +2536,7 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `fee-decay` | `fee-decay-cases.json` | `fee-decay-replay.ts` (frozen replay copy) + `oracle-fee-decay.ts` + `parity-fee-decay.ts` | `gen-fee-decay-fixtures.ts` |
 | `fee-il` | `fee-il-cases.json` | `fee-il-replay.ts` (frozen replay copy) + `oracle-fee-il.ts` + `parity.ts` | `gen-fee-il-fixtures.ts` |
 | `config-units` | `config-units-cases.json` | `oracle-config-units.ts` + `parity-config-units.ts` | `gen-config-units-fixtures.ts` |
+| `exit-impact` | `exit-impact-cases.json` | `oracle-exit-impact.ts` + `parity.ts` | `gen-exit-impact-fixtures.ts` |
 
 | `cooldown` / `low-yield` / `cooldown-win` | cooldown fixtures | pending #1188 (left untouched) | pending #1188 |
 

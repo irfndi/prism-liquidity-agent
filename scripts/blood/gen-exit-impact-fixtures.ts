@@ -1,17 +1,18 @@
 // Generates the Blood parity fixture table for the exit-impact entry-gate kernel
 // (`native/blood/exit_impact_kernels.blood`).
 //
-// Oracle: `engine/exit-impact.ts` — `exitImpactLegsFixedUsd` (the 1e-12 USD quantization) and
-// `exceedsExitImpactFixedUsd` (the integer-exact BigInt guard). The kernel takes those
+// Oracle: the frozen `scripts/blood/oracle-exit-impact.ts` copy — `exitImpactLegsFixedUsd`
+// (the 1e-12 USD quantization) and `exceedsExitImpactFixedUsd` (the integer-exact BigInt
+// guard retired from production when the family became Blood primary). The kernel takes those
 // quantized legs as u64 integers, so the fixture stores the production-quantized legs and the
-// production verdict for each case.
+// frozen verdict for each case.
 //
 // Regenerate with: bun run scripts/blood/gen-exit-impact-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "../../engine/exit-impact.js";
+import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "./oracle-exit-impact.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

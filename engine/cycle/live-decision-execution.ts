@@ -58,6 +58,7 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 interface ExitImpactExceededView {
   readonly impactPct: number | null;
   readonly quotedOutputUsd: number | null;
+  readonly reason?: string | undefined;
 }
 
 /**
@@ -89,6 +90,9 @@ function exitImpactExceededReason(
   probe: { readonly sellAmountUsd: number; readonly sellMint: string },
   maxPct: number,
 ): string {
+  if (outcome.reason !== undefined) {
+    return `[exit-impact] ${outcome.reason} — ENTER skipped`;
+  }
   if (outcome.impactPct === null || outcome.quotedOutputUsd === null) {
     return `[exit-impact] Jupiter refused the exit-leg sell quote above the 100bps execution cap; impact unmeasured but confirmed excessive (EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}%, sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}…) — ENTER skipped (exit leg cannot be sold near spot)`;
   }
