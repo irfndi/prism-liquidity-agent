@@ -834,6 +834,86 @@ async function runShadowComparison<T>(
   return compareShadowResult(options, raw, workerEnabled, generation);
 }
 
+/** Outcome of a primary (no TypeScript twin) Blood kernel dispatch. */
+export type BloodKernelPrimaryOutcome<T> =
+  | { readonly ok: true; readonly value: T }
+  | {
+      readonly ok: false;
+      readonly code: BloodKernelWorkerErrorCode | "malformed_result";
+      readonly message: string;
+    };
+
+export interface BloodKernelPrimaryOptions<T> {
+  readonly family: string;
+  readonly args: JsonValue;
+  readonly schema: z.ZodType<T>;
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+/**
+ * Dispatch a kernel to the persistent Blood worker with NO TypeScript
+ * fallback: the worker is the primary computation regardless of
+ * `PRISM_BLOOD_KERNEL_WORKER`, and the caller owns the failure policy from the
+ * returned outcome. Calls and failures are recorded in the same soak counters
+ * as the shadow path (a failed primary evaluation counts as a `fallback`) so
+ * `/v1/capabilities` and `bun run blood:probe` keep visibility for retired
+ * families.
+ */
+function notePrimaryFailure(family: string, current: boolean): void {
+  if (!current) return;
+  shadowState.fallbacks += 1;
+  familyShadowState(family).fallbacks += 1;
+}
+
+function workerFailureOutcome(error: Error): BloodKernelPrimaryOutcome<never> {
+  if (error instanceof BloodKernelWorkerError) {
+    return { ok: false, code: error.code, message: error.message };
+  }
+  return { ok: false, code: "worker_crashed", message: error.message };
+}
+
+export async function runBloodKernelPrimary<T>(
+  options: BloodKernelPrimaryOptions<T>,
+): Promise<BloodKernelPrimaryOutcome<T>> {
+  const worker = options.worker ?? sharedWorkerFor(options.env ?? process.env);
+  const generation = shadowState.generation;
+  const current = shadowState.generation === generation;
+  shadowState.calls += 1;
+  familyShadowState(options.family).calls += 1;
+  if (worker === null) {
+    notePrimaryFailure(options.family, current);
+    return {
+      ok: false,
+      code: "unavailable",
+      message: "prism-blood-kernels binary not found; build it or set PRISM_BLOOD_BIN",
+    };
+  }
+  const started = performance.now();
+  let raw: string;
+  try {
+    raw = await worker.request(options.family, options.args);
+  } catch (error) {
+    notePrimaryFailure(options.family, current);
+    if (current) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+    return workerFailureOutcome(error instanceof Error ? error : new Error(String(error)));
+  }
+  if (current) {
+    shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+    recordLatency(options.family, performance.now() - started);
+  }
+  try {
+    return { ok: true, value: parseBloodResult(raw, options.schema) };
+  } catch (error) {
+    notePrimaryFailure(options.family, current);
+    return {
+      ok: false,
+      code: "malformed_result",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 async function runWorkerOrFallback<T>(
   options: BloodKernelWithFallbackOptions<T>,
   worker: BloodKernelWorker | null,

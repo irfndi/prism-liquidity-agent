@@ -1176,7 +1176,9 @@ fixture parity:
   `native/blood/kernel_tests.blood`.
 - **`tremor-exit`** (`native/blood/tremor_exit_kernels.blood`) —
   `tremor_prune`, `tremor_advance`, `tremor_exit_reason` and `tremor_step`
-  against `evaluateTremorStep` in `engine/tremor-exit.ts` (integer-bps
+  against the TypeScript `evaluateTremorStep` oracle in `engine/tremor-exit.ts`
+  (retired in Phase 4 batch 7: Blood is primary and the committed fixture is
+  the frozen oracle) (integer-bps
   `pnlBps`, explicit `nowMs`/`windowMs`, normalized `drop_bps`,
   `severe_drop_bps`, `rearm_bps`, `bounce_exit_bps`, `rebreak_bps` and
   `min_drops`, prior tremor state → exit/reason (`none`/`bounce`/`rebreak`)
@@ -1772,7 +1774,8 @@ The W13 families add `evaluateFallingKnifeHysteresis` (`engine/falling-knife.ts`
 and `scripts/blood/parity-ta-profit-floor.ts`.
 The W14 families add `downtrendGuardVerdictBps` / `mcapFloorVerdictMicro` /
 `evaluateDowntrendAndMcapGuard` (`engine/downtrend-entry-guard.ts`) and
-`evaluateTremorStep` (`engine/tremor-exit.ts`), with parity in
+`evaluateTremorStep` (`engine/tremor-exit.ts`, retired in Phase 4 batch 7:
+Blood primary, committed fixture frozen oracle), with parity in
 `scripts/blood/parity-downtrend-guard.ts` and
 `scripts/blood/parity-tremor-exit.ts` (shared fixture projection in
 `scripts/blood/tremor-exit-projection.ts`).
@@ -2034,7 +2037,7 @@ gap is the reason.
 
 **Wired call sites — phase 2B exit pipeline (`PRISM_BLOOD_KERNEL_WORKER=1`, shadow `PRISM_BLOOD_KERNEL_SHADOW=1`).** The exit/risk/cooldown/rebalance path now dispatches the already-ported integer kernel families through one batched NDJSON request per cooldown arm / per exit evaluation, with the in-process TypeScript computation kept as fallback and shadow oracle (`engine/cycle/blood-exit-pipeline.ts`):
 
-- `tremor-exit` — `evaluateTremorStep` in `engine/cycle/live-exit-evaluation.ts` and `engine/cycle/position-risk-watchdog.ts` (integer-bps PnL, ms timestamps, normalized integer config).
+- `tremor-exit` — `evaluateTremorStep` in `engine/cycle/live-exit-evaluation.ts` and `engine/cycle/position-risk-watchdog.ts` (integer-bps PnL, ms timestamps, normalized integer config). Flipped to Blood primary in Phase 4 batch 7 below; the TS predicate and the `evaluateTremorExitTs` / `evaluateTremorVerdictTs` fallbacks are deleted.
 - `low-yield` — the fee-density cooldown branch of `computeCooldownForExit` in `engine/cycle/live-pool-signals.ts` and `engine/cycle/position-risk-watchdog.ts` (integer ppm density, integer ms).
 - `risk` — the OOR cooldown ladder, escalation counter (`nextOorExitCount`), cooldown horizon/count merge, and consecutive-loss streak inputs shared by the live arm (`engine/cycle/live-pool-signals.ts`, `engine/cycle/position-risk-watchdog.ts`).
 - `cooldown-win` — win-aware re-entry cooldown (`resolveReentryCooldownMs`) for the generic post-exit throttle in the same two arm sites.
@@ -2047,7 +2050,42 @@ Skipped in phase 2B because their production inputs are not integer-exact:
 - `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compare float USD values; the Blood kernel floors inputs to whole cents, so the projected comparison is not the production comparison.
 - `exit-impact` — an ENTER skip gate (`engine/cycle/live-decision-execution.ts`), not the exit pipeline, and its `EXIT_IMPACT_MAX_PCT` ceiling is a fractional-basis-point comparison at 1e-7 fraction units (`engine/exit-impact.ts`) while the Blood `exit_impact_blocks` kernel takes an integer `max_bps`.
 
-The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches.
+The TypeScript math for every wired family remains in place and is only deleted after a canary soak with zero shadow mismatches, except `tremor-exit`, flipped to Blood primary in Phase 4 batch 7 below.
+
+**Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
+`engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both
+production call sites (`maybeTremorExit` in `engine/cycle/live-exit-evaluation.ts`
+and `evaluateTremorVerdict` in `engine/cycle/position-risk-watchdog.ts`). It uses
+`runBloodKernelPrimary` (`engine/blood-kernels-worker.ts`): the persistent worker
+is always dispatched regardless of `PRISM_BLOOD_KERNEL_WORKER`, and there is no
+TypeScript twin. The duplicated `evaluateTremorStep` state machine
+(`engine/tremor-exit.ts`), `evaluateTremorExitTs`
+(`engine/cycle/blood-exit-pipeline.ts`), `maybeTremorExitTs` /
+`evaluateTremorVerdictTs` and the second tracker `evaluate` entry point are
+deleted. The module keeps the `normalizeTremorExitConfig` input projection,
+`tremorReasoning` formatter and the bounded `TremorTracker` state container. The
+committed `native/blood/fixtures/tremor-exit-cases.json` (570 deduplicated rows)
+plus `scripts/blood/parity-tremor-exit.ts` are the frozen oracle; the projection
+in `scripts/blood/tremor-exit-projection.ts` now only validates the normalized
+integer config, and `scripts/blood/gen-tremor-exit-fixtures.ts` no longer
+recomputes expectations. The Lean twin tests in `bench/lean-parity.test.ts` read
+the same frozen fixture. Disabled configs and non-finite inputs still fail
+closed without dispatching.
+
+**Failure policy (worker-absent) — fail-safe hold.** When tremor-exit cannot
+answer — missing Blood binary, worker crash, request timeout, malformed JSON, a
+schema-invalid response, or a typed kernel error — `evaluateTremorExitKernel`
+logs a warning naming the family/error and returns a `valid: false` verdict with
+`exit: false` and the prior tremor state unchanged. An exit is an irreversible
+market action that cannot be synthesized from a missing verdict, and mutating
+the tracker from partial data would corrupt later arming; holding keeps the
+deterministic protective exits (position loss cap, stop-loss, watchdog exits)
+active while the unavailable gate is retried on the next poll. Primary
+evaluations increment the same per-family counters as the soak path (failures
+count as `fallbacks`), so `GET /v1/capabilities` → `bloodKernel` and
+`bun run blood:probe` keep reporting the family. `bench/tremor-exit.test.ts`
+and `bench/blood-exit-pipeline.test.ts` cover the kernel verdicts and each
+failure path.
 
 **Wired call sites — phase 2C policy / ops / companion guards (`PRISM_BLOOD_KERNEL_WORKER=1`, shadow `PRISM_BLOOD_KERNEL_SHADOW=1`).** The policy, companion, wallet-reserve, priority-fee, strategy, systemone, version-policy and Token-2022 guard surface now dispatches its already-ported integer kernel families through one batched NDJSON request per evaluation, with the TypeScript computation kept as fallback and shadow oracle (`engine/blood-policy-kernels.ts`). Native family names are verified against `native/blood/prism_kernels.blood` (`FAMILIES`): `policy-guards`, `companion-guard`, `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy` and `token2022`.
 

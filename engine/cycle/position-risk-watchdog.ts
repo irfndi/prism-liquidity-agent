@@ -62,7 +62,6 @@ import {
   computeCooldownArmKernel,
   computeCooldownArmTs,
   evaluateTremorExitKernel,
-  evaluateTremorExitTs,
 } from "./blood-exit-pipeline.js";
 import { failOpenPromise } from "../promise-seam.js";
 import {
@@ -1030,17 +1029,6 @@ async function evaluateTremorVerdict(
   return verdict;
 }
 
-function evaluateTremorVerdictTs(
-  rt: LiveProgramRuntime,
-  pos: PositionRecord,
-): TremorExitVerdict | null {
-  const input = tremorExitInput(rt, pos);
-  if (input === null) return null;
-  const verdict = evaluateTremorExitTs(input);
-  rt.tremorTracker.commit(pos.positionId, verdict);
-  return verdict;
-}
-
 function pruneEquityPeakSpikeCandidates(
   rt: LiveProgramRuntime,
   activeIds: ReadonlySet<string>,
@@ -1082,7 +1070,7 @@ function pollHeldPosition(
     const tremorVerdict = yield* failOpenPromise(
       "risk-watchdog.tremorExit",
       () => evaluateTremorVerdict(rt, pos),
-      () => evaluateTremorVerdictTs(rt, pos),
+      () => null,
     );
     const decision = yield* evaluateProtectiveExit(rt, pos, pool, tremorVerdict);
     if (decision === null) return;
