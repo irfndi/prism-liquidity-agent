@@ -47,7 +47,7 @@ import {
   type EvmRpcFetch,
   type RobinhoodNetwork,
 } from "../chains/robinhood.js";
-import { robinhoodDescriptorGuardKernel } from "../blood-robinhood-kernels.js";
+import { robinhoodKernels } from "../blood-robinhood-kernels.js";
 
 const ROBINHOOD_EVM_VENUE_ID = "robinhood-evm" as const;
 
@@ -269,7 +269,7 @@ async function readRobinhoodEvmPool(
         ? "testnet"
         : null;
   if (network === null) return null;
-  const descriptorOk = await robinhoodDescriptorGuardKernel({
+  const descriptorOk = await robinhoodKernels.descriptorGuard({
     network,
     eip155ChainId: chain.eip155ChainId,
     nativeAssetDecimals: chain.nativeAsset.decimals,

@@ -5,14 +5,7 @@ import {
   evaluateSettlementProbePlanKernel,
   feeConversionProbeChunks,
 } from "../engine/blood-probe-kernels.js";
-import {
-  evaluateRobinhoodDescriptorKernel,
-  evaluateRobinhoodFeeKernel,
-  evaluateRobinhoodSessionKernel,
-  evaluateRobinhoodStockKernel,
-  robinhoodDescriptorGuardKernel,
-  robinhoodTokenTransferAllowedKernel,
-} from "../engine/blood-robinhood-kernels.js";
+import { robinhoodKernels } from "../engine/blood-robinhood-kernels.js";
 
 const FLAGS_OFF_ENV = {
   ...process.env,
@@ -51,7 +44,7 @@ describe("probe Blood primary", () => {
 
 describe("robinhood families Blood primary", () => {
   it("dispatches fee, stock, session, descriptor and permission kernels with flags off", async () => {
-    const fee = await evaluateRobinhoodFeeKernel(
+    const fee = await robinhoodKernels.fee(
       {
         baseFeePerGas: 10_000_000_000n,
         maxPriorityFeePerGas: 2_000_000_000n,
@@ -67,7 +60,7 @@ describe("robinhood families Blood primary", () => {
       budgetOk: true,
     });
 
-    const stock = await evaluateRobinhoodStockKernel(
+    const stock = await robinhoodKernels.stock(
       {
         amountBaseUnits: 12_345_678_901_234_567_890n,
         lotSizeBaseUnits: 10n ** 16n,
@@ -84,7 +77,7 @@ describe("robinhood families Blood primary", () => {
       orderBaseUnits: 12_340_000_000_000_000_000n,
     });
 
-    const session = await evaluateRobinhoodSessionKernel(
+    const session = await robinhoodKernels.session(
       {
         nowUtcSecs: 1_798_468_200,
         openUtcSecs: 1_798_468_200,
@@ -95,7 +88,7 @@ describe("robinhood families Blood primary", () => {
     );
     expect(session).toEqual({ weekday: 0, windowOpen: true, sessionOpen: true });
 
-    const descriptor = await evaluateRobinhoodDescriptorKernel(
+    const descriptor = await robinhoodKernels.descriptor(
       {
         network: "mainnet",
         eip155ChainId: 4663,
@@ -107,7 +100,7 @@ describe("robinhood families Blood primary", () => {
     expect(descriptor).toEqual({ chainIdOk: true, descriptorOk: true });
 
     expect(
-      await robinhoodTokenTransferAllowedKernel(
+      await robinhoodKernels.tokenTransferAllowed(
         {
           known: true,
           paused: false,
@@ -122,7 +115,7 @@ describe("robinhood families Blood primary", () => {
       ),
     ).toBe(false);
     expect(
-      await robinhoodTokenTransferAllowedKernel(
+      await robinhoodKernels.tokenTransferAllowed(
         {
           known: true,
           paused: false,
@@ -140,7 +133,7 @@ describe("robinhood families Blood primary", () => {
 
   it("fails closed when the kernel is unavailable or inputs are out of domain", async () => {
     expect(
-      await evaluateRobinhoodFeeKernel(
+      await robinhoodKernels.fee(
         {
           baseFeePerGas: 10n,
           maxPriorityFeePerGas: 1n,
@@ -152,7 +145,7 @@ describe("robinhood families Blood primary", () => {
       ),
     ).toBeNull();
     expect(
-      await evaluateRobinhoodFeeKernel(
+      await robinhoodKernels.fee(
         {
           baseFeePerGas: -1n,
           maxPriorityFeePerGas: 1n,
@@ -164,7 +157,7 @@ describe("robinhood families Blood primary", () => {
       ),
     ).toBeNull();
     expect(
-      await robinhoodDescriptorGuardKernel(
+      await robinhoodKernels.descriptorGuard(
         {
           network: "mainnet",
           eip155ChainId: 4663,
@@ -175,7 +168,7 @@ describe("robinhood families Blood primary", () => {
       ),
     ).toBe(false);
     expect(
-      await robinhoodTokenTransferAllowedKernel(
+      await robinhoodKernels.tokenTransferAllowed(
         {
           known: true,
           paused: false,

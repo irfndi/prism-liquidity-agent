@@ -185,7 +185,7 @@ async function dispatch<T>(
 
 /** EIP-1559 fee-cap / effective-priority / worst-case budget verdict. */
 // oxlint-disable-next-line complexity -- guarded JSON/domain projection at the Blood seam.
-export async function evaluateRobinhoodFeeKernel(
+async function evaluateRobinhoodFeeKernel(
   input: RobinhoodFeeInput,
   deps: RobinhoodKernelDeps = {},
 ): Promise<RobinhoodFeeVerdict | null> {
@@ -229,7 +229,7 @@ export async function evaluateRobinhoodFeeKernel(
 
 /** Stock-token decimals, whole-token scaling and lot rounding verdict. */
 // oxlint-disable-next-line complexity -- guarded JSON/domain projection at the Blood seam.
-export async function evaluateRobinhoodStockKernel(
+async function evaluateRobinhoodStockKernel(
   input: RobinhoodStockInput,
   deps: RobinhoodKernelDeps = {},
 ): Promise<RobinhoodStockVerdict | null> {
@@ -285,7 +285,7 @@ export async function evaluateRobinhoodStockKernel(
 
 /** UTC weekday and half-open equity/crypto session verdict. */
 // oxlint-disable-next-line complexity -- guarded JSON/domain projection at the Blood seam.
-export async function evaluateRobinhoodSessionKernel(
+async function evaluateRobinhoodSessionKernel(
   input: RobinhoodSessionInput,
   deps: RobinhoodKernelDeps = {},
 ): Promise<RobinhoodSessionVerdict | null> {
@@ -320,7 +320,7 @@ export async function evaluateRobinhoodSessionKernel(
 
 /** Chain-constant descriptor guard (chain id, ETH 18 decimals, stock 18). */
 // oxlint-disable-next-line complexity -- guarded JSON/domain projection at the Blood seam.
-export async function evaluateRobinhoodDescriptorKernel(
+async function evaluateRobinhoodDescriptorKernel(
   input: RobinhoodDescriptorInput,
   deps: RobinhoodKernelDeps = {},
 ): Promise<RobinhoodDescriptorVerdict | null> {
@@ -352,7 +352,7 @@ export async function evaluateRobinhoodDescriptorKernel(
 }
 
 /** Descriptor guard wrapper: fail closed to false when the kernel cannot answer. */
-export async function robinhoodDescriptorGuardKernel(
+async function robinhoodDescriptorGuardKernel(
   input: RobinhoodDescriptorInput,
   deps: RobinhoodKernelDeps = {},
 ): Promise<boolean> {
@@ -361,7 +361,7 @@ export async function robinhoodDescriptorGuardKernel(
 }
 
 /** Token transfer-restriction screen: fail closed to false when unknown/blocked. */
-export async function robinhoodTokenTransferAllowedKernel(
+async function robinhoodTokenTransferAllowedKernel(
   input: RobinhoodPermissionInput,
   deps: RobinhoodKernelDeps = {},
 ): Promise<boolean> {
@@ -387,3 +387,13 @@ export async function robinhoodTokenTransferAllowedKernel(
   if (rows === null || rows?.length !== 1 || row?.family !== "permission") return false;
   return row.allows;
 }
+
+/** Production facade for the Robinhood Chain Blood-primary kernels. */
+export const robinhoodKernels = {
+  fee: evaluateRobinhoodFeeKernel,
+  stock: evaluateRobinhoodStockKernel,
+  session: evaluateRobinhoodSessionKernel,
+  descriptor: evaluateRobinhoodDescriptorKernel,
+  descriptorGuard: robinhoodDescriptorGuardKernel,
+  tokenTransferAllowed: robinhoodTokenTransferAllowedKernel,
+} as const;
