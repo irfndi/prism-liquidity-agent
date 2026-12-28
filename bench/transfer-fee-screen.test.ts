@@ -3,11 +3,8 @@
  *  operator opts in, and the adapter's parsed-mint detection must spot the
  *  transferFeeConfig extension. */
 import { describe, it, expect } from "vitest";
-import {
-  gateAndRankMarketPools,
-  marketLegPasses,
-  type MarketGateConfig,
-} from "../engine/market-gate.js";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
+import { marketLegPasses, type MarketGateConfig } from "../engine/market-gate.js";
 import {
   hasParsedMintAuthorities,
   parsedMintHasTransferFee,
@@ -147,8 +144,8 @@ describe("marketLegPasses transfer-fee screen", () => {
 });
 
 describe("gateAndRankMarketPools transfer-fee screen", () => {
-  it("rejects a pool with a fee-charging leg and records a clear reason", async () => {
-    const result = gateAndRankMarketPools(
+  it("rejects a pool with a fee-charging leg and records a clear reason", () => {
+    const result = gateAndRankMarketPoolsOracle(
       [makePool({ address: "feeleg", tokenXTransferFeeEnabled: true })],
       config,
     );
@@ -158,8 +155,8 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
     expect(result.rejected[0]!.reason).toContain("transfer fee");
   });
 
-  it("admits a fee-charging pool when allowTransferFeeTokens is set", async () => {
-    const result = gateAndRankMarketPools(
+  it("admits a fee-charging pool when allowTransferFeeTokens is set", () => {
+    const result = gateAndRankMarketPoolsOracle(
       [makePool({ address: "feeleg", tokenXTransferFeeEnabled: true })],
       { ...config, allowTransferFeeTokens: true },
     );
@@ -167,8 +164,8 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
     expect(result.rejected).toHaveLength(0);
   });
 
-  it("admits a clean pool (no fee flags)", async () => {
-    const result = gateAndRankMarketPools([makePool({ address: "clean" })], config);
+  it("admits a clean pool (no fee flags)", () => {
+    const result = gateAndRankMarketPoolsOracle([makePool({ address: "clean" })], config);
     expect(result.ranked).toHaveLength(1);
     expect(result.rejected).toHaveLength(0);
   });
@@ -176,7 +173,7 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
   it("rejects a pool whose Y leg charges a transfer fee", async () => {
     // The token-Y screen is a separate block with its own field read and its
     // own reject string — a wrong field reference would pass an X-only suite.
-    const result = gateAndRankMarketPools(
+    const result = gateAndRankMarketPoolsOracle(
       [makePool({ address: "feelegy", tokenYTransferFeeEnabled: true })],
       config,
     );
@@ -184,8 +181,8 @@ describe("gateAndRankMarketPools transfer-fee screen", () => {
     expect(result.rejected[0]?.reason).toContain("transfer fee");
   });
 
-  it("rejects a pool whose X leg charges a transfer fee via the shared reason helper", async () => {
-    const result = gateAndRankMarketPools(
+  it("rejects a pool whose X leg charges a transfer fee via the shared reason helper", () => {
+    const result = gateAndRankMarketPoolsOracle(
       [makePool({ address: "feelegx", tokenXTransferFeeEnabled: true })],
       config,
     );

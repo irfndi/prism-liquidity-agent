@@ -5,11 +5,13 @@
  * Blood-primary families used by tests from their frozen integer laws
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
- * `systemone`, `token2022`) over both single and batch NDJSON lines, and
- * rejects every other family (those stay behind the opt-in worker flag in
- * tests).
+ * `systemone`, `token2022`, `market-gate`, `downtrend-guard`) over both single and
+ * batch NDJSON lines, and rejects every other family (those stay behind the
+ * opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
+import type { JsonValue } from "../../engine/types.js";
+import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
 
 interface TaEnterCase {
   name: string;
@@ -340,12 +342,15 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return systemOneAnswer(family, rawArgs);
     case "token2022":
       return token2022Answer(family, rawArgs);
-    default:
+    default: {
+      const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
+      if (primaryText !== null) return { family, ok: true, result: primaryText };
       return {
         family,
         ok: false,
         error: { code: "unknown_family", message: "shim covers Blood-primary test families only" },
       };
+    }
   }
 }
 

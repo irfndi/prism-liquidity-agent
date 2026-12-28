@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
 import {
   DEAD_CAT_BOUNCE_1H_MIN_BPS,
   DEAD_CAT_CHANGE24H_MAX_BPS,
@@ -8,16 +9,14 @@ import {
   DOWNTREND_GUARD_MCAP_FLOOR,
   MACRO_DOWNTREND_CHANGE24H_MAX_BPS,
   MACRO_DOWNTREND_DRAWDOWN_MIN_BPS,
-  downtrendGuardVerdictBps,
-  evaluateDowntrendAndMcapGuard,
   fractionToBps,
-  mcapFloorVerdictMicro,
 } from "../engine/downtrend-entry-guard.js";
 import {
-  gateAndRankMarketPools,
-  resolveMarketScanConfig,
-  type MarketGateConfig,
-} from "../engine/market-gate.js";
+  downtrendGuardVerdictBps,
+  evaluateDowntrendAndMcapGuard,
+  mcapFloorVerdictMicro,
+} from "../scripts/blood/oracle-downtrend-guard.js";
+import { resolveMarketScanConfig, type MarketGateConfig } from "../engine/market-gate.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
 const SOL = "So11111111111111111111111111111111111111112";
@@ -321,7 +320,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       tokenXPriceChange24hPct: -0.18,
       tokenXPriceChange1hPct: 0.16,
     });
-    const result = gateAndRankMarketPools([pool], {
+    const result = gateAndRankMarketPoolsOracle([pool], {
       ...GATE_CONFIG,
       minTokenMarketCapUsd: 1_000_000,
     });
@@ -341,7 +340,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       tokenXPriceChange24hPct: -0.18,
       tokenXPriceChange1hPct: 0.16,
     });
-    const result = gateAndRankMarketPools([pool], GATE_CONFIG);
+    const result = gateAndRankMarketPoolsOracle([pool], GATE_CONFIG);
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]?.reason).toContain("[macro-downtrend]");
   });
@@ -355,7 +354,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       tokenXHigh24hUsd: 1.0,
       tokenXPriceChange24hPct: -0.18,
     });
-    const result = gateAndRankMarketPools([pool], GATE_CONFIG);
+    const result = gateAndRankMarketPoolsOracle([pool], GATE_CONFIG);
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]?.reason).toContain("[macro-downtrend]");
   });
@@ -369,7 +368,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       tokenXPriceChange24hPct: -0.15,
       tokenXPriceChange1hPct: 0.15,
     });
-    const result = gateAndRankMarketPools([pool], GATE_CONFIG);
+    const result = gateAndRankMarketPoolsOracle([pool], GATE_CONFIG);
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]?.reason).toContain("[dead-cat-bounce]");
   });
@@ -384,7 +383,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       tokenXPriceChange24hPct: 0.25,
       tokenXPriceChange1hPct: 0.08,
     });
-    const result = gateAndRankMarketPools([pool], {
+    const result = gateAndRankMarketPoolsOracle([pool], {
       ...GATE_CONFIG,
       minTokenMarketCapUsd: 1_000_000,
     });
@@ -401,7 +400,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       tokenXPriceChange24hPct: -0.9,
       tokenXPriceChange1hPct: 0.9,
     });
-    const result = gateAndRankMarketPools([pool], {
+    const result = gateAndRankMarketPoolsOracle([pool], {
       ...GATE_CONFIG,
       minTokenMarketCapUsd: 10_000_000,
     });
@@ -425,7 +424,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       tokenXPriceChange24hPct: Number.NaN,
       tokenXPriceChange1hPct: Number.NaN,
     });
-    const result = gateAndRankMarketPools([absent, nan], {
+    const result = gateAndRankMarketPoolsOracle([absent, nan], {
       ...GATE_CONFIG,
       minTokenMarketCapUsd: 1_000_000,
     });
@@ -447,7 +446,7 @@ describe("market-gate downtrend + mcap wiring", () => {
       address: "micro-pool",
       tokenXMarketCapUsd: 400_000,
     });
-    const result = gateAndRankMarketPools([chartOnly, microCap], {
+    const result = gateAndRankMarketPoolsOracle([chartOnly, microCap], {
       ...GATE_CONFIG,
       minTokenMarketCapUsd: 1_000_000,
       deadCatBounceGuardEnabled: false,

@@ -45,12 +45,12 @@ import {
 } from "../engine/ta-exhaustion.js";
 import { evaluateFallingKnifeHysteresis } from "../engine/falling-knife.js";
 import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
+import { fractionToBps } from "../engine/downtrend-entry-guard.js";
 import {
   downtrendGuardVerdictBps,
   evaluateDowntrendAndMcapGuard,
-  fractionToBps,
   mcapFloorVerdictMicro,
-} from "../engine/downtrend-entry-guard.js";
+} from "../scripts/blood/oracle-downtrend-guard.js";
 import { usdToMicroUsd } from "../engine/fixed-usd.js";
 import type { TremorPositionState } from "../engine/tremor-exit.js";
 import {

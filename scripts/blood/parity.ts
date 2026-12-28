@@ -87,7 +87,7 @@ import {
   feeAprBelowFloorMicro,
   turnoverAboveCeilingMicro,
   turnoverBelowFloorMicro,
-} from "../../engine/market-gate.js";
+} from "./oracle-market-gate.js";
 import {
   configEpochBucket,
   epochCandidatePrecedes,

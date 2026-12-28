@@ -1,10 +1,7 @@
 /** Issue #591: persisted universe safety exclusions — fingerprint, TTL, prune, and market-gate slot freeing. */
 import { describe, it, expect } from "vitest";
-import {
-  gateAndRankMarketPools,
-  resolveMarketScanConfig,
-  type MarketGateConfig,
-} from "../engine/market-gate.js";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
+import { resolveMarketScanConfig, type MarketGateConfig } from "../engine/market-gate.js";
 import type { DiscoveredPool } from "../engine/services.js";
 import {
   buildUniverseSafetyExclusion,
@@ -239,7 +236,7 @@ describe("market gate with persisted safety exclusions (#591)", () => {
       binStep: 25,
     });
     const exclusions = new Map([["pool-a", entry()]]);
-    const result = gateAndRankMarketPools([excluded, safe], {
+    const result = gateAndRankMarketPoolsOracle([excluded, safe], {
       ...baseConfig,
       safetyExclusions: exclusions,
       safetyExclusionNowMs: NOW,
@@ -254,7 +251,7 @@ describe("market gate with persisted safety exclusions (#591)", () => {
   });
 
   it("leaves safe pools untouched when no exclusions are configured", () => {
-    const result = gateAndRankMarketPools([makePool({ address: "pool-a" })], baseConfig);
+    const result = gateAndRankMarketPoolsOracle([makePool({ address: "pool-a" })], baseConfig);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["pool-a"]);
     expect(result.rejected).toHaveLength(0);
   });
@@ -262,14 +259,14 @@ describe("market gate with persisted safety exclusions (#591)", () => {
   it("re-admits the pool after expiry and after a transfer-fee config flip", () => {
     const pool = makePool({ address: "pool-a" });
     const exclusions = new Map([["pool-a", entry()]]);
-    const expired = gateAndRankMarketPools([pool], {
+    const expired = gateAndRankMarketPoolsOracle([pool], {
       ...baseConfig,
       safetyExclusions: exclusions,
       safetyExclusionNowMs: NOW + UNIVERSE_SAFETY_EXCLUSION_TTL_MS,
     });
     expect(expired.ranked.map((r) => r.pool.address)).toEqual(["pool-a"]);
 
-    const flipped = gateAndRankMarketPools([pool], {
+    const flipped = gateAndRankMarketPoolsOracle([pool], {
       ...baseConfig,
       allowTransferFeeTokens: true,
       safetyExclusions: exclusions,

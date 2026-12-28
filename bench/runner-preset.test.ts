@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { gateAndRankMarketPools, runnerPresetReject } from "../engine/market-gate.js";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
+import { runnerPresetReject } from "../engine/market-gate.js";
 import {
   assessRunnerPool,
   RUNNER_PRESET_DEFAULTS,
@@ -159,8 +160,8 @@ describe("runner preset — market gate wiring", () => {
       stablecoinMints: new Set<string>(),
     };
     // Without the preset the pool is admitted; with it, it is rejected.
-    expect(gateAndRankMarketPools([strict], base).ranked).toHaveLength(1);
-    const gated = gateAndRankMarketPools([strict], { ...base, runnerPreset: preset });
+    expect(gateAndRankMarketPoolsOracle([strict], base).ranked).toHaveLength(1);
+    const gated = gateAndRankMarketPoolsOracle([strict], { ...base, runnerPreset: preset });
     expect(gated.ranked).toHaveLength(0);
     expect(gated.rejected[0]?.reason).toContain("bin-step-below-floor");
   });

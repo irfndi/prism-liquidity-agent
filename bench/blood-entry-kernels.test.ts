@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   BLOOD_KERNEL_SHADOW_FLAG,
   BLOOD_KERNEL_WORKER_FLAG,
@@ -26,7 +27,7 @@ import {
   volumeAuthRequest,
   type BloodEntryKernelRequest,
 } from "../engine/blood-entry-kernels.js";
-import { evaluateDowntrendAndMcapGuard } from "../engine/downtrend-entry-guard.js";
+import { evaluateDowntrendAndMcapGuard } from "../scripts/blood/oracle-downtrend-guard.js";
 import { belowEnterMinTicketEffect } from "../engine/cycle/entry-min-ticket.js";
 import * as Effect from "effect/Effect";
 
@@ -82,7 +83,7 @@ function buildEntryRequests(): Array<BloodEntryKernelRequest<unknown>> {
         minTurnoverPpm: 100_000,
         maxTurnoverPpm: 5_000_000,
       },
-    ])!,
+    ]),
     downtrendGuardRequest("downtrend-guard", [
       {
         name: "leg-0",
@@ -300,6 +301,8 @@ describe("Blood entry kernel batch", () => {
           rich: { below: true, above: false },
           unknown: { below: true, above: false },
         });
+      } else if (request.key === "market-gate" || request.key === "downtrend-guard") {
+        expect(request.read(result)).toEqual({});
       } else {
         const expected = isGeometryPrimary(request)
           ? geometryFailClosed(request)
@@ -374,6 +377,8 @@ describe("Blood entry kernel batch", () => {
           rich: { below: true, above: false },
           unknown: { below: true, above: false },
         });
+      } else if (request.key === "market-gate" || request.key === "downtrend-guard") {
+        expect(request.read(result)).toEqual({});
       } else {
         const expected =
           request.key === "min-ticket"
@@ -389,61 +394,40 @@ describe("Blood entry kernel batch", () => {
   it("shadow mismatch returns the TypeScript value and logs a redacted warning", async () => {
     resetBloodKernelShadowStats();
     const warnings: string[] = [];
-    const worker = new RecordingWorker((items) =>
-      Promise.resolve(
-        items.map((item): BloodKernelBatchOutcome => {
-          if (item.family === "volume-auth") {
-            return {
-              family: item.family,
-              ok: true,
-              result: JSON.stringify([
-                { name: "below", passes: false, fires: true },
-                { name: "at-floor", passes: true, fires: false },
-                { name: "unmeasured", passes: false, fires: false },
-              ]),
-            };
-          }
-          if (item.family === "bin-utilization") {
-            return {
-              family: item.family,
-              ok: true,
-              result: JSON.stringify([
-                { name: "thin", below: true, above: false },
-                { name: "rich", below: false, above: true },
-                { name: "unknown", below: false, above: false },
-              ]),
-            };
-          }
-          if (item.family === "market-gate") {
-            return {
-              family: item.family,
-              ok: true,
-              result: JSON.stringify([
-                {
-                  name: "pool-a",
-                  fee_apr_below: true,
-                  turnover_below: false,
-                  turnover_above: true,
-                },
-              ]),
-            };
-          }
-          return { family: item.family, ok: false, error: { code: "unused", message: "unused" } };
-        }),
-      ),
+    const worker = new RecordingWorker(() =>
+      Promise.resolve([
+        {
+          family: "entry-band",
+          ok: true,
+          result: JSON.stringify([{ name: "fits", fits: false }]),
+        },
+      ]),
     );
-    const requests = buildEntryRequests();
-    const result = await runBloodEntryBatch(requests, {
-      worker,
-      env: SHADOW_ENV,
-      pool: "pool-mismatch",
-      warn: (line) => warnings.push(line),
-    });
-    expect(requests[0] && requests[0].read(result)).toEqual(tsExpectations()["volume-auth"]);
+    const result = await runBloodEntryBatch(
+      [
+        {
+          key: "shadow",
+          task: {
+            family: "entry-band",
+            args: { cases: [{ name: "fits", dip_offset: 1, half_width: 2 }] },
+            schema: z.array(z.object({ name: z.string(), fits: z.boolean() })),
+            fallback: () => [{ name: "fits", fits: true }],
+          },
+          read: (out) => out.shadow,
+        },
+      ],
+      {
+        worker,
+        env: SHADOW_ENV,
+        pool: "pool-mismatch",
+        warn: (line) => warnings.push(line),
+      },
+    );
+    expect(result.shadow).toEqual([{ name: "fits", fits: true }]);
     expect(bloodKernelShadowStats({})).toMatchObject({
-      calls: 8,
+      calls: 1,
       mismatches: 1,
-      lastMismatchFamily: "market-gate",
+      lastMismatchFamily: "entry-band",
     });
     const mismatchWarnings = warnings.filter((line) => {
       // SAFETY: warning lines are JSON.stringify objects emitted by the worker.
@@ -455,10 +439,10 @@ describe("Blood entry kernel batch", () => {
     const parsed = JSON.parse(mismatchWarnings[0] ?? "{}") as Record<string, unknown>;
     expect(parsed).toMatchObject({
       event: "blood_kernel_shadow_mismatch",
-      family: "market-gate",
+      family: "entry-band",
       pool: "pool-mismatch",
     });
-    expect(JSON.stringify(parsed)).not.toContain("fees_micro");
+    expect(JSON.stringify(parsed)).not.toContain("dip_offset");
   });
 });
 

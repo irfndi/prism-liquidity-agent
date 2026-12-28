@@ -6,15 +6,17 @@
  * operand quantization and half-ppm threshold rounding).
  */
 import { describe, expect, it } from "vitest";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
 import {
-  feeAprBelowFloorMicro,
   feeAprThresholdPpm,
-  gateAndRankMarketPools,
-  turnoverAboveCeilingMicro,
-  turnoverBelowFloorMicro,
   turnoverThresholdPpm,
   type MarketGateConfig,
 } from "../engine/market-gate.js";
+import {
+  feeAprBelowFloorMicro,
+  turnoverAboveCeilingMicro,
+  turnoverBelowFloorMicro,
+} from "../scripts/blood/oracle-market-gate.js";
 import { usdToMicroUsd } from "../engine/fixed-usd.js";
 import type { DiscoveredPool } from "../engine/services.js";
 
@@ -198,18 +200,18 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
     };
 
     // Exact boundaries admit; absent fee windows (unknown) fail open.
-    const admitted = gateAndRankMarketPools([pool({ address: "boundary" })], base);
+    const admitted = gateAndRankMarketPoolsOracle([pool({ address: "boundary" })], base);
     expect(admitted.ranked.map((r) => r.pool.address)).toEqual(["boundary"]);
 
     // One micro-USD below either floor rejects through the exact compare.
-    const lowFee = gateAndRankMarketPools(
+    const lowFee = gateAndRankMarketPoolsOracle(
       [pool({ address: "low-fee", fees24hUsd: 999.999999 })],
       base,
     );
     expect(lowFee.ranked).toHaveLength(0);
     expect(lowFee.rejected[0]!.reason).toContain("fee APR");
 
-    const lowTurnover = gateAndRankMarketPools(
+    const lowTurnover = gateAndRankMarketPoolsOracle(
       [pool({ address: "low-turnover", volume24hUsd: 7_299.999999 })],
       base,
     );
@@ -217,12 +219,12 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
     expect(lowTurnover.rejected[0]!.reason).toContain("volume turnover");
 
     // Non-finite / missing activity keeps rejecting as today.
-    const missingFees = gateAndRankMarketPools(
+    const missingFees = gateAndRankMarketPoolsOracle(
       [pool({ address: "no-fees", fees24hUsd: Number.NaN })],
       base,
     );
     expect(missingFees.rejected[0]!.reason).toBe("no 24h fees");
-    const missingVolume = gateAndRankMarketPools(
+    const missingVolume = gateAndRankMarketPoolsOracle(
       [pool({ address: "no-volume", volume24hUsd: Number.NaN })],
       base,
     );
@@ -262,11 +264,11 @@ describe("market-gate fee APR / turnover integer compares (F12)", () => {
     });
     // The stored micro field wins over the float: one micro-USD more TVL
     // puts the pool just below the exact 100% floor and rejects it.
-    const rejected = gateAndRankMarketPools([pool(365_000_001)], base);
+    const rejected = gateAndRankMarketPoolsOracle([pool(365_000_001)], base);
     expect(rejected.ranked).toHaveLength(0);
     expect(rejected.rejected[0]!.reason).toContain("fee APR");
     // A float-only legacy row quantizes identically and admits at the boundary.
-    const admitted = gateAndRankMarketPools([pool(undefined)], base);
+    const admitted = gateAndRankMarketPoolsOracle([pool(undefined)], base);
     expect(admitted.ranked).toHaveLength(1);
   });
 });

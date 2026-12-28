@@ -1,9 +1,9 @@
 /** Market-scan gate unit tests: ranking, IL-safety pre-filter, cadence. */
 import { describe, it, expect } from "vitest";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
 import {
   countUniversePageRequests,
   effectiveMarketMinFeeApr,
-  gateAndRankMarketPools,
   isMajorPair,
   isStableStablePair,
   marketLegPasses,
@@ -96,11 +96,11 @@ describe("isStableStablePair + MARKET_SCAN_EXCLUDE_STABLE_PAIRS", () => {
       tokenXSymbol: "SOL",
       tokenYSymbol: "MEME",
     });
-    const defaultResult = gateAndRankMarketPools([stablePool, solMeme], config);
+    const defaultResult = gateAndRankMarketPoolsOracle([stablePool, solMeme], config);
     expect(defaultResult.ranked.map((r) => r.pool.address)).toEqual(
       expect.arrayContaining(["stable-stable", "sol-meme"]),
     );
-    const excluded = gateAndRankMarketPools([stablePool, solMeme], {
+    const excluded = gateAndRankMarketPoolsOracle([stablePool, solMeme], {
       ...config,
       excludeStablePairs: true,
     });
@@ -116,7 +116,7 @@ describe("isStableStablePair + MARKET_SCAN_EXCLUDE_STABLE_PAIRS", () => {
 describe("gateAndRankMarketPools", () => {
   it("admits a liquid fee-dense verified pool and ranks by fee APR", () => {
     // 1500*365/1M*100 = 54.75% APR
-    const result = gateAndRankMarketPools([makePool({ address: "p1" })], config);
+    const result = gateAndRankMarketPoolsOracle([makePool({ address: "p1" })], config);
     expect(result.ranked).toHaveLength(1);
     expect(result.rejected).toHaveLength(0);
     expect(result.ranked[0]!.feeAprPct).toBeCloseTo(54.75, 2);
@@ -127,7 +127,7 @@ describe("gateAndRankMarketPools", () => {
     const low = makePool({ address: "low", fees24hUsd: 1_000 }); // 36.5% APR
     // Distinct binStep: same pair + binStep would now exact-dedup (AX-S).
     const high = makePool({ address: "high", fees24hUsd: 3_000, binStep: 25 }); // 109.5% APR
-    const result = gateAndRankMarketPools([low, high], config);
+    const result = gateAndRankMarketPoolsOracle([low, high], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["high", "low"]);
   });
 
@@ -153,7 +153,7 @@ describe("gateAndRankMarketPools", () => {
       fees24hUsd: 1_000,
       feeYieldWindows: { "1h": 0.021, "12h": 0.25, "24h": 0.5 },
     });
-    const result = gateAndRankMarketPools([dying, steady], loose);
+    const result = gateAndRankMarketPoolsOracle([dying, steady], loose);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["steady", "dying"]);
     // Raw feeAprPct field stays the trailing-24h figure for consumers.
     expect(result.ranked[1]!.feeAprPct).toBeCloseTo(730, 0);
@@ -170,7 +170,7 @@ describe("gateAndRankMarketPools", () => {
       fees24hUsd: 50_000, // same raw APR as at1m
       volume24hUsd: 5_000_000,
     });
-    const result = gateAndRankMarketPools([at1m, at10m], loose);
+    const result = gateAndRankMarketPoolsOracle([at1m, at10m], loose);
     const byAddr = new Map(result.ranked.map((r) => [r.pool.address, r.score]));
     expect(byAddr.get("at10m")).toBeCloseTo(byAddr.get("at1m")!, 6);
   });
@@ -183,7 +183,7 @@ describe("gateAndRankMarketPools", () => {
     });
     // Distinct binStep from `withWindows` (same pair): exact-dedup would collapse them.
     const bare = makePool({ address: "bare", binStep: 25 }); // same TVL/fees, no windows
-    const result = gateAndRankMarketPools([bare, withWindows], config);
+    const result = gateAndRankMarketPoolsOracle([bare, withWindows], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["windowed", "bare"]);
   });
 
@@ -200,7 +200,7 @@ describe("gateAndRankMarketPools", () => {
       binStep: 25,
       feeYieldWindows: { "1h": 0.2, "24h": 2 },
     });
-    const result = gateAndRankMarketPools([steady, rising], config);
+    const result = gateAndRankMarketPoolsOracle([steady, rising], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["rising", "steady"]);
     expect(result.ranked[0]!.notes.join(" ")).toMatch(/momentum 1\.80x/);
   });
@@ -212,7 +212,7 @@ describe("gateAndRankMarketPools", () => {
       makePool({ address: "slow", volume24hUsd: 1_000 }), // turnover 0.001 < 0.02
       makePool({ address: "wash", volume24hUsd: 100_000_000 }), // turnover 100 > 50
     ];
-    const result = gateAndRankMarketPools(cases, config);
+    const result = gateAndRankMarketPoolsOracle(cases, config);
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected.map((r) => r.address).sort()).toEqual(
       ["nofees", "slow", "tiny", "wash"].sort(),
@@ -221,15 +221,15 @@ describe("gateAndRankMarketPools", () => {
 
   it("rejects pools above the optional max TVL (diluted fee share) only when set", () => {
     const big = makePool({ address: "deep", tvlUsd: 900_000, fees24hUsd: 4_000 });
-    const capped = gateAndRankMarketPools([big], { ...config, maxTvlUsd: 500_000 });
+    const capped = gateAndRankMarketPoolsOracle([big], { ...config, maxTvlUsd: 500_000 });
     expect(capped.ranked).toHaveLength(0);
     expect(capped.rejected[0]!.reason).toContain("diluted fee share");
     // Uncapped (absent) and explicitly-zero caps both admit.
-    expect(gateAndRankMarketPools([big], config).ranked).toHaveLength(1);
-    expect(gateAndRankMarketPools([big], { ...config, maxTvlUsd: 0 }).ranked).toHaveLength(1);
+    expect(gateAndRankMarketPoolsOracle([big], config).ranked).toHaveLength(1);
+    expect(gateAndRankMarketPoolsOracle([big], { ...config, maxTvlUsd: 0 }).ranked).toHaveLength(1);
     // resolveMarketScanConfig threads the cap through from AppConfig.
     expect(
-      gateAndRankMarketPools([big], {
+      gateAndRankMarketPoolsOracle([big], {
         ...config,
         maxTvlUsd: resolveMarketScanConfig({ ...GATE_BASE, marketScanMaxTvlUsd: 500_000 })
           .maxTvlUsd,
@@ -238,7 +238,7 @@ describe("gateAndRankMarketPools", () => {
   });
 
   it("rejects ultra-fine and ultra-wide bin steps (churn / dilution)", () => {
-    const result = gateAndRankMarketPools(
+    const result = gateAndRankMarketPoolsOracle(
       [makePool({ address: "fine", binStep: 1 }), makePool({ address: "wide", binStep: 250 })],
       config,
     );
@@ -254,7 +254,7 @@ describe("gateAndRankMarketPools", () => {
       tokenXHolders: 50,
       tokenXFreezeDisabled: true,
     });
-    const result = gateAndRankMarketPools([bad], config);
+    const result = gateAndRankMarketPoolsOracle([bad], config);
     expect(result.ranked).toHaveLength(0);
     // Now caught by the verification-blind hard holder floor (fires earlier
     // than the token-safety pre-filter) — still a valid rug/IL rejection.
@@ -270,7 +270,7 @@ describe("gateAndRankMarketPools", () => {
       tokenXFreezeDisabled: false,
       tokenXHolders: 50_000,
     });
-    const result = gateAndRankMarketPools([bad], config);
+    const result = gateAndRankMarketPoolsOracle([bad], config);
     expect(result.ranked).toHaveLength(0);
   });
 
@@ -283,7 +283,7 @@ describe("gateAndRankMarketPools", () => {
       tokenXFreezeDisabled: false,
       tokenXHolders: 500_000,
     });
-    const result = gateAndRankMarketPools([ok], config);
+    const result = gateAndRankMarketPoolsOracle([ok], config);
     expect(result.ranked).toHaveLength(1);
   });
 
@@ -318,7 +318,7 @@ describe("gateAndRankMarketPools", () => {
       tokenX: "BareTokenX1111111111111111111111111111111111",
       tokenY: "BareTokenY1111111111111111111111111111111111",
     };
-    const result = gateAndRankMarketPools([bare], config);
+    const result = gateAndRankMarketPoolsOracle([bare], config);
     expect(result.ranked).toHaveLength(1);
   });
 
@@ -357,14 +357,14 @@ describe("volume+fees absolute floors", () => {
     // $2k APR-73% pool with fees under a $5k floor: spectacular ratio,
     // dollars below the absolute bar.
     const micro = makePool({ address: "micro", fees24hUsd: 2_000 });
-    const result = gateAndRankMarketPools([micro], { ...config, minFees24hUsd: 5_000 });
+    const result = gateAndRankMarketPoolsOracle([micro], { ...config, minFees24hUsd: 5_000 });
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]?.reason).toContain("absolute floor");
   });
 
   it("admits a pool clearing both floors", () => {
     const solid = makePool({ address: "solid" }); // $1.5k fees, $500k volume
-    const result = gateAndRankMarketPools([solid], {
+    const result = gateAndRankMarketPoolsOracle([solid], {
       ...config,
       minFees24hUsd: 500,
       minVolume24hUsd: 250_000,
@@ -375,19 +375,22 @@ describe("volume+fees absolute floors", () => {
   it("rejects a pool below the absolute volume floor", () => {
     // Volume $300k passes turnover (0.3) but fails the $500k absolute floor.
     const quietish = makePool({ address: "quietish", volume24hUsd: 300_000 });
-    const result = gateAndRankMarketPools([quietish], { ...config, minVolume24hUsd: 500_000 });
+    const result = gateAndRankMarketPoolsOracle([quietish], {
+      ...config,
+      minVolume24hUsd: 500_000,
+    });
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]?.reason).toContain("absolute floor");
   });
 
   it("floors default to disabled (backward compatible)", () => {
-    const result = gateAndRankMarketPools([makePool({ address: "p1" })], config);
+    const result = gateAndRankMarketPoolsOracle([makePool({ address: "p1" })], config);
     expect(result.ranked).toHaveLength(1);
   });
 
   it("does not fabricate rejections when the metric is non-finite", () => {
     const nanVol = makePool({ address: "nanvol", volume24hUsd: Number.NaN });
-    const result = gateAndRankMarketPools([nanVol], { ...config, minVolume24hUsd: 100 });
+    const result = gateAndRankMarketPoolsOracle([nanVol], { ...config, minVolume24hUsd: 100 });
     expect(result.rejected[0]?.reason).not.toContain("absolute floor");
   });
 });
@@ -395,20 +398,20 @@ describe("volume+fees absolute floors", () => {
 describe("rug-prevention: pool age floor", () => {
   it("rejects a brand-new pool younger than the age floor", () => {
     const fresh = makePool({ address: "fresh", createdAtMs: Date.now() - 2 * 3_600_000 });
-    const result = gateAndRankMarketPools([fresh], { ...config, minPoolAgeHours: 24 });
+    const result = gateAndRankMarketPoolsOracle([fresh], { ...config, minPoolAgeHours: 24 });
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]!.reason).toContain("2.0h < 24h");
   });
 
   it("admits a pool older than the age floor", () => {
     const mature = makePool({ address: "mature", createdAtMs: Date.now() - 48 * 3_600_000 });
-    const result = gateAndRankMarketPools([mature], { ...config, minPoolAgeHours: 24 });
+    const result = gateAndRankMarketPoolsOracle([mature], { ...config, minPoolAgeHours: 24 });
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["mature"]);
   });
 
   it("fails open on an unknown age (createdAtMs absent)", () => {
     const unknown = makePool({ address: "unknown" });
-    const result = gateAndRankMarketPools([unknown], { ...config, minPoolAgeHours: 24 });
+    const result = gateAndRankMarketPoolsOracle([unknown], { ...config, minPoolAgeHours: 24 });
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["unknown"]);
   });
 });
@@ -423,14 +426,14 @@ describe("rug-prevention: hard holder floor (verification-blind)", () => {
       tokenXFreezeDisabled: true,
       tokenXHolders: 50,
     });
-    const result = gateAndRankMarketPools([thin], config);
+    const result = gateAndRankMarketPoolsOracle([thin], config);
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]!.reason).toContain("below 1000 holders");
   });
 
   it("passes a stablecoin/SOL leg even with a low holder count", () => {
     const stable = makePool({ address: "stable", tokenXHolders: 10, tokenYHolders: 10 });
-    const result = gateAndRankMarketPools([stable], config);
+    const result = gateAndRankMarketPoolsOracle([stable], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["stable"]);
   });
 
@@ -445,7 +448,7 @@ describe("rug-prevention: hard holder floor (verification-blind)", () => {
       tokenX: "BareTokenX1111111111111111111111111111111111",
       tokenY: "BareTokenY1111111111111111111111111111111111",
     };
-    const result = gateAndRankMarketPools([bare], config);
+    const result = gateAndRankMarketPoolsOracle([bare], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["bare"]);
   });
 });
@@ -466,13 +469,16 @@ describe("bear lane: established-coin market-cap floor", () => {
   }
 
   it("rejects a known micro-cap leg below the floor (round-trip risk)", () => {
-    const result = gateAndRankMarketPools([memePool({ tokenXMarketCapUsd: 500_000 })], mcapConfig);
+    const result = gateAndRankMarketPoolsOracle(
+      [memePool({ tokenXMarketCapUsd: 500_000 })],
+      mcapConfig,
+    );
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]!.reason).toContain("market cap");
   });
 
   it("admits a known established-cap leg at/above the floor", () => {
-    const result = gateAndRankMarketPools(
+    const result = gateAndRankMarketPoolsOracle(
       [memePool({ tokenXMarketCapUsd: 50_000_000 })],
       mcapConfig,
     );
@@ -480,14 +486,14 @@ describe("bear lane: established-coin market-cap floor", () => {
   });
 
   it("fails open on unknown mcap (absent field or zero)", () => {
-    const absent = gateAndRankMarketPools([memePool({})], mcapConfig);
+    const absent = gateAndRankMarketPoolsOracle([memePool({})], mcapConfig);
     expect(absent.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
-    const zero = gateAndRankMarketPools([memePool({ tokenXMarketCapUsd: 0 })], mcapConfig);
+    const zero = gateAndRankMarketPoolsOracle([memePool({ tokenXMarketCapUsd: 0 })], mcapConfig);
     expect(zero.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
   });
 
   it("exempts stable/SOL legs — the floor binds only the traded leg", () => {
-    const result = gateAndRankMarketPools(
+    const result = gateAndRankMarketPoolsOracle(
       [makePool({ address: "majors", tokenXMarketCapUsd: 1, tokenYMarketCapUsd: 1 })],
       mcapConfig,
     );
@@ -495,7 +501,10 @@ describe("bear lane: established-coin market-cap floor", () => {
   });
 
   it("stays disabled at floor 0 (legacy configs unchanged)", () => {
-    const result = gateAndRankMarketPools([memePool({ tokenXMarketCapUsd: 500_000 })], config);
+    const result = gateAndRankMarketPoolsOracle(
+      [memePool({ tokenXMarketCapUsd: 500_000 })],
+      config,
+    );
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
   });
 });
@@ -681,7 +690,7 @@ describe("fee-window spike guard", () => {
       address: "spike",
       feeYieldWindows: { "1h": 2, "12h": 0.01, "24h": 0.02 },
     });
-    const result = gateAndRankMarketPools([spike], config);
+    const result = gateAndRankMarketPoolsOracle([spike], config);
     expect(result.ranked).toHaveLength(0);
     expect(result.rejected[0]!.reason).toMatch(/spike unconfirmed/);
   });
@@ -693,7 +702,7 @@ describe("fee-window spike guard", () => {
       address: "hot",
       feeYieldWindows: { "1h": 0.2, "12h": 2, "24h": 3.6 },
     });
-    const result = gateAndRankMarketPools([hot], config);
+    const result = gateAndRankMarketPoolsOracle([hot], config);
     expect(result.ranked).toHaveLength(1);
   });
 
@@ -701,7 +710,7 @@ describe("fee-window spike guard", () => {
     const noWindows = makePool({ address: "plain" });
     // Distinct binStep from `plain` (same pair): exact-dedup would collapse them.
     const single = makePool({ address: "single", binStep: 25, feeYieldWindows: { "1h": 50 } });
-    const result = gateAndRankMarketPools([noWindows, single], config);
+    const result = gateAndRankMarketPoolsOracle([noWindows, single], config);
     expect(result.ranked).toHaveLength(2);
   });
 
@@ -727,7 +736,7 @@ describe("fee-window spike guard", () => {
     expect(isMajorPair(meme.tokenX, meme.tokenY, config.stablecoinMints)).toBe(false);
     expect(effectiveMarketMinFeeApr(major, withMajorFloor)).toBe(200);
     expect(effectiveMarketMinFeeApr(meme, withMajorFloor)).toBe(25);
-    const result = gateAndRankMarketPools([major, meme], withMajorFloor);
+    const result = gateAndRankMarketPoolsOracle([major, meme], withMajorFloor);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["meme"]);
     expect(result.rejected.some((r) => r.address === "major-sol-usdc")).toBe(true);
     expect(result.rejected.find((r) => r.address === "major-sol-usdc")!.reason).toMatch(
@@ -767,7 +776,7 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
       fees24hUsd: 1_000,
       feeYieldWindows: { "1h": 0.021, "12h": 0.25, "24h": 0.5 },
     });
-    const result = gateAndRankMarketPools([dying, steady], loose);
+    const result = gateAndRankMarketPoolsOracle([dying, steady], loose);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["steady"]);
     expect(result.rejected).toEqual([
       expect.objectContaining({
@@ -790,7 +799,7 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
       fees24hUsd: 3_000, // same APR as small
       volume24hUsd: 1_000_000,
     });
-    const result = gateAndRankMarketPools([small, big], config);
+    const result = gateAndRankMarketPoolsOracle([small, big], config);
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["big"]);
     expect(result.rejected.map((r) => r.address)).toEqual(["small"]);
   });
@@ -823,7 +832,7 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
   }
 
   it("caps at 2 pools per pair and backfills the next distinct pair into TOP_K", () => {
-    const result = gateAndRankMarketPools(pairCluster(), { ...config, maxPoolsPerPair: 2 });
+    const result = gateAndRankMarketPoolsOracle(pairCluster(), { ...config, maxPoolsPerPair: 2 });
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["pair-0", "pair-1", "distinct"]);
     // Simulated TOP_K slice: the distinct-pair pool backfills slot 3 instead of a
     // third same-pair variant consuming it.
@@ -838,7 +847,7 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
   });
 
   it("disables the per-pair cap at 0 (all variants kept)", () => {
-    const result = gateAndRankMarketPools(pairCluster(), { ...config, maxPoolsPerPair: 0 });
+    const result = gateAndRankMarketPoolsOracle(pairCluster(), { ...config, maxPoolsPerPair: 0 });
     expect(result.ranked.map((r) => r.pool.address)).toEqual([
       "pair-0",
       "pair-1",
@@ -861,7 +870,7 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
       stablecoinMints: new Set([USDC, USDT]),
     });
     expect(resolved.maxPoolsPerPair).toBe(2);
-    const result = gateAndRankMarketPools(pairCluster(), resolved);
+    const result = gateAndRankMarketPoolsOracle(pairCluster(), resolved);
     // The resolved $50k TVL floor passes these $1M fixtures and the age floor fails
     // open (no createdAtMs).
     expect(result.ranked.map((r) => r.pool.address)).toEqual(["pair-0", "pair-1", "distinct"]);
@@ -876,7 +885,7 @@ describe("pair deduplication (AX-S: exact-dup collapse + per-pair cap)", () => {
       stablecoinMints: new Set([USDC, USDT]),
     });
     expect(resolved.maxPoolsPerPair).toBe(0);
-    const result = gateAndRankMarketPools(pairCluster(), resolved);
+    const result = gateAndRankMarketPoolsOracle(pairCluster(), resolved);
     expect(result.ranked).toHaveLength(6);
   });
 });
@@ -936,7 +945,7 @@ describe("resolveUniversePageSize (BR1 + BR14 wire reduction)", () => {
       binStep: 25,
     });
     const unknownKind = makePool({ address: "legacy-pool" });
-    const result = gateAndRankMarketPools([pro, orca, dlmm, unknownKind], config);
+    const result = gateAndRankMarketPoolsOracle([pro, orca, dlmm, unknownKind], config);
     expect(result.ranked.map((r) => r.pool.address).sort()).toEqual(["dlmm-pool", "legacy-pool"]);
     expect(result.rejected).toEqual(
       expect.arrayContaining([

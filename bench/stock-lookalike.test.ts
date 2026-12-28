@@ -20,6 +20,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import { runScanDiagReport } from "../cli/scan-diag.js";
+import { resolveMarketScanConfig } from "../engine/market-gate.js";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
 import { HOT_RELOADABLE_CONFIG_FIELD_NAMES, KNOWN_CONFIG_KEYS } from "../engine/config/fields.js";
 import {
@@ -337,6 +339,8 @@ describe("scan-diag stock exposure flags", () => {
           }),
         loadUniverse: async () => universe,
         loadHeldPoolAddresses: async () => [],
+        gate: async (pools, appConfig) =>
+          gateAndRankMarketPoolsOracle(pools, resolveMarketScanConfig(appConfig)),
       },
     );
     const byPool = new Map(report.top.map((row) => [row.pool, row]));
@@ -358,6 +362,8 @@ describe("scan-diag stock exposure flags", () => {
           discoveredPool({ address, tokenXSymbol: "SOL", tokenYSymbol: "USDC" }),
         ],
         loadHeldPoolAddresses: async () => [],
+        gate: async (pools, appConfig) =>
+          gateAndRankMarketPoolsOracle(pools, resolveMarketScanConfig(appConfig)),
       },
     );
     const row = report.top.find((candidate) => candidate.pool === address);

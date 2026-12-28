@@ -1,16 +1,17 @@
 // Parity family: downtrend + micro-cap entry guard kernels (W14).
 //
-// TS oracles are imported from the live downtrend-entry-guard module; fixtures
+// TS oracles come from the frozen `oracle-downtrend-guard` copy (the live
+// module keeps only the projection and reason formatter); fixtures
 // come from `scripts/blood/gen-downtrend-guard-fixtures.ts`. Extracted from
 // parity.ts to keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
+import { fractionToBps } from "../../engine/downtrend-entry-guard.js";
 import {
   downtrendGuardVerdictBps,
   evaluateDowntrendAndMcapGuard,
-  fractionToBps,
   mcapFloorVerdictMicro,
-} from "../../engine/downtrend-entry-guard.js";
+} from "./oracle-downtrend-guard.js";
 import {
   projectBps,
   projectCombinedGuard,

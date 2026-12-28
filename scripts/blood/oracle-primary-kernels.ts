@@ -1,0 +1,87 @@
+// Frozen-oracle outputs for the two Blood-primary market admission families
+// (`market-gate`, `downtrend-guard`). Shared by the bench oracle helper and
+// the test-only `prism-blood-kernels serve` stand-in.
+import { z } from "zod";
+import type { JsonValue } from "../../engine/types.js";
+import {
+  feeAprBelowFloorMicro,
+  turnoverAboveCeilingMicro,
+  turnoverBelowFloorMicro,
+} from "./oracle-market-gate.js";
+import { downtrendGuardVerdictBps, mcapFloorVerdictMicro } from "./oracle-downtrend-guard.js";
+
+const marketGateCaseArgSchema = z.object({
+  name: z.string(),
+  fees_micro: z.number(),
+  volume_micro: z.number(),
+  tvl_micro: z.number(),
+  min_apr_ppm: z.number(),
+  min_turnover_ppm: z.number(),
+  max_turnover_ppm: z.number(),
+});
+
+const guardCombinedArgSchema = z.object({
+  name: z.string(),
+  is_major: z.boolean(),
+  guard_enabled: z.boolean(),
+  token_known: z.boolean(),
+  token_mcap_micro: z.number(),
+  floor_known: z.boolean(),
+  min_mcap_micro: z.number(),
+  drawdown_known: z.boolean(),
+  drawdown_bps: z.number(),
+  change24h_known: z.boolean(),
+  change24h_bps: z.number(),
+  change1h_known: z.boolean(),
+  change1h_bps: z.number(),
+});
+
+type GuardCombinedArg = z.infer<typeof guardCombinedArgSchema>;
+
+function combinedVerdict(row: GuardCombinedArg): number {
+  if (row.is_major) return 0;
+  const mcapMicro = row.token_known ? BigInt(row.token_mcap_micro) : null;
+  const floorMicro = row.floor_known ? BigInt(row.min_mcap_micro) : null;
+  if (mcapFloorVerdictMicro(mcapMicro, floorMicro) === 1) return 1;
+  return downtrendGuardVerdictBps(
+    row.drawdown_known ? row.drawdown_bps : null,
+    row.change24h_known ? row.change24h_bps : null,
+    row.change1h_known ? row.change1h_bps : null,
+    row.guard_enabled,
+  );
+}
+
+export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
+  if (family === "market-gate") {
+    const { cases } = z.object({ cases: z.array(marketGateCaseArgSchema) }).parse(args);
+    const rows = cases.map((c) => ({
+      name: c.name,
+      fee_apr_below: feeAprBelowFloorMicro(
+        BigInt(c.fees_micro),
+        BigInt(c.tvl_micro),
+        c.min_apr_ppm,
+      ),
+      turnover_below: turnoverBelowFloorMicro(
+        BigInt(c.volume_micro),
+        BigInt(c.tvl_micro),
+        c.min_turnover_ppm,
+      ),
+      turnover_above: turnoverAboveCeilingMicro(
+        BigInt(c.volume_micro),
+        BigInt(c.tvl_micro),
+        c.max_turnover_ppm,
+      ),
+    }));
+    return JSON.stringify(rows);
+  }
+  if (family === "downtrend-guard") {
+    const { combined } = z.object({ combined: z.array(guardCombinedArgSchema) }).parse(args);
+    const rows = combined.map((row) => ({
+      family: "combined",
+      name: row.name,
+      verdict: combinedVerdict(row),
+    }));
+    return JSON.stringify(rows);
+  }
+  return null;
+}

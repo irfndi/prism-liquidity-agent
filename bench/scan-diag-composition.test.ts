@@ -22,12 +22,9 @@
  * pieces it feeds are driven directly from the synthetic universe fixture.
  */
 import { describe, expect, it } from "vitest";
+import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
 import { withConsoleOnStderr } from "../cli/scan-diag.js";
-import {
-  gateAndRankMarketPools,
-  resolveMarketScanConfig,
-  summarizeRejections,
-} from "../engine/market-gate.js";
+import { resolveMarketScanConfig, summarizeRejections } from "../engine/market-gate.js";
 import {
   computePoolScore,
   poolScoreInputFromDiscoveredPool,
@@ -79,7 +76,7 @@ describe("scan-diag composition over the synthetic universe", () => {
   it("accounts for every universe row and buckets each rejection", () => {
     const universe = syntheticUniverse();
     const gateConfig = resolveMarketScanConfig(defaultAppConfig());
-    const { ranked, rejected } = gateAndRankMarketPools(universe, gateConfig);
+    const { ranked, rejected } = gateAndRankMarketPoolsOracle(universe, gateConfig);
 
     // The diagnostic prints `universe`, `admitted` and `rejected` side by side;
     // if any row is dropped by a code path that returns early, the operator
@@ -106,7 +103,7 @@ describe("scan-diag composition over the synthetic universe", () => {
     // engine does not run.
     const resolved = resolveMarketScanConfig(defaultAppConfig());
     const universe = syntheticUniverse();
-    const viaResolved = gateAndRankMarketPools(universe, resolved).ranked.map(
+    const viaResolved = gateAndRankMarketPoolsOracle(universe, resolved).ranked.map(
       (entry) => entry.pool.address,
     );
     const explicit = marketGateConfig({
@@ -121,7 +118,7 @@ describe("scan-diag composition over the synthetic universe", () => {
     });
     // Same config expressed twice must produce the same admitted set, or the
     // gate reads a field this fixture does not (and the diagnostic drifts).
-    const viaExplicit = gateAndRankMarketPools(universe, explicit).ranked.map(
+    const viaExplicit = gateAndRankMarketPoolsOracle(universe, explicit).ranked.map(
       (entry) => entry.pool.address,
     );
     expect(viaExplicit).toEqual(viaResolved);
@@ -129,7 +126,7 @@ describe("scan-diag composition over the synthetic universe", () => {
 
   it("scores every admitted pool and never defers a held pool to exploration", () => {
     const universe = syntheticUniverse();
-    const { ranked } = gateAndRankMarketPools(
+    const { ranked } = gateAndRankMarketPoolsOracle(
       universe,
       resolveMarketScanConfig(defaultAppConfig()),
     );
