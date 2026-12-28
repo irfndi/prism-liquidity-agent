@@ -94,7 +94,6 @@ import { applyEntryPercentageCeiling, ledgerPricingUnresolved } from "../engine/
 import {
   MIN_ENTRY_EMPTY_BIN_MARGIN,
   classifyOorSide,
-  fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
   // The kernels model the funded-side clamp; the width-preserving
@@ -287,7 +286,6 @@ import {
   isBlizzDisqualified,
   type BlizzVerdictCode,
 } from "../engine/blizz-wallet-service.js";
-import { isRunnerLaunchEntry } from "../engine/cycle/entry-geometry.js";
 import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
@@ -3612,17 +3610,18 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     expect(winnerLean).toBe(true);
   });
 
-  it("runner provenance kernel matches isRunnerLaunchEntry truth table (issue #599)", () => {
+  it("runner provenance kernel matches the frozen truth table (issue #599)", () => {
+    const provenance = (
+      modeEnabled: boolean,
+      isLaunch: boolean,
+      inLaunchScan: boolean,
+      runner: boolean,
+    ): boolean => modeEnabled && isLaunch && (inLaunchScan || runner);
     for (const modeEnabled of [false, true]) {
       for (const isLaunch of [false, true]) {
         for (const inLaunchScan of [false, true]) {
           for (const runner of [false, true]) {
-            const expected = isRunnerLaunchEntry(
-              modeEnabled,
-              isLaunch ? "launch" : undefined,
-              inLaunchScan,
-              runner,
-            );
+            const expected = provenance(modeEnabled, isLaunch, inLaunchScan, runner);
             const lean = runLeanBool(
               `K.runner_provenance(${axxBool(modeEnabled)}, ${axxBool(isLaunch)}, ${axxBool(inLaunchScan || runner)})`,
             );
@@ -3633,8 +3632,8 @@ describeIf("lean parity AX-X winner/dip scale-in + consecutive-loss breaker", ()
     }
     // A normal-lane (non-launch) decision never stamps runner identity,
     // whatever the managed-lane membership — the #599 leak shape.
-    expect(isRunnerLaunchEntry(true, undefined, true, true)).toBe(false);
-    expect(isRunnerLaunchEntry(true, "launch", false, false)).toBe(false);
+    expect(provenance(true, false, true, true)).toBe(false);
+    expect(provenance(true, true, false, false)).toBe(false);
   });
 
   it("scale-in band leg + leg split kernels match the TS helpers (issue #600)", () => {
@@ -5697,9 +5696,15 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
 // PR #761 is the field failure: a dip band ending at `active - 1` is "wholly
 // below market" by the letter but leaves the guard no active-bin slippage
 // margin, and a single-sided-X deposit into a below-market band landed 0/0
-// tokens on-chain. `minDipOffsetBins`/`fitsBelowMarketBand` are the shared
-// floor three planners clamp against.
+// tokens on-chain. `minDipOffsetBins` is the shared floor three planners clamp
+// against; the fit predicate is the frozen reference below and the Blood
+// `entry-band` kernel fixture.
 describeIf("lean parity entry-band margin contract", () => {
+  const fitsBelowMarketRef = (offset: number, halfWidth: number): boolean =>
+    Number.isFinite(offset) &&
+    Number.isFinite(halfWidth) &&
+    -offset - Math.floor(halfWidth) >= 1 + MIN_ENTRY_EMPTY_BIN_MARGIN;
+
   it("min_dip_offset_bins matches minDipOffsetBins for every half width", () => {
     for (const halfWidth of [0, 1, 2, 3, 5, 20, 100]) {
       expect(runLeanText(`K.min_dip_offset_bins(${halfWidth}n)`)).toBe(
@@ -5713,7 +5718,7 @@ describeIf("lean parity entry-band margin contract", () => {
     for (const halfWidth of [0, 1, 2, 3, 5, 20]) {
       const floor = minDipOffsetBins(halfWidth);
       for (let offset = floor - 4; offset <= 2; offset += 1) {
-        const fits = fitsBelowMarketBand(offset, halfWidth);
+        const fits = fitsBelowMarketRef(offset, halfWidth);
         expect(runLeanBool(`K.fits_below_market_band(${offset}n, ${halfWidth}n)`)).toBe(fits);
         expect(runLeanBool(`K.guard_accepts_below_market_band(${offset}n, ${halfWidth}n)`)).toBe(
           fits,
@@ -5723,7 +5728,7 @@ describeIf("lean parity entry-band margin contract", () => {
         expect(runLeanText(`K.clamp_dip_offset_to_guard(${offset}n, ${halfWidth}n)`)).toBe(
           String(clamped),
         );
-        expect(fitsBelowMarketBand(clamped, halfWidth)).toBe(true);
+        expect(fitsBelowMarketRef(clamped, halfWidth)).toBe(true);
         expect(runLeanBool(`K.fits_below_market_band(${clamped}n, ${halfWidth}n)`)).toBe(true);
         if (!fits) rejectedAtFloor += 1;
       }
@@ -5731,7 +5736,7 @@ describeIf("lean parity entry-band margin contract", () => {
     // The margin is load-bearing, not decorative: shallower bands DO get rejected.
     expect(rejectedAtFloor).toBeGreaterThan(0);
     // One bin shallower than the floor is the shape PR #761 shipped.
-    expect(fitsBelowMarketBand(minDipOffsetBins(2) + 1, 2)).toBe(false);
+    expect(fitsBelowMarketRef(minDipOffsetBins(2) + 1, 2)).toBe(false);
     expect(MIN_ENTRY_EMPTY_BIN_MARGIN).toBe(1);
   });
 

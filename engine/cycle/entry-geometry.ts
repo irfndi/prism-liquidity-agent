@@ -7,7 +7,6 @@ import { planRunnerSellLadder } from "./runner-sell-ladder.js";
 import {
   SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
   resolveSolBidBand,
-  solBidResearchActive,
   type SolBidBandOk,
 } from "../sol-bid-research.js";
 import {
@@ -26,7 +25,7 @@ import type {
   EntryStrategySpec,
   PoolState,
 } from "../types.js";
-import { MIN_ENTRY_EMPTY_BIN_MARGIN, fitsBelowMarketBand } from "../entry-range-guard.js";
+import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../entry-range-guard.js";
 import type { StrategyApi } from "../services.js";
 
 /**
@@ -37,16 +36,13 @@ import type { StrategyApi } from "../services.js";
  * one implementation.
  */
 
-/** Runner-lane entry shape: dip-anchored below-market ladder for LAUNCH entries. */
-export function isRunnerLaunchEntry(
-  launchRunnerModeEnabled: boolean | undefined,
-  positionMode: AgentDecision["positionMode"],
-  inLaunchScan: boolean,
-  runner: boolean,
-  bloodDecision?: boolean,
-): boolean {
-  if (bloodDecision !== undefined) return bloodDecision;
-  return launchRunnerModeEnabled === true && positionMode === "launch" && (inLaunchScan || runner);
+/**
+ * Runner-lane entry shape: dip-anchored below-market ladder for LAUNCH entries.
+ * Blood primary: the `runner-guards` provenance kernel is the only decision
+ * source; an absent decision (worker unavailable) fails closed to false.
+ */
+export function isRunnerLaunchEntry(bloodDecision: boolean | undefined): boolean {
+  return bloodDecision === true;
 }
 
 /** Dip offset below the active bin for a runner-lane entry. */
@@ -257,10 +253,16 @@ export function resolveRunnerEntryGeometry(
   // active, the sell ladder is NOT consulted, so an approved deep bid is never
   // replaced by an above-market X ask (the experiment would fund the opposite
   // side of the book from the one its gate approved). Ordinary runners with the
-  // sell-ladder flag still get the X ask.
-  const researchActive =
-    decisions?.solBidResearchActive ??
-    solBidResearchActive(config.solBidResearchEnabled, config.paperTrading);
+  // sell-ladder flag still get the X ask. Blood primary: the `sol-bid` lane
+  // decision is required; a missing verdict fails the runner geometry closed.
+  const researchActive = decisions?.solBidResearchActive;
+  if (researchActive === undefined) {
+    return {
+      ok: false,
+      reason:
+        "[sol-bid-range] Blood sol-bid kernel decision unavailable — refusing runner entry geometry",
+    };
+  }
   const ladder = researchActive ? null : resolveRunnerSellLadderPlan(config, activeBinId, true);
   if (ladder?.applied === true && ladder.lowerBinId !== null && ladder.upperBinId !== null) {
     return {
@@ -596,9 +598,15 @@ export function resolveRunnerBandGeometry(
   binStep: number,
   decisions?: BloodEntryKernelDecisions,
 ): RunnerBandGeometryResult {
-  const researchActive =
-    decisions?.solBidResearchActive ??
-    solBidResearchActive(config.solBidResearchEnabled, config.paperTrading);
+  const researchActive = decisions?.solBidResearchActive;
+  if (researchActive === undefined) {
+    return {
+      ok: false,
+      reason:
+        "[sol-bid-range] Blood sol-bid kernel decision unavailable — refusing runner band geometry",
+      researchBand: null,
+    };
+  }
   if (!researchActive) {
     const dipOffset = resolveRunnerDipOffset(binStep, config.launchRunnerDipPct);
     const halfWidth = clampRunnerHalfWidth(
@@ -606,12 +614,17 @@ export function resolveRunnerBandGeometry(
       config.launchRunnerHalfWidthBins,
       config.maxRebalanceRangeBins,
     );
+    if (decisions?.entryBand === undefined) {
+      return {
+        ok: false,
+        reason: "[runner-band] Blood entry-band kernel decision unavailable — refusing runner band",
+        researchBand: null,
+      };
+    }
     const bandFits =
-      decisions?.entryBand !== undefined &&
-      decisions.entryBand.dipOffset === dipOffset &&
-      decisions.entryBand.halfWidth === halfWidth
+      decisions.entryBand.dipOffset === dipOffset && decisions.entryBand.halfWidth === halfWidth
         ? decisions.entryBand.fits
-        : fitsBelowMarketBand(dipOffset, halfWidth);
+        : false;
     // A dip too shallow to hold any band with the guard's empty-bin margin has
     // no legal shape at all: fail closed so dispatch skips the entry instead of
     // planning a band `entry-range-guard` will refuse to broadcast.

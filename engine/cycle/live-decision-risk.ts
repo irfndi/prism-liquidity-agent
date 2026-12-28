@@ -1396,10 +1396,6 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           rangeHalfWidth: frame.rangeHalfWidth,
           runnerEntry:
             isRunnerLaunchEntry(
-              rt.config.launchRunnerModeEnabled,
-              decision.positionMode,
-              rt.launchScanPools.has(frame.poolAddress),
-              runnerPool,
               frame.bloodEntryKernels?.runnerProvenance?.[
                 decision.positionMode === "launch" ? "launch" : "notLaunch"
               ],

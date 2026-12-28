@@ -12,7 +12,6 @@ import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   classifyOorSide,
-  fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
   resolveFundedBinBoundsClamped,
@@ -110,7 +109,7 @@ function entryBandExpect(c: EntryBandCase): EntryBandExpectation {
   });
   return {
     minDipOffset: floor,
-    fits: fitsBelowMarketBand(c.dip_offset, c.half_width),
+    fits: support.ok,
     guardAccepts: support.ok,
     clamped: Math.min(c.dip_offset, floor),
   };

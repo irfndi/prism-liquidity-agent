@@ -14,7 +14,11 @@
  * pool, and `dipPct` 0.03 is the shipped `TP_REARM_DIP_PCT` default.
  */
 import { describe, expect, it } from "vitest";
-import { resolveRunnerBandGeometry } from "../engine/cycle/entry-geometry.js";
+import {
+  clampRunnerHalfWidth,
+  resolveRunnerBandGeometry,
+  resolveRunnerDipOffset,
+} from "../engine/cycle/entry-geometry.js";
 import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
 import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
 import { planChaseUpRange } from "../engine/runner-chase-relist.js";
@@ -144,6 +148,16 @@ describe("forced dip bands keep an empty bin from the active bin", () => {
 
   it("runner band is either guard-accepted or fails closed", () => {
     for (const { binStep, dipPct } of POOL_GEOMETRIES) {
+      const dipOffset = resolveRunnerDipOffset(binStep, dipPct);
+      const halfWidth = clampRunnerHalfWidth(dipOffset, Number.POSITIVE_INFINITY, 100);
+      const fits = resolveEntryRangeSupport({
+        activeBinId: ACTIVE_BIN,
+        lowerBinId: ACTIVE_BIN + dipOffset - halfWidth,
+        upperBinId: ACTIVE_BIN + dipOffset + halfWidth,
+        depositXAtomic: 0n,
+        depositYAtomic: 1_000_000n,
+        forcedSide: "y",
+      }).ok;
       const geometry = resolveRunnerBandGeometry(
         {
           solBidResearchEnabled: false,
@@ -154,6 +168,10 @@ describe("forced dip bands keep an empty bin from the active bin", () => {
           maxRebalanceRangeBins: 100,
         },
         binStep,
+        {
+          solBidResearchActive: false,
+          entryBand: { dipOffset, halfWidth, fits },
+        },
       );
       if (geometry.ok === false) {
         expect(geometry.reason).toContain("[runner-band]");

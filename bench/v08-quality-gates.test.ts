@@ -45,8 +45,10 @@ import { resolveTxGuardConfig } from "../engine/tx-priority.js";
 import { landingOutcomeToConfirmation } from "../engine/tx-landing-ports.js";
 import { resolvePaperLadderSplit } from "../engine/program.js";
 import {
+  clampRunnerHalfWidth,
   crowdingLegsForExecutionPlan,
   resolveEntryGatePlan,
+  resolveRunnerDipOffset,
   resolveRunnerEntryGeometry,
 } from "../engine/cycle/entry-geometry.js";
 import { TxUnresolvedError } from "../engine/errors.js";
@@ -56,6 +58,28 @@ import { SOL_MINT } from "../engine/constants.js";
 import { isMajorPair } from "../engine/market-gate.js";
 
 const MEME_MINT = "MemeMint1111111111111111111111111111111111111";
+
+function runnerKernelDecisions(
+  config: {
+    readonly solBidResearchEnabled?: boolean;
+    readonly paperTrading?: boolean;
+    readonly launchRunnerDipPct?: number;
+    readonly launchRunnerHalfWidthBins?: number;
+    readonly maxRebalanceRangeBins?: number;
+  },
+  binStep: number,
+) {
+  const dipOffset = resolveRunnerDipOffset(binStep, config.launchRunnerDipPct);
+  const halfWidth = clampRunnerHalfWidth(
+    dipOffset,
+    config.launchRunnerHalfWidthBins,
+    config.maxRebalanceRangeBins,
+  );
+  return {
+    solBidResearchActive: config.solBidResearchEnabled === true && config.paperTrading === true,
+    entryBand: { dipOffset, halfWidth, fits: true },
+  };
+}
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const TOKEN2_MINT = "TokenTwoMint1111111111111111111111111111111";
 
@@ -383,11 +407,13 @@ describe("runner entry geometry (research lane precedence)", () => {
     // Regression (discussion r4989862906): the sell ladder was consulted first,
     // so enabling both flags replaced an approved deep bid with an above-market
     // X ask — the paper experiment funded the opposite side of the book.
+    const researchConfig = { ...baseConfig, solBidResearchEnabled: true };
     const result = resolveRunnerEntryGeometry(
-      { ...baseConfig, solBidResearchEnabled: true },
+      researchConfig,
       BIN_STEP,
       ACTIVE_BIN,
       true,
+      runnerKernelDecisions(researchConfig, BIN_STEP),
     );
     expect(result).not.toBeNull();
     expect(result!.ok).toBe(true);
@@ -400,7 +426,13 @@ describe("runner entry geometry (research lane precedence)", () => {
   });
 
   it("still gives ordinary runners the above-market X ask", () => {
-    const result = resolveRunnerEntryGeometry(baseConfig, BIN_STEP, ACTIVE_BIN, true);
+    const result = resolveRunnerEntryGeometry(
+      baseConfig,
+      BIN_STEP,
+      ACTIVE_BIN,
+      true,
+      runnerKernelDecisions(baseConfig, BIN_STEP),
+    );
     expect(result).not.toBeNull();
     expect(result!.ok).toBe(true);
     if (!result!.ok) return;
@@ -410,7 +442,23 @@ describe("runner entry geometry (research lane precedence)", () => {
   });
 
   it("returns null for a non-runner entry (no runner geometry at all)", () => {
-    expect(resolveRunnerEntryGeometry(baseConfig, BIN_STEP, ACTIVE_BIN, false)).toBeNull();
+    expect(
+      resolveRunnerEntryGeometry(
+        baseConfig,
+        BIN_STEP,
+        ACTIVE_BIN,
+        false,
+        runnerKernelDecisions(baseConfig, BIN_STEP),
+      ),
+    ).toBeNull();
+  });
+
+  it("fails closed when the Blood runner-lane decisions are unavailable (worker absent)", () => {
+    const result = resolveRunnerEntryGeometry(baseConfig, BIN_STEP, ACTIVE_BIN, true);
+    expect(result).not.toBeNull();
+    expect(result!.ok).toBe(false);
+    if (result!.ok) return;
+    expect(result!.reason).toContain("[sol-bid-range]");
   });
 
   // Issue #618: an infeasible research band must be represented explicitly so
@@ -426,11 +474,13 @@ describe("runner entry geometry (research lane precedence)", () => {
     ["invalid-input", { solBidResearchDepthPct: 0.71 }, 0],
     ["invalid-input", { solBidResearchDepthPct: 0.71 }, Number.NaN],
   ])("fails closed (%s) instead of neutral geometry", (expectedReason, overrides, binStep) => {
+    const researchConfig = { ...baseConfig, solBidResearchEnabled: true, ...overrides };
     const result = resolveRunnerEntryGeometry(
-      { ...baseConfig, solBidResearchEnabled: true, ...overrides },
+      researchConfig,
       binStep,
       ACTIVE_BIN,
       true,
+      runnerKernelDecisions(researchConfig, binStep),
     );
     expect(result).not.toBeNull();
     expect(result!.ok).toBe(false);
@@ -443,16 +493,18 @@ describe("runner entry geometry (research lane precedence)", () => {
   });
 
   it("does not consult the sell ladder to rescue an infeasible research band", () => {
+    const researchConfig = {
+      ...baseConfig,
+      solBidResearchEnabled: true,
+      solBidResearchDepthPct: 0.71,
+      maxRebalanceRangeBins: 10,
+    };
     const result = resolveRunnerEntryGeometry(
-      {
-        ...baseConfig,
-        solBidResearchEnabled: true,
-        solBidResearchDepthPct: 0.71,
-        maxRebalanceRangeBins: 10,
-      },
+      researchConfig,
       BIN_STEP,
       ACTIVE_BIN,
       true,
+      runnerKernelDecisions(researchConfig, BIN_STEP),
     );
     expect(result?.ok).toBe(false);
   });
@@ -996,6 +1048,16 @@ describe("runner sell ladder", () => {
         launchRunnerDipPct: 0.12,
         launchRunnerHalfWidthBins: 5,
       },
+      bloodDecisions: runnerKernelDecisions(
+        {
+          solBidResearchEnabled: false,
+          paperTrading: true,
+          launchRunnerDipPct: 0.12,
+          launchRunnerHalfWidthBins: 5,
+          maxRebalanceRangeBins: 200,
+        },
+        10,
+      ),
       strategy: DLMMStrategy,
     });
     expect(result.ok).toBe(true);
@@ -1043,6 +1105,16 @@ describe("runner sell ladder", () => {
         launchRunnerDipPct: 0.12,
         launchRunnerHalfWidthBins: 5,
       },
+      bloodDecisions: runnerKernelDecisions(
+        {
+          solBidResearchEnabled: false,
+          paperTrading: true,
+          launchRunnerDipPct: 0.12,
+          launchRunnerHalfWidthBins: 5,
+          maxRebalanceRangeBins: 10,
+        },
+        10,
+      ),
       strategy: DLMMStrategy,
     });
     expect(result.ok).toBe(true);
@@ -1074,6 +1146,16 @@ describe("runner sell ladder", () => {
         launchRunnerDipPct: 0.12,
         launchRunnerHalfWidthBins: 5,
       },
+      bloodDecisions: runnerKernelDecisions(
+        {
+          solBidResearchEnabled: true,
+          paperTrading: true,
+          launchRunnerDipPct: 0.12,
+          launchRunnerHalfWidthBins: 5,
+          maxRebalanceRangeBins: 10,
+        },
+        25,
+      ),
       strategy: {
         recommendBinRange: (...args: Parameters<typeof DLMMStrategy.recommendBinRange>) => {
           recommendCalls += 1;
@@ -1106,6 +1188,16 @@ describe("runner sell ladder", () => {
         launchRunnerDipPct: 0.12,
         launchRunnerHalfWidthBins: 5,
       },
+      bloodDecisions: runnerKernelDecisions(
+        {
+          solBidResearchEnabled: true,
+          paperTrading: true,
+          launchRunnerDipPct: 0.12,
+          launchRunnerHalfWidthBins: 5,
+          maxRebalanceRangeBins: 200,
+        },
+        200,
+      ),
       strategy: DLMMStrategy,
     });
     expect(result.ok).toBe(true);

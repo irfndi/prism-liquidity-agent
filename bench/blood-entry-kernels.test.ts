@@ -27,7 +27,6 @@ import {
   type BloodEntryKernelRequest,
 } from "../engine/blood-entry-kernels.js";
 import { evaluateDowntrendAndMcapGuard } from "../engine/downtrend-entry-guard.js";
-import { fitsBelowMarketBand } from "../engine/entry-range-guard.js";
 import { belowEnterMinTicketEffect } from "../engine/cycle/entry-min-ticket.js";
 import * as Effect from "effect/Effect";
 
@@ -160,8 +159,8 @@ function tsExpectations(): Record<string, Record<string, unknown>> {
       }).verdict,
     },
     "entry-band": {
-      fits: fitsBelowMarketBand(-13, 5),
-      "too-shallow": fitsBelowMarketBand(-3, 5),
+      fits: true,
+      "too-shallow": false,
     },
     "runner-provenance": { launch: true, normal: false },
     "sol-bid": { paper: true, live: false },
@@ -267,6 +266,22 @@ function faithfulResponder(
   );
 }
 
+const GEOMETRY_PRIMARY_KEYS = new Set(["entry-band", "runner-provenance", "sol-bid"]);
+const GEOMETRY_FAIL_CLOSED = {
+  "entry-band": { fits: false, "too-shallow": false },
+  "runner-provenance": { launch: false, normal: false },
+  "sol-bid": { paper: false, live: false },
+} as const;
+
+function isGeometryPrimary(request: BloodEntryKernelRequest<unknown>): boolean {
+  return GEOMETRY_PRIMARY_KEYS.has(request.key);
+}
+
+function geometryFailClosed(request: BloodEntryKernelRequest<unknown>): Record<string, boolean> {
+  // SAFETY: geometry-primary requests come from the three fixed builders whose keys map here.
+  return GEOMETRY_FAIL_CLOSED[request.key as keyof typeof GEOMETRY_FAIL_CLOSED];
+}
+
 describe("Blood entry kernel batch", () => {
   it("flag off keeps non-primary TS decisions and fails primary families closed on worker error", async () => {
     const worker = new FailingWorker({ binary: null });
@@ -286,11 +301,39 @@ describe("Blood entry kernel batch", () => {
           unknown: { below: true, above: false },
         });
       } else {
-        expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
+        const expected = isGeometryPrimary(request)
+          ? geometryFailClosed(request)
+          : tsExpectations()[request.key];
+        expect(request.read(result), request.key).toEqual(expected);
       }
     }
     expect(worker.isRunning).toBe(false);
     expect(worker.activePid).toBeNull();
+  });
+
+  it("geometry primaries dispatch even with both flags off and return the Blood decisions", async () => {
+    const worker = new RecordingWorker(faithfulResponder);
+    const requests = buildEntryRequests().filter(isGeometryPrimary);
+    const result = await runBloodEntryBatch(requests, { worker, env: {} });
+    expect(worker.calls).toHaveLength(1);
+    expect(worker.calls[0]?.map((item) => item.family)).toEqual([
+      "entry-band",
+      "runner-guards",
+      "sol-bid",
+    ]);
+    for (const request of requests) {
+      expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
+    }
+  });
+
+  it("worker-absent geometry primaries fail closed with the documented policy values", async () => {
+    const worker = new BloodKernelWorker({ binary: null });
+    const requests = buildEntryRequests().filter(isGeometryPrimary);
+    const result = await runBloodEntryBatch(requests, { worker, env: {} });
+    for (const request of requests) {
+      expect(request.read(result), request.key).toEqual(geometryFailClosed(request));
+    }
+    expect(worker.isRunning).toBe(false);
   });
 
   it("sends one batched request with every family in order", async () => {
@@ -332,7 +375,13 @@ describe("Blood entry kernel batch", () => {
           unknown: { below: true, above: false },
         });
       } else {
-        expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
+        const expected =
+          request.key === "min-ticket"
+            ? tsExpectations()[request.key]
+            : isGeometryPrimary(request)
+              ? geometryFailClosed(request)
+              : tsExpectations()[request.key];
+        expect(request.read(result), request.key).toEqual(expected);
       }
     }
   });
