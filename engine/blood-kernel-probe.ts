@@ -214,7 +214,7 @@ const SYSTEMONE_OPTIONS = {
   nowMs: 2_000_000,
 } as const;
 
-type FamilyExercise = (deps: KernelDeps) => Promise<void>;
+type FamilyExercise = (deps: KernelDeps) => Promise<void | boolean>;
 
 const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>> = {
   "exit-ta-guards": async (deps) => {
@@ -241,43 +241,41 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
     );
   },
   "market-gate": async (deps) => {
-    await runBloodEntryBatch(
-      [
-        marketGateRequest("probe-market-gate", [
-          {
-            name: "pool-a",
-            feesMicro: 1_000_000n,
-            volumeMicro: 5_000_000n,
-            tvlMicro: 100_000_000n,
-            minAprPpm: 100_000,
-            minTurnoverPpm: 100_000,
-            maxTurnoverPpm: 5_000_000,
-          },
-        ]),
-      ],
-      deps,
+    const request = marketGateRequest("probe-market-gate", [
+      {
+        name: "pool-a",
+        feesMicro: 1_000_000n,
+        volumeMicro: 5_000_000n,
+        tvlMicro: 100_000_000n,
+        minAprPpm: 100_000,
+        minTurnoverPpm: 100_000,
+        maxTurnoverPpm: 5_000_000,
+      },
+    ]);
+    const decisions = request.read(await runBloodEntryBatch([request], deps));
+    return (
+      decisions["pool-a"]?.feeAprBelow === false &&
+      decisions["pool-a"].turnoverBelow === true &&
+      decisions["pool-a"].turnoverAbove === false
     );
   },
   "downtrend-guard": async (deps) => {
-    await runBloodEntryBatch(
-      [
-        downtrendGuardRequest("probe-downtrend-guard", [
-          {
-            name: "leg-0",
-            input: {
-              isMajor: false,
-              tokenSymbol: "AAA",
-              tokenMcapUsd: 100_000,
-              drawdownFrom24hHighPct: 0.45,
-              priceChange1hPct: 0.02,
-              priceChange24hPct: -0.2,
-              minTokenMcapUsd: 250_000,
-            },
-          },
-        ]),
-      ],
-      deps,
-    );
+    const request = downtrendGuardRequest("probe-downtrend-guard", [
+      {
+        name: "leg-0",
+        input: {
+          isMajor: false,
+          tokenSymbol: "AAA",
+          tokenMcapUsd: 100_000,
+          drawdownFrom24hHighPct: 0.45,
+          priceChange1hPct: 0.02,
+          priceChange24hPct: -0.2,
+          minTokenMcapUsd: 250_000,
+        },
+      },
+    ]);
+    const decisions = request.read(await runBloodEntryBatch([request], deps));
+    return decisions["leg-0"] === 1;
   },
   "entry-band": async (deps) => {
     await runBloodEntryBatch(
@@ -430,9 +428,11 @@ function probeFamilyReport(
   family: string,
   before: BloodKernelFamilyStats | undefined,
   after: BloodKernelFamilyStats | undefined,
+  verificationFailed = false,
 ): BloodKernelProbeFamilyReport {
   const calls = Math.max(0, (after?.calls ?? 0) - (before?.calls ?? 0));
-  const mismatches = Math.max(0, (after?.mismatches ?? 0) - (before?.mismatches ?? 0));
+  const shadowMismatches = Math.max(0, (after?.mismatches ?? 0) - (before?.mismatches ?? 0));
+  const mismatches = shadowMismatches + (verificationFailed ? 1 : 0);
   const fallbacks = Math.max(0, (after?.fallbacks ?? 0) - (before?.fallbacks ?? 0));
   return {
     family,
@@ -441,7 +441,12 @@ function probeFamilyReport(
     calls,
     mismatches,
     fallbacks,
-    lastMismatchAt: mismatches > 0 && after !== undefined ? after.lastMismatchAt : null,
+    lastMismatchAt:
+      mismatches > 0
+        ? shadowMismatches > 0
+          ? (after?.lastMismatchAt ?? null)
+          : new Date().toISOString()
+        : null,
     // The p95 window is process-wide for the family, not a per-probe delta.
     p95LatencyMs: after?.p95LatencyMs ?? 0,
   };
@@ -469,9 +474,10 @@ export async function probeBloodKernelFamilies(
   const selected = PROBED_BLOOD_KERNEL_FAMILIES.filter((family) => requested.includes(family));
   const deps: KernelDeps = { worker: options.worker, env };
   const baseline = bloodKernelShadowStats(env).families;
+  const verificationFailures = new Set<string>();
   for (const family of selected) {
     try {
-      await FAMILY_EXERCISES[family](deps);
+      if ((await FAMILY_EXERCISES[family](deps)) === false) verificationFailures.add(family);
     } catch {
       // Primary families throw on worker failure; the soak counters above
       // already recorded the fallback, and the report marks the family not ok.
@@ -479,7 +485,12 @@ export async function probeBloodKernelFamilies(
   }
   const stats = bloodKernelShadowStats(env);
   const families = selected.map((family) =>
-    probeFamilyReport(family, baseline[family], stats.families[family]),
+    probeFamilyReport(
+      family,
+      baseline[family],
+      stats.families[family],
+      verificationFailures.has(family),
+    ),
   );
   return {
     ok: families.length > 0 && families.every((family) => family.executed && family.agreed),

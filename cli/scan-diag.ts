@@ -5,6 +5,8 @@ import { AdapterLive } from "../engine/adapter-service.js";
 import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { gateAndRankMarketPoolsWithKernels } from "../engine/cycle/market-gate-kernel-batch.js";
+import type { BloodEntryBatchDeps } from "../engine/blood-entry-kernels.js";
+import { createBloodKernelWorker } from "../engine/blood-kernels-worker.js";
 import { resolveMarketScanConfig, summarizeRejections } from "../engine/market-gate.js";
 import type { MarketGateConfig, MarketGateResult, MarketPoolRank } from "../engine/market-gate.js";
 import {
@@ -305,6 +307,7 @@ interface ScanDiagLoaders {
         universe: ReadonlyArray<DiscoveredPool>,
         appConfig: ScanDiagAppConfig,
         now: number,
+        deps?: BloodEntryBatchDeps,
       ) => Promise<MarketGateResult>)
     | undefined;
 }
@@ -313,8 +316,11 @@ async function defaultScanDiagGate(
   universe: ReadonlyArray<DiscoveredPool>,
   appConfig: ScanDiagAppConfig,
   now: number,
+  deps?: BloodEntryBatchDeps,
 ): Promise<MarketGateResult> {
-  return Effect.runPromise(gateAndRankMarketPoolsWithKernels(universe, appConfig, new Map(), now));
+  return Effect.runPromise(
+    gateAndRankMarketPoolsWithKernels(universe, appConfig, new Map(), now, deps),
+  );
 }
 
 const defaultScanDiagLoaders: ScanDiagLoaders = {
@@ -345,44 +351,47 @@ export async function runScanDiagReport(
   const { appConfig, universe, heldPoolAddresses } = await withConsoleOnStderr(loadAll);
   const gateConfig = gateConfigFrom(appConfig);
   const nowMs = Date.now();
-  const { ranked, rejected } = await (loaders.gate ?? defaultScanDiagGate)(
-    universe,
-    appConfig,
-    nowMs,
-  );
-  // #709: score admitted pools from the already-fetched universe rows
-  // (zero extra RPC) and order the diagnostic triage held > watchlist >
-  // score. Diagnostic only — admission/ranking above is unchanged.
-  const poolScores = new Map<string, PoolScoreResult>();
-  for (const r of ranked) {
-    poolScores.set(
-      r.pool.address,
-      computePoolScore(poolScoreInputFromDiscoveredPool(r.pool, { nowMs })),
+  const worker = createBloodKernelWorker();
+  try {
+    const { ranked, rejected } = loaders.gate
+      ? await loaders.gate(universe, appConfig, nowMs)
+      : await defaultScanDiagGate(universe, appConfig, nowMs, { worker });
+    // #709: score admitted pools from the already-fetched universe rows
+    // (zero extra RPC) and order the diagnostic triage held > watchlist >
+    // score. Diagnostic only — admission/ranking above is unchanged.
+    const poolScores = new Map<string, PoolScoreResult>();
+    for (const r of ranked) {
+      poolScores.set(
+        r.pool.address,
+        computePoolScore(poolScoreInputFromDiscoveredPool(r.pool, { nowMs })),
+      );
+    }
+    const triage = triagePoolCandidates(
+      ranked.map((r) => ({
+        poolAddress: r.pool.address,
+        score: poolScores.get(r.pool.address)?.score ?? null,
+      })),
+      {
+        heldPoolAddresses,
+        watchlistPoolAddresses: appConfig.watchlistPools,
+        limit: top > 0 ? top : undefined,
+        explorationQuota: top >= 3 ? 1 : 0,
+      },
     );
+    const result: DiagResult = {
+      universe: universe.length,
+      admitted: ranked.length,
+      gateConfig,
+      histogram: summarizeRejections(rejected),
+      ranked,
+      top,
+      poolScores,
+      triage,
+    };
+    return buildScanDiagReport(result, appConfig.rwaMints);
+  } finally {
+    worker.close();
   }
-  const triage = triagePoolCandidates(
-    ranked.map((r) => ({
-      poolAddress: r.pool.address,
-      score: poolScores.get(r.pool.address)?.score ?? null,
-    })),
-    {
-      heldPoolAddresses,
-      watchlistPoolAddresses: appConfig.watchlistPools,
-      limit: top > 0 ? top : undefined,
-      explorationQuota: top >= 3 ? 1 : 0,
-    },
-  );
-  const result: DiagResult = {
-    universe: universe.length,
-    admitted: ranked.length,
-    gateConfig,
-    histogram: summarizeRejections(rejected),
-    ranked,
-    top,
-    poolScores,
-    triage,
-  };
-  return buildScanDiagReport(result, appConfig.rwaMints);
 }
 
 export function registerScanDiagCommand(program: Command): void {
