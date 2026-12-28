@@ -64,8 +64,16 @@ import {
   MIN_TICKET_PCT_RULE,
   ROUND_TRIP_THRESHOLDS_FORMULA,
   ROUND_TRIP_THRESHOLDS_RULE,
+  LANE_TVL_FLOOR_FORMULA,
+  LANE_TVL_FLOOR_RULE,
+  SCAN_TOPOLOGY_FORMULA,
+  SCAN_TOPOLOGY_RULE,
+  deriveLaneMinTvlUsd,
+  deriveMarketScanTopK,
   derivePositionSizeEstimateUsd,
   deriveRoundTripThresholds,
+  deriveScanCycleBudgetMs,
+  deriveUniversePageSize,
 } from "../../engine/config/derived-policy.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
@@ -560,12 +568,85 @@ function derivedRoundTripThresholdFor(
   };
 }
 
+const T1_8_LANE_FLOORS: ReadonlyMap<string, number> = new Map([
+  ["MARKET_SCAN_MIN_TVL_USD", 50_000],
+  ["LAUNCH_SCAN_MIN_TVL_USD", 5_000],
+  ["FALLEN_ANGEL_MIN_TVL_USD", 50_000],
+  ["HOT_WINDOW_MIN_POOL_TVL_USD", 500],
+  ["DISCOVERY_MIN_TVL_USD", 1_000_000],
+]);
+
+const T1_9_KEYS: ReadonlySet<string> = new Set([
+  "MARKET_SCAN_TOP_K",
+  "MARKET_SCAN_UNIVERSE_PAGE_SIZE",
+  "SCAN_CYCLE_BUDGET_MS",
+]);
+
+/** Tier 1 T1-8: lane TVL floors inherit the Tier 0 `risk.min_pool_tvl_usd`. */
+function derivedLaneTvlFloorFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  const laneMin = T1_8_LANE_FLOORS.get(key);
+  if (laneMin === undefined) return null;
+  if (normalizedLayerValue(key, resolveConfigKeySource(key, layers).value) !== null) return null;
+  const tier0Active = (layers.prismToml?.size ?? 0) > 0 || (layers.preset?.size ?? 0) > 0;
+  if (!tier0Active) return null;
+  const minPoolTvl =
+    rawLayerNumber(resolveConfigKeySource("MIN_POOL_TVL_USD", layers).value) ?? 50_000;
+  const value = deriveLaneMinTvlUsd(minPoolTvl, laneMin);
+  return {
+    display: String(value),
+    derivation: {
+      rule: LANE_TVL_FLOOR_RULE,
+      formula: LANE_TVL_FLOOR_FORMULA,
+      inputs: { minPoolTvlUsd: minPoolTvl, laneAbsoluteMinimum: laneMin },
+      fallback: false,
+    },
+  };
+}
+
+// oxlint-disable-next-line complexity -- one branch per scan-topology key plus explicit-pin guard.
+function derivedScanTopologyFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  if (!T1_9_KEYS.has(key)) return null;
+  if (normalizedLayerValue(key, resolveConfigKeySource(key, layers).value) !== null) return null;
+  const tier0Active = (layers.prismToml?.size ?? 0) > 0 || (layers.preset?.size ?? 0) > 0;
+  if (!tier0Active) return null;
+  const num = (envKey: string, fallback: number): number =>
+    rawLayerNumber(resolveConfigKeySource(envKey, layers).value) ?? fallback;
+  const maxOpenPositions = num("MAX_OPEN_POSITIONS", 3);
+  const explicitTopK = rawLayerNumber(resolveConfigKeySource("MARKET_SCAN_TOP_K", layers).value);
+  const topK = explicitTopK ?? deriveMarketScanTopK(maxOpenPositions);
+  let value: number;
+  if (key === "MARKET_SCAN_TOP_K") {
+    value = topK;
+  } else if (key === "MARKET_SCAN_UNIVERSE_PAGE_SIZE") {
+    const sortRaw = resolveConfigKeySource("MARKET_SCAN_UNIVERSE_SORT", layers).value;
+    value = deriveUniversePageSize({
+      topK,
+      pages: num("MARKET_SCAN_UNIVERSE_PAGES", 3),
+      axes: sortRaw === "fee" ? 1 : 2,
+      createdAxis: num("MARKET_SCAN_UNIVERSE_CREATED_AXIS", 1) !== 0,
+    });
+  } else {
+    value = deriveScanCycleBudgetMs({ scanIntervalMs: num("SCAN_INTERVAL_MS", 60_000) });
+  }
+  return {
+    display: String(value),
+    derivation: {
+      rule: SCAN_TOPOLOGY_RULE,
+      formula: SCAN_TOPOLOGY_FORMULA,
+      inputs: { maxOpenPositions, marketScanTopK: topK },
+      fallback: false,
+    },
+  };
+}
+
 function derivedValueFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
   return (
     derivedCycleFor(key, layers) ??
     derivedLadderSlotsFor(key, layers) ??
     derivedMinTicketPctFor(key, layers) ??
-    derivedRoundTripThresholdFor(key, layers)
+    derivedRoundTripThresholdFor(key, layers) ??
+    derivedLaneTvlFloorFor(key, layers) ??
+    derivedScanTopologyFor(key, layers)
   );
 }
 

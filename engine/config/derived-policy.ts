@@ -173,3 +173,58 @@ export function deriveRoundTripThresholds(
     gasAwareMinDaysOfFeesPaidAhead: Math.max(floors.gasAwareMinDaysOfFeesPaidAhead, daysOfFees),
   };
 }
+
+/** Provenance rule id for T1-8 (per-lane TVL floors inherit Tier 0 floor). */
+export const LANE_TVL_FLOOR_RULE = "T1-8";
+
+/** Provenance formula string for T1-8. */
+export const LANE_TVL_FLOOR_FORMULA =
+  "laneMinTvlUsd = max(risk.min_pool_tvl_usd, laneSpecificAbsoluteMinimum)";
+
+/**
+ * T1-8: lane TVL floors never trade below the Tier 0 `risk.min_pool_tvl_usd`
+ * safety floor; the lane's own absolute minimum still applies when higher.
+ */
+export function deriveLaneMinTvlUsd(
+  tier0MinPoolTvlUsd: number,
+  laneSpecificAbsoluteMinimum: number,
+): number {
+  return Math.max(0, tier0MinPoolTvlUsd, laneSpecificAbsoluteMinimum);
+}
+
+/** Provenance rule id for T1-9 (scan topology derived from the cap). */
+export const SCAN_TOPOLOGY_RULE = "T1-9";
+
+/** Provenance formula string for T1-9. */
+export const SCAN_TOPOLOGY_FORMULA =
+  "marketScanTopK = clamp(max_open_positions * 6, 10, 30); universePageSize = clamp(topK * 3, 150, 1000) / expectedRequests; scanCycleBudgetMs = 0 unless overruns observed (<= 0.8 * SCAN_INTERVAL_MS)";
+
+/** T1-9: `MARKET_SCAN_TOP_K` from Tier 0 `risk.max_open_positions`. */
+export function deriveMarketScanTopK(maxOpenPositions: number): number {
+  return Math.min(30, Math.max(10, Math.floor(maxOpenPositions) * 6));
+}
+
+/** T1-9: `MARKET_SCAN_UNIVERSE_PAGE_SIZE` from the derived top-K and refresh axes. */
+export function deriveUniversePageSize(input: {
+  readonly topK: number;
+  readonly pages: number;
+  readonly axes: number;
+  readonly createdAxis: boolean;
+}): number {
+  const expectedRequests = Math.max(1, input.pages * input.axes + (input.createdAxis ? 1 : 0));
+  const width = Math.min(1000, Math.max(150, input.topK * 3));
+  return Math.max(1, Math.ceil(width / expectedRequests));
+}
+
+/**
+ * T1-9: `SCAN_CYCLE_BUDGET_MS` stays 0 (off) unless a cycle overrun is
+ * observed, and when set is capped at 0.8 × `SCAN_INTERVAL_MS`.
+ */
+export function deriveScanCycleBudgetMs(input: {
+  readonly scanIntervalMs: number;
+  readonly observedOverrunMs?: number;
+}): number {
+  const overrun = input.observedOverrunMs ?? 0;
+  if (overrun <= 0) return 0;
+  return Math.min(Math.floor(overrun), Math.floor(input.scanIntervalMs * 0.8));
+}
