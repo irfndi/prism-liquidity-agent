@@ -16,6 +16,7 @@ import {
   createBloodKernelWorker,
   resetBloodKernelShadowStats,
   runBloodKernelBatchWithFallback,
+  runBloodKernelPrimary,
   runBloodKernelWithFallback,
 } from "../engine/blood-kernels-worker.js";
 import { poolScoreFinalCenti, poolScorePenaltyBps } from "../engine/pool-score.js";
@@ -276,6 +277,49 @@ describe("Blood kernel per-family soak counters", () => {
       resetBloodKernelShadowStats();
       release?.(JSON.stringify([{ name: "row", value: 2 }]));
       await pending;
+      expect(bloodKernelShadowStats(SHADOW_ENV).families).toEqual({});
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("suppresses in-flight primary stats writes after a reset", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary: null });
+    const rowSchema = z.array(z.object({ name: z.string(), value: z.number() }));
+    let release: ((value: string) => void) | undefined;
+    let reject: ((error: Error) => void) | undefined;
+    worker.request = () =>
+      new Promise<string>((resolve, fail) => {
+        release = resolve;
+        reject = fail;
+      });
+    try {
+      const pendingSuccess = runBloodKernelPrimary({
+        family: "volume-auth",
+        args: {},
+        schema: rowSchema,
+        worker,
+        env: SHADOW_ENV,
+      });
+      await Promise.resolve();
+      resetBloodKernelShadowStats();
+      release?.(JSON.stringify(oracleRow()));
+      await pendingSuccess;
+      expect(bloodKernelShadowStats(SHADOW_ENV).families).toEqual({});
+
+      const pendingFailure = runBloodKernelPrimary({
+        family: "volume-auth",
+        args: {},
+        schema: rowSchema,
+        worker,
+        env: SHADOW_ENV,
+      });
+      await Promise.resolve();
+      resetBloodKernelShadowStats();
+      reject?.(new Error("worker exploded"));
+      const outcome = await pendingFailure;
+      expect(outcome.ok).toBe(false);
       expect(bloodKernelShadowStats(SHADOW_ENV).families).toEqual({});
     } finally {
       worker.close();
