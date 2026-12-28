@@ -95,6 +95,36 @@ function makePaperPosition(
   };
 }
 
+function waitForPaperRows(
+  db: {
+    readonly getOrcaPaperPositions: () => Effect.Effect<
+      ReadonlyArray<OrcaPaperPositionRecord>,
+      Error
+    >;
+  },
+  done: (rows: ReadonlyArray<OrcaPaperPositionRecord>) => boolean,
+  timeoutMs = 5_000,
+): Effect.Effect<ReadonlyArray<OrcaPaperPositionRecord>, Error> {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    let rows = yield* db.getOrcaPaperPositions();
+    while (!done(rows) && Date.now() < deadline) {
+      yield* Effect.sleep(25);
+      rows = yield* db.getOrcaPaperPositions();
+    }
+    return rows;
+  });
+}
+
+function waitForCondition(check: () => boolean, timeoutMs = 5_000): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    while (!check() && Date.now() < deadline) {
+      yield* Effect.sleep(25);
+    }
+  });
+}
+
 const PAPER_CONFIG_OVERRIDES = {
   orcaPaperEnabled: true,
   orcaPaperPortfolioUsd: 1_000,
@@ -227,7 +257,7 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
             const audit = yield* AuditService;
             yield* runProgramCycle(program, { fallbackMs: 5_000 });
             return {
-              paperRows: yield* db.getOrcaPaperPositions(),
+              paperRows: yield* waitForPaperRows(db, (rows) => rows.length === 1),
               meteoraPositions: (yield* db.getAllPositions()).filter(
                 (p) => p.poolAddress === ORCA_POOL,
               ),
@@ -282,7 +312,7 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
         Effect.provide(
           Effect.gen(function* () {
             yield* runProgramCycle(program, { fallbackMs: 5_000 });
-            return yield* (yield* DbService).getOrcaPaperPositions();
+            return yield* waitForPaperRows(yield* DbService, (rows) => rows.length === 1);
           }),
           layer,
         ),
@@ -354,7 +384,7 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
               }),
             );
             yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
-            return yield* db.getOrcaPaperPositions();
+            return yield* waitForPaperRows(db, (rows) => rows[0]?.closeReason === "timebox");
           }),
           layer,
         ),
@@ -417,6 +447,7 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
         ]),
     };
     const openedSaveAttempts: string[] = [];
+    const closedSaveAttempts: string[] = [];
     let seededId = "";
     const layer = makeTestLayer({
       adapter: makeAdapter({}),
@@ -434,7 +465,10 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
           if (position.closedAt === null && position.positionId !== seededId) {
             openedSaveAttempts.push(position.positionId);
           }
-          if (position.closedAt !== null) return Effect.fail(new Error("close write failed"));
+          if (position.closedAt !== null) {
+            closedSaveAttempts.push(position.positionId);
+            return Effect.fail(new Error("close write failed"));
+          }
           return base.saveOrcaPaperPositionIfResetGeneration(position, generation);
         },
       }),
@@ -452,6 +486,7 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
             seededId = seeded.positionId;
             yield* db.saveOrcaPaperPosition(seeded);
             yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+            yield* waitForCondition(() => closedSaveAttempts.length > 0);
             return yield* db.getOrcaPaperPositions();
           }),
           layer,
@@ -523,6 +558,7 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
         Effect.provide(
           Effect.gen(function* () {
             yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+            yield* waitForCondition(() => saveAttempts >= 2);
             return yield* (yield* DbService).getOrcaPaperPositions();
           }),
           layer,
@@ -568,6 +604,8 @@ describe("engine Orca paper lane E2E (isolated, paper-only)", () => {
                 }),
               );
               yield* runProgramCycle(program, { fallbackMs: 5_000, settleMs: 100 });
+              yield* waitForCondition(() => deletedDuringRefresh === 1);
+              yield* Effect.sleep(100);
               return yield* db.getOrcaPaperPositions();
             }),
             layer,

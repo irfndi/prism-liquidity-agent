@@ -1403,7 +1403,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           }),
         ),
       );
-      yield* Effect.forkChild(refresh, { startImmediately: true });
+      rt.raydiumPaperRefreshTaskFiber = yield* Effect.forkDetach(refresh);
     });
   // ─── Orca paper-only Whirlpool lane (simulation; NO live execution) ─────
   // Opt-in prototype guarded by BOTH ORCA_PAPER_ENABLED=true and
@@ -1628,7 +1628,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           }),
         ),
       );
-      yield* Effect.forkChild(refresh, { startImmediately: true });
+      rt.orcaPaperRefreshTaskFiber = yield* Effect.forkDetach(refresh);
     });
   // ─── Meteora DLMM Pro paper-only lane (simulation; NO live execution) ──
   // Opt-in prototype guarded by BOTH DLMM_PRO_PAPER_ENABLED=true and

@@ -201,6 +201,8 @@ export interface LiveProgramRuntime {
   raydiumPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   orcaPaperRefreshFiber: Fiber.Fiber<void, never> | null;
   dlmmProPaperRefreshFiber: Fiber.Fiber<void, never> | null;
+  raydiumPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
+  orcaPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   dlmmProPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   handleShutdownSignal: (signal: string) => void;
   onSigint: () => void;

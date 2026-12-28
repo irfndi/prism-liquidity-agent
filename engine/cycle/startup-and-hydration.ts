@@ -344,6 +344,8 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
             yield* interruptOrcaPaperRefreshLoop(rt.raydiumPaperRefreshFiber);
             yield* interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshFiber);
             yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshFiber);
+            yield* interruptOrcaPaperRefreshLoop(rt.raydiumPaperRefreshTaskFiber);
+            yield* interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshTaskFiber);
             yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshTaskFiber);
           }),
         // Compute the status INSIDE the callback: the drain may have closed a
@@ -837,6 +839,8 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.raydiumPaperRefreshFiber = null;
     rt.orcaPaperRefreshFiber = null;
     rt.dlmmProPaperRefreshFiber = null;
+    rt.raydiumPaperRefreshTaskFiber = null;
+    rt.orcaPaperRefreshTaskFiber = null;
     rt.dlmmProPaperRefreshTaskFiber = null;
     process.on("SIGINT", rt.onSigint);
     process.on("SIGTERM", rt.onSigterm);
