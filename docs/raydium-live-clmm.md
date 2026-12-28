@@ -80,7 +80,7 @@ the bottom of this doc. Meteora DLMM remains the only live venue.
 Live actions require ALL of: `RAYDIUM_LIVE_ENABLED=true`,
 `PAPER_TRADING=false`, a wallet key, and an injected execution port
 (`raydiumLiveGateFromConfig`). The venue protocol registry
-(`engine/venues/registry.ts`) marks `raydium-clmm` `paper-only` and fails
+(`engine/venue.ts`) marks `raydium-clmm` `paper-only` and fails
 closed, so resolved config validation force-disables `RAYDIUM_LIVE_ENABLED`
 even before the adapter gate runs. Reads are deliberately ungated (read-only
 inspector surface). Wiring the adapter into the engine scan loop

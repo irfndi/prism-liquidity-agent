@@ -1,5 +1,5 @@
 import { createLogger } from "../logger.js";
-import { isLiveExecutionSupported } from "../venues/registry.js";
+import { isLiveExecutionSupported } from "../venue.js";
 
 const logger = createLogger("ConfigService");
 

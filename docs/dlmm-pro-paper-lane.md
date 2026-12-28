@@ -4,7 +4,7 @@ Opt-in simulation lane that paper-trades Meteora DLMM Pro pools using the
 read-only DLMM Pro market provider (`engine/dlmm-pro-market-service.ts` over
 `engine/venues/dlmm-pro-readonly.ts`). It is a prototype to observe whether
 DLMM Pro pools would have been worth entering — it is **not** a live trading
-venue and cannot sign or submit transactions. `engine/venues/registry.ts`
+venue and cannot sign or submit transactions. `engine/venue.ts`
 declares `meteora-dlmm-pro` `paper-only` by construction.
 
 The pure mark/fee/exit/book math lives in the shared CLMM paper kernel

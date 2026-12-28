@@ -24,7 +24,7 @@ exists.
 | --- | --- | --- |
 | Config / profile | `engine/config-service.ts`, `engine/config/fields.ts`, `engine/config-toml.ts`, `engine/config-pack.ts` | Config truth, the three-tier policy spec (`docs/config-layers.md`), and the signed tighten-only config pack. |
 | Decision engine | `engine/program.ts`, `engine/cycle/evaluate-pool.ts`, `engine/cycle/live-*.ts`, `engine/strategy-service.ts`, `engine/risk-service.ts`, `engine/market-gate.ts`, `engine/market-runner.ts` | Per-cycle scan loop: metrics, safety screen, lane admission, `ENTER`/`REBALANCE`/`EXIT`/`HOLD`, and the risk gate chain. |
-| Venue layer | `engine/venue.ts`, `engine/venues/registry.ts`, `engine/pool-kind.ts`, `engine/venue-model.ts`, `engine/venue-execution.ts`, `engine/venues/*-readonly.ts`, `engine/venue-inspect.ts`, `engine/venues/clmm-paper-kernel.ts` | Venue capability declarations, read-only inspectors, venue-agnostic read models and execution contract, shared CLMM paper kernel. |
+| Venue layer | `engine/venue.ts`, `engine/pool-kind.ts`, `engine/venue-model.ts`, `engine/venue-execution.ts`, `engine/venues/*-readonly.ts`, `engine/venue-inspect.ts`, `engine/venues/clmm-paper-kernel.ts` | Venue capability declarations, read-only inspectors, venue-agnostic read models and execution contract, shared CLMM paper kernel. |
 | Live adapter (Meteora DLMM) | `engine/contracts/adapter.ts` (`AdapterService`), `engine/adapter-service.ts`, `engine/adapter/live/*` | The only live venue: DLMM pool/position reads, entry/exits/claims, swaps, wallet-positions reads over `@meteora-ag/dlmm` + Jupiter. |
 | Execution / ledger | `engine/wallet-keystore.ts`, `engine/adapter/live/context.ts`, `engine/rpc-budget.ts`, `engine/rpc-endpoint-budget.ts`, `engine/adapter/withdrawal-settlement.ts`, `engine/cycle/settlement-ledger.ts`, `engine/pnl.ts`, `engine/db.ts` | Signing, RPC routing/pacing, transaction landing, settlement, PnL accounting, and the single-writer SQLite ledger. |
 | Harness / CLI / MCP | `cli/index.ts`, `cli/proposals.ts`, `cli/mcp.ts`, `engine/http-status-server.ts`, `engine/harness-contracts.ts` | One-way external control (CLI proposal queue, MCP, read-only HTTP), frozen JSON envelopes, human approval boundary. |
@@ -50,9 +50,10 @@ flowchart TD
   Solana venues with `pricingModel` (`bins` / `concentrated-ticks` /
   `constant-product`), `positionModel`, `feeAccounting`, `ranged`,
   `atomicRebalance`, `hasBinUtilization`, and `safetySource`, and fails closed
-  for unknown program IDs. `engine/venues/registry.ts` adds protocol constants
-  and the `paper-only` / `live-and-paper` execution mode with
-  `assertVenueExecutionMode`. `engine/pool-kind.ts` already names
+  for unknown program IDs. The same descriptor carries chain identity, pool
+  kind, protocol constants, quoting entry point and the `paper-only` /
+  `live-and-paper` execution mode with `assertVenueExecutionMode`;
+  `engine/pool-kind.ts` already names
   `uniswap_v3` / `uniswap_v4` and expresses shared units in ticks / bps.
 - **Read models.** `engine/venue-model.ts` is the closest thing to a venue
   contract: `VenuePoolSnapshot` (with a discriminated `VenueLiquidityState`
@@ -282,11 +283,16 @@ small. Each is additive and independently revertible:
    `chain_id` columns (default `meteora-dlmm` / `solana`) and stamp them from
    the adapter. Bought: every later query and audit is venue-aware; the
    isolated paper tables can collapse into one later without another
-   migration.
-2. **One venue descriptor.** Fold `engine/venue.ts` and
-   `engine/venues/registry.ts` into one table entry carrying chain, program
-   IDs, semantics and execution mode, keeping the existing fail-closed readers
-   as thin wrappers. Bought: adding a venue is one entry, not two.
+   migration. *Landed (v63):* `venue`/`chain_id` exist on the positions,
+   snapshots and paper tables, backfilled to `meteora-dlmm` / `solana`.
+2. **One venue descriptor.** Fold the capability table and the execution
+   registry into one table entry carrying chain, program IDs, semantics and
+   execution mode, keeping the existing fail-closed readers as thin wrappers.
+   Bought: adding a venue is one entry, not two. *Landed:*
+   `engine/venue.ts` is the single descriptor table (id, chain, pool kind,
+   capabilities, quoting entry point, execution spec); the legacy capability
+   and execution-registry exports are projections over it, so gate semantics
+   are unchanged.
 3. **De-bin the position types.** Adopt `VenueRange` and `VenuePositionRef`
    (already in `engine/venue-model.ts`) inside `Position`, `RebalanceParams`
    and decision targets, converting to SDK units at the adapter edge. Bought:

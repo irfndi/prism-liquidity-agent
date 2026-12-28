@@ -73,3 +73,36 @@ export const positionEventsExitUniqueMigration = {
     `);
   },
 } as const;
+
+/**
+ * Explicit venue/chain identity on every position/venue table (PRIS-84
+ * sequencing step 1). Additive: `positions`, `pool_snapshots` and the paper
+ * books already carry `venue`; every table gains `chain_id` defaulting to
+ * `solana`, and legacy rows are backfilled to the historical Meteora DLMM /
+ * solana values so current data reads unchanged.
+ */
+export const venueChainIdentityMigration = {
+  version: 63,
+  name: "venue_chain_identity",
+  up: (db: Database) => {
+    const tables = [
+      "positions",
+      "pool_snapshots",
+      "raydium_pool_snapshots",
+      "raydium_paper_positions",
+      "orca_paper_positions",
+      "dlmm_pro_paper_positions",
+    ] as const;
+    for (const table of tables) {
+      if (!hasTable(db, table)) continue;
+      if (!hasColumn(db, table, "venue")) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN venue TEXT NOT NULL DEFAULT 'meteora-dlmm'`);
+      }
+      if (!hasColumn(db, table, "chain_id")) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN chain_id TEXT NOT NULL DEFAULT 'solana'`);
+      }
+      db.exec(`UPDATE ${table} SET venue = 'meteora-dlmm' WHERE venue IS NULL OR venue = ''`);
+      db.exec(`UPDATE ${table} SET chain_id = 'solana' WHERE chain_id IS NULL OR chain_id = ''`);
+    }
+  },
+} as const;

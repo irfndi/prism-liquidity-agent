@@ -11,7 +11,7 @@ lane's shape.
 The shared mark/fee/exit/book math lives in the CLMM paper kernel
 (`engine/venues/clmm-paper-kernel.ts`, also used by the Raydium CLMM lane);
 `engine/orca-paper-service.ts` keeps only Orca-specific admission, tick-bound
-shaping, and row mapping. `engine/venues/registry.ts` declares
+shaping, and row mapping. `engine/venue.ts` declares
 `orca-whirlpool` `paper-only` by construction.
 
 ## Safety boundary

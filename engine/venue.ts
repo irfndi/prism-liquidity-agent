@@ -1,7 +1,12 @@
 /**
- * Venue capability registry.
+ * Venue descriptor registry — the single source of truth for venue identity.
  *
- * Pure, network-free metadata for the Solana LP venues Prism plans to support.
+ * One entry per Solana LP venue carries its chain, program ID, pool kind,
+ * capability flags, execution-mode spec and quoting entry point. Legacy
+ * capability/spec readers (`VENUE_CAPABILITIES`, `venueById`,
+ * `venueByProgramId`, `VENUE_REGISTRY`, `getVenueSpec`, `listVenues`) are
+ * thin projections over this table, so adding a venue is one entry.
+ *
  * This is the fail-closed source of venue identity: callers that need
  * DLMM-only semantics (bins, atomic rebalance, claimable fees) must branch on
  * these capabilities instead of assuming every pool is Meteora DLMM. Unknown
@@ -11,9 +16,12 @@
  * `reference/program-addresses`, Orca protocol constants, Meteora DAMM v2 SDK
  * and deployments); cross-check them against the official docs before any
  * live transaction work.
+ *
+ * Non-Meteora-DLMM execution venues are `paper-only` by construction.
+ * `isLiveExecutionSupported` and `assertVenueExecutionMode` fail closed so
+ * enabling live execution on a paper-only venue is impossible without an
+ * explicit descriptor change.
  */
-import { VENUE_REGISTRY } from "./venues/registry.js";
-
 export type VenueId =
   | "meteora-dlmm"
   | "meteora-dlmm-pro"
@@ -22,6 +30,11 @@ export type VenueId =
   | "raydium-cpmm"
   | "raydium-clmm"
   | "orca-whirlpool";
+
+type VenueChainId = "solana";
+
+/** Swap/quote entry point used for this venue's swap legs. */
+type VenueQuotingEntryPoint = "jupiter";
 
 type VenuePricingModel = "bins" | "concentrated-ticks" | "constant-product";
 
@@ -44,6 +57,23 @@ type VenueFeeAccounting = "claimable-fees" | "embedded-in-lp";
  * token-risk overlay — missing API metadata is unknown, never "clean".
  */
 type VenueSafetySource = "meteora-datapi" | "onchain-and-token-risk-only";
+
+type VenueLiquidityModel = "dlmm-bins" | "clmm-ticks" | "cpmm-dynamic" | "constant-product";
+
+type VenueExecutionMode = "live-and-paper" | "paper-only";
+
+type VenueFeeClaimModel = "claimable-fees" | "embedded-in-lp";
+
+type VenueDataSource =
+  | "meteora-datapi"
+  | "damm-v2-datapi"
+  | "dlmm-pro-api"
+  | "raydium-api-v3"
+  | "orca-api-v2"
+  | "dexscreener"
+  | "geckoterminal"
+  | "solana-rpc"
+  | "jupiter";
 
 export interface VenueCapabilities {
   readonly id: VenueId;
@@ -69,148 +99,371 @@ export interface VenueCapabilities {
   readonly safetySource: VenueSafetySource;
 }
 
-const METEORA_DLMM: VenueCapabilities = {
-  id: "meteora-dlmm",
-  label: VENUE_REGISTRY["meteora-dlmm"].displayName,
-  programId: VENUE_REGISTRY["meteora-dlmm"].programId,
-  pricingModel: "bins",
-  positionModel: "position-account",
-  feeAccounting: "claimable-fees",
-  ranged: true,
-  atomicRebalance: true,
-  supportsLockOrVesting: true,
-  hasClaimableRewards: true,
-  hasBinUtilization: true,
-  safetySource: "meteora-datapi",
-};
+/** Execution-mode spec for venues that run in the paper/live registry. */
+interface VenueExecutionSpec {
+  readonly executionMode: VenueExecutionMode;
+  readonly supportsLiveExecution: boolean;
+  readonly supportsPaperExecution: boolean;
+  readonly supportsShadowRecording: boolean;
+  readonly supportsBinSlices: boolean;
+  readonly supportsActiveTickFeeEstimate: boolean;
+  readonly supportsAutoCompound: boolean;
+  readonly maxBinsOrTicksPerPosition: number;
+  readonly defaultMinRangeHalfWidthPct: number;
+  readonly feeClaimModel: VenueFeeClaimModel;
+  readonly dataSources: ReadonlyArray<VenueDataSource>;
+}
 
-const METEORA_DLMM_PRO: VenueCapabilities = {
-  id: "meteora-dlmm-pro",
-  label: "Meteora DLMM Pro",
-  programId: "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
-  pricingModel: "concentrated-ticks",
-  positionModel: "position-nft",
-  feeAccounting: "claimable-fees",
-  ranged: true,
-  // No atomic rebalance: repositioning is remove+add (composable in one tx,
-  // but the SDK exposes no atomic path) — absence must mean unsupported.
-  atomicRebalance: false,
-  // Per-slot permanent/vesting locks exist and can block full withdrawal.
-  supportsLockOrVesting: true,
-  hasClaimableRewards: true,
-  hasBinUtilization: false,
-  safetySource: "onchain-and-token-risk-only",
-};
+/**
+ * One venue, one entry: identity (id, chain, program), pool kind, capability
+ * semantics, quoting entry point and execution spec. Capability-only venues
+ * (Raydium AMM v4, Raydium CPMM) carry `execution: null`.
+ */
+export interface VenueDescriptor extends VenueCapabilities {
+  readonly chainId: VenueChainId;
+  readonly poolKind: VenueLiquidityModel;
+  readonly quotingEntryPoint: VenueQuotingEntryPoint;
+  readonly execution: VenueExecutionSpec | null;
+}
 
-const RAYDIUM_AMM_V4: VenueCapabilities = {
-  id: "raydium-amm-v4",
-  label: "Raydium AMM v4",
-  programId: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
-  pricingModel: "constant-product",
-  positionModel: "fungible-lp",
-  feeAccounting: "embedded-in-lp",
-  ranged: false,
-  atomicRebalance: false,
-  supportsLockOrVesting: false,
-  hasClaimableRewards: false,
-  hasBinUtilization: false,
-  safetySource: "onchain-and-token-risk-only",
-};
+/** Legacy execution-registry view shape (projected from the descriptor). */
+export interface VenueCapabilitySpec extends VenueExecutionSpec {
+  readonly id: VenueId;
+  readonly displayName: string;
+  readonly programId: string;
+  readonly liquidityModel: VenueLiquidityModel;
+}
 
-const RAYDIUM_CPMM: VenueCapabilities = {
-  id: "raydium-cpmm",
-  label: "Raydium CPMM",
-  programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
-  pricingModel: "constant-product",
-  positionModel: "fungible-lp",
-  feeAccounting: "embedded-in-lp",
-  ranged: false,
-  atomicRebalance: false,
-  supportsLockOrVesting: false,
-  hasClaimableRewards: false,
-  hasBinUtilization: false,
-  safetySource: "onchain-and-token-risk-only",
-};
+/** Bump when a capability/execution-mode change alters consumer semantics. */
+export const VENUE_REGISTRY_VERSION = 1 as const;
 
-const RAYDIUM_CLMM: VenueCapabilities = {
-  id: "raydium-clmm",
-  label: VENUE_REGISTRY["raydium-clmm"].displayName,
-  programId: VENUE_REGISTRY["raydium-clmm"].programId,
-  pricingModel: "concentrated-ticks",
-  positionModel: "position-nft",
-  feeAccounting: "claimable-fees",
-  ranged: true,
-  atomicRebalance: false,
-  supportsLockOrVesting: false,
-  hasClaimableRewards: true,
-  hasBinUtilization: false,
-  safetySource: "onchain-and-token-risk-only",
-};
-
-const ORCA_WHIRLPOOL: VenueCapabilities = {
-  id: "orca-whirlpool",
-  label: VENUE_REGISTRY["orca-whirlpool"].displayName,
-  programId: VENUE_REGISTRY["orca-whirlpool"].programId,
-  pricingModel: "concentrated-ticks",
-  positionModel: "position-nft",
-  feeAccounting: "claimable-fees",
-  ranged: true,
-  atomicRebalance: false,
-  supportsLockOrVesting: true,
-  hasClaimableRewards: true,
-  hasBinUtilization: false,
-  safetySource: "onchain-and-token-risk-only",
-};
-
-const METEORA_DAMM_V2: VenueCapabilities = {
-  id: "meteora-damm-v2",
-  label: VENUE_REGISTRY["meteora-damm-v2"].displayName,
-  programId: VENUE_REGISTRY["meteora-damm-v2"].programId,
-  pricingModel: "constant-product",
-  positionModel: "position-nft",
-  feeAccounting: "claimable-fees",
-  ranged: false,
-  atomicRebalance: false,
-  supportsLockOrVesting: true,
-  hasClaimableRewards: true,
-  hasBinUtilization: false,
-  safetySource: "onchain-and-token-risk-only",
-};
-
-/** All supported venues, in plan order (first ranged wedges, then passive LP). */
-export const VENUE_CAPABILITIES: ReadonlyArray<VenueCapabilities> = [
-  METEORA_DLMM,
-  METEORA_DLMM_PRO,
-  RAYDIUM_AMM_V4,
-  RAYDIUM_CPMM,
-  RAYDIUM_CLMM,
-  ORCA_WHIRLPOOL,
-  METEORA_DAMM_V2,
+const VENUE_DESCRIPTORS: ReadonlyArray<VenueDescriptor> = [
+  {
+    id: "meteora-dlmm",
+    label: "Meteora DLMM",
+    chainId: "solana",
+    programId: "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    poolKind: "dlmm-bins",
+    quotingEntryPoint: "jupiter",
+    pricingModel: "bins",
+    positionModel: "position-account",
+    feeAccounting: "claimable-fees",
+    ranged: true,
+    atomicRebalance: true,
+    supportsLockOrVesting: true,
+    hasClaimableRewards: true,
+    hasBinUtilization: true,
+    safetySource: "meteora-datapi",
+    execution: {
+      executionMode: "live-and-paper",
+      supportsLiveExecution: true,
+      supportsPaperExecution: true,
+      supportsShadowRecording: true,
+      supportsBinSlices: true,
+      supportsActiveTickFeeEstimate: false,
+      supportsAutoCompound: true,
+      // MAX_SINGLE_POSITION_WIDTH_BINS (engine/strategy-service.ts) caps width.
+      maxBinsOrTicksPerPosition: 70,
+      // MIN_RANGE_HALF_WIDTH_PCT default (5% price coverage).
+      defaultMinRangeHalfWidthPct: 0.05,
+      feeClaimModel: "claimable-fees",
+      dataSources: ["meteora-datapi", "dexscreener", "geckoterminal", "solana-rpc", "jupiter"],
+    },
+  },
+  {
+    id: "meteora-dlmm-pro",
+    label: "Meteora DLMM Pro",
+    chainId: "solana",
+    programId: "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+    poolKind: "clmm-ticks",
+    quotingEntryPoint: "jupiter",
+    pricingModel: "concentrated-ticks",
+    positionModel: "position-nft",
+    feeAccounting: "claimable-fees",
+    ranged: true,
+    // No atomic rebalance: repositioning is remove+add (composable in one tx,
+    // but the SDK exposes no atomic path) — absence must mean unsupported.
+    atomicRebalance: false,
+    // Per-slot permanent/vesting locks exist and can block full withdrawal.
+    supportsLockOrVesting: true,
+    hasClaimableRewards: true,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+    execution: {
+      // Deliberately paper-only. The opt-in live canary lane
+      // (`DLMM_PRO_LIVE_ENABLED=true && !PAPER_TRADING`, Slice 4) bypasses this
+      // registry by design and is never enabled here; promotion to a
+      // live-and-paper registry entry is approval-gated (docs/dlmm-pro-live.md).
+      executionMode: "paper-only",
+      supportsLiveExecution: false,
+      supportsPaperExecution: true,
+      supportsShadowRecording: true,
+      supportsBinSlices: false,
+      supportsActiveTickFeeEstimate: true,
+      supportsAutoCompound: false,
+      // Multi-range NFT positions are bounded to 45 ranges on DLMM Pro.
+      maxBinsOrTicksPerPosition: 45,
+      // Matches DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT default (0.15).
+      defaultMinRangeHalfWidthPct: 0.15,
+      feeClaimModel: "claimable-fees",
+      dataSources: ["dlmm-pro-api", "solana-rpc", "jupiter"],
+    },
+  },
+  {
+    id: "raydium-amm-v4",
+    label: "Raydium AMM v4",
+    chainId: "solana",
+    programId: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+    poolKind: "constant-product",
+    quotingEntryPoint: "jupiter",
+    pricingModel: "constant-product",
+    positionModel: "fungible-lp",
+    feeAccounting: "embedded-in-lp",
+    ranged: false,
+    atomicRebalance: false,
+    supportsLockOrVesting: false,
+    hasClaimableRewards: false,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+    execution: null,
+  },
+  {
+    id: "raydium-cpmm",
+    label: "Raydium CPMM",
+    chainId: "solana",
+    programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+    poolKind: "constant-product",
+    quotingEntryPoint: "jupiter",
+    pricingModel: "constant-product",
+    positionModel: "fungible-lp",
+    feeAccounting: "embedded-in-lp",
+    ranged: false,
+    atomicRebalance: false,
+    supportsLockOrVesting: false,
+    hasClaimableRewards: false,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+    execution: null,
+  },
+  {
+    id: "raydium-clmm",
+    label: "Raydium CLMM",
+    chainId: "solana",
+    programId: "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+    poolKind: "clmm-ticks",
+    quotingEntryPoint: "jupiter",
+    pricingModel: "concentrated-ticks",
+    positionModel: "position-nft",
+    feeAccounting: "claimable-fees",
+    ranged: true,
+    atomicRebalance: false,
+    supportsLockOrVesting: false,
+    hasClaimableRewards: true,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+    execution: {
+      executionMode: "paper-only",
+      supportsLiveExecution: false,
+      supportsPaperExecution: true,
+      supportsShadowRecording: true,
+      supportsBinSlices: false,
+      supportsActiveTickFeeEstimate: true,
+      supportsAutoCompound: false,
+      maxBinsOrTicksPerPosition: 6_000,
+      // Matches RAYDIUM_PAPER_RANGE_HALF_WIDTH_PCT default (0.15).
+      defaultMinRangeHalfWidthPct: 0.15,
+      feeClaimModel: "claimable-fees",
+      dataSources: ["raydium-api-v3", "dexscreener", "geckoterminal", "solana-rpc", "jupiter"],
+    },
+  },
+  {
+    id: "orca-whirlpool",
+    label: "Orca Whirlpool",
+    chainId: "solana",
+    programId: "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    poolKind: "clmm-ticks",
+    quotingEntryPoint: "jupiter",
+    pricingModel: "concentrated-ticks",
+    positionModel: "position-nft",
+    feeAccounting: "claimable-fees",
+    ranged: true,
+    atomicRebalance: false,
+    supportsLockOrVesting: true,
+    hasClaimableRewards: true,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+    execution: {
+      executionMode: "paper-only",
+      supportsLiveExecution: false,
+      supportsPaperExecution: true,
+      supportsShadowRecording: true,
+      supportsBinSlices: false,
+      supportsActiveTickFeeEstimate: true,
+      supportsAutoCompound: false,
+      maxBinsOrTicksPerPosition: 6_000,
+      // Matches ORCA_PAPER_RANGE_HALF_WIDTH_PCT default (0.15).
+      defaultMinRangeHalfWidthPct: 0.15,
+      feeClaimModel: "claimable-fees",
+      dataSources: ["orca-api-v2", "dexscreener", "geckoterminal", "solana-rpc", "jupiter"],
+    },
+  },
+  {
+    id: "meteora-damm-v2",
+    label: "Meteora DAMM v2",
+    chainId: "solana",
+    programId: "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+    poolKind: "cpmm-dynamic",
+    quotingEntryPoint: "jupiter",
+    pricingModel: "constant-product",
+    positionModel: "position-nft",
+    feeAccounting: "claimable-fees",
+    ranged: false,
+    atomicRebalance: false,
+    supportsLockOrVesting: true,
+    hasClaimableRewards: true,
+    hasBinUtilization: false,
+    safetySource: "onchain-and-token-risk-only",
+    execution: {
+      executionMode: "paper-only",
+      supportsLiveExecution: false,
+      supportsPaperExecution: true,
+      supportsShadowRecording: true,
+      supportsBinSlices: false,
+      supportsActiveTickFeeEstimate: false,
+      supportsAutoCompound: false,
+      // Full-range dynamic CP: there is no ranged bin/tick position bound.
+      maxBinsOrTicksPerPosition: 0,
+      defaultMinRangeHalfWidthPct: 0,
+      feeClaimModel: "claimable-fees",
+      dataSources: ["damm-v2-datapi", "meteora-datapi", "dexscreener", "solana-rpc", "jupiter"],
+    },
+  },
 ];
 
-const BY_ID: Readonly<Record<VenueId, VenueCapabilities>> = {
-  "meteora-dlmm": METEORA_DLMM,
-  "meteora-dlmm-pro": METEORA_DLMM_PRO,
-  "raydium-amm-v4": RAYDIUM_AMM_V4,
-  "raydium-cpmm": RAYDIUM_CPMM,
-  "raydium-clmm": RAYDIUM_CLMM,
-  "orca-whirlpool": ORCA_WHIRLPOOL,
-  "meteora-damm-v2": METEORA_DAMM_V2,
+/** All supported venues, in plan order (first ranged wedges, then passive LP). */
+export const VENUE_CAPABILITIES: ReadonlyArray<VenueCapabilities> = VENUE_DESCRIPTORS;
+
+const BY_ID: Readonly<Record<VenueId, VenueDescriptor>> = {
+  "meteora-dlmm": VENUE_DESCRIPTORS[0]!,
+  "meteora-dlmm-pro": VENUE_DESCRIPTORS[1]!,
+  "raydium-amm-v4": VENUE_DESCRIPTORS[2]!,
+  "raydium-cpmm": VENUE_DESCRIPTORS[3]!,
+  "raydium-clmm": VENUE_DESCRIPTORS[4]!,
+  "orca-whirlpool": VENUE_DESCRIPTORS[5]!,
+  "meteora-damm-v2": VENUE_DESCRIPTORS[6]!,
 };
 
-const BY_PROGRAM_ID: ReadonlyMap<string, VenueCapabilities> = new Map(
-  VENUE_CAPABILITIES.map((venue) => [venue.programId, venue]),
+const BY_PROGRAM_ID: ReadonlyMap<string, VenueDescriptor> = new Map(
+  VENUE_DESCRIPTORS.map((venue) => [venue.programId, venue]),
 );
 
-/** Capability record for a known venue id. */
-export function venueById(id: VenueId): VenueCapabilities {
+/** Full descriptor for a known venue id. */
+export function venueById(id: VenueId): VenueDescriptor {
   return BY_ID[id];
 }
 
 /**
- * Resolve an on-chain program ID to its venue capabilities. Unknown program
- * IDs return null — callers must fail closed rather than assume DLMM.
+ * Resolve an on-chain program ID to its venue descriptor. Unknown program IDs
+ * return null — callers must fail closed rather than assume DLMM.
  */
-export function venueByProgramId(programId: string): VenueCapabilities | null {
+export function venueByProgramId(programId: string): VenueDescriptor | null {
   return BY_PROGRAM_ID.get(programId) ?? null;
+}
+
+/** Venues participating in the paper/live execution registry, in order. */
+export const VENUE_IDS = [
+  "meteora-dlmm",
+  "meteora-dlmm-pro",
+  "raydium-clmm",
+  "orca-whirlpool",
+  "meteora-damm-v2",
+] as const;
+
+type VenueRegistryId = (typeof VENUE_IDS)[number];
+
+function toRegistrySpec(
+  descriptor: VenueDescriptor,
+  execution: VenueExecutionSpec,
+): VenueCapabilitySpec {
+  return {
+    id: descriptor.id,
+    displayName: descriptor.label,
+    programId: descriptor.programId,
+    liquidityModel: descriptor.poolKind,
+    ...execution,
+  };
+}
+
+const VENUE_REGISTRY_RECORD: Readonly<Record<VenueRegistryId, VenueCapabilitySpec>> = {
+  "meteora-dlmm": toRegistrySpec(BY_ID["meteora-dlmm"], BY_ID["meteora-dlmm"].execution!),
+  "meteora-dlmm-pro": toRegistrySpec(
+    BY_ID["meteora-dlmm-pro"],
+    BY_ID["meteora-dlmm-pro"].execution!,
+  ),
+  "raydium-clmm": toRegistrySpec(BY_ID["raydium-clmm"], BY_ID["raydium-clmm"].execution!),
+  "orca-whirlpool": toRegistrySpec(BY_ID["orca-whirlpool"], BY_ID["orca-whirlpool"].execution!),
+  "meteora-damm-v2": toRegistrySpec(BY_ID["meteora-damm-v2"], BY_ID["meteora-damm-v2"].execution!),
+};
+
+/** Legacy execution-registry view (projected from the venue descriptors). */
+export const VENUE_REGISTRY: Readonly<Record<VenueRegistryId, VenueCapabilitySpec>> =
+  VENUE_REGISTRY_RECORD;
+
+const VENUE_BY_ID: ReadonlyMap<string, VenueCapabilitySpec> = new Map(
+  VENUE_IDS.map((id) => [id, VENUE_REGISTRY_RECORD[id]]),
+);
+
+/**
+ * Capability spec for a known registry venue id. Unknown runtime ids and
+ * capability-only venues fail closed to null (never default to Meteora DLMM).
+ */
+export function getVenueSpec(id: string): VenueCapabilitySpec | null {
+  return VENUE_BY_ID.get(id) ?? null;
+}
+
+/** All registered venue specs in stable registry order. */
+export function listVenues(): ReadonlyArray<VenueCapabilitySpec> {
+  return VENUE_IDS.map((id) => VENUE_REGISTRY_RECORD[id]);
+}
+
+/**
+ * Fail-closed live-execution guard. True only for a registered venue whose
+ * execution mode is `live-and-paper` AND whose live capability is explicitly
+ * true. Unknown ids and paper-only venues return false.
+ */
+export function isLiveExecutionSupported(id: string): boolean {
+  const spec = getVenueSpec(id);
+  return (
+    spec !== null && spec.executionMode === "live-and-paper" && spec.supportsLiveExecution === true
+  );
+}
+
+/**
+ * Assert that `id` may run in the requested mode. Paper mode requires
+ * `supportsPaperExecution`; live mode requires the fail-closed live gate
+ * (paper-only venues always throw). Unknown venues and non-boolean modes
+ * fail closed. Returns the spec on success.
+ */
+export function assertVenueExecutionMode(id: string, paperTrading: boolean): VenueCapabilitySpec {
+  const spec = getVenueSpec(id);
+  if (spec === null) {
+    throw new Error(`[venue-registry] unknown venue id: ${String(id)}`);
+  }
+  if (paperTrading === true) {
+    if (!spec.supportsPaperExecution) {
+      throw new Error(`[venue-registry] ${spec.id} does not support paper execution`);
+    }
+    return spec;
+  }
+  if (paperTrading !== false) {
+    throw new Error(
+      `[venue-registry] ${spec.id} execution mode input must be a boolean (paperTrading)`,
+    );
+  }
+  if (!isLiveExecutionSupported(spec.id)) {
+    throw new Error(
+      `[venue-registry] ${spec.id} is ${spec.executionMode}; live execution is disabled by construction`,
+    );
+  }
+  return spec;
 }

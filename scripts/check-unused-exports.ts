@@ -133,6 +133,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "opt-in Blood NDJSON kernel worker client (default-off behind PRISM_BLOOD_KERNEL_WORKER; wired into the [ta-gate] ENTER damper for the canary soak)",
   ],
   ["cli/index.ts", "CLI entry point (command registry)"],
+  [
+    "engine/venue.ts",
+    "single venue descriptor registry — deliberate protocol-constant / capability surface kept for fail-closed readers and parity tests",
+  ],
 ]);
 
 /**
