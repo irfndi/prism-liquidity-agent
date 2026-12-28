@@ -4918,6 +4918,83 @@ test "clmm-paper close costs and realized gain/loss identities" {
     assert clmm_paper_kernels.orca_realized_loss_c(10_000, 500, 100, 10_000) == 0
 }
 
+test "clmm-paper unified admission routes both venue selectors and catches a mutated venue guard" {
+    let floors = clmm_paper_kernels.ClmmFloors {
+        tvl_floor: 2_000_000, fee_apr_floor: 5_000, age_floor: 2_400,
+    }
+    let base = clmm_paper_kernels.ClmmAdmissionFlags {
+        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
+        fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: true,
+        volume_pos: true, fee_apr_known: true, age_known: true,
+    }
+    assert clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_RAYDIUM, base, 2_000_000, 5_000, 2_400, floors)
+    assert clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_ORCA, base, 2_000_000, 5_000, 2_400, floors)
+    // Raydium has no Whirlpool guards; the Orca branch must require each one,
+    // so dropping any Orca guard from the unified body fails these asserts.
+    let no_tick_known = clmm_paper_kernels.ClmmAdmissionFlags {
+        is_venue: true, price_pos: true, tick_pos: true, tick_known: false,
+        fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: true,
+        volume_pos: true, fee_apr_known: true, age_known: true,
+    }
+    assert clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_RAYDIUM, no_tick_known, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_ORCA, no_tick_known, 2_000_000, 5_000, 2_400, floors)
+    let no_decimals_known = clmm_paper_kernels.ClmmAdmissionFlags {
+        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
+        fee_rate_pos: true, decimals_known: false, liq_pos: true, safe: true,
+        volume_pos: true, fee_apr_known: true, age_known: true,
+    }
+    assert clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_RAYDIUM, no_decimals_known, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_ORCA, no_decimals_known, 2_000_000, 5_000, 2_400, floors)
+    let no_liq = clmm_paper_kernels.ClmmAdmissionFlags {
+        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
+        fee_rate_pos: true, decimals_known: true, liq_pos: false, safe: true,
+        volume_pos: true, fee_apr_known: true, age_known: true,
+    }
+    assert clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_RAYDIUM, no_liq, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_ORCA, no_liq, 2_000_000, 5_000, 2_400, floors)
+    let not_safe = clmm_paper_kernels.ClmmAdmissionFlags {
+        is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
+        fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: false,
+        volume_pos: true, fee_apr_known: true, age_known: true,
+    }
+    assert clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_RAYDIUM, not_safe, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.clmm_candidate_admitted(
+        clmm_paper_kernels.VENUE_ORCA, not_safe, 2_000_000, 5_000, 2_400, floors)
+    // Legacy wrappers route through the same unified bodies.
+    assert clmm_paper_kernels.raydium_candidate_admitted(
+        clmm_paper_kernels.RaydiumAdmissionFlags {
+            is_venue: true, price_pos: true, tick_pos: true, fee_rate_pos: true,
+            volume_pos: true, fee_apr_known: true, age_known: true,
+        }, 2_000_000, 5_000, 2_400, floors)
+    assert !clmm_paper_kernels.orca_candidate_admitted(
+        clmm_paper_kernels.OrcaAdmissionFlags {
+            is_venue: true, price_pos: true, tick_pos: true, tick_known: true,
+            fee_rate_pos: true, decimals_known: true, liq_pos: true, safe: false,
+            volume_pos: true, fee_apr_known: true, age_known: true,
+        }, 2_000_000, 5_000, 2_400, floors)
+    assert clmm_paper_kernels.clmm_paper_runs(
+        clmm_paper_kernels.LaneFlags { enabled: true, paper: true })
+    assert clmm_paper_kernels.clmm_exit_c(
+        clmm_paper_kernels.VENUE_RAYDIUM,
+        false, 8_500, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) ==
+        clmm_paper_kernels.raydium_exit_c(
+            false, 8_500, 10_000, 1_500, 1_000, 1_000_000, 43_200_000)
+    assert clmm_paper_kernels.clmm_exit_c(
+        clmm_paper_kernels.VENUE_ORCA,
+        false, 8_500, 10_000, 1_500, 1_000, 1_000_000, 43_200_000) ==
+        clmm_paper_kernels.orca_exit_c(
+            false, 8_500, 10_000, 1_500, 1_000, 1_000_000, 43_200_000)
+}
+
 test "clmm-paper malformed payload decodes to none" {
     match clmm_paper_kernels.run("{") {
         .None => assert true,

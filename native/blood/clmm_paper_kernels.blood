@@ -1,4 +1,10 @@
-// CLMM paper lane policy kernels (clmm-paper family).
+// CLMM paper lane policy kernels (clmm-paper family), venue-parameterized.
+//
+// Raydium CLMM and Orca Whirlpool share one kernel body per decision; the
+// venue selector (`VENUE_RAYDIUM` / `VENUE_ORCA`) gates the genuine
+// venue-only differences (Whirlpool tick-known, decimals-known, liquidity and
+// safety guards in admission). The legacy `raydium_*` / `orca_*` entry points
+// remain thin wrappers so callers and fixtures keep their argument shapes.
 //
 // Three oracles must agree:
 // - TS oracles: `isRaydiumPaperCandidate`, `isOrcaPaperCandidate`,
@@ -23,18 +29,25 @@ pub const EXIT_STOP_LOSS: u64 = 1
 pub const EXIT_TAKE_PROFIT: u64 = 2
 pub const EXIT_TIMEBOX: u64 = 3
 
+pub const VENUE_RAYDIUM: u64 = 0
+pub const VENUE_ORCA: u64 = 1
+
 @derive(Copy)
 pub struct LaneFlags {
     pub enabled: bool,
     pub paper: bool,
 }
 
-pub fn raydium_paper_runs(flags: LaneFlags) -> bool {
+pub fn clmm_paper_runs(flags: LaneFlags) -> bool {
     flags.enabled && flags.paper
 }
 
+pub fn raydium_paper_runs(flags: LaneFlags) -> bool {
+    clmm_paper_runs(flags)
+}
+
 pub fn orca_paper_runs(flags: LaneFlags) -> bool {
-    flags.enabled && flags.paper
+    clmm_paper_runs(flags)
 }
 
 @derive(Copy)
@@ -42,6 +55,21 @@ pub struct ClmmFloors {
     pub tvl_floor: u64,
     pub fee_apr_floor: u64,
     pub age_floor: u64,
+}
+
+@derive(Copy)
+pub struct ClmmAdmissionFlags {
+    pub is_venue: bool,
+    pub price_pos: bool,
+    pub tick_pos: bool,
+    pub tick_known: bool,
+    pub fee_rate_pos: bool,
+    pub decimals_known: bool,
+    pub liq_pos: bool,
+    pub safe: bool,
+    pub volume_pos: bool,
+    pub fee_apr_known: bool,
+    pub age_known: bool,
 }
 
 @derive(Copy)
@@ -53,25 +81,6 @@ pub struct RaydiumAdmissionFlags {
     pub volume_pos: bool,
     pub fee_apr_known: bool,
     pub age_known: bool,
-}
-
-pub fn raydium_candidate_admitted(
-    flags: RaydiumAdmissionFlags,
-    tvl: u64,
-    fee_apr: u64,
-    age: u64,
-    floors: ClmmFloors,
-) -> bool {
-    flags.is_venue &&
-        flags.price_pos &&
-        flags.tick_pos &&
-        flags.fee_rate_pos &&
-        flags.volume_pos &&
-        flags.fee_apr_known &&
-        flags.age_known &&
-        floors.tvl_floor <= tvl &&
-        floors.fee_apr_floor <= fee_apr &&
-        floors.age_floor <= age
 }
 
 @derive(Copy)
@@ -89,8 +98,17 @@ pub struct OrcaAdmissionFlags {
     pub age_known: bool,
 }
 
-pub fn orca_candidate_admitted(
-    flags: OrcaAdmissionFlags,
+priv fn venue_guards_ok(venue: u64, flags: ClmmAdmissionFlags) -> bool {
+    if venue == VENUE_ORCA {
+        flags.tick_known && flags.decimals_known && flags.liq_pos && flags.safe
+    } else {
+        true
+    }
+}
+
+pub fn clmm_candidate_admitted(
+    venue: u64,
+    flags: ClmmAdmissionFlags,
     tvl: u64,
     fee_apr: u64,
     age: u64,
@@ -99,17 +117,72 @@ pub fn orca_candidate_admitted(
     flags.is_venue &&
         flags.price_pos &&
         flags.tick_pos &&
-        flags.tick_known &&
         flags.fee_rate_pos &&
-        flags.decimals_known &&
-        flags.liq_pos &&
-        flags.safe &&
         flags.volume_pos &&
         flags.fee_apr_known &&
         flags.age_known &&
+        venue_guards_ok(venue, flags) &&
         floors.tvl_floor <= tvl &&
         floors.fee_apr_floor <= fee_apr &&
         floors.age_floor <= age
+}
+
+pub fn raydium_candidate_admitted(
+    flags: RaydiumAdmissionFlags,
+    tvl: u64,
+    fee_apr: u64,
+    age: u64,
+    floors: ClmmFloors,
+) -> bool {
+    clmm_candidate_admitted(
+        VENUE_RAYDIUM,
+        ClmmAdmissionFlags {
+            is_venue: flags.is_venue,
+            price_pos: flags.price_pos,
+            tick_pos: flags.tick_pos,
+            tick_known: true,
+            fee_rate_pos: flags.fee_rate_pos,
+            decimals_known: true,
+            liq_pos: true,
+            safe: true,
+            volume_pos: flags.volume_pos,
+            fee_apr_known: flags.fee_apr_known,
+            age_known: flags.age_known,
+        },
+        tvl,
+        fee_apr,
+        age,
+        floors,
+    )
+}
+
+pub fn orca_candidate_admitted(
+    flags: OrcaAdmissionFlags,
+    tvl: u64,
+    fee_apr: u64,
+    age: u64,
+    floors: ClmmFloors,
+) -> bool {
+    clmm_candidate_admitted(
+        VENUE_ORCA,
+        ClmmAdmissionFlags {
+            is_venue: flags.is_venue,
+            price_pos: flags.price_pos,
+            tick_pos: flags.tick_pos,
+            tick_known: flags.tick_known,
+            fee_rate_pos: flags.fee_rate_pos,
+            decimals_known: flags.decimals_known,
+            liq_pos: flags.liq_pos,
+            safe: flags.safe,
+            volume_pos: flags.volume_pos,
+            fee_apr_known: flags.fee_apr_known,
+            age_known: flags.age_known,
+        },
+        tvl,
+        fee_apr,
+        age,
+        floors,
+    )
 }
 
 @derive(Copy)
@@ -120,7 +193,7 @@ pub struct ExitHits {
     pub time_hit: bool,
 }
 
-pub fn raydium_exit_reason(hits: ExitHits) -> u64 {
+pub fn clmm_exit_reason(hits: ExitHits) -> u64 {
     if hits.closed {
         EXIT_NONE
     } else if hits.sl_hit {
@@ -134,15 +207,23 @@ pub fn raydium_exit_reason(hits: ExitHits) -> u64 {
     }
 }
 
-pub fn raydium_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
+pub fn raydium_exit_reason(hits: ExitHits) -> u64 {
+    clmm_exit_reason(hits)
+}
+
+pub fn clmm_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
     stop_bps <= 10000 && equity_c * 10000 <= deposited_c * (10000 - stop_bps)
 }
 
-pub fn orca_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
-    raydium_sl_hit(equity_c, deposited_c, stop_bps)
+pub fn raydium_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
+    clmm_sl_hit(equity_c, deposited_c, stop_bps)
 }
 
-priv fn clmm_exit_c(
+pub fn orca_sl_hit(equity_c: u64, deposited_c: u64, stop_bps: u64) -> bool {
+    clmm_sl_hit(equity_c, deposited_c, stop_bps)
+}
+
+priv fn clmm_exit_with_sl_hit(
     closed: bool,
     equity_c: u64,
     deposited_c: u64,
@@ -164,6 +245,33 @@ priv fn clmm_exit_c(
     }
 }
 
+pub fn clmm_exit_c(
+    venue: u64,
+    closed: bool,
+    equity_c: u64,
+    deposited_c: u64,
+    stop_bps: u64,
+    tp_bps: u64,
+    age_ms: u64,
+    max_hold_ms: u64,
+) -> u64 {
+    let sl_hit = if venue == VENUE_ORCA {
+        orca_sl_hit(equity_c, deposited_c, stop_bps)
+    } else {
+        raydium_sl_hit(equity_c, deposited_c, stop_bps)
+    }
+    clmm_exit_with_sl_hit(
+        closed,
+        equity_c,
+        deposited_c,
+        stop_bps,
+        tp_bps,
+        age_ms,
+        max_hold_ms,
+        sl_hit,
+    )
+}
+
 pub fn raydium_exit_c(
     closed: bool,
     equity_c: u64,
@@ -174,6 +282,7 @@ pub fn raydium_exit_c(
     max_hold_ms: u64,
 ) -> u64 {
     clmm_exit_c(
+        VENUE_RAYDIUM,
         closed,
         equity_c,
         deposited_c,
@@ -181,7 +290,6 @@ pub fn raydium_exit_c(
         tp_bps,
         age_ms,
         max_hold_ms,
-        raydium_sl_hit(equity_c, deposited_c, stop_bps),
     )
 }
 
@@ -195,6 +303,7 @@ pub fn orca_exit_c(
     max_hold_ms: u64,
 ) -> u64 {
     clmm_exit_c(
+        VENUE_ORCA,
         closed,
         equity_c,
         deposited_c,
@@ -202,11 +311,10 @@ pub fn orca_exit_c(
         tp_bps,
         age_ms,
         max_hold_ms,
-        orca_sl_hit(equity_c, deposited_c, stop_bps),
     )
 }
 
-priv fn clmm_close_costs_c(
+pub fn clmm_close_costs_c(
     size_c: u64,
     fees_c: u64,
     age_hundredths: u64,
@@ -263,24 +371,32 @@ pub fn orca_close_costs_c(
     )
 }
 
-pub fn raydium_realized_gain_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+pub fn clmm_realized_gain_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
     let income = value_c + fees_c
     let outgo = close_c + deposit_c
     if income > outgo { income - outgo } else { 0 }
 }
 
-pub fn raydium_realized_loss_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+pub fn clmm_realized_loss_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
     let income = value_c + fees_c
     let outgo = close_c + deposit_c
     if outgo > income { outgo - income } else { 0 }
 }
 
+pub fn raydium_realized_gain_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+    clmm_realized_gain_c(value_c, fees_c, close_c, deposit_c)
+}
+
+pub fn raydium_realized_loss_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
+    clmm_realized_loss_c(value_c, fees_c, close_c, deposit_c)
+}
+
 pub fn orca_realized_gain_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
-    raydium_realized_gain_c(value_c, fees_c, close_c, deposit_c)
+    clmm_realized_gain_c(value_c, fees_c, close_c, deposit_c)
 }
 
 pub fn orca_realized_loss_c(value_c: u64, fees_c: u64, close_c: u64, deposit_c: u64) -> u64 {
-    raydium_realized_loss_c(value_c, fees_c, close_c, deposit_c)
+    clmm_realized_loss_c(value_c, fees_c, close_c, deposit_c)
 }
 
 @derive(std.Json)
