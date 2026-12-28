@@ -23,6 +23,7 @@ import {
   isHighVolatilityPriceBpsMilliOracle,
   volatilityPriceBpsMilliOracle,
 } from "./oracle-config-units.js";
+import { exitImpactBlocksUnitsOracle } from "./oracle-exit-impact.js";
 
 const marketGateCaseArgSchema = z.object({
   name: z.string(),
@@ -206,7 +207,33 @@ function oracleConfigUnitsOutput(args: JsonValue): string {
   return JSON.stringify(rows);
 }
 
+const exitImpactLiveArgSchema = z.object({
+  live: z.array(
+    z.object({
+      name: z.string(),
+      spot_fixed: z.number(),
+      quoted_fixed: z.number(),
+      cap_units: z.number(),
+    }),
+  ),
+});
+
+function oracleExitImpactOutput(args: JsonValue): string {
+  const { live } = exitImpactLiveArgSchema.parse(args);
+  return JSON.stringify(
+    live.map((c) => ({
+      name: c.name,
+      blocked: exitImpactBlocksUnitsOracle(
+        BigInt(c.spot_fixed),
+        BigInt(c.quoted_fixed),
+        BigInt(c.cap_units),
+      ),
+    })),
+  );
+}
+
 export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
+  if (family === "exit-impact") return oracleExitImpactOutput(args);
   if (family === "fee-il") return oracleFeeIlOutput(args);
   if (family === "config-units") return oracleConfigUnitsOutput(args);
   if (family === "capital") {

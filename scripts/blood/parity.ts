@@ -95,7 +95,7 @@ import {
   epochLookbackStart,
   epochWindowContains,
 } from "../../engine/epoch-regression.js";
-import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "../../engine/exit-impact.js";
+import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "./oracle-exit-impact.js";
 import { epochSampleComparable } from "../../engine/deploy-epochs.js";
 import { stopLossFixedLegs, trailingDrawdownFixedLegs } from "../../engine/capital-exit-guards.js";
 import {
