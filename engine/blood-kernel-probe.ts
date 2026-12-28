@@ -469,137 +469,165 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
     );
   },
   capital: async (deps) => {
-    await runBloodEntryBatch(
-      [
-        capitalExitRequest("probe-capital", [
-          {
-            name: "probe-capital",
-            currentValueUsd: 90,
-            depositedUsd: 100,
-            highestValueUsd: 100,
-            stopLossPct: 0.05,
-            trailingStopPct: 0.1,
-          },
-        ]),
-      ],
-      deps,
-    );
+    const request = capitalExitRequest("probe-capital", [
+      {
+        name: "probe-capital",
+        currentValueUsd: 90,
+        depositedUsd: 100,
+        highestValueUsd: 100,
+        stopLossPct: 0.05,
+        trailingStopPct: 0.1,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-capital"];
+    return decision !== undefined && decision.stopFires && !decision.trailingFires;
   },
   "tvl-threshold": async (deps) => {
-    await runBloodEntryBatch(
-      [
-        tvlThresholdRequest("probe-tvl-threshold", [
-          {
-            name: "probe-tvl-threshold",
-            tvlMicro: 1_000_000n,
-            floorMicro: 500_000n,
-            thresholdMicro: 2_000_000n,
-            entryMicro: 1_500_000n,
-            minSharePpm: 5_000,
-            maxSharePpm: 50_000,
-            minPoolTvlMicro: 500_000_000n,
-            maxPoolTvlMicro: 25_000_000_000n,
-          },
-        ]),
-      ],
-      deps,
+    const request = tvlThresholdRequest("probe-tvl-threshold", [
+      {
+        name: "probe-tvl-threshold",
+        tvlMicro: 1_000_000n,
+        floorMicro: 500_000n,
+        thresholdMicro: 2_000_000n,
+        entryMicro: 1_500_000n,
+        minSharePpm: 5_000,
+        maxSharePpm: 50_000,
+        minPoolTvlMicro: 500_000_000n,
+        maxPoolTvlMicro: 25_000_000_000n,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-tvl-threshold"];
+    return (
+      decision !== undefined &&
+      !decision.belowFloor &&
+      !decision.aboveTwoX &&
+      decision.belowMinShare &&
+      !decision.aboveMaxShare &&
+      !decision.insideDepthBand &&
+      decision.emptyBand
     );
   },
   "clmm-paper": async (deps) => {
-    await evaluateClmmPaperVerdictRows("raydium_candidates", [CLMM_PAPER_RAYDIUM_ROW], deps);
-  },
-  "fee-decay": async (deps) => {
-    await runBloodEntryBatch(
-      [
-        feeDecayRequest("probe-fee-decay", [
-          {
-            name: "probe-fee-decay",
-            enabled: true,
-            normalLane: true,
-            measured: true,
-            holdBias: false,
-            inRangeNonUnderwater: true,
-            ageMs: 900_000,
-            minAgeMs: 900_000,
-            prevPeakCents: 10_000,
-            currentCents: 2_499,
-            decayBps: 2_500,
-          },
-        ]),
-      ],
+    const verdicts = await evaluateClmmPaperVerdictRows(
+      "raydium_candidates",
+      [CLMM_PAPER_RAYDIUM_ROW],
       deps,
     );
+    return verdicts.get("probe-raydium") === true;
+  },
+  "fee-decay": async (deps) => {
+    const request = feeDecayRequest("probe-fee-decay", [
+      {
+        name: "probe-fee-decay",
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        prevPeakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-fee-decay"];
+    return decision !== undefined && decision.peakCents === 10_000 && decision.fires;
   },
   "fee-il": async (deps) => {
-    await evaluateFeeIlExitKernel(
-      {
-        model: {
-          feesNano: 1_411_660_909_100n,
-          tvlNano: 100_000_000_000_000n,
-          ratioPpt: 1_020_000_000_000n,
-          elapsedMs: 600_000n,
-          concPpb: 4_000_000_000n,
-          hasDrift: true,
-          binStep: 10n,
+    return (
+      (await evaluateFeeIlExitKernel(
+        {
+          model: {
+            feesNano: 1_411_660_909_100n,
+            tvlNano: 100_000_000_000_000n,
+            ratioPpt: 1_020_000_000_000n,
+            elapsedMs: 600_000n,
+            concPpb: 4_000_000_000n,
+            hasDrift: true,
+            binStep: 10n,
+          },
+          feesMeasured: true,
+          mature: true,
+          binUtilizationKnown: true,
+          ilProtectionEnabled: true,
+          minFeeIlRatioPpb: 1_200_000_000n,
+          candidateThresholdPpb: 1_800_000_000n,
         },
-        feesMeasured: true,
-        mature: true,
-        binUtilizationKnown: true,
-        ilProtectionEnabled: true,
-        minFeeIlRatioPpb: 1_200_000_000n,
-        candidateThresholdPpb: 1_800_000_000n,
-      },
-      deps,
+        deps,
+      )) === true
     );
   },
   "config-units": async (deps) => {
-    await volatilityPriceBpsMilliKernel(1_000, 25, deps);
+    return (await volatilityPriceBpsMilliKernel(1_000, 25, deps)) === 25_000;
   },
   "exit-impact": async (deps) => {
-    await evaluateExitImpactBlocksKernel(
+    const outcome = await evaluateExitImpactBlocksKernel(
       { spotFixed: 29_730_000_000_000n, quotedFixed: 25_060_000_000_000n, maxPct: 0.05 },
       deps,
     );
+    return outcome.status === "ok" && outcome.blocked === true;
   },
   "falling-knife": async (deps) => {
-    await runBloodEntryBatch(
-      [
-        fallingKnifeRequest("probe-falling-knife", [
-          {
-            name: "probe-falling-knife",
-            driftKnown: true,
-            changePct: -0.03,
-            hasNonMajorLeg: true,
-            nowMs: 1_000_000_000,
-          },
-        ]),
-      ],
-      deps,
+    const request = fallingKnifeRequest("probe-falling-knife", [
+      {
+        name: "probe-falling-knife",
+        driftKnown: true,
+        changePct: -0.03,
+        hasNonMajorLeg: true,
+        nowMs: 1_000_000_000,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-falling-knife"];
+    return (
+      decision !== undefined &&
+      decision.available &&
+      !decision.blocked &&
+      decision.mode === "none" &&
+      decision.trippedAtMs === null
     );
   },
   "ta-profit-floor": async (deps) => {
-    await evaluateTaProfitFloorKernel(
+    const decision = await evaluateTaProfitFloorKernel(
       { netPnlUsd: 1, minNetUsd: 0.5, minNetPct: 0.01, depositedUsd: 50 },
       deps,
     );
+    return (
+      decision.available &&
+      decision.minNetPctCents === 50 &&
+      decision.effectiveMinNetCents === 50 &&
+      decision.passes
+    );
   },
   "copy-signal": async (deps) => {
-    await isBlizzDisqualifiedKernel("do_not_copy", deps);
+    return (await isBlizzDisqualifiedKernel("do_not_copy", deps)) === true;
   },
   "rebalance-force": async (deps) => {
-    await adjustedRebalanceBenefitCentsKernel(
-      { netBenefitUsd: 10, crystallizedUsd: 3, crystallizationFactor: 0.5 },
-      deps,
+    return (
+      (await adjustedRebalanceBenefitCentsKernel(
+        { netBenefitUsd: 10, crystallizedUsd: 3, crystallizationFactor: 0.5 },
+        deps,
+      )) === 850
     );
   },
   "market-stage": async (deps) => {
-    await resolveMarketStageEntryPolicyKernel(
+    const decision = await resolveMarketStageEntryPolicyKernel(
       { enabled: true, stage: "thin", feeFloorMult: 1, sizeMult: 1 },
       deps,
     );
+    return (
+      decision.action === "throttle" &&
+      decision.blockEnter === false &&
+      decision.feeFloorMult === 1 &&
+      decision.sizeMult === 1
+    );
   },
   "pool-score": async (deps) => {
-    await evaluatePoolScoreKernel(
+    const verdict = await evaluatePoolScoreKernel(
       {
         depthKnown: true,
         depthUsd: 1_000_000,
@@ -616,15 +644,17 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       },
       deps,
     );
+    return verdict !== null && verdict.penaltyBps === 10_000 && verdict.finalCenti === 7_500;
   },
   "ops-market-guards": async (deps) => {
-    await opsRiskGuardsKernel(
+    const verdict = await opsRiskGuardsKernel(
       { isEnter: true, halted: false, poolPresent: true, openInPool: 1, maxPerPool: 3 },
       deps,
     );
+    return verdict !== null && !verdict.haltBlocks && !verdict.poolCapBlocks;
   },
   "normal-bidask": async (deps) => {
-    await resolveNormalBelowSpotBidAskPlanKernel(
+    const plan = await resolveNormalBelowSpotBidAskPlanKernel(
       {
         activeBinId: 5_000,
         binStep: 100,
@@ -637,12 +667,21 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       },
       deps,
     );
+    return (
+      plan !== null &&
+      plan.lowerBinId === 4937 &&
+      plan.upperBinId === 4996 &&
+      plan.bandBins === 60 &&
+      plan.dipOffsetBins === 3
+    );
   },
   probe: async (deps) => {
-    await evaluateSettlementProbePlanKernel(1_000_000n, deps);
+    const plan = await evaluateSettlementProbePlanKernel(1_000_000n, deps);
+    const chunks = plan?.map((chunk) => `${chunk.chunkAtomic}:${chunk.remainderAtomic}`).join(",");
+    return chunks === "500000:500000,250000:750000,125000:875000";
   },
   robinhood: async (deps) => {
-    await robinhoodKernels.fee(
+    const verdict = await robinhoodKernels.fee(
       {
         baseFeePerGas: 10_000_000_000n,
         maxPriorityFeePerGas: 2_000_000_000n,
@@ -652,9 +691,15 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       },
       deps,
     );
+    return (
+      verdict !== null &&
+      verdict.feeCapOk &&
+      verdict.effectivePriorityFee === 2_000_000_000n &&
+      verdict.budgetOk
+    );
   },
   "robinhood-permissions": async (deps) => {
-    await robinhoodKernels.descriptor(
+    const descriptor = await robinhoodKernels.descriptor(
       {
         network: "mainnet",
         eip155ChainId: 4_663,
@@ -663,25 +708,30 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       },
       deps,
     );
+    return descriptor !== null && descriptor.chainIdOk && descriptor.descriptorOk;
   },
   epoch: async (deps) => {
-    await epochSampleComparableKernel(10, 10, 5, deps);
+    return (await epochSampleComparableKernel(10, 10, 5, deps)) === true;
   },
   provenance: async (deps) => {
-    await evaluateStatsSourceComparableKernel(
-      { source: "datapi", provider: undefined },
-      { source: "datapi", provider: undefined },
-      deps,
+    return (
+      (await evaluateStatsSourceComparableKernel(
+        { source: "datapi", provider: undefined },
+        { source: "datapi", provider: undefined },
+        deps,
+      )) === true
     );
   },
   "small-predicates": async (deps) => {
-    await isMaxPositionAgeBreached(
-      { positionMode: "normal", ageMs: 604_800_000, maxAgeMs: 604_800_000 },
-      deps,
+    return (
+      (await isMaxPositionAgeBreached(
+        { positionMode: "normal", ageMs: 604_800_000, maxAgeMs: 604_800_000 },
+        deps,
+      )) === true
     );
   },
   "trailing-tp": async (deps) => {
-    await evaluateTrailingTakeProfit(
+    const verdict = await evaluateTrailingTakeProfit(
       {
         depositedUsd: 100,
         currentEquityUsd: 112,
@@ -691,6 +741,7 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       },
       deps,
     );
+    return verdict.exit === true && verdict.armed === true;
   },
 };
 
