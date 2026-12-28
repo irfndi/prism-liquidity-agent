@@ -772,14 +772,14 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           // did not read this cycle. Skip before the stamp so the next
           // fresh cycle accrues from the stored timestamp (capped 2x).
           if (!markInputsFresh) return;
-          const accrualAllowed = yield* Effect.promise(() =>
+          const accrualAllowed = yield* Effect.tryPromise(() =>
             paperFeeAccrualAllowedKernel(
               rt.config.paperTrading,
               pos.positionPubKey,
               pool.statsSource,
               { pool: frame.poolAddress },
             ),
-          );
+          ).pipe(Effect.catch(() => Effect.succeed(false)));
           if (!accrualAllowed) {
             return;
           }

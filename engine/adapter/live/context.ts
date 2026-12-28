@@ -1704,7 +1704,10 @@ export function createAdapterRuntimeContext(
         );
         tx.feePayer = wallet.publicKey;
         tx.recentBlockhash = blockhash;
-        yield* Effect.promise(() => applyLegacyTransactionGuards(tx, false, false));
+        yield* Effect.tryPromise({
+          try: () => applyLegacyTransactionGuards(tx, false, false),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
         tx.sign(wallet);
 
         const signature = yield* sendRawTransaction(tx.serialize(), {

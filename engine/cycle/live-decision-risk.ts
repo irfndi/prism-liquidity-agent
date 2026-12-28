@@ -249,13 +249,13 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
               frame.isMarketRunner(frame.poolAddress),
               frame.netDriftBins,
               rt.config.marketScanMaxNegativeDriftBins,
-              yield* Effect.promise(() =>
+              yield* Effect.tryPromise(() =>
                 driftGateRejectedKernel(
                   frame.netDriftBins,
                   rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
                   { pool: frame.poolAddress },
                 ),
-              ),
+              ).pipe(Effect.catch(() => Effect.succeed(true))),
             ) ??
             launchDriftHardFloorReason(
               rt.config.launchScanEnabled,
@@ -710,11 +710,11 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const evaluation = yield* resolveStoredVersionPolicy(rt.config, rt.db, Date.now());
-          const versionBlocks = yield* Effect.promise(() =>
+          const versionBlocks = yield* Effect.tryPromise(() =>
             versionPolicyBlocksActionKernel(decision.action, evaluation, {
               pool: frame.poolAddress,
             }),
-          );
+          ).pipe(Effect.catch(() => Effect.succeed(false)));
           if (versionBlocks) {
             const reason = `[version-gate] ${evaluation.reason ?? "version policy halts new ENTERs"} — new ENTER skipped (enter-only halt; EXIT/REBALANCE/settlements/claims/reconcile continue normally; not an execution failure)`;
             logger.warn("Enter skipped by version gate", {

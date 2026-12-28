@@ -199,13 +199,13 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       ) {
         return frame.advisory.idleConsult;
       }
-      const driftReject = yield* Effect.promise(() =>
+      const driftReject = yield* Effect.tryPromise(() =>
         driftGateRejectedKernel(
           frame.netDriftBins,
           rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
           { pool: frame.poolAddress },
         ),
-      );
+      ).pipe(Effect.catch(() => Effect.succeed(true)));
       const heuristic = buildSystemOneShadowHeuristic({
         entryStrategyType: rt.config.entryStrategyType,
         volatilityStddev: frame.volatilityStddev,

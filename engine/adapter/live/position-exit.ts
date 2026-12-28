@@ -181,7 +181,10 @@ export function createExitPosition(
           );
           tx.feePayer = wallet!.publicKey;
           tx.recentBlockhash = blockhash;
-          yield* Effect.promise(() => applyLegacyTransactionGuards(tx, true, true));
+          yield* Effect.tryPromise({
+            try: () => applyLegacyTransactionGuards(tx, true, true),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
           const serialized = yield* Effect.try(() => {
             tx.sign(wallet!);
             return tx.serialize();

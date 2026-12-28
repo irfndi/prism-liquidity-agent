@@ -248,9 +248,9 @@ async function loadVersionPolicyPreview(): Promise<VersionPolicyPreview> {
     const worker = createBloodKernelWorker();
     let enterBlocked = false;
     try {
-      enterBlocked = yield* Effect.promise(() =>
+      enterBlocked = yield* Effect.tryPromise(() =>
         versionPolicyBlocksActionKernel("ENTER", evaluation, { worker }),
-      );
+      ).pipe(Effect.catch(() => Effect.succeed(false)));
     } finally {
       worker.close();
     }
