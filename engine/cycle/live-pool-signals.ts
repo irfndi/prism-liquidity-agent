@@ -206,16 +206,19 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           { pool: frame.poolAddress },
         ),
       ).pipe(Effect.catch(() => Effect.succeed(true)));
-      const heuristic = yield* Effect.promise(() =>
-        buildSystemOneShadowHeuristic({
-          entryStrategyType: rt.config.entryStrategyType,
-          volatilityStddev: frame.volatilityStddev,
-          volatilityExitStddev: rt.config.volatilityExitStddev,
-          volatilityExitPriceBps: rt.config.volatilityExitPriceBps,
-          binStep: frame.pool.binStep,
-          netDriftBins: frame.netDriftBins,
-          driftReject,
-        }),
+      const heuristic = yield* failOpenPromise(
+        "cycle.systemone-shadow-heuristic-blood",
+        () =>
+          buildSystemOneShadowHeuristic({
+            entryStrategyType: rt.config.entryStrategyType,
+            volatilityStddev: frame.volatilityStddev,
+            volatilityExitStddev: rt.config.volatilityExitStddev,
+            volatilityExitPriceBps: rt.config.volatilityExitPriceBps,
+            binStep: frame.pool.binStep,
+            netDriftBins: frame.netDriftBins,
+            driftReject,
+          }),
+        () => ({ deposit: "spot" as const, driftReject }),
       );
       if (rt.systemOneBatchQueue !== null) {
         rt.systemOneBatchQueue.set(cacheKey, {

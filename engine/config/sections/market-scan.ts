@@ -12,7 +12,7 @@ import {
 } from "../../market-stage-policy.js";
 import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
 import { LAUNCH_SCAN_TOP_K_MAX } from "../limits.js";
-import { cycleKnobDefinition, resolveCycleKnobResolution } from "../cycle-units.js";
+import { cycleKnobDefinition, resolveCycleKnobResolutionEffect } from "../cycle-units.js";
 import { createLogger } from "../../logger.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
 
@@ -104,16 +104,14 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const trailingStopConfirmCyclesExplicit = yield* configKeyProvided(
       "TRAILING_STOP_CONFIRM_CYCLES",
     );
-    const trailingStopResolution = yield* Effect.promise(() =>
-      resolveCycleKnobResolution({
-        definition: trailingStopDef,
-        msValue: trailingStopConfirmMsRaw,
-        msProvided: trailingStopConfirmMsExplicit,
-        legacyCyclesValue: trailingStopConfirmCyclesRaw,
-        legacyProvided: trailingStopConfirmCyclesExplicit,
-        scanIntervalMs,
-      }),
-    );
+    const trailingStopResolution = yield* resolveCycleKnobResolutionEffect({
+      definition: trailingStopDef,
+      msValue: trailingStopConfirmMsRaw,
+      msProvided: trailingStopConfirmMsExplicit,
+      legacyCyclesValue: trailingStopConfirmCyclesRaw,
+      legacyProvided: trailingStopConfirmCyclesExplicit,
+      scanIntervalMs,
+    });
     const trailingStopConfirmMs = trailingStopResolution.durationMs;
     const trailingStopConfirmCycles = trailingStopResolution.effectiveCycles;
 
@@ -122,16 +120,14 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const oorGracePeriodCyclesRaw = yield* validatedNumber("OOR_GRACE_PERIOD_CYCLES", 0, 3);
     const oorGracePeriodMsExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_MS");
     const oorGracePeriodCyclesExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_CYCLES");
-    const oorGraceResolution = yield* Effect.promise(() =>
-      resolveCycleKnobResolution({
-        definition: oorGraceDef,
-        msValue: oorGracePeriodMsRaw,
-        msProvided: oorGracePeriodMsExplicit,
-        legacyCyclesValue: oorGracePeriodCyclesRaw,
-        legacyProvided: oorGracePeriodCyclesExplicit,
-        scanIntervalMs,
-      }),
-    );
+    const oorGraceResolution = yield* resolveCycleKnobResolutionEffect({
+      definition: oorGraceDef,
+      msValue: oorGracePeriodMsRaw,
+      msProvided: oorGracePeriodMsExplicit,
+      legacyCyclesValue: oorGracePeriodCyclesRaw,
+      legacyProvided: oorGracePeriodCyclesExplicit,
+      scanIntervalMs,
+    });
     const oorGracePeriodMs = oorGraceResolution.durationMs;
     const oorGracePeriodCycles = oorGraceResolution.effectiveCycles;
     const feeClaimIntervalMs = yield* validatedNumber(
@@ -242,16 +238,14 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const marketScanRunnerConfirmCyclesExplicit = yield* configKeyProvided(
       "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
     );
-    const runnerConfirmResolution = yield* Effect.promise(() =>
-      resolveCycleKnobResolution({
-        definition: runnerConfirmDef,
-        msValue: marketScanRunnerConfirmMsRaw,
-        msProvided: marketScanRunnerConfirmMsExplicit,
-        legacyCyclesValue: marketScanRunnerConfirmCyclesRaw,
-        legacyProvided: marketScanRunnerConfirmCyclesExplicit,
-        scanIntervalMs,
-      }),
-    );
+    const runnerConfirmResolution = yield* resolveCycleKnobResolutionEffect({
+      definition: runnerConfirmDef,
+      msValue: marketScanRunnerConfirmMsRaw,
+      msProvided: marketScanRunnerConfirmMsExplicit,
+      legacyCyclesValue: marketScanRunnerConfirmCyclesRaw,
+      legacyProvided: marketScanRunnerConfirmCyclesExplicit,
+      scanIntervalMs,
+    });
     const marketScanRunnerConfirmMs = runnerConfirmResolution.durationMs;
     const marketScanRunnerConfirmCycles = runnerConfirmResolution.effectiveCycles;
     // TTL for the rotation arm: the incumbent EXIT executes only while the

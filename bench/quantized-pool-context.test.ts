@@ -47,6 +47,7 @@ import {
 } from "../engine/strategy-service.js";
 import type { PoolMetrics, PoolState } from "../engine/types.js";
 import { makeBinArray, makePool } from "./helpers.js";
+import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 
 const POOL = "PoolQuantized111111111111111111111111111111111";
 
@@ -66,7 +67,7 @@ function metricsFixture(
   metricOverrides: Partial<PoolMetrics> = {},
 ): PoolMetrics {
   const pool = scenarioPool(poolOverrides);
-  return {
+  const metrics: PoolMetrics = {
     pool,
     binArray: makeBinArray(pool.activeBinId),
     tvlVelocity: 0,
@@ -81,6 +82,10 @@ function metricsFixture(
     farmAprPct: null,
     netDriftBins: 0,
     ...metricOverrides,
+  };
+  return {
+    ...metrics,
+    feeIlModel: metricOverrides.feeIlModel ?? feeIlModelForRatio(metrics.feeIlRatio),
   };
 }
 

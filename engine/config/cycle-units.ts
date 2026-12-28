@@ -28,7 +28,9 @@
  * canonical MS key wins.
  */
 
+import * as Effect from "effect/Effect";
 import { effectiveCyclesForDurationKernel } from "../blood-config-units-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
 
 export const DEFAULT_SCAN_INTERVAL_MS = 600_000;
 
@@ -179,4 +181,48 @@ export async function resolveCycleKnobResolution(
     durationSource: "default",
     derived: true,
   };
+}
+
+/** Fail-safe resolution used when the Blood cycle kernel seam rejects: any
+ *  derived window falls back to the shared 2-cycle anti-phantom floor. */
+function cycleKnobResolutionFailSafe(input: CycleKnobResolutionInput): CycleKnobResolution {
+  const { definition, scanIntervalMs } = input;
+  const cadence =
+    Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
+      ? scanIntervalMs
+      : DEFAULT_SCAN_INTERVAL_MS;
+  if (input.msProvided) {
+    return {
+      durationMs: input.msValue,
+      effectiveCycles: 2,
+      durationSource: "ms-explicit",
+      derived: true,
+    };
+  }
+  if (input.legacyProvided) {
+    return {
+      durationMs: input.legacyCyclesValue * cadence,
+      effectiveCycles: input.legacyCyclesValue,
+      durationSource: "legacy-cycles",
+      derived: false,
+    };
+  }
+  return {
+    durationMs: definition.defaultMs,
+    effectiveCycles: 2,
+    durationSource: "default",
+    derived: true,
+  };
+}
+
+/** Effect seam for config loaders: the rejection lands on the typed channel
+ *  and resolves through {@link cycleKnobResolutionFailSafe}. */
+export function resolveCycleKnobResolutionEffect(
+  input: CycleKnobResolutionInput,
+): Effect.Effect<CycleKnobResolution> {
+  return failOpenPromise(
+    "config.cycle-units",
+    () => resolveCycleKnobResolution(input),
+    () => cycleKnobResolutionFailSafe(input),
+  );
 }

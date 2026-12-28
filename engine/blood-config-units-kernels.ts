@@ -122,7 +122,7 @@ async function dispatch(
   } catch (error) {
     const code = error instanceof BloodKernelWorkerError ? error.code : "worker_crashed";
     const message = error instanceof Error ? error.message : String(error);
-    logger.warn(
+    logger.debug(
       `[${FAMILY}] Blood kernel unavailable (${code}: ${message}) — applying the documented failure policy`,
     );
     return null;

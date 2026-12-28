@@ -1203,16 +1203,19 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             return false;
           }
           const minFeeIlRatioPpb = BigInt(policy.feeIlHardFloorPpm) * 1000n;
-          const blocked = yield* Effect.promise(() =>
-            evaluateFeeIlEnterBlockedKernel({
-              model: pool.feeIlModel,
-              feesMeasured: true,
-              mature: false,
-              binUtilizationKnown: pool.known.binUtilization,
-              ilProtectionEnabled: true,
-              minFeeIlRatioPpb,
-              candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm ?? 0) * 1500n,
-            }),
+          const blocked = yield* failOpenPromise(
+            "cycle.fee-il-enter-floor-blood",
+            () =>
+              evaluateFeeIlEnterBlockedKernel({
+                model: pool.feeIlModel,
+                feesMeasured: true,
+                mature: false,
+                binUtilizationKnown: pool.known.binUtilization,
+                ilProtectionEnabled: true,
+                minFeeIlRatioPpb,
+                candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm ?? 0) * 1500n,
+              }),
+            () => true,
           );
           if (!feeIlEnterFloorRejected(frame.quantized, blocked)) return false;
           yield* rt.audit
@@ -1397,20 +1400,24 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         () => runBloodEntryBatch(requests, { pool: frame.poolAddress }),
         () => null,
       );
-      const feeIlPasses: boolean = yield* Effect.promise(() => {
-        if (policy.minFeeIlRatioPpm === null) {
-          return Promise.resolve(!pool.known.feesMeasured);
-        }
-        return evaluateFeeIlCandidateLegKernel({
-          model: pool.feeIlModel,
-          feesMeasured: pool.known.feesMeasured,
-          mature: false,
-          binUtilizationKnown: pool.known.binUtilization,
-          ilProtectionEnabled: policy.ilProtectionEnabled,
-          minFeeIlRatioPpb: BigInt(policy.minFeeIlRatioPpm) * 1000n,
-          candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm) * 1500n,
-        });
-      });
+      const feeIlPasses: boolean = yield* failOpenPromise(
+        "cycle.fee-il-candidate-leg-blood",
+        () => {
+          if (policy.minFeeIlRatioPpm === null) {
+            return Promise.resolve(!pool.known.feesMeasured);
+          }
+          return evaluateFeeIlCandidateLegKernel({
+            model: pool.feeIlModel,
+            feesMeasured: pool.known.feesMeasured,
+            mature: false,
+            binUtilizationKnown: pool.known.binUtilization,
+            ilProtectionEnabled: policy.ilProtectionEnabled,
+            minFeeIlRatioPpb: BigInt(policy.minFeeIlRatioPpm) * 1000n,
+            candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm) * 1500n,
+          });
+        },
+        () => !pool.known.feesMeasured,
+      );
       let candidateKernel: CandidateGateKernelDecisions;
       if (batchResult !== null) {
         const volume: VolumeAuthDecision | undefined =

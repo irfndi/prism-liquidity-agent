@@ -9,6 +9,7 @@ import { positionsForPool } from "../execution-helpers.js";
 import { isStableOrSol } from "../market-gate.js";
 import { EntryPrepService } from "../services.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { drawdownPct, usdToSol } from "../sol-equity.js";
 import { riskConfigFromAppConfig } from "../risk-service.js";
 import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
@@ -493,12 +494,15 @@ function runEvaluatePool(
     frame.highVol =
       rt.config.volatilityExitStddev !== undefined
         ? isHighVolatility(frame.volatilityStddev, rt.config.volatilityExitStddev)
-        : yield* Effect.promise(() =>
-            isHighVolatilityPriceBps(
-              frame.volatilityStddev,
-              frame.pool.binStep,
-              rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
-            ),
+        : yield* failOpenPromise(
+            "cycle.high-volatility-blood",
+            () =>
+              isHighVolatilityPriceBps(
+                frame.volatilityStddev,
+                frame.pool.binStep,
+                rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
+              ),
+            () => false,
           );
     if (!frame.gateDegraded) {
       if (needsBloodEntryGeometry(rt, frame)) {
@@ -591,18 +595,21 @@ function runEvaluatePool(
     // Resolve the deposit distribution for entries: a concrete configured
     // shape is used as-is; `auto` picks per pool from the recent volatility
     // regime (see recommendStrategy). `spot` is the default.
-    frame.entryStrategySpec = yield* Effect.promise(() =>
-      rt.resolveEntryStrategySpec(
-        rt.config.entryStrategyType,
-        frame.volatilityStddev,
-        rt.config.volatilityExitStddev,
-        frame.netDriftBins,
-        undefined,
-        undefined,
-        frame.pool.binStep,
-        rt.config.volatilityExitPriceBps,
-        rt.config.volatilityExitStddev,
-      ),
+    frame.entryStrategySpec = yield* failOpenPromise(
+      "cycle.entry-strategy-spec-blood",
+      () =>
+        rt.resolveEntryStrategySpec(
+          rt.config.entryStrategyType,
+          frame.volatilityStddev,
+          rt.config.volatilityExitStddev,
+          frame.netDriftBins,
+          undefined,
+          undefined,
+          frame.pool.binStep,
+          rt.config.volatilityExitPriceBps,
+          rt.config.volatilityExitStddev,
+        ),
+      () => "spot" as const,
     );
     yield* rt.processDecisionTail(
       frame.rawDecisions,

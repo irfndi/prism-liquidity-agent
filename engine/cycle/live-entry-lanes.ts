@@ -744,18 +744,21 @@ export function runEnterSlotPhase(
               if (yield* checkLaunchTokenRisk()) return true;
               const launchEntryStrategySpec = frame.solBidResearch
                 ? "spot"
-                : yield* Effect.promise(() =>
-                    rt.resolveEntryStrategySpec(
-                      rt.config.launchEntryStrategyType ?? rt.config.entryStrategyType,
-                      frame.volatilityStddev,
-                      rt.config.volatilityExitStddev,
-                      frame.netDriftBins,
-                      undefined,
-                      undefined,
-                      frame.pool.binStep,
-                      rt.config.volatilityExitPriceBps,
-                      rt.config.volatilityExitStddev,
-                    ),
+                : yield* failOpenPromise(
+                    "cycle.launch-entry-strategy-blood",
+                    () =>
+                      rt.resolveEntryStrategySpec(
+                        rt.config.launchEntryStrategyType ?? rt.config.entryStrategyType,
+                        frame.volatilityStddev,
+                        rt.config.volatilityExitStddev,
+                        frame.netDriftBins,
+                        undefined,
+                        undefined,
+                        frame.pool.binStep,
+                        rt.config.volatilityExitPriceBps,
+                        rt.config.volatilityExitStddev,
+                      ),
+                    () => "spot" as const,
                   );
               frame.rawDecisions.push({
                 action: "ENTER",
@@ -1800,14 +1803,17 @@ export function runEnterSlotPhase(
               rt.config.takeProfitPct,
               rt.config.trailingStopPct,
             );
-            yield* Effect.promise(() =>
-              pushNormalEnterDecision({
-                positionSizeUsd,
-                halved: enterSize.halved,
-                stress: enterSize.stress,
-                tpLadder,
-                supportRangePlan: effectiveSupportRangePlan,
-              }),
+            yield* failOpenPromise(
+              "cycle.normal-enter-decision-blood",
+              () =>
+                pushNormalEnterDecision({
+                  positionSizeUsd,
+                  halved: enterSize.halved,
+                  stress: enterSize.stress,
+                  tpLadder,
+                  supportRangePlan: effectiveSupportRangePlan,
+                }),
+              () => undefined,
             );
           }
           return true;

@@ -696,17 +696,21 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     if (tpExit !== null) return Effect.succeed(tpExit);
     // Stale marks disable only the drawdown input (peakValueUsd null);
     // timebox / volume-decay / fee-IL are mark-independent and still vote.
-    return Effect.promise(async () => {
-      const launchExitEval = await frame.launchExitEvaluation(pos, fees);
-      if (!launchExitEval.exit) return null;
-      // The peak is NOT deleted here: the exit decision may still be
-      // blocked downstream — the peak stays until the position actually
-      // closes (see the launchPeakFees1h prune in the close path).
-      const launchReason = launchExitEval.reason ?? "exit";
-      return {
-        reasoning: `[launch-${launchReason}] ${frame.describeLaunchExitReason(launchReason, pos, fees)}`,
-      };
-    });
+    return failOpenPromise(
+      "cycle.launch-exit-evaluation-blood",
+      async () => {
+        const launchExitEval = await frame.launchExitEvaluation(pos, fees);
+        if (!launchExitEval.exit) return null;
+        // The peak is NOT deleted here: the exit decision may still be
+        // blocked downstream — the peak stays until the position actually
+        // closes (see the launchPeakFees1h prune in the close path).
+        const launchReason = launchExitEval.reason ?? "exit";
+        return {
+          reasoning: `[launch-${launchReason}] ${frame.describeLaunchExitReason(launchReason, pos, fees)}`,
+        };
+      },
+      () => null,
+    );
   }
   // Runner scale-in (Heart Attack step 2): the dip band TRACKS the falling
   // price — re-anchor at dip% below the NEW price and top up with fresh
@@ -1494,14 +1498,13 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     });
   }
   function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    // The unified pure exit verdict carries every guard: measured (datapi)
-    // fees only — a fabricated/modeled-low ratio never forces an exit — plus
-    // the binUtilizationKnown veto and the hold-bias suppression. The Blood
-    // `fee-il` kernel is the primary decision; an unavailable kernel fails
-    // SAFE (no exit).
     return Effect.gen(function* () {
       const context = liveExitContextFor(pos);
-      const fires = yield* Effect.promise(() => evaluateLiveFeeIlExit(context));
+      const fires = yield* failOpenPromise(
+        "cycle.fee-il-exit-blood",
+        () => evaluateLiveFeeIlExit(context),
+        () => false,
+      );
       const verdict = evaluateFeeIlExit(context, fires);
       if (!verdict.fires) return null;
       if (verdict.suppressedByHoldBias) {

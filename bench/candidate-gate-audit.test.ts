@@ -12,6 +12,7 @@ import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type AuditApi } from "../engine/services.js";
 import type { AgentDecision, PoolMetrics } from "../engine/types.js";
+import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 import {
   asOwner,
   makeAdapter,
@@ -307,6 +308,7 @@ const replayMetrics: PoolMetrics = {
   binArray: {} as PoolMetrics["binArray"],
   tvlVelocity: 0,
   feeIlRatio: 3,
+  feeIlModel: feeIlModelForRatio(3),
   volumeAuthenticity: 0.9,
   binUtilization: 0.8,
   provenance: "datapi",

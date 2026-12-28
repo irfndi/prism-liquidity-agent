@@ -815,8 +815,16 @@ export function installRebalanceEvaluationHelpers(
         );
         return null;
       }
-      const { normalizedLabel, thresholdLabel } = yield* Effect.promise(() =>
-        volatilityExitLabels(frame.volatilityStddev, frame.pool.binStep, rt.config),
+      const { normalizedLabel, thresholdLabel } = yield* failOpenPromise(
+        "cycle.volatility-exit-labels-blood",
+        () => volatilityExitLabels(frame.volatilityStddev, frame.pool.binStep, rt.config),
+        () => ({
+          normalizedLabel: "",
+          thresholdLabel:
+            rt.config.volatilityExitStddev !== undefined
+              ? `${rt.config.volatilityExitStddev} bins (legacy override)`
+              : `${rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS} bps`,
+        }),
       );
       logger.info(
         `[vol-gate] EXITING ${frame.poolAddress} (${pos.positionId}) — high volatility (stddev=${frame.volatilityStddev.toFixed(2)} bins${normalizedLabel}, threshold=${thresholdLabel}). Drift=${(driftPct * 100).toFixed(0)}%`,
