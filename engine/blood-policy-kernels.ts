@@ -12,6 +12,12 @@
  * promotion gate (cohort floor + promotion conjunction) is Blood primary
  * (Phase 4 batch 15) with the same no-twin primary dispatch.
  *
+ * The `tx-priority`, `strategy-guards` and `version-policy` families are
+ * Blood-primary (Phase 4 batch 12): they always dispatch through the
+ * persistent worker regardless of the opt-in worker/shadow flags and keep no
+ * TypeScript twin, with each kernel's `fallback` encoding its documented
+ * worker-unavailable failure policy.
+ *
  * The remaining families dispatch through the persistent batched worker
  * (`PRISM_BLOOD_KERNEL_WORKER=1`) with the shadow comparison mode
  * (`PRISM_BLOOD_KERNEL_SHADOW=1`). With both flags off their existing
@@ -37,7 +43,6 @@ import {
 import type { RebalanceDirection } from "./rebalance-policy.js";
 import { createLogger } from "./logger.js";
 import type { ActionType, JsonValue } from "./types.js";
-import { driftGateRejected } from "./strategy-service.js";
 import { buildSystemOneReport, type SystemOneReportDecisions } from "./systemone-report.js";
 import {
   decodeToken2022Mint,
@@ -45,7 +50,7 @@ import {
   type Token2022ScreenInput,
   type Token2022ScreenResult,
 } from "./token2022-screen.js";
-import { versionPolicyBlocksAction, type VersionPolicyEvaluation } from "./version-policy.js";
+import type { VersionPolicyEvaluation } from "./version-policy.js";
 
 const logger = createLogger("blood-policy-kernels");
 
@@ -410,22 +415,23 @@ interface ClampedTxPriority {
   readonly lamports: number;
 }
 
-function txPriorityTsOracle(
-  computeUnitLimit: number | null,
-  maxFeeLamports: number | null,
-  requested: number | null,
-): ClampedTxPriority {
-  if (computeUnitLimit === null || maxFeeLamports === null || requested === null) {
-    return { microLamports: 0, lamports: 0 };
-  }
-  const allowed = (BigInt(maxFeeLamports) * 1_000_000n) / BigInt(computeUnitLimit);
-  const requestedBig = BigInt(requested);
-  const clamped = requestedBig < allowed ? requestedBig : allowed;
-  if (clamped <= 0n) return { microLamports: 0, lamports: 0 };
-  const lamports = (BigInt(computeUnitLimit) * clamped) / 1_000_000n;
-  return { microLamports: Number(clamped), lamports: Number(lamports) };
+/**
+ * Worker-unavailable failure policy for the priority-fee clamp: fail SAFE to
+ * a zero fee. Priority fees are an optimization, never a spend requirement:
+ * zero adds no instruction (or replaces a stale dynamic price with an explicit
+ * zero), so the hard lamport cap can never be exceeded while the transaction
+ * still submits.
+ */
+function txPriorityFailurePolicy(): ClampedTxPriority {
+  return { microLamports: 0, lamports: 0 };
 }
 
+/**
+ * Blood-primary capped priority-fee selection input. Dispatches the
+ * `tx-priority` kernel regardless of the opt-in worker/shadow flags; a worker
+ * outage, malformed response, or unrepresentable input applies
+ * `txPriorityFailurePolicy` (zero fee).
+ */
 export async function clampedPriorityFeeKernel(
   params: CappedPriorityFeeKernelParams,
   deps: PolicyKernelDeps = {},
@@ -437,16 +443,13 @@ export async function clampedPriorityFeeKernel(
     params.isExit === true && exitFee !== null
       ? exitFee
       : boundedPositiveIntegerKernel(params.microLamports);
-  const fallback = () => txPriorityTsOracle(computeUnitLimit, maxFeeLamports, requested);
-  const oracle = fallback();
   if (
     computeUnitLimit === null ||
     maxFeeLamports === null ||
     requested === null ||
-    BigInt(maxFeeLamports) * 1_000_000n > (1n << 64n) - 1n ||
-    BigInt(computeUnitLimit) * BigInt(oracle.microLamports) > (1n << 64n) - 1n
+    BigInt(maxFeeLamports) * 1_000_000n > (1n << 64n) - 1n
   ) {
-    return oracle;
+    return txPriorityFailurePolicy();
   }
   const args: JsonValue = {
     cases: [
@@ -455,8 +458,8 @@ export async function clampedPriorityFeeKernel(
         cu_limit: computeUnitLimit,
         max_fee: maxFeeLamports,
         requested,
-        expected_micro_lamports: oracle.microLamports,
-        expected_lamports: oracle.lamports,
+        expected_micro_lamports: 0,
+        expected_lamports: 0,
       },
     ],
   };
@@ -466,7 +469,8 @@ export async function clampedPriorityFeeKernel(
         family: KERNEL_FAMILY.txPriority,
         args,
         schema: txPriorityRowSchema,
-        fallback,
+        fallback: txPriorityFailurePolicy,
+        primary: true,
       },
     ] as const,
     deps,
@@ -492,14 +496,29 @@ function strategyGuardArgs(overrides: {
   };
 }
 
+/**
+ * Worker-unavailable failure policy for the drift ENTER hard-floor gate:
+ * fail CLOSED (reject). An ENTER is irreversible spend, so an unavailable
+ * momentum-floor check must not silently admit a pool; the deterministic
+ * facts-based drift gate stays active independently.
+ */
+function driftGateFailurePolicy(): boolean {
+  return true;
+}
+
+/**
+ * Blood-primary `[drift-gate]` ENTER hard-floor predicate. Dispatches the
+ * `strategy-guards` `drift_rejects` kernel regardless of the opt-in
+ * worker/shadow flags; an unavailable worker or unrepresentable (non-safe
+ * integer / positive-floor) input applies `driftGateFailurePolicy`.
+ */
 export async function driftGateRejectedKernel(
   netDriftBins: number,
   maxNegativeDriftBins: number,
   deps: PolicyKernelDeps = {},
 ): Promise<boolean> {
-  const fallback = driftGateRejected(netDriftBins, maxNegativeDriftBins);
   if (!safeInt(netDriftBins) || !safeInt(maxNegativeDriftBins) || maxNegativeDriftBins > 0) {
-    return fallback;
+    return driftGateFailurePolicy();
   }
   const args = strategyGuardArgs({
     drift: [
@@ -508,7 +527,7 @@ export async function driftGateRejectedKernel(
         neg: netDriftBins < 0,
         mag: Math.abs(netDriftBins),
         floor_mag: -maxNegativeDriftBins,
-        expected_rejects: fallback,
+        expected_rejects: false,
       },
     ],
   });
@@ -518,7 +537,8 @@ export async function driftGateRejectedKernel(
         family: KERNEL_FAMILY.strategyGuards,
         args,
         schema: strategyGuardRowSchema,
-        fallback: () => fallback,
+        fallback: driftGateFailurePolicy,
+        primary: true,
       },
     ] as const,
     deps,
@@ -526,13 +546,17 @@ export async function driftGateRejectedKernel(
   return rejects;
 }
 
+/**
+ * Blood-primary `[paper-fee-accrual]` predicate. Worker-unavailable failure
+ * policy: fail CLOSED to no accrual — never book paper fee income without the
+ * verified provenance decision.
+ */
 export async function paperFeeAccrualAllowedKernel(
   paperTrading: boolean,
   positionPubKey: string | null | undefined,
   statsSource: string | null | undefined,
   deps: PolicyKernelDeps = {},
 ): Promise<boolean> {
-  const fallback = paperTrading && positionPubKey == null && statsSource === "datapi";
   const args = strategyGuardArgs({
     accrual: [
       {
@@ -540,7 +564,7 @@ export async function paperFeeAccrualAllowedKernel(
         paper: paperTrading,
         onchain: positionPubKey != null,
         datapi: statsSource === "datapi",
-        expected_allowed: fallback,
+        expected_allowed: false,
       },
     ],
   });
@@ -550,7 +574,8 @@ export async function paperFeeAccrualAllowedKernel(
         family: KERNEL_FAMILY.strategyGuards,
         args,
         schema: strategyGuardRowSchema,
-        fallback: () => fallback,
+        fallback: () => false,
+        primary: true,
       },
     ] as const,
     deps,
@@ -750,12 +775,18 @@ const versionPolicyRowSchema = z
   .length(1)
   .transform((rows) => rows[0]?.verdict ?? false);
 
+/**
+ * Blood-primary version-policy ENTER-only action gate. Dispatches the
+ * `version-policy` `blocks_action` kernel regardless of the opt-in worker or
+ * shadow flags. Worker-unavailable failure policy: fail OPEN (do not block
+ * ENTER), matching the module's documented trust model that no policy
+ * verification outage may halt trading; only ENTER can ever be blocked.
+ */
 export async function versionPolicyBlocksActionKernel(
   action: string,
   evaluation: Pick<VersionPolicyEvaluation, "blocksEnter">,
   deps: PolicyKernelDeps = {},
 ): Promise<boolean> {
-  const fallback = versionPolicyBlocksAction(action, evaluation);
   const actionCode = versionPolicyActionCode(action);
   const args: JsonValue = {
     blocks_action: [
@@ -764,7 +795,7 @@ export async function versionPolicyBlocksActionKernel(
         action,
         action_code: actionCode,
         blocks_enter: evaluation.blocksEnter === true,
-        expected_blocked: fallback,
+        expected_blocked: false,
       },
     ],
     blocks_enter: [],
@@ -775,7 +806,8 @@ export async function versionPolicyBlocksActionKernel(
         family: KERNEL_FAMILY.versionPolicy,
         args,
         schema: versionPolicyRowSchema,
-        fallback: () => fallback,
+        fallback: () => false,
+        primary: true,
       },
     ] as const,
     deps,

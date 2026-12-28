@@ -26,6 +26,8 @@ import {
   normalizeGeckoOhlcvToPoolPrice,
 } from "../gecko-ohlcv-service.js";
 import { failOpenPromise } from "../promise-seam.js";
+import { driftGateRejectedKernel } from "../blood-policy-kernels.js";
+import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
 import {
   evaluateSupportRangeLifecycleExit,
   parseSupportRangeEntryMeta,
@@ -197,6 +199,13 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       ) {
         return frame.advisory.idleConsult;
       }
+      const driftReject = yield* Effect.tryPromise(() =>
+        driftGateRejectedKernel(
+          frame.netDriftBins,
+          rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
+          { pool: frame.poolAddress },
+        ),
+      ).pipe(Effect.catch(() => Effect.succeed(true)));
       const heuristic = buildSystemOneShadowHeuristic({
         entryStrategyType: rt.config.entryStrategyType,
         volatilityStddev: frame.volatilityStddev,
@@ -204,7 +213,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         volatilityExitPriceBps: rt.config.volatilityExitPriceBps,
         binStep: frame.pool.binStep,
         netDriftBins: frame.netDriftBins,
-        maxNegativeDriftBins: rt.config.marketScanMaxNegativeDriftBins,
+        driftReject,
       });
       if (rt.systemOneBatchQueue !== null) {
         rt.systemOneBatchQueue.set(cacheKey, {

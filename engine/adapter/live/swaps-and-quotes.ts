@@ -628,7 +628,16 @@ export function createSwaps(
             ),
           );
         }
-        applyLegacyTransactionGuards(legacy, false, true);
+        yield* Effect.tryPromise({
+          try: () => applyLegacyTransactionGuards(legacy, false, true),
+          catch: (cause) =>
+            swapValidationError(
+              "prepare",
+              "malformed_payload",
+              cause instanceof Error ? cause.message : "Outbound swap guards failed",
+              cause,
+            ),
+        });
         // Re-verify the exact bytes about to be signed (guards may have
         // rewritten the ComputeBudget price) under the configured
         // priority-fee ceiling.
@@ -719,7 +728,7 @@ export function createSwaps(
           ),
         );
       }
-      const guardedVersioned = yield* Effect.try({
+      const guardedVersioned = yield* Effect.tryPromise({
         try: () =>
           applyVersionedTransactionGuards(versioned, false, true, {
             outboundGuardsEnabled,

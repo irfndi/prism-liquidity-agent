@@ -181,7 +181,7 @@ export interface AdapterRuntimeContext {
     tx: Transaction,
     isExit: boolean,
     includeJitoDontFront: boolean,
-  ) => void;
+  ) => Promise<void>;
   readonly legacyTransactionWireSizeOrNull: (tx: Transaction) => number | null;
   readonly getDlmm: (poolAddress: string) => Effect.Effect<MeteoraDlmmClient, Error>;
   readonly getPoolImmutableMeta: (poolAddress: string) => Effect.Effect<PoolImmutableMeta, Error>;
@@ -1368,13 +1368,13 @@ export function createAdapterRuntimeContext(
       );
     }
 
-    function priorityFeeInstructionsFor(
+    async function priorityFeeInstructionsFor(
       instructions: ReadonlyArray<TransactionInstruction>,
       isExit: boolean,
-    ): TransactionInstruction[] {
+    ): Promise<TransactionInstruction[]> {
       // Legacy + compiled paths share ONE selection so a cached dynamic
       // estimate applies identically to both transaction formats.
-      const selected = selectedPriorityFeeInstruction(
+      const selected = await selectedPriorityFeeInstruction(
         resolveComputeUnitLimit(instructions),
         priorityFeeSelection(isExit),
       );
@@ -1399,13 +1399,13 @@ export function createAdapterRuntimeContext(
       return next;
     }
 
-    function withGuardedInstructions(
+    async function withGuardedInstructions(
       instructions: ReadonlyArray<TransactionInstruction>,
       isExit: boolean,
       includeJitoDontFront: boolean,
-    ): TransactionInstruction[] {
+    ): Promise<TransactionInstruction[]> {
       const next = [...instructions];
-      const feeInstructions = priorityFeeInstructionsFor(instructions, isExit);
+      const feeInstructions = await priorityFeeInstructionsFor(instructions, isExit);
       if (feeInstructions.length > 0) {
         const feeInstruction = feeInstructions[0]!;
         const existingIndex = next.findIndex(isSetComputeUnitPriceInstruction);
@@ -1429,14 +1429,14 @@ export function createAdapterRuntimeContext(
       }
     }
 
-    function applyLegacyTransactionGuards(
+    async function applyLegacyTransactionGuards(
       tx: Transaction,
       isExit: boolean,
       includeJitoDontFront: boolean,
-    ): void {
+    ): Promise<void> {
       if (!outboundGuardsEnabled) return;
       const original = tx.instructions;
-      const guarded = withGuardedInstructions(original, isExit, includeJitoDontFront);
+      const guarded = await withGuardedInstructions(original, isExit, includeJitoDontFront);
       const unchanged =
         guarded.length === original.length &&
         guarded.every((instruction, index) => instruction === original[index]);
@@ -1704,7 +1704,10 @@ export function createAdapterRuntimeContext(
         );
         tx.feePayer = wallet.publicKey;
         tx.recentBlockhash = blockhash;
-        applyLegacyTransactionGuards(tx, false, false);
+        yield* Effect.tryPromise({
+          try: () => applyLegacyTransactionGuards(tx, false, false),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
         tx.sign(wallet);
 
         const signature = yield* sendRawTransaction(tx.serialize(), {

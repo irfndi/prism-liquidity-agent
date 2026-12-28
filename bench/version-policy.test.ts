@@ -17,7 +17,6 @@ import {
   persistVersionPolicyCache,
   persistVersionPolicyForceHalt,
   resolveStoredVersionPolicy,
-  versionPolicyBlocksAction,
   versionPolicyCache,
   versionPolicyCachedAt,
   versionPolicyFirstObservedAt,
@@ -27,6 +26,7 @@ import {
   type VersionPolicyDocument,
   type VersionPolicyForceHaltRecord,
 } from "../engine/version-policy.js";
+import { versionPolicyBlocksActionKernel } from "../engine/blood-policy-kernels.js";
 import { refreshVersionPolicyCache } from "../engine/update-check.js";
 import {
   asFetch,
@@ -427,9 +427,9 @@ describe("version policy pure evaluation + signature security", () => {
     expect(forceDisabled.blocksEnter).toBe(false);
   });
 
-  it("versionPolicyBlocksAction blocks ONLY ENTER", () => {
+  it("versionPolicyBlocksActionKernel blocks ONLY ENTER", async () => {
     const halted = { blocksEnter: true };
-    expect(versionPolicyBlocksAction("ENTER", halted)).toBe(true);
+    expect(await versionPolicyBlocksActionKernel("ENTER", halted)).toBe(true);
     for (const action of [
       "EXIT",
       "REBALANCE",
@@ -441,15 +441,15 @@ describe("version policy pure evaluation + signature security", () => {
       "",
       "enter",
     ]) {
-      expect(versionPolicyBlocksAction(action, halted), action).toBe(false);
+      expect(await versionPolicyBlocksActionKernel(action, halted), action).toBe(false);
     }
-    expect(versionPolicyBlocksAction("ENTER", { blocksEnter: false })).toBe(false);
+    expect(await versionPolicyBlocksActionKernel("ENTER", { blocksEnter: false })).toBe(false);
   });
 
   it("fast-check properties: non-ENTER never blocked and fail-open states never block ENTER", async () => {
     await fc.assert(
-      fc.property(fc.string(), fc.boolean(), (action, blocksEnter) => {
-        const blocked = versionPolicyBlocksAction(action, { blocksEnter });
+      fc.asyncProperty(fc.string(), fc.boolean(), async (action, blocksEnter) => {
+        const blocked = await versionPolicyBlocksActionKernel(action, { blocksEnter });
         expect(blocked).toBe(action === "ENTER" && blocksEnter);
         if (action !== "ENTER") expect(blocked).toBe(false);
       }),

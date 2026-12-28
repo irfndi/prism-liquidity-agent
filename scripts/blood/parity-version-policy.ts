@@ -1,13 +1,14 @@
 // Parity family: version-policy ENTER-gate kernels.
 //
-// TS oracles are `versionPolicyBlocksAction` and `evaluateVersionPolicy` in
-// `engine/version-policy.ts`; fixtures come from
+// The action-block gate is Blood-primary with its TypeScript twin retired
+// (Phase 4 batch 12): the committed fixture's `expected_blocked` values are the
+// frozen oracle for `blocks_action`. `evaluateVersionPolicy` remains TypeScript
+// and still recomputes every `blocks_enter` state row. Fixtures come from
 // `scripts/blood/gen-version-policy-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   evaluateVersionPolicy,
-  versionPolicyBlocksAction,
   type EvaluateVersionPolicyInput,
 } from "../../engine/version-policy.js";
 
@@ -44,7 +45,6 @@ const versionPolicyRow = z.object({
   verdict: z.boolean(),
 });
 
-type ActionCase = z.infer<typeof actionCase>;
 type StateCase = z.infer<typeof stateCase>;
 type VersionPolicyFixture = z.infer<typeof versionPolicyFixture>;
 type VersionPolicyRow = z.infer<typeof versionPolicyRow>;
@@ -77,20 +77,8 @@ function evaluationInput(c: StateCase): EvaluateVersionPolicyInput {
   };
 }
 
-function expectAction(c: ActionCase): boolean {
-  return versionPolicyBlocksAction(c.action, { blocksEnter: c.blocks_enter });
-}
-
 function expectState(c: StateCase): boolean {
   return evaluateVersionPolicy(evaluationInput(c)).blocksEnter;
-}
-
-function checkActionRow(c: ActionCase): Diff[] {
-  const want = expectAction(c);
-  if (want !== c.expected_blocked) {
-    return [`${c.name}.expected_blocked: TS now ${want}, fixture ${c.expected_blocked}`];
-  }
-  return [];
 }
 
 function checkStateRow(c: StateCase): Diff[] {
@@ -138,10 +126,7 @@ const versionPolicy = {
   checkFixture(text: string): Diff[] {
     const parsed = versionPolicyFixture.safeParse(JSON.parse(text));
     if (!parsed.success) return [`version-policy fixture malformed: ${parsed.error.message}`];
-    return [
-      ...parsed.data.blocks_action.flatMap(checkActionRow),
-      ...parsed.data.blocks_enter.flatMap(checkStateRow),
-    ];
+    return parsed.data.blocks_enter.flatMap(checkStateRow);
   },
   compare(text: string, output: string): Diff[] {
     const parsed = versionPolicyFixture.safeParse(JSON.parse(text));

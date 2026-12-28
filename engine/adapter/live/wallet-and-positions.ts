@@ -1021,7 +1021,10 @@ export function createWalletAndPositions(
           );
           closeTx.feePayer = owner;
           closeTx.recentBlockhash = blockhash;
-          applyLegacyTransactionGuards(closeTx, true, true);
+          yield* Effect.tryPromise({
+            try: () => applyLegacyTransactionGuards(closeTx, true, true),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
           closeTx.sign(wallet!);
           const signature = yield* sendRawTransaction(closeTx.serialize(), {
             skipPreflight: false,
@@ -1554,7 +1557,10 @@ export function createWalletAndPositions(
               recentBlockhash: blockhash,
             });
             tx.add(...freshPlan.instructions);
-            applyLegacyTransactionGuards(tx, false, false);
+            yield* Effect.tryPromise({
+              try: () => applyLegacyTransactionGuards(tx, false, false),
+              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+            });
             const wireSize = legacyTransactionWireSizeOrNull(tx);
             if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
               const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);

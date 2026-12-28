@@ -8,11 +8,7 @@
 import { type AppConfig } from "../config-service.js";
 import { ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
 import { type DbApi, type MeteoraPoolStats } from "../services.js";
-import {
-  DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-  driftGateRejected,
-  recommendStrategy,
-} from "../strategy-service.js";
+import { recommendStrategy } from "../strategy-service.js";
 import {
   SYSTEMONE_CONTRACT_VERSION,
   SYSTEMONE_THRESHOLDS,
@@ -263,7 +259,8 @@ interface SystemOneShadowHeuristicInputs {
   readonly volatilityExitPriceBps?: number | undefined;
   readonly binStep?: number | undefined;
   readonly netDriftBins: number;
-  readonly maxNegativeDriftBins: number | undefined;
+  /** Blood-primary `drift_rejects` verdict computed by the caller. */
+  readonly driftReject: boolean;
 }
 
 export function buildSystemOneShadowHeuristic(
@@ -285,10 +282,7 @@ export function buildSystemOneShadowHeuristic(
         });
   return {
     deposit,
-    driftReject: driftGateRejected(
-      inputs.netDriftBins,
-      inputs.maxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-    ),
+    driftReject: inputs.driftReject,
   };
 }
 

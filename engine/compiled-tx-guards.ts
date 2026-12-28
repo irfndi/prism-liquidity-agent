@@ -151,14 +151,14 @@ function compiledSetComputeUnitPriceIndex(parts: MutableMessageParts): number {
   });
 }
 
-function applyCompiledPriorityFee(
+async function applyCompiledPriorityFee(
   parts: MutableMessageParts,
   message: MessageV0,
   originalKeyCount: number,
   isExit: boolean,
   selection: PriorityFeeSelection,
-): boolean {
-  const feeInstruction: TransactionInstruction | undefined = selectedPriorityFeeInstruction(
+): Promise<boolean> {
+  const feeInstruction: TransactionInstruction | undefined = await selectedPriorityFeeInstruction(
     conservativeCompiledComputeUnitLimit(parts),
     { ...selection, isExit },
   );
@@ -262,18 +262,18 @@ function fitGuardedTransaction(
  * unmarked original there would silently bypass the opt-in protection on
  * exactly the large swaps that need it.
  */
-export function applyVersionedTransactionGuards(
+export async function applyVersionedTransactionGuards(
   tx: VersionedTransaction,
   isExit: boolean,
   includeJitoDontFront: boolean,
   options: CompiledGuardOptions,
-): VersionedTransaction {
+): Promise<VersionedTransaction> {
   if (!options.outboundGuardsEnabled) return tx;
   const message = tx.message;
   if (!(message instanceof MessageV0)) return tx;
   const originalKeyCount = message.staticAccountKeys.length;
   const parts = copyMessageParts(message);
-  const feeChanged = applyCompiledPriorityFee(
+  const feeChanged = await applyCompiledPriorityFee(
     parts,
     message,
     originalKeyCount,

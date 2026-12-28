@@ -1,13 +1,13 @@
 // Parity family: prismd strategy guard kernels.
 //
-// TS oracles are `driftGateRejected`, `hasMeasuredFees`, and the paper
-// fee-accrual guard in `engine/cycle/live-pool-valuation.ts`; fixtures come
-// from `scripts/blood/gen-strategy-guard-fixtures.ts`.
+// The drift and paper fee-accrual predicates are Blood-primary with their
+// TypeScript twins retired (Phase 4 batch 12): the committed fixture's expected
+// values are the frozen oracle for both. `fee_known` remains TypeScript
+// (`hasMeasuredFees`) and still recomputes against the live helper. Fixtures
+// come from `scripts/blood/gen-strategy-guard-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { driftGateRejected } from "../../engine/strategy-service.js";
 import { hasMeasuredFees } from "../../engine/types.js";
-import { paperFeeAccrualAllowed } from "../../engine/cycle/live-pool-valuation.js";
 
 const driftCase = z.object({
   name: z.string(),
@@ -43,35 +43,15 @@ const strategyGuardRow = z.object({
   verdict: z.boolean(),
 });
 
-type DriftCase = z.infer<typeof driftCase>;
 type FeeKnownCase = z.infer<typeof feeKnownCase>;
-type AccrualCase = z.infer<typeof accrualCase>;
 type StrategyGuardFixture = z.infer<typeof strategyGuardFixture>;
 type StrategyGuardRow = z.infer<typeof strategyGuardRow>;
-
-function checkDriftRow(c: DriftCase): Diff[] {
-  const want = driftGateRejected(c.neg ? -c.mag : c.mag, -c.floor_mag);
-  return want === c.expected_rejects
-    ? []
-    : [`${c.name}.expected_rejects: TS now ${want}, fixture ${c.expected_rejects}`];
-}
 
 function checkFeeKnownRow(c: FeeKnownCase): Diff[] {
   const want = hasMeasuredFees({ provenance: c.provenance });
   return want === c.expected_known
     ? []
     : [`${c.name}.expected_known: TS now ${want}, fixture ${c.expected_known}`];
-}
-
-function checkAccrualRow(c: AccrualCase): Diff[] {
-  const want = paperFeeAccrualAllowed(
-    c.paper,
-    c.onchain ? "onchain" : null,
-    c.datapi ? "datapi" : "geckoterminal",
-  );
-  return want === c.expected_allowed
-    ? []
-    : [`${c.name}.expected_allowed: TS now ${want}, fixture ${c.expected_allowed}`];
 }
 
 function compareRows(f: StrategyGuardFixture, rows: ReadonlyArray<StrategyGuardRow>): Diff[] {
@@ -116,11 +96,7 @@ const strategyGuard = {
   checkFixture(text: string): Diff[] {
     const parsed = strategyGuardFixture.safeParse(JSON.parse(text));
     if (!parsed.success) return [`strategy-guard fixture malformed: ${parsed.error.message}`];
-    return [
-      ...parsed.data.drift.flatMap(checkDriftRow),
-      ...parsed.data.fee_known.flatMap(checkFeeKnownRow),
-      ...parsed.data.accrual.flatMap(checkAccrualRow),
-    ];
+    return parsed.data.fee_known.flatMap(checkFeeKnownRow);
   },
   compare(text: string, output: string): Diff[] {
     const parsed = strategyGuardFixture.safeParse(JSON.parse(text));

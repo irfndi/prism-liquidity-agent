@@ -81,7 +81,6 @@ import {
 } from "../universe-safety-exclusion.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
-import { failOpenPromise } from "../promise-seam.js";
 import { paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
@@ -98,18 +97,6 @@ import type { CompoundYieldGate } from "../compound-yield-gate.js";
  */
 function paperMarkAllowsOutsideAnchor(solBidResearch: boolean, pos: PositionRecord): boolean {
   return solBidResearch || isHotWindowSolBidPosition(pos);
-}
-
-/**
- * `[paper-fee-accrual]` predicate: paper mode, no on-chain position, and
- * datapi-measured fees. Freshness stays at the call site.
- */
-export function paperFeeAccrualAllowed(
-  paperTrading: boolean,
-  positionPubKey: string | null | undefined,
-  statsSource: PoolState["statsSource"],
-): boolean {
-  return paperTrading && positionPubKey == null && statsSource === "datapi";
 }
 
 export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
@@ -785,18 +772,14 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
           // did not read this cycle. Skip before the stamp so the next
           // fresh cycle accrues from the stored timestamp (capped 2x).
           if (!markInputsFresh) return;
-          const accrualAllowed = yield* failOpenPromise(
-            "live-valuation.paper-accrual-blood",
-            () =>
-              paperFeeAccrualAllowedKernel(
-                rt.config.paperTrading,
-                pos.positionPubKey,
-                pool.statsSource,
-                { pool: frame.poolAddress },
-              ),
-            () =>
-              paperFeeAccrualAllowed(rt.config.paperTrading, pos.positionPubKey, pool.statsSource),
-          );
+          const accrualAllowed = yield* Effect.tryPromise(() =>
+            paperFeeAccrualAllowedKernel(
+              rt.config.paperTrading,
+              pos.positionPubKey,
+              pool.statsSource,
+              { pool: frame.poolAddress },
+            ),
+          ).pipe(Effect.catch(() => Effect.succeed(false)));
           if (!accrualAllowed) {
             return;
           }

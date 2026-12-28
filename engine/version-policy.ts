@@ -396,18 +396,6 @@ export function evaluateVersionPolicy(input: EvaluateVersionPolicyInput): Versio
   return evaluateGracePhase(input, policy);
 }
 
-/**
- * Hard invariant: only an ENTER action can ever be blocked, and only when the
- * policy evaluation says `blocksEnter`. EXIT, REBALANCE, HOLD, SETTLEMENT,
- * CLAIM, RECONCILE and CLOSE always return false for every policy state.
- */
-export function versionPolicyBlocksAction(
-  action: string,
-  evaluation: Pick<VersionPolicyEvaluation, "blocksEnter">,
-): boolean {
-  return action === "ENTER" && evaluation.blocksEnter === true;
-}
-
 function readMetadata(db: VersionPolicyDatabase, key: string): Effect.Effect<string | null, never> {
   return db.getMetadata(key).pipe(Effect.catch(() => Effect.succeed(null)));
 }

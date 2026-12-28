@@ -1,19 +1,27 @@
 // Generates the Blood parity fixture table for the prismd strategy guard
 // kernels (`native/blood/strategy_guard_kernels.blood`).
 //
-// Oracles:
-// - `driftGateRejected` in `engine/strategy-service.ts`
-// - `hasMeasuredFees` in `engine/types.ts`
-// - the paper fee-accrual guard in `engine/cycle/live-pool-valuation.ts`
+// Frozen oracle: the drift and paper-accrual predicates are Blood-primary and
+// their TypeScript twins were retired (Phase 4 batch 12); the fixture is the
+// frozen contract for both. Only `hasMeasuredFees` (the skipped `fee_known`
+// provenance predicate) still compares against the live TypeScript helper.
 //
 // Regenerate with: bun run scripts/blood/gen-strategy-guard-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { driftGateRejected } from "../../engine/strategy-service.js";
 import { hasMeasuredFees, type StatsProvenance } from "../../engine/types.js";
-import { paperFeeAccrualAllowed } from "../../engine/cycle/live-pool-valuation.js";
+
+/** Frozen fixture-authoring copy of the retired drift gate predicate. */
+function frozenDriftGateRejected(netDriftBins: number, maxNegativeDriftBins: number): boolean {
+  return netDriftBins < maxNegativeDriftBins;
+}
+
+/** Frozen fixture-authoring copy of the retired paper fee-accrual predicate. */
+function frozenPaperFeeAccrualAllowed(paper: boolean, onchain: boolean, datapi: boolean): boolean {
+  return paper && !onchain && datapi;
+}
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -30,7 +38,7 @@ for (const neg of [false, true]) {
         neg,
         mag,
         floor_mag: floorMag,
-        expected_rejects: driftGateRejected(netDrift, -floorMag),
+        expected_rejects: frozenDriftGateRejected(netDrift, -floorMag),
       });
     }
   }
@@ -56,11 +64,7 @@ const accrual = [false, true].flatMap((paper) =>
       paper,
       onchain,
       datapi,
-      expected_allowed: paperFeeAccrualAllowed(
-        paper,
-        onchain ? "onchain" : null,
-        datapi ? "datapi" : "geckoterminal",
-      ),
+      expected_allowed: frozenPaperFeeAccrualAllowed(paper, onchain, datapi),
     })),
   ),
 );

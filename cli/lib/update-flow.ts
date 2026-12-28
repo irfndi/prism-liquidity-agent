@@ -16,12 +16,13 @@ import { DbService } from "../../engine/services.js";
 import {
   VERSION_POLICY_PUBKEY_PEM,
   resolveStoredVersionPolicy,
-  versionPolicyBlocksAction,
   versionPolicyForceHalt,
   type VersionPolicyDocument,
   type VersionPolicyEvaluation,
   type VersionPolicyForceHaltRecord,
 } from "../../engine/version-policy.js";
+import { versionPolicyBlocksActionKernel } from "../../engine/blood-policy-kernels.js";
+import { createBloodKernelWorker } from "../../engine/blood-kernels-worker.js";
 import { refreshVersionPolicyCache } from "../../engine/update-check.js";
 import { getCurrentVersion } from "../../engine/version.js";
 import { resolveCliDbPath } from "../runtime.js";
@@ -244,11 +245,20 @@ async function loadVersionPolicyPreview(): Promise<VersionPolicyPreview> {
         ? yield* refreshVersionPolicyCache(config, db, { nowMs })
         : yield* resolveStoredVersionPolicy(config, db, nowMs);
     const forceHalt = yield* versionPolicyForceHalt(db);
+    const worker = createBloodKernelWorker();
+    let enterBlocked = false;
+    try {
+      enterBlocked = yield* Effect.tryPromise(() =>
+        versionPolicyBlocksActionKernel("ENTER", evaluation, { worker }),
+      ).pipe(Effect.catch(() => Effect.succeed(false)));
+    } finally {
+      worker.close();
+    }
     return {
       currentVersion: getCurrentVersion(),
       status: evaluation.status,
       blocksEnter: evaluation.blocksEnter,
-      enterAllowed: !versionPolicyBlocksAction("ENTER", evaluation),
+      enterAllowed: !enterBlocked,
       reason: evaluation.reason,
       graceEndsAtMs: evaluation.graceEndsAtMs,
       graceEndsAt:

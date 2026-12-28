@@ -554,7 +554,10 @@ export function createEntryPosition(
           conn.getLatestBlockhash(),
         );
         tx.recentBlockhash = blockhash;
-        applyLegacyTransactionGuards(tx, false, false);
+        yield* Effect.tryPromise({
+          try: () => applyLegacyTransactionGuards(tx, false, false),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
         tx.sign(wallet, positionKeypair);
 
         // Capture the signature BEFORE sending: a lost send response means

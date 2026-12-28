@@ -622,7 +622,10 @@ export function createClaimsAndRewards(
         );
         tx.feePayer = wallet!.publicKey;
         tx.recentBlockhash = blockhash;
-        applyLegacyTransactionGuards(tx, false, false);
+        yield* Effect.tryPromise({
+          try: () => applyLegacyTransactionGuards(tx, false, false),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
         tx.sign(wallet!);
         const signature = yield* sendRawTransaction(tx.serialize(), {
           skipPreflight: false,
@@ -786,7 +789,10 @@ export function createClaimsAndRewards(
             recentBlockhash: blockhash,
           });
           tx.add(...sdkTx.instructions);
-          applyLegacyTransactionGuards(tx, false, false);
+          yield* Effect.tryPromise({
+            try: () => applyLegacyTransactionGuards(tx, false, false),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
           const wireSize = legacyTransactionWireSizeOrNull(tx);
           if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
             const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);
@@ -819,7 +825,10 @@ export function createClaimsAndRewards(
               recentBlockhash: blockhash,
             });
             tx.add(...transferInstructions);
-            applyLegacyTransactionGuards(tx, false, true);
+            yield* Effect.tryPromise({
+              try: () => applyLegacyTransactionGuards(tx, false, true),
+              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+            });
             const wireSize = legacyTransactionWireSizeOrNull(tx);
             if (wireSize === null || wireSize > PACKET_DATA_SIZE) {
               const sizeText = wireSize === null ? `>${PACKET_DATA_SIZE}` : String(wireSize);

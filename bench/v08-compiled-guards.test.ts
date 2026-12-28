@@ -58,10 +58,10 @@ function messageWithLookup(lookupAccountKey: Keypair["publicKey"]) {
 }
 
 describe("compiled transaction guards", () => {
-  it("remaps lookup indexes when the Jito marker key is appended", () => {
+  it("remaps lookup indexes when the Jito marker key is appended", async () => {
     const lookupAccount = Keypair.generate().publicKey;
     const { transaction } = messageWithLookup(lookupAccount);
-    const guarded = applyVersionedTransactionGuards(transaction, false, true, GUARD_OPTIONS);
+    const guarded = await applyVersionedTransactionGuards(transaction, false, true, GUARD_OPTIONS);
     const message = guarded.message;
     expect(message).toBeInstanceOf(MessageV0);
     if (!(message instanceof MessageV0)) return;
@@ -86,7 +86,7 @@ describe("compiled transaction guards", () => {
     expect(resolved.get(lookupReference!)?.equals(lookupAccount)).toBe(true);
   });
 
-  it("leaves lookup-free messages' indexes untouched", () => {
+  it("leaves lookup-free messages' indexes untouched", async () => {
     const wallet = Keypair.generate().publicKey;
     const program = Keypair.generate().publicKey;
     const message = new MessageV0({
@@ -103,7 +103,7 @@ describe("compiled transaction guards", () => {
       addressTableLookups: [],
     });
     const transaction = new VersionedTransaction(message, [new Uint8Array(64)]);
-    const guarded = applyVersionedTransactionGuards(transaction, false, true, GUARD_OPTIONS);
+    const guarded = await applyVersionedTransactionGuards(transaction, false, true, GUARD_OPTIONS);
     if (!(guarded.message instanceof MessageV0)) throw new Error("expected a v0 message");
     const programInstruction = guarded.message.compiledInstructions.find(
       (instruction) => instruction.data[0] === 9,
@@ -114,10 +114,10 @@ describe("compiled transaction guards", () => {
     expect(programInstruction?.accountKeyIndexes).toEqual([0, 3]);
   });
 
-  it("keeps the existing fee instruction in place without pushing a key", () => {
+  it("keeps the existing fee instruction in place without pushing a key", async () => {
     const lookupAccount = Keypair.generate().publicKey;
     const { transaction } = messageWithLookup(lookupAccount);
-    const guarded = applyVersionedTransactionGuards(transaction, false, false, {
+    const guarded = await applyVersionedTransactionGuards(transaction, false, false, {
       ...GUARD_OPTIONS,
       jitoDontFrontEnabled: false,
     });
