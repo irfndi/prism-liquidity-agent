@@ -5,9 +5,9 @@
  * Blood-primary families used by tests from their frozen integer laws
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
- * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`)
- * over both single and batch NDJSON lines, and rejects every other family
- * (those stay behind the opt-in worker flag in tests).
+ * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`,
+ * `maker-unwind`) over both single and batch NDJSON lines, and rejects every
+ * other family (those stay behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 import type { JsonValue } from "../../engine/types.js";
@@ -131,6 +131,32 @@ interface Token2022ScreenCase {
   decodable: boolean;
   entries?: Token2022EntrySpec[];
   allow_transfer_fee: boolean;
+}
+
+interface MakerUnwindCase {
+  name: string;
+  oor_code: number;
+  active_bin_id: number;
+  bin_step: number;
+  has_token_x: boolean;
+  is_quote_stable_or_sol_x: boolean;
+  position_size_micro: number;
+  unrealized_pnl_bps: number;
+  recent_drift_bps: number;
+  estimated_taker_impact_bps: number;
+  base_fee_rate_bps: number;
+  relist_gas_cost_micro: number;
+  started_known: boolean;
+  unwind_started_at_ms: number;
+  now_ms: number;
+  loss_cap_breached: boolean;
+  enabled: boolean;
+  width_bins: number;
+  min_offset_bins: number;
+  max_timeout_ms: number;
+  max_loss_bps: number;
+  min_expected_save_bps: number;
+  max_downtrend_bps: number;
 }
 
 interface ServeRequest {
@@ -447,6 +473,110 @@ function token2022Answer(family: string, rawArgs: string | undefined): ServeResu
   return { family, ok: true, result: JSON.stringify([...entryRows, ...tlvRows, ...screenRows]) };
 }
 
+function makerUnwindForce(c: MakerUnwindCase, reason: number) {
+  return {
+    family: "verdict",
+    name: c.name,
+    action: 0,
+    reason,
+    lowerBinId: 0,
+    upperBinId: 0,
+    edgeBps: 0,
+    timeoutAtMs: 0,
+    remainingMs: 0,
+  };
+}
+
+function makerUnwindConfigValid(c: MakerUnwindCase): boolean {
+  return !(
+    c.width_bins < 1 ||
+    c.min_offset_bins < 1 ||
+    c.max_timeout_ms < 1 ||
+    c.min_expected_save_bps < 0
+  );
+}
+
+function makerUnwindInputValid(c: MakerUnwindCase): boolean {
+  return (
+    c.oor_code >= 0 &&
+    c.oor_code <= 3 &&
+    c.bin_step >= 1 &&
+    c.position_size_micro >= 1 &&
+    (!c.started_known || c.unwind_started_at_ms <= c.now_ms)
+  );
+}
+
+function makerUnwindValidationReason(c: MakerUnwindCase): number | null {
+  const lossCap = c.loss_cap_breached || c.unrealized_pnl_bps <= c.max_loss_bps;
+  if (lossCap) return 1;
+  if (!makerUnwindConfigValid(c) || !makerUnwindInputValid(c)) return 9;
+  return null;
+}
+
+function makerUnwindSafetyReason(c: MakerUnwindCase): number | null {
+  if (c.started_known && c.now_ms - c.unwind_started_at_ms >= c.max_timeout_ms) return 2;
+  if (!c.enabled) return 8;
+  if (c.is_quote_stable_or_sol_x) return 4;
+  if (!c.has_token_x) return 5;
+  if (c.recent_drift_bps <= c.max_downtrend_bps) return 3;
+  return null;
+}
+
+function makerUnwindPreReason(c: MakerUnwindCase): number | null {
+  return makerUnwindValidationReason(c) ?? makerUnwindSafetyReason(c);
+}
+
+function makerUnwindHold(c: MakerUnwindCase) {
+  return {
+    family: "verdict",
+    name: c.name,
+    action: 2,
+    reason: 0,
+    lowerBinId: 0,
+    upperBinId: 0,
+    edgeBps: 0,
+    timeoutAtMs: 0,
+    remainingMs: c.max_timeout_ms - (c.now_ms - c.unwind_started_at_ms),
+  };
+}
+
+function makerUnwindPlacement(c: MakerUnwindCase) {
+  if (c.oor_code !== 0) return makerUnwindForce(c, 6);
+  const size = BigInt(c.position_size_micro);
+  const gasMicro = BigInt(c.relist_gas_cost_micro);
+  const gasBps = gasMicro === 0n ? 0n : (gasMicro * 10_000n + size - 1n) / size;
+  const edge = BigInt(c.estimated_taker_impact_bps) + BigInt(c.base_fee_rate_bps) - gasBps;
+  if (edge < 0n || edge < BigInt(c.min_expected_save_bps)) return makerUnwindForce(c, 7);
+  const lowerBinId = c.active_bin_id + c.min_offset_bins;
+  const upperBinId = lowerBinId + c.width_bins - 1;
+  const timeoutAtMs = c.now_ms + c.max_timeout_ms;
+  if (lowerBinId <= c.active_bin_id || upperBinId < lowerBinId) return makerUnwindForce(c, 9);
+  return {
+    family: "verdict",
+    name: c.name,
+    action: 1,
+    reason: 0,
+    lowerBinId,
+    upperBinId,
+    edgeBps: Number(edge),
+    timeoutAtMs,
+    remainingMs: 0,
+  };
+}
+
+function makerUnwindVerdict(c: MakerUnwindCase) {
+  const forced = makerUnwindPreReason(c);
+  if (forced !== null) return makerUnwindForce(c, forced);
+  if (c.started_known) return makerUnwindHold(c);
+  return makerUnwindPlacement(c);
+}
+
+function makerUnwindAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: MakerUnwindCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map(makerUnwindVerdict);
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 // oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen kernel families.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
@@ -472,6 +602,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return token2022Answer(family, rawArgs);
     case "wallet-reserve":
       return walletReserveAnswer(family, rawArgs);
+    case "maker-unwind":
+      return makerUnwindAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };
