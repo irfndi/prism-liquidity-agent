@@ -860,10 +860,16 @@ export async function evaluateDlmmProPaperLane(
   return runDlmmProPaperLane(input, candidateVerdicts, timeboxDue);
 }
 
-/** Effect bridge for the kernel paper-lane refresh (never rejects). */
+/**
+ * Effect bridge for the kernel paper-lane refresh: a rejected worker promise
+ * still evaluates marks/exits with fail-closed admission (no new entry).
+ */
 export function evaluateDlmmProPaperLaneWithKernelsEffect(
   input: EvaluateDlmmProPaperLaneInput,
   deps: DlmmProPaperKernelDeps = {},
 ): Effect.Effect<DlmmProPaperLaneChanges> {
-  return Effect.promise(() => evaluateDlmmProPaperLane(input, deps));
+  return Effect.tryPromise({
+    try: () => evaluateDlmmProPaperLane(input, deps),
+    catch: (error) => new Error(String(error)),
+  }).pipe(Effect.catch(() => Effect.sync(() => runDlmmProPaperLane(input, new Map(), new Map()))));
 }

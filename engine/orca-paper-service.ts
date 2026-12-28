@@ -264,33 +264,47 @@ function defaultPositionId(poolAddress: string): string {
  * `orca_candidate_admitted` kernel; exits and marks stay local. Pure: returns
  * rows to persist; the caller owns DB writes and logging.
  */
-export function evaluateOrcaPaperLane(
+function runOrcaPaperLane(
+  input: EvaluateOrcaPaperLaneInput,
+  candidateVerdicts: ReadonlyMap<string, boolean>,
+): OrcaPaperLaneChanges {
+  const adapter: ClmmPaperLaneAdapter<OrcaPoolObservation, OrcaPaperPositionRecord> = {
+    viewObservation: orcaObservationView,
+    isCandidate: (observation) => candidateVerdicts.get(observation.poolAddress) === true,
+    buildPosition: buildOrcaPaperPosition,
+  };
+  return evaluateClmmPaperLane({
+    now: input.now,
+    config: input.config,
+    positions: input.positions,
+    observations: input.observations,
+    makePositionId: input.makePositionId ?? defaultPositionId,
+    adapter,
+  });
+}
+
+export async function evaluateOrcaPaperLane(
   input: EvaluateOrcaPaperLaneInput,
   deps: ClmmPaperKernelDeps = {},
 ): Promise<OrcaPaperLaneChanges> {
-  return evaluateOrcaPaperCandidatesKernel(input.observations, input.config, deps).then(
-    (candidateVerdicts) => {
-      const adapter: ClmmPaperLaneAdapter<OrcaPoolObservation, OrcaPaperPositionRecord> = {
-        viewObservation: orcaObservationView,
-        isCandidate: (observation) => candidateVerdicts.get(observation.poolAddress) === true,
-        buildPosition: buildOrcaPaperPosition,
-      };
-      return evaluateClmmPaperLane({
-        now: input.now,
-        config: input.config,
-        positions: input.positions,
-        observations: input.observations,
-        makePositionId: input.makePositionId ?? defaultPositionId,
-        adapter,
-      });
-    },
+  const candidateVerdicts = await evaluateOrcaPaperCandidatesKernel(
+    input.observations,
+    input.config,
+    deps,
   );
+  return runOrcaPaperLane(input, candidateVerdicts);
 }
 
-/** Effect bridge for the kernel paper-lane refresh (never rejects). */
+/**
+ * Effect bridge for the kernel paper-lane refresh: a rejected worker promise
+ * still evaluates marks/exits with fail-closed admission (no new entry).
+ */
 export function evaluateOrcaPaperLaneWithKernelsEffect(
   input: EvaluateOrcaPaperLaneInput,
   deps: ClmmPaperKernelDeps = {},
 ): Effect.Effect<OrcaPaperLaneChanges> {
-  return Effect.promise(() => evaluateOrcaPaperLane(input, deps));
+  return Effect.tryPromise({
+    try: () => evaluateOrcaPaperLane(input, deps),
+    catch: (error) => new Error(String(error)),
+  }).pipe(Effect.catch(() => Effect.sync(() => runOrcaPaperLane(input, new Map()))));
 }

@@ -215,33 +215,47 @@ function defaultPositionId(poolAddress: string): string {
  * `raydium_candidate_admitted` kernel; exits and marks stay local. Pure:
  * returns rows to persist; the caller owns DB writes and logging.
  */
-export function evaluateRaydiumPaperLane(
+function runRaydiumPaperLane(
+  input: EvaluateRaydiumPaperLaneInput,
+  candidateVerdicts: ReadonlyMap<string, boolean>,
+): RaydiumPaperLaneChanges {
+  const adapter: ClmmPaperLaneAdapter<RaydiumPoolObservation, RaydiumPaperPositionRecord> = {
+    viewObservation: raydiumObservationView,
+    isCandidate: (observation) => candidateVerdicts.get(observation.poolAddress) === true,
+    buildPosition: buildRaydiumPaperPosition,
+  };
+  return evaluateClmmPaperLane({
+    now: input.now,
+    config: input.config,
+    positions: input.positions,
+    observations: input.observations,
+    makePositionId: input.makePositionId ?? defaultPositionId,
+    adapter,
+  });
+}
+
+export async function evaluateRaydiumPaperLane(
   input: EvaluateRaydiumPaperLaneInput,
   deps: ClmmPaperKernelDeps = {},
 ): Promise<RaydiumPaperLaneChanges> {
-  return evaluateRaydiumPaperCandidatesKernel(input.observations, input.config, deps).then(
-    (candidateVerdicts) => {
-      const adapter: ClmmPaperLaneAdapter<RaydiumPoolObservation, RaydiumPaperPositionRecord> = {
-        viewObservation: raydiumObservationView,
-        isCandidate: (observation) => candidateVerdicts.get(observation.poolAddress) === true,
-        buildPosition: buildRaydiumPaperPosition,
-      };
-      return evaluateClmmPaperLane({
-        now: input.now,
-        config: input.config,
-        positions: input.positions,
-        observations: input.observations,
-        makePositionId: input.makePositionId ?? defaultPositionId,
-        adapter,
-      });
-    },
+  const candidateVerdicts = await evaluateRaydiumPaperCandidatesKernel(
+    input.observations,
+    input.config,
+    deps,
   );
+  return runRaydiumPaperLane(input, candidateVerdicts);
 }
 
-/** Effect bridge for the kernel paper-lane refresh (never rejects). */
+/**
+ * Effect bridge for the kernel paper-lane refresh: a rejected worker promise
+ * still evaluates marks/exits with fail-closed admission (no new entry).
+ */
 export function evaluateRaydiumPaperLaneWithKernelsEffect(
   input: EvaluateRaydiumPaperLaneInput,
   deps: ClmmPaperKernelDeps = {},
 ): Effect.Effect<RaydiumPaperLaneChanges> {
-  return Effect.promise(() => evaluateRaydiumPaperLane(input, deps));
+  return Effect.tryPromise({
+    try: () => evaluateRaydiumPaperLane(input, deps),
+    catch: (error) => new Error(String(error)),
+  }).pipe(Effect.catch(() => Effect.sync(() => runRaydiumPaperLane(input, new Map()))));
 }
