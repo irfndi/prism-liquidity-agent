@@ -180,8 +180,26 @@ function compare(text: string, output: string): Diff[] {
   const f: Fixture = fixtureSchema.parse(JSON.parse(text));
   const rows = z.array(outputRow).safeParse(JSON.parse(output));
   if (!rows.success) return [`small-predicates blood output malformed: ${rows.error.message}`];
-  const map = byKey(rows.data);
   const diffs: Diff[] = [];
+  const expectedKeys = [
+    ...f.max_age.map((c) => `max_age|${c.name}`),
+    ...f.fee_starved.map((c) => `fee_starved|${c.name}`),
+    ...f.single_sided_oor.map((c) => `single_sided_oor|${c.name}`),
+    ...f.per_token_cap.map((c) => `per_token_cap|${c.name}`),
+    ...f.session_window.map((c) => `session_window|${c.name}`),
+    ...f.consec_loss.map((c) => `consec_loss|${c.name}`),
+  ];
+  const actualKeys = rows.data.map((row) => `${row.family}|${row.name}`);
+  if (
+    actualKeys.length !== expectedKeys.length ||
+    actualKeys.some((key, index) => key !== expectedKeys[index])
+  ) {
+    diffs.push(
+      `small-predicates blood output rows differ from fixture order ` +
+        `(expected ${expectedKeys.length}, got ${actualKeys.length})`,
+    );
+  }
+  const map = byKey(rows.data);
   const check = (
     family: string,
     name: string,

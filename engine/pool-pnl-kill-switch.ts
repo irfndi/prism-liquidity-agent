@@ -265,12 +265,13 @@ async function runConsecLossKernel(
  * Measured consecutive priced-losing-close streak per pool for a newest-first
  * ledger, Blood primary (`small-predicates` `consec_loss`). Unknown closes are
  * skipped; a priced non-loss ends the streak. Worker-unavailable policy: fail
- * SAFE (empty map).
+ * SAFE (return null so callers keep the measurement unknown rather than
+ * reporting a fabricated zero streak).
  */
 export async function consecutiveLossStreaksByPool(
   observations: ReadonlyArray<PoolPnlObservation>,
   deps: ConsecLossDeps = {},
-): Promise<ReadonlyMap<string, number>> {
+): Promise<ReadonlyMap<string, number> | null> {
   const streaks = new Map<string, number>();
   if (observations.length === 0) return streaks;
   const byPool = groupObservationsByPool(observations);
@@ -283,7 +284,7 @@ export async function consecutiveLossStreaksByPool(
     { maxConsecLosses: 1, minLossMicro: 0, minLossPctPpm: 0 },
     deps,
   );
-  if (rows === null) return streaks;
+  if (rows === null) return null;
   for (const row of rows) {
     if (row.streak > 0) streaks.set(row.name, row.streak);
   }

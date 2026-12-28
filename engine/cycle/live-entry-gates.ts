@@ -5,9 +5,9 @@
 
 import { evaluateChurnGuard, utcDayStart } from "../churn-guard.js";
 import {
+  checkUtcSessionWindow,
   formatUtcClock,
   formatUtcSessionWindow,
-  isWithinUtcSessionWindow,
 } from "../entry-session-gate.js";
 import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
 import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
@@ -470,22 +470,27 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
     };
     const now = Date.now();
     return Effect.gen(function* () {
-      // Fail closed: an unavailable kernel blocks ENTER (fallback true).
-      const inWindow = yield* failOpenPromise(
+      // Fail closed: an unavailable kernel blocks ENTER (fallback true), but
+      // the audit/memory text must not claim a verified in-window match.
+      const verdict = yield* failOpenPromise(
         "cycle.enter-utc-session-blood",
-        () => isWithinUtcSessionWindow(now, window),
-        () => true,
+        () => checkUtcSessionWindow(now, window),
+        () => ({ available: false, inWindow: true }),
       );
-      if (!inWindow) return false;
+      if (!verdict.inWindow) return false;
       const windowText = formatUtcSessionWindow(window);
       const clockText = formatUtcClock(now);
-      logger.info(
-        `[utc-session-gate] Skipping ENTER ${frame.poolAddress} — ${clockText} inside ${windowText} window`,
-      );
+      const detail = verdict.available
+        ? `${clockText} inside ${windowText} window`
+        : `${clockText} session window unavailable (fail-closed)`;
+      const riskReason = verdict.available
+        ? `${windowText} window`
+        : "session window unavailable (fail-closed)";
+      logger.info(`[utc-session-gate] Skipping ENTER ${frame.poolAddress} — ${detail}`);
       yield* rt.memory
         .upsert({
           category: "warning",
-          content: `UTC session gate blocked ENTER on ${frame.poolAddress}: ${clockText} inside ${windowText}`,
+          content: `UTC session gate blocked ENTER on ${frame.poolAddress}: ${detail}`,
           poolAddress: frame.poolAddress,
         })
         .pipe(Effect.catch(() => Effect.void));
@@ -496,11 +501,11 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           poolAddress: frame.poolAddress,
           action: "ENTER",
           confidence: 0,
-          reasoning: `[utc-session-gate] ENTER blocked for ${frame.poolAddress} — ${clockText} inside ${windowText} window`,
+          reasoning: `[utc-session-gate] ENTER blocked for ${frame.poolAddress} — ${detail}`,
           metrics: frame.metrics,
           riskResult: {
             approved: false,
-            reason: `[utc-session-gate] ${windowText} window`,
+            reason: `[utc-session-gate] ${riskReason}`,
           },
           executed: false,
           paperTrading: rt.config.paperTrading,

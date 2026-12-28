@@ -48,27 +48,32 @@ const sessionRowSchema = z
   .length(1)
   .transform((rows) => rows[0]?.in_window ?? false);
 
+export interface UtcSessionWindowVerdict {
+  readonly available: boolean;
+  readonly inWindow: boolean;
+}
+
 /**
- * True when the UTC hour of `nowMs` falls inside `[startHourUtc, endHourUtc)`,
- * Blood primary (`small-predicates` `session_window`). A window crossing
- * midnight (start > end, e.g. 22 -> 6) wraps; an empty window never blocks;
- * end = 24 runs to midnight. Worker-unavailable failure policy: fail CLOSED
- * (return true so an enabled session gate blocks ENTER rather than admitting
- * capital into a window it cannot verify).
+ * Evaluate the UTC session window, Blood primary (`small-predicates`
+ * `session_window`). A window crossing midnight (start > end, e.g. 22 -> 6)
+ * wraps; an empty window never blocks; end = 24 runs to midnight.
+ * Worker-unavailable failure policy: fail CLOSED (`inWindow: true`,
+ * `available: false`) so an enabled session gate blocks ENTER without claiming
+ * the clock was verified inside the window.
  */
-export async function isWithinUtcSessionWindow(
+export async function checkUtcSessionWindow(
   nowMs: number,
   window: UtcSessionWindow,
   deps: UtcSessionDeps = {},
-): Promise<boolean> {
-  if (!Number.isFinite(nowMs)) return false;
+): Promise<UtcSessionWindowVerdict> {
+  if (!Number.isFinite(nowMs)) return { available: true, inWindow: false };
   const { startHourUtc: start, endHourUtc: end } = normalizeUtcSessionWindow(
     window.startHourUtc,
     window.endHourUtc,
   );
-  if (start === end) return false;
+  if (start === end) return { available: true, inWindow: false };
   const now = Math.floor(nowMs);
-  if (!Number.isSafeInteger(now) || now < 0) return false;
+  if (!Number.isSafeInteger(now) || now < 0) return { available: true, inWindow: false };
   const outcome = await runBloodKernelPrimary<boolean>({
     family: FAMILY,
     args: {
@@ -95,9 +100,9 @@ export async function isWithinUtcSessionWindow(
     logger.warn(
       `[small-predicates] Blood session_window unavailable (${outcome.code}: ${outcome.message}) — fail-closed: treating as in-window`,
     );
-    return true;
+    return { available: false, inWindow: true };
   }
-  return outcome.value;
+  return { available: true, inWindow: outcome.value };
 }
 
 function pad2(value: number): string {

@@ -324,6 +324,58 @@ describe("checkPerTokenPositionCap (pure helper)", () => {
     }
   });
 
+  it("preserves the integer-count comparison for positive fractional caps", async () => {
+    const openOne = [
+      makeOpenPosition({
+        id: "p1",
+        poolAddress: "pool-1",
+        tokenXMint: TOKEN_A,
+        tokenYMint: SOL_MINT,
+      }),
+    ];
+    const halfCap = await checkPerTokenPositionCap({
+      candidateTokenMints: [TOKEN_A, SOL_MINT],
+      openPositions: openOne,
+      maxPositionsPerToken: 0.5,
+      stablecoinMints: STABLECOINS,
+    });
+    expect(halfCap.allowed).toBe(false);
+    if (halfCap.allowed) throw new Error("expected rejection");
+    expect(halfCap.maxPositionsPerToken).toBe(0.5);
+    expect(
+      await tokenCapAllows({
+        candidateTokenMints: [TOKEN_A, SOL_MINT],
+        openPositions: [],
+        maxPositionsPerToken: 0.5,
+        stablecoinMints: STABLECOINS,
+      }),
+    ).toBe(true);
+    expect(
+      await tokenCapAllows({
+        candidateTokenMints: [TOKEN_A, SOL_MINT],
+        openPositions: openOne,
+        maxPositionsPerToken: 1.5,
+        stablecoinMints: STABLECOINS,
+      }),
+    ).toBe(true);
+    expect(
+      await tokenCapAllows({
+        candidateTokenMints: [TOKEN_A, SOL_MINT],
+        openPositions: [
+          ...openOne,
+          makeOpenPosition({
+            id: "p2",
+            poolAddress: "pool-2",
+            tokenXMint: TOKEN_A,
+            tokenYMint: USDC_MINT,
+          }),
+        ],
+        maxPositionsPerToken: 1.5,
+        stablecoinMints: STABLECOINS,
+      }),
+    ).toBe(false);
+  });
+
   it("counts a token on either leg and fails safe on missing mints", async () => {
     const openPositions = [
       makeOpenPosition({

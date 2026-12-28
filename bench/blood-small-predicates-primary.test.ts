@@ -7,7 +7,7 @@ import {
   singleSidedOorAboveExitReason,
 } from "../engine/single-sided-oor-exit.js";
 import { checkPerTokenPositionCap } from "../engine/per-token-position-cap.js";
-import { isWithinUtcSessionWindow } from "../engine/entry-session-gate.js";
+import { checkUtcSessionWindow } from "../engine/entry-session-gate.js";
 import {
   consecutiveLossStreaksByPool,
   findConsecutiveLossTrips,
@@ -103,13 +103,15 @@ describe("small-predicates Blood primary", () => {
     const window = { startHourUtc: 0, endHourUtc: 8 };
     const inside = Date.UTC(2026, 11, 28, 3, 17);
     const outside = Date.UTC(2026, 11, 28, 12, 0);
-    expect(await isWithinUtcSessionWindow(inside, window)).toBe(true);
-    expect(await isWithinUtcSessionWindow(outside, window)).toBe(false);
+    expect((await checkUtcSessionWindow(inside, window)).inWindow).toBe(true);
+    expect((await checkUtcSessionWindow(outside, window)).inWindow).toBe(false);
     expect(
-      await isWithinUtcSessionWindow(Date.UTC(2026, 11, 28, 23), {
-        startHourUtc: 22,
-        endHourUtc: 6,
-      }),
+      (
+        await checkUtcSessionWindow(Date.UTC(2026, 11, 28, 23), {
+          startHourUtc: 22,
+          endHourUtc: 6,
+        })
+      ).inWindow,
     ).toBe(true);
   });
 
@@ -134,7 +136,7 @@ describe("small-predicates Blood primary", () => {
       { positionId: "s1", poolAddress: "B", realizedPnlUsd: -1 },
       { positionId: "s0", poolAddress: "B", realizedPnlUsd: 0.5 },
     ]);
-    expect(streaks.get("B")).toBe(2);
+    expect(streaks?.get("B")).toBe(2);
   });
 
   it("applies each gate's documented worker-absent failure policy", async () => {
@@ -196,14 +198,15 @@ describe("small-predicates Blood primary", () => {
       deps,
     );
     expect(blocked.allowed).toBe(false);
-    // The enabled session gate treats an outage as in-window (blocks ENTER).
+    // The enabled session gate treats an outage as in-window (blocks ENTER)
+    // but reports availability so the audit text does not claim a match.
     expect(
-      await isWithinUtcSessionWindow(
+      await checkUtcSessionWindow(
         Date.UTC(2026, 11, 28, 12, 0),
         { startHourUtc: 0, endHourUtc: 8 },
         deps,
       ),
-    ).toBe(true);
+    ).toEqual({ available: false, inWindow: true });
     // Cooldown arming fails SAFE (no fabricated arm).
     expect(
       await findConsecutiveLossTrips(
@@ -212,13 +215,12 @@ describe("small-predicates Blood primary", () => {
         deps,
       ),
     ).toEqual([]);
+    // System One streak input stays unknown rather than a fabricated zero.
     expect(
-      (
-        await consecutiveLossStreaksByPool(
-          [{ positionId: "p1", poolAddress: "A", realizedPnlUsd: -2 }],
-          deps,
-        )
-      ).size,
-    ).toBe(0);
+      await consecutiveLossStreaksByPool(
+        [{ positionId: "p1", poolAddress: "A", realizedPnlUsd: -2 }],
+        deps,
+      ),
+    ).toBeNull();
   });
 });

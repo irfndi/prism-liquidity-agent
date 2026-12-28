@@ -107,7 +107,8 @@ export async function checkPerTokenPositionCap(
   if (!Number.isFinite(input.maxPositionsPerToken) || input.maxPositionsPerToken <= 0) {
     return { allowed: true };
   }
-  const cap = Math.floor(input.maxPositionsPerToken);
+  const configuredCap = input.maxPositionsPerToken;
+  const cap = Math.ceil(configuredCap);
   if (!Number.isSafeInteger(cap) || cap <= 0) return { allowed: true };
   const candidateMints = nonMajorTokenMints(input.candidateTokenMints, input.stablecoinMints);
   if (candidateMints.length === 0) return { allowed: true };
@@ -164,7 +165,7 @@ export async function checkPerTokenPositionCap(
       allowed: false,
       mint: "unknown",
       openCount: 0,
-      maxPositionsPerToken: cap,
+      maxPositionsPerToken: configuredCap,
       reason:
         "[token-position-cap] Blood per-token cap kernel unavailable — refusing ENTER while the cap cannot be verified",
     };
@@ -176,10 +177,10 @@ export async function checkPerTokenPositionCap(
     allowed: false,
     mint,
     openCount: verdict.openCount,
-    maxPositionsPerToken: cap,
+    maxPositionsPerToken: configuredCap,
     reason:
       `[token-position-cap] Per-token position cap reached for mint ${mint} ` +
-      `(${verdict.openCount}/${cap} open) — refusing ENTER on ` +
+      `(${verdict.openCount}/${configuredCap} open) — refusing ENTER on ` +
       `another pool sharing this token`,
   };
 }

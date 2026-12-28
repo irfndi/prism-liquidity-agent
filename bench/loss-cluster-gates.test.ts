@@ -7,9 +7,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import {
+  checkUtcSessionWindow,
   formatUtcClock,
   formatUtcSessionWindow,
-  isWithinUtcSessionWindow,
 } from "../engine/entry-session-gate.js";
 import { exitQuoteVsMark } from "../engine/exit-quote-mark.js";
 import { capExitBeforeVolatility } from "../engine/position-loss-cap.js";
@@ -37,6 +37,14 @@ type AuditDecisionRow = Effect.Success<ReturnType<AuditApi["getRecentDecisions"]
 
 function utcMs(hour: number, minute = 0): number {
   return Date.UTC(2026, 11, 24, hour, minute);
+}
+
+async function isWithinUtcSessionWindow(
+  nowMs: number,
+  window: Parameters<typeof checkUtcSessionWindow>[1],
+  deps?: Parameters<typeof checkUtcSessionWindow>[2],
+): Promise<boolean> {
+  return (await checkUtcSessionWindow(nowMs, window, deps)).inWindow;
 }
 
 describe("UTC session window", () => {
