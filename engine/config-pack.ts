@@ -26,6 +26,8 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { isRetiredConfigKey, KNOWN_CONFIG_KEYS } from "./config/fields.js";
+import { parseTier0TomlText } from "./config/tier0.js";
+import { TIER1_ENV_KEYS } from "./config/tiers.js";
 import {
   configValueContainsSecret,
   isSecretConfigKey,
@@ -37,12 +39,27 @@ import { compareVersions, isValidVersion } from "./semver-utils.js";
 import type { JsonValue } from "./types.js";
 
 export const CONFIG_PACK_SCHEMA_VERSION = 1 as const;
-export type ConfigPackSchemaVersion = typeof CONFIG_PACK_SCHEMA_VERSION;
+const CONFIG_PACK_SCHEMA_VERSION_V2 = 2 as const;
 
 export type ConfigPackKeyMaterial = string | Buffer | KeyObject;
 
+interface ConfigPackMeasuredWindow {
+  readonly from: string;
+  readonly to: string;
+}
+
+interface ConfigPackCompatRange {
+  readonly min: string;
+  readonly max?: string | undefined;
+}
+
+interface ConfigPackOverride {
+  readonly key: string;
+  readonly value: string;
+}
+
 export interface ConfigPackV1 {
-  readonly schemaVersion: ConfigPackSchemaVersion;
+  readonly schemaVersion: typeof CONFIG_PACK_SCHEMA_VERSION;
   readonly packId: string;
   readonly version: string;
   readonly title: string;
@@ -57,12 +74,52 @@ export interface ConfigPackV1 {
   readonly signature: string;
 }
 
+export interface ConfigPackV2 {
+  readonly schemaVersion: typeof CONFIG_PACK_SCHEMA_VERSION_V2;
+  readonly packId: string;
+  readonly version: string;
+  readonly title: string;
+  readonly description?: string | undefined;
+  readonly creatorHandle: string;
+  readonly creatorPubkeyPem: string;
+  readonly minEngineVersion: string;
+  readonly prismCompat: ConfigPackCompatRange;
+  readonly createdAt: string;
+  readonly changelog?: string | undefined;
+  readonly tier0Toml: string;
+  readonly overrides: ReadonlyArray<ConfigPackOverride>;
+  readonly measuredFrom: ConfigPackMeasuredWindow;
+  readonly sha256: string;
+  readonly signature: string;
+}
+
+export type ConfigPack = ConfigPackV1 | ConfigPackV2;
+
 export type ConfigPackInput = Omit<PackFields, "schemaVersion" | "creatorPubkeyPem"> &
   Partial<Pick<PackFields, "schemaVersion" | "creatorPubkeyPem">>;
+
+export interface ConfigPackInputV2 {
+  readonly schemaVersion?: 2;
+  readonly packId: string;
+  readonly version: string;
+  readonly title: string;
+  readonly description?: string | undefined;
+  readonly creatorHandle: string;
+  readonly creatorPubkeyPem?: string | undefined;
+  readonly minEngineVersion: string;
+  readonly prismCompat: ConfigPackCompatRange;
+  readonly createdAt: string;
+  readonly changelog?: string | undefined;
+  readonly tier0Toml: string;
+  readonly overrides?: ReadonlyArray<ConfigPackOverride> | undefined;
+  readonly measuredFrom: ConfigPackMeasuredWindow;
+}
 
 export type ConfigPackErrorCode =
   | "invalid_schema"
   | "invalid_field"
+  | "invalid_tier0_toml"
+  | "override_not_allowed"
   | "invalid_date"
   | "invalid_version"
   | "invalid_profile_toml"
@@ -104,7 +161,7 @@ export interface ConfigPackDiff {
 export type ConfigPackVerifyResult =
   | {
       readonly ok: true;
-      readonly pack: ConfigPackV1;
+      readonly pack: ConfigPack;
       readonly parsedKeys: ReadonlyMap<string, string>;
     }
   | {
@@ -114,22 +171,25 @@ export type ConfigPackVerifyResult =
     };
 
 type PackFields = Omit<ConfigPackV1, "sha256" | "signature">;
+type PackFieldsV2 = Omit<ConfigPackV2, "sha256" | "signature">;
+type AnyPackFields = PackFields | PackFieldsV2;
 
 interface ValidatedPack {
-  readonly fields: PackFields;
+  readonly fields: AnyPackFields;
   readonly values: ReadonlyMap<string, string>;
   readonly canonicalProfileToml: string;
 }
 
 interface ExtractedPackRecord {
-  readonly fields: PackFields;
+  readonly fields: AnyPackFields;
   readonly sha256: string;
   readonly signature: string;
 }
 
 type MutablePackFields = { -readonly [K in keyof PackFields]: PackFields[K] };
-
-type MutablePack = { -readonly [K in keyof ConfigPackV1]: ConfigPackV1[K] };
+type MutablePackFieldsV2 = { -readonly [K in keyof PackFieldsV2]: PackFieldsV2[K] };
+type MutablePackV1 = { -readonly [K in keyof ConfigPackV1]: ConfigPackV1[K] };
+type MutablePackV2 = { -readonly [K in keyof ConfigPackV2]: ConfigPackV2[K] };
 
 interface SanitizedProfile {
   readonly values: ReadonlyMap<string, string>;
@@ -162,9 +222,13 @@ const PACK_FIELD_NAMES: ReadonlySet<string> = new Set([
   "creatorHandle",
   "creatorPubkeyPem",
   "minEngineVersion",
+  "prismCompat",
   "createdAt",
   "changelog",
   "profileToml",
+  "tier0Toml",
+  "overrides",
+  "measuredFrom",
   "sha256",
   "signature",
 ]);
@@ -478,7 +542,7 @@ function isBoundedPackText(value: string, maxLength: number): boolean {
   return value.length <= maxLength && !hasForbiddenControlChars(value);
 }
 
-function validatePackIdentity(fields: PackFields): void {
+function validatePackIdentity(fields: AnyPackFields): void {
   enforce(PACK_ID_PATTERN.test(fields.packId), "invalid_field", "packId must be a lowercase slug");
   enforce(
     isValidVersion(fields.version),
@@ -498,7 +562,7 @@ function validatePackIdentity(fields: PackFields): void {
   );
 }
 
-function validatePackCompatibility(fields: PackFields): void {
+function validatePackCompatibility(fields: AnyPackFields): void {
   parseEd25519PublicKey(fields.creatorPubkeyPem);
   enforce(
     isValidVersion(fields.minEngineVersion),
@@ -512,7 +576,7 @@ function validatePackCompatibility(fields: PackFields): void {
   );
 }
 
-function validatePackCopy(fields: PackFields): void {
+function validatePackCopy(fields: AnyPackFields): void {
   if (fields.description !== undefined) {
     enforce(
       isBoundedPackText(fields.description, MAX_DESCRIPTION_LENGTH),
@@ -529,21 +593,128 @@ function validatePackCopy(fields: PackFields): void {
   }
 }
 
-function validatePackFields(fields: PackFields): ValidatedPack {
+const TIER1_OVERRIDE_ALLOWLIST: ReadonlySet<string> = new Set(TIER1_ENV_KEYS);
+const ALLOWED_SCHEMA_VERSIONS: ReadonlySet<number> = new Set([1, CONFIG_PACK_SCHEMA_VERSION_V2]);
+
+function isV2Fields(fields: AnyPackFields): fields is PackFieldsV2 {
+  return fields.schemaVersion === CONFIG_PACK_SCHEMA_VERSION_V2;
+}
+
+function validateV2Tier0Body(tier0Toml: string): Map<string, string> {
+  if (hasForbiddenControlChars(tier0Toml)) {
+    throw new ConfigPackError("invalid_tier0_toml", "tier0Toml contains control characters");
+  }
+  const parsed = parseTier0TomlText(tier0Toml);
+  if (!parsed.ok) {
+    throw new ConfigPackError("invalid_tier0_toml", `tier0Toml rejected: ${parsed.message}`);
+  }
+  if (parsed.values.get("PAPER_TRADING") !== "true") {
+    throw new ConfigPackError(
+      "paper_only_violation",
+      "config packs cannot disable paper trading (trading.paper must be true)",
+    );
+  }
+  const values = new Map<string, string>();
+  for (const [key, value] of parsed.values) {
+    values.set(key, validateProfileEntry(key, value, false));
+  }
+  return values;
+}
+
+function validateV2Overrides(overrides: ReadonlyArray<ConfigPackOverride>): Map<string, string> {
+  const seen = new Set<string>();
+  const values = new Map<string, string>();
+  for (const entry of overrides) {
+    if (seen.has(entry.key)) {
+      throw new ConfigPackError("invalid_field", `duplicate Tier 1 override key ${entry.key}`);
+    }
+    seen.add(entry.key);
+    if (!TIER1_OVERRIDE_ALLOWLIST.has(entry.key)) {
+      throw new ConfigPackError(
+        "override_not_allowed",
+        `override key ${entry.key} is not in the Tier 1 override allowlist`,
+      );
+    }
+    if (
+      configValueContainsSecret(entry.value) ||
+      entry.value.includes("://") ||
+      looksLikePathOrEnvReference(entry.value)
+    ) {
+      throw new ConfigPackError(
+        "forbidden_key",
+        `override key ${entry.key} contains a URL, secret, or local path reference`,
+      );
+    }
+    values.set(entry.key, validateProfileEntry(entry.key, entry.value, false));
+  }
+  return values;
+}
+
+function validateMeasuredWindow(window: ConfigPackMeasuredWindow): void {
   enforce(
-    fields.schemaVersion === CONFIG_PACK_SCHEMA_VERSION,
+    isValidIsoCalendarDate(window.from) && isValidIsoCalendarDate(window.to),
+    "invalid_date",
+    "measuredFrom must contain valid ISO calendar dates",
+  );
+  enforce(
+    Date.parse(window.from) <= Date.parse(window.to),
+    "invalid_date",
+    "measuredFrom.from must not be after measuredFrom.to",
+  );
+}
+
+function validateCompatRange(range: ConfigPackCompatRange): void {
+  enforce(
+    isValidVersion(range.min),
+    "invalid_version",
+    "prismCompat.min must be a strict semver version",
+  );
+  if (range.max !== undefined) {
+    enforce(
+      isValidVersion(range.max),
+      "invalid_version",
+      "prismCompat.max must be a strict semver version",
+    );
+    enforce(
+      compareVersions(range.max, range.min) >= 0,
+      "invalid_version",
+      "prismCompat.max must not be below prismCompat.min",
+    );
+  }
+}
+
+function validatePackFields(fields: AnyPackFields): ValidatedPack {
+  enforce(
+    fields.schemaVersion === 1 || fields.schemaVersion === 2,
     "invalid_schema",
-    "unsupported config pack schemaVersion (expected 1)",
+    `unsupported config pack schemaVersion (expected 1 or ${CONFIG_PACK_SCHEMA_VERSION_V2})`,
   );
   validatePackIdentity(fields);
   validatePackCompatibility(fields);
   validatePackCopy(fields);
-  const profile = sanitizeProfileToml(fields.profileToml);
-  return { fields, values: profile.values, canonicalProfileToml: profile.canonicalToml };
+  if (!isV2Fields(fields)) {
+    const profile = sanitizeProfileToml(fields.profileToml);
+    return { fields, values: profile.values, canonicalProfileToml: profile.canonicalToml };
+  }
+  validateCompatRange(fields.prismCompat);
+  validateMeasuredWindow(fields.measuredFrom);
+  const tier0Values = validateV2Tier0Body(fields.tier0Toml);
+  const overrideValues = validateV2Overrides(fields.overrides);
+  const merged = new Map<string, string>(tier0Values);
+  for (const [key, value] of overrideValues) merged.set(key, value);
+  merged.set("PAPER_TRADING", "true");
+  const sorted = [...merged.entries()].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  return {
+    fields,
+    values: new Map(sorted),
+    canonicalProfileToml: serializeProfileToml(new Map(sorted)),
+  };
 }
 
-function canonicalPackContent(fields: PackFields): string {
-  const entries: Array<readonly [string, string | number]> = [];
+function canonicalPackContent(fields: AnyPackFields): string {
+  const entries: Array<readonly [string, JsonValue]> = [];
   if (fields.changelog !== undefined) entries.push(["changelog", fields.changelog]);
   entries.push(
     ["createdAt", fields.createdAt],
@@ -551,6 +722,28 @@ function canonicalPackContent(fields: PackFields): string {
     ["creatorPubkeyPem", fields.creatorPubkeyPem],
   );
   if (fields.description !== undefined) entries.push(["description", fields.description]);
+  if (isV2Fields(fields)) {
+    const sortedOverrides = [...fields.overrides]
+      .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+      .map((entry) => ({ key: entry.key, value: entry.value }));
+    entries.push(
+      ["measuredFrom", { from: fields.measuredFrom.from, to: fields.measuredFrom.to }],
+      ["minEngineVersion", fields.minEngineVersion],
+      ["overrides", sortedOverrides],
+      ["packId", fields.packId],
+      [
+        "prismCompat",
+        fields.prismCompat.max === undefined
+          ? { min: fields.prismCompat.min }
+          : { max: fields.prismCompat.max, min: fields.prismCompat.min },
+      ],
+      ["schemaVersion", fields.schemaVersion],
+      ["tier0Toml", fields.tier0Toml],
+      ["title", fields.title],
+      ["version", fields.version],
+    );
+    return JSON.stringify(Object.fromEntries(entries));
+  }
   entries.push(
     ["minEngineVersion", fields.minEngineVersion],
     ["packId", fields.packId],
@@ -562,12 +755,26 @@ function canonicalPackContent(fields: PackFields): string {
   return JSON.stringify(Object.fromEntries(entries));
 }
 
-function digestPackFields(fields: PackFields): string {
+function digestPackFields(fields: AnyPackFields): string {
   return createHash("sha256").update(canonicalPackContent(fields)).digest("hex");
 }
 
-function packSigningPayload(digest: string): string {
-  return `${CONFIG_PACK_SIGNING_DOMAIN}${digest}`;
+function packSigningDomain(schemaVersion: 1 | 2): string {
+  return schemaVersion === CONFIG_PACK_SCHEMA_VERSION_V2
+    ? "prism-config-pack-v2:"
+    : CONFIG_PACK_SIGNING_DOMAIN;
+}
+
+function packSigningPayload(digest: string, schemaVersion: 1 | 2 = 1): string {
+  return `${packSigningDomain(schemaVersion)}${digest}`;
+}
+
+function requireOverrides(raw: ConfigPackInputV2["overrides"]): ReadonlyArray<ConfigPackOverride> {
+  if (raw === undefined) return [];
+  return raw.map((entry) => ({
+    key: requireString(entry.key, "overrides.key"),
+    value: requireString(entry.value, "overrides.value"),
+  }));
 }
 
 function buildPackFields(input: ConfigPackInput, derivedPubkeyPem: string): PackFields {
@@ -597,16 +804,67 @@ function buildPackFields(input: ConfigPackInput, derivedPubkeyPem: string): Pack
   return fields;
 }
 
+function buildCompatRange(range: ConfigPackCompatRange): ConfigPackCompatRange {
+  const min = requireString(range.min, "prismCompat.min");
+  if (range.max === undefined) return { min };
+  return { min, max: requireString(range.max, "prismCompat.max") };
+}
+
+function buildPackFieldsV2(input: ConfigPackInputV2, derivedPubkeyPem: string): PackFieldsV2 {
+  const measuredFrom = input.measuredFrom;
+  if (measuredFrom === undefined) {
+    throw new ConfigPackError("invalid_field", "measuredFrom is required for schema 2 packs");
+  }
+  const prismCompat = input.prismCompat;
+  if (prismCompat === undefined) {
+    throw new ConfigPackError("invalid_field", "prismCompat is required for schema 2 packs");
+  }
+  const fields: MutablePackFieldsV2 = {
+    schemaVersion: CONFIG_PACK_SCHEMA_VERSION_V2,
+    packId: requireString(input.packId, "packId"),
+    version: requireString(input.version, "version"),
+    title: requireString(input.title, "title"),
+    creatorHandle: requireString(input.creatorHandle, "creatorHandle"),
+    creatorPubkeyPem: derivedPubkeyPem,
+    minEngineVersion: requireString(input.minEngineVersion, "minEngineVersion"),
+    prismCompat: buildCompatRange(prismCompat),
+    createdAt: requireString(input.createdAt, "createdAt"),
+    tier0Toml: requireString(input.tier0Toml, "tier0Toml"),
+    overrides: requireOverrides(input.overrides),
+    measuredFrom: {
+      from: requireString(measuredFrom.from, "measuredFrom.from"),
+      to: requireString(measuredFrom.to, "measuredFrom.to"),
+    },
+  };
+  if (input.description !== undefined) {
+    fields.description = requireString(input.description, "description");
+  }
+  if (input.changelog !== undefined) {
+    fields.changelog = requireString(input.changelog, "changelog");
+  }
+  return fields;
+}
+
 /**
- * Build and sign a schema-v1 config pack. The embedded `creatorPubkeyPem` is
- * always derived from `privateKey`; supplying a mismatched one fails closed.
- * Throws `ConfigPackError` on invalid metadata, forbidden profile keys, or
- * paper-first violations.
+ * Build and sign a config pack. Schema 1 carries a flat `profileToml`; schema 2
+ * carries a nested Tier 0 `tier0Toml` body, a Tier 1-only `overrides`
+ * allowlist, a `measuredFrom` window and a `prismCompat` semver range. The
+ * embedded `creatorPubkeyPem` is always derived from `privateKey`; supplying a
+ * mismatched one fails closed. Throws `ConfigPackError` on invalid metadata,
+ * forbidden profile keys, or paper-first violations.
  */
 export function buildConfigPack(
   input: ConfigPackInput,
   privateKey: ConfigPackKeyMaterial,
-): ConfigPackV1 {
+): ConfigPackV1;
+export function buildConfigPack(
+  input: ConfigPackInputV2,
+  privateKey: ConfigPackKeyMaterial,
+): ConfigPackV2;
+export function buildConfigPack(
+  input: ConfigPackInput | ConfigPackInputV2,
+  privateKey: ConfigPackKeyMaterial,
+): ConfigPackV1 | ConfigPackV2 {
   const signingKey = parseEd25519PrivateKey(privateKey);
   const derivedPubkeyPem = publicKeyPem(createPublicKey(signingKey));
   if (input.creatorPubkeyPem !== undefined) {
@@ -620,6 +878,19 @@ export function buildConfigPack(
       );
     }
   }
+  if ("tier0Toml" in input) {
+    const fields = buildPackFieldsV2(input, derivedPubkeyPem);
+    validatePackFields(fields);
+    const finalFields: PackFieldsV2 = { ...fields };
+    const sha256 = digestPackFields(finalFields);
+    const signature = sign(
+      null,
+      Buffer.from(packSigningPayload(sha256, CONFIG_PACK_SCHEMA_VERSION_V2), "utf8"),
+      signingKey,
+    ).toString("base64");
+    // SAFETY: schemaVersion 2 fields are built by buildPackFieldsV2 and validated as a v2 pack.
+    return packObjectFromFields(finalFields, sha256, signature) as ConfigPackV2;
+  }
   const fields = buildPackFields(input, derivedPubkeyPem);
   const validated = validatePackFields(fields);
   const finalFields: PackFields = {
@@ -629,25 +900,11 @@ export function buildConfigPack(
   const sha256 = digestPackFields(finalFields);
   const signature = sign(
     null,
-    Buffer.from(packSigningPayload(sha256), "utf8"),
+    Buffer.from(packSigningPayload(sha256, 1), "utf8"),
     signingKey,
   ).toString("base64");
-  const pack: MutablePack = {
-    schemaVersion: finalFields.schemaVersion,
-    packId: finalFields.packId,
-    version: finalFields.version,
-    title: finalFields.title,
-    creatorHandle: finalFields.creatorHandle,
-    creatorPubkeyPem: finalFields.creatorPubkeyPem,
-    minEngineVersion: finalFields.minEngineVersion,
-    createdAt: finalFields.createdAt,
-    profileToml: finalFields.profileToml,
-    sha256,
-    signature,
-  };
-  if (finalFields.description !== undefined) pack.description = finalFields.description;
-  if (finalFields.changelog !== undefined) pack.changelog = finalFields.changelog;
-  return pack;
+  // SAFETY: schemaVersion 1 fields are built by buildPackFields and validated as a v1 pack.
+  return packObjectFromFields(finalFields, sha256, signature) as ConfigPackV1;
 }
 
 function readPackRecord<T>(
@@ -672,17 +929,76 @@ function readPackRecord<T>(
     : { ok: false, code: "invalid_schema", reason: "config pack must be a JSON object or string" };
 }
 
+function readOverrideEntries(
+  raw: JsonValue | ReadonlyArray<ConfigPackOverride> | undefined,
+): ReadonlyArray<ConfigPackOverride> {
+  if (!Array.isArray(raw)) {
+    throw new ConfigPackError("invalid_field", "overrides must be an array of key/value entries");
+  }
+  const entries: Array<ConfigPackOverride> = [];
+  for (const entry of raw) {
+    if (!isJsonObject(entry)) {
+      throw new ConfigPackError("invalid_field", "each override must be a key/value object");
+    }
+    entries.push({
+      key: requireRecordString(entry, "key"),
+      value: requireRecordString(entry, "value"),
+    });
+  }
+  return entries;
+}
+
+function readMeasuredFrom(raw: JsonValue | undefined): ConfigPackMeasuredWindow {
+  if (!isJsonObject(raw)) {
+    throw new ConfigPackError("invalid_field", "measuredFrom must be { from, to }");
+  }
+  return { from: requireRecordString(raw, "from"), to: requireRecordString(raw, "to") };
+}
+
+function readCompatRange(raw: JsonValue | undefined): ConfigPackCompatRange {
+  if (!isJsonObject(raw)) {
+    throw new ConfigPackError("invalid_field", "prismCompat must be { min, max? }");
+  }
+  const min = requireRecordString(raw, "min");
+  const max = optionalRecordString(raw, "max");
+  return max === undefined ? { min } : { max, min };
+}
+
 function extractPackRecord(record: Readonly<Record<string, JsonValue>>): ExtractedPackRecord {
   for (const key of Object.keys(record)) {
     if (!PACK_FIELD_NAMES.has(key)) {
       throw new ConfigPackError("invalid_schema", `unknown config pack field: ${key}`);
     }
   }
-  if (readNumber(record.schemaVersion) !== CONFIG_PACK_SCHEMA_VERSION) {
+  const schemaVersion = readNumber(record.schemaVersion);
+  if (schemaVersion === null || !ALLOWED_SCHEMA_VERSIONS.has(schemaVersion)) {
     throw new ConfigPackError(
       "invalid_schema",
-      `unsupported config pack schemaVersion (expected ${CONFIG_PACK_SCHEMA_VERSION})`,
+      `unsupported config pack schemaVersion (expected 1 or ${CONFIG_PACK_SCHEMA_VERSION_V2})`,
     );
+  }
+  const sha256 = requireRecordString(record, "sha256");
+  const signature = requireRecordString(record, "signature");
+  if (schemaVersion === CONFIG_PACK_SCHEMA_VERSION_V2) {
+    const fields: MutablePackFieldsV2 = {
+      schemaVersion: CONFIG_PACK_SCHEMA_VERSION_V2,
+      packId: requireRecordString(record, "packId"),
+      version: requireRecordString(record, "version"),
+      title: requireRecordString(record, "title"),
+      creatorHandle: requireRecordString(record, "creatorHandle"),
+      creatorPubkeyPem: requireRecordString(record, "creatorPubkeyPem"),
+      minEngineVersion: requireRecordString(record, "minEngineVersion"),
+      prismCompat: readCompatRange(record.prismCompat),
+      createdAt: requireRecordString(record, "createdAt"),
+      tier0Toml: requireRecordString(record, "tier0Toml"),
+      overrides: readOverrideEntries(record.overrides),
+      measuredFrom: readMeasuredFrom(record.measuredFrom),
+    };
+    const description = optionalRecordString(record, "description");
+    if (description !== undefined) fields.description = description;
+    const changelog = optionalRecordString(record, "changelog");
+    if (changelog !== undefined) fields.changelog = changelog;
+    return { fields, sha256, signature };
   }
   const fields: MutablePackFields = {
     schemaVersion: CONFIG_PACK_SCHEMA_VERSION,
@@ -699,11 +1015,7 @@ function extractPackRecord(record: Readonly<Record<string, JsonValue>>): Extract
   if (description !== undefined) fields.description = description;
   const changelog = optionalRecordString(record, "changelog");
   if (changelog !== undefined) fields.changelog = changelog;
-  return {
-    fields,
-    sha256: requireRecordString(record, "sha256"),
-    signature: requireRecordString(record, "signature"),
-  };
+  return { fields, sha256, signature };
 }
 
 function decodeSignature(signature: string): Buffer | null {
@@ -712,8 +1024,33 @@ function decodeSignature(signature: string): Buffer | null {
   return bytes.length === 64 ? bytes : null;
 }
 
-function packObjectFromFields(fields: PackFields, sha256: string, signature: string): ConfigPackV1 {
-  const pack: MutablePack = {
+function packObjectFromFields(
+  fields: AnyPackFields,
+  sha256: string,
+  signature: string,
+): ConfigPack {
+  if (isV2Fields(fields)) {
+    const pack: MutablePackV2 = {
+      schemaVersion: fields.schemaVersion,
+      packId: fields.packId,
+      version: fields.version,
+      title: fields.title,
+      creatorHandle: fields.creatorHandle,
+      creatorPubkeyPem: fields.creatorPubkeyPem,
+      minEngineVersion: fields.minEngineVersion,
+      prismCompat: fields.prismCompat,
+      createdAt: fields.createdAt,
+      tier0Toml: fields.tier0Toml,
+      overrides: fields.overrides,
+      measuredFrom: fields.measuredFrom,
+      sha256,
+      signature,
+    };
+    if (fields.description !== undefined) pack.description = fields.description;
+    if (fields.changelog !== undefined) pack.changelog = fields.changelog;
+    return pack;
+  }
+  const pack: MutablePackV1 = {
     schemaVersion: fields.schemaVersion,
     packId: fields.packId,
     version: fields.version,
@@ -731,11 +1068,21 @@ function packObjectFromFields(fields: PackFields, sha256: string, signature: str
   return pack;
 }
 
-function verifySignature(digest: string, signature: string, publicKey: KeyObject): boolean {
+function verifySignature(
+  digest: string,
+  signature: string,
+  publicKey: KeyObject,
+  schemaVersion: 1 | 2 = 1,
+): boolean {
   const signatureBytes = decodeSignature(signature);
   if (signatureBytes === null) return false;
   try {
-    return verify(null, Buffer.from(packSigningPayload(digest), "utf8"), publicKey, signatureBytes);
+    return verify(
+      null,
+      Buffer.from(packSigningPayload(digest, schemaVersion), "utf8"),
+      publicKey,
+      signatureBytes,
+    );
   } catch {
     return false;
   }
@@ -758,7 +1105,11 @@ function resolvePackVerificationKey(
   return trustedKey;
 }
 
-function assertEngineCompatible(currentVersionRaw: string, minEngineVersion: string): void {
+function assertEngineCompatible(
+  currentVersionRaw: string,
+  minEngineVersion: string,
+  prismCompat?: ConfigPackCompatRange,
+): void {
   const currentVersion = requireString(currentVersionRaw, "currentEngineVersion");
   enforce(
     isValidVersion(currentVersion),
@@ -770,6 +1121,19 @@ function assertEngineCompatible(currentVersionRaw: string, minEngineVersion: str
     "engine_version_incompatible",
     `config pack requires engine >= ${minEngineVersion} (current ${currentVersion})`,
   );
+  if (prismCompat === undefined) return;
+  enforce(
+    compareVersions(currentVersion, prismCompat.min) >= 0,
+    "engine_version_incompatible",
+    `config pack requires prism >= ${prismCompat.min} (current ${currentVersion})`,
+  );
+  if (prismCompat.max !== undefined) {
+    enforce(
+      compareVersions(currentVersion, prismCompat.max) <= 0,
+      "engine_version_incompatible",
+      `config pack supports prism <= ${prismCompat.max} (current ${currentVersion})`,
+    );
+  }
 }
 
 /**
@@ -799,14 +1163,20 @@ export function verifyConfigPack<T>(
       validated.fields.creatorPubkeyPem,
       options.trustedPubkeyPem,
     );
-    if (!verifySignature(digest, extracted.signature, verificationKey)) {
+    if (
+      !verifySignature(digest, extracted.signature, verificationKey, extracted.fields.schemaVersion)
+    ) {
       return {
         ok: false,
         code: "signature_invalid",
         reason: "config pack Ed25519 signature is invalid",
       };
     }
-    assertEngineCompatible(options.currentEngineVersion, validated.fields.minEngineVersion);
+    assertEngineCompatible(
+      options.currentEngineVersion,
+      validated.fields.minEngineVersion,
+      isV2Fields(validated.fields) ? validated.fields.prismCompat : undefined,
+    );
 
     return {
       ok: true,
@@ -824,20 +1194,37 @@ export function verifyConfigPack<T>(
 /**
  * Emit the installed profile TOML for a config pack. Re-validates the strict
  * allowlist and ALWAYS forces `PAPER_TRADING = true` at the profile layer.
+ * Schema 2 packs merge their Tier 0 body with the allowlisted Tier 1 overrides.
  */
-export function preparePackInstallToml(pack: ConfigPackV1): string;
+export function preparePackInstallToml(pack: ConfigPack): string;
 export function preparePackInstallToml(profileToml: string): string;
-export function preparePackInstallToml(input: ConfigPackV1 | string): string {
+export function preparePackInstallToml(input: ConfigPack | string): string {
   const direct = readString(input);
   let profileToml: string | null = direct;
+  let values: ReadonlyMap<string, string> | null = null;
   if (profileToml === null && isJsonObject(input)) {
-    profileToml = readString(input.profileToml);
+    if (readNumber(input.schemaVersion) === CONFIG_PACK_SCHEMA_VERSION_V2) {
+      const tier0Toml = readString(input.tier0Toml);
+      if (tier0Toml === null) {
+        throw new ConfigPackError("invalid_field", "config pack tier0Toml must be a string");
+      }
+      const tier0Values = validateV2Tier0Body(tier0Toml);
+      const overrideValues = validateV2Overrides(readOverrideEntries(input.overrides));
+      const merged = new Map<string, string>(tier0Values);
+      for (const [key, value] of overrideValues) merged.set(key, value);
+      values = merged;
+    } else {
+      profileToml = readString(input.profileToml);
+    }
   }
-  if (profileToml === null) {
-    throw new ConfigPackError("invalid_field", "config pack profileToml must be a string");
+  if (values === null) {
+    if (profileToml === null) {
+      throw new ConfigPackError("invalid_field", "config pack profileToml must be a string");
+    }
+    const sanitized = sanitizeProfileToml(profileToml, true);
+    values = sanitized.values;
   }
-  const sanitized = sanitizeProfileToml(profileToml, true);
-  const forced = new Map(sanitized.values);
+  const forced = new Map(values);
   // Retired keys are dropped here (never applied), while the pack's canonical
   // profile keeps them so its signature still verifies.
   for (const key of forced.keys()) {

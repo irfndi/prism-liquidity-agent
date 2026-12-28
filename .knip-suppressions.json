@@ -226,11 +226,6 @@
         "MutableMessageParts": {}
       }
     },
-    "engine/config-pack.ts": {
-      "types": {
-        "ConfigPackSchemaVersion": {}
-      }
-    },
     "engine/config-service.ts": {
       "exports": {
         "SECRET_KEYS": {},

@@ -19,7 +19,9 @@ import {
   diffConfigPack,
   preparePackInstallToml,
   verifyConfigPack,
+  type ConfigPack,
   type ConfigPackInput,
+  type ConfigPackInputV2,
   type ConfigPackV1,
 } from "../engine/config-pack.js";
 import { parseConfigTomlText } from "../engine/config-toml.js";
@@ -92,7 +94,7 @@ function expectPackError<T>(run: () => T, code: string): void {
   throw new Error(`expected ConfigPackError ${code}`);
 }
 
-function verifyOk(raw: string | ConfigPackV1, currentEngineVersion = "0.8.0") {
+function verifyOk(raw: string | ConfigPack, currentEngineVersion = "0.8.0") {
   const result = verifyConfigPack(raw, { currentEngineVersion });
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error(result.reason);
@@ -569,5 +571,128 @@ describe("signed strategy config packs", () => {
 
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
     fs.writeFileSync(path.join(ARTIFACT_DIR, "config-pack-verify.json"), stdout);
+  });
+});
+
+describe("schema 2 config packs (nested Tier 0 + Tier 1 override allowlist)", () => {
+  const TIER0_BODY = [
+    "schema_version = 1",
+    'preset = "balanced"',
+    "",
+    "[risk]",
+    "max_open_positions = 3",
+    "",
+    "[trading]",
+    "paper = true",
+    "",
+  ].join("\n");
+
+  function packInputV2(overrides: Partial<ConfigPackInputV2> = {}) {
+    return {
+      packId: "sol-runner-v2",
+      version: "2.0.0",
+      title: "Schema 2 SOL runner",
+      creatorHandle: "@alice",
+      minEngineVersion: "0.8.0",
+      prismCompat: { min: "0.8.0", max: "1.0.0" },
+      createdAt: "2026-12-21T00:00:00.000Z",
+      tier0Toml: TIER0_BODY,
+      overrides: [{ key: "MARKET_SCAN_TOP_K", value: "18" }],
+      measuredFrom: { from: "2026-12-01T00:00:00.000Z", to: "2026-12-20T00:00:00.000Z" },
+      ...overrides,
+    };
+  }
+
+  it("builds, signs and verifies a schema 2 pack with Tier 0 body and Tier 1 overrides", () => {
+    const keys = makeKeyPair();
+    const pack = buildConfigPack(packInputV2(), keys.privateKey);
+    expect(pack.schemaVersion).toBe(2);
+    expect(pack.overrides).toEqual([{ key: "MARKET_SCAN_TOP_K", value: "18" }]);
+    const verified = verifyOk(pack, "0.8.0");
+    expect(verified.pack.schemaVersion).toBe(2);
+    expect(verified.parsedKeys.get("MARKET_SCAN_TOP_K")).toBe("18");
+    expect(verified.parsedKeys.get("MAX_OPEN_POSITIONS")).toBe("3");
+    expect(verified.parsedKeys.get("PAPER_TRADING")).toBe("true");
+    if (verified.pack.schemaVersion !== 2) throw new Error("expected schema 2 pack");
+    expect(verified.pack.measuredFrom.to).toBe("2026-12-20T00:00:00.000Z");
+  });
+
+  it("emits install TOML that merges the Tier 0 body with overrides and forces paper trading", () => {
+    const keys = makeKeyPair();
+    const pack = buildConfigPack(packInputV2(), keys.privateKey);
+    const parsed = parseConfigTomlText(preparePackInstallToml(pack));
+    expect(parsed.values.get("MARKET_SCAN_TOP_K")).toBe("18");
+    expect(parsed.values.get("MAX_OPEN_POSITIONS")).toBe("3");
+    expect(parsed.values.get("PAPER_TRADING")).toBe("true");
+  });
+
+  it("rejects non-Tier-1 overrides, paper-disabled bodies and bad measured windows", () => {
+    const keys = makeKeyPair();
+    expectPackError(
+      () =>
+        buildConfigPack(
+          packInputV2({ overrides: [{ key: "WALLET_PRIVATE_KEY", value: "x" }] }),
+          keys.privateKey,
+        ),
+      "override_not_allowed",
+    );
+    expectPackError(
+      () =>
+        buildConfigPack(
+          packInputV2({ overrides: [{ key: "HOT_WINDOW_ENABLED", value: "true" }] }),
+          keys.privateKey,
+        ),
+      "override_not_allowed",
+    );
+    expectPackError(
+      () =>
+        buildConfigPack(
+          packInputV2({
+            tier0Toml: 'schema_version = 1\npreset = "balanced"\n[trading]\npaper = false\n',
+          }),
+          keys.privateKey,
+        ),
+      "paper_only_violation",
+    );
+    expectPackError(
+      () =>
+        buildConfigPack(
+          packInputV2({
+            measuredFrom: { from: "2026-12-21T00:00:00.000Z", to: "2026-12-20T00:00:00.000Z" },
+          }),
+          keys.privateKey,
+        ),
+      "invalid_date",
+    );
+  });
+
+  it("rejects tampering with the Tier 0 body or overrides", () => {
+    const keys = makeKeyPair();
+    const pack = buildConfigPack(packInputV2(), keys.privateKey);
+    const tampered = verifyConfigPack(
+      { ...pack, overrides: [{ key: "MARKET_SCAN_TOP_K", value: "30" }] },
+      { currentEngineVersion: "0.8.0" },
+    );
+    expect(tampered.ok).toBe(false);
+    if (!tampered.ok) expect(tampered.code).toBe("digest_mismatch");
+
+    const tamperedTier0 = verifyConfigPack(
+      {
+        ...pack,
+        tier0Toml: TIER0_BODY.replace("max_open_positions = 3", "max_open_positions = 9"),
+      },
+      { currentEngineVersion: "0.8.0" },
+    );
+    expect(tamperedTier0.ok).toBe(false);
+  });
+
+  it("enforces the prismCompat range against the running engine version", () => {
+    const keys = makeKeyPair();
+    const pack = buildConfigPack(packInputV2(), keys.privateKey);
+    const tooNew = verifyConfigPack(pack, { currentEngineVersion: "1.1.0" });
+    expect(tooNew.ok).toBe(false);
+    if (!tooNew.ok) expect(tooNew.code).toBe("engine_version_incompatible");
+    const tooOld = verifyConfigPack(pack, { currentEngineVersion: "0.7.0" });
+    expect(tooOld.ok).toBe(false);
   });
 });
