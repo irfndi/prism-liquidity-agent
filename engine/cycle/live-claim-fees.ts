@@ -8,6 +8,7 @@ import { chaosDrillPoint } from "../chaos-drill.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { AdapterError, underlyingErrorMessage } from "../errors.js";
 import { persist } from "../execution-helpers.js";
+import { failOpenPromise } from "../promise-seam.js";
 import {
   compoundAllocationHeadroomUsd,
   feeConversionShortfallUsd,
@@ -1644,7 +1645,11 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
                 Effect.catch(() => Effect.void),
               );
             });
-          const chunks = feeConversionProbeChunks(totalAtomic);
+          const chunks = yield* failOpenPromise(
+            "feeConversion.probeChunks",
+            () => feeConversionProbeChunks(totalAtomic),
+            () => [],
+          );
           let lastError = "fee conversion retry failed";
           for (const chunk of chunks) {
             const attempt = yield* convert({

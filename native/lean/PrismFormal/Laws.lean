@@ -6908,3 +6908,35 @@ theorem companion_guard_pins :
       companion_guard_confirmation_required ∧
     companion_cmd_guard true 15 true false false 0 0 0 = companion_guard_allowed_mutation := by
   decide
+
+/-- Robinhood descriptor guard pins: only the two deployed networks with the
+expected chain id and 18/18 decimals pass; unknown networks, wrong chain ids
+and wrong decimals are rejected. Negative control: removing any fail-closed
+check flips one of these pins. -/
+theorem robinhood_descriptor_ok_pins :
+    robinhood_chain_id_ok 4663 = true ∧
+    robinhood_chain_id_ok 46630 = true ∧
+    robinhood_chain_id_ok 1 = false ∧
+    robinhood_descriptor_ok 0 4663 18 18 = true ∧
+    robinhood_descriptor_ok 1 46630 18 18 = true ∧
+    robinhood_descriptor_ok 2 4663 18 18 = false ∧
+    robinhood_descriptor_ok 2 46630 18 18 = false ∧
+    robinhood_descriptor_ok 0 46630 18 18 = false ∧
+    robinhood_descriptor_ok 0 4663 6 18 = false ∧
+    robinhood_descriptor_ok 0 4663 18 6 = false := by
+  decide
+
+/-- Robinhood transfer-restriction pins: the permissive token passes, and
+each restriction (plus unknown-token and unlisted-whitelist cases) fails
+closed. Negative control: removing any guard lets its pinned false row pass. -/
+theorem robinhood_transfer_restriction_pins :
+    robinhood_transfer_restriction_allows true false false false false false false false = true ∧
+    robinhood_transfer_restriction_allows false false false false false false false false = false ∧
+    robinhood_transfer_restriction_allows true true false false false false false false = false ∧
+    robinhood_transfer_restriction_allows true false true false false false false false = false ∧
+    robinhood_transfer_restriction_allows true false false true false false false false = false ∧
+    robinhood_transfer_restriction_allows true false false false true false false false = false ∧
+    robinhood_transfer_restriction_allows true false false false true true false false = true ∧
+    robinhood_transfer_restriction_allows true false false false false true true false = false ∧
+    robinhood_transfer_restriction_allows true false false false false true false true = false := by
+  decide

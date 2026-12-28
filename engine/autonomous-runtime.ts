@@ -37,13 +37,7 @@ export {
   isTransientSettlementError,
   type SettlementProcessorInput,
 } from "./autonomous/settlement-retry.js";
-export {
-  isUsableProbeChunk,
-  SETTLEMENT_IMPACT_PROBE_DIVISORS,
-  settlementProbeChunk,
-  settlementProbeRemainder,
-  settlementQuoteShortfallPct,
-} from "./autonomous/settlement-execution.js";
+export { settlementQuoteShortfallPct } from "./autonomous/settlement-execution.js";
 export { processSettlementJobs } from "./autonomous/settlement-actualization.js";
 export {
   processSettlementJobsWithAlerts,

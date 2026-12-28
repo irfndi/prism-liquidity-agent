@@ -2362,6 +2362,8 @@ describe("issue #166 settlement recovery", () => {
     // deterministic quote failure: keep the job's scheduled retry.
     expect(isTransientSettlementError(new Error("SOL price unavailable"))).toBe(true);
     expect(isTransientSettlementError(new Error("token price read failed"))).toBe(true);
+    // Blood probe kernel outage is an infrastructure failure: keep the job retryable.
+    expect(isTransientSettlementError(new Error("settlement probe kernel unavailable"))).toBe(true);
     // Pre-broadcast quote expiry: simulation/balance reads can age a quote
     // past the adapter's 30s window. No transaction exists yet, so the job
     // must retry with a fresh quote instead of terminalizing.

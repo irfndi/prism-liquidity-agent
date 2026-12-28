@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
-import { isUsableProbeChunk, settlementProbeChunk } from "../autonomous/settlement-execution.js";
 import type {
   FeeConversionPendingAttemptOutcome,
   FeeConversionPendingRecord,
@@ -17,13 +16,6 @@ const FEE_CONVERSION_RETRY_BASE_MS = 60_000;
 const FEE_CONVERSION_RETRY_MAX_MS = 3_600_000;
 /** Default due-row drain batch size per claim pass. */
 const FEE_CONVERSION_DEFAULT_DUE_LIMIT = 25;
-/**
- * Dyadic chunk divisors tried after the full-size quote breaches Jupiter's
- * impact cap: 50%, then 25% (reusing the settlement probe's dyadic chunk
- * helpers so the two impact-bound paths share one chunking contract).
- */
-const FEE_CONVERSION_PROBE_DIVISORS = [2, 4] as const;
-
 interface FeeConversionPendingRow {
   readonly id: string;
   readonly position_id: string;
@@ -76,24 +68,6 @@ function feeConversionRetryDelayMs(attempts: number): number {
   return Number.isFinite(delay)
     ? Math.min(FEE_CONVERSION_RETRY_MAX_MS, delay)
     : FEE_CONVERSION_RETRY_MAX_MS;
-}
-
-/**
- * Candidate sell sizes for one due row: the full remainder first, then the
- * dyadic prefixes (50%, 25%) only when a previous size breached the impact
- * cap. Empty for non-positive input.
- */
-export function feeConversionProbeChunks(amountAtomic: bigint): ReadonlyArray<bigint> {
-  if (amountAtomic <= 0n) return [];
-  const chunks: bigint[] = [amountAtomic];
-  let previous = amountAtomic;
-  for (const divisor of FEE_CONVERSION_PROBE_DIVISORS) {
-    const chunk = settlementProbeChunk(amountAtomic, divisor);
-    if (!isUsableProbeChunk(chunk, amountAtomic, previous)) continue;
-    chunks.push(chunk);
-    previous = chunk;
-  }
-  return chunks;
 }
 
 const STRING_TAG = "[object String]";
@@ -574,3 +548,5 @@ export function createFeeConversionQueueStore(db: Database) {
       ),
   };
 }
+
+export { feeConversionProbeChunks } from "../blood-probe-kernels.js";

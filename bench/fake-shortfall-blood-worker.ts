@@ -98,9 +98,29 @@ const opsRows = (doc) => {
   }
   return rows;
 };
+const probeRows = (cases) =>
+  cases.map((c) => {
+    const amount = BigInt(c.amount ?? 0);
+    const divisor = BigInt(c.divisor ?? 1);
+    const previous = BigInt(c.previous ?? 0);
+    const chunk = amount / divisor;
+    const usable = chunk > 0n && chunk < amount && chunk !== previous;
+    const chunks = [2n, 4n, 8n]
+      .map((d) => amount / d)
+      .filter((probe) => probe > 0n && probe < amount)
+      .map((probe) => Number(probe));
+    return {
+      name: c.name,
+      chunk: Number(chunk),
+      remainder: Number(amount - chunk),
+      usable,
+      chunks,
+    };
+  });
 const rowsFor = (family, args) => {
   if (family === "shortfall") return shortfallRows(args.cases ?? []);
   if (family === "ops-market-guards") return opsRows(args);
+  if (family === "probe") return probeRows(args.cases ?? []);
   throw new Error("unsupported fake blood family: " + family);
 };
 const reply = (line) => {

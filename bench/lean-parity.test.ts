@@ -196,13 +196,13 @@ import {
   dynamicMinEntrySizeUsd,
   isBelowMinTicket,
 } from "../engine/entry-sizing.js";
+import { settlementQuoteShortfallPct } from "../engine/autonomous-runtime.js";
 import {
   SETTLEMENT_IMPACT_PROBE_DIVISORS,
   isUsableProbeChunk,
   settlementProbeChunk,
   settlementProbeRemainder,
-  settlementQuoteShortfallPct,
-} from "../engine/autonomous-runtime.js";
+} from "../scripts/blood/probe-spec.js";
 import {
   computeCooldownForExit,
   isWinReentryEligible,

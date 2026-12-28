@@ -6097,3 +6097,56 @@ test "fee decay malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// ─── Robinhood Chain descriptor + permission kernels ────────────────────────
+
+test "robinhood descriptor guard accepts both deployed chain ids only" {
+    assert robinhood_permissions_kernels.chain_id_ok(4663)
+    assert robinhood_permissions_kernels.chain_id_ok(46630)
+    assert !robinhood_permissions_kernels.chain_id_ok(1)
+    assert !robinhood_permissions_kernels.chain_id_ok(4664)
+    assert robinhood_permissions_kernels.descriptor_ok(0, 4663, 18, 18)
+    assert robinhood_permissions_kernels.descriptor_ok(1, 46630, 18, 18)
+    assert !robinhood_permissions_kernels.descriptor_ok(0, 46630, 18, 18)
+    assert !robinhood_permissions_kernels.descriptor_ok(1, 4663, 18, 18)
+    assert !robinhood_permissions_kernels.descriptor_ok(2, 4663, 18, 18)
+    assert !robinhood_permissions_kernels.descriptor_ok(0, 4663, 6, 18)
+    assert !robinhood_permissions_kernels.descriptor_ok(0, 4663, 18, 6)
+}
+
+test "robinhood permission screen fails closed on unknown or restricted tokens" {
+    assert robinhood_permissions_kernels.transfer_restriction_allows(
+        true, false, false, false, false, false, false, false,
+    )
+    assert !robinhood_permissions_kernels.transfer_restriction_allows(
+        false, false, false, false, false, false, false, false,
+    )
+    assert !robinhood_permissions_kernels.transfer_restriction_allows(
+        true, true, false, false, false, false, false, false,
+    )
+    assert !robinhood_permissions_kernels.transfer_restriction_allows(
+        true, false, true, false, false, false, false, false,
+    )
+    assert !robinhood_permissions_kernels.transfer_restriction_allows(
+        true, false, false, true, false, false, false, false,
+    )
+    assert !robinhood_permissions_kernels.transfer_restriction_allows(
+        true, false, false, false, true, false, false, false,
+    )
+    assert robinhood_permissions_kernels.transfer_restriction_allows(
+        true, false, false, false, true, true, false, false,
+    )
+    assert !robinhood_permissions_kernels.transfer_restriction_allows(
+        true, false, false, false, false, true, true, false,
+    )
+    assert !robinhood_permissions_kernels.transfer_restriction_allows(
+        true, false, false, false, false, true, false, true,
+    )
+}
+
+test "robinhood permissions malformed payload decodes to none" {
+    match robinhood_permissions_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

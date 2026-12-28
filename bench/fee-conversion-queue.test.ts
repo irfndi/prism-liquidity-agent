@@ -390,11 +390,11 @@ describe("fee_conversion_pending migration (v58)", () => {
 });
 
 describe("fee-conversion queue pure helpers", () => {
-  it("plans full -> 50% -> 25% dyadic chunks and skips unusable duplicates", () => {
-    expect(feeConversionProbeChunks(100n)).toEqual([100n, 50n, 25n]);
-    expect(feeConversionProbeChunks(3n)).toEqual([3n, 1n]);
-    expect(feeConversionProbeChunks(1n)).toEqual([1n]);
-    expect(feeConversionProbeChunks(0n)).toEqual([]);
+  it("plans full -> 50% -> 25% dyadic chunks and skips unusable duplicates", async () => {
+    expect(await feeConversionProbeChunks(100n)).toEqual([100n, 50n, 25n]);
+    expect(await feeConversionProbeChunks(3n)).toEqual([3n, 1n]);
+    expect(await feeConversionProbeChunks(1n)).toEqual([1n]);
+    expect(await feeConversionProbeChunks(0n)).toEqual([]);
   });
 
   it("classifies only impact errors (including wrapped causes) as chunk-worthy", () => {

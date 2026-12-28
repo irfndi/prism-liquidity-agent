@@ -1,0 +1,186 @@
+// Robinhood Chain descriptor guard and transfer-restriction permission kernels
+// (`robinhood-permissions` family).
+//
+// The first `robinhood` family owns fee/stock-unit/session integer checks.
+// This companion family owns the pure descriptor guard (chain id, native
+// asset decimals, stock-token decimals) and the token transfer-restriction
+// screen. Host inputs are decoded flags from the TypeScript metadata reader;
+// the kernels never perform RPC, never sign and fail closed on unknown or
+// restricted tokens.
+namespace robinhood_permissions_kernels
+
+pub const CHAIN_ID_MAINNET: u64 = 4663
+pub const CHAIN_ID_TESTNET: u64 = 46630
+pub const NATIVE_ASSET_DECIMALS: u64 = 18
+pub const STOCK_TOKEN_DECIMALS: u64 = 18
+
+/// Chain id is one of the two deployed Robinhood Chain networks.
+pub fn chain_id_ok(chain_id: u64) -> bool {
+    chain_id == CHAIN_ID_MAINNET || chain_id == CHAIN_ID_TESTNET
+}
+
+/// Descriptor guard before any quote or transaction is accepted: the network
+/// code selects the expected EIP-155 chain id, ETH stays 18 decimals and
+/// stock tokens stay 18-decimal ERC-20s. Unknown network codes fail closed.
+pub fn descriptor_ok(
+    network_code: u64,
+    eip155_chain_id: u64,
+    native_decimals: u64,
+    stock_token_decimals: u64,
+) -> bool {
+    if network_code > 1 {
+        return false
+    }
+    let expected_chain_id = if network_code == 0 { CHAIN_ID_MAINNET } else { CHAIN_ID_TESTNET }
+    eip155_chain_id == expected_chain_id
+        && native_decimals == NATIVE_ASSET_DECIMALS
+        && stock_token_decimals == STOCK_TOKEN_DECIMALS
+}
+
+/// Token transfer-restriction screen over host-decoded flags. Fail closed when
+/// the token is unknown or any restriction applies; a required allowlist must
+/// explicitly list the spender/token.
+pub fn transfer_restriction_allows(
+    known: bool,
+    paused: bool,
+    frozen: bool,
+    blacklisted: bool,
+    whitelist_required: bool,
+    whitelisted: bool,
+    transfer_agent_blocked: bool,
+    jurisdiction_blocked: bool,
+) -> bool {
+    if !known
+        || paused
+        || frozen
+        || blacklisted
+        || transfer_agent_blocked
+        || jurisdiction_blocked {
+        return false
+    }
+    if whitelist_required {
+        return whitelisted
+    }
+    true
+}
+
+@derive(std.Json)
+pub struct DescriptorCase {
+    pub name: str,
+    pub network_code: u64,
+    pub eip155_chain_id: u64,
+    pub native_decimals: u64,
+    pub stock_token_decimals: u64,
+    pub expected_chain_id_ok: bool,
+    pub expected_descriptor_ok: bool,
+}
+
+@derive(std.Json)
+pub struct PermissionCase {
+    pub name: str,
+    pub known: bool,
+    pub paused: bool,
+    pub frozen: bool,
+    pub blacklisted: bool,
+    pub whitelist_required: bool,
+    pub whitelisted: bool,
+    pub transfer_agent_blocked: bool,
+    pub jurisdiction_blocked: bool,
+    pub expected_allows: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub descriptor_cases: Vec<DescriptorCase>,
+    pub permission_cases: Vec<PermissionCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn emit_descriptor_row(
+    c: DescriptorCase,
+    chain_ok: bool,
+    descriptor: bool,
+    first: bool,
+    mut out: std.bytes.Bytes,
+) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"descriptor\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"chain_id_ok\":")
+    push_bool(mut out, chain_ok)
+    out.push_str(",\"descriptor_ok\":")
+    push_bool(mut out, descriptor)
+    out.push_str("}")
+}
+
+priv fn emit_permission_row(
+    c: PermissionCase,
+    allows: bool,
+    first: bool,
+    mut out: std.bytes.Bytes,
+) {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"permission\",\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"allows\":")
+    push_bool(mut out, allows)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+
+    for i in 0..file.descriptor_cases.len() {
+        let c = file.descriptor_cases[i]
+        let chain_ok = chain_id_ok(c.eip155_chain_id)
+        let descriptor = descriptor_ok(
+            c.network_code,
+            c.eip155_chain_id,
+            c.native_decimals,
+            c.stock_token_decimals,
+        )
+        emit_descriptor_row(c, chain_ok, descriptor, first, mut out)
+        first = false
+    }
+
+    for i in 0..file.permission_cases.len() {
+        let c = file.permission_cases[i]
+        let allows = transfer_restriction_allows(
+            c.known,
+            c.paused,
+            c.frozen,
+            c.blacklisted,
+            c.whitelist_required,
+            c.whitelisted,
+            c.transfer_agent_blocked,
+            c.jurisdiction_blocked,
+        )
+        emit_permission_row(c, allows, first, mut out)
+        first = false
+    }
+
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text_out)
+}

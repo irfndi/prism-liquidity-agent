@@ -36,6 +36,28 @@ import {
 import { exitImpactBlocksUnitsOracle } from "./oracle-exit-impact.js";
 import { resolveMarketStageEntryPolicyOracle } from "./oracle-market-stage.js";
 import { poolScoreFinalCentiOracle, poolScorePenaltyBpsOracle } from "./oracle-pool-score.js";
+import {
+  SETTLEMENT_IMPACT_PROBE_DIVISORS,
+  isUsableProbeChunk,
+  settlementProbeChunk,
+  settlementProbeRemainder,
+} from "./probe-spec.js";
+import {
+  eip1559EffectivePriorityFee,
+  eip1559FeeCapOk,
+  eip1559MaxTxFeeWithinBudget,
+  marketSessionOpen,
+  marketWindowOpen,
+  robinhoodChainIdOk,
+  robinhoodDescriptorOk,
+  robinhoodTransferRestrictionAllows,
+  stockDecimalsOk,
+  stockLotFloor,
+  stockLotOrderBaseUnits,
+  stockLotRemainder,
+  stockWholeToBaseUnits,
+  unixWeekdayUtc,
+} from "./robinhood-spec.js";
 
 const fallingKnifeCaseArgSchema = z.object({
   name: z.string(),
@@ -558,6 +580,175 @@ function oracleDowntrendGuardOutput(args: JsonValue): string {
   return JSON.stringify(rows);
 }
 
+const probeCaseArgSchema = z.object({
+  name: z.string(),
+  amount: z.number(),
+  divisor: z.number(),
+  previous: z.number(),
+});
+
+function oracleProbeOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(probeCaseArgSchema) }).parse(args);
+  return JSON.stringify(
+    cases.map((c) => {
+      const amount = BigInt(c.amount);
+      const chunk = settlementProbeChunk(amount, c.divisor);
+      const chunks = SETTLEMENT_IMPACT_PROBE_DIVISORS.map((d) => settlementProbeChunk(amount, d))
+        .filter((probe) => isUsableProbeChunk(probe, amount, 0n))
+        .map((probe) => Number(probe));
+      return {
+        name: c.name,
+        chunk: Number(chunk),
+        remainder: Number(settlementProbeRemainder(amount, chunk)),
+        usable: isUsableProbeChunk(chunk, amount, BigInt(c.previous)),
+        chunks,
+      };
+    }),
+  );
+}
+
+const robinhoodFeeCaseSchema = z.object({
+  name: z.string(),
+  base_fee_per_gas: z.string(),
+  max_priority_fee_per_gas: z.string(),
+  max_fee_per_gas: z.string(),
+  gas_limit: z.number(),
+  fee_budget_wei: z.string(),
+});
+
+const robinhoodStockCaseSchema = z.object({
+  name: z.string(),
+  amount_base_units: z.string(),
+  lot_size_base_units: z.string(),
+  decimals: z.number(),
+  whole_units: z.number(),
+});
+
+const robinhoodSessionCaseSchema = z.object({
+  name: z.string(),
+  now_utc_secs: z.number(),
+  open_utc_secs: z.number(),
+  close_utc_secs: z.number(),
+  venue_always_open: z.boolean(),
+});
+
+const robinhoodDocSchema = z.object({
+  fee_cases: z.array(robinhoodFeeCaseSchema),
+  stock_cases: z.array(robinhoodStockCaseSchema),
+  session_cases: z.array(robinhoodSessionCaseSchema),
+});
+
+function oracleRobinhoodOutput(args: JsonValue): string {
+  const doc = robinhoodDocSchema.parse(args);
+  const rows: unknown[] = [];
+  for (const c of doc.fee_cases) {
+    const base = BigInt(c.base_fee_per_gas);
+    const priority = BigInt(c.max_priority_fee_per_gas);
+    const maxFee = BigInt(c.max_fee_per_gas);
+    const budget = BigInt(c.fee_budget_wei);
+    rows.push({
+      family: "fee",
+      name: c.name,
+      fee_cap_ok: eip1559FeeCapOk(base, priority, maxFee),
+      effective_priority_fee: eip1559EffectivePriorityFee(base, priority, maxFee).toString(),
+      budget_ok: eip1559MaxTxFeeWithinBudget(BigInt(c.gas_limit), maxFee, budget),
+    });
+  }
+  for (const c of doc.stock_cases) {
+    const amount = BigInt(c.amount_base_units);
+    const lot = BigInt(c.lot_size_base_units);
+    const lots = stockLotFloor(amount, lot);
+    const whole = stockWholeToBaseUnits(BigInt(c.whole_units), c.decimals);
+    const order = stockLotOrderBaseUnits(lots, lot);
+    rows.push({
+      family: "stock",
+      name: c.name,
+      decimals_ok: stockDecimalsOk(c.decimals),
+      whole_base_units: whole === null ? null : whole.toString(),
+      lots: lots.toString(),
+      remainder: stockLotRemainder(amount, lot).toString(),
+      order_base_units: order === null ? null : order.toString(),
+    });
+  }
+  for (const c of doc.session_cases) {
+    const now = BigInt(c.now_utc_secs);
+    rows.push({
+      family: "session",
+      name: c.name,
+      weekday: unixWeekdayUtc(now),
+      window_open: marketWindowOpen(now, BigInt(c.open_utc_secs), BigInt(c.close_utc_secs)),
+      session_open: marketSessionOpen(
+        now,
+        BigInt(c.open_utc_secs),
+        BigInt(c.close_utc_secs),
+        c.venue_always_open,
+      ),
+    });
+  }
+  return JSON.stringify(rows);
+}
+
+const robinhoodPermissionsDocSchema = z.object({
+  descriptor_cases: z.array(
+    z.object({
+      name: z.string(),
+      network_code: z.number(),
+      eip155_chain_id: z.number(),
+      native_decimals: z.number(),
+      stock_token_decimals: z.number(),
+    }),
+  ),
+  permission_cases: z.array(
+    z.object({
+      name: z.string(),
+      known: z.boolean(),
+      paused: z.boolean(),
+      frozen: z.boolean(),
+      blacklisted: z.boolean(),
+      whitelist_required: z.boolean(),
+      whitelisted: z.boolean(),
+      transfer_agent_blocked: z.boolean(),
+      jurisdiction_blocked: z.boolean(),
+    }),
+  ),
+});
+
+function oracleRobinhoodPermissionsOutput(args: JsonValue): string {
+  const doc = robinhoodPermissionsDocSchema.parse(args);
+  const rows: unknown[] = [];
+  for (const c of doc.descriptor_cases) {
+    const chainId = BigInt(c.eip155_chain_id);
+    rows.push({
+      family: "descriptor",
+      name: c.name,
+      chain_id_ok: robinhoodChainIdOk(chainId),
+      descriptor_ok: robinhoodDescriptorOk(
+        c.network_code,
+        chainId,
+        c.native_decimals,
+        c.stock_token_decimals,
+      ),
+    });
+  }
+  for (const c of doc.permission_cases) {
+    rows.push({
+      family: "permission",
+      name: c.name,
+      allows: robinhoodTransferRestrictionAllows({
+        known: c.known,
+        paused: c.paused,
+        frozen: c.frozen,
+        blacklisted: c.blacklisted,
+        whitelistRequired: c.whitelist_required,
+        whitelisted: c.whitelisted,
+        transferAgentBlocked: c.transfer_agent_blocked,
+        jurisdictionBlocked: c.jurisdiction_blocked,
+      }),
+    });
+  }
+  return JSON.stringify(rows);
+}
+
 const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
   ["falling-knife", oracleFallingKnifeOutput],
   ["ta-profit-floor", oracleTaProfitFloorOutput],
@@ -573,6 +764,9 @@ const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
   ["tvl-threshold", oracleTvlThresholdOutput],
   ["market-gate", oracleMarketGateOutput],
   ["downtrend-guard", oracleDowntrendGuardOutput],
+  ["probe", oracleProbeOutput],
+  ["robinhood", oracleRobinhoodOutput],
+  ["robinhood-permissions", oracleRobinhoodPermissionsOutput],
 ]);
 
 export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {

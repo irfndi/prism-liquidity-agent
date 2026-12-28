@@ -85,7 +85,6 @@ import { failOpenPromise } from "../promise-seam.js";
 import { paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
 import { volumeAuthFeeBandForPoolKernel } from "../blood-ops-market-guards-kernels.js";
 import { VOLUME_AUTH_FEE_BAND_FAIL_CLOSED } from "../strategy-service.js";
-import { failOpenPromise } from "../promise-seam.js";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
 import type { MeteoraPoolStats } from "../services.js";

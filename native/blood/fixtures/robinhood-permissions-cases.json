@@ -1,0 +1,240 @@
+{
+  "descriptor_cases": [
+    {
+      "name": "mainnet-exact",
+      "network_code": 0,
+      "eip155_chain_id": 4663,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": true,
+      "expected_descriptor_ok": true
+    },
+    {
+      "name": "testnet-exact",
+      "network_code": 1,
+      "eip155_chain_id": 46630,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": true,
+      "expected_descriptor_ok": true
+    },
+    {
+      "name": "mainnet-with-testnet-id",
+      "network_code": 0,
+      "eip155_chain_id": 46630,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": true,
+      "expected_descriptor_ok": false
+    },
+    {
+      "name": "testnet-with-mainnet-id",
+      "network_code": 1,
+      "eip155_chain_id": 4663,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": true,
+      "expected_descriptor_ok": false
+    },
+    {
+      "name": "unknown-network-code-two",
+      "network_code": 2,
+      "eip155_chain_id": 4663,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": true,
+      "expected_descriptor_ok": false
+    },
+    {
+      "name": "unknown-chain-id",
+      "network_code": 0,
+      "eip155_chain_id": 1,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": false,
+      "expected_descriptor_ok": false
+    },
+    {
+      "name": "native-decimals-six",
+      "network_code": 0,
+      "eip155_chain_id": 4663,
+      "native_decimals": 6,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": true,
+      "expected_descriptor_ok": false
+    },
+    {
+      "name": "stock-decimals-six",
+      "network_code": 0,
+      "eip155_chain_id": 4663,
+      "native_decimals": 18,
+      "stock_token_decimals": 6,
+      "expected_chain_id_ok": true,
+      "expected_descriptor_ok": false
+    },
+    {
+      "name": "off-by-one-chain-id",
+      "network_code": 0,
+      "eip155_chain_id": 4664,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": false,
+      "expected_descriptor_ok": false
+    },
+    {
+      "name": "testnet-off-by-one-chain-id",
+      "network_code": 1,
+      "eip155_chain_id": 46629,
+      "native_decimals": 18,
+      "stock_token_decimals": 18,
+      "expected_chain_id_ok": false,
+      "expected_descriptor_ok": false
+    }
+  ],
+  "permission_cases": [
+    {
+      "name": "permissive-token",
+      "known": true,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": false,
+      "whitelisted": false,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": true
+    },
+    {
+      "name": "unknown-token-fails-closed",
+      "known": false,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": false,
+      "whitelisted": false,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    },
+    {
+      "name": "paused-token",
+      "known": true,
+      "paused": true,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": false,
+      "whitelisted": false,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    },
+    {
+      "name": "frozen-account",
+      "known": true,
+      "paused": false,
+      "frozen": true,
+      "blacklisted": false,
+      "whitelist_required": false,
+      "whitelisted": false,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    },
+    {
+      "name": "blacklisted-account",
+      "known": true,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": true,
+      "whitelist_required": false,
+      "whitelisted": false,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    },
+    {
+      "name": "whitelist-required-unlisted",
+      "known": true,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": true,
+      "whitelisted": false,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    },
+    {
+      "name": "whitelist-required-listed",
+      "known": true,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": true,
+      "whitelisted": true,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": true
+    },
+    {
+      "name": "transfer-agent-blocked",
+      "known": true,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": false,
+      "whitelisted": false,
+      "transfer_agent_blocked": true,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    },
+    {
+      "name": "jurisdiction-blocked",
+      "known": true,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": false,
+      "whitelisted": false,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": true,
+      "expected_allows": false
+    },
+    {
+      "name": "all-clear-flags-false-whitelist-ignored",
+      "known": true,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": false,
+      "whitelisted": true,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": true
+    },
+    {
+      "name": "paused-and-listed-still-blocked",
+      "known": true,
+      "paused": true,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": true,
+      "whitelisted": true,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    },
+    {
+      "name": "unknown-and-listed-still-blocked",
+      "known": false,
+      "paused": false,
+      "frozen": false,
+      "blacklisted": false,
+      "whitelist_required": true,
+      "whitelisted": true,
+      "transfer_agent_blocked": false,
+      "jurisdiction_blocked": false,
+      "expected_allows": false
+    }
+  ]
+}
