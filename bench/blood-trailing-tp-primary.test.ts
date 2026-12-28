@@ -8,8 +8,12 @@
  */
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { describe, expect, it } from "vitest";
-import { evaluateTrailingTakeProfit } from "../engine/blood-trailing-tp-kernels.js";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  evaluateTrailingTakeProfit,
+  resetTrailingTpKernelCooldownForTest,
+} from "../engine/blood-trailing-tp-kernels.js";
+import { BloodKernelWorker, BloodKernelWorkerError } from "../engine/blood-kernels-worker.js";
 
 const FLAGS_OFF_ENV = {
   ...process.env,
@@ -23,6 +27,8 @@ const MISSING_BIN_ENV = {
 };
 
 describe("trailing-tp Blood primary", () => {
+  afterEach(() => resetTrailingTpKernelCooldownForTest());
+
   it("dispatches with both flags off and returns the armed/exit verdict", async () => {
     const verdict = await evaluateTrailingTakeProfit(
       {
@@ -65,6 +71,98 @@ describe("trailing-tp Blood primary", () => {
     );
     expect(atFloor.armed).toBe(true);
     expect(atFloor.exit).toBe(true);
+  });
+
+  it("preserves fractional-cent profit thresholds across projection", async () => {
+    const belowFloor = await evaluateTrailingTakeProfit(
+      {
+        depositedUsd: 5.0049,
+        currentEquityUsd: 5.0051,
+        peakEquityUsd: 6,
+        activationPct: 0.05,
+        dropPct: 0.02,
+        minNetUsd: 0,
+      },
+      { env: FLAGS_OFF_ENV },
+    );
+    expect(belowFloor.exit).toBe(false);
+
+    const belowMinNet = await evaluateTrailingTakeProfit(
+      {
+        depositedUsd: 5.004,
+        currentEquityUsd: 5.0451,
+        peakEquityUsd: 5.3,
+        activationPct: 0.05,
+        dropPct: 0.02,
+        minNetUsd: 0.05,
+      },
+      { env: FLAGS_OFF_ENV },
+    );
+    expect(belowMinNet.exit).toBe(false);
+
+    const validExit = await evaluateTrailingTakeProfit(
+      {
+        depositedUsd: 1,
+        currentEquityUsd: 1.004,
+        peakEquityUsd: 1.2,
+        activationPct: 0.05,
+        dropPct: 0.02,
+        minNetUsd: 0,
+      },
+      { env: FLAGS_OFF_ENV },
+    );
+    expect(validExit.exit).toBe(true);
+  });
+
+  it("keeps configuration-valid non-grid trail bands active", async () => {
+    const fractionalActivation = await evaluateTrailingTakeProfit(
+      {
+        depositedUsd: 1_000,
+        currentEquityUsd: 1_100,
+        peakEquityUsd: 1_200,
+        activationPct: 0.05004,
+        dropPct: 0.05,
+        minNetUsd: 0,
+      },
+      { env: FLAGS_OFF_ENV },
+    );
+    expect(fractionalActivation.armed).toBe(true);
+    expect(fractionalActivation.exit).toBe(true);
+
+    const subBpDrop = await evaluateTrailingTakeProfit(
+      {
+        depositedUsd: 1_000,
+        currentEquityUsd: 1_100,
+        peakEquityUsd: 1_200,
+        activationPct: 0.05,
+        dropPct: 0.00004,
+        minNetUsd: 0,
+      },
+      { env: FLAGS_OFF_ENV },
+    );
+    expect(subBpDrop.exit).toBe(true);
+  });
+
+  it("skips dispatch during the post-timeout cooldown", async () => {
+    const worker = new BloodKernelWorker({ binary: null, env: {} });
+    let calls = 0;
+    worker.requestBatch = () => {
+      calls += 1;
+      return Promise.reject(new BloodKernelWorkerError("timeout", "trailing-tp", "timed out"));
+    };
+    const input = {
+      depositedUsd: 1_000,
+      currentEquityUsd: 1_120,
+      peakEquityUsd: 1_200,
+      activationPct: 0.05,
+      dropPct: 0.02,
+    };
+    const first = await evaluateTrailingTakeProfit(input, { worker });
+    expect(first.exit).toBe(false);
+    expect(calls).toBe(1);
+    const second = await evaluateTrailingTakeProfit(input, { worker });
+    expect(second.exit).toBe(false);
+    expect(calls).toBe(1);
   });
 
   it("never fires at or below break-even after a gap-down", async () => {

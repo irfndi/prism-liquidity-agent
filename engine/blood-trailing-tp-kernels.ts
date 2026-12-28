@@ -4,18 +4,24 @@
  * take-profit).
  *
  * The live exit evaluation and the 30 s position-risk watchdog quantize their
- * float inputs once at the edge: USD to whole cents and activation/drop
- * fractions to integer basis points (`Math.round`), with the kernel's hard
- * profit floor fixed at 10 bps. The decision itself dispatches through the
- * shared primary batch path (`runBloodKernelBatchPrimary`) regardless of the
- * opt-in worker/shadow flags and carries no TypeScript twin; the display P&L
- * fields and the `[trailing-tp]` reasoning string are host projections over
- * the original float inputs.
+ * float inputs once at the edge: USD to integer micro-USD (1e-6 USD) and
+ * activation/drop fractions to integer basis points (activation rounds up,
+ * drop rounds down so configuration-valid bands stay enabled), with the
+ * kernel's hard profit floor fixed at 10 bps. The kernel comparisons are
+ * homogeneous in money units, so feeding micro-USD through the integer money
+ * fields preserves fractional-cent thresholds that whole-cent rounding would
+ * flip. The decision itself dispatches through the shared primary batch path
+ * (`runBloodKernelBatchPrimary`) regardless of the opt-in worker/shadow flags
+ * and carries no TypeScript twin; the display P&L fields and the
+ * `[trailing-tp]` reasoning string are host projections over the original
+ * float inputs.
  *
  * Failure policy: fail SAFE (no EXIT). Worker absence, crash/timeout,
  * malformed response, an out-of-grid projection or an invalid trail band
  * leaves the gate inert, so an unavailable kernel never liquidates a position
- * or mislabels a loss as a take-profit.
+ * or mislabels a loss as a take-profit. After a worker timeout a short shared
+ * cooldown skips trailing-TP dispatch so repeated hangs cannot stack 2 s waits
+ * ahead of later positions' protective checks in the serial watchdog poll.
  */
 import { z } from "zod";
 import {
@@ -86,20 +92,37 @@ const rowSchema = z
   ])
   .transform(([row]) => row);
 
+const USD_UNIT_SCALE = 1_000_000;
+const TIMEOUT_COOLDOWN_MS = 60_000;
+let timeoutCooldownUntilMs = 0;
+
 function usableUsd(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
 
-function centsOf(value: number): number | null {
+/**
+ * Money in integer micro-USD. The kernel's threshold comparisons are
+ * homogeneous in money units; micro-USD preserves fractional-cent thresholds
+ * that whole-cent rounding would change.
+ */
+function moneyUnitsOf(value: number): number | null {
   if (!Number.isFinite(value)) return null;
-  const cents = Math.round(value * 100);
-  return Number.isSafeInteger(cents) && cents >= 0 ? cents : null;
+  const units = Math.round(value * USD_UNIT_SCALE);
+  return Number.isSafeInteger(units) && units >= 0 ? units : null;
 }
 
-function bpsOf(value: number): number | null {
+/** Activation rounds UP so a fractional bps keeps the arm threshold. */
+function activationBpsOf(value: number): number | null {
   if (!Number.isFinite(value)) return null;
-  const bps = Math.round(value * 10_000);
+  const bps = Math.ceil(value * 10_000 - 1e-9);
   return Number.isSafeInteger(bps) && bps >= 0 ? bps : null;
+}
+
+/** Drop rounds DOWN, then up to 1 bp, so a tiny positive drop stays active. */
+function dropBpsOf(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  const floored = Math.floor(value * 10_000 + 1e-9);
+  return Number.isSafeInteger(floored) && floored >= 0 ? floored : null;
 }
 
 /**
@@ -138,10 +161,16 @@ function activeVerdict(
   };
 }
 
+/** Clear the post-timeout dispatch cooldown (tests only). */
+export function resetTrailingTpKernelCooldownForTest(): void {
+  timeoutCooldownUntilMs = 0;
+}
+
 async function dispatch(
   args: JsonValue,
   deps: TrailingTpKernelDeps,
 ): Promise<{ readonly armed: boolean; readonly exit: boolean } | null> {
+  if (Date.now() < timeoutCooldownUntilMs) return null;
   try {
     const [row] = await runBloodKernelBatchPrimary(
       [{ family: FAMILY, args, schema: rowSchema }] as const,
@@ -151,6 +180,9 @@ async function dispatch(
   } catch (error) {
     const code = error instanceof BloodKernelWorkerError ? error.code : "worker_crashed";
     const message = error instanceof Error ? error.message : String(error);
+    if (code === "timeout") {
+      timeoutCooldownUntilMs = Date.now() + TIMEOUT_COOLDOWN_MS;
+    }
     logger.warn(
       `[${FAMILY}] Blood trailing-tp kernel unavailable (${code}: ${message}) — failing safe (no EXIT)`,
     );
@@ -160,12 +192,13 @@ async function dispatch(
 
 /**
  * Pure verdict for the trailing take-profit, dispatched through the Blood
- * primary kernel over integer cents/bps. Every unusable input fails safe
- * (`exit: false`) instead of fabricating a profit: an unknown basis, equity or
- * peak, a disabled activation, an invalid trail band, an out-of-grid
- * projection or an unavailable worker leaves the gate inert.
+ * primary kernel over integer money units (micro-USD) and basis points. Every
+ * unusable input fails safe (`exit: false`) instead of fabricating a profit:
+ * an unknown basis, equity or peak, a disabled activation, an invalid trail
+ * band, an out-of-grid projection or an unavailable worker leaves the gate
+ * inert.
  */
-// oxlint-disable-next-line complexity -- integer cents/bps projection + fail-safe validation guards.
+// oxlint-disable-next-line complexity -- integer money/bps projection + fail-safe validation guards.
 export async function evaluateTrailingTakeProfit(
   input: TrailingTakeProfitInput,
   deps: TrailingTpKernelDeps = {},
@@ -181,26 +214,27 @@ export async function evaluateTrailingTakeProfit(
   const minNetUsd = input.minNetUsd ?? 0;
   if (!Number.isFinite(minNetUsd)) return INACTIVE_TRAILING_TP;
 
-  const depositedCents = centsOf(input.depositedUsd);
-  const currentCents = centsOf(input.currentEquityUsd);
-  const peakCents = centsOf(input.peakEquityUsd);
-  const minNetCents = centsOf(Math.max(0, minNetUsd));
-  const activationBps = bpsOf(input.activationPct);
-  const dropBps = bpsOf(input.dropPct);
+  const depositedUnits = moneyUnitsOf(input.depositedUsd);
+  const currentUnits = moneyUnitsOf(input.currentEquityUsd);
+  const peakUnits = moneyUnitsOf(input.peakEquityUsd);
+  const minNetUnits = moneyUnitsOf(Math.max(0, minNetUsd));
+  const activationBps = activationBpsOf(input.activationPct);
+  const dropFloorBps = dropBpsOf(input.dropPct);
   if (
-    depositedCents === null ||
-    currentCents === null ||
-    peakCents === null ||
-    minNetCents === null ||
+    depositedUnits === null ||
+    currentUnits === null ||
+    peakUnits === null ||
+    minNetUnits === null ||
     activationBps === null ||
-    dropBps === null
+    dropFloorBps === null
   ) {
     return INACTIVE_TRAILING_TP;
   }
-  if (depositedCents <= 0 || currentCents <= 0 || peakCents <= 0) {
+  if (depositedUnits <= 0 || currentUnits <= 0 || peakUnits <= 0) {
     return INACTIVE_TRAILING_TP;
   }
-  if (activationBps === 0 || dropBps === 0 || dropBps >= activationBps) {
+  const dropBps = dropFloorBps === 0 ? 1 : dropFloorBps;
+  if (activationBps === 0 || dropBps >= activationBps) {
     return INACTIVE_TRAILING_TP;
   }
 
@@ -211,12 +245,12 @@ export async function evaluateTrailingTakeProfit(
           name: ROW_NAME,
           basis_usable: true,
           min_net_known: true,
-          deposited_cents: depositedCents,
-          current_cents: currentCents,
-          peak_cents: peakCents,
+          deposited_cents: depositedUnits,
+          current_cents: currentUnits,
+          peak_cents: peakUnits,
           activation_bps: activationBps,
           drop_bps: dropBps,
-          min_net_cents: minNetCents,
+          min_net_cents: minNetUnits,
           expected_armed: false,
           expected_exit: false,
         },

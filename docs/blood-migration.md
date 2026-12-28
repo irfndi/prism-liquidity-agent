@@ -946,12 +946,16 @@ families** (1,629 + 324) plus the three frame families; `blood test` 90 tests pa
   called by the cycle exit evaluation and the 30 s position-risk watchdog) now
   dispatches the `trailing-tp` family through the shared primary batch path
   with no TypeScript twin. The host quantizes the float USD inputs at the edge
-  (`depositedUsd`, `currentEquityUsd`, `peakEquityUsd` → cents) and the
-  fractions to basis points (`activationPct`/`dropPct` → bps; hard floor = 10
-  bps), and keeps only the display P&L fields and the `[trailing-tp]` reasoning
-  string. Failure policy: fail SAFE (no EXIT) on worker absence, crash/timeout,
-  malformed response, an invalid trail band or an out-of-grid projection. The
-  mirrored TypeScript predicate is deleted.
+  to integer micro-USD (`depositedUsd`, `currentEquityUsd`, `peakEquityUsd`,
+  `minNetUsd` → 1e-6-USD units, preserving fractional-cent thresholds) and the
+  fractions to basis points (activation rounds up, drop rounds down, so
+  configuration-valid bands stay active; hard floor = 10 bps), and keeps only
+  the display P&L fields and the `[trailing-tp]` reasoning string. Failure
+  policy: fail SAFE (no EXIT) on worker absence, crash/timeout, malformed
+  response, an invalid trail band or an out-of-grid projection; after a worker
+  timeout a 60 s shared cooldown skips trailing-TP dispatch so repeated hangs
+  cannot delay later positions' protective checks. The mirrored TypeScript
+  predicate is deleted.
 - `native/blood/trailing_tp_kernels.blood` — `trailing_tp_armed` (the
   effective peak, current or persisted peak equity, reaches `activation_bps`
   over the deposited basis) and `trailing_tp_fires` (usable basis, known net
@@ -1947,17 +1951,21 @@ positive-PnL-floored trailing take-profit family now dispatches through the
 shared primary batch path (`runBloodKernelBatchPrimary`), regardless of
 `PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript
 twin. `engine/blood-trailing-tp-kernels.ts` quantizes the float projection at
-the edge — USD to whole cents and `activationPct`/`dropPct` to basis points
-(`Math.round`) — and dispatches `trailing_tp_armed` + `trailing_tp_fires` with
-the hard 10 bps profit floor. The two synchronous call sites were given an
-async seam: `checkTrailingTpExit` in `engine/cycle/live-exit-evaluation.ts`
-and `evaluateWatchdogTrailingTp` in `engine/cycle/position-risk-watchdog.ts`
-now yield/await through `failOpenPromise`. The mirrored TypeScript predicate
-is deleted; display P&L fields and the
-`[trailing-tp]` reasoning string stay TypeScript host projections. Failure
-policy: fail SAFE (no EXIT, gate inert) on worker absence, crash/timeout,
-malformed response, an invalid trail band or an out-of-grid projection; the
-frozen fixtures and oracle (`native/blood/fixtures/trailing-tp-cases.json`,
+the edge — USD to integer micro-USD and `activationPct`/`dropPct` to basis
+points (activation rounds up, drop rounds down; sub-bp activation bands are
+unrepresentable and fail safe) — and dispatches `trailing_tp_armed` +
+`trailing_tp_fires` with the hard 10 bps profit floor. The two synchronous
+call sites were given an async seam: `checkTrailingTpExit` in
+`engine/cycle/live-exit-evaluation.ts` and `evaluateWatchdogTrailingTp` in
+`engine/cycle/position-risk-watchdog.ts` now yield/await through
+`failOpenPromise`. The mirrored TypeScript predicate is deleted; display P&L
+fields and the `[trailing-tp]` reasoning string stay TypeScript host
+projections. Failure policy: fail SAFE (no EXIT, gate inert) on worker
+absence, crash/timeout, malformed response, an invalid trail band or an
+out-of-grid projection; a 60 s shared cooldown after a worker timeout skips
+trailing-TP dispatch so repeated hangs cannot delay later positions'
+protective checks. The frozen fixtures and oracle
+(`native/blood/fixtures/trailing-tp-cases.json`,
 `scripts/blood/oracle-trailing-tp.ts`) are unchanged and the test serve shim
 answers the family.
 
