@@ -4,7 +4,6 @@
 import { z } from "zod";
 import type { JsonValue } from "../../engine/types.js";
 import { capitalKernelRow } from "./oracle-capital-exit.js";
-import { exitImpactBlocksUnitsOracle } from "./oracle-exit-impact.js";
 import { feeDecayKernelRow } from "./oracle-fee-decay.js";
 import {
   feeAprBelowFloorMicro,
