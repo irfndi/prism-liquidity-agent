@@ -52,11 +52,7 @@ import {
   normalBelowSpotBidAskReasonSuffix,
   resolveNormalBelowSpotBidAskPlan,
 } from "../normal-bidask-entry.js";
-import {
-  entryConfidenceForMetrics,
-  laneCapAllows,
-  MAX_SINGLE_POSITION_WIDTH_BINS,
-} from "../strategy-service.js";
+import { entryConfidenceForMetrics, MAX_SINGLE_POSITION_WIDTH_BINS } from "../strategy-service.js";
 import {
   consultTokenRisks,
   type TokenRiskConfigLike,
@@ -1301,7 +1297,7 @@ export function runEnterSlotPhase(
             const laneAllowed = yield* failOpenPromise(
               "live-entry.lane-cap-blood",
               () => laneCapAllowsKernel(openNormal, normalLaneCap, { pool: frame.poolAddress }),
-              () => laneCapAllows(openNormal, normalLaneCap),
+              () => true,
             );
             if (laneAllowed) return false;
             yield* rt.audit

@@ -14,7 +14,7 @@ import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
 import { evaluatePerPoolAllocation } from "../risk-service.js";
-import { evaluatePerPoolAllocationKernel } from "../blood-policy-kernels.js";
+import { evaluatePerPoolAllocationKernel, laneCapAllowsKernel } from "../blood-policy-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import {
   feeVolatilityVerdict,
@@ -39,7 +39,6 @@ import {
   CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS,
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
   computeConcentrationMultiplier,
-  laneCapAllows,
 } from "../strategy-service.js";
 import {
   driftEnterGateRejected,
@@ -824,25 +823,38 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       // fetch that only feeds the normal lane is skipped. Rotation-enabled
       // configs keep the signal because the rotation path reuses the
       // normal-lane vetting.
-      function normalEntryCapBlocked(): boolean {
-        if (frame.openPositions.length >= rt.effectiveMaxOpenPositions()) return true;
-        const normalLaneCap = rt.config.normalLaneMaxOpenPositions ?? 0;
-        if (normalLaneCap <= 0) return false;
-        const openNormal = Array.from(rt.trackedPositions.values()).filter(
-          (position) => !position.positionMode,
-        ).length;
-        return !laneCapAllows(openNormal, normalLaneCap);
+      function normalEntryCapBlocked(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (frame.openPositions.length >= rt.effectiveMaxOpenPositions()) return true;
+          const normalLaneCap = rt.config.normalLaneMaxOpenPositions ?? 0;
+          if (normalLaneCap <= 0) return false;
+          const openNormal = Array.from(rt.trackedPositions.values()).filter(
+            (position) => !position.positionMode,
+          ).length;
+          const laneAllowed = yield* failOpenPromise(
+            "live-entry.lane-cap-blood",
+            () => laneCapAllowsKernel(openNormal, normalLaneCap, { pool: frame.poolAddress }),
+            () => true,
+          );
+          return !laneAllowed;
+        });
       }
-      function skipTaSignalFetch(): boolean {
-        if (frame.isMarketRunner(frame.poolAddress) || rt.launchScanPools.has(frame.poolAddress)) {
-          return true;
-        }
-        return rt.config.normalLaneRotationEnabled !== true && normalEntryCapBlocked();
+      function skipTaSignalFetch(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (
+            frame.isMarketRunner(frame.poolAddress) ||
+            rt.launchScanPools.has(frame.poolAddress)
+          ) {
+            return true;
+          }
+          if (rt.config.normalLaneRotationEnabled === true) return false;
+          return yield* normalEntryCapBlocked();
+        });
       }
       function checkTaEnterGate(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
           if (rt.config.taGateEnabled === false) return false;
-          if (skipTaSignalFetch()) return false;
+          if (yield* skipTaSignalFetch()) return false;
           frame.poolTaSignal = yield* frame.loadTaSignal();
           const taSignal = frame.poolTaSignal;
           const taEnterBlocked = yield* failOpenPromise(

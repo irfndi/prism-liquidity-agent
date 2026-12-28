@@ -1,6 +1,6 @@
 // oxlint-disable anti-slop/require-safety-comment-for-type-assertion, anti-slop/no-known-value-widening, anti-slop/no-chained-type-assertions -- test fixture tables and minimal position shapes.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,10 +35,8 @@ import {
   authorizeCompanionCommand,
   type CompanionCommandRequest,
 } from "../engine/companion-guard.js";
-import { driftGateRejected, laneCapAllows } from "../engine/strategy-service.js";
+import { driftGateRejected } from "../engine/strategy-service.js";
 import { paperFeeAccrualAllowed } from "../engine/cycle/live-pool-valuation.js";
-import { shouldHoldForSupervisedApproval } from "../engine/cycle/proposal-dispatch.js";
-import { rebalanceDirectionOk } from "../engine/rebalance-policy.js";
 import {
   evaluatePerPoolAllocation,
   portfolioDrawdownExceeded,
@@ -51,6 +49,8 @@ import { buildSystemOneReport } from "../engine/systemone-report.js";
 import { versionPolicyBlocksAction } from "../engine/version-policy.js";
 import { screenToken2022Mint } from "../engine/token2022-screen.js";
 import { TOKEN2022_OWNER, token2022BytesFor } from "../scripts/blood/token2022-projection.js";
+import { z } from "zod";
+import type { JsonValue } from "../engine/types.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
@@ -282,18 +282,6 @@ const VERSION_EVALUATION = { blocksEnter: true } as const;
 
 async function runAllFamilies(deps: { worker?: BloodKernelWorker; env?: Record<string, string> }) {
   const out = {
-    laneAllows: await laneCapAllowsKernel(2, 3, deps),
-    laneBlocks: await laneCapAllowsKernel(3, 3, deps),
-    supervisedHold: await shouldHoldForSupervisedApprovalKernel("supervised", false, "ENTER", deps),
-    supervisedApproved: await shouldHoldForSupervisedApprovalKernel(
-      "supervised",
-      true,
-      "REBALANCE",
-      deps,
-    ),
-    directionUpOk: await rebalanceDirectionOkKernel("up", 0, deps),
-    directionUpBad: await rebalanceDirectionOkKernel("up", -1, deps),
-    directionDownBad: await rebalanceDirectionOkKernel("down", 1, deps),
     companions: [] as string[],
     risks: [] as unknown[],
     perPool: [] as unknown[],
@@ -345,13 +333,6 @@ async function runAllFamilies(deps: { worker?: BloodKernelWorker; env?: Record<s
 
 function expectedFromTs() {
   return {
-    laneAllows: laneCapAllows(2, 3),
-    laneBlocks: laneCapAllows(3, 3),
-    supervisedHold: shouldHoldForSupervisedApproval("supervised", false, "ENTER"),
-    supervisedApproved: shouldHoldForSupervisedApproval("supervised", true, "REBALANCE"),
-    directionUpOk: rebalanceDirectionOk("up", 0),
-    directionUpBad: rebalanceDirectionOk("up", -1),
-    directionDownBad: rebalanceDirectionOk("down", 1),
     companions: COMPANION_REQUESTS.map((request) => authorizeCompanionCommand(request).verdict),
     risks: RISK_INPUTS.map((input) => tsRiskDecisions(input)),
     perPool: PER_POOL_INPUTS.map((input) =>
@@ -390,9 +371,9 @@ function expectedFromTs() {
 }
 
 function familyCount(): number {
-  // 2 lane + 2 supervised + 3 direction + 4 companion + 3 risk + 2 per-pool + 2 SOL
-  // + 3 tx-priority + 4 drift + 4 accrual + 1 systemone + 4 version + 1 token2022 batch = 35.
-  return 35;
+  // 4 companion + 3 risk + 2 per-pool + 2 SOL + 3 tx-priority + 4 drift
+  // + 4 accrual + 1 systemone + 4 version + 1 token2022 batch = 28.
+  return 28;
 }
 
 describe("Blood policy / ops / companion kernel wiring", () => {
@@ -419,20 +400,159 @@ describe("Blood policy / ops / companion kernel wiring", () => {
         ok: true,
         result: JSON.stringify([
           {
-            family: "lane_cap",
-            name: "policy-lane-cap",
-            allows: false,
+            family: "drift",
+            name: "strategy-drift",
+            verdict: false,
           },
         ]),
       }));
-    const result = await laneCapAllowsKernel(2, 3, { worker, env: SHADOW_ENV });
+    const result = await driftGateRejectedKernel(-12, -8, { worker, env: SHADOW_ENV });
     expect(result).toBe(true);
     expect(bloodKernelShadowStats(SHADOW_ENV)).toMatchObject({
       calls: 1,
       mismatches: 1,
       fallbacks: 0,
-      lastMismatchFamily: "policy-guards",
+      lastMismatchFamily: "strategy-guards",
     });
+  });
+});
+
+class PrimaryWorker extends BloodKernelWorker {
+  readonly calls: Array<{ family: string; args: JsonValue }> = [];
+  response: ((family: string, args: JsonValue) => string) | null = null;
+  constructor() {
+    super({ binary: null });
+  }
+  override request(family: string, args: JsonValue): Promise<string> {
+    this.calls.push({ family, args });
+    if (this.response !== null) {
+      return Promise.resolve(this.response(family, args));
+    }
+    return Promise.reject(new Error("simulated worker failure"));
+  }
+}
+
+const policyGuardArgsSchema = z.object({
+  lane_cap: z
+    .array(z.object({ name: z.string(), open_count: z.number(), lane_cap: z.number() }))
+    .default([]),
+  supervised_hold: z
+    .array(
+      z.object({
+        name: z.string(),
+        mode: z.string(),
+        approved_applied: z.boolean(),
+        action: z.string(),
+      }),
+    )
+    .default([]),
+  rebalance_direction: z
+    .array(z.object({ name: z.string(), direction: z.string(), delta_bins: z.number() }))
+    .default([]),
+});
+
+// oxlint-disable-next-line complexity -- test-only mirror of the frozen policy-guard kernel's three families.
+function policyGuardAnswer(family: string, rawArgs: JsonValue): string {
+  if (family !== "policy-guards") throw new Error(`unexpected family ${family}`);
+  const args = policyGuardArgsSchema.parse(rawArgs);
+  const rows: unknown[] = [];
+  for (const c of args.lane_cap) {
+    rows.push({
+      family: "lane_cap",
+      name: c.name,
+      allows: c.lane_cap <= 0 || c.open_count < c.lane_cap,
+    });
+  }
+  for (const c of args.supervised_hold) {
+    rows.push({
+      family: "supervised_hold",
+      name: c.name,
+      holds:
+        c.mode === "supervised" &&
+        !c.approved_applied &&
+        (c.action === "ENTER" || c.action === "REBALANCE"),
+    });
+  }
+  for (const c of args.rebalance_direction) {
+    rows.push({
+      family: "rebalance_direction",
+      name: c.name,
+      ok:
+        c.direction === "up"
+          ? c.delta_bins >= 0
+          : c.direction === "down"
+            ? c.delta_bins <= 0
+            : true,
+    });
+  }
+  return JSON.stringify(rows);
+}
+
+describe("Blood-primary policy-guards gates", () => {
+  it("dispatches through the worker with the opt-in flags off", async () => {
+    const worker = new PrimaryWorker();
+    worker.response = policyGuardAnswer;
+    expect(await laneCapAllowsKernel(2, 3, { worker, env: {} })).toBe(true);
+    expect(await laneCapAllowsKernel(3, 3, { worker, env: {} })).toBe(false);
+    expect(
+      await shouldHoldForSupervisedApprovalKernel("supervised", false, "ENTER", {
+        worker,
+        env: {},
+      }),
+    ).toBe(true);
+    expect(
+      await shouldHoldForSupervisedApprovalKernel("supervised", true, "REBALANCE", {
+        worker,
+        env: {},
+      }),
+    ).toBe(false);
+    expect(await rebalanceDirectionOkKernel("up", 0, { worker, env: {} })).toBe(true);
+    expect(await rebalanceDirectionOkKernel("up", -1, { worker, env: {} })).toBe(false);
+    expect(await rebalanceDirectionOkKernel("down", 1, { worker, env: {} })).toBe(false);
+    expect(worker.calls).toHaveLength(7);
+    for (const call of worker.calls) expect(call.family).toBe("policy-guards");
+  });
+
+  it("projects a finite half-bin delta to its exact sign before dispatch", async () => {
+    const worker = new PrimaryWorker();
+    worker.response = policyGuardAnswer;
+    expect(await rebalanceDirectionOkKernel("up", -0.5, { worker, env: {} })).toBe(false);
+    expect(await rebalanceDirectionOkKernel("down", 0.5, { worker, env: {} })).toBe(false);
+    const args = worker.calls[0]?.args as {
+      rebalance_direction: Array<{ delta_bins: number }>;
+    };
+    expect(args.rebalance_direction[0]?.delta_bins).toBe(-1);
+  });
+
+  it("fails open per gate when the worker is unavailable or malformed", async () => {
+    const failing = new PrimaryWorker();
+    expect(await laneCapAllowsKernel(3, 3, { worker: failing, env: {} })).toBe(true);
+    expect(
+      await shouldHoldForSupervisedApprovalKernel("supervised", false, "ENTER", {
+        worker: failing,
+        env: {},
+      }),
+    ).toBe(false);
+    expect(await rebalanceDirectionOkKernel("up", -1, { worker: failing, env: {} })).toBe(true);
+
+    const malformed = new PrimaryWorker();
+    malformed.response = () => "[]";
+    expect(await laneCapAllowsKernel(3, 3, { worker: malformed, env: {} })).toBe(true);
+    expect(
+      await shouldHoldForSupervisedApprovalKernel("supervised", false, "ENTER", {
+        worker: malformed,
+        env: {},
+      }),
+    ).toBe(false);
+    expect(await rebalanceDirectionOkKernel("up", -1, { worker: malformed, env: {} })).toBe(true);
+  });
+
+  it("fails open without dispatching on out-of-domain inputs", async () => {
+    const worker = new PrimaryWorker();
+    worker.response = policyGuardAnswer;
+    expect(await laneCapAllowsKernel(Number.NaN, 3, { worker, env: {} })).toBe(true);
+    expect(await rebalanceDirectionOkKernel("up", Number.NaN, { worker, env: {} })).toBe(true);
+    expect(worker.calls).toHaveLength(0);
   });
 });
 
@@ -480,6 +600,48 @@ describe.skipIf(!hasBloodToolchain())("Blood policy / ops / companion flag-on pa
         restarts: 0,
         lastMismatchFamily: null,
       });
+    } finally {
+      worker.close();
+    }
+  });
+
+  it("matches the frozen policy-guard fixture through the primary kernels", async () => {
+    const fixture = JSON.parse(
+      readFileSync(join(ROOT, "native/blood/fixtures/policy-guard-cases.json"), "utf8"),
+    ) as {
+      lane_cap: Array<{ open_count: number; lane_cap: number; expected_allows: boolean }>;
+      supervised_hold: Array<{
+        mode: "autonomous" | "supervised";
+        approved_applied: boolean;
+        action: "ENTER" | "REBALANCE" | "EXIT" | "HOLD";
+        expected_holds: boolean;
+      }>;
+      rebalance_direction: Array<{
+        direction: "both" | "up" | "down";
+        delta_bins: number;
+        expected_ok: boolean;
+      }>;
+    };
+    const worker = createBloodKernelWorker({ binary });
+    try {
+      for (const row of fixture.lane_cap) {
+        expect(await laneCapAllowsKernel(row.open_count, row.lane_cap, { worker, env: {} })).toBe(
+          row.expected_allows,
+        );
+      }
+      for (const row of fixture.supervised_hold) {
+        expect(
+          await shouldHoldForSupervisedApprovalKernel(row.mode, row.approved_applied, row.action, {
+            worker,
+            env: {},
+          }),
+        ).toBe(row.expected_holds);
+      }
+      for (const row of fixture.rebalance_direction) {
+        expect(
+          await rebalanceDirectionOkKernel(row.direction, row.delta_bins, { worker, env: {} }),
+        ).toBe(row.expected_ok);
+      }
     } finally {
       worker.close();
     }

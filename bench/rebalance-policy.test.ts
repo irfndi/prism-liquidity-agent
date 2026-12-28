@@ -10,9 +10,9 @@ import {
   crystallizedIlUsd,
   phase2RebalanceVerdict,
   planRedistribution,
-  rebalanceDirectionOk,
   redistributionDue,
 } from "../engine/rebalance-policy.js";
+import { rebalanceDirectionOkKernel } from "../engine/blood-policy-kernels.js";
 
 describe("phase2RebalanceVerdict force-threshold off switch", () => {
   const base = {
@@ -86,21 +86,26 @@ describe("adjustedRebalanceBenefitUsd", () => {
   });
 });
 
-describe("rebalanceDirectionOk", () => {
-  it("both allows every delta", () => {
-    expect(rebalanceDirectionOk("both", -100)).toBe(true);
-    expect(rebalanceDirectionOk("both", 0)).toBe(true);
-    expect(rebalanceDirectionOk("both", 100)).toBe(true);
+describe("rebalanceDirectionOk (Blood primary)", () => {
+  it("both allows every delta", async () => {
+    expect(await rebalanceDirectionOkKernel("both", -100)).toBe(true);
+    expect(await rebalanceDirectionOkKernel("both", 0)).toBe(true);
+    expect(await rebalanceDirectionOkKernel("both", 100)).toBe(true);
   });
-  it("up refuses downside chases, allows zero and up", () => {
-    expect(rebalanceDirectionOk("up", -1)).toBe(false);
-    expect(rebalanceDirectionOk("up", 0)).toBe(true);
-    expect(rebalanceDirectionOk("up", 5)).toBe(true);
+  it("up refuses downside chases, allows zero and up", async () => {
+    expect(await rebalanceDirectionOkKernel("up", -1)).toBe(false);
+    expect(await rebalanceDirectionOkKernel("up", 0)).toBe(true);
+    expect(await rebalanceDirectionOkKernel("up", 5)).toBe(true);
   });
-  it("down refuses upside chases, allows zero and down", () => {
-    expect(rebalanceDirectionOk("down", 1)).toBe(false);
-    expect(rebalanceDirectionOk("down", 0)).toBe(true);
-    expect(rebalanceDirectionOk("down", -5)).toBe(true);
+  it("down refuses upside chases, allows zero and down", async () => {
+    expect(await rebalanceDirectionOkKernel("down", 1)).toBe(false);
+    expect(await rebalanceDirectionOkKernel("down", 0)).toBe(true);
+    expect(await rebalanceDirectionOkKernel("down", -5)).toBe(true);
+  });
+  it("projects a half-bin delta to its sign", async () => {
+    expect(await rebalanceDirectionOkKernel("up", -0.5)).toBe(false);
+    expect(await rebalanceDirectionOkKernel("up", 0.5)).toBe(true);
+    expect(await rebalanceDirectionOkKernel("down", 0.5)).toBe(false);
   });
 });
 

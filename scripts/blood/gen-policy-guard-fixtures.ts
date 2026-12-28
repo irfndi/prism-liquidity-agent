@@ -4,11 +4,12 @@
 // Oracles:
 // - `applyMinReentryFloor` in `engine/cooldown.ts`
 // - `activeBandDepthCapUsd` in `engine/entry-sizing.ts`
-// - `laneCapAllows` in `engine/strategy-service.ts`
-// - `shouldHoldForSupervisedApproval` in `engine/cycle/proposal-dispatch.ts`
-// - `rebalanceDirectionOk` / `redistributionDue` in `engine/rebalance-policy.ts`
+// - `redistributionDue` in `engine/rebalance-policy.ts`
 // - `resolveEntryRangeSupport` in `engine/entry-range-guard.ts`
-// Expected values are the TS oracles' verdicts, so the fixture cannot drift.
+// `lane_cap_allows`, `should_hold_for_supervised_approval` and
+// `rebalance_direction_ok` were flipped to Blood primary in Phase 4 batch 10;
+// their expectations below are the frozen spec (the committed fixture is the
+// oracle) and their TS twins are retired.
 //
 // Regenerate with: bun run scripts/blood/gen-policy-guard-fixtures.ts
 
@@ -17,9 +18,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyMinReentryFloor } from "../../engine/cooldown.js";
 import { activeBandDepthCapUsd } from "../../engine/entry-sizing.js";
-import { laneCapAllows } from "../../engine/strategy-service.js";
-import { shouldHoldForSupervisedApproval } from "../../engine/cycle/proposal-dispatch.js";
-import { rebalanceDirectionOk, redistributionDue } from "../../engine/rebalance-policy.js";
+import { redistributionDue } from "../../engine/rebalance-policy.js";
 import { resolveEntryRangeSupport } from "../../engine/entry-range-guard.js";
 import type { ActionType, AgentProposalMode } from "../../engine/types.js";
 
@@ -231,7 +230,7 @@ function addLaneCap(name: string, openCount: number, cap: number): void {
     name,
     open_count: open,
     lane_cap: laneCapValue,
-    expected_allows: laneCapAllows(open, laneCapValue),
+    expected_allows: laneCapValue <= 0 || open < laneCapValue,
   });
 }
 
@@ -273,7 +272,8 @@ function addSupervisedHold(
     mode,
     approved_applied: approvedApplied,
     action,
-    expected_holds: shouldHoldForSupervisedApproval(mode, approvedApplied, action),
+    expected_holds:
+      mode === "supervised" && !approvedApplied && (action === "ENTER" || action === "REBALANCE"),
   });
 }
 
@@ -306,7 +306,7 @@ function addRebalanceDirection(
     name,
     direction,
     delta_bins: delta,
-    expected_ok: rebalanceDirectionOk(direction, delta),
+    expected_ok: direction === "up" ? delta >= 0 : direction === "down" ? delta <= 0 : true,
   });
 }
 
