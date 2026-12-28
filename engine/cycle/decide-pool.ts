@@ -31,7 +31,6 @@
 import { trailingDrawdownBreached } from "../capital-exit-guards.js";
 import { ENTRY_SIZE_CAP_USD } from "../entry-sizing.js";
 import {
-  belowEffectiveMinTicket,
   computeEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
@@ -912,11 +911,7 @@ function replayMinTicketReject(
     minEntrySizeUsd,
     minEntrySizePct,
   });
-  return belowEffectiveMinTicket(proposedSizeUsd, {
-    minEntrySizeUsd,
-    minEntrySizePct,
-    equityUsd,
-  })
+  return proposedSizeUsd > 0 && usdBelowUsdThreshold(proposedSizeUsd, undefined, effectiveMin)
     ? {
         tag: "[min-ticket]",
         reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < minimum ticket $${effectiveMin.toFixed(2)} — skipped, not raised`,

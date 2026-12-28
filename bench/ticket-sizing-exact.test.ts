@@ -9,7 +9,6 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  belowEffectiveMinTicket,
   dynamicLaneMaxUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
@@ -17,6 +16,7 @@ import {
   ENTRY_SIZE_CAP_USD,
   isBelowMinTicket,
 } from "../engine/entry-sizing.js";
+import ticketSizingFixture from "../native/blood/fixtures/ticket-sizing-cases.json";
 import { applyEntryPercentageCeiling } from "../engine/cycle/program-policy.js";
 import { applyMintAuthorityRunnerCap } from "../engine/launch-position.js";
 import { usdToMicroUsd } from "../engine/fixed-usd.js";
@@ -58,17 +58,6 @@ function legacyDynamicMin(input: {
   const pct = nonNeg(input.minEntrySizePct);
   const equity = nonNeg(input.equityUsd);
   return Math.max(staticMin, pct > 0 && equity > 0 ? equity * pct : 0);
-}
-
-function legacyEffectiveMin(input: {
-  entrySizeFloorUsd?: number | null | undefined;
-  minEntrySizeUsd?: number | null | undefined;
-  minEntrySizePct?: number | null | undefined;
-  equityUsd?: number | null | undefined;
-}): number {
-  const nonNeg = (v: number | null | undefined): number =>
-    v != null && Number.isFinite(v) && v >= 0 ? v : 0;
-  return Math.max(nonNeg(input.entrySizeFloorUsd), legacyDynamicMin(input));
 }
 
 function legacyDynamicMax(input: {
@@ -123,79 +112,13 @@ function legacyApplyEntryPercentageCeiling(
 
 const MICRO = 1e-6;
 
-describe("belowEffectiveMinTicket — integer-exact effective min-ticket skip", () => {
-  it("preserves the legacy fail-closed guards (zero/absent/non-finite never trip)", () => {
-    expect(belowEffectiveMinTicket(undefined, { minEntrySizeUsd: 25 })).toBe(false);
-    expect(belowEffectiveMinTicket(0, { minEntrySizeUsd: 25 })).toBe(false);
-    expect(belowEffectiveMinTicket(-1, { minEntrySizeUsd: 25 })).toBe(false);
-    expect(belowEffectiveMinTicket(Number.NaN, { minEntrySizeUsd: 25 })).toBe(false);
-    expect(belowEffectiveMinTicket(Number.POSITIVE_INFINITY, { minEntrySizeUsd: 25 })).toBe(false);
-    expect(belowEffectiveMinTicket(5, { minEntrySizeUsd: 0 })).toBe(false);
-    expect(belowEffectiveMinTicket(5, { minEntrySizeUsd: Number.NaN })).toBe(false);
-    expect(
-      belowEffectiveMinTicket(5, { equityUsd: Number.POSITIVE_INFINITY, minEntrySizePct: 0.1 }),
-    ).toBe(false);
-  });
-
-  it("compares against the maximum of floor, static minimum and equity × pct", () => {
-    // floor binds
-    expect(belowEffectiveMinTicket(9.99, { entrySizeFloorUsd: 10 })).toBe(true);
-    expect(belowEffectiveMinTicket(10, { entrySizeFloorUsd: 10 })).toBe(false);
-    // static min binds
-    expect(belowEffectiveMinTicket(24.99, { entrySizeFloorUsd: 10, minEntrySizeUsd: 25 })).toBe(
-      true,
-    );
-    expect(belowEffectiveMinTicket(25, { entrySizeFloorUsd: 10, minEntrySizeUsd: 25 })).toBe(false);
-    // equity × pct binds: $62.50 × 40% = $25 exactly
-    const cfg = {
-      entrySizeFloorUsd: 10,
-      minEntrySizeUsd: 0,
-      minEntrySizePct: 0.4,
-      equityUsd: 62.5,
-    };
-    expect(belowEffectiveMinTicket(24.999999, cfg)).toBe(true);
-    expect(belowEffectiveMinTicket(25, cfg)).toBe(false);
-    expect(belowEffectiveMinTicket(25.000001, cfg)).toBe(false);
-    // off-cent equity: $61.09 × 40% = $24.436 exact
-    expect(
-      belowEffectiveMinTicket(24.435999, {
-        entrySizeFloorUsd: 10,
-        minEntrySizePct: 0.4,
-        equityUsd: 61.09,
-      }),
-    ).toBe(true);
-    expect(
-      belowEffectiveMinTicket(24.436, {
-        entrySizeFloorUsd: 10,
-        minEntrySizePct: 0.4,
-        equityUsd: 61.09,
-      }),
-    ).toBe(false);
-  });
-
-  it("pins the half-micro rounding band and the IEEE-754 drift improvement", () => {
-    // 24.9999994 quantizes to 24.999999 micro → strictly below 25.
-    expect(belowEffectiveMinTicket(24.9999994, { minEntrySizeUsd: 25 })).toBe(true);
-    // 24.9999996 quantizes to 25.000000 micro → equal, not below; the legacy
-    // float compare reads below. Documented half-micro band difference.
-    expect(belowEffectiveMinTicket(24.9999996, { minEntrySizeUsd: 25 })).toBe(false);
-    expect(legacyIsBelowMinTicket(24.9999996, 25)).toBe(true);
-    // IEEE-754 drift: 1.1 × 0.1 = 0.11000000000000001 in float, so the legacy
-    // compare tripped on a size sitting exactly on the decimal threshold. The
-    // exact cross-multiply (1,100,000 micro × 0.1 = 110,000 micro) does not.
-    expect(
-      legacyIsBelowMinTicket(0.11, legacyEffectiveMin({ equityUsd: 1.1, minEntrySizePct: 0.1 })),
-    ).toBe(true);
-    expect(belowEffectiveMinTicket(0.11, { equityUsd: 1.1, minEntrySizePct: 0.1 })).toBe(false);
-    // The TS cross-multiply is exact for any decimal percentage (no ppm grid):
-    // $500 × 0.0040009 = $2.00045; the ppm-rounded factor 0.004001 would read
-    // $2.0005 and trip this size. The Blood kernel takes the rounded ppm factor.
-    expect(belowEffectiveMinTicket(2.00047, { equityUsd: 500, minEntrySizePct: 0.0040009 })).toBe(
-      false,
-    );
-    expect(belowEffectiveMinTicket(2.00047, { equityUsd: 500, minEntrySizePct: 0.004001 })).toBe(
-      true,
-    );
+describe("ticket-sizing frozen fixture contract", () => {
+  it("keeps the committed parity oracle rows, including the off-grid rounding pin", () => {
+    const cases = ticketSizingFixture.cases;
+    expect(cases.length).toBeGreaterThan(0);
+    expect(cases.some((c) => c.expected_below_min_ticket)).toBe(true);
+    expect(cases.some((c) => !c.expected_below_min_ticket)).toBe(true);
+    expect(cases.some((c) => c.name.startsWith("off-grid-pct-"))).toBe(true);
   });
 });
 
@@ -258,57 +181,6 @@ describe("size clamps — integer-exact percentage ceiling, dynamic max and lane
 });
 
 describe("seeded equivalence sweep — integer decisions vs the legacy float path", () => {
-  it("min-ticket skip: 0 mismatches outside the half-micro-USD band over 20k configs", () => {
-    const rand = seeded(0x7e57);
-    const pcts = [0, 0.0001, 0.003333, 0.05, 0.07, 0.1, 0.25, 0.4, 0.5, 0.9];
-    const pick = <T>(values: ReadonlyArray<T>): T => values[Math.floor(rand() * values.length)]!;
-    let decisions = 0;
-    let mismatches = 0;
-    let worstMismatchDistance = 0;
-    let farMismatches = 0;
-    for (let i = 0; i < 20_000; i += 1) {
-      const equity = logUniform(rand, 1, 1e7);
-      const floor = rand() < 0.5 ? pick([0, 10, 25]) : rand() * 50;
-      const staticMin = rand() < 0.5 ? pick([0, 10, 25, 100]) : rand() * 100;
-      const minPct = rand() < 0.5 ? pick(pcts) : rand();
-      const inputs = {
-        entrySizeFloorUsd: floor,
-        minEntrySizeUsd: staticMin,
-        minEntrySizePct: minPct,
-        equityUsd: equity,
-      };
-      const legacyMin = legacyEffectiveMin(inputs);
-      const offsets = [0, MICRO, -MICRO, 5 * MICRO, -5 * MICRO, 1e-9, -1e-9, 1e-5, -1e-5];
-      for (const offset of offsets) {
-        const size = legacyMin + offset;
-        if (!(size > 0)) continue;
-        decisions += 1;
-        const legacy = legacyIsBelowMinTicket(size, legacyMin);
-        const exact = belowEffectiveMinTicket(size, inputs);
-        if (legacy === exact) continue;
-        mismatches += 1;
-        const distance = Math.abs(size - legacyMin);
-        worstMismatchDistance = Math.max(worstMismatchDistance, distance);
-        if (distance > 5 * MICRO) farMismatches += 1;
-      }
-      const randomSize = logUniform(rand, 1e-3, 1e7);
-      decisions += 1;
-      if (
-        legacyIsBelowMinTicket(randomSize, legacyMin) !==
-        belowEffectiveMinTicket(randomSize, inputs)
-      ) {
-        mismatches += 1;
-        farMismatches += 1;
-      }
-    }
-    expect(decisions).toBeGreaterThan(190_000);
-    expect(farMismatches).toBe(0);
-    expect(worstMismatchDistance).toBeLessThanOrEqual(5 * MICRO);
-    // Mismatches are boundary crossings inside the half-micro band only (the
-    // sweep deliberately probes ±5 micro around each threshold).
-    expect(mismatches).toBeLessThan(decisions * 0.3);
-  });
-
   it("percentage ceiling: clamped decisions agree outside the band and caps sit on the micro grid", () => {
     const rand = seeded(0xca9);
     const pcts = [0.05, 0.07, 0.1, 0.25, 0.4, 0.5, 1];

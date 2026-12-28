@@ -4,7 +4,6 @@
  * idle-capital redeploy pass share one source of truth.
  */
 import {
-  compareUsdMicroTimes,
   microUsdToUsd,
   usdMicroLessThan,
   usdToMicroUsd,
@@ -144,45 +143,10 @@ export interface MinTicketFloorInput {
 }
 
 /**
- * Integer-exact min-ticket skip (money-float audit F10): a positive finite
- * finalized size strictly below the effective floor. The fixed floors are
- * quantized to micro-USD and the `equity × MIN_ENTRY_SIZE_PCT` term is
- * cross-multiplied in exact decimal (`equityMicro × pct ? sizeMicro`), so no
- * float quotient or product rounding sits before the compare. Non-finite /
- * non-positive sizing preserves the legacy fail-closed semantics of
- * `isBelowMinTicket` (no trip).
+ * The effective min-ticket skip lives in the ticket-sizing Blood kernel;
+ * `engine/cycle/entry-min-ticket.ts` is its primary dispatcher (off-ppm-grid
+ * percentages keep the exact TypeScript cross-multiply there).
  */
-export function belowEffectiveMinTicket(
-  sizeUsd: number | undefined,
-  input: MinTicketFloorInput,
-): boolean {
-  if (sizeUsd === undefined || !Number.isFinite(sizeUsd) || sizeUsd <= 0) return false;
-  const sizeMicro = usdToMicroUsd(sizeUsd);
-  if (sizeMicro === null || sizeMicro <= 0n) return false;
-  if (belowFixedMinFloor(sizeMicro, input)) return true;
-  return belowPctFloor(sizeMicro, input);
-}
-
-/** Strict micro-USD `size < max(floor, staticMin, extraFloor)`. */
-function belowFixedMinFloor(sizeMicro: bigint, input: MinTicketFloorInput): boolean {
-  const fixedFloors = [input.entrySizeFloorUsd, input.minEntrySizeUsd, input.extraFloorUsd];
-  for (const fixedUsd of fixedFloors) {
-    const floorMicro = usdToMicroUsd(nonNegativeFinite(fixedUsd));
-    if (floorMicro !== null && floorMicro > 0n && usdMicroLessThan(sizeMicro, floorMicro)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Exact cross-multiplied `size < equity × pct` (off when pct/equity is 0). */
-function belowPctFloor(sizeMicro: bigint, input: MinTicketFloorInput): boolean {
-  const pct = nonNegativeFinite(input.minEntrySizePct);
-  const equity = nonNegativeFinite(input.equityUsd);
-  if (pct <= 0 || equity <= 0) return false;
-  const equityMicro = usdToMicroUsd(equity);
-  return equityMicro !== null && compareUsdMicroTimes(equityMicro, pct, sizeMicro) === 1;
-}
 
 /**
  * Effective smallest submittable size: the dust floor raised by the
