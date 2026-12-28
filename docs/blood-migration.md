@@ -13,7 +13,7 @@ ledger stay in TypeScript. A module only leaves the TS lane when its parity gate
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
 
-GPU batch path (opt-in, default-off): Blood 0.0.25 has no GPU backend, so
+GPU batch path (opt-in, default-off): Blood 0.0.26 has no GPU backend, so
 `pool-score`, `config-units`, and `fee-il` are mirrored into PTX-compiled
 device C and parity-gated against the Blood CPU binary for dev sweeps — see
 `docs/blood-gpu.md` and `bun run blood:gpu --gpu --verify`.
@@ -190,7 +190,7 @@ is used.
   proof lanes.
 - **Pin compatibility caveat.** The tool targets Blood **0.0.19** (`doctor`
   asks for 0.0.19; README and install docs reference v0.0.19), while Prism pins
-  Blood **0.0.25**. Re-verify compatibility on every pre-alpha Blood bump,
+  Blood **0.0.26**. Re-verify compatibility on every pre-alpha Blood bump,
   alongside `bun run blood:check-latest`; when the tool lags, adapt/fork it or
   write the port manually under the same fixture + negative-control + law-check
   gate.
@@ -240,46 +240,46 @@ glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 | Parity run: 312 fixture rows                      | 4–6 ms (52k–78k rows/s)                                           |
 | **Compiler self-build from source**               | **did not complete: OOM-killed twice**                            |
 
-**Toolchain pin (0.0.25).** The lane is pinned to **Blood 0.0.25** (store vintage
-`#e480e909`; `blood --version` is `blood 0.0.25 (store vintage #e480e909)` — 0.0.25 omits
-the commit hash on the stage-1 linux-x86_64 archive) in `.github/workflows/blood-parity.yml`,
-the release build-bundles job (`.github/workflows/release.yml`) and the canary build
-(`.github/workflows/canary.yml`) — the BLOOD_PIN env var — not to `latest`: pre-alpha has
-no back-compat, so a compiler bump is a deliberate commit that re-verifies the lane. The
-0.0.24 → 0.0.25 upgrade is a **targeted patch release** (five fixes: loop-body
-`view_escapes` false rejection, cold-check performance, `test_caps` for `test_deps`
-derives, ThinLTO cold trap-section globals, batched query layout/header demands, plus an
-API-diff baseline fix) with **no breaking changes and no syntax change**, so it needed
-**no source change** in `native/blood/`: all 42 kernel families (16,449 fixture rows) and
-all 14 text renderers (TUI, scan-diag, backtest-summary, forensics, audit-replay,
-venue-paper, report, doctor, proposals, watch, status, pnl-audit, portfolio and
-companion-card) agree, and `blood check`, `blood test` (315 tests) and `blood lint`
-(0 findings) are clean on 0.0.25. The previous 0.0.23 → 0.0.24 upgrade likewise needed no
-source change — the release's breaking list (ownership: owning/linear parts from borrowed
-values need `.clone()`, writes through read-only returned slices refused; external
-`@derive` grants and raw `std.tasks.Tasks` lifecycle grants; `--frozen` now implies
-`--locked --offline`; `blood lint --json` shape changes; `Self`/primitive type names
-rejected; `http.Pool` / `FetchRequest` removed; `pkg/ui` moved to
-`pkg/motion`/`pkg/color`/`pkg/gpu`; cache format 37, was 36) did not touch this
-single-package kernel tree.
+**Toolchain pin (0.0.26).** The lane is pinned to **Blood 0.0.26** (store vintage
+`#33f2e756`; `blood --version` is `blood 0.0.26 (#9278c48e, store vintage #33f2e756)`)
+in `.github/workflows/blood-parity.yml`, the release build-bundles job
+(`.github/workflows/release.yml`) and the canary build (`.github/workflows/canary.yml`) —
+the BLOOD_PIN env var — not to `latest`: pre-alpha has no back-compat, so a compiler bump
+is a deliberate commit that re-verifies the lane. The 0.0.25 → 0.0.26 upgrade is a larger
+compiler/stdlib release (100+ changes; see the release's `UPGRADE.md` and `api-diff.txt`)
+with breaking items — notably the silent pattern change (#7118: `{ CONST }` in patterns
+binds a local, never a `const`/`unit variant`), `std.bytes.Writer` removal, `--frozen`
+tightening, `gpu` `CacheHeader`, `json` `Pull` fused tails and `std.Tape` skip semantics —
+but **no source change** was needed in `native/blood/`: `blood rewrite --to 0.0.26 --from
+0.0.25` reports 0 files would change, `blood pkg update` only bumped the `uint` dependency
+ref/`package.lock` from `v0.0.25` to `v0.0.26`, and all 46 kernel families (their fixture
+tables) plus all 14 text renderers (TUI, scan-diag, backtest-summary, forensics,
+audit-replay, venue-paper, report, doctor, proposals, watch, status, pnl-audit, portfolio
+and companion-card) agree, with `blood check` and `blood test` (352 tests) clean and
+`blood lint` advice-only on 0.0.26. The 0.0.26 diagnostics also let `blood lint --dead` flag two unused
+copy-signal action constants (the hold/rebalance codes), which were removed; the
+`drop-batches` rewrite pass and the new stdlib surface (`NonEmptyVec`, `Option.cloned`,
+`Bytes.with_vec`, `f64` math) had no fit in the integer kernel tree. The previous
+0.0.24 → 0.0.25 upgrade likewise needed no source change; 0.0.23 → 0.0.24's breaking list
+did not touch this single-package kernel tree either.
 
 The pin carries two digests, bumped in the same commit as BLOOD_PIN:
 
-- BLOOD_SHA256 = `0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84` for
-  `blood-0.0.25-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
-  (`anomalyco/blood` tag `v0.0.25`; independently re-computed on download).
+- BLOOD_SHA256 = `48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6` for
+  `blood-0.0.26-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
+  (`anomalyco/blood` tag `v0.0.26`; independently re-computed on download).
 - BLOOD_INSTALL_SHA256 = `274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3`
-  for `tools/install/install.sh` at tag `v0.0.25` (unchanged from v0.0.24).
+  for `tools/install/install.sh` at tag `v0.0.26` (unchanged from v0.0.24).
 
 The release workflow bundles the renderer binary on `linux-x64`, `linux-arm64` and
-`darwin-arm64` from the matching v0.0.25 prebuilt archives, each pinned by digest in the
-matrix: `blood-0.0.25-linux-x86_64.tar.gz`
-(`0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84`),
-`blood-0.0.25-linux-arm64.tar.gz`
-(`68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249`), and
-`blood-0.0.25-macos-arm64.tar.gz`
-(`d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566`). `darwin-x64` has no
-upstream v0.0.25 prebuilt archive and stays unbundled (set `PRISM_BLOOD_BIN`, or use `--json`
+`darwin-arm64` from the matching v0.0.26 prebuilt archives, each pinned by digest in the
+matrix: `blood-0.0.26-linux-x86_64.tar.gz`
+(`48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6`),
+`blood-0.0.26-linux-arm64.tar.gz`
+(`5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870`), and
+`blood-0.0.26-macos-arm64.tar.gz`
+(`d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`). `darwin-x64` has no
+upstream v0.0.26 prebuilt archive and stays unbundled (set `PRISM_BLOOD_BIN`, or use `--json`
 on the text-only commands).
 
 The 0.0.20 → 0.0.21, 0.0.21 → 0.0.22, 0.0.22 → 0.0.23 and 0.0.23 → 0.0.24 upgrades
