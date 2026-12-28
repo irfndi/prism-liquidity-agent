@@ -45,7 +45,10 @@ import {
 } from "../engine/risk-service.js";
 import { estimateEntrySolLamports } from "../engine/entry-sol-budget.js";
 import { cappedPriorityFeeMicroLamports } from "../engine/tx-priority.js";
-import { buildSystemOneReport } from "../engine/systemone-report.js";
+import {
+  buildSystemOneReport,
+  type SystemOneReportVerdictRow,
+} from "../engine/systemone-report.js";
 import { versionPolicyBlocksAction } from "../engine/version-policy.js";
 import {
   TOKEN2022_OWNER,
@@ -360,7 +363,10 @@ function expectedFromTs() {
       paperFeeAccrualAllowed(true, "onchain", "datapi"),
       paperFeeAccrualAllowed(true, null, "geckoterminal"),
     ],
-    systemone: buildSystemOneReport([], SYSTEMONE_OPTIONS),
+    systemone: buildSystemOneReport([], SYSTEMONE_OPTIONS, {
+      cohortFloor: 10,
+      promotionReady: false,
+    }),
     version: ["ENTER", "EXIT", "REBALANCE", "HOLD"].map((action) =>
       versionPolicyBlocksAction(action, VERSION_EVALUATION),
     ),
@@ -374,11 +380,13 @@ function familyCount(): number {
 }
 
 describe("Blood policy / ops / companion kernel wiring", () => {
-  it("flag off is identical to today and never touches the worker", async () => {
-    const worker = new RecordingWorker();
+  it("dispatches the primary systemone gate with both flags off and leaves the rest in-process", async () => {
+    const worker = new PrimaryWorker();
+    worker.response = systemOnePrimaryAnswer;
     const result = await runAllFamilies({ worker, env: {} });
     expect(result).toEqual(expectedFromTs());
-    expect(worker.calls).toHaveLength(0);
+    expect(worker.calls).toHaveLength(1);
+    expect(worker.calls[0]?.family).toBe("systemone");
     expect(worker.isRunning).toBe(false);
   });
 
@@ -550,6 +558,147 @@ describe("Blood-primary policy-guards gates", () => {
     expect(await laneCapAllowsKernel(Number.NaN, 3, { worker, env: {} })).toBe(true);
     expect(await rebalanceDirectionOkKernel("up", Number.NaN, { worker, env: {} })).toBe(true);
     expect(worker.calls).toHaveLength(0);
+  });
+});
+
+const systemOnePrimaryArgsSchema = z.object({
+  floor: z.array(z.object({ name: z.string(), min_samples: z.number().int().min(0) })).default([]),
+  promotion: z
+    .array(
+      z.object({
+        name: z.string(),
+        total: z.number().int().min(0),
+        high: z.number().int().min(0),
+        low: z.number().int().min(0),
+        min_samples: z.number().int().min(0),
+        avg_lift: z.boolean(),
+        high_avg_pos: z.boolean(),
+        win_rate_nonneg: z.boolean(),
+        pf_lift: z.boolean(),
+        calibration: z.boolean(),
+        brier_beats: z.boolean(),
+        single_provider: z.boolean(),
+      }),
+    )
+    .default([]),
+});
+
+function systemOnePrimaryAnswer(family: string, rawArgs: JsonValue): string {
+  if (family !== "systemone") throw new Error(`unexpected family ${family}`);
+  const args = systemOnePrimaryArgsSchema.parse(rawArgs);
+  const floorOf = (minSamples: number): number => Math.max(10, Math.floor((minSamples + 1) / 2));
+  const rows = [
+    ...args.floor.map((c) => ({
+      family: "systemone_floor",
+      name: c.name,
+      verdict: floorOf(c.min_samples),
+    })),
+    ...args.promotion.map((c) => ({
+      family: "systemone_promotion",
+      name: c.name,
+      verdict:
+        c.min_samples <= c.total &&
+        floorOf(c.min_samples) <= c.high &&
+        floorOf(c.min_samples) <= c.low &&
+        c.avg_lift &&
+        c.high_avg_pos &&
+        c.win_rate_nonneg &&
+        c.pf_lift &&
+        c.calibration &&
+        c.brier_beats &&
+        c.single_provider,
+    })),
+  ];
+  return JSON.stringify(rows);
+}
+
+function minimalClosedRows(): SystemOneReportVerdictRow[] {
+  const nowMs = 2_000_000;
+  return Array.from({ length: 20 }, (_, index) => {
+    const high = index >= 10;
+    return {
+      id: index + 1,
+      timestamp: nowMs - 5_000,
+      poolAddress: `PoolSystemOne${index}`,
+      positionId: `pos-${index}`,
+      provider: "cloudflare-workers-ai",
+      model: "clef-2",
+      contractVersion: "2026-12-20.v3",
+      fromCache: false,
+      failure: null,
+      estimatedCostUsd: 0.001,
+      judgmentsJson: JSON.stringify({ regimeStressNoul: high ? 0.9 : 0.1 }),
+      stressScore: high ? 0.9 : 0.1,
+      threshold: 0.35,
+      halveApplied: false,
+      position: {
+        realizedPnlUsd: high ? 2 : -1,
+        realizedPnlSol: null,
+        openedAt: nowMs - 100_000,
+        closedAt: nowMs - 1_000,
+        exitReason: "take-profit",
+        positionMode: "paper",
+        depositedUsd: 100,
+      },
+    };
+  });
+}
+
+describe("Blood-primary systemone promotion gate", () => {
+  const options = {
+    days: 30,
+    minSamples: 20,
+    threshold: 0.35,
+    dailyBudgetUsd: 5,
+    nowMs: 2_000_000,
+  } as const;
+
+  it("dispatches through the worker with the opt-in flags off", async () => {
+    const worker = new PrimaryWorker();
+    worker.response = systemOnePrimaryAnswer;
+    const report = await buildSystemOneReportKernel(minimalClosedRows(), options, {
+      worker,
+      env: {},
+    });
+    expect(worker.calls).toHaveLength(1);
+    expect(worker.calls[0]?.family).toBe("systemone");
+    expect(report.promotionChecks.perCohortMinSamples).toBe(true);
+    expect(report.promotionChecks.minSamplesMet).toBe(true);
+  });
+
+  it("fails closed with an unattainable cohort floor when the worker is unavailable or malformed", async () => {
+    const failing = new PrimaryWorker();
+    const failed = await buildSystemOneReportKernel(minimalClosedRows(), options, {
+      worker: failing,
+      env: {},
+    });
+    expect(failed.promotionChecks.perCohortMinSamples).toBe(false);
+    expect(failed.readyForPromotion).toBe(false);
+
+    const malformed = new PrimaryWorker();
+    malformed.response = () => "[]";
+    const bad = await buildSystemOneReportKernel(minimalClosedRows(), options, {
+      worker: malformed,
+      env: {},
+    });
+    expect(bad.promotionChecks.perCohortMinSamples).toBe(false);
+    expect(bad.readyForPromotion).toBe(false);
+  });
+
+  it("fails closed without dispatching on out-of-domain inputs", async () => {
+    const worker = new PrimaryWorker();
+    worker.response = systemOnePrimaryAnswer;
+    const report = await buildSystemOneReportKernel(
+      minimalClosedRows(),
+      {
+        ...options,
+        minSamples: -1,
+      },
+      { worker, env: {} },
+    );
+    expect(worker.calls).toHaveLength(0);
+    expect(report.promotionChecks.perCohortMinSamples).toBe(false);
+    expect(report.readyForPromotion).toBe(false);
   });
 });
 

@@ -5,9 +5,9 @@
  * Blood-primary families used by tests from their frozen integer laws
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
- * `token2022`)
- * over both single and batch NDJSON lines, and rejects every other family
- * (those stay behind the opt-in worker flag in tests).
+ * `systemone`, `token2022`) over both single and batch NDJSON lines, and
+ * rejects every other family (those stay behind the opt-in worker flag in
+ * tests).
  */
 import { createInterface } from "node:readline";
 
@@ -59,6 +59,28 @@ interface SolBidLaneCase {
   name: string;
   enabled: boolean;
   paper: boolean;
+}
+
+interface SystemOneFloorCase {
+  name: string;
+  min_samples: number;
+  expected_floor: number;
+}
+
+interface SystemOnePromotionCase {
+  name: string;
+  total: number;
+  high: number;
+  low: number;
+  min_samples: number;
+  avg_lift: boolean;
+  high_avg_pos: boolean;
+  win_rate_nonneg: boolean;
+  pf_lift: boolean;
+  calibration: boolean;
+  brier_beats: boolean;
+  single_provider: boolean;
+  expected_ready: boolean;
 }
 
 interface Token2022EntrySpec {
@@ -226,6 +248,38 @@ function solBidAnswer(family: string, rawArgs: string | undefined): ServeResult 
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+function systemOneAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{
+    floor?: SystemOneFloorCase[];
+    promotion?: SystemOnePromotionCase[];
+  }>(rawArgs);
+  const cohortFloor = (minSamples: number): number =>
+    Math.max(10, Math.floor((minSamples + 1) / 2));
+  const rows = [
+    ...(args.floor ?? []).map((c) => ({
+      family: "systemone_floor",
+      name: c.name,
+      verdict: cohortFloor(c.min_samples),
+    })),
+    ...(args.promotion ?? []).map((c) => ({
+      family: "systemone_promotion",
+      name: c.name,
+      verdict:
+        c.min_samples <= c.total &&
+        cohortFloor(c.min_samples) <= c.high &&
+        cohortFloor(c.min_samples) <= c.low &&
+        c.avg_lift &&
+        c.high_avg_pos &&
+        c.win_rate_nonneg &&
+        c.pf_lift &&
+        c.calibration &&
+        c.brier_beats &&
+        c.single_provider,
+    })),
+  ];
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 /** Frozen copy of the retired Token-2022 per-entry reject law. */
 function token2022EntryRejects(kind: number, configUnsafe: boolean, allow: boolean): boolean {
   if (kind === 1) return configUnsafe && !allow;
@@ -263,6 +317,7 @@ function token2022Answer(family: string, rawArgs: string | undefined): ServeResu
   return { family, ok: true, result: JSON.stringify([...entryRows, ...tlvRows, ...screenRows]) };
 }
 
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen kernel families.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
     case "exit-ta-guards":
@@ -281,6 +336,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return runnerGuardsAnswer(family, rawArgs);
     case "sol-bid":
       return solBidAnswer(family, rawArgs);
+    case "systemone":
+      return systemOneAnswer(family, rawArgs);
     case "token2022":
       return token2022Answer(family, rawArgs);
     default:

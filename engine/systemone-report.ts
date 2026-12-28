@@ -7,7 +7,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { SYSTEMONE_DEFAULT_HALVE_THRESHOLD } from "./systemone-contract.js";
-import { systemOneCohortFloor, systemOnePromotionReady } from "./systemone-promotion.js";
 import type { JsonValue } from "./services.js";
 
 interface SystemOneReportPosition {
@@ -605,11 +604,16 @@ function pfComparable(cohort: SystemOneExpectancyCohort): number {
   return cohort.grossWinsUsd > 0 ? Number.POSITIVE_INFINITY : 0;
 }
 
+export interface SystemOneReportDecisions {
+  readonly cohortFloor: number;
+  readonly promotionReady: boolean;
+}
+
 // oxlint-disable-next-line complexity -- single report assembly across verdicts/Brier/reliability/expectancy.
 export function buildSystemOneReport(
   rows: ReadonlyArray<SystemOneReportVerdictRow>,
   options: SystemOneReportOptions,
-  decisions?: { readonly cohortFloor: number; readonly promotionReady: boolean },
+  decisions: SystemOneReportDecisions,
 ): SystemOneReport {
   // Provider/model filter scopes EVERY aggregate below (verdicts, coverage,
   // calibration, expectancy, spend) plus reservation attribution, so a
@@ -755,7 +759,7 @@ export function buildSystemOneReport(
   const avgPnlUsdDelta =
     high.avgPnlUsd !== null && low.avgPnlUsd !== null ? high.avgPnlUsd - low.avgPnlUsd : null;
   const minSamplesMet = closed.length >= options.minSamples;
-  const perCohortFloor = decisions?.cohortFloor ?? systemOneCohortFloor(options.minSamples);
+  const perCohortFloor = decisions.cohortFloor;
   const perCohortMinSamples = high.count >= perCohortFloor && low.count >= perCohortFloor;
   const bothCohortsPresent = high.count > 0 && low.count > 0;
   const positiveHighNetPnl = high.count > 0 && high.netPnlUsd > 0;
@@ -903,10 +907,7 @@ export function buildSystemOneReport(
     singleProviderModel,
   } as const;
   options.capturePromotionInputs?.(promotionInput);
-  const readyForPromotion =
-    positiveHighNetPnl &&
-    bothCohortsPresent &&
-    (decisions?.promotionReady ?? systemOnePromotionReady(promotionInput));
+  const readyForPromotion = positiveHighNetPnl && bothCohortsPresent && decisions.promotionReady;
   return {
     generatedAt: new Date(options.nowMs).toISOString(),
     windowDays: options.days,

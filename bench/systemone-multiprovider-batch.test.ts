@@ -43,11 +43,8 @@ import { buildSystemOneShadowState } from "../engine/program.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { createDatabase } from "../engine/db.js";
-import {
-  buildSystemOneReport,
-  type SystemOneReport,
-  type SystemOneReportVerdictRow,
-} from "../engine/systemone-report.js";
+import type { SystemOneReport, SystemOneReportVerdictRow } from "../engine/systemone-report.js";
+import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
 import { isolateSystemOneEnv, makeBinArray, makePool, makePosition } from "./helpers.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 
@@ -1733,7 +1730,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
           },
         },
       ];
-      const oneSample = buildSystemOneReport(rows, {
+      const oneSample = await buildSystemOneReportKernel(rows, {
         days: 30,
         minSamples: 1,
         threshold: 0.35,
@@ -1750,7 +1747,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
           observedEvents: { drainRisk: true, washManipulation: false, spikeExhaustion: false },
         },
       ];
-      const labelled = buildSystemOneReport(labelledRows, {
+      const labelled = await buildSystemOneReportKernel(labelledRows, {
         days: 30,
         minSamples: 1,
         threshold: 0.35,
@@ -1778,7 +1775,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         failure: "budget",
         estimatedCostUsd: 0.1,
       };
-      const spendReport = buildSystemOneReport([rows[0]!, cachedRow, localRow], {
+      const spendReport = await buildSystemOneReportKernel([rows[0]!, cachedRow, localRow], {
         days: 30,
         minSamples: 1,
         threshold: 0.35,
@@ -1799,7 +1796,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
         requestId: "req-reserved",
         estimatedCostUsd: 0.0004,
       };
-      const reservationReport = buildSystemOneReport([reservedRow], {
+      const reservationReport = await buildSystemOneReportKernel([reservedRow], {
         days: 30,
         minSamples: 1,
         threshold: 0.35,
@@ -1811,7 +1808,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
       });
       expect(reservationReport.verdicts.estimatedSpendUsd).toBeCloseTo(0.01, 10);
       expect(reservationReport.verdicts.spendTodayUsd).toBeCloseTo(0.01, 10);
-      const yesterdayReport = buildSystemOneReport([reservedRow], {
+      const yesterdayReport = await buildSystemOneReportKernel([reservedRow], {
         days: 30,
         minSamples: 1,
         threshold: 0.35,
@@ -1847,7 +1844,7 @@ describe("SQLite persistence + prism systemone report E2E", () => {
           position: { ...rows[0]!.position!, realizedPnlUsd: 1 },
         },
       ];
-      const lossless = buildSystemOneReport(winRows, {
+      const lossless = await buildSystemOneReportKernel(winRows, {
         days: 30,
         minSamples: 2,
         threshold: 0.35,
