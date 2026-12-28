@@ -292,7 +292,15 @@ small. Each is additive and independently revertible:
    `engine/venue.ts` is the single descriptor table (id, chain, pool kind,
    capabilities, quoting entry point, execution spec); the legacy capability
    and execution-registry exports are projections over it, so gate semantics
-   are unchanged.
+   are unchanged. *Landed (`VenueQuote` + `PoolFacts`):* every descriptor now
+  carries `quoteEnter`/`quoteExit` returning a normalized `VenueQuote`
+  (output atomics, spot/quoted USD, derived impact), and the exit-impact and
+  settlement-shortfall guards consume that instead of calling the Jupiter
+  swap seam directly; `chainId` from the descriptor is persisted on position
+  writes. The `PoolFacts` projection (`engine/pool-facts.ts`) normalizes
+  range/OOR/drift into integer bps and gates bin-only fields (active/lower/
+  upper bin, bin step, drift bins, bin utilization) behind the venue
+  capabilities, so gates read bps facts instead of DLMM columns.
 3. **De-bin the position types.** Adopt `VenueRange` and `VenuePositionRef`
    (already in `engine/venue-model.ts`) inside `Position`, `RebalanceParams`
    and decision targets, converting to SDK units at the adapter edge. Bought:
@@ -303,7 +311,9 @@ small. Each is additive and independently revertible:
    venue a new adapter, and tests fake one without the other.
 5. **One bps edge-distance helper.** Route drift / range-distance checks
    through a shared bps function so tick venues inherit the same gates and
-   the same unknown handling. Bought: one gate set across venues.
+   the same unknown handling. Bought: one gate set across venues. *Landed:*
+   `projectPoolFacts` computes signed edge distances and range width in bps
+   for bin/tick/price inputs and the drift ENTER gate reads `netDriftBps`.
 6. **Kernel discipline for new math.** Every new decision kernel is a pure
    integer module with a fixture table (with a Lean twin when it moves money).
    Bought: a later Blood parity gate is mechanical.

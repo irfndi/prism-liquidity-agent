@@ -73,6 +73,7 @@ import {
 } from "../types.js";
 import { volumeAuthBelowFloor } from "../volume-auth-floor.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
+import { driftGateRejectedFromFacts } from "../pool-facts.js";
 import {
   bpsToFraction,
   bpsToPercent,
@@ -240,11 +241,10 @@ export function feeIlEnterFloorRejected(context: QuantizedPoolContext): boolean 
   return pool.feeIlRatioPpm < policy.feeIlHardFloorPpm;
 }
 
-/** [drift-gate] quantized integer-bin drift floor (strict `<`). */
+/** [drift-gate] bps drift floor over the venue-normalized PoolFacts. */
 export function driftEnterGateRejected(context: QuantizedPoolContext): boolean {
   const { pool, policy } = context;
-  if (pool.netDriftBins === null || policy.maxNegativeDriftBins === null) return true;
-  return pool.netDriftBins < policy.maxNegativeDriftBins;
+  return driftGateRejectedFromFacts(pool.facts, policy.maxNegativeDriftBins);
 }
 
 // oxlint-disable-next-line complexity -- candidate gate argument projection onto the shared quantized oracle.

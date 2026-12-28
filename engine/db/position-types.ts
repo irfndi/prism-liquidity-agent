@@ -1,5 +1,5 @@
 import type { DbRow } from "./context.js";
-import type { VenueId } from "../venue.js";
+import type { VenueChainId, VenueId } from "../venue.js";
 import {
   nullableBooleanColumn,
   nullableNumberColumn,
@@ -182,6 +182,11 @@ export interface PositionRecord {
    */
   venue?: VenueId | undefined;
   /**
+   * Chain identity (migration v63). Omitted or NULL on legacy rows persists
+   * the descriptor chain for the row's venue and reads as "solana".
+   */
+  chainId?: VenueChainId | undefined;
+  /**
    * Venue-neutral position descriptor (migration v41). NULL on legacy/external
    * rows; existing DLMM bin columns remain authoritative for DLMM positions.
    */
@@ -273,6 +278,7 @@ function rowToPosition(row: DbRow): PositionRecord {
     entryDistribution: nullableTextColumn(row.entry_distribution),
     redistributionAnchorBinId: nullableNumberColumn(row.redistribution_anchor_bin_id),
     venue: parseVenueId(row.venue),
+    chainId: textColumn(row.chain_id, "solana") === "solana" ? "solana" : "solana",
     positionKind: nullableTextColumn(row.position_kind),
     nftMint: nullableTextColumn(row.nft_mint),
     nftTokenAccount: nullableTextColumn(row.nft_token_account),
