@@ -48,6 +48,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const POOL = "NormalBidAskLifecyclePool111111111111111111111";
 const ACTIVE = 5_000;
@@ -316,7 +317,7 @@ describe("normal-bidask live scan loop", () => {
   it("EXITs an unfilled bid left behind by a runaway rally", async () => {
     const decisions = await runScanCycle(restingPosition(), { activeBinId: UPPER + 15 });
     const rows = rowsWithTag(decisions, "[normal-bidask-runaway]");
-    expect(rows.length, JSON.stringify(decisions)).toBeGreaterThan(0);
+    expect(rows.length, stringifySafe(decisions)).toBeGreaterThan(0);
     expect(rows[0]!.action).toBe("EXIT");
     expect(rows[0]!.confidence).toBe(1);
   });
@@ -327,7 +328,7 @@ describe("normal-bidask live scan loop", () => {
       { activeBinId: UPPER + 2 },
     );
     const rows = rowsWithTag(decisions, "[normal-bidask-timebox]");
-    expect(rows.length, JSON.stringify(decisions)).toBeGreaterThan(0);
+    expect(rows.length, stringifySafe(decisions)).toBeGreaterThan(0);
     expect(rows[0]!.action).toBe("EXIT");
     expect(rows[0]!.confidence).toBe(1);
   });
@@ -355,7 +356,7 @@ describe("normal-bidask live scan loop", () => {
       (decision) =>
         decision.poolAddress === POOL && decision.reasoning.includes("[normal-bidask] skipped"),
     );
-    expect(guard, JSON.stringify(decisions)).toBeDefined();
+    expect(guard, stringifySafe(decisions)).toBeDefined();
     expect(guard?.action).toBe("ENTER");
     expect(guard?.executed).toBe(false);
     expect(guard?.reasoning).toContain("quote token");
@@ -411,7 +412,7 @@ describe("normal-bidask live scan loop", () => {
       >(Effect.provide(result, layer)),
     );
     const row = positions.find((position) => position.poolAddress === POOL);
-    expect(row, JSON.stringify(decisions)).toBeDefined();
+    expect(row, stringifySafe(decisions)).toBeDefined();
     if (row === undefined) return;
     expect(row.positionMode).toBe("normal-bidask");
     expect(row.entryDistribution).toBe("bidask");
@@ -425,7 +426,7 @@ describe("normal-bidask live scan loop", () => {
         (decision) =>
           decision.poolAddress === POOL && decision.action === "ENTER" && decision.executed,
       ).length,
-      JSON.stringify(decisions),
+      stringifySafe(decisions),
     ).toBeGreaterThan(0);
   });
 
@@ -434,7 +435,7 @@ describe("normal-bidask live scan loop", () => {
       activeBinId: UPPER + 2,
     });
     const rows = rowsWithTag(decisions, "[oor-above-profit-lock]");
-    expect(rows.length, JSON.stringify(decisions)).toBeGreaterThan(0);
+    expect(rows.length, stringifySafe(decisions)).toBeGreaterThan(0);
     expect(rows[0]!.action).toBe("EXIT");
   });
 });

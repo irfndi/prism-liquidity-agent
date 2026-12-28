@@ -22,6 +22,7 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 // ─── Pure candidate-gate verdict (#712) ────────────────────────────────────
 
@@ -592,7 +593,7 @@ describe("candidate-gate audit (E2E paper cycle)", () => {
       forPool.some(
         (d) => d.reasoning.includes("[candidate-gate]") && d.reasoning.includes("tvlUsd"),
       ),
-      `launch candidate must not fail the normal-lane candidate TVL floor, got: ${JSON.stringify(forPool)}`,
+      `launch candidate must not fail the normal-lane candidate TVL floor, got: ${stringifySafe(forPool)}`,
     ).toBe(false);
   }, 15_000);
 });

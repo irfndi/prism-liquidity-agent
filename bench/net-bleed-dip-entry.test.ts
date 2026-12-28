@@ -37,6 +37,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const POOL = "DipEntryNetBleedPool11111111111111111111111";
 const POSITION_ID = "dip-entry-runner-pos";
@@ -162,12 +163,12 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
       });
       expect(
         netBleedExits(decisions),
-        `above-range ETCHY/SOL at ${ageMin}m must never net-bleed-exit: ${JSON.stringify(decisions)}`,
+        `above-range ETCHY/SOL at ${ageMin}m must never net-bleed-exit: ${stringifySafe(decisions)}`,
       ).toEqual([]);
       if (ageMin === 2) {
         expect(
           decisions.some((d) => d.poolAddress === POOL && d.action === "HOLD"),
-          `expected a non-exiting decision for the fresh dip bid: ${JSON.stringify(decisions)}`,
+          `expected a non-exiting decision for the fresh dip bid: ${stringifySafe(decisions)}`,
         ).toBe(true);
       }
     },
@@ -187,11 +188,11 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
     expect(netBleedExits(decisions)).toEqual([]);
     expect(
       forPosition.some((d) => d.action === "HOLD"),
-      `expected a HOLD decision for the fresh runner: ${JSON.stringify(forPosition)}`,
+      `expected a HOLD decision for the fresh runner: ${stringifySafe(forPosition)}`,
     ).toBe(true);
     expect(
       forPosition.some((d) => d.action === "EXIT"),
-      `fresh dip-entry must not exit on any economic gate: ${JSON.stringify(forPosition)}`,
+      `fresh dip-entry must not exit on any economic gate: ${stringifySafe(forPosition)}`,
     ).toBe(false);
   }, 20_000);
 
@@ -207,7 +208,7 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
     });
     expect(
       netBleedExits(decisions),
-      `below-range directional risk must never net-bleed-exit: ${JSON.stringify(decisions)}`,
+      `below-range directional risk must never net-bleed-exit: ${stringifySafe(decisions)}`,
     ).toEqual([]);
   }, 20_000);
 
@@ -224,7 +225,7 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
     });
     expect(
       netBleedExits(decisions),
-      `unobserved <15m window must not fall back to empirical time-in-range: ${JSON.stringify(decisions)}`,
+      `unobserved <15m window must not fall back to empirical time-in-range: ${stringifySafe(decisions)}`,
     ).toEqual([]);
   }, 20_000);
 
@@ -242,7 +243,7 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
     });
     expect(
       netBleedExits(decisions),
-      `0% realized time-in-range must not fire [net-bleed]: ${JSON.stringify(decisions)}`,
+      `0% realized time-in-range must not fire [net-bleed]: ${stringifySafe(decisions)}`,
     ).toEqual([]);
   }, 20_000);
 
@@ -259,7 +260,7 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
     const exits = netBleedExits(decisions);
     expect(
       exits,
-      `in-range observed negative-carry runner should net-bleed-exit: ${JSON.stringify(decisions)}`,
+      `in-range observed negative-carry runner should net-bleed-exit: ${stringifySafe(decisions)}`,
     ).toHaveLength(1);
     expect(exits[0]!.reasoning).toContain(
       "[net-bleed] runner net -18.57%/day < 0%/day (in-range 100%) after churn/IL/swap/conversion cost — exiting to stop the bleed",
@@ -281,7 +282,7 @@ describe("[net-bleed] Model 1 gate (E2E)", () => {
     });
     expect(
       netBleedExits(decisions),
-      `positive carry below the ENTER floor must not net-bleed-exit: ${JSON.stringify(decisions)}`,
+      `positive carry below the ENTER floor must not net-bleed-exit: ${stringifySafe(decisions)}`,
     ).toEqual([]);
   }, 20_000);
 });

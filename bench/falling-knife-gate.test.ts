@@ -23,6 +23,7 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -137,7 +138,7 @@ describe("[falling-knife-gate] normal-lane cold-ring ENTER block", () => {
     const blocked = knifeRows(rows);
     expect(
       blocked.length,
-      `no [falling-knife-gate] row in: ${JSON.stringify(rows)}`,
+      `no [falling-knife-gate] row in: ${stringifySafe(rows)}`,
     ).toBeGreaterThan(0);
     expect(blocked[0]!.reasoning).toContain("falling knife, no entry");
     expect(blocked[0]!.executed).toBe(false);
@@ -347,12 +348,12 @@ describe("[falling-knife-gate] SOLC/SOL multi-cycle regression", () => {
       Effect.provide(test, layer),
     );
     const rows = knifeRows(decisions.filter((d) => d.poolAddress === POOL));
-    expect(rows, `knife rows: ${JSON.stringify(rows)}`).toHaveLength(2);
+    expect(rows, `knife rows: ${stringifySafe(rows)}`).toHaveLength(2);
     const freshRow = rows.find((row) => row.reasoning.includes("-26.5%"));
     const activeRow = rows.find((row) => row.reasoning.includes("-24.9%"));
-    expect(freshRow, `missing fresh trip row: ${JSON.stringify(rows)}`).toBeDefined();
+    expect(freshRow, `missing fresh trip row: ${stringifySafe(rows)}`).toBeDefined();
     expect(freshRow!.reasoning).toContain("falling knife, no entry");
-    expect(activeRow, `missing hysteresis row: ${JSON.stringify(rows)}`).toBeDefined();
+    expect(activeRow, `missing hysteresis row: ${stringifySafe(rows)}`).toBeDefined();
     expect(activeRow!.reasoning).toContain("-24.9%");
     expect(activeRow!.reasoning).toContain("-20%");
     expect(activeRow!.executed).toBe(false);

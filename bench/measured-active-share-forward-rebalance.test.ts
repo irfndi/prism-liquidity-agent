@@ -25,6 +25,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const POOL = "CrowdedActiveBinExpectedProfit1111111111111111";
 const TOKEN_X = "So11111111111111111111111111111111111111112";
@@ -227,7 +228,7 @@ describe("measured active-bin share in economic gates", () => {
     const controlEnter = control.decisions.find(
       (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
     );
-    expect(controlEnter, JSON.stringify(control.decisions)).toBeDefined();
+    expect(controlEnter, stringifySafe(control.decisions)).toBeDefined();
     expect(control.positions).toHaveLength(1);
 
     // Crowded measured active bin: the same pool now fails [expected-profit].
@@ -241,7 +242,7 @@ describe("measured active-bin share in economic gates", () => {
           !d.executed &&
           d.reasoning.includes("[expected-profit]"),
       ),
-      JSON.stringify(crowded.decisions),
+      stringifySafe(crowded.decisions),
     ).toBe(true);
     expect(crowded.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
   }, 30_000);

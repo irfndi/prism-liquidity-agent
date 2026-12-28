@@ -14,6 +14,7 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const POOL = "PoolLaunchNetGate1111111111111111111111111111";
 
@@ -250,7 +251,7 @@ describe("launch entry net-yield gate respects MAX_ENTRY_SIZE_PCT", () => {
     const uncappedEnters = uncapped.decisions.filter(
       (d) => d.action === "ENTER" && d.executed && d.poolAddress === POOL,
     );
-    expect(uncappedEnters, JSON.stringify(uncapped.decisions)).toHaveLength(1);
+    expect(uncappedEnters, stringifySafe(uncapped.decisions)).toHaveLength(1);
     expect(uncapped.positions[0]!.depositedUsd).toBe(100);
 
     const capped = await runDepthCycle(0.15);

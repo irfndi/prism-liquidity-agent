@@ -27,6 +27,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const POOL = "SupportRangePool11111111111111111111111111111";
 const TOKEN_X = "So11111111111111111111111111111111111111112";
@@ -281,7 +282,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const entered = decisions.find(
       (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
     );
-    expect(entered, JSON.stringify(decisions)).toBeDefined();
+    expect(entered, stringifySafe(decisions)).toBeDefined();
     expect(entered!.reasoning).not.toContain("[support-range:");
     expect(positions).toHaveLength(1);
     const pos = positions[0]!;
@@ -299,7 +300,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const entered = decisions.find(
       (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
     );
-    expect(entered, JSON.stringify(decisions)).toBeDefined();
+    expect(entered, stringifySafe(decisions)).toBeDefined();
     expect(entered!.reasoning).toContain("[support-range:default");
     expect(positions).toHaveLength(1);
     const pos = positions[0]!;
@@ -338,7 +339,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const entered = decisions.find(
       (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
     );
-    expect(entered, JSON.stringify(decisions)).toBeDefined();
+    expect(entered, stringifySafe(decisions)).toBeDefined();
     expect(entered!.reasoning).toContain("[support-range:support");
     expect(positions).toHaveLength(1);
     const pos = positions[0]!;
@@ -392,7 +393,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
         }),
     });
     const exit = decisions.find((d) => d.poolAddress === POOL && d.action === "EXIT" && d.executed);
-    expect(exit, JSON.stringify(decisions)).toBeDefined();
+    expect(exit, stringifySafe(decisions)).toBeDefined();
     expect(exit!.reasoning).toContain("[support-range-invalidation]");
   });
 
@@ -433,7 +434,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const timeboxExit = timed.decisions.find(
       (d) => d.poolAddress === POOL && d.action === "EXIT" && d.executed,
     );
-    expect(timeboxExit, JSON.stringify(timed.decisions)).toBeDefined();
+    expect(timeboxExit, stringifySafe(timed.decisions)).toBeDefined();
     expect(timeboxExit!.reasoning).toContain("[support-range-timebox]");
 
     resetGeckoOhlcvCache();
@@ -530,7 +531,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const exits = out.decisions.filter(
       (decision) => decision.poolAddress === POOL && decision.action === "EXIT",
     );
-    expect(exits.length, JSON.stringify(out.decisions)).toBeGreaterThan(0);
+    expect(exits.length, stringifySafe(out.decisions)).toBeGreaterThan(0);
     expect(exits.some((decision) => decision.reasoning.includes("[support-range-timebox]"))).toBe(
       true,
     );
@@ -611,7 +612,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
       const exit = result.decisions.find(
         (d) => d.poolAddress === POOL && d.action === "EXIT" && d.executed,
       );
-      expect(exit, JSON.stringify(result.decisions)).toBeDefined();
+      expect(exit, stringifySafe(result.decisions)).toBeDefined();
       expect(exit!.reasoning).toContain("[support-range-timebox]");
       const exitEvents = result.positionEvents.filter(
         (e) => e.event === "EXIT" && e.positionId === positionId,
@@ -655,7 +656,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const entered = decisions.find(
       (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
     );
-    expect(entered, JSON.stringify(decisions)).toBeDefined();
+    expect(entered, stringifySafe(decisions)).toBeDefined();
     expect(entered!.reasoning).toContain("[support-range:extended-peak");
     expect(entered!.reasoning).toContain("lower=-");
     expect(positions).toHaveLength(1);
@@ -756,7 +757,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const entered = decisions.find(
       (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
     );
-    expect(entered, JSON.stringify(decisions)).toBeDefined();
+    expect(entered, stringifySafe(decisions)).toBeDefined();
     expect(entered!.reasoning).toContain("[support-range:default");
     expect(positions).toHaveLength(1);
     const expectedDefault = resolveSupportRangePlan({
@@ -913,7 +914,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     });
     expect(
       symmetricControl.decisions.some((d) => d.action === "ENTER" && d.executed),
-      JSON.stringify(symmetricControl.decisions),
+      stringifySafe(symmetricControl.decisions),
     ).toBe(true);
     expect(symmetricControl.positions).toHaveLength(1);
     expect(symmetricControl.positions[0]!.lowerBinId).toBe(ACTIVE_BIN - 20);
@@ -1006,7 +1007,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
     const uncappedEnter = uncapped.decisions.find(
       (d) => d.poolAddress === POOL && d.action === "ENTER" && d.executed,
     );
-    expect(uncappedEnter, JSON.stringify(uncapped.decisions)).toBeDefined();
+    expect(uncappedEnter, stringifySafe(uncapped.decisions)).toBeDefined();
     expect(uncapped.positions[0]!.depositedUsd).toBe(100);
 
     resetGeckoOhlcvCache();
@@ -1031,7 +1032,7 @@ describe("support-range program E2E (paper cycle config gating)", () => {
           !d.executed &&
           d.reasoning.includes("[expected-profit]"),
       ),
-      JSON.stringify(capped.decisions),
+      stringifySafe(capped.decisions),
     ).toBe(true);
     expect(capped.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
   });
