@@ -223,7 +223,7 @@ jobs:
         run: bun run scripts/generate-vec-embed.ts linux x64
 
       - name: Download shard blob reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: vitest-blob-*
           path: .vitest/blob
