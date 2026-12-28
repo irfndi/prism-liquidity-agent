@@ -1,8 +1,9 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 30 of the
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 32 of the
 42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
-`clmm-paper`, `fee-decay`, `fee-il`, `config-units`, and `exit-impact` are Blood primary; the remaining 12 fixture-covered kernel
+`clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, and
+`ta-profit-floor` are the latest Blood-primary additions; the remaining 11 fixture-covered kernel
 families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -31,27 +32,25 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (30, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (32, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
-`config-units` additions and the batch-19 `exit-impact` addition are primary through the
-shared primary path).
+`config-units` additions, the batch-19 `exit-impact` addition, and the batch-20
+`falling-knife` and `ta-profit-floor` additions are primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (12).** Every family below has committed
+**Fixture-covered but unwired kernel families (11).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
 | `ops-market-guards` | 577 |
 | `normal-bidask` | 313 |
-| `falling-knife` | 84 |
-| `ta-profit-floor` | 262 |
 | `copy-signal` | 39 |
 | `rebalance-force` | 2,297 |
 | `market-stage` | 62 |
@@ -1227,7 +1226,8 @@ fixture parity:
   Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep) via
   `scripts/blood/gen-normal-bidask-fixtures.ts`; parity in
   `scripts/blood/parity-normal-bidask.ts`; 3 Blood tests.
-- **`ta-profit-floor`** (`native/blood/ta_profit_floor_kernels.blood`) —
+- **`ta-profit-floor`** (`native/blood/ta_profit_floor_kernels.blood`) — (Blood primary
+  since Phase 4 batch 20; see the batch-20 entry for wiring and failure policy).
   `ta_min_net_pct_cents` (`round_div(deployedCents × minNetBps, 10_000)`
   matching the `Math.round(usd * 100)` projection),
   `ta_effective_min_net_cents` (`max(minNetUsdCents, relative floor)`) and
@@ -2076,10 +2076,10 @@ fallback.
 - `fee-il` — the production fee/IL gate was float at the time; since Phase 4
   batch 18 the Blood `fee-il` kernel is primary and the model quantizes the
   float ingestion values at the edge (`engine/fee-il-model.ts`).
-- `falling-knife` — `evaluateFallingKnifeHysteresis` is called with float
-  percentages (`frame.known24hPriceChangePct`, config `dropFloorPct`,
-  `hysteresisPct`), not the integer-bps grid the kernel expects; the fixture
-  generator only guarantees agreement for bps pairs on that grid.
+- `falling-knife` — projection is float-dependent (the live gate reads float
+  percentages from the snapshot anchor/config); since Phase 4 batch 20 the
+  host quantizes them to integer bps at the edge and the Blood kernel is
+  primary (no TS twin).
 - `market-stage` — `resolveMarketStageEntryPolicy` receives float config
   multipliers (`feeFloorMult`, `sizeMult`) and returns floats; the kernel's
   integer-bps multipliers are not the production representation.
@@ -2231,11 +2231,11 @@ gap is the reason.
 
 Skipped in phase 2B because their production inputs are not integer-exact:
 
-- `ta-profit-floor` — the production gate (`engine/ta-exhaustion.ts`) compares float USD `netPnlUsd` against a float `minNetUsd + depositedUsd * minNetPct` floor; the Blood kernel consumes whole cents and the parity harness projects with `Math.round(usd * 100)` at the boundary, which can flip a sub-cent decision.
+- `ta-profit-floor` — since Phase 4 batch 20 the host quantizes USD to cents and `minNetPct` to bps at the edge and the Blood kernel (`ta_pnl_gate_relative` state conjunction) is primary; the float P&L projection stays TypeScript.
 - `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compare float USD values; the Blood kernel floors inputs to whole cents, so the projected comparison is not the production comparison.
 - ~~`exit-impact`~~ — resolved in Phase 4 batch 19: the fractional-basis-point ceiling now runs through the Blood `exit_impact_blocks_units` kernel variant (1e-7 fraction units) and the ENTER skip gate is Blood primary.
 
-Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–19) and the frozen fixtures plus parity scripts are the only oracle. The 12 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
+Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–20) and the frozen fixtures plus parity scripts are the only oracle. The 11 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
 
 **Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
 `engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both
@@ -2507,6 +2507,45 @@ kernel's blind domain (no dispatch, no block). The committed fixture, parity che
 twin and kernel boundary tests remain the frozen oracle; `bench/blood-exit-impact-primary.test.ts`
 covers the primary dispatch, blind domain and fail-closed policy.
 
+**Phase 4 batch 20 — `falling-knife` and `ta-profit-floor` Blood primary (2026-12-28).**
+Both fixture-backed families are now Blood primary through the shared primary entry
+batch (`fallingKnifeRequest` / `taProfitFloorRequest` in
+`engine/blood-entry-kernels.ts`, `primary: true`), dispatching the persistent worker
+regardless of `PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`, with no
+TypeScript twin on the live paths.
+
+- **`falling-knife`.** `evaluateFallingKnifeHysteresisKernel`
+  (`engine/cycle/falling-knife-kernels.ts`), called from `checkNormalFallingKnifeGate`
+  in `engine/cycle/live-entry-gates.ts`, dispatches the integer-bps/ms hysteresis kernel.
+  The retired TS twin is `evaluateFallingKnifeHysteresis`
+  (`engine/falling-knife.ts`); the module keeps only the defaults, the reason formatter
+  and the bounded `FallingKnifeHysteresisTracker`. The host projects float percentages
+  to integer bps at the edge (the projection and the human-readable message stay TS).
+  Failure policy: **fail CLOSED** — worker absence, crash/timeout, malformed response or
+  an out-of-domain ms/bps operand returns a blocked verdict with `available: false`, so the
+  pool is rejected and the trip memory is left untouched.
+- **`ta-profit-floor`.** `evaluateTaProfitFloorKernel` and
+  `maybeTaExhaustionExitKernel` (`engine/cycle/ta-profit-floor-kernels.ts`) dispatch both
+  the relative floor (`ta_min_net_pct_cents` / `ta_effective_min_net_cents`) and the
+  `ta_pnl_gate_relative` state-conjunction gate from the live matching-TA path
+  (`checkTaExhaustionExit` in `engine/cycle/live-exit-evaluation.ts`). The retired TS twins
+  are `taExhaustionEffectiveMinNetUsd`, `taExhaustionPnlGateSatisfied` and
+  `maybeTaExhaustionExit` (`engine/ta-exhaustion.ts`); the synchronous offline replay core
+  keeps exact copies in `engine/ta-profit-floor-replay.ts` (`decidePool` only). Failure
+  policy: **fail SAFE** — worker absence, crash/timeout, malformed response or an
+  out-of-domain cents/bps operand returns no exit, so an unavailable kernel never
+  liquidates a position. USD-to-cents and `minNetPct`-to-bps quantization and the TA
+  indicator/float P&L projection stay TypeScript; the gate decision itself is
+  integer-exact (`netMagCents`, `deployedCents`, `minNetUsdCents`, `minNetBps`).
+- **Frozen oracle kept:** `native/blood/fixtures/falling-knife-cases.json` (84 rows) and
+  `native/blood/fixtures/ta-profit-floor-cases.json` (262 rows) are unchanged;
+  `scripts/blood/gen-falling-knife-fixtures.ts`, `scripts/blood/gen-ta-profit-floor-fixtures.ts`,
+  `scripts/blood/parity-falling-knife.ts` and `scripts/blood/parity-ta-profit-floor.ts` use
+  the new frozen fixture-authoring copies `scripts/blood/oracle-falling-knife.ts` and
+  `scripts/blood/oracle-ta-profit-floor.ts`; the other fixture/parity scripts and
+  `bench/lean-parity.test.ts` import the frozen copies too, and the test serve shim answers
+  both families.
+
 Frozen oracle map (Blood-primary families; the committed fixture table is the contract):
 
 | Family | Fixture | Frozen oracle / parity | Generator |
@@ -2519,6 +2558,8 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `ticket-sizing` | `ticket-sizing-cases.json` | `parity.ts` frozen expected columns | `gen-ticket-sizing-fixtures.ts` |
 | `market-gate` | `market-gate-cases.json` | `oracle-market-gate.ts` + `parity.ts` | `gen-market-gate-fixtures.ts` |
 | `downtrend-guard` | `downtrend-guard-cases.json` | `oracle-downtrend-guard.ts` + `parity-downtrend-guard.ts` | `gen-downtrend-guard-fixtures.ts` |
+| `falling-knife` | `falling-knife-cases.json` | `oracle-falling-knife.ts` + `parity-falling-knife.ts` | `gen-falling-knife-fixtures.ts` |
+| `ta-profit-floor` | `ta-profit-floor-cases.json` | `oracle-ta-profit-floor.ts` + `parity-ta-profit-floor.ts` | `gen-ta-profit-floor-fixtures.ts` |
 | `exit-ta-guards` (`ta_enter_blocked`) | `exit-ta-guard-cases.json` | `parity-exit-ta-guards.ts` frozen expected | `gen-exit-ta-guard-fixtures.ts` |
 | `policy-guards` (3 primary gates) | `policy-guard-cases.json` | `parity-policy-guards.ts` frozen expected | `gen-policy-guard-fixtures.ts` |
 | `wallet-reserve` | `wallet-reserve-cases.json` | `parity-wallet-reserve.ts` (frozen replay copy) | `gen-wallet-reserve-fixtures.ts` |

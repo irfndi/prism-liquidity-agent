@@ -13,13 +13,15 @@ import type { ActionType, AgentDecision } from "../../engine/types.js";
 import {
   TA_EXHAUSTION_DEFAULT_POLICY,
   isTaExhausted,
-  maybeTaExhaustionExit,
   taExhaustionNetPnlUsd,
-  taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
   taExhaustionSignals,
   taExhaustionVote,
 } from "../../engine/ta-exhaustion.js";
+import {
+  frozenMaybeTaExhaustionExit,
+  frozenTaExhaustionPnlGateSatisfied,
+} from "./oracle-ta-profit-floor.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
 import {
   cashflowIncomeCents,
@@ -491,7 +493,7 @@ function taLabelExpect(c: TaLabelCase): number {
 
 function taGateExpect(known: boolean, lossC: number): boolean {
   const netUsd = known ? (lossC === 0 ? 0 : -(lossC / 100)) : Number.NaN;
-  return taExhaustionPnlGateSatisfied(netUsd);
+  return frozenTaExhaustionPnlGateSatisfied(netUsd);
 }
 
 function taHoldOkExpect(c: TaHoldOkCase): boolean {
@@ -512,7 +514,7 @@ function taRsiTripExpect(c: TaRsiTripsCase): boolean {
 
 function taVoteExpect(c: TaVoteCase): boolean {
   return (
-    maybeTaExhaustionExit({
+    frozenMaybeTaExhaustionExit({
       poolAddress: POOL,
       positionId: "exit-ta-pos",
       closes: c.confluent ? TA_TRIGGER_CLOSES : TA_FLAT_CLOSES,
@@ -581,7 +583,7 @@ function taPnlGateMinExpect(c: TaPnlGateMinCase): boolean {
       ? -(c.net_mag_c / 100)
       : c.net_mag_c / 100
     : Number.NaN;
-  return taExhaustionPnlGateSatisfied(netUsd, c.min_buffer_c / 100);
+  return frozenTaExhaustionPnlGateSatisfied(netUsd, c.min_buffer_c / 100);
 }
 
 // ─── Fixture staleness checks ────────────────────────────────────────────────

@@ -35,9 +35,13 @@ import { readPreviousSnapshots } from "./snapshot-history.js";
 import {
   FALLING_KNIFE_COOLDOWN_MS,
   FALLING_KNIFE_HYSTERESIS_PCT,
-  evaluateFallingKnifeHysteresis,
   formatFallingKnifeGateMessage,
+  type FallingKnifeGateMessage,
 } from "../falling-knife.js";
+import {
+  evaluateFallingKnifeHysteresisKernel,
+  type FallingKnifeGateOutcome,
+} from "./falling-knife-kernels.js";
 import {
   CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS,
   DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
@@ -167,6 +171,24 @@ export function loadBloodEntryGeometryKernelDecisions(
       },
     };
   });
+}
+
+function formatFallingKnifeOutcomeMessage(
+  outcome: FallingKnifeGateOutcome,
+  args: {
+    readonly verdict: Parameters<typeof formatFallingKnifeGateMessage>[0]["verdict"];
+    readonly changePct: number | null;
+    readonly dropFloorPct: number;
+    readonly hysteresisPct: number;
+    readonly cooldownMs: number;
+    readonly nowMs: number;
+  },
+): FallingKnifeGateMessage {
+  if (outcome.available) return formatFallingKnifeGateMessage(args);
+  return {
+    detail: "Blood falling-knife kernel unavailable — failing closed (no entry)",
+    riskReason: "[falling-knife-gate] Blood kernel unavailable",
+  };
 }
 
 export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
@@ -1077,23 +1099,29 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           const hysteresisPct = rt.config.fallingKnifeHysteresisPct ?? FALLING_KNIFE_HYSTERESIS_PCT;
           const cooldownMs = rt.config.fallingKnifeCooldownMs ?? FALLING_KNIFE_COOLDOWN_MS;
           const nowMs = Date.now();
-          const verdict = evaluateFallingKnifeHysteresis({
-            driftKnown: frame.recentBins.length >= 2,
-            changePct: frame.known24hPriceChangePct,
-            hasNonMajorLeg: frame.poolHasNonMajorLeg,
-            dropFloorPct,
-            hysteresisPct,
-            cooldownMs,
-            nowMs,
-            lastTripAtMs: rt.fallingKnifeHysteresis.get(frame.poolAddress),
-          });
-          if (verdict.trippedAtMs !== null) {
-            rt.fallingKnifeHysteresis.record(frame.poolAddress, verdict.trippedAtMs);
-          } else {
-            rt.fallingKnifeHysteresis.clear(frame.poolAddress);
+          const outcome = yield* evaluateFallingKnifeHysteresisKernel(
+            {
+              driftKnown: frame.recentBins.length >= 2,
+              changePct: frame.known24hPriceChangePct,
+              hasNonMajorLeg: frame.poolHasNonMajorLeg,
+              dropFloorPct,
+              hysteresisPct,
+              cooldownMs,
+              nowMs,
+              lastTripAtMs: rt.fallingKnifeHysteresis.get(frame.poolAddress),
+            },
+            { pool: frame.poolAddress },
+          );
+          const verdict = outcome.verdict;
+          if (outcome.available) {
+            if (verdict.trippedAtMs !== null) {
+              rt.fallingKnifeHysteresis.record(frame.poolAddress, verdict.trippedAtMs);
+            } else {
+              rt.fallingKnifeHysteresis.clear(frame.poolAddress);
+            }
           }
           if (!verdict.blocked) return false;
-          const message = formatFallingKnifeGateMessage({
+          const message = formatFallingKnifeOutcomeMessage(outcome, {
             verdict,
             changePct: frame.known24hPriceChangePct,
             dropFloorPct,

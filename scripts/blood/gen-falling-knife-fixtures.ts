@@ -1,9 +1,9 @@
 // Generates the Blood parity fixture table for the falling-knife hysteresis
 // kernels (`native/blood/falling_knife_kernels.blood`).
 //
-// Oracles:
-// - `evaluateFallingKnifeHysteresis` in `engine/falling-knife.ts`
-// - `isKnownFallingKnife` in `engine/scan-set.ts` (via the hysteresis path)
+// Oracle (frozen fixture-authoring copy of the retired TS twin, Phase 4
+// batch 19): `frozenEvaluateFallingKnifeHysteresis` in
+// `scripts/blood/oracle-falling-knife.ts`.
 //
 // Expected values are the TS oracle's verdicts on the integer-bps grid:
 // `changePct = changeBps / 10_000`, `dropFloorPct = dropFloorBps / 10_000`,
@@ -18,7 +18,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { evaluateFallingKnifeHysteresis } from "../../engine/falling-knife.js";
+import { frozenEvaluateFallingKnifeHysteresis } from "./oracle-falling-knife.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -61,7 +61,7 @@ interface CaseInput {
 const rows: FallingKnifeRow[] = [];
 
 function addCase(name: string, input: CaseInput): void {
-  const verdict = evaluateFallingKnifeHysteresis({
+  const verdict = frozenEvaluateFallingKnifeHysteresis({
     driftKnown: input.driftKnown,
     changePct: input.changeKnown ? input.changeBps / 10_000 : null,
     hasNonMajorLeg: input.hasNonMajor,

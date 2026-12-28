@@ -25,6 +25,101 @@ import {
 } from "./oracle-config-units.js";
 import { exitImpactBlocksUnitsOracle } from "./oracle-exit-impact.js";
 
+const fallingKnifeCaseArgSchema = z.object({
+  name: z.string(),
+  has_non_major: z.boolean(),
+  drift_known: z.boolean(),
+  change_known: z.boolean(),
+  change_bps: z.number(),
+  drop_floor_bps: z.number(),
+  hysteresis_bps: z.number(),
+  has_last_trip: z.boolean(),
+  last_trip_at_ms: z.number(),
+  now_ms: z.number(),
+  cooldown_ms: z.number(),
+});
+
+const taFloorArgSchema = z.object({
+  name: z.string(),
+  deployed_cents: z.number(),
+  min_net_usd_cents: z.number(),
+  min_net_bps: z.number(),
+});
+
+const taGateArgSchema = z.object({
+  name: z.string(),
+  known: z.boolean(),
+  net_neg: z.boolean(),
+  net_mag_cents: z.number(),
+  deployed_cents: z.number(),
+  min_net_usd_cents: z.number(),
+  min_net_bps: z.number(),
+});
+
+const taProfitFloorArgSchema = z.object({
+  floor: z.array(taFloorArgSchema),
+  gate: z.array(taGateArgSchema),
+});
+
+// oxlint-disable-next-line complexity -- test shim mirrors the frozen kernel branches.
+function oracleFallingKnifeRow(c: z.infer<typeof fallingKnifeCaseArgSchema>) {
+  const recovery = Math.max(c.drop_floor_bps - c.hysteresis_bps, 0);
+  const changeRecovered = c.change_known && c.change_bps > -recovery;
+  const activeWindow =
+    c.has_last_trip &&
+    (c.now_ms < c.last_trip_at_ms || c.now_ms - c.last_trip_at_ms < c.cooldown_ms);
+  const freshTrip =
+    !c.drift_known && c.has_non_major && c.change_known && c.change_bps < -c.drop_floor_bps;
+  let mode = 0;
+  if (c.has_non_major) {
+    if (activeWindow) mode = changeRecovered ? 0 : 2;
+    else if (freshTrip) mode = 1;
+  }
+  return {
+    name: c.name,
+    blocked: mode !== 0,
+    mode,
+    tripped_at_ms: mode === 1 ? c.now_ms : mode === 2 ? c.last_trip_at_ms : null,
+    recovered: c.has_non_major && activeWindow && changeRecovered,
+  };
+}
+
+function oracleFallingKnifeOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(fallingKnifeCaseArgSchema) }).parse(args);
+  return JSON.stringify(cases.map(oracleFallingKnifeRow));
+}
+
+function oracleTaProfitFloorOutput(args: JsonValue): string {
+  const { floor, gate } = taProfitFloorArgSchema.parse(args);
+  const rows: unknown[] = [];
+  for (const c of floor) {
+    const deployed = BigInt(c.deployed_cents);
+    const bps = BigInt(c.min_net_bps);
+    const pctFloor = (deployed * bps + 5_000n) / 10_000n;
+    const usdFloor = BigInt(c.min_net_usd_cents);
+    rows.push({
+      family: "floor",
+      name: c.name,
+      min_net_pct_cents: Number(pctFloor),
+      effective_min_net_cents: Number(usdFloor > pctFloor ? usdFloor : pctFloor),
+    });
+  }
+  for (const c of gate) {
+    const netMag = BigInt(c.net_mag_cents);
+    const deployed = BigInt(c.deployed_cents);
+    const minUsd = BigInt(c.min_net_usd_cents);
+    const minBps = BigInt(c.min_net_bps);
+    const signedLoss = c.net_neg && netMag > 0n ? netMag : 0n;
+    rows.push({
+      family: "gate",
+      name: c.name,
+      passes:
+        c.known && signedLoss === 0n && minUsd <= netMag && deployed * minBps <= netMag * 10_000n,
+    });
+  }
+  return JSON.stringify(rows);
+}
+
 const marketGateCaseArgSchema = z.object({
   name: z.string(),
   fees_micro: z.number(),
@@ -232,7 +327,10 @@ function oracleExitImpactOutput(args: JsonValue): string {
   );
 }
 
+// oxlint-disable-next-line complexity -- test shim dispatches every frozen primary family.
 export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
+  if (family === "falling-knife") return oracleFallingKnifeOutput(args);
+  if (family === "ta-profit-floor") return oracleTaProfitFloorOutput(args);
   if (family === "exit-impact") return oracleExitImpactOutput(args);
   if (family === "fee-il") return oracleFeeIlOutput(args);
   if (family === "config-units") return oracleConfigUnitsOutput(args);

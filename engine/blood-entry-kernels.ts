@@ -23,6 +23,8 @@ import {
   type BloodKernelWorker,
 } from "./blood-kernels-worker.js";
 import { stopLossFixedLegs, trailingDrawdownFixedLegs } from "./capital-exit-guards.js";
+import { FALLING_KNIFE_COOLDOWN_MS, FALLING_KNIFE_HYSTERESIS_PCT } from "./falling-knife.js";
+import { FALLING_KNIFE_DROP_PCT } from "./scan-set.js";
 import { fractionToBps, type DowntrendAndMcapGuardInput } from "./downtrend-entry-guard.js";
 import { effectiveEntryMinTicketUsd, type MinTicketFloorInput } from "./entry-sizing.js";
 import { usdBelowUsdThreshold, usdToMicroUsd } from "./fixed-usd.js";
@@ -1065,5 +1067,356 @@ export function minTicketRequest(
       primary: true,
     },
     read: readKey<Record<string, boolean>>(key),
+  };
+}
+
+// ─── falling-knife (normal-lane cold-ring ENTER guard) ──────────────────────
+
+export interface FallingKnifeRow {
+  readonly name: string;
+  readonly driftKnown: boolean;
+  readonly changePct: number | null;
+  readonly hasNonMajorLeg: boolean;
+  readonly dropFloorPct?: number | undefined;
+  readonly hysteresisPct?: number | undefined;
+  readonly cooldownMs?: number | undefined;
+  readonly nowMs: number;
+  readonly lastTripAtMs?: number | undefined;
+}
+
+type FallingKnifeMode = "none" | "fresh" | "active";
+
+export interface FallingKnifeDecision {
+  readonly available: boolean;
+  readonly blocked: boolean;
+  readonly mode: FallingKnifeMode;
+  readonly trippedAtMs: number | null;
+  readonly recovered: boolean;
+}
+
+const FALLING_KNIFE_MODE_NAMES = ["none", "fresh", "active"] as const;
+
+const fallingKnifeOutputRowSchema = z.object({
+  name: z.string(),
+  blocked: z.boolean(),
+  mode: z.number().int().min(0).max(2),
+  tripped_at_ms: z.number().int().nonnegative().nullable(),
+  recovered: z.boolean(),
+});
+
+function fallingKnifeOutputSchema(
+  expectedNames: readonly string[],
+  fallbackRows: Record<string, FallingKnifeDecision>,
+) {
+  const expected = new Set(expectedNames);
+  return z.array(fallingKnifeOutputRowSchema).transform((rows, ctx) => {
+    if (rows.length !== expected.size) {
+      ctx.addIssue({
+        code: "custom",
+        message: "falling-knife response row count does not match the dispatched cases",
+      });
+      return z.NEVER;
+    }
+    const parsed: Record<string, FallingKnifeDecision> = {};
+    for (const row of rows) {
+      if (!expected.has(row.name) || parsed[row.name] !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: `falling-knife response has an unexpected or duplicate row: ${row.name}`,
+        });
+        return z.NEVER;
+      }
+      parsed[row.name] = {
+        available: true,
+        blocked: row.blocked,
+        mode: FALLING_KNIFE_MODE_NAMES[row.mode] ?? "none",
+        trippedAtMs: row.tripped_at_ms,
+        recovered: row.recovered,
+      };
+    }
+    return { ...fallbackRows, ...parsed };
+  });
+}
+
+function fallingKnifeBps(
+  value: number | undefined,
+  fallback: number,
+  positive: boolean,
+): number | null {
+  const resolved =
+    value !== undefined && Number.isFinite(value) && (positive ? value > 0 : value >= 0)
+      ? value
+      : fallback;
+  const bps = Math.round(resolved * 10_000);
+  return Number.isSafeInteger(bps) && bps >= 0 ? bps : null;
+}
+
+function safeNonNegMs(value: number | undefined): number | null {
+  if (value === undefined || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null;
+}
+
+/**
+ * Batched Blood `falling-knife` dispatch for the normal-lane cold-ring ENTER
+ * guard (integer bps + ms hysteresis). Worker absent, crash, malformed
+ * response, or an out-of-domain operand fails CLOSED (`blocked: true`) so an
+ * unavailable falling-knife check never admits an entry; the failure value is
+ * marked `available: false` so the caller keeps the trip memory untouched.
+ */
+// oxlint-disable-next-line complexity -- host projection + failure policy for the gate.
+export function fallingKnifeRequest(
+  key: string,
+  rows: readonly FallingKnifeRow[],
+): BloodEntryKernelRequest<Record<string, FallingKnifeDecision>> {
+  const failed: FallingKnifeDecision = {
+    available: false,
+    blocked: true,
+    mode: "none",
+    trippedAtMs: null,
+    recovered: false,
+  };
+  const fallback: Record<string, FallingKnifeDecision> = {};
+  const expectedNames: string[] = [];
+  const cases: Array<Record<string, JsonValue>> = [];
+  for (const row of rows) {
+    fallback[row.name] = failed;
+    const dropFloorBps = fallingKnifeBps(row.dropFloorPct, FALLING_KNIFE_DROP_PCT, true);
+    const hysteresisBps = fallingKnifeBps(row.hysteresisPct, FALLING_KNIFE_HYSTERESIS_PCT, false);
+    const cooldownRaw =
+      row.cooldownMs !== undefined && Number.isFinite(row.cooldownMs) && row.cooldownMs >= 0
+        ? row.cooldownMs
+        : FALLING_KNIFE_COOLDOWN_MS;
+    const cooldownMs = safeNonNegMs(cooldownRaw);
+    const nowMs = safeNonNegMs(row.nowMs);
+    const hasLastTrip = row.lastTripAtMs !== undefined && Number.isFinite(row.lastTripAtMs);
+    const lastTripAtMs = hasLastTrip ? safeNonNegMs(row.lastTripAtMs) : 0;
+    const changeKnown = row.changePct !== null && Number.isFinite(row.changePct);
+    const changeBps = changeKnown ? Math.round((row.changePct ?? 0) * 10_000) : 0;
+    if (
+      dropFloorBps === null ||
+      hysteresisBps === null ||
+      cooldownMs === null ||
+      nowMs === null ||
+      lastTripAtMs === null ||
+      !Number.isSafeInteger(changeBps)
+    ) {
+      continue;
+    }
+    expectedNames.push(row.name);
+    cases.push({
+      name: row.name,
+      has_non_major: row.hasNonMajorLeg,
+      drift_known: row.driftKnown,
+      change_known: changeKnown,
+      change_bps: changeBps,
+      drop_floor_bps: dropFloorBps,
+      hysteresis_bps: hysteresisBps,
+      has_last_trip: hasLastTrip,
+      last_trip_at_ms: lastTripAtMs,
+      now_ms: nowMs,
+      cooldown_ms: cooldownMs,
+      expected_blocked: false,
+      expected_mode: 0,
+      expected_tripped_at_ms: null,
+      expected_recovered: false,
+    });
+  }
+  return {
+    key,
+    task: {
+      family: "falling-knife",
+      args: { cases },
+      schema: fallingKnifeOutputSchema(expectedNames, fallback),
+      fallback: () => fallback,
+      primary: true,
+    },
+    read: readKey<Record<string, FallingKnifeDecision>>(key),
+  };
+}
+
+// ─── ta-profit-floor (TA-exhaustion relative profit floor + P&L gate) ────────
+
+export interface TaProfitFloorRow {
+  readonly name: string;
+  readonly netPnlUsd: number;
+  readonly minNetUsd: number;
+  readonly minNetPct: number;
+  readonly depositedUsd?: number | null | undefined;
+}
+
+export interface TaProfitFloorDecision {
+  readonly available: boolean;
+  readonly minNetPctCents: number;
+  readonly effectiveMinNetCents: number;
+  readonly passes: boolean;
+}
+
+const taFloorOutputRowSchema = z.object({
+  family: z.literal("floor"),
+  name: z.string(),
+  min_net_pct_cents: z.number().int().nonnegative(),
+  effective_min_net_cents: z.number().int().nonnegative(),
+});
+
+const taGateOutputRowSchema = z.object({
+  family: z.literal("gate"),
+  name: z.string(),
+  passes: z.boolean(),
+});
+
+function taProfitFloorOutputSchema(
+  expectedNames: readonly string[],
+  fallbackRows: Record<string, TaProfitFloorDecision>,
+) {
+  const expected = new Set(expectedNames);
+  return z
+    .array(z.discriminatedUnion("family", [taFloorOutputRowSchema, taGateOutputRowSchema]))
+    .transform((rows, ctx) => {
+      if (rows.length !== expected.size * 2) {
+        ctx.addIssue({
+          code: "custom",
+          message: "ta-profit-floor response row count does not match the dispatched cases",
+        });
+        return z.NEVER;
+      }
+      const floors = new Map<string, { pct: number; effective: number }>();
+      const gates = new Map<string, boolean>();
+      for (const row of rows) {
+        if (!expected.has(row.name)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `ta-profit-floor response has an unexpected row: ${row.name}`,
+          });
+          return z.NEVER;
+        }
+        if (row.family === "floor") {
+          if (floors.has(row.name)) {
+            ctx.addIssue({
+              code: "custom",
+              message: `ta-profit-floor response has a duplicate floor row: ${row.name}`,
+            });
+            return z.NEVER;
+          }
+          floors.set(row.name, {
+            pct: row.min_net_pct_cents,
+            effective: row.effective_min_net_cents,
+          });
+        } else {
+          if (gates.has(row.name)) {
+            ctx.addIssue({
+              code: "custom",
+              message: `ta-profit-floor response has a duplicate gate row: ${row.name}`,
+            });
+            return z.NEVER;
+          }
+          gates.set(row.name, row.passes);
+        }
+      }
+      const parsed: Record<string, TaProfitFloorDecision> = {};
+      for (const name of expected) {
+        const floor = floors.get(name);
+        const passes = gates.get(name);
+        if (floor === undefined || passes === undefined) {
+          ctx.addIssue({
+            code: "custom",
+            message: `ta-profit-floor response is missing the floor or gate row for ${name}`,
+          });
+          return z.NEVER;
+        }
+        parsed[name] = {
+          available: true,
+          minNetPctCents: floor.pct,
+          effectiveMinNetCents: floor.effective,
+          passes,
+        };
+      }
+      return { ...fallbackRows, ...parsed };
+    });
+}
+
+function taUsdToCents(value: number | null | undefined): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  const cents = Math.round(value * 100);
+  return Number.isSafeInteger(cents) && cents >= 0 ? cents : null;
+}
+
+function taPctToBps(value: number | null | undefined): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return 0;
+  const bps = Math.round(value * 10_000);
+  return Number.isSafeInteger(bps) && bps >= 0 ? bps : null;
+}
+
+function taNetProjection(
+  netPnlUsd: number,
+): { readonly known: boolean; readonly netNeg: boolean; readonly magCents: number } | null {
+  if (!Number.isFinite(netPnlUsd)) return { known: false, netNeg: false, magCents: 0 };
+  const magCents =
+    netPnlUsd < 0 ? Math.max(1, Math.round(-netPnlUsd * 100)) : Math.round(netPnlUsd * 100);
+  if (!Number.isSafeInteger(magCents)) return null;
+  return { known: true, netNeg: netPnlUsd < 0, magCents };
+}
+
+/**
+ * Batched Blood `ta-profit-floor` dispatch for the TA-exhaustion relative
+ * profit floor and P&L gate. Integer operands: USD in cents and `minNetPct`
+ * in basis points (projected at the edge). Worker absent, crash, malformed
+ * response, or an out-of-domain operand fails SAFE (`passes: false`,
+ * `available: false`) so an unavailable kernel never liquidates a position.
+ */
+// oxlint-disable-next-line complexity -- integer projection + failure policy for the exit gate.
+export function taProfitFloorRequest(
+  key: string,
+  rows: readonly TaProfitFloorRow[],
+): BloodEntryKernelRequest<Record<string, TaProfitFloorDecision>> {
+  const failed: TaProfitFloorDecision = {
+    available: false,
+    minNetPctCents: 0,
+    effectiveMinNetCents: 0,
+    passes: false,
+  };
+  const fallback: Record<string, TaProfitFloorDecision> = {};
+  const expectedNames: string[] = [];
+  const floorCases: Array<Record<string, JsonValue>> = [];
+  const gateCases: Array<Record<string, JsonValue>> = [];
+  for (const row of rows) {
+    fallback[row.name] = failed;
+    const minNetUsdCents = taUsdToCents(row.minNetUsd);
+    const minNetBps = taPctToBps(row.minNetPct);
+    const deployedCents = taUsdToCents(row.depositedUsd);
+    const net = taNetProjection(row.netPnlUsd);
+    if (minNetUsdCents === null || minNetBps === null || deployedCents === null || net === null) {
+      continue;
+    }
+    expectedNames.push(row.name);
+    floorCases.push({
+      name: row.name,
+      deployed_cents: deployedCents,
+      min_net_usd_cents: minNetUsdCents,
+      min_net_bps: minNetBps,
+      expected_min_net_pct_cents: 0,
+      expected_effective_min_net_cents: 0,
+    });
+    gateCases.push({
+      name: row.name,
+      known: net.known,
+      net_neg: net.netNeg,
+      net_mag_cents: net.magCents,
+      deployed_cents: deployedCents,
+      min_net_usd_cents: minNetUsdCents,
+      min_net_bps: minNetBps,
+      expected_passes: false,
+    });
+  }
+  return {
+    key,
+    task: {
+      family: "ta-profit-floor",
+      args: { floor: floorCases, gate: gateCases },
+      schema: taProfitFloorOutputSchema(expectedNames, fallback),
+      fallback: () => fallback,
+      primary: true,
+    },
+    read: readKey<Record<string, TaProfitFloorDecision>>(key),
   };
 }

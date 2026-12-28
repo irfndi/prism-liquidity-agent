@@ -34,15 +34,17 @@ import {
 } from "../engine/strategy-service.js";
 import {
   isTaExhausted,
-  taExhaustionEffectiveMinNetUsd,
   taExhaustionNetPnlUsd,
-  taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
   taExhaustionSignals,
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
 } from "../engine/ta-exhaustion.js";
-import { evaluateFallingKnifeHysteresis } from "../engine/falling-knife.js";
+import {
+  frozenTaExhaustionEffectiveMinNetUsd as taExhaustionEffectiveMinNetUsd,
+  frozenTaExhaustionPnlGateSatisfied as taExhaustionPnlGateSatisfied,
+} from "../scripts/blood/oracle-ta-profit-floor.js";
+import { frozenEvaluateFallingKnifeHysteresis as evaluateFallingKnifeHysteresis } from "../scripts/blood/oracle-falling-knife.js";
 import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
 import { fractionToBps } from "../engine/downtrend-entry-guard.js";
 import {

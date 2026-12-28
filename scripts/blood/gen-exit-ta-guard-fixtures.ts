@@ -6,8 +6,9 @@
 // - `isDustExit` in `engine/cycle/program-policy.ts`
 // - `evaluateRisk` EXIT precedence in `engine/risk-service.ts`
 // - `isTaExhausted` / `taExhaustionNetPnlUsd` / `taExhaustionReasoning` /
-//   `taExhaustionPnlGateSatisfied` / `taExhaustionVote` /
-//   `maybeTaExhaustionExit` / `taExhaustionSignals` in `engine/ta-exhaustion.ts`
+//   `frozenTaExhaustionPnlGateSatisfied` / `taExhaustionVote` /
+//   `frozenMaybeTaExhaustionExit` / `taExhaustionSignals` in
+//   `scripts/blood/oracle-ta-profit-floor.ts` / `engine/ta-exhaustion.ts`
 // - `ta_enter_blocked`: frozen fixture oracle (TS predicate retired in Phase 4; the
 //   committed expected values are now pinned by `scripts/blood/parity-exit-ta-guards.ts`)
 // - `resolveExitMaturityMs` / `resolveTaMaturityFloorMs` in
@@ -30,13 +31,15 @@ import type { ActionType, AgentDecision } from "../../engine/types.js";
 import {
   TA_EXHAUSTION_DEFAULT_POLICY,
   isTaExhausted,
-  maybeTaExhaustionExit,
   taExhaustionNetPnlUsd,
-  taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
   taExhaustionSignals,
   taExhaustionVote,
 } from "../../engine/ta-exhaustion.js";
+import {
+  frozenMaybeTaExhaustionExit,
+  frozenTaExhaustionPnlGateSatisfied,
+} from "./oracle-ta-profit-floor.js";
 import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
 import {
   cashflowIncomeCents,
@@ -892,7 +895,7 @@ function buildTaGates(): void {
   for (const known of [false, true]) {
     for (const lossC of lossGrid) {
       const netUsd = known ? (lossC === 0 ? 0 : -(lossC / 100)) : Number.NaN;
-      const pass = taExhaustionPnlGateSatisfied(netUsd);
+      const pass = frozenTaExhaustionPnlGateSatisfied(netUsd);
       if (pass !== (known && lossC === 0)) {
         throw new Error(`ta_pnl_gate TS projection drifted for loss=${lossC}`);
       }
@@ -1019,7 +1022,7 @@ function voteExpect(
   confluent: boolean,
   pnlOk: boolean,
 ): boolean {
-  const decision = maybeTaExhaustionExit({
+  const decision = frozenMaybeTaExhaustionExit({
     poolAddress: POOL,
     positionId: "exit-ta-pos",
     closes: confluent ? TA_TRIGGER_CLOSES : TA_FLAT_CLOSES,
@@ -1044,7 +1047,7 @@ function buildTaVote(): void {
           const rational = enabled && holdOk && confluent && pnlOk;
           if (expected !== rational) {
             throw new Error(
-              `maybeTaExhaustionExit drifted for vote flags ${JSON.stringify({ enabled, holdOk, confluent, pnlOk })}`,
+              `frozenMaybeTaExhaustionExit drifted for vote flags ${JSON.stringify({ enabled, holdOk, confluent, pnlOk })}`,
             );
           }
           taVote.push({
@@ -1346,7 +1349,7 @@ function addTaPnlGateMin(
   const mag = safeInt(netMagC, `${name}.net_mag_c`);
   const buf = safeInt(minBufferC, `${name}.min_buffer_c`);
   const netUsd = known ? (netNeg && mag > 0 ? -(mag / 100) : mag / 100) : Number.NaN;
-  const ts = taExhaustionPnlGateSatisfied(netUsd, buf / 100);
+  const ts = frozenTaExhaustionPnlGateSatisfied(netUsd, buf / 100);
   const rational = known && !(netNeg && mag > 0) && buf <= mag;
   if (ts !== rational) {
     throw new Error(`ta_pnl_gate_min TS projection drifted for ${name}: ${ts} vs ${rational}`);

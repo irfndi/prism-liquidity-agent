@@ -7,7 +7,8 @@
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
  * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`,
  * `maker-unwind`, `strategy-guards`, `tx-priority`, `version-policy`,
- * `companion-guard`, `cooldown`, `low-yield`, `cooldown-win`, `fee-decay`) over both single
+ * `companion-guard`, `cooldown`, `low-yield`, `cooldown-win`, `fee-decay`,
+ * `falling-knife`, `ta-profit-floor`) over both single
  * and batch NDJSON lines, and rejects every other family (those stay behind the
  * opt-in worker flag in tests).
  */

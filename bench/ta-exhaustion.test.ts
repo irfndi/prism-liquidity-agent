@@ -5,6 +5,7 @@
  * config-driven with behavior-preserving defaults.
  */
 import { describe, expect, it } from "vitest";
+import * as Effect from "effect/Effect";
 import * as fc from "fast-check";
 import {
   computeBollingerPercentB,
@@ -12,17 +13,39 @@ import {
   computeMacdHistogram,
   computeRsi2,
   isTaExhausted,
-  maybeTaExhaustionExit,
   resolveTaExhaustionPolicy,
-  taExhaustionEffectiveMinNetUsd,
   taExhaustionNetPnlUsd,
-  taExhaustionPnlGateSatisfied,
   taExhaustionReasoning,
   taExhaustionSignals,
   taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
+  type TaExhaustionPolicy,
   type TaExhaustionExitInput,
 } from "../engine/ta-exhaustion.js";
+import { evaluateTaProfitFloorKernel } from "../engine/blood-ta-profit-floor-kernels.js";
+import { maybeTaExhaustionExitKernel } from "../engine/cycle/ta-profit-floor-kernels.js";
+
+async function maybeTaExhaustionExit(input: TaExhaustionExitInput) {
+  return Effect.runPromise(maybeTaExhaustionExitKernel(input));
+}
+
+async function taExhaustionPnlGateSatisfied(netPnlUsd: number, minNetUsd = 0): Promise<boolean> {
+  const decision = await evaluateTaProfitFloorKernel({ netPnlUsd, minNetUsd, minNetPct: 0 });
+  return decision.passes;
+}
+
+async function taExhaustionEffectiveMinNetUsd(
+  policy: Pick<TaExhaustionPolicy, "minNetUsd" | "minNetPct">,
+  depositedUsd: number | undefined,
+): Promise<number> {
+  const decision = await evaluateTaProfitFloorKernel({
+    netPnlUsd: 0,
+    minNetUsd: policy.minNetUsd,
+    minNetPct: policy.minNetPct,
+    depositedUsd,
+  });
+  return decision.effectiveMinNetCents / 100;
+}
 
 // 39 flat closes + one uptick: RSI(2) = 100, %B = 1.59 (the exact paper shape
 // from the issue: (sqrt(19) + 2) / 4), above BB-upper and first MACD green.
@@ -314,8 +337,8 @@ describe("TA-exhaustion policy gates", () => {
     expect(taExhaustionVote({ closes: [90, 90.9], ageMs: 0 })).toBeNull();
   });
 
-  it("fires a profit-exhaustion exit by default when projected P&L is non-negative", () => {
-    const decision = maybeTaExhaustionExit(exitInput({ netPnlUsd: 2.5 }));
+  it("fires a profit-exhaustion exit by default when projected P&L is non-negative", async () => {
+    const decision = await maybeTaExhaustionExit(exitInput({ netPnlUsd: 2.5 }));
     expect(decision).not.toBeNull();
     expect(decision?.action).toBe("EXIT");
     expect(decision?.confidence).toBe(1);
@@ -323,99 +346,101 @@ describe("TA-exhaustion policy gates", () => {
     expect(decision?.reasoning).toContain("profit-exhaustion");
   });
 
-  it("suppresses a losing or unknown projected P&L by default", () => {
-    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36 }))).toBeNull();
-    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN }))).toBeNull();
+  it("suppresses a losing or unknown projected P&L by default", async () => {
+    expect(await maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36 }))).toBeNull();
+    expect(await maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN }))).toBeNull();
   });
 
-  it("TA_EXHAUSTION_ENABLED=false disables the gate", () => {
-    const decision = maybeTaExhaustionExit(
+  it("TA_EXHAUSTION_ENABLED=false disables the gate", async () => {
+    const decision = await maybeTaExhaustionExit(
       exitInput({ policy: { ...TA_EXHAUSTION_DEFAULT_POLICY, enabled: false } }),
     );
     expect(decision).toBeNull();
   });
 
-  it("TA_EXHAUSTION_MIN_HOLD_MS suppresses an immature position and admits it at the floor", () => {
+  it("TA_EXHAUSTION_MIN_HOLD_MS suppresses an immature position and admits it at the floor", async () => {
     const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, minHoldMs: 3_600_000 };
-    expect(maybeTaExhaustionExit(exitInput({ ageMs: 59_999, policy }))).toBeNull();
-    expect(maybeTaExhaustionExit(exitInput({ ageMs: 3_600_000, policy }))).not.toBeNull();
+    expect(await maybeTaExhaustionExit(exitInput({ ageMs: 59_999, policy }))).toBeNull();
+    expect(await maybeTaExhaustionExit(exitInput({ ageMs: 3_600_000, policy }))).not.toBeNull();
   });
 
-  it("TA_EXHAUSTION_RSI_THRESHOLD moves the trip line (100 never trips)", () => {
-    const at90 = maybeTaExhaustionExit(
+  it("TA_EXHAUSTION_RSI_THRESHOLD moves the trip line (100 never trips)", async () => {
+    const at90 = await maybeTaExhaustionExit(
       exitInput({ policy: { ...TA_EXHAUSTION_DEFAULT_POLICY, rsiThreshold: 90 } }),
     );
-    const at100 = maybeTaExhaustionExit(
+    const at100 = await maybeTaExhaustionExit(
       exitInput({ policy: { ...TA_EXHAUSTION_DEFAULT_POLICY, rsiThreshold: 100 } }),
     );
     expect(at90).not.toBeNull();
     expect(at100).toBeNull();
   });
 
-  it("the P&L gate is profit-only: finite and non-negative passes, loss or unknown fails", () => {
-    expect(taExhaustionPnlGateSatisfied(0)).toBe(true);
-    expect(taExhaustionPnlGateSatisfied(2.5)).toBe(true);
-    expect(taExhaustionPnlGateSatisfied(-0.01)).toBe(false);
-    expect(taExhaustionPnlGateSatisfied(Number.NaN)).toBe(false);
-    expect(taExhaustionPnlGateSatisfied(Number.POSITIVE_INFINITY)).toBe(false);
-    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36 }))).toBeNull();
-    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN }))).toBeNull();
-    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: 0 }))).not.toBeNull();
+  it("the P&L gate is profit-only: finite and non-negative passes, loss or unknown fails", async () => {
+    expect(await taExhaustionPnlGateSatisfied(0)).toBe(true);
+    expect(await taExhaustionPnlGateSatisfied(2.5)).toBe(true);
+    expect(await taExhaustionPnlGateSatisfied(-0.01)).toBe(false);
+    expect(await taExhaustionPnlGateSatisfied(Number.NaN)).toBe(false);
+    expect(await taExhaustionPnlGateSatisfied(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(await maybeTaExhaustionExit(exitInput({ netPnlUsd: -0.36 }))).toBeNull();
+    expect(await maybeTaExhaustionExit(exitInput({ netPnlUsd: Number.NaN }))).toBeNull();
+    expect(await maybeTaExhaustionExit(exitInput({ netPnlUsd: 0 }))).not.toBeNull();
   });
 
-  it("still fails open (no vote) when the price history is cold", () => {
-    expect(maybeTaExhaustionExit(exitInput({ closes: [90, 90.9] }))).toBeNull();
+  it("still fails open (no vote) when the price history is cold", async () => {
+    expect(await maybeTaExhaustionExit(exitInput({ closes: [90, 90.9] }))).toBeNull();
   });
 
-  it("TA_EXHAUSTION_MIN_NET_USD requires a positive buffer above close costs", () => {
-    expect(taExhaustionPnlGateSatisfied(0.5, 1)).toBe(false);
-    expect(taExhaustionPnlGateSatisfied(1, 1)).toBe(true);
-    expect(taExhaustionPnlGateSatisfied(0.5, Number.NaN)).toBe(true);
+  it("TA_EXHAUSTION_MIN_NET_USD requires a positive buffer above close costs", async () => {
+    expect(await taExhaustionPnlGateSatisfied(0.5, 1)).toBe(false);
+    expect(await taExhaustionPnlGateSatisfied(1, 1)).toBe(true);
+    expect(await taExhaustionPnlGateSatisfied(0.5, Number.NaN)).toBe(true);
     const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, minNetUsd: 2 };
-    expect(maybeTaExhaustionExit(exitInput({ netPnlUsd: 1.99, policy }))).toBeNull();
-    const admitted = maybeTaExhaustionExit(exitInput({ netPnlUsd: 2, policy }));
+    expect(await maybeTaExhaustionExit(exitInput({ netPnlUsd: 1.99, policy }))).toBeNull();
+    const admitted = await maybeTaExhaustionExit(exitInput({ netPnlUsd: 2, policy }));
     expect(admitted).not.toBeNull();
     expect(admitted?.reasoning).toContain("profit-exhaustion");
   });
 
-  it("TA_EXHAUSTION_MIN_NET_PCT suppresses micro-wins on a $50 position (IMAGINE +$0.15)", () => {
+  it("TA_EXHAUSTION_MIN_NET_PCT suppresses micro-wins on a $50 position (IMAGINE +$0.15)", async () => {
     // Default 1% floor: $50 × 0.01 = $0.50. +$0.15 (+0.3%) must not harvest.
-    const blocked = maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.15 }));
+    const blocked = await maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.15 }));
     expect(blocked).toBeNull();
     // +$0.65 (+1.3%) clears the $0.50 floor and exits cleanly.
-    const admitted = maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.65 }));
+    const admitted = await maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.65 }));
     expect(admitted).not.toBeNull();
     expect(admitted?.reasoning).toContain("profit-exhaustion");
   });
 
-  it("the effective floor is max(minNetUsd, depositedUsd × minNetPct)", () => {
-    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, 50)).toBeCloseTo(
+  it("the effective floor is max(minNetUsd, depositedUsd × minNetPct)", async () => {
+    expect(await taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, 50)).toBeCloseTo(
       0.5,
       10,
     );
-    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 2, minNetPct: 0.01 }, 50)).toBe(2);
-    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0 }, 50)).toBe(0);
-    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, 0)).toBe(0);
-    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, -50)).toBe(0);
-    expect(taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, undefined)).toBe(0);
+    expect(await taExhaustionEffectiveMinNetUsd({ minNetUsd: 2, minNetPct: 0.01 }, 50)).toBe(2);
+    expect(await taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0 }, 50)).toBe(0);
+    expect(await taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, 0)).toBe(0);
+    expect(await taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, -50)).toBe(0);
+    expect(await taExhaustionEffectiveMinNetUsd({ minNetUsd: 0, minNetPct: 0.01 }, undefined)).toBe(
+      0,
+    );
     const largeUsdFloor = {
       ...TA_EXHAUSTION_DEFAULT_POLICY,
       minNetUsd: 1,
     };
     expect(
-      maybeTaExhaustionExit(
+      await maybeTaExhaustionExit(
         exitInput({ depositedUsd: 50, netPnlUsd: 0.65, policy: largeUsdFloor }),
       ),
     ).toBeNull();
   });
 
-  it("TA_EXHAUSTION_MIN_NET_PCT=0 preserves the legacy USD-only floor", () => {
+  it("TA_EXHAUSTION_MIN_NET_PCT=0 preserves the legacy USD-only floor", async () => {
     const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, minNetPct: 0 };
     expect(
-      maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.15, policy })),
+      await maybeTaExhaustionExit(exitInput({ depositedUsd: 50, netPnlUsd: 0.15, policy })),
     ).not.toBeNull();
     expect(
-      maybeTaExhaustionExit(
+      await maybeTaExhaustionExit(
         exitInput({ depositedUsd: 50, netPnlUsd: 0.15, policy: { ...policy, minNetUsd: 1 } }),
       ),
     ).toBeNull();
@@ -518,10 +543,10 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
 
   it("a loss never exits and a gain always exits through the TA path", async () => {
     await fc.assert(
-      fc.property(fc.double({ min: 0.01, max: 1e6, noNaN: true }), (magnitude) => {
-        const loss = maybeTaExhaustionExit(exitInput({ netPnlUsd: -magnitude }));
+      fc.asyncProperty(fc.double({ min: 0.01, max: 1e6, noNaN: true }), async (magnitude) => {
+        const loss = await maybeTaExhaustionExit(exitInput({ netPnlUsd: -magnitude }));
         expect(loss).toBeNull();
-        const gain = maybeTaExhaustionExit(exitInput({ netPnlUsd: magnitude }));
+        const gain = await maybeTaExhaustionExit(exitInput({ netPnlUsd: magnitude }));
         expect(gain?.reasoning).toContain("profit-exhaustion");
       }),
       { numRuns: 100 },
@@ -530,8 +555,8 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
 
   it("the profit-only P&L gate passes exactly when net >= 0", async () => {
     await fc.assert(
-      fc.property(fc.double({ min: -1e6, max: 1e6, noNaN: true }), (net) => {
-        const decision = maybeTaExhaustionExit(exitInput({ netPnlUsd: net }));
+      fc.asyncProperty(fc.double({ min: -1e6, max: 1e6, noNaN: true }), async (net) => {
+        const decision = await maybeTaExhaustionExit(exitInput({ netPnlUsd: net }));
         expect(decision !== null).toBe(net >= 0);
       }),
       { numRuns: 100 },
@@ -540,12 +565,12 @@ describe("property: TA-exhaustion projected P&L and gates (#237)", () => {
 
   it("the hold floor passes exactly when age >= minHoldMs", async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.integer({ min: 0, max: 10_000 }),
         fc.integer({ min: 0, max: 10_000 }),
-        (age, floor) => {
+        async (age, floor) => {
           const policy = { ...TA_EXHAUSTION_DEFAULT_POLICY, minHoldMs: floor };
-          const decision = maybeTaExhaustionExit(exitInput({ ageMs: age, policy }));
+          const decision = await maybeTaExhaustionExit(exitInput({ ageMs: age, policy }));
           expect(decision !== null).toBe(age >= floor);
         },
       ),
