@@ -19,15 +19,28 @@ import {
 } from "./blood-kernels-worker.js";
 import {
   binUtilizationRequest,
+  capitalExitRequest,
   downtrendGuardRequest,
   entryBandRequest,
+  fallingKnifeRequest,
+  feeDecayRequest,
   marketGateRequest,
   minTicketRequest,
   runBloodEntryBatch,
   runnerProvenanceRequest,
   solBidLaneRequest,
+  tvlThresholdRequest,
   volumeAuthRequest,
 } from "./blood-entry-kernels.js";
+import { evaluateClmmPaperVerdictRows } from "./blood-clmm-paper-kernels.js";
+import { volatilityPriceBpsMilliKernel } from "./blood-config-units-kernels.js";
+import { isBlizzDisqualifiedKernel } from "./blood-copy-signal-kernels.js";
+import { epochSampleComparableKernel } from "./blood-epoch-kernels.js";
+import { evaluateExitImpactBlocksKernel } from "./blood-exit-impact-kernels.js";
+import { evaluateFeeIlExitKernel } from "./blood-fee-il-kernels.js";
+import { resolveMarketStageEntryPolicyKernel } from "./blood-market-stage-kernels.js";
+import { resolveNormalBelowSpotBidAskPlanKernel } from "./blood-normal-bidask-kernels.js";
+import { opsRiskGuardsKernel } from "./blood-ops-market-guards-kernels.js";
 import {
   authorizeCompanionCommandKernel,
   buildSystemOneReportKernel,
@@ -38,7 +51,16 @@ import {
   screenToken2022MintsKernel,
   versionPolicyBlocksActionKernel,
 } from "./blood-policy-kernels.js";
+import { evaluatePoolScoreKernel } from "./blood-pool-score-kernels.js";
+import { evaluateSettlementProbePlanKernel } from "./blood-probe-kernels.js";
+import { evaluateStatsSourceComparableKernel } from "./blood-provenance-kernels.js";
+import { adjustedRebalanceBenefitCentsKernel } from "./blood-rebalance-force-kernels.js";
+import { robinhoodKernels } from "./blood-robinhood-kernels.js";
+import { evaluateTaProfitFloorKernel } from "./blood-ta-profit-floor-kernels.js";
+import { evaluateTrailingTakeProfit } from "./blood-trailing-tp-kernels.js";
+import { launchPositionExit } from "./blood-launch-exit-kernels.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
+import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
   computeCooldownArmKernel,
   evaluateMakerUnwindKernel,
@@ -75,6 +97,29 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "systemone",
   "version-policy",
   "token2022",
+  "capital",
+  "tvl-threshold",
+  "clmm-paper",
+  "fee-decay",
+  "fee-il",
+  "config-units",
+  "exit-impact",
+  "falling-knife",
+  "ta-profit-floor",
+  "copy-signal",
+  "rebalance-force",
+  "market-stage",
+  "pool-score",
+  "ops-market-guards",
+  "normal-bidask",
+  "probe",
+  "robinhood",
+  "robinhood-permissions",
+  "epoch",
+  "provenance",
+  "small-predicates",
+  "trailing-tp",
+  "launch-exit",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -168,6 +213,24 @@ const COOLDOWN_WIN_ARM: CooldownArmKernelInput = {
 };
 
 const TREMOR_CONFIG = { minDrops: 2, dropPct: 0.05, bouncePct: 0.025 };
+
+const CLMM_PAPER_RAYDIUM_ROW = {
+  name: "probe-raydium",
+  is_venue: true,
+  price_pos: true,
+  tick_pos: true,
+  fee_rate_pos: true,
+  volume_pos: true,
+  fee_apr_known: true,
+  age_known: true,
+  tvl: 2_083_187,
+  fee_apr: 80_000,
+  age: 9_600,
+  tvl_floor: 2_000_000,
+  fee_apr_floor: 5_000,
+  age_floor: 2_400,
+  expected_admitted: true,
+};
 
 const MAKER_INPUT: MakerUnwindInput = {
   oorSide: "below",
@@ -407,6 +470,303 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       ],
       deps,
     );
+  },
+  capital: async (deps) => {
+    const request = capitalExitRequest("probe-capital", [
+      {
+        name: "probe-capital",
+        currentValueUsd: 90,
+        depositedUsd: 100,
+        highestValueUsd: 100,
+        stopLossPct: 0.05,
+        trailingStopPct: 0.1,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-capital"];
+    return decision !== undefined && decision.stopFires && !decision.trailingFires;
+  },
+  "tvl-threshold": async (deps) => {
+    const request = tvlThresholdRequest("probe-tvl-threshold", [
+      {
+        name: "probe-tvl-threshold",
+        tvlMicro: 1_000_000n,
+        floorMicro: 500_000n,
+        thresholdMicro: 2_000_000n,
+        entryMicro: 1_500_000n,
+        minSharePpm: 5_000,
+        maxSharePpm: 50_000,
+        minPoolTvlMicro: 500_000_000n,
+        maxPoolTvlMicro: 25_000_000_000n,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-tvl-threshold"];
+    return (
+      decision !== undefined &&
+      !decision.belowFloor &&
+      !decision.aboveTwoX &&
+      decision.belowMinShare &&
+      !decision.aboveMaxShare &&
+      !decision.insideDepthBand &&
+      decision.emptyBand
+    );
+  },
+  "clmm-paper": async (deps) => {
+    const verdicts = await evaluateClmmPaperVerdictRows(
+      "raydium_candidates",
+      [CLMM_PAPER_RAYDIUM_ROW],
+      deps,
+    );
+    return verdicts.get("probe-raydium") === true;
+  },
+  "fee-decay": async (deps) => {
+    const request = feeDecayRequest("probe-fee-decay", [
+      {
+        name: "probe-fee-decay",
+        enabled: true,
+        normalLane: true,
+        measured: true,
+        holdBias: false,
+        inRangeNonUnderwater: true,
+        ageMs: 900_000,
+        minAgeMs: 900_000,
+        prevPeakCents: 10_000,
+        currentCents: 2_499,
+        decayBps: 2_500,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-fee-decay"];
+    return decision !== undefined && decision.peakCents === 10_000 && decision.fires;
+  },
+  "fee-il": async (deps) => {
+    return (
+      (await evaluateFeeIlExitKernel(
+        {
+          model: {
+            feesNano: 1_411_660_909_100n,
+            tvlNano: 100_000_000_000_000n,
+            ratioPpt: 1_020_000_000_000n,
+            elapsedMs: 600_000n,
+            concPpb: 4_000_000_000n,
+            hasDrift: true,
+            binStep: 10n,
+          },
+          feesMeasured: true,
+          mature: true,
+          binUtilizationKnown: true,
+          ilProtectionEnabled: true,
+          minFeeIlRatioPpb: 1_200_000_000n,
+          candidateThresholdPpb: 1_800_000_000n,
+        },
+        deps,
+      )) === true
+    );
+  },
+  "config-units": async (deps) => {
+    return (await volatilityPriceBpsMilliKernel(1_000, 25, deps)) === 25_000;
+  },
+  "exit-impact": async (deps) => {
+    const outcome = await evaluateExitImpactBlocksKernel(
+      { spotFixed: 29_730_000_000_000n, quotedFixed: 25_060_000_000_000n, maxPct: 0.05 },
+      deps,
+    );
+    return outcome.status === "ok" && outcome.blocked === true;
+  },
+  "falling-knife": async (deps) => {
+    const request = fallingKnifeRequest("probe-falling-knife", [
+      {
+        name: "probe-falling-knife",
+        driftKnown: true,
+        changePct: -0.03,
+        hasNonMajorLeg: true,
+        nowMs: 1_000_000_000,
+      },
+    ]);
+    const batch = await runBloodEntryBatch([request], deps);
+    const decision = request.read(batch)["probe-falling-knife"];
+    return (
+      decision !== undefined &&
+      decision.available &&
+      !decision.blocked &&
+      decision.mode === "none" &&
+      decision.trippedAtMs === null
+    );
+  },
+  "ta-profit-floor": async (deps) => {
+    const decision = await evaluateTaProfitFloorKernel(
+      { netPnlUsd: 1, minNetUsd: 0.5, minNetPct: 0.01, depositedUsd: 50 },
+      deps,
+    );
+    return (
+      decision.available &&
+      decision.minNetPctCents === 50 &&
+      decision.effectiveMinNetCents === 50 &&
+      decision.passes
+    );
+  },
+  "copy-signal": async (deps) => {
+    return (await isBlizzDisqualifiedKernel("do_not_copy", deps)) === true;
+  },
+  "rebalance-force": async (deps) => {
+    return (
+      (await adjustedRebalanceBenefitCentsKernel(
+        { netBenefitUsd: 10, crystallizedUsd: 3, crystallizationFactor: 0.5 },
+        deps,
+      )) === 850
+    );
+  },
+  "market-stage": async (deps) => {
+    const decision = await resolveMarketStageEntryPolicyKernel(
+      { enabled: true, stage: "thin", feeFloorMult: 1, sizeMult: 1 },
+      deps,
+    );
+    return (
+      decision.action === "throttle" &&
+      decision.blockEnter === false &&
+      decision.feeFloorMult === 1 &&
+      decision.sizeMult === 1
+    );
+  },
+  "pool-score": async (deps) => {
+    const verdict = await evaluatePoolScoreKernel(
+      {
+        depthKnown: true,
+        depthUsd: 1_000_000,
+        turnoverMilli: 1_000,
+        feeBps: 50,
+        feeCeilingBps: 200,
+        feesMeasured: true,
+        ageKnown: true,
+        ageHours: 168,
+        snapshotsProvided: true,
+        validSnapshots: 12,
+        volume24hUsd: 1_000_000,
+        weightedCenti: 7_500,
+      },
+      deps,
+    );
+    return verdict !== null && verdict.penaltyBps === 10_000 && verdict.finalCenti === 7_500;
+  },
+  "ops-market-guards": async (deps) => {
+    const verdict = await opsRiskGuardsKernel(
+      { isEnter: true, halted: false, poolPresent: true, openInPool: 1, maxPerPool: 3 },
+      deps,
+    );
+    return verdict !== null && !verdict.haltBlocks && !verdict.poolCapBlocks;
+  },
+  "normal-bidask": async (deps) => {
+    const plan = await resolveNormalBelowSpotBidAskPlanKernel(
+      {
+        activeBinId: 5_000,
+        binStep: 100,
+        halfWidthBins: 20,
+        dipOffsetPct: 0.03,
+        maxBins: 70,
+        minBandBins: 60,
+        isMajor: false,
+        enabled: true,
+      },
+      deps,
+    );
+    return (
+      plan !== null &&
+      plan.lowerBinId === 4937 &&
+      plan.upperBinId === 4996 &&
+      plan.bandBins === 60 &&
+      plan.dipOffsetBins === 3
+    );
+  },
+  probe: async (deps) => {
+    const plan = await evaluateSettlementProbePlanKernel(1_000_000n, deps);
+    const chunks = plan?.map((chunk) => `${chunk.chunkAtomic}:${chunk.remainderAtomic}`).join(",");
+    return chunks === "500000:500000,250000:750000,125000:875000";
+  },
+  robinhood: async (deps) => {
+    const verdict = await robinhoodKernels.fee(
+      {
+        baseFeePerGas: 10_000_000_000n,
+        maxPriorityFeePerGas: 2_000_000_000n,
+        maxFeePerGas: 30_000_000_000n,
+        gasLimit: 210_000,
+        feeBudgetWei: 10_000_000_000_000_000n,
+      },
+      deps,
+    );
+    return (
+      verdict !== null &&
+      verdict.feeCapOk &&
+      verdict.effectivePriorityFee === 2_000_000_000n &&
+      verdict.budgetOk
+    );
+  },
+  "robinhood-permissions": async (deps) => {
+    const descriptor = await robinhoodKernels.descriptor(
+      {
+        network: "mainnet",
+        eip155ChainId: 4_663,
+        nativeAssetDecimals: 18,
+        stockTokenDecimals: 18,
+      },
+      deps,
+    );
+    return descriptor !== null && descriptor.chainIdOk && descriptor.descriptorOk;
+  },
+  epoch: async (deps) => {
+    return (await epochSampleComparableKernel(10, 10, 5, deps)) === true;
+  },
+  provenance: async (deps) => {
+    return (
+      (await evaluateStatsSourceComparableKernel(
+        { source: "datapi", provider: undefined },
+        { source: "datapi", provider: undefined },
+        deps,
+      )) === true
+    );
+  },
+  "small-predicates": async (deps) => {
+    return (
+      (await isMaxPositionAgeBreached(
+        { positionMode: "normal", ageMs: 604_800_000, maxAgeMs: 604_800_000 },
+        deps,
+      )) === true
+    );
+  },
+  "trailing-tp": async (deps) => {
+    const verdict = await evaluateTrailingTakeProfit(
+      {
+        depositedUsd: 100,
+        currentEquityUsd: 112,
+        peakEquityUsd: 120,
+        activationPct: 0.05,
+        dropPct: 0.03,
+      },
+      deps,
+    );
+    return verdict.exit === true && verdict.armed === true;
+  },
+  "launch-exit": async (deps) => {
+    const now = 1_800_000_000_000;
+    const verdict = await launchPositionExit(
+      {
+        createdAtMs: now - 6 * 3_600_000,
+        now,
+        timeboxHours: 6,
+        volumeDecayExitPct: 0.1,
+        drawdownPct: 0.25,
+        currentFees1hUsd: 20,
+        peakFees1hUsd: 100,
+        currentValueUsd: 100,
+        peakValueUsd: 100,
+        feeIlExitFires: false,
+        staleExitMinutes: 20,
+        outOfRangeSinceMs: null,
+        feesMeasuredFresh: true,
+      },
+      deps,
+    );
+    return verdict.exit === true && verdict.reason === "timebox";
   },
 };
 
