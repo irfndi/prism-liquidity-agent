@@ -50,7 +50,7 @@ const walletReserveOutputRowSchema = z.object({
 
 type WalletReserveOutputRow = z.infer<typeof walletReserveOutputRowSchema>;
 
-export interface WalletReserveRowInput {
+interface WalletReserveRowInput {
   readonly name: string;
   readonly portfolioMicro?: number;
   readonly lossMicro?: number;
