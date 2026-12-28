@@ -78,6 +78,13 @@ describe("volatility price-bps normalization (pure kernel)", () => {
     expect(await isHighVolatilityPriceBps(0.049999, 1, 50)).toBe(false);
   });
 
+  it("preserves decimal threshold precision in the integer projection", async () => {
+    expect(await isHighVolatilityPriceBps(5, 100, 500.4)).toBe(false);
+    expect(await isHighVolatilityPriceBps(5, 100, 500)).toBe(true);
+    expect(await isHighVolatilityPriceBps(0, 100, 0.1)).toBe(false);
+    expect(await isHighVolatilityPriceBps(0, 100, 0)).toBe(true);
+  });
+
   it("fails closed (false / null) on unknown or invalid inputs", async () => {
     expect(await binVolatilityPriceBps(Number.NaN, 100)).toBeNull();
     expect(await binVolatilityPriceBps(1, 0)).toBeNull();

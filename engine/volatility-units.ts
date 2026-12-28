@@ -74,10 +74,12 @@ export async function isHighVolatilityPriceBps(
   if (!Number.isFinite(thresholdBps) || thresholdBps < 0) return false;
   const milliBins = stddevBinsToMilliBins(stddevBins);
   if (milliBins === null) return false;
+  // Scale both sides to milli-bps so decimal VOLATILITY_EXIT_PRICE_BPS
+  // thresholds keep their precision on the integer kernel grid.
   return isHighVolatilityPriceBpsMilliKernel(
     milliBins,
-    Math.round(binStep),
-    Math.round(thresholdBps),
+    Math.round(binStep * VOLATILITY_STDDEV_MILLI_SCALE),
+    Math.round(thresholdBps * VOLATILITY_STDDEV_MILLI_SCALE),
   );
 }
 

@@ -90,6 +90,7 @@ precedence, cooldown) are covered by `verify-exit-precedence` and
 bun run verify:lean
 LEAN_BIN=native/lean/.lake/build/bin/prism-kernels LEAN_PARITY_REQUIRED=1 \
   bun run test -- bench/lean-parity.test.ts bench/fee-il-exit.test.ts bench/launch-position.test.ts
+BLOOD_PARITY_REQUIRED=1 bun run scripts/blood/parity.ts --build fee-il
 ```
 
 Pass:
@@ -97,6 +98,8 @@ Pass:
 - `lake build` green, zero `sorry`, `prism-kernels main` still `300`;
 - the flag-matrix parity sweep passes and reports a non-zero count of both
   fires and vetoed cases;
+- the Blood `fee-il` parity check passes (`BLOOD_PARITY_REQUIRED=1` fails
+  loudly when the binary is missing);
 - the tree scan finds no second floor comparison;
 
 Probe a single case (no Java, no TS):

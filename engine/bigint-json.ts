@@ -12,7 +12,18 @@ export function stringifySafe<T>(value: T, space?: string | number): string {
 
 // JSON.parse cannot reconstruct bigints; this reviver converts decimal strings
 // back to BigInt for the fields we know are bigint in our domain types.
-const BIGINT_FIELDS = new Set(["reserveX", "reserveY", "liquiditySupply", "liquidityShares"]);
+const BIGINT_FIELDS = new Set([
+  "reserveX",
+  "reserveY",
+  "liquiditySupply",
+  "liquidityShares",
+  "feesNano",
+  "tvlNano",
+  "ratioPpt",
+  "elapsedMs",
+  "concPpb",
+  "binStep",
+]);
 
 export function bigintReviver<T>(key: string, value: T): string | bigint | T {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON.parse reviver boundary: parsed JSON values are primitives/objects.
