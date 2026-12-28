@@ -6227,3 +6227,109 @@ test "trailing take-profit malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// Launch-mode exit kernels (launch-exit family): replay the Lean pins and
+// laws `launch_*` in Laws.lean (strict volume decay, inclusive drawdown,
+// stale dust/timing, and first-hit-wins rule priority).
+
+priv fn launch_exit_gates(
+    peak_fees_known: bool,
+    current_fees_known: bool,
+    drawdown_peak_known: bool,
+    fee_il_exit_fires: bool,
+    stale_out_of_range: bool,
+    stale_fees_fresh: bool,
+) -> launch_exit_kernels.LaunchExitGates {
+    launch_exit_kernels.LaunchExitGates {
+        peak_fees_known: peak_fees_known,
+        current_fees_known: current_fees_known,
+        drawdown_peak_known: drawdown_peak_known,
+        fee_il_exit_fires: fee_il_exit_fires,
+        stale_out_of_range: stale_out_of_range,
+        stale_fees_fresh: stale_fees_fresh,
+    }
+}
+
+test "launch exit replays the Lean pins and rule priority" {
+    let quiet = launch_exit_gates(false, false, false, false, false, false)
+    assert launch_exit_kernels.launch_exit_reason(quiet, 3_600_000, 0, 21_600_000, 0, 0, 0, 0, 0, 0, 0, 0) == launch_exit_kernels.REASON_NONE
+    // Timebox: exact boundary fires, one millisecond earlier does not.
+    assert launch_exit_kernels.launch_exit_reason(quiet, 21_600_000, 0, 21_600_000, 0, 0, 0, 0, 0, 0, 0, 0) == launch_exit_kernels.REASON_TIMEBOX
+    assert launch_exit_kernels.launch_exit_reason(quiet, 21_599_999, 0, 21_600_000, 0, 0, 0, 0, 0, 0, 0, 0) == launch_exit_kernels.REASON_NONE
+    // Volume decay: strict `<` threshold; equality holds.
+    let volume = launch_exit_gates(true, true, false, false, false, false)
+    assert launch_exit_kernels.launch_exit_reason(volume, 1_000, 0, 21_600_000, 10_000, 999, 1_000, 0, 0, 0, 0, 0) == launch_exit_kernels.REASON_VOLUME_DECAY
+    assert launch_exit_kernels.launch_exit_reason(volume, 1_000, 0, 21_600_000, 10_000, 1_000, 1_000, 0, 0, 0, 0, 0) == launch_exit_kernels.REASON_NONE
+    // Drawdown: inclusive threshold at exactly 25%.
+    let drawdown = launch_exit_gates(false, false, true, false, false, false)
+    assert launch_exit_kernels.launch_exit_reason(drawdown, 1_000, 0, 21_600_000, 0, 0, 0, 10_000, 7_500, 2_500, 0, 0) == launch_exit_kernels.REASON_DRAWDOWN
+    assert launch_exit_kernels.launch_exit_reason(drawdown, 1_000, 0, 21_600_000, 0, 0, 0, 10_000, 7_501, 2_500, 0, 0) == launch_exit_kernels.REASON_NONE
+    // Fee/IL verdict passes through after the earlier rules.
+    let fee_il = launch_exit_gates(false, false, false, true, false, false)
+    assert launch_exit_kernels.launch_exit_reason(fee_il, 1_000, 0, 21_600_000, 0, 0, 0, 0, 0, 0, 0, 0) == launch_exit_kernels.REASON_FEE_IL
+    // Stale no-fee: exact 20-minute threshold, dust floor, fail-closed flags.
+    let stale = launch_exit_gates(false, true, false, false, true, true)
+    assert launch_exit_kernels.launch_exit_reason(stale, 1_200_000, 0, 21_600_000, 0, 0, 0, 0, 0, 0, 0, 20) == launch_exit_kernels.REASON_STALE_NO_FEE
+    assert launch_exit_kernels.launch_exit_reason(stale, 1_199_999, 0, 21_600_000, 0, 0, 0, 0, 0, 0, 0, 20) == launch_exit_kernels.REASON_NONE
+    // Priority: timebox > volume-decay > drawdown > fee-il > stale-no-fee.
+    let all = launch_exit_gates(true, true, true, true, true, true)
+    assert launch_exit_kernels.launch_exit_reason(all, 36_000_000, 0, 21_600_000, 10_000, 0, 1_000, 10_000, 100, 2_500, 0, 20) == launch_exit_kernels.REASON_TIMEBOX
+    assert launch_exit_kernels.launch_exit_reason(all, 1_000, 0, 21_600_000, 10_000, 0, 1_000, 10_000, 100, 2_500, 0, 20) == launch_exit_kernels.REASON_VOLUME_DECAY
+    assert launch_exit_kernels.launch_exit_reason(all, 1_000, 0, 21_600_000, 0, 0, 1_000, 10_000, 100, 2_500, 0, 20) == launch_exit_kernels.REASON_DRAWDOWN
+    assert launch_exit_kernels.launch_exit_reason(all, 1_000, 0, 21_600_000, 0, 0, 1_000, 10_000, 10_000, 2_500, 0, 20) == launch_exit_kernels.REASON_FEE_IL
+    assert launch_exit_kernels.launch_exit_reason(all, 1_200_000, 0, 21_600_000, 0, 0, 1_000, 10_000, 10_000, 2_500, 0, 20) == launch_exit_kernels.REASON_FEE_IL
+}
+
+test "launch exit reason matches the first-hit-wins rule order" (seed: u64, mut random: std.Tape) {
+    let peak_fees_known = random.pick(2) == 1
+    let current_fees_known = random.pick(2) == 1
+    let drawdown_peak_known = random.pick(2) == 1
+    let fee_il = random.pick(2) == 1
+    let stale_oor = random.pick(2) == 1
+    let stale_fresh = random.pick(2) == 1
+    let now = random.pick(2_000_000)
+    let created = random.pick(2_000_000)
+    let timebox = random.pick(2_000_000)
+    let peak_fees = random.pick(1_000_000)
+    let current_fees = random.pick(1_000_000)
+    let decay_bps = random.pick(10_001)
+    let peak_value = random.pick(1_000_000)
+    let current_value = random.pick(1_000_000)
+    let drawdown_bps = random.pick(10_001)
+    let oor_since = random.pick(2_000_000)
+    let stale_minutes = random.pick(61)
+    let reason = launch_exit_kernels.launch_exit_reason(
+        launch_exit_gates(peak_fees_known, current_fees_known, drawdown_peak_known, fee_il, stale_oor, stale_fresh),
+        now, created, timebox, peak_fees, current_fees, decay_bps,
+        peak_value, current_value, drawdown_bps, oor_since, stale_minutes,
+    )
+    let timebox_fires = created <= now && timebox <= now - created
+    let volume_fires = peak_fees_known && current_fees_known && peak_fees > 0 &&
+        current_fees * 10_000 < peak_fees * decay_bps
+    let drawdown_fires = drawdown_peak_known && drawdown_bps > 0 && drawdown_bps <= 10_000 &&
+        current_value * 10_000 <= peak_value * (10_000 - drawdown_bps)
+    let stale_fires = stale_oor && stale_fresh && current_fees_known && stale_minutes > 0 &&
+        oor_since <= now && current_fees <= 1 &&
+        stale_minutes <= (now - oor_since) / 60_000
+    let expected = if timebox_fires {
+        1
+    } else if volume_fires {
+        2
+    } else if drawdown_fires {
+        3
+    } else if fee_il {
+        4
+    } else if stale_fires {
+        5
+    } else {
+        0
+    }
+    assert reason == expected
+}
+
+test "launch exit malformed payload decodes to none" {
+    match launch_exit_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

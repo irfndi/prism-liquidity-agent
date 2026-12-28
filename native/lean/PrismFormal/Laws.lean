@@ -5023,6 +5023,75 @@ theorem launch_stale_no_fee_healthy_fees_never_fire :
   intro oor fresh known oorMs now stale fee
   simp [launch_stale_no_fee_fires]
 
+/-! ## Launch-mode exit rule set (launch-exit family) -/
+
+theorem launch_timebox_exact_boundary_fires :
+    launch_timebox_fires 21600000 0 21600000 = true := by decide
+
+theorem launch_timebox_one_ms_early_quiet :
+    launch_timebox_fires 21599999 0 21600000 = false := by decide
+
+theorem launch_timebox_clock_before_open_quiet :
+    ∀ (now created timebox : Nat), now < created →
+      launch_timebox_fires now created timebox = false := by
+  intro now created timebox h
+  simp [launch_timebox_fires, Nat.not_le.mpr h]
+
+theorem launch_volume_decay_at_threshold_holds :
+    launch_volume_decay_fires true true 10000 1000 1000 = false := by decide
+
+theorem launch_volume_decay_below_threshold_fires :
+    launch_volume_decay_fires true true 10000 999 1000 = true := by decide
+
+theorem launch_volume_decay_unknown_never_fires :
+    ∀ (peak current bps : Nat) (known : Bool),
+      launch_volume_decay_fires false known peak current bps = false ∧
+      launch_volume_decay_fires known false peak current bps = false := by
+  intro peak current bps known
+  simp [launch_volume_decay_fires]
+
+theorem launch_drawdown_at_threshold_fires :
+    launch_drawdown_fires true 2500 10000 7500 = true := by decide
+
+theorem launch_drawdown_one_cent_above_holds :
+    launch_drawdown_fires true 2500 10000 7501 = false := by decide
+
+theorem launch_drawdown_zero_bps_never_fires :
+    ∀ (known : Bool) (peak current : Nat),
+      launch_drawdown_fires known 0 peak current = false := by
+  intro known peak current
+  simp [launch_drawdown_fires]
+
+theorem launch_drawdown_out_of_range_bps_never_fires :
+    ∀ (peak current : Nat),
+      launch_drawdown_fires true 10001 peak current = false := by
+  intro peak current
+  simp [launch_drawdown_fires]
+
+theorem launch_exit_healthy_quiet :
+    launch_exit_reason false false false false false false
+      3600000 0 21600000 0 0 0 0 0 0 0 0 = 0 := by decide
+
+theorem launch_exit_timebox_beats_all :
+    launch_exit_reason true true true true true true
+      36000000 0 21600000 10000 0 1000 10000 100 2500 0 20 = 1 := by decide
+
+theorem launch_exit_volume_decay_beats_drawdown_feeil_stale :
+    launch_exit_reason true true true true true true
+      1000 0 21600000 10000 0 1000 10000 100 2500 0 20 = 2 := by decide
+
+theorem launch_exit_drawdown_beats_feeil_stale :
+    launch_exit_reason true true true true true true
+      1000 0 21600000 0 0 1000 10000 100 2500 0 20 = 3 := by decide
+
+theorem launch_exit_fee_il_beats_stale :
+    launch_exit_reason true true true true true true
+      1000 0 21600000 0 0 1000 10000 10000 2500 0 20 = 4 := by decide
+
+theorem launch_exit_stale_last_resort :
+    launch_exit_reason false true false false true true
+      1200000 0 21600000 0 0 0 0 0 0 0 20 = 5 := by decide
+
 /-! ## AX-Y: below-market entry-band margin contract (PR #761)
 
 The live-only break: a dip band ending at `active - 1` is "wholly below
