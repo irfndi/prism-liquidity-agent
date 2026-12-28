@@ -4,6 +4,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resetBloodKernelShadowStats } from "../engine/blood-kernels-worker.js";
 import { HttpStatusServer } from "../engine/http-status-server.js";
 import { AUTONOMOUS_TOKEN_CONFIG_DEFAULTS, type AppConfig } from "../engine/config-service.js";
 import { DbLive } from "../engine/db-service.js";
@@ -1118,6 +1119,7 @@ describe("Companion v1 API and SSE", () => {
     const previousShadowFlag = process.env.PRISM_BLOOD_KERNEL_SHADOW;
     delete process.env.PRISM_BLOOD_KERNEL_WORKER;
     delete process.env.PRISM_BLOOD_KERNEL_SHADOW;
+    resetBloodKernelShadowStats();
     try {
       await withServer(readModel(), async (base) => {
         const response = await fetchJson(base, "/v1/capabilities");
