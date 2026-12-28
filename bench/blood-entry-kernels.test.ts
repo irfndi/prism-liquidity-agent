@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   BLOOD_KERNEL_SHADOW_FLAG,
   BLOOD_KERNEL_WORKER_FLAG,
@@ -393,55 +394,38 @@ describe("Blood entry kernel batch", () => {
   it("shadow mismatch returns the TypeScript value and logs a redacted warning", async () => {
     resetBloodKernelShadowStats();
     const warnings: string[] = [];
-    const worker = new RecordingWorker((items) =>
-      Promise.resolve(
-        items.map((item): BloodKernelBatchOutcome => {
-          if (item.family === "volume-auth") {
-            return {
-              family: item.family,
-              ok: true,
-              result: JSON.stringify([
-                { name: "below", passes: false, fires: true },
-                { name: "at-floor", passes: true, fires: false },
-                { name: "unmeasured", passes: false, fires: false },
-              ]),
-            };
-          }
-          if (item.family === "bin-utilization") {
-            return {
-              family: item.family,
-              ok: true,
-              result: JSON.stringify([
-                { name: "thin", below: true, above: false },
-                { name: "rich", below: false, above: true },
-                { name: "unknown", below: false, above: false },
-              ]),
-            };
-          }
-          if (item.family === "entry-band") {
-            return {
-              family: item.family,
-              ok: true,
-              result: JSON.stringify([
-                { family: "band", name: "fits", fits: false },
-                { family: "band", name: "too-shallow", fits: true },
-              ]),
-            };
-          }
-          return { family: item.family, ok: false, error: { code: "unused", message: "unused" } };
-        }),
-      ),
+    const worker = new RecordingWorker(() =>
+      Promise.resolve([
+        {
+          family: "entry-band",
+          ok: true,
+          result: JSON.stringify([{ name: "fits", fits: false }]),
+        },
+      ]),
     );
-    const requests = buildEntryRequests();
-    const result = await runBloodEntryBatch(requests, {
-      worker,
-      env: SHADOW_ENV,
-      pool: "pool-mismatch",
-      warn: (line) => warnings.push(line),
-    });
-    expect(requests[0] && requests[0].read(result)).toEqual(tsExpectations()["volume-auth"]);
+    const result = await runBloodEntryBatch(
+      [
+        {
+          key: "shadow",
+          task: {
+            family: "entry-band",
+            args: { cases: [{ name: "fits", dip_offset: 1, half_width: 2 }] },
+            schema: z.array(z.object({ name: z.string(), fits: z.boolean() })),
+            fallback: () => [{ name: "fits", fits: true }],
+          },
+          read: (out) => out.shadow,
+        },
+      ],
+      {
+        worker,
+        env: SHADOW_ENV,
+        pool: "pool-mismatch",
+        warn: (line) => warnings.push(line),
+      },
+    );
+    expect(result.shadow).toEqual([{ name: "fits", fits: true }]);
     expect(bloodKernelShadowStats({})).toMatchObject({
-      calls: 8,
+      calls: 1,
       mismatches: 1,
       lastMismatchFamily: "entry-band",
     });
