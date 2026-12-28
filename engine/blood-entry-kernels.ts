@@ -8,9 +8,11 @@
  * `runBloodEntryBatch` — one NDJSON round-trip through the persistent worker
  * instead of one per kernel.
  *
- * Flags stay default-off: with `PRISM_BLOOD_KERNEL_WORKER` and
- * `PRISM_BLOOD_KERNEL_SHADOW` unset, the worker is never spawned and every
- * helper returns the exact TypeScript decision.
+ * Most families stay opt-in behind `PRISM_BLOOD_KERNEL_WORKER` /
+ * `PRISM_BLOOD_KERNEL_SHADOW`. The volume-auth and bin-utilization requests
+ * are primary: their Blood kernels always dispatch, and when the worker or
+ * binary is unavailable they return a documented fail-closed decision instead
+ * of a TypeScript oracle.
  */
 import { z } from "zod";
 import {
@@ -18,7 +20,6 @@ import {
   type BloodKernelBatchFallbackTask,
   type BloodKernelWorker,
 } from "./blood-kernels-worker.js";
-import { binUtilizationAboveBps, binUtilizationBelowBps } from "./bin-utilization.js";
 import {
   evaluateDowntrendAndMcapGuard,
   fractionToBps,
@@ -27,7 +28,6 @@ import {
 import { fitsBelowMarketBand } from "./entry-range-guard.js";
 import { effectiveEntryMinTicketUsd, type MinTicketFloorInput } from "./entry-sizing.js";
 import { usdBelowUsdThreshold, usdToMicroUsd } from "./fixed-usd.js";
-import { volumeAuthBelowFloor, volumeAuthMeetsFloor } from "./volume-auth-floor.js";
 import type { JsonValue } from "./types.js";
 
 export interface BloodEntryBatchDeps {
@@ -97,16 +97,24 @@ const volumeAuthOutputSchema = z
     return out;
   });
 
+export interface VolumeAuthRequestOptions {
+  /**
+   * Decision returned when the primary kernel is unavailable. Gate call paths
+   * fail closed (`fires: true` rejects the pool/exit candidate); the exit
+   * predicate passes `false` so a missing kernel never liquidates a position.
+   */
+  readonly unavailableFires?: boolean | undefined;
+}
+
 export function volumeAuthRequest(
   key: string,
   rows: readonly VolumeAuthRow[],
+  options: VolumeAuthRequestOptions = {},
 ): BloodEntryKernelRequest<Record<string, VolumeAuthDecision>> {
+  const unavailableFires = options.unavailableFires ?? true;
   const fallback: Record<string, VolumeAuthDecision> = {};
   for (const row of rows) {
-    fallback[row.name] = {
-      passes: row.measured && volumeAuthMeetsFloor(row.authMilli, row.floorMilli),
-      fires: row.measured && volumeAuthBelowFloor(row.authMilli, row.floorMilli),
-    };
+    fallback[row.name] = { passes: false, fires: unavailableFires };
   }
   const args: JsonValue = {
     cases: rows.map((row) => ({
@@ -126,6 +134,7 @@ export function volumeAuthRequest(
       args,
       schema: volumeAuthOutputSchema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, VolumeAuthDecision>>(key),
   };
@@ -160,12 +169,7 @@ export function binUtilizationRequest(
 ): BloodEntryKernelRequest<Record<string, BinUtilizationDecision>> {
   const fallback: Record<string, BinUtilizationDecision> = {};
   for (const row of rows) {
-    fallback[row.name] = {
-      below:
-        row.binKnown && binUtilizationBelowBps(row.activeCount, row.totalBins, row.thresholdBps),
-      above:
-        row.binKnown && binUtilizationAboveBps(row.activeCount, row.totalBins, row.thresholdBps),
-    };
+    fallback[row.name] = { below: true, above: false };
   }
   const args: JsonValue = {
     cases: rows.map((row) => ({
@@ -186,6 +190,7 @@ export function binUtilizationRequest(
       args,
       schema: binUtilizationOutputSchema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, BinUtilizationDecision>>(key),
   };

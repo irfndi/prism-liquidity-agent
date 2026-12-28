@@ -18,9 +18,9 @@ import {
   evaluateFeeDecayExit,
   evaluateFeeIlExit,
   evaluateTrailingStopExit,
-  evaluateVolumeAuthExit,
   evaluateYieldRegressionExit,
 } from "./decide-pool.js";
+import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
 import {
   buildQuantizedDecisionPolicy,
   buildQuantizedPoolContext,
@@ -1404,24 +1404,24 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   // Volume-authenticity EXIT (fee-trend signal, not capital danger):
   // hold-bias suppresses it for in-range positions still harvesting.
   function checkVolumeAuthExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    const verdict = evaluateVolumeAuthExit(liveExitContextFor(pos));
-    if (!verdict.fires) return Effect.succeed(null);
-    // Hold-bias (HOLD_BIAS_ENABLED): the volume-authenticity EXIT is a
-    // fee-TREND signal — under hold-bias an in-range position keeps
-    // collecting fees instead of being recycled through spread cost.
-    if (verdict.suppressedByHoldBias) {
-      logger.info(
-        `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
-      );
-      return Effect.succeed(null);
-    }
-    return Effect.succeed({
-      action: "EXIT",
-      poolAddress: frame.poolAddress,
-      positionId: pos.positionId,
-      confidence: 0.8,
-      reasoning: verdict.reasoning ?? "",
-    } as const);
+    return Effect.gen(function* () {
+      const context = liveExitContextFor(pos);
+      const verdict = yield* evaluateLiveVolumeAuthExit(context, frame.poolAddress);
+      if (!verdict.fires) return null;
+      if (verdict.suppressedByHoldBias) {
+        logger.info(
+          `[hold-bias] suppressing volume-auth EXIT ${frame.poolAddress} — in-range position keeps harvesting`,
+        );
+        return null;
+      }
+      return {
+        action: "EXIT",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.8,
+        reasoning: verdict.reasoning ?? "",
+      } as const;
+    });
   }
   // Fee/IL EXIT (immature positions exempt — the ratio is near-zero before
   // fees accrue): hold-bias suppresses in-range wobbles above -10%.

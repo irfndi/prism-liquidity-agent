@@ -7,8 +7,14 @@ import { ConfigService, type AppConfig } from "./config-service.js";
 import { createLogger } from "./logger.js";
 import { DiscoverPoolsError } from "./errors.js";
 import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
-import { binUtilizationBelowBps, binUtilizationThresholdBps } from "./bin-utilization.js";
+import { binUtilizationThresholdBps } from "./bin-utilization.js";
 import { binArrayUtilizationCounts } from "./strategy-service.js";
+import {
+  binUtilizationRequest,
+  runBloodEntryBatch,
+  volumeAuthRequest,
+} from "./blood-entry-kernels.js";
+import { failOpenPromise } from "./promise-seam.js";
 
 const logger = createLogger("screener");
 
@@ -51,6 +57,7 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
 
       const api: ScreenerApi = {
         screenPools: (scanOrdinal) =>
+          // oxlint-disable-next-line complexity -- batched primary Blood decisions add decode branches.
           Effect.gen(function* () {
             const screenerConfig = getConfig();
             const pools: ReadonlyArray<DiscoveredPool> = yield* adapter
@@ -75,7 +82,7 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
             const screened: ScreenedPool[] = [];
 
             for (const pool of pools) {
-              const candidate = yield* Effect.try({
+              const prepared = yield* Effect.try({
                 try: () => {
                   if (pool.tvlUsd < screenerConfig.minTvlUsd) return null;
 
@@ -98,11 +105,6 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                   // Discovery data is Data-API-sourced, so these fees are measured
                   // and the fee-rate-band check legitimately runs.
                   const auth = strategy.checkVolumeAuthenticity(poolState, true);
-                  if (
-                    (auth.scoreMilli ?? Math.round(auth.score * 1000)) <
-                    volumeAuthFloorMilli(screenerConfig.volumeAuthThreshold)
-                  )
-                    return null;
 
                   // Annualized fee-to-TVL heuristic for screening (not the same as
                   // StrategyService.computeFeeIlRatio which uses bin-drift IL)
@@ -125,14 +127,37 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                     tokenX: pool.tokenX,
                     tokenY: pool.tokenY,
                   };
-                  return pool.createdAtMs !== undefined
-                    ? { ...candidate, createdAtMs: pool.createdAtMs }
-                    : candidate;
+                  return {
+                    poolAddress: pool.address,
+                    authMilli: auth.scoreMilli ?? Math.round(auth.score * 1000),
+                    candidate:
+                      pool.createdAtMs !== undefined
+                        ? { ...candidate, createdAtMs: pool.createdAtMs }
+                        : candidate,
+                  };
                 },
                 catch: (error) => (error instanceof Error ? error : new Error(String(error))),
               }).pipe(Effect.catch(() => Effect.succeed(null)));
 
-              if (candidate) screened.push(candidate);
+              if (prepared === null) continue;
+              const authReq = volumeAuthRequest("screener-volume-auth", [
+                {
+                  name: "screener",
+                  measured: true,
+                  authMilli: prepared.authMilli,
+                  floorMilli: volumeAuthFloorMilli(screenerConfig.volumeAuthThreshold),
+                },
+              ]);
+              const authResult = yield* failOpenPromise(
+                "screener.volume-auth-blood",
+                () => runBloodEntryBatch([authReq], { pool: prepared.poolAddress }),
+                () => null,
+              );
+              const authDecision =
+                authResult === null ? undefined : authReq.read(authResult)["screener"];
+              // Primary kernel unavailable or below the floor: fail closed.
+              if (authDecision === undefined || !authDecision.passes) continue;
+              screened.push(prepared.candidate);
             }
 
             const sorted = screened.sort((a, b) => b.feeIlRatio - a.feeIlRatio);
@@ -156,14 +181,29 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
               }
               const utilization = strategy.computeBinUtilization(binArray);
               const counts = binArrayUtilizationCounts(binArray);
-              const belowMin =
-                counts !== null
-                  ? binUtilizationBelowBps(
-                      counts.activeCount,
-                      counts.totalBins,
-                      binUtilizationThresholdBps(screenerConfig.minBinUtilization),
-                    )
-                  : utilization < screenerConfig.minBinUtilization;
+              let belowMin: boolean;
+              if (counts !== null) {
+                const binReq = binUtilizationRequest("screener-bin-utilization", [
+                  {
+                    name: "screener",
+                    binKnown: true,
+                    activeCount: counts.activeCount,
+                    totalBins: counts.totalBins,
+                    thresholdBps: binUtilizationThresholdBps(screenerConfig.minBinUtilization),
+                  },
+                ]);
+                const binResult = yield* failOpenPromise(
+                  "screener.bin-utilization-blood",
+                  () => runBloodEntryBatch([binReq], { pool: candidate.address }),
+                  () => null,
+                );
+                const binDecision =
+                  binResult === null ? undefined : binReq.read(binResult)["screener"];
+                // Primary kernel unavailable: fail closed (filter the candidate).
+                belowMin = binDecision === undefined ? true : binDecision.below;
+              } else {
+                belowMin = utilization < screenerConfig.minBinUtilization;
+              }
               if (belowMin) {
                 logger.info("Candidate filtered by bin utilization", {
                   pool: candidate.address,

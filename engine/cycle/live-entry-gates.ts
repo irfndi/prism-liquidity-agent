@@ -1281,7 +1281,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         () => runBloodEntryBatch(requests, { pool: frame.poolAddress }),
         () => null,
       );
-      let candidateKernel: CandidateGateKernelDecisions | undefined;
+      let candidateKernel: CandidateGateKernelDecisions;
       if (batchResult !== null) {
         const volume: VolumeAuthDecision | undefined =
           volumeReq === null ? undefined : volumeReq.read(batchResult)["candidate"];
@@ -1305,6 +1305,12 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             halfWidth: runnerHalfWidth,
             fits: band["runner-band"] ?? false,
           },
+        };
+      } else {
+        // Primary kernels unavailable: fail closed (deny candidacy).
+        candidateKernel = {
+          volumeAuthPasses: volumeReq === null ? undefined : false,
+          binUtilizationPasses: binReq === null ? undefined : false,
         };
       }
       // Candidate gates + weighted score come from the unified pure core over

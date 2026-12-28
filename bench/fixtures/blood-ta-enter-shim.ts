@@ -2,11 +2,10 @@
 /**
  * Test-only stand-in for `prism-blood-kernels serve` when the real binary is
  * unavailable (CI test shards carry no Blood toolchain). It answers the
- * Blood-primary `exit-ta-guards` / `ta_enter_blocked` kernel from the frozen
- * fixture law (`enabled && known && (extended_top || broken_support)`) and the
- * Blood-primary `shortfall` / `settlement_shortfall_blocks` kernel from its
- * frozen integer law; it rejects every other family, which stays behind the
- * opt-in worker flag in tests.
+ * Blood-primary families used by tests from their frozen integer laws
+ * (`exit-ta-guards` / `ta_enter_blocked`, `shortfall`, `volume-auth`,
+ * `bin-utilization`) over both single and batch NDJSON lines, and rejects
+ * every other family (those stay behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 
@@ -25,10 +24,38 @@ interface ShortfallCase {
   max_bps: number;
 }
 
+interface VolumeAuthCase {
+  name: string;
+  measured: boolean;
+  auth_milli: number;
+  floor_milli: number;
+}
+
+interface BinUtilizationCase {
+  name: string;
+  bin_known: boolean;
+  active_count: number;
+  total_bins: number;
+  threshold_bps: number;
+}
+
 interface ServeRequest {
   id?: string;
   family?: string;
   args?: string;
+  batch?: Array<{ family?: string; args?: string }>;
+}
+
+interface ServeResult {
+  family: string;
+  ok: boolean;
+  result?: string;
+  error?: { code: string; message: string };
+}
+
+function parseArgs<T>(rawArgs: string | undefined): T {
+  // SAFETY: test-only serve shim; the caller's request document is the repo's own fixture.
+  return JSON.parse(rawArgs ?? "{}") as T;
 }
 
 function shortfallRow(c: ShortfallCase) {
@@ -41,52 +68,71 @@ function shortfallRow(c: ShortfallCase) {
   };
 }
 
-function shortfallRows(request: ServeRequest) {
-  // SAFETY: the caller's request schema is the repo's own shortfall fixture document.
-  const args = JSON.parse(request.args ?? "{}") as { cases?: ShortfallCase[] };
-  return (args.cases ?? []).map(shortfallRow);
-}
-
-function taEnterRows(request: ServeRequest) {
-  // SAFETY: the caller's request schema is the repo's own exit-ta-guards fixture document.
-  const args = JSON.parse(request.args ?? "{}") as { ta_enter_blocked?: TaEnterCase[] };
-  return (args.ta_enter_blocked ?? []).map((c) => ({
-    family: "ta_enter_blocked",
-    name: c.name,
-    blocks: c.enabled && c.known && (c.extended_top || c.broken_support),
-  }));
-}
-
-function responseFor(id: string | null, family: string, request: ServeRequest): string {
-  if (family === "shortfall") {
-    return JSON.stringify({ id, family, ok: true, result: JSON.stringify(shortfallRows(request)) });
-  }
+function answer(family: string, rawArgs: string | undefined): ServeResult {
   if (family === "exit-ta-guards") {
-    return JSON.stringify({ id, family, ok: true, result: JSON.stringify(taEnterRows(request)) });
+    const args = parseArgs<{ ta_enter_blocked?: TaEnterCase[] }>(rawArgs);
+    const rows = (args.ta_enter_blocked ?? []).map((c) => ({
+      family: "ta_enter_blocked",
+      name: c.name,
+      blocks: c.enabled && c.known && (c.extended_top || c.broken_support),
+    }));
+    return { family, ok: true, result: JSON.stringify(rows) };
   }
-  return JSON.stringify({
-    id,
+  if (family === "shortfall") {
+    const args = parseArgs<{ cases?: ShortfallCase[] }>(rawArgs);
+    const rows = (args.cases ?? []).map(shortfallRow);
+    return { family, ok: true, result: JSON.stringify(rows) };
+  }
+  if (family === "volume-auth") {
+    const args = parseArgs<{ cases?: VolumeAuthCase[] }>(rawArgs);
+    const rows = (args.cases ?? []).map((c) => ({
+      name: c.name,
+      passes: c.measured && c.auth_milli >= c.floor_milli,
+      fires: c.measured && c.auth_milli < c.floor_milli,
+    }));
+    return { family, ok: true, result: JSON.stringify(rows) };
+  }
+  if (family === "bin-utilization") {
+    const args = parseArgs<{ cases?: BinUtilizationCase[] }>(rawArgs);
+    const rows = (args.cases ?? []).map((c) => ({
+      name: c.name,
+      below:
+        c.bin_known && c.total_bins > 0 && c.active_count * 10_000 < c.threshold_bps * c.total_bins,
+      above:
+        c.bin_known && c.total_bins > 0 && c.active_count * 10_000 > c.threshold_bps * c.total_bins,
+    }));
+    return { family, ok: true, result: JSON.stringify(rows) };
+  }
+  return {
     family,
     ok: false,
-    error: { code: "unknown_family", message: "shim covers exit-ta-guards and shortfall only" },
-  });
+    error: { code: "unknown_family", message: "shim covers Blood-primary test families only" },
+  };
 }
 
-function handleLine(line: string): string | null {
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
   const trimmed = line.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0) return;
   let request: ServeRequest;
   try {
     // SAFETY: test-only serve shim; fields are defaulted below and validated per family.
     request = JSON.parse(trimmed) as ServeRequest;
   } catch {
-    return JSON.stringify({ id: null, family: "", ok: false });
+    process.stdout.write(`${JSON.stringify({ id: null, family: "", ok: false })}\n`);
+    return;
   }
-  return responseFor(request.id ?? null, request.family ?? "", request);
-}
-
-const rl = createInterface({ input: process.stdin });
-rl.on("line", (line) => {
-  const response = handleLine(line);
-  if (response !== null) process.stdout.write(`${response}\n`);
+  const id = request.id ?? null;
+  if (Array.isArray(request.batch)) {
+    const results = request.batch.map((item) => answer(item.family ?? "", item.args));
+    process.stdout.write(`${JSON.stringify({ id, ok: true, count: results.length, results })}\n`);
+    return;
+  }
+  const family = request.family ?? "";
+  const outcome = answer(family, request.args);
+  if (outcome.ok) {
+    process.stdout.write(`${JSON.stringify({ id, family, ok: true, result: outcome.result })}\n`);
+  } else {
+    process.stdout.write(`${JSON.stringify({ id, family, ok: false, error: outcome.error })}\n`);
+  }
 });
