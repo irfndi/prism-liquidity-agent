@@ -1817,13 +1817,27 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           "DLMM Pro paper lane: no observations returned — evaluating stored marks for exits only",
         );
       }
-      const changes = yield* Effect.promise(() =>
-        evaluateDlmmProPaperLaneWithKernels({
-          now,
-          config: dlmmProPaperConfigFrom(rt.config, intervalMs),
-          positions: existingPositions,
-          observations,
-        }),
+      const laneConfig = dlmmProPaperConfigFrom(rt.config, intervalMs);
+      const changes = yield* Effect.tryPromise({
+        try: () =>
+          evaluateDlmmProPaperLaneWithKernels({
+            now,
+            config: laneConfig,
+            positions: existingPositions,
+            observations,
+          }),
+        catch: (error) => new Error(String(error)),
+      }).pipe(
+        Effect.catch(() =>
+          Effect.sync(() =>
+            evaluateDlmmProPaperLane({
+              now,
+              config: laneConfig,
+              positions: existingPositions,
+              observations,
+            }),
+          ),
+        ),
       );
       const persisted = yield* persistDlmmProPaperRefresh(changes, refreshGeneration);
       if (persisted.resetAborted) {
