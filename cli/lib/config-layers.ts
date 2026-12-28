@@ -55,6 +55,11 @@ import {
   resolveCycleKnobResolution,
 } from "../../engine/config/cycle-units.js";
 import { inspectConfigVersion } from "../../engine/config/version-status.js";
+import {
+  deriveLadderSlots,
+  LADDER_SLOTS_FORMULA,
+  LADDER_SLOTS_RULE,
+} from "../../engine/config/derived-policy.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
   "FALLEN_ANGEL_ENABLED has no effect until ENABLE_POOL_DISCOVERY=true (paper) or AUTONOMOUS_TOKEN_MODE!=off";
@@ -384,6 +389,31 @@ function derivedCycleFor(key: string, layers: ConfigLayerMaps): DerivedCycleValu
   };
 }
 
+/**
+ * Tier 1 T1-7: `MAX_POSITIONS_PER_POOL` derives from `lanes.ladder` when no
+ * layer pinned it. Explicit values return null so their source is reported.
+ */
+function derivedLadderSlotsFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  if (key !== "MAX_POSITIONS_PER_POOL") return null;
+  const explicit = normalizedLayerValue(key, resolveConfigKeySource(key, layers).value);
+  if (explicit !== null) return null;
+  if (!layerBoolean("LADDER_ENABLED", layers, false)) return null;
+  const value = deriveLadderSlots(true);
+  return {
+    display: String(value),
+    derivation: {
+      rule: LADDER_SLOTS_RULE,
+      formula: LADDER_SLOTS_FORMULA,
+      inputs: { lanesLadder: true, operatorValue: 1 },
+      fallback: false,
+    },
+  };
+}
+
+function derivedValueFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  return derivedCycleFor(key, layers) ?? derivedLadderSlotsFor(key, layers);
+}
+
 // oxlint-disable-next-line complexity -- one branch per provenance layer + resolved/default/derived/tier fallback.
 function provenanceFor(
   key: string,
@@ -395,7 +425,7 @@ function provenanceFor(
   const resolved = resolveConfigKeySource(key, layers);
   const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
-  const derived = derivedCycleFor(key, layers);
+  const derived = derivedValueFor(key, layers);
   return {
     env: layerValueOrNull(key, layers.rawEnv?.[key], isIntentionalEmpty),
     dotEnv: layerValueOrNull(key, layers.dotEnv?.get(key), isIntentionalEmpty),
@@ -467,7 +497,7 @@ function showRowFor(
   const resolved = resolveConfigKeySource(key, layers);
   const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
-  const derived = derivedCycleFor(key, layers);
+  const derived = derivedValueFor(key, layers);
   const { source, display } = showRowResolution(
     key,
     resolved.source ?? null,
@@ -537,6 +567,8 @@ export function buildShowRows(
   // no layer sets the deprecated *_CYCLES key; show them with `derived`
   // provenance (explicit legacy/current values still win in showRowFor).
   for (const definition of CYCLE_KNOB_DEFINITIONS) universe.add(definition.cyclesKey);
+  // T1-7 ladder topology is part of the effective config when lanes.ladder is on.
+  if (layerBoolean("LADDER_ENABLED", layers, false)) universe.add("MAX_POSITIONS_PER_POOL");
   return [...universe]
     .sort()
     .map((key) => showRowFor(key, layers, tier, presetName, includeProvenance));
