@@ -1,13 +1,19 @@
 // Parity family: runner-lane guard integer kernels (W8).
 //
-// The TS oracle helpers are imported from the live modules; fixtures come from
+// The runner-guard family is Blood primary since Phase 4 batch 3; the
+// committed fixture expected values are the frozen oracle, re-validated
+// through the frozen fixture-authoring copies in
+// `scripts/blood/oracle-runner-guards.ts`. Fixtures come from
 // `scripts/blood/gen-runner-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { scaleInBandLeg, scaleInTopUpLegUsd } from "../../engine/launch-position.js";
-import { isNetBleedInRange } from "../../engine/cycle/launch-helpers.js";
-import { isKnownFallingKnife } from "../../engine/scan-set.js";
+import {
+  frozenIsKnownFallingKnife,
+  frozenIsNetBleedInRange,
+  frozenScaleInBandLeg,
+  frozenScaleInTopUpLegUsd,
+} from "./oracle-runner-guards.js";
 
 // ─── Family: runner guards ───────────────────────────────────────────────────
 
@@ -117,7 +123,7 @@ function provenanceExpect(c: RunnerProvenanceCase): boolean {
 }
 
 function bandExpect(c: ScaleInBandCase): number {
-  const leg = scaleInBandLeg({
+  const leg = frozenScaleInBandLeg({
     activeBinId: c.active_bin,
     newLowerBinId: c.lower_bin,
     newUpperBinId: c.upper_bin,
@@ -127,12 +133,12 @@ function bandExpect(c: ScaleInBandCase): number {
 
 function topupExpect(c: ScaleInTopupCase) {
   const leg = c.side === 0 ? "y" : c.side === 1 ? "x" : "both";
-  const ts = scaleInTopUpLegUsd(leg, c.top_cents / 100);
+  const ts = frozenScaleInTopUpLegUsd(leg, c.top_cents / 100);
   return { x: Math.round(ts.xUsd * 100), y: Math.round(ts.yUsd * 100) };
 }
 
 function rangeExpect(c: NetBleedRangeCase): boolean {
-  return isNetBleedInRange(c.active_bin, c.lower_bin, c.upper_bin);
+  return frozenIsNetBleedInRange(c.active_bin, c.lower_bin, c.upper_bin);
 }
 
 function knifeExpect(c: FallingKnifeCase): boolean {
@@ -141,7 +147,7 @@ function knifeExpect(c: FallingKnifeCase): boolean {
       ? -c.change_mag / 10_000
       : c.change_mag / 10_000
     : null;
-  return isKnownFallingKnife({
+  return frozenIsKnownFallingKnife({
     driftKnown: c.drift_known,
     changePct,
     hasNonMajorLeg: c.has_non_major,
@@ -240,9 +246,10 @@ function compareRunnerProvenance(
       diffs.push(rowMismatchLabel(c.name, got, current));
       continue;
     }
-    const want = provenanceExpect(c);
-    if (got.provenance !== want) {
-      diffs.push(`${c.name}.provenance: blood ${String(got.provenance)} ts ${String(want)}`);
+    if (got.provenance !== c.expected_provenance) {
+      diffs.push(
+        `${c.name}.provenance: blood ${String(got.provenance)} expected ${String(c.expected_provenance)}`,
+      );
     }
   }
   return index;
@@ -263,8 +270,9 @@ function compareScaleInBand(
       diffs.push(rowMismatchLabel(c.name, got, current));
       continue;
     }
-    const want = bandExpect(c);
-    if (got.side !== want) diffs.push(`${c.name}.side: blood ${got.side} ts ${want}`);
+    if (got.side !== c.expected_side) {
+      diffs.push(`${c.name}.side: blood ${got.side} expected ${c.expected_side}`);
+    }
   }
   return index;
 }
@@ -284,12 +292,11 @@ function compareScaleInTopup(
       diffs.push(rowMismatchLabel(c.name, got, current));
       continue;
     }
-    const want = topupExpect(c);
-    if (got.x_cents !== want.x) {
-      diffs.push(`${c.name}.x_cents: blood ${got.x_cents} ts ${want.x}`);
+    if (got.x_cents !== c.expected_x_cents) {
+      diffs.push(`${c.name}.x_cents: blood ${got.x_cents} expected ${c.expected_x_cents}`);
     }
-    if (got.y_cents !== want.y) {
-      diffs.push(`${c.name}.y_cents: blood ${got.y_cents} ts ${want.y}`);
+    if (got.y_cents !== c.expected_y_cents) {
+      diffs.push(`${c.name}.y_cents: blood ${got.y_cents} expected ${c.expected_y_cents}`);
     }
   }
   return index;
@@ -310,9 +317,10 @@ function compareNetBleedRange(
       diffs.push(rowMismatchLabel(c.name, got, current));
       continue;
     }
-    const want = rangeExpect(c);
-    if (got.in_range !== want) {
-      diffs.push(`${c.name}.in_range: blood ${String(got.in_range)} ts ${String(want)}`);
+    if (got.in_range !== c.expected_in_range) {
+      diffs.push(
+        `${c.name}.in_range: blood ${String(got.in_range)} expected ${String(c.expected_in_range)}`,
+      );
     }
   }
   return index;
@@ -333,9 +341,10 @@ function compareFallingKnife(
       diffs.push(rowMismatchLabel(c.name, got, current));
       continue;
     }
-    const want = knifeExpect(c);
-    if (got.blocks !== want) {
-      diffs.push(`${c.name}.blocks: blood ${String(got.blocks)} ts ${String(want)}`);
+    if (got.blocks !== c.expected_blocks) {
+      diffs.push(
+        `${c.name}.blocks: blood ${String(got.blocks)} expected ${String(c.expected_blocks)}`,
+      );
     }
   }
   return index;

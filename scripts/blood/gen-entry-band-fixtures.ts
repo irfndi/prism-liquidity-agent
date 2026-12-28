@@ -1,36 +1,30 @@
 // Generates the Blood parity fixture table for the entry-range-guard integer
 // kernels (`native/blood/entry_band_kernels.blood`).
 //
-// Oracles: `engine/entry-range-guard.ts` (`minDipOffsetBins`, the forced-Y
-// `resolveEntryRangeSupport` verdict at active bin 5000 with
-// `depositXAtomic=0n`, `depositYAtomic=1n`, `forcedSide: "y"` — the accepted
-// verdict IS the below-market band fit), the shared planner clamp
-// `Math.min(raw, minDipOffsetBins(halfWidth))`, `resolveFundedBinBoundsClamped`
-// (the clamped core the Blood family models; the width-preserving entry
-// wrapper is TS-side policy) and `classifyOorSide`. Expected values are the
-// frozen fixture expectations, so the fixture cannot drift from the guard.
+// Oracles: frozen fixture-authoring copies in `scripts/blood/oracle-entry-band.ts`
+// (`frozenMinDipOffsetBins`, `frozenEntryBandFits`, the shared planner clamp
+// `Math.min(raw, frozenMinDipOffsetBins(halfWidth))`,
+// `frozenResolveFundedBinBoundsClamped` and `frozenClassifyOorSide`). The
+// entry-band family is Blood primary since Phase 4 batch 3 and the committed
+// fixture table is the frozen contract.
 //
 // Regenerate with: bun run scripts/blood/gen-entry-band-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  classifyOorSide,
-  minDipOffsetBins,
-  resolveEntryRangeSupport,
-  resolveFundedBinBoundsClamped,
-} from "../../engine/entry-range-guard.js";
 import type { EntryDepositMode, EntrySingleSidedSide } from "../../engine/types.js";
+import {
+  frozenClassifyOorSide,
+  frozenEntryBandFits,
+  frozenMinDipOffsetBins,
+  frozenResolveFundedBinBoundsClamped,
+} from "./oracle-entry-band.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
   "../../native/blood/fixtures/entry-band-cases.json",
 );
-
-const ACTIVE_BIN_ID = 5_000;
-const DEPOSIT_X_ATOMIC = 0n;
-const DEPOSIT_Y_ATOMIC = 1n;
 
 function seeded(seed: number): () => number {
   let a = seed >>> 0;
@@ -72,16 +66,8 @@ interface OorSideRow {
 }
 
 function addRow(rows: Row[], name: string, dipOffset: number, halfWidth: number): void {
-  const floor = minDipOffsetBins(halfWidth);
-  const support = resolveEntryRangeSupport({
-    activeBinId: ACTIVE_BIN_ID,
-    lowerBinId: ACTIVE_BIN_ID + dipOffset - halfWidth,
-    upperBinId: ACTIVE_BIN_ID + dipOffset + halfWidth,
-    depositXAtomic: DEPOSIT_X_ATOMIC,
-    depositYAtomic: DEPOSIT_Y_ATOMIC,
-    forcedSide: "y",
-  });
-  const fits = support.ok;
+  const floor = frozenMinDipOffsetBins(halfWidth);
+  const fits = frozenEntryBandFits(dipOffset, halfWidth);
   rows.push({
     name,
     dip_offset: dipOffset,
@@ -96,16 +82,16 @@ function addRow(rows: Row[], name: string, dipOffset: number, halfWidth: number)
 function leanVectorRows(rows: Row[]): void {
   addRow(rows, "lean-flush-band-rejected", -3, 2);
   addRow(rows, "lean-one-bin-deeper-accepted", -4, 2);
-  addRow(rows, "lean-floor-two-bin-band", minDipOffsetBins(2), 2);
-  addRow(rows, "lean-floor-zero-width", minDipOffsetBins(0), 0);
-  addRow(rows, "lean-unmargined-floor-rejected", minDipOffsetBins(2) + 1, 2);
-  addRow(rows, "lean-unmargined-zero-width-rejected", minDipOffsetBins(0) + 1, 0);
+  addRow(rows, "lean-floor-two-bin-band", frozenMinDipOffsetBins(2), 2);
+  addRow(rows, "lean-floor-zero-width", frozenMinDipOffsetBins(0), 0);
+  addRow(rows, "lean-unmargined-floor-rejected", frozenMinDipOffsetBins(2) + 1, 2);
+  addRow(rows, "lean-unmargined-zero-width-rejected", frozenMinDipOffsetBins(0) + 1, 0);
 }
 
 /** Boundary sweep: half widths 0..120, offsets floor-4 .. floor+4. */
 function boundaryRows(rows: Row[]): void {
   for (let halfWidth = 0; halfWidth <= 120; halfWidth += 1) {
-    const floor = minDipOffsetBins(halfWidth);
+    const floor = frozenMinDipOffsetBins(halfWidth);
     for (let offset = floor - 4; offset <= floor + 4; offset += 1) {
       addRow(rows, `boundary-hw${halfWidth}-off${offset}`, offset, halfWidth);
     }
@@ -117,7 +103,7 @@ function seededRows(rows: Row[]): void {
   const rand = seeded(0xeb);
   for (let i = 0; i < 180; i += 1) {
     const halfWidth = Math.floor(rand() * 121);
-    const floor = minDipOffsetBins(halfWidth);
+    const floor = frozenMinDipOffsetBins(halfWidth);
     const offset = floor + Math.floor(rand() * 13) - 6;
     addRow(rows, `seeded-${i}`, offset, halfWidth);
   }
@@ -143,7 +129,7 @@ function addFunded(
         ? "x"
         : undefined
     : undefined;
-  const result = resolveFundedBinBoundsClamped(lower, upper, active, depositMode, forcedSide);
+  const result = frozenResolveFundedBinBoundsClamped(lower, upper, active, depositMode, forcedSide);
   rows.push({
     name,
     mode,
@@ -242,7 +228,7 @@ function addOor(
     lower,
     upper,
     active,
-    expected_side: classifyOorSide(lower, upper, active),
+    expected_side: frozenClassifyOorSide(lower, upper, active),
   });
 }
 

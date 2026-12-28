@@ -1,15 +1,17 @@
 // Parity family: SOL deep-bid paper lane guard kernels.
 //
-// TS oracles are `solBidResearchActive`, `solBidWidthFeasible` and
-// `solBidObservationIsFilled` in `engine/sol-bid-research.ts`; fixtures come
-// from `scripts/blood/gen-sol-bid-fixtures.ts`.
+// The SOL deep-bid lane guards are Blood primary since Phase 4 batch 3; the
+// committed fixture expected values are the frozen oracle, re-validated
+// through the frozen fixture-authoring copies in
+// `scripts/blood/oracle-sol-bid.ts`. Fixtures come from
+// `scripts/blood/gen-sol-bid-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
-  solBidObservationIsFilled,
-  solBidResearchActive,
-  solBidWidthFeasible,
-} from "../../engine/sol-bid-research.js";
+  frozenSolBidObservationIsFilled,
+  frozenSolBidResearchActive,
+  frozenSolBidWidthFeasible,
+} from "./oracle-sol-bid.js";
 
 const laneCase = z.object({
   name: z.string(),
@@ -65,22 +67,22 @@ type SolBidFixture = z.infer<typeof solBidFixture>;
 type SolBidRow = z.infer<typeof solBidRow>;
 
 function checkLaneRow(c: LaneCase): Diff[] {
-  const want = solBidResearchActive(c.enabled, c.paper);
+  const want = frozenSolBidResearchActive(c.enabled, c.paper);
   return want === c.expected_runs
     ? []
     : [`${c.name}.expected_runs: TS now ${want}, fixture ${c.expected_runs}`];
 }
 
 function checkWidthRow(c: WidthCase): Diff[] {
-  const want = solBidWidthFeasible(c.required, c.max_width);
+  const want = frozenSolBidWidthFeasible(c.required, c.max_width);
   return want === c.expected_ok
     ? []
     : [`${c.name}.expected_ok: TS now ${want}, fixture ${c.expected_ok}`];
 }
 
 function checkEntryRow(c: EntryCase): Diff[] {
-  const researchActive = solBidResearchActive(c.enabled, c.paper);
-  const bandOk = solBidWidthFeasible(c.required, c.max_width);
+  const researchActive = frozenSolBidResearchActive(c.enabled, c.paper);
+  const bandOk = frozenSolBidWidthFeasible(c.required, c.max_width);
   const want = !researchActive || bandOk;
   const diffs: Diff[] = [];
   if (researchActive !== c.research_active) {
@@ -96,7 +98,7 @@ function checkEntryRow(c: EntryCase): Diff[] {
 }
 
 function checkFillRow(c: FillCase): Diff[] {
-  const want = solBidObservationIsFilled({
+  const want = frozenSolBidObservationIsFilled({
     activeBinId: c.in_band ? 0 : 10,
     upperBinId: 0,
     cumulativeFeesClaimedUsd: c.fees_positive ? 1 : 0,

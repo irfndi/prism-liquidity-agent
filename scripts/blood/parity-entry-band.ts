@@ -1,24 +1,24 @@
 // Parity family: entry-range-guard integer kernels — below-market margin
 // contract (PR #761) plus P0-1 funded single-sided bounds and OOR side.
 //
-// The funded-bounds oracle is `resolveFundedBinBoundsClamped` — the clamped
+// The funded-bounds oracle is `frozenResolveFundedBinBoundsClamped` — the clamped
 // core the Blood family models. `resolveFundedBinBounds` adds the normal-entry
 // width-preservation policy and is covered by `bench/funded-bounds-oor-side`.
 //
-// The TS oracle helpers are imported from the live guard module; fixtures come
-// from `scripts/blood/gen-entry-band-fixtures.ts`. Extracted from parity.ts to
-// keep that gate file under the repository file-size cap.
+// The entry-band family is Blood primary since Phase 4 batch 3; the committed
+// fixture expected values are the frozen oracle, re-validated through the
+// frozen fixture-authoring copies in `scripts/blood/oracle-entry-band.ts`.
+// Fixtures come from `scripts/blood/gen-entry-band-fixtures.ts`. Extracted
+// from parity.ts to keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import {
-  classifyOorSide,
-  minDipOffsetBins,
-  resolveEntryRangeSupport,
-  resolveFundedBinBoundsClamped,
-} from "../../engine/entry-range-guard.js";
 import type { EntryDepositMode, EntrySingleSidedSide } from "../../engine/types.js";
-
-const ACTIVE_BIN_ID = 5_000;
+import {
+  frozenClassifyOorSide,
+  frozenEntryBandFits,
+  frozenMinDipOffsetBins,
+  frozenResolveFundedBinBoundsClamped,
+} from "./oracle-entry-band.js";
 
 // ─── Fixture schemas ─────────────────────────────────────────────────────────
 
@@ -98,19 +98,12 @@ interface EntryBandExpectation {
 }
 
 function entryBandExpect(c: EntryBandCase): EntryBandExpectation {
-  const floor = minDipOffsetBins(c.half_width);
-  const support = resolveEntryRangeSupport({
-    activeBinId: ACTIVE_BIN_ID,
-    lowerBinId: ACTIVE_BIN_ID + c.dip_offset - c.half_width,
-    upperBinId: ACTIVE_BIN_ID + c.dip_offset + c.half_width,
-    depositXAtomic: 0n,
-    depositYAtomic: 1n,
-    forcedSide: "y",
-  });
+  const floor = frozenMinDipOffsetBins(c.half_width);
+  const fits = frozenEntryBandFits(c.dip_offset, c.half_width);
   return {
     minDipOffset: floor,
-    fits: support.ok,
-    guardAccepts: support.ok,
+    fits,
+    guardAccepts: fits,
     clamped: Math.min(c.dip_offset, floor),
   };
 }
@@ -131,7 +124,13 @@ function fundedBoundsExpect(c: FundedBoundsCase): FundedBoundsExpectation {
         ? "x"
         : undefined
     : undefined;
-  const bounds = resolveFundedBinBoundsClamped(c.lower, c.upper, c.active, depositMode, forcedSide);
+  const bounds = frozenResolveFundedBinBoundsClamped(
+    c.lower,
+    c.upper,
+    c.active,
+    depositMode,
+    forcedSide,
+  );
   return {
     ok: bounds.ok,
     lower: bounds.ok ? bounds.lowerBinId : null,
@@ -140,7 +139,7 @@ function fundedBoundsExpect(c: FundedBoundsCase): FundedBoundsExpectation {
 }
 
 function oorSideExpect(c: OorSideCase): "above" | "below" | null {
-  return classifyOorSide(c.lower, c.upper, c.active);
+  return frozenClassifyOorSide(c.lower, c.upper, c.active);
 }
 
 // ─── Fixture staleness checks ────────────────────────────────────────────────
@@ -214,17 +213,18 @@ function compareBand(
       diffs.push(rowMismatch(c.name, got, current));
       continue;
     }
-    const want = entryBandExpect(c);
-    if (got.min_dip_offset !== want.minDipOffset)
-      diffs.push(`${c.name}.min_dip_offset: blood ${got.min_dip_offset} ts ${want.minDipOffset}`);
-    if (got.fits !== want.fits)
-      diffs.push(`${c.name}.fits: blood ${String(got.fits)} ts ${String(want.fits)}`);
-    if (got.guard_accepts !== want.guardAccepts)
+    if (got.min_dip_offset !== c.expected_min_dip_offset)
       diffs.push(
-        `${c.name}.guard_accepts: blood ${String(got.guard_accepts)} ts ${String(want.guardAccepts)}`,
+        `${c.name}.min_dip_offset: blood ${got.min_dip_offset} expected ${c.expected_min_dip_offset}`,
       );
-    if (got.clamped !== want.clamped)
-      diffs.push(`${c.name}.clamped: blood ${got.clamped} ts ${want.clamped}`);
+    if (got.fits !== c.expected_fits)
+      diffs.push(`${c.name}.fits: blood ${String(got.fits)} expected ${String(c.expected_fits)}`);
+    if (got.guard_accepts !== c.expected_fits)
+      diffs.push(
+        `${c.name}.guard_accepts: blood ${String(got.guard_accepts)} expected ${String(c.expected_fits)}`,
+      );
+    if (got.clamped !== c.expected_clamped)
+      diffs.push(`${c.name}.clamped: blood ${got.clamped} expected ${c.expected_clamped}`);
   }
   return index;
 }
@@ -244,13 +244,16 @@ function compareFundedBounds(
       diffs.push(rowMismatch(c.name, got, current));
       continue;
     }
-    const want = fundedBoundsExpect(c);
-    if (got.ok !== want.ok)
-      diffs.push(`${c.name}.ok: blood ${String(got.ok)} ts ${String(want.ok)}`);
-    if (got.lower !== want.lower)
-      diffs.push(`${c.name}.lower: blood ${String(got.lower)} ts ${String(want.lower)}`);
-    if (got.upper !== want.upper)
-      diffs.push(`${c.name}.upper: blood ${String(got.upper)} ts ${String(want.upper)}`);
+    if (got.ok !== c.expected_ok)
+      diffs.push(`${c.name}.ok: blood ${String(got.ok)} expected ${String(c.expected_ok)}`);
+    if (got.lower !== c.expected_lower)
+      diffs.push(
+        `${c.name}.lower: blood ${String(got.lower)} expected ${String(c.expected_lower)}`,
+      );
+    if (got.upper !== c.expected_upper)
+      diffs.push(
+        `${c.name}.upper: blood ${String(got.upper)} expected ${String(c.expected_upper)}`,
+      );
   }
   return index;
 }
@@ -270,9 +273,8 @@ function compareOorSide(
       diffs.push(rowMismatch(c.name, got, current));
       continue;
     }
-    const want = oorSideExpect(c);
-    if (got.side !== want)
-      diffs.push(`${c.name}.side: blood ${String(got.side)} ts ${String(want)}`);
+    if (got.side !== c.expected_side)
+      diffs.push(`${c.name}.side: blood ${String(got.side)} expected ${String(c.expected_side)}`);
   }
   return index;
 }

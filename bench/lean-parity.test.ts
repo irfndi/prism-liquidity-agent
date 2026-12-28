@@ -94,11 +94,8 @@ import {
   classifyOorSide,
   minDipOffsetBins,
   resolveEntryRangeSupport,
-  // The kernels model the funded-side clamp; the width-preserving
-  // `resolveFundedBinBounds` entry policy is covered by
-  // `bench/funded-bounds-oor-side.test.ts` until the native lanes mirror it.
-  resolveFundedBinBoundsClamped,
 } from "../engine/entry-range-guard.js";
+import { frozenResolveFundedBinBoundsClamped } from "../scripts/blood/oracle-entry-band.js";
 import {
   rollingRealizedPnlHaltedFromCloses,
   trailingRealizedPnlSumUsd,
@@ -309,8 +306,8 @@ import {
   solBidObservationIsFilled,
   solBidPaperCloseCostsUsd,
   solBidResearchActive,
-  solBidWidthFeasible,
 } from "../engine/sol-bid-research.js";
+import { frozenSolBidWidthFeasible } from "../scripts/blood/oracle-sol-bid.js";
 import {
   buildSupportRangeEntryMeta,
   evaluateSupportRangeLifecycleExit,
@@ -4858,7 +4855,7 @@ describeIf("lean parity sol-bid research lane", () => {
   it("width feasibility matches TS", () => {
     for (const [required, maxWidth] of widthVectors) {
       expect(runLeanBool(`K.sol_bid_width_ok(${required}n, ${maxWidth}n)`)).toBe(
-        solBidWidthFeasible(required, maxWidth),
+        frozenSolBidWidthFeasible(required, maxWidth),
       );
     }
   });
@@ -5938,11 +5935,17 @@ describeIf("lean parity funded single-sided bounds + oor side", () => {
     },
   ];
 
-  it("resolveFundedBinBoundsClamped ok + clamped bounds match Lean kernels", () => {
+  it("frozen resolveFundedBinBoundsClamped ok + clamped bounds match Lean kernels", () => {
     for (const v of vectors) {
       const mode = MODE_CODE[v.mode];
       const forced = v.forcedSide === "y" || v.forcedSide === "x";
-      const ts = resolveFundedBinBoundsClamped(v.lower, v.upper, v.active, v.mode, v.forcedSide);
+      const ts = frozenResolveFundedBinBoundsClamped(
+        v.lower,
+        v.upper,
+        v.active,
+        v.mode,
+        v.forcedSide,
+      );
       expect(
         runLeanBool(
           `K.funded_bounds_valid(${mode}n, ${lb(forced)}, ${v.lower}n, ${v.upper}n, ${v.active}n)`,

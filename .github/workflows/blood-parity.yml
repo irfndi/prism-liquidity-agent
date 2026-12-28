@@ -192,7 +192,6 @@ jobs:
           bun run scripts/blood/gen-strategy-guard-fixtures.ts
           bun run scripts/blood/gen-systemone-fixtures.ts
           bun run scripts/blood/gen-robinhood-fixtures.ts
-          bun run scripts/blood/gen-companion-card-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint
