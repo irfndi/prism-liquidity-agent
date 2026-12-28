@@ -26,7 +26,14 @@
  *   - no two agent docs ship byte-identical content under different names
  *   - every explicit env-only config key (ENV_ONLY_CONFIG_KEYS in
  *     engine/config/fields.ts) is documented as env-only in
- *     docs/environment.md (refused from config.toml/profiles/DB)
+ *     docs/environment.md or the Tier 2 research doc (refused from
+ *     config.toml/profiles/DB)
+ *   - the Tier 2 research/experimental flags (KNOWN_CONFIG_KEYS minus Tier 0
+ *     and Tier 1) are covered by the research registry with complete metadata
+ *     (owner, paper_only, expires_on within 180 days, review cadence, doc
+ *     anchor), live only in docs/research/tier2-research-flags.md, and never
+ *     appear as reference rows in docs/environment.md or the Tier 0 launch
+ *     surface (TIER0_ENV_KEYS + presets)
  *
  * Usage:
  *   bun run scripts/docs-audit.ts          # inventory + violations
@@ -39,6 +46,14 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { expandTier0Preset, TIER0_ENV_KEYS } from "../engine/config/tier0.js";
+import { TIER0_PRESET_NAMES } from "../engine/config/presets.js";
+import { TIER1_ENV_KEYS, TIER2_RESEARCH_ENV_KEYS } from "../engine/config/tiers.js";
+import {
+  RESEARCH_DOC_PATH,
+  RESEARCH_FLAG_REGISTRY,
+  RESEARCH_REGISTRY_MAX_HORIZON_DAYS,
+} from "../engine/config/research-registry.js";
 
 // ─── Scope ────────────────────────────────────────────────────────────────────
 
@@ -690,9 +705,10 @@ function configCompletenessViolations(): Violation[] {
     ? readFileSync("docs/environment.md", "utf8")
     : "";
   const exampleText = existsSync(".env.example") ? readFileSync(".env.example", "utf8") : "";
+  const tier2 = new Set(TIER2_RESEARCH_ENV_KEYS);
   for (const name of [...configServiceEnvNames()].sort()) {
     if (CONFIG_DOC_ALLOWLIST.has(name)) continue;
-    if (!hasWordToken(docText, name)) {
+    if (!tier2.has(name) && !hasWordToken(docText, name)) {
       violations.push({
         doc: "docs/environment.md",
         claim: name,
@@ -706,6 +722,194 @@ function configCompletenessViolations(): Violation[] {
         reason: "config-service env var missing from .env.example",
       });
     }
+  }
+  return violations;
+}
+
+function isoDay(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function daysBetweenIso(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
+function headingAnchors(markdown: string): Set<string> {
+  const anchors = new Set<string>();
+  for (const line of markdown.split("\n")) {
+    const match = /^#{1,6}\s+(.+)$/.exec(line);
+    if (!match?.[1]) continue;
+    const slug = match[1]
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, "")
+      .trim()
+      .replace(/\s+/g, "-");
+    anchors.add(slug);
+  }
+  return anchors;
+}
+
+/**
+ * Tier 2 research registry contract (`docs/config-layers.md` §4.1, PR 5):
+ *
+ *   - every Tier 2 env key (KNOWN_CONFIG_KEYS minus Tier 0/Tier 1) has one
+ *     registry entry with owner, paper_only, expires_on (not expired, at most
+ *     180 days out), review cadence and a research-doc anchor
+ *   - the research doc lists every registry key under its anchor
+ *   - Tier 2 keys never appear as reference rows in docs/environment.md and
+ *     never enter the Tier 0 launch surface (TIER0_ENV_KEYS or preset bundles)
+ *   - docs/environment.md keeps a pointer to the research doc
+ */
+interface ResearchCheckContext {
+  readonly tier2: ReadonlySet<string>;
+  readonly anchors: ReadonlySet<string>;
+  readonly researchText: string;
+  readonly today: string;
+}
+
+function researchExpiryViolation(
+  entry: (typeof RESEARCH_FLAG_REGISTRY)[number],
+  today: string,
+): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.expiresOn))
+    return "Tier 2 registry entry needs an ISO expires_on date";
+  if (entry.expiresOn < today)
+    return `Tier 2 registry entry expired on ${entry.expiresOn} — renew or delete it`;
+  if (daysBetweenIso(today, entry.expiresOn) > RESEARCH_REGISTRY_MAX_HORIZON_DAYS) {
+    return `Tier 2 expires_on ${entry.expiresOn} is more than ${RESEARCH_REGISTRY_MAX_HORIZON_DAYS} days out`;
+  }
+  return null;
+}
+
+function researchAnchorPresent(doc: string, anchors: ReadonlySet<string>): boolean {
+  if (!doc.startsWith(RESEARCH_DOC_PATH)) return false;
+  const anchor = doc.includes("#") ? doc.slice(doc.indexOf("#") + 1) : "";
+  return anchor.length > 0 && anchors.has(anchor);
+}
+
+function researchEntryViolations(
+  entry: (typeof RESEARCH_FLAG_REGISTRY)[number],
+  context: ResearchCheckContext,
+): Violation[] {
+  const violations: Violation[] = [];
+  const add = (reason: string) =>
+    violations.push({ doc: "engine/config/research-registry.ts", claim: entry.key, reason });
+  if (!context.tier2.has(entry.key)) {
+    add("registry entry is not a Tier 2 research key (Tier 0/Tier 1 or unknown)");
+  }
+  if (!/^@[A-Za-z0-9-]+$|^[A-Z][A-Z0-9]+-\d+$/.test(entry.owner)) {
+    add("Tier 2 registry entry needs an owner (GitHub handle or issue code)");
+  }
+  if (!["monthly", "quarterly", "annual"].includes(entry.reviewCadence)) {
+    add(`unknown review cadence "${entry.reviewCadence}"`);
+  }
+  const expiry = researchExpiryViolation(entry, context.today);
+  if (expiry !== null) add(expiry);
+  if (!researchAnchorPresent(entry.doc, context.anchors)) {
+    add(`Tier 2 doc anchor "${entry.doc}" is missing from ${RESEARCH_DOC_PATH}`);
+  }
+  if (!hasWordToken(context.researchText, entry.key)) {
+    violations.push({
+      doc: RESEARCH_DOC_PATH,
+      claim: entry.key,
+      reason: "Tier 2 research key missing from the research doc",
+    });
+  }
+  return violations;
+}
+
+function duplicateRegistryViolations(registryKeys: ReadonlyArray<string>): Violation[] {
+  const seen = new Set<string>();
+  const violations: Violation[] = [];
+  for (const key of registryKeys) {
+    if (seen.has(key)) {
+      violations.push({
+        doc: "engine/config/research-registry.ts",
+        claim: key,
+        reason: "duplicate Tier 2 research registry entry",
+      });
+    }
+    seen.add(key);
+  }
+  return violations;
+}
+
+function missingRegistryViolations(registryKeys: ReadonlySet<string>): Violation[] {
+  return TIER2_RESEARCH_ENV_KEYS.filter((key) => !registryKeys.has(key)).map((key) => ({
+    doc: "engine/config/research-registry.ts",
+    claim: key,
+    reason: "Tier 2 research key missing from the research registry",
+  }));
+}
+
+function environmentRowViolations(envText: string, tier2: ReadonlySet<string>): Violation[] {
+  const violations: Violation[] = [];
+  for (const line of envText.split("\n")) {
+    const key = /^\|\s*`([A-Z][A-Z0-9_]+)`\s*\|/.exec(line)?.[1];
+    if (key !== undefined && tier2.has(key)) {
+      violations.push({
+        doc: "docs/environment.md",
+        claim: key,
+        reason: "Tier 2 research key documented as a reference row in docs/environment.md",
+      });
+    }
+  }
+  return violations;
+}
+
+function tier0SurfaceViolations(tier2: ReadonlySet<string>): Violation[] {
+  const launchKeys = new Set<string>(TIER0_ENV_KEYS);
+  for (const preset of TIER0_PRESET_NAMES) {
+    for (const key of expandTier0Preset(preset).keys()) launchKeys.add(key);
+  }
+  return [...launchKeys]
+    .filter((key) => tier2.has(key))
+    .sort()
+    .map((key) => ({
+      doc: "engine/config/tier0.ts",
+      claim: key,
+      reason: "Tier 2 research key leaked into the Tier 0 launch config surface",
+    }));
+}
+
+function missingTier01Violations(envText: string): Violation[] {
+  return [...TIER0_ENV_KEYS, ...TIER1_ENV_KEYS]
+    .filter((key) => !hasWordToken(envText, key))
+    .sort()
+    .map((key) => ({
+      doc: "docs/environment.md",
+      claim: key,
+      reason: "Tier 0/Tier 1 config key missing from docs/environment.md",
+    }));
+}
+
+function tier2ResearchViolations(): Violation[] {
+  const researchText = existsSync(RESEARCH_DOC_PATH) ? readFileSync(RESEARCH_DOC_PATH, "utf8") : "";
+  const envText = existsSync("docs/environment.md")
+    ? readFileSync("docs/environment.md", "utf8")
+    : "";
+  const tier2 = new Set(TIER2_RESEARCH_ENV_KEYS);
+  const registryKeys = RESEARCH_FLAG_REGISTRY.map((entry) => entry.key);
+  const context: ResearchCheckContext = {
+    tier2,
+    anchors: headingAnchors(researchText),
+    researchText,
+    today: isoDay(new Date()),
+  };
+  const violations: Violation[] = [
+    ...duplicateRegistryViolations(registryKeys),
+    ...RESEARCH_FLAG_REGISTRY.flatMap((entry) => researchEntryViolations(entry, context)),
+    ...missingRegistryViolations(new Set(registryKeys)),
+    ...environmentRowViolations(envText, tier2),
+    ...tier0SurfaceViolations(tier2),
+    ...missingTier01Violations(envText),
+  ];
+  if (!envText.includes(RESEARCH_DOC_PATH)) {
+    violations.push({
+      doc: "docs/environment.md",
+      claim: RESEARCH_DOC_PATH,
+      reason: "docs/environment.md must keep a pointer to the Tier 2 research doc",
+    });
   }
   return violations;
 }
@@ -734,7 +938,10 @@ function envOnlyDocViolations(): Violation[] {
     ];
   }
   const names = [...(block[1] ?? "").matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map((m) => m[1] ?? "");
-  const lines = readFileSync("docs/environment.md", "utf8").split("\n");
+  const lines = [
+    ...readFileSync("docs/environment.md", "utf8").split("\n"),
+    ...(existsSync(RESEARCH_DOC_PATH) ? readFileSync(RESEARCH_DOC_PATH, "utf8").split("\n") : []),
+  ];
   const violations: Violation[] = [];
   for (const name of names) {
     const documented = lines.some((line) => hasWordToken(line, name) && /env-only/i.test(line));
@@ -742,7 +949,8 @@ function envOnlyDocViolations(): Violation[] {
       violations.push({
         doc: "docs/environment.md",
         claim: name,
-        reason: "explicit env-only key (engine/config/fields.ts) not documented as env-only",
+        reason:
+          "explicit env-only key (engine/config/fields.ts) not documented as env-only in docs/environment.md or the Tier 2 research doc",
       });
     }
   }
@@ -1405,6 +1613,7 @@ function checkDocs(entries: DocEntry[]): Violation[] {
     ...envExampleValueViolations(),
     ...profileViolations(),
     ...configCompletenessViolations(),
+    ...tier2ResearchViolations(),
     ...envOnlyDocViolations(),
     ...migrationDocViolations(),
     ...licenseViolations(),
