@@ -352,7 +352,7 @@ export interface LivePoolFrame {
   launchExitEvaluation: (
     pos: PositionRecord,
     fees: LaunchFees1h,
-  ) => Promise<import("../launch-position.js").LaunchPositionExitResult>;
+  ) => Promise<import("../blood-launch-exit-kernels.js").LaunchPositionExitResult>;
   evaluateLaunchExit: (
     pos: PositionRecord,
     fees: LaunchFees1h,

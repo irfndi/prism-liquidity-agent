@@ -262,9 +262,8 @@ import {
 import {
   LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
   launchPositionExit,
-  shouldScaleInRunner,
-  shouldScaleInWinner,
-} from "../engine/launch-position.js";
+} from "../engine/blood-launch-exit-kernels.js";
+import { shouldScaleInRunner, shouldScaleInWinner } from "../engine/launch-position.js";
 import { type BlizzVerdictCode } from "../engine/blizz-wallet-service.js";
 import {
   blizzBoostIncludedKernel,
@@ -9138,7 +9137,7 @@ describeIf("lean parity launch stale out-of-range no-fee exit", () => {
   const NOW_MS = 1_200_000;
   const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
 
-  it("launch_stale_no_fee_fires matches launchPositionExit boundary vectors", () => {
+  it("launch_stale_no_fee_fires matches launchPositionExit boundary vectors", async () => {
     const vectors = [
       {
         label: "disabled threshold",
@@ -9243,7 +9242,7 @@ describeIf("lean parity launch stale out-of-range no-fee exit", () => {
     ] as const;
     for (const v of vectors) {
       const oorSince = v.outOfRange ? NOW_MS - v.oorAgeMs : null;
-      const result = launchPositionExit({
+      const result = await launchPositionExit({
         createdAtMs: 0,
         now: NOW_MS,
         timeboxHours: 6,

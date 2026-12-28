@@ -5,8 +5,8 @@
 // (five independent rules, first hit wins: timebox > volume-decay > drawdown >
 // fee-il > stale-no-fee; Lean twins in `native/lean/PrismFormal/Kernels.lean`).
 // Inputs are integer cents/bps/ms projections of `launchPositionExit`
-// (`engine/launch-position.ts`). Each row stores its inputs plus the frozen
-// expected reason code and EXIT verdict.
+// (`engine/blood-launch-exit-kernels.ts`). Each row stores its inputs plus the
+// frozen expected reason code and EXIT verdict.
 //
 // Regenerate with: bun run scripts/blood/gen-launch-exit-fixtures.ts
 

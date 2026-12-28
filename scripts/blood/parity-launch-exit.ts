@@ -1,10 +1,10 @@
 // Parity family: launch-mode exit kernels (`launch-exit`).
 //
 // The five independent launch exit rules from `launchPositionExit`
-// (`engine/launch-position.ts`), projected to integer cents / bps / ms. The
-// committed fixture expected columns and `scripts/blood/oracle-launch-exit.ts`
-// are the frozen contract; the live call site still computes in float USD, so
-// this family is parity-only for now.
+// (`engine/blood-launch-exit-kernels.ts`), projected to integer cents / bps /
+// ms. The committed fixture expected columns and
+// `scripts/blood/oracle-launch-exit.ts` are the frozen contract; the live call
+// site now dispatches this family through the shared Blood primary path.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { launchExitKernelRow } from "./oracle-launch-exit.js";

@@ -30,7 +30,7 @@ import {
   feeIlExactExitFires,
   feeIlExitFires,
 } from "../scripts/blood/oracle-fee-il.js";
-import { launchPositionExit } from "../engine/launch-position.js";
+import { launchPositionExit } from "../engine/blood-launch-exit-kernels.js";
 import type { PoolMetrics } from "../engine/types.js";
 import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 
@@ -105,18 +105,18 @@ function replayFeeIlFires(input: {
 }
 
 /** Launch lane verdict: did the launch lifecycle report the `fee-il` reason? */
-function launchFeeIlFires(input: {
+async function launchFeeIlFires(input: {
   readonly feeIlRatio: number;
   readonly feesMeasured: boolean;
   readonly binUtilizationKnown: boolean;
-}): boolean {
+}): Promise<boolean> {
   const model = feeIlModelForRatio(input.feeIlRatio);
   const feeIlExitFires = feeIlExactExitFires(model, {
     feesMeasured: input.feesMeasured,
     mature: true,
     binUtilizationKnown: input.binUtilizationKnown,
   });
-  const result = launchPositionExit({
+  const result = await launchPositionExit({
     createdAtMs: NOW - HOUR_MS,
     now: NOW,
     timeboxHours: 6,
@@ -293,7 +293,7 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
     }
   });
 
-  it("launch lane matches the predicate across the same grid", () => {
+  it("launch lane matches the predicate across the same grid", async () => {
     for (const feesMeasured of BOOLS) {
       for (const binUtilizationKnown of BOOLS) {
         for (const feeIlRatio of RATIOS) {
@@ -303,7 +303,7 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
             binUtilizationKnown,
           });
           expect(
-            launchFeeIlFires({ feeIlRatio, feesMeasured, binUtilizationKnown }),
+            await launchFeeIlFires({ feeIlRatio, feesMeasured, binUtilizationKnown }),
             `launch feesMeasured=${feesMeasured} binsKnown=${binUtilizationKnown} ratio=${feeIlRatio}`,
           ).toBe(expected);
         }
@@ -311,13 +311,13 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
     }
   });
 
-  it("replay lane additionally holds the exit until the position is mature; launch has no maturity warmup", () => {
+  it("replay lane additionally holds the exit until the position is mature; launch has no maturity warmup", async () => {
     const immature = { feeIlRatio: 0.1, feesMeasured: true, binUtilizationKnown: true };
     expect(replayFeeIlFires({ ...immature, mature: false })).toBe(false);
     expect(replayFeeIlFires({ ...immature, mature: true })).toBe(true);
     // The launch lane's downside is owned by its timebox from cycle one, so it
-    // passes `mature: true` by construction (see engine/launch-position.ts).
-    expect(launchFeeIlFires(immature)).toBe(true);
+    // passes `mature: true` by construction (see engine/blood-launch-exit-kernels.ts).
+    expect(await launchFeeIlFires(immature)).toBe(true);
   });
 });
 
@@ -371,8 +371,8 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
     expect(readFileSync(path.join(ROOT, "engine", "cycle", "evaluate-pool.ts"), "utf8")).toContain(
       "decidePool(",
     );
-    expect(readFileSync(path.join(ROOT, "engine", "launch-position.ts"), "utf8")).toContain(
-      "feeIlExitFires",
-    );
+    expect(
+      readFileSync(path.join(ROOT, "engine", "blood-launch-exit-kernels.ts"), "utf8"),
+    ).toContain("feeIlExitFires");
   });
 });

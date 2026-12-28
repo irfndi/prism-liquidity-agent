@@ -12,6 +12,7 @@ import {
 } from "./oracle-market-gate.js";
 import { tvlThresholdKernelRow } from "./oracle-tvl-threshold.js";
 import { trailingTpKernelRow } from "./oracle-trailing-tp.js";
+import { launchExitKernelRow } from "./oracle-launch-exit.js";
 import { downtrendGuardVerdictBps, mcapFloorVerdictMicro } from "./oracle-downtrend-guard.js";
 import {
   feeIlExactCandidateFeeLegPasses,
@@ -649,6 +650,34 @@ function oracleTvlThresholdOutput(args: JsonValue): string {
   return JSON.stringify(cases.map((c) => tvlThresholdKernelRow(c)));
 }
 
+const launchExitArgSchema = z.object({
+  name: z.string(),
+  peak_fees_known: z.boolean(),
+  current_fees_known: z.boolean(),
+  drawdown_peak_known: z.boolean(),
+  fee_il_exit_fires: z.boolean(),
+  stale_out_of_range: z.boolean(),
+  stale_fees_fresh: z.boolean(),
+  now_ms: z.number().int().nonnegative(),
+  created_at_ms: z.number().int().nonnegative(),
+  timebox_ms: z.number().int().nonnegative(),
+  peak_fees_cents: z.number().int().nonnegative(),
+  current_fees_cents: z.number().int().nonnegative(),
+  volume_decay_bps: z.number().int().nonnegative(),
+  peak_value_cents: z.number().int().nonnegative(),
+  current_value_cents: z.number().int().nonnegative(),
+  drawdown_bps: z.number().int().nonnegative(),
+  stale_oor_since_ms: z.number().int().nonnegative(),
+  stale_exit_minutes: z.number().int().nonnegative(),
+  expected_reason: z.number().int().min(0).max(5),
+  expected_exit: z.boolean(),
+});
+
+function oracleLaunchExitOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(launchExitArgSchema) }).parse(args);
+  return JSON.stringify(cases.map((c) => launchExitKernelRow(c)));
+}
+
 const trailingTpArgSchema = z.object({
   name: z.string(),
   basis_usable: z.boolean(),
@@ -869,6 +898,7 @@ function oracleRobinhoodPermissionsOutput(args: JsonValue): string {
 const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
   ["falling-knife", oracleFallingKnifeOutput],
   ["trailing-tp", oracleTrailingTpOutput],
+  ["launch-exit", oracleLaunchExitOutput],
   ["ta-profit-floor", oracleTaProfitFloorOutput],
   ["exit-impact", oracleExitImpactOutput],
   ["fee-il", oracleFeeIlOutput],

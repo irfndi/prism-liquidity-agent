@@ -1,9 +1,9 @@
 // Launch-mode exit kernels (launch-exit family).
 //
 // Three oracles must agree:
-// - TS predicate: `launchPositionExit` in `engine/launch-position.ts` (five
-//   independent rules, first hit wins: timebox > volume-decay > drawdown >
-//   fee-il > stale-no-fee)
+// - the Blood-primary host dispatcher in `engine/blood-launch-exit-kernels.ts`
+//   (`launchPositionExit`, five independent rules, first hit wins: timebox >
+//   volume-decay > drawdown > fee-il > stale-no-fee)
 // - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
 //   `launch_timebox_fires`, `launch_volume_decay_fires`,
 //   `launch_drawdown_fires`, `launch_stale_no_fee_fires` and
@@ -14,9 +14,8 @@
 // points (10_000 = 100%), timestamps and durations in integer milliseconds.
 // Known flags carry the TS `null` inputs: an unknown value never fires its
 // rule. The live launch exit path (`launchExitEvaluation` in
-// `engine/cycle/live-exit-evaluation.ts`) still feeds float USD values, so
-// this family is parity-only (fixture-covered, not wired) until that call
-// site is integer-exact.
+// `engine/cycle/live-exit-evaluation.ts`) quantizes its float inputs to this
+// domain and dispatches the family as Blood primary.
 namespace launch_exit_kernels
 
 pub const REASON_NONE: u64 = 0
