@@ -14,12 +14,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   pctToBps,
-  stopLossBreached,
   stopLossFixedLegs,
-  trailingDrawdownBreached,
   trailingDrawdownFixedLegs,
   usdFixed,
 } from "../../engine/capital-exit-guards.js";
+import {
+  replayStopLossBreached as stopLossBreached,
+  replayTrailingDrawdownBreached as trailingDrawdownBreached,
+} from "../../engine/capital-exit-replay.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

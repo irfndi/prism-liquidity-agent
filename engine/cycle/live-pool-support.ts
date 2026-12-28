@@ -12,11 +12,18 @@ import {
   evaluateHotWindowEnter,
   evaluateHotWindowExit,
   hotWindowDayKey,
+  hotWindowTvlThresholdRow,
   isHotLossReentryBlocked,
   needsHotWindowStatsRefresh,
 } from "../hot-window.js";
 import { DecisionExecPool } from "../paper-ledger.js";
 import { usdToMicroUsdField } from "../fixed-usd.js";
+import {
+  runBloodEntryBatch,
+  TVL_THRESHOLD_FAILURE_DECISION,
+  tvlThresholdRequest,
+} from "../blood-entry-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { isHotWindowSolBidPosition, type HotWindowSolBidExitFacts } from "../hot-window-sol-bid.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { computeBinVolatilityStddev, recommendStrategy } from "../strategy-service.js";
@@ -293,6 +300,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     nowMs: number,
     tripsToday: number,
   ): Effect.Effect<HotWindowEnterOutcome, never> {
+    // oxlint-disable-next-line complexity -- batched TVL kernel dispatch adds decode branches.
     return Effect.gen(function* () {
       // Flash trigger B (volume burst): fees lag volume, so a measured
       // burst against the pool's OWN trailing snapshot baseline is the
@@ -368,17 +376,37 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
       const measuredVolume24h = burst.measuredVolume24h;
       const shortVolumes = yield* readShortWindowVolumes();
       const hotTvlUsd = rt.hotWindowEffectiveTvlUsd(pool, datapiStats);
-      const enterEval = evaluateHotWindowEnter({
-        config: hotCfg,
-        feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
-        tvlUsd: hotTvlUsd,
-        tvlUsdMicro: hotWindowEffectiveTvlUsdMicro(pool, datapiStats, hotTvlUsd),
-        volumeSpike: volumeSpikeVerdict,
-        volume24hUsd: measuredVolume24h,
-        volume1mUsd: shortVolumes.volume1mUsd,
-        volume5mUsd: shortVolumes.volume5mUsd,
-        baseFeePct: datapiStats?.baseFeePct ?? pool.baseFeePct ?? null,
-      });
+      const hotTvlMicro = hotWindowEffectiveTvlUsdMicro(pool, datapiStats, hotTvlUsd);
+      const tvlReq = tvlThresholdRequest("tvl-threshold-hot-window", [
+        hotWindowTvlThresholdRow("hot-window", {
+          config: hotCfg,
+          tvlUsd: hotTvlUsd,
+          tvlUsdMicro: hotTvlMicro,
+        }),
+      ]);
+      const tvlBatch = yield* failOpenPromise(
+        "cycle.hot-window-tvl-blood",
+        () => runBloodEntryBatch([tvlReq], { pool: poolAddress }),
+        () => null,
+      );
+      const tvlDecision =
+        tvlBatch === null
+          ? TVL_THRESHOLD_FAILURE_DECISION
+          : (tvlReq.read(tvlBatch)["hot-window"] ?? TVL_THRESHOLD_FAILURE_DECISION);
+      const enterEval = evaluateHotWindowEnter(
+        {
+          config: hotCfg,
+          feeTvlRatio1h: datapiStats?.feeTvlRatio1h ?? null,
+          tvlUsd: hotTvlUsd,
+          tvlUsdMicro: hotTvlMicro,
+          volumeSpike: volumeSpikeVerdict,
+          volume24hUsd: measuredVolume24h,
+          volume1mUsd: shortVolumes.volume1mUsd,
+          volume5mUsd: shortVolumes.volume5mUsd,
+          baseFeePct: datapiStats?.baseFeePct ?? pool.baseFeePct ?? null,
+        },
+        tvlDecision,
+      );
       if (enterEval.qualify) {
         return resolveHotWindowBidEnter({
           poolAddress,

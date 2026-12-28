@@ -6,6 +6,7 @@ import {
 import {
   downtrendGuardRequest,
   marketGateRequest,
+  tvlThresholdRequest,
   type BloodEntryKernelRequest,
   type MarketGateDecision,
   type MarketGateRow,
@@ -22,12 +23,7 @@ import {
 
 import type { DiscoveredPool } from "./services.js";
 import { feeMomentumFactor, stableDailyFeesUsd } from "./fee-capture.js";
-import {
-  usdAboveUsdThreshold,
-  usdBelowUsdThreshold,
-  usdFieldToMicroUsd,
-  usdToMicroUsd,
-} from "./fixed-usd.js";
+import { usdBelowUsdThreshold, usdFieldToMicroUsd, usdToMicroUsd } from "./fixed-usd.js";
 import { transferFeeRejectionReason } from "./transfer-fee.js";
 import {
   universeSafetyExclusionRejectReason,
@@ -569,12 +565,18 @@ function marketScaleRejectReason(
   config: MarketGateConfig,
   decisions: MarketGateKernelDecisions,
 ): string | null {
-  if (isBelowMarketTvlFloor(pool, config)) {
+  if (!Number.isFinite(pool.tvlUsd)) {
     return `tvl ${pool.tvlUsd} < ${config.minTvlUsd}`;
   }
-  const maxTvlReason = marketMaxTvlRejectReason(pool, config);
-  if (maxTvlReason !== null) {
-    return maxTvlReason;
+  const tvlDecision = decisions.tvlThreshold.get(pool.address);
+  if (tvlDecision === undefined) {
+    return bloodKernelUnavailableReason(`TVL decision missing for ${pool.address}`);
+  }
+  if (tvlDecision.belowFloor) {
+    return `tvl ${pool.tvlUsd} < ${config.minTvlUsd}`;
+  }
+  if (config.maxTvlUsd !== undefined && config.maxTvlUsd > 0 && tvlDecision.aboveMax) {
+    return `tvl ${pool.tvlUsd} > ${config.maxTvlUsd} (diluted fee share)`;
   }
   const ageReason = marketAgeRejectReason(pool, config);
   if (ageReason !== null) {
@@ -617,25 +619,6 @@ function marketAdmissionReject(
     stableStablePairRejectReason(pool, config) ??
     marketScaleRejectReason(pool, config, decisions) ??
     marketActivityRejectReason(pool, config, decisions)
-  );
-}
-
-function marketMaxTvlRejectReason(pool: DiscoveredPool, config: MarketGateConfig): string | null {
-  if (
-    config.maxTvlUsd !== undefined &&
-    config.maxTvlUsd > 0 &&
-    Number.isFinite(pool.tvlUsd) &&
-    usdAboveUsdThreshold(pool.tvlUsd, pool.tvlUsdMicro, config.maxTvlUsd)
-  ) {
-    return `tvl ${pool.tvlUsd} > ${config.maxTvlUsd} (diluted fee share)`;
-  }
-  return null;
-}
-
-function isBelowMarketTvlFloor(pool: DiscoveredPool, config: MarketGateConfig): boolean {
-  return (
-    !Number.isFinite(pool.tvlUsd) ||
-    usdBelowUsdThreshold(pool.tvlUsd, pool.tvlUsdMicro, config.minTvlUsd)
   );
 }
 
@@ -968,6 +951,10 @@ export interface MarketGateKernelDecisions {
   readonly feeAprBelow: ReadonlyMap<string, boolean>;
   readonly turnover: ReadonlyMap<string, { readonly below: boolean; readonly above: boolean }>;
   readonly downtrendVerdicts: ReadonlyMap<string, number>;
+  readonly tvlThreshold: ReadonlyMap<
+    string,
+    { readonly belowFloor: boolean; readonly aboveMax: boolean }
+  >;
 }
 
 export interface MarketGateKernelBatch {
@@ -1043,11 +1030,30 @@ export function buildMarketGateKernelBatch(
     })),
   );
   const guardReq = downtrendGuardRequest("downtrend-guard", guardRows);
+  const maxTvlMicro =
+    config.maxTvlUsd !== undefined && config.maxTvlUsd > 0 ? usdToMicroUsd(config.maxTvlUsd) : 0n;
+  const minTvlMicro = usdToMicroUsd(config.minTvlUsd);
+  const tvlRows = pools.flatMap((pool) => {
+    const tvlMicro = usdFieldToMicroUsd(pool.tvlUsd, pool.tvlUsdMicro);
+    if (tvlMicro === null || minTvlMicro === null || maxTvlMicro === null) return [];
+    return [
+      {
+        name: `${pool.address}|tvl`,
+        tvlMicro,
+        floorMicro: minTvlMicro,
+        thresholdMicro: maxTvlMicro,
+      },
+    ];
+  });
+  const tvlReq =
+    tvlRows.length > 0 ? tvlThresholdRequest("tvl-threshold-market-gate", tvlRows) : null;
   const requests: Array<BloodEntryKernelRequest<unknown>> = [];
   if (marketReq !== null) requests.push(marketReq);
   if (guardRows.length > 0) requests.push(guardReq);
+  if (tvlReq !== null) requests.push(tvlReq);
   return {
     requests,
+    // oxlint-disable-next-line complexity -- one decode branch per primary admission family.
     decode(result) {
       const feeAprBelow = new Map<string, boolean>();
       const turnover = new Map<string, { readonly below: boolean; readonly above: boolean }>();
@@ -1067,7 +1073,19 @@ export function buildMarketGateKernelBatch(
           downtrendVerdicts.set(name, verdict);
         }
       }
-      return { feeAprBelow, turnover, downtrendVerdicts };
+      const tvlThreshold = new Map<
+        string,
+        { readonly belowFloor: boolean; readonly aboveMax: boolean }
+      >();
+      if (tvlReq !== null) {
+        for (const [name, decision] of Object.entries(tvlReq.read(result))) {
+          tvlThreshold.set(name.split("|")[0] ?? name, {
+            belowFloor: decision.belowFloor,
+            aboveMax: decision.aboveTwoX,
+          });
+        }
+      }
+      return { feeAprBelow, turnover, downtrendVerdicts, tvlThreshold };
     },
   };
 }

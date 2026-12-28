@@ -37,9 +37,11 @@ import { LaneId, preFilterFailures } from "../strategy-service.js";
 import { volumeAuthFloorMilli, volumeAuthMilliOf } from "../volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "../bin-utilization.js";
 import { failOpenPromise } from "../promise-seam.js";
+import { usdFieldToMicroUsd, usdToMicroUsd } from "../fixed-usd.js";
 import {
   binUtilizationRequest,
   runBloodEntryBatch,
+  tvlThresholdRequest,
   volumeAuthRequest,
   type BloodEntryKernelRequest,
 } from "../blood-entry-kernels.js";
@@ -1669,7 +1671,14 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
               },
             ])
           : null;
-      const preFilterRequests: Array<BloodEntryKernelRequest<unknown>> = [volumeAuthReq];
+      const tvlReq = tvlThresholdRequest("tvl-threshold-prefilter", [
+        {
+          name: "prefilter",
+          tvlMicro: usdFieldToMicroUsd(pool.tvlUsd, pool.tvlUsdMicro),
+          floorMicro: usdToMicroUsd(minTvlUsd),
+        },
+      ]);
+      const preFilterRequests: Array<BloodEntryKernelRequest<unknown>> = [volumeAuthReq, tvlReq];
       if (binUtilReq !== null) preFilterRequests.push(binUtilReq);
       const preFilterKernelResult = yield* failOpenPromise(
         "cycle.pre-filter-blood",
@@ -1681,15 +1690,18 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         const volume = volumeAuthReq.read(preFilterKernelResult)["prefilter"];
         const bin =
           binUtilReq === null ? undefined : binUtilReq.read(preFilterKernelResult)["prefilter"];
+        const tvl = tvlReq.read(preFilterKernelResult)["prefilter"];
         preFilterKernel = {
           volumeAuthRejected: volume?.fires,
           binUtilizationRejected: bin?.below,
+          tvlRejected: tvl?.belowFloor ?? true,
         };
       } else {
         // Primary kernels unavailable: fail closed (reject the pool).
         preFilterKernel = {
           volumeAuthRejected: true,
           binUtilizationRejected: binUtilReq === null ? undefined : true,
+          tvlRejected: true,
         };
       }
       const entryEligible = rt.strategy.passesPreFilter(

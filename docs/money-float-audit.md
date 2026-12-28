@@ -257,7 +257,7 @@ ingestion, the TVL gates and the market-gate TVL floor/ceiling):
   `1.00000051` and `1.00000149` both quantize to `1000001`, so an integer
   compare reads equal where the float compare reads below. Comparisons are
   exact integer arithmetic
-  (`usdBelowUsdThreshold`, `usdAboveUsdThreshold`, `usdAboveScaledThreshold`,
+  (`usdBelowUsdThreshold`, `usdAboveScaledThreshold`,
   `usdMicroLessThan`/`GreaterThan`, and `compareUsdMicroTimes` for the
   hot-window share cross-multiply `tvl × share ? entry` over the share's exact
   decimal digits — no division or intermediate rounding).

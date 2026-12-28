@@ -58,6 +58,7 @@ const EMPTY_DECISIONS: MarketGateKernelDecisions = {
   feeAprBelow: new Map(),
   turnover: new Map(),
   downtrendVerdicts: new Map(),
+  tvlThreshold: new Map(),
 };
 
 describe("market-gate Blood primary failure policy", () => {

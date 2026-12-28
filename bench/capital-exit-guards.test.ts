@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { pctToBps, usdFixed } from "../engine/capital-exit-guards.js";
 import {
-  pctToBps,
-  stopLossBreached,
-  trailingDrawdownBreached,
-  usdFixed,
-} from "../engine/capital-exit-guards.js";
+  replayStopLossBreached as stopLossBreached,
+  replayTrailingDrawdownBreached as trailingDrawdownBreached,
+} from "../engine/capital-exit-replay.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "../engine/cycle/launch-helpers.js";
 
 // Float references mirror the pre-integer guards in engine/risk-service.ts

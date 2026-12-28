@@ -17,10 +17,10 @@ import { closeCostKnobsFromConfig, configEconomicExitMaturityMs } from "../close
 import {
   evaluateFeeDecayExit,
   evaluateFeeIlExit,
-  evaluateTrailingStopExit,
   evaluateYieldRegressionExit,
 } from "./decide-pool.js";
 import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
+import { evaluateLiveTrailingStopExit } from "./capital-exit-kernels.js";
 import {
   buildQuantizedDecisionPolicy,
   buildQuantizedPoolContext,
@@ -1610,7 +1610,10 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // underwater by design pre-fill, and a 10-20% generic stop fired
       // before the ladder could fill.
       if (pos.positionMode === "launch") return null;
-      const verdict = evaluateTrailingStopExit(liveExitContextFor(pos));
+      const verdict = yield* evaluateLiveTrailingStopExit(
+        liveExitContextFor(pos),
+        frame.poolAddress,
+      );
       // Sync the live breach-counter map from the shared verdict transition
       // (breach increments, recovery/stale/unfresh resets to 0).
       if (verdict.breachCount === 0) {

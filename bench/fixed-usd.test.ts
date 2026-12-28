@@ -10,7 +10,6 @@ import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js"
 import {
   compareUsdMicroTimes,
   usdAboveScaledThreshold,
-  usdAboveUsdThreshold,
   usdBelowUsdThreshold,
   usdToMicroUsd,
   usdToMicroUsdField,
@@ -79,7 +78,6 @@ describe("usdToMicroUsd contract", () => {
     expect(0.1 + 0.2 > 0.3).toBe(true);
     expect(usdToMicroUsd(0.1 + 0.2)).toBe(usdToMicroUsd(0.3));
     expect(usdBelowUsdThreshold(0.1 + 0.2, undefined, 0.3)).toBe(false);
-    expect(usdAboveUsdThreshold(0.1 + 0.2, undefined, 0.3)).toBe(false);
   });
 
   it("keeps cross-multiplied share compares exact", () => {
@@ -105,8 +103,6 @@ describe("usdToMicroUsd contract", () => {
 
   it("keeps threshold compares exact across memo eviction", () => {
     for (let i = 0; i < 9000; i += 1) usdToMicroUsd(50_000 + i / 1000);
-    expect(usdAboveUsdThreshold(50_000.000001, undefined, 50_000)).toBe(true);
-    expect(usdAboveUsdThreshold(50_000, undefined, 50_000)).toBe(false);
     expect(usdBelowUsdThreshold(49_999.999999, undefined, 50_000)).toBe(true);
     expect(usdBelowUsdThreshold(50_000, undefined, 50_000)).toBe(false);
   });

@@ -25,8 +25,10 @@
  * realized built from the closed-position ledger).
  */
 
+import type { TvlThresholdDecision, TvlThresholdRow } from "./blood-entry-kernels.js";
 import {
   compareUsdMicroTimes,
+  usdFieldToMicroUsd,
   usdMicroGreaterThan,
   usdMicroLessThan,
   usdToMicroUsd,
@@ -373,20 +375,54 @@ function findDepthRejection(
   config: HotWindowConfig,
   tvl: number,
   tvlMicro: number | undefined,
+  kernel?: TvlThresholdDecision,
 ): string | null {
   const micro = depthBandMicro(config, tvl, tvlMicro);
   const minShareTvl = config.entrySizeUsd / config.maxSharePct;
   const depthCap = Math.min(config.maxPoolTvlUsd, config.entrySizeUsd / config.minSharePct);
-  if (belowMinPoolTvl(config, tvl, micro)) {
+  const tooSmall = kernel?.belowFloor ?? belowMinPoolTvl(config, tvl, micro);
+  if (tooSmall) {
     return `tvl ${tvl.toFixed(0)} < min ${config.minPoolTvlUsd}`;
   }
-  if (aboveHotWindowDepthCap(config, tvl, micro)) {
+  const tooDeep =
+    kernel !== undefined
+      ? kernel.aboveTwoX || kernel.aboveMaxShare
+      : aboveHotWindowDepthCap(config, tvl, micro);
+  if (tooDeep) {
     return `tvl ${tvl.toFixed(0)} > depth cap ${depthCap.toFixed(0)} (share < min ${(config.minSharePct * 100).toFixed(1)}%)`;
   }
-  if (belowHotWindowMaxShareTvl(config, tvl, micro)) {
+  const entryDominates = kernel?.belowMinShare ?? belowHotWindowMaxShareTvl(config, tvl, micro);
+  if (entryDominates) {
     return `tvl ${tvl.toFixed(0)} < ${minShareTvl.toFixed(0)} (entry would exceed ${(config.maxSharePct * 100).toFixed(0)}% of depth)`;
   }
   return null;
+}
+
+/** Project the hot-window depth-band operands onto one `tvl-threshold`
+ *  kernel row (micro-USD TVL/floors, ppm shares). */
+export function hotWindowTvlThresholdRow(
+  name: string,
+  input: {
+    readonly config: HotWindowConfig;
+    readonly tvlUsd: number;
+    readonly tvlUsdMicro?: number | undefined;
+  },
+): TvlThresholdRow {
+  const c = input.config;
+  const tvlMicro = usdFieldToMicroUsd(input.tvlUsd, input.tvlUsdMicro);
+  const minPoolMicro = usdToMicroUsd(c.minPoolTvlUsd);
+  const maxPoolMicro = usdToMicroUsd(c.maxPoolTvlUsd);
+  return {
+    name,
+    tvlMicro,
+    floorMicro: minPoolMicro,
+    thresholdMicro: maxPoolMicro,
+    entryMicro: usdToMicroUsd(c.entrySizeUsd),
+    minSharePpm: c.minSharePct * 1_000_000,
+    maxSharePpm: c.maxSharePct * 1_000_000,
+    minPoolTvlMicro: minPoolMicro,
+    maxPoolTvlMicro: maxPoolMicro,
+  };
 }
 
 /** `entrySizeUsd / minSharePct < minPoolTvlUsd` over micro-USD + exact share. */
@@ -489,7 +525,11 @@ function areDepthConfigFieldsValid(config: HotWindowConfig): boolean {
   );
 }
 
-export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnterResult {
+// oxlint-disable-next-line complexity -- optional primary TVL kernel decision adds rejection branches.
+export function evaluateHotWindowEnter(
+  input: HotWindowEnterInput,
+  kernel?: TvlThresholdDecision,
+): HotWindowEnterResult {
   const c = input.config;
   if (!c.enabled) {
     return { qualify: false, sizeUsd: 0, rejectReason: "hot-window disabled" };
@@ -513,10 +553,15 @@ export function evaluateHotWindowEnter(input: HotWindowEnterInput): HotWindowEnt
     maxPoolTvlUsd: c.maxPoolTvlUsd,
     minSharePct: c.minSharePct,
   });
-  if (emptyDepthBand !== null) {
-    return { qualify: false, sizeUsd: 0, rejectReason: emptyDepthBand };
+  const isEmptyBand = kernel === undefined ? emptyDepthBand !== null : kernel.emptyBand;
+  if (isEmptyBand) {
+    return {
+      qualify: false,
+      sizeUsd: 0,
+      rejectReason: emptyDepthBand ?? "empty hot-window depth band",
+    };
   }
-  const depthRejection = findDepthRejection(c, input.tvlUsd, input.tvlUsdMicro);
+  const depthRejection = findDepthRejection(c, input.tvlUsd, input.tvlUsdMicro, kernel);
   if (depthRejection !== null) {
     return { qualify: false, sizeUsd: 0, rejectReason: depthRejection };
   }

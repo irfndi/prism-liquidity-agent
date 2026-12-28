@@ -22,6 +22,7 @@ import {
   type BloodKernelBatchFallbackTask,
   type BloodKernelWorker,
 } from "./blood-kernels-worker.js";
+import { stopLossFixedLegs, trailingDrawdownFixedLegs } from "./capital-exit-guards.js";
 import { fractionToBps, type DowntrendAndMcapGuardInput } from "./downtrend-entry-guard.js";
 import { effectiveEntryMinTicketUsd, type MinTicketFloorInput } from "./entry-sizing.js";
 import { usdBelowUsdThreshold, usdToMicroUsd } from "./fixed-usd.js";
@@ -603,6 +604,279 @@ export function minTicketFailurePolicy(
   );
   if (!Number.isFinite(threshold) || threshold <= 0) return false;
   return usdBelowUsdThreshold(sizeUsd, undefined, threshold);
+}
+
+// ─── capital-exit (stop-loss + equity trailing drawdown) ────────────────────
+
+export interface CapitalExitRow {
+  readonly name: string;
+  readonly currentValueUsd: number;
+  readonly depositedUsd: number;
+  readonly highestValueUsd: number | null | undefined;
+  readonly stopLossPct: number;
+  readonly trailingStopPct: number;
+}
+
+export interface CapitalExitDecision {
+  readonly stopFires: boolean;
+  readonly trailingFires: boolean;
+}
+
+export interface CapitalExitRequestOptions {
+  /** Worker-absent failure policy for the stop-loss gate. Default fail closed
+   *  (treat the position as breached so protective rejections still fire). */
+  readonly unavailableStopFires?: boolean | undefined;
+  /** Worker-absent failure policy for the trailing-drawdown exit. Default fail
+   *  safe (never liquidate a position without a kernel verdict). */
+  readonly unavailableTrailingFires?: boolean | undefined;
+}
+
+const capitalExitOutputSchema = z
+  .array(
+    z.object({
+      name: z.string(),
+      stop_fires: z.boolean(),
+      trailing_fires: z.boolean(),
+    }),
+  )
+  .transform((rows) => {
+    const out: Record<string, CapitalExitDecision> = {};
+    for (const row of rows) {
+      out[row.name] = { stopFires: row.stop_fires, trailingFires: row.trailing_fires };
+    }
+    return out;
+  });
+
+const CAPITAL_U64_MAX = 18_446_744_073_709_551_615n;
+
+function safeU64Leg(value: bigint | null): number | null {
+  if (value === null || value < 0n || value > CAPITAL_U64_MAX) return null;
+  const asNumber = Number(value);
+  return Number.isSafeInteger(asNumber) ? asNumber : null;
+}
+
+function safeBps(value: bigint | null): number | null {
+  if (value === null || value < 0n || value > 10_000n) return null;
+  return Number(value);
+}
+
+/**
+ * Batched Blood `capital` dispatch for the stop-loss and trailing-drawdown
+ * guards. Integer-exact over the quantized 1e-12-USD legs; rows whose legs
+ * fall outside the kernel's u64/bps domain (negative marks, non-finite
+ * readings, sub-bps thresholds) stay on the documented per-gate failure
+ * policy instead of dispatching a rounded comparison.
+ */
+// oxlint-disable-next-line complexity -- per-row legs projection and request construction.
+export function capitalExitRequest(
+  key: string,
+  rows: readonly CapitalExitRow[],
+  options: CapitalExitRequestOptions = {},
+): BloodEntryKernelRequest<Record<string, CapitalExitDecision>> {
+  const failed: CapitalExitDecision = {
+    stopFires: options.unavailableStopFires ?? true,
+    trailingFires: options.unavailableTrailingFires ?? false,
+  };
+  const rowFallback: Record<string, CapitalExitDecision> = {};
+  const cases: Array<Record<string, JsonValue>> = [];
+  for (const row of rows) {
+    rowFallback[row.name] = failed;
+    const stop = stopLossFixedLegs(row);
+    const trail = trailingDrawdownFixedLegs(row);
+    const stopDeposited = safeU64Leg(stop.depositedFixed);
+    const stopCurrent = safeU64Leg(stop.currentFixed);
+    const stopBps = safeBps(stop.stopBps);
+    const trailHighest = safeU64Leg(trail.highestFixed);
+    const trailValue = safeU64Leg(trail.valueFixed);
+    const trailBps = safeBps(trail.thresholdBps);
+    if (
+      stopDeposited === null ||
+      stopCurrent === null ||
+      stopBps === null ||
+      trailHighest === null ||
+      trailValue === null ||
+      trailBps === null
+    ) {
+      continue;
+    }
+    cases.push({
+      name: row.name,
+      deposited_usd: Number.isFinite(row.depositedUsd) ? row.depositedUsd : 0,
+      current_usd: Number.isFinite(row.currentValueUsd) ? row.currentValueUsd : 0,
+      highest_usd: row.highestValueUsd ?? null,
+      stop_loss_pct: Number.isFinite(row.stopLossPct) ? row.stopLossPct : 0,
+      trailing_stop_pct: Number.isFinite(row.trailingStopPct) ? row.trailingStopPct : 0,
+      stop_deposited_fixed: stopDeposited,
+      stop_current_fixed: stopCurrent,
+      stop_bps: stopBps,
+      trailing_highest_fixed: trailHighest,
+      trailing_value_fixed: trailValue,
+      trailing_bps: trailBps,
+      expected_stop_fires: false,
+      expected_trailing_fires: false,
+    });
+  }
+  return {
+    key,
+    task: {
+      family: "capital",
+      args: { cases },
+      schema: capitalExitOutputSchema.transform((parsed) => ({ ...rowFallback, ...parsed })),
+      fallback: () => ({}),
+      primary: true,
+    },
+    read: readKey<Record<string, CapitalExitDecision>>(key),
+  };
+}
+
+// ─── tvl-threshold (micro-USD floor / share / depth-band compares) ──────────
+
+export interface TvlThresholdRow {
+  readonly name: string;
+  readonly tvlMicro: bigint | null;
+  readonly floorMicro?: bigint | null | undefined;
+  readonly thresholdMicro?: bigint | null | undefined;
+  readonly entryMicro?: bigint | null | undefined;
+  readonly minSharePpm?: number | null | undefined;
+  readonly maxSharePpm?: number | null | undefined;
+  readonly minPoolTvlMicro?: bigint | null | undefined;
+  readonly maxPoolTvlMicro?: bigint | null | undefined;
+}
+
+export interface TvlThresholdDecision {
+  readonly belowFloor: boolean;
+  readonly aboveTwoX: boolean;
+  readonly belowMinShare: boolean;
+  readonly aboveMaxShare: boolean;
+  readonly insideDepthBand: boolean;
+  readonly emptyBand: boolean;
+}
+
+const tvlThresholdOutputSchema = z
+  .array(
+    z.object({
+      name: z.string(),
+      below_floor: z.boolean(),
+      above_two_x: z.boolean(),
+      below_min_share: z.boolean(),
+      above_max_share: z.boolean(),
+      inside_depth_band: z.boolean(),
+      empty_band: z.boolean(),
+    }),
+  )
+  .transform((rows) => {
+    const out: Record<string, TvlThresholdDecision> = {};
+    for (const row of rows) {
+      out[row.name] = {
+        belowFloor: row.below_floor,
+        aboveTwoX: row.above_two_x,
+        belowMinShare: row.below_min_share,
+        aboveMaxShare: row.above_max_share,
+        insideDepthBand: row.inside_depth_band,
+        emptyBand: row.empty_band,
+      };
+    }
+    return out;
+  });
+
+const TVL_KERNEL_U64_MAX = 18_446_744_073_709_551_615n;
+
+function tvlU64(value: bigint | null | undefined): number | null {
+  if (value === null || value === undefined) return 0;
+  if (value < 0n || value > TVL_KERNEL_U64_MAX) return null;
+  const asNumber = Number(value);
+  return Number.isSafeInteger(asNumber) ? asNumber : null;
+}
+
+function tvlPpm(value: number | null | undefined): number | null {
+  if (value === null || value === undefined) return 0;
+  if (!Number.isFinite(value) || value < 0 || Math.trunc(value) !== value) return null;
+  if (value > Number.MAX_SAFE_INTEGER) return null;
+  return value;
+}
+
+/** Documented fail-closed decision used by every TVL-threshold gate when the
+ *  primary kernel cannot answer (worker unavailable/error/out-of-domain). */
+export const TVL_THRESHOLD_FAILURE_DECISION: TvlThresholdDecision = {
+  belowFloor: true,
+  aboveTwoX: false,
+  belowMinShare: true,
+  aboveMaxShare: true,
+  insideDepthBand: false,
+  emptyBand: true,
+};
+
+/**
+ * Batched Blood `tvl-threshold` dispatch for the TVL floor, candidate 2×
+ * floor, hot-window depth band and market-gate TVL compares. Micro-USD and
+ * ppm operands are integer-exact; a row with an out-of-domain operand stays on
+ * the fail-closed rejection policy (never admitted by a rounded compare).
+ */
+export function tvlThresholdRequest(
+  key: string,
+  rows: readonly TvlThresholdRow[],
+): BloodEntryKernelRequest<Record<string, TvlThresholdDecision>> {
+  const failed = TVL_THRESHOLD_FAILURE_DECISION;
+  const rowFallback: Record<string, TvlThresholdDecision> = {};
+  const cases: Array<Record<string, JsonValue>> = [];
+  for (const row of rows) {
+    rowFallback[row.name] = failed;
+    const tvlMicro = tvlU64(row.tvlMicro);
+    const floorMicro = tvlU64(row.floorMicro);
+    const floor2Micro = tvlU64(row.thresholdMicro);
+    const entryMicro = tvlU64(row.entryMicro);
+    const minSharePpm = tvlPpm(row.minSharePpm);
+    const maxSharePpm = tvlPpm(row.maxSharePpm);
+    const minPoolMicro = tvlU64(row.minPoolTvlMicro);
+    const maxPoolMicro = tvlU64(row.maxPoolTvlMicro);
+    if (
+      tvlMicro === null ||
+      floorMicro === null ||
+      floor2Micro === null ||
+      entryMicro === null ||
+      minSharePpm === null ||
+      maxSharePpm === null ||
+      minPoolMicro === null ||
+      maxPoolMicro === null
+    ) {
+      continue;
+    }
+    cases.push({
+      name: row.name,
+      tvl_usd: 0,
+      floor_usd: 0,
+      entry_usd: 0,
+      min_share_pct: 0,
+      max_share_pct: 0,
+      min_pool_tvl_usd: 0,
+      max_pool_tvl_usd: 0,
+      tvl_micro: tvlMicro,
+      floor_micro: floorMicro,
+      floor2_micro: floor2Micro,
+      entry_micro: entryMicro,
+      min_share_ppm: minSharePpm,
+      max_share_ppm: maxSharePpm,
+      min_pool_tvl_micro: minPoolMicro,
+      max_pool_tvl_micro: maxPoolMicro,
+      expected_below_floor: false,
+      expected_above_two_x: false,
+      expected_below_min_share: false,
+      expected_above_max_share: false,
+      expected_inside_depth_band: false,
+      expected_empty_band: false,
+    });
+  }
+  return {
+    key,
+    task: {
+      family: "tvl-threshold",
+      args: { cases },
+      schema: tvlThresholdOutputSchema.transform((parsed) => ({ ...rowFallback, ...parsed })),
+      fallback: () => ({}),
+      primary: true,
+    },
+    read: readKey<Record<string, TvlThresholdDecision>>(key),
+  };
 }
 
 export function minTicketRequest(

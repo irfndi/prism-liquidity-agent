@@ -3,11 +3,13 @@
 // the test-only `prism-blood-kernels serve` stand-in.
 import { z } from "zod";
 import type { JsonValue } from "../../engine/types.js";
+import { capitalKernelRow } from "./oracle-capital-exit.js";
 import {
   feeAprBelowFloorMicro,
   turnoverAboveCeilingMicro,
   turnoverBelowFloorMicro,
 } from "./oracle-market-gate.js";
+import { tvlThresholdKernelRow } from "./oracle-tvl-threshold.js";
 import { downtrendGuardVerdictBps, mcapFloorVerdictMicro } from "./oracle-downtrend-guard.js";
 
 const marketGateCaseArgSchema = z.object({
@@ -51,7 +53,42 @@ function combinedVerdict(row: GuardCombinedArg): number {
   );
 }
 
+const capitalCaseArgSchema = z.object({
+  name: z.string(),
+  deposited_usd: z.number(),
+  current_usd: z.number(),
+  highest_usd: z.number().nullable(),
+  stop_loss_pct: z.number(),
+  trailing_stop_pct: z.number(),
+  stop_deposited_fixed: z.number(),
+  stop_current_fixed: z.number(),
+  stop_bps: z.number(),
+  trailing_highest_fixed: z.number(),
+  trailing_value_fixed: z.number(),
+  trailing_bps: z.number(),
+});
+
+const tvlThresholdArgSchema = z.object({
+  name: z.string(),
+  tvl_micro: z.number(),
+  floor_micro: z.number(),
+  floor2_micro: z.number(),
+  entry_micro: z.number(),
+  min_share_ppm: z.number(),
+  max_share_ppm: z.number(),
+  min_pool_tvl_micro: z.number(),
+  max_pool_tvl_micro: z.number(),
+});
+
 export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
+  if (family === "capital") {
+    const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
+    return JSON.stringify(cases.map((c) => capitalKernelRow(c)));
+  }
+  if (family === "tvl-threshold") {
+    const { cases } = z.object({ cases: z.array(tvlThresholdArgSchema) }).parse(args);
+    return JSON.stringify(cases.map((c) => tvlThresholdKernelRow(c)));
+  }
   if (family === "market-gate") {
     const { cases } = z.object({ cases: z.array(marketGateCaseArgSchema) }).parse(args);
     const rows = cases.map((c) => ({

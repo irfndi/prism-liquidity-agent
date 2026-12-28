@@ -627,13 +627,18 @@ export const DLMMStrategy: StrategyApi = {
  */
 /** Pre-filter TVL reason, or null when the pool clears both the measurable
  *  and floor checks (F8: integer compare over micro-USD). */
-function tvlPreFilterReason(source: {
-  readonly tvlUsd: number;
-  readonly tvlUsdMicro?: number | undefined;
-  readonly minTvlUsd: number;
-}): string | null {
+function tvlPreFilterReason(
+  source: {
+    readonly tvlUsd: number;
+    readonly tvlUsdMicro?: number | undefined;
+    readonly minTvlUsd: number;
+  },
+  kernel?: PreFilterKernelDecisions,
+): string | null {
   if (!(source.tvlUsd > 0)) return `tvl-usd 0 is not measurable`;
-  const below = usdBelowUsdThreshold(source.tvlUsd, source.tvlUsdMicro, source.minTvlUsd);
+  const below =
+    kernel?.tvlRejected ??
+    usdBelowUsdThreshold(source.tvlUsd, source.tvlUsdMicro, source.minTvlUsd);
   return below ? `tvl-usd ${source.tvlUsd.toFixed(2)} < min ${source.minTvlUsd}` : null;
 }
 
@@ -642,6 +647,8 @@ export interface PreFilterKernelDecisions {
   readonly volumeAuthRejected?: boolean | undefined;
   /** Blood `bin_util_below`: known AND strictly below the bps threshold. */
   readonly binUtilizationRejected?: boolean | undefined;
+  /** Blood `tvl_threshold_below_floor`: TVL strictly below the lane floor. */
+  readonly tvlRejected?: boolean | undefined;
 }
 
 // oxlint-disable-next-line complexity -- optional batched Blood decisions add the kernel branches.
@@ -662,7 +669,7 @@ export function preFilterFailures(input: {
   readonly kernel?: PreFilterKernelDecisions | undefined;
 }): string[] {
   const reasons: string[] = [];
-  const tvlReason = tvlPreFilterReason(input);
+  const tvlReason = tvlPreFilterReason(input, input.kernel);
   if (tvlReason !== null) reasons.push(tvlReason);
   // Unknown metrics skip their gate (a warning is logged by the caller); they
   // must neither auto-pass nor auto-fail the pre-filter.
@@ -1759,6 +1766,8 @@ export interface CandidateGateKernelDecisions {
   readonly volumeAuthPasses?: boolean | undefined;
   /** Blood `bin_util_above`: known AND strictly above the bps threshold. */
   readonly binUtilizationPasses?: boolean | undefined;
+  /** Blood `tvl_threshold_above_two_x`: TVL strictly above the lane floor. */
+  readonly tvlPasses?: boolean | undefined;
 }
 
 export interface CandidateGateVerdict {
@@ -1859,9 +1868,10 @@ export function evaluateCandidateGates(
   let tvlFailure: CandidateGateFailure | null;
   if (quantized !== undefined) {
     const passes =
-      quantized.tvlMicro !== null &&
-      quantized.candidateTvlFloorMicro !== null &&
-      quantized.tvlMicro > quantized.candidateTvlFloorMicro;
+      kernel?.tvlPasses ??
+      (quantized.tvlMicro !== null &&
+        quantized.candidateTvlFloorMicro !== null &&
+        quantized.tvlMicro > quantized.candidateTvlFloorMicro);
     const required = minTvlUsd ?? minPoolTvlUsd * CANDIDATE_TVL_MULTIPLIER;
     tvlFailure = passes ? null : { leg: "tvlUsd", actual: tvlUsd, required };
   } else {
