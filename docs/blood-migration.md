@@ -45,16 +45,10 @@ integer kernels go TS → Lean → Blood only.
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
 `token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
-blood:probe` currently covers the original 23 families (the two batch-17 additions are
-primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
-`config-units` additions, the batch-19 `exit-impact` addition, the batch-20
-`falling-knife` and `ta-profit-floor` additions, the batch-21
-`copy-signal`/`rebalance-force` additions, the batch-22 `market-stage`,
-`pool-score`, `epoch`, and `provenance` additions, the batch-23
-`ops-market-guards`/`normal-bidask` additions, the batch-24
-`probe`/`robinhood`/`robinhood-permissions` additions, the batch-25
-`small-predicates` addition, and the batch-26 `trailing-tp` addition are primary
-through the shared primary path).
+blood:probe` covers all 45 primary families, with one representative fixture per
+family dispatched through its production wiring path (including the batch-17
+shared-entry additions and the batch-18 through batch-26 families, which are
+primary through the shared primary path).
 
 **Fixture-covered but unwired kernel families (1).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
@@ -2391,7 +2385,7 @@ every family slated for TS-oracle deletion must ALSO show `calls > 0`,
 `mismatches == 0` and `fallbacks == 0` in `families[<family>]`.
 
 **On-demand per-family soak probe.** `bun run blood:probe` dispatches one
-representative fixture per wired family (all 23, or the subset selected with
+representative fixture per wired family (all 45, or the subset selected with
 `--family <name>`, comma-separated or repeated) through the same production
 wiring functions with both worker and shadow flags forced on, then reports the
 per-family `calls`/`mismatches`/`fallbacks`/`p95LatencyMs` and `OK`/`FAIL`
