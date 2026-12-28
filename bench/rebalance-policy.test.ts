@@ -5,10 +5,7 @@
  * must stay quiet when disabled (trigger 0), out of range, or unanchored.
  */
 import { describe, it, expect } from "vitest";
-import {
-  crystallizedIlUsd,
-  planRedistribution,
-} from "../engine/rebalance-policy.js";
+import { crystallizedIlUsd, planRedistribution } from "../engine/rebalance-policy.js";
 import {
   adjustedRebalanceBenefitCentsKernel,
   rebalanceVerdictKernel,

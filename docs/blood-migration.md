@@ -67,7 +67,7 @@ output columns are not consumed by any production call site.
 | `exit-ta-guards` | `ta_enter_blocked` | `exit_order`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires`, `ta_exhausted`, `ta_income_c`, `ta_outgo_c`, `ta_gain_c`, `ta_loss_c`, `ta_known`, `ta_label`, `ta_nonnegative`, `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`, `ta_maturity_rt_h`, `ta_maturity_dynamic_h`, `ta_maturity_ge`, `ta_maturity_h`, `ta_signed_loss_c`, `ta_pnl_gate_min` |
 | `entry-band` | band-fit `cases`, `funded_bounds` | `oor_side` |
 | `downtrend-guard` | `combined` | `chart`, `mcap` |
-| `runner-guards` | `runner_provenance`, `scale_in_band`, `scale_in_topup`, `net_bleed_range` | `falling_knife` |
+| `runner-guards` | `runner_provenance`, `scale_in_band`, `scale_in_topup`, `net_bleed_range`, `falling_knife` | — |
 | `sol-bid` | `lane`, `entry`, `fill` | `width` |
 | `ticket-sizing` | `min_ticket_below` (`below_min_ticket`) | `below_fixed_floor`, `pct_capped_micro`, `entry_cap_micro` outputs |
 | `policy-guards` | `lane_cap_allows`, `should_hold_for_supervised_approval`, `rebalance_direction_ok`, `cooldown_min_reentry_floor`, `reshape_due` | `active_depth_cap_cents`, `entry_range_compatible` |
@@ -75,7 +75,7 @@ output columns are not consumed by any production call site.
 | `version-policy` | `version_policy_blocks_action` (`blocks_action`), `version_policy_blocks_enter` (`blocks_enter`) | — |
 | `token2022` | `token2022_entry_rejects`, `token2022_screen_safe` | `token2022_tlv_rejects` |
 
-**Phase 4 batch 19 — unwired subkernel cleanup.** The remaining integer-exact
+**Phase 4 batch 22 — unwired subkernel cleanup.** After batches 19-21, the remaining integer-exact
 subkernels in primary families were wired through the shared primary path
 (no TypeScript twin; the mirrored helpers were deleted and callers migrated):
 
@@ -86,16 +86,16 @@ subkernels in primary families were wired through the shared primary path
   companion-guard/config graph into the DB import cycle.
 - `version-policy`: `blocks_enter` (state conjunction batched with
   `blocks_action`; failure policy fail-open, matching the trust model).
-- `entry-band`: `funded_bounds` (funded-bounds clamp in entry planning,
-  live entry and paper execution; worker-unavailable fail-closed; the
-  width-preservation stretch stays host-side policy). `oor_side` stays
+- `entry-band`: `funded_bounds` (funded-bounds clamp in live entry planning;
+  worker-unavailable fail-closed; the width-preservation stretch stays
+  host-side policy). The paper executor keeps a synchronous host mirror because
+  its Effect host (`test:tear`) runs synchronously. `oor_side` stays
   TypeScript for now: its production consumers (`hot-window-sol-bid` exit and
   the sync range-tracking helpers) are synchronous pure paths.
 - `runner-guards`: `scale_in_band`, `scale_in_topup` (exact integer-cent
-  projection; non-cent inputs stay on the documented host split) and
-  `net_bleed_range` (failure policy fail-closed: not in range). `falling_knife`
-  stays TypeScript: its percent inputs are float-domain and the hysteresis
-  wrapper is synchronous.
+  projection; non-cent inputs stay on the documented host split; the paper
+  path keeps a sync mirror) and `net_bleed_range` (failure policy fail-closed:
+  not in range). `falling_knife` was already made primary in batch 20.
 - `sol-bid`: `entry` (batched with the lane decision; fail-closed) and `fill`
   (paper fill evidence; fail-closed). `width` stays TypeScript: it is evaluated
   inside the float `resolveSolBidBand` geometry (`Math.log`/`Math.pow`).

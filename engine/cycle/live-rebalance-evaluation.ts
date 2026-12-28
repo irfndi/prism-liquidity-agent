@@ -37,14 +37,9 @@ import {
   rebalanceVerdictKernel,
   type RebalanceVerdict,
 } from "../blood-rebalance-force-kernels.js";
-import { redistributionDueKernel } from "../blood-policy-gates.js";
 import { rangeWidthGateCheck } from "../range-stats.js";
 import { DEFAULT_TREMOR_EXIT_MIN_DROPS, TREMOR_EXIT_WINDOW_MS } from "../tremor-exit.js";
-import {
-  crystallizedIlUsd,
-  planRedistribution,
-  redistributionAnchorBinId,
-} from "../rebalance-policy.js";
+import { crystallizedIlUsd, redistributionAnchorBinId } from "../rebalance-policy.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
 import { evaluateGasGate } from "../risk-service.js";
 import {
@@ -91,6 +86,7 @@ import {
   resolveRunnerHalfWidth,
   resolveRunnerSizeUsd,
 } from "./launch-helpers.js";
+import { buildRedistributionDecision } from "./live-redistribution-decision.js";
 import { preservedEntryDistribution } from "./live-rebalance-dispatch.js";
 
 /** Normalized volatility labels for the [vol-gate] audit/log rows. */
@@ -1594,45 +1590,19 @@ export function installRebalanceEvaluationHelpers(
     timeSinceRebal: number,
   ): Effect.Effect<AgentDecision | null, never> {
     if (isRunnerPosition) return Effect.succeed(null);
-    const triggerBins = rt.config.redistributionTriggerBins ?? 0;
-    const anchorBinId = redistributionAnchorBinId(pos);
-    return failOpenPromise(
-      "cycle.reshape-due-blood",
-      async () => {
-        const due = await redistributionDueKernel({
-          activeBinId: frame.pool.activeBinId,
-          anchorBinId,
-          lowerBinId: pos.lowerBinId,
-          upperBinId: pos.upperBinId,
-          triggerBins,
-        });
-        const plan = planRedistribution({
-          activeBinId: frame.pool.activeBinId,
-          anchorBinId,
-          lowerBinId: pos.lowerBinId,
-          upperBinId: pos.upperBinId,
-          triggerBins,
-          due,
-          intervalSatisfied: timeSinceRebal >= (rt.config.redistributionMinIntervalMs ?? 3_600_000),
-          flipBufferBins: rt.config.redistributionFlipBufferBins ?? 0,
-        });
-        if (plan === null) return null;
-        return {
-          action: "REBALANCE",
-          poolAddress: frame.poolAddress,
-          positionId: pos.positionId,
-          confidence: 0.9,
-          reasoning: `[redistribution] active bin drifted ${plan.driftBins} bins from anchor (trigger ${triggerBins}) — redistributing inside existing range${plan.flipped ? " (edge flip to bidask)" : ""}`,
-          rebalanceParams: {
-            newLowerBinId: pos.lowerBinId,
-            newUpperBinId: pos.upperBinId,
-            slippageBps: rt.config.maxSwapSlippageBps ?? 50,
-            strategySpec: plan.distribution ?? preservedEntryDistribution(pos),
-          },
-        } as const;
-      },
-      () => null,
-    );
+    return buildRedistributionDecision({
+      activeBinId: frame.pool.activeBinId,
+      anchorBinId: redistributionAnchorBinId(pos),
+      lowerBinId: pos.lowerBinId,
+      upperBinId: pos.upperBinId,
+      triggerBins: rt.config.redistributionTriggerBins ?? 0,
+      intervalSatisfied: timeSinceRebal >= (rt.config.redistributionMinIntervalMs ?? 3_600_000),
+      flipBufferBins: rt.config.redistributionFlipBufferBins ?? 0,
+      poolAddress: frame.poolAddress,
+      positionId: pos.positionId,
+      fallbackDistribution: preservedEntryDistribution(pos),
+      maxSwapSlippageBps: rt.config.maxSwapSlippageBps ?? 50,
+    });
   }
   /** Generic Phase-2 rebalance gate (runner positions excluded — their
    *  chase/relist/scale-in lanes own them). */
