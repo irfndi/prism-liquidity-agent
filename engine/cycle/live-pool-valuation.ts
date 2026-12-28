@@ -43,6 +43,7 @@ import {
 } from "../range-stats.js";
 import { evaluateCompoundGate } from "../risk-service.js";
 import { snapshotPriceDrift, windowPriceChangePct } from "../scan-set.js";
+import { projectPoolFacts } from "../pool-facts.js";
 import { PairRoutePool } from "../sibling-pool.js";
 import { assessToxicGap } from "../toxic-gap.js";
 import {
@@ -182,11 +183,22 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
     },
     never
   > {
+    // oxlint-disable-next-line complexity -- existing OOR tracking plus the venue facts projection.
     return Effect.gen(function* () {
       const bounds = effectivePositionBounds(pos);
-      const inRange =
-        pool.activeBinId >= bounds.lowerBinId && pool.activeBinId <= bounds.upperBinId;
-      const oorSide = classifyOorSide(bounds.lowerBinId, bounds.upperBinId, pool.activeBinId);
+      // Venue-normalized range/OOR projection: bin bounds are read only for
+      // bin venues; other venues decide from bps facts instead.
+      const facts = projectPoolFacts({
+        venue: pos.venue ?? "meteora-dlmm",
+        activeBinId: pool.activeBinId,
+        lowerBinId: bounds.lowerBinId,
+        upperBinId: bounds.upperBinId,
+        binStep: pool.binStep,
+      });
+      const inRange = facts.inRange ?? (facts.ranged ? false : true);
+      const oorSide: OorSide = facts.ranged
+        ? (facts.oorSide ?? classifyOorSide(bounds.lowerBinId, bounds.upperBinId, pool.activeBinId))
+        : null;
       pos.oorSide = oorSide;
       const nowMs = Date.now();
       let previousRangeStats = rt.positionRangeStatsCache.get(pos.positionId);

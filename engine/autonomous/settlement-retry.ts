@@ -1,3 +1,4 @@
+import type { VenueId } from "../venue.js";
 import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../constants.js";
 import { createLogger } from "../logger.js";
@@ -9,6 +10,8 @@ const logger = createLogger("autonomous-runtime");
 
 export interface SettlementProcessorInput {
   readonly adapter: AdapterApi;
+  /** Venue whose descriptor owns settlement exit quotes (default DLMM). */
+  readonly venue?: VenueId | undefined;
   readonly db: DbApi;
   readonly jobs: ReadonlyArray<SettlementJobRecord>;
   readonly mode: AutonomousTokenMode;

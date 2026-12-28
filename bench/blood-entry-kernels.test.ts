@@ -28,7 +28,8 @@ import {
 } from "../engine/blood-entry-kernels.js";
 import { evaluateDowntrendAndMcapGuard } from "../engine/downtrend-entry-guard.js";
 import { fitsBelowMarketBand } from "../engine/entry-range-guard.js";
-import { belowEffectiveMinTicket } from "../engine/entry-sizing.js";
+import { belowEnterMinTicketEffect } from "../engine/cycle/entry-min-ticket.js";
+import * as Effect from "effect/Effect";
 
 class RecordingWorker extends BloodKernelWorker {
   readonly calls: Array<readonly BloodKernelBatchItem[]> = [];
@@ -118,7 +119,7 @@ function buildEntryRequests(): Array<BloodEntryKernelRequest<unknown>> {
     minTicketRequest("min-ticket", [
       {
         name: "entry",
-        sizeUsd: 5,
+        sizeUsd: 50,
         input: {
           minEntrySizeUsd: 10,
           minEntrySizePct: 0.0001,
@@ -165,11 +166,9 @@ function tsExpectations(): Record<string, Record<string, unknown>> {
     "runner-provenance": { launch: true, normal: false },
     "sol-bid": { paper: true, live: false },
     "min-ticket": {
-      entry: belowEffectiveMinTicket(5, {
-        minEntrySizeUsd: 10,
-        minEntrySizePct: 0.0001,
-        equityUsd: 1_000,
-      }),
+      // Blood-primary family: size 50 clears the effective floor (kernel false),
+      // which is also the fail-open worker-unavailable policy result.
+      entry: false,
     },
   };
 }
@@ -256,7 +255,7 @@ function faithfulResponder(
         return {
           family: item.family,
           ok: true,
-          result: JSON.stringify([{ name: "entry", below_min_ticket: true }]),
+          result: JSON.stringify([{ name: "entry", below_min_ticket: false }]),
         };
       }
       return {
@@ -397,9 +396,14 @@ describe("Blood entry kernel batch", () => {
       mismatches: 1,
       lastMismatchFamily: "market-gate",
     });
-    expect(warnings).toHaveLength(1);
+    const mismatchWarnings = warnings.filter((line) => {
+      // SAFETY: warning lines are JSON.stringify objects emitted by the worker.
+      const parsed = JSON.parse(line) as { event?: string };
+      return parsed.event === "blood_kernel_shadow_mismatch";
+    });
+    expect(mismatchWarnings).toHaveLength(1);
     // SAFETY: the warning line is produced by JSON.stringify in logShadowMismatch.
-    const parsed = JSON.parse(warnings[0] ?? "{}") as Record<string, unknown>;
+    const parsed = JSON.parse(mismatchWarnings[0] ?? "{}") as Record<string, unknown>;
     expect(parsed).toMatchObject({
       event: "blood_kernel_shadow_mismatch",
       family: "market-gate",
@@ -480,6 +484,79 @@ describe("primary volume-auth and bin-utilization failure policy", () => {
     );
     const result = await runBloodEntryBatch([exitReq], { env });
     expect(exitReq.read(result)).toEqual({ exit: { passes: false, fires: false } });
+  });
+
+  it("dispatches ticket-sizing as Blood-primary even with both flags off", async () => {
+    resetBloodKernelShadowStats();
+    const worker = new RecordingWorker(faithfulResponder);
+    const request = minTicketRequest("min-ticket", [
+      {
+        name: "entry",
+        sizeUsd: 50,
+        input: { minEntrySizeUsd: 10, minEntrySizePct: 0.0001, equityUsd: 1_000 },
+      },
+    ]);
+    const result = await runBloodEntryBatch([request], { worker, env: {} });
+    expect(worker.calls).toHaveLength(1);
+    expect(worker.calls[0]?.map((item) => item.family)).toEqual(["ticket-sizing"]);
+    expect(request.read(result)).toEqual({ entry: false });
+    const stats = bloodKernelShadowStats({});
+    expect(stats.families["ticket-sizing"]?.calls).toBe(1);
+    expect(stats.families["ticket-sizing"]?.fallbacks).toBe(0);
+  });
+
+  it("keeps the gate on the integer effective-min threshold when the worker is unavailable", async () => {
+    resetBloodKernelShadowStats();
+    const worker = new FailingWorker({ binary: null });
+    const request = minTicketRequest("min-ticket", [
+      { name: "below", sizeUsd: 5, input: { minEntrySizeUsd: 10 } },
+      { name: "missing", sizeUsd: undefined, input: { minEntrySizeUsd: 10 } },
+      { name: "zero", sizeUsd: 0, input: { minEntrySizeUsd: 10 } },
+    ]);
+    const result = await runBloodEntryBatch([request], { worker, env: {} });
+    expect(request.read(result)).toEqual({ below: true, missing: false, zero: false });
+    const stats = bloodKernelShadowStats({});
+    expect(stats.families["ticket-sizing"]?.fallbacks).toBe(1);
+  });
+});
+
+type MinTicketRuntimeLike = Parameters<typeof belowEnterMinTicketEffect>[0];
+type MinTicketFrameLike = Parameters<typeof belowEnterMinTicketEffect>[1];
+
+function minTicketFixture(pct: number, minEntrySizeUsd: number, equityUsd: number) {
+  // SAFETY: the min-ticket gate only reads these fields from the Pick contract
+  // it declares for the live runtime and pool frame.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions
+  const rt = {
+    config: { minEntrySizeUsd, minEntrySizePct: pct },
+    entryFloorUsd: () => 0,
+    capitalPolicyFor: () => ({}),
+  } as unknown as MinTicketRuntimeLike;
+  // SAFETY: the gate only reads portfolioValueUsd and poolAddress from the frame.
+  // oxlint-disable-next-line anti-slop/no-chained-type-assertions
+  const frame = {
+    portfolioValueUsd: equityUsd,
+    poolAddress: "pool",
+  } as unknown as MinTicketFrameLike;
+  return { rt, frame };
+}
+
+describe("Blood-primary effective min-ticket gate", () => {
+  it("keeps an off-ppm-grid percentage on the exact TypeScript path", async () => {
+    const { rt, frame } = minTicketFixture(0.0040009, 0, 500);
+    const below = await Effect.runPromise(belowEnterMinTicketEffect(rt, frame, 2.00044));
+    const above = await Effect.runPromise(belowEnterMinTicketEffect(rt, frame, 2.00047));
+    expect(below).toBe(true);
+    expect(above).toBe(false);
+  });
+
+  it("applies the effective-min threshold policy when the worker is unavailable", async () => {
+    const { rt, frame } = minTicketFixture(0.1, 10, 1_000);
+    const worker = new FailingWorker({ binary: null });
+    const below = await Effect.runPromise(
+      belowEnterMinTicketEffect(rt, frame, 5, { worker, env: {} }),
+    );
+    expect(below).toBe(true);
   });
 });
 

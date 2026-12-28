@@ -843,6 +843,86 @@ async function runShadowComparison<T>(
   return compareShadowResult(options, raw, workerEnabled, generation);
 }
 
+/** Outcome of a primary (no TypeScript twin) Blood kernel dispatch. */
+export type BloodKernelPrimaryOutcome<T> =
+  | { readonly ok: true; readonly value: T }
+  | {
+      readonly ok: false;
+      readonly code: BloodKernelWorkerErrorCode | "malformed_result";
+      readonly message: string;
+    };
+
+export interface BloodKernelPrimaryOptions<T> {
+  readonly family: string;
+  readonly args: JsonValue;
+  readonly schema: z.ZodType<T>;
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+/**
+ * Dispatch a kernel to the persistent Blood worker with NO TypeScript
+ * fallback: the worker is the primary computation regardless of
+ * `PRISM_BLOOD_KERNEL_WORKER`, and the caller owns the failure policy from the
+ * returned outcome. Calls and failures are recorded in the same soak counters
+ * as the shadow path (a failed primary evaluation counts as a `fallback`) so
+ * `/v1/capabilities` and `bun run blood:probe` keep visibility for retired
+ * families.
+ */
+function notePrimaryFailure(family: string, current: boolean): void {
+  if (!current) return;
+  shadowState.fallbacks += 1;
+  familyShadowState(family).fallbacks += 1;
+}
+
+function workerFailureOutcome(error: Error): BloodKernelPrimaryOutcome<never> {
+  if (error instanceof BloodKernelWorkerError) {
+    return { ok: false, code: error.code, message: error.message };
+  }
+  return { ok: false, code: "worker_crashed", message: error.message };
+}
+
+export async function runBloodKernelPrimary<T>(
+  options: BloodKernelPrimaryOptions<T>,
+): Promise<BloodKernelPrimaryOutcome<T>> {
+  const worker = options.worker ?? sharedWorkerFor(options.env ?? process.env);
+  const generation = shadowState.generation;
+  const current = shadowState.generation === generation;
+  shadowState.calls += 1;
+  familyShadowState(options.family).calls += 1;
+  if (worker === null) {
+    notePrimaryFailure(options.family, current);
+    return {
+      ok: false,
+      code: "unavailable",
+      message: "prism-blood-kernels binary not found; build it or set PRISM_BLOOD_BIN",
+    };
+  }
+  const started = performance.now();
+  let raw: string;
+  try {
+    raw = await worker.request(options.family, options.args);
+  } catch (error) {
+    notePrimaryFailure(options.family, current);
+    if (current) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+    return workerFailureOutcome(error instanceof Error ? error : new Error(String(error)));
+  }
+  if (current) {
+    shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+    recordLatency(options.family, performance.now() - started);
+  }
+  try {
+    return { ok: true, value: parseBloodResult(raw, options.schema) };
+  } catch (error) {
+    notePrimaryFailure(options.family, current);
+    return {
+      ok: false,
+      code: "malformed_result",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 async function runWorkerOrFallback<T>(
   options: BloodKernelWithFallbackOptions<T>,
   worker: BloodKernelWorker | null,
@@ -891,11 +971,9 @@ export interface BloodKernelBatchFallbackTask<T> {
   readonly schema: z.ZodType<T>;
   readonly fallback: () => T;
   /**
-   * True for a family whose Blood kernel is the primary computation. Primary
-   * tasks dispatch even when the opt-in worker/shadow flags are unset, are
-   * never shadow-compared against a TypeScript oracle, and return `fallback`
-   * (the documented fail-closed decision) whenever the worker or binary is
-   * unavailable or the kernel errors/times out.
+   * Blood-primary family: dispatch through the worker regardless of the
+   * opt-in worker/shadow flags, and use `fallback` as the worker-unavailable
+   * failure policy instead of a TypeScript oracle.
    */
   readonly primary?: boolean | undefined;
 }
@@ -910,15 +988,40 @@ export interface BloodKernelBatchFallbackOptions {
   readonly mismatchLogIntervalMs?: number | undefined;
 }
 
+function logPrimaryFallback(
+  family: string,
+  options: BloodKernelBatchFallbackOptions,
+  nowMs: number,
+): void {
+  const key = `primary|${safeLabel(family)}`;
+  const interval = positiveDuration(
+    options.mismatchLogIntervalMs,
+    DEFAULT_MISMATCH_LOG_INTERVAL_MS,
+  );
+  const lastLogAt = shadowState.lastLogAtMs.get(key);
+  if (lastLogAt !== undefined && nowMs - lastLogAt < interval) return;
+  shadowState.lastLogAtMs.set(key, nowMs);
+  const line = JSON.stringify({
+    level: "warn",
+    event: "blood_kernel_primary_fallback",
+    family: safeLabel(family),
+    pool: options.pool === undefined ? null : safeLabel(options.pool),
+    message: `Blood primary kernel unavailable for ${safeLabel(family)}; applying the family worker-absent failure policy`,
+  });
+  const sink = options.warn ?? ((text: string) => logger.warn(text));
+  sink(line);
+}
+
 /**
  * Batched twin of `runBloodKernelWithFallback`: evaluates several kernel
  * requests in ONE NDJSON round-trip through the persistent worker, falling
  * back per item to the in-process TS oracle on any worker error, timeout,
  * typed per-item error, unparseable result, or shadow mismatch. With both
- * flags off non-primary tasks return their TS fallback without starting a
- * worker; primary tasks always dispatch.
+ * flags off the worker is never started and every fallback is returned —
+ * except for `primary` tasks, which always dispatch and use their `fallback`
+ * as the worker-unavailable failure policy.
  */
-// oxlint-disable-next-line complexity -- batched fallback handles flags, primary, errors, shadow, and per-item decode.
+// oxlint-disable-next-line complexity -- batched fallback handles flags, errors, shadow, and per-item decode.
 export async function runBloodKernelBatchWithFallback(
   tasks: readonly BloodKernelBatchFallbackTask<unknown>[],
   options: BloodKernelBatchFallbackOptions = {},
@@ -927,39 +1030,43 @@ export async function runBloodKernelBatchWithFallback(
   const env = options.env ?? process.env;
   const workerEnabled = bloodKernelWorkerEnabled(env);
   const shadowEnabled = bloodKernelShadowEnabled(env);
+  const flagsOn = workerEnabled || shadowEnabled;
   const hasPrimary = tasks.some((task) => task.primary === true);
-  if (!workerEnabled && !shadowEnabled && !hasPrimary) return tasks.map((task) => task.fallback());
+  if (!flagsOn && !hasPrimary) return tasks.map((task) => task.fallback());
 
-  const selectedIndices: number[] = [];
-  if (workerEnabled || shadowEnabled) {
-    tasks.forEach((_, index) => selectedIndices.push(index));
-  } else {
-    tasks.forEach((task, index) => {
-      if (task.primary === true) selectedIndices.push(index);
-    });
-  }
+  const dispatchIndexes: number[] = [];
+  tasks.forEach((task, index) => {
+    if (task.primary === true || flagsOn) dispatchIndexes.push(index);
+  });
 
+  const generation = shadowState.generation;
   const worker = options.worker ?? sharedWorkerFor(env);
   if (worker === null) {
-    for (const index of selectedIndices) {
-      const task = tasks[index]!;
-      if (shadowEnabled || task.primary === true) {
+    const current = shadowState.generation === generation;
+    tasks.forEach((task, index) => {
+      if (!dispatchIndexes.includes(index)) return;
+      if (task.primary === true) {
+        if (current) {
+          shadowState.fallbacks += 1;
+          familyShadowState(task.family).fallbacks += 1;
+        }
+        logPrimaryFallback(task.family, options, options.nowMs?.() ?? Date.now());
+      } else if (shadowEnabled && current) {
         shadowState.fallbacks += 1;
         familyShadowState(task.family).fallbacks += 1;
       }
-    }
+    });
     return tasks.map((task) => task.fallback());
   }
 
-  const generation = shadowState.generation;
   const started = performance.now();
   let outcomes: readonly BloodKernelBatchOutcome[] | null = null;
   try {
     outcomes = await worker.requestBatch(
-      selectedIndices.map((index) => ({
-        family: tasks[index]!.family,
-        args: tasks[index]!.args,
-      })),
+      dispatchIndexes.map((index) => {
+        const task = tasks[index]!;
+        return { family: task.family, args: task.args };
+      }),
     );
   } catch {
     outcomes = null;
@@ -969,80 +1076,94 @@ export async function runBloodKernelBatchWithFallback(
     shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
   }
   if (outcomes === null) {
-    for (const index of selectedIndices) {
+    dispatchIndexes.forEach((index) => {
       const task = tasks[index]!;
-      if (!current) continue;
-      if (shadowEnabled || task.primary === true) {
+      if (task.primary === true) {
+        if (current) {
+          shadowState.fallbacks += 1;
+          familyShadowState(task.family).fallbacks += 1;
+        }
+        logPrimaryFallback(task.family, options, options.nowMs?.() ?? Date.now());
+      } else if (shadowEnabled && current) {
         shadowState.fallbacks += 1;
         familyShadowState(task.family).fallbacks += 1;
       }
-    }
+    });
     return tasks.map((task) => task.fallback());
   }
   const results = outcomes;
-  const outcomeByIndex = new Map<number, BloodKernelBatchOutcome>();
-  selectedIndices.forEach((taskIndex, position) => {
-    const outcome = results[position];
-    if (outcome !== undefined) outcomeByIndex.set(taskIndex, outcome);
+  const outcomeByTask = new Map<number, BloodKernelBatchOutcome>();
+  dispatchIndexes.forEach((taskIndex, resultIndex) => {
+    const outcome = results[resultIndex];
+    if (outcome !== undefined) outcomeByTask.set(taskIndex, outcome);
   });
 
-  const elapsed = performance.now() - started;
-  if (current) {
-    if (shadowEnabled) {
-      shadowState.calls += selectedIndices.length;
-      for (const index of selectedIndices) {
-        familyShadowState(tasks[index]!.family).calls += 1;
-      }
-      recordAggregateLatency(elapsed);
-      for (const index of selectedIndices) recordFamilyLatency(tasks[index]!.family, elapsed);
-    } else {
-      const primaryIndices = selectedIndices.filter((index) => tasks[index]!.primary === true);
-      if (primaryIndices.length > 0) {
-        shadowState.calls += primaryIndices.length;
-        for (const index of primaryIndices) familyShadowState(tasks[index]!.family).calls += 1;
-        recordAggregateLatency(elapsed);
-        for (const index of primaryIndices) recordFamilyLatency(tasks[index]!.family, elapsed);
-      }
-    }
+  if (shadowEnabled && current) {
+    shadowState.calls += dispatchIndexes.length;
+    for (const index of dispatchIndexes) familyShadowState(tasks[index]!.family).calls += 1;
+    const elapsed = performance.now() - started;
+    recordAggregateLatency(elapsed);
+    for (const index of dispatchIndexes) recordFamilyLatency(tasks[index]!.family, elapsed);
   }
 
-  const output: unknown[] = tasks.map((task) => task.fallback());
-  // oxlint-disable-next-line complexity -- per-item outcome, primary decode, reset-generation checks.
-  for (const index of selectedIndices) {
-    const task = tasks[index]!;
-    const outcome = outcomeByIndex.get(index);
-    const isPrimary = task.primary === true;
-    let bloodValue: unknown;
-    let ok = outcome !== undefined && outcome.ok;
-    if (ok && outcome !== undefined && outcome.ok) {
+  // oxlint-disable-next-line complexity -- per-item outcome, decode, and reset-generation checks.
+  return tasks.map((task, index) => {
+    const outcome = outcomeByTask.get(index);
+    if (task.primary === true) {
+      if (outcome === undefined || !outcome.ok) {
+        if (current) {
+          shadowState.fallbacks += 1;
+          familyShadowState(task.family).fallbacks += 1;
+        }
+        logPrimaryFallback(task.family, options, options.nowMs?.() ?? Date.now());
+        return task.fallback();
+      }
       try {
-        bloodValue = parseBloodResult(outcome.result, task.schema);
+        const bloodValue = parseBloodResult(outcome.result, task.schema);
+        if (!shadowEnabled && current) {
+          shadowState.calls += 1;
+          familyShadowState(task.family).calls += 1;
+          recordLatency(task.family, performance.now() - started);
+        }
+        return bloodValue;
       } catch {
-        ok = false;
+        if (current) {
+          shadowState.fallbacks += 1;
+          familyShadowState(task.family).fallbacks += 1;
+        }
+        logPrimaryFallback(task.family, options, options.nowMs?.() ?? Date.now());
+        return task.fallback();
       }
     }
-    if (!ok) {
-      if (current && (shadowEnabled || isPrimary)) {
+    if (!shadowEnabled) {
+      if (outcome === undefined || !outcome.ok) return task.fallback();
+      try {
+        return parseBloodResult(outcome.result, task.schema);
+      } catch {
+        return task.fallback();
+      }
+    }
+    const tsValue = task.fallback();
+    if (outcome === undefined || !outcome.ok) {
+      if (current) {
         shadowState.fallbacks += 1;
         familyShadowState(task.family).fallbacks += 1;
       }
-      continue;
+      return tsValue;
     }
-    if (isPrimary) {
-      output[index] = bloodValue;
-      continue;
+    let bloodValue: unknown;
+    try {
+      bloodValue = parseBloodResult(outcome.result, task.schema);
+    } catch {
+      if (current) {
+        shadowState.fallbacks += 1;
+        familyShadowState(task.family).fallbacks += 1;
+      }
+      return tsValue;
     }
-    if (!shadowEnabled) {
-      output[index] = bloodValue;
-      continue;
-    }
-    const tsValue = task.fallback();
     const bloodText = normalizeForCompare(bloodValue);
     const oracleText = normalizeForCompare(tsValue);
-    if (bloodText === oracleText) {
-      output[index] = workerEnabled ? bloodValue : tsValue;
-      continue;
-    }
+    if (bloodText === oracleText) return workerEnabled ? bloodValue : tsValue;
     const nowMs = options.nowMs?.() ?? Date.now();
     if (current) {
       shadowState.mismatches += 1;
@@ -1067,7 +1188,6 @@ export async function runBloodKernelBatchWithFallback(
       digestJson(oracleText),
       nowMs,
     );
-    output[index] = tsValue;
-  }
-  return output;
+    return tsValue;
+  });
 }

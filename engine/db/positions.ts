@@ -25,6 +25,7 @@ import {
 } from "./context.js";
 import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
 import { createLogger } from "../logger.js";
+import { venueById } from "../venue.js";
 const log = createLogger("db/positions");
 
 const PrepFeeReceiptSchema = Schema.Struct({
@@ -148,10 +149,10 @@ export function createPositionStore(db: Database): PositionStore {
               settlement_close_sol_proceeds_usd, settlement_direct_leg_proceeds_usd,
               settlement_direct_leg_atomics_json,
               entry_distribution, redistribution_anchor_bin_id,
-              venue, position_kind, nft_mint, nft_token_account, lp_mint, lower_tick,
+              venue, chain_id, position_kind, nft_mint, nft_token_account, lp_mint, lower_tick,
               upper_tick, tick_spacing, liquidity_atomic, locked_liquidity_atomic,
               exit_blocked_reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(position_id) DO UPDATE SET
               pool_address = excluded.pool_address,
               position_pubkey = COALESCE(excluded.position_pubkey, positions.position_pubkey),
@@ -255,6 +256,7 @@ export function createPositionStore(db: Database): PositionStore {
                 positions.redistribution_anchor_bin_id
               ),
               venue = excluded.venue,
+              chain_id = excluded.chain_id,
               position_kind = excluded.position_kind,
               nft_mint = excluded.nft_mint,
               nft_token_account = excluded.nft_token_account,
@@ -317,6 +319,7 @@ export function createPositionStore(db: Database): PositionStore {
           orNull(pos.entryDistribution),
           orNull(pos.redistributionAnchorBinId),
           pos.venue ?? "meteora-dlmm",
+          pos.chainId ?? venueById(pos.venue ?? "meteora-dlmm").chainId,
           orNull(pos.positionKind),
           orNull(pos.nftMint),
           orNull(pos.nftTokenAccount),

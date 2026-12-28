@@ -72,6 +72,7 @@ import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
   DEFAULT_TREMOR_EXIT_DROP_PCT,
   DEFAULT_TREMOR_EXIT_MIN_DROPS,
+  type TremorExitVerdict,
 } from "../tremor-exit.js";
 import {
   DEFAULT_THESIS_BREAK_CONFIRM_CYCLES,
@@ -120,11 +121,7 @@ import {
   evaluateMakerUnwindWiringKernel,
   makerUnwindFactsForPosition,
 } from "./live-rebalance-evaluation.js";
-import {
-  bloodExitKernelsActive,
-  evaluateTremorExitKernel,
-  evaluateTremorExitTs,
-} from "./blood-exit-pipeline.js";
+import { bloodExitKernelsActive, evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
@@ -963,10 +960,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       },
     };
   }
-  function tremorDecisionFrom(
-    pos: PositionRecord,
-    verdict: ReturnType<typeof evaluateTremorExitTs>,
-  ) {
+  function tremorDecisionFrom(pos: PositionRecord, verdict: TremorExitVerdict) {
     rt.tremorTracker.commit(pos.positionId, verdict);
     if (!verdict.exit || verdict.reasoning === null) return null;
     return frame.conf1PositionExit(pos, verdict.reasoning);
@@ -975,11 +969,6 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     const input = tremorExitInput(pos);
     if (input === null) return null;
     return tremorDecisionFrom(pos, await evaluateTremorExitKernel(input));
-  }
-  function maybeTremorExitTs(pos: PositionRecord): AgentDecision | null {
-    const input = tremorExitInput(pos);
-    if (input === null) return null;
-    return tremorDecisionFrom(pos, evaluateTremorExitTs(input));
   }
   /**
    * Active maker-unwind window (opt-in normal lane): its own hard stops force
@@ -1317,7 +1306,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           const tremorExit = yield* failOpenPromise(
             "live-exit.tremorExit",
             () => maybeTremorExit(pos),
-            () => maybeTremorExitTs(pos),
+            () => null,
           );
           if (tremorExit) return tremorExit;
           // Market-cap thesis break (opt-in): a measured non-major-leg cap

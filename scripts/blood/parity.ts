@@ -47,11 +47,7 @@ import {
 } from "../../engine/autonomous/settlement-execution.js";
 import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
-import {
-  belowEffectiveMinTicket,
-  dynamicLaneMaxUsd,
-  dynamicMaxEntrySizeUsd,
-} from "../../engine/entry-sizing.js";
+import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing.js";
 import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
 import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
@@ -1109,24 +1105,15 @@ interface TicketSizingExpectation {
 
 function ticketSizingExpect(c: TicketSizingCase): TicketSizingExpectation {
   const sizeUsd = c.size_micro / 1_000_000;
-  const floorUsd = c.floor_micro / 1_000_000;
-  const staticMinUsd = c.static_min_micro / 1_000_000;
   const staticMaxUsd = c.static_max_micro / 1_000_000;
   const laneStaticUsd = c.lane_static_micro / 1_000_000;
   const equityUsd = c.equity_micro / 1_000_000;
-  const minPct = c.min_pct_ppm / 1_000_000;
   const maxPct = c.max_pct_ppm / 1_000_000;
   const lanePct = c.lane_pct_ppm / 1_000_000;
-  const belowFixed = belowEffectiveMinTicket(sizeUsd, {
-    entrySizeFloorUsd: floorUsd,
-    minEntrySizeUsd: staticMinUsd,
-  });
-  const belowTicket = belowEffectiveMinTicket(sizeUsd, {
-    entrySizeFloorUsd: floorUsd,
-    minEntrySizeUsd: staticMinUsd,
-    minEntrySizePct: minPct,
-    equityUsd,
-  });
+  // The min-ticket skip is Blood-primary now: the committed fixture's
+  // expected values are the frozen oracle (no TS recompute).
+  const belowFixed = c.expected_below_fixed_min;
+  const belowTicket = c.expected_below_min_ticket;
   const capped = applyEntryPercentageCeiling(sizeUsd, equityUsd, maxPct);
   const cappedMicro = usdToMicroUsd(capped) ?? 0n;
   const maxCap = dynamicMaxEntrySizeUsd({
@@ -1156,9 +1143,9 @@ const ticketSizing = {
     const stale: Diff[] = [];
     for (const c of parsed.data.cases) {
       const want = ticketSizingExpect(c);
+      // belowFixed/belowTicket are frozen fixture expectations (the TS oracle
+      // is deleted); only the still-TypeScript cap/ceiling math is recomputed.
       const bools: ReadonlyArray<readonly [string, boolean, boolean]> = [
-        ["belowFixed", want.belowFixed, c.expected_below_fixed_min],
-        ["belowTicket", want.belowTicket, c.expected_below_min_ticket],
         ["clamped", want.clamped, c.expected_clamped],
       ];
       for (const [label, got, stored] of bools) {

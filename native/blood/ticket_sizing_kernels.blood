@@ -1,7 +1,9 @@
 // Ticket/sizing integer comparison kernels (money-float audit F10).
 //
 // Three oracles must agree:
-// - TS oracle: `belowEffectiveMinTicket` / `applyEntryPercentageCeiling` /
+// - Frozen fixture oracle: `native/blood/fixtures/ticket-sizing-cases.json`
+//   (the TS `belowEffectiveMinTicket` oracle is retired — phase 4 batch 4);
+//   the cap/lane fields still compare with `applyEntryPercentageCeiling` /
 //   `dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd` in `engine/entry-sizing.ts`
 //   and `engine/cycle/program-policy.ts` (production gates compare micro-USD)
 // - Lean twin: `min_ticket_blocks`, `dynamic_min_ticket_cents`,

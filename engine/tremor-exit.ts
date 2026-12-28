@@ -51,7 +51,7 @@ export interface TremorPositionState {
   readonly hasRecoveredSinceArm: boolean;
 }
 
-type TremorExitReason = "bounce" | "rebreak";
+export type TremorExitReason = "bounce" | "rebreak";
 
 export interface TremorExitVerdict {
   readonly exit: boolean;
@@ -65,20 +65,6 @@ export interface TremorExitVerdict {
   /** `[tremor-exit] ...` reasoning when `exit` is true, else null. */
   readonly reasoning: string | null;
 }
-
-export interface TremorStepInput {
-  readonly state: TremorPositionState | null | undefined;
-  readonly pnlPct: number;
-  readonly nowMs: number;
-  readonly config: TremorExitConfig;
-}
-
-const EMPTY_STATE: TremorPositionState = {
-  tremorTimestampsMs: [],
-  inDip: false,
-  severeHitAtMs: null,
-  hasRecoveredSinceArm: false,
-};
 
 function finiteOrDefault(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
@@ -116,7 +102,7 @@ export function normalizeTremorExitConfig(config: TremorExitConfig): {
   };
 }
 
-function tremorReasoning(input: {
+export function tremorReasoning(input: {
   readonly reason: TremorExitReason;
   readonly pnlBps: number;
   readonly tremorCount: number;
@@ -133,135 +119,6 @@ function tremorReasoning(input: {
   return `[tremor-exit] ${input.reason} exit — ${detail}`;
 }
 
-function pruneTremorState(prior: TremorPositionState, nowMs: number) {
-  const timestamps = prior.tremorTimestampsMs.filter(
-    (timestampMs) => Number.isFinite(timestampMs) && nowMs - timestampMs <= TREMOR_EXIT_WINDOW_MS,
-  );
-  const severeHitAtMs =
-    prior.severeHitAtMs !== null &&
-    Number.isFinite(prior.severeHitAtMs) &&
-    nowMs - prior.severeHitAtMs <= TREMOR_EXIT_WINDOW_MS
-      ? prior.severeHitAtMs
-      : null;
-  return { timestamps, severeHitAtMs };
-}
-
-function advanceTremorState(
-  prior: TremorPositionState,
-  pnlBps: number,
-  nowMs: number,
-  config: NonNullable<ReturnType<typeof normalizeTremorExitConfig>>,
-) {
-  const { timestamps, severeHitAtMs: priorSevereHitAtMs } = pruneTremorState(prior, nowMs);
-  let inDip = prior.inDip;
-  let severeHitAtMs = priorSevereHitAtMs;
-  // A severe single dip arms immediately and refreshes the severe anchor.
-  if (pnlBps <= config.severeDropBps) severeHitAtMs = nowMs;
-  // Hysteresis: recovery to rearmBps clears the dip; only a fresh crossing
-  // at/below dropBps counts as another tremor (a prolonged dip counts once).
-  if (pnlBps >= config.rearmBps) {
-    inDip = false;
-  } else if (pnlBps <= config.dropBps && !inDip) {
-    timestamps.push(nowMs);
-    inDip = true;
-  }
-  const tremorCount = timestamps.length;
-  const severeFresh = severeHitAtMs !== null && nowMs - severeHitAtMs <= TREMOR_EXIT_WINDOW_MS;
-  const armed = tremorCount >= config.minDrops || severeFresh;
-  let hasRecoveredSinceArm = prior.hasRecoveredSinceArm;
-  if (!armed) hasRecoveredSinceArm = false;
-  else if (pnlBps >= config.rearmBps) hasRecoveredSinceArm = true;
-  return {
-    state: { tremorTimestampsMs: timestamps, inDip, severeHitAtMs, hasRecoveredSinceArm },
-    tremorCount,
-    severeFresh,
-    armed,
-  };
-}
-
-function tremorExitReason(
-  armed: boolean,
-  pnlBps: number,
-  tremorCount: number,
-  hasRecoveredSinceArm: boolean,
-  config: NonNullable<ReturnType<typeof normalizeTremorExitConfig>>,
-): TremorExitReason | null {
-  if (!armed) return null;
-  if (pnlBps >= config.bounceExitBps) return "bounce";
-  if (
-    (hasRecoveredSinceArm && pnlBps <= config.rebreakBps) ||
-    (tremorCount >= config.minDrops + 1 && pnlBps <= config.dropBps)
-  ) {
-    return "rebreak";
-  }
-  return null;
-}
-
-/**
- * Pure integer-bps tremor step. Invalid `pnlPct`/`nowMs`, or a disabled
- * (`minDrops <= 0`) config, returns `exit: false` and the prior state
- * unchanged (no state corruption).
- */
-export function evaluateTremorStep(input: TremorStepInput): TremorExitVerdict {
-  const prior = input.state ?? EMPTY_STATE;
-  if (!Number.isFinite(input.pnlPct) || !Number.isFinite(input.nowMs)) {
-    return {
-      exit: false,
-      reason: null,
-      valid: false,
-      pnlBps: null,
-      tremorCount: prior.tremorTimestampsMs.length,
-      armed: false,
-      state: prior,
-      reasoning: null,
-    };
-  }
-  const config = normalizeTremorExitConfig(input.config);
-  const pnlBps = Math.round(input.pnlPct * 10_000);
-  if (config === null) {
-    return {
-      exit: false,
-      reason: null,
-      valid: false,
-      pnlBps,
-      tremorCount: prior.tremorTimestampsMs.length,
-      armed: false,
-      state: prior,
-      reasoning: null,
-    };
-  }
-
-  const next = advanceTremorState(prior, pnlBps, input.nowMs, config);
-  const reason = tremorExitReason(
-    next.armed,
-    pnlBps,
-    next.tremorCount,
-    next.state.hasRecoveredSinceArm,
-    config,
-  );
-  return {
-    exit: reason !== null,
-    reason,
-    valid: true,
-    pnlBps,
-    tremorCount: next.tremorCount,
-    armed: next.armed,
-    state: next.state,
-    reasoning:
-      reason === null
-        ? null
-        : tremorReasoning({
-            reason,
-            pnlBps,
-            tremorCount: next.tremorCount,
-            severeFresh: next.severeFresh,
-            dropBps: config.dropBps,
-            bounceExitBps: config.bounceExitBps,
-            rebreakBps: config.rebreakBps,
-          }),
-  };
-}
-
 /**
  * Bounded per-position tremor memory (in-process only). Mirrors
  * `FallingKnifeHysteresisTracker`: a Map capped with `setBoundedMap`.
@@ -271,28 +128,6 @@ export class TremorTracker {
 
   get(positionId: string): TremorPositionState | undefined {
     return this.states.get(positionId);
-  }
-
-  /**
-   * Evaluate one observation and persist the resulting state. Invalid /
-   * disabled observations never overwrite prior state (fail-closed).
-   */
-  evaluate(
-    positionId: string,
-    pnlPct: number,
-    nowMs: number,
-    config: TremorExitConfig,
-  ): TremorExitVerdict {
-    const verdict = evaluateTremorStep({
-      state: this.states.get(positionId),
-      pnlPct,
-      nowMs,
-      config,
-    });
-    if (verdict.valid) {
-      setBoundedMap(this.states, positionId, verdict.state, MAX_TRACKED_TREMOR_POSITIONS);
-    }
-    return verdict;
   }
 
   /** Persist a verdict computed elsewhere (the Blood-wired path). */

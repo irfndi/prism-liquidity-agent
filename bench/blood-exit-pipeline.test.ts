@@ -23,7 +23,6 @@ import {
   type ExitCooldownConfig,
 } from "../engine/cooldown.js";
 import { evaluateMakerUnwind } from "../engine/maker-unwind.js";
-import { evaluateTremorStep } from "../engine/tremor-exit.js";
 import {
   settlementLegsFixedUsd,
   settlementShortfallBlocks,
@@ -35,7 +34,8 @@ import {
   evaluateTremorExitKernel,
   type CooldownArmKernelInput,
 } from "../engine/cycle/blood-exit-pipeline.js";
-import type { PoolCooldown } from "../engine/types.js";
+import type { TremorPositionState } from "../engine/tremor-exit.js";
+import type { JsonValue, PoolCooldown } from "../engine/types.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE_DIR = join(ROOT, "native/blood");
@@ -59,6 +59,21 @@ class FailingWorker extends BloodKernelWorker {
   }
   override requestBatch(): Promise<BloodKernelBatchOutcome[]> {
     return Promise.reject(new Error("simulated worker failure"));
+  }
+}
+
+class ReplyWorker extends BloodKernelWorker {
+  readonly calls: Array<{ family: string; args: JsonValue }> = [];
+  private readonly reply: () => Promise<string>;
+
+  constructor(reply: () => Promise<string>) {
+    super({ binary: null });
+    this.reply = reply;
+  }
+
+  override request(family: string, args: JsonValue): Promise<string> {
+    this.calls.push({ family, args });
+    return this.reply();
   }
 }
 
@@ -257,8 +272,40 @@ const ARM_FIXTURES: ReadonlyArray<{ name: string; input: CooldownArmKernelInput 
 
 const TREMOR_CONFIG = { minDrops: 2, dropPct: 0.05, bouncePct: 0.025 };
 
-const TREMOR_FIXTURES = [
-  { name: "no-state-dip", state: undefined, pnlPct: -0.06, nowMs: 1_000_000 },
+// Frozen oracle for the retired TypeScript `evaluateTremorStep` predicate
+// (Phase 4 batch 7); the committed `tremor-exit-cases.json` is the same oracle.
+interface TremorExpectation {
+  readonly exit: boolean;
+  readonly reason: "bounce" | "rebreak" | null;
+  readonly tremorCount: number;
+  readonly armed: boolean;
+  readonly inDip: boolean;
+  readonly severeHitAtMs: number | null;
+  readonly hasRecoveredSinceArm: boolean;
+}
+
+const TREMOR_FIXTURES: ReadonlyArray<{
+  readonly name: string;
+  readonly state: TremorPositionState | undefined;
+  readonly pnlPct: number;
+  readonly nowMs: number;
+  readonly expected: TremorExpectation;
+}> = [
+  {
+    name: "no-state-dip",
+    state: undefined,
+    pnlPct: -0.06,
+    nowMs: 1_000_000,
+    expected: {
+      exit: false,
+      reason: null,
+      tremorCount: 1,
+      armed: false,
+      inDip: true,
+      severeHitAtMs: null,
+      hasRecoveredSinceArm: false,
+    },
+  },
   {
     name: "second-dip-bounce",
     state: {
@@ -269,6 +316,15 @@ const TREMOR_FIXTURES = [
     },
     pnlPct: -0.06,
     nowMs: 1_000_000,
+    expected: {
+      exit: false,
+      reason: null,
+      tremorCount: 2,
+      armed: true,
+      inDip: true,
+      severeHitAtMs: null,
+      hasRecoveredSinceArm: false,
+    },
   },
   {
     name: "armed-bounce",
@@ -280,6 +336,15 @@ const TREMOR_FIXTURES = [
     },
     pnlPct: -0.02,
     nowMs: 1_000_000,
+    expected: {
+      exit: true,
+      reason: "bounce",
+      tremorCount: 2,
+      armed: true,
+      inDip: false,
+      severeHitAtMs: null,
+      hasRecoveredSinceArm: true,
+    },
   },
   {
     name: "severe-rebreak",
@@ -291,8 +356,31 @@ const TREMOR_FIXTURES = [
     },
     pnlPct: -0.09,
     nowMs: 1_000_000,
+    expected: {
+      exit: false,
+      reason: null,
+      tremorCount: 2,
+      armed: true,
+      inDip: true,
+      severeHitAtMs: 1_000_000,
+      hasRecoveredSinceArm: false,
+    },
   },
 ];
+
+function expectTremorVerdict(
+  result: Awaited<ReturnType<typeof evaluateTremorExitKernel>>,
+  expected: TremorExpectation,
+  label?: string,
+): void {
+  expect(result.exit, label).toBe(expected.exit);
+  expect(result.reason, label).toBe(expected.reason);
+  expect(result.tremorCount, label).toBe(expected.tremorCount);
+  expect(result.armed, label).toBe(expected.armed);
+  expect(result.state.inDip, label).toBe(expected.inDip);
+  expect(result.state.severeHitAtMs, label).toBe(expected.severeHitAtMs);
+  expect(result.state.hasRecoveredSinceArm, label).toBe(expected.hasRecoveredSinceArm);
+}
 
 const MAKER_FIXTURES = [
   {
@@ -421,20 +509,6 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
       const result = await computeCooldownArmKernel(fixture.input, { worker, env: {} });
       expect(result, fixture.name).toEqual(tsCooldownArm(fixture.input));
     }
-    for (const fixture of TREMOR_FIXTURES) {
-      const result = await evaluateTremorExitKernel(
-        { positionId: fixture.name, ...fixture, config: TREMOR_CONFIG },
-        { worker, env: {} },
-      );
-      expect(result, fixture.name).toEqual(
-        evaluateTremorStep({
-          state: fixture.state,
-          pnlPct: fixture.pnlPct,
-          nowMs: fixture.nowMs,
-          config: TREMOR_CONFIG,
-        }),
-      );
-    }
     for (const fixture of MAKER_FIXTURES) {
       const result = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
         worker,
@@ -466,20 +540,6 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
       const result = await computeCooldownArmKernel(fixture.input, { worker, env });
       expect(result, fixture.name).toEqual(tsCooldownArm(fixture.input));
     }
-    for (const fixture of TREMOR_FIXTURES) {
-      const result = await evaluateTremorExitKernel(
-        { positionId: fixture.name, ...fixture, config: TREMOR_CONFIG },
-        { worker, env },
-      );
-      expect(result, fixture.name).toEqual(
-        evaluateTremorStep({
-          state: fixture.state,
-          pnlPct: fixture.pnlPct,
-          nowMs: fixture.nowMs,
-          config: TREMOR_CONFIG,
-        }),
-      );
-    }
     for (const fixture of MAKER_FIXTURES) {
       const result = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
         worker,
@@ -504,47 +564,136 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
     }
   });
 
-  it("shadow mismatch returns the TypeScript value and records the mismatch", async () => {
+  it("tremor-exit is Blood primary with the worker flag off and ignores shadow mode", async () => {
     resetBloodKernelShadowStats();
-    const worker = new RecordingWorker({ binary: null });
-    worker.response = (items) =>
-      items.map((item) => ({
-        family: item.family,
-        ok: true,
-        result: JSON.stringify([
+    const worker = new ReplyWorker(() =>
+      Promise.resolve(
+        JSON.stringify([
           {
-            name: "exit-tremor-shadow",
+            name: "exit-tremor-armed-bounce",
             exit: true,
             reason: 1,
-            tremor_count: 99,
+            tremor_count: 2,
             armed: true,
-            next_timestamps_ms: [],
+            next_timestamps_ms: [900_000, 950_000],
             next_in_dip: false,
             next_severe_hit_at_ms: null,
-            next_has_recovered_since_arm: false,
+            next_has_recovered_since_arm: true,
           },
         ]),
-      }));
-    const env = { [BLOOD_KERNEL_SHADOW_FLAG]: "1" };
-    const fixture = { state: undefined, pnlPct: -0.06, nowMs: 1_000_000 };
-    const result = await evaluateTremorExitKernel(
-      { positionId: "shadow-pool", ...fixture, config: TREMOR_CONFIG },
-      { worker, env, pool: "pool-shadow" },
+      ),
     );
-    expect(result).toEqual(
-      evaluateTremorStep({
+    const fixture = TREMOR_FIXTURES.find((item) => item.name === "armed-bounce")!;
+    const result = await evaluateTremorExitKernel(
+      {
+        positionId: fixture.name,
         state: fixture.state,
         pnlPct: fixture.pnlPct,
         nowMs: fixture.nowMs,
         config: TREMOR_CONFIG,
-      }),
+      },
+      { worker, env: { PRISM_BLOOD_KERNEL_WORKER: "0", [BLOOD_KERNEL_SHADOW_FLAG]: "1" } },
     );
-    expect(bloodKernelShadowStats(env)).toMatchObject({
-      calls: 1,
-      mismatches: 1,
-      fallbacks: 0,
-      lastMismatchFamily: "tremor-exit",
-    });
+    expect(worker.calls).toHaveLength(1);
+    expect(worker.calls[0]?.family).toBe("tremor-exit");
+    expectTremorVerdict(result, fixture.expected, fixture.name);
+    expect(result.valid).toBe(true);
+    expect(result.reasoning).toContain("[tremor-exit] bounce exit");
+    expect(bloodKernelShadowStats({})).toMatchObject({ calls: 1, mismatches: 0, fallbacks: 0 });
+  });
+
+  it("tremor-exit fails safe (no exit, prior state unchanged) when Blood is unavailable", async () => {
+    const seeded = TREMOR_FIXTURES.find((item) => item.name === "armed-bounce")!;
+    const missing = await evaluateTremorExitKernel(
+      {
+        positionId: seeded.name,
+        state: seeded.state,
+        pnlPct: seeded.pnlPct,
+        nowMs: seeded.nowMs,
+        config: TREMOR_CONFIG,
+      },
+      { env: { PRISM_BLOOD_BIN: join(tmpdir(), "definitely-missing-tremor-exit-bin") } },
+    );
+    expect(missing.valid).toBe(false);
+    expect(missing.exit).toBe(false);
+    expect(missing.reasoning).toBeNull();
+    expect(missing.state).toEqual(seeded.state);
+    expect(missing.tremorCount).toBe(2);
+
+    const failing = await evaluateTremorExitKernel(
+      {
+        positionId: seeded.name,
+        state: seeded.state,
+        pnlPct: seeded.pnlPct,
+        nowMs: seeded.nowMs,
+        config: TREMOR_CONFIG,
+      },
+      { worker: new FailingWorker({ binary: null }), env: {} },
+    );
+    expect(failing.valid).toBe(false);
+    expect(failing.exit).toBe(false);
+    expect(failing.state).toEqual(seeded.state);
+
+    const malformed = await evaluateTremorExitKernel(
+      {
+        positionId: seeded.name,
+        state: seeded.state,
+        pnlPct: seeded.pnlPct,
+        nowMs: seeded.nowMs,
+        config: TREMOR_CONFIG,
+      },
+      { worker: new ReplyWorker(() => Promise.resolve("not-json")), env: {} },
+    );
+    expect(malformed.valid).toBe(false);
+    expect(malformed.exit).toBe(false);
+    expect(malformed.state).toEqual(seeded.state);
+
+    const mismatched = await evaluateTremorExitKernel(
+      {
+        positionId: seeded.name,
+        state: seeded.state,
+        pnlPct: seeded.pnlPct,
+        nowMs: seeded.nowMs,
+        config: TREMOR_CONFIG,
+      },
+      {
+        worker: new ReplyWorker(() => Promise.resolve(JSON.stringify([{ name: "wrong" }]))),
+        env: {},
+      },
+    );
+    expect(mismatched.valid).toBe(false);
+    expect(mismatched.exit).toBe(false);
+    expect(mismatched.state).toEqual(seeded.state);
+  });
+
+  it("tremor-exit fails safe without dispatching on disabled config and invalid inputs", async () => {
+    const worker = new ReplyWorker(() => Promise.reject(new Error("must not be called")));
+    const disabled = await evaluateTremorExitKernel(
+      {
+        positionId: "disabled",
+        state: undefined,
+        pnlPct: -0.075,
+        nowMs: 1_000_000,
+        config: { ...TREMOR_CONFIG, minDrops: 0 },
+      },
+      { worker, env: {} },
+    );
+    expect(disabled.valid).toBe(false);
+    expect(disabled.exit).toBe(false);
+    const invalidPnl = await evaluateTremorExitKernel(
+      {
+        positionId: "bad-pnl",
+        state: undefined,
+        pnlPct: Number.NaN,
+        nowMs: 1_000_000,
+        config: TREMOR_CONFIG,
+      },
+      { worker, env: {} },
+    );
+    expect(invalidPnl.valid).toBe(false);
+    expect(invalidPnl.exit).toBe(false);
+    expect(invalidPnl.pnlBps).toBeNull();
+    expect(worker.calls).toHaveLength(0);
   });
 
   it("batches all kernels needed for a cooldown arm into one request", async () => {
@@ -599,14 +748,8 @@ describe.skipIf(!hasBloodToolchain())("Blood exit pipeline flag-on parity", () =
           { positionId: fixture.name, ...fixture, config: TREMOR_CONFIG },
           { worker, env },
         );
-        expect(result, fixture.name).toEqual(
-          evaluateTremorStep({
-            state: fixture.state,
-            pnlPct: fixture.pnlPct,
-            nowMs: fixture.nowMs,
-            config: TREMOR_CONFIG,
-          }),
-        );
+        expect(result.valid, fixture.name).toBe(true);
+        expectTremorVerdict(result, fixture.expected, fixture.name);
       }
       for (const fixture of MAKER_FIXTURES) {
         const result = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {

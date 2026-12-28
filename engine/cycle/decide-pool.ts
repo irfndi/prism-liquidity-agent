@@ -31,7 +31,6 @@
 import { trailingDrawdownBreached } from "../capital-exit-guards.js";
 import { ENTRY_SIZE_CAP_USD } from "../entry-sizing.js";
 import {
-  belowEffectiveMinTicket,
   computeEntrySizeUsd,
   dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
@@ -72,6 +71,7 @@ import {
   type SignalWeights,
 } from "../types.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
+import { driftGateRejectedFromFacts } from "../pool-facts.js";
 import {
   bpsToFraction,
   bpsToPercent,
@@ -239,11 +239,10 @@ export function feeIlEnterFloorRejected(context: QuantizedPoolContext): boolean 
   return pool.feeIlRatioPpm < policy.feeIlHardFloorPpm;
 }
 
-/** [drift-gate] quantized integer-bin drift floor (strict `<`). */
+/** [drift-gate] bps drift floor over the venue-normalized PoolFacts. */
 export function driftEnterGateRejected(context: QuantizedPoolContext): boolean {
   const { pool, policy } = context;
-  if (pool.netDriftBins === null || policy.maxNegativeDriftBins === null) return true;
-  return pool.netDriftBins < policy.maxNegativeDriftBins;
+  return driftGateRejectedFromFacts(pool.facts, policy.maxNegativeDriftBins);
 }
 
 // oxlint-disable-next-line complexity -- candidate gate argument projection onto the shared quantized oracle.
@@ -927,11 +926,7 @@ function replayMinTicketReject(
     minEntrySizeUsd,
     minEntrySizePct,
   });
-  return belowEffectiveMinTicket(proposedSizeUsd, {
-    minEntrySizeUsd,
-    minEntrySizePct,
-    equityUsd,
-  })
+  return proposedSizeUsd > 0 && usdBelowUsdThreshold(proposedSizeUsd, undefined, effectiveMin)
     ? {
         tag: "[min-ticket]",
         reasoning: `[min-ticket] proposed $${proposedSizeUsd.toFixed(2)} < minimum ticket $${effectiveMin.toFixed(2)} — skipped, not raised`,

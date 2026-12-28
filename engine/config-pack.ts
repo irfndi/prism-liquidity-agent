@@ -57,19 +57,8 @@ export interface ConfigPackV1 {
   readonly signature: string;
 }
 
-export interface ConfigPackInput {
-  readonly schemaVersion?: ConfigPackSchemaVersion;
-  readonly packId: string;
-  readonly version: string;
-  readonly title: string;
-  readonly description?: string;
-  readonly creatorHandle: string;
-  readonly creatorPubkeyPem?: string;
-  readonly minEngineVersion: string;
-  readonly createdAt: string;
-  readonly changelog?: string;
-  readonly profileToml: string;
-}
+export type ConfigPackInput = Omit<PackFields, "schemaVersion" | "creatorPubkeyPem"> &
+  Partial<Pick<PackFields, "schemaVersion" | "creatorPubkeyPem">>;
 
 export type ConfigPackErrorCode =
   | "invalid_schema"
@@ -124,19 +113,7 @@ export type ConfigPackVerifyResult =
       readonly reason: string;
     };
 
-interface PackFields {
-  readonly schemaVersion: ConfigPackSchemaVersion;
-  readonly packId: string;
-  readonly version: string;
-  readonly title: string;
-  readonly description?: string;
-  readonly creatorHandle: string;
-  readonly creatorPubkeyPem: string;
-  readonly minEngineVersion: string;
-  readonly createdAt: string;
-  readonly changelog?: string;
-  readonly profileToml: string;
-}
+type PackFields = Omit<ConfigPackV1, "sha256" | "signature">;
 
 interface ValidatedPack {
   readonly fields: PackFields;
@@ -150,35 +127,9 @@ interface ExtractedPackRecord {
   readonly signature: string;
 }
 
-interface MutablePackFields {
-  schemaVersion: ConfigPackSchemaVersion;
-  packId: string;
-  version: string;
-  title: string;
-  description?: string;
-  creatorHandle: string;
-  creatorPubkeyPem: string;
-  minEngineVersion: string;
-  createdAt: string;
-  changelog?: string;
-  profileToml: string;
-}
+type MutablePackFields = { -readonly [K in keyof PackFields]: PackFields[K] };
 
-interface MutablePack {
-  schemaVersion: ConfigPackSchemaVersion;
-  packId: string;
-  version: string;
-  title: string;
-  description?: string;
-  creatorHandle: string;
-  creatorPubkeyPem: string;
-  minEngineVersion: string;
-  createdAt: string;
-  changelog?: string;
-  profileToml: string;
-  sha256: string;
-  signature: string;
-}
+type MutablePack = { -readonly [K in keyof ConfigPackV1]: ConfigPackV1[K] };
 
 interface SanitizedProfile {
   readonly values: ReadonlyMap<string, string>;

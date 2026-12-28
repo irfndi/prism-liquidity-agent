@@ -27,13 +27,7 @@ export interface LockfileData {
 }
 
 /** Mutable builder shape for the optional identity fields. */
-interface MutableLockfileData {
-  pid: number;
-  timestamp: number;
-  processStartTime?: string;
-  bootId?: string;
-  command?: string;
-}
+type MutableLockfileData = { -readonly [K in keyof LockfileData]: LockfileData[K] };
 
 const LockfileJsonSchema = Schema.fromJsonString(
   Schema.Struct({

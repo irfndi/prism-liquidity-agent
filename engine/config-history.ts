@@ -25,6 +25,7 @@ import {
   parseDotEnvText,
   readConfigFile,
   redactConfigValue,
+  type ConfigLayerMaps,
 } from "./config-toml.js";
 import { KNOWN_CONFIG_KEYS, isEnvOnlyConfigKey, isSecretConfigKey } from "./config/fields.js";
 import { loadPrismTomlLayer } from "./config/prism-toml.js";
@@ -88,15 +89,6 @@ const ConfigHistoryEventJsonSchema = Schema.fromJsonString(
   }),
 );
 
-interface ConfigSnapshotLayers {
-  readonly rawEnv?: Readonly<Record<string, string | undefined>> | undefined;
-  readonly dotEnv?: ReadonlyMap<string, string> | undefined;
-  readonly toml?: ReadonlyMap<string, string> | undefined;
-  readonly db?: ReadonlyMap<string, string> | undefined;
-  readonly prismToml?: ReadonlyMap<string, string> | undefined;
-  readonly preset?: ReadonlyMap<string, string> | undefined;
-}
-
 function isSetValue(key: string, value: string | undefined): value is string {
   return value !== undefined && (value !== "" || INTENTIONAL_EMPTY_KEYS.has(key));
 }
@@ -104,7 +96,7 @@ function isSetValue(key: string, value: string | undefined): value is string {
 // oxlint-disable-next-line complexity -- ordered layer precedence with empty-string-as-unset rules.
 function layerValue(
   key: string,
-  layers: ConfigSnapshotLayers,
+  layers: ConfigLayerMaps,
 ): { readonly value: string; readonly layer: string } | null {
   const prism = layers.prismToml?.get(key);
   if (isSetValue(key, prism)) return { value: prism, layer: "toml" };
@@ -129,7 +121,7 @@ function layerValue(
  * through `redactConfigValue` as defense-in-depth against credential-looking
  * strings in ordinary keys.
  */
-function buildConfigSnapshot(layers: ConfigSnapshotLayers) {
+function buildConfigSnapshot(layers: ConfigLayerMaps) {
   const entries: Array<[string, string]> = [];
   for (const key of KNOWN_CONFIG_KEYS) {
     if (isSecretConfigKey(key) || isEnvOnlyConfigKey(key)) continue;

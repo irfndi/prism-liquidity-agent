@@ -33,7 +33,7 @@ import {
 } from "../market-runner.js";
 import { resolveActiveBandDepthUsd, resolveFrameValuedBins } from "./active-band-depth.js";
 import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
-import { belowEnterMinTicket } from "./entry-min-ticket.js";
+import { belowEnterMinTicketEffect } from "./entry-min-ticket.js";
 import { resolveRunnerSlotClaim, runnerSlotClaimFor } from "./runner-slot-claim.js";
 import {
   applyNormalEntryRangeFields,
@@ -119,6 +119,26 @@ function capitalTicketCeilingUsd(rt: LiveProgramRuntime, equityUsd: number): num
   return rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY;
 }
 
+interface NormalRotationPlan {
+  readonly worst: {
+    readonly positionId: string;
+    readonly poolAddress: string;
+    readonly feeAprPct: number;
+    readonly tvlUsd: number;
+  };
+  readonly candidateSizeUsd: number;
+  readonly candidateNetApr: number;
+  readonly candidateTimeInRangePct: number;
+  readonly candidateShareEstimate: number;
+  readonly rotationAprMult: number;
+  readonly rotationCosts: {
+    readonly harvestCostUsd: number;
+    readonly conversionCostPct: number;
+    readonly minAgeMs: number;
+  };
+  readonly requiredNetAprPct: number;
+}
+
 interface ActiveDepthCappedSize {
   readonly sizeUsd: number;
   readonly tag: string;
@@ -145,14 +165,16 @@ function runnerRotationSizeAllowed(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
   runnerSizeUsd: number,
-): boolean {
-  if (!(runnerSizeUsd > 0)) return false;
-  if (!belowEnterMinTicket(rt, frame, runnerSizeUsd)) return true;
-  logger.info(
-    "[rotation] runner rotation withheld — depth-capped challenger below effective min ticket",
-    { pool: frame.poolAddress, challengerSizeUsd: runnerSizeUsd },
-  );
-  return false;
+): Effect.Effect<boolean> {
+  if (!(runnerSizeUsd > 0)) return Effect.succeed(false);
+  return Effect.gen(function* () {
+    if (!(yield* belowEnterMinTicketEffect(rt, frame, runnerSizeUsd))) return true;
+    logger.info(
+      "[rotation] runner rotation withheld — depth-capped challenger below effective min ticket",
+      { pool: frame.poolAddress, challengerSizeUsd: runnerSizeUsd },
+    );
+    return false;
+  });
 }
 
 export function runEnterSlotPhase(
@@ -217,7 +239,7 @@ export function runEnterSlotPhase(
               runnerDepthCapUsd === null
                 ? rawRunnerSizeUsd
                 : Math.min(rawRunnerSizeUsd, runnerDepthCapUsd);
-            if (!runnerRotationSizeAllowed(rt, frame, runnerSizeUsd)) return;
+            if (!(yield* runnerRotationSizeAllowed(rt, frame, runnerSizeUsd))) return;
             const harvestCostUsd = rotationCosts.harvestCostUsd;
             const conversionCostPct = rotationCosts.conversionCostPct;
 
@@ -1070,88 +1092,91 @@ export function runEnterSlotPhase(
           candidateTimeInRangePct: number,
           candidateRange: { readonly lowerBinId: number; readonly upperBinId: number } | null,
           valuedBins: ReadonlyArray<ValuedBinUsd> | null,
-        ) {
-          const normalIncumbents = Array.from(rt.trackedPositions.values()).filter(
-            (position) => !position.positionMode,
-          );
-          if (normalIncumbents.length === 0) return null;
-          const candidatePoolExposureUsd = Array.from(rt.trackedPositions.values())
-            .filter((position) => position.poolAddress === frame.poolAddress)
-            .reduce((sum, position) => sum + Math.max(position.currentValueUsd, 0), 0);
-          const perPoolHeadroomUsd = Math.max(
-            frame.portfolioValueUsd * rt.config.maxPerPoolAllocationPct - candidatePoolExposureUsd,
-            0,
-          );
-          const candidateSizeUsd = Math.min(proposedSizeUsd, perPoolHeadroomUsd);
-          if (!(candidateSizeUsd > 0)) return null;
-          if (belowEnterMinTicket(rt, frame, candidateSizeUsd)) return null;
-          const rotationCosts = resolveRotationCosts(
-            rt.config.feeCaptureHarvestCostUsd,
-            rt.config.feeCaptureConversionCostPct,
-            rt.config.minYieldExitAgeMs,
-          );
-          const incumbentNetAprs = incumbentNetAprByPositionId(
-            rt.trackedPositions.values(),
-            frame.poolAddress,
-            rt.poolFeeAprByAddress,
-            rotationCosts.harvestCostUsd,
-            rotationCosts.conversionCostPct,
-            timeInRangePctForPosition,
-          );
-          const worst = lowestAprHeldPosition(
-            normalIncumbents.map((position) => ({
-              positionId: position.positionId,
-              poolAddress: position.poolAddress,
-              openedAt: position.timestamp,
-            })),
-            rt.poolFeeAprByAddress,
-            frame.poolAddress,
-            {
-              minAgeMs: rotationCosts.minAgeMs,
-              nowMs: Date.now(),
-              selectionScoreByPositionId: incumbentNetAprs,
-            },
-          );
-          if (!worst) return null;
-          const candidateShareEstimate =
-            candidateRange === null
-              ? 0
-              : rangeActiveShare({
-                  positionSizeUsd: candidateSizeUsd,
-                  poolTvlUsd: frame.pool.tvlUsd,
-                  binStep: frame.pool.binStep,
-                  activeBinId: frame.pool.activeBinId,
-                  lowerBinId: candidateRange.lowerBinId,
-                  upperBinId: candidateRange.upperBinId,
-                  valuedBins,
-                });
-          const candidateNetApr = runnerNetAprPct({
-            grossAprPct: frame.poolFeeAprPct,
-            poolTvlUsd: frame.pool.tvlUsd,
-            shareEstimate: candidateShareEstimate,
-            harvestCostUsd: rotationCosts.harvestCostUsd,
-            conversionCostPct: rotationCosts.conversionCostPct,
-            positionSizeUsd: candidateSizeUsd,
-            timeInRangePct: candidateTimeInRangePct,
+        ): Effect.Effect<NormalRotationPlan | null, never> {
+          return Effect.gen(function* () {
+            const normalIncumbents = Array.from(rt.trackedPositions.values()).filter(
+              (position) => !position.positionMode,
+            );
+            if (normalIncumbents.length === 0) return null;
+            const candidatePoolExposureUsd = Array.from(rt.trackedPositions.values())
+              .filter((position) => position.poolAddress === frame.poolAddress)
+              .reduce((sum, position) => sum + Math.max(position.currentValueUsd, 0), 0);
+            const perPoolHeadroomUsd = Math.max(
+              frame.portfolioValueUsd * rt.config.maxPerPoolAllocationPct -
+                candidatePoolExposureUsd,
+              0,
+            );
+            const candidateSizeUsd = Math.min(proposedSizeUsd, perPoolHeadroomUsd);
+            if (!(candidateSizeUsd > 0)) return null;
+            if (yield* belowEnterMinTicketEffect(rt, frame, candidateSizeUsd)) return null;
+            const rotationCosts = resolveRotationCosts(
+              rt.config.feeCaptureHarvestCostUsd,
+              rt.config.feeCaptureConversionCostPct,
+              rt.config.minYieldExitAgeMs,
+            );
+            const incumbentNetAprs = incumbentNetAprByPositionId(
+              rt.trackedPositions.values(),
+              frame.poolAddress,
+              rt.poolFeeAprByAddress,
+              rotationCosts.harvestCostUsd,
+              rotationCosts.conversionCostPct,
+              timeInRangePctForPosition,
+            );
+            const worst = lowestAprHeldPosition(
+              normalIncumbents.map((position) => ({
+                positionId: position.positionId,
+                poolAddress: position.poolAddress,
+                openedAt: position.timestamp,
+              })),
+              rt.poolFeeAprByAddress,
+              frame.poolAddress,
+              {
+                minAgeMs: rotationCosts.minAgeMs,
+                nowMs: Date.now(),
+                selectionScoreByPositionId: incumbentNetAprs,
+              },
+            );
+            if (!worst) return null;
+            const candidateShareEstimate =
+              candidateRange === null
+                ? 0
+                : rangeActiveShare({
+                    positionSizeUsd: candidateSizeUsd,
+                    poolTvlUsd: frame.pool.tvlUsd,
+                    binStep: frame.pool.binStep,
+                    activeBinId: frame.pool.activeBinId,
+                    lowerBinId: candidateRange.lowerBinId,
+                    upperBinId: candidateRange.upperBinId,
+                    valuedBins,
+                  });
+            const candidateNetApr = runnerNetAprPct({
+              grossAprPct: frame.poolFeeAprPct,
+              poolTvlUsd: frame.pool.tvlUsd,
+              shareEstimate: candidateShareEstimate,
+              harvestCostUsd: rotationCosts.harvestCostUsd,
+              conversionCostPct: rotationCosts.conversionCostPct,
+              positionSizeUsd: candidateSizeUsd,
+              timeInRangePct: candidateTimeInRangePct,
+            });
+            const rotationAprMult = rt.config.normalLaneRotationAprMult ?? 3;
+            const worstTarget = {
+              positionId: worst.positionId,
+              poolAddress: worst.poolAddress,
+              feeAprPct: worst.feeAprPct,
+              tvlUsd: worst.tvlUsd,
+            };
+            if (!shouldRotate(candidateNetApr, worstTarget, rotationAprMult)) return null;
+            return {
+              worst,
+              candidateSizeUsd,
+              candidateNetApr,
+              candidateTimeInRangePct,
+              candidateShareEstimate,
+              rotationAprMult,
+              rotationCosts,
+              requiredNetAprPct: worst.feeAprPct * rotationAprMult,
+            };
           });
-          const rotationAprMult = rt.config.normalLaneRotationAprMult ?? 3;
-          const worstTarget = {
-            positionId: worst.positionId,
-            poolAddress: worst.poolAddress,
-            feeAprPct: worst.feeAprPct,
-            tvlUsd: worst.tvlUsd,
-          };
-          if (!shouldRotate(candidateNetApr, worstTarget, rotationAprMult)) return null;
-          return {
-            worst,
-            candidateSizeUsd,
-            candidateNetApr,
-            candidateTimeInRangePct,
-            candidateShareEstimate,
-            rotationAprMult,
-            rotationCosts,
-            requiredNetAprPct: worst.feeAprPct * rotationAprMult,
-          };
         }
 
         function maybeRotateForNormalCandidate(
@@ -1166,20 +1191,20 @@ export function runEnterSlotPhase(
           ) {
             return Effect.void;
           }
-          if (belowEnterMinTicket(rt, frame, proposedSizeUsd)) {
-            logger.info(
-              "[rotation] normal rotation withheld — depth-capped challenger below effective min ticket",
-              { pool: frame.poolAddress, challengerSizeUsd: proposedSizeUsd },
-            );
-            return Effect.void;
-          }
           return Effect.gen(function* () {
+            if (yield* belowEnterMinTicketEffect(rt, frame, proposedSizeUsd)) {
+              logger.info(
+                "[rotation] normal rotation withheld — depth-capped challenger below effective min ticket",
+                { pool: frame.poolAddress, challengerSizeUsd: proposedSizeUsd },
+              );
+              return;
+            }
             // Rotation is a full replacement decision: vet the candidate with
             // the same final normal-lane gates (expected profit + token risk)
             // before evicting a real position.
             const vetting = yield* normalCandidateRotationVetted(proposedSizeUsd);
             if (!vetting.vetted) return;
-            const plan = resolveNormalRotationPlan(
+            const plan = yield* resolveNormalRotationPlan(
               proposedSizeUsd,
               vetting.candidateTimeInRangePct,
               vetting.candidateRange,

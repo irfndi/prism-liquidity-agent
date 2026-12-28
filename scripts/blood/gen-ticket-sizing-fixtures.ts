@@ -1,26 +1,50 @@
 // Generates the Blood parity fixture table for the ticket/sizing integer
 // comparison kernels (`native/blood/ticket_sizing_kernels.blood`).
 //
-// Oracle: `engine/entry-sizing.ts` (`belowEffectiveMinTicket`,
-// `applyEntryPercentageCeiling`, `dynamicMaxEntrySizeUsd`, `dynamicLaneMaxUsd`)
-// — the exact micro-USD helpers the ENTER sizing path calls (money-float audit
-// F10). Percentages are quantized to integer ppm for the Blood kernel; the
-// fixture inputs are on the ppm grid, and one off-grid row pins the rounding
-// projection. Expected values are the TS oracle's verdicts, so the fixture
-// cannot drift from it.
+// Frozen oracle: the committed fixture is the frozen contract for the
+// Blood-primary min-ticket skip (the TypeScript oracle was retired). The cap/
+// lane math still compares against the live TS helpers below (money-float
+// audit F10). Percentages are quantized to integer ppm for the Blood kernel;
+// the fixture inputs are on the ppm grid, and one off-grid row pins the
+// rounding projection.
 //
 // Regenerate with: bun run scripts/blood/gen-ticket-sizing-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  belowEffectiveMinTicket,
-  dynamicLaneMaxUsd,
-  dynamicMaxEntrySizeUsd,
-} from "../../engine/entry-sizing.js";
-import { usdToMicroUsd } from "../../engine/fixed-usd.js";
+import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing.js";
+import { compareUsdMicroTimes, usdToMicroUsd } from "../../engine/fixed-usd.js";
 import { applyEntryPercentageCeiling } from "../../engine/cycle/program-policy.js";
+
+function nonNegativeFinite(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/** Frozen fixture-authoring copy of the retired min-ticket predicate. */
+// oxlint-disable-next-line complexity -- frozen copy of the retired exact predicate.
+function frozenBelowEffectiveMinTicket(
+  sizeUsd: number | undefined,
+  input: {
+    readonly entrySizeFloorUsd?: number | null | undefined;
+    readonly minEntrySizeUsd?: number | null | undefined;
+    readonly minEntrySizePct?: number | null | undefined;
+    readonly equityUsd?: number | null | undefined;
+  },
+): boolean {
+  if (sizeUsd === undefined || !Number.isFinite(sizeUsd) || sizeUsd <= 0) return false;
+  const sizeMicro = usdToMicroUsd(sizeUsd);
+  if (sizeMicro === null || sizeMicro <= 0n) return false;
+  for (const fixedUsd of [input.entrySizeFloorUsd, input.minEntrySizeUsd]) {
+    const floorMicro = usdToMicroUsd(nonNegativeFinite(fixedUsd));
+    if (floorMicro !== null && floorMicro > 0n && sizeMicro < floorMicro) return true;
+  }
+  const pct = nonNegativeFinite(input.minEntrySizePct);
+  const equity = nonNegativeFinite(input.equityUsd);
+  if (pct <= 0 || equity <= 0) return false;
+  const equityMicro = usdToMicroUsd(equity);
+  return equityMicro !== null && compareUsdMicroTimes(equityMicro, pct, sizeMicro) === 1;
+}
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -112,11 +136,11 @@ function addRow(rows: Row[], name: string, input: CaseInput): void {
   const minPct = input.minPctPpm / 1_000_000;
   const maxPct = input.maxPctPpm / 1_000_000;
   const lanePct = input.lanePctPpm / 1_000_000;
-  const belowFixed = belowEffectiveMinTicket(sizeUsd, {
+  const belowFixed = frozenBelowEffectiveMinTicket(sizeUsd, {
     entrySizeFloorUsd: floorUsd,
     minEntrySizeUsd: staticMinUsd,
   });
-  const belowTicket = belowEffectiveMinTicket(sizeUsd, {
+  const belowTicket = frozenBelowEffectiveMinTicket(sizeUsd, {
     entrySizeFloorUsd: floorUsd,
     minEntrySizeUsd: staticMinUsd,
     minEntrySizePct: minPct,

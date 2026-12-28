@@ -13,6 +13,7 @@ import {
   bloodKernelShadowEnabled,
   bloodKernelWorkerEnabled,
   runBloodKernelBatchWithFallback,
+  runBloodKernelPrimary,
   type BloodKernelWorker,
 } from "../blood-kernels-worker.js";
 import {
@@ -33,10 +34,11 @@ import {
   type MakerUnwindOorSide,
   type MakerUnwindVerdict,
 } from "../maker-unwind.js";
+import { createLogger } from "../logger.js";
 import {
   TREMOR_EXIT_WINDOW_MS,
-  evaluateTremorStep,
   normalizeTremorExitConfig,
+  tremorReasoning,
   type TremorExitConfig,
   type TremorExitVerdict,
   type TremorPositionState,
@@ -580,6 +582,8 @@ export async function computeCooldownArmKernel(
 
 // ─── tremor-exit ────────────────────────────────────────────────────────────
 
+const logger = createLogger("BloodExitPipeline");
+
 const tremorRowSchema = z
   .array(
     z.object({
@@ -620,56 +624,61 @@ interface TremorKernelDecision {
   readonly state: TremorPositionState;
 }
 
-function tremorReasonCode(value: TremorExitVerdict["reason"]): number {
-  return value === "bounce" ? 1 : value === "rebreak" ? 2 : 0;
+interface TremorKernelInput {
+  readonly positionId: string;
+  readonly state: TremorPositionState | null | undefined;
+  readonly pnlPct: number;
+  readonly nowMs: number;
+  readonly config: TremorExitConfig;
+}
+
+const EMPTY_TREMOR_PRIOR: TremorPositionState = {
+  tremorTimestampsMs: [],
+  inDip: false,
+  severeHitAtMs: null,
+  hasRecoveredSinceArm: false,
+};
+
+function tremorPriorOf(input: TremorKernelInput): TremorPositionState {
+  return input.state ?? EMPTY_TREMOR_PRIOR;
 }
 
 function tremorReasonFromCode(code: number): TremorExitVerdict["reason"] {
   return code === 1 ? "bounce" : code === 2 ? "rebreak" : null;
 }
 
-function tremorDecisionOf(verdict: TremorExitVerdict): TremorKernelDecision {
+/**
+ * Failure / invalid-input verdict: no exit, prior state unchanged. The Blood
+ * kernel is the primary and only computation; an unverifiable signal must not
+ * synthesize an exit or mutate the tracker.
+ */
+function pendingTremorVerdict(input: TremorKernelInput, pnlBps: number | null): TremorExitVerdict {
+  const prior = tremorPriorOf(input);
   return {
-    exit: verdict.exit,
-    reasonCode: tremorReasonCode(verdict.reason),
-    tremorCount: verdict.tremorCount,
-    armed: verdict.armed,
-    state: verdict.state,
+    exit: false,
+    reason: null,
+    valid: false,
+    pnlBps,
+    tremorCount: prior.tremorTimestampsMs.length,
+    armed: false,
+    state: prior,
+    reasoning: null,
   };
 }
 
 function tremorKernelArgs(
-  input: {
-    readonly positionId: string;
-    readonly state: TremorPositionState | null | undefined;
-    readonly pnlPct: number;
-    readonly nowMs: number;
-    readonly config: TremorExitConfig;
-  },
-  fallback: TremorExitVerdict,
-): JsonValue | null {
-  const normalized = normalizeTremorExitConfig(input.config);
-  if (
-    normalized === null ||
-    !Number.isFinite(input.pnlPct) ||
-    !Number.isFinite(input.nowMs) ||
-    fallback.pnlBps === null
-  ) {
-    return null;
-  }
-  const prior = input.state ?? {
-    tremorTimestampsMs: [],
-    inDip: false,
-    severeHitAtMs: null,
-    hasRecoveredSinceArm: false,
-  };
+  input: TremorKernelInput,
+  pnlBps: number,
+  normalized: NonNullable<ReturnType<typeof normalizeTremorExitConfig>>,
+): JsonValue {
+  const prior = tremorPriorOf(input);
   return {
     cases: [
       {
         name: `exit-tremor-${input.positionId}`,
-        valid: fallback.valid,
+        valid: true,
         min_drops: normalized.minDrops,
-        pnl_bps: fallback.pnlBps,
+        pnl_bps: pnlBps,
         now_ms: input.nowMs,
         window_ms: TREMOR_EXIT_WINDOW_MS,
         drop_bps: normalized.dropBps,
@@ -682,38 +691,58 @@ function tremorKernelArgs(
         prior_severe_known: prior.severeHitAtMs !== null,
         prior_severe_hit_at_ms: prior.severeHitAtMs ?? 0,
         prior_has_recovered_since_arm: prior.hasRecoveredSinceArm,
-        expected_exit: fallback.exit,
-        expected_reason: tremorReasonCode(fallback.reason),
-        expected_tremor_count: fallback.tremorCount,
-        expected_armed: fallback.armed,
-        expected_next_timestamps_ms: fallback.state.tremorTimestampsMs,
-        expected_next_in_dip: fallback.state.inDip,
-        expected_next_severe_known: fallback.state.severeHitAtMs !== null,
-        expected_next_severe_hit_at_ms: fallback.state.severeHitAtMs ?? 0,
-        expected_next_has_recovered_since_arm: fallback.state.hasRecoveredSinceArm,
+        expected_exit: false,
+        expected_reason: 0,
+        expected_tremor_count: 0,
+        expected_armed: false,
+        expected_next_timestamps_ms: [],
+        expected_next_in_dip: false,
+        expected_next_severe_known: false,
+        expected_next_severe_hit_at_ms: 0,
+        expected_next_has_recovered_since_arm: false,
       },
     ],
   };
 }
 
+function tremorSevereFresh(
+  input: TremorKernelInput,
+  pnlBps: number,
+  normalized: NonNullable<ReturnType<typeof normalizeTremorExitConfig>>,
+): boolean {
+  if (pnlBps <= normalized.severeDropBps) return true;
+  const severeHitAtMs = input.state?.severeHitAtMs ?? null;
+  return (
+    severeHitAtMs !== null &&
+    Number.isFinite(severeHitAtMs) &&
+    input.nowMs - severeHitAtMs <= TREMOR_EXIT_WINDOW_MS
+  );
+}
+
 function tremorVerdictOfDecision(
   decision: TremorKernelDecision,
-  fallback: TremorExitVerdict,
+  input: TremorKernelInput,
+  pnlBps: number,
+  normalized: NonNullable<ReturnType<typeof normalizeTremorExitConfig>>,
 ): TremorExitVerdict {
   const reason = tremorReasonFromCode(decision.reasonCode);
-  const reuseReasoning =
-    reason !== null && fallback.reasoning !== null && fallback.reason === reason;
   const reasoning =
     reason === null
       ? null
-      : reuseReasoning
-        ? fallback.reasoning
-        : `[tremor-exit] ${reason} exit — Blood verdict (pnl ${fallback.pnlBps ?? 0} bps, ${decision.tremorCount} tremor(s))`;
+      : tremorReasoning({
+          reason,
+          pnlBps,
+          tremorCount: decision.tremorCount,
+          severeFresh: tremorSevereFresh(input, pnlBps, normalized),
+          dropBps: normalized.dropBps,
+          bounceExitBps: normalized.bounceExitBps,
+          rebreakBps: normalized.rebreakBps,
+        });
   return {
     exit: decision.exit,
     reason,
     valid: true,
-    pnlBps: fallback.pnlBps,
+    pnlBps,
     tremorCount: decision.tremorCount,
     armed: decision.armed,
     state: decision.state,
@@ -721,46 +750,30 @@ function tremorVerdictOfDecision(
   };
 }
 
-export function evaluateTremorExitTs(input: {
-  readonly state: TremorPositionState | null | undefined;
-  readonly pnlPct: number;
-  readonly nowMs: number;
-  readonly config: TremorExitConfig;
-}): TremorExitVerdict {
-  return evaluateTremorStep({
-    state: input.state,
-    pnlPct: input.pnlPct,
-    nowMs: input.nowMs,
-    config: input.config,
-  });
-}
-
 export async function evaluateTremorExitKernel(
-  input: {
-    readonly positionId: string;
-    readonly state: TremorPositionState | null | undefined;
-    readonly pnlPct: number;
-    readonly nowMs: number;
-    readonly config: TremorExitConfig;
-  },
+  input: TremorKernelInput,
   deps: ExitKernelDeps = {},
 ): Promise<TremorExitVerdict> {
-  const fallback = evaluateTremorStep({
-    state: input.state,
-    pnlPct: input.pnlPct,
-    nowMs: input.nowMs,
-    config: input.config,
-  });
-  const args = tremorKernelArgs(input, fallback);
-  if (args === null) return fallback;
-  const item: ExitKernelItem<TremorKernelDecision> = {
+  if (!Number.isFinite(input.pnlPct) || !Number.isFinite(input.nowMs)) {
+    return pendingTremorVerdict(input, null);
+  }
+  const pnlBps = Math.round(input.pnlPct * 10_000);
+  const normalized = normalizeTremorExitConfig(input.config);
+  if (normalized === null) return pendingTremorVerdict(input, pnlBps);
+  const outcome = await runBloodKernelPrimary<TremorKernelDecision>({
     family: KERNEL_FAMILY.tremorExit,
-    args,
+    args: tremorKernelArgs(input, pnlBps, normalized),
     schema: tremorRowSchema,
-    fallback: () => tremorDecisionOf(fallback),
-  };
-  const [decision] = await runExitKernelBatch([item] as const, deps);
-  return tremorVerdictOfDecision(decision, fallback);
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[tremor-exit] Blood tremor-exit unavailable (${outcome.code}: ${outcome.message}) for ${input.positionId} — fail-safe: holding with prior tremor state unchanged`,
+    );
+    return pendingTremorVerdict(input, pnlBps);
+  }
+  return tremorVerdictOfDecision(outcome.value, input, pnlBps, normalized);
 }
 
 // ─── maker-unwind ───────────────────────────────────────────────────────────

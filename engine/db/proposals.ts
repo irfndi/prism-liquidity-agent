@@ -1,4 +1,4 @@
-import type { DbProposalsApi } from "../contracts/db-proposals.js";
+import type { DbProposalsApi, EnqueueProposalResult } from "../contracts/db-proposals.js";
 import * as Effect from "effect/Effect";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { ActionType, AgentProposal } from "../types.js";
@@ -292,32 +292,6 @@ function insertProposalInTransaction(
   if (changes === 0) return { status: "exists" };
   return replacedIds.length > 0 ? { status: "replaced", replacedIds } : { status: "enqueued" };
 }
-
-/** Structured conflict metadata for a rejected proposal enqueue. */
-interface ProposalConflict {
-  readonly poolAddress: string;
-  readonly existingProposalId?: string;
-  readonly existingStatus?: AgentProposal["status"];
-  readonly existingSource?: AgentProposal["source"];
-  readonly existingSourceAgent?: string | null;
-  readonly existingAction?: ActionType;
-  readonly existingConfidence?: number;
-  readonly existingProposedAt?: number;
-  readonly existingExpiresAt?: number;
-  readonly requestedSource?: AgentProposal["source"];
-  readonly requestedSourceAgent?: string | null;
-}
-
-/** Result of attempting to enqueue an agent proposal into the DB queue. */
-type EnqueueProposalResult =
-  | { readonly status: "enqueued" }
-  | { readonly status: "replaced"; readonly replacedIds: ReadonlyArray<string> }
-  | { readonly status: "exists" }
-  | {
-      readonly status: "rejected";
-      readonly reason: "queue_full" | "approved_exists";
-      readonly conflict?: ProposalConflict;
-    };
 
 type ProposalStore = Pick<
   DbProposalsApi,

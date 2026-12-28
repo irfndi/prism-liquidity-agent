@@ -1,6 +1,16 @@
 import type * as Effect from "effect/Effect";
 import type { SettlementJobRecord } from "../types.js";
 
+/** Fully-confirmed settlement group repricing payload handed to finalization. */
+export interface SettlementActualizationInput {
+  readonly fromUsd: number;
+  readonly toUsd: number;
+  readonly fromSol: number | null;
+  readonly toSol: number | null;
+  readonly residualModeledCostsUsd: number;
+  readonly negativeResidual: boolean;
+}
+
 /** Settlement finalization, settlement jobs, and fee-claim records. */
 export interface DbSettlementsApi {
   readonly finalizeSettlementGroup: (input: {
@@ -25,16 +35,7 @@ export interface DbSettlementsApi {
      * keeps the audit identity exact, stamps provenance, and appends a
      * CLAIM/`settlement_actualized` adjustment event.
      */
-    readonly settlementActualization?:
-      | {
-          readonly fromUsd: number;
-          readonly toUsd: number;
-          readonly fromSol: number | null;
-          readonly toSol: number | null;
-          readonly residualModeledCostsUsd: number;
-          readonly negativeResidual: boolean;
-        }
-      | undefined;
+    readonly settlementActualization?: SettlementActualizationInput | undefined;
   }) => Effect.Effect<void, Error>;
 
   readonly saveFeeClaim: (claim: {
