@@ -92,8 +92,12 @@ import { loadStorageAndLanesSection } from "./config/sections/storage-and-lanes.
 import {
   deriveLadderSlots,
   deriveMinEntrySizePct,
+  deriveLaneMinTvlUsd,
+  deriveMarketScanTopK,
   derivePositionSizeEstimateUsd,
   deriveRoundTripThresholds,
+  deriveScanCycleBudgetMs,
+  deriveUniversePageSize,
 } from "./config/derived-policy.js";
 import { TIER0_ACTIVE_ENV } from "./config/prism-toml.js";
 
@@ -824,6 +828,7 @@ function applyTier1DerivedDefaults(
   }
   if (env[TIER0_ACTIVE_ENV] === "1") {
     next = applyRoundTripThresholdDefaults(next, env);
+    next = applyTier1FloorAndTopologyDefaults(next, env);
   }
   return next;
 }
@@ -900,6 +905,54 @@ function applyRoundTripThresholdDefaults(
     if (envValueUnset(envKey, env)) {
       next = { ...next, [field]: value };
     }
+  }
+  return next;
+}
+
+// oxlint-disable-next-line complexity -- one branch per lane floor plus scan-topology re-derivation.
+function applyTier1FloorAndTopologyDefaults(
+  cfg: AppConfig,
+  env: Readonly<Record<string, string | undefined>>,
+): AppConfig {
+  let next = cfg;
+  const laneFloors: ReadonlyArray<readonly [string, keyof AppConfig, number, number]> = [
+    ["MARKET_SCAN_MIN_TVL_USD", "marketScanMinTvlUsd", cfg.marketScanMinTvlUsd, 50_000],
+    ["LAUNCH_SCAN_MIN_TVL_USD", "launchScanMinTvlUsd", cfg.launchScanMinTvlUsd ?? 5_000, 5_000],
+    ["FALLEN_ANGEL_MIN_TVL_USD", "fallenAngelMinTvlUsd", cfg.fallenAngelMinTvlUsd, 50_000],
+    [
+      "HOT_WINDOW_MIN_POOL_TVL_USD",
+      "hotWindowMinPoolTvlUsd",
+      cfg.hotWindowMinPoolTvlUsd ?? 500,
+      500,
+    ],
+    ["DISCOVERY_MIN_TVL_USD", "discoveryMinTvlUsd", cfg.discoveryMinTvlUsd, 1_000_000],
+  ];
+  for (const [envKey, field, current, absoluteMin] of laneFloors) {
+    if (envValueUnset(envKey, env)) {
+      const derived = deriveLaneMinTvlUsd(cfg.minPoolTvlUsd, absoluteMin);
+      next = { ...next, [field]: Math.max(current, derived) };
+    }
+  }
+  const topKUnset = envValueUnset("MARKET_SCAN_TOP_K", env);
+  const derivedTopK = deriveMarketScanTopK(cfg.maxOpenPositions);
+  const effectiveTopK = topKUnset ? derivedTopK : (cfg.marketScanTopK ?? 30);
+  if (topKUnset) next = { ...next, marketScanTopK: derivedTopK };
+  if (envValueUnset("MARKET_SCAN_UNIVERSE_PAGE_SIZE", env)) {
+    next = {
+      ...next,
+      marketScanUniversePageSize: deriveUniversePageSize({
+        topK: effectiveTopK,
+        pages: cfg.marketScanUniversePages ?? 3,
+        axes: (cfg.marketScanUniverseSort ?? "tvl") === "fee" ? 1 : 2,
+        createdAxis: cfg.marketScanUniverseCreatedAxis ?? true,
+      }),
+    };
+  }
+  if (envValueUnset("SCAN_CYCLE_BUDGET_MS", env)) {
+    next = {
+      ...next,
+      scanCycleBudgetMs: deriveScanCycleBudgetMs({ scanIntervalMs: cfg.scanIntervalMs }),
+    };
   }
   return next;
 }

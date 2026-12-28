@@ -13,8 +13,12 @@ import {
 } from "../engine/config-service.js";
 import {
   deriveLadderSlots,
+  deriveLaneMinTvlUsd,
+  deriveMarketScanTopK,
   deriveMinEntrySizePct,
   deriveRoundTripThresholds,
+  deriveScanCycleBudgetMs,
+  deriveUniversePageSize,
   effectiveMaxPositionsPerPool,
 } from "../engine/config/derived-policy.js";
 import { TIER0_ACTIVE_ENV } from "../engine/config/prism-toml.js";
@@ -289,6 +293,124 @@ describe("T1-6 round-trip-cost thresholds", () => {
       fallback: false,
     });
     const legacy = buildShowRows(showBase(), "EXPECTED_PROFIT_MIN_NET_USD", true);
+    expect(legacy[0]?.provenance?.derived).toBeNull();
+  });
+});
+
+describe("T1-8 per-lane TVL floor inheritance", () => {
+  it("takes the higher of the Tier 0 floor and the lane absolute minimum", () => {
+    expect(deriveLaneMinTvlUsd(50_000, 5_000)).toBe(50_000);
+    expect(deriveLaneMinTvlUsd(10_000, 1_000_000)).toBe(1_000_000);
+    expect(deriveLaneMinTvlUsd(0, 500)).toBe(500);
+  });
+
+  it("derives lane floors only under an active prism.toml, keeping legacy defaults otherwise", async () => {
+    const legacy = await loadStrictConfig({});
+    expect(legacy.marketScanMinTvlUsd).toBe(50_000);
+    expect(legacy.launchScanMinTvlUsd).toBe(5_000);
+    expect(legacy.fallenAngelMinTvlUsd).toBe(50_000);
+    expect(legacy.hotWindowMinPoolTvlUsd).toBe(500);
+    expect(legacy.discoveryMinTvlUsd).toBe(1_000_000);
+
+    const tier0 = await loadStrictConfig({ [TIER0_ACTIVE_ENV]: "1" });
+    expect(tier0.marketScanMinTvlUsd).toBe(50_000);
+    expect(tier0.launchScanMinTvlUsd).toBe(50_000);
+    expect(tier0.fallenAngelMinTvlUsd).toBe(50_000);
+    expect(tier0.hotWindowMinPoolTvlUsd).toBe(50_000);
+    expect(tier0.discoveryMinTvlUsd).toBe(1_000_000);
+  });
+
+  it("keeps an explicit lane floor even when Tier 0 is active", async () => {
+    const explicit = await loadStrictConfig({
+      [TIER0_ACTIVE_ENV]: "1",
+      LAUNCH_SCAN_MIN_TVL_USD: "12000",
+      MIN_POOL_TVL_USD: "60000",
+    });
+    expect(explicit.launchScanMinTvlUsd).toBe(12_000);
+    expect(explicit.marketScanMinTvlUsd).toBe(600_000 / 10);
+  });
+
+  it("shows T1-8 provenance for a derived lane floor", () => {
+    const rows = buildShowRows(
+      {
+        ...showBase(),
+        prismToml: new Map([["PAPER_TRADING", "true"]]),
+      },
+      "LAUNCH_SCAN_MIN_TVL_USD",
+      true,
+    );
+    expect(rows[0]?.source).toBe("derived");
+    expect(rows[0]?.display).toBe("50000");
+    expect(rows[0]?.provenance?.derived).toMatchObject({
+      rule: "T1-8",
+      inputs: { minPoolTvlUsd: 50_000, laneAbsoluteMinimum: 5_000 },
+      fallback: false,
+    });
+    const legacy = buildShowRows(showBase(), "LAUNCH_SCAN_MIN_TVL_USD", true);
+    expect(legacy[0]?.provenance?.derived).toBeNull();
+  });
+});
+
+describe("T1-9 scan topology derivation", () => {
+  it("clamps derived top-K and page size to their documented bounds", () => {
+    expect(deriveMarketScanTopK(1)).toBe(10);
+    expect(deriveMarketScanTopK(3)).toBe(18);
+    expect(deriveMarketScanTopK(10)).toBe(30);
+    expect(deriveMarketScanTopK(100)).toBe(30);
+    expect(deriveUniversePageSize({ topK: 18, pages: 3, axes: 2, createdAxis: true })).toBe(22);
+    expect(deriveUniversePageSize({ topK: 30, pages: 1, axes: 1, createdAxis: false })).toBe(150);
+  });
+
+  it("keeps the cycle budget off unless an overrun is observed, capped at 0.8x interval", () => {
+    expect(deriveScanCycleBudgetMs({ scanIntervalMs: 60_000 })).toBe(0);
+    expect(deriveScanCycleBudgetMs({ scanIntervalMs: 60_000, observedOverrunMs: 90_000 })).toBe(
+      48_000,
+    );
+    expect(deriveScanCycleBudgetMs({ scanIntervalMs: 60_000, observedOverrunMs: 12_000 })).toBe(
+      12_000,
+    );
+  });
+
+  it("derives top-K and page size under Tier 0, keeping legacy defaults otherwise", async () => {
+    const legacy = await loadStrictConfig({});
+    expect(legacy.marketScanTopK).toBe(30);
+    expect(legacy.marketScanUniversePageSize).toBe(0);
+    expect(legacy.scanCycleBudgetMs).toBe(0);
+
+    const tier0 = await loadStrictConfig({ [TIER0_ACTIVE_ENV]: "1" });
+    expect(tier0.marketScanTopK).toBe(18);
+    expect(tier0.marketScanUniversePageSize).toBe(22);
+    expect(tier0.scanCycleBudgetMs).toBe(0);
+  });
+
+  it("keeps explicit scan topology overrides when Tier 0 is active", async () => {
+    const explicit = await loadStrictConfig({
+      [TIER0_ACTIVE_ENV]: "1",
+      MARKET_SCAN_TOP_K: "12",
+      MARKET_SCAN_UNIVERSE_PAGE_SIZE: "100",
+      MAX_OPEN_POSITIONS: "5",
+    });
+    expect(explicit.marketScanTopK).toBe(12);
+    expect(explicit.marketScanUniversePageSize).toBe(100);
+  });
+
+  it("shows T1-9 provenance for derived scan topology", () => {
+    const rows = buildShowRows(
+      {
+        ...showBase(),
+        prismToml: new Map([["PAPER_TRADING", "true"]]),
+      },
+      "MARKET_SCAN_TOP_K",
+      true,
+    );
+    expect(rows[0]?.source).toBe("derived");
+    expect(rows[0]?.display).toBe("18");
+    expect(rows[0]?.provenance?.derived).toMatchObject({
+      rule: "T1-9",
+      inputs: { maxOpenPositions: 3, marketScanTopK: 18 },
+      fallback: false,
+    });
+    const legacy = buildShowRows(showBase(), "MARKET_SCAN_TOP_K", true);
     expect(legacy[0]?.provenance?.derived).toBeNull();
   });
 });
