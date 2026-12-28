@@ -59,6 +59,8 @@ import {
 } from "./token2022-screen.js";
 import { versionPolicyBlocksAction, type VersionPolicyEvaluation } from "./version-policy.js";
 
+const logger = createLogger("blood-policy-kernels");
+
 const KERNEL_FAMILY = {
   policyGuards: "policy-guards",
   companionGuard: "companion-guard",

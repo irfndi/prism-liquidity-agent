@@ -553,8 +553,6 @@ describe("Blood-primary policy-guards gates", () => {
   });
 });
 
-
-
 class PrimaryBatchWorker extends BloodKernelWorker {
   readonly batches: Array<ReadonlyArray<BloodKernelBatchItem>> = [];
   response: ((items: ReadonlyArray<BloodKernelBatchItem>) => BloodKernelBatchOutcome[]) | null =
@@ -777,5 +775,4 @@ describe.skipIf(!hasBloodToolchain())("Blood policy / ops / companion flag-on pa
       worker.close();
     }
   });
-
 });
