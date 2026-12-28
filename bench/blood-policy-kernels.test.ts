@@ -436,9 +436,7 @@ interface PrimaryResponderArgs {
   }>;
 }
 
-function primaryResponder(
-  items: ReadonlyArray<BloodKernelBatchItem>,
-): BloodKernelBatchOutcome[] {
+function primaryResponder(items: ReadonlyArray<BloodKernelBatchItem>): BloodKernelBatchOutcome[] {
   return items.map((item) => {
     // SAFETY: the test responder decodes the kernel request documents this suite builds.
     const args = item.args as unknown as PrimaryResponderArgs;
