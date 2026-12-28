@@ -62,7 +62,6 @@ const U64_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 const INT24_MIN = -8_388_608;
 const INT24_MAX = 8_388_607;
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
-const PRICE_SCALE = 10n ** 12n;
 const Q96 = 1n << 96n;
 
 const UNKNOWN_SAFETY: VenuePoolSafety = {
@@ -173,13 +172,26 @@ export function priceFromSqrtPriceX96(
   if (!Number.isInteger(decimalsX) || decimalsX < 0 || decimalsX > 255) return null;
   if (!Number.isInteger(decimalsY) || decimalsY < 0 || decimalsY > 255) return null;
   if (sqrtPriceX96 <= 0n) return null;
-  const ratioScaled = (sqrtPriceX96 * sqrtPriceX96 * PRICE_SCALE) / (Q96 * Q96);
-  if (ratioScaled <= 0n) return null;
-  const ratio = Number(ratioScaled) / Number(PRICE_SCALE);
-  if (!Number.isFinite(ratio) || ratio <= 0) return null;
   const decimalShift = decimalsX - decimalsY;
-  const price = decimalShift >= 0 ? ratio * 10 ** decimalShift : ratio / 10 ** -decimalShift;
-  return Number.isFinite(price) && price > 0 ? price : null;
+  const numerator = sqrtPriceX96 * sqrtPriceX96;
+  const denominator = Q96 * Q96;
+  const shiftedNumerator = decimalShift >= 0 ? numerator * 10n ** BigInt(decimalShift) : numerator;
+  const shiftedDenominator =
+    decimalShift >= 0 ? denominator : denominator * 10n ** BigInt(-decimalShift);
+  const price = bigintRatioToFraction(shiftedNumerator, shiftedDenominator);
+  return price !== null && price > 0 ? price : null;
+}
+
+/** Ratio of two positive bigints as a double with ~64 bits of significant precision. */
+function bigintRatioToFraction(numerator: bigint, denominator: bigint): number | null {
+  if (numerator <= 0n || denominator <= 0n) return null;
+  const bitDifference = numerator.toString(2).length - denominator.toString(2).length;
+  const scale = 64 - bitDifference;
+  const scaledNumerator = scale >= 0 ? numerator << BigInt(scale) : numerator;
+  const scaledDenominator = scale >= 0 ? denominator : denominator << BigInt(-scale);
+  const quotient = Number(scaledNumerator / scaledDenominator);
+  const ratio = quotient * 2 ** -scale;
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
 }
 
 interface EvmTokenMetadata {

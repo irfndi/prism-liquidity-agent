@@ -1,5 +1,6 @@
 import type * as Effect from "effect/Effect";
 import type { HarnessPositionSnapshot } from "../db/position-types.js";
+import type { VenueChainId } from "../venue.js";
 import type { PnlAudit } from "../pnl-audit.js";
 import type { JsonValue } from "../types.js";
 
@@ -143,6 +144,8 @@ export interface DbPositionsApi {
       closePendingVerificationAt?: number | null | undefined;
       entryDistribution?: string | null | undefined;
       redistributionAnchorBinId?: number | null | undefined;
+      /** Chain identity persisted on the row (migration v63). */
+      chainId?: VenueChainId | undefined;
     } | null,
     Error
   >;

@@ -11,6 +11,7 @@
  * Missing or malformed inputs fail closed to `null` — never a fabricated zero.
  */
 import { venueById, type VenueId } from "./venue.js";
+import { priceFromTick } from "./venue-math.js";
 
 /** Bps grid: 1.0 fraction = 10_000 bps. */
 const BPS_SCALE = 10_000;
@@ -177,11 +178,16 @@ export function projectPoolFacts(input: PoolFactsInput): PoolFacts {
       upperTick !== null &&
       spacingBps !== null
     ) {
-      lowerEdgeDistanceBps = safeMul(currentTick - lowerTick, spacingBps);
-      upperEdgeDistanceBps = safeMul(upperTick - currentTick, spacingBps);
-      rangeWidthBps = safeMul(upperTick - lowerTick, spacingBps);
-      inRange = currentTick >= lowerTick && currentTick <= upperTick;
-      oorSide = currentTick > upperTick ? "above" : currentTick < lowerTick ? "below" : null;
+      const currentTickPrice = priceFromTick(currentTick);
+      const lowerTickPrice = priceFromTick(lowerTick);
+      const upperTickPrice = priceFromTick(upperTick);
+      if (currentTickPrice !== null && lowerTickPrice !== null && upperTickPrice !== null) {
+        lowerEdgeDistanceBps = bpsDistance(currentTickPrice - lowerTickPrice, lowerTickPrice);
+        upperEdgeDistanceBps = bpsDistance(upperTickPrice - currentTickPrice, upperTickPrice);
+        rangeWidthBps = bpsDistance(upperTickPrice - lowerTickPrice, lowerTickPrice);
+        inRange = currentTick >= lowerTick && currentTick < upperTick;
+        oorSide = currentTick >= upperTick ? "above" : currentTick < lowerTick ? "below" : null;
+      }
     } else if (input.outOfRange === true || input.outOfRange === false) {
       inRange = !input.outOfRange;
       oorSide = inRange ? null : (input.oorSide ?? null);

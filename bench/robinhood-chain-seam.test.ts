@@ -13,6 +13,7 @@ import {
   robinhoodChainDescriptor,
 } from "../engine/chains/robinhood.js";
 import type { ChainContext } from "../engine/chain-context.js";
+import type { EvmRpcFetch } from "../engine/chains/robinhood.js";
 
 const RPC_URL = "https://rpc.robinhood.test";
 const POOL = `0x${"aa".repeat(20)}`;
@@ -63,6 +64,7 @@ interface RpcHandlerOptions {
   readonly baseFeeHex?: string;
   readonly sqrtPriceX96?: bigint;
   readonly tick?: number;
+  readonly badEnvelopeId?: boolean;
 }
 
 function rpcFetch(options: RpcHandlerOptions = {}) {
@@ -80,7 +82,10 @@ function rpcFetch(options: RpcHandlerOptions = {}) {
     const data = typeof tx?.data === "string" ? tx.data : null;
     calls.push({ method, to, data });
     const respond = (result: unknown): Response =>
-      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), { status: 200 });
+      new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: options.badEnvelopeId === true ? 2 : 1, result }),
+        { status: 200 },
+      );
 
     if (method === "eth_chainId") return respond(options.chainIdHex ?? MAINNET_CHAIN_ID);
     if (method === "eth_getBlockByNumber") {
@@ -189,9 +194,9 @@ describe("Robinhood EVM pool normalization", () => {
     expect(facts.currentPrice).toBeCloseTo(4, 12);
     expect(facts.inRange).toBe(true);
     expect(facts.oorSide).toBeNull();
-    expect(facts.lowerEdgeDistanceBps).toBe(6_000);
-    expect(facts.upperEdgeDistanceBps).toBe(12_000);
-    expect(facts.rangeWidthBps).toBe(18_000);
+    expect(facts.lowerEdgeDistanceBps).toBe(100);
+    expect(facts.upperEdgeDistanceBps).toBe(198);
+    expect(facts.rangeWidthBps).toBe(305);
     expect(facts.netDriftBps).toBeNull();
     expect(facts.activeBinId).toBeNull();
     expect(facts.lowerBinId).toBeNull();
@@ -249,6 +254,9 @@ describe("Robinhood EVM pool normalization", () => {
     expect(priceFromSqrtPriceX96(Q96, 18, 18)).toBe(1);
     expect(priceFromSqrtPriceX96(Q96 * 2n, 18, 18)).toBe(4);
     expect(priceFromSqrtPriceX96(0n, 18, 18)).toBeNull();
+    const smallSqrt = Q96 / 1_000_000n;
+    expect(priceFromSqrtPriceX96(smallSqrt, 18, 6)).toBeCloseTo(1, 5);
+    expect(priceFromSqrtPriceX96(smallSqrt, 6, 18)).toBeCloseTo(1e-24, 30);
   });
 });
 
@@ -296,5 +304,40 @@ describe("Robinhood chain context fail-closed behavior", () => {
     expect(
       createRobinhoodEvmReadOnlyAdapter({ env: { ROBINHOOD_RPC_URL: RPC_URL } }),
     ).not.toBeNull();
+  });
+
+  it("rejects a JSON-RPC envelope with a mismatched id", async () => {
+    const { adapter } = adapterFor({ badEnvelopeId: true });
+    expect(await adapter.getPool(POOL)).toBeNull();
+    expect(await adapter.readPoolFacts(POOL)).toBeNull();
+    expect(await adapter.chain.readChainId()).toBeNull();
+  });
+
+  it("invalidates cached chain verification when a later chain-id read mismatches", async () => {
+    const { fetchImpl } = rpcFetch();
+    let chainIdCalls = 0;
+    const flippingFetch: EvmRpcFetch = async (input, init) => {
+      const call = decodeCall(init?.body);
+      if (call.method === "eth_chainId") {
+        chainIdCalls += 1;
+        const body = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: chainIdCalls === 1 ? MAINNET_CHAIN_ID : TESTNET_CHAIN_ID,
+        });
+        return new Response(body, { status: 200 });
+      }
+      return fetchImpl(input, init);
+    };
+    const adapter = createRobinhoodEvmReadOnlyAdapter({
+      rpcUrl: RPC_URL,
+      fetchImpl: flippingFetch,
+    });
+    expect(adapter).not.toBeNull();
+    if (adapter === null) return;
+    expect(await adapter.chain.call(TOKEN_X, "0x313ce567")).not.toBeNull();
+    expect(await adapter.chain.readChainId()).toBeNull();
+    expect(await adapter.chain.call(TOKEN_X, "0x313ce567")).toBeNull();
+    expect(await adapter.chain.readBaseFeePerGasWei()).toBeNull();
   });
 });

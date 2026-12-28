@@ -126,7 +126,14 @@ async function jsonRpcCall(
     if (!response.ok) return null;
     // SAFETY: Response.json() returns JSON primitives/arrays/objects — exactly JsonValue.
     const body = (await response.json()) as JsonValue;
-    if (!isObject(body) || body["error"] !== undefined) return null;
+    if (
+      !isObject(body) ||
+      body["jsonrpc"] !== "2.0" ||
+      body["id"] !== 1 ||
+      body["error"] !== undefined
+    ) {
+      return null;
+    }
     return body["result"] ?? null;
   } catch {
     return null;
@@ -173,7 +180,10 @@ export function createRobinhoodEvmChainContext(
     parseAddress: parseEvmAddress,
     readChainId: async () => {
       const returned = parseHexSafeInt(await rpc("eth_chainId", []));
-      if (returned !== descriptor.eip155ChainId) return null;
+      if (returned !== descriptor.eip155ChainId) {
+        verified = false;
+        return null;
+      }
       return returned;
     },
     readBaseFeePerGasWei: async () => {
