@@ -1882,7 +1882,9 @@ export function buildReportAnalytics(
         binStepsByPool,
         modeledCostsByPosition,
       ),
-      deployEpochs: summarizeDeployEpochs(deployEpochTradeRows(closed), deployMarkers),
+      deployEpochs: yield* Effect.promise(() =>
+        summarizeDeployEpochs(deployEpochTradeRows(closed), deployMarkers),
+      ),
       marketStage,
     };
   });

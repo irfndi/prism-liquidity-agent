@@ -24,7 +24,7 @@ export type StatsProvenance = StatsSource | "unknown";
  * GeckoTerminal's `reserve_in_usd`. A series whose provider changed is not
  * comparable (the delta is methodology, not liquidity), so the producer is
  * carried beside the tag and checked by
- * `hasCompatibleMeasuredStatsSource`.
+ * the Blood-primary `provenance` kernel dispatch (`evaluateStatsSourceComparableKernel`).
  */
 export type StatsProvider = "datapi" | "dexscreener" | "geckoterminal";
 
@@ -303,18 +303,6 @@ export function poolQuotePriceUsd(pool: Pick<PoolState, "tokenYPriceUsd">): numb
   return positivePriceOrNull(pool.tokenYPriceUsd);
 }
 
-/**
- * Whether a pool's TVL/volume came from a MEASURED source. Datapi and the
- * secondary-source tag (DexScreener/GeckoTerminal) carry real volume/TVL;
- * "heuristic" is fabricated and undefined is unknown. Fee measurement is a
- * separate datapi-only contract — secondary fees remain modeled.
- */
-export function isMeasuredStatsSource(
-  source: PoolState["statsSource"],
-): source is "datapi" | "geckoterminal" {
-  return source === "datapi" || source === "geckoterminal";
-}
-
 /** Fees are measured ONLY by the Data API; modeled secondary/heuristic fees never count. */
 export function hasMeasuredFees(metrics: Pick<PoolMetrics, "provenance">): boolean {
   return metrics.provenance === "datapi";
@@ -329,31 +317,6 @@ export function hasMeasuredVolume(metrics: Pick<PoolMetrics, "provenance">): boo
 export interface MeasuredStatsProvenance {
   readonly source: StatsSource | undefined;
   readonly provider: StatsProvider | undefined;
-}
-
-/**
- * Two observations are source-compatible for TVL velocity / drain detection
- * only when both come from the SAME measured provider. A trust-tag switch, a
- * heuristic/undefined legacy snapshot, or a PRODUCER change under the shared
- * "geckoterminal" tag is never comparable — a methodology change, a provider
- * fail-through or a fetch-failure zero must not read as a real TVL move.
- *
- * The producer is compared only when BOTH sides carry one: a legacy row (and a
- * replayed snapshot captured before v53) has no recorded producer, and the
- * pre-v53 tag comparison is the most we can honestly do there.
- */
-export function hasCompatibleMeasuredStatsSource(
-  current: MeasuredStatsProvenance,
-  reference: MeasuredStatsProvenance,
-): boolean {
-  if (!isMeasuredStatsSource(current.source) || !isMeasuredStatsSource(reference.source)) {
-    return false;
-  }
-  if (current.source !== reference.source) return false;
-  if (current.provider !== undefined && reference.provider !== undefined) {
-    return current.provider === reference.provider;
-  }
-  return true;
 }
 
 /**

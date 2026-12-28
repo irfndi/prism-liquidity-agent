@@ -19,10 +19,11 @@ import { detectDepegAndLiquidityDrain } from "../engine/depeg-liquidity-detector
 import { enrichPoolFromDexscreener } from "../engine/dexscreener-service.js";
 import { enrichPoolFromGecko } from "../engine/gecko-terminal-service.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
+import { evaluateStatsSourceComparableKernel } from "../engine/blood-provenance-kernels.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import {
-  hasCompatibleMeasuredStatsSource,
   type BinArray,
+  type MeasuredStatsProvenance,
   type PoolSnapshot,
   type PoolState,
 } from "../engine/types.js";
@@ -75,32 +76,30 @@ const SAME_VIA_GECKO = enrichPoolFromGecko(basePool(), {
   quotePriceUsd: 1,
 });
 
-function tvlVelocity(pool: PoolState, reference: PoolState): number {
-  return DLMMStrategy.computeMetrics(
-    pool,
-    BINS,
-    reference.tvlUsd,
-    undefined,
-    reference.statsSource,
-    reference.statsProvider,
-  ).tvlVelocity;
+async function tvlVelocity(pool: PoolState, reference: PoolState): Promise<number> {
+  const comparable = await evaluateStatsSourceComparableKernel(
+    { source: pool.statsSource, provider: pool.statsProvider },
+    { source: reference.statsSource, provider: reference.statsProvider },
+  );
+  return DLMMStrategy.computeMetrics(pool, BINS, reference.tvlUsd, undefined, comparable)
+    .tvlVelocity;
 }
 
 describe("stats provenance — the producer is part of the comparability", () => {
-  it("stamps the two secondary producers distinctly under the shared tag", () => {
+  it("stamps the two secondary producers distinctly under the shared tag", async () => {
     expect(DEX_VIA_DEXSCREENER.statsSource).toBe("geckoterminal");
     expect(SAME_VIA_GECKO.statsSource).toBe("geckoterminal");
     expect(DEX_VIA_DEXSCREENER.statsProvider).toBe("dexscreener");
     expect(SAME_VIA_GECKO.statsProvider).toBe("geckoterminal");
   });
 
-  it("computes NO TVL velocity across a DexScreener -> GeckoTerminal switch", () => {
-    expect(tvlVelocity(SAME_VIA_GECKO, DEX_VIA_DEXSCREENER)).toBe(0);
+  it("computes NO TVL velocity across a DexScreener -> GeckoTerminal switch", async () => {
+    expect(await tvlVelocity(SAME_VIA_GECKO, DEX_VIA_DEXSCREENER)).toBe(0);
     // ...and the reverse direction too.
-    expect(tvlVelocity(DEX_VIA_DEXSCREENER, SAME_VIA_GECKO)).toBe(0);
+    expect(await tvlVelocity(DEX_VIA_DEXSCREENER, SAME_VIA_GECKO)).toBe(0);
   });
 
-  it("still measures a real move within one provider", () => {
+  it("still measures a real move within one provider", async () => {
     const later = enrichPoolFromGecko(basePool(), {
       tvlUsd: 45_000,
       volume24hUsd: 1_000,
@@ -110,33 +109,35 @@ describe("stats provenance — the producer is part of the comparability", () =>
     });
     // 90k -> 45k through the SAME producer is exactly the -50% drain the exit
     // exists for; it must keep working.
-    expect(tvlVelocity(later, SAME_VIA_GECKO)).toBeCloseTo(-0.5, 10);
+    expect(await tvlVelocity(later, SAME_VIA_GECKO)).toBeCloseTo(-0.5, 10);
   });
 
-  it("keeps comparing legacy observations that record no producer", () => {
+  it("keeps comparing legacy observations that record no producer", async () => {
     const legacyPool: PoolState = { ...basePool(), tvlUsd: 100, statsSource: "datapi" };
     // Pre-v53 rows carry no producer on either side: the tag comparison is the
     // most we can honestly do, so replay of old snapshots is unchanged.
-    expect(tvlVelocity(legacyPool, { ...basePool(), tvlUsd: 200, statsSource: "datapi" })).toBe(
-      -0.5,
-    );
+    expect(
+      await tvlVelocity(legacyPool, { ...basePool(), tvlUsd: 200, statsSource: "datapi" }),
+    ).toBe(-0.5);
   });
 
-  it("rejects every unmeasured or mismatched pairing", () => {
+  it("rejects every unmeasured or mismatched pairing", async () => {
     const dex = { source: "geckoterminal" as const, provider: "dexscreener" as const };
     const gecko = { source: "geckoterminal" as const, provider: "geckoterminal" as const };
     const datapi = { source: "datapi" as const, provider: undefined };
     const heuristic = { source: "heuristic" as const, provider: undefined };
     const legacyGecko = { source: "geckoterminal" as const, provider: undefined };
-    expect(hasCompatibleMeasuredStatsSource(dex, dex)).toBe(true);
-    expect(hasCompatibleMeasuredStatsSource(dex, gecko)).toBe(false);
-    expect(hasCompatibleMeasuredStatsSource(datapi, datapi)).toBe(true);
-    expect(hasCompatibleMeasuredStatsSource(datapi, gecko)).toBe(false);
-    expect(hasCompatibleMeasuredStatsSource(heuristic, heuristic)).toBe(false);
-    expect(hasCompatibleMeasuredStatsSource(legacyGecko, legacyGecko)).toBe(true);
-    expect(hasCompatibleMeasuredStatsSource(legacyGecko, gecko)).toBe(true);
+    const comparable = (left: MeasuredStatsProvenance, right: MeasuredStatsProvenance) =>
+      evaluateStatsSourceComparableKernel(left, right);
+    expect(await comparable(dex, dex)).toBe(true);
+    expect(await comparable(dex, gecko)).toBe(false);
+    expect(await comparable(datapi, datapi)).toBe(true);
+    expect(await comparable(datapi, gecko)).toBe(false);
+    expect(await comparable(heuristic, heuristic)).toBe(false);
+    expect(await comparable(legacyGecko, legacyGecko)).toBe(true);
+    expect(await comparable(legacyGecko, gecko)).toBe(true);
     expect(
-      hasCompatibleMeasuredStatsSource({ source: undefined, provider: undefined }, datapi),
+      await evaluateStatsSourceComparableKernel({ source: undefined, provider: undefined }, datapi),
     ).toBe(false);
   });
 });
@@ -169,16 +170,16 @@ describe("W15 drain detector — a provider switch is not a drain", () => {
     };
   }
 
-  it("reports no drain when the reference rows came from the other provider", () => {
+  it("reports no drain when the reference rows came from the other provider", async () => {
     // Both TVL (-44%) and volume (-75%) fall past the threshold, so the ONLY
     // thing that can suppress the signal is the producer mismatch.
     const current: PoolState = { ...DEX_VIA_DEXSCREENER, currentPrice: 1, timestamp: 3_000 };
     const history = [snapshotOf(SAME_VIA_GECKO, 1_000), snapshotOf(SAME_VIA_GECKO, 2_000)];
-    const result = detectDepegAndLiquidityDrain(current, history, config);
+    const result = await detectDepegAndLiquidityDrain(current, history, config);
     expect(result.liquidityDrain).toBeNull();
   });
 
-  it("still reports the same numbers as a drain when one provider measured both", () => {
+  it("still reports the same numbers as a drain when one provider measured both", async () => {
     const drained: PoolState = {
       ...SAME_VIA_GECKO,
       tvlUsd: 50_000,
@@ -187,7 +188,7 @@ describe("W15 drain detector — a provider switch is not a drain", () => {
       timestamp: 3_000,
     };
     const history = [snapshotOf(SAME_VIA_GECKO, 1_000), snapshotOf(SAME_VIA_GECKO, 2_000)];
-    const result = detectDepegAndLiquidityDrain(drained, history, config);
+    const result = await detectDepegAndLiquidityDrain(drained, history, config);
     expect(result.liquidityDrain).not.toBeNull();
   });
 });

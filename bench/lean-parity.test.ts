@@ -147,10 +147,12 @@ import {
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { rebaseAfterEconomicRebalance, trackPositionPeak } from "../ops/backtest.js";
 import {
-  hasCompatibleMeasuredStatsSource,
+  hasCompatibleMeasuredStatsSourceOracle as hasCompatibleMeasuredStatsSource,
+  isMeasuredStatsSourceOracle as isMeasuredStatsSource,
+} from "../scripts/blood/oracle-provenance.js";
+import {
   hasMeasuredFees,
   hasMeasuredVolume,
-  isMeasuredStatsSource,
   type ActionType,
   type AgentDecision,
   type PoolMetrics,

@@ -25,6 +25,7 @@ import {
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BacktestResult } from "../engine/types.js";
+import { evaluateStatsSourceComparableKernel } from "../engine/blood-provenance-kernels.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import { makeBinArray } from "./helpers.js";
 import { cappedConcentrationShare } from "../engine/fee-capture.js";
@@ -127,27 +128,34 @@ describe("backtest replay fidelity", () => {
       expect(legacy[0]!.pool.statsProvider).toBeUndefined();
     });
 
-    it("computes no TVL velocity across the switch when the metrics are built from ticks", () => {
+    it("computes no TVL velocity across the switch when the metrics are built from ticks", async () => {
       // SAFETY: `switched` was built from exactly two snapshots above.
       const [previous, current] = switched as [(typeof switched)[0], (typeof switched)[0]];
+      const acrossComparable = await evaluateStatsSourceComparableKernel(
+        { source: current.pool.statsSource, provider: current.pool.statsProvider },
+        { source: previous.pool.statsSource, provider: previous.pool.statsProvider },
+      );
       const acrossProvider = DLMMStrategy.computeMetrics(
         current.pool,
         current.binArray,
         previous.pool.tvlUsd,
         undefined,
-        previous.pool.statsSource,
-        previous.pool.statsProvider,
+        acrossComparable,
       );
       expect(acrossProvider.tvlVelocity).toBe(0);
       // The same -44% through ONE producer is still the real move the exit and
       // the ENTER score are supposed to see.
+      const oneProviderPool = { ...current.pool, statsProvider: "geckoterminal" as const };
+      const oneProviderComparable = await evaluateStatsSourceComparableKernel(
+        { source: oneProviderPool.statsSource, provider: oneProviderPool.statsProvider },
+        { source: previous.pool.statsSource, provider: previous.pool.statsProvider },
+      );
       const oneProvider = DLMMStrategy.computeMetrics(
-        { ...current.pool, statsProvider: "geckoterminal" },
+        oneProviderPool,
         current.binArray,
         previous.pool.tvlUsd,
         undefined,
-        previous.pool.statsSource,
-        previous.pool.statsProvider,
+        oneProviderComparable,
       );
       expect(oneProvider.tvlVelocity).toBeCloseTo(-0.44, 10);
     });

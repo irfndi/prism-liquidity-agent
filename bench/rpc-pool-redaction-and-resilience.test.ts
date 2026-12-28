@@ -58,6 +58,7 @@ import {
   runGracefulShutdown,
 } from "../engine/shutdown-drain.js";
 import { createHttpTxHistoryChain } from "../engine/tx-history-reconcile.js";
+import { evaluateStatsSourceComparableKernel } from "../engine/blood-provenance-kernels.js";
 import { detectDepegAndLiquidityDrain } from "../engine/depeg-liquidity-detector.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
@@ -1340,14 +1341,19 @@ describe("zero-TVL and source-switch false-EXIT guards", () => {
     binArray: makeBinArray(),
   });
 
-  it("does not compute TVL velocity on zero TVL or a source switch", () => {
+  it("does not compute TVL velocity on zero TVL or a source switch", async () => {
     const binArray = makeBinArray();
+    const comparableToDatapi = async (source: PoolState["statsSource"]) =>
+      evaluateStatsSourceComparableKernel(
+        { source, provider: undefined },
+        { source: "datapi", provider: undefined },
+      );
     const zero = DLMMStrategy.computeMetrics(
       { ...basePool, tvlUsd: 0 },
       binArray,
       100_000,
       undefined,
-      "datapi",
+      await comparableToDatapi("datapi"),
     );
     expect(zero.tvlVelocity).toBe(0);
     const sourceSwitch = DLMMStrategy.computeMetrics(
@@ -1355,7 +1361,7 @@ describe("zero-TVL and source-switch false-EXIT guards", () => {
       binArray,
       100_000,
       undefined,
-      "datapi",
+      await comparableToDatapi("geckoterminal"),
     );
     expect(sourceSwitch.tvlVelocity).toBe(0);
     const compatible = DLMMStrategy.computeMetrics(
@@ -1363,12 +1369,12 @@ describe("zero-TVL and source-switch false-EXIT guards", () => {
       binArray,
       100_000,
       undefined,
-      "datapi",
+      await comparableToDatapi("datapi"),
     );
     expect(compatible.tvlVelocity).toBeCloseTo(-0.5, 5);
   });
 
-  it("suppresses W15 liquidity-drain on fetch-failure zero TVL and source switches", () => {
+  it("suppresses W15 liquidity-drain on fetch-failure zero TVL and source switches", async () => {
     const config = {
       stablecoinMints: new Set(["USDC", "USDT"]),
       depegAbsoluteUsd: 0.02,
@@ -1378,20 +1384,25 @@ describe("zero-TVL and source-switch false-EXIT guards", () => {
     };
     const history = [snapshot(100_000, "datapi"), snapshot(100_000, "datapi")];
     expect(
-      detectDepegAndLiquidityDrain({ ...basePool, tvlUsd: 0 }, history, config).liquidityDrain,
+      (await detectDepegAndLiquidityDrain({ ...basePool, tvlUsd: 0 }, history, config))
+        .liquidityDrain,
     ).toBeNull();
     expect(
-      detectDepegAndLiquidityDrain(
-        { ...basePool, tvlUsd: 40_000, statsSource: "geckoterminal" },
-        history,
-        config,
+      (
+        await detectDepegAndLiquidityDrain(
+          { ...basePool, tvlUsd: 40_000, statsSource: "geckoterminal" },
+          history,
+          config,
+        )
       ).liquidityDrain,
     ).toBeNull();
     expect(
-      detectDepegAndLiquidityDrain(
-        { ...basePool, tvlUsd: 40_000, volume24hUsd: 10_000 },
-        history,
-        config,
+      (
+        await detectDepegAndLiquidityDrain(
+          { ...basePool, tvlUsd: 40_000, volume24hUsd: 10_000 },
+          history,
+          config,
+        )
       ).liquidityDrain,
     ).toEqual({ tvlPct: -0.6, volumePct: -0.6666666666666666 });
   });

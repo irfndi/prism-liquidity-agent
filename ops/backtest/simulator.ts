@@ -20,6 +20,7 @@ import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
 import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
 import { createLogger } from "../../engine/logger.js";
 import { clmmPositionValue } from "../../engine/pnl.js";
+import { replayStatsSourceComparable } from "../../engine/provenance-replay.js";
 import { snapshotPriceDrift } from "../../engine/scan-set.js";
 import { DLMMStrategy } from "../../engine/strategy-service.js";
 import { hasMeasuredVolume } from "../../engine/types.js";
@@ -731,11 +732,16 @@ export function runBacktestFromTicks(
           ? { currentPrice: previousTick.pool.currentPrice, timestamp: previousTick.pool.timestamp }
           : undefined,
       ),
-      tickStatsSource(previousTick),
       // Producer-aware comparability (v53): the live path refuses to compare
-      // two secondary providers' TVL, so replay must refuse the same pair or a
-      // captured provider switch would score differently here than live.
-      previousTickStatsProvider(previousTick),
+      // two secondary providers' TVL via the Blood provenance kernel, so this
+      // frozen offline replay copy refuses the same pair.
+      replayStatsSourceComparable(
+        { source: tick.pool.statsSource, provider: tick.pool.statsProvider },
+        {
+          source: tickStatsSource(previousTick),
+          provider: previousTickStatsProvider(previousTick),
+        },
+      ),
     );
 
     if (skipTickForHotEnterOrPrefilter(tick, metrics)) continue;

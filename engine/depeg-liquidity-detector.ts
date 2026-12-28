@@ -1,5 +1,5 @@
+import { evaluateStatsSourceComparableKernel } from "./blood-provenance-kernels.js";
 import type { PoolState, SnapshotAnchor } from "./types.js";
-import { hasCompatibleMeasuredStatsSource } from "./types.js";
 
 /** Solana Circle EURC mint (EUR-pegged fiat stablecoin, NOT $1.00 USD). */
 export const EURC_MINT = "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr";
@@ -187,11 +187,11 @@ function drainSignal(
 
 const finitePositive = (value: number): boolean => Number.isFinite(value) && value > 0;
 
-export function detectDepegAndLiquidityDrain(
+export async function detectDepegAndLiquidityDrain(
   pool: PoolState,
   history: ReadonlyArray<SnapshotAnchor>,
   config: DepegLiquidityConfig,
-): DepegLiquiditySignals {
+): Promise<DepegLiquiditySignals> {
   const legs = stablePairLegs(pool.tokenX, pool.tokenY, config.stablecoinMints);
   const depeg = findDepegSignal(legs, pool.tokenX, pool.tokenY, pool.currentPrice, config);
 
@@ -200,10 +200,10 @@ export function detectDepegAndLiquidityDrain(
   const comparable =
     reference !== undefined &&
     finitePositive(pool.tvlUsd) &&
-    hasCompatibleMeasuredStatsSource(
+    (await evaluateStatsSourceComparableKernel(
       { source: pool.statsSource, provider: pool.statsProvider },
       { source: reference.statsSource, provider: reference.statsProvider },
-    );
+    ));
   const tvlPct = comparable ? relativeChange(pool.tvlUsd, reference.tvlUsd) : null;
   const volumePct = comparable ? relativeChange(pool.volume24hUsd, reference.volume24hUsd) : null;
   const liquidityDrain = drainSignal(tvlPct, volumePct, config.liquidityDrainPct);

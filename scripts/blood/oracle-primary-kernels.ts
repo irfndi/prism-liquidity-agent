@@ -4,6 +4,7 @@
 import { z } from "zod";
 import type { JsonValue } from "../../engine/types.js";
 import { capitalKernelRow } from "./oracle-capital-exit.js";
+import { exitImpactBlocksUnitsOracle } from "./oracle-exit-impact.js";
 import { feeDecayKernelRow } from "./oracle-fee-decay.js";
 import {
   feeAprBelowFloorMicro,
@@ -58,6 +59,19 @@ import {
   stockWholeToBaseUnits,
   unixWeekdayUtc,
 } from "./robinhood-spec.js";
+import {
+  configEpochBucketOracle,
+  epochCandidatePrecedesOracle,
+  epochLookbackStartOracle,
+  epochSampleComparableOracle,
+  epochWindowContainsOracle,
+} from "./oracle-epoch.js";
+import {
+  hasCompatibleMeasuredStatsSourceOracle,
+  isMeasuredStatsSourceOracle,
+  provenanceSourceNameOf,
+} from "./oracle-provenance.js";
+import type { ConfigHistoryEvent } from "../../engine/config-history.js";
 
 const fallingKnifeCaseArgSchema = z.object({
   name: z.string(),
@@ -437,6 +451,90 @@ function oracleConfigUnitsOutput(args: JsonValue): string {
   return JSON.stringify(rows);
 }
 
+const provenanceArgSchema = z.object({
+  cases: z.array(
+    z.object({
+      name: z.string(),
+      current: z.number(),
+      reference: z.number(),
+    }),
+  ),
+});
+
+function oracleProvenanceOutput(args: JsonValue): string {
+  const { cases } = provenanceArgSchema.parse(args);
+  return JSON.stringify(
+    cases.map((c) => ({
+      name: c.name,
+      currentMeasured: isMeasuredStatsSourceOracle(provenanceSourceNameOf(c.current)),
+      referenceMeasured: isMeasuredStatsSourceOracle(provenanceSourceNameOf(c.reference)),
+      comparable: hasCompatibleMeasuredStatsSourceOracle(
+        { source: provenanceSourceNameOf(c.current) },
+        { source: provenanceSourceNameOf(c.reference) },
+      ),
+    })),
+  );
+}
+
+const epochArgSchema = z.object({
+  cases: z.array(
+    z.object({
+      name: z.string(),
+      closed_at_ms: z.number(),
+      started_at_ms: z.number(),
+      ended_at_ms: z.number().nullable(),
+      applied_at_ms: z.array(z.number()),
+      opened_at_ms: z.number(),
+      flagged_a: z.boolean(),
+      started_a_ms: z.number(),
+      flagged_b: z.boolean(),
+      started_b_ms: z.number(),
+      marker_starts_ms: z.array(z.number()),
+      applied_starts_ms: z.array(z.number()),
+      current_priced: z.number(),
+      previous_priced: z.number(),
+      min_priced: z.number(),
+    }),
+  ),
+});
+
+function epochHistoryOracle(
+  appliedStartsMs: ReadonlyArray<number>,
+): ReadonlyArray<ConfigHistoryEvent> {
+  return appliedStartsMs.map((appliedAt, index) => ({
+    id: `event-${index}`,
+    timestamp: appliedAt,
+    appliedAt,
+    prismVersion: "0.22.0",
+    configVersion: index,
+    configHash: `hash-${index}`,
+    source: "startup",
+    label: null,
+    changes: [],
+    snapshot: {},
+  }));
+}
+
+function oracleEpochOutput(args: JsonValue): string {
+  const { cases } = epochArgSchema.parse(args);
+  return JSON.stringify(
+    cases.map((c) => ({
+      name: c.name,
+      contains: epochWindowContainsOracle(c.closed_at_ms, c.started_at_ms, c.ended_at_ms),
+      bucket: configEpochBucketOracle(c.applied_at_ms, c.opened_at_ms),
+      precedes: epochCandidatePrecedesOracle(
+        { flagged: c.flagged_a, startedAtMs: c.started_a_ms },
+        { flagged: c.flagged_b, startedAtMs: c.started_b_ms },
+      ),
+      lookback: epochLookbackStartOracle(
+        c.marker_starts_ms.map((startedAtMs) => ({ startedAtMs })),
+        epochHistoryOracle(c.applied_starts_ms),
+      ),
+      comparable: epochSampleComparableOracle(c.current_priced, c.previous_priced, c.min_priced),
+    })),
+  );
+}
+
 const exitImpactLiveArgSchema = z.object({
   live: z.array(
     z.object({
@@ -759,6 +857,8 @@ const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
   ["rebalance-force", oracleRebalanceForceOutput],
   ["market-stage", oracleMarketStageOutput],
   ["pool-score", oraclePoolScoreOutput],
+  ["provenance", oracleProvenanceOutput],
+  ["epoch", oracleEpochOutput],
   ["capital", oracleCapitalOutput],
   ["fee-decay", oracleFeeDecayOutput],
   ["tvl-threshold", oracleTvlThresholdOutput],

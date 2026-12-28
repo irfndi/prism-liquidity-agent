@@ -3,6 +3,7 @@
  * ENTER gate maintenance for the live evaluatePool kernel.
  */
 
+import { evaluateStatsSourceComparableKernel } from "../blood-provenance-kernels.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
 import { emitPositionOorEvent } from "../companion-events.js";
@@ -1116,8 +1117,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         degradedBinArray,
         0,
         undefined,
-        undefined,
-        undefined,
+        false,
         degradedFeeBand,
       );
       logger.warn("Held-position minimal exit context active — ENTER/REBALANCE suppressed", {
@@ -1544,16 +1544,21 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
               () => null,
             )) ?? VOLUME_AUTH_FEE_BAND_FAIL_CLOSED)
           : undefined;
+      const previousStatsComparable = yield* Effect.promise(() =>
+        evaluateStatsSourceComparableKernel(
+          { source: pool.statsSource, provider: pool.statsProvider },
+          {
+            source: previousSnapshot?.statsSource,
+            provider: previousSnapshot?.statsProvider,
+          },
+        ),
+      );
       const metrics = rt.strategy.computeMetrics(
         pool,
         binArray,
         previousSnapshot?.tvlUsd ?? 0,
         snapshotPriceDrift(previousSnapshots, previousSnapshot),
-        previousSnapshot?.statsSource,
-        // The provider behind the tag: DexScreener and GeckoTerminal both tag
-        // "geckoterminal" but measure TVL differently, so a provider switch
-        // inside the compare window must not read as a real TVL move.
-        previousSnapshot?.statsProvider,
+        previousStatsComparable,
         feeBand,
       );
 

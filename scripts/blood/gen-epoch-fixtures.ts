@@ -1,11 +1,10 @@
 // Generates the Blood parity fixture table for the epoch-regression comparator kernels
 // (`native/blood/epoch_kernels.blood`).
 //
-// Oracles: the exported production helpers in `engine/epoch-regression.ts`
-// (`epochWindowContains`, `configEpochBucket`, `epochCandidatePrecedes`, `epochLookbackStart`)
-// and `epochSampleComparable` in `engine/deploy-epochs.ts`. All of them are integer
-// milliseconds and integer counts; the regression metric gate (`evaluateEpochRegression`) is
-// float-bound and stays in TS (docs/blood-migration.md).
+// Oracle: the frozen epoch oracle (`scripts/blood/oracle-epoch.ts`) — the same comparator
+// predicates production now dispatches through the Blood `epoch` kernel. All of them are
+// integer milliseconds and integer counts; the regression metric gate is float-bound and
+// stays in TS (docs/blood-migration.md).
 //
 // Regenerate with: bun run scripts/blood/gen-epoch-fixtures.ts
 
@@ -14,12 +13,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConfigHistoryEvent } from "../../engine/config-history.js";
 import {
-  configEpochBucket,
-  epochCandidatePrecedes,
-  epochLookbackStart,
-  epochWindowContains,
-} from "../../engine/epoch-regression.js";
-import { epochSampleComparable } from "../../engine/deploy-epochs.js";
+  configEpochBucketOracle as configEpochBucket,
+  epochCandidatePrecedesOracle as epochCandidatePrecedes,
+  epochLookbackStartOracle as epochLookbackStart,
+  epochWindowContainsOracle as epochWindowContains,
+  epochSampleComparableOracle as epochSampleComparable,
+} from "./oracle-epoch.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

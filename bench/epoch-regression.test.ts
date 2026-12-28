@@ -140,9 +140,9 @@ function runStatus(
 }
 
 describe("epoch regression shared thresholds", () => {
-  it("uses the one exported constant set", () => {
+  it("uses the one exported constant set", async () => {
     expect(
-      evaluateEpochRegression(
+      await evaluateEpochRegression(
         { pricedTrades: 5, winRatePct: 20, netRealizedPnlUsd: 0 },
         { pricedTrades: 5, winRatePct: 60, netRealizedPnlUsd: 10 },
       ),

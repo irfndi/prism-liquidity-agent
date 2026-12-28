@@ -33,11 +33,12 @@ import {
 } from "../../engine/cooldown.js";
 import { poolScoreFinalCentiOracle, poolScorePenaltyBpsOracle } from "./oracle-pool-score.js";
 import { findConsecutiveLossTrips } from "../../engine/pool-pnl-kill-switch.js";
+import type { StatsSource } from "../../engine/types.js";
 import {
-  hasCompatibleMeasuredStatsSource,
-  isMeasuredStatsSource,
-  type StatsSource,
-} from "../../engine/types.js";
+  hasCompatibleMeasuredStatsSourceOracle as hasCompatibleMeasuredStatsSource,
+  isMeasuredStatsSourceOracle as isMeasuredStatsSource,
+  provenanceSourceNameOf,
+} from "./oracle-provenance.js";
 import { settlementLegsFixedUsd } from "../../engine/autonomous/settlement-execution.js";
 import {
   SETTLEMENT_IMPACT_PROBE_DIVISORS,
@@ -92,13 +93,13 @@ import {
   turnoverBelowFloorMicro,
 } from "./oracle-market-gate.js";
 import {
-  configEpochBucket,
-  epochCandidatePrecedes,
-  epochLookbackStart,
-  epochWindowContains,
-} from "../../engine/epoch-regression.js";
+  configEpochBucketOracle as configEpochBucket,
+  epochCandidatePrecedesOracle as epochCandidatePrecedes,
+  epochLookbackStartOracle as epochLookbackStart,
+  epochWindowContainsOracle as epochWindowContains,
+  epochSampleComparableOracle as epochSampleComparable,
+} from "./oracle-epoch.js";
 import { exceedsExitImpactFixedUsd, exitImpactLegsFixedUsd } from "./oracle-exit-impact.js";
-import { epochSampleComparable } from "../../engine/deploy-epochs.js";
 import { stopLossFixedLegs, trailingDrawdownFixedLegs } from "../../engine/capital-exit-guards.js";
 import {
   replayStopLossBreached as stopLossBreached,
@@ -564,16 +565,9 @@ const provenanceRow = z.object({
 type ProvenanceCase = z.infer<typeof provenanceCase>;
 type ProvenanceRow = z.infer<typeof provenanceRow>;
 
-/** Source ids per the Lean host encoding: 1 datapi, 2 geckoterminal, 0 unmeasured. */
-const STATS_SOURCES: ReadonlyArray<{ readonly id: number; readonly source: StatsSource }> = [
-  { id: 1, source: "datapi" },
-  { id: 2, source: "geckoterminal" },
-  { id: 0, source: "heuristic" },
-];
-
 /** Unknown ids collapse to the unmeasured heuristic tag: the kernel cannot tell them apart. */
 function sourceNameOf(id: number): StatsSource {
-  return STATS_SOURCES.find((s) => s.id === id)?.source ?? "heuristic";
+  return provenanceSourceNameOf(id);
 }
 
 function provenanceExpect(c: ProvenanceCase): ProvenanceRow {

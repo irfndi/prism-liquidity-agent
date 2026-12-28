@@ -65,8 +65,7 @@ export interface StrategyApi {
     binArray: BinArray,
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
-    previousStatsSource?: PoolState["statsSource"],
-    previousStatsProvider?: PoolState["statsProvider"],
+    previousStatsComparable?: boolean,
     feeRateBand?: { readonly ceilingBps: number; readonly outlier: boolean },
   ) => PoolMetrics;
   readonly checkVolumeAuthenticity: (
