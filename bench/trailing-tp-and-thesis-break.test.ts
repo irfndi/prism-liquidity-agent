@@ -45,7 +45,7 @@ import {
 import {
   TRAILING_TP_MIN_PROFIT_FLOOR_PCT,
   evaluateTrailingTakeProfit,
-} from "../engine/trailing-tp.js";
+} from "../engine/blood-trailing-tp-kernels.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -142,8 +142,8 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     dropPct: 0.02,
   };
 
-  it("is disabled when the activation is 0 (default off)", () => {
-    const verdict = evaluateTrailingTakeProfit({
+  it("is disabled when the activation is 0 (default off)", async () => {
+    const verdict = await evaluateTrailingTakeProfit({
       ...baseInput,
       activationPct: 0,
       currentEquityUsd: 1_200,
@@ -154,9 +154,9 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     expect(verdict.reasoning).toBeNull();
   });
 
-  it("is inert when the trail band is invalid (drop >= activation, non-positive, non-finite)", () => {
+  it("is inert when the trail band is invalid (drop >= activation, non-positive, non-finite)", async () => {
     for (const dropPct of [0.05, 0.06, 0, -0.01, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const verdict = evaluateTrailingTakeProfit({
+      const verdict = await evaluateTrailingTakeProfit({
         ...baseInput,
         dropPct,
         currentEquityUsd: 1_100,
@@ -167,8 +167,8 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     }
   });
 
-  it("does not arm below the activation threshold", () => {
-    const verdict = evaluateTrailingTakeProfit({
+  it("does not arm below the activation threshold", async () => {
+    const verdict = await evaluateTrailingTakeProfit({
       ...baseInput,
       // Peak +4% < +5% activation.
       currentEquityUsd: 1_020,
@@ -179,8 +179,8 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     expect(verdict.peakPnlPct).toBeCloseTo(0.04, 8);
   });
 
-  it("arms at the activation threshold and trails the peak", () => {
-    const armed = evaluateTrailingTakeProfit({
+  it("arms at the activation threshold and trails the peak", async () => {
+    const armed = await evaluateTrailingTakeProfit({
       ...baseInput,
       currentEquityUsd: 1_060,
       peakEquityUsd: 1_050,
@@ -191,7 +191,7 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     expect(armed.exit).toBe(false);
     expect(armed.trailTriggerPnlPct).toBeCloseTo(0.04, 8);
 
-    const dropped = evaluateTrailingTakeProfit({
+    const dropped = await evaluateTrailingTakeProfit({
       ...baseInput,
       // Peak +20%, current +12% <= trigger 18%.
       currentEquityUsd: 1_120,
@@ -203,8 +203,8 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     expect(dropped.reasoning).toContain("hard floor +0.1%");
   });
 
-  it("NEVER fires at or below break-even after a gap-down through the trigger", () => {
-    const verdict = evaluateTrailingTakeProfit({
+  it("NEVER fires at or below break-even after a gap-down through the trigger", async () => {
+    const verdict = await evaluateTrailingTakeProfit({
       ...baseInput,
       // Peak was armed at +50%, then the price gapped straight to −10%.
       currentEquityUsd: 900,
@@ -214,7 +214,7 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     expect(verdict.exit).toBe(false);
     expect(verdict.reasoning).toBeNull();
     // The exact floor boundary is still below the hard profit floor.
-    const flat = evaluateTrailingTakeProfit({
+    const flat = await evaluateTrailingTakeProfit({
       ...baseInput,
       currentEquityUsd: 1_000,
       peakEquityUsd: 1_500,
@@ -222,8 +222,8 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     expect(flat.exit).toBe(false);
   });
 
-  it("respects the optional net-USD profit floor", () => {
-    const floored = evaluateTrailingTakeProfit({
+  it("respects the optional net-USD profit floor", async () => {
+    const floored = await evaluateTrailingTakeProfit({
       ...baseInput,
       // +1.2% = $12 net while the floor requires $50.
       currentEquityUsd: 1_012,
@@ -232,7 +232,7 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     });
     expect(floored.armed).toBe(true);
     expect(floored.exit).toBe(false);
-    const cleared = evaluateTrailingTakeProfit({
+    const cleared = await evaluateTrailingTakeProfit({
       ...baseInput,
       currentEquityUsd: 1_060,
       peakEquityUsd: 1_200,
@@ -241,7 +241,7 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
     expect(cleared.exit).toBe(true);
   });
 
-  it("fails open on an unknown/non-positive basis, equity, or peak", () => {
+  it("fails open on an unknown/non-positive basis, equity, or peak", async () => {
     for (const input of [
       { depositedUsd: 0 },
       { depositedUsd: Number.NaN },
@@ -250,7 +250,7 @@ describe("evaluateTrailingTakeProfit (pure, positive-PnL floored)", () => {
       { peakEquityUsd: 0 },
       { peakEquityUsd: Number.POSITIVE_INFINITY },
     ]) {
-      const verdict = evaluateTrailingTakeProfit({
+      const verdict = await evaluateTrailingTakeProfit({
         ...baseInput,
         currentEquityUsd: 1_100,
         peakEquityUsd: 1_200,

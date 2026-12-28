@@ -3,11 +3,11 @@
 // `trailing_tp_fires`).
 //
 // This is the integer cents/bps projection of `evaluateTrailingTakeProfit` in
-// `engine/trailing-tp.ts` (Lean twins in `native/lean/PrismFormal/Kernels.lean`):
-// money in integer cents, percentages in integer basis points, hard profit
-// floor 10 bps (0.1%). The production call site still passes floats, so this
-// family is fixture-covered and unwired; the host projection to cents/bps is
-// the future wiring edge. This copy backs fixture generation and parity.
+// `engine/blood-trailing-tp-kernels.ts` (Lean twins in
+// `native/lean/PrismFormal/Kernels.lean`): money in integer cents,
+// percentages in integer basis points, hard profit floor 10 bps (0.1%). The
+// host quantizes USD to cents and fractions to bps at the wiring edge. This
+// copy backs fixture generation and parity.
 
 export interface TrailingTpKernelCase {
   readonly name: string;

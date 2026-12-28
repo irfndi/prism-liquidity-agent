@@ -69,7 +69,7 @@ import {
   evaluateThesisBreakMcapStop,
   resolveNonMajorLegMarketCapUsd,
 } from "../thesis-break.js";
-import { evaluateTrailingTakeProfit } from "../trailing-tp.js";
+import { evaluateTrailingTakeProfit } from "../blood-trailing-tp-kernels.js";
 import { staleReadForcedExitReasoning } from "../stale-position-read.js";
 import {
   TA_EXHAUSTION_MIN_POINTS,
@@ -1583,18 +1583,27 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   function trailingTpEligible(pos: PositionRecord): boolean {
     return pos.positionMode !== "launch" && pos.valueMarkKnown === true && !frame.isStaleRead(pos);
   }
-  function checkTrailingTpExit(pos: PositionRecord): AgentDecision | null {
+  function checkTrailingTpExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
     const band = trailingTpBand();
-    if (band === null || !trailingTpEligible(pos)) return null;
-    const verdict = evaluateTrailingTakeProfit({
-      depositedUsd: pos.depositedUsd,
-      currentEquityUsd: trailingEquityUsd(pos),
-      peakEquityUsd: pos.highestValueUsd ?? pos.depositedUsd,
-      ...band,
-      minNetUsd: rt.config.takeProfitMinNetUsd ?? 0,
-    });
-    if (!verdict.exit || verdict.reasoning === null) return null;
-    return frame.conf1PositionExit(pos, verdict.reasoning);
+    if (band === null || !trailingTpEligible(pos)) return Effect.succeed(null);
+    return failOpenPromise(
+      "live-exit.trailing-tp-blood",
+      () =>
+        evaluateTrailingTakeProfit({
+          depositedUsd: pos.depositedUsd,
+          currentEquityUsd: trailingEquityUsd(pos),
+          peakEquityUsd: pos.highestValueUsd ?? pos.depositedUsd,
+          ...band,
+          minNetUsd: rt.config.takeProfitMinNetUsd ?? 0,
+        }),
+      () => null,
+    ).pipe(
+      Effect.map((verdict) =>
+        verdict !== null && verdict.exit && verdict.reasoning !== null
+          ? frame.conf1PositionExit(pos, verdict.reasoning)
+          : null,
+      ),
+    );
   }
   // Trailing stop (profit protection): breach must persist across
   // consecutive cycles (#153) — a single noisy snapshot never fires.
@@ -1650,7 +1659,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         (yield* frame.checkFeeDeathExit(pos)) ??
         (yield* frame.checkFeeIlExit(pos)) ??
         (yield* frame.checkYieldRegressionExit(pos)) ??
-        frame.checkTrailingTpExit(pos) ??
+        (yield* frame.checkTrailingTpExit(pos)) ??
         (yield* frame.checkTrailingStopExit(pos))
       );
     });
@@ -1695,7 +1704,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // current observations; only mark-verified exits stay armed.
       const exitDecision = frame.poolStateFresh
         ? yield* frame.firstEconomicExit(pos)
-        : (frame.checkTrailingTpExit(pos) ?? (yield* frame.checkTrailingStopExit(pos)));
+        : ((yield* frame.checkTrailingTpExit(pos)) ?? (yield* frame.checkTrailingStopExit(pos)));
       return exitDecision ?? scaleIn;
     });
   }
