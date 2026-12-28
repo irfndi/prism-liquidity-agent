@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { randomUUID } from "crypto";
-import { AuditService, type AuditApi } from "./services.js";
+import { AuditService, type AuditApi, type RiskResult } from "./services.js";
 import { DbService } from "./services.js";
 import type { PoolMetrics } from "./types.js";
 import { withDerivedProvenance } from "./types.js";
@@ -11,12 +11,6 @@ import {
   parseRuleIdsJson,
   resolveAuditRuleIds,
 } from "./rule-attribution.js";
-
-interface RiskResult {
-  approved: boolean;
-  reason: string;
-  adjustedSizeUsd?: number;
-}
 
 /**
  * AX-PERF: persist a COMPACT projection of PoolMetrics for audit.

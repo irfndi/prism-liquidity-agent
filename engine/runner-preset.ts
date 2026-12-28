@@ -58,7 +58,7 @@ export interface RunnerPoolFacts {
   readonly volume24hUsd: number;
 }
 
-interface RunnerPresetConfig {
+export interface RunnerPresetConfig {
   readonly minFeeTvl30mPct: number;
   readonly minBinStep: number;
   readonly maxEffectiveFeeRate: number;

@@ -274,15 +274,7 @@ function utcDateKey(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-interface MutableDailyDay {
-  date: string;
-  pnlUsd: number | null;
-  pnlSol: number | null;
-  closes: number;
-  pricedCloses: number;
-  unknownCloses: number;
-  complete: boolean;
-}
+type MutableDailyDay = { -readonly [K in keyof DailyPnlDay]: DailyPnlDay[K] };
 
 interface DailyTotals {
   usd: number | null;

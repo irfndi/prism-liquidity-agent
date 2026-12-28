@@ -19,6 +19,7 @@
  */
 
 import type { Database } from "bun:sqlite";
+import type { EntryPreparationReceiptView } from "./types.js";
 import * as Schema from "effect/Schema";
 import { SOL_MINT } from "./constants.js";
 import {
@@ -76,19 +77,9 @@ export interface OverheadRepairReport {
   readonly plans: ReadonlyArray<OverheadRepairPlan>;
 }
 
-interface PrepReceiptView {
-  readonly inputMint: string;
-  readonly inputAmountAtomic: bigint;
-  readonly acquiredAmountAtomic: bigint;
-  readonly txSignature: string;
-  readonly inputUsd: number | null;
-  readonly acquiredUsd: number | null;
-  readonly feeUsd: number | null;
-}
-
 interface EnterMetadataView {
   readonly txSignature: string | null;
-  readonly prepReceipts: ReadonlyArray<PrepReceiptView>;
+  readonly prepReceipts: ReadonlyArray<EntryPreparationReceiptView>;
 }
 
 const NullableNumberSchema = Schema.Union([Schema.Number, Schema.Null]);
@@ -126,7 +117,9 @@ function optionalNullableNumber(value: number | null | undefined): number | null
 
 type ParsedPrepReceipt = Schema.Schema.Type<typeof PrepReceiptSchema>;
 
-function toPrepReceiptView(receipt: ParsedPrepReceipt): PrepReceiptView | null {
+function toEntryPreparationReceiptView(
+  receipt: ParsedPrepReceipt,
+): EntryPreparationReceiptView | null {
   const inputAmountAtomic = parseAtomicString(receipt.inputAmountAtomic);
   const acquiredAmountAtomic = parseAtomicString(receipt.acquiredAmountAtomic);
   if (
@@ -156,9 +149,9 @@ function parseEnterMetadata(raw: string | null | undefined): EnterMetadataView |
   } catch {
     return null;
   }
-  const receipts: PrepReceiptView[] = [];
+  const receipts: EntryPreparationReceiptView[] = [];
   for (const rawReceipt of parsed.prepReceipts ?? []) {
-    const receipt = toPrepReceiptView(rawReceipt);
+    const receipt = toEntryPreparationReceiptView(rawReceipt);
     if (receipt === null) return null;
     receipts.push(receipt);
   }
@@ -470,7 +463,7 @@ function deriveAdapterOverheadUsd(
 }
 
 function receiptSolPriceUsd(
-  receipt: PrepReceiptView,
+  receipt: EntryPreparationReceiptView,
   fallbackSolPriceUsd: number | null,
 ): number | null {
   if (
@@ -485,7 +478,7 @@ function receiptSolPriceUsd(
 }
 
 function prepReceiptFeeUsd(
-  receipt: PrepReceiptView,
+  receipt: EntryPreparationReceiptView,
   deltas: ReadonlyMap<string, WalletTransactionDelta>,
   fallbackSolPriceUsd: number | null,
 ): number | null {
@@ -500,7 +493,7 @@ function prepReceiptFeeUsd(
   return Number.isFinite(feeUsd) && feeUsd >= 0 ? feeUsd : null;
 }
 
-function prepReceiptSlippageUsd(receipt: PrepReceiptView): number | null {
+function prepReceiptSlippageUsd(receipt: EntryPreparationReceiptView): number | null {
   if (receipt.inputAmountAtomic > 0n && receipt.acquiredAmountAtomic === 0n) return null;
   if (receipt.inputUsd === null || receipt.acquiredUsd === null) return null;
   if (!Number.isFinite(receipt.inputUsd) || !Number.isFinite(receipt.acquiredUsd)) return null;

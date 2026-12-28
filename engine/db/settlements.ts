@@ -1,4 +1,7 @@
-import type { DbSettlementsApi } from "../contracts/db-settlements.js";
+import type {
+  DbSettlementsApi,
+  SettlementActualizationInput,
+} from "../contracts/db-settlements.js";
 import * as Effect from "effect/Effect";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
@@ -18,16 +21,6 @@ import {
   serializeJson,
 } from "./context.js";
 import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
-
-/** Settlement actualization payload (mirrors the DbApi finalize input). */
-interface SettlementActualizationDbInput {
-  readonly fromUsd: number;
-  readonly toUsd: number;
-  readonly fromSol: number | null;
-  readonly toSol: number | null;
-  readonly residualModeledCostsUsd: number;
-  readonly negativeResidual: boolean;
-}
 
 /** First EXIT event row for a position (audit-order: oldest created_at). */
 interface ExitEventDbRow {
@@ -58,7 +51,7 @@ function parseEventMetadata(raw: string | null): JsonObject {
 /** EXIT metadata rewritten for an actualization (residual costs + provenance). */
 function actualizedExitMetadata(
   exit: ExitEventDbRow,
-  actualization: SettlementActualizationDbInput,
+  actualization: SettlementActualizationInput,
   finalizedAt: number,
   deltaUsd: number,
 ) {
@@ -118,7 +111,7 @@ function insertSettlementActualizedEvent(
     readonly positionId: string;
     readonly finalizedAt: number;
     readonly jobIds: ReadonlyArray<string>;
-    readonly actualization: SettlementActualizationDbInput;
+    readonly actualization: SettlementActualizationInput;
     readonly deltaUsd: number;
     readonly fields: ReturnType<typeof actualizedClaimEventFields>;
   },
@@ -168,7 +161,7 @@ function applySettlementActualization(
     readonly positionId: string;
     readonly finalizedAt: number;
     readonly jobIds: ReadonlyArray<string>;
-    readonly actualization: SettlementActualizationDbInput;
+    readonly actualization: SettlementActualizationInput;
   },
 ): void {
   const deltaUsd = input.actualization.toUsd - input.actualization.fromUsd;

@@ -145,13 +145,7 @@ export interface JupiterV2OrderExpectations {
   readonly taker?: string | undefined;
 }
 
-export interface JupiterV2BuildExpectations {
-  readonly inputMint?: string | undefined;
-  readonly outputMint?: string | undefined;
-  readonly inAmount?: bigint | undefined;
-  readonly slippageBps?: number | undefined;
-  readonly taker?: string | undefined;
-}
+export type JupiterV2BuildExpectations = JupiterV2OrderExpectations;
 
 function isSolanaPublicKey(value: string): boolean {
   if (value.length < 32 || value.length > 44) return false;

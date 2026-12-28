@@ -8,7 +8,9 @@ import {
   hasMeasuredEntryOverhead,
 } from "../pnl.js";
 import type { DbApi, JsonValue } from "../services.js";
-import type { SettlementJobRecord } from "../types.js";
+import type { DirectLegAtomicLeg, DirectLegAtomics, SettlementJobRecord } from "../types.js";
+import type { PositionEventRow } from "../contracts/db-positions.js";
+import type { SettlementActualizationInput } from "../contracts/db-settlements.js";
 import { processOneSettlementJob } from "./settlement-execution.js";
 import { atomicUsd, type SettlementProcessorInput } from "./settlement-retry.js";
 
@@ -86,25 +88,13 @@ interface ActualizationPosition extends EffectiveRealizedPosition {
 }
 
 /** Planned settlement actualization handed to the db layer (see services.ts). */
-interface SettlementActualizationPlan {
-  readonly fromUsd: number;
-  readonly toUsd: number;
-  readonly fromSol: number | null;
-  readonly toSol: number | null;
-  readonly residualModeledCostsUsd: number;
-  readonly negativeResidual: boolean;
-}
+type SettlementActualizationPlan = SettlementActualizationInput;
 
 /** One stored position event as the actualization planner reads it. */
-interface StoredPositionEventView {
-  readonly event: string;
-  readonly valueUsd: number | null;
-  readonly feesUsd: number | null;
-  readonly valueSol?: number | null | undefined;
-  readonly feesSol?: number | null | undefined;
-  readonly solPriceUsd?: number | null | undefined;
-  readonly metadata: string | null;
-}
+type StoredPositionEventView = Pick<
+  PositionEventRow,
+  "valueUsd" | "feesUsd" | "valueSol" | "feesSol" | "solPriceUsd" | "metadata"
+> & { readonly event: string };
 
 /** Withdrawn-net (EXIT value_usd) of the FIRST exit — mirrors the audit query. */
 function firstExitWithdrawnNetUsd(events: ReadonlyArray<StoredPositionEventView>): number | null {
@@ -477,18 +467,6 @@ function isPricedCloseSolProceeds(value: number | null | undefined): boolean {
   return value != null && Number.isFinite(value) && value >= 0;
 }
 
-interface StoredDirectLegAtomicPart {
-  readonly mint: string;
-  readonly amountAtomic: string;
-  readonly decimals?: number | undefined;
-}
-
-interface StoredDirectLegAtomics {
-  readonly nativeSolAtomic: string;
-  readonly legs: ReadonlyArray<StoredDirectLegAtomicPart>;
-  readonly rewards: ReadonlyArray<StoredDirectLegAtomicPart>;
-}
-
 type JsonRecord = { readonly [key: string]: JsonValue };
 
 function asJsonRecord(value: JsonValue): JsonRecord | null {
@@ -526,7 +504,7 @@ function parseNonNegativeAtomicString(value: JsonValue | undefined): bigint | nu
   }
 }
 
-function parseStoredDirectLegPart(item: JsonValue): StoredDirectLegAtomicPart | null {
+function parseStoredDirectLegPart(item: JsonValue): DirectLegAtomicLeg | null {
   const part = asJsonRecord(item);
   if (part === null) return null;
   const mint = jsonString(part.mint);
@@ -543,9 +521,9 @@ function parseStoredDirectLegPart(item: JsonValue): StoredDirectLegAtomicPart | 
 
 function parseStoredDirectLegParts(
   value: JsonValue | undefined,
-): ReadonlyArray<StoredDirectLegAtomicPart> | null {
+): ReadonlyArray<DirectLegAtomicLeg> | null {
   if (!Array.isArray(value)) return null;
-  const parts: StoredDirectLegAtomicPart[] = [];
+  const parts: DirectLegAtomicLeg[] = [];
   for (const item of value) {
     const part = parseStoredDirectLegPart(item);
     if (part === null) return null;
@@ -554,9 +532,7 @@ function parseStoredDirectLegParts(
   return parts;
 }
 
-function parseStoredDirectLegAtomics(
-  json: string | null | undefined,
-): StoredDirectLegAtomics | null {
+function parseDirectLegAtomics(json: string | null | undefined): DirectLegAtomics | null {
   if (json == null || json === "") return null;
   let parsed: JsonValue;
   try {
@@ -588,7 +564,7 @@ function resolveRepriceSolPrice(
 
 function resolvePartDecimals(
   input: SettlementProcessorInput,
-  part: StoredDirectLegAtomicPart,
+  part: DirectLegAtomicLeg,
 ): Effect.Effect<number | null, never> {
   if (part.decimals !== undefined) return Effect.succeed(part.decimals);
   return input.adapter.getTokenDecimals(part.mint).pipe(
@@ -601,7 +577,7 @@ function resolvePartDecimals(
 
 function priceDirectAtomicPart(
   input: SettlementProcessorInput,
-  part: StoredDirectLegAtomicPart,
+  part: DirectLegAtomicLeg,
   fetchedPrices: Readonly<Record<string, number>>,
 ): Effect.Effect<number | null, never> {
   const amount = parseNonNegativeAtomicString(part.amountAtomic);
@@ -631,7 +607,7 @@ function repriceDirectLegFromAtomics(
   if (isPricedCloseSolProceeds(position.settlementDirectLegProceedsUsd)) {
     return Effect.succeed(undefined);
   }
-  const atomics = parseStoredDirectLegAtomics(position.settlementDirectLegAtomicsJson);
+  const atomics = parseDirectLegAtomics(position.settlementDirectLegAtomicsJson);
   if (atomics === null) return Effect.succeed(undefined);
   const parts = [...atomics.legs, ...atomics.rewards];
   const mints = [...new Set([SOL_MINT, ...parts.map((part) => part.mint)])];

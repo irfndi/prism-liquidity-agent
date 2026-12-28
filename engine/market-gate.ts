@@ -1,4 +1,4 @@
-import { assessRunnerPool } from "./runner-preset.js";
+import { assessRunnerPool, type RunnerPresetConfig } from "./runner-preset.js";
 import { evaluateDowntrendAndMcapGuard } from "./downtrend-entry-guard.js";
 import {
   downtrendGuardRequest,
@@ -100,7 +100,7 @@ export interface MarketGateConfig {
    * above the floor, a coarse bin step, plausible fee-to-volume, and real
    * turnover. Absent/false leaves selection exactly as it was.
    */
-  readonly runnerPreset?: RunnerPresetGate | undefined;
+  readonly runnerPreset?: RunnerPresetConfig | undefined;
   /**
    * Per-pair cap applied while walking the ranked list (AX-S): at most this
    * many pools sharing one unordered mint pair survive ranking, so one pair's
@@ -128,14 +128,6 @@ export interface MarketGateConfig {
   readonly safetyExclusions?: ReadonlyMap<string, UniverseSafetyExclusion> | undefined;
   /** Clock override for exclusion expiry (tests); defaults to Date.now(). */
   readonly safetyExclusionNowMs?: number | undefined;
-}
-
-/** The opt-in hot-runner admission filter, as the market gate consumes it. */
-interface RunnerPresetGate {
-  readonly minFeeTvl30mPct: number;
-  readonly minBinStep: number;
-  readonly maxEffectiveFeeRate: number;
-  readonly minTurnover: number;
 }
 
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -914,7 +906,7 @@ function marketLegRejectReason(pool: DiscoveredPool, config: MarketGateConfig): 
  */
 export function runnerPresetReject(
   pool: DiscoveredPool,
-  preset: RunnerPresetGate | undefined,
+  preset: RunnerPresetConfig | undefined,
 ): string | null {
   if (preset === undefined) return null;
   const verdict = assessRunnerPool(
@@ -1273,7 +1265,7 @@ function resolveTurnoverBand(config: MarketScanConfigSource) {
 }
 
 /** Hot-runner preset gate values, present only when the preset is enabled. */
-function resolveRunnerPresetGate(enabled: boolean | undefined): RunnerPresetGate | undefined {
+function resolveRunnerPresetConfig(enabled: boolean | undefined): RunnerPresetConfig | undefined {
   if (enabled !== true) return undefined;
   return {
     minFeeTvl30mPct: RUNNER_PRESET_MIN_FEE_TVL_30M_PCT,
@@ -1346,7 +1338,7 @@ export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketG
     // ranking (0 disables, via MARKET_SCAN_MAX_POOLS_PER_PAIR=0).
     maxPoolsPerPair: config.marketScanMaxPoolsPerPair,
     excludeStablePairs: config.marketScanExcludeStablePairs === true,
-    runnerPreset: resolveRunnerPresetGate(config.runnerPresetEnabled),
+    runnerPreset: resolveRunnerPresetConfig(config.runnerPresetEnabled),
   };
 }
 
