@@ -74,6 +74,7 @@
     "blood:check-latest": "bun scripts/blood/check-latest.ts",
     "blood:probe": "bun run scripts/blood/kernel-probe.ts",
     "blood:bandage": "bun run scripts/blood/bandage.ts",
+    "blood:gpu": "bun run scripts/blood/gpu-batch.ts",
     "test:mutation": "bun run scripts/mutation-smoke.ts",
     "perf": "bun scripts/perf-bench.ts",
     "bench:public": "bun scripts/bench-public.ts"
