@@ -367,7 +367,10 @@ interface DerivedCycleValue {
  * (`docs/config-layers.md` §2.2 / §7). Explicit legacy values always win and
  * return null here so the operator's source is reported instead.
  */
-function derivedCycleFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+async function derivedCycleFor(
+  key: string,
+  layers: ConfigLayerMaps,
+): Promise<DerivedCycleValue | null> {
   const definition = cycleKnobForCyclesKey(key);
   if (definition === undefined) return null;
   const explicitLegacy = normalizedLayerValue(key, resolveConfigKeySource(key, layers).value);
@@ -380,7 +383,7 @@ function derivedCycleFor(key: string, layers: ConfigLayerMaps): DerivedCycleValu
   const msValue = msProvided
     ? clampNumber(msParsed, definition.minMs, definition.maxMs)
     : definition.defaultMs;
-  const resolved = resolveCycleKnobResolution({
+  const resolved = await resolveCycleKnobResolution({
     definition,
     msValue,
     msProvided,
@@ -639,9 +642,12 @@ function derivedScanTopologyFor(key: string, layers: ConfigLayerMaps): DerivedCy
   };
 }
 
-function derivedValueFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+async function derivedValueFor(
+  key: string,
+  layers: ConfigLayerMaps,
+): Promise<DerivedCycleValue | null> {
   return (
-    derivedCycleFor(key, layers) ??
+    (await derivedCycleFor(key, layers)) ??
     derivedLadderSlotsFor(key, layers) ??
     derivedMinTicketPctFor(key, layers) ??
     derivedRoundTripThresholdFor(key, layers) ??
@@ -651,17 +657,17 @@ function derivedValueFor(key: string, layers: ConfigLayerMaps): DerivedCycleValu
 }
 
 // oxlint-disable-next-line complexity -- one branch per provenance layer + resolved/default/derived/tier fallback.
-function provenanceFor(
+async function provenanceFor(
   key: string,
   layers: ConfigLayerMaps,
   tier: Exclude<CapitalTier, "auto">,
   presetName: string | null,
-): ShowProvenance {
+): Promise<ShowProvenance> {
   const isIntentionalEmpty = INTENTIONAL_EMPTY_KEYS.has(key);
   const resolved = resolveConfigKeySource(key, layers);
   const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
-  const derived = derivedValueFor(key, layers);
+  const derived = await derivedValueFor(key, layers);
   return {
     env: layerValueOrNull(key, layers.rawEnv?.[key], isIntentionalEmpty),
     dotEnv: layerValueOrNull(key, layers.dotEnv?.get(key), isIntentionalEmpty),
@@ -723,17 +729,17 @@ function showRowResolution(
   return { source: null, display: null };
 }
 
-function showRowFor(
+async function showRowFor(
   key: string,
   layers: ConfigLayerMaps,
   tier: Exclude<CapitalTier, "auto">,
   presetName: string | null,
   includeProvenance = false,
-): ShowRow {
+): Promise<ShowRow> {
   const resolved = resolveConfigKeySource(key, layers);
   const effectiveValue = normalizedLayerValue(key, resolved.value);
   const tierValue = tierValueFor(key, resolved.value, tier);
-  const derived = derivedValueFor(key, layers);
+  const derived = await derivedValueFor(key, layers);
   const { source, display } = showRowResolution(
     key,
     resolved.source ?? null,
@@ -753,7 +759,7 @@ function showRowFor(
     presetName: source === "preset" ? presetName : null,
   };
   return includeProvenance
-    ? { ...row, provenance: provenanceFor(key, layers, tier, presetName) }
+    ? { ...row, provenance: await provenanceFor(key, layers, tier, presetName) }
     : row;
 }
 
@@ -767,18 +773,18 @@ export interface ShowBuiltLayers {
 }
 
 // oxlint-disable-next-line complexity -- key-alias resolution + layer universe assembly.
-export function buildShowRows(
+export async function buildShowRows(
   built: ShowBuiltLayers,
   onlyKey?: string,
   includeProvenance = false,
-): ShowRow[] {
+): Promise<ShowRow[]> {
   const layers = layerMapsOf(built);
   const tier = effectiveCapitalTier(layers);
   const presetName = built.presetName ?? null;
   if (onlyKey) {
     // `--key` accepts either the ENV key or the friendly Tier 0 toml alias.
     const resolvedKey = resolveTier0EnvKey(onlyKey) ?? onlyKey;
-    return [showRowFor(resolvedKey, layers, tier, presetName, includeProvenance)];
+    return [await showRowFor(resolvedKey, layers, tier, presetName, includeProvenance)];
   }
   // Universe: every key set in any layer, seeded from the known registry
   // (KNOWN_CONFIG_KEYS ∩ layers, not just DB specs) plus unknown layer keys
@@ -809,9 +815,12 @@ export function buildShowRows(
   if ((built.prismToml?.size ?? 0) > 0 || (built.preset?.size ?? 0) > 0) {
     universe.add("MIN_ENTRY_SIZE_PCT");
   }
-  return [...universe]
-    .sort()
-    .map((key) => showRowFor(key, layers, tier, presetName, includeProvenance));
+  const keys = [...universe].sort();
+  const rows: ShowRow[] = [];
+  for (const key of keys) {
+    rows.push(await showRowFor(key, layers, tier, presetName, includeProvenance));
+  }
+  return rows;
 }
 
 /**

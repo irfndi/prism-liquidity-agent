@@ -168,7 +168,7 @@ async function loadStrictConfig(env: Record<string, string | undefined>) {
 }
 
 describe("Tier 0 schema + strict prism.toml loader", () => {
-  it("expands every preset into the complete Tier 0 map and lets explicit keys override", () => {
+  it("expands every preset into the complete Tier 0 map and lets explicit keys override", async () => {
     expect(DEFAULT_TIER0_PRESET).toBe("balanced");
     expect([...TIER0_PRESET_NAMES]).toEqual(["conservative", "balanced", "research"]);
     for (const preset of TIER0_PRESET_NAMES) {
@@ -209,7 +209,7 @@ describe("Tier 0 schema + strict prism.toml loader", () => {
     expect(parsed.tomlKeys.get("LAUNCH_SCAN_ENABLED")).toBe("lanes.launch");
   });
 
-  it("defaults preset to balanced when prism.toml omits it", () => {
+  it("defaults preset to balanced when prism.toml omits it", async () => {
     const parsed = parseTier0TomlText("schema_version = 1\n");
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.message);
@@ -218,7 +218,7 @@ describe("Tier 0 schema + strict prism.toml loader", () => {
     expect(parsed.provider).toBe("keyless");
   });
 
-  it("strict schema rejects unknown, wrong-type, wrong-nesting, out-of-range, secret, env-only, and path keys", () => {
+  it("strict schema rejects unknown, wrong-type, wrong-nesting, out-of-range, secret, env-only, and path keys", async () => {
     const cases: ReadonlyArray<readonly [string, string, RegExp]> = [
       [
         `schema_version = 1\n[risk]\nmax_open_position = 3\n`,
@@ -303,7 +303,7 @@ describe("Tier 0 schema + strict prism.toml loader", () => {
     expect(env.MAX_ENTRY_SIZE_PCT).toBe("0.05");
   });
 
-  it("absent prism.toml is a silent no-op layer", () => {
+  it("absent prism.toml is a silent no-op layer", async () => {
     const dir = mkdtemp("prism-tier0-absent-");
     const layer = loadPrismTomlLayer(dir);
     expect(layer.present).toBe(false);
@@ -430,7 +430,7 @@ describe("precedence + no-prism byte-identical AppConfig", () => {
 
 describe("shadow warnings + config show provenance", () => {
   // oxlint-disable-next-line complexity -- end-to-end provenance assertions (optional chains count as branches).
-  it("records shadowed env/.env/config.toml pins with the prism.toml alias", () => {
+  it("records shadowed env/.env/config.toml pins with the prism.toml alias", async () => {
     const dir = mkdtemp("prism-shadow-");
     writeFile(
       path.join(dir, "prism.toml"),
@@ -463,7 +463,7 @@ describe("shadow warnings + config show provenance", () => {
     expect(warnings).toContainEqual(
       expect.stringContaining("MIN_POOL_TVL_USD is set in config.toml but shadowed by prism.toml"),
     );
-    const rows = buildShowRows(
+    const rows = await buildShowRows(
       {
         dotEnv: files.dotEnv,
         toml: files.toml,
@@ -491,7 +491,7 @@ describe("shadow warnings + config show provenance", () => {
     expect(presetRow?.provenance?.derived).toBeNull();
   });
 
-  it("CLI config show human + JSON expose header, provenance, alias --key, and shadow warnings", () => {
+  it("CLI config show human + JSON expose header, provenance, alias --key, and shadow warnings", async () => {
     const home = mkdtemp("prism-show-cli-");
     const configDir = path.join(home, ".config", "prism");
     const dataDir = path.join(home, ".local", "share", "prism");
@@ -580,7 +580,7 @@ describe("shadow warnings + config show provenance", () => {
     expect(presetParsed.MIN_ENTRY_SIZE_USD.provenance.preset).toBe("10");
   });
 
-  it("configMeta reports prism.toml path/preset/precedence", () => {
+  it("configMeta reports prism.toml path/preset/precedence", async () => {
     const home = mkdtemp("prism-meta-");
     const configDir = path.join(home, ".config", "prism");
     writeFile(path.join(configDir, "prism.toml"), `schema_version = 1\npreset = "research"\n`);
@@ -603,7 +603,7 @@ describe("shadow warnings + config show provenance", () => {
 });
 
 describe("SIGHUP hot reload with prism.toml", () => {
-  it("rebuilds env from prism.toml > env > .env > config.toml and rejects invalid prism.toml", () => {
+  it("rebuilds env from prism.toml > env > .env > config.toml and rejects invalid prism.toml", async () => {
     const dir = mkdtemp("prism-reload-");
     vi.stubEnv("PRISM_CONFIG_DIR", dir);
     writeFile(
@@ -678,7 +678,7 @@ describe("SIGHUP hot reload with prism.toml", () => {
     expect(config.maxOpenPositions).toBe(8);
   });
 
-  it("planConfigReload classifies Tier 0 fields with the existing hot-reloadable set", () => {
+  it("planConfigReload classifies Tier 0 fields with the existing hot-reloadable set", async () => {
     const current = defaultAppConfig({ maxOpenPositions: 3, paperTrading: true });
     const next = defaultAppConfig({ maxOpenPositions: 5, paperTrading: false });
     const plan = planConfigReload(current, next);
@@ -693,7 +693,7 @@ describe("SIGHUP hot reload with prism.toml", () => {
 });
 
 describe("profile config↔data dir pairing", () => {
-  it("derives the paired data dir from the profile basename", () => {
+  it("derives the paired data dir from the profile basename", async () => {
     const home = mkdtemp("prism-pair-");
     vi.stubEnv("HOME", home);
     expect(pairedDataDirForConfigDir(path.join(home, ".config", "prism-alpha"))).toBe(
@@ -731,7 +731,7 @@ describe("profile config↔data dir pairing", () => {
     expect(getPrismDataDir()).toBe(path.join(home, ".local", "share", "prism"));
   });
 
-  it("never silently moves an existing box; doctor warns with a one-line fix", () => {
+  it("never silently moves an existing box; doctor warns with a one-line fix", async () => {
     const home = mkdtemp("prism-pair-existing-");
     vi.stubEnv("HOME", home);
     const configDir = path.join(home, ".config", "prism-alpha");
@@ -761,7 +761,7 @@ describe("profile config↔data dir pairing", () => {
     expect(inspectProfileDirPairing().mismatch).toBeNull();
   });
 
-  it("detects DB collisions across distinct profile config dirs and refuses new profile creation", () => {
+  it("detects DB collisions across distinct profile config dirs and refuses new profile creation", async () => {
     const home = mkdtemp("prism-pair-collision-");
     vi.stubEnv("HOME", home);
     const defaultConfig = path.join(home, ".config", "prism");
@@ -790,7 +790,7 @@ describe("profile config↔data dir pairing", () => {
     expect(profileDbCollisionError(profileConfig)).toBeNull();
   });
 
-  it("warns when an explicit SQLITE_DB_PATH sits outside the profile data dir", () => {
+  it("warns when an explicit SQLITE_DB_PATH sits outside the profile data dir", async () => {
     const home = mkdtemp("prism-pair-db-");
     vi.stubEnv("HOME", home);
     const configDir = path.join(home, ".config", "prism-alpha");
@@ -805,7 +805,7 @@ describe("profile config↔data dir pairing", () => {
 });
 
 describe("prism setup writes/merges prism.toml + --preset", () => {
-  it("builds canonical Tier 0 content without secrets and maps pool source/rpc provider", () => {
+  it("builds canonical Tier 0 content without secrets and maps pool source/rpc provider", async () => {
     const answers: SetupAnswers = {
       ...baseAnswers,
       heliusKey: "helius-secret-key",
@@ -845,7 +845,7 @@ describe("prism setup writes/merges prism.toml + --preset", () => {
     expect(discovery).not.toContain("helius-secret-key");
   });
 
-  it("merges unknown user keys and computes shadow warnings before writing", () => {
+  it("merges unknown user keys and computes shadow warnings before writing", async () => {
     const home = mkdtemp("prism-setup-plan-");
     const configDir = path.join(home, ".config", "prism");
     writeFile(
@@ -874,7 +874,7 @@ describe("prism setup writes/merges prism.toml + --preset", () => {
     );
   });
 
-  it("setup --non-interactive writes prism.toml + .env with backup, preserves unknown keys, and warns on shadows", () => {
+  it("setup --non-interactive writes prism.toml + .env with backup, preserves unknown keys, and warns on shadows", async () => {
     const home = mkdtemp("prism-setup-cli-");
     const configDir = path.join(home, ".config", "prism");
     const prismPath = path.join(configDir, "prism.toml");
@@ -927,7 +927,7 @@ describe("prism setup writes/merges prism.toml + --preset", () => {
     expect(modeOf(envPath)).toBe(0o600);
   });
 
-  it("setup --dry-run writes nothing; research preset refuses live; profile collision refuses", () => {
+  it("setup --dry-run writes nothing; research preset refuses live; profile collision refuses", async () => {
     const home = mkdtemp("prism-setup-guards-");
     const configDir = path.join(home, ".config", "prism");
     const env = childEnv(home, {
@@ -1018,7 +1018,7 @@ describe("prism config migrate v2→v3 + rollback", () => {
     return { envPath, tomlPath, prismPath, yamlPath };
   }
 
-  it("dry-run plans Tier 0 moves/conflicts/comments without writing; apply migrates non-breaking; rollback restores", () => {
+  it("dry-run plans Tier 0 moves/conflicts/comments without writing; apply migrates non-breaking; rollback restores", async () => {
     const configDir = path.join(mkdtemp("prism-migrate-"), "cfg");
     fs.mkdirSync(configDir, { recursive: true });
     const { envPath, tomlPath, prismPath, yamlPath } = v2Fixture(configDir);
@@ -1129,7 +1129,7 @@ describe("prism config migrate v2→v3 + rollback", () => {
     expect(rollback.version).toBe(2);
   });
 
-  it("rollback restores an incumbent prism.toml backup as part of the group", () => {
+  it("rollback restores an incumbent prism.toml backup as part of the group", async () => {
     const configDir = path.join(mkdtemp("prism-migrate-prism-"), "cfg");
     fs.mkdirSync(configDir, { recursive: true });
     const { envPath, tomlPath, prismPath, yamlPath } = v2Fixture(configDir);
@@ -1144,7 +1144,7 @@ describe("prism config migrate v2→v3 + rollback", () => {
     expect(fs.readFileSync(prismPath, "utf8")).toBe(oldPrism);
   });
 
-  it("adds explicit PRISM_DATA_DIR/SQLITE_DB_PATH for prism-<name> profiles", () => {
+  it("adds explicit PRISM_DATA_DIR/SQLITE_DB_PATH for prism-<name> profiles", async () => {
     const home = mkdtemp("prism-migrate-profile-");
     vi.stubEnv("HOME", home);
     const configDir = path.join(home, ".config", "prism-alpha");
@@ -1169,7 +1169,7 @@ describe("prism config migrate v2→v3 + rollback", () => {
     expect(fs.existsSync(prismPath)).toBe(true);
   });
 
-  it("v3 fixture is already migrated and no-op; v0 without acknowledgement still refuses", () => {
+  it("v3 fixture is already migrated and no-op; v0 without acknowledgement still refuses", async () => {
     const configDir = path.join(mkdtemp("prism-migrate-v3-"), "cfg");
     fs.mkdirSync(configDir, { recursive: true });
     const envPath = path.join(configDir, ".env");
@@ -1199,7 +1199,7 @@ describe("prism config migrate v2→v3 + rollback", () => {
 });
 
 describe("doctor prism.toml + pairing checks", () => {
-  it("warns on invalid prism.toml and on env pins shadowed by prism.toml", () => {
+  it("warns on invalid prism.toml and on env pins shadowed by prism.toml", async () => {
     const home = mkdtemp("prism-doctor-");
     const configDir = path.join(home, ".config", "prism");
     writeFile(
@@ -1227,7 +1227,7 @@ describe("doctor prism.toml + pairing checks", () => {
     expect(shadowed.message).toContain("shadowed by prism.toml");
   });
 
-  it("doctor --skip-network --json surfaces profile-pairing/prism-toml/config-shadowed checks", () => {
+  it("doctor --skip-network --json surfaces profile-pairing/prism-toml/config-shadowed checks", async () => {
     const home = mkdtemp("prism-doctor-cli-");
     const configDir = path.join(home, ".config", "prism-alpha");
     const legacyData = path.join(home, ".local", "share", "prism");
@@ -1257,7 +1257,7 @@ describe("doctor prism.toml + pairing checks", () => {
 });
 
 describe("canonical Tier 0 serializer", () => {
-  it("is deterministic and round-trips through the strict parser", () => {
+  it("is deterministic and round-trips through the strict parser", async () => {
     const values = new Map(expandTier0Preset("research"));
     values.set("MAX_OPEN_POSITIONS", "7");
     const a = serializeTier0Toml({ preset: "research", provider: "custom", values });

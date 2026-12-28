@@ -1,17 +1,20 @@
 /**
- * Equivalence tests for the integer-exact fee/IL decision kernel
- * (`engine/fee-il-exact.ts`, money-float audit F1).
+ * Equivalence tests for the `fee-il` Blood kernel family's integer model
+ * (`engine/fee-il-model.ts` projection + frozen `scripts/blood/oracle-fee-il.ts`
+ * math, money-float audit F1).
  *
- * The float path (`DLMMStrategy.computeFeeIlRatio` + `feeIlExitFires` +
- * `evaluateCandidateGates`) stays the production oracle. These tests pin the
- * fixed-point kernel to that oracle over a seeded sweep, at the three decision
- * boundaries (0.5 EXIT floor, `minFeeIlRatio`, ×1.5 candidate requirement), on
- * the unmeasured-fee exclusion path, and on the no-drift bin-step fallback.
+ * The live paths dispatch the Blood kernel as primary; the float ratio
+ * (`DLMMStrategy.computeFeeIlRatio`) stays a ranking/display projection. These
+ * tests pin the integer model to the float projection over a seeded sweep, at
+ * the three decision boundaries (0.5 EXIT floor, `minFeeIlRatio`, ×1.5
+ * candidate requirement), on the unmeasured-fee exclusion path, and on the
+ * no-drift bin-step fallback.
  */
 import { describe, it, expect } from "vitest";
 import { DLMMStrategy, evaluateCandidateGates } from "../engine/strategy-service.js";
 import { computeConcentrationMultiplier, estimateDailyIlUsd } from "../engine/strategy-service.js";
-import { feeIlExitFires } from "../engine/fee-il-exit.js";
+import { feeIlExitFires } from "../scripts/blood/oracle-fee-il.js";
+import { feeIlModelFromPool } from "../engine/fee-il-model.js";
 import {
   feeIlExactCandidateFeeLegPasses,
   feeIlExactCompare,
@@ -19,9 +22,8 @@ import {
   feeIlExactDailyIlFemto,
   feeIlExactEnterBlocked,
   feeIlExactExitFires,
-  feeIlExactQuantize,
   type FeeIlExactInput,
-} from "../engine/fee-il-exact.js";
+} from "../scripts/blood/oracle-fee-il.js";
 import type { BinArray, PoolState } from "../engine/types.js";
 import { hasMeasuredFees } from "../engine/types.js";
 
@@ -99,21 +101,8 @@ function exactInputFor(
   binArray: BinArray,
   drift: { previousPrice: number; previousTimestamp: number } | undefined,
 ): FeeIlExactInput {
-  const hasDrift =
-    drift !== undefined &&
-    drift.previousPrice > 0 &&
-    pool.timestamp > drift.previousTimestamp &&
-    pool.currentPrice > 0;
   const concentration = computeConcentrationMultiplier(binArray);
-  return feeIlExactQuantize({
-    fees24hUsd: pool.fees24hUsd,
-    tvlUsd: pool.tvlUsd,
-    priceRatio: hasDrift ? pool.currentPrice / drift.previousPrice : 1,
-    elapsedMs: hasDrift ? pool.timestamp - drift.previousTimestamp : 0,
-    concentration,
-    hasDrift,
-    binStep: binArray.binStep ?? pool.binStep ?? 10,
-  });
+  return feeIlModelFromPool(pool, binArray, drift, concentration);
 }
 
 function floatEnterBlocked(

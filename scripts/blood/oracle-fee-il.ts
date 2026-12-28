@@ -1,40 +1,15 @@
-/**
- * Integer-exact decision kernel for the fee/IL ratio (money-float audit row F1).
- *
- * The production path (`engine/strategy-service.ts`) still computes the ratio in
- * IEEE-754 doubles and stays the source of truth. This module is the second,
- * integer-only oracle for the three gates that read that ratio:
- *
- * - the capital-protection EXIT (`feeIlExitFires`, 0.5 floor),
- * - the `[fee-il-gate]` ENTER floor (`minFeeIlRatio`),
- * - the ×1.5 candidate requirement (`evaluateCandidateGates`).
- *
- * Fixed-point model (all inputs are integers; no float appears below):
- *
- * - fees24hUsd / tvlUsd: nano-USD (`×1e9`, nearest rounding) — `feesNano`, `tvlNano`.
- * - price drift ratio r = clamp(current/previous, 0.5, 2): pico-units (`×1e12`) —
- *   `ratioPpt`. Fallback (no price history): `1 + binStep/1000` exactly.
- * - sqrt(r) is not stored as a number: IL is computed from
- *   `t = r − 1` and `s = floor(sqrt(r) × 1e9)` via the cancellation-free identity
- *   `IL = t² / ((1+r)(1+√r)²)`, scaled to femto units (`×1e15`). For |r − 1| ≥ 1e-3
- *   `t` is re-quantized to ppb before squaring (the required precision shrinks with |t|).
- * - concentration multiplier: ppb (`×1e9`) — `concPpb` (quantized from the bin scan
- *   through `feeIlExactConcentrationPpb`, clamped [1, 10]).
- * - cycles per day: micro (`×1e6`), `roundDiv(86_400_000 × 1e6, elapsedMs)`; the
- *   fallback has no cycles factor (1.0).
- * - thresholds: ppb (`×1e9`) — `500_000_000` for the 0.5 EXIT floor.
- *
- * The comparison itself is exact integer cross-multiplication over the scaled
- * values (no division at the decision edge): `fee/tvl × 1e12` against
- * `threshold × dailyIL × 1e12`. The residual projection is the input
- * quantization at the ingestion edge — a decision can only differ from the float
- * oracle when the float ratio sits inside that band of a threshold (measured
- * ≤ ~1e-7 relative for normal pool inputs; see docs/money-float-audit.md).
- *
- * Measured-fee exclusion is part of the predicate, not the number: modeled
- * secondary-source/heuristic ratios (`feesMeasured = false`) never vote in
- * either direction — the same law as the Lean twin `fee_exit_fires`.
- */
+// Frozen oracle for the `fee-il` Blood kernel family (integer-exact fee/IL
+// model and the three gate predicates). Retired from production when the
+// family became Blood primary in Phase 4; this copy backs the fixture
+// generator, the parity gate and the test-only serve shim. The committed
+// fixture (`native/blood/fixtures/fee-il-cases.json`) is the contract.
+//
+// Fixed-point model (all inputs integers, no float below):
+// - fees24hUsd / tvlUsd: nano-USD (×1e9) — feesNano, tvlNano.
+// - price drift ratio r = clamp(current/previous, 0.5, 2): pico-units — ratioPpt.
+//   Fallback (no price history): 1 + binStep/1000 exactly.
+// - concentration multiplier: ppb — concPpb.
+// - cycles per day: micro; thresholds: ppb.
 
 const PPM = 1_000_000n;
 const PPB = 1_000_000_000n;
@@ -48,7 +23,6 @@ const MS_PER_DAY = 86_400_000n;
 /** Fee/IL ratio below which the capital-protection EXIT fires, in ppb. */
 const FEE_IL_EXIT_FLOOR_PPB = PPB / 2n;
 
-/** Integer inputs of the fee/IL model, all non-negative u64-domain values. */
 export interface FeeIlExactInput {
   readonly feesNano: bigint;
   readonly tvlNano: bigint;
@@ -59,14 +33,10 @@ export interface FeeIlExactInput {
   readonly binStep: bigint;
 }
 
-export interface FeeIlQuantizeInput {
-  readonly fees24hUsd: number;
-  readonly tvlUsd: number;
-  readonly priceRatio: number;
-  readonly elapsedMs: number;
-  readonly concentration: number;
-  readonly hasDrift: boolean;
-  readonly binStep: number;
+export interface FeeIlExactExitFlags {
+  readonly feesMeasured: boolean;
+  readonly mature: boolean;
+  readonly binUtilizationKnown: boolean;
 }
 
 function roundHalfUpDiv(n: bigint, d: bigint): bigint {
@@ -96,16 +66,22 @@ function sign(diff: bigint): -1 | 0 | 1 {
   return diff < 0n ? -1 : diff > 0n ? 1 : 0;
 }
 
+export interface FeeIlQuantizeInput {
+  readonly fees24hUsd: number;
+  readonly tvlUsd: number;
+  readonly priceRatio: number;
+  readonly elapsedMs: number;
+  readonly concentration: number;
+  readonly hasDrift: boolean;
+  readonly binStep: number;
+}
+
 function quantizeScaled(value: number, scale: number): bigint {
   if (!Number.isFinite(value) || value <= 0) return 0n;
   return BigInt(Math.round(value * scale));
 }
 
-/**
- * Quantize float engine inputs into the integer model. This is the ONLY float
- * boundary in the module: provider USD values round to nano-USD, the clamped
- * price ratio to pico-units, the concentration multiplier to ppb.
- */
+/** Quantize float engine inputs into the integer model (fixture authoring). */
 export function feeIlExactQuantize(input: FeeIlQuantizeInput): FeeIlExactInput {
   const clampedRatio = Math.min(Math.max(input.priceRatio, 0.5), 2);
   return {
@@ -119,11 +95,8 @@ export function feeIlExactQuantize(input: FeeIlQuantizeInput): FeeIlExactInput {
   };
 }
 
-/**
- * The concentration multiplier as an integer ppb value over the exact integer
- * bin weight sum and distance sum:
- * `clamp(20 × weightSum / max(distanceSum, weightSum), 1, 10)`.
- */
+/** The concentration multiplier as an integer ppb value over the exact integer
+ *  bin weight sum and distance sum: `clamp(20 × weightSum / max(distanceSum, weightSum), 1, 10)`. */
 export function feeIlExactConcentrationPpb(weightSum: bigint, distanceSum: bigint): bigint {
   if (weightSum <= 0n) return PPB;
   const denom = distanceSum > weightSum ? distanceSum : weightSum;
@@ -157,10 +130,8 @@ export function feeIlExactDailyIlFemto(input: FeeIlExactInput): bigint {
   return dailyFemto > DAILY_IL_CAP_FEMTO ? DAILY_IL_CAP_FEMTO : dailyFemto;
 }
 
-/**
- * Compare the model's (capped at 20) fee/IL ratio against a threshold in ppb.
- * Returns -1 when the ratio is below, 0 on exact equality, 1 above.
- */
+/** Compare the model's (capped at 20) fee/IL ratio against a threshold in ppb:
+ *  -1 below, 0 equal, 1 above. */
 export function feeIlExactCompare(input: FeeIlExactInput, thresholdPpb: bigint): -1 | 0 | 1 {
   if (input.tvlNano === 0n) return thresholdPpb === 0n ? 0 : -1;
   const dailyIlFemto = feeIlExactDailyIlFemto(input);
@@ -178,23 +149,11 @@ export function feeIlExactCompare(input: FeeIlExactInput, thresholdPpb: bigint):
   return feeTvlScaled >= capScaled ? 0 : -1;
 }
 
-export interface FeeIlExactExitFlags {
-  readonly feesMeasured: boolean;
-  readonly mature: boolean;
-  readonly binUtilizationKnown: boolean;
-}
-
-/**
- * Integer twin of `feeIlExitFires` (`engine/fee-il-exit.ts`). Measured-fee
- * provenance, maturity and known bins are predicate inputs — the Lean law
- * `modeled_never_forces_exit` / `fee_exit_requires_bin_known` replayed exactly.
- */
 export function feeIlExactExitFires(input: FeeIlExactInput, flags: FeeIlExactExitFlags): boolean {
   if (!flags.feesMeasured || !flags.mature || !flags.binUtilizationKnown) return false;
   return feeIlExactCompare(input, FEE_IL_EXIT_FLOOR_PPB) < 0;
 }
 
-/** Integer twin of the `[fee-il-gate]` hard ENTER floor. */
 export function feeIlExactEnterBlocked(
   input: FeeIlExactInput,
   ilProtectionEnabled: boolean,
@@ -205,7 +164,6 @@ export function feeIlExactEnterBlocked(
   return feeIlExactCompare(input, minFeeIlRatioPpb) < 0;
 }
 
-/** Integer twin of the fee/IL leg of `evaluateCandidateGates` (×1.5 floor, strict). */
 export function feeIlExactCandidateFeeLegPasses(
   input: FeeIlExactInput,
   feeIlRatioKnown: boolean,
@@ -214,3 +172,24 @@ export function feeIlExactCandidateFeeLegPasses(
   if (!feeIlRatioKnown) return true;
   return feeIlExactCompare(input, candidateThresholdPpb) > 0;
 }
+
+/** Float-ratio EXIT predicate kept ONLY for the Lean kernel parity sweep
+ *  (`bench/lean-parity.test.ts`): compares the Lean `fee_exit_fires` kernel
+ *  against the documented float floor semantics over the flag matrix. */
+export const FEE_IL_EXIT_FLOOR = 0.5;
+
+export interface FeeIlExitInput {
+  readonly feeIlRatio: number | null;
+  readonly feesMeasured: boolean;
+  readonly mature: boolean;
+  readonly binUtilizationKnown: boolean;
+}
+
+export function feeIlExitFires(input: FeeIlExitInput): boolean {
+  if (!input.feesMeasured || !input.mature || !input.binUtilizationKnown) return false;
+  if (input.feeIlRatio === null || !Number.isFinite(input.feeIlRatio)) return false;
+  return input.feeIlRatio < FEE_IL_EXIT_FLOOR;
+}
+
+/** Re-export the ppb scaling constant for fixtures/tests. */
+export const FEE_IL_PPB = PPB;

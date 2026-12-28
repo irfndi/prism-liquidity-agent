@@ -33,6 +33,7 @@ import {
 } from "./helpers.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const NORMAL_POOL = "PoolExitImpactEconomic11111111111111111111111";
 const LAUNCH_POOL = "PoolExitImpactLaunch1111111111111111111111111";
@@ -190,7 +191,7 @@ describe("measured exit-impact wired into [expected-profit] (normal lane opt-in)
         !d.executed &&
         d.reasoning.includes("measured exit impact 3.20%"),
     );
-    expect(blocked, JSON.stringify(decisions)).toBeDefined();
+    expect(blocked, stringifySafe(decisions)).toBeDefined();
     expect(blocked!.reasoning).toContain("used as swap cost vs static 0.50%");
     expect(blocked!.reasoning).toContain("expected net $");
     expect(blocked!.riskResult.approved).toBe(false);

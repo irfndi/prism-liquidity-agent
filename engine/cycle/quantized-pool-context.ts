@@ -54,6 +54,7 @@ import {
   type LaneId,
 } from "../strategy-service.js";
 import type { TaExhaustionPolicy } from "../ta-exhaustion.js";
+import type { FeeIlModelFacts } from "../types.js";
 import type { VenueId } from "../venue.js";
 import { projectPoolFacts, type PoolFacts } from "../pool-facts.js";
 
@@ -226,6 +227,9 @@ export interface QuantizedPoolFacts {
   readonly volume24hMicro: bigint | null;
   readonly fees24hMicro: bigint | null;
   readonly feeIlRatioPpm: number | null;
+  /** Integer fee/IL model inputs for the Blood `fee-il` gates (absent on
+   *  legacy/hand-built metrics rows). */
+  readonly feeIlModel: FeeIlModelFacts | null;
   readonly volumeAuthMilli: number | null;
   readonly binUtilizationPpm: number | null;
   readonly binUtilizationActive: number | null;
@@ -615,6 +619,7 @@ export function buildQuantizedPoolFacts(input: QuantizedPoolFactsInput): Quantiz
     volume24hMicro,
     fees24hMicro,
     feeIlRatioPpm,
+    feeIlModel: metrics.feeIlModel ?? null,
     volumeAuthMilli,
     binUtilizationPpm: facts.binUtilizationPpm,
     binUtilizationActive,

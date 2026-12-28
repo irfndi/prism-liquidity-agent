@@ -742,6 +742,24 @@ export function runEnterSlotPhase(
               }
 
               if (yield* checkLaunchTokenRisk()) return true;
+              const launchEntryStrategySpec = frame.solBidResearch
+                ? "spot"
+                : yield* failOpenPromise(
+                    "cycle.launch-entry-strategy-blood",
+                    () =>
+                      rt.resolveEntryStrategySpec(
+                        rt.config.launchEntryStrategyType ?? rt.config.entryStrategyType,
+                        frame.volatilityStddev,
+                        rt.config.volatilityExitStddev,
+                        frame.netDriftBins,
+                        undefined,
+                        undefined,
+                        frame.pool.binStep,
+                        rt.config.volatilityExitPriceBps,
+                        rt.config.volatilityExitStddev,
+                      ),
+                    () => "spot" as const,
+                  );
               frame.rawDecisions.push({
                 action: "ENTER",
                 poolAddress: frame.poolAddress,
@@ -757,19 +775,7 @@ export function runEnterSlotPhase(
                 // execution tail honors per-decision specs, so launch
                 // runners can run a different curve than the normal lane
                 // in the same process. Research lane forces flat spot.
-                entryStrategySpec: frame.solBidResearch
-                  ? "spot"
-                  : rt.resolveEntryStrategySpec(
-                      rt.config.launchEntryStrategyType ?? rt.config.entryStrategyType,
-                      frame.volatilityStddev,
-                      rt.config.volatilityExitStddev,
-                      frame.netDriftBins,
-                      undefined,
-                      undefined,
-                      frame.pool.binStep,
-                      rt.config.volatilityExitPriceBps,
-                      rt.config.volatilityExitStddev,
-                    ),
+                entryStrategySpec: launchEntryStrategySpec,
               });
               // Consume the ENTER slot: the launch branch pushed the
               // decision, so the normal ENTER below must not duplicate.
@@ -886,13 +892,13 @@ export function runEnterSlotPhase(
 
         // Final normal ENTER push (sized + vetted): builds the decision in
         // statements so TA shape/dip fields attach only when present.
-        function pushNormalEnterDecision(args: {
+        async function pushNormalEnterDecision(args: {
           readonly positionSizeUsd: number;
           readonly halved: boolean;
           readonly stress: number;
           readonly tpLadder: ReturnType<typeof resolveNormalEnterTpLadder>;
           readonly supportRangePlan: SupportRangePlan | null;
-        }): void {
+        }): Promise<void> {
           const supportRangePlan = args.supportRangePlan;
           const baseReasoning = args.halved
             ? `Strong pool: Fee/IL ${frame.feeIlRatio.toFixed(2)}, auth ${frame.volumeAuth.toFixed(2)}, TVL ${frame.pool.tvlUsd.toFixed(0)} [systemOne-stress-halve stress=${args.stress.toFixed(2)}]`
@@ -921,7 +927,7 @@ export function runEnterSlotPhase(
             ...resolveTpLadderSpread(args.tpLadder),
           };
           if (frame.poolTaSignal !== null && rt.config.entryStrategyType === "auto") {
-            decision.entryStrategySpec = rt.resolveEntryStrategySpec(
+            decision.entryStrategySpec = await rt.resolveEntryStrategySpec(
               rt.config.entryStrategyType,
               frame.volatilityStddev,
               rt.config.volatilityExitStddev,
@@ -1797,13 +1803,18 @@ export function runEnterSlotPhase(
               rt.config.takeProfitPct,
               rt.config.trailingStopPct,
             );
-            pushNormalEnterDecision({
-              positionSizeUsd,
-              halved: enterSize.halved,
-              stress: enterSize.stress,
-              tpLadder,
-              supportRangePlan: effectiveSupportRangePlan,
-            });
+            yield* failOpenPromise(
+              "cycle.normal-enter-decision-blood",
+              () =>
+                pushNormalEnterDecision({
+                  positionSizeUsd,
+                  halved: enterSize.halved,
+                  stress: enterSize.stress,
+                  tpLadder,
+                  supportRangePlan: effectiveSupportRangePlan,
+                }),
+              () => undefined,
+            );
           }
           return true;
         });

@@ -1,5 +1,5 @@
 import { DEFAULT_LOSS_CAP_COOLDOWN_MS } from "../../cooldown.js";
-import { cycleKnobDefinition, resolveCycleKnobResolution } from "../cycle-units.js";
+import { cycleKnobDefinition, resolveCycleKnobResolutionEffect } from "../cycle-units.js";
 import { DEFAULT_VOLATILITY_EXIT_PRICE_BPS } from "../../volatility-units.js";
 import { recordConfigWarning } from "../warnings.js";
 import * as Config from "effect/Config";
@@ -233,7 +233,7 @@ export function loadStrategySection(
     const oorRecoveryLookbackCyclesExplicit = yield* configKeyProvided(
       "OOR_RECOVERY_LOOKBACK_CYCLES",
     );
-    const oorRecoveryLookback = resolveCycleKnobResolution({
+    const oorRecoveryLookback = yield* resolveCycleKnobResolutionEffect({
       definition: oorRecoveryDef,
       msValue: oorRecoveryLookbackMsRaw,
       msProvided: oorRecoveryLookbackMsExplicit,

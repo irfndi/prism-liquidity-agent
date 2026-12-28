@@ -13,19 +13,30 @@
  * `binStep` is the DLMM price step in basis points per bin, so multiplying
  * bins by binStep yields an approximate price move in bps (the same linear
  * conversion `engine/fee-capture.ts` uses). The comparison is quantized to
- * integer milli-units so the TS oracle, Lean kernel and Blood port agree on
- * every boundary:
+ * integer milli-units so the TS host projection, Lean kernel and Blood port
+ * agree on every boundary:
  *
  *   stddevMilliBins = round(stddevBins × 1000)
  *   highVol         = stddevMilliBins × binStep >= thresholdBps × 1000
  *
- * Unknown/invalid inputs fail closed for the exit gate (return false — the
- * gate does not fire on values it cannot price). The legacy raw-bin override
- * (`legacyVolatilityExitStddev`, set explicitly through the deprecated
- * `VOLATILITY_EXIT_STDDEV` key) keeps the old `stddevBins >= threshold`
- * comparison verbatim so an explicit operator pin never silently changes
- * meaning.
+ * The `config-units` Blood family is the PRIMARY computation for the integer
+ * conversion/comparison (Phase 4, no TypeScript twin). This module keeps only
+ * the float projections at the ingestion boundary: quantizing bin stddev to
+ * integer milli-bins, dividing the kernel's milli-bps back to float bps, and
+ * the legacy raw-bin override comparison (verbatim float semantics).
+ *
+ * Unknown/invalid inputs fail closed for the exit gate (return false/null —
+ * the gate does not fire on values it cannot price). The legacy raw-bin
+ * override (`legacyVolatilityExitStddev`, set explicitly through the
+ * deprecated `VOLATILITY_EXIT_STDDEV` key) keeps the old `stddevBins >=
+ * threshold` comparison verbatim so an explicit operator pin never silently
+ * changes meaning.
  */
+
+import {
+  isHighVolatilityPriceBpsMilliKernel,
+  volatilityPriceBpsMilliKernel,
+} from "./blood-config-units-kernels.js";
 
 const VOLATILITY_STDDEV_MILLI_SCALE = 1000;
 export const DEFAULT_VOLATILITY_EXIT_PRICE_BPS = 500;
@@ -36,70 +47,40 @@ function stddevBinsToMilliBins(stddevBins: number): number | null {
   return Math.round(stddevBins * VOLATILITY_STDDEV_MILLI_SCALE);
 }
 
-/**
- * Integer kernel: stddev in milli-bins × binStep (bps per bin) yields the
- * normalized price volatility in milli-bps. Returns null on invalid input.
- */
-export function volatilityPriceBpsMilli(
-  stddevMilliBins: number,
-  binStepBps: number,
-): number | null {
-  if (
-    !Number.isFinite(stddevMilliBins) ||
-    stddevMilliBins < 0 ||
-    !Number.isFinite(binStepBps) ||
-    binStepBps < 0
-  ) {
-    return null;
-  }
-  return stddevMilliBins * binStepBps;
-}
-
-/** Normalized price volatility in basis points, or null when unknown. */
-export function binVolatilityPriceBps(stddevBins: number, binStep: number): number | null {
+/** Normalized price volatility in basis points, or null when unknown.
+ *  Float projection over the Blood `volatility_price_bps_milli` kernel. */
+export async function binVolatilityPriceBps(
+  stddevBins: number,
+  binStep: number,
+): Promise<number | null> {
   if (!Number.isFinite(binStep) || binStep <= 0) return null;
   const milliBins = stddevBinsToMilliBins(stddevBins);
   if (milliBins === null) return null;
-  const priceBpsMilli = volatilityPriceBpsMilli(milliBins, binStep);
+  const priceBpsMilli = await volatilityPriceBpsMilliKernel(milliBins, Math.round(binStep));
   return priceBpsMilli === null ? null : priceBpsMilli / VOLATILITY_STDDEV_MILLI_SCALE;
 }
 
 /**
- * Integer kernel: `true` iff the normalized price move reaches the threshold
- * (`>=`, inclusive like the legacy gate). Invalid/unknown inputs return false.
- */
-export function isHighVolatilityPriceBpsMilli(
-  stddevMilliBins: number,
-  binStepBps: number,
-  thresholdBps: number,
-): boolean {
-  if (
-    !Number.isFinite(stddevMilliBins) ||
-    stddevMilliBins < 0 ||
-    !Number.isFinite(binStepBps) ||
-    binStepBps <= 0 ||
-    !Number.isFinite(thresholdBps) ||
-    thresholdBps < 0
-  ) {
-    return false;
-  }
-  const priceBpsMilli = volatilityPriceBpsMilli(stddevMilliBins, binStepBps);
-  if (priceBpsMilli === null) return false;
-  return priceBpsMilli >= thresholdBps * VOLATILITY_STDDEV_MILLI_SCALE;
-}
-
-/**
  * Scale-invariant high-volatility check: compares `stddevBins × binStep`
- * against `thresholdBps`. Unknown/non-finite inputs return false.
+ * against `thresholdBps` through the Blood `is_high_volatility_price_bps`
+ * kernel (inclusive `>=`). Unknown/non-finite inputs return false.
  */
-export function isHighVolatilityPriceBps(
+export async function isHighVolatilityPriceBps(
   stddevBins: number,
   binStep: number,
   thresholdBps: number,
-): boolean {
+): Promise<boolean> {
+  if (!Number.isFinite(binStep) || binStep <= 0) return false;
+  if (!Number.isFinite(thresholdBps) || thresholdBps < 0) return false;
   const milliBins = stddevBinsToMilliBins(stddevBins);
   if (milliBins === null) return false;
-  return isHighVolatilityPriceBpsMilli(milliBins, binStep, thresholdBps);
+  // Scale both sides to milli-bps so decimal VOLATILITY_EXIT_PRICE_BPS
+  // thresholds keep their precision on the integer kernel grid.
+  return isHighVolatilityPriceBpsMilliKernel(
+    milliBins,
+    Math.round(binStep * VOLATILITY_STDDEV_MILLI_SCALE),
+    Math.round(thresholdBps * VOLATILITY_STDDEV_MILLI_SCALE),
+  );
 }
 
 export interface HighVolatilityConfigInput {
@@ -114,11 +95,12 @@ export interface HighVolatilityConfigInput {
 /**
  * Resolve the effective high-volatility verdict for one pool.
  *
- * Explicit legacy override always wins (old raw-bin semantics verbatim).
- * Otherwise the normalized price-bps threshold applies; a missing
+ * Explicit legacy override always wins (old raw-bin semantics verbatim, kept
+ * in TypeScript — float comparison, not a unit conversion). Otherwise the
+ * normalized price-bps threshold applies through the Blood kernel; a missing
  * `volatilityExitPriceBps` falls back to the documented 500 bps default.
  */
-export function isHighVolatilityForPool(input: HighVolatilityConfigInput): boolean {
+export async function isHighVolatilityForPool(input: HighVolatilityConfigInput): Promise<boolean> {
   if (input.volatilityExitStddev !== undefined) {
     return input.stddevBins >= input.volatilityExitStddev;
   }

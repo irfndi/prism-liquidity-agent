@@ -32,8 +32,7 @@ function baseInput(overrides: Partial<LaunchPositionExitInput> = {}): LaunchPosi
     peakFees1hUsd: 100,
     currentValueUsd: 100,
     peakValueUsd: 100,
-    feeIlRatio: 2,
-    binUtilizationKnown: true,
+    feeIlExitFires: false,
     staleExitMinutes: 20,
     outOfRangeSinceMs: null,
     feesMeasuredFresh: true,
@@ -128,39 +127,23 @@ describe("launchPositionExit — drawdown", () => {
   });
 });
 
-describe("launchPositionExit — fee/IL floor", () => {
-  it("fires below the 0.5 floor", () => {
-    const r = launchPositionExit(baseInput({ feeIlRatio: 0.4999 }));
+describe("launchPositionExit — fee/IL verdict", () => {
+  it("fires when the Blood fee-il kernel verdict is true", () => {
+    const r = launchPositionExit(baseInput({ feeIlExitFires: true }));
     expect(r).toEqual({ exit: true, reason: "fee-il" });
   });
 
-  it("does not fire at exactly 0.5 (floor is exclusive)", () => {
-    const r = launchPositionExit(baseInput({ feeIlRatio: 0.5 }));
+  it("does not fire when the kernel verdict is false", () => {
+    const r = launchPositionExit(baseInput({ feeIlExitFires: false }));
     expect(r.exit).toBe(false);
   });
 
-  it("does not fire above the floor", () => {
-    const r = launchPositionExit(baseInput({ feeIlRatio: 1.2 }));
+  it("honours the caller's fail-safe verdict (kernel unavailable / stale)", () => {
+    // The live caller dispatches the Blood fee-il kernel with
+    // fees_measured = fresh datapi measured; a stale or unmeasured state
+    // yields false and this custom pool rule must stay quiet.
+    const r = launchPositionExit(baseInput({ feeIlExitFires: false, feesMeasuredFresh: false }));
     expect(r.exit).toBe(false);
-  });
-
-  it("does not fire when the ratio is unknown", () => {
-    const r = launchPositionExit(baseInput({ feeIlRatio: null }));
-    expect(r.exit).toBe(false);
-  });
-
-  // The launch lane used to skip the shared predicate's bin-utilization veto:
-  // with the bin reserves unknown the IL concentration multiplier falls back
-  // to its 1× minimum, which inflates the ratio — a ratio the engine calls
-  // untrustworthy must not force this exit on any lane.
-  it("does not fire below the floor when the bin reserves are unknown", () => {
-    const r = launchPositionExit(baseInput({ feeIlRatio: 0.1, binUtilizationKnown: false }));
-    expect(r).toEqual({ exit: false, reason: null });
-  });
-
-  it("does not fire when the fees were not measured from a fresh datapi state", () => {
-    const r = launchPositionExit(baseInput({ feeIlRatio: 0.1, feesMeasuredFresh: false }));
-    expect(r).toEqual({ exit: false, reason: null });
   });
 });
 
@@ -260,7 +243,7 @@ describe("launchPositionExit — stale out-of-range no-fee", () => {
       exit: true,
       reason: "drawdown",
     });
-    expect(launchPositionExit(staleInput({ feeIlRatio: 0.1 }))).toEqual({
+    expect(launchPositionExit(staleInput({ feeIlExitFires: true }))).toEqual({
       exit: true,
       reason: "fee-il",
     });
@@ -274,7 +257,7 @@ describe("launchPositionExit — rule priority & healthy hold", () => {
         createdAtMs: NOW - 10 * HOUR_MS, // timebox
         currentFees1hUsd: 1, // decay
         currentValueUsd: 10, // drawdown
-        feeIlRatio: 0.1, // fee-il
+        feeIlExitFires: true, // fee-il
       }),
     );
     expect(r).toEqual({ exit: true, reason: "timebox" });
@@ -285,14 +268,14 @@ describe("launchPositionExit — rule priority & healthy hold", () => {
       baseInput({
         currentFees1hUsd: 5, // decay
         currentValueUsd: 10, // drawdown
-        feeIlRatio: 0.1, // fee-il
+        feeIlExitFires: true, // fee-il
       }),
     );
     expect(r).toEqual({ exit: true, reason: "volume-decay" });
   });
 
   it("drawdown wins over fee-il when both are below their lines", () => {
-    const r = launchPositionExit(baseInput({ currentValueUsd: 60, feeIlRatio: 0.1 }));
+    const r = launchPositionExit(baseInput({ currentValueUsd: 60, feeIlExitFires: true }));
     expect(r).toEqual({ exit: true, reason: "drawdown" });
   });
 
@@ -307,7 +290,7 @@ describe("launchPositionExit — rule priority & healthy hold", () => {
         currentFees1hUsd: null,
         peakFees1hUsd: null,
         peakValueUsd: null,
-        feeIlRatio: null,
+        feeIlExitFires: false,
       }),
     );
     expect(r).toEqual({ exit: false, reason: null });

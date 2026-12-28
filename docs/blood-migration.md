@@ -1,8 +1,8 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 27 of the
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 29 of the
 42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
-`clmm-paper` and `fee-decay` are Blood primary; the remaining 15 fixture-covered kernel
+`clmm-paper`, `fee-decay`, `fee-il`, and `config-units` are Blood primary; the remaining 13 fixture-covered kernel
 families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -31,24 +31,23 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (25, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (29, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
-primary through the shared entry batch).
+primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
+`config-units` additions are primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (15).** Every family below has committed
+**Fixture-covered but unwired kernel families (13).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
 | `exit-impact` | 226 |
-| `fee-il` | 241 |
-| `config-units` | 881 |
 | `ops-market-guards` | 577 |
 | `normal-bidask` | 313 |
 | `falling-knife` | 84 |
@@ -731,13 +730,14 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   prefixes, premiums, quoted zero, and unpriceable legs) from
   `scripts/blood/gen-exit-impact-fixtures.ts`.
 - `native/blood/fee_il_kernels.blood` — the fee/IL integer decision kernel (money-float audit
-  F1): the EXIT floor (0.5), the `[fee-il-gate]` ENTER floor and the ×1.5 candidate leg over
-  the fixed-point model in `engine/fee-il-exact.ts`. Inputs are integer nano-USD fees/TVL,
+  F1; Blood primary in Phase 4 batch 18): the EXIT floor (0.5), the `[fee-il-gate]` ENTER
+  floor and the ×1.5 candidate leg over the fixed-point model (`engine/fee-il-model.ts`
+  projection; frozen oracle `scripts/blood/oracle-fee-il.ts`, replay copy
+  `engine/fee-il-replay.ts`). Inputs are integer nano-USD fees/TVL,
   pico price ratio, ppb concentration/thresholds; the comparison is an exact integer
   cross-multiply after squaring the IL into `(r−1)²/((1+r)(1+√r)²)` (no `sqrt` approximation on
-  the decision path). Production stays float; the model quantizes at the ingestion edge and
-  agrees with the float oracle outside a ≤ ~1e-7 relative boundary band (see
-  `docs/money-float-audit.md` §4b). The six kernel tests replay the Lean `fee_exit_fires`
+  the decision path). The model quantizes at the ingestion edge and agrees with the float
+  projection outside a ≤ ~1e-7 relative boundary band (see `docs/money-float-audit.md` §4b). The six kernel tests replay the Lean `fee_exit_fires`
   flag laws (`modeled_never_forces_exit`, `fee_exit_requires_bin_known`) plus the strict
   boundary/cap semantics. Fixtures: `native/blood/fixtures/fee-il-cases.json` (241 cases,
   including exact transition sweeps around 0.5 / `minFeeIlRatio` / ×1.5, the full flag matrix,
@@ -1838,8 +1838,8 @@ projection `volumeAuthFloorMilli` in `engine/volume-auth-floor.ts` (its predicat
 were later retired to the Blood kernel in phase 4 batch 2), and the
 epoch comparator helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
 `epochLookbackStart` / `epochSampleComparable` that production now calls directly, and the
-fee/IL fixed-point model + predicates in `engine/fee-il-exact.ts` (a second oracle; the float
-production gate remains the source of truth), the USD quantizer and TVL threshold helpers
+fee/IL fixed-point model + predicates (now the frozen `scripts/blood/oracle-fee-il.ts`;
+the Blood `fee-il` family became primary in Phase 4 batch 18), the USD quantizer and TVL threshold helpers
 `usdToMicroUsd` / `usdBelowUsdThreshold` / `usdAboveScaledThreshold` /
 `compareUsdMicroTimes` in `engine/fixed-usd.ts`, the bin-utilization
 threshold projection `binUtilizationThresholdBps` in `engine/bin-utilization.ts` (its
@@ -2067,9 +2067,9 @@ fallback.
   `volume24hUsd` and a float-derived weighted score; the kernel's integer
   projection exists only in the fixture generator, and the module is
   diagnostic-only.
-- `fee-il` — the production fee/IL gate remains the float oracle
-  (`engine/fee-il-exact.ts` is documented as a second oracle); kernel inputs
-  are nano-USD/ppb quantizations of float ingestion values.
+- `fee-il` — the production fee/IL gate was float at the time; since Phase 4
+  batch 18 the Blood `fee-il` kernel is primary and the model quantizes the
+  float ingestion values at the edge (`engine/fee-il-model.ts`).
 - `falling-knife` — `evaluateFallingKnifeHysteresis` is called with float
   percentages (`frame.known24hPriceChangePct`, config `dropFloorPct`,
   `hysteresisPct`), not the integer-bps grid the kernel expects; the fixture
@@ -2424,6 +2424,57 @@ offline backtest simulator read the replay copy. Host projections (measured USD
 conversion, normal-lane predicate, reasoning string) stay TypeScript. Note: the
 `[fee-decay]` reasoning now reports the peak from the kernel's cent state.
 
+**Phase 4 batch 18 — `fee-il` and `config-units` Blood primary (2026-12-28).** Both
+fixture-backed families are now Blood primary through the shared primary batch path
+(`runBloodKernelBatchPrimary`), dispatching the persistent worker regardless of
+`PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin on the
+live paths.
+
+- **`fee-il`.** `engine/blood-fee-il-kernels.ts` dispatches the three integer gate predicates
+  (`exit_fires`, `enter_blocked`, `candidate_passes`) over the fixed-point model quantized at
+  the ingestion edge by `engine/fee-il-model.ts` (`PoolMetrics.feeIlModel` → quantized
+  `QuantizedPoolFacts.feeIlModel`). The float `feeIlRatio` stays TypeScript for
+  ranking/display (weighted score, confidence, audit rows). The retired TS mirrors are
+  the integer oracle (`fee-il-exact`) and the float predicate (`fee-il-exit`), both retired.
+  Live call sites: the `[fee-il]` capital-protection EXIT
+  (`checkFeeIlExit` in `engine/cycle/live-exit-evaluation.ts`, including the launch lane),
+  the `[fee-il-gate]` ENTER floor and the candidate ×1.5 leg
+  (`engine/cycle/live-entry-gates.ts`, with the kernel verdict threaded into
+  `evaluateCandidateGates` via `CandidateGateKernelDecisions.feeIlPasses`). The synchronous
+  offline replay core keeps the exact integer copy in `engine/fee-il-replay.ts` (the live
+  path never calls it), matching the `capital-exit-replay.ts` pattern.
+- **Failure policy, `fee-il`:** the EXIT gate fails **SAFE** (`fires: false` — an unavailable
+  kernel never liquidates a position); the `[fee-il-gate]` ENTER floor fails **CLOSED**
+  (blocked) but only when IL protection is on and fees are measured (unknown/modeled ratios
+  still get no vote and never block); the candidate ×1.5 leg fails **CLOSED** (deny
+  candidacy) when measured, and passes when the ratio is unknown (no vote). A model missing
+  from the integer grid (non-finite or > 2^53) applies the same per-gate policy.
+- **`config-units`.** `engine/blood-config-units-kernels.ts` dispatches
+  `volatility_price_bps_milli`, `is_high_volatility_price_bps` and
+  `effective_cycles_for_duration`. Both families' float projections stay TypeScript at the
+  ingestion edge (`engine/volatility-units.ts` quantizes bin stddev to milli-bins and divides
+  the kernel result back to float bps; the legacy raw-bin `VOLATILITY_EXIT_STDDEV` override
+  keeps its verbatim float comparison). The retired TS integer twins are
+  `volatilityPriceBpsMilli` / `isHighVolatilityPriceBpsMilli`
+  (`engine/volatility-units.ts`) and `effectiveCyclesForDuration`
+  (`engine/config/cycle-units.ts`). Callers migrated: `isHighVolatilityForPool` /
+  `isHighVolatilityPriceBps` / `binVolatilityPriceBps` (now async; live evaluation, TA
+  strategy pick, System One shadow heuristic, rebalance `[vol-gate]` labels), and
+  `resolveCycleKnobResolution` (now async; config sections `strategy`/`market-scan` and the
+  CLI `prism config show` derivation). Non-finite/non-positive inputs keep their documented
+  guard values without dispatching; fractional milliseconds are rounded at the boundary.
+- **Failure policy, `config-units`:** `volatility_price_bps_milli` and
+  `is_high_volatility_price_bps` fail **CLOSED** (null / false — an unavailable kernel never
+  fabricates a price-bps reading or fires the high-vol gate); `effective_cycles_for_duration`
+  fails **SAFE** to the shared 2-cycle floor (the documented invalid-cadence fallback, never
+  extending an exit-confirmation window).
+- **Kept as frozen oracle:** `native/blood/fixtures/fee-il-cases.json` (241 rows) and
+  `native/blood/fixtures/config-units-cases.json` (881 rows) are unchanged;
+  `scripts/blood/parity.ts`, `scripts/blood/parity-config-units.ts` and the two generators
+  reproduce them byte-for-byte from the frozen `scripts/blood/oracle-fee-il.ts` and
+  `scripts/blood/oracle-config-units.ts`; the test-only serve shim answers both families.
+
+
 Frozen oracle map (Blood-primary families; the committed fixture table is the contract):
 
 | Family | Fixture | Frozen oracle / parity | Generator |
@@ -2451,6 +2502,9 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `capital` (stop-loss + trailing drawdown) | `capital-exit-cases.json` | `capital-exit-replay.ts` (frozen replay copy) + `oracle-capital-exit.ts` | `gen-capital-fixtures.ts` |
 | `tvl-threshold` | `tvl-threshold-cases.json` | `parity.ts` frozen expected columns + `oracle-tvl-threshold.ts` | `gen-tvl-threshold-fixtures.ts` |
 | `fee-decay` | `fee-decay-cases.json` | `fee-decay-replay.ts` (frozen replay copy) + `oracle-fee-decay.ts` + `parity-fee-decay.ts` | `gen-fee-decay-fixtures.ts` |
+| `fee-il` | `fee-il-cases.json` | `fee-il-replay.ts` (frozen replay copy) + `oracle-fee-il.ts` + `parity.ts` | `gen-fee-il-fixtures.ts` |
+| `config-units` | `config-units-cases.json` | `oracle-config-units.ts` + `parity-config-units.ts` | `gen-config-units-fixtures.ts` |
+
 | `cooldown` / `low-yield` / `cooldown-win` | cooldown fixtures | pending #1188 (left untouched) | pending #1188 |
 
 **Phase 4 batch 12 — `strategy-guards` / `tx-priority` / `version-policy` Blood-primary.** The integer decision math of the strategy guards, the transaction priority/tip selection input, and the version-policy action check now dispatches the Blood kernels as the primary implementation: `clampedPriorityFeeKernel`, `driftGateRejectedKernel`, `paperFeeAccrualAllowedKernel` and `versionPolicyBlocksActionKernel` in `engine/blood-policy-kernels.ts` always dispatch through the persistent worker regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin. The retired duplicated TypeScript predicates are `cappedPriorityFeeMicroLamports` (plus its private `effectiveMicroLamports`/`boundedPositiveInteger` helpers) in `engine/tx-priority.ts`, the `txPriorityTsOracle` mirror in `engine/blood-policy-kernels.ts`, `driftGateRejected` in `engine/strategy-service.ts`, `paperFeeAccrualAllowed` in `engine/cycle/live-pool-valuation.ts`, and `versionPolicyBlocksAction` in `engine/version-policy.ts`. Callers migrated before deletion: the static priority-fee instruction selector is now async (`selectedPriorityFeeInstruction`, `applyVersionedTransactionGuards`, `applyLegacyTransactionGuards` and every adapter/legacy/compiled guard site); the proposal hard floor receives the kernel's drift verdict (`driftHardFloorReason` requires it), the System One shadow heuristic takes the precomputed verdict, paper fee accrual calls the kernel directly, and the CLI policy preview (`prism update --check-policy --json`) uses a short-lived worker it closes before returning.

@@ -40,6 +40,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const POOL = "OorAboveProfitLockPool11111111111111111111111";
 const POSITION_ID = "paper-oor-above-lock";
@@ -245,7 +246,7 @@ describe("[oor-above-profit-lock] live scan loop", () => {
   it("EXITs a single-sided Y bid OOR above past grace instead of chasing the top", async () => {
     const decisions = await runScanCycle(position());
     const rows = profitLockRows(decisions);
-    expect(rows.length, JSON.stringify(decisions)).toBeGreaterThan(0);
+    expect(rows.length, stringifySafe(decisions)).toBeGreaterThan(0);
     expect(rows[0]!.action).toBe("EXIT");
     expect(rows[0]!.confidence).toBe(1);
     expect(rows[0]!.reasoning).toContain("active 5000 > upper 4998");

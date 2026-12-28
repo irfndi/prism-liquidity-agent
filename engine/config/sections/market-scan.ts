@@ -12,7 +12,7 @@ import {
 } from "../../market-stage-policy.js";
 import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
 import { LAUNCH_SCAN_TOP_K_MAX } from "../limits.js";
-import { cycleKnobDefinition, resolveCycleKnobResolution } from "../cycle-units.js";
+import { cycleKnobDefinition, resolveCycleKnobResolutionEffect } from "../cycle-units.js";
 import { createLogger } from "../../logger.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
 
@@ -104,7 +104,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const trailingStopConfirmCyclesExplicit = yield* configKeyProvided(
       "TRAILING_STOP_CONFIRM_CYCLES",
     );
-    const trailingStopResolution = resolveCycleKnobResolution({
+    const trailingStopResolution = yield* resolveCycleKnobResolutionEffect({
       definition: trailingStopDef,
       msValue: trailingStopConfirmMsRaw,
       msProvided: trailingStopConfirmMsExplicit,
@@ -120,7 +120,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const oorGracePeriodCyclesRaw = yield* validatedNumber("OOR_GRACE_PERIOD_CYCLES", 0, 3);
     const oorGracePeriodMsExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_MS");
     const oorGracePeriodCyclesExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_CYCLES");
-    const oorGraceResolution = resolveCycleKnobResolution({
+    const oorGraceResolution = yield* resolveCycleKnobResolutionEffect({
       definition: oorGraceDef,
       msValue: oorGracePeriodMsRaw,
       msProvided: oorGracePeriodMsExplicit,
@@ -238,7 +238,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const marketScanRunnerConfirmCyclesExplicit = yield* configKeyProvided(
       "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
     );
-    const runnerConfirmResolution = resolveCycleKnobResolution({
+    const runnerConfirmResolution = yield* resolveCycleKnobResolutionEffect({
       definition: runnerConfirmDef,
       msValue: marketScanRunnerConfirmMsRaw,
       msProvided: marketScanRunnerConfirmMsExplicit,

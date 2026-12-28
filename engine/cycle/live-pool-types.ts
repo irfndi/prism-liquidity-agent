@@ -352,8 +352,11 @@ export interface LivePoolFrame {
   launchExitEvaluation: (
     pos: PositionRecord,
     fees: LaunchFees1h,
-  ) => import("../launch-position.js").LaunchPositionExitResult;
-  evaluateLaunchExit: (pos: PositionRecord, fees: LaunchFees1h) => LifecycleExit | null;
+  ) => Promise<import("../launch-position.js").LaunchPositionExitResult>;
+  evaluateLaunchExit: (
+    pos: PositionRecord,
+    fees: LaunchFees1h,
+  ) => Effect.Effect<LifecycleExit | null, never>;
   sizeScaleInTopUp: (topUpUsd: number, mint: string) => Effect.Effect<bigint, never>;
   emitScaleInDecision: (
     pos: PositionRecord,

@@ -38,7 +38,11 @@ import {
 import { taggedExitReason } from "../exit-reason.js";
 import { describeFeeDecayExit, isFeeDecayNormalLane } from "../fee-decay-exit.js";
 import { replayFeeDecayFires } from "../fee-decay-replay.js";
-import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../fee-il-exit.js";
+import {
+  replayFeeIlCandidatePasses,
+  replayFeeIlEnterBlocked,
+  replayFeeIlExitFires,
+} from "../fee-il-replay.js";
 import { expectedEnterProfitUsd } from "../fee-capture.js";
 import { usdBelowUsdThreshold } from "../fixed-usd.js";
 import { economicExitMatureAt, type CloseCostKnobs } from "../hold-policy.js";
@@ -227,13 +231,24 @@ function metricsView(pool: QuantizedPoolFacts): PoolMetrics {
 
 // ─── ENTER candidate gate (quantized, shared live + replay) ─────────────────
 
-/** [fee-il-gate] hard ENTER floor over quantized ppm fields. */
-export function feeIlEnterFloorRejected(context: QuantizedPoolContext): boolean {
+/** [fee-il-gate] hard ENTER floor. Live callers pass the Blood kernel verdict
+ *  (`kernelBlocked`); the synchronous replay core evaluates the frozen integer
+ *  model. A measured ratio with no integer model fails closed. */
+export function feeIlEnterFloorRejected(
+  context: QuantizedPoolContext,
+  kernelBlocked?: boolean,
+): boolean {
   const { pool, policy } = context;
   if (!policy.ilProtectionEnabled) return false;
   if (!pool.known.feesMeasured || pool.feeIlRatioPpm === null) return false;
   if (policy.feeIlHardFloorPpm === null) return false;
-  return pool.feeIlRatioPpm < policy.feeIlHardFloorPpm;
+  if (kernelBlocked !== undefined) return kernelBlocked;
+  if (pool.feeIlModel === null) return true;
+  return replayFeeIlEnterBlocked(
+    pool.feeIlModel,
+    { feesMeasured: true, ilProtectionEnabled: true },
+    BigInt(policy.feeIlHardFloorPpm) * 1000n,
+  );
 }
 
 /** [drift-gate] bps drift floor over the venue-normalized PoolFacts. */
@@ -270,9 +285,20 @@ function candidateGateFailures(
       tvlMicro: pool.tvlMicro,
       candidateTvlFloorMicro: policy.candidateTvlFloorMicro,
     },
-    kernel,
+    { ...kernel, feeIlPasses: feeIlCandidateLegPasses(pool, policy, kernel?.feeIlPasses) },
   );
   return verdict.failures;
+}
+
+function feeIlCandidateLegPasses(
+  pool: QuantizedPoolFacts,
+  policy: QuantizedDecisionPolicy,
+  kernelPasses: boolean | undefined,
+): boolean | undefined {
+  if (kernelPasses !== undefined) return kernelPasses;
+  if (!pool.known.feesMeasured) return true;
+  if (pool.feeIlModel === null || policy.minFeeIlRatioPpm === null) return false;
+  return replayFeeIlCandidatePasses(pool.feeIlModel, true, BigInt(policy.minFeeIlRatioPpm) * 1500n);
 }
 
 /** Weighted entry score over the quantized metrics projection. */
@@ -358,6 +384,15 @@ function holdBiasInRangeNonUnderwater(
   if (position.currentValueMicro === null || position.depositedMicro === null) return false;
   // current >= deposited × 0.9  ⇔  10 × current >= 9 × deposited.
   return position.currentValueMicro * 10n >= position.depositedMicro * 9n;
+}
+
+export function feeIlExitGateFlags(context: QuantizedPoolContext) {
+  const { pool, position } = context;
+  return {
+    feesMeasured: pool.known.feesMeasured,
+    mature: position === null ? false : economicExitMature(context, position),
+    binUtilizationKnown: pool.known.binUtilization,
+  };
 }
 
 function economicExitMature(
@@ -466,17 +501,26 @@ function evaluateFeeDecayExit(context: QuantizedPoolContext): ExitGateVerdict {
   };
 }
 
-/** [fee-il] EXIT via the shared predicate over quantized ppm/micro fields. */
-export function evaluateFeeIlExit(context: QuantizedPoolContext): ExitGateVerdict {
+/** [fee-il] EXIT. Live callers pass the Blood kernel verdict (`kernelFires`);
+ *  the synchronous replay core evaluates the frozen integer model (a missing
+ *  model fails safe — never exit). */
+export function evaluateFeeIlExit(
+  context: QuantizedPoolContext,
+  kernelFires?: boolean,
+): ExitGateVerdict {
   const tag = "fee-il";
   const { pool, policy, position } = context;
   if (position === null) return noExit(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
-  const fires = feeIlExitFires({
-    feeIlRatio: ppmToRate(pool.feeIlRatioPpm),
-    feesMeasured: pool.known.feesMeasured,
-    mature: economicExitMature(context, position),
-    binUtilizationKnown: pool.known.binUtilization,
-  });
+  const mature = economicExitMature(context, position);
+  const fires =
+    kernelFires ??
+    (pool.feeIlModel === null
+      ? false
+      : replayFeeIlExitFires(pool.feeIlModel, {
+          feesMeasured: pool.known.feesMeasured,
+          mature,
+          binUtilizationKnown: pool.known.binUtilization,
+        }));
   if (!fires) return noExit(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
   if (holdBiasInRangeNonUnderwater(position, policy)) {
     return holdBiasSuppressed(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
@@ -487,10 +531,7 @@ export function evaluateFeeIlExit(context: QuantizedPoolContext): ExitGateVerdic
     fires: true,
     suppressedByHoldBias: false,
     confidencePpm: CONFIDENCE_EXIT_FEE_IL_PPM,
-    reasoning: taggedExitReason(
-      "fee-il",
-      `Fee/IL ratio ${ratio.toFixed(2)} below ${FEE_IL_EXIT_FLOOR}`,
-    ),
+    reasoning: taggedExitReason("fee-il", `Fee/IL ratio ${ratio.toFixed(2)} below 0.5`),
   };
 }
 

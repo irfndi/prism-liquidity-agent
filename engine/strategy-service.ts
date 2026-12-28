@@ -22,6 +22,7 @@ import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./entry-range-guard.js";
 import { usdAboveScaledThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
 import { isHighVolatilityForPool } from "./volatility-units.js";
+import { feeIlModelFromPool } from "./fee-il-model.js";
 import type {
   CandidateGateFailure,
   QuantizedCandidateGateOperands,
@@ -411,6 +412,12 @@ export const DLMMStrategy: StrategyApi = {
     );
     const binStats = computeBinStats(binArray);
     const feeIlRatio = feeIlRatioFromBinStats(pool, binArray, priceDrift, binStats);
+    const feeIlModel = feeIlModelFromPool(
+      pool,
+      binArray,
+      priceDrift,
+      binStats.concentrationMultiplier,
+    );
     // Fees are MEASURED only under the Data API (real per-pool fee data) — the
     // same definition as hasMeasuredFees below. Gecko's fees are a binStep
     // base-rate MODEL, so the fee-rate-band component of volume authenticity
@@ -438,6 +445,7 @@ export const DLMMStrategy: StrategyApi = {
       binArray,
       tvlVelocity,
       feeIlRatio,
+      feeIlModel,
       volumeAuthenticity: volumeAuthenticity.score,
       volumeAuthenticityMilli:
         volumeAuthenticity.scoreMilli ?? Math.round(volumeAuthenticity.score * 1000),
@@ -881,7 +889,7 @@ export function resolveRangeHalfWidth(args: {
  * - Calm / mean-reverting (default, including no history yet) → `curve`,
  *   concentrated around the active bin for maximum fee capture.
  */
-export function recommendStrategy(args: {
+export async function recommendStrategy(args: {
   readonly volatilityStddev: number;
   /** Legacy raw-bin threshold (or price-bps threshold when `binStep` absent). */
   readonly highVolThreshold?: number | undefined;
@@ -895,7 +903,7 @@ export function recommendStrategy(args: {
   readonly volatilityExitPriceBps?: number | undefined;
   /** Explicit legacy raw-bin override (`VOLATILITY_EXIT_STDDEV`). */
   readonly legacyVolatilityExitStddev?: number | undefined;
-}): EntryStrategySpec {
+}): Promise<EntryStrategySpec> {
   const athThreshold = args.athBidaskThreshold ?? TA_ATH_BIDASK_PROXIMITY;
   if (
     args.athProximity != null &&
@@ -908,7 +916,7 @@ export function recommendStrategy(args: {
   if (trendDominates) return "bidask";
   const highVol =
     args.binStep !== undefined
-      ? isHighVolatilityForPool({
+      ? await isHighVolatilityForPool({
           stddevBins: args.volatilityStddev,
           binStep: args.binStep,
           volatilityExitPriceBps: args.volatilityExitPriceBps,
@@ -1768,6 +1776,8 @@ export interface CandidateGateKernelDecisions {
   readonly binUtilizationPasses?: boolean | undefined;
   /** Blood `tvl_threshold_above_two_x`: TVL strictly above the lane floor. */
   readonly tvlPasses?: boolean | undefined;
+  /** Blood `fee_il_candidate_passes`: measured ratio strictly above the ×1.5 floor. */
+  readonly feeIlPasses?: boolean | undefined;
 }
 
 export interface CandidateGateVerdict {
@@ -1832,11 +1842,12 @@ export function evaluateCandidateGates(
 ): CandidateGateVerdict {
   const failures: Array<CandidateGateFailure> = [];
   const feeIlPasses =
-    quantized !== undefined
+    kernel?.feeIlPasses ??
+    (quantized !== undefined
       ? quantized.feeIlRatioPpm !== null &&
         quantized.minFeeIlRatioPpm !== null &&
         quantized.feeIlRatioPpm * 2 > quantized.minFeeIlRatioPpm * 3
-      : feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER;
+      : feeIlRatio > minFeeIlRatio * CANDIDATE_FEE_IL_MULTIPLIER);
   if (feeIlRatioKnown && !feeIlPasses) {
     failures.push({
       leg: "feeIlRatio",

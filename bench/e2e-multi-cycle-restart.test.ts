@@ -53,6 +53,7 @@ import {
   runProgramCycle,
   type RunProgramCycleOptions,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const POOL = "E2ERestartPool1111111111111111111111111111111";
 const WALLET = "WalletE2ERestart111111111111111111111111111";
@@ -370,7 +371,7 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
       );
       expect(
         enteredDecision,
-        `expected an executed live ENTER; decisions=${JSON.stringify(
+        `expected an executed live ENTER; decisions=${stringifySafe(
           phase1.decisions.map((d) => `${d.action}:${d.executed}:${d.reasoning.slice(0, 60)}`),
         )}`,
       ).toBeDefined();
@@ -460,7 +461,7 @@ describe("multi-cycle persistence across a simulated process restart (real SQLit
       );
       expect(
         lossCapExit,
-        `expected an executed loss-cap EXIT; decisions=${JSON.stringify(
+        `expected an executed loss-cap EXIT; decisions=${stringifySafe(
           phase3.decisions.map((d) => `${d.action}:${d.executed}:${d.reasoning.slice(0, 80)}`),
         )}`,
       ).toBeDefined();

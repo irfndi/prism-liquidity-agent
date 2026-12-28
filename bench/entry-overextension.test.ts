@@ -27,6 +27,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 const HOUR = 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
 
@@ -289,7 +290,7 @@ describe("[overextension-gate] live gate integration", () => {
     const blocked = overextensionRows(decisions.filter((d) => d.poolAddress === ENTER_POOL));
     expect(
       blocked.length,
-      `no [overextension-gate] row in: ${JSON.stringify(decisions)}`,
+      `no [overextension-gate] row in: ${stringifySafe(decisions)}`,
     ).toBeGreaterThan(0);
     expect(blocked[0]!.reasoning).toContain("1h price jump +25.7% exceeds max +8.0%");
     expect(blocked[0]!.executed).toBe(false);
@@ -299,7 +300,7 @@ describe("[overextension-gate] live gate integration", () => {
     );
     expect(
       ageExit,
-      `EXIT must not be affected by [overextension-gate]: ${JSON.stringify(decisions)}`,
+      `EXIT must not be affected by [overextension-gate]: ${stringifySafe(decisions)}`,
     ).toBeDefined();
     expect(ageExit?.action).toBe("EXIT");
     expect(ageExit?.executed).toBe(true);
@@ -347,7 +348,7 @@ describe("[overextension-gate] live gate integration", () => {
       anchor: { price: 100, timestamp: Date.now() - HOUR },
     });
     const rows = overextensionRows(decisions.filter((d) => d.poolAddress === POOL));
-    expect(rows.length, `rows: ${JSON.stringify(decisions)}`).toBeGreaterThan(0);
+    expect(rows.length, `rows: ${stringifySafe(decisions)}`).toBeGreaterThan(0);
     expect(rows[0]!.reasoning).toContain("+25.7%");
     expect(rows[0]!.riskResult?.approved).toBe(false);
   }, 20_000);

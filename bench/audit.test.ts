@@ -7,6 +7,9 @@ import { AuditLive } from "../engine/audit-service.js";
 import { AuditService } from "../engine/services.js";
 import { DbLive } from "../engine/db-service.js";
 import { LEGACY_DECISION_POLICY_VERSION } from "../engine/rule-attribution.js";
+import type { PoolMetrics } from "../engine/types.js";
+import { makeBinArray, makePool } from "./helpers.js";
+import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 
 const tmpDir = path.resolve("bench/tmp-audit");
 
@@ -30,6 +33,7 @@ describe("AuditService", () => {
       ruleIds: readonly string[];
       policyVersion: string;
       positionId: string | null;
+      metrics: PoolMetrics;
     }> = {},
   ) {
     return {
@@ -45,6 +49,7 @@ describe("AuditService", () => {
       ruleIds: overrides.ruleIds,
       policyVersion: overrides.policyVersion,
       positionId: overrides.positionId,
+      metrics: overrides.metrics,
     };
   }
 
@@ -68,6 +73,32 @@ describe("AuditService", () => {
     expect(recent).toHaveLength(2);
     expect(recent[0]!.action).toBe("HOLD");
     expect(recent[1]!.action).toBe("ENTER");
+  });
+
+  it("restores fee/IL model bigints when reading audit metrics back", () => {
+    const layer = makeLayer();
+    const api = run(
+      Effect.gen(function* () {
+        return yield* AuditService;
+      }),
+      layer,
+    );
+    const model = feeIlModelForRatio(3);
+    const metrics: PoolMetrics = {
+      pool: makePool(),
+      binArray: makeBinArray(),
+      tvlVelocity: 0,
+      feeIlRatio: 3,
+      feeIlModel: model,
+      volumeAuthenticity: 0.9,
+      binUtilization: 0.8,
+      provenance: "datapi",
+      binUtilizationKnown: true,
+      farmAprPct: null,
+    };
+    run(api.recordDecision(makeRecord({ metrics })), layer);
+    const recent = run(api.getRecentDecisions(1), layer);
+    expect(recent[0]!.metrics?.feeIlModel).toEqual(model);
   });
 
   it("limits results", () => {

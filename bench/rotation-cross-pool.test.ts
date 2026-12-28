@@ -16,6 +16,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 const CANDIDATE = "RotationCandidatePool11111111111111111111111";
 const INCUMBENT = "RotationIncumbentPool11111111111111111111111";
@@ -250,7 +251,7 @@ describe("cross-pool rotation EXIT uses the incumbent pool context", () => {
     const allowed = await runRotation(0);
     expect(
       allowed.decisions.some((d) => d.action === "EXIT" && d.reasoning.startsWith("[rotation]")),
-      JSON.stringify(allowed.decisions),
+      stringifySafe(allowed.decisions),
     ).toBe(true);
     expect(allowed.armValues).toHaveLength(1);
   }, 30_000);

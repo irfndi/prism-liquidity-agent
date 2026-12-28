@@ -18,6 +18,7 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 interface DecisionRow {
   action: string;
@@ -96,7 +97,7 @@ describe("[fee-volatility-gate] wiring", () => {
     const rejected = gateRows(rows);
     expect(
       rejected.length,
-      `no [fee-volatility-gate] row in: ${JSON.stringify(rows)}`,
+      `no [fee-volatility-gate] row in: ${stringifySafe(rows)}`,
     ).toBeGreaterThan(0);
     expect(rejected[0]!.reasoning).toContain("volatility outruns the fee yield");
   });

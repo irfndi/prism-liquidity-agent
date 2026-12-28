@@ -12,6 +12,7 @@ import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type AuditApi } from "../engine/services.js";
 import type { AgentDecision, PoolMetrics } from "../engine/types.js";
+import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 import {
   asOwner,
   makeAdapter,
@@ -21,6 +22,7 @@ import {
   makeTestLayer,
   runProgramCycle,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 // ─── Pure candidate-gate verdict (#712) ────────────────────────────────────
 
@@ -307,6 +309,7 @@ const replayMetrics: PoolMetrics = {
   binArray: {} as PoolMetrics["binArray"],
   tvlVelocity: 0,
   feeIlRatio: 3,
+  feeIlModel: feeIlModelForRatio(3),
   volumeAuthenticity: 0.9,
   binUtilization: 0.8,
   provenance: "datapi",
@@ -590,7 +593,7 @@ describe("candidate-gate audit (E2E paper cycle)", () => {
       forPool.some(
         (d) => d.reasoning.includes("[candidate-gate]") && d.reasoning.includes("tvlUsd"),
       ),
-      `launch candidate must not fail the normal-lane candidate TVL floor, got: ${JSON.stringify(forPool)}`,
+      `launch candidate must not fail the normal-lane candidate TVL floor, got: ${stringifySafe(forPool)}`,
     ).toBe(false);
   }, 15_000);
 });

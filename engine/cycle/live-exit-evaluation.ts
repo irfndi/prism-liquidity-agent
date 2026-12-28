@@ -11,6 +11,7 @@ import { taggedExitReason } from "../exit-reason.js";
 import { isFeeDecayNormalLane, measureFeeDecayFees1h } from "../fee-decay-exit.js";
 import { closeCostKnobsFromConfig, configEconomicExitMaturityMs } from "../close-costs.js";
 import { evaluateFeeIlExit, evaluateYieldRegressionExit } from "./decide-pool.js";
+import { evaluateLaunchFeeIlExit, evaluateLiveFeeIlExit } from "./fee-il-live-kernels.js";
 import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
 import { evaluateLiveTrailingStopExit } from "./capital-exit-kernels.js";
 import { evaluateLiveFeeDecayExit } from "./fee-decay-kernels.js";
@@ -640,7 +641,9 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       reasoning: `[launch-tp] Equity PnL reached +${((rt.config.launchTakeProfitPct ?? 0) * 100).toFixed(1)}% target (${rt.config.launchTakeProfitDenomination ?? "usd"}) — take profit`,
     };
   }
-  function launchExitEvaluation(pos: PositionRecord, fees: LaunchFees1h) {
+  async function launchExitEvaluation(pos: PositionRecord, fees: LaunchFees1h) {
+    const feesMeasuredFresh = frame.poolStateFresh && hasMeasuredFees(frame.metrics);
+    const feeIlExitFires = await evaluateLaunchFeeIlExit(frame.metrics, feesMeasuredFresh);
     return launchPositionExit({
       createdAtMs: pos.timestamp,
       now: Date.now(),
@@ -670,17 +673,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           ? null
           : (pos.highestValueUsd ?? pos.depositedUsd),
       // Fee-purity + observation freshness: a modeled ratio
-      // (gecko/heuristic, feeIlRatioKnown false) must never fire the
-      // launch fee-il exit, and neither may a measured-looking ratio
-      // computed from cached/snapshot inputs. `statsSource` says where the
-      // data came from, not when it was observed — a degraded cycle's
-      // zero-fee snapshot would otherwise exit every launch position.
-      feeIlRatio:
-        frame.poolStateFresh && hasMeasuredFees(frame.metrics) ? frame.metrics.feeIlRatio : null,
-      // The shared fee/IL predicate vetoes an untrustworthy ratio: with the bin
-      // reserves unknown the IL term falls back to its 1× minimum and inflates
-      // the ratio, so the launch lane must skip exactly like replay/live do.
-      binUtilizationKnown: frame.metrics.binUtilizationKnown,
+      // (gecko/heuristic) must never fire the launch fee-il exit, and neither
+      // may a measured-looking ratio computed from cached/snapshot inputs —
+      // the kernel's `fees_measured` flag is that same fresh+datapi gate. The
+      // kernel also carries the bin-utilization veto (unknown bins inflate the
+      // ratio via the 1× IL multiplier).
+      feeIlExitFires,
       staleExitMinutes: rt.config.launchStaleExitMinutes ?? 20,
       outOfRangeSinceMs: pos.outOfRangeSince,
       // Fresh + datapi-measured only: a degraded/cached or non-datapi
@@ -688,22 +686,31 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       feesMeasuredFresh: frame.poolStateFresh && hasMeasuredFees(frame.metrics),
     });
   }
-  function evaluateLaunchExit(pos: PositionRecord, fees: LaunchFees1h): LifecycleExit | null {
-    if (pos.positionMode !== "launch") return null;
+  function evaluateLaunchExit(
+    pos: PositionRecord,
+    fees: LaunchFees1h,
+  ): Effect.Effect<LifecycleExit | null, never> {
+    if (pos.positionMode !== "launch") return Effect.succeed(null);
     // Profits lock before the loss-side lifecycle rules below.
     const tpExit = frame.evaluateLaunchTpExit(pos);
-    if (tpExit !== null) return tpExit;
+    if (tpExit !== null) return Effect.succeed(tpExit);
     // Stale marks disable only the drawdown input (peakValueUsd null);
     // timebox / volume-decay / fee-IL are mark-independent and still vote.
-    const launchExitEval = frame.launchExitEvaluation(pos, fees);
-    if (!launchExitEval.exit) return null;
-    // The peak is NOT deleted here: the exit decision may still be
-    // blocked downstream — the peak stays until the position actually
-    // closes (see the launchPeakFees1h prune in the close path).
-    const launchReason = launchExitEval.reason ?? "exit";
-    return {
-      reasoning: `[launch-${launchReason}] ${frame.describeLaunchExitReason(launchReason, pos, fees)}`,
-    };
+    return failOpenPromise(
+      "cycle.launch-exit-evaluation-blood",
+      async () => {
+        const launchExitEval = await frame.launchExitEvaluation(pos, fees);
+        if (!launchExitEval.exit) return null;
+        // The peak is NOT deleted here: the exit decision may still be
+        // blocked downstream — the peak stays until the position actually
+        // closes (see the launchPeakFees1h prune in the close path).
+        const launchReason = launchExitEval.reason ?? "exit";
+        return {
+          reasoning: `[launch-${launchReason}] ${frame.describeLaunchExitReason(launchReason, pos, fees)}`,
+        };
+      },
+      () => null,
+    );
   }
   // Runner scale-in (Heart Attack step 2): the dip band TRACKS the falling
   // price — re-anchor at dip% below the NEW price and top up with fresh
@@ -1491,26 +1498,31 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     });
   }
   function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
-    // The unified pure exit verdict carries every guard: measured (datapi)
-    // fees only — a fabricated/modeled-low ratio never forces an exit — plus
-    // the binUtilizationKnown veto and the hold-bias suppression.
-    const verdict = evaluateFeeIlExit(liveExitContextFor(pos));
-    if (!verdict.fires) return Effect.succeed(null);
-    if (verdict.suppressedByHoldBias) {
-      // Hold-bias: a fee/IL dip on an in-range position not yet down
-      // >10% is a fee-trend wobble, not capital danger — keep harvesting.
-      logger.info(
-        `[hold-bias] suppressing fee/IL EXIT ${frame.poolAddress} — in-range, drawdown ${(100 - (pos.currentValueUsd / Math.max(pos.depositedUsd, 0.01)) * 100).toFixed(1)}% within tolerance`,
+    return Effect.gen(function* () {
+      const context = liveExitContextFor(pos);
+      const fires = yield* failOpenPromise(
+        "cycle.fee-il-exit-blood",
+        () => evaluateLiveFeeIlExit(context),
+        () => false,
       );
-      return Effect.succeed(null);
-    }
-    return Effect.succeed({
-      action: "EXIT",
-      poolAddress: frame.poolAddress,
-      positionId: pos.positionId,
-      confidence: 0.75,
-      reasoning: verdict.reasoning ?? "",
-    } as const);
+      const verdict = evaluateFeeIlExit(context, fires);
+      if (!verdict.fires) return null;
+      if (verdict.suppressedByHoldBias) {
+        // Hold-bias: a fee/IL dip on an in-range position not yet down
+        // >10% is a fee-trend wobble, not capital danger — keep harvesting.
+        logger.info(
+          `[hold-bias] suppressing fee/IL EXIT ${frame.poolAddress} — in-range, drawdown ${(100 - (pos.currentValueUsd / Math.max(pos.depositedUsd, 0.01)) * 100).toFixed(1)}% within tolerance`,
+        );
+        return null;
+      }
+      return {
+        action: "EXIT",
+        poolAddress: frame.poolAddress,
+        positionId: pos.positionId,
+        confidence: 0.75,
+        reasoning: verdict.reasoning ?? "",
+      } as const;
+    });
   }
   // G7 yield-regression: a tracked position whose MEASURED fee APR fell
   // below its entry-time APR × threshold is dead capital (launch excluded).
@@ -1728,12 +1740,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     pos: PositionRecord,
   ): Effect.Effect<LifecycleExit | null, never> {
     if (!(frame.solBidResearch && pos.positionMode === "launch")) {
-      return Effect.succeed(frame.evaluateLaunchExit(pos, frame.measureLaunchFees1h(pos)));
+      return frame.evaluateLaunchExit(pos, frame.measureLaunchFees1h(pos));
     }
     return Effect.gen(function* () {
       const filled = yield* frame.paperSolBidFilled(pos);
       if (!filled) return null;
-      return frame.evaluateLaunchExit(pos, frame.measureLaunchFees1h(pos));
+      return yield* frame.evaluateLaunchExit(pos, frame.measureLaunchFees1h(pos));
     });
   }
   /**

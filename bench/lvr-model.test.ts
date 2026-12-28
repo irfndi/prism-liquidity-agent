@@ -50,6 +50,7 @@ import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { MeteoraPoolStats } from "../engine/services.js";
 import type { TaEntryDip } from "../engine/ta-signals.js";
 import type { PoolMetrics, PoolState } from "../engine/types.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 async function loadConfig() {
   return Effect.runPromise(
@@ -523,7 +524,7 @@ describe("[lvr-gate] cycle wiring", () => {
     });
     const rows = await runOnce(POOL, layer);
     const rejected = lvrRows(rows);
-    expect(rejected.length, `no [lvr-gate] row in: ${JSON.stringify(rows)}`).toBeGreaterThan(0);
+    expect(rejected.length, `no [lvr-gate] row in: ${stringifySafe(rows)}`).toBeGreaterThan(0);
     expect(rejected[0]!.reasoning).toContain("continuous arbitrage outruns");
   });
 });

@@ -24,6 +24,7 @@ import {
   runProgramCycle,
   type DecisionRow,
 } from "./helpers.js";
+import { stringifySafe } from "../engine/bigint-json.js";
 
 interface MarkProvenanceResult {
   readonly decisions: ReadonlyArray<DecisionRow>;
@@ -290,7 +291,7 @@ describe("trailing peak provenance", () => {
       out.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[trailing-stop]"),
       ),
-      JSON.stringify(out.decisions),
+      stringifySafe(out.decisions),
     ).toBe(false);
     // The verified mark — not the blind fallback — becomes the peak.
     expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(1_080, 6);
@@ -328,7 +329,7 @@ describe("trailing peak provenance", () => {
       out.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[trailing-stop]"),
       ),
-      JSON.stringify(out.decisions),
+      stringifySafe(out.decisions),
     ).toBe(false);
     // The glitch never entered the peak; the next verified mark did.
     expect(out.position?.highestValueUsd ?? 0).toBeCloseTo(53.5, 6);
@@ -364,7 +365,7 @@ describe("trailing peak provenance", () => {
     expect(out.position?.highestValueUsd).toBeCloseTo(52.87, 6);
     expect(
       out.decisions.some((decision) => decision.action === "EXIT"),
-      JSON.stringify(out.decisions),
+      stringifySafe(out.decisions),
     ).toBe(false);
   });
 
@@ -495,7 +496,7 @@ describe("launch lifecycle mark provenance", () => {
       blind.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-tp]"),
       ),
-      JSON.stringify(blind.decisions),
+      stringifySafe(blind.decisions),
     ).toBe(false);
 
     // A verified mark of the same value still fires the rule.
@@ -511,7 +512,7 @@ describe("launch lifecycle mark provenance", () => {
       verified.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-tp]"),
       ),
-      JSON.stringify(verified.decisions),
+      stringifySafe(verified.decisions),
     ).toBe(true);
   });
 
@@ -543,7 +544,7 @@ describe("launch lifecycle mark provenance", () => {
         (decision) =>
           decision.action === "EXIT" && decision.reasoning.includes("[launch-drawdown]"),
       ),
-      JSON.stringify(out.decisions),
+      stringifySafe(out.decisions),
     ).toBe(false);
 
     // A fresh crash print still votes (the guard suppresses provenance, not
@@ -566,7 +567,7 @@ describe("launch lifecycle mark provenance", () => {
         (decision) =>
           decision.action === "EXIT" && decision.reasoning.includes("[launch-drawdown]"),
       ),
-      JSON.stringify(fresh.decisions),
+      stringifySafe(fresh.decisions),
     ).toBe(true);
   });
 });
@@ -601,7 +602,7 @@ describe("launch fee/IL provenance", () => {
       stale.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-fee-il]"),
       ),
-      JSON.stringify(stale.decisions),
+      stringifySafe(stale.decisions),
     ).toBe(false);
 
     // A fresh zero-fee datapi observation still votes — the guard suppresses
@@ -622,7 +623,7 @@ describe("launch fee/IL provenance", () => {
       fresh.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[launch-fee-il]"),
       ),
-      JSON.stringify(fresh.decisions),
+      stringifySafe(fresh.decisions),
     ).toBe(true);
   });
 });
@@ -661,7 +662,7 @@ describe("TA profit-lock provenance", () => {
       cached.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[ta-profit-lock]"),
       ),
-      JSON.stringify(cached.decisions),
+      stringifySafe(cached.decisions),
     ).toBe(false);
 
     const fresh = await runScenario({
@@ -676,7 +677,7 @@ describe("TA profit-lock provenance", () => {
       fresh.decisions.some(
         (decision) => decision.action === "EXIT" && decision.reasoning.includes("[ta-profit-lock]"),
       ),
-      JSON.stringify(fresh.decisions),
+      stringifySafe(fresh.decisions),
     ).toBe(true);
   });
 });

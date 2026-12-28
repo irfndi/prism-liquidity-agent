@@ -28,8 +28,11 @@
  * canonical MS key wins.
  */
 
+import * as Effect from "effect/Effect";
+import { effectiveCyclesForDurationKernel } from "../blood-config-units-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
+
 export const DEFAULT_SCAN_INTERVAL_MS = 600_000;
-const MIN_EFFECTIVE_CYCLES = 2;
 
 export type CycleKnobId =
   | "oorGracePeriod"
@@ -123,17 +126,6 @@ export function cycleKnobForCyclesKey(key: string): CycleKnobDefinition | undefi
   return CYCLE_KNOB_BY_CYCLES_KEY.get(key);
 }
 
-/**
- * Pure integer kernel matching
- * `native/lean/PrismFormal/Kernels.lean::effective_cycles_for_duration`.
- * Invalid cadence falls back to the shared 2-cycle floor.
- */
-export function effectiveCyclesForDuration(durationMs: number, cycleMs: number): number {
-  if (!Number.isFinite(durationMs) || durationMs <= 0) return 0;
-  if (!Number.isFinite(cycleMs) || cycleMs <= 0) return MIN_EFFECTIVE_CYCLES;
-  return Math.max(MIN_EFFECTIVE_CYCLES, Math.ceil(durationMs / cycleMs));
-}
-
 type CycleDurationSource = "ms-explicit" | "legacy-cycles" | "default";
 
 export interface CycleKnobResolution {
@@ -159,7 +151,9 @@ export interface CycleKnobResolutionInput {
  * legacy cycle count wins verbatim; otherwise the default duration is derived
  * against the effective cadence.
  */
-export function resolveCycleKnobResolution(input: CycleKnobResolutionInput): CycleKnobResolution {
+export async function resolveCycleKnobResolution(
+  input: CycleKnobResolutionInput,
+): Promise<CycleKnobResolution> {
   const { definition, scanIntervalMs } = input;
   const cadence =
     Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
@@ -168,7 +162,7 @@ export function resolveCycleKnobResolution(input: CycleKnobResolutionInput): Cyc
   if (input.msProvided) {
     return {
       durationMs: input.msValue,
-      effectiveCycles: effectiveCyclesForDuration(input.msValue, cadence),
+      effectiveCycles: await effectiveCyclesForDurationKernel(input.msValue, cadence),
       durationSource: "ms-explicit",
       derived: true,
     };
@@ -183,8 +177,52 @@ export function resolveCycleKnobResolution(input: CycleKnobResolutionInput): Cyc
   }
   return {
     durationMs: definition.defaultMs,
-    effectiveCycles: effectiveCyclesForDuration(definition.defaultMs, cadence),
+    effectiveCycles: await effectiveCyclesForDurationKernel(definition.defaultMs, cadence),
     durationSource: "default",
     derived: true,
   };
+}
+
+/** Fail-safe resolution used when the Blood cycle kernel seam rejects: any
+ *  derived window falls back to the shared 2-cycle anti-phantom floor. */
+function cycleKnobResolutionFailSafe(input: CycleKnobResolutionInput): CycleKnobResolution {
+  const { definition, scanIntervalMs } = input;
+  const cadence =
+    Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
+      ? scanIntervalMs
+      : DEFAULT_SCAN_INTERVAL_MS;
+  if (input.msProvided) {
+    return {
+      durationMs: input.msValue,
+      effectiveCycles: 2,
+      durationSource: "ms-explicit",
+      derived: true,
+    };
+  }
+  if (input.legacyProvided) {
+    return {
+      durationMs: input.legacyCyclesValue * cadence,
+      effectiveCycles: input.legacyCyclesValue,
+      durationSource: "legacy-cycles",
+      derived: false,
+    };
+  }
+  return {
+    durationMs: definition.defaultMs,
+    effectiveCycles: 2,
+    durationSource: "default",
+    derived: true,
+  };
+}
+
+/** Effect seam for config loaders: the rejection lands on the typed channel
+ *  and resolves through {@link cycleKnobResolutionFailSafe}. */
+export function resolveCycleKnobResolutionEffect(
+  input: CycleKnobResolutionInput,
+): Effect.Effect<CycleKnobResolution> {
+  return failOpenPromise(
+    "config.cycle-units",
+    () => resolveCycleKnobResolution(input),
+    () => cycleKnobResolutionFailSafe(input),
+  );
 }
