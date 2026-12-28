@@ -1,11 +1,11 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 38 of the
-42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+Status: **Phase 4 batch 24.** Blood is the primary computation for 41 of the
+43 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
-`pool-score`, `ops-market-guards`, and `normal-bidask` are the latest
-Blood-primary additions; the remaining 4 fixture-covered kernel
+`pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood` and
+`robinhood-permissions` are Blood primary; the remaining 2 fixture-covered kernel
 families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -34,29 +34,28 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (38, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (41, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
 `config-units` additions, the batch-19 `exit-impact` addition, the batch-20
 `falling-knife` and `ta-profit-floor` additions, the batch-21
 `copy-signal`/`rebalance-force` additions, the batch-22 `market-stage` and
-`pool-score` additions, and the batch-23 `ops-market-guards`/`normal-bidask`
+`pool-score` additions, the batch-23 `ops-market-guards`/`normal-bidask`
+additions, and the batch-24 `probe`/`robinhood`/`robinhood-permissions`
 additions are primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (4).** Every family below has committed
+**Fixture-covered but unwired kernel families (2).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
-| `probe` | 76 |
 | `provenance` | 19 |
-| `robinhood` | 38 |
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
 output columns are not consumed by any production call site.
@@ -2987,3 +2986,58 @@ so an off-grid input can only fail admission closed.
   serve shim (`bench/fixtures/blood-ta-enter-shim.ts`) answers the
   `clmm-paper` row groups for test shards without a Blood toolchain.
 - **Effective config unchanged:** no new env keys or defaults.
+
+## Phase 4 batch 24 — `probe`, `robinhood` and `robinhood-permissions` Blood primary
+
+**`probe` (settlement dyadic chunking).** `engine/blood-probe-kernels.ts` is
+the shared primary dispatch (`runBloodKernelBatchPrimary`, persistent worker
+regardless of `PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`) and
+carries no TypeScript twin. The retired engine mirror
+(`SETTLEMENT_IMPACT_PROBE_DIVISORS`, `settlementProbeChunk`,
+`settlementProbeRemainder`, `isUsableProbeChunk`) and its `autonomous-runtime`
+re-exports are deleted; the frozen copy in `scripts/blood/probe-spec.ts` serves
+the fixture generator, parity fixture-staleness check and Lean parity test.
+
+- **Callers migrated:** `engine/autonomous/settlement-execution.ts` resolves one
+  probe plan per settlement sale (chunks + remainders) and carries the chosen
+  chunk's remainder into the re-queued job and fallback marker;
+  `engine/cycle/live-claim-fees.ts` and `engine/db/fee-conversion-queue.ts`
+  use the async `feeConversionProbeChunks` primary helper.
+- **Failure policy (fail CLOSED):** a missing binary, worker crash/timeout,
+  malformed response, typed kernel error or an amount outside the JSON-safe
+  integer grid makes the plan null. Settlement fails the
+  sale attempt retryably (no guessed chunk, amounts untouched at the quote
+  stage) and fee conversion backs off without slicing.
+- **Frozen oracle:** `native/blood/fixtures/probe-cases.json` (76 rows) stays
+  unchanged; `scripts/blood/gen-probe-fixtures.ts` and
+  `scripts/blood/parity.ts` use the frozen spec.
+- **Skipped (stay TS):** quote calls, shortfall comparison projection,
+  settlement job persistence, submission and the SQLite ledger. Float USD
+  shortfall (`settlementQuoteShortfallPct`) stays TS; the integer guard is the
+  separate `shortfall` family.
+
+**`robinhood` and `robinhood-permissions` (Robinhood Chain).**
+`engine/blood-robinhood-kernels.ts` is the primary client for both families
+(no TS twin): EIP-1559 fee-cap/effective-priority/budget checks, stock-token
+decimals/whole-scale/lot rounding, UTC market sessions, the chain descriptor
+guard and the token transfer-restriction screen. The read-only EVM adapter
+(`engine/venues/robinhood-evm-readonly.ts`) evaluates the descriptor guard
+before every pool read and fails closed to null when it is unavailable or
+false. The new `robinhood-permissions` family lives in
+`native/blood/robinhood_permissions_kernels.blood` with 10 descriptor + 12
+permission golden rows, an independent BigInt spec in
+`scripts/blood/robinhood-spec.ts`, generator/parity modules and Blood kernel
+tests.
+
+- **Failure policy (fail CLOSED):** fee, stock and session evaluators return
+  null and descriptor/permission guards return false on a missing worker,
+  crash/timeout, malformed response, typed kernel error or out-of-u64/u256
+  input; no transaction or transfer is accepted without a kernel verdict.
+- **Skipped (stay TS):** RPC/HTTP/TLS, provider auth and pacing, chain-id
+  verification, nonce/gas estimation, transaction construction, secp256k1
+  signing and key handling, submission, receipt tracking and the SQLite
+  ledger. Token permission flag decoding is not yet in the read-only adapter,
+  so `safety` metadata remains null and gates fail closed; the fee source and
+  transaction construction that will call the `robinhood` fee/stock/session
+  kernels are future work. Stock-token address lists and explorer/venue
+  metadata remain unset until a vetted source lands.
