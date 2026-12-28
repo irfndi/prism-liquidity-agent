@@ -198,6 +198,16 @@ export interface ClmmPaperLaneAdapter<TObservation, TPosition extends ClmmPaperP
    * here so paper closes experience the same cost hurdle as live.
    */
   readonly entryOverheadUsd?: (position: TPosition) => number;
+  /**
+   * Optional max-hold predicate override (DLMM Pro paper evaluates the
+   * timebox comparison in the Blood `clmm_timebox_hit` kernel). Omitted = the
+   * lane-local `now − openedAt ≥ maxHoldMs` comparison.
+   */
+  readonly timeboxDue?: (
+    position: TPosition,
+    now: number,
+    config: ClmmPaperConfig,
+  ) => boolean | undefined;
 }
 
 interface ClmmPaperLaneInput<TObservation, TPosition extends ClmmPaperPositionBase> {
@@ -745,6 +755,7 @@ interface ClmmPaperExitReasonInput {
   readonly ageMs: number;
   readonly toleranceUsd: number;
   readonly config: Pick<ClmmPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs">;
+  readonly timeboxDue?: boolean | undefined;
 }
 
 function clmmPaperExitReason(
@@ -754,7 +765,9 @@ function clmmPaperExitReason(
   const takeProfitThreshold = input.depositedUsd * (1 + input.config.takeProfitPct);
   if (input.equityUsd <= stopLossThreshold + input.toleranceUsd) return "stop-loss";
   if (input.equityUsd >= takeProfitThreshold - input.toleranceUsd) return "take-profit";
-  return input.ageMs >= input.config.maxHoldMs ? "timebox" : null;
+  const timeboxDue =
+    input.timeboxDue !== undefined ? input.timeboxDue : input.ageMs >= input.config.maxHoldMs;
+  return timeboxDue ? "timebox" : null;
 }
 
 /**
@@ -768,6 +781,7 @@ export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
   now: number,
   config: Pick<ClmmPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs">,
   entryOverheadUsd: number | null | undefined = 0,
+  timeboxDue?: boolean,
 ): ClmmPaperExitDecision | null {
   if (position.closedAt !== null || !finitePositive(position.depositedUsd)) return null;
   if (!Number.isFinite(now) || !Number.isFinite(position.openedAt)) return null;
@@ -777,7 +791,14 @@ export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
   const ageMs = Math.max(now - position.openedAt, 0);
   const toleranceUsd =
     Number.EPSILON * 8 * Math.max(1, Math.abs(depositedUsd), Math.abs(equityUsd));
-  const reason = clmmPaperExitReason({ equityUsd, depositedUsd, ageMs, toleranceUsd, config });
+  const reason = clmmPaperExitReason({
+    equityUsd,
+    depositedUsd,
+    ageMs,
+    toleranceUsd,
+    config,
+    timeboxDue,
+  });
   if (reason === null) return null;
   const closeCostsUsd = paperCloseCostsUsd({
     positionSizeUsd: depositedUsd,
@@ -839,6 +860,7 @@ function closeIfDue<TObservation, TPosition extends ClmmPaperPositionBase>(
     now,
     config,
     adapter.entryOverheadUsd?.(position) ?? 0,
+    adapter.timeboxDue?.(position, now, config),
   );
   return exit === null ? null : buildClosedOutcome(position, exit, now);
 }
@@ -889,6 +911,7 @@ function resolvePaperAccrualUsd<TObservation, TPosition extends ClmmPaperPositio
     : defaultAccrualUsd;
 }
 
+// oxlint-disable-next-line complexity -- shared lifecycle branch for missing views and lane hooks.
 function updateOpenPosition<TObservation, TPosition extends ClmmPaperPositionBase>(
   position: TPosition,
   observation: TObservation | undefined,
@@ -926,6 +949,7 @@ function updateOpenPosition<TObservation, TPosition extends ClmmPaperPositionBas
     now,
     config,
     adapter.entryOverheadUsd?.(updated) ?? 0,
+    adapter.timeboxDue?.(updated, now, config),
   );
   return exit === null ? { active: updated } : buildClosedOutcome(updated, exit, now);
 }

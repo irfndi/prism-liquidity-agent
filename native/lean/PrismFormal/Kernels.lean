@@ -1241,6 +1241,49 @@ def orca_candidate_admitted
     age_known && decide (tvl_floor ≤ tvl) && decide (fee_apr_floor ≤ fee_apr) &&
     decide (age_floor ≤ age)
 
+/-- DLMM Pro paper candidate admission (`isDlmmProPaperCandidate` incl. the
+#1193 age cap, SOL-quote, short-window volume/fee-TVL floors, launchpad and
+fee-scheduler filters). Values/floors reuse the clmm-paper integer grid:
+TVL in cents, fee APR in hundredths, age in seconds, percentages in ppm.
+Venue selector: 2 = DLMM Pro (`VENUE_DLMM_PRO`). -/
+def clmm_dlmm_pro_candidate_admitted
+    (venue : Nat)
+    (is_venue price_pos tick_pos tick_int decimals_known schedule_known
+      is_active eligible activation_known breaker_clear actions_clear safe
+      tvl_known volume_pos fee_apr_known age_known sol_quote sol_quote_only
+      volume30m_known fee_tvl30m_known fee_tvl1h_known base_fee_known
+      launchpad_present require_launchpad has_fee_scheduler require_fee_scheduler : Bool)
+    (tvl_cents fee_apr_hundredths age_seconds volume30m_cents fee_tvl30m_ppm
+      fee_tvl1h_ppm base_fee_ppm now_ms activation_ms
+      min_tvl_cents min_fee_apr_hundredths min_pool_age_seconds max_pool_age_seconds
+      min_volume30m_cents min_fee_tvl30m_ppm min_fee_tvl1h_ppm min_base_fee_ppm : Nat) : Bool :=
+  decide (venue = 2) && is_venue && price_pos && tick_pos && tick_int && decimals_known &&
+    schedule_known && is_active && eligible && activation_known &&
+    decide (activation_ms ≤ now_ms) && breaker_clear && actions_clear && safe &&
+    tvl_known && volume_pos && fee_apr_known && age_known &&
+    decide (min_tvl_cents ≤ tvl_cents) &&
+    decide (min_fee_apr_hundredths ≤ fee_apr_hundredths) &&
+    decide (min_pool_age_seconds ≤ age_seconds) &&
+    (decide (max_pool_age_seconds = 0) || decide (age_seconds ≤ max_pool_age_seconds)) &&
+    (!sol_quote_only || sol_quote) &&
+    (decide (min_volume30m_cents = 0) ||
+      (volume30m_known && decide (min_volume30m_cents ≤ volume30m_cents))) &&
+    (decide (min_fee_tvl30m_ppm = 0) ||
+      (fee_tvl30m_known && decide (min_fee_tvl30m_ppm ≤ fee_tvl30m_ppm))) &&
+    (decide (min_fee_tvl1h_ppm = 0) ||
+      (fee_tvl1h_known && decide (min_fee_tvl1h_ppm ≤ fee_tvl1h_ppm))) &&
+    (decide (min_base_fee_ppm = 0) ||
+      (base_fee_known && decide (min_base_fee_ppm ≤ base_fee_ppm))) &&
+    (!require_launchpad || launchpad_present) &&
+    (!require_fee_scheduler || has_fee_scheduler)
+
+/-- Max-hold timebox predicate (`ageMs ≥ maxHoldMs`, inclusive). -/
+def clmm_timebox_hit (age_ms max_hold_ms : Nat) : Bool :=
+  decide (max_hold_ms ≤ age_ms)
+
+def dlmm_pro_timebox_hit (age_ms max_hold_ms : Nat) : Bool :=
+  clmm_timebox_hit age_ms max_hold_ms
+
 /-- Exit precedence (`evaluateOrcaPaperExit`): closed never exits (0);
 stop-loss (1) > take-profit (2) > timebox (3); no hit holds (0). -/
 def orca_exit_reason (closed sl_hit tp_hit time_hit : Bool) : Nat :=

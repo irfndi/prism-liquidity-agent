@@ -21,6 +21,7 @@ import { resolveUniversePageSize, summarizeRejections } from "../market-gate.js"
 import { gateAndRankMarketPoolsWithKernels } from "./market-gate-kernel-batch.js";
 import {
   evaluateDlmmProPaperLane,
+  evaluateDlmmProPaperLaneWithKernelsEffect,
   dlmmProPaperConfigFrom,
   summarizeDlmmProPaperBook,
 } from "../dlmm-pro-paper-service.js";
@@ -1816,7 +1817,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           "DLMM Pro paper lane: no observations returned — evaluating stored marks for exits only",
         );
       }
-      const changes = evaluateDlmmProPaperLane({
+      const changes = yield* evaluateDlmmProPaperLaneWithKernelsEffect({
         now,
         config: dlmmProPaperConfigFrom(rt.config, intervalMs),
         positions: existingPositions,
@@ -1859,7 +1860,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           }),
         ),
       );
-      yield* Effect.forkChild(refresh, { startImmediately: true });
+      rt.dlmmProPaperRefreshTaskFiber = yield* Effect.forkDetach(refresh);
     });
   rt.rejectCandidatesForPool = rejectCandidatesForPool;
   rt.loadUniverseSafetyExclusions = loadUniverseSafetyExclusions;
