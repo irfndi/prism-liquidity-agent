@@ -2,20 +2,17 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import { bloodBinaryPath } from "../engine/blood-binary-path.js";
+import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 
-// Phase 4 primary Blood families (market-gate, downtrend-guard) fail closed
-// when no kernel worker/binary can serve. Tests run without a Blood toolchain,
-// so point the default resolver at a test-only NDJSON stand-in that answers
-// those two families from the frozen parity oracle. Explicit env overrides in
+// Phase 4 Blood-primary families use the kernel worker as the sole
+// implementation and are evaluated without the opt-in worker flag. Tests run
+// without a Blood toolchain, so when no real binary resolves point
+// PRISM_BLOOD_BIN at the serve-protocol shim that answers all primary families
+// from their frozen fixtures / parity oracles. Explicit env overrides in
 // individual tests still take precedence.
-if (!process.env.PRISM_BLOOD_BIN) {
-  const shim = path.join(os.tmpdir(), `prism-test-blood-kernels-${process.pid}.sh`);
-  const script = path.resolve(import.meta.dirname, "../scripts/blood/fake-kernels-serve.ts");
-  fs.writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, {
-    mode: 0o755,
-  });
+if (!process.env.PRISM_BLOOD_BIN && bloodBinaryPath(process.env) === null) {
+  const shim = fileURLToPath(new URL("./fixtures/blood-ta-enter-shim.ts", import.meta.url));
   fs.chmodSync(shim, 0o755);
   process.env.PRISM_BLOOD_BIN = shim;
 }
@@ -36,14 +33,4 @@ setGeckoRequestIntervalMsForTest(0);
 if (!process.env.PRISM_LOGS_DIR) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `prism-test-logs-${process.pid}-`));
   process.env.PRISM_LOGS_DIR = dir;
-}
-
-// The `[ta-gate]` ENTER damper is Blood-primary; test shards run without the
-// Blood toolchain, so point PRISM_BLOOD_BIN at a serve-protocol shim that
-// answers the frozen `ta_enter_blocked` kernel when no real binary resolves.
-// Tests that exercise worker failure paths pass their own env/worker.
-if (!process.env.PRISM_BLOOD_BIN && bloodBinaryPath(process.env) === null) {
-  const shim = fileURLToPath(new URL("./fixtures/blood-ta-enter-shim.ts", import.meta.url));
-  fs.chmodSync(shim, 0o755);
-  process.env.PRISM_BLOOD_BIN = shim;
 }
