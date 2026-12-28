@@ -293,8 +293,8 @@ function epochAt(block: ReportDeployEpochsBlock, index: number): ReportDeployEpo
 }
 
 describe("deploy epoch rollup", () => {
-  it("reports an empty block (with a note, never a fabricated epoch) without markers", () => {
-    const block = summarizeDeployEpochs(winnings(3, T0), []);
+  it("reports an empty block (with a note, never a fabricated epoch) without markers", async () => {
+    const block = await summarizeDeployEpochs(winnings(3, T0), []);
     expect(block.epochs).toEqual([]);
     expect(block.markers).toBe(0);
     expect(block.note).toContain("no deploy epoch recorded yet");
@@ -307,8 +307,8 @@ describe("deploy epoch rollup", () => {
     });
   });
 
-  it("keeps one epoch without a delta when nothing follows it", () => {
-    const block = summarizeDeployEpochs(winnings(4, T0), [marker("m1", T0 - 1)]);
+  it("keeps one epoch without a delta when nothing follows it", async () => {
+    const block = await summarizeDeployEpochs(winnings(4, T0), [marker("m1", T0 - 1)]);
     expect(block.epochs).toHaveLength(1);
     const epoch = epochAt(block, 0);
     expect(epoch.epochIndex).toBe(1);
@@ -323,8 +323,8 @@ describe("deploy epoch rollup", () => {
     expect(epoch.regression.flagged).toBe(false);
   });
 
-  it("splits epochs on a version-only boundary and keeps pre-marker trades visible", () => {
-    const block = summarizeDeployEpochs(
+  it("splits epochs on a version-only boundary and keeps pre-marker trades visible", async () => {
+    const block = await summarizeDeployEpochs(
       [
         ...winnings(2, T0 - 2 * DAY_MS),
         ...winnings(3, T0),
@@ -350,8 +350,8 @@ describe("deploy epoch rollup", () => {
     expect(second.capitalDays).toBeCloseTo((2 * 3_600_000 * 20) / DAY_MS, 9);
   });
 
-  it("attributes capital-days by overlap and leaves an empty epoch honest", () => {
-    const block = summarizeDeployEpochs(
+  it("attributes capital-days by overlap and leaves an empty epoch honest", async () => {
+    const block = await summarizeDeployEpochs(
       [trade({ openedAtMs: T0 - DAY_MS / 2, closedAtMs: T0 + DAY_MS / 2, realizedPnlUsd: 3 })],
       [marker("m1", T0), marker("m2", T0 + DAY_MS)],
     );
@@ -365,8 +365,8 @@ describe("deploy epoch rollup", () => {
     expect(empty.regression.flagged).toBe(false);
   });
 
-  it("flags a win-rate and net PnL regression against the previous epoch", () => {
-    const block = summarizeDeployEpochs(
+  it("flags a win-rate and net PnL regression against the previous epoch", async () => {
+    const block = await summarizeDeployEpochs(
       [
         ...winnings(8, T0),
         ...losers(2, T0 + DAY_MS / 2),
@@ -388,21 +388,21 @@ describe("deploy epoch rollup", () => {
     expect(second.delta?.netRealizedPnlUsd).toBeCloseTo(-20, 6);
   });
 
-  it("does not flag a drop inside the sample floor", () => {
+  it("does not flag a drop inside the sample floor", async () => {
     // Two closes a side: below the priced-close floor even though the rate fell 50pp.
-    const block = summarizeDeployEpochs(
+    const block = await summarizeDeployEpochs(
       [...winnings(2, T0), ...losers(2, T0 + DAY_MS)],
       [marker("m1", T0), marker("m2", T0 + DAY_MS)],
     );
     expect(epochAt(block, 1).regression.flagged).toBe(false);
   });
 
-  it("does not flag a PnL move under the absolute floor", () => {
+  it("does not flag a PnL move under the absolute floor", async () => {
     const nudged = sixWinsOneLoss(T0 + DAY_MS).map((row) => ({
       ...row,
       realizedPnlUsd: (row.realizedPnlUsd ?? 0) - 0.5,
     }));
-    const block = summarizeDeployEpochs(
+    const block = await summarizeDeployEpochs(
       [...sixWinsOneLoss(T0), ...nudged],
       [marker("m1", T0), marker("m2", T0 + DAY_MS)],
     );
@@ -410,8 +410,8 @@ describe("deploy epoch rollup", () => {
     expect(epochAt(block, 1).winRatePct).toBe(epochAt(block, 0).winRatePct);
   });
 
-  it("flags a win-rate drop at exactly the documented threshold", () => {
-    const block = summarizeDeployEpochs(
+  it("flags a win-rate drop at exactly the documented threshold", async () => {
+    const block = await summarizeDeployEpochs(
       [
         ...winnings(7, T0),
         ...losers(3, T0 + DAY_MS / 2),

@@ -1,9 +1,8 @@
 // Generates the Blood parity fixture table for the stats-source provenance kernel family
 // (`native/blood/provenance_kernels.blood`).
 //
-// Oracle: `engine/types.ts` — `isMeasuredStatsSource` and `hasCompatibleMeasuredStatsSource`,
-// the functions the engine uses to decide whether a metric is measured and whether two
-// observations are comparable at all. The kernel takes the Lean host encoding of a source id
+// Oracle: the frozen provenance oracle (`scripts/blood/oracle-provenance.ts`) — the same
+// measured/comparable predicates production now dispatches through the Blood `provenance` kernel. The kernel takes the Lean host encoding of a source id
 // (1 = datapi, 2 = geckoterminal, 0 = every unmeasured source); the fixture is written in that
 // integer domain and the oracle is called through the same projection, so the two sides are
 // compared on the decision, not on the encoding.
@@ -14,10 +13,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  hasCompatibleMeasuredStatsSource,
-  isMeasuredStatsSource,
-  type StatsSource,
-} from "../../engine/types.js";
+  hasCompatibleMeasuredStatsSourceOracle as hasCompatibleMeasuredStatsSource,
+  isMeasuredStatsSourceOracle as isMeasuredStatsSource,
+} from "./oracle-provenance.js";
+import type { StatsSource } from "../../engine/types.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

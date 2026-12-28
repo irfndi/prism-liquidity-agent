@@ -12,11 +12,9 @@ import type {
   PoolState,
   PriceDriftContext,
   SignalWeights,
-  StatsProvider,
-  StatsSource,
 } from "./types.js";
 import { replayVolumeAuthFeeBand } from "./ops-market-guards-replay.js";
-import { hasCompatibleMeasuredStatsSource, hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
 import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "./bin-utilization.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./entry-range-guard.js";
@@ -291,21 +289,14 @@ export function dipOffsetBinsForPct(binStep: number, dipPct: number): number {
 function computeTvlVelocity(
   pool: PoolState,
   previousTvlUsd: number,
-  previousStatsSource?: StatsSource,
-  previousStatsProvider?: StatsProvider,
+  previousStatsComparable: boolean,
 ): number {
-  // Both the trust tag AND the producer must agree: the shared "geckoterminal"
-  // tag covers two providers that measure TVL differently, so a fail-through
-  // from DexScreener to GeckoTerminal would otherwise bank the methodology gap
-  // as a real TVL move into the capital-protection exit.
-  if (
-    !hasCompatibleMeasuredStatsSource(
-      { source: pool.statsSource, provider: pool.statsProvider },
-      { source: previousStatsSource, provider: previousStatsProvider },
-    )
-  ) {
-    return 0;
-  }
+  // The provenance comparability decision is Blood-primary
+  // (`evaluateStatsSourceComparableKernel` at the caller): the shared
+  // "geckoterminal" tag covers two providers that measure TVL differently,
+  // so a fail-through from DexScreener to GeckoTerminal must not bank the
+  // methodology gap as a real TVL move into the capital-protection exit.
+  if (!previousStatsComparable) return 0;
   if (!(Number.isFinite(pool.tvlUsd) && pool.tvlUsd > 0)) return 0;
   if (!(Number.isFinite(previousTvlUsd) && previousTvlUsd > 0)) return 0;
   return (pool.tvlUsd - previousTvlUsd) / previousTvlUsd;
@@ -363,16 +354,10 @@ export const DLMMStrategy: StrategyApi = {
     binArray: BinArray,
     previousTvlUsd: number,
     priceDrift?: PriceDriftContext,
-    previousStatsSource?: StatsSource,
-    previousStatsProvider?: StatsProvider,
+    previousStatsComparable = false,
     feeRateBand?: VolumeAuthFeeRateBandVerdict,
   ): PoolMetrics {
-    const tvlVelocity = computeTvlVelocity(
-      pool,
-      previousTvlUsd,
-      previousStatsSource,
-      previousStatsProvider,
-    );
+    const tvlVelocity = computeTvlVelocity(pool, previousTvlUsd, previousStatsComparable);
     const binStats = computeBinStats(binArray);
     const feeIlRatio = feeIlRatioFromBinStats(pool, binArray, priceDrift, binStats);
     const feeIlModel = feeIlModelFromPool(

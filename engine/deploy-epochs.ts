@@ -20,6 +20,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { epochSampleComparableKernel } from "./blood-epoch-kernels.js";
 import type { DbApi } from "./contracts/db.js";
 import { getCurrentVersion } from "./version.js";
 
@@ -527,21 +528,12 @@ function deltaOf(current: EpochTally, previous: EpochTally | undefined): DeployE
   };
 }
 
-/** Both epochs carry at least the configured number of priced closes. */
-export function epochSampleComparable(
-  currentPriced: number,
-  previousPriced: number,
-  minPricedTrades: number,
-): boolean {
-  return currentPriced >= minPricedTrades && previousPriced >= minPricedTrades;
-}
-
-function comparable(
+async function comparable(
   current: EpochRegressionMetrics,
   previous: EpochRegressionMetrics,
   thresholds: DeployEpochThresholds,
-) {
-  return epochSampleComparable(
+): Promise<boolean> {
+  return epochSampleComparableKernel(
     current.pricedTrades,
     previous.pricedTrades,
     thresholds.minPricedTrades,
@@ -575,12 +567,12 @@ function netPnlDropped(
  * config-epoch regression watch so both epoch kinds compare against the same
  * thresholds. Pure; no I/O and no clock.
  */
-export function evaluateEpochRegression(
+export async function evaluateEpochRegression(
   current: EpochRegressionMetrics,
   previous: EpochRegressionMetrics | undefined,
   thresholds: DeployEpochThresholds = DEPLOY_EPOCH_THRESHOLDS,
-): DeployEpochRegression {
-  if (previous === undefined || !comparable(current, previous, thresholds)) {
+): Promise<DeployEpochRegression> {
+  if (previous === undefined || !(await comparable(current, previous, thresholds))) {
     return { flagged: false, reasons: [] };
   }
   const reasons: DeployEpochRegressionReason[] = [];
@@ -589,15 +581,18 @@ export function evaluateEpochRegression(
   return { flagged: reasons.length > 0, reasons };
 }
 
-function regressionOf(
+async function regressionOf(
   current: EpochTally,
   previous: EpochTally | undefined,
   thresholds: DeployEpochThresholds,
-): DeployEpochRegression {
+): Promise<DeployEpochRegression> {
   return evaluateEpochRegression(current, previous, thresholds);
 }
 
-function rollupSlice(slice: EpochSlice, previous: EpochSlice | undefined): ReportDeployEpoch {
+async function rollupSlice(
+  slice: EpochSlice,
+  previous: EpochSlice | undefined,
+): Promise<ReportDeployEpoch> {
   return {
     epochId: slice.epochId,
     epochIndex: slice.epochIndex,
@@ -608,7 +603,7 @@ function rollupSlice(slice: EpochSlice, previous: EpochSlice | undefined): Repor
     endedAtMs: slice.endedAtMs,
     ...slice.tally,
     delta: deltaOf(slice.tally, previous?.tally),
-    regression: regressionOf(slice.tally, previous?.tally, DEPLOY_EPOCH_THRESHOLDS),
+    regression: await regressionOf(slice.tally, previous?.tally, DEPLOY_EPOCH_THRESHOLDS),
   };
 }
 
@@ -704,10 +699,10 @@ export const NO_EPOCH_REGRESSION: CurrentEpochRegression = {
  * Per-deploy-epoch rollup with the delta (and regression flag) against the
  * immediately previous epoch. Pure: rows in, block out — no I/O and no clock.
  */
-export function summarizeDeployEpochs(
+export async function summarizeDeployEpochs(
   rows: ReadonlyArray<DeployEpochTradeRow>,
   markers: ReadonlyArray<DeployEpochMarker>,
-): ReportDeployEpochsBlock {
+): Promise<ReportDeployEpochsBlock> {
   const sorted = sortMarkers([...markers]);
   if (sorted.length === 0) {
     return {
@@ -722,8 +717,11 @@ export function summarizeDeployEpochs(
   );
   const preMarker = preMarkerSlice(usable, sorted[0]?.startedAtMs ?? 0);
   const slices = [...(preMarker === null ? [] : [preMarker]), ...markerSlices(usable, sorted)];
+  const epochs = await Promise.all(
+    slices.map((slice, index) => rollupSlice(slice, slices[index - 1])),
+  );
   return {
-    epochs: slices.map((slice, index) => rollupSlice(slice, slices[index - 1])),
+    epochs,
     markers: sorted.length,
     thresholds: DEPLOY_EPOCH_THRESHOLDS,
     note: DEPLOY_EPOCHS_NOTE,

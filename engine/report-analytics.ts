@@ -1,4 +1,5 @@
 import { closedWinRatePct } from "./closed-trade-stats.js";
+import { failOpenPromise } from "./promise-seam.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { DbApi } from "./services.js";
@@ -67,6 +68,7 @@ import {
   type ConfigHistoryEvent,
 } from "./config-history.js";
 import {
+  DEPLOY_EPOCH_THRESHOLDS,
   deployEpochTradeRows,
   readDeployEpochs,
   summarizeDeployEpochs,
@@ -1882,7 +1884,16 @@ export function buildReportAnalytics(
         binStepsByPool,
         modeledCostsByPosition,
       ),
-      deployEpochs: summarizeDeployEpochs(deployEpochTradeRows(closed), deployMarkers),
+      deployEpochs: yield* failOpenPromise(
+        "report-analytics:summarize-deploy-epochs",
+        () => summarizeDeployEpochs(deployEpochTradeRows(closed), deployMarkers),
+        () => ({
+          epochs: [],
+          markers: 0,
+          thresholds: DEPLOY_EPOCH_THRESHOLDS,
+          note: "deploy epochs unavailable",
+        }),
+      ),
       marketStage,
     };
   });

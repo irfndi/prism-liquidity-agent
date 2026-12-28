@@ -1,4 +1,11 @@
+import {
+  configEpochBucketBatch,
+  epochCandidatePrecedesBatch,
+  epochLookbackStartBatch,
+  epochWindowContainsBatch,
+} from "./blood-epoch-kernels.js";
 import { summarizeClosedTradeOutcomes } from "./closed-trade-stats.js";
+import { failOpenPromise } from "./promise-seam.js";
 /**
  * Current-epoch regression surfacing for both epoch journals.
  *
@@ -169,35 +176,35 @@ function metricDelta(
     : current.netRealizedPnlUsd - previous.netRealizedPnlUsd;
 }
 
+function rowsInWindow(
+  rows: ReadonlyArray<DeployEpochTradeRow>,
+  startedAtMs: number,
+  endedAtMs: number | null,
+): Promise<ReadonlyArray<DeployEpochTradeRow>> {
+  return epochWindowContainsBatch(
+    rows.map((row) => ({ closedAtMs: row.closedAtMs, startedAtMs, endedAtMs })),
+  ).then((flags) => rows.filter((_, index) => flags[index] === true));
+}
+
 // oxlint-disable-next-line complexity -- deploy sample extraction + candidate assembly in one pure helper.
-function deployCandidate(
+async function deployCandidate(
   rows: ReadonlyArray<DeployEpochTradeRow>,
   markers: Parameters<typeof summarizeDeployEpochs>[1],
-): EpochCandidate | null {
+): Promise<EpochCandidate | null> {
   if (markers.length === 0) return null;
-  const block = summarizeDeployEpochs(rows, markers);
+  const block = await summarizeDeployEpochs(rows, markers);
   const epoch = [...block.epochs].reverse().find((entry) => entry.epochIndex > 0);
   if (epoch === undefined) return null;
   const epochPosition = block.epochs.indexOf(epoch);
   const previous = epochPosition > 0 ? block.epochs[epochPosition - 1] : undefined;
-  const current = sampleOfRows(
-    rows.filter((row) => epochWindowContains(row.closedAtMs, epoch.startedAtMs, epoch.endedAtMs)),
-  );
+  const current = sampleOfRows(await rowsInWindow(rows, epoch.startedAtMs, epoch.endedAtMs));
   const previousSample =
     previous === undefined
       ? null
-      : sampleOfRows(
-          rows.filter((row) =>
-            epochWindowContains(row.closedAtMs, previous.startedAtMs, previous.endedAtMs),
-          ),
-        );
-  const metric = epoch.regression.reasons[0] ?? null;
-  const delta =
-    metric === "winrate-drop"
-      ? (epoch.delta?.winRatePp ?? null)
-      : metric === "net-pnl-drop"
-        ? (epoch.delta?.netRealizedPnlUsd ?? null)
-        : null;
+      : sampleOfRows(await rowsInWindow(rows, previous.startedAtMs, previous.endedAtMs));
+  const regression = await evaluateEpochRegression(current, previousSample ?? undefined);
+  const metric = regression.reasons[0] ?? null;
+  const delta = metricDelta(metric, current, previousSample);
   return {
     kind: "deploy",
     epochId: epoch.epochId,
@@ -218,45 +225,12 @@ function deployCandidate(
       label: null,
       changes: [],
     },
-    regression: epoch.regression,
+    regression,
     metric,
     delta,
     current,
     previous: previousSample,
   };
-}
-
-/** Half-open epoch window: `startedAtMs <= closedAtMs < endedAtMs`; a null end stays open. */
-export function epochWindowContains(
-  closedAtMs: number,
-  startedAtMs: number,
-  endedAtMs: number | null,
-): boolean {
-  return closedAtMs >= startedAtMs && (endedAtMs === null || closedAtMs < endedAtMs);
-}
-
-/** Last applied config epoch at or before `openedAtMs`, or -1 when none applies. */
-export function configEpochBucket(appliedAts: ReadonlyArray<number>, openedAtMs: number): number {
-  let matched = -1;
-  for (let index = 0; index < appliedAts.length; index += 1) {
-    if (appliedAts[index]! <= openedAtMs) matched = index;
-    else break;
-  }
-  return matched;
-}
-
-export interface EpochCandidateOrderKey {
-  readonly flagged: boolean;
-  readonly startedAtMs: number;
-}
-
-/** Selection order: a flagged regression first, then the newest start; ties are not reordered. */
-export function epochCandidatePrecedes(
-  a: EpochCandidateOrderKey,
-  b: EpochCandidateOrderKey,
-): boolean {
-  if (a.flagged !== b.flagged) return a.flagged;
-  return a.startedAtMs > b.startedAtMs;
 }
 
 interface AppliedConfigEvent extends ConfigHistoryEvent {
@@ -276,22 +250,27 @@ function appliedConfigEvents(
 }
 
 // oxlint-disable-next-line complexity -- bucket assignment + candidate assembly in one pure helper.
-function configCandidate(
+async function configCandidate(
   rows: ReadonlyArray<DeployEpochTradeRow>,
   history: ReadonlyArray<ConfigHistoryEvent>,
-): EpochCandidate | null {
+): Promise<EpochCandidate | null> {
   const applied = appliedConfigEvents(history);
   if (applied.length === 0) return null;
   const buckets: DeployEpochTradeRow[][] = applied.map(() => []);
   const appliedAts = applied.map((event) => event.appliedAt);
-  for (const row of rows) {
-    const matched = configEpochBucket(appliedAts, row.openedAtMs);
-    if (matched >= 0) buckets[matched]!.push(row);
-  }
+  const matches = await configEpochBucketBatch(
+    rows.map((row) => ({ appliedAts, openedAtMs: row.openedAtMs })),
+  );
+  matches.forEach((matched, index) => {
+    const row = rows[index];
+    if (row !== undefined && matched >= 0 && buckets[matched] !== undefined) {
+      buckets[matched]!.push(row);
+    }
+  });
   const last = applied.length - 1;
   const current = sampleOfRows(buckets[last] ?? []);
   const previous = last > 0 ? sampleOfRows(buckets[last - 1] ?? []) : null;
-  const regression = evaluateEpochRegression(current, previous ?? undefined);
+  const regression = await evaluateEpochRegression(current, previous ?? undefined);
   const metric = regression.reasons[0] ?? null;
   const event = applied[last]!;
   return {
@@ -322,22 +301,42 @@ function configCandidate(
   };
 }
 
-function selectCandidate(candidates: ReadonlyArray<EpochCandidate>): EpochCandidate | null {
+async function selectCandidate(
+  candidates: ReadonlyArray<EpochCandidate>,
+): Promise<EpochCandidate | null> {
   if (candidates.length === 0) return null;
-  const ordered = [...candidates].sort((left, right) => {
-    const leftKey: EpochCandidateOrderKey = {
-      flagged: left.regression.flagged,
-      startedAtMs: left.startedAtMs,
-    };
-    const rightKey: EpochCandidateOrderKey = {
-      flagged: right.regression.flagged,
-      startedAtMs: right.startedAtMs,
-    };
-    if (epochCandidatePrecedes(leftKey, rightKey)) return -1;
-    if (epochCandidatePrecedes(rightKey, leftKey)) return 1;
-    return 0;
+  const first = candidates[0];
+  if (candidates.length === 1) return first ?? null;
+  const pairs: Array<{
+    readonly flaggedA: boolean;
+    readonly startedAMs: number;
+    readonly flaggedB: boolean;
+    readonly startedBMs: number;
+  }> = [];
+  const pairIndex = new Map<string, number>();
+  candidates.forEach((left, leftIndex) => {
+    candidates.forEach((right, rightIndex) => {
+      if (leftIndex === rightIndex) return;
+      pairIndex.set(`${leftIndex}:${rightIndex}`, pairs.length);
+      pairs.push({
+        flaggedA: left.regression.flagged,
+        startedAMs: left.startedAtMs,
+        flaggedB: right.regression.flagged,
+        startedBMs: right.startedAtMs,
+      });
+    });
   });
-  return ordered[0] ?? null;
+  const precedes = await epochCandidatePrecedesBatch(pairs);
+  const ordered = candidates
+    .map((candidate, index) => ({ candidate, index }))
+    .sort((left, right) => {
+      const leftFirst = precedes[pairIndex.get(`${left.index}:${right.index}`) ?? -1] === true;
+      if (leftFirst) return -1;
+      const rightFirst = precedes[pairIndex.get(`${right.index}:${left.index}`) ?? -1] === true;
+      if (rightFirst) return 1;
+      return 0;
+    });
+  return ordered[0]?.candidate ?? null;
 }
 
 function statusOfCandidate(candidate: EpochCandidate | null): CurrentEpochRegression {
@@ -370,26 +369,6 @@ interface EpochRegressionLoad {
   readonly status: CurrentEpochRegression;
 }
 
-export function epochLookbackStart(
-  markers: ReadonlyArray<{ readonly startedAtMs: number }>,
-  history: ReadonlyArray<ConfigHistoryEvent>,
-): number | null {
-  const markerStarts = markers.map((marker) => marker.startedAtMs);
-  const appliedStarts = appliedConfigEvents(history).map((event) => event.appliedAt);
-  const deployStart =
-    markerStarts.length >= 2
-      ? markerStarts[markerStarts.length - 2]
-      : markerStarts[markerStarts.length - 1];
-  const configStart =
-    appliedStarts.length >= 2
-      ? appliedStarts[appliedStarts.length - 2]
-      : appliedStarts[appliedStarts.length - 1];
-  const starts = [deployStart, configStart].filter(
-    (value): value is number => value !== undefined && Number.isFinite(value),
-  );
-  return starts.length === 0 ? null : Math.min(...starts);
-}
-
 function readClosedSince(
   db: ClosedPositionsReader,
   sinceMs: number,
@@ -411,18 +390,41 @@ function loadState(db: EpochRegressionStatusDb): Effect.Effect<EpochRegressionLo
   return Effect.gen(function* () {
     const markers = yield* readDeployEpochs(db);
     const history = yield* readConfigHistory(db);
-    const sinceMs = epochLookbackStart(markers, history);
+    const [sinceMs = null] = yield* failOpenPromise(
+      "epoch-regression:lookback-start",
+      () =>
+        epochLookbackStartBatch([
+          {
+            markerStartsMs: markers.map((marker) => marker.startedAtMs),
+            appliedStartsMs: appliedConfigEvents(history).map((event) => event.appliedAt),
+          },
+        ]),
+      () => [null],
+    );
     const positions = sinceMs === null ? [] : yield* readClosedSince(db, sinceMs);
     const rows = deployEpochTradeRows(positions);
     const candidates: EpochCandidate[] = [];
-    const deploy = deployCandidate(rows, markers);
+    const deploy = yield* failOpenPromise(
+      "epoch-regression:deploy-candidate",
+      () => deployCandidate(rows, markers),
+      () => null,
+    );
     if (deploy !== null) candidates.push(deploy);
-    const config = configCandidate(rows, history);
+    const config = yield* failOpenPromise(
+      "epoch-regression:config-candidate",
+      () => configCandidate(rows, history),
+      () => null,
+    );
     if (config !== null) candidates.push(config);
+    const selected = yield* failOpenPromise(
+      "epoch-regression:select-candidate",
+      () => selectCandidate(candidates),
+      () => candidates[0] ?? null,
+    );
     return {
       candidates,
       positions,
-      status: statusOfCandidate(selectCandidate(candidates)),
+      status: statusOfCandidate(selected),
     };
   });
 }
@@ -652,7 +654,11 @@ export function readEpochRegressionDetail(
 ): Effect.Effect<EpochRegressionDetail, never> {
   return Effect.gen(function* () {
     const loaded = yield* loadState(db);
-    const candidate = selectCandidate(loaded.candidates);
+    const candidate = yield* failOpenPromise(
+      "epoch-regression:select-candidate-detail",
+      () => selectCandidate(loaded.candidates),
+      () => loaded.candidates[0] ?? null,
+    );
     if (candidate === null) {
       return {
         status: NO_EPOCH_REGRESSION,

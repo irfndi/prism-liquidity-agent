@@ -1,12 +1,12 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 batch 24.** Blood is the primary computation for 41 of the
-43 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 43 of the
+44 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
-`pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood` and
-`robinhood-permissions` are Blood primary; the remaining 2 fixture-covered kernel
-families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
+`pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
+`robinhood-permissions`, `epoch`, and `provenance` are Blood primary; the remaining 1
+fixture-covered kernel family is not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
@@ -34,28 +34,27 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (41, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (43, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
 `config-units` additions, the batch-19 `exit-impact` addition, the batch-20
 `falling-knife` and `ta-profit-floor` additions, the batch-21
-`copy-signal`/`rebalance-force` additions, the batch-22 `market-stage` and
-`pool-score` additions, the batch-23 `ops-market-guards`/`normal-bidask`
-additions, and the batch-24 `probe`/`robinhood`/`robinhood-permissions`
-additions are primary through the shared primary path).
+`copy-signal`/`rebalance-force` additions, the batch-22 `market-stage`,
+`pool-score`, `epoch`, and `provenance` additions, the batch-23
+`ops-market-guards`/`normal-bidask` additions, and the batch-24
+`probe`/`robinhood`/`robinhood-permissions` additions are primary through the
+shared primary path).
 
-**Fixture-covered but unwired kernel families (3).** Every family below has committed
+**Fixture-covered but unwired kernel families (1).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
-| `epoch` | 26 |
-| `provenance` | 19 |
 | `trailing-tp` | 426 |
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
@@ -420,9 +419,10 @@ true:
   `native/blood/fixtures/probe-cases.json` (76 cases) from
   `engine/autonomous/settlement-execution.ts`.
 - `native/blood/provenance_kernels.blood` — `stats_source_measured` / `stats_source_comparable`:
-  the measured-vs-modeled rule (`isMeasuredStatsSource` + `hasCompatibleMeasuredStatsSource` in
-  `engine/types.ts`). Two observations are comparable only when both are measured and from the
-  same source; unknown ids fail closed. 19 fixture rows.
+  the measured-vs-modeled rule, Blood primary since Phase 4 batch 22 through
+  `engine/blood-provenance-kernels.ts` (the old `engine/types.ts` helpers are retired; frozen
+  expectations live in `scripts/blood/oracle-provenance.ts`). Two observations are comparable
+  only when both are measured and from the same source; unknown ids fail closed. 19 fixture rows.
 - Total: **510 fixture rows across four families** agreeing on every compared field, plus the
   two TUI golden frames (stage 2), and the stage-5 + F5 kernel families below (843 rows across
   seven families).
@@ -740,15 +740,14 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   deltas, off-grid thresholds, reachable score tiers, pool-derived scores and unmeasured
   fail-closed rows) from `scripts/blood/gen-volume-auth-fixtures.ts`.
 - `native/blood/epoch_kernels.blood` — the integer-exact comparator layer of the epoch
-  regression surfaces: half-open epoch window membership (`epochWindowContains`), the config
-  epoch bucket (`configEpochBucket`), candidate precedence (flagged first, then newest start,
-  ties keep input order — `epochCandidatePrecedes`), the lookback start
-  (`epochLookbackStart`), and the priced-close sample gate (`epochSampleComparable`). All are
-  integer milliseconds and counts exported from `engine/epoch-regression.ts` /
-  `engine/deploy-epochs.ts` with the production paths calling them; the kernel sorts the config
-  starts the way `appliedConfigEvents` does before picking the second-newest. Fixtures:
-  `native/blood/fixtures/epoch-cases.json` (41 cases) from
-  `scripts/blood/gen-epoch-fixtures.ts`. No Lean twin exists for this family.
+  regression surfaces: half-open epoch window membership, the config epoch bucket, candidate
+  precedence (flagged first, then newest start, ties keep input order), the lookback start,
+  and the priced-close sample gate. Blood primary since Phase 4 batch 22 through
+  `engine/blood-epoch-kernels.ts` (the old comparator helpers are retired; frozen expectations
+  live in `scripts/blood/oracle-epoch.ts`); the kernel sorts the config starts the way
+  `appliedConfigEvents` does before picking the second-newest. Fixtures:
+  `native/blood/fixtures/epoch-cases.json` from `scripts/blood/gen-epoch-fixtures.ts`. No Lean
+  twin exists for this family.
 - `native/blood/exit_impact_kernels.blood` — the exit-impact entry gate
   (`exit_impact_blocks`, the same cross-multiplied inequality as the Lean twin) over
   integer USD in 1e-12 USD units, Blood primary since Phase 4 batch 19. The live path calls
@@ -2359,7 +2358,7 @@ Skipped in phase 2B because their production inputs are not integer-exact:
 - `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compared float USD values; since Phase 4 batch 21 the Blood `rebalance-force` kernels are primary over the quantized cent/bps projection and the float mirrors are deleted (the float probability compare and effective minimum-benefit floor stay TS host projections).
 - ~~`exit-impact`~~ — resolved in Phase 4 batch 19: the fractional-basis-point ceiling now runs through the Blood `exit_impact_blocks_units` kernel variant (1e-7 fraction units) and the ENTER skip gate is Blood primary.
 
-Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–21) and the frozen fixtures plus parity scripts are the only oracle. The 8 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
+Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–22) and the frozen fixtures plus parity scripts are the only oracle. The 6 fixture-covered unwired families still run their TypeScript paths and are listed in the wiring-status table above.
 
 **Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
 `engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both
@@ -2805,6 +2804,45 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `pool-score` | `pool-score-cases.json` | `oracle-pool-score.ts` + `parity.ts` | `gen-pool-score-fixtures.ts` |
 
 | `cooldown` / `low-yield` / `cooldown-win` | cooldown fixtures | pending #1188 (left untouched) | pending #1188 |
+
+**Phase 4 batch 22 — `epoch` and `provenance` Blood primary (2026-12-28).** Both remaining
+fixture-covered comparator/provenance families are now Blood primary with no TypeScript twin.
+
+- **`epoch`** (`engine/blood-epoch-kernels.ts`): half-open epoch window membership, the config
+  epoch bucket, candidate precedence, lookback start and priced-close sample comparability all
+  dispatch through `runBloodKernelBatchPrimary` regardless of `PRISM_BLOOD_KERNEL_WORKER` /
+  `PRISM_BLOOD_KERNEL_SHADOW`. The retired TypeScript helpers are `epochWindowContains`,
+  `configEpochBucket`, `epochCandidatePrecedes` and `epochLookbackStart` in
+  `engine/epoch-regression.ts` plus `epochSampleComparable` in `engine/deploy-epochs.ts`.
+  Callers migrated: `deployCandidate` / `configCandidate` / `selectCandidate` / `loadState` /
+  `readEpochRegressionDetail` in `epoch-regression.ts` (batch dispatch for window filters, bucket
+  assignment and candidate ordering), and `evaluateEpochRegression` / `summarizeDeployEpochs` in
+  `deploy-epochs.ts` are now async (awaited by `engine/report-analytics.ts` and the tests).
+- **`provenance`** (`engine/blood-provenance-kernels.ts`): `stats_source_measured` /
+  `stats_source_comparable` dispatch through the shared primary path. The retired TypeScript
+  helpers are `isMeasuredStatsSource` and `hasCompatibleMeasuredStatsSource` in
+  `engine/types.ts`. Callers migrated: `engine/strategy-service.ts` `computeMetrics` takes the
+  Blood comparability verdict (`previousStatsComparable`) computed in
+  `engine/cycle/live-pool-valuation.ts` (skipped when no reference snapshot exists), and
+  `detectDepegAndLiquidityDrain` (`engine/depeg-liquidity-detector.ts`) is now async and
+  awaited by `engine/cycle/live-pool-screening.ts`.
+- **Skipped (stay TS):** epoch-regression metric arithmetic (float win-rate / PnL deltas and
+  relative drop caps) stays TypeScript — only the integer sample-comparability leg is a kernel;
+  the `provenance` source-tag→integer encoding and the `statsProvider` string-equality check stay
+  TypeScript projection (the kernel compares source ids only). `hasMeasuredVolume`/`hasMeasuredFees`
+  stay synchronous metrics-provenance projections consumed across the pipeline. The offline
+  backtest simulator keeps the frozen synchronous copy `engine/provenance-replay.ts` because the
+  simulator loop is synchronous by design; no live path imports it.
+- **Failure policy per gate:** `epoch` is advisory diagnostics and fails SAFE to the no-signal
+  value (window false, bucket -1, precedence false preserving input order, lookback null,
+  comparable false — never fabricates a regression alert); `provenance` fails CLOSED to
+  not-comparable / not-measured (no TVL velocity, no W15 drain signal from unverified provenance).
+- **Frozen oracle:** committed fixtures unchanged (`native/blood/fixtures/{epoch,provenance}-cases.json`);
+  new frozen fixture-authoring copies `scripts/blood/oracle-epoch.ts` and
+  `scripts/blood/oracle-provenance.ts` replace the live imports in the generators, parity and the
+  Lean parity test; the test-only serve shim answers both families via
+  `scripts/blood/oracle-primary-kernels.ts`. `bench/blood-epoch-provenance-primary.test.ts` covers
+  flags-off dispatch, the fail-safe/fail-closed policies and out-of-domain operands.
 
 **Phase 4 batch 12 — `strategy-guards` / `tx-priority` / `version-policy` Blood-primary.** The integer decision math of the strategy guards, the transaction priority/tip selection input, and the version-policy action check now dispatches the Blood kernels as the primary implementation: `clampedPriorityFeeKernel`, `driftGateRejectedKernel`, `paperFeeAccrualAllowedKernel` and `versionPolicyBlocksActionKernel` in `engine/blood-policy-kernels.ts` always dispatch through the persistent worker regardless of `PRISM_BLOOD_KERNEL_WORKER`/`PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin. The retired duplicated TypeScript predicates are `cappedPriorityFeeMicroLamports` (plus its private `effectiveMicroLamports`/`boundedPositiveInteger` helpers) in `engine/tx-priority.ts`, the `txPriorityTsOracle` mirror in `engine/blood-policy-kernels.ts`, `driftGateRejected` in `engine/strategy-service.ts`, `paperFeeAccrualAllowed` in `engine/cycle/live-pool-valuation.ts`, and `versionPolicyBlocksAction` in `engine/version-policy.ts`. Callers migrated before deletion: the static priority-fee instruction selector is now async (`selectedPriorityFeeInstruction`, `applyVersionedTransactionGuards`, `applyLegacyTransactionGuards` and every adapter/legacy/compiled guard site); the proposal hard floor receives the kernel's drift verdict (`driftHardFloorReason` requires it), the System One shadow heuristic takes the precomputed verdict, paper fee accrual calls the kernel directly, and the CLI policy preview (`prism update --check-policy --json`) uses a short-lived worker it closes before returning.
 
