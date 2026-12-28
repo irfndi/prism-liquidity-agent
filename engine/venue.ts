@@ -22,6 +22,8 @@
  * enabling live execution on a paper-only venue is impossible without an
  * explicit descriptor change.
  */
+import * as Effect from "effect/Effect";
+
 export type VenueId =
   | "meteora-dlmm"
   | "meteora-dlmm-pro"
@@ -31,10 +33,172 @@ export type VenueId =
   | "raydium-clmm"
   | "orca-whirlpool";
 
-type VenueChainId = "solana";
+export type VenueChainId = "solana";
 
 /** Swap/quote entry point used for this venue's swap legs. */
 type VenueQuotingEntryPoint = "jupiter";
+
+/**
+ * Minimal structural swap-quote seam a venue quotes through. `AdapterApi`'s
+ * `SwapQuote` satisfies it; it is declared here so the descriptor stays
+ * importable without depending on the adapter contract graph.
+ */
+export interface VenueSwapRequest {
+  readonly inputMint: string;
+  readonly outputMint: string;
+  readonly amountAtomic: bigint;
+  readonly slippageBps: number;
+  readonly forMeasurementOnly?: boolean;
+}
+
+export interface VenueSwapQuote {
+  readonly request: VenueSwapRequest;
+  readonly outAmountAtomic: bigint;
+  readonly minimumOutAmountAtomic: bigint;
+  readonly priceImpactBps: number;
+  readonly quotedAt: number;
+  readonly route: ReadonlyArray<{
+    readonly inputMint: string;
+    readonly outputMint: string;
+  }>;
+  readonly rawQuote: unknown;
+}
+
+type VenueQuoteDirection = "enter" | "exit";
+
+interface VenueQuoteDeps<S extends VenueSwapQuote = VenueSwapQuote> {
+  readonly quoteSwap: (request: VenueSwapRequest) => Effect.Effect<S, Error, never>;
+}
+
+interface VenueQuoteRequest {
+  readonly inputMint: string;
+  readonly outputMint: string;
+  readonly inputAmountAtomic: bigint;
+  readonly inputDecimals: number;
+  readonly outputDecimals: number;
+  readonly inputPriceUsd: number | null;
+  readonly outputPriceUsd: number | null;
+  readonly slippageBps: number;
+  readonly forMeasurementOnly?: boolean | undefined;
+}
+
+/** Normalized quote result consumed by the impact/shortfall guards. */
+export interface VenueQuote<S extends VenueSwapQuote = VenueSwapQuote> {
+  readonly venue: VenueId;
+  readonly chainId: VenueChainId;
+  readonly direction: VenueQuoteDirection;
+  readonly quotingEntryPoint: VenueQuotingEntryPoint;
+  readonly inputMint: string;
+  readonly outputMint: string;
+  readonly inputAmountAtomic: bigint;
+  readonly outputAmountAtomic: bigint;
+  readonly inputDecimals: number;
+  readonly outputDecimals: number;
+  readonly inputPriceUsd: number | null;
+  readonly outputPriceUsd: number | null;
+  /** Input leg value at its spot price (null when unpriceable). */
+  readonly spotValueUsd: number | null;
+  /** Output leg value at its spot price (null when unpriceable). */
+  readonly quotedOutputUsd: number | null;
+  /** Derived `1 - quoted/spot`, or null when either side is unpriceable. */
+  readonly impactPct: number | null;
+  readonly forMeasurementOnly: boolean;
+  /** The underlying venue swap quote (for prepare/simulate/submit). */
+  readonly swap: S;
+}
+
+/** Venue-level quoting entry points carried by every descriptor. */
+interface VenueQuoting {
+  quoteEnter<S extends VenueSwapQuote>(
+    deps: VenueQuoteDeps<S>,
+    request: VenueQuoteRequest,
+  ): Effect.Effect<VenueQuote<S>, Error>;
+  quoteExit<S extends VenueSwapQuote>(
+    deps: VenueQuoteDeps<S>,
+    request: VenueQuoteRequest,
+  ): Effect.Effect<VenueQuote<S>, Error>;
+}
+
+function atomicUsdValue(
+  amountAtomic: bigint,
+  decimals: number,
+  priceUsd: number | null,
+): number | null {
+  if (priceUsd === null || !Number.isFinite(priceUsd) || priceUsd < 0) return null;
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 24) return null;
+  if (amountAtomic < 0n) return null;
+  const usd = (Number(amountAtomic) / 10 ** decimals) * priceUsd;
+  return Number.isFinite(usd) && usd >= 0 ? usd : null;
+}
+
+function quoteImpactPct(
+  quotedOutputUsd: number | null,
+  spotValueUsd: number | null,
+): number | null {
+  if (quotedOutputUsd === null || !Number.isFinite(quotedOutputUsd) || quotedOutputUsd < 0) {
+    return null;
+  }
+  if (spotValueUsd === null || !Number.isFinite(spotValueUsd) || spotValueUsd <= 0) return null;
+  return 1 - quotedOutputUsd / spotValueUsd;
+}
+
+function buildVenueQuote<S extends VenueSwapQuote>(
+  identity: Pick<VenueDescriptor, "id" | "chainId" | "quotingEntryPoint">,
+  direction: VenueQuoteDirection,
+  deps: VenueQuoteDeps<S>,
+  request: VenueQuoteRequest,
+): Effect.Effect<VenueQuote<S>, Error> {
+  const swapRequest: VenueSwapRequest = {
+    inputMint: request.inputMint,
+    outputMint: request.outputMint,
+    amountAtomic: request.inputAmountAtomic,
+    slippageBps: request.slippageBps,
+  };
+  const withMeasurementFlag: VenueSwapRequest =
+    request.forMeasurementOnly === undefined
+      ? swapRequest
+      : { ...swapRequest, forMeasurementOnly: request.forMeasurementOnly };
+  return Effect.map(deps.quoteSwap(withMeasurementFlag), (swap) => {
+    const spotValueUsd = atomicUsdValue(
+      request.inputAmountAtomic,
+      request.inputDecimals,
+      request.inputPriceUsd,
+    );
+    const quotedOutputUsd = atomicUsdValue(
+      swap.outAmountAtomic,
+      request.outputDecimals,
+      request.outputPriceUsd,
+    );
+    return {
+      venue: identity.id,
+      chainId: identity.chainId,
+      direction,
+      quotingEntryPoint: identity.quotingEntryPoint,
+      inputMint: request.inputMint,
+      outputMint: request.outputMint,
+      inputAmountAtomic: request.inputAmountAtomic,
+      outputAmountAtomic: swap.outAmountAtomic,
+      inputDecimals: request.inputDecimals,
+      outputDecimals: request.outputDecimals,
+      inputPriceUsd: request.inputPriceUsd,
+      outputPriceUsd: request.outputPriceUsd,
+      spotValueUsd,
+      quotedOutputUsd,
+      impactPct: quoteImpactPct(quotedOutputUsd, spotValueUsd),
+      forMeasurementOnly: request.forMeasurementOnly === true,
+      swap,
+    };
+  });
+}
+
+function makeVenueQuoting(
+  identity: Pick<VenueDescriptor, "id" | "chainId" | "quotingEntryPoint">,
+): VenueQuoting {
+  return {
+    quoteEnter: (deps, request) => buildVenueQuote(identity, "enter", deps, request),
+    quoteExit: (deps, request) => buildVenueQuote(identity, "exit", deps, request),
+  };
+}
 
 type VenuePricingModel = "bins" | "concentrated-ticks" | "constant-product";
 
@@ -119,7 +283,7 @@ interface VenueExecutionSpec {
  * semantics, quoting entry point and execution spec. Capability-only venues
  * (Raydium AMM v4, Raydium CPMM) carry `execution: null`.
  */
-export interface VenueDescriptor extends VenueCapabilities {
+export interface VenueDescriptor extends VenueCapabilities, VenueQuoting {
   readonly chainId: VenueChainId;
   readonly poolKind: VenueLiquidityModel;
   readonly quotingEntryPoint: VenueQuotingEntryPoint;
@@ -137,7 +301,9 @@ export interface VenueCapabilitySpec extends VenueExecutionSpec {
 /** Bump when a capability/execution-mode change alters consumer semantics. */
 export const VENUE_REGISTRY_VERSION = 1 as const;
 
-const VENUE_DESCRIPTORS: ReadonlyArray<VenueDescriptor> = [
+type VenueDescriptorBase = Omit<VenueDescriptor, keyof VenueQuoting>;
+
+const BASE_VENUE_DESCRIPTORS: ReadonlyArray<VenueDescriptorBase> = [
   {
     id: "meteora-dlmm",
     label: "Meteora DLMM",
@@ -339,6 +505,11 @@ const VENUE_DESCRIPTORS: ReadonlyArray<VenueDescriptor> = [
     },
   },
 ];
+
+const VENUE_DESCRIPTORS: ReadonlyArray<VenueDescriptor> = BASE_VENUE_DESCRIPTORS.map((base) => ({
+  ...base,
+  ...makeVenueQuoting(base),
+}));
 
 /** All supported venues, in plan order (first ranged wedges, then passive LP). */
 export const VENUE_CAPABILITIES: ReadonlyArray<VenueCapabilities> = VENUE_DESCRIPTORS;
