@@ -439,56 +439,66 @@ function oracleExitImpactOutput(args: JsonValue): string {
 }
 
 // oxlint-disable-next-line complexity -- test shim dispatches every frozen primary family.
+function oracleCapitalOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
+  return JSON.stringify(cases.map((c) => capitalKernelRow(c)));
+}
+
+function oracleFeeDecayOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(feeDecayArgSchema) }).parse(args);
+  return JSON.stringify(cases.map((c) => feeDecayKernelRow(c)));
+}
+
+function oracleTvlThresholdOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(tvlThresholdArgSchema) }).parse(args);
+  return JSON.stringify(cases.map((c) => tvlThresholdKernelRow(c)));
+}
+
+function oracleMarketGateOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(marketGateCaseArgSchema) }).parse(args);
+  const rows = cases.map((c) => ({
+    name: c.name,
+    fee_apr_below: feeAprBelowFloorMicro(BigInt(c.fees_micro), BigInt(c.tvl_micro), c.min_apr_ppm),
+    turnover_below: turnoverBelowFloorMicro(
+      BigInt(c.volume_micro),
+      BigInt(c.tvl_micro),
+      c.min_turnover_ppm,
+    ),
+    turnover_above: turnoverAboveCeilingMicro(
+      BigInt(c.volume_micro),
+      BigInt(c.tvl_micro),
+      c.max_turnover_ppm,
+    ),
+  }));
+  return JSON.stringify(rows);
+}
+
+function oracleDowntrendGuardOutput(args: JsonValue): string {
+  const { combined } = z.object({ combined: z.array(guardCombinedArgSchema) }).parse(args);
+  const rows = combined.map((row) => ({
+    family: "combined",
+    name: row.name,
+    verdict: combinedVerdict(row),
+  }));
+  return JSON.stringify(rows);
+}
+
+const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
+  ["falling-knife", oracleFallingKnifeOutput],
+  ["ta-profit-floor", oracleTaProfitFloorOutput],
+  ["exit-impact", oracleExitImpactOutput],
+  ["fee-il", oracleFeeIlOutput],
+  ["config-units", oracleConfigUnitsOutput],
+  ["copy-signal", oracleCopySignalOutput],
+  ["rebalance-force", oracleRebalanceForceOutput],
+  ["capital", oracleCapitalOutput],
+  ["fee-decay", oracleFeeDecayOutput],
+  ["tvl-threshold", oracleTvlThresholdOutput],
+  ["market-gate", oracleMarketGateOutput],
+  ["downtrend-guard", oracleDowntrendGuardOutput],
+]);
+
 export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
-  if (family === "falling-knife") return oracleFallingKnifeOutput(args);
-  if (family === "ta-profit-floor") return oracleTaProfitFloorOutput(args);
-  if (family === "exit-impact") return oracleExitImpactOutput(args);
-  if (family === "fee-il") return oracleFeeIlOutput(args);
-  if (family === "config-units") return oracleConfigUnitsOutput(args);
-  if (family === "copy-signal") return oracleCopySignalOutput(args);
-  if (family === "rebalance-force") return oracleRebalanceForceOutput(args);
-  if (family === "capital") {
-    const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
-    return JSON.stringify(cases.map((c) => capitalKernelRow(c)));
-  }
-  if (family === "fee-decay") {
-    const { cases } = z.object({ cases: z.array(feeDecayArgSchema) }).parse(args);
-    return JSON.stringify(cases.map((c) => feeDecayKernelRow(c)));
-  }
-  if (family === "tvl-threshold") {
-    const { cases } = z.object({ cases: z.array(tvlThresholdArgSchema) }).parse(args);
-    return JSON.stringify(cases.map((c) => tvlThresholdKernelRow(c)));
-  }
-  if (family === "market-gate") {
-    const { cases } = z.object({ cases: z.array(marketGateCaseArgSchema) }).parse(args);
-    const rows = cases.map((c) => ({
-      name: c.name,
-      fee_apr_below: feeAprBelowFloorMicro(
-        BigInt(c.fees_micro),
-        BigInt(c.tvl_micro),
-        c.min_apr_ppm,
-      ),
-      turnover_below: turnoverBelowFloorMicro(
-        BigInt(c.volume_micro),
-        BigInt(c.tvl_micro),
-        c.min_turnover_ppm,
-      ),
-      turnover_above: turnoverAboveCeilingMicro(
-        BigInt(c.volume_micro),
-        BigInt(c.tvl_micro),
-        c.max_turnover_ppm,
-      ),
-    }));
-    return JSON.stringify(rows);
-  }
-  if (family === "downtrend-guard") {
-    const { combined } = z.object({ combined: z.array(guardCombinedArgSchema) }).parse(args);
-    const rows = combined.map((row) => ({
-      family: "combined",
-      name: row.name,
-      verdict: combinedVerdict(row),
-    }));
-    return JSON.stringify(rows);
-  }
-  return null;
+  const handler = oracleOutputHandlers.get(family);
+  return handler === undefined ? null : handler(args);
 }
