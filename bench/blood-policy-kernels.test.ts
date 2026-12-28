@@ -87,8 +87,9 @@ class FailingWorker extends BloodKernelWorker {
 class CombinedPrimaryWorker extends BloodKernelWorker {
   readonly batches: Array<ReadonlyArray<BloodKernelBatchItem>> = [];
   readonly singles: Array<{ family: string; args: JsonValue }> = [];
-  batchResponse: ((items: ReadonlyArray<BloodKernelBatchItem>) => BloodKernelBatchOutcome[]) | null =
-    null;
+  batchResponse:
+    | ((items: ReadonlyArray<BloodKernelBatchItem>) => BloodKernelBatchOutcome[])
+    | null = null;
   singleResponse: ((family: string, args: JsonValue) => string) | null = null;
   constructor() {
     super({ binary: null });
