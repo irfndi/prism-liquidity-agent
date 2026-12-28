@@ -7,12 +7,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { createDatabase } from "../engine/db.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
-import {
-  evaluateRisk,
-  evaluatePerPoolAllocation,
-  evaluateAgentProposal,
-  type RiskConfig,
-} from "../engine/risk-service.js";
+import { evaluateRisk, evaluateAgentProposal, type RiskConfig } from "../engine/risk-service.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../engine/wallet-reserve-replay.js";
 import { executePaper, executeLive, reconcilePositions, program } from "../engine/program.js";
 import { computeSummary, toJsonOutput } from "../cli/portfolio.js";
 import { CAPITAL_TIER_SIZING } from "../engine/config/parse.js";

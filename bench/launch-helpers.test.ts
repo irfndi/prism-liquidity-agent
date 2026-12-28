@@ -4,6 +4,7 @@
  * fee sources must yield null/zero, floors must be strict, peaks monotonic.
  */
 import { describe, it, expect } from "vitest";
+import * as Effect from "effect/Effect";
 import {
   consecutiveAboveFloorObservations,
   runnerObservationMaxGapMs,
@@ -188,17 +189,19 @@ describe("hot-window resolvers", () => {
 });
 
 describe("scale-in and launch resolvers", () => {
-  it("resolveScaleInSolCost is 0n outside SOL-funded mode and positive inside it", () => {
-    expect(resolveScaleInSolCost(false, 100, 150, true)).toBe(0n);
-    expect(resolveScaleInSolCost(true, 100, 150, true)).toBeGreaterThan(0n);
+  it("resolveScaleInSolCost is 0n outside SOL-funded mode and positive inside it", async () => {
+    expect(await Effect.runPromise(resolveScaleInSolCost(false, 100, 150, true))).toBe(0n);
+    expect(await Effect.runPromise(resolveScaleInSolCost(true, 100, 150, true))).toBeGreaterThan(
+      0n,
+    );
   });
 
-  it("reserves more lamports at the effective live price ($58) than at the stale config price ($150)", () => {
+  it("reserves more lamports at the effective live price ($58) than at the stale config price ($150)", async () => {
     // Scale-in wiring passes effectiveSolPriceUsd(cycle, config) =
     // min(config, live) = $58 here; the same $100 top-up must reserve
     // strictly more lamports than at the $150 config price.
-    const atEffective = resolveScaleInSolCost(true, 100, 58, true);
-    const atConfig = resolveScaleInSolCost(true, 100, 150, true);
+    const atEffective = await Effect.runPromise(resolveScaleInSolCost(true, 100, 58, true));
+    const atConfig = await Effect.runPromise(resolveScaleInSolCost(true, 100, 150, true));
     expect(atEffective).toBeGreaterThan(atConfig);
   });
 

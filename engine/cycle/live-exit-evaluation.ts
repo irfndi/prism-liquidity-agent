@@ -750,7 +750,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       // Reserve the SOL the top-up costs (autonomous canary/live
       // swaps SOL for a non-SOL quote leg): skip — never force —
       // when the batch budget cannot cover it, exactly like ENTER.
-      const solCostLamports = resolveScaleInSolCost(
+      const solCostLamports = yield* resolveScaleInSolCost(
         rt.solFundedEntryMode,
         topUpUsd,
         resolveCycleSolPriceUsd({

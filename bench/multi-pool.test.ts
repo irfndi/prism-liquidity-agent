@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { evaluatePerPoolAllocation } from "../engine/risk-service.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../engine/wallet-reserve-replay.js";
 import type { Position } from "../engine/types.js";
 
 function makePos(poolAddress: string, depositedUsd: number): Position {

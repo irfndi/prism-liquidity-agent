@@ -5,9 +5,9 @@
  * Blood-primary families used by tests from their frozen integer laws
  * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
  * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`,
- * `systemone`, `token2022`, `market-gate`, `downtrend-guard`) over both single and
- * batch NDJSON lines, and rejects every other family (those stay behind the
- * opt-in worker flag in tests).
+ * `systemone`, `token2022`, `market-gate`, `downtrend-guard`, `wallet-reserve`)
+ * over both single and batch NDJSON lines, and rejects every other family
+ * (those stay behind the opt-in worker flag in tests).
  */
 import { createInterface } from "node:readline";
 import type { JsonValue } from "../../engine/types.js";
@@ -19,6 +19,31 @@ interface TaEnterCase {
   known: boolean;
   extended_top: boolean;
   broken_support: boolean;
+}
+
+interface WalletReserveCase {
+  name: string;
+  portfolio_micro: number;
+  loss_micro: number;
+  drawdown_ppm: number;
+  size_micro: number;
+  exposure_micro: number;
+  allocation_ppm: number;
+  usd_micro: number;
+  sol_price_micro: number;
+  entry_size_micro: number;
+  entry_sol_price_micro: number;
+  sol_funded: boolean;
+  pool_has_sol_leg: boolean;
+  min_entry_lamports: number;
+  wrap_lamports: number;
+  free_sol_lamports: number;
+  floor_micro: number;
+  pool_count: number;
+  max_per_pool: number;
+  total_open: number;
+  max_open: number;
+  gate_mode: number;
 }
 
 interface ShortfallCase {
@@ -186,6 +211,109 @@ function taEnterAnswer(family: string, rawArgs: string | undefined): ServeResult
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+const PPM = 1_000_000n;
+const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+function shareExceeds(share: bigint, whole: bigint, ppm: bigint): boolean {
+  const q = whole / PPM;
+  const r = whole % PPM;
+  return share > q * ppm + (r * ppm) / PPM;
+}
+
+function scaledPctMicro(amount: bigint, ppm: bigint): bigint {
+  const q = amount / PPM;
+  const r = amount % PPM;
+  return q * ppm + (r * ppm) / PPM;
+}
+
+function allocHeadroom(cap: bigint, exposure: bigint): bigint {
+  return cap > exposure ? cap - exposure : 0n;
+}
+
+function usdToLamportsMicro(usd: bigint, sol: bigint): bigint {
+  if (usd === 0n || sol === 0n) return 0n;
+  const scaled = usd * LAMPORTS_PER_SOL;
+  return (scaled + sol - 1n) / sol;
+}
+
+function entryLegUsdMicro(size: bigint, flags: number): bigint {
+  if ((flags & 1) === 1) return (size * 101n + 50n) / 100n;
+  if ((flags & 2) === 2) return (size * 505n + 500n) / 1000n;
+  return 0n;
+}
+
+function walletReserveRows(cases: WalletReserveCase[]) {
+  // oxlint-disable-next-line complexity -- test shim mirrors the wallet-reserve kernel row projection.
+  return cases.map((c) => {
+    const portfolio = BigInt(c.portfolio_micro);
+    const loss = BigInt(c.loss_micro);
+    const size = BigInt(c.size_micro);
+    const exposure = BigInt(c.exposure_micro);
+    const allocationPpm = BigInt(c.allocation_ppm);
+    const drawdownPpm = BigInt(c.drawdown_ppm);
+    const usd = BigInt(c.usd_micro);
+    const sol = BigInt(c.sol_price_micro);
+    const entrySize = BigInt(c.entry_size_micro);
+    const entrySol = BigInt(c.entry_sol_price_micro);
+    const minEntry = BigInt(c.min_entry_lamports);
+    const wrap = BigInt(c.wrap_lamports);
+    const freeSol = BigInt(c.free_sol_lamports);
+    const floor = BigInt(c.floor_micro);
+    const flags = (c.sol_funded ? 1 : 0) + (c.pool_has_sol_leg ? 2 : 0);
+
+    const drawdownBlocks =
+      portfolio > 0n && loss > 0n && drawdownPpm > 0n && shareExceeds(loss, portfolio, drawdownPpm);
+    const withinCap = !shareExceeds(size + exposure, portfolio, allocationPpm);
+    const cap = scaledPctMicro(portfolio, allocationPpm);
+    const headroom = allocHeadroom(cap, exposure);
+    const lamports = usdToLamportsMicro(usd, sol);
+    const leg = entryLegUsdMicro(entrySize, flags);
+    const entryLamports =
+      minEntry + usdToLamportsMicro(leg, entrySol) + ((flags & 2) === 2 ? wrap : 0n);
+    const entryFits = entryLamports <= freeSol;
+    const finiteOk = c.gate_mode === 1;
+    const countRejects = c.max_per_pool <= c.pool_count || c.max_open <= c.total_open;
+    const adjustedRaw = size < headroom ? size : headroom;
+    const allocOk = !countRejects && finiteOk && adjustedRaw > 0n;
+    const allocAdjusted = allocOk ? adjustedRaw : 0n;
+
+    let sizeVerdict = 0;
+    if (c.gate_mode === 0) sizeVerdict = 0;
+    else if (size === 0n) sizeVerdict = 2;
+    else if (size < floor) sizeVerdict = 2;
+    else if (c.gate_mode !== 1) sizeVerdict = 2;
+    else if (!shareExceeds(size + exposure, portfolio, allocationPpm)) sizeVerdict = 0;
+    else if (headroom === 0n || headroom < floor) sizeVerdict = 2;
+    else sizeVerdict = 1;
+    const sizeAdjusted =
+      sizeVerdict === 0
+        ? size
+        : sizeVerdict === 1
+          ? allocHeadroom(scaledPctMicro(portfolio, allocationPpm), exposure)
+          : 0n;
+
+    return {
+      name: c.name,
+      drawdown_blocks: drawdownBlocks,
+      within_cap: withinCap,
+      cap_micro: Number(cap),
+      headroom_micro: Number(headroom),
+      lamports: lamports.toString(),
+      entry_lamports: entryLamports.toString(),
+      entry_fits: entryFits,
+      alloc_ok: allocOk,
+      alloc_adjusted_micro: Number(allocAdjusted),
+      size_verdict: sizeVerdict,
+      size_adjusted_micro: Number(sizeAdjusted),
+    };
+  });
+}
+
+function walletReserveAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: WalletReserveCase[] }>(rawArgs);
+  return { family, ok: true, result: JSON.stringify(walletReserveRows(args.cases ?? [])) };
+}
+
 function shortfallAnswer(family: string, rawArgs: string | undefined): ServeResult {
   const args = parseArgs<{ cases?: ShortfallCase[] }>(rawArgs);
   const rows = (args.cases ?? []).map(shortfallRow);
@@ -342,6 +470,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return systemOneAnswer(family, rawArgs);
     case "token2022":
       return token2022Answer(family, rawArgs);
+    case "wallet-reserve":
+      return walletReserveAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

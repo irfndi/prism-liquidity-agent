@@ -188,11 +188,8 @@ import {
   DEFAULT_RUNNER_MIN_FEE_APR,
   DEFAULT_RUNNER_MIN_DRIFT_BINS,
 } from "../engine/market-runner.js";
-import {
-  evaluateRisk,
-  evaluatePerPoolAllocation,
-  type RiskConfig,
-} from "../engine/risk-service.js";
+import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../engine/wallet-reserve-replay.js";
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import {
   ENTRY_SIZE_FLOOR_USD,

@@ -2,11 +2,8 @@ import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
 import * as Effect from "effect/Effect";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
-import {
-  evaluatePerPoolAllocation,
-  evaluateRisk,
-  type RiskConfig,
-} from "../engine/risk-service.js";
+import { evaluateRisk, type RiskConfig } from "../engine/risk-service.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../engine/wallet-reserve-replay.js";
 import { liveCloseCostsUsd } from "../engine/fee-capture.js";
 import { parseMeteoraPoolStats } from "../engine/meteora-datapi-service.js";
 import {
