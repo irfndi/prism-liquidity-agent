@@ -26,11 +26,9 @@ import {
   volumeAuthRequest,
   type BloodEntryKernelRequest,
 } from "../engine/blood-entry-kernels.js";
-import { binUtilizationAboveBps, binUtilizationBelowBps } from "../engine/bin-utilization.js";
 import { evaluateDowntrendAndMcapGuard } from "../engine/downtrend-entry-guard.js";
 import { fitsBelowMarketBand } from "../engine/entry-range-guard.js";
 import { belowEffectiveMinTicket } from "../engine/entry-sizing.js";
-import { volumeAuthBelowFloor, volumeAuthMeetsFloor } from "../engine/volume-auth-floor.js";
 
 class RecordingWorker extends BloodKernelWorker {
   readonly calls: Array<readonly BloodKernelBatchItem[]> = [];
@@ -137,32 +135,14 @@ function tsExpectations(): Record<string, Record<string, unknown>> {
   // oxlint-disable-next-line anti-slop/no-known-value-widening -- expected maps cross heterogeneous family row shapes.
   return {
     "volume-auth": {
-      below: {
-        passes: volumeAuthMeetsFloor(400, 850),
-        fires: volumeAuthBelowFloor(400, 850),
-      },
-      "at-floor": {
-        passes: volumeAuthMeetsFloor(850, 850),
-        fires: volumeAuthBelowFloor(850, 850),
-      },
-      unmeasured: {
-        passes: false,
-        fires: false,
-      },
+      below: { passes: false, fires: true },
+      "at-floor": { passes: true, fires: false },
+      unmeasured: { passes: false, fires: false },
     },
     "bin-utilization": {
-      thin: {
-        below: binUtilizationBelowBps(5, 100, 4000),
-        above: binUtilizationAboveBps(5, 100, 4000),
-      },
-      rich: {
-        below: binUtilizationBelowBps(80, 100, 4000),
-        above: binUtilizationAboveBps(80, 100, 4000),
-      },
-      unknown: {
-        below: false,
-        above: false,
-      },
+      thin: { below: true, above: false },
+      rich: { below: false, above: true },
+      unknown: { below: false, above: false },
     },
     "market-gate": {
       "pool-a": { feeAprBelow: false, turnoverBelow: true, turnoverAbove: false },
@@ -289,12 +269,26 @@ function faithfulResponder(
 }
 
 describe("Blood entry kernel batch", () => {
-  it("flag off returns the TypeScript decisions and never touches the worker", async () => {
+  it("flag off keeps non-primary TS decisions and fails primary families closed on worker error", async () => {
     const worker = new FailingWorker({ binary: null });
     const requests = buildEntryRequests();
     const result = await runBloodEntryBatch(requests, { worker, env: {} });
     for (const request of requests) {
-      expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
+      if (request.key === "volume-auth") {
+        expect(request.read(result)).toEqual({
+          below: { passes: false, fires: true },
+          "at-floor": { passes: false, fires: true },
+          unmeasured: { passes: false, fires: true },
+        });
+      } else if (request.key === "bin-utilization") {
+        expect(request.read(result)).toEqual({
+          thin: { below: true, above: false },
+          rich: { below: true, above: false },
+          unknown: { below: true, above: false },
+        });
+      } else {
+        expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
+      }
     }
     expect(worker.isRunning).toBe(false);
     expect(worker.activePid).toBeNull();
@@ -321,12 +315,26 @@ describe("Blood entry kernel batch", () => {
     }
   });
 
-  it("worker failure falls back to the TypeScript oracle for every item", async () => {
+  it("worker failure fails primary families closed and falls back to TS for the rest", async () => {
     const worker = new FailingWorker({ binary: null });
     const requests = buildEntryRequests();
     const result = await runBloodEntryBatch(requests, { worker, env: WORKER_ENV });
     for (const request of requests) {
-      expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
+      if (request.key === "volume-auth") {
+        expect(request.read(result)).toEqual({
+          below: { passes: false, fires: true },
+          "at-floor": { passes: false, fires: true },
+          unmeasured: { passes: false, fires: true },
+        });
+      } else if (request.key === "bin-utilization") {
+        expect(request.read(result)).toEqual({
+          thin: { below: true, above: false },
+          rich: { below: true, above: false },
+          unknown: { below: true, above: false },
+        });
+      } else {
+        expect(request.read(result), request.key).toEqual(tsExpectations()[request.key]);
+      }
     }
   });
 
@@ -341,9 +349,34 @@ describe("Blood entry kernel batch", () => {
               family: item.family,
               ok: true,
               result: JSON.stringify([
-                { name: "below", passes: true, fires: false },
+                { name: "below", passes: false, fires: true },
                 { name: "at-floor", passes: true, fires: false },
                 { name: "unmeasured", passes: false, fires: false },
+              ]),
+            };
+          }
+          if (item.family === "bin-utilization") {
+            return {
+              family: item.family,
+              ok: true,
+              result: JSON.stringify([
+                { name: "thin", below: true, above: false },
+                { name: "rich", below: false, above: true },
+                { name: "unknown", below: false, above: false },
+              ]),
+            };
+          }
+          if (item.family === "market-gate") {
+            return {
+              family: item.family,
+              ok: true,
+              result: JSON.stringify([
+                {
+                  name: "pool-a",
+                  fee_apr_below: true,
+                  turnover_below: false,
+                  turnover_above: true,
+                },
               ]),
             };
           }
@@ -362,17 +395,91 @@ describe("Blood entry kernel batch", () => {
     expect(bloodKernelShadowStats({})).toMatchObject({
       calls: 8,
       mismatches: 1,
-      lastMismatchFamily: "volume-auth",
+      lastMismatchFamily: "market-gate",
     });
     expect(warnings).toHaveLength(1);
     // SAFETY: the warning line is produced by JSON.stringify in logShadowMismatch.
     const parsed = JSON.parse(warnings[0] ?? "{}") as Record<string, unknown>;
     expect(parsed).toMatchObject({
       event: "blood_kernel_shadow_mismatch",
-      family: "volume-auth",
+      family: "market-gate",
       pool: "pool-mismatch",
     });
-    expect(JSON.stringify(parsed)).not.toContain("auth_milli");
+    expect(JSON.stringify(parsed)).not.toContain("fees_micro");
+  });
+});
+
+describe("primary volume-auth and bin-utilization failure policy", () => {
+  it("dispatches even with flags off and records per-family calls", async () => {
+    resetBloodKernelShadowStats();
+    const worker = new RecordingWorker(() =>
+      Promise.resolve([
+        {
+          family: "volume-auth",
+          ok: true,
+          result: JSON.stringify([{ name: "row", passes: true, fires: false }]),
+        },
+        {
+          family: "bin-utilization",
+          ok: true,
+          result: JSON.stringify([{ name: "row", below: false, above: true }]),
+        },
+      ]),
+    );
+    const requests = [
+      volumeAuthRequest("volume-auth", [
+        { name: "row", measured: true, authMilli: 900, floorMilli: 850 },
+      ]),
+      binUtilizationRequest("bin-utilization", [
+        { name: "row", binKnown: true, activeCount: 80, totalBins: 100, thresholdBps: 4000 },
+      ]),
+    ];
+    const result = await runBloodEntryBatch(requests, { worker, env: {} });
+    expect(worker.calls).toHaveLength(1);
+    expect(requests[0]!.read(result)["row"]).toEqual({ passes: true, fires: false });
+    expect(requests[1]!.read(result)["row"]).toEqual({ below: false, above: true });
+    const stats = bloodKernelShadowStats({});
+    expect(stats.calls).toBe(2);
+    expect(stats.fallbacks).toBe(0);
+    expect(stats.families?.["volume-auth"]?.calls).toBe(1);
+    expect(stats.families?.["bin-utilization"]?.calls).toBe(1);
+  });
+
+  it("fails closed when no Blood binary/worker is available", async () => {
+    resetBloodKernelShadowStats();
+    const env = { PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels" };
+    const volumeReq = volumeAuthRequest("volume-auth", [
+      { name: "below", measured: true, authMilli: 400, floorMilli: 850 },
+      { name: "unmeasured", measured: false, authMilli: 1000, floorMilli: 850 },
+    ]);
+    const binReq = binUtilizationRequest("bin-utilization", [
+      { name: "thin", binKnown: true, activeCount: 5, totalBins: 100, thresholdBps: 4000 },
+      { name: "unknown", binKnown: false, activeCount: 0, totalBins: 0, thresholdBps: 4000 },
+    ]);
+    const result = await runBloodEntryBatch([volumeReq, binReq], { env });
+    expect(volumeReq.read(result)).toEqual({
+      below: { passes: false, fires: true },
+      unmeasured: { passes: false, fires: true },
+    });
+    expect(binReq.read(result)).toEqual({
+      thin: { below: true, above: false },
+      unknown: { below: true, above: false },
+    });
+    const stats = bloodKernelShadowStats({});
+    expect(stats.fallbacks).toBe(2);
+    expect(stats.families?.["volume-auth"]?.fallbacks).toBe(1);
+    expect(stats.families?.["bin-utilization"]?.fallbacks).toBe(1);
+  });
+
+  it("exit callers opt into fires:false so a missing kernel never liquidates", async () => {
+    const env = { PRISM_BLOOD_BIN: "/nonexistent/prism-blood-kernels" };
+    const exitReq = volumeAuthRequest(
+      "volume-auth-exit",
+      [{ name: "exit", measured: true, authMilli: 400, floorMilli: 850 }],
+      { unavailableFires: false },
+    );
+    const result = await runBloodEntryBatch([exitReq], { env });
+    expect(exitReq.read(result)).toEqual({ exit: { passes: false, fires: false } });
   });
 });
 

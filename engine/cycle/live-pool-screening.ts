@@ -1676,7 +1676,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         () => runBloodEntryBatch(preFilterRequests, { pool: poolAddress }),
         () => null,
       );
-      let preFilterKernel: PreFilterKernelDecisions | undefined;
+      let preFilterKernel: PreFilterKernelDecisions;
       if (preFilterKernelResult !== null) {
         const volume = volumeAuthReq.read(preFilterKernelResult)["prefilter"];
         const bin =
@@ -1684,6 +1684,12 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
         preFilterKernel = {
           volumeAuthRejected: volume?.fires,
           binUtilizationRejected: bin?.below,
+        };
+      } else {
+        // Primary kernels unavailable: fail closed (reject the pool).
+        preFilterKernel = {
+          volumeAuthRejected: true,
+          binUtilizationRejected: binUtilReq === null ? undefined : true,
         };
       }
       const entryEligible = rt.strategy.passesPreFilter(

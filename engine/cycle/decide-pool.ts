@@ -71,7 +71,6 @@ import {
   type PoolState,
   type SignalWeights,
 } from "../types.js";
-import { volumeAuthBelowFloor } from "../volume-auth-floor.js";
 import { computeTrailingDrawdown, trailingEquityUsd } from "./launch-helpers.js";
 import {
   bpsToFraction,
@@ -380,8 +379,19 @@ function economicExitMature(
   });
 }
 
-/** [volume-authenticity] EXIT over quantized milli units. */
-export function evaluateVolumeAuthExit(context: QuantizedPoolContext): ExitGateVerdict {
+/** Kernel decision consumed by the [volume-authenticity] EXIT predicate. */
+export interface VolumeAuthExitKernelDecision {
+  readonly fires: boolean;
+}
+
+/** [volume-authenticity] EXIT over quantized milli units. The Blood
+ *  `volume-auth` kernel is primary; the synchronous (replay) fallback compares
+ *  the exact milli rates against the projected threshold. */
+// oxlint-disable-next-line complexity -- optional primary kernel decision adds one branch.
+export function evaluateVolumeAuthExit(
+  context: QuantizedPoolContext,
+  kernel?: VolumeAuthExitKernelDecision,
+): ExitGateVerdict {
   const tag = "volume-authenticity";
   const { pool, policy, position } = context;
   if (position === null) return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
@@ -389,7 +399,12 @@ export function evaluateVolumeAuthExit(context: QuantizedPoolContext): ExitGateV
     return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
   }
   if (policy.volumeAuthThresholdMilli === null) return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
-  if (!volumeAuthBelowFloor(pool.volumeAuthMilli, policy.volumeAuthThresholdMilli)) {
+  const fires =
+    kernel !== undefined
+      ? kernel.fires
+      : (milliToRate(pool.volumeAuthMilli) ?? Number.NaN) <
+        (milliToRate(policy.volumeAuthThresholdMilli) ?? Number.NaN);
+  if (!fires) {
     return noExit(tag, CONFIDENCE_EXIT_STRONG_PPM);
   }
   if (policy.holdBiasEnabled && !position.outOfRange) {

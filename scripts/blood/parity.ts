@@ -45,16 +45,8 @@ import {
   settlementProbeRemainder,
   settlementShortfallBlocks,
 } from "../../engine/autonomous/settlement-execution.js";
-import {
-  volumeAuthBelowFloor,
-  volumeAuthFloorMilli,
-  volumeAuthMeetsFloor,
-} from "../../engine/volume-auth-floor.js";
-import {
-  binUtilizationAboveBps,
-  binUtilizationBelowBps,
-  binUtilizationThresholdBps,
-} from "../../engine/bin-utilization.js";
+import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
+import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
 import {
   belowEffectiveMinTicket,
   dynamicLaneMaxUsd,
@@ -753,11 +745,13 @@ interface VolumeAuthExpectation {
 }
 
 function volumeAuthExpect(c: VolumeAuthCase): VolumeAuthExpectation {
+  // The expected verdict is frozen in the fixture now that the primary
+  // comparison is the Blood kernel; only the floor projection is recomputed.
   const floorMilli = volumeAuthFloorMilli(c.threshold);
   return {
     floorMilli,
-    pass: c.measured && volumeAuthMeetsFloor(c.auth_milli, floorMilli),
-    fires: c.measured && volumeAuthBelowFloor(c.auth_milli, floorMilli),
+    pass: c.expected_pass,
+    fires: c.expected_fires,
   };
 }
 
@@ -773,11 +767,11 @@ const volumeAuth = {
       if (want.floorMilli !== c.floor_milli) {
         stale.push(`${c.name}.floorMilli: TS now ${want.floorMilli}, fixture ${c.floor_milli}`);
       }
-      if (want.pass !== c.expected_pass) {
-        stale.push(`${c.name}.expectedPass: TS now ${want.pass}, fixture ${c.expected_pass}`);
+      if (!c.measured && (c.expected_pass || c.expected_fires)) {
+        stale.push(`${c.name}: unmeasured case must not pass or fire`);
       }
-      if (want.fires !== c.expected_fires) {
-        stale.push(`${c.name}.expectedFires: TS now ${want.fires}, fixture ${c.expected_fires}`);
+      if (c.measured && c.expected_pass === c.expected_fires) {
+        stale.push(`${c.name}: measured pass/fires must be strict complements`);
       }
     }
     return stale;
@@ -831,11 +825,13 @@ interface BinUtilizationExpectation {
 }
 
 function binUtilizationExpect(c: BinUtilizationCase): BinUtilizationExpectation {
+  // The expected verdict is frozen in the fixture now that the primary
+  // comparison is the Blood kernel; only the bps projection is recomputed.
   const thresholdBps = binUtilizationThresholdBps(c.threshold);
   return {
     thresholdBps,
-    below: c.bin_known && binUtilizationBelowBps(c.active_count, c.total_bins, thresholdBps),
-    above: c.bin_known && binUtilizationAboveBps(c.active_count, c.total_bins, thresholdBps),
+    below: c.expected_below,
+    above: c.expected_above,
   };
 }
 
@@ -855,11 +851,11 @@ const binUtilization = {
           `${c.name}.thresholdBps: TS now ${want.thresholdBps}, fixture ${c.threshold_bps}`,
         );
       }
-      if (want.below !== c.expected_below) {
-        stale.push(`${c.name}.expectedBelow: TS now ${want.below}, fixture ${c.expected_below}`);
+      if (!c.bin_known && (c.expected_below || c.expected_above)) {
+        stale.push(`${c.name}: unknown bin provenance must not compare`);
       }
-      if (want.above !== c.expected_above) {
-        stale.push(`${c.name}.expectedAbove: TS now ${want.above}, fixture ${c.expected_above}`);
+      if (c.expected_below && c.expected_above) {
+        stale.push(`${c.name}: below/above are mutually exclusive`);
       }
     }
     return stale;

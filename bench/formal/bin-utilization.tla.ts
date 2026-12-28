@@ -9,11 +9,19 @@
  *     exact strict `>`;
  *   - `totalBins <= 0` is unknown provenance and never rejects or passes.
  */
-import {
-  binUtilizationAboveBps,
-  binUtilizationBelowBps,
-  binUtilizationThresholdBps,
-} from "../../engine/bin-utilization.js";
+import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
+
+// Frozen reference predicates: the production comparison lives in Blood.
+const binUtilizationBelowBps = (
+  activeCount: number,
+  totalBins: number,
+  thresholdBps: number,
+): boolean => totalBins > 0 && activeCount * 10_000 < thresholdBps * totalBins;
+const binUtilizationAboveBps = (
+  activeCount: number,
+  totalBins: number,
+  thresholdBps: number,
+): boolean => totalBins > 0 && activeCount * 10_000 > thresholdBps * totalBins;
 
 let mode = "init";
 let active = 0;

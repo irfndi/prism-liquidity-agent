@@ -1,9 +1,9 @@
 // Generates the Blood parity fixture table for the volume-authenticity floor kernel
 // (`native/blood/volume_auth_kernels.blood`).
 //
-// Oracle: `engine/volume-auth-floor.ts` — `volumeAuthFloorMilli`, `volumeAuthMeetsFloor`
-// and `volumeAuthBelowFloor` (the integer-milli floor compare used by the production
-// ENTER/exit/pre-filter gates) plus `DLMMStrategy.checkVolumeAuthenticity`
+// Oracle: `engine/volume-auth-floor.ts` `volumeAuthFloorMilli` (the input
+// projection) plus the frozen integer-milli floor reference below, and
+// `DLMMStrategy.checkVolumeAuthenticity`
 // (`engine/strategy-service.ts`), which produces the integer milli score. The kernel takes
 // the integer score and the TS-quantized floor, so the fixture stores both and the
 // production verdict for each case.
@@ -15,11 +15,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DLMMStrategy } from "../../engine/strategy-service.js";
 import type { PoolState } from "../../engine/types.js";
-import {
-  volumeAuthBelowFloor,
-  volumeAuthFloorMilli,
-  volumeAuthMeetsFloor,
-} from "../../engine/volume-auth-floor.js";
+import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
+
+// Frozen fixture oracle (the production comparison now lives in the Blood
+// `volume-auth` kernel): inclusive floor pass and its strict complement.
+const volumeAuthMeetsFloor = (authMilli: number, floorMilli: number): boolean =>
+  authMilli >= floorMilli;
+const volumeAuthBelowFloor = (authMilli: number, floorMilli: number): boolean =>
+  authMilli < floorMilli;
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

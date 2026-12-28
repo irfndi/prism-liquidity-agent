@@ -16,16 +16,8 @@ import type {
   StatsSource,
 } from "./types.js";
 import { hasCompatibleMeasuredStatsSource, hasMeasuredFees, hasMeasuredVolume } from "./types.js";
-import {
-  volumeAuthBelowFloor,
-  volumeAuthFloorMilli,
-  volumeAuthMeetsFloor,
-} from "./volume-auth-floor.js";
-import {
-  binUtilizationAboveBps,
-  binUtilizationBelowBps,
-  binUtilizationThresholdBps,
-} from "./bin-utilization.js";
+import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
+import { binUtilizationThresholdBps } from "./bin-utilization.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./entry-range-guard.js";
 import { usdAboveScaledThreshold, usdBelowUsdThreshold } from "./fixed-usd.js";
 import { TA_ATH_BIDASK_PROXIMITY } from "./ta-signals.js";
@@ -675,24 +667,18 @@ export function preFilterFailures(input: {
   // Unknown metrics skip their gate (a warning is logged by the caller); they
   // must neither auto-pass nor auto-fail the pre-filter.
   const authRejected =
-    input.authMilli !== undefined
-      ? (input.kernel?.volumeAuthRejected ??
-        (input.authKnown !== false &&
-          volumeAuthBelowFloor(input.authMilli, volumeAuthFloorMilli(input.minAuthScore))))
-      : input.authKnown !== false && input.authScore < input.minAuthScore;
+    input.kernel?.volumeAuthRejected ??
+    (input.authKnown !== false &&
+      (input.authMilli !== undefined
+        ? input.authMilli < volumeAuthFloorMilli(input.minAuthScore)
+        : input.authScore < input.minAuthScore));
   if (authRejected) {
     reasons.push(`volume-auth ${input.authScore.toFixed(3)} < min ${input.minAuthScore}`);
   }
   const binUtilizationRejected =
-    input.binUtilizationActive !== undefined && input.binUtilizationTotal !== undefined
-      ? (input.kernel?.binUtilizationRejected ??
-        (input.binUtilizationKnown !== false &&
-          binUtilizationBelowBps(
-            input.binUtilizationActive,
-            input.binUtilizationTotal,
-            binUtilizationThresholdBps(input.minBinUtilization),
-          )))
-      : input.binUtilizationKnown !== false && input.binUtilization < input.minBinUtilization;
+    input.kernel?.binUtilizationRejected ??
+    (input.binUtilizationKnown !== false &&
+      input.binUtilization < binUtilizationThresholdBps(input.minBinUtilization) / 10_000);
   if (binUtilizationRejected) {
     reasons.push(
       `bin-utilization ${input.binUtilization.toFixed(3)} < min ${input.minBinUtilization}`,
@@ -1773,19 +1759,8 @@ export const CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS = binUtilizationThresholdBp
 );
 const CANDIDATE_TVL_MULTIPLIER = 2;
 
-function candidateBinUtilizationPasses(
-  binUtilActive: number | undefined,
-  binUtilTotal: number | undefined,
-  binUtilization: number,
-): boolean {
-  if (binUtilActive !== undefined && binUtilTotal !== undefined) {
-    return binUtilizationAboveBps(
-      binUtilActive,
-      binUtilTotal,
-      CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS,
-    );
-  }
-  return binUtilization > CANDIDATE_BIN_UTILIZATION_MIN;
+function candidateBinUtilizationPasses(binUtilization: number): boolean {
+  return binUtilization > CANDIDATE_BIN_UTILIZATION_THRESHOLD_BPS / 10_000;
 }
 
 export type { CandidateGateFailure } from "./candidate-gate-contract.js";
@@ -1852,8 +1827,8 @@ export function evaluateCandidateGates(
   tvlUsd: number,
   minPoolTvlUsd: number,
   volumeAuthMilli?: number,
-  binUtilActive?: number,
-  binUtilTotal?: number,
+  _binUtilActive?: number,
+  _binUtilTotal?: number,
   tvlUsdMicro?: number,
   minTvlUsd?: number,
   quantized?: QuantizedCandidateGateOperands,
@@ -1874,10 +1849,10 @@ export function evaluateCandidateGates(
     });
   }
   const volumeAuthPasses =
-    volumeAuthMilli !== undefined
-      ? (kernel?.volumeAuthPasses ??
-        volumeAuthMeetsFloor(volumeAuthMilli, volumeAuthFloorMilli(minVolumeAuth)))
-      : volumeAuth >= minVolumeAuth;
+    kernel?.volumeAuthPasses ??
+    (volumeAuthMilli !== undefined
+      ? volumeAuthMilli >= volumeAuthFloorMilli(minVolumeAuth)
+      : volumeAuth >= minVolumeAuth);
   if (!volumeAuthKnown || !volumeAuthPasses) {
     failures.push({
       leg: "volumeAuthenticity",
@@ -1886,9 +1861,7 @@ export function evaluateCandidateGates(
     });
   }
   const binUtilPasses =
-    kernel?.binUtilizationPasses !== undefined
-      ? kernel.binUtilizationPasses
-      : candidateBinUtilizationPasses(binUtilActive, binUtilTotal, binUtilization);
+    kernel?.binUtilizationPasses ?? candidateBinUtilizationPasses(binUtilization);
   if (!binUtilKnown || !binUtilPasses) {
     failures.push({
       leg: "binUtilization",

@@ -644,8 +644,8 @@ two were ported and two (with the float-bound half of a third) stay in TS.
 - `native/blood/volume_auth_kernels.blood` — the volume-authenticity floor
   `volume_auth_meets_floor` (inclusive ENTER floor) and `volume_auth_fires` (strict
   exit/pre-filter gate) over the integer milli score and the TS-quantized integer milli
-  floor (`volumeAuthFloorMilli` / `volumeAuthMeetsFloor` / `volumeAuthBelowFloor` in
-  `engine/volume-auth-floor.ts`). TS became integer-exact in #831's follow-up slice (F6):
+  floor (`volumeAuthFloorMilli` projection; the predicate helpers were retired to the
+  Blood kernel in phase 4 batch 2). TS became integer-exact in #831's follow-up slice (F6):
   `checkVolumeAuthenticity` returns `scoreMilli`, `PoolMetrics`/the live frame carry it,
   and the ENTER/exit/pre-filter gates compare it without dividing. The Lean twin is the
   volume leg of `candidate_gates` and `volume_auth_fires` in `Kernels.lean`. Fixtures:
@@ -690,8 +690,9 @@ two were ported and two (with the float-bound half of a third) stay in TS.
 - `native/blood/bin_utilization_kernels.blood` — the bin-utilization cross-multiplied
   compares (money-float audit F7): `bin_util_below` (strict pre-filter reject) and
   `bin_util_above` (strict candidate floor) over the integer stocked-bin count, bin-array
-  length and integer-bps threshold (`binUtilizationThresholdBps` / `binUtilizationBelowBps` /
-  `binUtilizationAboveBps` in `engine/bin-utilization.ts`). TS became integer-exact:
+  length and integer-bps threshold (`binUtilizationThresholdBps` projection in
+  `engine/bin-utilization.ts`; the predicate helpers were retired to the Blood kernel in
+  phase 4 batch 2). TS became integer-exact:
   `PoolMetrics` carries `binUtilizationActive` / `binUtilizationTotal`, and the pre-filter,
   candidate gate and screener cross-multiply the counts instead of dividing; unknown
   provenance (no stocked bins / reserves unknown) still skips the pre-filter and fails ENTER
@@ -1722,16 +1723,17 @@ module-private `penaltyTiers` and extracted from `finalScoreOf`, same code the s
 calls), the already-exported `engine/cooldown.ts`, `engine/pool-pnl-kill-switch.ts` and
 `engine/autonomous/settlement-execution.ts` helpers, plus `settlementLegsFixedUsd` (the
 1e-12 USD quantization extracted from `settlementShortfallBlocks`), the capital-exit guards
-(`engine/capital-exit-guards.ts`), the volume-auth floor helpers `volumeAuthFloorMilli` /
-`volumeAuthMeetsFloor` / `volumeAuthBelowFloor` in `engine/volume-auth-floor.ts`, and the
+(`engine/capital-exit-guards.ts`), the volume-auth floor projection `volumeAuthFloorMilli` in
+`engine/volume-auth-floor.ts` (its predicate helpers were later retired to the Blood kernel
+in phase 4 batch 2), and the
 epoch comparator helpers `epochWindowContains` / `configEpochBucket` / `epochCandidatePrecedes` /
 `epochLookbackStart` / `epochSampleComparable` that production now calls directly, and the
 fee/IL fixed-point model + predicates in `engine/fee-il-exact.ts` (a second oracle; the float
 production gate remains the source of truth), the USD quantizer and TVL threshold helpers
 `usdToMicroUsd` / `usdBelowUsdThreshold` / `usdAboveScaledThreshold` /
-`compareUsdMicroTimes` in `engine/fixed-usd.ts`, the bin-utilization helpers
-`binUtilizationThresholdBps` / `binUtilizationBelowBps` / `binUtilizationAboveBps` in
-`engine/bin-utilization.ts`, and the ticket/sizing helpers `belowEffectiveMinTicket` /
+`compareUsdMicroTimes` in `engine/fixed-usd.ts`, the bin-utilization
+threshold projection `binUtilizationThresholdBps` in `engine/bin-utilization.ts` (its
+predicate helpers were later retired to the Blood kernel in phase 4 batch 2), and the ticket/sizing helpers `belowEffectiveMinTicket` /
 `dynamicMinEntrySizeUsd` / `dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd` in
 `engine/entry-sizing.ts`, `applyEntryPercentageCeiling` in
 `engine/cycle/program-policy.ts`, the wallet/reserve helpers
@@ -1932,6 +1934,42 @@ fallback.
 - `market-stage` — `resolveMarketStageEntryPolicy` receives float config
   multipliers (`feeFloorMult`, `sizeMult`) and returns floats; the kernel's
   integer-bps multipliers are not the production representation.
+
+**Phase 4 batch 2 — `volume-auth` and `bin-utilization` are Blood primary.** These two
+families no longer use an opt-in flag or a TypeScript oracle. `volumeAuthRequest` and
+`binUtilizationRequest` (`engine/blood-entry-kernels.ts`) mark their batch tasks
+`primary: true`; `runBloodKernelBatchWithFallback` dispatches primary tasks even with both
+flags unset, counts them under `bloodKernel.families`, and never shadow-compares them (their
+`fallback` is the policy decision, not an oracle). Callers: pre-filter
+(`engine/cycle/live-pool-screening.ts`), candidate gate
+(`engine/cycle/live-entry-gates.ts`), the screener lane (`engine/screener-service.ts`), and
+the live volume-authenticity exit (`engine/cycle/live-exit-evaluation.ts` via
+`evaluateVolumeAuthExit`). The duplicated TypeScript predicates `volumeAuthMeetsFloor` /
+`volumeAuthBelowFloor` (`engine/volume-auth-floor.ts`) and `binUtilizationBelowBps` /
+`binUtilizationAboveBps` (`engine/bin-utilization.ts`) are deleted; `volumeAuthFloorMilli`,
+`volumeAuthMilliOf` and `binUtilizationThresholdBps` remain as input projections. The
+committed fixtures (`volume-auth-cases.json`, `bin-utilization-cases.json`),
+`scripts/blood/parity.ts` (frozen expected columns) and the retargeted unit/formal suites
+are the oracle.
+
+**Worker-absent / kernel-failure policy (these two families).**
+
+- ENTER/admission gates fail **closed**: when the Blood binary or worker is absent, errors,
+  times out, or returns a malformed result, `volume-auth` returns `{ passes: false,
+  fires: true }` and `bin-utilization` returns `{ below: true, above: false }`. The
+  pre-filter rejects the pool, the candidate gate denies candidacy, and the screener filters
+  the candidate.
+- The volume-authenticity EXIT predicate fails **safe** (`fires: false`):
+  `engine/cycle/live-exit-evaluation.ts` requests the `unavailableFires: false` variant so a
+  missing kernel can never liquidate a position; `evaluateVolumeAuthExit` keeps an exact
+  milli-rate fallback for the synchronous replay core.
+- Live call sites always hand `preFilterFailures` / `evaluateCandidateGates` explicit
+  fail-closed decisions when the primary batch returns null; the replay/backtest fallback
+  compares the projected floor/threshold without the retired predicates.
+
+`bench/blood-entry-kernels.test.ts` explicitly tests primary dispatch with flags off, the
+fail-closed gate decision, the `fires: false` exit variant, and per-family fallback counters
+with no worker/binary.
 
 **Shadow comparison mode (`PRISM_BLOOD_KERNEL_SHADOW=1`).** Independent of
 `PRISM_BLOOD_KERNEL_WORKER` (either one alone works, and both can be combined).

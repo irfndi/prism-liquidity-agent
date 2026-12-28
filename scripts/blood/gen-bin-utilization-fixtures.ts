@@ -1,10 +1,9 @@
 // Generates the Blood parity fixture table for the bin-utilization integer
 // comparison kernels (`native/blood/bin_utilization_kernels.blood`).
 //
-// Oracle: `engine/bin-utilization.ts` — `binUtilizationThresholdBps`,
-// `binUtilizationBelowBps` and `binUtilizationAboveBps` (the cross-multiplied
-// integer compares the production pre-filter, candidate gate and screener now
-// use), plus `DLMMStrategy.computeMetrics` for the pool-derived count rows.
+// Oracle: `engine/bin-utilization.ts` `binUtilizationThresholdBps` (the input
+// projection) plus the frozen cross-multiplied reference below, and
+// `DLMMStrategy.computeMetrics` for the pool-derived count rows.
 // Expected values are the TS oracle's verdicts, so the fixture cannot drift
 // from it.
 //
@@ -15,11 +14,20 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DLMMStrategy } from "../../engine/strategy-service.js";
 import type { BinArray, BinData, PoolState } from "../../engine/types.js";
-import {
-  binUtilizationAboveBps,
-  binUtilizationBelowBps,
-  binUtilizationThresholdBps,
-} from "../../engine/bin-utilization.js";
+import { binUtilizationThresholdBps } from "../../engine/bin-utilization.js";
+
+// Frozen fixture oracle (the production comparison now lives in the Blood
+// `bin-utilization` kernel): exact cross-multiplied bps compares.
+const binUtilizationBelowBps = (
+  activeCount: number,
+  totalBins: number,
+  thresholdBps: number,
+): boolean => totalBins > 0 && activeCount * 10_000 < thresholdBps * totalBins;
+const binUtilizationAboveBps = (
+  activeCount: number,
+  totalBins: number,
+  thresholdBps: number,
+): boolean => totalBins > 0 && activeCount * 10_000 > thresholdBps * totalBins;
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

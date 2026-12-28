@@ -11,12 +11,13 @@ import {
   preFilterFailures,
 } from "../engine/strategy-service.js";
 import { hasMeasuredVolume } from "../engine/types.js";
-import {
-  volumeAuthBelowFloor,
-  volumeAuthFloorMilli,
-  volumeAuthMeetsFloor,
-  volumeAuthMilliOf,
-} from "../engine/volume-auth-floor.js";
+import { volumeAuthFloorMilli, volumeAuthMilliOf } from "../engine/volume-auth-floor.js";
+
+// Frozen oracle predicates (the production comparison is the Blood kernel).
+const volumeAuthMeetsFloor = (authMilli: number, floorMilli: number): boolean =>
+  authMilli >= floorMilli;
+const volumeAuthBelowFloor = (authMilli: number, floorMilli: number): boolean =>
+  authMilli < floorMilli;
 import { makeBinArray, makePool } from "./helpers.js";
 
 /** Deterministic seeded generator (mulberry32). */

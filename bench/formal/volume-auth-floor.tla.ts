@@ -8,11 +8,13 @@
  * (no reachable score passes). `volumeAuthMeetsFloor` is the inclusive `>=`
  * and `volumeAuthBelowFloor` its strict complement `<`.
  */
-import {
-  volumeAuthBelowFloor,
-  volumeAuthFloorMilli,
-  volumeAuthMeetsFloor,
-} from "../../engine/volume-auth-floor.js";
+import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
+
+// Frozen reference predicates: the production comparison lives in Blood.
+const volumeAuthMeetsFloor = (authMilli: number, floorMilli: number): boolean =>
+  authMilli >= floorMilli;
+const volumeAuthBelowFloor = (authMilli: number, floorMilli: number): boolean =>
+  authMilli < floorMilli;
 
 type Mode = "init" | "grid" | "special";
 
