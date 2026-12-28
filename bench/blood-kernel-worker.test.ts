@@ -19,7 +19,10 @@ import {
   runBloodKernelPrimary,
   runBloodKernelWithFallback,
 } from "../engine/blood-kernels-worker.js";
-import { poolScoreFinalCenti, poolScorePenaltyBps } from "../engine/pool-score.js";
+import {
+  poolScoreFinalCentiOracle as poolScoreFinalCenti,
+  poolScorePenaltyBpsOracle as poolScorePenaltyBps,
+} from "../scripts/blood/oracle-pool-score.js";
 import { evaluateTaEnterBlocked } from "../engine/cycle/blood-ta-enter-guard.js";
 import type { TaSignal } from "../engine/ta-signals.js";
 

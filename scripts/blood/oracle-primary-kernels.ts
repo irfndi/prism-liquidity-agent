@@ -34,6 +34,8 @@ import {
   rebalanceForceOkOracle,
 } from "./oracle-rebalance-force.js";
 import { exitImpactBlocksUnitsOracle } from "./oracle-exit-impact.js";
+import { resolveMarketStageEntryPolicyOracle } from "./oracle-market-stage.js";
+import { poolScoreFinalCentiOracle, poolScorePenaltyBpsOracle } from "./oracle-pool-score.js";
 
 const fallingKnifeCaseArgSchema = z.object({
   name: z.string(),
@@ -438,6 +440,79 @@ function oracleExitImpactOutput(args: JsonValue): string {
   );
 }
 
+const marketStageCaseSchema = z.object({
+  name: z.string(),
+  enabled: z.boolean(),
+  stage: z.enum(["growth", "reversal", "crash", "thin", "unknown"]),
+  stage_code: z.number().int().nonnegative(),
+  fee_floor_mult_bps: z.number().int().nonnegative(),
+  size_mult_bps: z.number().int().nonnegative(),
+});
+
+const ACTION_CODES = { none: 0, throttle: 1, block: 2 } as const;
+
+function oracleMarketStageOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(marketStageCaseSchema) }).parse(args);
+  return JSON.stringify(
+    cases.map((c) => {
+      const decision = resolveMarketStageEntryPolicyOracle({
+        enabled: c.enabled,
+        stage: c.stage,
+        feeFloorMult: c.fee_floor_mult_bps / 10_000,
+        sizeMult: c.size_mult_bps / 10_000,
+      });
+      return {
+        name: c.name,
+        action: ACTION_CODES[decision.action],
+        blocks_enter: decision.blockEnter,
+        fee_floor_mult_bps: Math.round(decision.feeFloorMult * 10_000),
+        size_mult_bps: Math.round(decision.sizeMult * 10_000),
+      };
+    }),
+  );
+}
+
+const poolScoreCaseSchema = z.object({
+  name: z.string(),
+  depth_known: z.boolean(),
+  depth_usd: z.number(),
+  turnover_milli: z.number(),
+  fee_bps: z.number(),
+  fee_ceiling_bps: z.number(),
+  fees_measured: z.boolean(),
+  age_known: z.boolean(),
+  age_hours: z.number(),
+  snapshots_provided: z.boolean(),
+  valid_snapshots: z.number(),
+  volume24h_usd: z.number(),
+  weighted_centi: z.number(),
+});
+
+function oraclePoolScoreOutput(args: JsonValue): string {
+  const { cases } = z.object({ cases: z.array(poolScoreCaseSchema) }).parse(args);
+  return JSON.stringify(
+    cases.map((c) => {
+      const bps = poolScorePenaltyBpsOracle({
+        depthUsd: c.depth_known ? c.depth_usd : null,
+        turnoverMilli: c.turnover_milli,
+        volume24hUsd: c.volume24h_usd,
+        feeRateBps: c.fees_measured ? c.fee_bps : null,
+        feeRateCeilingBps: c.fee_ceiling_bps,
+        ageHours: c.age_known ? c.age_hours : null,
+        snapshotsProvided: c.snapshots_provided,
+        validSnapshotCount: c.valid_snapshots,
+      }).bps;
+      const finalCenti = poolScoreFinalCentiOracle(c.weighted_centi, bps);
+      return {
+        name: c.name,
+        penaltyBps: bps,
+        finalCenti,
+        finalScore: finalCenti / 100,
+      };
+    }),
+  );
+}
+
 // oxlint-disable-next-line complexity -- test shim dispatches every frozen primary family.
 function oracleCapitalOutput(args: JsonValue): string {
   const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
@@ -491,6 +566,8 @@ const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
   ["config-units", oracleConfigUnitsOutput],
   ["copy-signal", oracleCopySignalOutput],
   ["rebalance-force", oracleRebalanceForceOutput],
+  ["market-stage", oracleMarketStageOutput],
+  ["pool-score", oraclePoolScoreOutput],
   ["capital", oracleCapitalOutput],
   ["fee-decay", oracleFeeDecayOutput],
   ["tvl-threshold", oracleTvlThresholdOutput],

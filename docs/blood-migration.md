@@ -1,10 +1,10 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 34 of the
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 36 of the
 42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
-`ta-profit-floor`, `copy-signal`, and `rebalance-force` are the latest Blood-primary
-additions; the remaining 8 fixture-covered kernel
+`ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage` and
+`pool-score` are the latest Blood-primary additions; the remaining 6 fixture-covered kernel
 families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -33,28 +33,27 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (34, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (36, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
 `config-units` additions, the batch-19 `exit-impact` addition, the batch-20
-`falling-knife` and `ta-profit-floor` additions, and the batch-21
-`copy-signal`/`rebalance-force` additions are primary through the shared primary path).
+`falling-knife` and `ta-profit-floor` additions, the batch-21
+`copy-signal`/`rebalance-force` additions and the batch-22 `market-stage` and
+`pool-score` additions are primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (8).** Every family below has committed
+**Fixture-covered but unwired kernel families (6).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
 | `ops-market-guards` | 577 |
 | `normal-bidask` | 313 |
-| `market-stage` | 62 |
-| `pool-score` | 312 |
 | `probe` | 76 |
 | `provenance` | 19 |
 | `robinhood` | 38 |
@@ -2594,6 +2593,56 @@ fixture-covered families now dispatch through the shared primary batch path
   `scripts/blood/oracle-copy-signal.ts` and `scripts/blood/oracle-rebalance-force.ts`, and
   the test serve shim (`scripts/blood/oracle-primary-kernels.ts`) answers both families.
 
+**Phase 4 batch 22 — `market-stage` and `pool-score` Blood primary (2026-12-28).**
+Both fixture-backed families are now Blood primary through the shared primary batch
+path (`runBloodKernelBatchPrimary`), dispatching the persistent worker regardless of
+`PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin on the
+live paths.
+
+- **`market-stage`.** `engine/blood-market-stage-kernels.ts` dispatches the ENTER posture
+  kernels (`market_stage_entry_action`, `market_stage_blocks_enter`,
+  `market_stage_fee_floor_mult_bps`, `market_stage_size_mult_bps`) over the stage code
+  (0 unknown, 1 growth, 2 reversal, 3 thin, 4 crash) and integer-bps multipliers projected
+  at the ingestion edge from the configured multipliers. The retired TS twin is
+  `resolveMarketStageEntryPolicy` (and its private clamp helpers) in
+  `engine/market-stage-policy.ts`; the shared policy types/constants and the float
+  `applyMarketStageSizeMult` stay TypeScript. Caller migrated: `engine/cycle/live-decision-risk.ts`
+  (`currentMarketStagePolicy` is now async; the crash block, thin fee-floor and thin size
+  throttle gates await it). Skipped parts that stay TypeScript: the pure float stage
+  classifier (`classifyMarketStage` in `engine/market-stage.ts` — SOL SMA spread, fee
+  altitude, herding, crash drawdown), the config-bound validation, and the float ENTER-size
+  multiplication.
+- **`pool-score`.** `engine/blood-pool-score-kernels.ts` dispatches the integer penalty
+  ladder (`pool_score_penalty_bps`) and final centi clamp (`pool_score_final`) for one
+  projected row. `engine/pool-score.ts` now exposes `computePoolScore` as async dispatching
+  that kernel; the retired TS twins are `poolScorePenaltyBps` (the tier/bps ladder) and
+  `poolScoreFinalCenti` (the integer clamp). Callers migrated: `engine/cycle/scan-universe.ts`
+  rebuilds the active scan set by scoring each discovered universe row through the kernel
+  (`rebuildPoolsToScan` / `refreshPoolsToScan` are async and the program lifecycle awaits
+  them); `engine/scan-set.ts` keeps the pure ordering (`buildActiveScanSet` takes the
+  precomputed `poolScoresByAddress`); `cli/scan-diag.ts` awaits `computePoolScore` for the
+  diagnostic table. Skipped parts that stay TypeScript: every float component curve
+  (trading activity, LP-activity TVL trend, LP daily fee stability, log-depth liquidity),
+  the renormalized weighted average, the unknown-input projections, the penalty label flags
+  (display-only strings), and the triage ordering.
+- **Failure policy per gate.** `market-stage` fails **OPEN** to the documented no-opinion
+  posture (`action: "none"`, `blockEnter: false`, multipliers 1): the posture is an opt-in,
+  ENTER-only overlay whose classifier already fails open to `unknown` on missing inputs, so
+  an unavailable kernel never blocks or shrinks an ENTER it cannot classify and never touches
+  EXIT/REBALANCE. `pool-score` fails **CLOSED** to an unscored result (`score: null`,
+  `status: "insufficient_data"`, neutral `penaltyBps: 10000`): the score is diagnostic and
+  ordering-only, so a missing kernel never fabricates a numeric score and ordering falls
+  back to the measured-APR order. Out-of-grid projections (non-integer/bps overflow) apply
+  the same per-family policy.
+- **Kept as frozen oracle:** `native/blood/fixtures/market-stage-cases.json` (62 rows) and
+  `native/blood/fixtures/pool-score-cases.json` (312 rows) are unchanged; their generators
+  and parity checks (`scripts/blood/gen-market-stage-fixtures.ts`, `parity-market-stage.ts`,
+  `gen-pool-score-fixtures.ts`, `parity.ts`) reproduce them byte-for-byte from the frozen
+  fixture-authoring oracles `scripts/blood/oracle-market-stage.ts` and
+  `scripts/blood/oracle-pool-score.ts`; the test-only serve shim answers both families
+  (`scripts/blood/oracle-primary-kernels.ts`) and `bench/blood-market-stage-pool-score-primary.test.ts`
+  covers primary dispatch with both flags off and both failure policies.
+
 Frozen oracle map (Blood-primary families; the committed fixture table is the contract):
 
 | Family | Fixture | Frozen oracle / parity | Generator |
@@ -2628,6 +2677,8 @@ Frozen oracle map (Blood-primary families; the committed fixture table is the co
 | `copy-signal` | `copy-signal-cases.json` | `oracle-copy-signal.ts` + `parity-copy-signal.ts` | `gen-copy-signal-fixtures.ts` |
 | `rebalance-force` | `rebalance-force-cases.json` | `oracle-rebalance-force.ts` + `parity-rebalance-force.ts` | `gen-rebalance-force-fixtures.ts` |
 | `exit-impact` | `exit-impact-cases.json` | `oracle-exit-impact.ts` + `parity.ts` | `gen-exit-impact-fixtures.ts` |
+| `market-stage` | `market-stage-cases.json` | `oracle-market-stage.ts` + `parity-market-stage.ts` | `gen-market-stage-fixtures.ts` |
+| `pool-score` | `pool-score-cases.json` | `oracle-pool-score.ts` + `parity.ts` | `gen-pool-score-fixtures.ts` |
 
 | `cooldown` / `low-yield` / `cooldown-win` | cooldown fixtures | pending #1188 (left untouched) | pending #1188 |
 

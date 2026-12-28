@@ -350,7 +350,9 @@ export function runLiveProgramLifecycle(
         rt.config.paperTrading === true,
       );
       rt.reconcileRequestedPools.clear();
-      rt.refreshPoolsToScan(reconcileResult);
+      yield* Effect.tryPromise(() => rt.refreshPoolsToScan(reconcileResult)).pipe(
+        Effect.catch(() => Effect.void),
+      );
       yield* rt.maybeScheduleTxHistoryBackfill(new Set(reconcilePools));
       yield* rt.claimAllFees();
       yield* checkForAutoUpdate(rt.config, rt.db);

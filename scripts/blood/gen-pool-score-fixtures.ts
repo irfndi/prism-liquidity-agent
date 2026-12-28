@@ -15,12 +15,12 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  poolScoreFinalCenti,
-  poolScorePenaltyBps,
-  type PenaltyInput,
-} from "../../engine/pool-score.js";
+  poolScoreFinalCentiOracle,
+  poolScorePenaltyBpsOracle,
+  type PoolScorePenaltyInput,
+} from "./oracle-pool-score.js";
 
-export interface FixtureCase extends PenaltyInput {
+export interface FixtureCase extends PoolScorePenaltyInput {
   readonly name: string;
   /** Integer-centi weighted score fed to `pool_score_final`. */
   readonly weighted_centi: number;
@@ -201,7 +201,7 @@ export function buildFixture(): ReadonlyArray<FixtureRow> {
   }
   return cases.map((c) => {
     // Unknown is a known-flag in the integer domain, never a magic value.
-    const penaltyBps = poolScorePenaltyBps(c).bps;
+    const penaltyBps = poolScorePenaltyBpsOracle(c).bps;
     return {
       name: c.name,
       depth_known: c.depthUsd !== null,
@@ -217,7 +217,7 @@ export function buildFixture(): ReadonlyArray<FixtureRow> {
       volume24h_usd: c.volume24hUsd,
       weighted_centi: c.weighted_centi,
       expectedPenaltyBps: penaltyBps,
-      expectedFinalCenti: poolScoreFinalCenti(c.weighted_centi, penaltyBps),
+      expectedFinalCenti: poolScoreFinalCentiOracle(c.weighted_centi, penaltyBps),
     };
   });
 }

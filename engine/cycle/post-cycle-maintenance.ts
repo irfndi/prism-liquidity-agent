@@ -1830,7 +1830,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       yield* rt.refreshLaunchScan(Date.now());
       // The universe refresh may have rebuilt the market top-K — make the
       // fresh active set visible to the "no pools" check and the scan loop.
-      rt.rebuildPoolsToScan();
+      yield* Effect.tryPromise(() => rt.rebuildPoolsToScan()).pipe(Effect.catch(() => Effect.void));
       yield* rt.forkScanSetTokenRiskPrefetch();
       yield* rt.prefetchDatapiDetailsForCycle();
       yield* rt.prefetchColdPathCachesForCycle();

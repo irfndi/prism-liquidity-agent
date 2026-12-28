@@ -1,5 +1,6 @@
 import type { DiscoveredPool } from "./contracts/adapter-types.js";
-import { computePoolScore, poolScoreInputFromDiscoveredPool } from "./pool-score.js";
+import type { PoolScoreKernelDeps } from "./blood-pool-score-kernels.js";
+import { computePoolScores, poolScoreInputFromDiscoveredPool } from "./pool-score.js";
 import type { PoolSnapshot } from "./types.js";
 
 /** Minimum snapshot-window span before a measured drift replaces the proxy.
@@ -99,7 +100,7 @@ export function mergePoolSet(target: Array<string>, poolSet: ReadonlySet<string>
  *  `measured` is the provenance flag the fee gates use: a modeled
  *  (gecko/DexScreener base-rate) or fabricated (heuristic) APR is NOT
  *  measured, so it can never rank a candidate. */
-export interface MeasuredFeeApr {
+interface MeasuredFeeApr {
   readonly feeAprPct: number;
   readonly measured: boolean;
 }
@@ -107,7 +108,7 @@ export interface MeasuredFeeApr {
 /** Address index over the discovered-pool rows the caller already holds
  *  (market top-K + launch radar). Zero extra RPC: the pool score is computed
  *  from these certified rows plus the explicit clock. */
-export function buildDiscoveredPoolsByAddress(
+function buildDiscoveredPoolsByAddress(
   groups: ReadonlyArray<Iterable<{ readonly pool: DiscoveredPool }>>,
 ): Map<string, DiscoveredPool> {
   const byAddress = new Map<string, DiscoveredPool>();
@@ -115,6 +116,34 @@ export function buildDiscoveredPoolsByAddress(
     for (const rank of group) byAddress.set(rank.pool.address, rank.pool);
   }
   return byAddress;
+}
+
+/** Precompute the Blood-primary composite pool scores for one scan-set rebuild:
+ *  discovered rows keyed by pool address plus the async `pool-score` kernel
+ *  verdict each candidate is ordered by. Kernel failures surface as `null`
+ *  (measured-APR fallback order), never a fabricated score. */
+export async function computeScanSetPoolScores(
+  groups: ReadonlyArray<Iterable<{ readonly pool: DiscoveredPool }>>,
+  nowMs: number,
+  deps: PoolScoreKernelDeps = {},
+): Promise<{
+  readonly discoveredPoolsByAddress: Map<string, DiscoveredPool>;
+  readonly poolScoresByAddress: Map<string, number | null>;
+}> {
+  const discoveredPoolsByAddress = buildDiscoveredPoolsByAddress(groups);
+  const entries = [...discoveredPoolsByAddress].map(([poolAddress, discovered]) => ({
+    poolAddress,
+    input: poolScoreInputFromDiscoveredPool(discovered, { nowMs }),
+  }));
+  const scored = await computePoolScores(
+    entries.map((entry) => entry.input),
+    deps,
+  );
+  const poolScoresByAddress = new Map<string, number | null>();
+  entries.forEach((entry, index) =>
+    poolScoresByAddress.set(entry.poolAddress, scored[index]?.score ?? null),
+  );
+  return { discoveredPoolsByAddress, poolScoresByAddress };
 }
 
 /** The APR that MAY order a candidate: the pool's last measured fee APR, or
@@ -180,15 +209,12 @@ function compareRankedCandidates(a: RankedCandidate, b: RankedCandidate): number
 function orderCandidatesByPoolScore(
   candidates: ReadonlyArray<string>,
   feeAprByPool: ReadonlyMap<string, MeasuredFeeApr> | undefined,
+  poolScoresByAddress: ReadonlyMap<string, number | null> | undefined,
   discoveredPoolsByAddress: ReadonlyMap<string, DiscoveredPool> | undefined,
-  nowMs: number | undefined,
 ): Array<string> {
   const ranked: RankedCandidate[] = candidates.map((pool, index) => {
     const discovered = discoveredPoolsByAddress?.get(pool);
-    const score =
-      discovered === undefined
-        ? null
-        : computePoolScore(poolScoreInputFromDiscoveredPool(discovered, { nowMs })).score;
+    const score = discovered === undefined ? null : (poolScoresByAddress?.get(pool) ?? null);
     return {
       pool,
       index,
@@ -220,7 +246,7 @@ function orderCandidateTail(args: {
   readonly pinnedPoolAddresses: ReadonlySet<string>;
   readonly feeAprByPool: ReadonlyMap<string, MeasuredFeeApr> | undefined;
   readonly discoveredPoolsByAddress: ReadonlyMap<string, DiscoveredPool> | undefined;
-  readonly nowMs: number | undefined;
+  readonly poolScoresByAddress: ReadonlyMap<string, number | null> | undefined;
   readonly pendingTail: ReadonlyArray<string> | undefined;
 }): Array<string> {
   const candidateSet = new Set(args.candidates);
@@ -236,8 +262,8 @@ function orderCandidateTail(args: {
   const ranked = orderCandidatesByPoolScore(
     discovered,
     args.feeAprByPool,
+    args.poolScoresByAddress,
     args.discoveredPoolsByAddress,
-    args.nowMs,
   );
   return [...pending, ...pinned, ...ranked];
 }
@@ -280,7 +306,7 @@ export function nextPendingTail(args: {
  * tail (the cycle-budget skip below relies on that ordering). Pure so the
  * held-pool survival + ordering invariants are unit-testable without the
  * program harness. */
-export function buildActiveScanSet(args: {
+export interface BuildActiveScanSetArgs {
   readonly approvedPoolAddresses: ReadonlyArray<string>;
   readonly marketScanPools: ReadonlySet<string>;
   readonly autonomousCandidatePools: ReadonlySet<string>;
@@ -294,12 +320,14 @@ export function buildActiveScanSet(args: {
    *  rows rank the tail; absent = discovery order. */
   readonly feeAprByPool?: ReadonlyMap<string, MeasuredFeeApr> | undefined;
   /** Discovered universe rows (market top-K + launch radar) keyed by pool
-   *  address; the composite pool score is computed from these rows with zero
-   *  extra RPC. Absent = measured-APR fallback ordering. */
+   *  address; the caller precomputes the Blood `pool-score` composites from
+   *  these rows with zero extra RPC. Absent = measured-APR fallback ordering. */
   readonly discoveredPoolsByAddress?: ReadonlyMap<string, DiscoveredPool> | undefined;
-  /** Explicit clock for pool-score age (never read from the wall clock here). */
-  readonly nowMs?: number | undefined;
-}): Array<string> {
+  /** Composite Blood pool-score values keyed by pool address (null = unscored). */
+  readonly poolScoresByAddress?: ReadonlyMap<string, number | null> | undefined;
+}
+
+export function buildActiveScanSet(args: BuildActiveScanSetArgs): Array<string> {
   const held: Array<string> = [];
   mergePoolSet(held, args.heldPoolAddresses);
   const candidates: Array<string> = [];
@@ -321,7 +349,7 @@ export function buildActiveScanSet(args: {
     pinnedPoolAddresses: new Set(args.approvedPoolAddresses),
     feeAprByPool: args.feeAprByPool,
     discoveredPoolsByAddress: args.discoveredPoolsByAddress,
-    nowMs: args.nowMs,
+    poolScoresByAddress: args.poolScoresByAddress,
     pendingTail: args.pendingTail,
   });
   return [...held, ...ordered];

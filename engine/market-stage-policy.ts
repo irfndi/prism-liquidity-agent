@@ -1,5 +1,5 @@
 /**
- * Pure market-stage ENTER posture policy (Issue #574 Slice 3).
+ * Market-stage ENTER posture policy (Issue #574 Slice 3).
  *
  * Deterministic, zero-IO mapping from the pure classifier's stage
  * (`engine/market-stage.ts`) to an ENTER-only posture:
@@ -10,9 +10,11 @@
  *                                   scale ENTER size down (never blocks EXIT)
  *   - growth / reversal / unknown -> no opinion (fail-open; unknown never blocks)
  *
- * Nothing here ever touches EXIT, REBALANCE, cooldowns, or risk gates. The
- * runtime ENTER-tail call sites consume this decision; the Lean kernels
- * `market_stage_entry_action` / `market_stage_*_mult_bps` mirror it.
+ * Nothing here ever touches EXIT, REBALANCE, cooldowns, or risk gates. Since
+ * Phase 4 batch 22 the posture decision is Blood primary
+ * (`resolveMarketStageEntryPolicyKernel` in `engine/blood-market-stage-kernels.ts`)
+ * over the integer `market-stage` kernel family; this module keeps the shared
+ * policy types/constants and the float ENTER-size scaling.
  */
 
 import type { MarketStage } from "./market-stage.js";
@@ -41,58 +43,6 @@ export interface MarketStagePolicyInput {
   readonly stage: MarketStage;
   readonly feeFloorMult?: number | undefined;
   readonly sizeMult?: number | undefined;
-}
-
-function clampFeeFloorMult(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT;
-  }
-  return Math.max(
-    MIN_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
-    Math.min(MAX_MARKET_STAGE_THIN_FEE_FLOOR_MULT, value),
-  );
-}
-
-function clampSizeMult(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return DEFAULT_MARKET_STAGE_THIN_SIZE_MULT;
-  }
-  return Math.max(
-    MIN_MARKET_STAGE_THIN_SIZE_MULT,
-    Math.min(MAX_MARKET_STAGE_THIN_SIZE_MULT, value),
-  );
-}
-
-const NO_OPINION: MarketStagePolicyDecision = {
-  action: "none",
-  blockEnter: false,
-  feeFloorMult: 1,
-  sizeMult: 1,
-};
-
-/**
- * Resolve the ENTER-only posture for a classified stage.
- *
- * Unknown, growth, reversal, and disabled-policy states all return the no-op
- * decision (blockEnter=false, multipliers=1), so an unknown/unmeasured stage
- * never changes an ENTER.
- */
-export function resolveMarketStageEntryPolicy(
-  input: MarketStagePolicyInput,
-): MarketStagePolicyDecision {
-  if (!input.enabled) return NO_OPINION;
-  if (input.stage === "crash") {
-    return { action: "block", blockEnter: true, feeFloorMult: 1, sizeMult: 1 };
-  }
-  if (input.stage === "thin") {
-    return {
-      action: "throttle",
-      blockEnter: false,
-      feeFloorMult: clampFeeFloorMult(input.feeFloorMult),
-      sizeMult: clampSizeMult(input.sizeMult),
-    };
-  }
-  return NO_OPINION;
 }
 
 /** Apply the thin-stage size multiplier to an ENTER size (never increases it). */
