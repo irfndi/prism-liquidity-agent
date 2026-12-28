@@ -678,6 +678,201 @@ function clmmPaperAnswer(family: string, rawArgs: string | undefined): ServeResu
 }
 /* oxlint-enable complexity */
 
+interface OpsMarketGuardShimDoc {
+  halt_blocks_enter?: Array<{ name: string; action: string; halted: boolean }>;
+  pool_count_blocks_enter?: Array<{
+    name: string;
+    action: string;
+    pool_present: boolean;
+    open_in_pool: number;
+    max_per_pool: number;
+  }>;
+  halt_armed?: Array<{
+    name: string;
+    rolling_neg: boolean;
+    rolling_mag_c: number;
+    threshold_mag_c: number;
+  }>;
+  halt_armed_since?: Array<{
+    name: string;
+    has_post: boolean;
+    rolling_neg: boolean;
+    rolling_mag_c: number;
+    threshold_mag_c: number;
+  }>;
+  rwa_market_hours?: Array<{
+    name: string;
+    enabled: boolean;
+    is_rwa: boolean;
+    market_open: boolean;
+    has_open_position: boolean;
+  }>;
+  volume_auth_fee_ceiling?: Array<{
+    name: string;
+    has_config: boolean;
+    base_bps: number;
+    dynamic_bps: number;
+  }>;
+  volume_auth_fee_outlier?: Array<{
+    name: string;
+    measured: boolean;
+    fee_bps: number;
+    has_config: boolean;
+    base_bps: number;
+    dynamic_bps: number;
+  }>;
+  resolve_probe_aux?: Array<{
+    name: string;
+    probes: Array<{ chunk: number; outcome: number }>;
+    floor: number | null;
+  }>;
+  settlement_retry_state?: Array<{
+    name: string;
+    prepared_no_sig: boolean;
+    transient: boolean;
+    expired: boolean;
+  }>;
+}
+
+function opsFeeCeiling(hasConfig: boolean, baseBps: number, dynamicBps: number): number {
+  if (!hasConfig) return 200;
+  return Math.max(200, baseBps + dynamicBps + 100);
+}
+
+// oxlint-disable-next-line complexity -- test-only shim mirrors every ops-market-guards row shape.
+function opsMarketGuardAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<OpsMarketGuardShimDoc>(rawArgs);
+  const rows: unknown[] = [];
+  for (const c of args.halt_blocks_enter ?? []) {
+    rows.push({
+      family: "halt_blocks_enter",
+      name: c.name,
+      blocks: c.action === "ENTER" && c.halted,
+    });
+  }
+  for (const c of args.pool_count_blocks_enter ?? []) {
+    rows.push({
+      family: "pool_count_blocks_enter",
+      name: c.name,
+      blocks: c.action === "ENTER" && c.pool_present && c.max_per_pool <= c.open_in_pool,
+    });
+  }
+  for (const c of args.halt_armed ?? []) {
+    rows.push({
+      family: "halt_armed",
+      name: c.name,
+      halts: c.rolling_neg && c.threshold_mag_c < c.rolling_mag_c,
+    });
+  }
+  for (const c of args.halt_armed_since ?? []) {
+    rows.push({
+      family: "halt_armed_since",
+      name: c.name,
+      halts: c.has_post && c.rolling_neg && c.threshold_mag_c < c.rolling_mag_c,
+    });
+  }
+  for (const c of args.rwa_market_hours ?? []) {
+    const blockEnter = c.enabled && c.is_rwa && !c.market_open;
+    rows.push({
+      family: "rwa_market_hours",
+      name: c.name,
+      block_enter: blockEnter,
+      exit: blockEnter && c.has_open_position,
+    });
+  }
+  for (const c of args.volume_auth_fee_ceiling ?? []) {
+    rows.push({
+      family: "volume_auth_fee_ceiling",
+      name: c.name,
+      ceiling_bps: opsFeeCeiling(c.has_config, c.base_bps, c.dynamic_bps),
+    });
+  }
+  for (const c of args.volume_auth_fee_outlier ?? []) {
+    const ceiling = opsFeeCeiling(c.has_config, c.base_bps, c.dynamic_bps);
+    rows.push({
+      family: "volume_auth_fee_outlier",
+      name: c.name,
+      outlier: c.measured && (c.fee_bps < 2 || ceiling < c.fee_bps),
+    });
+  }
+  for (const c of args.resolve_probe_aux ?? []) {
+    let chosen = c.floor;
+    for (const probe of c.probes) {
+      if (probe.outcome === 2) {
+        chosen = probe.chunk;
+        break;
+      }
+      if (probe.outcome === 1) chosen = probe.chunk;
+    }
+    rows.push({ family: "resolve_probe_aux", name: c.name, chunk: chosen });
+  }
+  for (const c of args.settlement_retry_state ?? []) {
+    const state = c.expired ? 0 : c.prepared_no_sig ? 2 : c.transient ? 1 : 0;
+    rows.push({ family: "settlement_retry_state", name: c.name, state });
+  }
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+interface NormalBidAskShimCase {
+  name: string;
+  enabled: boolean;
+  is_major: boolean;
+  active_bin_id: number;
+  bin_step_milli: number;
+  dip_offset_pct_micros: number;
+  half_width_bins: number;
+  max_bins: number;
+  min_band_bins: number;
+  empty_margin_bins: number;
+  dip_offset_bins: number;
+}
+
+function normalBidAskAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: NormalBidAskShimCase[] }>(rawArgs);
+  // oxlint-disable-next-line complexity -- test-only shim mirrors the integer kernel laws.
+  const rows = (args.cases ?? []).map((c) => {
+    const eligible =
+      c.enabled &&
+      !c.is_major &&
+      0 < c.bin_step_milli &&
+      0 < c.half_width_bins &&
+      2 <= c.max_bins &&
+      1 <= c.min_band_bins &&
+      c.dip_offset_pct_micros < 1_000_000 &&
+      1 <= c.empty_margin_bins &&
+      1 <= c.dip_offset_bins;
+    if (!eligible) {
+      return {
+        name: c.name,
+        eligible: false,
+        lower_bin_id: null,
+        upper_bin_id: null,
+        band_bins: null,
+        strategy_bidask: false,
+        force_single_sided_y: false,
+      };
+    }
+    const maxBand = c.max_bins > 0 ? c.max_bins - 1 : 0;
+    const floor = Math.min(Math.max(1, c.min_band_bins), maxBand);
+    const fullSpan = 2 * c.half_width_bins + 1;
+    const dipTotal = c.empty_margin_bins + c.dip_offset_bins;
+    const target = fullSpan > dipTotal ? fullSpan - dipTotal : 0;
+    const band = Math.min(Math.max(target, floor), maxBand);
+    const upper = c.active_bin_id - c.empty_margin_bins - c.dip_offset_bins;
+    const lower = upper - band + 1;
+    return {
+      name: c.name,
+      eligible: true,
+      lower_bin_id: lower,
+      upper_bin_id: upper,
+      band_bins: band,
+      strategy_bidask: true,
+      force_single_sided_y: true,
+    };
+  });
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 /** Frozen copy of the retired Token-2022 per-entry reject law. */
 function token2022EntryRejects(kind: number, configUnsafe: boolean, allow: boolean): boolean {
   if (kind === 1) return configUnsafe && !allow;
@@ -1022,6 +1217,10 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return cooldownAnswer(family, rawArgs);
     case "clmm-paper":
       return clmmPaperAnswer(family, rawArgs);
+    case "ops-market-guards":
+      return opsMarketGuardAnswer(family, rawArgs);
+    case "normal-bidask":
+      return normalBidAskAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

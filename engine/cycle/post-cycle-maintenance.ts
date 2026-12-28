@@ -36,9 +36,10 @@ import { reportPnlAuditAlarm } from "./pnl-audit-alert.js";
 import {
   REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY,
   parseRealizedPnlHaltOverrideBaseline,
-  rollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltSignal,
-  rollingRealizedPnlHaltedSolFromCloses as rollingRealizedPnlHaltSignalSol,
+  trailingRealizedPnlSumSol,
+  trailingRealizedPnlSumUsd,
 } from "../pnl-halt.js";
+import { rollingPnlHaltKernel } from "../blood-ops-market-guards-kernels.js";
 import { solPriceOrNull } from "../pnl.js";
 import { consecutiveLossStreaksByPool } from "../pool-pnl-kill-switch.js";
 import { readClosedLedgerForCycle as readClosedLedgerCycle } from "./closed-ledger-read.js";
@@ -622,16 +623,22 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       const closesForHalt = yield* rt.db
         .getRecentClosedRealizations({ limit: haltWindow, useSol, sinceClosedAtMs })
         .pipe(Effect.catch(() => Effect.succeed([])));
-      const halted = useSol
-        ? rollingRealizedPnlHaltSignalSol(closesForHalt, haltWindow, solThreshold, {
-            sinceClosedAtMs,
-          })
-        : rollingRealizedPnlHaltSignal(
-            closesForHalt,
-            haltWindow,
-            rt.config.realizedPnLHaltThresholdUsd ?? -20,
-            { sinceClosedAtMs },
-          );
+      const thresholdUsd = rt.config.realizedPnLHaltThresholdUsd ?? -20;
+      const rollingSum = useSol
+        ? trailingRealizedPnlSumSol(closesForHalt, haltWindow, { sinceClosedAtMs })
+        : trailingRealizedPnlSumUsd(closesForHalt, haltWindow, { sinceClosedAtMs });
+      const haltVerdict = yield* failOpenPromise(
+        "cycle.rolling-pnl-halt-blood",
+        () =>
+          rollingPnlHaltKernel({
+            sum: rollingSum,
+            threshold: useSol ? solThreshold : thresholdUsd,
+            scale: useSol ? 1_000_000 : 100,
+          }),
+        () => null,
+      );
+      // Fail SAFE: an unavailable kernel never freezes the engine.
+      const halted = haltVerdict ?? false;
       if (halted) {
         const thresholdText = useSol
           ? `${solThreshold.toFixed(4)} SOL`

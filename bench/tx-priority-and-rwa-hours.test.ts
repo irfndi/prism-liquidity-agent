@@ -25,13 +25,13 @@ import {
   type PriorityFeeSelection,
 } from "../engine/tx-priority.js";
 import {
-  evaluateRwaMarketHoursGate,
   isNyseEarlyClose,
   isNyseMarketHoliday,
   isUsEquityMarketOpen,
   nyseEarlyCloseKeysForYear,
   nyseHolidayKeysForYear,
 } from "../engine/market-hours.js";
+import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../engine/ops-market-guards-replay.js";
 import {
   applyConfigTomlLayer,
   configTomlPath,

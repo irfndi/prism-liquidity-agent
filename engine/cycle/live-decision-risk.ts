@@ -80,6 +80,8 @@ import {
   WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
   WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
 } from "../blood-policy-kernels.js";
+import { opsRiskGuardsKernel } from "../blood-ops-market-guards-kernels.js";
+import type { RiskOpsGuardOverrides } from "../contracts/strategy-and-risk.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
 import * as Effect from "effect/Effect";
@@ -96,12 +98,19 @@ function applyRwaMarketHoursEnterGate(
   frame: LivePoolFrame,
   rt: LiveProgramRuntime,
   decision: AgentDecision,
-): string | null {
-  if (decision.action !== "ENTER") return null;
-  const reason = rwaMarketHoursEnterBlockReason(Date.now(), frame.pool, rt.config);
-  if (reason === null) return null;
-  decision.reasoning = `${reason} — ${decision.reasoning}`;
-  return reason;
+): Effect.Effect<string | null> {
+  if (decision.action !== "ENTER") return Effect.succeed(null);
+  return failOpenPromise(
+    "cycle.rwa-market-hours-enter-blood",
+    () => rwaMarketHoursEnterBlockReason(Date.now(), frame.pool, rt.config),
+    () => null,
+  ).pipe(
+    Effect.map((reason) => {
+      if (reason === null) return null;
+      decision.reasoning = `${reason} — ${decision.reasoning}`;
+      return reason;
+    }),
+  );
 }
 
 /** Risk verdict resolution for one decision (RWA block, pause, HOLD, evaluate). */
@@ -124,8 +133,31 @@ function resolveDecisionRiskResult(
     const deploysFreshCapital =
       decision.action === "ENTER" ||
       (decision.action === "REBALANCE" && decision.rebalanceParams?.topUp !== undefined);
+    const openInPool = riskCtx.openPositions.filter(
+      (position) => position.poolAddress === decision.poolAddress,
+    ).length;
+    const opsGuardVerdict = yield* failOpenPromise(
+      "cycle.ops-market-guards-risk-blood",
+      () =>
+        opsRiskGuardsKernel({
+          isEnter: deploysFreshCapital,
+          halted: riskCtx.rollingRealizedPnlHalted === true,
+          poolPresent: decision.poolAddress !== "",
+          openInPool,
+          maxPerPool: rt.config.maxPositionsPerPool,
+        }),
+      () => null,
+    );
+    // Fail CLOSED: an unavailable risk-guard kernel blocks fresh capital.
+    const opsGuards: RiskOpsGuardOverrides =
+      opsGuardVerdict === null
+        ? { haltBlocksEnter: true, poolCountBlocksEnter: true }
+        : {
+            haltBlocksEnter: opsGuardVerdict.haltBlocks,
+            poolCountBlocksEnter: opsGuardVerdict.poolCapBlocks,
+          };
     if (!deploysFreshCapital) {
-      return rt.risk.evaluate(decision, riskCtx, undefined, capitalExit);
+      return rt.risk.evaluate(decision, riskCtx, undefined, capitalExit, opsGuards);
     }
     const exposureUsd = riskCtx.openPositions
       .filter((p) => p.poolAddress === decision.poolAddress)
@@ -146,7 +178,7 @@ function resolveDecisionRiskResult(
         ),
       () => WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
     );
-    return rt.risk.evaluate(decision, riskCtx, overrides, capitalExit);
+    return rt.risk.evaluate(decision, riskCtx, overrides, capitalExit, opsGuards);
   });
 }
 
@@ -583,7 +615,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // launch/runner, hot-window, fallen-angel and applied
       // agent proposals) passes through this risk tail, so the closed-session
       // block + audit tag live here once. Disabled/non-RWA/open stays inert.
-      const rwaBlockReason = applyRwaMarketHoursEnterGate(frame, rt, decision);
+      const rwaBlockReason = yield* applyRwaMarketHoursEnterGate(frame, rt, decision);
       const riskResult: RiskResult = yield* resolveDecisionRiskResult(
         rt,
         decision,

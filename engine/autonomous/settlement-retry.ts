@@ -5,6 +5,7 @@ import { createLogger } from "../logger.js";
 import type { AdapterApi, DbApi } from "../services.js";
 import type { AutonomousTokenMode, SettlementJobRecord } from "../types.js";
 import { nextSettlementRetryAt } from "./safety-pauses.js";
+import { settlementRetryStateKernel } from "../blood-ops-market-guards-kernels.js";
 
 const logger = createLogger("autonomous-runtime");
 
@@ -158,30 +159,44 @@ export function persistenceFailedJob<T>(
   return transientFailedJob(job, now, error, job.attempts + 1, now >= job.expiresAt);
 }
 
-export function retryableJob<T>(
+/**
+ * Blood-primary settlement retry state machine (`settlement_retry_state`).
+ * The error-string transient classification stays TypeScript host projection.
+ * Failure policy: keep the job retryable within expiry (or prepared when no
+ * signature exists, never re-quoting an ambiguous prepared settlement);
+ * expired jobs terminalize.
+ */
+export async function retryableJob<T>(
+  job: SettlementJobRecord,
+  now: number,
+  error: T,
+): Promise<SettlementJobRecord> {
+  const attempts = job.attempts + 1;
+  const expired = now >= job.expiresAt;
+  const preparedNoSig = job.status === "prepared" && job.txSignature === null;
+  const transient = isTransientSettlementError(error);
+  const state =
+    (await settlementRetryStateKernel({ preparedNoSig, transient, expired })) ??
+    (expired ? 0 : preparedNoSig ? 2 : 1);
+  if (state === 2) return ambiguousPreparedJob(job, now, error, attempts, expired);
+  if (state === 1) return transientFailedJob(job, now, error, attempts, expired);
+  if (preparedNoSig) return ambiguousPreparedJob(job, now, error, attempts, expired);
+  if (transient) return transientFailedJob(job, now, error, attempts, expired);
+  return terminalFailedJob(job, now, error, attempts);
+}
+
+/** Synchronous fail-safe used only when the retry-state promise itself rejects. */
+export function retryableJobFailSafe<T>(
   job: SettlementJobRecord,
   now: number,
   error: T,
 ): SettlementJobRecord {
   const attempts = job.attempts + 1;
   const expired = now >= job.expiresAt;
-  // A `prepared` job with no signature is DURABLE AMBIGUOUS: a crash (or a
-  // persist failure) may have happened between prepare and broadcast, so
-  // re-quoting risks selling the same tokens twice. Never flip it back to
-  // `retryable`; keep `prepared` (with backoff) until expiry terminalizes it
-  // for operator reconciliation.
-  if (job.status === "prepared" && job.txSignature === null) {
-    return ambiguousPreparedJob(job, now, error, attempts, expired);
-  }
-  // Deterministic non-transient failures (insufficient funds, invalid params,
-  // malformed payloads) will not fix themselves by retrying — terminalize them
-  // cleanly instead of retrying/reviving forever. Transient failures (rate
-  // limits, network blips) retry unbounded WITHIN the max-pending window;
-  // expiry bounds every path.
-  if (!isTransientSettlementError(error)) {
-    return terminalFailedJob(job, now, error, attempts);
-  }
-  return transientFailedJob(job, now, error, attempts, expired);
+  const preparedNoSig = job.status === "prepared" && job.txSignature === null;
+  if (expired) return terminalFailedJob(job, now, error, attempts);
+  if (preparedNoSig) return ambiguousPreparedJob(job, now, error, attempts, false);
+  return transientFailedJob(job, now, error, attempts, false);
 }
 
 export function reconciliationJob<T>(

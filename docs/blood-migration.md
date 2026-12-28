@@ -1,10 +1,11 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 36 of the
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 38 of the
 42 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
-`ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage` and
-`pool-score` are the latest Blood-primary additions; the remaining 6 fixture-covered kernel
+`ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
+`pool-score`, `ops-market-guards`, and `normal-bidask` are the latest
+Blood-primary additions; the remaining 4 fixture-covered kernel
 families are not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -33,27 +34,26 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Blood-primary kernel families (36, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (38, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
 blood:probe` currently covers the original 23 families (the two batch-17 additions are
 primary through the shared entry batch; the batch-18 `fee-decay`, `fee-il`, and
 `config-units` additions, the batch-19 `exit-impact` addition, the batch-20
 `falling-knife` and `ta-profit-floor` additions, the batch-21
-`copy-signal`/`rebalance-force` additions and the batch-22 `market-stage` and
-`pool-score` additions are primary through the shared primary path).
+`copy-signal`/`rebalance-force` additions, the batch-22 `market-stage` and
+`pool-score` additions, and the batch-23 `ops-market-guards`/`normal-bidask`
+additions are primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (6).** Every family below has committed
+**Fixture-covered but unwired kernel families (4).** Every family below has committed
 fixtures and passes `verify:blood`; none is called from a production path yet.
 | Family | Fixture rows |
 | --- | --- |
 | `epoch` | 26 |
-| `ops-market-guards` | 577 |
-| `normal-bidask` | 313 |
 | `probe` | 76 |
 | `provenance` | 19 |
 | `robinhood` | 38 |
@@ -1768,6 +1768,63 @@ audit frame document, with goldens `native/blood/golden/pnl-audit/frame-{full,mi
 Both were captured from the retired TypeScript formatters, which are deleted;
 `cli/status.ts` and `cli/pnl-audit.ts` call `requireBloodFrame` and their `--json` paths
 stay untouched and binary-free.
+
+### Phase 4 batch 23 — ops-market-guards + normal-bidask primary
+
+Both families moved from fixture-covered to Blood primary through the shared
+primary batch path (`runBloodKernelBatchPrimary`), with no TypeScript twin on
+the live paths and the committed fixtures/parity/tests preserved.
+
+- **`ops-market-guards`** — all ten integer kernels are wired:
+  `halt_blocks_enter` and `pool_count_blocks_enter` back the live risk gates
+  2a/3a through `RiskOpsGuardOverrides` (the online path dispatches the kernel
+  before `evaluateRisk`; the pure synchronous `decidePool` replay keeps the
+  frozen `engine/ops-market-guards-replay.ts` fallback),
+  `halt_armed_since` backs the once-per-cycle rolling realized-PnL halt
+  signal, `rwa_market_hours_blocks_enter` / `rwa_market_hours_exits` back the
+  RWA market-hours ENTER/EXIT gate helpers,
+  `volume_auth_fee_rate_ceiling_bps` / `volume_auth_fee_rate_outlier` back the
+  volume-authenticity fee-rate band (precomputed at the live/screener
+  hydration edge and passed into `computeMetrics`/`checkVolumeAuthenticity`),
+  `resolve_probe_aux` backs the settlement dyadic-probe selection fold, and
+  `settlement_retry_state` backs `retryableJob`.
+  **Skipped (float/string-dependent TS projections, documented as skipped):**
+  the baseline/null-filtered trailing realized-PnL window sum (USD and SOL,
+  projected to integer magnitudes), the NYSE calendar / DST / pre-close
+  buffer / holiday computation (`isUsEquityMarketOpen`), the float fee-rate
+  bps quantization from pool fee metadata, atomic `bigint` chunk-to-safe-int
+  projection, and the settlement transient error-string regex
+  classification (`isTransientSettlementError`). The retired TS twins are
+  deleted from `engine/risk-service.ts`, `engine/pnl-halt.ts`,
+  `engine/market-hours.ts`, `engine/strategy-service.ts`, and
+  `engine/autonomous/settlement-execution.ts` / `settlement-retry.ts`; the
+  frozen synchronous replay oracle lives in
+  `engine/ops-market-guards-replay.ts` for the pure replay core, fixture
+  generator and parity gate.
+  **Failure policy per gate:** rolling-PnL halt risk gate fails CLOSED
+  (block new capital); per-pool cap risk gate fails CLOSED (refuse ENTER);
+  rolling halt signal fails SAFE (no halt armed, matching the DB-read
+  fail-open policy); RWA ENTER block fails CLOSED (block ENTER); RWA EXIT
+  fails SAFE (never force-liquidate); volume-auth fee-rate band fails CLOSED
+  (apply the outlier penalty); settlement probe selection fails CLOSED (no
+  chunk selected, sale fails retryably); settlement retry state fails SAFE
+  (retryable within expiry, prepared-no-signature never re-quoted, expired
+  terminalizes).
+- **`normal-bidask`** — the four integer kernels
+  (`normal_bidask_eligible`, `normal_bidask_band_bins`,
+  `normal_bidask_upper_bin`, `normal_bidask_lower_bin`) back the live
+  normal-lane below-spot BidAsk planner
+  (`resolveNormalBelowSpotBidAskPlanKernel`). **Skipped float projection:**
+  `dipOffsetBinsForPct` (float log/round step, host-projected to
+  `dip_offset_bins = max(1, |dipOffsetBinsForPct|)`), plus the integer
+  quantization of `binStep` to milli-bins and `dipOffsetPct` to
+  micro-fractions. The mirrored TS resolver is deleted from
+  `engine/normal-bidask-entry.ts`; the frozen synchronous replay oracle
+  lives in `engine/normal-bidask-replay.ts` for the fixture generator,
+  parity gate, deterministic tear simulation and pure unit tests.
+  **Failure policy:** fail SAFE to centered planning (null) when the kernel
+  is unavailable or the inputs are out of the integer grid — never fabricate
+  a below-spot bid shape.
 
 ### The gate and its shape
 

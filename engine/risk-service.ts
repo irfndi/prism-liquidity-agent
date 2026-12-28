@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import type {
   RiskCapitalExitOverrides,
+  RiskOpsGuardOverrides,
   RiskWalletReserveOverrides,
 } from "./contracts/strategy-and-risk.js";
 import * as Layer from "effect/Layer";
@@ -15,6 +16,7 @@ import type {
 } from "./types.js";
 import { shouldHoldForRecovery } from "./strategy-service.js";
 import { replayStopLossBreached } from "./capital-exit-replay.js";
+import { replayHaltBlocksEnter, replayPoolCountBlocksEnter } from "./ops-market-guards-replay.js";
 import { ENTRY_SIZE_FLOOR_USD } from "./entry-sizing.js";
 import { isScaleInRebalance } from "./launch-position.js";
 import { assertFinitePositive } from "./invariants.js";
@@ -92,6 +94,7 @@ export function evaluateRisk(
   ctx: RiskContext,
   walletReserve?: RiskWalletReserveOverrides,
   capitalExit?: RiskCapitalExitOverrides,
+  opsGuards?: RiskOpsGuardOverrides,
 ): RiskResult {
   // 1. EXIT always approved — capital protection must not be gated on
   // confidence: a high CONFIDENCE_THRESHOLD would otherwise block
@@ -105,10 +108,10 @@ export function evaluateRisk(
   const confidenceRejection = checkConfidenceGate(riskConfig, decision);
   if (confidenceRejection !== null) return confidenceRejection;
 
-  const haltRejection = checkRollingPnlHaltGate(decision, ctx);
+  const haltRejection = checkRollingPnlHaltGate(decision, ctx, opsGuards);
   if (haltRejection !== null) return haltRejection;
 
-  const poolCapRejection = checkPerPoolPositionCapGate(riskConfig, decision, ctx);
+  const poolCapRejection = checkPerPoolPositionCapGate(riskConfig, decision, ctx, opsGuards);
   if (poolCapRejection !== null) return poolCapRejection;
 
   const tokenCapRejection = checkPerTokenPositionCapGate(riskConfig, decision, ctx);
@@ -187,8 +190,16 @@ function deploysFreshCapital(decision: AgentDecision): boolean {
 // recomputed each cycle from the DB and auto-lifts when the strategy recovers.
 // Fail-open: absent/false (env disabled or legacy backtest callers) never
 // halts.
-function checkRollingPnlHaltGate(decision: AgentDecision, ctx: RiskContext): RiskResult | null {
-  if (deploysFreshCapital(decision) && ctx.rollingRealizedPnlHalted === true) {
+function checkRollingPnlHaltGate(
+  decision: AgentDecision,
+  ctx: RiskContext,
+  opsGuards?: RiskOpsGuardOverrides,
+): RiskResult | null {
+  if (!deploysFreshCapital(decision)) return null;
+  const blocked =
+    opsGuards?.haltBlocksEnter ??
+    replayHaltBlocksEnter(true, ctx.rollingRealizedPnlHalted === true);
+  if (blocked) {
     return {
       approved: false,
       reason:
@@ -226,13 +237,22 @@ function checkPerPoolPositionCapGate(
   riskConfig: RiskConfig,
   decision: AgentDecision,
   ctx: RiskContext,
+  opsGuards?: RiskOpsGuardOverrides,
 ): RiskResult | null {
   const poolAddress = decision.poolAddress;
   if (decision.action !== "ENTER" || !poolAddress) {
     return null;
   }
   const poolPositions = ctx.openPositions.filter((p) => p.poolAddress === poolAddress);
-  if (poolPositions.length >= riskConfig.maxPositionsPerPool) {
+  const blocked =
+    opsGuards?.poolCountBlocksEnter ??
+    replayPoolCountBlocksEnter(
+      decision.action === "ENTER",
+      Boolean(poolAddress),
+      poolPositions.length,
+      riskConfig.maxPositionsPerPool,
+    );
+  if (blocked) {
     return {
       approved: false,
       reason: perPoolCapReason(poolPositions, riskConfig.maxPositionsPerPool, poolAddress),
@@ -936,8 +956,9 @@ export const RiskLive = (riskConfig: RiskConfig) =>
         ctx: RiskContext,
         walletReserve?: RiskWalletReserveOverrides,
         capitalExit?: RiskCapitalExitOverrides,
+        opsGuards?: RiskOpsGuardOverrides,
       ): RiskResult {
-        return evaluateRisk(riskConfig, decision, ctx, walletReserve, capitalExit);
+        return evaluateRisk(riskConfig, decision, ctx, walletReserve, capitalExit, opsGuards);
       },
     } satisfies RiskApi),
   );
@@ -975,6 +996,7 @@ export const RiskLiveFromConfig: Layer.Layer<RiskService, never, ConfigService> 
         ctx: RiskContext,
         walletReserve?: RiskWalletReserveOverrides,
         capitalExit?: RiskCapitalExitOverrides,
+        opsGuards?: RiskOpsGuardOverrides,
       ): RiskResult {
         return evaluateRisk(
           riskConfigFromAppConfig(config),
@@ -982,6 +1004,7 @@ export const RiskLiveFromConfig: Layer.Layer<RiskService, never, ConfigService> 
           ctx,
           walletReserve,
           capitalExit,
+          opsGuards,
         );
       },
     } satisfies RiskApi);

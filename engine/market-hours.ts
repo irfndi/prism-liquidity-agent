@@ -266,29 +266,6 @@ export function isUsEquityMarketOpen(
   );
 }
 
-interface RwaMarketHoursGateInput {
-  readonly nowMs: number;
-  readonly tokenXMint: string;
-  readonly tokenYMint: string;
-  readonly rwaMints: Iterable<string>;
-  readonly enabled: boolean;
-  readonly preCloseBufferMinutes?: number;
-  readonly hasOpenPosition?: boolean;
-}
-
-interface RwaMarketHoursGateResult {
-  readonly blockEnter: boolean;
-  readonly recommendExit: boolean;
-  readonly reason: string;
-}
-
-function containsMint(rwaMints: Iterable<string>, mint: string): boolean {
-  for (const candidate of rwaMints) {
-    if (candidate === mint) return true;
-  }
-  return false;
-}
-
 function hasAnyRwaMint(rwaMints: Iterable<string> | undefined): boolean {
   if (rwaMints === undefined) return false;
   for (const mint of rwaMints) {
@@ -316,40 +293,4 @@ export function rwaMarketHoursGuardInertWarning(input: {
     "comma-separated tokenized-equity mint addresses to activate it; no default RWA " +
     "mints are assumed because tokenized-equity classification is operator-curated."
   );
-}
-
-/**
- * Pool-level RWA market-hours verdict.
- *
- * - Disabled switch or a pool with no configured RWA mint is fully inert.
- * - While the US equity session is open (after the pre-close buffer): allow
- *   ENTER and keep open positions (`blockEnter: false`, `recommendExit: false`).
- * - While closed (weekend, off-hours, or inside the pre-close buffer): block
- *   new ENTER and recommend EXIT when a position is open, so the LP is not
- *   left quoting into the reopening gap.
- */
-export function evaluateRwaMarketHoursGate(
-  input: RwaMarketHoursGateInput,
-): RwaMarketHoursGateResult {
-  if (input.enabled !== true) {
-    return { blockEnter: false, recommendExit: false, reason: "guard_disabled" };
-  }
-  const poolIsRwa =
-    containsMint(input.rwaMints, input.tokenXMint) ||
-    containsMint(input.rwaMints, input.tokenYMint);
-  if (!poolIsRwa) {
-    return { blockEnter: false, recommendExit: false, reason: "not_rwa_pool" };
-  }
-  const open = isUsEquityMarketOpen(
-    input.nowMs,
-    input.preCloseBufferMinutes ?? DEFAULT_RWA_PRE_CLOSE_BUFFER_MINUTES,
-  );
-  if (open) {
-    return { blockEnter: false, recommendExit: false, reason: "us_equity_market_open" };
-  }
-  return {
-    blockEnter: true,
-    recommendExit: input.hasOpenPosition === true,
-    reason: "us_equity_market_closed",
-  };
 }

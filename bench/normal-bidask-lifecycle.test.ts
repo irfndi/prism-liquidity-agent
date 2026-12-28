@@ -25,7 +25,7 @@ import {
   normalBidAskAboveRangeExitReason,
   shouldSkipGenericRebalanceForNormalBidAsk,
 } from "../engine/normal-bidask-lifecycle.js";
-import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
+import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-replay.js";
 import { dbConfigKey, findDbConfigSpec, parseDbConfigValue } from "../engine/db-config.js";
 import {
   HOT_RELOADABLE_CONFIG_FIELD_NAMES,

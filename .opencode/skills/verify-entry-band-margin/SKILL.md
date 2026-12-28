@@ -71,7 +71,8 @@ Two directions, both observed in production:
   `Math.min(rawDropBins, minDipOffsetBins(halfWidth))`),
   `engine/cycle/entry-geometry.ts` `resolveRunnerBandGeometry` (fails closed
   with `[runner-band]` when `fitsBelowMarketBand` is false), and
-  `engine/normal-bidask-entry.ts` `resolveNormalBelowSpotBidAskPlan` (places
+  `engine/blood-normal-bidask-kernels.ts` `resolveNormalBelowSpotBidAskPlanKernel`
+  (Blood primary; frozen replay `engine/normal-bidask-replay.ts`) (places
   `upper = active - MIN_ENTRY_EMPTY_BIN_MARGIN - dipOffsetBins` with a
   decoupled band width, so its forced-Y band always keeps the margin).
 - `native/lean/PrismFormal/Kernels.lean` — `entry_empty_bin_margin`,
@@ -311,9 +312,9 @@ A check you have never seen fail proves nothing.
 | `scripts/blood/gen-entry-band-fixtures.ts`, `native/blood/fixtures/entry-band-cases.json`, `scripts/blood/parity-entry-band.ts` | 1,680 generated rows from the TS guard oracle (1,275 band: Lean vectors, half widths 0..120 × offsets floor−4..floor+4, seeded sweep; 274 funded_bounds: vectors, boundary grid, seeded sweep; 131 oor_side: vectors, boundaries, Pilly, seeded sweep); `entry-band` parity family registered in `scripts/blood/parity.ts` |
 | `native/blood/policy_guard_kernels.blood`, `scripts/blood/gen-policy-guard-fixtures.ts`, `scripts/blood/parity-policy-guards.ts` | Blood side-orientation twin: `entry_range_compatible` vs `resolveEntryRangeSupport` orientation (260 generous-margin rows in the `policy-guards` family) + Lean `entry_range_*` law replay; margin stays in `entry_band_kernels.blood` |
 | `bench/entry-range-guard.test.ts`, `bench/funded-bounds-oor-side.test.ts`, `bench/entry-dip-band-guard.tear.ts` | real-code companion tests: the guard's own refusals, funded bounds/OOR-side oracle tests, and the planner-exercising tear model that is the real planner-mutation control |
-| `engine/normal-bidask-entry.ts`, `bench/normal-bidask-entry.test.ts` | normal-lane below-spot one-sided BidAsk planner (`resolveNormalBelowSpotBidAskPlan`): forced-Y margin placement, decoupled band width, guard/funded-bounds compatibility, and paper/live explicit-band wiring |
+| `engine/blood-normal-bidask-kernels.ts`, `engine/normal-bidask-entry.ts`, `bench/normal-bidask-entry.test.ts` | normal-lane below-spot one-sided BidAsk planner (Blood-primary `resolveNormalBelowSpotBidAskPlanKernel`; frozen replay in `engine/normal-bidask-replay.ts`): forced-Y margin placement, decoupled band width, guard/funded-bounds compatibility, and paper/live explicit-band wiring |
 | `engine/hot-window-sol-bid.ts`, `bench/hot-window-single-sided-sol.test.ts` | hot-window single-sided SOL bid (`resolveHotWindowSolBidBand` / `buildHotWindowSolBidPlan`): `upper = active - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN`, ceilinged depth→offset so the covered drop never under-shoots the request, a hard 70-bin `MAX_SINGLE_POSITION_WIDTH_BINS` refusal (never a silent shrink), a grid sweep asserting every feasible band passes `resolveEntryRangeSupport` with `forcedSide: "y"`, and the exit verdict built on `classifyOorSide` (unfilled-above holds, lower breach stops out, filled-above exits) |
-| `native/blood/normal_bidask_kernels.blood`, `scripts/blood/gen-normal-bidask-fixtures.ts`, `native/blood/fixtures/normal-bidask-cases.json`, `scripts/blood/parity-normal-bidask.ts` | Blood twin (W13): `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`, `normal_bidask_lower_bin` vs `resolveNormalBelowSpotBidAskPlan` (313 deduplicated rows: Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep; full-span band with a 60-bin depth floor) + Lean law replays |
+| `native/blood/normal_bidask_kernels.blood`, `scripts/blood/gen-normal-bidask-fixtures.ts`, `native/blood/fixtures/normal-bidask-cases.json`, `scripts/blood/parity-normal-bidask.ts` | Blood-primary (W13, wired Phase 4 batch 22): `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`, `normal_bidask_lower_bin` vs the frozen `engine/normal-bidask-replay.ts` oracle (313 deduplicated rows: Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep; full-span band with a 60-bin depth floor) + Lean law replays |
 
 Hot-window SOL bid recheck (2026-12-26): the new `engine/hot-window-sol-bid.ts`
 planner places every band with the guard's empty-bin margin

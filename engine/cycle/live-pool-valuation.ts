@@ -82,6 +82,9 @@ import {
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
 import { paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
+import { volumeAuthFeeBandForPoolKernel } from "../blood-ops-market-guards-kernels.js";
+import { VOLUME_AUTH_FEE_BAND_FAIL_CLOSED } from "../strategy-service.js";
+import { failOpenPromise } from "../promise-seam.js";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
 import type { MeteoraPoolStats } from "../services.js";
@@ -1057,6 +1060,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
    * Returns null when no usable pool state exists (caller re-raises).
    */
   function buildDegradedEntryGates(gateError: Error) {
+    // oxlint-disable-next-line complexity -- minimal exit context preserves every degraded mark field.
     return Effect.gen(function* () {
       const held = positionsForPool(rt.trackedPositions, frame.poolAddress);
       if (held.length === 0) return null;
@@ -1091,7 +1095,23 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         binStep: poolState.binStep,
         reservesKnown: false,
       };
-      const metrics = rt.strategy.computeMetrics(poolState, degradedBinArray, 0);
+      const degradedFeeBand =
+        poolState.statsSource === "datapi" && poolState.volume24hUsd > 0
+          ? ((yield* failOpenPromise(
+              "cycle.volume-auth-fee-band-blood",
+              () => volumeAuthFeeBandForPoolKernel(poolState!),
+              () => null,
+            )) ?? VOLUME_AUTH_FEE_BAND_FAIL_CLOSED)
+          : undefined;
+      const metrics = rt.strategy.computeMetrics(
+        poolState,
+        degradedBinArray,
+        0,
+        undefined,
+        undefined,
+        undefined,
+        degradedFeeBand,
+      );
       logger.warn("Held-position minimal exit context active — ENTER/REBALANCE suppressed", {
         pool: frame.poolAddress,
         positions: held.length,
@@ -1508,6 +1528,14 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         pool.currentPrice,
         pool.timestamp,
       );
+      const feeBand =
+        pool.statsSource === "datapi" && pool.volume24hUsd > 0
+          ? ((yield* failOpenPromise(
+              "cycle.volume-auth-fee-band-blood",
+              () => volumeAuthFeeBandForPoolKernel(pool),
+              () => null,
+            )) ?? VOLUME_AUTH_FEE_BAND_FAIL_CLOSED)
+          : undefined;
       const metrics = rt.strategy.computeMetrics(
         pool,
         binArray,
@@ -1518,6 +1546,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         // "geckoterminal" but measure TVL differently, so a provider switch
         // inside the compare window must not read as a real TVL move.
         previousSnapshot?.statsProvider,
+        feeBand,
       );
 
       if (
