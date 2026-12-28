@@ -37,6 +37,7 @@ interface NormalBidAskRow {
   readonly dip_offset_pct_micros: number;
   readonly half_width_bins: number;
   readonly max_bins: number;
+  readonly min_band_bins: number;
   readonly empty_margin_bins: number;
   readonly dip_offset_bins: number;
   readonly expected_eligible: boolean;
@@ -53,6 +54,7 @@ interface CaseInput {
   readonly dipOffsetPctMicros: number;
   readonly halfWidthBins: number;
   readonly maxBins: number;
+  readonly minBandBins: number;
 }
 
 const rows: NormalBidAskRow[] = [];
@@ -71,6 +73,7 @@ function planFor(name: string, input: CaseInput, dipOffsetBins: number) {
     halfWidthBins: input.halfWidthBins,
     dipOffsetPct: input.dipOffsetPctMicros / 1_000_000,
     maxBins: input.maxBins,
+    minBandBins: input.minBandBins,
     isMajor: input.isMajor,
     enabled: input.enabled,
   });
@@ -97,6 +100,7 @@ function addCase(name: string, input: CaseInput): void {
     dip_offset_pct_micros: input.dipOffsetPctMicros,
     half_width_bins: input.halfWidthBins,
     max_bins: input.maxBins,
+    min_band_bins: input.minBandBins,
     empty_margin_bins: MIN_ENTRY_EMPTY_BIN_MARGIN,
     dip_offset_bins: dipOffsetBins,
     expected_eligible: plan !== null,
@@ -124,6 +128,7 @@ const BASE = {
   dipOffsetPctMicros: 30_000,
   halfWidthBins: 20,
   maxBins: 70,
+  minBandBins: 60,
 } as const;
 
 // ─── Lean concrete pins (`normal_bidask_*` in Laws.lean) ────────────────────
@@ -133,8 +138,19 @@ addCase("lean-negative-active-bin", { ...BASE, activeBinId: -450 });
 addCase("lean-zero-active-bin", { ...BASE, activeBinId: 0 });
 addCase("lean-band-clamped-to-max-minus-one", { ...BASE, halfWidthBins: 99, maxBins: 70 });
 addCase("lean-max-bins-two-clamps-band-to-one", { ...BASE, maxBins: 2, halfWidthBins: 20 });
-addCase("lean-half-width-one-single-bin", { ...BASE, halfWidthBins: 1 });
+addCase("lean-half-width-one-floor-restores-depth", { ...BASE, halfWidthBins: 1 });
 addCase("lean-wide-half-width-120", { ...BASE, halfWidthBins: 120, maxBins: 140 });
+addCase("lean-live-34-bin-full-width-60", {
+  ...BASE,
+  halfWidthBins: 34,
+  dipOffsetPctMicros: 80_000,
+});
+addCase("lean-adaptive-shrunk-15-bin-floor-60", {
+  ...BASE,
+  halfWidthBins: 15,
+  dipOffsetPctMicros: 80_000,
+});
+addCase("lean-min-band-zero-invalid", { ...BASE, minBandBins: 0 });
 addCase("lean-deep-dip-25pct", { ...BASE, dipOffsetPctMicros: 250_000 });
 addCase("lean-shallow-dip-0.1pct", { ...BASE, dipOffsetPctMicros: 1_000 });
 addCase("lean-bin-step-1", { ...BASE, binStepMilli: 1_000 });
@@ -158,18 +174,21 @@ for (const enabled of [false, true]) {
       for (const dipOffsetPctMicros of [0, 1_000_000]) {
         for (const halfWidthBins of [0, 20]) {
           for (const maxBins of [1, 70]) {
-            addCase(
-              `invalid-e${enabled ? 1 : 0}-m${isMajor ? 1 : 0}-bs${binStepMilli}-dip${dipOffsetPctMicros}-hw${halfWidthBins}-mb${maxBins}`,
-              {
-                enabled,
-                isMajor,
-                activeBinId: 5_000,
-                binStepMilli,
-                dipOffsetPctMicros,
-                halfWidthBins,
-                maxBins,
-              },
-            );
+            for (const minBandBins of [0, 60]) {
+              addCase(
+                `invalid-e${enabled ? 1 : 0}-m${isMajor ? 1 : 0}-bs${binStepMilli}-dip${dipOffsetPctMicros}-hw${halfWidthBins}-mb${maxBins}-min${minBandBins}`,
+                {
+                  enabled,
+                  isMajor,
+                  activeBinId: 5_000,
+                  binStepMilli,
+                  dipOffsetPctMicros,
+                  halfWidthBins,
+                  maxBins,
+                  minBandBins,
+                },
+              );
+            }
           }
         }
       }
@@ -185,19 +204,22 @@ for (const enabled of [false, true]) {
       for (const dipOffsetPctMicros of [1_000, 30_000, 120_000, 500_000]) {
         for (const halfWidthBins of [1, 10, 20, 99, 120]) {
           for (const maxBins of [2, 3, 70, 140]) {
-            for (const activeBinId of [-450, 0, 5_000]) {
-              addCase(
-                `grid-e${enabled ? 1 : 0}-m${isMajor ? 1 : 0}-bs${binStepMilli}-dip${dipOffsetPctMicros}-hw${halfWidthBins}-mb${maxBins}-a${activeBinId}`,
-                {
-                  enabled,
-                  isMajor,
-                  activeBinId,
-                  binStepMilli,
-                  dipOffsetPctMicros,
-                  halfWidthBins,
-                  maxBins,
-                },
-              );
+            for (const minBandBins of [1, 60]) {
+              for (const activeBinId of [-450, 0, 5_000]) {
+                addCase(
+                  `grid-e${enabled ? 1 : 0}-m${isMajor ? 1 : 0}-bs${binStepMilli}-dip${dipOffsetPctMicros}-hw${halfWidthBins}-mb${maxBins}-min${minBandBins}-a${activeBinId}`,
+                  {
+                    enabled,
+                    isMajor,
+                    activeBinId,
+                    binStepMilli,
+                    dipOffsetPctMicros,
+                    halfWidthBins,
+                    maxBins,
+                    minBandBins,
+                  },
+                );
+              }
             }
           }
         }
@@ -220,6 +242,7 @@ for (let i = 0; i < 180; i += 1) {
     dipOffsetPctMicros: dipMicros[Math.floor(rand() * dipMicros.length)]!,
     halfWidthBins: Math.floor(rand() * 130) + 1,
     maxBins: Math.floor(rand() * 139) + 2,
+    minBandBins: Math.floor(rand() * 69) + 1,
   });
 }
 
@@ -229,7 +252,8 @@ function eligibilityClass(r: NormalBidAskRow): string {
   if (r.bin_step_milli <= 0) return "bin-step";
   if (r.half_width_bins < 1) return "half-width";
   if (r.max_bins < 2) return "max-bins";
-  if (r.dip_offset_pct_micros <= 0 || r.dip_offset_pct_micros >= 1_000_000) return "dip-pct";
+  if (r.min_band_bins < 1) return "min-band-bins";
+  if (r.dip_offset_pct_micros >= 1_000_000) return "dip-pct";
   if (r.empty_margin_bins < 1) return "empty-margin";
   if (r.dip_offset_bins < 1) return "dip-bins";
   return "eligible";

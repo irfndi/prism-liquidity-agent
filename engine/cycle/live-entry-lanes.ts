@@ -48,10 +48,12 @@ import { failOpenPromise } from "../promise-seam.js";
 import { isKnownFallingKnife } from "../scan-set.js";
 import { SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
 import {
+  isNormalBidAskSolQuote,
   normalBelowSpotBidAskEnabled,
   normalBelowSpotBidAskReasonSuffix,
   resolveNormalBelowSpotBidAskPlan,
 } from "../normal-bidask-entry.js";
+import { NORMAL_BIDASK_POSITION_MODE } from "../normal-bidask-lifecycle.js";
 import {
   entryConfidenceForMetrics,
   laneCapAllows,
@@ -793,20 +795,48 @@ export function runEnterSlotPhase(
         if (frame.solBidResearch) return Effect.succeed(true);
         let tpRearmPlan: ReturnType<typeof planTpRearm> = null;
         let belowSpotBidAskPlan: BelowSpotBidAskPlan | null = null;
+        const belowSpotBidAskEnabled =
+          rt.config.normalEntryBelowSpotBidaskEnabled === true || normalBelowSpotBidAskEnabled();
 
         function resolveBelowSpotBidAskPlan(): BelowSpotBidAskPlan | null {
           return resolveNormalBelowSpotBidAskPlan({
             activeBinId: frame.pool.activeBinId,
             binStep: frame.pool.binStep,
             halfWidthBins: frame.rangeHalfWidth,
-            dipOffsetPct: rt.config.taLimitDipPct ?? 0.03,
-            maxBins: Math.min(
-              MAX_SINGLE_POSITION_WIDTH_BINS,
-              Math.max(3, Math.floor(rt.config.maxRebalanceRangeBins)),
-            ),
+            dipOffsetPct: rt.config.normalBidaskTopOffsetPct ?? 0.08,
+            // One Meteora position's cap (70 bins): the resting bid's 60-bin
+            // floor is the lane's entry depth, not the rebalance width cap.
+            maxBins: MAX_SINGLE_POSITION_WIDTH_BINS,
+            minBandBins: rt.config.normalBidaskMinBandBins ?? 60,
             isMajor: !frame.poolHasNonMajorLeg,
-            enabled: normalBelowSpotBidAskEnabled(),
+            enabled: belowSpotBidAskEnabled,
           });
+        }
+
+        // Hard quote guard: a below-spot Y bid only makes sense on a SOL-quoted
+        // pool. Never silently fall back to a centered Spot entry on a non-SOL
+        // quote — that would deploy a shape the operator never asked for.
+        function checkNormalBidAskQuoteGuard(): Effect.Effect<boolean, never> {
+          if (!belowSpotBidAskEnabled || !frame.poolHasNonMajorLeg) return Effect.succeed(false);
+          if (isNormalBidAskSolQuote(frame.pool.tokenY)) return Effect.succeed(false);
+          const reasoning = `[normal-bidask] skipped — quote token ${String(frame.pool.tokenY)} is not SOL (a below-spot SOL bid requires a SOL-quoted pool)`;
+          return rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning,
+              metrics: frame.metrics,
+              riskResult: { approved: false, reason: reasoning },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(
+              Effect.catch(() => Effect.void),
+              Effect.as(true),
+            );
         }
 
         function normalEntryExpectedHalfWidth(supportRangePlan: SupportRangePlan | null): number {
@@ -883,6 +913,7 @@ export function runEnterSlotPhase(
             );
           }
           if (belowSpotBidAskPlan !== null) {
+            decision.positionMode = NORMAL_BIDASK_POSITION_MODE;
             decision.entryStrategySpec = belowSpotBidAskPlan.strategySpec;
             decision.entrySingleSidedSide = belowSpotBidAskPlan.forceSingleSided;
             decision.entryDipOffsetBins = -belowSpotBidAskPlan.dipOffsetBins;
@@ -1413,6 +1444,7 @@ export function runEnterSlotPhase(
         // oxlint-disable-next-line complexity -- normal-lane ENTER gate chain + System One consumption persistence.
         return Effect.gen(function* () {
           tpRearmPlan = yield* loadTpRearmPlan();
+          if (yield* checkNormalBidAskQuoteGuard()) return true;
           belowSpotBidAskPlan = resolveBelowSpotBidAskPlan();
           if (yield* checkRunnerSlotClaim()) return true;
           if (yield* checkNormalLaneCap()) return true;
@@ -1645,6 +1677,7 @@ export function runEnterSlotPhase(
                   sizeUsd,
                   undefined,
                   normalEntrySingleSidedSide !== undefined,
+                  belowSpotBidAskPlan,
                 ).pipe(Effect.map((result) => result.blocked)),
             });
             // Only a path that actually attempted a consultation may write

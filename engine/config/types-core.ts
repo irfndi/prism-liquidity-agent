@@ -527,6 +527,46 @@ export interface AppConfigCore {
    *  default 1_800_000 = 30m; 0 disables the cooldown). */
   readonly fallingKnifeCooldownMs?: number;
   /**
+   * Opt-in normal-lane below-spot one-sided BidAsk entry
+   * (`NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED`, default false = byte-identical).
+   * Non-major SOL-quoted pools open a 100%-SOL band wholly below the active
+   * bin; a non-SOL quote is skipped with an audited `[normal-bidask]` reason,
+   * never silently centered. Positions carry
+   * `positionMode: "normal-bidask"` and the resting-bid lifecycle
+   * (`engine/normal-bidask-lifecycle.ts`).
+   */
+  readonly normalEntryBelowSpotBidaskEnabled?: boolean;
+  /**
+   * Top-edge dip for the below-spot bid as a PRICE fraction (default 0.08,
+   * clamped 0..0.30), decoupled from `TA_LIMIT_DIP_PCT`. The band's upper
+   * edge is `activeBinId - margin - dipOffsetBins`; 0 keeps the smallest
+   * legal strictly-below-market edge (one empty bin + one dip bin).
+   */
+  readonly normalBidaskTopOffsetPct?: number;
+  /**
+   * Depth floor for the below-spot bid band in bins (default 60, integer
+   * 10..69). The band preserves `2 × entry half-width + 1` minus dip but
+   * never shrinks below this floor — the live <60-bin cohort was a losing
+   * shape (41% WR / -$16.41) — and never exceeds one Meteora position
+   * (`maxBins - 1` ≤ 69).
+   */
+  readonly normalBidaskMinBandBins?: number;
+  /**
+   * Unfilled-bid timebox in hours (`NORMAL_BIDASK_MAX_HOLD_HOURS`, default 0
+   * = disabled, 0..168): an UNFILLED normal-bidask bid above its band
+   * EXITs with `[normal-bidask-timebox]` so a resting bid cannot starve
+   * `MAX_OPEN_POSITIONS` forever. Filled bids are never timeboxed.
+   */
+  readonly normalBidaskMaxHoldHours?: number;
+  /**
+   * Unfilled-bid runaway ceiling as a PRICE percentage above the band's
+   * upper edge (`NORMAL_BIDASK_RUNAWAY_PCT`, default 0 = disabled, 0..200):
+   * an UNFILLED normal-bidask bid left behind by a rally EXITs with
+   * `[normal-bidask-runaway]` instead of chasing the top. Filled bids are
+   * never runaway-exited (the `[oor-above-profit-lock]` owns them).
+   */
+  readonly normalBidaskRunawayPct?: number;
+  /**
    * Opt-in 1h entry-overextension guard (`ENTRY_MAX_1H_PUMP_PCT`): reject an
    * ENTER when the pool's measured ~1h price change exceeds this ceiling in
    * PERCENT points (8 = +8%), with an audited `[overextension-gate]` ENTER

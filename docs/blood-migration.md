@@ -1117,13 +1117,15 @@ fixture parity:
   `normal_bidask_eligible`, `normal_bidask_band_bins`, `normal_bidask_upper_bin`
   and `normal_bidask_lower_bin` against `resolveNormalBelowSpotBidAskPlan` in
   `engine/normal-bidask-entry.ts` (opt-in + non-major + valid geometry;
-  `upper = active - emptyMargin - dipOffset`, `band = clamp(halfWidth, 1,
+  `upper = active - emptyMargin - dipOffset`,
+  `band = clamp(2 × halfWidth + 1 - emptyMargin - dipOffset, minBandBins,
   maxBins - 1)`, `lower = upper - band + 1`; host projects the float
   `dipOffsetBinsForPct` log/round step to `dip_offset_bins`). Lean laws prove
   eligible bands keep `upper <= active - 2` (strictly below active with the
-  empty-bin margin), `lower <= upper` and `1 <= band <= maxBins - 1`; fixtures
-  `native/blood/fixtures/normal-bidask-cases.json` (3,145 rows: Lean pins,
-  invalid-input matrix, valid-geometry grid, seeded sweep) via
+  empty-bin margin), `lower <= upper` and `bandFloor <= band <= maxBins - 1`
+  (the floor preserves the winning >=60-bin depth); fixtures
+  `native/blood/fixtures/normal-bidask-cases.json` (313 deduplicated rows:
+  Lean pins, invalid-input matrix, valid-geometry grid, seeded sweep) via
   `scripts/blood/gen-normal-bidask-fixtures.ts`; parity in
   `scripts/blood/parity-normal-bidask.ts`; 3 Blood tests.
 - **`ta-profit-floor`** (`native/blood/ta_profit_floor_kernels.blood`) —
@@ -1143,13 +1145,14 @@ fixture parity:
   tests (225 total).
 - Negative controls (reverted to green): mutating `falling_knife_change_recovered`
   to an inclusive recovery boundary (`>` → `>=`) turned `verify:blood` red on
-  268 of 5,217 falling-knife rows; mutating `normal_bidask_upper_bin` off by one
-  (`+ 1`) turned it red on 1,732 of 3,145 normal-bidask rows; mutating
+  268 of 5,217 falling-knife rows; the normal-bidask upper-edge off-by-one
+  mutation remains that family's negative control (its row count changed with
+  the 60-bin floor refresh); mutating
   `ta_min_net_pct_cents` to floor instead of nearest-cent rounding (`+ 5_000`
   removed) turned it red on 338 of 1,453 ta-profit-floor rows.
 
-After the W13 addition (2026-12-26): **28,160 fixture rows across twenty-eight
-kernel families** (18,345 + 5,217 + 3,145 + 1,453) plus the seven frame families;
+After the W13 addition (2026-12-26): **25,328 fixture rows across twenty-eight
+kernel families** (18,345 + 5,217 + 313 + 1,453) plus the seven frame families;
 `blood test` 225 tests pass, `blood lint` 0 findings, and `blood check` is clean.
 
 ### W14 — downtrend/micro-cap entry guard and repeated-tremor bounce exit

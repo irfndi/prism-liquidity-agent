@@ -561,6 +561,7 @@ export function installDecisionExecutionHelpers(
                   sizeUsd,
                   impactPct,
                   entrySingleSidedSide !== undefined,
+                  decision.entryBelowSpotBidAsk,
                 );
           if (!economic.blocked) return false;
           yield* rt.memory

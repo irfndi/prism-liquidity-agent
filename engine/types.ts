@@ -812,8 +812,10 @@ export interface AgentDecision {
   positionId?: string | undefined;
   /** Position lifecycle mode carried on the decision so execution stamps the
    *  row. "fallen-angel" (Wave 19) and "launch" (Launch Mode v2) enter with
-   *  lane-specific exits; undefined for standard positions. */
-  positionMode?: "fallen-angel" | "launch" | "hot-window" | undefined;
+   *  lane-specific exits; "normal-bidask" is the opt-in below-spot resting
+   *  bid whose lifecycle is `engine/normal-bidask-lifecycle.ts`; undefined
+   *  for standard positions. */
+  positionMode?: "fallen-angel" | "launch" | "hot-window" | "normal-bidask" | undefined;
   /** Lane-resolved deposit distribution for ENTERs (e.g. launch lane shape
    *  via LAUNCH_ENTRY_STRATEGY_TYPE). Undefined uses the cycle-global
    *  resolution in the execution tail. Recorded on the ENTER event. */

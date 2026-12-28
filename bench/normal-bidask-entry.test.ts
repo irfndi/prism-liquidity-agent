@@ -26,6 +26,7 @@ import { TEST_HARVEST_GATE, makeAdapter } from "./helpers.js";
 const ACTIVE = 5_000;
 const POOL = "NormalBidAskPool11111111111111111111111111111";
 
+// oxlint-disable-next-line complexity -- full fixture default matrix.
 function plan(
   overrides: {
     readonly activeBinId?: number;
@@ -33,6 +34,7 @@ function plan(
     readonly halfWidthBins?: number;
     readonly dipOffsetPct?: number;
     readonly maxBins?: number;
+    readonly minBandBins?: number;
     readonly isMajor?: boolean;
     readonly enabled?: boolean;
   } = {},
@@ -43,6 +45,7 @@ function plan(
     halfWidthBins: overrides.halfWidthBins ?? 20,
     dipOffsetPct: overrides.dipOffsetPct ?? 0.03,
     maxBins: overrides.maxBins ?? 70,
+    minBandBins: overrides.minBandBins ?? 60,
     isMajor: overrides.isMajor ?? false,
     enabled: overrides.enabled ?? true,
   });
@@ -102,21 +105,62 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
     expect(normalBelowSpotBidAskReasonSuffix(resolved)).toContain("below-spot-bidask:y");
   });
 
-  it("decouples band width from dip depth and clamps width to [minBins, maxBins - 1]", () => {
-    const shallow = plan({ dipOffsetPct: 0.03, halfWidthBins: 20, maxBins: 70 });
+  it("keeps the full-span width, floored at 60 bins, and clamps to maxBins - 1", () => {
+    // The live losing cohort was <60 bins: half=34 + 8% dip must keep 60.
+    const live = plan({ halfWidthBins: 34, dipOffsetPct: 0.08, maxBins: 70 });
+    expect(live.dipOffsetBins).toBe(8);
+    expect(live.upperBinId).toBe(ACTIVE - 1 - 8);
+    expect(live.bandBins).toBe(60);
+    expect(live.lowerBinId).toBe(ACTIVE - 68);
+    expect(live.upperBinId - live.lowerBinId + 1).toBe(60);
+    expect(
+      resolveEntryRangeSupport({
+        activeBinId: ACTIVE,
+        lowerBinId: live.lowerBinId,
+        upperBinId: live.upperBinId,
+        depositXAtomic: 0n,
+        depositYAtomic: 1_000n,
+        forcedSide: "y",
+      }).ok,
+    ).toBe(true);
+    // Adaptive shrink cannot collapse depth: half=15 still floors at 60.
+    const shrunk = plan({ halfWidthBins: 15, dipOffsetPct: 0.08, maxBins: 70 });
+    expect(shrunk.bandBins).toBe(60);
+    expect(shrunk.upperBinId).toBe(live.upperBinId);
+    // A lower floor still preserves the full span rather than the old half width.
+    const narrowFloor = plan({ halfWidthBins: 10, dipOffsetPct: 0.03, minBandBins: 10 });
+    expect(narrowFloor.dipOffsetBins).toBe(3);
+    expect(narrowFloor.bandBins).toBe(2 * 10 + 1 - 1 - 3);
+    // Dip depth moves the whole band down; the floored width stays 60.
     const deep = plan({ dipOffsetPct: 0.1, halfWidthBins: 20, maxBins: 70 });
+    const shallow = plan({ dipOffsetPct: 0.03, halfWidthBins: 20, maxBins: 70 });
     expect(deep.dipOffsetBins).toBeGreaterThan(shallow.dipOffsetBins);
-    expect(deep.bandBins).toBe(shallow.bandBins);
+    expect(deep.bandBins).toBe(60);
+    expect(shallow.bandBins).toBe(60);
     expect(deep.lowerBinId).toBeLessThan(shallow.lowerBinId);
     expect(deep.upperBinId).toBeLessThan(shallow.upperBinId);
-    // Narrower half-width shrinks the band without changing dip depth.
-    const narrow = plan({ dipOffsetPct: 0.03, halfWidthBins: 10, maxBins: 70 });
-    expect(narrow.bandBins).toBe(10);
-    expect(narrow.dipOffsetBins).toBe(shallow.dipOffsetBins);
-    // Width never exceeds maxBins - 1.
+    // Width never exceeds maxBins - 1 (one Meteora position).
     const capped = plan({ halfWidthBins: 99, maxBins: 70 });
     expect(capped.bandBins).toBe(69);
     expect(capped.upperBinId - capped.lowerBinId + 1).toBe(69);
+    // A caller max below the floor clips the floor to its own cap.
+    const smallCap = plan({ maxBins: 20, minBandBins: 60 });
+    expect(smallCap.bandBins).toBe(19);
+    expect(smallCap.upperBinId - smallCap.lowerBinId + 1).toBe(19);
+  });
+
+  it("keeps the upper edge strictly below market for a zero dip and tiny bin steps", () => {
+    const flush = plan({ dipOffsetPct: 0, halfWidthBins: 20, maxBins: 70 });
+    expect(flush.dipOffsetBins).toBe(1);
+    expect(flush.upperBinId).toBe(ACTIVE - 2);
+    expect(flush.bandBins).toBe(60);
+    expect(flush.lowerBinId).toBe(flush.upperBinId - 60 + 1);
+    for (const binStep of [1, 4, 100, 250]) {
+      const p = plan({ binStep, dipOffsetPct: 0, halfWidthBins: 20 });
+      expect(p.upperBinId).toBeLessThan(ACTIVE);
+      expect(p.bandBins).toBeLessThanOrEqual(69);
+      expect(p.lowerBinId).toBeLessThanOrEqual(p.upperBinId);
+    }
   });
 
   it("keeps the forced-Y margin contract across a sweep of valid geometries", () => {
@@ -130,6 +174,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
               halfWidthBins,
               dipOffsetPct,
               maxBins: 70,
+              minBandBins: 60,
               isMajor: false,
               enabled: true,
             });
@@ -160,6 +205,7 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
       halfWidthBins: 20,
       dipOffsetPct: 0.03,
       maxBins: 70,
+      minBandBins: 60,
       isMajor: false,
       enabled: true,
     };
@@ -169,10 +215,12 @@ describe("resolveNormalBelowSpotBidAskPlan", () => {
     expect(resolveNormalBelowSpotBidAskPlan({ ...base, binStep: 0 })).toBeNull();
     expect(resolveNormalBelowSpotBidAskPlan({ ...base, binStep: Number.NaN })).toBeNull();
     expect(resolveNormalBelowSpotBidAskPlan({ ...base, halfWidthBins: 0 })).toBeNull();
-    expect(resolveNormalBelowSpotBidAskPlan({ ...base, dipOffsetPct: 0 })).toBeNull();
+    expect(resolveNormalBelowSpotBidAskPlan({ ...base, dipOffsetPct: -0.01 })).toBeNull();
     expect(resolveNormalBelowSpotBidAskPlan({ ...base, dipOffsetPct: 1 })).toBeNull();
     expect(resolveNormalBelowSpotBidAskPlan({ ...base, maxBins: 1 })).toBeNull();
     expect(resolveNormalBelowSpotBidAskPlan({ ...base, maxBins: 70.5 })).toBeNull();
+    expect(resolveNormalBelowSpotBidAskPlan({ ...base, minBandBins: 0 })).toBeNull();
+    expect(resolveNormalBelowSpotBidAskPlan({ ...base, minBandBins: Number.NaN })).toBeNull();
   });
 });
 

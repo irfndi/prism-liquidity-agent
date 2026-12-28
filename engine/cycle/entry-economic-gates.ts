@@ -14,7 +14,7 @@ import {
 } from "../fee-capture.js";
 import { expectedProfitRangeHalfWidth } from "../paper-ledger.js";
 import { evaluateRiskRewardPayoff } from "../position-loss-cap.js";
-import { hasMeasuredFees } from "../types.js";
+import { hasMeasuredFees, type BelowSpotBidAskPlan } from "../types.js";
 import { effectiveEntrySwapCostPct } from "../exit-impact.js";
 import {
   DEFAULT_LVR_RISK_AVERSION_GAMMA,
@@ -387,14 +387,18 @@ function evaluateExpectedProfitFloor(
 
 /** `[expected-profit]` for normal-lane entries (true = blocked). `singleSided`
  *  is the EXECUTION-RESOLVED deposit shape (below-spot BidAsk / TA dip /
- *  TP-rearm), so the payoff floor prices the loss cap the position will carry. */
+ *  TP-rearm), so the payoff floor prices the loss cap the position will carry.
+ *  `bidAskPlan` (below-spot BidAsk) makes the fee/range geometry use the
+ *  EXPLICIT band actually submitted instead of a phantom centered range. */
 export function evaluateExpectedProfitGate(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
   positionSizeUsd: number,
   measuredExitSlippagePct: number | null | undefined,
   singleSided: boolean,
+  bidAskPlan?: BelowSpotBidAskPlan | null,
 ): Effect.Effect<EntryEconomicGateResult, never> {
+  // oxlint-disable-next-line complexity -- measured/unmeasured gates + explicit bid geometry + payoff floor.
   return Effect.gen(function* () {
     if (!(positionSizeUsd > 0)) return PASS;
     const dailyFeesUsd = resolveEnterDailyFeesUsd(
@@ -405,10 +409,10 @@ export function evaluateExpectedProfitGate(
     );
     if (dailyFeesUsd == null) return PASS;
     const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
-    const expectedProfitHalfWidthBins = expectedProfitRangeHalfWidth(
-      supportRangePlan,
-      frame.rangeHalfWidth,
-    );
+    const expectedProfitHalfWidthBins =
+      bidAskPlan != null
+        ? Math.max(0, (bidAskPlan.bandBins - 1) / 2)
+        : expectedProfitRangeHalfWidth(supportRangePlan, frame.rangeHalfWidth);
     // Intended holding period: no earlier than the first planned reshape
     // (rebalance interval) or economic-exit maturity — whichever is later.
     // Positions are built to hold days; a 4h-minimum hold can never amortize a
@@ -421,13 +425,23 @@ export function evaluateExpectedProfitGate(
     );
     const valuedBins = yield* resolveFrameValuedBins(rt, frame);
     const symmetricHalfWidth = Math.round(expectedProfitHalfWidthBins);
+    // A below-spot bid sits ABOVE its own band at ENTER; its capture is priced
+    // at the near edge (the first point price actually reaches the bid), on
+    // the real band, never as a centered range around today's active bin.
+    const captureActiveBinId = bidAskPlan != null ? bidAskPlan.upperBinId : frame.pool.activeBinId;
     const activeBinShare = rangeActiveShare({
       positionSizeUsd,
       poolTvlUsd: frame.pool.tvlUsd,
       binStep: frame.pool.binStep,
-      activeBinId: frame.pool.activeBinId,
-      lowerBinId: supportRangePlan?.lowerBinId ?? frame.pool.activeBinId - symmetricHalfWidth,
-      upperBinId: supportRangePlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
+      activeBinId: captureActiveBinId,
+      lowerBinId:
+        bidAskPlan?.lowerBinId ??
+        supportRangePlan?.lowerBinId ??
+        frame.pool.activeBinId - symmetricHalfWidth,
+      upperBinId:
+        bidAskPlan?.upperBinId ??
+        supportRangePlan?.upperBinId ??
+        frame.pool.activeBinId + symmetricHalfWidth,
       valuedBins,
     });
     const staticSwapCostPct = rt.config.runnerSwapCostPct;
