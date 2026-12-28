@@ -466,11 +466,6 @@
         "JupiterV2ShadowComparisonRequest": {}
       }
     },
-    "engine/launch-position.ts": {
-      "types": {
-        "LaunchExitReason": {}
-      }
-    },
     "engine/lock-record.ts": {
       "exports": {
         "defaultLockfilePath": {},

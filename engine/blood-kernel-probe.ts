@@ -58,6 +58,7 @@ import { adjustedRebalanceBenefitCentsKernel } from "./blood-rebalance-force-ker
 import { robinhoodKernels } from "./blood-robinhood-kernels.js";
 import { evaluateTaProfitFloorKernel } from "./blood-ta-profit-floor-kernels.js";
 import { evaluateTrailingTakeProfit } from "./blood-trailing-tp-kernels.js";
+import { launchPositionExit } from "./blood-launch-exit-kernels.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
 import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
@@ -118,6 +119,7 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "provenance",
   "small-predicates",
   "trailing-tp",
+  "launch-exit",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -743,6 +745,28 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       deps,
     );
     return verdict.exit === true && verdict.armed === true;
+  },
+  "launch-exit": async (deps) => {
+    const now = 1_800_000_000_000;
+    const verdict = await launchPositionExit(
+      {
+        createdAtMs: now - 6 * 3_600_000,
+        now,
+        timeboxHours: 6,
+        volumeDecayExitPct: 0.1,
+        drawdownPct: 0.25,
+        currentFees1hUsd: 20,
+        peakFees1hUsd: 100,
+        currentValueUsd: 100,
+        peakValueUsd: 100,
+        feeIlExitFires: false,
+        staleExitMinutes: 20,
+        outOfRangeSinceMs: null,
+        feesMeasuredFresh: true,
+      },
+      deps,
+    );
+    return verdict.exit === true && verdict.reason === "timebox";
   },
 };
 

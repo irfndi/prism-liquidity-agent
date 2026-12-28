@@ -1,6 +1,6 @@
 // Frozen oracle for the `launch-exit` Blood kernel family (launch-mode exit
-// rules from `launchPositionExit` in `engine/launch-position.ts`: timebox >
-// volume-decay > drawdown > fee-il > stale-no-fee, first hit wins).
+// rules from `launchPositionExit` in `engine/blood-launch-exit-kernels.ts`:
+// timebox > volume-decay > drawdown > fee-il > stale-no-fee, first hit wins).
 //
 // Integer domain: money in cents, percentages in basis points, timestamps and
 // durations in milliseconds. This copy backs fixture generation and parity.

@@ -1,14 +1,14 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 45 of the
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 46 of the
 46 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
-`robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, and `trailing-tp`
-are Blood primary; the remaining 1 fixture-covered kernel family (the new
-`launch-exit`, parity-only because its live call site still projects float
-USD inputs) is not wired yet (table below). Keys, signing, wallets, settlement submission, RPC auth and the SQLite
+`robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`
+and `launch-exit`
+are Blood primary; no fixture-covered kernel family is left unwired.
+Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
@@ -36,25 +36,23 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 46 kernel families (45 Blood primary, 1 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 352 named Blood tests, 17,310 fixture rows.
+**Current measured totals:** 46 kernel families (46 Blood primary, 0 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 352 named Blood tests, 17,310 fixture rows.
 
-**Blood-primary kernel families (45, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (46, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`, `launch-exit`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
-blood:probe` covers all 45 primary families, with one representative fixture per
+blood:probe` covers all 46 primary families, with one representative fixture per
 family dispatched through its production wiring path (including the batch-17
-shared-entry additions and the batch-18 through batch-26 families, which are
+shared-entry additions and the batch-18 through batch-27 families, which are
 primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (1).** Every family below has committed
-fixtures and passes `verify:blood`; none is called from a production path yet.
-| Family | Fixture rows |
-| --- | --- |
-| `launch-exit` | 352 |
+**Fixture-covered but unwired kernel families (0).** Every integer kernel family is
+now called from a production path; the frozen fixtures and parity scripts remain the
+contract.
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
 output columns are not consumed by any production call site.
@@ -1010,12 +1008,24 @@ families** (1,629 + 324) plus the three frame families; `blood test` 90 tests pa
   conjunction and a randomized sweep.
 ### Launch-mode exit kernels (launch-exit family)
 
-- `engine/launch-position.ts` — the live `launchPositionExit` predicate (float
-  USD/percentages). Five independent rules evaluated in priority order, first
-  hit wins: timebox > volume-decay > drawdown > fee-il > stale-no-fee. The live
-  launch exit path (`launchExitEvaluation` in
-  `engine/cycle/live-exit-evaluation.ts`) still feeds float USD values and is
-  **not** wired to the kernel — the family is parity-only for now.
+- `engine/blood-launch-exit-kernels.ts` — the live `launchPositionExit`
+  predicate now dispatches the `launch-exit` family through the shared primary
+  batch path with no TypeScript twin. Five independent rules evaluated in
+  priority order by the kernel, first hit wins: timebox > volume-decay >
+  drawdown > fee-il > stale-no-fee. The live launch exit path
+  (`launchExitEvaluation` in `engine/cycle/live-exit-evaluation.ts`)
+  quantizes float USD to integer cents, percentages to basis points and
+  timestamps/durations to integer milliseconds at the edge (hours rounded up
+  with a float epsilon so the timebox boundary is exact; fractional minutes
+  are out of grid) and keeps only the dust-fee freshness gate and the
+  human-readable `[launch-...]` reasoning as host projections. Failure policy:
+  fail SAFE (no EXIT, gate inert) on worker absence, crash/timeout, malformed
+  response or an out-of-grid projection. The five mirrored TypeScript
+  predicates (`isTimeboxExpired`, `hasVolumeDecayed`, `hasDrawdownHit`,
+  `hasFreshDustFees`, `hasStaleNoFeeExit`) and the synchronous
+  `launchPositionExit` are deleted from `engine/launch-position.ts`, which
+  keeps the entry sizing, mint-authority runner cap, scale-in helpers and
+  runner identity.
 - `native/blood/launch_exit_kernels.blood` — integer cents/bps/ms kernel with
   reason codes `0 = none, 1 = timebox, 2 = volume-decay, 3 = drawdown,
   4 = fee-il, 5 = stale-no-fee`. Subpredicates match the TS predicates:
@@ -1979,6 +1989,26 @@ remains the production predicate; the kernel row projection is documented in
 the family header. `native/blood/kernel_tests.blood` adds the law/priority
 replays and a seeded first-hit-wins check.
 
+**Phase 4 batch 27 — `launch-exit` Blood primary (2026-12-29).** The
+launch-mode exit family now dispatches through the shared primary batch path
+(`runBloodKernelBatchPrimary`), regardless of `PRISM_BLOOD_KERNEL_WORKER` /
+`PRISM_BLOOD_KERNEL_SHADOW`, with no TypeScript twin.
+`engine/blood-launch-exit-kernels.ts` quantizes the float projection at the
+edge — USD to integer cents, `volumeDecayExitPct`/`drawdownPct` to basis
+points, timestamps and durations to integer milliseconds (`timeboxHours`
+rounded up with a float epsilon; fractional `staleExitMinutes` out of grid) —
+and dispatches the complete five-rule chain with its reason codes. The
+existing async seam at `launchExitEvaluation` awaits the dispatcher through
+`failOpenPromise`; the dusty-fee freshness gate and the `[launch-...]`
+reasoning string stay TypeScript host projections. The five mirrored
+TypeScript predicates and `launchPositionExit` are deleted from
+`engine/launch-position.ts`. Failure policy: fail SAFE (no EXIT, gate inert)
+on worker absence, crash/timeout, malformed response or an out-of-grid
+projection; the next cycle retries. The frozen fixtures and oracle
+(`native/blood/fixtures/launch-exit-cases.json`,
+`scripts/blood/oracle-launch-exit.ts`) are unchanged and the test serve shim
+answers the family.
+
 **Phase 4 batch 26 — `trailing-tp` Blood primary (2026-12-28).** The
 positive-PnL-floored trailing take-profit family now dispatches through the
 shared primary batch path (`runBloodKernelBatchPrimary`), regardless of
@@ -2472,7 +2502,7 @@ Skipped in phase 2B because their production inputs are not integer-exact:
 - `rebalance-force` — `adjustedRebalanceBenefitUsd` / `phase2RebalanceVerdict` (`engine/rebalance-policy.ts`) compared float USD values; since Phase 4 batch 21 the Blood `rebalance-force` kernels are primary over the quantized cent/bps projection and the float mirrors are deleted (the float probability compare and effective minimum-benefit floor stay TS host projections).
 - ~~`exit-impact`~~ — resolved in Phase 4 batch 19: the fractional-basis-point ceiling now runs through the Blood `exit_impact_blocks_units` kernel variant (1e-7 fraction units) and the ENTER skip gate is Blood primary.
 
-Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–26) and the frozen fixtures plus parity scripts are the only oracle. The remaining fixture-covered unwired family still runs its TypeScript path and is listed in the wiring-status table above.
+Every Blood-primary family now has no TypeScript twin: the duplicated TS math was retired batch by batch (Phase 4 batches 1–27) and the frozen fixtures plus parity scripts are the only oracle. No fixture-covered unwired family remains.
 
 **Phase 4 batch 7 — `tremor-exit` Blood primary.** `evaluateTremorExitKernel` in
 `engine/cycle/blood-exit-pipeline.ts` is now the only tremor computation at both

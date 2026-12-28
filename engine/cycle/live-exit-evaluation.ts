@@ -28,12 +28,14 @@ import {
 import { economicExitRoundTripCostUsd, resolveTaMaturityFloorMs } from "../hold-policy.js";
 import {
   isLaunchRunnerPosition,
-  LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
-  launchPositionExit,
   scaleInTopUpUsd,
   shouldScaleInRunner,
   shouldScaleInWinner,
 } from "../launch-position.js";
+import {
+  LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
+  launchPositionExit,
+} from "../blood-launch-exit-kernels.js";
 import { evaluateAgeExitReason } from "./live-exit-age-gates.js";
 import {
   resolvePaperTaProjectionCloseCostsUsd,
