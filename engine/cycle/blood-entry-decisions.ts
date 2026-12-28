@@ -1,8 +1,9 @@
 /**
  * Per-pool-cycle decisions fetched in one batched Blood kernel round-trip and
- * consumed by the synchronous entry-pipeline helpers. Every field is optional:
- * when the worker/shadow flags are off (or the batch fell open) the helpers
- * run their existing TypeScript oracle unchanged.
+ * consumed by the synchronous entry-pipeline helpers. `runnerProvenance`,
+ * `solBidResearchActive` and `entryBand` are Blood primary: absent decisions
+ * (worker unavailable) fail closed — provenance false, research lane inactive
+ * and runner-band geometry refused — instead of funding unverified geometry.
  */
 export interface BloodEntryKernelDecisions {
   readonly runnerProvenance?: { readonly launch: boolean; readonly notLaunch: boolean } | undefined;

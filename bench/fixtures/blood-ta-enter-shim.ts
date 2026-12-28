@@ -3,8 +3,8 @@
  * Test-only stand-in for `prism-blood-kernels serve` when the real binary is
  * unavailable (CI test shards carry no Blood toolchain). It answers the
  * Blood-primary families used by tests from their frozen integer laws
- * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards` lane cap / supervised
- * hold / rebalance direction, `shortfall`, `volume-auth`, `bin-utilization`)
+ * (`exit-ta-guards` / `ta_enter_blocked`, `policy-guards`, `shortfall`,
+ * `volume-auth`, `bin-utilization`, `entry-band`, `runner-guards`, `sol-bid`)
  * over both single and batch NDJSON lines, and rejects every other family
  * (those stay behind the opt-in worker flag in tests).
  */
@@ -40,6 +40,26 @@ interface BinUtilizationCase {
   threshold_bps: number;
 }
 
+interface EntryBandCase {
+  name: string;
+  dip_offset: number;
+  half_width: number;
+}
+
+interface RunnerProvenanceCase {
+  name: string;
+  mode_enabled: boolean;
+  is_launch: boolean;
+  in_launch_scan: boolean;
+  runner: boolean;
+}
+
+interface SolBidLaneCase {
+  name: string;
+  enabled: boolean;
+  paper: boolean;
+}
+
 interface ServeRequest {
   id?: string;
   family?: string;
@@ -69,8 +89,7 @@ function shortfallRow(c: ShortfallCase) {
   };
 }
 
-// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen policy-guard kernels.
-function policyGuardResult(rawArgs: string | undefined): ServeResult {
+function policyGuardAnswer(family: string, rawArgs: string | undefined): ServeResult {
   const args = parseArgs<{
     lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
     supervised_hold?: Array<{
@@ -111,52 +130,108 @@ function policyGuardResult(rawArgs: string | undefined): ServeResult {
             : true,
     });
   }
-  return { family: "policy-guards", ok: true, result: JSON.stringify(rows) };
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function taEnterAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ ta_enter_blocked?: TaEnterCase[] }>(rawArgs);
+  const rows = (args.ta_enter_blocked ?? []).map((c) => ({
+    family: "ta_enter_blocked",
+    name: c.name,
+    blocks: c.enabled && c.known && (c.extended_top || c.broken_support),
+  }));
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function shortfallAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: ShortfallCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map(shortfallRow);
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function volumeAuthAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: VolumeAuthCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map((c) => ({
+    name: c.name,
+    passes: c.measured && c.auth_milli >= c.floor_milli,
+    fires: c.measured && c.auth_milli < c.floor_milli,
+  }));
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function binUtilizationAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: BinUtilizationCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map((c) => ({
+    name: c.name,
+    below:
+      c.bin_known && c.total_bins > 0 && c.active_count * 10_000 < c.threshold_bps * c.total_bins,
+    above:
+      c.bin_known && c.total_bins > 0 && c.active_count * 10_000 > c.threshold_bps * c.total_bins,
+  }));
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function entryBandAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ cases?: EntryBandCase[] }>(rawArgs);
+  const rows = (args.cases ?? []).map((c) => ({
+    family: "band",
+    name: c.name,
+    fits:
+      Number.isFinite(c.dip_offset) && Number.isFinite(c.half_width)
+        ? -c.dip_offset - Math.floor(c.half_width) >= 2
+        : false,
+  }));
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function runnerGuardsAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ runner_provenance?: RunnerProvenanceCase[] }>(rawArgs);
+  const rows = (args.runner_provenance ?? []).map((c) => ({
+    family: "runner_provenance",
+    name: c.name,
+    provenance:
+      c.mode_enabled === true &&
+      c.is_launch === true &&
+      (c.in_launch_scan === true || c.runner === true),
+  }));
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
+function solBidAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<{ lane?: SolBidLaneCase[] }>(rawArgs);
+  const rows = (args.lane ?? []).map((c) => ({
+    family: "sol_bid_paper_runs",
+    name: c.name,
+    verdict: c.enabled === true && c.paper === true,
+  }));
+  return { family, ok: true, result: JSON.stringify(rows) };
 }
 
 function answer(family: string, rawArgs: string | undefined): ServeResult {
-  if (family === "exit-ta-guards") {
-    const args = parseArgs<{ ta_enter_blocked?: TaEnterCase[] }>(rawArgs);
-    const rows = (args.ta_enter_blocked ?? []).map((c) => ({
-      family: "ta_enter_blocked",
-      name: c.name,
-      blocks: c.enabled && c.known && (c.extended_top || c.broken_support),
-    }));
-    return { family, ok: true, result: JSON.stringify(rows) };
+  switch (family) {
+    case "exit-ta-guards":
+      return taEnterAnswer(family, rawArgs);
+    case "policy-guards":
+      return policyGuardAnswer(family, rawArgs);
+    case "shortfall":
+      return shortfallAnswer(family, rawArgs);
+    case "volume-auth":
+      return volumeAuthAnswer(family, rawArgs);
+    case "bin-utilization":
+      return binUtilizationAnswer(family, rawArgs);
+    case "entry-band":
+      return entryBandAnswer(family, rawArgs);
+    case "runner-guards":
+      return runnerGuardsAnswer(family, rawArgs);
+    case "sol-bid":
+      return solBidAnswer(family, rawArgs);
+    default:
+      return {
+        family,
+        ok: false,
+        error: { code: "unknown_family", message: "shim covers Blood-primary test families only" },
+      };
   }
-  if (family === "policy-guards") {
-    return policyGuardResult(rawArgs);
-  }
-  if (family === "shortfall") {
-    const args = parseArgs<{ cases?: ShortfallCase[] }>(rawArgs);
-    const rows = (args.cases ?? []).map(shortfallRow);
-    return { family, ok: true, result: JSON.stringify(rows) };
-  }
-  if (family === "volume-auth") {
-    const args = parseArgs<{ cases?: VolumeAuthCase[] }>(rawArgs);
-    const rows = (args.cases ?? []).map((c) => ({
-      name: c.name,
-      passes: c.measured && c.auth_milli >= c.floor_milli,
-      fires: c.measured && c.auth_milli < c.floor_milli,
-    }));
-    return { family, ok: true, result: JSON.stringify(rows) };
-  }
-  if (family === "bin-utilization") {
-    const args = parseArgs<{ cases?: BinUtilizationCase[] }>(rawArgs);
-    const rows = (args.cases ?? []).map((c) => ({
-      name: c.name,
-      below:
-        c.bin_known && c.total_bins > 0 && c.active_count * 10_000 < c.threshold_bps * c.total_bins,
-      above:
-        c.bin_known && c.total_bins > 0 && c.active_count * 10_000 > c.threshold_bps * c.total_bins,
-    }));
-    return { family, ok: true, result: JSON.stringify(rows) };
-  }
-  return {
-    family,
-    ok: false,
-    error: { code: "unknown_family", message: "shim covers Blood-primary test families only" },
-  };
 }
 
 const rl = createInterface({ input: process.stdin });

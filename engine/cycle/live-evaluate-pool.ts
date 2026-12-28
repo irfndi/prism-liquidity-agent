@@ -31,7 +31,10 @@ import { AgentCycle, AgentDecision } from "../types.js";
 import { dynamicFeeRegimeGateConfig, observeDynamicFeeRegime } from "./dynamic-fee-regime.js";
 import { installDecisionExecutionHelpers } from "./live-decision-execution.js";
 import { installDecisionRiskHelpers } from "./live-decision-risk.js";
-import { installEntryGateHelpers } from "./live-entry-gates.js";
+import {
+  installEntryGateHelpers,
+  loadBloodEntryGeometryKernelDecisions,
+} from "./live-entry-gates.js";
 import { runEnterSlotPhase } from "./live-entry-lanes.js";
 import { installExitEvaluationHelpers } from "./live-exit-evaluation.js";
 import { installPoolSignalsHelpers } from "./live-pool-signals.js";
@@ -494,7 +497,10 @@ function runEvaluatePool(
             frame.pool.binStep,
             rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
           );
-    if (!frame.gateDegraded) yield* frame.runPhase2Evaluation();
+    if (!frame.gateDegraded) {
+      yield* loadBloodEntryGeometryKernelDecisions(rt, frame);
+      yield* frame.runPhase2Evaluation();
+    }
     // Momentum-aware metrics for the weighted score: the momentum term reads
     // netDriftBins, which is only known after metrics construction, so it
     // rides on a derived copy (audit rows keep the original metrics).

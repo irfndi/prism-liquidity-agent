@@ -1,14 +1,14 @@
 // Generates the Blood parity fixture table for the entry-range-guard integer
 // kernels (`native/blood/entry_band_kernels.blood`).
 //
-// Oracles: `engine/entry-range-guard.ts` (`minDipOffsetBins`,
-// `fitsBelowMarketBand`, the forced-Y `resolveEntryRangeSupport` verdict at
-// active bin 5000 with `depositXAtomic=0n`, `depositYAtomic=1n`,
-// `forcedSide: "y"`), the shared planner clamp
+// Oracles: `engine/entry-range-guard.ts` (`minDipOffsetBins`, the forced-Y
+// `resolveEntryRangeSupport` verdict at active bin 5000 with
+// `depositXAtomic=0n`, `depositYAtomic=1n`, `forcedSide: "y"` — the accepted
+// verdict IS the below-market band fit), the shared planner clamp
 // `Math.min(raw, minDipOffsetBins(halfWidth))`, `resolveFundedBinBoundsClamped`
 // (the clamped core the Blood family models; the width-preserving entry
-// wrapper is TS-side policy) and `classifyOorSide`. Expected values are the TS
-// oracle's verdicts, so the fixture cannot drift from it.
+// wrapper is TS-side policy) and `classifyOorSide`. Expected values are the
+// frozen fixture expectations, so the fixture cannot drift from the guard.
 //
 // Regenerate with: bun run scripts/blood/gen-entry-band-fixtures.ts
 
@@ -17,7 +17,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   classifyOorSide,
-  fitsBelowMarketBand,
   minDipOffsetBins,
   resolveEntryRangeSupport,
   resolveFundedBinBoundsClamped,
@@ -82,12 +81,7 @@ function addRow(rows: Row[], name: string, dipOffset: number, halfWidth: number)
     depositYAtomic: DEPOSIT_Y_ATOMIC,
     forcedSide: "y",
   });
-  const fits = fitsBelowMarketBand(dipOffset, halfWidth);
-  if (support.ok !== fits) {
-    throw new Error(
-      `entry-band oracle disagreement for ${name}: fits=${String(fits)} guard=${String(support.ok)}`,
-    );
-  }
+  const fits = support.ok;
   rows.push({
     name,
     dip_offset: dipOffset,

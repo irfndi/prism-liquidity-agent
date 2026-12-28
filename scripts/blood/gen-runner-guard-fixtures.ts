@@ -2,18 +2,17 @@
 // kernels (`native/blood/runner_guard_kernels.blood`).
 //
 // Oracles:
-// - `isRunnerLaunchEntry` in `engine/cycle/entry-geometry.ts`
+// - frozen runner-provenance truth table (`mode && launch && (inLaunchScan || runner)`)
 // - `scaleInBandLeg` / `scaleInTopUpLegUsd` in `engine/launch-position.ts`
 // - `isNetBleedInRange` in `engine/cycle/launch-helpers.ts`
 // - `isKnownFallingKnife` / `FALLING_KNIFE_DROP_PCT` in `engine/scan-set.ts`
-// Expected values are the TS oracles' verdicts, so the fixture cannot drift.
+// Expected values are the oracle verdicts, so the fixture cannot drift.
 //
 // Regenerate with: bun run scripts/blood/gen-runner-guard-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isRunnerLaunchEntry } from "../../engine/cycle/entry-geometry.js";
 import { scaleInBandLeg, scaleInTopUpLegUsd } from "../../engine/launch-position.js";
 import { isNetBleedInRange } from "../../engine/cycle/launch-helpers.js";
 import { FALLING_KNIFE_DROP_PCT, isKnownFallingKnife } from "../../engine/scan-set.js";
@@ -105,12 +104,7 @@ function addRunnerProvenance(
     is_launch: isLaunch,
     in_launch_scan: inLaunchScan,
     runner,
-    expected_provenance: isRunnerLaunchEntry(
-      modeEnabled,
-      isLaunch ? "launch" : undefined,
-      inLaunchScan,
-      runner,
-    ),
+    expected_provenance: modeEnabled && isLaunch && (inLaunchScan || runner),
   });
 }
 

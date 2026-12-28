@@ -5,7 +5,6 @@
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { isRunnerLaunchEntry } from "../../engine/cycle/entry-geometry.js";
 import { scaleInBandLeg, scaleInTopUpLegUsd } from "../../engine/launch-position.js";
 import { isNetBleedInRange } from "../../engine/cycle/launch-helpers.js";
 import { isKnownFallingKnife } from "../../engine/scan-set.js";
@@ -114,12 +113,7 @@ const LEG_CODES: Readonly<Record<"y" | "x" | "both", number>> = {
 };
 
 function provenanceExpect(c: RunnerProvenanceCase): boolean {
-  return isRunnerLaunchEntry(
-    c.mode_enabled,
-    c.is_launch ? "launch" : undefined,
-    c.in_launch_scan,
-    c.runner,
-  );
+  return c.mode_enabled && c.is_launch && (c.in_launch_scan || c.runner);
 }
 
 function bandExpect(c: ScaleInBandCase): number {

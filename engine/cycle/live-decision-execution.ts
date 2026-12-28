@@ -466,10 +466,6 @@ export function installDecisionExecutionHelpers(
         // deep flat band, and the sell ladder replaces it above market.
         const runnerLaunchEntry =
           isRunnerLaunchEntry(
-            rt.config.launchRunnerModeEnabled,
-            decision.positionMode,
-            rt.launchScanPools.has(frame.poolAddress),
-            frame.isMarketRunner(frame.poolAddress),
             frame.bloodEntryKernels?.runnerProvenance?.[
               decision.positionMode === "launch" ? "launch" : "notLaunch"
             ],

@@ -66,17 +66,12 @@ export const MIN_ENTRY_EMPTY_BIN_MARGIN = 1;
 /**
  * Least-deep (closest to zero) dip offset for a `halfWidthBins` band that the
  * guard still accepts: `upper = active + offset + halfWidth` must stay at or
- * below `active - 1 - margin`.
+ * below `active - 1 - margin`. The below-market fit predicate over this floor
+ * is the Blood `entry-band` kernel (primary at the runner-band gate).
  */
 export function minDipOffsetBins(halfWidthBins: number): number {
   const halfWidth = Number.isFinite(halfWidthBins) ? Math.floor(halfWidthBins) : 0;
   return -(halfWidth + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN);
-}
-
-/** True when a `halfWidthBins` band at `dipOffsetBins` fits below market with the margin. */
-export function fitsBelowMarketBand(dipOffsetBins: number, halfWidthBins: number): boolean {
-  if (!Number.isFinite(dipOffsetBins) || !Number.isFinite(halfWidthBins)) return false;
-  return -dipOffsetBins - Math.floor(halfWidthBins) >= 1 + MIN_ENTRY_EMPTY_BIN_MARGIN;
 }
 
 function fail(reason: string): EntryRangeSupport {

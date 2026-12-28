@@ -9,10 +9,11 @@
  * instead of one per kernel.
  *
  * Most families stay opt-in behind `PRISM_BLOOD_KERNEL_WORKER` /
- * `PRISM_BLOOD_KERNEL_SHADOW`. The volume-auth and bin-utilization requests
- * are primary: their Blood kernels always dispatch, and when the worker or
- * binary is unavailable they return a documented fail-closed decision instead
- * of a TypeScript oracle.
+ * `PRISM_BLOOD_KERNEL_SHADOW`. The volume-auth, bin-utilization, `entry-band`,
+ * `runner-guards` (runner provenance) and `sol-bid` (research-lane active)
+ * helpers are Blood primary: they always dispatch, carry no TS oracle, and
+ * fall back on worker absence or failure to their documented fail-closed
+ * policy value.
  */
 import { z } from "zod";
 import {
@@ -25,7 +26,6 @@ import {
   fractionToBps,
   type DowntrendAndMcapGuardInput,
 } from "./downtrend-entry-guard.js";
-import { fitsBelowMarketBand } from "./entry-range-guard.js";
 import { effectiveEntryMinTicketUsd, type MinTicketFloorInput } from "./entry-sizing.js";
 import { usdBelowUsdThreshold, usdToMicroUsd } from "./fixed-usd.js";
 import type { JsonValue } from "./types.js";
@@ -49,7 +49,8 @@ export interface BloodEntryKernelRequest<T> {
 /**
  * Dispatch every request in one batched worker round-trip and return the
  * decisions keyed by request key. Per-item errors, timeouts, and shadow
- * mismatches fall back to the task's TypeScript oracle.
+ * mismatches fall back to the task's TypeScript oracle — or, for the Blood
+ * primary families, to their documented worker-absent policy value.
  */
 export async function runBloodEntryBatch(
   requests: ReadonlyArray<BloodEntryKernelRequest<unknown>>,
@@ -444,8 +445,10 @@ export function entryBandRequest(
   key: string,
   rows: readonly EntryBandRow[],
 ): BloodEntryKernelRequest<Record<string, boolean>> {
+  // Worker-absent failure policy: fail closed — no band is approved unless the
+  // Blood `entry-band` kernel returns a fit, so the runner band gate refuses.
   const fallback: Record<string, boolean> = {};
-  for (const row of rows) fallback[row.name] = fitsBelowMarketBand(row.dipOffset, row.halfWidth);
+  for (const row of rows) fallback[row.name] = false;
   return {
     key,
     task: {
@@ -464,6 +467,7 @@ export function entryBandRequest(
       },
       schema: entryBandOutputSchema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, boolean>>(key),
   };
@@ -499,10 +503,10 @@ export function runnerProvenanceRequest(
   key: string,
   rows: readonly RunnerProvenanceRow[],
 ): BloodEntryKernelRequest<Record<string, boolean>> {
+  // Worker-absent failure policy: fail closed — no runner-launch provenance
+  // without the Blood `runner-guards` kernel verdict.
   const fallback: Record<string, boolean> = {};
-  for (const row of rows) {
-    fallback[row.name] = row.modeEnabled && row.isLaunch && (row.inLaunchScan || row.runner);
-  }
+  for (const row of rows) fallback[row.name] = false;
   return {
     key,
     task: {
@@ -523,6 +527,7 @@ export function runnerProvenanceRequest(
       },
       schema: runnerProvenanceOutputSchema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, boolean>>(key),
   };
@@ -554,8 +559,11 @@ export function solBidLaneRequest(
   key: string,
   rows: readonly SolBidLaneRow[],
 ): BloodEntryKernelRequest<Record<string, boolean>> {
+  // Worker-absent failure policy: fail closed — the research lane reports
+  // inactive without the Blood `sol-bid` kernel verdict; the entry-band and
+  // provenance policy denials above keep runner geometry closed as well.
   const fallback: Record<string, boolean> = {};
-  for (const row of rows) fallback[row.name] = row.enabled === true && row.paper === true;
+  for (const row of rows) fallback[row.name] = false;
   return {
     key,
     task: {
@@ -573,6 +581,7 @@ export function solBidLaneRequest(
       },
       schema: solBidLaneOutputSchema,
       fallback: () => fallback,
+      primary: true,
     },
     read: readKey<Record<string, boolean>>(key),
   };

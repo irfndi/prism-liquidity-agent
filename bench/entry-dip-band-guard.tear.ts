@@ -18,7 +18,11 @@
  * invisible until a live ENTER is refused on-chain.
  */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
-import { resolveRunnerBandGeometry } from "../engine/cycle/entry-geometry.js";
+import {
+  clampRunnerHalfWidth,
+  resolveRunnerBandGeometry,
+  resolveRunnerDipOffset,
+} from "../engine/cycle/entry-geometry.js";
 import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
 import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
 import { resolveNormalBelowSpotBidAskPlan } from "../engine/normal-bidask-entry.js";
@@ -182,6 +186,16 @@ function taLimitProxyFact(app: App, geometry: PoolGeometry): BandFact | null {
 }
 
 function runnerBandFact(app: App, geometry: PoolGeometry): BandFact | null {
+  const dipOffset = resolveRunnerDipOffset(geometry.binStep, geometry.dipPct);
+  const halfWidth = clampRunnerHalfWidth(dipOffset, geometry.halfWidthBins * 4, MAX_RANGE_BINS);
+  const fits = resolveEntryRangeSupport({
+    activeBinId: ACTIVE_BIN,
+    lowerBinId: ACTIVE_BIN + dipOffset - halfWidth,
+    upperBinId: ACTIVE_BIN + dipOffset + halfWidth,
+    depositXAtomic: 0n,
+    depositYAtomic: 1_000_000n,
+    forcedSide: "y",
+  }).ok;
   const band = resolveRunnerBandGeometry(
     {
       solBidResearchEnabled: false,
@@ -192,6 +206,10 @@ function runnerBandFact(app: App, geometry: PoolGeometry): BandFact | null {
       maxRebalanceRangeBins: MAX_RANGE_BINS,
     },
     geometry.binStep,
+    {
+      solBidResearchActive: false,
+      entryBand: { dipOffset, halfWidth, fits },
+    },
   );
   if (!band.ok) return null;
   return guardVerdict(

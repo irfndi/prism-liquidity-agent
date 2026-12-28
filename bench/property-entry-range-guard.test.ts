@@ -7,22 +7,29 @@
  * on-chain position was empty, and the ledger booked a phantom basis. The
  * guard exists to make that shape unbroadcastable, so its properties are about
  * closure — which side of the active bin a leg can actually fill — and about
- * the two functions agreeing, because the planners clamp against
- * `fitsBelowMarketBand` while the guard is what runs at execution time. If
- * those two drift by one bin, every planned dip band is rejected at runtime
- * (or, worse, accepted with no margin).
+ * the two functions agreeing, because the planners clamp against the
+ * below-market fit predicate (now the Blood `entry-band` kernel; frozen
+ * reference below) while the guard is what runs at execution time. If those
+ * two drift by one bin, every planned dip band is rejected at runtime (or,
+ * worse, accepted with no margin).
  */
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
 import {
   MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS,
-  fitsBelowMarketBand,
+  MIN_ENTRY_EMPTY_BIN_MARGIN,
   minDipOffsetBins,
   resolveEntryRangeSupport,
 } from "../engine/entry-range-guard.js";
 import { KNOWN_BIN_GEOMETRY } from "./fixtures/synthetic-universe.js";
 
 const NUM_RUNS = 200;
+
+/** Frozen below-market fit predicate the Blood `entry-band` kernel mirrors. */
+function fitsBelowMarketBand(dipOffsetBins: number, halfWidthBins: number): boolean {
+  if (!Number.isFinite(dipOffsetBins) || !Number.isFinite(halfWidthBins)) return false;
+  return -dipOffsetBins - Math.floor(halfWidthBins) >= 1 + MIN_ENTRY_EMPTY_BIN_MARGIN;
+}
 
 const halfWidthArb = fc.integer({ min: 1, max: 60 });
 const offsetArb = fc.integer({ min: -120, max: 5 });

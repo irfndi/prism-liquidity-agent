@@ -71,6 +71,77 @@ import type { ChurnEntry } from "../churn-guard.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
+/**
+ * Blood-primary entry-geometry decisions (`runner-guards` provenance,
+ * `sol-bid` research-lane active, `entry-band` fit). Loaded once per
+ * pool-cycle before Phase 2 so runner rebalance/chase/relist geometry and the
+ * ENTER dispatch share the same kernel verdicts. The three families fail
+ * closed to their policy values when the worker is absent.
+ */
+export function loadBloodEntryGeometryKernelDecisions(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): Effect.Effect<void, never> {
+  return Effect.gen(function* () {
+    const runnerReq = runnerProvenanceRequest("runner-provenance", [
+      {
+        name: "launch",
+        modeEnabled: rt.config.launchRunnerModeEnabled === true,
+        isLaunch: true,
+        inLaunchScan: rt.launchScanPools.has(frame.poolAddress),
+        runner: frame.isMarketRunner(frame.poolAddress),
+      },
+      {
+        name: "not-launch",
+        modeEnabled: rt.config.launchRunnerModeEnabled === true,
+        isLaunch: false,
+        inLaunchScan: rt.launchScanPools.has(frame.poolAddress),
+        runner: frame.isMarketRunner(frame.poolAddress),
+      },
+    ]);
+    const solBidReq = solBidLaneRequest("sol-bid", [
+      {
+        name: "lane",
+        enabled: rt.config.solBidResearchEnabled === true,
+        paper: rt.config.paperTrading === true,
+      },
+    ]);
+    const runnerDipOffset = resolveRunnerDipOffset(
+      frame.pool.binStep,
+      rt.config.launchRunnerDipPct,
+    );
+    const runnerHalfWidth = clampRunnerHalfWidth(
+      runnerDipOffset,
+      rt.config.launchRunnerHalfWidthBins,
+      rt.config.maxRebalanceRangeBins,
+    );
+    const bandReq = entryBandRequest("entry-band", [
+      { name: "runner-band", dipOffset: runnerDipOffset, halfWidth: runnerHalfWidth },
+    ]);
+    const batchResult = yield* failOpenPromise(
+      "cycle.entry-geometry-blood",
+      () => runBloodEntryBatch([runnerReq, solBidReq, bandReq], { pool: frame.poolAddress }),
+      () => null,
+    );
+    if (batchResult === null) return;
+    const runner = runnerReq.read(batchResult);
+    const solBid = solBidReq.read(batchResult);
+    const band = bandReq.read(batchResult);
+    frame.bloodEntryKernels = {
+      runnerProvenance: {
+        launch: runner["launch"] === true,
+        notLaunch: runner["not-launch"] === true,
+      },
+      solBidResearchActive: solBid["lane"] === true,
+      entryBand: {
+        dipOffset: runnerDipOffset,
+        halfWidth: runnerHalfWidth,
+        fits: band["runner-band"] === true,
+      },
+    };
+  });
+}
+
 export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
   // Quality-gate inputs a redeploy dispatcher re-runs before it
   // spends idle capital (sibling route/vamp, dynamic-fee regime, bin
@@ -1215,13 +1286,17 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
     },
     never
   > {
-    if (enterGateRejected)
-      return Effect.succeed({ rejected: true, qualified: false, entryScore: null });
     // oxlint-disable-next-line complexity -- one batched Blood round-trip plus the existing candidate audit path.
     return Effect.gen(function* () {
-      // One batched Blood round-trip for this pool-cycle's candidate legs and
-      // the entry-geometry decisions consumed later by the ENTER tail. Flags
-      // off returns the exact TypeScript oracles without spawning a worker.
+      // Blood-primary entry-geometry decisions are loaded before Phase 2;
+      // load them here too when a degraded/early path skipped that pass.
+      if (frame.bloodEntryKernels === undefined) {
+        yield* loadBloodEntryGeometryKernelDecisions(rt, frame);
+      }
+      if (enterGateRejected) return { rejected: true, qualified: false, entryScore: null };
+      // One batched Blood round-trip for this pool-cycle's candidate legs. The
+      // remaining families fall back to the exact TypeScript oracle without
+      // spawning a worker when the flags are off.
       const pool = frame.quantized.pool;
       const policy = frame.quantized.policy;
       const requests: Array<BloodEntryKernelRequest<unknown>> = [];
@@ -1250,44 +1325,6 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
             ])
           : null;
       if (binReq !== null) requests.push(binReq);
-      const runnerReq = runnerProvenanceRequest("runner-provenance", [
-        {
-          name: "launch",
-          modeEnabled: rt.config.launchRunnerModeEnabled === true,
-          isLaunch: true,
-          inLaunchScan: rt.launchScanPools.has(frame.poolAddress),
-          runner: frame.isMarketRunner(frame.poolAddress),
-        },
-        {
-          name: "not-launch",
-          modeEnabled: rt.config.launchRunnerModeEnabled === true,
-          isLaunch: false,
-          inLaunchScan: rt.launchScanPools.has(frame.poolAddress),
-          runner: frame.isMarketRunner(frame.poolAddress),
-        },
-      ]);
-      requests.push(runnerReq);
-      const solBidReq = solBidLaneRequest("sol-bid", [
-        {
-          name: "lane",
-          enabled: rt.config.solBidResearchEnabled === true,
-          paper: rt.config.paperTrading === true,
-        },
-      ]);
-      requests.push(solBidReq);
-      const runnerDipOffset = resolveRunnerDipOffset(
-        frame.pool.binStep,
-        rt.config.launchRunnerDipPct,
-      );
-      const runnerHalfWidth = clampRunnerHalfWidth(
-        runnerDipOffset,
-        rt.config.launchRunnerHalfWidthBins,
-        rt.config.maxRebalanceRangeBins,
-      );
-      const bandReq = entryBandRequest("entry-band", [
-        { name: "runner-band", dipOffset: runnerDipOffset, halfWidth: runnerHalfWidth },
-      ]);
-      requests.push(bandReq);
       const batchResult = yield* failOpenPromise(
         "cycle.entry-candidate-blood",
         () => runBloodEntryBatch(requests, { pool: frame.poolAddress }),
