@@ -32,7 +32,6 @@ import {
   heavyLossCooldownMsFor,
   isWinReentryEligible,
   mergePoolCooldown,
-  resolveReentryCooldownMs,
   type ExitCooldownTrigger,
 } from "../cooldown.js";
 import { PositionRecord } from "../db-service.js";
@@ -58,11 +57,8 @@ import {
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { EntryPrepService, type EntryPrepApi } from "../services.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
-import {
-  computeCooldownArmKernel,
-  computeCooldownArmTs,
-  evaluateTremorExitKernel,
-} from "./blood-exit-pipeline.js";
+import { computeCooldownArmKernel, evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
+import { armCooldownFailClosed } from "./cooldown-arm-fail-closed.js";
 import { failOpenPromise } from "../promise-seam.js";
 import {
   DEFAULT_TREMOR_EXIT_BOUNCE_PCT,
@@ -570,10 +566,10 @@ function maybeArmWatchdogTpRearm(
 
 interface WatchdogCooldownInputs {
   readonly cooldownTrigger: ExitCooldownTrigger | null;
-  readonly genericDurationMs: number;
   readonly winEligible: boolean;
   readonly heavyLossMs: number;
   readonly minReentryMs: number;
+  readonly winReentryCooldownMs: number;
 }
 
 function resolveWatchdogCooldownInputs(
@@ -595,19 +591,12 @@ function resolveWatchdogCooldownInputs(
     winEligible && rawTrigger === "oor" && exitReasonTag(decision.reasoning) === "volatility"
       ? null
       : rawTrigger;
-  const genericDurationMs = resolveReentryCooldownMs({
-    exitReason: decision.reasoning,
-    realizedPnlUsd,
-    winReentryCooldownMs,
-    winReentryMinNetUsd,
-    minReentryCooldownMs: minReentryMs,
-  });
   return {
     cooldownTrigger,
-    genericDurationMs,
     winEligible,
     heavyLossMs: heavyLossCooldownMsFor(positionLossFraction(pos), rt.config),
     minReentryMs,
+    winReentryCooldownMs,
   };
 }
 
@@ -624,10 +613,9 @@ function watchdogCooldownArmInput(
     existingCooldown,
     existingOorCount: existingCooldown?.consecutiveOorExits ?? 0,
     minReentryMs: inputs.minReentryMs,
-    genericDurationMs: inputs.genericDurationMs,
     winAware: inputs.cooldownTrigger === null && inputs.winEligible,
     winEligible: inputs.winEligible,
-    winReentryCooldownMs: rt.config.winReentryCooldownMs ?? DEFAULT_WIN_REENTRY_COOLDOWN_MS,
+    winReentryCooldownMs: inputs.winReentryCooldownMs,
     winReentryMinNetUsd: rt.config.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD,
     exitReason: decision.reasoning,
     realizedPnlUsd,
@@ -660,14 +648,11 @@ function buildWatchdogCooldownArm(
   realizedPnlUsd: number | null,
 ): Effect.Effect<PoolCooldown | null, never> {
   const input = watchdogCooldownArmInput(rt, decision, inputs, existingCooldown, realizedPnlUsd);
-  return failOpenPromise(
-    "risk-watchdog.cooldownArm",
+  return armCooldownFailClosed(
+    "watchdog",
+    decision.poolAddress,
     () => computeCooldownArmKernel(input),
-    () => computeCooldownArmTs(input),
-  ).pipe(
-    Effect.map((arm) =>
-      applyWatchdogHeavyLoss(decision.poolAddress, existingCooldown, inputs, arm),
-    ),
+    (arm) => applyWatchdogHeavyLoss(decision.poolAddress, existingCooldown, inputs, arm),
   );
 }
 
@@ -730,7 +715,8 @@ function armWatchdogExitCooldown(
     const inputs = resolveWatchdogCooldownInputs(rt, decision, pos, realizedPnlUsd);
     if (
       inputs.cooldownTrigger === null &&
-      inputs.genericDurationMs <= 0 &&
+      inputs.minReentryMs <= 0 &&
+      inputs.winReentryCooldownMs <= 0 &&
       inputs.heavyLossMs <= 0
     ) {
       return;

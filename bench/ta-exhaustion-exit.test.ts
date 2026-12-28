@@ -24,6 +24,7 @@ const LIVE_POS_ID = "live-ta-exhaustion-pos";
 const TRIGGER_CLOSES: readonly number[] = [...Array<number>(39).fill(90), 90.9];
 
 interface DecisionRow {
+  poolAddress: string;
   action: string;
   reasoning: string;
   confidence: number;
@@ -188,7 +189,7 @@ async function runCycle(opts: CycleOptions): Promise<CycleResult> {
     const waitForDone = Effect.gen(function* () {
       for (let attempt = 0; attempt < 240; attempt += 1) {
         const rows = asOwner<ReadonlyArray<DecisionRow>>(yield* audit.getRecentDecisions(200));
-        if (rows.some((row) => row.action !== "ENTER")) {
+        if (rows.some((row) => row.poolAddress === POOL && row.action !== "ENTER")) {
           if (opts.expectClose !== true) return true;
           const closed = yield* db.getClosedPositions();
           if (closed.some((row) => row.positionId === POS_ID)) return true;

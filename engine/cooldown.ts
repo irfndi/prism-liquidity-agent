@@ -32,15 +32,18 @@
  * than that throttle, while a longer trigger duration (OOR escalation,
  * low-yield density band, loss-cap) still governs.
  *
- * Win-aware re-entry cooldown (`resolveReentryCooldownMs`): a VERIFIED
- * profitable win on a win-eligible exit tag (`ta-exhaustion`, `tp-target`,
- * `trailing-stop`, `ta-profit-lock`, `volatility`) uses
- * `WIN_REENTRY_COOLDOWN_MS` instead of the blanket `MIN_REENTRY_COOLDOWN_MS`
- * churn throttle, capped at `min(minReentryCooldownMs, winReentryCooldownMs)`
- * so a shorter generic throttle is never lengthened. Unknown/non-finite/losing
- * PnL ALWAYS falls back to the full `minReentryCooldownMs` (fail-closed), and
- * loss-cap / OOR / low-yield / heavy-loss trigger cooldowns are never
- * shortened (they merge by max horizon).
+ * Win-aware re-entry cooldown (`cooldown-win` Blood kernel, called from
+ * `engine/cycle/blood-exit-pipeline.ts`): a VERIFIED profitable win on a
+ * win-eligible exit tag (`ta-exhaustion`, `tp-target`, `trailing-stop`,
+ * `ta-profit-lock`, `volatility`) uses `WIN_REENTRY_COOLDOWN_MS` instead of
+ * the blanket `MIN_REENTRY_COOLDOWN_MS` churn throttle, capped at
+ * `min(minReentryCooldownMs, winReentryCooldownMs)` so a shorter generic
+ * throttle is never lengthened. Unknown/non-finite/losing PnL ALWAYS falls
+ * back to the full `minReentryCooldownMs` (fail-closed), and loss-cap / OOR /
+ * low-yield / heavy-loss trigger cooldowns are never shortened (they merge by
+ * max horizon). `isWinReentryEligible` stays in TS as the float-PnL host
+ * projection the kernel takes (and TP re-arm consumes); the duration decision
+ * itself is Blood-only since phase 4 batch 6.
  */
 
 import { exitReasonTag } from "./exit-reason.js";
@@ -62,14 +65,6 @@ const WIN_REENTRY_ELIGIBLE_EXIT_TAGS: ReadonlySet<string> = new Set([
   "volatility",
 ]);
 
-export interface ReentryCooldownRequest {
-  readonly exitReason: string | null | undefined;
-  readonly realizedPnlUsd: number | null;
-  readonly winReentryCooldownMs: number;
-  readonly winReentryMinNetUsd: number;
-  readonly minReentryCooldownMs: number;
-}
-
 /**
  * True when an exit is a VERIFIED profitable win on a win-eligible exit tag:
  * the realized net PnL is finite and at least `winReentryMinNetUsd`, the
@@ -87,27 +82,6 @@ export function isWinReentryEligible(
   if (!Number.isFinite(winReentryMinNetUsd) || winReentryMinNetUsd < 0) return false;
   if (realizedPnlUsd < winReentryMinNetUsd) return false;
   return WIN_REENTRY_ELIGIBLE_EXIT_TAGS.has(exitReasonTag(exitReason));
-}
-
-/**
- * Re-entry cooldown duration (integer ms) for a generic (non-trigger) exit.
- *
- * Hard safety invariant: an unknown, non-finite, or losing `realizedPnlUsd`
- * (or an ineligible exit tag) ALWAYS falls back to the full
- * `minReentryCooldownMs` floor — fail-closed, never a shorter win cooldown.
- * A verified win returns `min(winReentryCooldownMs, minReentryCooldownMs)` so
- * a shorter generic throttle is never lengthened and a longer win setting can
- * never exceed the configured floor.
- */
-export function resolveReentryCooldownMs(input: ReentryCooldownRequest): number {
-  const floorMs = finiteNonNegative(input.minReentryCooldownMs);
-  if (!isWinReentryEligible(input.exitReason, input.realizedPnlUsd, input.winReentryMinNetUsd)) {
-    return floorMs;
-  }
-  if (!Number.isFinite(input.winReentryCooldownMs) || input.winReentryCooldownMs < 0) {
-    return floorMs;
-  }
-  return Math.min(input.winReentryCooldownMs, floorMs);
 }
 
 /**
@@ -258,11 +232,15 @@ export function computeCooldownForExit(request: ExitCooldownRequest): number {
         : config.oorCooldownMs;
     case "low-yield":
       return computeLowYieldCooldownMs(config, feeDensityPpmPerDay);
-    case "loss-cap": {
-      const configured = config.lossCapCooldownMs ?? DEFAULT_LOSS_CAP_COOLDOWN_MS;
-      return Number.isFinite(configured) && configured > 0 ? configured : 0;
-    }
+    case "loss-cap":
+      return lossCapCooldownForConfig(config);
   }
+}
+
+/** Loss-cap cooldown duration in ms (0 disables the trigger). */
+export function lossCapCooldownForConfig(config: ExitCooldownConfig): number {
+  const configured = config.lossCapCooldownMs ?? DEFAULT_LOSS_CAP_COOLDOWN_MS;
+  return Number.isFinite(configured) && configured > 0 ? configured : 0;
 }
 
 /**

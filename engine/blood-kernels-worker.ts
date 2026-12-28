@@ -973,6 +973,125 @@ function positiveDuration(value: number | undefined, fallback: number): number {
   return Math.floor(value);
 }
 
+/** One kernel task whose family is Blood-primary (no in-process TS mirror). */
+export interface BloodKernelPrimaryTask<T> {
+  readonly family: string;
+  readonly args: JsonValue;
+  readonly schema: z.ZodType<T>;
+}
+
+export interface BloodKernelBatchPrimaryOptions {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+// oxlint-disable-next-line complexity -- primary batch handles worker failures, counters, and per-item decode.
+async function runPrimaryBatch(
+  tasks: readonly BloodKernelPrimaryTask<unknown>[],
+  options: BloodKernelBatchPrimaryOptions,
+): Promise<unknown[]> {
+  if (tasks.length === 0) return [];
+  const env = options.env ?? process.env;
+  const worker = options.worker ?? sharedWorkerFor(env);
+  const firstFamily = tasks[0]?.family ?? "batch";
+  shadowState.calls += tasks.length;
+  for (const task of tasks) familyShadowState(task.family).calls += 1;
+  if (worker === null) {
+    shadowState.fallbacks += tasks.length;
+    for (const task of tasks) familyShadowState(task.family).fallbacks += 1;
+    throw new BloodKernelWorkerError(
+      "unavailable",
+      firstFamily,
+      "prism-blood-kernels binary not found; build it or set PRISM_BLOOD_BIN",
+    );
+  }
+  const generation = shadowState.generation;
+  const started = performance.now();
+  let outcomes: readonly BloodKernelBatchOutcome[];
+  try {
+    outcomes = await worker.requestBatch(
+      tasks.map((task) => ({ family: task.family, args: task.args })),
+    );
+  } catch (error) {
+    if (shadowState.generation === generation) {
+      shadowState.fallbacks += tasks.length;
+      for (const task of tasks) familyShadowState(task.family).fallbacks += 1;
+      shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+    }
+    if (error instanceof BloodKernelWorkerError) throw error;
+    throw new BloodKernelWorkerError(
+      "worker_crashed",
+      firstFamily,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (shadowState.generation === generation) {
+    shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
+  }
+  const elapsed = performance.now() - started;
+  const values: unknown[] = [];
+  let failure: BloodKernelWorkerError | null = null;
+  for (let index = 0; index < tasks.length; index += 1) {
+    const task = tasks[index];
+    if (task === undefined) continue;
+    const outcome = outcomes[index];
+    if (outcome === undefined || !outcome.ok) {
+      const message =
+        outcome === undefined
+          ? "Blood kernel batch response omitted an item"
+          : outcome.error.message;
+      const code = outcome === undefined ? "protocol_error" : outcome.error.code;
+      failure ??= new BloodKernelWorkerError("kernel_error", task.family, message, code);
+      if (shadowState.generation === generation) {
+        shadowState.fallbacks += 1;
+        familyShadowState(task.family).fallbacks += 1;
+      }
+      values.push(undefined);
+      continue;
+    }
+    try {
+      values.push(parseBloodResult(outcome.result, task.schema));
+      if (shadowState.generation === generation) recordFamilyLatency(task.family, elapsed);
+    } catch (error) {
+      if (shadowState.generation === generation) {
+        shadowState.fallbacks += 1;
+        familyShadowState(task.family).fallbacks += 1;
+      }
+      failure ??= new BloodKernelWorkerError(
+        "protocol_error",
+        task.family,
+        error instanceof Error ? error.message : String(error),
+      );
+      values.push(undefined);
+    }
+  }
+  if (shadowState.generation === generation) recordAggregateLatency(elapsed);
+  if (failure !== null) throw failure;
+  return values;
+}
+
+/**
+ * Dispatch a batch of Blood-primary kernel tasks. Primary families have no
+ * in-process TypeScript mirror: the persistent worker is always used regardless
+ * of the opt-in flags, and a missing binary, worker error, timeout, typed
+ * per-item error, or unparseable result rejects with a typed
+ * `BloodKernelWorkerError` so the caller can apply its fail-closed policy.
+ * Every execution is recorded in the soak counters.
+ */
+export async function runBloodKernelBatchPrimary<
+  T extends readonly BloodKernelPrimaryTask<unknown>[],
+>(
+  tasks: T,
+  options: BloodKernelBatchPrimaryOptions = {},
+): Promise<{ -readonly [K in keyof T]: T[K] extends BloodKernelPrimaryTask<infer U> ? U : never }> {
+  const list: readonly BloodKernelPrimaryTask<unknown>[] = tasks;
+  const values = await runPrimaryBatch(list, options);
+  // SAFETY: runPrimaryBatch returns one parsed value per task in order.
+  return values as {
+    -readonly [K in keyof T]: T[K] extends BloodKernelPrimaryTask<infer U> ? U : never;
+  };
+}
+
 /** One kernel evaluation inside a batched fallback request. */
 export interface BloodKernelBatchFallbackTask<T> {
   readonly family: string;

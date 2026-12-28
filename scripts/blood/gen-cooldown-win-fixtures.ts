@@ -1,23 +1,29 @@
 // Generates the Blood parity fixture table for the win-aware re-entry cooldown
 // kernel (`native/blood/cooldown_win_kernels.blood`).
 //
-// Oracles: `isWinReentryEligible` and `resolveReentryCooldownMs` in
-// `engine/cooldown.ts`. Each row stores the TS oracle inputs plus its verdicts:
-// `win_eligible` (the host projection the Blood/Lean kernel takes) and
-// `expectedWinReentryMs` (the production duration). The fixture cannot drift
-// from the TS oracle because parity recomputes both from the stored inputs.
+// Oracle: `isWinReentryEligible` in `engine/cooldown.ts` (the float-PnL host
+// projection the Blood/Lean kernel takes) plus the frozen kernel rule
+// `min(win, floor)` for an eligible win and the full floor otherwise. Each row
+// stores the inputs plus its verdicts: `win_eligible` and
+// `expectedWinReentryMs` (the production duration). The TS decision mirror was
+// retired in phase 4 batch 6; parity compares Blood to these frozen values.
 //
 // Regenerate with: bun run scripts/blood/gen-cooldown-win-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isWinReentryEligible, resolveReentryCooldownMs } from "../../engine/cooldown.js";
+import { isWinReentryEligible } from "../../engine/cooldown.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
   "../../native/blood/fixtures/cooldown-win-cases.json",
 );
+
+/** Frozen reference for the retired TS oracle: the kernel's min/floor rule. */
+function frozenWinReentryMs(eligible: boolean, winMs: number, minMs: number): number {
+  return eligible ? Math.min(winMs, minMs) : minMs;
+}
 
 interface CaseSpec {
   readonly name: string;
@@ -230,13 +236,11 @@ function seeded(seed: number): () => number {
 export function buildFixture() {
   const rows = cases().map((c) => {
     const eligible = isWinReentryEligible(c.exitReason, c.realizedPnlUsd, c.winReentryMinNetUsd);
-    const expectedWinReentryMs = resolveReentryCooldownMs({
-      exitReason: c.exitReason,
-      realizedPnlUsd: c.realizedPnlUsd,
-      winReentryCooldownMs: safeInt(c.winReentryCooldownMs, `${c.name}.win_reentry_cooldown_ms`),
-      winReentryMinNetUsd: c.winReentryMinNetUsd,
-      minReentryCooldownMs: safeInt(c.minReentryCooldownMs, `${c.name}.min_reentry_cooldown_ms`),
-    });
+    const expectedWinReentryMs = frozenWinReentryMs(
+      eligible,
+      safeInt(c.winReentryCooldownMs, `${c.name}.win_reentry_cooldown_ms`),
+      safeInt(c.minReentryCooldownMs, `${c.name}.min_reentry_cooldown_ms`),
+    );
     return {
       name: c.name,
       exit_reason: c.exitReason,

@@ -10,7 +10,6 @@ import {
   heavyLossCooldownMsFor,
   isWinReentryEligible,
   mergePoolCooldown,
-  resolveReentryCooldownMs,
   type ExitCooldownTrigger,
 } from "../cooldown.js";
 import { PositionRecord } from "../db-service.js";
@@ -52,7 +51,8 @@ import {
   stringOrNull,
 } from "./cycle-support.js";
 import { classifyExitCooldownTrigger, resolveFeeDensityPpmPerDay } from "./program-policy.js";
-import { computeCooldownArmKernel, computeCooldownArmTs } from "./blood-exit-pipeline.js";
+import { computeCooldownArmKernel } from "./blood-exit-pipeline.js";
+import { armCooldownFailClosed } from "./cooldown-arm-fail-closed.js";
 import {
   buildSystemOneShadowHeuristic,
   buildSystemOneShadowState,
@@ -742,17 +742,9 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
     const winReentryMinNetUsd = rt.config.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD;
     const winEligible = isWinReentryEligible(exitReason, realizedPnlUsd, winReentryMinNetUsd);
     const cooldownTrigger = resolveWinAwareTrigger(rawTrigger, winEligible, exitReason);
-    const genericDurationMs = resolveReentryCooldownMs({
-      exitReason,
-      realizedPnlUsd,
-      winReentryCooldownMs,
-      winReentryMinNetUsd,
-      minReentryCooldownMs: minReentryMs,
-    });
     return {
       cooldownTrigger,
       minReentryMs,
-      genericDurationMs,
       winAware: cooldownTrigger === null && winEligible,
       winEligible,
       winReentryCooldownMs,
@@ -788,7 +780,10 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
 
       const inputs = resolveExitCooldownArmInputs(exitDecision, position);
       const willArm =
-        inputs.cooldownTrigger !== null || inputs.genericDurationMs > 0 || inputs.heavyLossMs > 0;
+        inputs.cooldownTrigger !== null ||
+        inputs.minReentryMs > 0 ||
+        inputs.winReentryCooldownMs > 0 ||
+        inputs.heavyLossMs > 0;
       const existingRead = yield* readExistingCooldownForArm(targetPoolAddress, willArm);
       if (existingRead.tag !== "read") return null;
       const existingCooldown = existingRead.cooldown;
@@ -804,7 +799,6 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         existingCooldown,
         existingOorCount,
         minReentryMs: inputs.minReentryMs,
-        genericDurationMs: inputs.genericDurationMs,
         winAware: inputs.winAware,
         winEligible: inputs.winEligible,
         winReentryCooldownMs: inputs.winReentryCooldownMs,
@@ -815,17 +809,18 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
         feeDensityPpmPerDay,
         nowMs: Date.now(),
       };
-      const arm = yield* failOpenPromise(
-        "live-pool-signals.cooldownArm",
-        () => computeCooldownArmKernel(armInput),
-        () => computeCooldownArmTs(armInput),
-      );
-      return applyHeavyLossArm(
-        inputs.heavyLossMs,
+      return yield* armCooldownFailClosed(
+        "scan-cycle",
         targetPoolAddress,
-        existingCooldown,
-        arm,
-        existingOorCount,
+        () => computeCooldownArmKernel(armInput),
+        (arm) =>
+          applyHeavyLossArm(
+            inputs.heavyLossMs,
+            targetPoolAddress,
+            existingCooldown,
+            arm,
+            existingOorCount,
+          ),
       );
     });
   frame.advisory.runShadowLog = runSystemOneShadowLog;

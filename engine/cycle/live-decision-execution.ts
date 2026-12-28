@@ -141,6 +141,38 @@ export function installDecisionExecutionHelpers(
     });
   }
 
+  // EXIT cooldown: persist the post-exit re-entry cooldown ONLY after a
+  // confirmed close and AFTER its audit row is written. Arming on the mere
+  // decision let evaporated EXITs (no tracked position, nothing closed, no
+  // tx) suppress legitimate re-entries for hours — live-forensiced 2026-08:
+  // 27 ghost rotation EXITs armed churn-throttle cooldowns on an empty pool.
+  // Failed exits re-arm on the retry cycle that actually closes. Recording
+  // the audit row first keeps the decision visible while the Blood kernel
+  // evaluates the arm.
+  function armExitCooldownAfterClose(
+    decision: AgentDecision,
+    pos: PositionRecord | undefined,
+  ): Effect.Effect<void, Error> {
+    return Effect.gen(function* () {
+      const pendingCooldown = yield* frame.resolveExitCooldown(decision, pos);
+      if (pendingCooldown) {
+        const persisted = yield* rt.db.setPoolCooldown(pendingCooldown).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+        if (!persisted) {
+          poolCooldownWriteFailures.add(pendingCooldown.poolAddress);
+          logger.warn(
+            "[cooldown-gate] cooldown write FAILED — ENTER blocked fail-closed for this process until a cooldown arm persists",
+            { pool: pendingCooldown.poolAddress },
+          );
+          return;
+        }
+        poolCooldownWriteFailures.delete(pendingCooldown.poolAddress);
+      }
+    });
+  }
+
   function executeDecisionTail(
     decision: AgentDecision,
     pos: PositionRecord | undefined,
@@ -160,33 +192,6 @@ export function installDecisionExecutionHelpers(
     Error
   > {
     return Effect.gen(function* () {
-      // EXIT cooldown: persist the post-exit re-entry cooldown ONLY after
-      // a confirmed close. Arming on the mere decision let evaporated
-      // EXITs (no tracked position, nothing closed, no tx) suppress
-      // legitimate re-entries for hours — live-forensiced 2026-08: 27
-      // ghost rotation EXITs armed churn-throttle cooldowns on an empty
-      // pool. Failed exits re-arm on the retry cycle that actually closes.
-      function resolveDecisionExitCooldown(): Effect.Effect<void, Error> {
-        return Effect.gen(function* () {
-          const pendingCooldown = yield* frame.resolveExitCooldown(decision, pos);
-          if (pendingCooldown) {
-            const persisted = yield* rt.db.setPoolCooldown(pendingCooldown).pipe(
-              Effect.as(true),
-              Effect.catch(() => Effect.succeed(false)),
-            );
-            if (!persisted) {
-              poolCooldownWriteFailures.add(pendingCooldown.poolAddress);
-              logger.warn(
-                "[cooldown-gate] cooldown write FAILED — ENTER blocked fail-closed for this process until a cooldown arm persists",
-                { pool: pendingCooldown.poolAddress },
-              );
-              return;
-            }
-            poolCooldownWriteFailures.delete(pendingCooldown.poolAddress);
-          }
-        });
-      }
-
       const signalTimestamp = Date.now();
       const targetPool = yield* resolveDecisionExecPool(
         rt.adapter,
@@ -726,9 +731,6 @@ export function installDecisionExecutionHelpers(
         rt.positionRangeStatsCache,
       );
       frame.refundReservedSolLamportsOnSkip(reservedSolLamports, executionSkipped);
-      if (decision.action === "EXIT" && executed && executionError === undefined) {
-        yield* resolveDecisionExitCooldown();
-      }
       return {
         done: false,
         executed,
@@ -1053,6 +1055,10 @@ export function installDecisionExecutionHelpers(
             positionId,
           })
           .pipe(Effect.catch(() => Effect.void));
+      }
+
+      if (decision.action === "EXIT" && executed && executionError === undefined) {
+        yield* armExitCooldownAfterClose(decision, pos);
       }
 
       // Threshold evolution: increment counter on EXIT, try evolve at interval
