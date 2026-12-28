@@ -30,6 +30,13 @@ import {
 
 const PRISM_TOML_FILENAME = "prism.toml";
 
+/**
+ * Loader-internal marker set in the effective env whenever a valid Tier 0
+ * `prism.toml` layer is applied. Tier 1 derivations gated on Tier 0 presence
+ * read it; profiles with no `prism.toml` never carry it and stay byte-identical.
+ */
+export const TIER0_ACTIVE_ENV = "PRISM_TIER0_ACTIVE";
+
 export function prismTomlPath(configDir: string = getPrismConfigDir()): string {
   return join(configDir, PRISM_TOML_FILENAME);
 }
@@ -185,6 +192,7 @@ export function applyPrismTomlLayer(
   env: Record<string, string | undefined> = process.env,
   configDir: string = VALUES_CONFIG_DIR.get(values) ?? getPrismConfigDir(),
 ): string[] {
+  if (values.size > 0) env[TIER0_ACTIVE_ENV] = "1";
   const hasVenueKeys = [...values.keys()].some((key) => isVenueConfigEnvKey(key));
   const dotEnv = hasVenueKeys ? dotEnvValuesForConfigDir(configDir) : EMPTY_MAP;
   const applied: string[] = [];

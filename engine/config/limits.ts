@@ -18,6 +18,9 @@ export interface NumericLimit {
   readonly integer?: boolean | undefined;
 }
 
+/** Declared ceiling of `LAUNCH_SCAN_TOP_K`; the wash-evidence window caps here. */
+export const LAUNCH_SCAN_TOP_K_MAX = 30;
+
 const NUMERIC_CONFIG_LIMITS: ReadonlyMap<string, NumericLimit> = new Map([
   // Tier 0 operator keys (mirror the validatedNumber call sites).
   ["MAX_ENTRY_SIZE_PCT", { min: 0, max: 1, fallback: 0.05 }],
@@ -40,7 +43,10 @@ const NUMERIC_CONFIG_LIMITS: ReadonlyMap<string, NumericLimit> = new Map([
   // Audit §10 range fixes (declared ranges shared with packs / prism.toml).
   ["MAX_SWAP_SLIPPAGE_BPS", { min: 0, max: 50, fallback: 50, integer: true }],
   ["MAX_SWAP_PRICE_IMPACT_BPS", { min: 0, max: 100, fallback: 100, integer: true }],
-  ["LAUNCH_SCAN_TOP_K", { min: 1, max: 30, fallback: 30, integer: true }],
+  [
+    "LAUNCH_SCAN_TOP_K",
+    { min: 1, max: LAUNCH_SCAN_TOP_K_MAX, fallback: LAUNCH_SCAN_TOP_K_MAX, integer: true },
+  ],
 ]);
 
 export function numericConfigLimitFor(key: string): NumericLimit | undefined {

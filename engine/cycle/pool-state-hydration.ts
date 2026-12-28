@@ -5,6 +5,7 @@
  */
 
 import { addBoundedSet, setBoundedMap } from "../bounded-collections.js";
+import { LAUNCH_SCAN_TOP_K_MAX } from "../config/limits.js";
 import { type AppConfig } from "../config-service.js";
 import { PositionRecord, PRICE_SCALE_MIGRATION_KEY } from "../db-service.js";
 import { DiscoverPoolsError } from "../errors.js";
@@ -295,7 +296,10 @@ export function refreshWashEvidence(
     // likely to reach ENTER; evidence for the rest fails open) and the
     // CONCURRENCY (5): 200 pools at unbounded concurrency would burst
     // the Helius rate tier and 429 everything to null.
-    const topK = ranked.slice(0, Math.min(config.launchScanTopK ?? 30, 30));
+    const topK = ranked.slice(
+      0,
+      Math.min(config.launchScanTopK ?? LAUNCH_SCAN_TOP_K_MAX, LAUNCH_SCAN_TOP_K_MAX),
+    );
     const evidences = yield* Effect.forEach(
       topK,
       (r) =>

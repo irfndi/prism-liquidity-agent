@@ -89,7 +89,8 @@ import { loadStrategySection } from "./config/sections/strategy.js";
 import { loadMarketScanSection } from "./config/sections/market-scan.js";
 import { loadLaunchVenuesSection } from "./config/sections/launch-venues.js";
 import { loadStorageAndLanesSection } from "./config/sections/storage-and-lanes.js";
-import { deriveLadderSlots } from "./config/derived-policy.js";
+import { deriveLadderSlots, deriveMinEntrySizePct } from "./config/derived-policy.js";
+import { TIER0_ACTIVE_ENV } from "./config/prism-toml.js";
 
 export type { AppConfig } from "./config/types.js";
 export { ENV_ONLY_KEYS, isEnvOnlyConfigKey } from "./config/fields.js";
@@ -785,16 +786,30 @@ export function applyCapitalTierDefaults(
 /**
  * Fill Tier 1 derived defaults (`docs/config-layers.md` §3) for keys no
  * explicit layer set. T1-7: `lanes.ladder` derives `MAX_POSITIONS_PER_POOL = 2`
- * when the operator did not pin it; explicit values always win.
+ * when the operator did not pin it. T1-2: an active Tier 0 `prism.toml`
+ * derives `MIN_ENTRY_SIZE_PCT = 0.001` of equity when unset. Explicit values
+ * always win; profiles with no `prism.toml` stay byte-identical.
  */
 function applyTier1DerivedDefaults(
   cfg: AppConfig,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): AppConfig {
-  if (cfg.ladderEnabled !== true || !envValueUnset("MAX_POSITIONS_PER_POOL", env)) return cfg;
-  const derived = deriveLadderSlots(true);
-  if (cfg.maxPositionsPerPool >= derived) return cfg;
-  return { ...cfg, maxPositionsPerPool: derived };
+  let next = cfg;
+  if (
+    cfg.ladderEnabled === true &&
+    envValueUnset("MAX_POSITIONS_PER_POOL", env) &&
+    cfg.maxPositionsPerPool < deriveLadderSlots(true)
+  ) {
+    next = { ...next, maxPositionsPerPool: deriveLadderSlots(true) };
+  }
+  if (
+    env[TIER0_ACTIVE_ENV] === "1" &&
+    envValueUnset("MIN_ENTRY_SIZE_PCT", env) &&
+    (cfg.minEntrySizePct ?? 0) < deriveMinEntrySizePct(true)
+  ) {
+    next = { ...next, minEntrySizePct: deriveMinEntrySizePct(true) };
+  }
+  return next;
 }
 
 const configLoadHelpers: ConfigLoadHelpers = {

@@ -7,7 +7,9 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reloadConfigSnapshotStrict } from "../engine/config-service.js";
-import { deriveLadderSlots } from "../engine/config/derived-policy.js";
+import { deriveLadderSlots, deriveMinEntrySizePct } from "../engine/config/derived-policy.js";
+import { TIER0_ACTIVE_ENV } from "../engine/config/prism-toml.js";
+import { LAUNCH_SCAN_TOP_K_MAX } from "../engine/config/limits.js";
 import { buildShowRows } from "../cli/lib/config-layers.js";
 
 afterEach(() => {
@@ -102,6 +104,76 @@ describe("T1-7 ladder topology", () => {
     );
     expect(off[0]?.source).toBeNull();
     expect(off[0]?.provenance?.derived).toBeNull();
+  });
+});
+
+describe("T1-2 derived min-ticket percentage floor", () => {
+  it("derives 0.001 only when Tier 0 is active, with 0 as the legacy fallback", () => {
+    expect(deriveMinEntrySizePct(false)).toBe(0);
+    expect(deriveMinEntrySizePct(true)).toBe(0.001);
+  });
+
+  it("loads MIN_ENTRY_SIZE_PCT=0.001 under an active prism.toml layer and keeps the legacy default otherwise", async () => {
+    const tier0 = await loadStrictConfig({ [TIER0_ACTIVE_ENV]: "1" });
+    expect(tier0.minEntrySizePct).toBe(0.001);
+
+    const legacy = await loadStrictConfig({});
+    expect(legacy.minEntrySizePct).toBe(0);
+  });
+
+  it("keeps an explicit MIN_ENTRY_SIZE_PCT even when Tier 0 is active", async () => {
+    const explicit = await loadStrictConfig({
+      [TIER0_ACTIVE_ENV]: "1",
+      MIN_ENTRY_SIZE_PCT: "0.002",
+    });
+    expect(explicit.minEntrySizePct).toBe(0.002);
+
+    const explicitZero = await loadStrictConfig({
+      [TIER0_ACTIVE_ENV]: "1",
+      MIN_ENTRY_SIZE_PCT: "0",
+    });
+    expect(explicitZero.minEntrySizePct).toBe(0);
+  });
+
+  it("shows the derived min-ticket percentage with T1-2 provenance when prism.toml is present", () => {
+    const rows = buildShowRows(
+      {
+        ...showBase(),
+        prismToml: new Map([["PAPER_TRADING", "true"]]),
+      },
+      "MIN_ENTRY_SIZE_PCT",
+      true,
+    );
+    expect(rows[0]?.source).toBe("derived");
+    expect(rows[0]?.display).toBe("0.001");
+    expect(rows[0]?.provenance?.resolved).toBe("derived");
+    expect(rows[0]?.provenance?.derived).toMatchObject({
+      rule: "T1-2",
+      inputs: { tier0Active: true },
+      fallback: false,
+    });
+  });
+
+  it("reports no derived percentage when no Tier 0 layer is present", () => {
+    const rows = buildShowRows(showBase(), "MIN_ENTRY_SIZE_PCT", true);
+    expect(rows[0]?.source).toBeNull();
+    expect(rows[0]?.provenance?.derived).toBeNull();
+  });
+});
+
+describe("PR 6 gate-semantics range: LAUNCH_SCAN_TOP_K", () => {
+  it("declares the 30 cap in the shared registry and rejects 200 on strict reload", async () => {
+    expect(LAUNCH_SCAN_TOP_K_MAX).toBe(30);
+    await expect(loadStrictConfig({ LAUNCH_SCAN_TOP_K: "200" })).rejects.toThrow(
+      /Invalid LAUNCH_SCAN_TOP_K value "200"/,
+    );
+  });
+
+  it("keeps values inside the 1..30 range untouched", async () => {
+    const inside = await loadStrictConfig({ LAUNCH_SCAN_TOP_K: "12" });
+    expect(inside.launchScanTopK).toBe(12);
+    const atCap = await loadStrictConfig({ LAUNCH_SCAN_TOP_K: "30" });
+    expect(atCap.launchScanTopK).toBe(30);
   });
 });
 
